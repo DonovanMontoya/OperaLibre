@@ -1,0 +1,1244 @@
+/* ============================================================
+   Web listening room
+
+   The native apps' cover-forward player is useful at every screen size.
+   The browser keeps its library drawer and book-detail page, but promotes
+   the same focused player and listening-tool sheets as a first-class view.
+   ============================================================ */
+html:not(.native-app) .web-shell.player-view-now .player-pane.has-native-player {
+  align-content: start;
+  grid-template-rows: minmax(0, 1fr);
+  overflow-y: hidden;
+  padding-bottom: clamp(28px, 4vw, 56px);
+  /* The library column takes a share of the window, so the card's layouts
+     below follow the room the pane actually has, not the window width. */
+  container: now-player / inline-size;
+}
+
+html:not(.native-app) .web-shell.player-view-now .player-pane.has-native-player
+  > :not(.native-now-playing):not(.library-open-btn) {
+  display: none;
+}
+
+/* Full book details use the title page even for the playing book. Playback
+   stays in Now Playing and the mini-player beneath the page. */
+html:not(.native-app) .web-shell.player-view-details .player-pane
+  > :is(.track-line, .transport, .timeline, .controls-grid) {
+  display: none;
+}
+
+/* A fifth control ("Read along") shares the utility row instead of wrapping
+   alone onto a second line. */
+html:not(.native-app) .native-now-utility:has(.native-now-read),
+html.native-app .native-now-utility:has(.native-now-read) {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+/* The web's pop-out button joins the same row. */
+html:not(.native-app) .native-now-utility:has(.native-now-popout) {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+html:not(.native-app) .native-now-utility:has(.native-now-read):has(.native-now-popout) {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+html:not(.native-app) .native-now-utility .native-now-popout[aria-pressed="true"] {
+  color: var(--oxblood);
+  border-color: rgba(var(--oxblood-rgb), 0.28);
+}
+
+html:not(.native-app) .web-shell.player-view-now .mini-player {
+  display: none;
+}
+
+/* The mini player becomes the room's footer: full width, flush with the
+   window, and carrying the speed, sleep timer, and chapter list the covered
+   player would otherwise hold. */
+@media (min-width: 900px) {
+  html:not(.native-app) .web-shell.reader-open:has(> .mini-player) {
+    --reader-dock-h: 84px;
+  }
+
+  html:not(.native-app) .web-shell.reader-open > .mini-player {
+    display: grid;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: var(--reader-dock-h);
+    margin: 0;
+    grid-template-columns: auto minmax(140px, 1fr) minmax(200px, 1.4fr) auto auto;
+    gap: 16px;
+    padding: 0 clamp(16px, 2.4vw, 32px);
+    border-width: 1px 0 0;
+    box-shadow: none;
+  }
+
+  html:not(.native-app) .web-shell.reader-open .mini-progress {
+    grid-column: auto;
+    grid-row: auto;
+  }
+}
+
+.mini-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 14px;
+  border-left: 1px solid rgba(var(--spine-gold-rgb), 0.22);
+}
+
+.mini-tools button {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  min-width: 38px;
+  height: 34px;
+  padding: 0 8px;
+  color: var(--spine-gold);
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.26);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.66rem;
+  letter-spacing: 0.04em;
+  transition: background 0.2s ease, color 0.2s ease;
+}
+
+.mini-tools button:hover {
+  color: var(--on-spine);
+  background: rgba(var(--spine-gold-rgb), 0.12);
+}
+
+.mini-tools small {
+  position: absolute;
+  right: 2px;
+  bottom: 1px;
+  font-size: 0.46rem;
+  line-height: 1;
+}
+
+/* A narrower window reads full screen, with the reader's own transport. */
+@media (max-width: 899px) {
+  html:not(.native-app) .web-shell.reader-open > .mini-player {
+    display: none;
+  }
+
+  .mini-tools {
+    display: none;
+  }
+}
+
+html:not(.native-app) .native-now-playing {
+  width: min(100%, 1240px);
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  align-content: center;
+  gap: clamp(14px, 2vw, 22px);
+  margin: 0 auto;
+  padding: clamp(24px, 4vw, 48px);
+  overflow: hidden;
+  border: 1px solid rgba(91, 65, 42, 0.14);
+  border-radius: 32px;
+  background:
+    linear-gradient(155deg, rgba(var(--lift-soft-rgb), 0.68), rgba(var(--sheen-rgb), 0.38)),
+    rgba(var(--lift-rgb), 0.36);
+  box-shadow:
+    0 30px 70px -48px rgba(39, 24, 14, 0.88),
+    inset 0 1px 0 rgba(255, 255, 255, 0.72);
+}
+
+/* The library trigger belongs to the browser chrome, not the playback card's
+   layout. Keeping it out of the grid gives Now Playing the full remaining
+   viewport instead of forcing the card into a second, scrollable row. */
+html:not(.native-app) .web-shell.player-view-now .has-native-player > .library-open-btn {
+  position: absolute;
+  z-index: 2;
+  top: 22px;
+  left: 22px;
+}
+
+html:not(.native-app) .native-now-artwork {
+  display: flex;
+  justify-content: center;
+}
+
+/* The player's artwork frame is always square, whatever the file's own
+   proportions: an off-size cover is cropped to it, and the placeholder drops
+   its 2:3 spine shape. Height limits go into the width so it stays square. */
+html:not(.native-app) .native-now-artwork .large-cover {
+  width: min(42vw, 280px, 36vh);
+  height: auto;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 22px;
+  box-shadow: 0 30px 46px -24px rgba(24, 15, 10, 0.72);
+}
+
+html:not(.native-app) .native-now-artwork .large-cover::after {
+  display: none;
+}
+
+html:not(.native-app) .native-now-copy {
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+  text-align: center;
+}
+
+html:not(.native-app) .native-now-kicker {
+  color: var(--oxblood);
+  font: 500 0.64rem "JetBrains Mono", monospace;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+html:not(.native-app) .native-now-copy h2 {
+  max-width: 24ch;
+  margin: 0 auto;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--ink);
+  font: 450 clamp(1.5rem, 3vw, 2.15rem)/1.1 "Fraunces", serif;
+}
+
+html:not(.native-app) .native-now-copy p,
+html:not(.native-app) .native-now-copy > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+html:not(.native-app) .native-now-copy p {
+  margin: 0;
+  color: var(--ink-soft);
+  font: italic 1.16rem "Instrument Serif", serif;
+}
+
+html:not(.native-app) .native-now-copy > span:last-child {
+  color: var(--ink-faded);
+  font: 0.64rem "JetBrains Mono", monospace;
+  letter-spacing: 0.08em;
+}
+
+html:not(.native-app) .native-now-timeline {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+html:not(.native-app) .native-now-timeline input[type="range"] {
+  height: 28px;
+  padding-inline: 3px;
+}
+
+html:not(.native-app) .native-now-timeline input[type="range"]::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 999px;
+  background:
+    linear-gradient(var(--oxblood), var(--oxblood)) left center / var(--scrub-progress, 0%) 6px no-repeat,
+    linear-gradient(rgba(var(--ink-rgb), 0.16), rgba(var(--ink-rgb), 0.16)) left center / 100% 3px no-repeat;
+}
+
+html:not(.native-app) .native-now-timeline input[type="range"]::-moz-range-track {
+  height: 6px;
+  border-radius: 999px;
+  background:
+    linear-gradient(var(--oxblood), var(--oxblood)) left center / var(--scrub-progress, 0%) 6px no-repeat,
+    linear-gradient(rgba(var(--ink-rgb), 0.16), rgba(var(--ink-rgb), 0.16)) left center / 100% 3px no-repeat;
+}
+
+html:not(.native-app) .native-now-timeline input[type="range"]::-webkit-slider-thumb {
+  width: 18px;
+  height: 18px;
+  margin-top: -6px;
+  border-radius: 50%;
+  background: var(--oxblood);
+  box-shadow: 0 0 0 3px var(--paper);
+}
+
+html:not(.native-app) .native-now-timeline input[type="range"]::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border: 3px solid var(--paper);
+  border-radius: 50%;
+  background: var(--oxblood);
+}
+
+html:not(.native-app) .native-now-time-row {
+  display: flex;
+  justify-content: space-between;
+  color: var(--ink-faded);
+  font: 0.68rem "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.05em;
+}
+
+html:not(.native-app) .native-now-time-row span:first-child {
+  color: var(--oxblood);
+}
+
+html:not(.native-app) .native-now-transport {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(8px, 1.5vw, 18px);
+  padding: 2px 4px;
+}
+
+html:not(.native-app) .native-now-transport > button:not(.native-now-play) {
+  min-width: 0;
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  color: var(--ink-soft);
+  border: 1px solid transparent;
+  border-radius: 18px;
+  transition:
+    color 0.12s ease,
+    border-color 0.12s ease,
+    background 0.12s ease,
+    box-shadow 0.12s ease,
+    transform 0.12s ease;
+}
+
+html:not(.native-app) .native-now-transport .native-now-chapter {
+  flex: 1 1 62px;
+  max-width: 76px;
+}
+
+html:not(.native-app) .native-now-transport .native-now-seek {
+  width: 52px;
+  height: 56px;
+  flex: 0 0 52px;
+  background: rgba(var(--ink-rgb), 0.055);
+}
+
+html:not(.native-app) .native-now-transport > button:not(.native-now-play):not(:disabled):hover {
+  color: var(--oxblood);
+  border-color: rgba(var(--oxblood-rgb), 0.28);
+  background: rgba(var(--oxblood-rgb), 0.1);
+  box-shadow: 0 10px 20px -14px rgba(var(--oxblood-shadow-rgb), 0.72);
+  transform: translateY(-2px);
+}
+
+html:not(.native-app) .native-now-transport > button:not(.native-now-play):not(:disabled):active {
+  background: rgba(var(--oxblood-rgb), 0.17);
+  box-shadow: none;
+  transform: translateY(0) scale(0.94);
+}
+
+html:not(.native-app) .native-now-transport > button:not(.native-now-play) span {
+  color: var(--oxblood);
+  font: 0.55rem "JetBrains Mono", monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+html:not(.native-app) .native-now-play {
+  width: 86px;
+  height: 86px;
+  display: inline-flex;
+  flex: 0 0 86px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  color: var(--on-oxblood);
+  background: linear-gradient(155deg, var(--oxblood), var(--oxblood-deep));
+  box-shadow: 0 20px 36px -13px rgba(var(--oxblood-shadow-rgb), 0.62);
+  transition: transform 0.12s ease, box-shadow 0.12s ease, filter 0.12s ease;
+}
+
+html:not(.native-app) .native-now-play:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 24px 40px -13px rgba(var(--oxblood-shadow-rgb), 0.7);
+  filter: brightness(1.08);
+}
+
+html:not(.native-app) .native-now-play:active {
+  transform: translateY(0) scale(0.95);
+  box-shadow: 0 12px 24px -13px rgba(var(--oxblood-shadow-rgb), 0.68);
+  filter: brightness(0.96);
+}
+
+html:not(.native-app) .native-now-transport button:focus-visible,
+html:not(.native-app) .native-now-utility button:focus-visible {
+  outline: 3px solid rgba(var(--oxblood-rgb), 0.34);
+  outline-offset: 3px;
+}
+
+html:not(.native-app) .native-now-transport button:disabled {
+  opacity: 0.28;
+}
+
+html:not(.native-app) .native-now-utility {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+html:not(.native-app) .native-now-utility button {
+  min-width: 0;
+  min-height: 52px;
+  display: inline-flex;
+  align-items: center;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px 4px;
+  border: 1px solid rgba(var(--ink-rgb), 0.1);
+  border-radius: 14px;
+  color: var(--ink-soft);
+  background: rgba(var(--lift-soft-rgb), 0.46);
+  font: 0.54rem "JetBrains Mono", monospace;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
+}
+
+html:not(.native-app) .native-now-utility button:hover {
+  transform: translateY(-1px);
+  border-color: rgba(var(--oxblood-rgb), 0.24);
+  background: rgba(var(--lift-soft-rgb), 0.78);
+}
+
+html:not(.native-app) .native-now-utility button:active {
+  border-color: rgba(var(--oxblood-rgb), 0.34);
+  background: rgba(var(--oxblood-rgb), 0.1);
+  transform: translateY(0) scale(0.97);
+}
+
+html:not(.native-app) .web-now-extras {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 8px;
+  padding-top: 22px;
+  border-top: 1px solid rgba(var(--ink-rgb), 0.1);
+  text-align: left;
+}
+
+html:not(.native-app) .web-now-panel {
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  gap: 13px;
+  padding: 18px;
+  border: 1px solid rgba(var(--ink-rgb), 0.09);
+  border-radius: 18px;
+  background: rgba(var(--lift-soft-rgb), 0.46);
+}
+
+html:not(.native-app) .web-now-about {
+  grid-column: 1 / -1;
+}
+
+html:not(.native-app) .web-now-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+html:not(.native-app) .web-now-panel-head > div {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+html:not(.native-app) .web-now-panel-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--oxblood);
+  font: 600 0.55rem "JetBrains Mono", monospace;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+html:not(.native-app) .web-now-panel h3 {
+  margin: 0;
+  color: var(--ink);
+  font: 400 1.3rem/1.05 "Instrument Serif", serif;
+}
+
+html:not(.native-app) .web-now-panel-head > button {
+  flex: 0 0 auto;
+  min-height: 30px;
+  padding: 5px 9px;
+  border: 1px solid rgba(var(--oxblood-rgb), 0.15);
+  border-radius: 999px;
+  color: var(--oxblood-deep);
+  font: 600 0.52rem "JetBrains Mono", monospace;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+html:not(.native-app) .web-now-panel-head > button:hover {
+  color: var(--on-oxblood);
+  background: var(--oxblood);
+}
+
+html:not(.native-app) .web-now-about > p,
+html:not(.native-app) .web-now-end-copy {
+  margin: 0;
+  color: var(--ink-soft);
+  font: 0.86rem/1.52 "Fraunces", serif;
+}
+
+html:not(.native-app) .web-now-about > p {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+html:not(.native-app) .web-now-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+html:not(.native-app) .web-now-tags span {
+  padding: 4px 7px;
+  border: 1px solid rgba(var(--oxblood-rgb), 0.12);
+  border-radius: 999px;
+  color: var(--ink-faded);
+  font: 0.51rem "JetBrains Mono", monospace;
+  letter-spacing: 0.05em;
+}
+
+html:not(.native-app) .web-now-session .web-now-panel-head > strong {
+  color: var(--oxblood);
+  font: 400 1.55rem "Instrument Serif", serif;
+}
+
+html:not(.native-app) .web-now-progressbar {
+  position: relative;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(var(--ink-rgb), 0.11);
+}
+
+html:not(.native-app) .web-now-progressbar span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--oxblood-deep), var(--oxblood));
+}
+
+html:not(.native-app) .web-now-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid rgba(var(--ink-rgb), 0.08);
+  border-radius: 11px;
+}
+
+html:not(.native-app) .web-now-facts > div {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+  padding: 9px;
+}
+
+html:not(.native-app) .web-now-facts > div + div {
+  border-left: 1px solid rgba(var(--ink-rgb), 0.08);
+}
+
+html:not(.native-app) .web-now-facts dt {
+  color: var(--ink-faded);
+  font: 0.48rem "JetBrains Mono", monospace;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+html:not(.native-app) .web-now-facts dd {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--ink-soft);
+  font: 400 0.9rem "Instrument Serif", serif;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+html:not(.native-app) .web-now-volume {
+  display: grid;
+  grid-template-columns: auto minmax(60px, 1fr) 34px;
+  align-items: center;
+  gap: 9px;
+  color: var(--ink-faded);
+}
+
+html:not(.native-app) .web-now-volume > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: 0.52rem "JetBrains Mono", monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+html:not(.native-app) .web-now-volume input[type="range"] {
+  width: 100%;
+  accent-color: var(--oxblood);
+}
+
+html:not(.native-app) .web-now-volume > strong {
+  color: var(--oxblood);
+  font: 0.52rem "JetBrains Mono", monospace;
+  text-align: right;
+}
+
+html:not(.native-app) .web-now-chapter-list {
+  display: grid;
+}
+
+html:not(.native-app) .web-now-chapter-list button {
+  min-width: 0;
+  min-height: 42px;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 7px;
+  border-top: 1px solid rgba(var(--ink-rgb), 0.08);
+  color: var(--ink-soft);
+  text-align: left;
+}
+
+html:not(.native-app) .web-now-chapter-list button:first-child {
+  border-top: 0;
+}
+
+html:not(.native-app) .web-now-chapter-list button > span,
+html:not(.native-app) .web-now-chapter-list button > em {
+  color: var(--ink-faded);
+  font: 0.53rem "JetBrains Mono", monospace;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+html:not(.native-app) .web-now-chapter-list button > strong {
+  min-width: 0;
+  overflow: hidden;
+  font: 400 0.82rem "Fraunces", serif;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+html:not(.native-app) .web-now-chapter-list button:hover > strong,
+html:not(.native-app) .web-now-chapter-list button:hover > svg {
+  color: var(--oxblood);
+}
+
+html:not(.native-app) .native-player-return {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 10px;
+  min-height: 44px;
+  margin-bottom: 8px;
+  padding: 4px 15px 4px 5px;
+  border: 1px solid rgba(var(--oxblood-rgb), 0.2);
+  border-radius: 999px;
+  color: var(--oxblood-deep);
+  background: rgba(var(--lift-soft-rgb), 0.82);
+  box-shadow: 0 8px 20px -15px rgba(44, 24, 15, 0.72);
+  font: 600 0.64rem "JetBrains Mono", monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+html:not(.native-app) .native-player-return-icon {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  flex: 0 0 34px;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--on-oxblood);
+  background: linear-gradient(155deg, var(--oxblood), var(--oxblood-deep));
+}
+
+@container now-player (min-width: 1380px) {
+  html:not(.native-app) .native-now-playing {
+    grid-template-columns: minmax(220px, 0.88fr) minmax(340px, 1.12fr);
+    grid-template-areas:
+      "art copy"
+      "art timeline"
+      "art transport"
+      "art utility"
+      "extras extras";
+    align-items: center;
+    column-gap: clamp(34px, 4vw, 64px);
+  }
+
+  html:not(.native-app) .native-now-artwork {
+    grid-area: art;
+  }
+
+  html:not(.native-app) .native-now-artwork .large-cover {
+    width: 100%;
+    max-width: 390px;
+  }
+
+  html:not(.native-app) .native-now-copy {
+    grid-area: copy;
+    text-align: left;
+  }
+
+  html:not(.native-app) .native-now-copy.has-clipper {
+    padding-left: 0;
+  }
+
+  html:not(.native-app) .native-now-copy h2 {
+    max-width: none;
+    margin: 0;
+  }
+
+  html:not(.native-app) .native-now-timeline {
+    grid-area: timeline;
+  }
+
+  html:not(.native-app) .native-now-transport {
+    grid-area: transport;
+    justify-content: center;
+  }
+
+  html:not(.native-app) .native-now-utility {
+    grid-area: utility;
+  }
+
+  html:not(.native-app) .web-now-extras {
+    grid-area: extras;
+    grid-template-columns: minmax(0, 1.25fr) minmax(250px, 0.8fr) minmax(260px, 0.95fr);
+  }
+
+  html:not(.native-app) .web-now-about {
+    grid-column: auto;
+  }
+}
+
+@media (max-width: 1499px) {
+  html:not(.native-app) .web-shell.player-view-now .player-pane.has-native-player {
+    padding-top: 76px;
+  }
+}
+
+/* A player around tablet width has plenty of horizontal room, but not enough
+   vertical room for the phone-style stack plus the supporting cards. Pair the
+   cover with the controls and keep the supporting information in one compact
+   row so the playback surface remains a single screen. */
+@container now-player (min-width: 680px) and (max-width: 1379px) {
+  html:not(.native-app) .native-now-playing {
+    grid-template-columns: minmax(170px, 0.72fr) minmax(0, 1.28fr);
+    grid-template-areas:
+      "art copy"
+      "art timeline"
+      "art transport"
+      "art utility"
+      "extras extras";
+    align-content: center;
+    align-items: center;
+    column-gap: clamp(20px, 3vw, 32px);
+    row-gap: clamp(8px, 1.4vh, 13px);
+    padding: clamp(18px, 2.8vw, 28px);
+  }
+
+  html:not(.native-app) .native-now-artwork {
+    grid-area: art;
+  }
+
+  html:not(.native-app) .native-now-artwork .large-cover {
+    width: min(25vw, 220px, 28vh);
+  }
+
+  html:not(.native-app) .native-now-copy {
+    grid-area: copy;
+  }
+
+  html:not(.native-app) .native-now-copy h2 {
+    font-size: clamp(1.35rem, 3vw, 1.8rem);
+  }
+
+  html:not(.native-app) .native-now-timeline {
+    grid-area: timeline;
+  }
+
+  html:not(.native-app) .native-now-transport {
+    grid-area: transport;
+  }
+
+  html:not(.native-app) .native-now-utility {
+    grid-area: utility;
+  }
+
+  html:not(.native-app) .web-now-extras {
+    grid-area: extras;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 9px;
+    margin-top: 0;
+    padding-top: 14px;
+  }
+
+  html:not(.native-app) .web-now-panel {
+    gap: 8px;
+    padding: 12px;
+    border-radius: 14px;
+  }
+
+  html:not(.native-app) .web-now-about {
+    grid-column: auto;
+  }
+
+  html:not(.native-app) .web-now-panel-head {
+    gap: 8px;
+  }
+
+  html:not(.native-app) .web-now-panel h3 {
+    font-size: 1.05rem;
+  }
+
+  html:not(.native-app) .web-now-panel-head > button {
+    min-height: 26px;
+    padding: 4px 7px;
+    font-size: 0.46rem;
+  }
+
+  html:not(.native-app) .web-now-about > p {
+    -webkit-line-clamp: 2;
+    font-size: 0.76rem;
+    line-height: 1.35;
+  }
+
+  html:not(.native-app) .web-now-tags {
+    flex-wrap: nowrap;
+    overflow: hidden;
+  }
+
+  html:not(.native-app) .web-now-tags span {
+    padding: 3px 5px;
+    font-size: 0.46rem;
+    white-space: nowrap;
+  }
+
+  html:not(.native-app) .web-now-facts > div {
+    padding: 6px;
+  }
+
+  html:not(.native-app) .web-now-volume {
+    gap: 6px;
+  }
+
+  html:not(.native-app) .web-now-chapter-list button {
+    min-height: 34px;
+  }
+}
+
+@media (min-width: 1600px) and (min-height: 850px) {
+  html:not(.native-app) .web-shell.player-view-now .player-pane.has-native-player {
+    align-content: center;
+    padding: clamp(40px, 4vw, 64px);
+  }
+
+  html:not(.native-app) .native-now-playing {
+    width: min(100%, 1420px);
+    min-height: min(980px, calc(100dvh - 96px));
+  }
+
+  html:not(.native-app) .native-now-artwork .large-cover {
+    max-width: 460px;
+  }
+}
+
+@media (min-width: 720px) {
+  html:not(.native-app) .sleep-sheet-layer {
+    align-items: center;
+    padding: 32px;
+  }
+
+  html:not(.native-app) .sleep-sheet,
+  html:not(.native-app) .details-sheet {
+    max-height: min(86dvh, 760px);
+    border-bottom: 1px solid rgba(var(--spine-gold-rgb), 0.18);
+    border-radius: 30px;
+    box-shadow: 0 30px 80px -24px rgba(0, 0, 0, 0.72);
+  }
+}
+
+@media (max-width: 620px) {
+  html:not(.native-app) .web-shell.player-view-now .player-pane.has-native-player {
+    padding-bottom: 22px;
+  }
+}
+
+/* Too narrow to pair the cover with the controls: the phone-style stack. */
+@container now-player (max-width: 679px) {
+  html:not(.native-app) .native-now-playing {
+    min-height: 0;
+    gap: 12px;
+    padding: 18px 14px;
+    border-radius: 24px;
+  }
+
+  html:not(.native-app) .native-now-artwork .large-cover {
+    width: min(58vw, 224px, 24vh);
+    border-radius: 17px;
+  }
+
+  html:not(.native-app) .native-now-copy h2 {
+    font-size: clamp(1.25rem, 6vw, 1.65rem);
+  }
+
+  html:not(.native-app) .native-now-play {
+    width: 72px;
+    height: 72px;
+    flex-basis: 72px;
+  }
+
+  html:not(.native-app) .native-now-transport {
+    gap: 5px;
+  }
+
+  html:not(.native-app) .native-now-transport .native-now-chapter {
+    flex-basis: 48px;
+    max-width: 58px;
+  }
+
+  html:not(.native-app) .native-now-transport .native-now-seek {
+    width: 44px;
+    height: 48px;
+    flex-basis: 44px;
+  }
+
+  html:not(.native-app) .native-now-utility {
+    gap: 5px;
+  }
+
+  html:not(.native-app) .native-now-utility button {
+    min-height: 46px;
+    font-size: 0.49rem;
+  }
+}
+
+@container now-player (max-width: 679px) {
+  @media (max-height: 740px) {
+    html:not(.native-app) .native-now-playing {
+      gap: 8px;
+      padding: 12px;
+    }
+
+    html:not(.native-app) .native-now-artwork .large-cover {
+      width: min(46vw, 170px, 24vh);
+    }
+
+    html:not(.native-app) .native-now-copy {
+      gap: 3px;
+    }
+
+    html:not(.native-app) .native-now-copy h2 {
+      font-size: clamp(1.1rem, 5.4vw, 1.35rem);
+    }
+
+    html:not(.native-app) .native-now-copy p {
+      font-size: 1rem;
+    }
+
+    html:not(.native-app) .native-now-timeline input[type="range"] {
+      height: 22px;
+    }
+
+    html:not(.native-app) .native-now-play {
+      width: 62px;
+      height: 62px;
+      flex-basis: 62px;
+    }
+
+    html:not(.native-app) .native-now-transport .native-now-seek {
+      width: 40px;
+      height: 42px;
+      flex-basis: 40px;
+    }
+
+    html:not(.native-app) .native-now-utility button {
+      min-height: 40px;
+    }
+  }
+}
+
+@container now-player (max-width: 679px) {
+  html:not(.native-app) .web-now-extras {
+    display: none;
+  }
+}
+
+/* A short window (a phone on its side, a small laptop with the browser's own
+   bars) cannot hold the card and its controls in one screen. Drop the
+   supporting cards and let the page scroll rather than clip the transport. */
+@media (max-height: 560px) {
+  html:not(.native-app) .web-shell.player-view-now .player-pane.has-native-player {
+    grid-template-rows: auto;
+    overflow-y: auto;
+  }
+
+  html:not(.native-app) .native-now-playing {
+    height: max-content;
+    overflow: visible;
+  }
+
+  html:not(.native-app) .web-now-extras {
+    display: none;
+  }
+}
+
+/* iPad: the phone-width column left most of the display empty. Pair the
+   artwork with the controls instead of stacking them in a narrow strip.
+   Both dimensions are gated so phone landscape — wide but short — keeps the
+   single column it is designed for. The height gate matches the iPad layout's
+   500pt floor: the iPad mini in landscape leaves only ~628pt for the page, and
+   the stacked column overflows it.
+
+   The width gate is deliberately well above the 768px that turns on the
+   two-column shell below: past that point this view lives in the right-hand
+   column, not the whole display, so it needs the extra room before the
+   artwork and controls can sit side by side. In practice that means landscape
+   iPads pair them and portrait iPads keep stacking. */
+@media (min-width: 1100px) and (min-height: 500px) {
+  html.native-app .native-player-view-now .native-now-playing {
+    max-width: min(1060px, 94vw);
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+    grid-template-areas:
+      "art copy"
+      "art timeline"
+      "art transport"
+      "art utility";
+    align-items: center;
+    column-gap: clamp(32px, 4.5vw, 64px);
+    row-gap: clamp(16px, 2.2vh, 26px);
+    padding: clamp(30px, 4vh, 52px);
+    border-radius: 34px;
+  }
+
+  html.native-app .native-now-artwork {
+    grid-area: art;
+    align-self: center;
+    padding-top: 0;
+  }
+
+  html.native-app .native-now-artwork .large-cover {
+    width: 100%;
+    max-width: 440px;
+    max-height: none;
+    border-radius: 26px;
+  }
+
+  html.native-app .native-now-copy {
+    grid-area: copy;
+    text-align: left;
+    gap: 8px;
+  }
+
+  html.native-app .native-now-timeline {
+    grid-area: timeline;
+  }
+
+  html.native-app .native-now-transport {
+    grid-area: transport;
+    justify-content: center;
+    gap: clamp(14px, 2.2vw, 30px);
+  }
+
+  html.native-app .native-now-utility {
+    grid-area: utility;
+  }
+}
+
+/* Control cards: one quiet card with hairline dividers instead of three
+   mismatched slabs. */
+html.native-app .controls-grid {
+  grid-template-columns: 1fr;
+  gap: 0;
+  margin-top: 4px;
+  border: 1px solid rgba(var(--ink-rgb), 0.08);
+  border-radius: var(--m-radius-sm);
+  background: var(--m-card-light);
+  overflow: hidden;
+}
+
+html.native-app .control-section {
+  gap: 12px;
+  padding: 16px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  justify-items: start;
+  text-align: left;
+}
+
+html.native-app .control-section + .control-section {
+  border-top: 1px solid rgba(var(--ink-rgb), 0.08);
+}
+
+html.native-app .control-section select {
+  border: 1px solid rgba(var(--ink-rgb), 0.12);
+  border-radius: 999px;
+  padding: 10px 34px 10px 14px;
+}
+
+/* Chapter list rows */
+html.native-app .track-row {
+  border-radius: var(--m-radius-sm);
+  border-top: 0;
+}
+
+html.native-app .track-row.active {
+  background: rgba(var(--oxblood-rgb), 0.08);
+}
+
+/* ===================== Shelf screen ===================== */
+html.native-app .continue-reading-book {
+  border-radius: var(--m-radius-sm);
+}
+
+html.native-app .continue-reading-book:active {
+  background: rgba(var(--spine-gold-rgb), 0.12);
+}
+
+html.native-app .continue-reading-play:active {
+  transform: translateY(-50%) scale(0.92);
+}
+
+html.native-app .continue-reading-meter,
+html.native-app .continue-reading-meter > i {
+  border-radius: 999px;
+}
+
+html.native-app .library-search {
+  padding: 12px 14px;
+  border-radius: var(--m-radius-sm);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.16);
+}
+
+html.native-app .book-list.is-list {
+  gap: 4px;
+}
+
+html.native-app .book-list.is-list .book-row {
+  grid-template-columns: 54px minmax(0, 1fr);
+  gap: 14px;
+  align-items: center;
+  padding: 10px 12px;
+  border-top: 0;
+  border-radius: var(--m-radius-sm);
+  transition: background 0.2s ease;
+}
+
+html.native-app .book-list.is-list .book-row:last-child {
+  border-bottom: 0;
+}
+
+html.native-app .book-list.is-list .book-row::before {
+  display: none;
+}
+
+html.native-app .book-list.is-list .book-row.active {
+  padding-left: 12px;
+  background: rgba(var(--spine-gold-rgb), 0.1);
+}
+
+html.native-app .book-list.is-list .book-row:active {
+  background: rgba(var(--spine-gold-rgb), 0.07);
+}
+
+html.native-app .book-row .index {
+  display: none;
+}
+
+html.native-app .book-list.is-list .cover-mark {
+  width: 54px;
+  height: 54px;
+  aspect-ratio: 1 / 1;
+  border-radius: 12px;
+  box-shadow: 0 6px 14px -8px rgba(0, 0, 0, 0.7);
+}
+
+html.native-app .book-list.is-list .book-row.active .book-text strong {
+  font-style: normal;
+}
+
+html.native-app .book-list.is-list .book-availability {
+  top: 12px;
+  right: 12px;
+}
+
+/* Author/subtitle line: readable italic instead of mono caps */
+html.native-app .book-text > span:not([class]),
+html.native-app .book-text > .book-row-narrator {
+  font-family: "Fraunces", serif;
+  font-style: normal;
+  font-size: 0.86rem;
+  letter-spacing: 0;
+  text-transform: none;
+  color: rgba(var(--on-spine-rgb), 0.74);
+}
+
+html.native-app .book-text > .book-row-narrator {
+  margin-top: -2px;
+  font-size: 0.8rem;
+  color: rgba(var(--on-spine-rgb), 0.64);
+}
+
+/* Compact on the phone: the same trade as the web shelf, but the row still
+   has to be a comfortable tap target, so density comes out of the artwork
+   and the type rather than the row's height. */
+html.native-app .book-list.is-compact {
+  gap: 2px;
+}
+
+html.native-app .book-list.is-compact .book-row {
+  grid-template-columns: 38px minmax(0, 1fr);
+  gap: 12px;
+  min-height: 48px;
+  padding: 5px 12px;
+}
+
+html.native-app .book-list.is-compact .book-row.active {
+  padding-left: 12px;
+}
+
+html.native-app .book-list.is-compact .cover-mark {
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
+}
+
+html.native-app .book-list.is-compact .book-text {
+  padding-right: calc(40px + var(--offline-warning-space, 0px));
+}
+
+html.native-app .book-list.is-compact .book-availability.server-and-device + .book-text {
+  padding-right: calc(56px + var(--offline-warning-space, 0px));
+}
+
+html.native-app .book-list.is-compact .book-text strong {
+  font-size: 0.95rem;
+}
+
+html.native-app .book-list.is-compact .book-text > span:not([class]) {
+  font-size: 0.78rem;
+}
+
+html.native-app .book-list.is-compact .book-availability {
+  top: 50%;
+  right: 12px;
+  height: 20px;
+  transform: translateY(-50%);
+}
+

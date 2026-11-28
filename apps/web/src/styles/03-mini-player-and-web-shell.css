@@ -1,0 +1,3427 @@
+/* --------- Persistent mini player (a running footer) --------- */
+.mini-player {
+  position: fixed;
+  left: clamp(14px, 2vw, 28px);
+  right: clamp(14px, 2vw, 28px);
+  bottom: clamp(12px, 2vw, 24px);
+  z-index: 25;
+  /* Keep embedded readalong frames in a lower compositor layer. Firefox can
+     otherwise paint an iframe over this fixed player even though hit-testing
+     and z-index correctly place the player on top. */
+  transform: translateZ(0);
+  display: grid;
+  grid-template-columns: auto minmax(180px, 1.15fr) minmax(180px, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 18px;
+  color: var(--on-spine);
+  background:
+    linear-gradient(180deg, rgba(33, 23, 16, 0.97), rgba(14, 10, 7, 0.99)),
+    var(--spine);
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.22);
+  box-shadow:
+    0 24px 60px -22px rgba(0, 0, 0, 0.78),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.mini-player::before {
+  content: "";
+  position: absolute;
+  inset: -1px -1px auto -1px;
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(184, 137, 58, 0.4) 18%,
+    var(--gold-soft) 50%,
+    rgba(184, 137, 58, 0.4) 82%,
+    transparent 100%
+  );
+  pointer-events: none;
+}
+
+/* Height-driven so the button takes the shape of whatever art it holds
+   instead of cropping it into a 2:3 box. */
+.mini-cover-button {
+  position: relative;
+  width: auto;
+  height: 56px;
+  flex-shrink: 0;
+  transition: transform 0.3s ease;
+}
+
+.mini-cover-button:hover {
+  transform: translateY(-2px);
+}
+
+.mini-cover-button .cover-mark {
+  width: auto;
+  height: 100%;
+  max-width: 100%;
+  box-shadow:
+    inset 4px 0 0 rgba(0, 0, 0, 0.32),
+    inset 6px 0 0 rgba(184, 137, 58, 0.4),
+    0 6px 14px -6px rgba(0, 0, 0, 0.7);
+}
+
+.mini-meta {
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+  text-align: left;
+  align-content: center;
+}
+
+.mini-meta::before {
+  content: "Now Playing";
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.56rem;
+  font-weight: 500;
+  letter-spacing: 0.28em;
+  text-transform: uppercase;
+  color: var(--spine-gold);
+}
+
+.mini-meta strong,
+.mini-meta > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mini-meta strong {
+  font-family: "Fraunces", serif;
+  font-size: 1.02rem;
+  font-weight: 400;
+  letter-spacing: -0.005em;
+  color: var(--on-spine);
+}
+
+.mini-meta > span {
+  font-family: "Instrument Serif", serif;
+  font-style: italic;
+  font-size: 0.92rem;
+  letter-spacing: 0.005em;
+  color: rgba(var(--on-spine-rgb), 0.6);
+  text-transform: none;
+}
+
+.mini-progress {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.mini-progress input[type="range"] {
+  height: 16px;
+}
+
+.mini-progress input[type="range"]::-webkit-slider-runnable-track {
+  background:
+    linear-gradient(var(--gold-soft), var(--gold-soft)) left center / var(--scrub-progress, 0%) 4px no-repeat,
+    linear-gradient(rgba(var(--on-spine-rgb), 0.26), rgba(var(--on-spine-rgb), 0.26)) left center / 100% 2px no-repeat;
+}
+
+.mini-progress input[type="range"]::-moz-range-track {
+  background:
+    linear-gradient(var(--gold-soft), var(--gold-soft)) left center / var(--scrub-progress, 0%) 4px no-repeat,
+    linear-gradient(rgba(var(--on-spine-rgb), 0.26), rgba(var(--on-spine-rgb), 0.26)) left center / 100% 2px no-repeat;
+}
+
+.mini-progress input[type="range"]::-webkit-slider-thumb {
+  width: 11px;
+  height: 11px;
+  margin-top: -3.5px;
+  background: var(--gold-soft);
+  box-shadow: 0 0 0 3px var(--spine), 0 0 0 4px var(--gold-soft);
+}
+
+.mini-progress input[type="range"]::-moz-range-thumb {
+  width: 11px;
+  height: 11px;
+  background: var(--gold-soft);
+  border: 3px solid var(--spine);
+  box-shadow: 0 0 0 1px var(--gold-soft);
+}
+
+.mini-progress span {
+  justify-self: end;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.62rem;
+  letter-spacing: 0.08em;
+  color: rgba(var(--on-spine-rgb), 0.58);
+}
+
+.mini-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mini-actions button {
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--spine-gold);
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.26);
+  border-radius: 50%;
+  transition: background 0.2s ease, color 0.2s ease, transform 0.2s ease;
+}
+
+.mini-actions button:hover {
+  color: var(--on-spine);
+  background: rgba(var(--spine-gold-rgb), 0.12);
+  transform: translateY(-1px);
+}
+
+.mini-actions .mini-popout {
+  margin-left: 4px;
+  border-color: transparent;
+}
+
+.mini-actions .mini-popout[aria-pressed="true"] {
+  color: var(--on-spine);
+  border-color: rgba(var(--spine-gold-rgb), 0.26);
+}
+
+.mini-actions .mini-play {
+  color: var(--spine);
+  background: var(--gold-soft);
+  border-color: var(--gold-soft);
+}
+
+/* Play was pressed but the stream has not started yet: an arc turns around
+   the button so the tap reads as taken, and the Pause glyph offers the way
+   out. */
+.round-button.primary.play-pending,
+.native-now-play.play-pending,
+.mini-actions .mini-play.play-pending {
+  position: relative;
+}
+
+.play-pending-ring {
+  position: absolute;
+  inset: -7px;
+  border: 2px solid transparent;
+  border-top-color: var(--oxblood);
+  border-right-color: var(--oxblood);
+  border-radius: 50%;
+  pointer-events: none;
+  animation: spin 0.9s linear infinite;
+}
+
+.mini-actions .mini-play .play-pending-ring {
+  inset: -5px;
+  border-top-color: var(--gold-soft);
+  border-right-color: var(--gold-soft);
+}
+
+@keyframes play-pending-pulse {
+  from { opacity: 0.35; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .play-pending-ring {
+    border-color: var(--oxblood);
+    animation: play-pending-pulse 1.2s ease-in-out infinite alternate;
+  }
+
+  .mini-actions .mini-play .play-pending-ring {
+    border-color: var(--gold-soft);
+  }
+}
+
+/* On desktop the library is a permanent 380px column. Keep the persistent
+   player inside the reading pane so it never covers the final shelf rows. */
+@media (min-width: 961px) {
+  html:not(.native-app) .web-shell .mini-player {
+    left: calc(380px + clamp(14px, 2vw, 28px));
+  }
+}
+
+/* The docked reading column is compact around the drawer breakpoint. Use the
+   same two-row player structure as tablet widths until all controls fit. */
+@media (min-width: 961px) and (max-width: 1199px) {
+  html:not(.native-app) .web-shell .mini-player {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 10px;
+  }
+
+  html:not(.native-app) .web-shell .mini-progress {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  html:not(.native-app) .web-shell .mini-actions .mini-chapter {
+    display: none;
+  }
+}
+
+/* The seek buttons carry their interval in the ring, the way the native
+   player labels its 15s / 30s controls. */
+.mini-actions .mini-seek {
+  position: relative;
+}
+
+.mini-actions .mini-seek small {
+  position: absolute;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.5rem;
+  letter-spacing: 0;
+  line-height: 1;
+  padding-top: 1px;
+  pointer-events: none;
+}
+
+/* --------- Page-load reveal --------- */
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.player-pane > * {
+  animation: rise 0.7s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.player-pane > *:nth-child(1) { animation-delay: 0.02s; }
+.player-pane > *:nth-child(2) { animation-delay: 0.1s; }
+.player-pane > *:nth-child(3) { animation-delay: 0.18s; }
+.player-pane > *:nth-child(4) { animation-delay: 0.26s; }
+.player-pane > *:nth-child(5) { animation-delay: 0.34s; }
+.player-pane > *:nth-child(6) { animation-delay: 0.42s; }
+.player-pane > *:nth-child(7) { animation-delay: 0.5s; }
+
+/* --------- Mobile library trigger + scrim --------- */
+.library-open-btn {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.66rem;
+  font-weight: 500;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--ink);
+  border: 1px solid rgba(var(--ink-rgb), 0.2);
+  background: transparent;
+  justify-self: start;
+  transition: background 0.2s ease, color 0.2s ease;
+}
+
+.library-open-btn:hover {
+  background: var(--ink);
+  color: var(--on-ink);
+}
+
+.library-scrim {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(10, 6, 4, 0.5);
+  backdrop-filter: blur(2px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.3s ease;
+  z-index: 30;
+  border: 0;
+}
+
+/* --------- The whole-window Shelf (web) ---------
+   A wide browser window with nothing playing can give the reading room's
+   place to the Shelf. It is one page, set as the shelf mock-up draws it: the
+   bar along the top, the collection's title and order, the progress filter,
+   Up Next across the page, then the books. Up Next's label and the title
+   letters share one margin, so every cover starts on the same line. */
+html:not(.native-app) .web-shell.shelf-expanded {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+html:not(.native-app) .web-shell.shelf-expanded:not(.shelf-book-open) > .player-pane {
+  display: none;
+}
+
+/* A book opened from here is its title page in a popup over the dimmed
+   Shelf, which stays where it was underneath. `body` outranks the details
+   page's own placement rules for the pane. */
+html:not(.native-app) body .web-shell.shelf-expanded.shelf-book-open > .player-pane {
+  position: fixed;
+  z-index: 31;
+  inset: 0;
+  width: min(1040px, 100% - 96px);
+  height: fit-content;
+  max-height: calc(100% - 64px);
+  margin: auto;
+  padding: 28px 44px 44px;
+  gap: 24px;
+  background: var(--paper);
+  background-image: var(--paper-wash);
+  border-radius: 6px;
+  box-shadow:
+    0 0 0 1px rgba(var(--ink-rgb), 0.14),
+    0 48px 120px -36px rgba(0, 0, 0, 0.85);
+}
+
+html:not(.native-app) .web-shell.shelf-expanded.shelf-book-open > .player-pane::before {
+  display: none;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded .shelf-book-close {
+  flex: none;
+  color: var(--ink-faded);
+  border-color: rgba(var(--ink-rgb), 0.18);
+}
+
+.shelf-book-scrim {
+  position: fixed;
+  z-index: 30;
+  inset: 0;
+  background: rgba(10, 7, 5, 0.62);
+}
+
+/* While a book plays, the mini player is the page's footer, set to the same
+   measure as the Shelf above it. */
+html:not(.native-app) .web-shell.shelf-expanded.has-mini-player {
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
+html:not(.native-app) body .web-shell.shelf-expanded > .library-pane {
+  grid-row: 1;
+}
+
+html:not(.native-app) body .web-shell.shelf-expanded:not(.reader-open) > .mini-player {
+  display: grid;
+  position: relative;
+  inset: auto;
+  grid-column: 1 / -1;
+  grid-row: 2;
+  margin: 0;
+  padding: 12px max(40px, (100% - 1320px) / 2);
+  border-width: 1px 0 0;
+  box-shadow: none;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane {
+  --shelf-margin: 150px;
+  --shelf-gutter: 32px;
+  --status-h: 0px;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  column-gap: 24px;
+  align-content: start;
+  padding: 0 max(40px, (100% - 1320px) / 2) 120px;
+  border-right: 0;
+  box-shadow: none;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane > *,
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane > .library-toolbar > *,
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane:not(.purchase-browsing) .purchase-books-pane > * {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane > :is(.pane-title, .library-toolbar),
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane > .library-toolbar > .library-search-row,
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane:not(.purchase-browsing) > .purchase-results,
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane:not(.purchase-browsing) :is(.purchase-settings-pane, .purchase-books-pane) {
+  display: contents;
+}
+
+/* The bar: wordmark, Library and Get books, search, then the page's tools.
+   Its rule is the pane's own spine, laid along the first row instead. */
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane::before {
+  position: static;
+  grid-row: 1;
+  grid-column: 1 / -1;
+  width: auto;
+  border-bottom: 1px solid rgba(var(--spine-gold-rgb), 0.22);
+  background: none;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane > .pane-title > div:first-child {
+  grid-row: 1;
+  grid-column: 1;
+  align-self: center;
+  padding: 22px 0;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane > .pane-title h1 {
+  margin: 0;
+  font-size: 1.9rem;
+  line-height: 1;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane > .pane-title > .pane-actions {
+  grid-row: 1;
+  grid-column: 3;
+  align-self: center;
+  justify-self: end;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane > .library-toolbar > .shelf-navigation {
+  grid-row: 1;
+  grid-column: 2;
+  align-self: stretch;
+  justify-self: start;
+  display: flex;
+  gap: 28px;
+  margin-left: 28px;
+  border-bottom: 0;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .shelf-navigation button {
+  flex: none;
+  min-height: 0;
+  padding: 0;
+  border-bottom-width: 1px;
+  font-size: 1.05rem;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .shelf-navigation button > svg {
+  display: none;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane > .library-toolbar .library-search {
+  grid-row: 1;
+  grid-column: 2;
+  align-self: center;
+  justify-self: end;
+  /* Leaves the tabs beside it their room. */
+  width: min(380px, 100% - 320px);
+}
+
+/* The collection's title and count, and its order and view opposite. */
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane:not(.purchase-browsing) .purchase-books-pane > .continue-reading-library-heading {
+  grid-row: 2;
+  grid-column: 1;
+  align-self: end;
+  margin: 40px 0 0;
+  padding: 0;
+  border: 0;
+  color: var(--on-spine);
+  font: 400 3.4rem/0.9 "Instrument Serif", serif;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane > .library-toolbar > .library-results-summary {
+  grid-row: 2;
+  grid-column: 2;
+  align-self: end;
+  justify-content: start;
+  gap: 14px;
+  margin: 0;
+  color: rgba(var(--on-spine-rgb), 0.55);
+  font: 1.05rem "Fraunces", serif;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane > .library-toolbar > .library-controls {
+  grid-row: 2;
+  /* Across the middle too, so the bar's search keeps its width. */
+  grid-column: 2 / -1;
+  align-self: end;
+  justify-self: end;
+  flex-wrap: nowrap;
+  margin-top: 40px;
+}
+
+/* The sidebar's narrow view buttons have room here to match their neighbours. */
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .library-controls .view-toggle button {
+  width: 44px;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .library-controls .view-toggle svg {
+  width: 16px;
+  height: 16px;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .library-controls > .shelf-expand-button {
+  flex: none;
+  width: 44px;
+  display: grid;
+  place-items: center;
+  color: var(--spine-gold);
+  background: rgba(var(--spine-gold-rgb), 0.06);
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.22);
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .library-controls > .shelf-expand-button:hover {
+  background: rgba(var(--spine-gold-rgb), 0.14);
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .library-controls > .library-sort {
+  flex: none;
+  width: 230px;
+}
+
+/* Reading progress, the filter reached for most, as one row of choices with
+   their counts. The rest of the filters open beside it. */
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane > .library-toolbar > .library-status-inline {
+  grid-row: 3;
+  grid-column: 1 / 3;
+  justify-self: start;
+  display: flex;
+  margin-top: 26px;
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.24);
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .library-status-inline button {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  min-height: 42px;
+  padding: 10px 18px;
+  border-right: 1px solid rgba(var(--spine-gold-rgb), 0.24);
+  background: none;
+  color: rgba(var(--on-spine-rgb), 0.72);
+  font: 0.98rem "Fraunces", serif;
+  white-space: nowrap;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .library-status-inline button:last-child {
+  border-right: 0;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .library-status-inline button em {
+  color: rgba(var(--on-spine-rgb), 0.62);
+  font-style: normal;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .library-status-inline button.selected {
+  color: var(--spine-gold);
+  background: rgba(var(--spine-gold-rgb), 0.08);
+  box-shadow: inset 0 0 0 1px var(--gold-soft);
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .library-status-inline button:disabled {
+  opacity: 0.4;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .library-status-inline button:focus-visible {
+  outline: 2px solid var(--gold-soft);
+  outline-offset: -2px;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane > .library-toolbar .library-filter-toggle {
+  grid-row: 3;
+  grid-column: 3;
+  align-self: end;
+  justify-self: end;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane > .library-toolbar > :is(.library-filters, .library-active-filters) {
+  margin-top: 16px;
+}
+
+/* The selected progress says which books are showing, so it adds nothing to
+   the Filters count or to the summary of filters that are on. */
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .library-filters .shelf-facet-status,
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane :is(.library-active-filters.status-only, .active-filter-chip.status, .library-filter-toggle em.counts-status) {
+  display: none;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .library-filter-toggle em.beside-status {
+  display: inline-grid;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .library-filter-toggle.status-engaged:not(.engaged, .open) {
+  border-color: rgba(var(--spine-gold-rgb), 0.16);
+  color: rgba(var(--on-spine-rgb), 0.62);
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .library-filters .shelf-facet-availability {
+  padding-top: 0;
+  border-top: 0;
+}
+
+/* Up Next: its label in the margin and three books across the page. Further
+   books carry on to the right. */
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .continue-reading {
+  display: grid;
+  grid-template-columns: var(--shelf-margin) repeat(3, minmax(0, 1fr));
+  column-gap: var(--shelf-gutter);
+  margin: 28px 0 0;
+  padding: 26px 0;
+  border-block: 1px solid rgba(var(--spine-gold-rgb), 0.2);
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .continue-reading > * {
+  grid-column: 2 / -1;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .continue-reading-heading {
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  display: grid;
+  align-content: start;
+  justify-content: start;
+  gap: 6px;
+  margin: 0;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .continue-reading-heading h2 {
+  color: rgba(var(--on-spine-rgb), 0.62);
+  font: 0.7rem/1.6 "JetBrains Mono", monospace;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .continue-reading-lead {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .continue-reading-up-next {
+  grid-column: 3 / -1;
+  grid-row: 1;
+  min-width: 0;
+}
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .continue-reading-rest {
+  grid-auto-flow: column;
+  grid-auto-columns: calc((100% - var(--shelf-gutter)) / 2);
+  gap: var(--shelf-gutter);
+  margin: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(var(--spine-gold-rgb), 0.3) transparent;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .continue-reading-rest > li {
+  scroll-snap-align: start;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .queue-hint {
+  display: block;
+  grid-column: 3 / -1;
+  grid-row: 1;
+  align-self: center;
+  margin: 0;
+  color: rgba(var(--on-spine-rgb), 0.62);
+  font: italic 1rem/1.35 "Instrument Serif", serif;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .continue-reading-book {
+  grid-template-columns: 84px minmax(0, 1fr);
+  align-items: start;
+  gap: 18px;
+  height: 100%;
+  padding: 0 46px 0 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .continue-reading-book:hover strong {
+  color: var(--spine-gold);
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .continue-reading-book .cover-mark {
+  width: 84px;
+  height: 84px;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .continue-reading-book .cover-art-frame.cover-mark {
+  height: auto;
+  max-height: 112px;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .continue-reading-copy > strong {
+  font-size: 1.15rem;
+  line-height: 1.2;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .continue-reading-author {
+  font-size: 0.95rem;
+}
+
+/* The measure, then what it says beneath: how far, and how long is left. */
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .continue-reading-meter {
+  order: 1;
+  height: 2px;
+  margin-top: 8px;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .continue-reading-progress {
+  order: 2;
+  flex-direction: row-reverse;
+  margin-top: 0;
+  font-size: 0.62rem;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .queue-row .continue-reading-progress {
+  flex-direction: row;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .continue-reading-play {
+  top: 0;
+  right: 0;
+  width: 34px;
+  height: 34px;
+  transform: none;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .queue-actions {
+  top: auto;
+  right: 0;
+  bottom: 0;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .queue-move svg {
+  transform: rotate(-90deg);
+}
+
+/* The books, in whichever view: rows of them, tighter rows, or covers,
+   each a page of equal cells. */
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .book-list {
+  --shelf-tracks: repeat(auto-fill, minmax(380px, 1fr));
+  --shelf-row-gap: 0px;
+  --shelf-column-gap: 40px;
+  display: grid;
+  grid-template-columns: var(--shelf-tracks);
+  gap: var(--shelf-row-gap) var(--shelf-column-gap);
+  align-content: start;
+  margin-top: 34px;
+  /* A shelf in no particular groups still starts where Up Next's books do. */
+  padding: 0 0 0 calc(var(--shelf-margin) + var(--shelf-gutter));
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .book-list.is-compact {
+  --shelf-tracks: repeat(auto-fill, minmax(320px, 1fr));
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .book-list.is-grid {
+  --shelf-tracks: repeat(auto-fill, minmax(170px, 1fr));
+  --shelf-row-gap: 34px;
+  --shelf-column-gap: 24px;
+}
+
+/* An alphabetical shelf is filed under its letters and a grouped one under
+   its series, tag, genre or progress, each named in the margin beside its
+   books and held in view while they pass. */
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .book-list:has(> .book-leaf > .book-sort-run > :is(.book-letter, .book-sort-group)) {
+  grid-template-columns: minmax(0, 1fr);
+  column-gap: 20px;
+  padding-left: 0;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .book-list.is-lettered {
+  grid-template-columns: minmax(0, 1fr) 22px;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .book-list:has(> .book-leaf > .book-sort-run > :is(.book-letter, .book-sort-group)) > .book-leaf {
+  grid-column: 1;
+  grid-row: 1;
+  display: grid;
+  align-content: start;
+  gap: 44px;
+  min-width: 0;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .book-list .book-sort-run:has(> :is(.book-letter, .book-sort-group)) {
+  display: grid;
+  grid-template-columns: var(--shelf-margin) minmax(0, 1fr);
+  column-gap: var(--shelf-gutter);
+  align-items: start;
+  /* A letter jumped to comes to rest where its heading holds. */
+  scroll-margin-top: 36px;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .book-list .book-sort-run:has(> :is(.book-letter, .book-sort-group)) > .book-run-books {
+  grid-column: 2;
+  display: grid;
+  grid-template-columns: var(--shelf-tracks);
+  gap: var(--shelf-row-gap) var(--shelf-column-gap);
+  min-width: 0;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .book-list .book-sort-run > :is(.book-letter, .book-sort-group) {
+  position: sticky;
+  top: 0;
+  grid-column: 1;
+  margin: 0;
+  padding-top: 10px;
+  border: 0;
+  border-top: 1px solid rgba(var(--spine-gold-rgb), 0.5);
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .book-list .book-letter {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .book-list .book-letter > strong {
+  color: var(--on-spine);
+  font: 3rem/0.9 "Instrument Serif", serif;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .book-list .book-letter > em {
+  margin-top: 6px;
+  color: rgba(var(--on-spine-rgb), 0.62);
+  font: 0.8rem "Fraunces", serif;
+}
+
+/* A group's name is longer than a letter, so it wraps within the margin:
+   what kind of group, its name, then how many. It still folds away. */
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .book-list .book-sort-group-toggle {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .book-list .book-sort-group-toggle > strong {
+  grid-column: 1 / -1;
+  overflow: visible;
+  color: var(--on-spine);
+  font: 1.6rem/1.05 "Instrument Serif", serif;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .book-list .book-sort-group-toggle > em {
+  grid-column: 1 / -1;
+  margin: 0;
+  font: 0.8rem "Fraunces", serif;
+  letter-spacing: 0;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .book-list .book-sort-group-toggle:hover > strong {
+  color: var(--spine-gold);
+}
+
+/* Quiet type under each cover, as on a printed list: the title, who wrote
+   it, how long it runs. A book not yet started needs no label to say so. */
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .book-list.is-grid .book-text strong {
+  min-height: 0;
+  font-size: 1rem;
+  -webkit-line-clamp: 1;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .book-list.is-grid .book-text > strong + span {
+  color: rgba(var(--on-spine-rgb), 0.62);
+  font: 0.88rem/1.3 "Fraunces", serif;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .book-list.is-grid .book-text > .book-runtime-tag {
+  font-family: "Fraunces", serif;
+  /* The tag's own size is marked important for every other shelf. */
+  font-size: 0.85rem !important;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .book-list.is-grid .book-runtime-tag > svg {
+  display: none;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .book-list.is-grid .book-progress.notStarted {
+  visibility: hidden;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .book-list.is-lettered > .book-letter-index {
+  grid-column: 2;
+  grid-row: 1;
+  position: sticky;
+  top: max(0px, 50dvh - 260px);
+  align-self: start;
+  display: grid;
+  grid-auto-rows: minmax(0, 1fr);
+  height: min(500px, 100dvh - 72px);
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .book-list.is-lettered > .book-letter-index > button {
+  display: grid;
+  place-items: center;
+  color: rgba(var(--on-spine-rgb), 0.58);
+  font: 0.62rem "JetBrains Mono", monospace;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .book-list.is-lettered > .book-letter-index > button:disabled {
+  color: rgba(var(--on-spine-rgb), 0.18);
+  /* A press on an empty letter still starts a drag along the strip. */
+  pointer-events: none;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .book-list.is-lettered > .book-letter-index > button[aria-current] {
+  color: var(--spine-gold);
+  font-weight: 700;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane .book-list.is-lettered > .book-letter-index > button:focus-visible {
+  outline: 2px solid var(--gold-soft);
+  border-radius: 4px;
+}
+
+/* Get books keeps the same bar, with its stores and order beneath it and
+   the catalog across the page. */
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane.purchase-browsing > .library-toolbar > .purchase-source {
+  grid-row: 2;
+  grid-column: 1 / 3;
+  align-self: end;
+  justify-self: start;
+  width: min(520px, 100%);
+  margin-top: 32px;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane.purchase-browsing > .library-toolbar > .library-results-summary {
+  grid-row: 3;
+  grid-column: 1 / -1;
+  margin-top: 18px;
+}
+
+html:not(.native-app) .web-shell.shelf-expanded > .library-pane.purchase-browsing > .purchase-results {
+  margin-top: 28px;
+}
+
+/* --------- Responsive --------- */
+@media (max-width: 960px) {
+  .shell {
+    grid-template-columns: 1fr;
+  }
+
+  .library-scrim {
+    display: block;
+  }
+
+  .library-scrim.show {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .library-pane {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: min(360px, 86vw);
+    z-index: 40;
+    transform: translateX(-102%);
+    transition: transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
+    box-shadow:
+      inset -6px 0 18px rgba(0, 0, 0, 0.55),
+      24px 0 60px -20px rgba(0, 0, 0, 0.7);
+    border-right: 1px solid #000;
+    padding: 28px 22px 140px;
+  }
+
+  .library-pane.open {
+    transform: translateX(0);
+  }
+
+  .library-pane::before {
+    display: none;
+  }
+
+  .icon-button.library-close {
+    display: inline-flex;
+  }
+
+  .library-open-btn {
+    display: inline-flex;
+  }
+
+  .player-pane {
+    padding: 22px 22px 150px;
+    gap: 28px;
+  }
+
+  .player-pane::before {
+    display: none;
+  }
+
+  .controls-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .control-section {
+    border-right: 1px solid rgba(var(--ink-rgb), 0.12);
+    border-bottom: 1px solid rgba(var(--ink-rgb), 0.12);
+  }
+
+  .control-section:nth-child(2n) {
+    border-right: 0;
+  }
+
+  .control-section:last-child {
+    grid-column: 1 / -1;
+    border-right: 0;
+    border-bottom: 0;
+  }
+
+  .mini-player {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 10px;
+  }
+
+  .mini-progress {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}
+
+@media (max-width: 620px) {
+  .library-pane {
+    width: 100vw;
+    max-width: none;
+  }
+
+  .library-open-btn,
+  .download-btn,
+  .icon-button,
+  .view-toggle button {
+    min-height: 44px;
+  }
+
+  .player-pane {
+    gap: 20px;
+    padding-bottom: 176px;
+  }
+
+  .folio {
+    font-size: 0.62rem;
+    letter-spacing: 0.18em;
+    gap: 12px;
+  }
+
+  .book-heading {
+    grid-template-columns: 1fr;
+    gap: 18px;
+    align-items: start;
+  }
+
+  .large-cover {
+    width: min(44vw, 168px);
+    justify-self: center;
+  }
+
+  .book-heading h2 {
+    margin-top: 10px;
+    font-size: clamp(2rem, 10vw, 2.65rem);
+    line-height: 1;
+    max-width: none;
+  }
+
+  .heading-top {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .heading-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+
+  .heading-actions .download-btn {
+    justify-content: center;
+    min-width: 0;
+    padding: 8px 10px;
+    letter-spacing: 0.12em;
+  }
+
+  .book-heading p {
+    font-size: 1rem;
+  }
+
+  .book-description {
+    font-size: 0.98rem;
+  }
+
+  .readalong-panel {
+    padding: 12px;
+  }
+
+  .readalong-header,
+  .readalong-sync {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  /* Actions sit in a wrapped row under the title rather than a column of
+     full-width buttons, and the footer stacks its hint over its button. */
+  .readalong-actions {
+    align-self: stretch;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    justify-content: stretch;
+  }
+
+  .readalong-actions > * {
+    width: auto;
+  }
+
+  .readalong-tabs button small {
+    max-width: 140px;
+  }
+
+  .readalong-frame {
+    min-height: 360px;
+    height: 62vh;
+    height: 62dvh;
+  }
+
+  .epub-theme-options {
+    flex: 1 1 210px;
+  }
+
+  .epub-theme-options button {
+    flex: 1;
+    padding-inline: 8px;
+  }
+
+  .epub-font-controls {
+    flex: 1 1 auto;
+  }
+
+  .epub-font-controls span {
+    flex: 1;
+  }
+
+  .epub-tool-button span {
+    display: none;
+  }
+
+  .epub-tool-button {
+    width: 36px;
+    min-width: 36px;
+    height: 36px;
+    margin-left: 0;
+    padding: 0;
+  }
+
+  .epub-tool-button:last-child {
+    margin-left: auto;
+  }
+
+  .epub-reader.fullscreen {
+    inset: 0;
+    height: 100dvh;
+    border: 0;
+  }
+
+  .epub-stage {
+    min-height: 360px;
+    height: 62vh;
+    height: 62dvh;
+  }
+
+  .track-line .title {
+    font-size: 1.1rem;
+  }
+
+  /* With many chapters the 5px segment floor plus gaps exceeds a phone
+     width; drop the floor so the bar always fits the screen. */
+  .chapter-segments {
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .chapter-segment {
+    min-width: 0;
+    flex-basis: 0;
+  }
+
+  .transport {
+    justify-content: space-evenly;
+    gap: 12px;
+  }
+
+  .round-button.primary {
+    width: 76px;
+    height: 76px;
+  }
+
+  .round-button.secondary {
+    width: 52px;
+    height: 52px;
+  }
+
+  .controls-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .control-section {
+    border-right: 0;
+    border-bottom: 1px solid rgba(var(--ink-rgb), 0.12);
+    padding: 18px 4px;
+  }
+
+  .control-section:last-child {
+    border-bottom: 0;
+  }
+
+  .track-row {
+    grid-template-columns: 32px minmax(0, 1fr) auto;
+    gap: 10px;
+    min-height: 52px;
+    padding: 12px 4px;
+  }
+
+  .track-row strong {
+    font-size: 0.98rem;
+  }
+
+  .track-list-header .title-of-contents {
+    font-size: 1.35rem;
+  }
+
+  .metadata-strip span {
+    font-size: 0.6rem;
+    padding: 5px 8px;
+  }
+
+  .mini-player {
+    left: 10px;
+    right: 10px;
+    bottom: 10px;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 8px;
+    padding: 10px;
+    border-radius: 12px;
+  }
+
+  .mini-cover-button {
+    width: auto;
+    height: 46px;
+  }
+
+  .mini-meta strong {
+    font-size: 0.92rem;
+  }
+
+  .mini-meta span {
+    font-size: 0.78rem;
+  }
+
+  .mini-actions {
+    gap: 5px;
+  }
+
+  .mini-actions button {
+    width: 40px;
+    height: 40px;
+  }
+
+  /* Five controls won't fit the phone-width bar; seek and play win, and
+     chapter nav stays reachable in the reading pane. */
+  .mini-actions .mini-chapter {
+    display: none;
+  }
+
+  .mini-progress {
+    padding-top: 2px;
+  }
+
+  .mini-progress input[type="range"] {
+    height: 24px;
+  }
+}
+
+@media (max-width: 420px) {
+  .player-pane {
+    padding: 16px 16px 176px;
+  }
+
+  .library-pane {
+    padding: 18px 16px 28px;
+  }
+
+  .library-pane h1 {
+    font-size: 2.1rem;
+  }
+
+  .book-heading h2 {
+    font-size: clamp(2rem, 10vw, 2.45rem);
+  }
+
+  .folio span:first-child {
+    display: none;
+  }
+
+  .folio {
+    justify-content: flex-end;
+  }
+
+  .auth-card {
+    padding: 1.65rem 1.25rem;
+  }
+
+  .auth-card h1 {
+    font-size: 1.65rem;
+  }
+}
+
+@supports (padding: max(0px)) {
+  .auth-shell {
+    padding-top: max(2rem, env(safe-area-inset-top));
+    padding-right: max(1rem, env(safe-area-inset-right));
+    padding-bottom: max(2rem, env(safe-area-inset-bottom));
+    padding-left: max(1rem, env(safe-area-inset-left));
+  }
+
+  @media (max-width: 960px) {
+    .library-pane {
+      padding-top: max(28px, env(safe-area-inset-top));
+      padding-bottom: max(32px, env(safe-area-inset-bottom));
+      padding-left: max(22px, env(safe-area-inset-left));
+    }
+
+    .player-pane {
+      padding-top: max(22px, env(safe-area-inset-top));
+      padding-right: max(22px, env(safe-area-inset-right));
+      padding-left: max(22px, env(safe-area-inset-left));
+    }
+  }
+
+  @media (max-width: 620px) {
+    .mini-player {
+      right: max(10px, env(safe-area-inset-right));
+      bottom: max(10px, env(safe-area-inset-bottom));
+      left: max(10px, env(safe-area-inset-left));
+    }
+  }
+
+  @media (max-width: 420px) {
+    .library-pane {
+      padding-top: max(18px, env(safe-area-inset-top));
+      padding-right: max(16px, env(safe-area-inset-right));
+      padding-left: max(16px, env(safe-area-inset-left));
+    }
+
+    .player-pane {
+      padding-top: max(16px, env(safe-area-inset-top));
+      padding-right: max(16px, env(safe-area-inset-right));
+      padding-left: max(16px, env(safe-area-inset-left));
+    }
+  }
+}
+
+.auth-shell {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 2rem 1rem;
+}
+
+/* Continues the native iOS launch screen while IndexedDB restores the saved
+   book, first tab, track, and position, so incomplete startup state never
+   appears on the way to a reopened Reading session. The launch screen shows
+   the wordmark unread; a playhead then crosses it once, inking the letters
+   behind it the way follow-along marks a sentence. Every animation runs once
+   and is offset by --launch-elapsed, so a remounted cover resumes the intro
+   instead of replaying it. Timings match LAUNCH_INTRO_MS and LAUNCH_LIFT_MS. */
+.native-launch-cover {
+  position: fixed;
+  z-index: 10000;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.native-launch-cover.lifting {
+  pointer-events: none;
+  animation: launch-lift 260ms ease-in both;
+}
+
+.native-launch-word {
+  position: relative;
+  font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 29px;
+  font-weight: 600;
+  line-height: 35px;
+  white-space: nowrap;
+  color: rgba(var(--ink-rgb), 0.3);
+}
+
+.native-launch-cover.lifting .native-launch-word {
+  animation: launch-word-lift 260ms ease-in both;
+}
+
+.native-launch-ink {
+  position: absolute;
+  inset: 0;
+  color: var(--ink);
+  animation: launch-ink 700ms cubic-bezier(0.5, 0, 0.2, 1) calc(120ms + var(--launch-elapsed, 0ms)) both;
+}
+
+.native-launch-playhead {
+  position: absolute;
+  inset: -6px 0;
+  animation: launch-playhead 700ms cubic-bezier(0.5, 0, 0.2, 1) calc(120ms + var(--launch-elapsed, 0ms)) both;
+}
+
+.native-launch-playhead i {
+  position: absolute;
+  top: 0;
+  right: -1px;
+  bottom: 0;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--oxblood);
+  animation: launch-voice 980ms ease-in-out var(--launch-elapsed, 0ms) both;
+}
+
+@keyframes launch-ink {
+  from { clip-path: inset(-6px 100% -6px 0); }
+  to { clip-path: inset(-6px 0 -6px 0); }
+}
+
+@keyframes launch-playhead {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+
+/* The playhead rises, swells once per syllable as it crosses, and drops. */
+@keyframes launch-voice {
+  0% { transform: scaleY(0); }
+  12% { transform: scaleY(1); }
+  26% { transform: scaleY(0.62); }
+  40% { transform: scaleY(1.18); }
+  54% { transform: scaleY(0.7); }
+  68% { transform: scaleY(1.12); }
+  84% { transform: scaleY(0.85); }
+  100% { transform: scaleY(0); }
+}
+
+@keyframes launch-lift {
+  to { opacity: 0; }
+}
+
+@keyframes launch-word-lift {
+  to { transform: scale(1.06); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .native-launch-ink,
+  .native-launch-playhead,
+  .native-launch-playhead i,
+  .native-launch-cover.lifting .native-launch-word {
+    animation: none;
+  }
+
+  .native-launch-playhead { display: none; }
+}
+
+/* Startup interstitial: three volumes settle onto a shelf while a glint
+   travels across their spines. It is entirely CSS so it appears immediately. */
+.startup-shell {
+  overflow: hidden;
+}
+
+.startup-loader {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  color: var(--ink);
+}
+
+.startup-mark {
+  position: relative;
+  display: flex;
+  align-items: end;
+  justify-content: center;
+  gap: 7px;
+  width: 118px;
+  height: 108px;
+  padding-bottom: 8px;
+  overflow: hidden;
+}
+
+.startup-mark::after {
+  content: "";
+  position: absolute;
+  right: 2px;
+  bottom: 4px;
+  left: 2px;
+  height: 2px;
+  border-radius: 50%;
+  background: var(--oxblood-deep);
+  box-shadow: 0 5px 12px rgba(79, 33, 23, 0.25);
+  transform: scaleX(0);
+  animation: startup-shelf 1.8s cubic-bezier(0.22, 0.8, 0.25, 1) infinite;
+}
+
+.startup-book {
+  position: relative;
+  width: 25px;
+  height: 72px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 245, 218, 0.22);
+  border-radius: 3px 5px 5px 3px;
+  background: linear-gradient(90deg, #541c14, var(--oxblood) 22%, #a8412c 78%, #682016);
+  box-shadow: inset 4px 0 rgba(28, 12, 8, 0.22), 0 10px 18px -10px rgba(26, 20, 16, 0.65);
+  transform-origin: 50% 100%;
+  animation: startup-book-rise 1.8s cubic-bezier(0.22, 0.8, 0.25, 1) infinite both;
+}
+
+.startup-book::before,
+.startup-book::after {
+  content: "";
+  position: absolute;
+  right: 4px;
+  left: 7px;
+  height: 1px;
+  background: rgba(230, 192, 116, 0.72);
+}
+
+.startup-book::before { top: 9px; }
+.startup-book::after { bottom: 9px; }
+
+.startup-book i {
+  position: absolute;
+  top: 18px;
+  bottom: 18px;
+  left: 11px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--gold-soft);
+  opacity: 0.72;
+}
+
+.startup-book-left {
+  height: 62px;
+  animation-delay: -0.12s;
+}
+
+.startup-book-center {
+  width: 29px;
+  height: 84px;
+  background: linear-gradient(90deg, #231710, #49301e 24%, #6c4a2b 78%, #2c1b12);
+}
+
+.startup-book-right {
+  height: 70px;
+  animation-delay: 0.12s;
+}
+
+.startup-sweep {
+  position: absolute;
+  z-index: 3;
+  top: 8px;
+  bottom: 10px;
+  width: 20px;
+  background: linear-gradient(90deg, transparent, rgba(255, 238, 190, 0.55), transparent);
+  filter: blur(1px);
+  transform: translateX(-90px) skewX(-12deg);
+  animation: startup-sweep 1.8s ease-in-out infinite;
+}
+
+.startup-title {
+  display: flex;
+  align-items: baseline;
+  font-family: "Fraunces", serif;
+  font-size: 2rem;
+  font-weight: 350;
+  line-height: 1;
+  letter-spacing: -0.045em;
+}
+
+.startup-title em {
+  color: var(--oxblood);
+  font-family: "Instrument Serif", serif;
+  font-weight: 400;
+}
+
+.startup-caption {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.58rem;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: var(--ink-faded);
+}
+
+.startup-progress {
+  width: 104px;
+  height: 2px;
+  margin-top: 5px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(var(--ink-rgb), 0.1);
+}
+
+.startup-progress i {
+  display: block;
+  width: 42%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--gold), var(--oxblood));
+  animation: startup-progress 1.25s ease-in-out infinite;
+}
+
+@keyframes startup-book-rise {
+  0%, 16% { opacity: 0; transform: translateY(36px) rotate(-5deg); }
+  42%, 78% { opacity: 1; transform: translateY(0) rotate(0); }
+  100% { opacity: 0; transform: translateY(-5px); }
+}
+
+@keyframes startup-shelf {
+  0%, 22% { transform: scaleX(0); }
+  50%, 86% { transform: scaleX(1); }
+  100% { transform: scaleX(0); }
+}
+
+@keyframes startup-sweep {
+  0%, 42% { opacity: 0; transform: translateX(-90px) skewX(-12deg); }
+  52% { opacity: 1; }
+  78%, 100% { opacity: 0; transform: translateX(90px) skewX(-12deg); }
+}
+
+@keyframes startup-progress {
+  from { transform: translateX(-105%); }
+  to { transform: translateX(245%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .startup-book,
+  .startup-mark::after,
+  .startup-sweep,
+  .startup-progress i {
+    animation: none;
+  }
+
+  .startup-mark::after { transform: scaleX(1); }
+}
+
+.auth-card {
+  background: rgba(var(--sheet-rgb), 0.94);
+  border: 1px solid rgba(var(--ink-rgb), 0.15);
+  border-radius: 14px;
+  padding: 2.25rem 2rem;
+  width: min(420px, 100%);
+  box-shadow: 0 30px 60px rgba(26, 20, 16, 0.15);
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.auth-card h1 {
+  margin: 0;
+  font-size: 1.8rem;
+  letter-spacing: -0.01em;
+}
+
+.auth-card p {
+  margin: 0;
+  color: var(--ink-faded);
+}
+
+.auth-card label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  font-size: 0.9rem;
+  color: var(--ink-soft);
+}
+
+.auth-card input {
+  font: inherit;
+  padding: 0.6rem 0.7rem;
+  border-radius: 8px;
+  border: 1px solid rgba(var(--ink-rgb), 0.25);
+  background: rgba(var(--lift-rgb), 0.9);
+}
+
+.auth-card input:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 1px;
+}
+
+.auth-submit {
+  margin-top: 0.4rem;
+  background: var(--oxblood);
+  color: var(--on-oxblood);
+  border: none;
+  border-radius: 999px;
+  padding: 0.7rem 1rem;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.auth-submit:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.auth-error {
+  background: rgba(var(--oxblood-rgb), 0.1);
+  color: var(--oxblood-deep);
+  border-radius: 8px;
+  padding: 0.55rem 0.7rem;
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.auth-server-meta {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px dotted rgba(var(--ink-rgb), 0.2);
+  font-family: "Fraunces", serif;
+  font-style: italic;
+  font-size: 0.85rem;
+  color: var(--ink-faded);
+}
+
+.auth-server-meta code {
+  font-family: "JetBrains Mono", monospace;
+  font-style: normal;
+  font-size: 0.72rem;
+  color: var(--ink-soft);
+  letter-spacing: 0.02em;
+}
+
+.auth-linklike {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  font-style: italic;
+  color: var(--oxblood);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.auth-linklike:hover {
+  color: var(--oxblood-deep);
+}
+
+/* Server connection. The startup loader's three volumes settle on their shelf
+   once, so this screen reads as the loader coming to rest. Below them are the
+   two ways in: a server, or a library that needs none. */
+.connect-page {
+  width: min(400px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.connect-brand {
+  display: grid;
+  justify-items: center;
+  gap: 0.65rem;
+}
+
+.connect-mark {
+  position: relative;
+  display: flex;
+  align-items: end;
+  justify-content: center;
+  gap: 5px;
+  width: 86px;
+  height: 64px;
+  padding-bottom: 6px;
+}
+
+.connect-mark::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 3px;
+  left: 0;
+  height: 2px;
+  border-radius: 50%;
+  background: var(--oxblood-deep);
+  box-shadow: 0 5px 12px rgba(79, 33, 23, 0.25);
+  animation: connect-shelf 0.6s cubic-bezier(0.22, 0.8, 0.25, 1) both;
+}
+
+.connect-mark i {
+  position: relative;
+  width: 18px;
+  height: 44px;
+  border: 1px solid rgba(255, 245, 218, 0.22);
+  border-radius: 2px 4px 4px 2px;
+  background: linear-gradient(90deg, #541c14, #8b2e1f 22%, #a8412c 78%, #682016);
+  box-shadow: inset 3px 0 rgba(28, 12, 8, 0.22), 0 8px 14px -9px rgba(26, 20, 16, 0.65);
+  transform-origin: 50% 100%;
+  animation: connect-book-settle 0.75s cubic-bezier(0.22, 0.8, 0.25, 1) 0.1s both;
+}
+
+.connect-mark i::before,
+.connect-mark i::after {
+  content: "";
+  position: absolute;
+  right: 3px;
+  left: 5px;
+  height: 1px;
+  background: rgba(230, 192, 116, 0.72);
+}
+
+.connect-mark i::before { top: 7px; }
+.connect-mark i::after { bottom: 7px; }
+
+.connect-mark i:nth-child(2) {
+  width: 21px;
+  height: 58px;
+  background: linear-gradient(90deg, #231710, #49301e 24%, #6c4a2b 78%, #2c1b12);
+  animation-delay: 0.18s;
+}
+
+.connect-mark i:nth-child(3) {
+  height: 50px;
+  animation-delay: 0.26s;
+}
+
+@keyframes connect-shelf {
+  from { transform: scaleX(0); }
+}
+
+@keyframes connect-book-settle {
+  from { opacity: 0; transform: translateY(22px) rotate(-5deg); }
+}
+
+.connect-wordmark {
+  font-family: "Fraunces", serif;
+  font-size: 1.35rem;
+  font-weight: 400;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.connect-page h1 {
+  margin: 0.35rem 0 0.5rem;
+  text-align: center;
+  font-size: 2.3rem;
+  font-weight: 380;
+  line-height: 1.05;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+
+.connect-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1.4rem 1.35rem 1.35rem;
+  border: 1px solid rgba(var(--ink-rgb), 0.13);
+  border-radius: 18px;
+  background: rgba(var(--sheet-rgb), 0.94);
+  box-shadow: 0 26px 50px -30px rgba(26, 20, 16, 0.4);
+}
+
+.connect-form label {
+  display: grid;
+  gap: 0.5rem;
+  font-size: 0.92rem;
+  font-weight: 560;
+  color: var(--ink-soft);
+}
+
+.connect-form input {
+  min-height: 48px;
+  padding: 0.7rem 0.85rem;
+  border: 1px solid rgba(var(--ink-rgb), 0.22);
+  border-radius: 11px;
+  background: rgba(var(--lift-rgb), 0.9);
+  font: 0.92rem/1.3 "JetBrains Mono", ui-monospace, monospace;
+  letter-spacing: -0.01em;
+}
+
+.connect-form input::placeholder {
+  color: rgba(var(--ink-rgb), 0.62);
+}
+
+.connect-form input:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 1px;
+}
+
+.connect-hint {
+  margin: -0.15rem 0 0;
+  font-size: 0.8rem;
+  font-style: italic;
+  line-height: 1.45;
+  color: var(--ink-faded);
+}
+
+.connect-hint code {
+  font: normal 0.74rem "JetBrains Mono", monospace;
+  color: var(--ink-soft);
+}
+
+.connect-notice {
+  margin: 0 0 1rem;
+  padding: 0.6rem 0.75rem;
+  border-left: 2px solid var(--gold);
+  font-size: 0.86rem;
+  line-height: 1.45;
+  color: var(--ink-soft);
+}
+
+.connect-form .auth-error,
+.connect-form .auth-submit {
+  margin: 0;
+}
+
+.connect-form .auth-submit {
+  min-height: 48px;
+}
+
+.connect-or {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  color: var(--ink-faded);
+  font: italic 0.95rem "Instrument Serif", serif;
+}
+
+.connect-or::before,
+.connect-or::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: rgba(var(--ink-rgb), 0.15);
+}
+
+.connect-offline {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.9rem;
+  width: 100%;
+  padding: 1rem 1rem 1rem 1.05rem;
+  border: 1px solid rgba(var(--ink-rgb), 0.2);
+  border-radius: 18px;
+  background: rgba(var(--lift-rgb), 0.4);
+  color: var(--ink);
+  text-align: left;
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.connect-offline:hover:not(:disabled) {
+  border-color: rgba(var(--ink-rgb), 0.38);
+  background: rgba(var(--lift-rgb), 0.8);
+}
+
+.connect-offline:focus-visible,
+.connect-more :is(button, a):focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+.connect-offline:disabled {
+  opacity: 0.6;
+}
+
+.connect-offline-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: rgba(var(--ink-rgb), 0.07);
+  color: var(--oxblood);
+}
+
+.connect-offline strong {
+  display: block;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.connect-offline small {
+  display: block;
+  margin-top: 0.2rem;
+  font-size: 0.82rem;
+  line-height: 1.4;
+  color: var(--ink-faded);
+}
+
+.connect-offline > svg {
+  color: var(--ink-faded);
+}
+
+.connect-more {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0 1.4rem;
+  margin-top: 0.35rem;
+}
+
+.connect-more :is(button, a) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  font-size: 0.88rem;
+  font-style: italic;
+  color: var(--ink-soft);
+  text-decoration: underline;
+  text-decoration-color: rgba(var(--ink-rgb), 0.28);
+  text-underline-offset: 3px;
+}
+
+.connect-more :is(button, a):hover {
+  color: var(--oxblood);
+  text-decoration-color: currentColor;
+}
+
+@media (max-width: 620px) {
+  .connect-page h1 {
+    font-size: 2rem;
+  }
+
+  .connect-form {
+    padding: 1.2rem 1.1rem 1.15rem;
+  }
+
+  .connect-more :is(button, a) {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .connect-mark::after,
+  .connect-mark i {
+    animation: none;
+  }
+}
+
+.privacy-policy-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  color: var(--ink);
+  text-underline-offset: 3px;
+}
+
+.user-menu-wrap {
+  position: relative;
+}
+
+/* In the library drawer the account button is not the rightmost control and
+   the drawer can be narrower than the menu, so the menu hangs from the whole
+   header instead of the button and never runs past the drawer's left edge. */
+@media (max-width: 960px) {
+  html:not(.native-app) .library-pane > .pane-title {
+    position: relative;
+  }
+
+  html:not(.native-app) .library-pane > .pane-title .user-menu-wrap {
+    position: static;
+  }
+
+  html:not(.native-app) .library-pane > .pane-title .user-menu {
+    top: calc(100% - 10px);
+    width: min(316px, 100%);
+  }
+}
+
+/* A chosen picture fills whichever badge holds it and takes that badge's
+   shape; an initial sits on the badge's own colour instead. */
+.avatar-art {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+}
+
+.user-avatar {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--oxblood);
+  color: var(--on-oxblood);
+  font: 1.05rem/1 "Instrument Serif", serif;
+}
+
+/* The round buttons beside this one spin their icon on hover. A face should
+   stay upright, so this one answers with its ring instead. */
+.icon-button.account-button {
+  transition: border-color 0.3s ease, box-shadow 0.3s ease;
+}
+
+.icon-button.account-button:hover {
+  transform: none;
+}
+
+.icon-button.account-button[aria-expanded="true"] {
+  border-color: var(--gold-soft);
+  box-shadow: 0 0 0 3px rgba(var(--spine-gold-rgb), 0.2);
+}
+
+.user-menu {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  z-index: 30;
+  width: min(316px, calc(100vw - 32px));
+  /* Opaque: over the dark pane, even a little translucency lets the shelf's
+     pale lettering ghost through the sheet. */
+  background: rgb(var(--sheet-rgb));
+  border: 1px solid rgba(var(--ink-rgb), 0.18);
+  border-radius: 14px;
+  box-shadow: 0 22px 44px -14px rgba(10, 6, 4, 0.55);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: user-menu-in 0.14s ease-out both;
+}
+
+@keyframes user-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .user-menu {
+    animation: none;
+  }
+}
+
+.user-menu-account {
+  margin-bottom: 4px;
+  border-radius: 10px;
+  background: rgba(var(--ink-rgb), 0.05);
+}
+
+.user-menu-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+}
+
+.user-menu .user-menu-portrait {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--oxblood);
+  color: var(--on-oxblood);
+  font: 1.7rem/1 "Instrument Serif", serif;
+}
+
+.user-menu button.user-menu-portrait {
+  cursor: pointer;
+}
+
+.user-menu-portrait:focus-visible,
+.avatar-tile:focus-visible,
+.avatar-picker-reset:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+}
+
+.user-menu-portrait-edit {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: rgb(var(--sheet-rgb));
+  color: var(--ink-soft);
+  box-shadow: 0 0 0 1px rgba(var(--ink-rgb), 0.2);
+}
+
+.user-menu-id {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.user-menu-id strong {
+  overflow: hidden;
+  color: var(--ink);
+  font: 500 1.15rem/1.2 "Fraunces", serif;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.user-menu-id span {
+  color: var(--ink-faded);
+  font: italic 0.85rem/1.3 "Fraunces", serif;
+}
+
+.avatar-picker {
+  display: grid;
+  gap: 12px;
+  padding: 4px 12px 14px;
+}
+
+.avatar-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 10px;
+}
+
+.user-menu .avatar-tile {
+  display: block;
+  aspect-ratio: 1;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+
+.avatar-tile:hover {
+  transform: scale(1.08);
+}
+
+.avatar-tile[aria-checked="true"] {
+  box-shadow: 0 0 0 2px rgb(var(--sheet-rgb)), 0 0 0 4px var(--ink);
+}
+
+.user-menu .avatar-picker-reset {
+  justify-self: start;
+  margin: -4px 0 -6px;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: var(--ink-faded);
+  font: italic 0.85rem/1.3 "Fraunces", serif;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.avatar-picker-reset:hover {
+  color: var(--ink);
+}
+
+.avatar-picker-error {
+  margin: 0;
+  color: var(--oxblood);
+  font-size: 0.82rem;
+  line-height: 1.35;
+}
+
+.user-menu :is(button, a)[role="menuitem"] {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: transparent;
+  border: none;
+  padding: 9px 12px;
+  border-radius: 8px;
+  font: inherit;
+  cursor: pointer;
+  color: var(--ink);
+  text-align: left;
+  text-decoration: none;
+}
+
+.user-menu :is(button, a)[role="menuitem"] svg {
+  flex: none;
+  color: var(--ink-faded);
+}
+
+.user-menu :is(button, a)[role="menuitem"]:hover,
+.user-menu :is(button, a)[role="menuitem"]:focus-visible {
+  background: rgba(184, 137, 58, 0.18);
+}
+
+/* Leaving is set apart from the places the menu can take you. */
+.user-menu button.user-menu-leave {
+  position: relative;
+  margin-top: 9px;
+}
+
+.user-menu-leave::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  right: 0;
+  left: 0;
+  border-top: 1px solid rgba(var(--ink-rgb), 0.1);
+}
+
+.user-menu .behavior-settings {
+  width: auto;
+  margin-top: 4px;
+  padding: 4px 12px;
+  border-top: 1px solid rgba(var(--ink-rgb), 0.1);
+}
+
+.behavior-settings {
+  width: 100%;
+}
+
+.behavior-settings > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 44px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.behavior-settings > summary::-webkit-details-marker { display: none; }
+.behavior-settings > summary > span { display: grid; gap: 4px; }
+.behavior-settings > summary strong { color: var(--ink); font: 500 1.1rem/1.2 "Fraunces", serif; }
+.behavior-settings > summary small { color: var(--ink-faded); font: italic 0.85rem/1.35 "Fraunces", serif; }
+.behavior-settings > summary > svg { flex: none; color: var(--ink-faded); }
+.behavior-settings[open] > summary > svg { transform: rotate(180deg); }
+.behavior-settings > summary:focus-visible { outline: 2px solid var(--oxblood); outline-offset: 4px; border-radius: 6px; }
+
+.behavior-settings-body {
+  display: grid;
+  gap: 18px;
+  padding-top: 18px;
+  margin-top: 14px;
+  border-top: 1px solid rgba(var(--ink-rgb), 0.1);
+}
+
+.behavior-settings-body > .settings-toggle-row + .settings-toggle-row {
+  padding-top: 18px;
+  border-top: 1px solid rgba(var(--ink-rgb), 0.1);
+}
+
+.user-menu-follow-aggressiveness {
+  display: grid;
+  gap: 2px;
+  padding: 0.45rem 0.6rem 0.55rem;
+  border-top: 1px solid rgba(var(--ink-rgb), 0.1);
+}
+
+.user-menu-follow-aggressiveness > div,
+.user-menu-follow-aggressiveness > small {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.user-menu-follow-aggressiveness label {
+  font-family: "Fraunces", serif;
+  font-size: 0.82rem;
+  color: var(--ink-soft);
+}
+
+.user-menu-follow-aggressiveness output,
+.user-menu-follow-aggressiveness > small {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.55rem;
+  letter-spacing: 0.03em;
+  color: var(--ink-faded);
+}
+
+.user-menu-follow-aggressiveness input[type="range"] {
+  height: 18px;
+}
+
+.modal-scrim {
+  position: fixed;
+  inset: 0;
+  background: rgba(14, 10, 7, 0.5);
+  display: grid;
+  place-items: center;
+  z-index: 50;
+  padding: 1rem;
+}
+
+.modal-card {
+  background: rgba(var(--sheet-rgb), 0.98);
+  border: 1px solid rgba(var(--ink-rgb), 0.18);
+  border-radius: 14px;
+  padding: 1.5rem 1.5rem 1.75rem;
+  width: min(540px, 100%);
+  max-height: 85vh;
+  max-height: 85dvh;
+  overflow-y: auto;
+  overflow-x: hidden;
+  box-shadow: 0 30px 60px rgba(26, 20, 16, 0.25);
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.unplayed-confirm-scrim {
+  z-index: 140;
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
+
+.unplayed-confirm-card {
+  width: min(440px, 100%);
+}
+
+
+.unplayed-confirm-copy {
+  margin: 0;
+  color: var(--ink-soft);
+  line-height: 1.55;
+}
+
+.unplayed-confirm-copy strong {
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.unplayed-confirm-summary {
+  /* The card scrolls in a short window; the summary keeps every row. */
+  flex-shrink: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0;
+  overflow: hidden;
+  border: 1px solid rgba(var(--oxblood-rgb), 0.14);
+  border-radius: 10px;
+  background: rgba(var(--oxblood-rgb), 0.035);
+}
+
+.unplayed-confirm-summary span,
+.unplayed-confirm-summary strong {
+  min-width: 0;
+  padding: 0.65rem 0.75rem;
+  border-bottom: 1px solid rgba(var(--oxblood-rgb), 0.1);
+  font: 0.68rem "JetBrains Mono", monospace;
+}
+
+.unplayed-confirm-summary span {
+  color: var(--ink-soft);
+}
+
+.unplayed-confirm-summary strong {
+  color: var(--oxblood-deep);
+  text-align: right;
+}
+
+.unplayed-confirm-summary > :nth-last-child(-n + 2) {
+  border-bottom: 0;
+}
+
+.unplayed-confirm-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.65rem;
+}
+
+.unplayed-confirm-actions button {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  border-radius: 999px;
+  font: 600 0.68rem "JetBrains Mono", monospace;
+  cursor: pointer;
+}
+
+.unplayed-confirm-cancel {
+  color: var(--ink);
+  border: 1px solid rgba(var(--ink-rgb), 0.18);
+  background: rgba(var(--lift-soft-rgb), 0.72);
+}
+
+.unplayed-confirm-submit {
+  color: var(--on-oxblood);
+  border: 1px solid var(--oxblood);
+  background: var(--oxblood);
+}
+
+.unplayed-confirm-actions button:hover:not(:disabled),
+.unplayed-confirm-actions button:focus-visible {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 18px rgba(82, 28, 20, 0.15);
+}
+
+.unplayed-confirm-actions button:active:not(:disabled) {
+  transform: translateY(0);
+  box-shadow: none;
+}
+
+.unplayed-confirm-actions button:disabled {
+  opacity: 0.58;
+  cursor: wait;
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.modal-card h2,
+.modal-card h3 {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.metadata-editor-card {
+  width: min(720px, 100%);
+}
+
+.metadata-edit-fields {
+  flex-shrink: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  min-height: 0;
+}
+
+.metadata-cover-field {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: flex-start;
+  gap: 1rem;
+}
+
+.metadata-cover-preview {
+  flex: 0 0 90px;
+}
+
+.metadata-cover-preview > :is(img, span) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 90px;
+  height: 90px;
+  border-radius: 8px;
+  object-fit: cover;
+  background: rgba(var(--ink-rgb), 0.08);
+}
+
+.metadata-cover-controls {
+  min-width: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.metadata-cover-controls p {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--ink-faded);
+  overflow-wrap: anywhere;
+}
+
+.metadata-cover-controls button {
+  justify-self: start;
+  border: 1px solid rgba(var(--ink-rgb), 0.2);
+  border-radius: 8px;
+  padding: 0.4rem 0.6rem;
+  background: rgba(var(--lift-rgb), 0.9);
+}
+
+.metadata-edit-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.85rem 1rem;
+}
+
+.metadata-edit-form label,
+.metadata-edit-form .metadata-labeled-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-faded);
+}
+
+.metadata-suggestion-field {
+  position: relative;
+  min-width: 0;
+}
+
+.metadata-suggestions {
+  position: absolute;
+  top: calc(100% + 3px);
+  left: 0;
+  right: 0;
+  z-index: 3;
+  max-height: 13rem;
+  overflow-y: auto;
+  padding: 0.3rem;
+  border: 1px solid rgba(var(--ink-rgb), 0.2);
+  border-radius: 10px;
+  background: rgb(var(--sheet-rgb));
+  box-shadow: 0 10px 24px rgba(26, 20, 16, 0.18);
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.metadata-suggestions.above {
+  top: auto;
+  bottom: calc(100% + 3px);
+}
+
+.metadata-suggestions button {
+  display: block;
+  width: 100%;
+  padding: 0.6rem 0.7rem;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  font: 0.92rem "Fraunces", serif;
+  text-align: left;
+}
+
+.metadata-suggestions button:hover,
+.metadata-suggestions button:focus-visible,
+.metadata-suggestions button.active {
+  background: rgba(var(--ink-rgb), 0.08);
+}
+
+.metadata-edit-form label.wide {
+  grid-column: 1 / -1;
+}
+
+.metadata-tags-field {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  min-width: 0;
+}
+
+.metadata-tags-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-faded);
+}
+
+.metadata-tags-heading button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.34rem 0.58rem;
+  border: 1px solid rgba(var(--ink-rgb), 0.18);
+  border-radius: 999px;
+  background: rgba(var(--lift-rgb), 0.78);
+  color: var(--ink);
+  font: 0.68rem "JetBrains Mono", monospace;
+  letter-spacing: 0.04em;
+  text-transform: none;
+}
+
+.metadata-tags-field > p {
+  margin: 0;
+  color: var(--ink-faded);
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+
+.metadata-tag-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(145px, 0.45fr) auto;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.metadata-edit-form .metadata-tag-remove {
+  display: inline-grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 1px solid rgba(var(--ink-rgb), 0.18);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-faded);
+}
+
+.metadata-tags-heading button:hover,
+.metadata-tags-heading button:focus-visible,
+.metadata-tag-remove:hover,
+.metadata-tag-remove:focus-visible {
+  border-color: rgba(var(--oxblood-rgb), 0.42);
+  color: var(--oxblood);
+}
+
+.metadata-edit-form input,
+.metadata-edit-form textarea {
+  width: 100%;
+  border: 1px solid rgba(var(--ink-rgb), 0.2);
+  border-radius: 8px;
+  background: rgba(var(--lift-rgb), 0.92);
+  padding: 0.58rem 0.68rem;
+  /* >=16px so iOS doesn't zoom the page when the field is focused. */
+  font: 1rem "Fraunces", serif;
+  color: var(--ink);
+}
+
+.metadata-edit-form textarea {
+  resize: vertical;
+  line-height: 1.45;
+}
+
+.metadata-edit-form .metadata-cover-controls input[type="file"] {
+  min-height: 48px;
+  padding: 7px 8px;
+  line-height: 24px;
+}
+
+.metadata-cover-controls input[type="file"]::file-selector-button {
+  margin: 0 8px 0 0;
+  border: 1px solid rgba(var(--ink-rgb), 0.2);
+  border-radius: 6px;
+  padding: 3px 8px;
+  background: rgba(var(--lift-rgb), 0.9);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.metadata-edit-error {
+  margin: 0;
+  color: var(--oxblood);
+  font-size: 0.9rem;
+}
+
+.metadata-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.6rem;
+}
+
+.metadata-edit-actions button {
+  padding: 0.55rem 0.9rem;
+  border-radius: 999px;
+  border: 1px solid rgba(var(--ink-rgb), 0.2);
+  background: rgba(var(--lift-rgb), 0.9);
+}
+
+.metadata-edit-actions button[type="submit"] {
+  background: var(--oxblood);
+  color: var(--on-oxblood);
+  border-color: transparent;
+}
+
+.metadata-edit-actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+
+.upload-audiobook-card {
+  width: min(560px, calc(100vw - 32px));
+}
+
+.upload-audiobook-card .metadata-edit-actions button[type="submit"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.upload-audiobook-hint {
+  margin: 0;
+  color: var(--ink-faded);
+  font-family: "Fraunces", serif;
+  line-height: 1.5;
+}
+
+.upload-audiobook-field {
+  display: grid;
+  gap: 7px;
+  color: var(--ink-soft);
+  font-family: "Fraunces", serif;
+}
+
+.upload-audiobook-field input {
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid rgba(var(--ink-rgb), 0.18);
+  border-radius: 8px;
+  background: rgba(var(--field-rgb), 0.58);
+  color: var(--ink);
+  font: 1rem "Fraunces", serif;
+}
+
+.upload-file-picker {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 24px 18px;
+  border: 1px dashed rgba(var(--oxblood-shadow-rgb), 0.38);
+  border-radius: 10px;
+  background: rgba(var(--oxblood-shadow-rgb), 0.035);
+  color: var(--oxblood);
+  text-align: center;
+  cursor: pointer;
+}
+
+button.upload-file-picker {
+  width: 100%;
+  font: inherit;
+}
+
+.upload-file-picker span {
+  color: var(--ink-faded);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.62rem;
+  line-height: 1.45;
+}
+
+.upload-file-picker input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
+.upload-file-list {
+  max-height: 120px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0 0 0 20px;
+  color: var(--ink-soft);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+}
+
+.audible-row.is-local {
+  opacity: 0.78;
+}
+
+.audible-row .local-marker {
+  background: rgba(184, 137, 58, 0.18);
+  color: var(--ink-soft);
+  border-color: rgba(184, 137, 58, 0.5);
+}
+
+.audible-row .local-marker:hover,
+.audible-row .local-marker:focus-visible {
+  background: rgba(184, 137, 58, 0.32);
+}
+
+.profile-shell {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  overflow-y: auto;
+  overflow-x: hidden;
+  background:
+    radial-gradient(ellipse at top, rgba(20, 14, 9, 0.55), rgba(10, 7, 5, 0.85));
+  padding: clamp(20px, 4vw, 56px) clamp(16px, 4vw, 64px);
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  animation: profile-fade-in 0.2s ease both;
+}
+
+@keyframes profile-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.profile-page {
+  width: 100%;
+  max-width: 1080px;
+  background: var(--paper);
+  background-image:
+    radial-gradient(ellipse at 10% 0%, var(--wash-glow), transparent 55%),
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.1 0 0 0 0 0.08 0 0 0 0 0.06 0 0 0 0.3 0'/></filter><rect width='100%' height='100%' filter='url(%23n)' opacity='0.5'/></svg>");
+  border-radius: 2px;
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.4) inset,
+    0 30px 60px -20px rgba(0, 0, 0, 0.55),
+    0 2px 0 rgba(184, 137, 58, 0.25);
+  padding: clamp(28px, 4vw, 48px) clamp(28px, 5vw, 64px) clamp(48px, 6vw, 72px);
+  display: flex;
+  flex-direction: column;
+  gap: 44px;
+}
+
+.profile-back {
+  align-self: flex-start;
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0;
+  font-family: "Fraunces", serif;
+  font-size: 0.95rem;
+  color: var(--ink-soft);
+  transition: color 0.15s ease;
+}
+
+.profile-back:hover {
+  color: var(--oxblood);
+}
+
+.profile-status {
+  font-family: "Fraunces", serif;
+  font-style: italic;
+  color: var(--ink-faded);
+  margin: 80px 0;
+  text-align: center;
+}
+
+.profile-status.error {
+  color: var(--oxblood-deep);
+}
+
+.profile-offline-status {
+  align-self: flex-start;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid rgba(var(--ink-rgb), 0.16);
+  border-radius: 999px;
+  background: rgba(var(--sheet-rgb), 0.48);
+  font-size: 0.78rem;
+}
+
+.profile-head {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.profile-mono {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  background: var(--oxblood);
+  color: var(--on-oxblood);
+  display: grid;
+  place-items: center;
+  font-family: "Fraunces", serif;
+  font-size: 2.2rem;
+  font-weight: 400;
+  line-height: 1;
+}
+
+.profile-id h1 {
+  margin: 0;
+  font-family: "Fraunces", serif;
+  font-weight: 400;
+  font-size: clamp(1.8rem, 3.2vw, 2.4rem);
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+.profile-id p {
+  margin: 4px 0 0;
+  font-family: "Fraunces", serif;
+  font-size: 0.95rem;
+  color: var(--ink-faded);
+}
+
+.profile-headline {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 3fr);
+  gap: clamp(28px, 4vw, 56px);
+  align-items: end;
+  padding-bottom: 28px;
+  border-bottom: 1px solid rgba(var(--ink-rgb), 0.16);
+}
+
+.headline-primary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: clamp(20px, 3vw, 36px);
+  border-right: 1px solid rgba(var(--ink-rgb), 0.12);
+}
+
+.headline-value {
+  font-family: "Fraunces", serif;
+  font-weight: 300;
+  font-size: clamp(3.4rem, 6vw, 4.8rem);
+  line-height: 0.95;
+  letter-spacing: -0.035em;
+  color: var(--ink);
+}
+
+.headline-unit {
+  font-size: 0.4em;
+  font-weight: 400;
+  color: var(--ink-faded);
+  margin-left: 4px;
+  letter-spacing: 0;
+}
+
+.headline-label {
+  font-family: "Fraunces", serif;
+  font-size: 0.92rem;
+  color: var(--ink-faded);
+}
+
+.headline-secondary {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0 clamp(16px, 2.4vw, 36px);
+  align-items: end;
+}
+
+.headline-secondary > div {
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 4px;
+  min-width: 0;
+}
+
+.headline-secondary dt {
+  font-family: "Fraunces", serif;
+  font-size: 0.85rem;
+  color: var(--ink-faded);
+}
+
+.headline-secondary dd {
+  margin: 0;
+  font-family: "Fraunces", serif;
+  font-weight: 400;
+  font-size: clamp(1.6rem, 2.2vw, 2.05rem);
+  line-height: 1;
+  color: var(--ink);
+}
+
+.headline-secondary .dd-unit {
+  font-size: 0.5em;
+  color: var(--ink-faded);
+  margin-left: 4px;
+}
+
+.profile-calendar header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.profile-calendar h2 {
+  margin: 0;
+  font-family: "Fraunces", serif;
+  font-weight: 400;
+  font-size: 1.2rem;
+  color: var(--ink);
+}
+
+.profile-calendar header span {
+  font-family: "Fraunces", serif;
+  font-size: 0.85rem;
+  color: var(--ink-faded);
+}
+
+.calendar-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px;
+  overflow-x: auto;
+}
+
+.calendar-weekdays {
+  display: grid;
+  grid-template-rows: repeat(7, 1fr);
+  font-family: "Fraunces", serif;
+  font-size: 0.7rem;
+  color: var(--ink-faded);
+  text-align: right;
+  gap: 3px;
+  padding-right: 4px;
+}
+
+.calendar-weekdays span {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.calendar-weeks {
+  display: flex;
+  gap: 3px;
+}
+
+.calendar-week {
+  display: grid;
+  grid-template-rows: repeat(7, 1fr);
+  gap: 3px;
+}
+
+.calendar-cell {
+  display: block;
+  width: 18px;
+  height: 18px;
+  border-radius: 2px;
+  background: rgba(var(--ink-rgb), 0.07);
+}
+
+.calendar-weekdays span {
+  height: 18px;
+}
+
+.calendar-cell.tier-1 { background: rgba(var(--oxblood-rgb), 0.28); }
+.calendar-cell.tier-2 { background: rgba(var(--oxblood-rgb), 0.5); }
+.calendar-cell.tier-3 { background: rgba(var(--oxblood-rgb), 0.75); }
+.calendar-cell.tier-4 { background: var(--oxblood-deep); }
+
+.profile-favorites {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px 40px;
+  padding: 4px 0;
+}
+
+.profile-favorites > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.profile-favorites span {
+  font-family: "Fraunces", serif;
+  font-size: 0.85rem;
+  color: var(--ink-faded);
+}
+
+.profile-favorites strong {
+  font-family: "Fraunces", serif;
+  font-weight: 400;
+  font-size: 1.25rem;
+  color: var(--ink);
+}
+
+.profile-recent header {
+  margin-bottom: 12px;
+}
+
+.profile-recent h2 {
+  margin: 0;
+  font-family: "Fraunces", serif;
+  font-weight: 400;
+  font-size: 1.2rem;
+  color: var(--ink);
+}
+
+.profile-recent ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.profile-recent li {
+  border-top: 1px solid rgba(var(--ink-rgb), 0.1);
+}
+
+.profile-recent li:last-child {
+  border-bottom: 1px solid rgba(var(--ink-rgb), 0.1);
+}
+
+.recent-row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 12px 0;
+  text-align: left;
+  background: transparent;
+  transition: padding 0.15s ease, background 0.15s ease;
+}
+
+.recent-row:hover {
+  padding-left: 6px;
+}
+
+.recent-cover {
+  width: 44px;
+  height: 44px;
+  object-fit: cover;
+  border-radius: 2px;
+  background: var(--paper-deep);
+}
+
+.recent-cover.placeholder {
+  display: grid;
+  place-items: center;
+  color: var(--ink-soft);
+}
+
+.recent-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.recent-text strong {
+  font-family: "Fraunces", serif;
+  font-weight: 500;
+  font-size: 1rem;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.recent-text span {
+  font-family: "Fraunces", serif;
+  font-size: 0.85rem;
+  color: var(--ink-faded);
+}
+
+.recent-time {
+  font-family: "Fraunces", serif;
+  font-size: 0.82rem;
+  color: var(--ink-faded);
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .profile-page {
+    padding: 28px 22px 56px;
+  }
+  .profile-headline {
+    grid-template-columns: 1fr;
+    gap: 24px;
+    padding-bottom: 24px;
+  }
+  .headline-primary {
+    padding-right: 0;
+    border-right: 0;
+    padding-bottom: 20px;
+    border-bottom: 1px solid rgba(var(--ink-rgb), 0.12);
+  }
+  .headline-secondary {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 18px 24px;
+  }
+}
+
+/* Phone overrides live last so desktop component defaults cannot override them. */
+@media (max-width: 620px) {
+  input:not([type="range"]),
+  select,
+  textarea {
+    /* iOS zooms the entire WKWebView when a focused control is below 16px. */
+    font-size: 16px !important;
+  }
+
+  .player-pane > *,
+  .book-heading,
+  .book-heading .meta,
+  .heading-top,
+  .heading-actions,
+  .book-heading h2 {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .book-heading {
+    width: 100%;
+  }
+
+  .book-heading h2 {
+    overflow-wrap: anywhere;
+  }
+
+  .auth-shell {
+    align-items: start;
+    padding: 18px 12px 32px;
+  }
+
+  .auth-card {
+    width: 100%;
+    padding: 1.65rem 1.25rem;
+    border-radius: 12px;
+    gap: 0.85rem;
+  }
+
+  .auth-card h1 {
+    font-size: 1.65rem;
+  }
+
+  .auth-card input,
+  .auth-submit {
+    min-height: 44px;
+  }
+
+  .modal-scrim {
+    align-items: end;
+    padding: 0;
+  }
+
+  .modal-card {
+    width: 100%;
+    max-height: 92dvh;
+    padding: 1.25rem 1rem max(1.5rem, env(safe-area-inset-bottom));
+    border-radius: 16px 16px 0 0;
+  }
+
+  .metadata-edit-form {
+    grid-template-columns: 1fr;
+  }
+
+  .metadata-tag-row {
+    grid-template-columns: minmax(0, 1fr) minmax(125px, 0.65fr) auto;
+  }
+
+  .metadata-edit-actions button,
+  .user-menu button {
+    min-height: 44px;
+  }
+
+  .profile-page {
+    padding-right: 16px;
+    padding-left: 16px;
+  }
+}
+
+@media (max-width: 420px) {
+  .pane-title {
+    gap: 10px;
+  }
+
+  .pane-actions {
+    gap: 4px;
+  }
+
+  .metadata-edit-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+}
+

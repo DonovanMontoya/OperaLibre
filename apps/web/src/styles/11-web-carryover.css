@@ -1,0 +1,1752 @@
+/* ===================== Web: carried over from the iPhone and Duo ===================== */
+
+/* Phones keep the original stacked navigation and floating player. */
+.book-page-masthead {
+  display: contents;
+}
+
+@media (min-width: 621px) {
+  /* Keep the navigation and folio together so the book starts near the top. */
+  html:not(.native-app) .web-shell.player-view-details > .player-pane {
+    padding-top: clamp(22px, 2.5vw, 36px);
+    gap: 24px;
+  }
+
+  .book-page-masthead {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 16px 24px;
+    padding-bottom: 18px;
+    border-bottom: 1px solid rgba(var(--ink-rgb), 0.15);
+  }
+
+  html:not(.native-app) .book-page-masthead .native-player-return {
+    flex: none;
+    margin: 0;
+  }
+
+  .book-page-masthead .folio {
+    flex: 1 1 380px;
+    padding: 0;
+    border: 0;
+  }
+
+  /* Give the running footer its own grid row. The details scroll above it,
+     with room after the last section, instead of disappearing behind it. */
+  html:not(.native-app) .web-shell.player-view-details:has(> .mini-player) {
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+
+  /* Only beside the reading room: over the whole-window Shelf the footer
+     runs under the collection, which keeps its single row. */
+  html:not(.native-app) .web-shell.player-view-details:not(.shelf-expanded):has(> .mini-player) > .library-pane {
+    grid-row: 1 / -1;
+  }
+
+  html:not(.native-app) .web-shell.player-view-details:has(> .mini-player) > .player-pane {
+    grid-column: -2 / -1;
+    grid-row: 1;
+    padding-bottom: 28px;
+  }
+
+  html:not(.native-app) .web-shell.player-view-details:not(.reader-open) > .mini-player {
+    position: relative;
+    inset: auto;
+    grid-column: -2 / -1;
+    grid-row: 2;
+    margin: 16px clamp(14px, 2vw, 28px) clamp(12px, 2vw, 24px);
+  }
+}
+
+/* The title page's single emphatic action, under the title as on the iPhone.
+   It replaces the round play button further down the page. */
+html:not(.native-app) .book-heading .book-quick-start {
+  margin: 12px 0 6px;
+}
+html:not(.native-app) .book-quick-play {
+  cursor: pointer;
+  transition: transform 160ms ease, box-shadow 160ms ease, filter 160ms ease;
+}
+html:not(.native-app) .book-quick-play:hover {
+  filter: brightness(1.06);
+  box-shadow: 0 20px 34px -18px rgba(var(--oxblood-shadow-rgb), 0.95);
+  transform: translateY(-1px);
+}
+html:not(.native-app) .book-quick-play:focus-visible,
+html:not(.native-app) .book-quick-return:focus-visible {
+  outline: 2px solid var(--oxblood);
+  outline-offset: 3px;
+}
+html:not(.native-app) .book-quick-return {
+  justify-content: flex-start;
+  cursor: pointer;
+}
+
+/* The title page's fixed facts: the same four cells for every book, so a
+   missing series or publisher leaves a dash rather than moving its
+   neighbours. */
+/* The row's own width picks four cells or two by two: beside the library
+   column the title page can be phone-narrow in a wide window. */
+html:not(.native-app) .book-colophon-frame {
+  min-width: 0;
+  container: book-colophon / inline-size;
+}
+
+html:not(.native-app) .book-colophon {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.9fr) minmax(0, 1.3fr) minmax(0, 0.8fr);
+  max-width: 760px;
+  margin: 26px 0 0;
+  border-top: 1px solid rgba(var(--ink-rgb), 0.18);
+  border-bottom: 1px solid rgba(var(--ink-rgb), 0.18);
+}
+
+html:not(.native-app) .book-colophon > div {
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  padding: 11px 16px 12px;
+}
+
+html:not(.native-app) .book-colophon > div:first-child {
+  padding-left: 0;
+}
+
+html:not(.native-app) .book-colophon > div + div {
+  border-left: 1px solid rgba(var(--ink-rgb), 0.12);
+}
+
+html:not(.native-app) .book-colophon dt {
+  color: var(--ink-soft);
+  font: 0.6rem "JetBrains Mono", monospace;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+}
+
+html:not(.native-app) .book-colophon dd {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--ink-soft);
+  font: 400 1.15rem/1.2 "Instrument Serif", serif;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+html:not(.native-app) .book-colophon > div:last-child dd {
+  color: var(--oxblood);
+  font-style: italic;
+}
+
+/* One line whatever the count: extra subjects scroll sideways under a fade
+   rather than wrapping into a second row that moves the page. */
+html:not(.native-app) .book-subjects {
+  flex-wrap: nowrap;
+  max-width: 760px;
+  /* A chip's height, so a book with no subjects keeps the same line. */
+  min-height: 30px;
+  margin-top: 14px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent);
+}
+
+html:not(.native-app) .book-subjects::-webkit-scrollbar {
+  display: none;
+}
+
+html:not(.native-app) .book-subjects span {
+  flex: none;
+  white-space: nowrap;
+}
+
+@container book-colophon (max-width: 480px) {
+  html:not(.native-app) .book-colophon {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  html:not(.native-app) .book-colophon > div {
+    padding-inline: 0 12px;
+  }
+
+  html:not(.native-app) .book-colophon > div:nth-child(2n) {
+    padding-left: 12px;
+  }
+
+  html:not(.native-app) .book-colophon > div:nth-child(3) {
+    border-left: 0;
+  }
+
+  html:not(.native-app) .book-colophon > div:nth-child(n + 3) {
+    border-top: 1px solid rgba(var(--ink-rgb), 0.12);
+  }
+}
+
+/* Beside the library column the title page can be far narrower than the
+   window. When the labelled actions cannot all fit on their one line, they
+   keep their icons and drop the words (each has its own name and tooltip)
+   instead of scrolling the last ones out of sight. */
+html:not(.native-app) .book-heading {
+  container: book-heading / inline-size;
+}
+
+@container book-heading (max-width: 820px) {
+  html:not(.native-app) .book-heading .heading-actions:not(.is-compact) .download-btn > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  html:not(.native-app) .book-heading .heading-actions:not(.is-compact) .download-btn {
+    padding-inline: 10px;
+  }
+}
+
+/* Wider than a phone the heading sits on a fixed grid: the eyebrow and
+   actions span the page, and the cover is pinned beside the title
+   rather than sinking to the bottom of however many lines the title and
+   credits take. */
+@media (min-width: 621px) {
+  /* Keep every action labelled on one line. A narrow desktop column scrolls the
+     action strip sideways without hiding labels or creating a second row. */
+  html:not(.native-app) .book-heading .heading-actions {
+    display: flex;
+    flex-wrap: nowrap;
+    justify-content: safe flex-end;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+
+  html:not(.native-app) .book-heading .heading-actions .download-btn {
+    flex: none;
+    white-space: nowrap;
+  }
+
+  html:not(.native-app) .book-heading {
+    grid-template-columns: clamp(150px, 15vw, 220px) minmax(0, 1fr);
+    grid-template-rows: auto auto auto auto auto auto 1fr;
+    column-gap: clamp(24px, 3.2vw, 48px);
+    row-gap: 0;
+    align-items: start;
+  }
+
+  html:not(.native-app) .book-heading .meta {
+    display: contents;
+  }
+
+  /* Use both columns for the labelled action row. */
+  html:not(.native-app) .book-heading .meta > .heading-top {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    flex-wrap: nowrap;
+    height: 34px;
+    margin-bottom: 20px;
+  }
+
+  html:not(.native-app) .book-heading .eyebrow {
+    flex: none;
+    white-space: nowrap;
+  }
+
+  html:not(.native-app) .book-heading .heading-actions .download-status {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  html:not(.native-app) .book-heading > .book-cover-column {
+    grid-column: 1;
+    grid-row: 2 / -1;
+    width: 100%;
+  }
+
+  html:not(.native-app) .book-heading .meta > * {
+    grid-column: 2;
+  }
+
+  /* Room for two lines at the largest size. Longer titles step down a size
+     (and the longest get a third line) instead of growing the box; the
+     title sits on the byline, like a title page. */
+  html:not(.native-app) .book-heading h2 {
+    --title-size: clamp(2.4rem, 4.4vw, 4.4rem);
+    grid-row: 2;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    height: calc(var(--title-size) * 2.12);
+    max-width: none;
+    margin: 0 0 14px;
+    overflow: hidden;
+    font-size: var(--title-size);
+    line-height: 1.02;
+  }
+
+  html:not(.native-app) .book-heading h2[data-length="medium"] {
+    font-size: calc(var(--title-size) * 0.78);
+  }
+
+  html:not(.native-app) .book-heading h2[data-length="long"] {
+    font-size: calc(var(--title-size) * 0.6);
+  }
+
+  html:not(.native-app) .book-heading h2 > span {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    padding-bottom: 0.06em;
+    text-wrap: balance;
+  }
+
+  html:not(.native-app) .book-heading h2[data-length="long"] > span {
+    -webkit-line-clamp: 3;
+  }
+
+  html:not(.native-app) .book-heading .book-credits {
+    grid-row: 3;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  html:not(.native-app) .book-heading .book-quick-start {
+    grid-row: 4;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 18px;
+    width: auto;
+    min-height: 58px;
+    margin: 22px 0 0;
+  }
+
+  html:not(.native-app) .book-heading .book-quick-play {
+    flex: 0 1 340px;
+    min-width: 0;
+  }
+
+  html:not(.native-app) .book-heading .book-quick-return {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  html:not(.native-app) .book-heading .book-colophon-frame {
+    grid-row: 5;
+  }
+
+  html:not(.native-app) .book-heading .book-subjects {
+    grid-row: 6;
+  }
+
+
+}
+
+/* A phone-sized browser gets the iPhone's promoted transport: a larger play
+   button and taller seek and utility targets under the cover. */
+@media (min-height: 660px) and (max-width: 719px) and (orientation: portrait) {
+  html:not(.native-app) .native-now-playing:not(.has-reader) {
+    & .native-now-transport {
+      gap: clamp(7px, 2.5vw, 12px);
+      padding-block: 4px;
+    }
+    & .native-now-play {
+      flex-basis: 96px;
+      width: 96px;
+      height: 96px;
+    }
+    & .native-now-play svg {
+      width: 42px;
+      height: 42px;
+    }
+    & .native-now-transport > button:not(.native-now-play) {
+      min-height: 64px;
+    }
+    & .native-now-transport .native-now-seek {
+      flex-basis: 56px;
+      width: 56px;
+      height: 64px;
+    }
+    & .native-now-transport .native-now-seek svg {
+      width: 28px;
+      height: 28px;
+    }
+    & .native-now-transport .native-now-chapter svg {
+      width: 32px;
+      height: 32px;
+    }
+    & .native-now-utility button {
+      min-height: 58px;
+    }
+    & .native-now-utility button svg {
+      width: 20px;
+      height: 20px;
+    }
+  }
+}
+
+/* A wide window holds the Ledger open like the unfolded Duo: the reader's
+   totals and habits on the left page, favorites, milestones and recent books
+   on the right. The left page stays put while the right one scrolls on. */
+@media (min-width: 1280px) and (min-height: 700px) {
+  html:not(.native-app) .profile-page.ledger-dashboard:has(> .ledger-upper) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+    column-gap: 0;
+    max-width: 1360px;
+  }
+  html:not(.native-app) .ledger-dashboard > :not(.ledger-upper):not(.ledger-lower) {
+    grid-column: 1 / -1;
+  }
+  html:not(.native-app) .ledger-dashboard > :is(.ledger-upper, .ledger-lower) {
+    display: flex;
+    flex-direction: column;
+    gap: 28px;
+    min-width: 0;
+  }
+  html:not(.native-app) .ledger-dashboard > .ledger-upper {
+    position: sticky;
+    top: 0;
+    padding-right: 44px;
+  }
+  html:not(.native-app) .ledger-dashboard > .ledger-lower {
+    min-height: 100%;
+    padding-left: 44px;
+    border-left: 1px solid var(--ledger-line);
+  }
+  html:not(.native-app) .ledger-upper .profile-headline {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+  }
+  html:not(.native-app) .ledger-upper .headline-secondary {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    padding-top: 18px;
+    border-top: 1px solid rgba(var(--on-spine-rgb), 0.12);
+  }
+}
+
+/* Administration on a wide window follows the unfolded Duo: the heading and
+   section list stay on a left page, the chosen section fills the right. */
+@media (min-width: 1200px) and (min-height: 640px) {
+  html:not(.native-app) .admin-overlay {
+    display: grid;
+    grid-template-columns: 272px minmax(0, 1fr);
+    column-gap: 48px;
+    align-items: start;
+    padding-inline: max(48px, calc((100vw - 1480px) / 2));
+  }
+  html:not(.native-app) .admin-overlay > .admin-navigation {
+    position: sticky;
+    top: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
+    padding-right: 32px;
+    border-right: 1px solid rgba(var(--ink-rgb), 0.12);
+  }
+  html:not(.native-app) .admin-overlay > .admin-content {
+    grid-column: 2;
+    width: auto;
+    margin: 0;
+    min-width: 0;
+  }
+  html:not(.native-app) .admin-overlay .admin-head {
+    width: auto;
+    margin: 0;
+  }
+  html:not(.native-app) .admin-overlay .admin-head h1 {
+    font-size: 2.7rem;
+  }
+  html:not(.native-app) .admin-overlay .admin-head {
+    gap: 12px;
+  }
+  html:not(.native-app) .admin-overlay .admin-nav {
+    flex-direction: column;
+    width: auto;
+    margin: 12px 0 0;
+  }
+  html:not(.native-app) .admin-overlay .admin-nav > button {
+    flex: none;
+    justify-content: flex-start;
+    padding: 0 14px;
+    text-align: left;
+  }
+  html:not(.native-app) .admin-overlay .admin-message {
+    width: auto;
+    margin: 0;
+  }
+}
+
+/* Moving between books, or back to Now Playing, turns the page instead of
+   swapping it: the right-hand page eases over while the cover travels to its
+   new place, as the Duo's surfaces do when it folds. */
+@media (prefers-reduced-motion: no-preference) {
+  html:not(.native-app) .web-shell > .player-pane {
+    view-transition-name: web-page;
+  }
+  html:not(.native-app) .web-shell > .player-pane .large-cover {
+    view-transition-name: web-cover;
+  }
+  html:not(.native-app)::view-transition-old(root),
+  html:not(.native-app)::view-transition-new(root) {
+    animation: none;
+  }
+  /* The old page is nearly gone before the new one starts to show, so the
+     two pages' text never sits on top of itself mid-turn. */
+  html:not(.native-app)::view-transition-old(web-page) {
+    animation: web-page-out 150ms ease-in both;
+  }
+  html:not(.native-app)::view-transition-new(web-page) {
+    animation: web-page-in 300ms cubic-bezier(0.2, 0.8, 0.2, 1) 110ms both;
+  }
+  html:not(.native-app)::view-transition-group(web-cover) {
+    animation-duration: 420ms;
+    animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  /* Two covers of different proportions would otherwise stretch through
+     the morph; each keeps its own shape inside the travelling frame. */
+  html:not(.native-app)::view-transition-old(web-cover),
+  html:not(.native-app)::view-transition-new(web-cover) {
+    height: 100%;
+    object-fit: cover;
+    animation-duration: 420ms;
+  }
+  /* Over the whole-window Shelf the page is a popup: it fades in with a
+     slight lift while the shelf dims, and fades back out while
+     closeShelfBook waits. Plain animations rather than a view transition,
+     which WebKit only runs for the first popup of a session. */
+  html:not(.native-app) body .web-shell.shelf-book-open > .player-pane {
+    animation: shelf-book-in 200ms ease-out both;
+  }
+  html:not(.native-app) body .web-shell.shelf-book-closing > .player-pane {
+    animation: shelf-book-out 160ms ease-in both;
+  }
+  html:not(.native-app) .web-shell.shelf-expanded > .player-pane > * {
+    animation: none;
+  }
+  html:not(.native-app) .shelf-book-scrim {
+    animation: scrim-fade 200ms ease-out both;
+  }
+  html:not(.native-app) .shelf-book-closing > .shelf-book-scrim {
+    animation: shelf-book-scrim-out 160ms ease-in both;
+  }
+  /* See withWebViewTransition: after the first turn the sections no longer
+     rise in on their own. */
+  html[data-web-page-turned]:not(.native-app) .web-shell > .player-pane > * {
+    animation: none;
+  }
+  /* Giving the Shelf the whole window, or the reading room its place back,
+     changes both panes at once (see withWebViewTransition). The shelf is
+     one surface: the wider of its two states is uncovered from, or covered
+     back to, the narrower one's edge on one curve. Nothing is resized on
+     the way — a group that changes size lays the page out again every
+     frame — so each group takes its final place at once and the motion is
+     a clip and a fade, which the compositor carries alone. The reading
+     room's page does not turn: it drops back behind the advancing shelf
+     and rises again when the shelf returns to its margin. The covers on
+     screen are carried from their list places to their grid places over
+     the top of it all. */
+  html[data-web-shelf-resize]:not(.native-app) .web-shell > .library-pane {
+    view-transition-name: web-shelf;
+  }
+  html[data-web-shelf-resize]:not(.native-app) .web-shell > .player-pane .large-cover {
+    view-transition-name: none;
+  }
+  html[data-web-shelf-resize]:not(.native-app)::view-transition-old(root) {
+    display: none;
+  }
+  html[data-web-shelf-resize]:not(.native-app)::view-transition-group(*) {
+    animation-duration: 320ms;
+    animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+  }
+  html[data-web-shelf-resize]:not(.native-app)::view-transition-group(web-page) {
+    z-index: 0;
+  }
+  html[data-web-shelf-resize]:not(.native-app)::view-transition-group(web-shelf) {
+    z-index: 1;
+    animation: none;
+  }
+  html[data-web-shelf-resize]:not(.native-app)::view-transition-image-pair(web-shelf) {
+    isolation: auto;
+  }
+  /* Each snapshot keeps the width it was captured at, anchored at the
+     window's edge, whatever the group's box becomes. */
+  html[data-web-shelf-resize]:not(.native-app)::view-transition-old(web-shelf),
+  html[data-web-shelf-resize]:not(.native-app)::view-transition-new(web-shelf) {
+    block-size: auto;
+    mix-blend-mode: normal;
+  }
+  html[data-web-shelf-resize]:not(.native-app)::view-transition-old(web-shelf) {
+    inline-size: var(--web-shelf-from);
+  }
+  html[data-web-shelf-resize]:not(.native-app)::view-transition-new(web-shelf) {
+    inline-size: var(--web-shelf-to);
+  }
+  html[data-web-shelf-resize="open"]:not(.native-app)::view-transition-old(web-shelf) {
+    animation: web-shelf-resize-out 140ms ease-in both;
+  }
+  html[data-web-shelf-resize="open"]:not(.native-app)::view-transition-new(web-shelf) {
+    animation: web-shelf-uncover 320ms cubic-bezier(0.32, 0.72, 0, 1) both;
+  }
+  html[data-web-shelf-resize="close"]:not(.native-app)::view-transition-old(web-shelf) {
+    animation: web-shelf-cover 320ms cubic-bezier(0.32, 0.72, 0, 1) both;
+  }
+  html[data-web-shelf-resize="close"]:not(.native-app)::view-transition-new(web-shelf) {
+    animation: web-shelf-resize-in 180ms ease-out 100ms both;
+  }
+  html[data-web-shelf-resize]:not(.native-app)::view-transition-old(web-page) {
+    animation: web-shelf-page-recede 260ms cubic-bezier(0.32, 0.72, 0, 1) both;
+  }
+  html[data-web-shelf-resize]:not(.native-app)::view-transition-new(web-page) {
+    animation: web-shelf-page-return 320ms cubic-bezier(0.32, 0.72, 0, 1) both;
+  }
+  html[data-web-shelf-resize]:not(.native-app) .book-list .cover-mark {
+    view-transition-class: shelf-cover;
+  }
+  html[data-web-shelf-resize]:not(.native-app)::view-transition-group(.shelf-cover) {
+    z-index: 2;
+  }
+  html[data-web-shelf-resize]:not(.native-app)::view-transition-old(.shelf-cover),
+  html[data-web-shelf-resize]:not(.native-app)::view-transition-new(.shelf-cover) {
+    block-size: 100%;
+    object-fit: cover;
+  }
+  /* While a book plays the mini player is the Shelf's footer, and it has
+     no place in the two-page layout: it rises from the window's foot as
+     the shelf opens and sinks away as the shelf closes. */
+  html[data-web-shelf-resize]:not(.native-app) .web-shell > .mini-player {
+    view-transition-name: web-mini-player;
+  }
+  html[data-web-shelf-resize]:not(.native-app)::view-transition-group(web-mini-player) {
+    z-index: 3;
+  }
+  html[data-web-shelf-resize]:not(.native-app)::view-transition-new(web-mini-player):only-child {
+    animation: web-mini-player-rise 320ms cubic-bezier(0.32, 0.72, 0, 1) both;
+  }
+  html[data-web-shelf-resize]:not(.native-app)::view-transition-old(web-mini-player):only-child {
+    animation: web-mini-player-sink 240ms cubic-bezier(0.32, 0.72, 0, 1) both;
+  }
+  /* A cover that leaves the screen goes with the wall it sat on, before
+     the retreating edge could leave it over the reading room. */
+  html[data-web-shelf-resize]:not(.native-app)::view-transition-old(.shelf-cover):only-child {
+    animation: web-shelf-resize-out 100ms ease-in both;
+  }
+  /* WebKit, which stalls over a view transition of this size, changes the
+     layout at once and lets the arriving pages settle in, with the mini
+     player rising or sinking as it does elsewhere. */
+  html[data-web-shelf-arrive]:not(.native-app) .web-shell > .library-pane,
+  html[data-web-shelf-arrive]:not(.native-app) .web-shell > .player-pane {
+    animation: web-shelf-arrive 280ms cubic-bezier(0.32, 0.72, 0, 1) both;
+  }
+  html[data-web-shelf-arrive="open"]:not(.native-app) .web-shell > .mini-player {
+    animation: web-mini-player-rise 320ms cubic-bezier(0.32, 0.72, 0, 1) both;
+  }
+}
+
+@keyframes web-shelf-resize-out {
+  to { opacity: 0; }
+}
+
+@keyframes web-shelf-resize-in {
+  from { opacity: 0; }
+}
+
+/* The wider shelf, which is the window's width, clipped to the narrower
+   one's and let out to its own; and the reverse. */
+@keyframes web-shelf-uncover {
+  from { clip-path: inset(0 calc(100vw - var(--web-shelf-from)) 0 0); }
+  to { clip-path: inset(0); }
+}
+
+@keyframes web-shelf-cover {
+  from { clip-path: inset(0); }
+  to { clip-path: inset(0 calc(100vw - var(--web-shelf-to)) 0 0); }
+}
+
+@keyframes web-mini-player-rise {
+  from { transform: translateY(100%); }
+}
+
+@keyframes web-mini-player-sink {
+  to { transform: translateY(100%); }
+}
+
+@keyframes web-shelf-arrive {
+  from { opacity: 0; transform: translateY(8px) scale(0.99); }
+}
+
+@keyframes web-shelf-page-recede {
+  to { opacity: 0; transform: scale(0.96); }
+}
+
+@keyframes web-shelf-page-return {
+  from { opacity: 0; transform: scale(0.96); }
+}
+
+@keyframes web-page-out {
+  to { opacity: 0; transform: translateX(-14px); }
+}
+
+@keyframes web-page-in {
+  from { opacity: 0; transform: translateX(18px); }
+}
+
+@keyframes shelf-book-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.99); }
+}
+
+@keyframes shelf-book-out {
+  to { opacity: 0; transform: translateY(4px); }
+}
+
+@keyframes shelf-book-scrim-out {
+  to { opacity: 0; }
+}
+
+/* Get Books follows the iPhone's tighter store header. The sidebar is a
+   phone's width even on desktop, so the same rhythm applies everywhere:
+   slimmer source tabs and search, and room between the Audible panel and the
+   account picker instead of the label pressing against it. */
+html:not(.native-app) .library-pane.purchase-browsing {
+  & .purchase-tabs button { min-height: 38px; padding-block: 4px; }
+  & .library-search { min-height: 40px; padding-block: 5px; box-sizing: border-box; }
+  & .purchase-console { margin-top: 8px; }
+  & .purchase-console > summary { min-height: 44px; padding-block: 6px; }
+  & .purchase-account-filter { margin: 14px 0 12px; }
+  & .purchase-account-filter select { min-height: 40px; padding: 7px 12px; font-size: 0.95rem; }
+}
+
+/* Phone book details: keep the cover with the bibliographic header, then
+   give listening and library actions the full page width. */
+@media (max-width: 620px) {
+  html.native-app .native-shell.tab-shelf.library-book-open > .player-pane {
+    padding-bottom: calc(var(--tabs-h) + var(--mini-player-height) + 24px);
+  }
+
+  html.native-app .native-shell.tab-shelf.library-book-open .book-heading {
+    grid-template-columns: minmax(100px, 35%) minmax(0, 1fr);
+    align-items: start;
+    gap: 8px 16px;
+  }
+
+  html.native-app .native-shell.tab-shelf.library-book-open .book-heading .meta {
+    display: contents;
+  }
+
+  html.native-app .native-shell.tab-shelf.library-book-open .book-heading .book-cover-column {
+    grid-column: 1;
+    grid-row: 1 / 5;
+    align-self: start;
+  }
+
+  html.native-app .native-shell.tab-shelf.library-book-open .book-heading .eyebrow {
+    grid-column: 2;
+    grid-row: 1;
+    font-size: 0.58rem;
+    letter-spacing: 0.14em;
+  }
+
+  html.native-app .native-shell.tab-shelf.library-book-open .book-heading h2 {
+    grid-column: 2;
+    grid-row: 2;
+    margin: 0;
+    font-size: clamp(1.4rem, 5.8vw, 1.85rem);
+    line-height: 1.08;
+  }
+
+  html.native-app .native-shell.tab-shelf.library-book-open .book-heading .book-credits {
+    grid-column: 2;
+    grid-row: 3;
+    margin: 0;
+    font-size: 0.92rem;
+    line-height: 1.3;
+    text-align: left;
+  }
+
+  html.native-app .native-shell.tab-shelf.library-book-open .book-heading .book-runtime {
+    grid-column: 2;
+    grid-row: 4;
+    margin: 0;
+  }
+
+  html.native-app .native-shell.tab-shelf.library-book-open .book-heading .book-quick-start {
+    grid-column: 1 / -1;
+    grid-row: 5;
+    width: 100%;
+    margin-top: 12px;
+  }
+
+  html.native-app .native-shell.tab-shelf.library-book-open .book-heading .heading-actions {
+    grid-column: 1 / -1;
+    grid-row: 6;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 8px;
+  }
+
+  html.native-app .native-shell.tab-shelf.library-book-open .heading-actions .download-btn {
+    min-height: 44px;
+    font-size: 0.62rem;
+    white-space: nowrap;
+  }
+
+}
+
+/* Compact phone title pages keep the cover and navigation from consuming
+   separate full-width rows before the book's useful information. */
+@media (max-width: 620px) {
+  /* Read Along / Extras is already available in the book's action buttons. */
+  .readalong-invite { display: none; }
+
+  html:not(.native-app) .player-pane:not(:has(> .native-now-playing)) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 16px 12px;
+  }
+
+  html:not(.native-app) .player-pane:not(:has(> .native-now-playing)) > * {
+    grid-column: 1 / -1;
+  }
+
+  html:not(.native-app) .player-pane:not(:has(> .native-now-playing)) > .library-open-btn {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  html:not(.native-app) .book-page-masthead:not(:has(.native-player-return)) .folio {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: center;
+    padding: 0;
+    border: 0;
+    font-size: 0.54rem;
+    letter-spacing: 0.1em;
+  }
+
+  html:not(.native-app) .book-page-masthead:has(.native-player-return) > * {
+    grid-column: 1 / -1;
+  }
+
+  html:not(.native-app) .book-heading {
+    grid-template-columns: minmax(96px, 34%) minmax(0, 1fr);
+    gap: 8px 14px;
+    margin-top: 0;
+  }
+
+  html:not(.native-app) .book-heading :is(.meta, .heading-top) { display: contents; }
+  html:not(.native-app) .book-heading > .book-cover-column {
+    grid-column: 1;
+    grid-row: 1 / 4;
+    width: 100%;
+    align-self: start;
+  }
+  html:not(.native-app) .book-heading .eyebrow {
+    grid-column: 2;
+    grid-row: 1;
+    font-size: 0.58rem;
+    letter-spacing: 0.13em;
+  }
+  html:not(.native-app) .book-heading h2 {
+    grid-column: 2;
+    grid-row: 2;
+    margin: 0;
+    font-size: clamp(1.5rem, 6vw, 1.9rem);
+    line-height: 1.08;
+  }
+  html:not(.native-app) .book-heading .book-credits {
+    grid-column: 2;
+    grid-row: 3;
+    margin: 0;
+    font-size: 0.9rem;
+    line-height: 1.3;
+  }
+  html:not(.native-app) .book-heading .book-quick-start {
+    grid-column: 1 / -1;
+    grid-row: 4;
+    width: 100%;
+    margin: 8px 0 0;
+  }
+  html:not(.native-app) .book-heading .heading-actions {
+    grid-column: 1 / -1;
+    grid-row: 5;
+    margin: 4px 0;
+  }
+  html:not(.native-app) .book-heading .heading-actions .download-btn {
+    white-space: nowrap;
+    font-size: 0.58rem;
+    letter-spacing: 0.08em;
+    padding-inline: 8px;
+  }
+  html:not(.native-app) .book-heading :is(.book-colophon-frame, .book-subjects) {
+    grid-column: 1 / -1;
+    margin: 4px 0;
+  }
+
+  html.native-app.platform-ios .native-shell.tab-shelf.library-book-open {
+    & .book-heading .book-runtime { border: 0; padding: 0; gap: 8px; }
+    & .book-runtime-label { font-size: 0.54rem; letter-spacing: 0.12em; }
+    & .book-runtime-value { font-size: 1.25rem; }
+    & .book-heading .book-quick-start { margin-top: 6px; }
+    & .heading-actions .download-status { grid-column: 1 / -1; }
+  }
+}
+
+/* Only reserve space for a playback dock when one is actually present. */
+@media (max-width: 620px) {
+  html.native-app.platform-ios .native-shell.tab-shelf.library-book-open:not(.has-mini-player) > .player-pane {
+    padding-bottom: calc(var(--tabs-h) + 24px);
+  }
+}
+
+/* Keep the tall-phone title page stable as playback and navigation change.
+   The dock changes scroll clearance, not the cover and title arrangement. */
+@media (max-width: 620px) and (min-height: 800px) {
+  html.native-app.platform-ios .native-shell.tab-shelf.library-book-open .book-heading {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    row-gap: 8px;
+
+    & .book-cover-column {
+      grid-column: 1;
+      grid-row: 1;
+      width: clamp(160px, 20vh, 200px);
+      justify-self: center;
+    }
+    & .eyebrow { grid-column: 1; grid-row: 2; margin-top: 6px; }
+    & h2 {
+      grid-column: 1;
+      grid-row: 3;
+      font-size: clamp(1.8rem, 7vw, 2.15rem);
+      text-align: center;
+    }
+    & .book-credits {
+      grid-column: 1;
+      grid-row: 4;
+      text-align: center;
+    }
+    & .book-runtime { grid-column: 1; grid-row: 5; }
+    & .book-quick-start { grid-column: 1; grid-row: 6; }
+    & .heading-actions { grid-column: 1; grid-row: 7; }
+  }
+}
+
+/* Credits own their wrapping: neither desktop ellipsis nor native span rules
+   should clip the author, expanded cast, or the two-line measuring copy. */
+html:not(.native-app) .book-heading .book-credits,
+html.native-app .book-heading .book-credits {
+  position: relative;
+  min-width: 0;
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+html .book-heading .book-credits .book-narrator.expandable {
+  display: block;
+}
+
+html .book-heading .book-credits .book-narrator.clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+html .book-heading .book-credits .book-narrator-measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.book-credits .book-narrator.expandable::before,
+.book-credits .book-narrator-measure::before {
+  content: none;
+}
+
+.book-credits-toggle { display: block; }
+
+/* Unfolded leaves are phone-width, regardless of the full viewport. Keep
+   metadata beside column-sized artwork and give actions the full leaf. */
+html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
+  .native-shell.tab-shelf.library-book-open .book-heading {
+  grid-template-columns: minmax(100px, 35%) minmax(0, 1fr);
+  align-items: start;
+  justify-items: stretch;
+  gap: 8px 16px;
+}
+
+html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
+  .native-shell.tab-shelf.library-book-open .book-heading :is(.meta, .heading-top) { display: contents; }
+
+html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
+  .native-shell.tab-shelf.library-book-open .book-heading .book-cover-column {
+    grid-column: 1;
+    grid-row: 1 / 5;
+    width: 100%;
+    align-self: start;
+  }
+
+html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
+  .native-shell.tab-shelf.library-book-open .book-heading .eyebrow { grid-column: 2; grid-row: 1; font-size: 0.58rem; letter-spacing: 0.14em; }
+
+html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
+  .native-shell.tab-shelf.library-book-open .book-heading h2 {
+    grid-column: 2;
+    grid-row: 2;
+    max-width: none;
+    margin: 0;
+    font-size: 1.7rem;
+    line-height: 1.08;
+    text-align: left;
+  }
+
+html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
+  .native-shell.tab-shelf.library-book-open .book-heading .book-credits {
+    grid-column: 2;
+    grid-row: 3;
+    margin: 0;
+    font-size: 0.92rem;
+    line-height: 1.3;
+    text-align: left;
+  }
+
+html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
+  .native-shell.tab-shelf.library-book-open .book-heading .book-runtime { grid-column: 2; grid-row: 4; margin: 0; border: 0; padding: 0; gap: 8px; }
+
+html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
+  .native-shell.tab-shelf.library-book-open .book-heading .book-runtime-label { font-size: 0.54rem; letter-spacing: 0.12em; }
+
+html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
+  .native-shell.tab-shelf.library-book-open .book-heading .book-runtime-value { font-size: 1.25rem; }
+
+html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
+  .native-shell.tab-shelf.library-book-open .book-heading .book-quick-start { grid-column: 1 / -1; grid-row: 5; width: 100%; margin-top: 6px; }
+
+html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
+  .native-shell.tab-shelf.library-book-open .book-heading .heading-actions {
+    grid-column: 1 / -1;
+    grid-row: 6;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 8px;
+  }
+
+html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
+  .native-shell.tab-shelf.library-book-open .book-heading .heading-actions .download-btn { min-height: 44px; font-size: 0.62rem; white-space: nowrap; }
+
+html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
+  .native-shell.tab-shelf.library-book-open .book-heading .heading-actions .download-status { grid-column: 1 / -1; }
+
+.admin-sync-job-controls { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.admin-sync-monitor .admin-sync-icon-button { display: inline-flex; align-items: center; justify-content: center; width: 30px; min-height: 30px; height: 30px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--ink-faded); cursor: pointer; }
+.admin-sync-monitor .admin-sync-icon-button:hover:not(:disabled) { background: var(--sync-live-bg); color: var(--sync-live); }
+.admin-sync-monitor .admin-sync-icon-button:disabled { opacity: 0.35; cursor: default; }
+.admin-sync-monitor .admin-sync-icon-button:focus-visible { outline: 2px solid var(--sync-live); outline-offset: 2px; }
+
+.admin-sync-monitor .admin-sync-icon-button svg { flex-shrink: 0; }
+
+/* Book details on phones and in the native apps: reading, the device copy,
+   Edit and More hold fixed places in a rail of round buttons beneath the
+   play bar, whatever the book offers. A missing ebook or a finished download
+   changes the button's face and caption, never its position. Wide browser
+   windows keep the labelled chips. */
+.book-detail-actions.is-compact > * {
+  grid-column: 1 / -1;
+  flex: 0 0 100%;
+}
+
+/* The second selector only outranks the shelf page's chip-row width. */
+html .book-heading .heading-actions.is-compact,
+html.native-app .native-shell.tab-shelf.library-book-open .book-heading .heading-actions.is-compact {
+  width: 100%;
+}
+
+.book-detail-actions.is-compact > .book-action-bar {
+  position: relative;
+  flex-basis: auto;
+  width: 100%;
+  max-width: 420px;
+  container-type: inline-size;
+}
+
+.book-action-rail {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding-top: 4px;
+}
+
+.book-action-rail > * {
+  min-width: 0;
+}
+
+.book-action {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: 7px;
+  width: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+  list-style: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.book-action::-webkit-details-marker {
+  display: none;
+}
+
+.book-action-dot {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  box-sizing: border-box;
+  border: 1px solid rgba(var(--ink-rgb), 0.16);
+  border-radius: 50%;
+  background: var(--m-card-light, rgba(var(--lift-rgb), 0.5));
+  transition: background-color 0.15s ease;
+}
+
+.book-action-label {
+  max-width: 100%;
+  /* One fixed line, so the percentage's smaller face cannot resize the button. */
+  font: 400 1rem/18px "Instrument Serif", serif;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+:is(button, a, summary).book-action:active > .book-action-dot {
+  background-color: rgba(var(--ink-rgb), 0.1);
+}
+
+.book-action:focus-visible {
+  outline: none;
+}
+
+.book-action:focus-visible > .book-action-dot {
+  outline: 2px solid var(--oxblood);
+  outline-offset: 2px;
+}
+
+.book-action-item:focus-visible {
+  outline: 2px solid var(--oxblood);
+  outline-offset: -3px;
+}
+
+/* Held states are drawn in outline so they never compete with the play bar. */
+.book-action.active > .book-action-dot,
+.book-action-more[aria-expanded="true"] > .book-action-dot {
+  border: 1.5px solid var(--oxblood);
+  color: var(--oxblood);
+}
+
+.book-action.active > .book-action-dot > svg {
+  stroke-width: 2.25;
+}
+
+.book-action:is(.device-status, .is-unavailable, :disabled) {
+  cursor: default;
+}
+
+.book-action:is(.is-unavailable, .book-action-more:disabled) {
+  color: var(--ink-faded);
+}
+
+.book-action:is(.is-unavailable, .book-action-more:disabled) > .book-action-dot {
+  border-style: dashed;
+  background: transparent;
+}
+
+.book-action:is(.is-unavailable, .book-action-more:disabled) > .book-action-dot > svg {
+  opacity: 0.6;
+}
+
+.book-action.downloading > .book-action-dot {
+  border-color: rgba(var(--ink-rgb), 0.1);
+  color: var(--oxblood);
+}
+
+.book-action.downloading > .book-action-label {
+  font: 500 0.66rem/18px "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.book-action-progress {
+  position: absolute;
+  inset: -2px;
+  width: calc(100% + 4px);
+  height: calc(100% + 4px);
+  transform: rotate(-90deg);
+}
+
+.book-action-progress circle {
+  fill: none;
+  stroke: var(--oxblood);
+  stroke-width: 2;
+  stroke-linecap: round;
+  transition: stroke-dasharray 0.25s ease;
+}
+
+/* The narrowest phones and columns: trade breathing room for whole words. */
+@container (max-width: 319px) {
+  .book-action-dot {
+    width: 48px;
+    height: 48px;
+  }
+
+  .book-action-label {
+    font-size: 0.94rem;
+  }
+}
+
+@container (max-width: 279px) {
+  .book-action-dot {
+    width: 46px;
+    height: 46px;
+  }
+
+  .book-action-label {
+    font-size: 0.86rem;
+  }
+}
+
+.book-action-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 30;
+  width: min(248px, 100%);
+  max-width: none;
+  margin: 0;
+  padding: 6px;
+  box-sizing: border-box;
+  list-style: none;
+  border: 1px solid rgba(var(--ink-rgb), 0.14);
+  border-radius: 16px;
+  background: rgb(var(--sheet-rgb));
+  box-shadow: 0 22px 40px -22px rgba(26, 20, 16, 0.6);
+  text-align: left;
+}
+
+.book-action-overflow { position: relative; }
+.book-action-menu.is-desktop {
+  position: fixed;
+  bottom: auto;
+  width: min(248px, calc(100vw - 32px));
+}
+
+.book-action-menu {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: none;
+  transform-origin: top right;
+}
+
+.book-action-menu.is-open {
+  display: grid;
+  animation: book-action-menu-in 0.14s ease-out;
+}
+
+.book-action-menu.opens-up {
+  top: auto;
+  bottom: calc(100% + 8px);
+  transform-origin: bottom right;
+}
+
+@keyframes book-action-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .book-action-menu.is-open {
+    animation: none;
+  }
+
+  .book-action-dot,
+  .book-action-progress circle {
+    transition: none;
+  }
+}
+
+.book-action-item {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  margin: 0;
+  padding: 6px 12px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--ink);
+  font: 400 1.08rem/1.15 "Instrument Serif", serif;
+  letter-spacing: 0;
+  text-align: left;
+  text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.book-action-item > svg {
+  width: 18px;
+  height: 18px;
+  color: var(--ink-faded);
+}
+
+.book-action-item:disabled {
+  opacity: 0.55;
+}
+
+.book-action-item:active {
+  background-color: rgba(var(--ink-rgb), 0.06);
+}
+
+@media (hover: hover) {
+  :is(button, a, summary).book-action:not(:disabled):hover > .book-action-dot {
+    background-color: rgba(var(--ink-rgb), 0.07);
+  }
+
+  .book-action-item:hover {
+    background-color: rgba(var(--ink-rgb), 0.05);
+  }
+}
+
+.book-detail-actions.is-compact .offline-readiness {
+  justify-content: center;
+  color: var(--ink-faded);
+  font: 500 0.58rem/1.5 "JetBrains Mono", monospace;
+  letter-spacing: 0.02em;
+}
+
+.book-detail-actions.is-compact .download-status {
+  margin-top: 6px;
+  text-align: center;
+}
+
+/* --------- Up Next: books in progress, then the device-local plan ---------
+   A planned book uses the same card as one in progress. It has no meter, and
+   two quiet controls beside play reorder it or take it off the plan. */
+.queue-row .continue-reading-book {
+  padding-right: 126px;
+}
+
+.queue-row .continue-reading-progress {
+  color: rgba(var(--on-spine-rgb), 0.55);
+}
+
+.queue-actions {
+  position: absolute;
+  top: 0;
+  right: 50px;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+}
+
+.queue-actions button {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: rgba(var(--on-spine-rgb), 0.55);
+  transition: background 160ms ease, color 160ms ease;
+}
+
+.queue-actions button:focus-visible {
+  outline: 2px solid var(--gold-soft);
+  outline-offset: -3px;
+}
+
+.queue-actions button:disabled {
+  opacity: 0.3;
+}
+
+.queue-hint,
+.library-status-inline {
+  display: none;
+}
+
+.queue-unavailable {
+  margin: 10px 0 0;
+  color: rgba(var(--on-spine-rgb), 0.58);
+  font: 0.8rem/1.45 "Fraunces", serif;
+}
+
+.queue-notice {
+  margin: 0 0 16px;
+  padding-left: 10px;
+  border-left: 2px solid var(--gold-soft);
+  color: var(--spine-gold);
+  font: italic 0.95rem/1.35 "Instrument Serif", serif;
+  overflow-wrap: anywhere;
+}
+
+.queue-notice:empty {
+  display: none;
+}
+
+@media (hover: hover) {
+  .queue-actions button:not(:disabled):hover {
+    background: rgba(var(--spine-gold-rgb), 0.1);
+    color: var(--on-spine);
+  }
+
+  .queue-actions .queue-remove:hover {
+    color: var(--cv-error-light, #e8a99a);
+  }
+}
+
+.queue-actions button:not(:disabled):active {
+  background: rgba(var(--spine-gold-rgb), 0.16);
+}
+
+/* Holding a planned book lifts it off the shelf to be dragged into a new
+   place. It rises over its neighbours with a gilt spine on its leading edge;
+   the rest step back and slide aside to show where it will land. */
+.queue-row .continue-reading-book {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.queue-row img {
+  -webkit-user-drag: none;
+}
+
+.continue-reading.is-reordering .continue-reading-row {
+  will-change: transform;
+}
+
+.continue-reading.is-reordering .continue-reading-row:not(.is-lifted) {
+  opacity: 0.62;
+  transition: opacity 160ms ease;
+}
+
+.continue-reading-row.is-lifted,
+.continue-reading-row.is-settling {
+  z-index: 6;
+}
+
+.continue-reading-row.is-lifted .continue-reading-book {
+  border-color: var(--gold-soft);
+  background-color: var(--spine-top);
+  background-image: linear-gradient(rgba(var(--spine-gold-rgb), 0.14), rgba(var(--spine-gold-rgb), 0.14));
+  box-shadow:
+    inset 3px 0 0 var(--gold-soft),
+    0 14px 28px -10px rgba(0, 0, 0, 0.55),
+    0 3px 8px rgba(0, 0, 0, 0.28);
+  transform: scale(1.035);
+  transition: transform 140ms ease, box-shadow 140ms ease;
+}
+
+.continue-reading-row.is-settling .continue-reading-book {
+  transition: transform 180ms ease, box-shadow 180ms ease;
+}
+
+.continue-reading-row.is-lifted :is(.continue-reading-play, .queue-actions) {
+  visibility: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .continue-reading-row.is-lifted .continue-reading-book {
+    transform: none;
+    transition: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .queue-actions button {
+    transition: none;
+  }
+}
+
+
+.book-cover-column {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  width: clamp(120px, 16vw, 200px);
+  align-self: start;
+}
+
+html .book-heading .book-cover-column > .large-cover { width: 100%; }
+
+.book-sample { width: 100%; text-align: left; }
+.book-sample-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 0 8px 0 0;
+  border: 1px solid rgba(var(--ink-rgb), 0.2);
+  border-radius: 6px;
+  background: rgba(var(--sheet-rgb), 0.5);
+}
+.book-sample-play {
+  display: grid;
+  place-items: center;
+  flex: 0 0 36px;
+  width: 36px;
+  height: 44px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--oxblood);
+  cursor: pointer;
+}
+.book-sample-play:hover { background: rgba(var(--ink-rgb), 0.06); }
+.book-sample-timeline { flex: 1; min-width: 0; }
+.book-sample-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  color: var(--ink-soft);
+  font-size: 0.65rem;
+  line-height: 1.3;
+}
+.book-sample-caption time { font-variant-numeric: tabular-nums; }
+.book-sample progress {
+  display: block;
+  width: 100%;
+  height: 3px;
+  margin-top: 5px;
+  border: none;
+  border-radius: 2px;
+  accent-color: var(--oxblood);
+  background: rgba(var(--ink-rgb), 0.14);
+  overflow: hidden;
+}
+.book-sample progress::-webkit-progress-bar { background: rgba(var(--ink-rgb), 0.14); }
+.book-sample progress::-webkit-progress-value { background: var(--oxblood); }
+.book-sample progress::-moz-progress-bar { background: var(--oxblood); }
+.book-sample-reset {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px auto 0;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid rgba(var(--ink-rgb), 0.16);
+  border-radius: 16px;
+  background: rgba(var(--lift-soft-rgb), 0.6);
+  color: var(--ink-soft);
+  font-size: 0.62rem;
+  cursor: pointer;
+}
+.book-sample-continue {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 6px;
+  padding: 8px;
+  border: 1px solid rgba(var(--ink-rgb), 0.2);
+  border-radius: 6px;
+  background: var(--oxblood);
+  color: var(--on-oxblood);
+  font-size: 0.7rem;
+  line-height: 1.3;
+  cursor: pointer;
+}
+.book-sample-continue svg { flex: none; }
+.book-sample .book-sample-status { margin: 5px 0; color: var(--ink-soft); font-size: 0.72rem; line-height: 1.4; }
+
+.agent-access-dialog {
+  position: relative;
+}
+
+.agent-access-dialog > .settings-card {
+  border: 0;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+}
+
+.agent-access-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  color: var(--ink-faded);
+}
+
+
+/* --- Desk view ----------------------------------------------------
+   A phone on its side, propped on a desk, becomes a copy of CarPlay's Now
+   Playing screen for the book that is playing. */
+.desk-view {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  overflow: hidden;
+  /* Black pixels are off on the OLED screen. */
+  background: #000;
+  color: #fff;
+  font-family: -apple-system, system-ui, sans-serif;
+  color-scheme: dark;
+}
+
+.desk-stage {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  /* The camera only insets one side; padding both by the larger inset keeps
+     the cover and controls centred on the screen. */
+  padding-block: max(16px, env(safe-area-inset-top), env(safe-area-inset-bottom));
+  padding-inline: max(28px, env(safe-area-inset-left), env(safe-area-inset-right));
+}
+
+.desk-cover {
+  flex: none;
+  width: clamp(140px, 52vh, 236px);
+  aspect-ratio: 1;
+}
+
+.desk-cover .cover-mark {
+  width: 100%;
+  height: 100%;
+  border-radius: 8px;
+  object-fit: cover;
+}
+
+.desk-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.desk-info h2 {
+  margin: 0 0 4px;
+  font-size: 1.3rem;
+  font-weight: 600;
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Clipped rather than ellipsized only while it moves. */
+@media (prefers-reduced-motion: no-preference) {
+  .desk-info h2.desk-title-scrolling { text-overflow: clip; }
+
+  .desk-info h2.desk-title-scrolling span {
+    display: inline-block;
+    animation: desk-title-scroll var(--desk-title-run) ease-in-out;
+  }
+}
+
+@keyframes desk-title-scroll {
+  40%, 60% { transform: translateX(var(--desk-title-shift)); }
+}
+
+.desk-info p {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 1.05rem;
+  line-height: 1.3;
+  /* lint-colors: allow fixed-text: Desk View is black in every appearance */
+  color: rgba(235, 235, 245, 0.6);
+}
+
+.desk-progress {
+  height: 4px;
+  margin-top: 20px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: rgba(235, 235, 245, 0.3);
+}
+
+.desk-progress span {
+  display: block;
+  height: 100%;
+  background: #fff;
+  transform-origin: left;
+}
+
+.desk-progress-times {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 6px;
+  /* lint-colors: allow fixed-text: Desk View is black in every appearance */
+  color: rgba(235, 235, 245, 0.6);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.desk-transport {
+  display: flex;
+  justify-content: space-around;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.desk-transport button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 96px;
+  height: 96px;
+  border: 0;
+  background: none;
+  /* lint-colors: allow fixed-text: Desk View is black in every appearance */
+  color: #fff;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.desk-transport button:active { opacity: 0.5; }
+
+.desk-transport button:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+  border-radius: 12px;
+}
+
+.desk-transport small {
+  position: absolute;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.desk-transport .play-pending { opacity: 0.6; }
+

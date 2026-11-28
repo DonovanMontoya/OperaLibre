@@ -1,0 +1,3170 @@
+/* --------- Player / Reading page --------- */
+.player-pane {
+  position: relative;
+  padding: clamp(28px, 5vw, 80px) clamp(28px, 6vw, 96px) 156px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: grid;
+  align-content: start;
+  gap: 36px;
+}
+
+.player-pane::before {
+  content: "";
+  position: absolute;
+  top: clamp(28px, 5vw, 80px);
+  bottom: 80px;
+  left: 0;
+  width: 1px;
+  background: linear-gradient(
+    180deg,
+    transparent,
+    rgba(var(--ink-rgb), 0.18) 12%,
+    rgba(var(--ink-rgb), 0.18) 88%,
+    transparent
+  );
+}
+
+.folio {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 24px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  letter-spacing: 0.28em;
+  text-transform: uppercase;
+  color: var(--ink-faded);
+  padding-bottom: 18px;
+  border-bottom: 1px solid rgba(var(--ink-rgb), 0.15);
+}
+
+.folio .dot {
+  color: var(--oxblood);
+}
+
+.book-heading {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: clamp(20px, 3vw, 40px);
+  align-items: end;
+  margin-top: 8px;
+}
+
+.large-cover {
+  position: relative;
+  width: clamp(120px, 16vw, 200px);
+  aspect-ratio: 2 / 3;
+  background:
+    linear-gradient(
+      135deg,
+      var(--oxblood) 0%,
+      var(--oxblood-deep) 60%,
+      #2a0f08 100%
+    );
+  color: var(--spine-gold);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 2px 4px 4px 2px;
+  box-shadow:
+    inset 6px 0 0 rgba(0, 0, 0, 0.3),
+    inset 8px 0 0 rgba(184, 137, 58, 0.4),
+    inset 10px 0 0 rgba(0, 0, 0, 0.3),
+    0 18px 40px -12px rgba(26, 20, 16, 0.55),
+    0 4px 8px -2px rgba(26, 20, 16, 0.4);
+}
+
+/* Real artwork keeps its own proportions. Audiobook covers are square, so the
+   2:3 spine frame — which stays for the placeholder below — would crop a third
+   of the art away. */
+.cover-art-frame.large-cover {
+  aspect-ratio: var(--cover-art-ratio, 1);
+  height: auto;
+  object-fit: contain;
+  display: flex;
+}
+
+.large-cover::after {
+  content: "";
+  position: absolute;
+  inset: 14px 12px 14px 22px;
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.4);
+  pointer-events: none;
+}
+
+.large-cover svg {
+  position: relative;
+  z-index: 1;
+}
+
+.book-heading .meta {
+  min-width: 0;
+}
+
+.book-heading .eyebrow {
+  color: var(--oxblood);
+}
+
+.heading-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.heading-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.download-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.66rem;
+  font-weight: 500;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--ink);
+  text-decoration: none;
+  border: 1px solid rgba(var(--ink-rgb), 0.25);
+  transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
+}
+
+.download-btn:hover,
+.download-btn.active {
+  background: var(--ink);
+  color: var(--on-ink);
+  border-color: var(--ink);
+  transform: translateY(-1px);
+}
+
+.heading-actions .download-btn:disabled,
+.book-offline-files .download-btn:disabled {
+  opacity: 0.58;
+  cursor: wait;
+  transform: none;
+}
+
+.download-btn:active {
+  transform: translateY(0);
+}
+
+.download-btn.downloading {
+  opacity: 1;
+}
+
+/* Keep the button from jittering as the percentage counts up. */
+.download-btn.downloading span {
+  min-width: 4ch;
+  text-align: left;
+}
+
+/* App Store-style download ring: dim full track, arc fills clockwise from 12 o'clock. */
+.download-ring {
+  flex-shrink: 0;
+  transform: rotate(-90deg);
+}
+
+.download-ring circle {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+}
+
+.download-ring-track {
+  opacity: 0.25;
+}
+
+.download-ring-fill {
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.25s ease;
+}
+
+.download-ring.indeterminate {
+  animation: download-ring-spin 0.9s linear infinite;
+}
+
+@keyframes download-ring-spin {
+  from {
+    transform: rotate(-90deg);
+  }
+  to {
+    transform: rotate(270deg);
+  }
+}
+
+.book-heading h2 {
+  margin: 14px 0 12px;
+  font-family: "Fraunces", serif;
+  font-weight: 300;
+  font-size: clamp(2.4rem, 6vw, 5.5rem);
+  line-height: 0.94;
+  letter-spacing: -0.035em;
+  color: var(--ink);
+  max-width: 14ch;
+  overflow-wrap: anywhere;
+}
+
+.book-heading p {
+  margin: 0;
+  font-family: "Fraunces", serif;
+  font-style: italic;
+  font-size: 1.1rem;
+  color: var(--ink-faded);
+  letter-spacing: 0.005em;
+}
+
+.book-credits span + span::before {
+  content: " • ";
+}
+
+.book-runtime {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 8px 16px 8px 0;
+  border-top: 1px solid rgba(var(--ink-rgb), 0.18);
+  border-bottom: 1px solid rgba(var(--ink-rgb), 0.18);
+}
+
+.book-runtime-label {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.62rem;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: var(--ink-faded);
+}
+
+.book-runtime-value {
+  font-family: "Instrument Serif", serif;
+  font-style: italic;
+  font-size: 1.9rem;
+  line-height: 1;
+  color: var(--oxblood);
+}
+
+.metadata-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.metadata-strip span {
+  min-height: 28px;
+  padding: 7px 10px;
+  border: 1px solid rgba(var(--ink-rgb), 0.16);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.66rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-faded);
+}
+
+.metadata-strip .metadata-custom-tag {
+  border-color: rgba(var(--oxblood-rgb), 0.28);
+  background: rgba(var(--oxblood-rgb), 0.06);
+  color: var(--oxblood);
+}
+
+.shared-readers {
+  display: grid;
+  gap: 10px;
+  max-width: 760px;
+}
+
+.shared-readers ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.shared-readers li {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 11px;
+  border: 1px solid rgba(var(--ink-rgb), 0.16);
+  background: rgba(var(--ink-rgb), 0.03);
+}
+
+.shared-reader-name {
+  font-size: 0.82rem;
+  color: var(--ink);
+}
+
+.shared-reader-status {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.62rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-faded);
+}
+
+.shared-readers li.finished {
+  border-color: rgba(var(--cv-success-rgb, 122, 159, 132), 0.5);
+  background: rgba(var(--cv-success-rgb, 122, 159, 132), 0.14);
+}
+
+.shared-readers li.finished .shared-reader-status {
+  color: var(--cv-success, rgba(64, 104, 76, 0.9));
+}
+
+.book-description-wrap {
+  max-width: 760px;
+  margin: -12px 0 0;
+}
+
+.book-description,
+.details-sheet-description,
+.web-now-about > p {
+  white-space: pre-line;
+}
+
+.book-description {
+  margin: 0;
+  font-family: "Fraunces", serif;
+  font-size: 1.05rem;
+  font-style: italic;
+  line-height: 1.55;
+  color: var(--ink-soft);
+}
+
+.book-description.clamped {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.book-description-toggle {
+  margin-top: 7px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--oxblood);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.book-description-toggle::after {
+  content: " ↓";
+}
+
+.book-description-toggle[aria-expanded="true"]::after {
+  content: " ↑";
+}
+
+.readalong-panel {
+  display: grid;
+  gap: 14px;
+  padding: 18px;
+  border: 1px solid rgba(var(--ink-rgb), 0.18);
+  background: rgba(var(--lift-rgb), 0.34);
+  scroll-margin-top: 16px;
+}
+
+/* The invitation to read along: shown whenever a selected book has an
+   ebook or extras and the reader is closed. */
+.readalong-invite {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  border: 1px solid rgba(var(--ink-rgb), 0.22);
+  border-left: 3px solid var(--oxblood);
+  background: rgba(var(--lift-rgb), 0.34);
+}
+
+.readalong-invite.extras {
+  border-left-color: var(--gold);
+}
+
+.readalong-invite-icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 42px;
+  height: 42px;
+  color: var(--oxblood);
+  border: 1px solid rgba(var(--ink-rgb), 0.18);
+  border-radius: 50%;
+}
+
+.readalong-invite.extras .readalong-invite-icon {
+  /* lint-colors: allow fixed-text: an ornament beside its label, gold on every paper */
+  color: var(--gold);
+}
+
+.readalong-invite-copy {
+  display: grid;
+  gap: 4px;
+  flex: 1 1 220px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.readalong-invite-copy strong {
+  font-family: "Fraunces", serif;
+  font-size: 1.05rem;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.readalong-invite-copy span {
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--ink-faded);
+}
+
+.readalong-invite > .download-btn {
+  flex-shrink: 0;
+}
+
+/* Narrow screens: icon and copy share the first row, the button takes a
+   full row beneath them instead of squeezing the copy into a sliver. */
+@media (max-width: 640px) {
+  .readalong-invite {
+    flex-wrap: wrap;
+    gap: 12px 14px;
+  }
+
+  .readalong-invite > .download-btn {
+    flex: 1 1 100%;
+    justify-content: center;
+  }
+}
+
+.readalong-mode {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.66rem;
+  letter-spacing: 0.08em;
+  color: var(--ink-faded);
+}
+
+.readalong-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.readalong-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  padding: 7px 11px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.62rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink);
+  background: transparent;
+  border: 1px solid rgba(var(--ink-rgb), 0.25);
+  cursor: pointer;
+}
+
+.readalong-tabs button small {
+  max-width: 220px;
+  overflow: hidden;
+  font-size: 0.6rem;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-faded);
+}
+
+.readalong-tabs button:hover,
+.readalong-tabs button.selected {
+  color: var(--on-ink);
+  background: var(--ink);
+  border-color: var(--ink);
+}
+
+.readalong-tabs button.selected small {
+  color: inherit;
+  opacity: 0.75;
+}
+
+.readalong-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.readalong-gallery a {
+  display: grid;
+  gap: 6px;
+  color: var(--ink-faded);
+  text-decoration: none;
+}
+
+.readalong-gallery img {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border: 1px solid rgba(var(--ink-rgb), 0.18);
+  background: #fffdf7;
+}
+
+.readalong-gallery span {
+  overflow: hidden;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.62rem;
+  letter-spacing: 0.04em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.book-readalong-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.62rem !important;
+  letter-spacing: 0.14em;
+  color: var(--spine-gold) !important;
+  text-transform: uppercase;
+}
+
+.book-readalong-tag.extras {
+  color: rgba(var(--on-spine-rgb), 0.55) !important;
+}
+
+.native-now-read {
+  color: var(--spine-gold);
+}
+
+.readalong-header,
+.readalong-sync {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.readalong-header > div {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+
+.readalong-header strong {
+  overflow-wrap: anywhere;
+  font-family: "Fraunces", serif;
+  font-size: 1.2rem;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+/* Two columns of actions beside the title, so four buttons make two short
+   rows rather than one tall column. */
+.readalong-actions {
+  display: grid;
+  grid-template-columns: repeat(2, max-content);
+  justify-content: end;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.readalong-actions > * {
+  justify-content: center;
+}
+
+.readalong-genstatus {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  letter-spacing: 0.08em;
+  color: var(--ink-faded);
+}
+
+.readalong-genstatus.error {
+  color: var(--oxblood);
+}
+
+.readalong-genstatus.notice {
+  color: var(--ink-soft);
+}
+
+/* What "Improve sync" actually does, next to the button that does it. */
+.readalong-synchint {
+  margin: 0;
+  max-width: 68ch;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--ink-faded);
+}
+
+.sync-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 68ch;
+}
+
+.sync-progress-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 0.78rem;
+  color: var(--ink-soft);
+}
+
+.sync-progress-step {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sync-progress-percent {
+  flex-shrink: 0;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  letter-spacing: 0.06em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-faded);
+}
+
+.sync-progress-track {
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(var(--ink-rgb), 0.13);
+}
+
+.sync-progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--gold), var(--oxblood));
+  transition: width 0.4s ease;
+}
+
+.sync-progress-fill.waiting {
+  width: 42%;
+  animation: startup-progress 1.25s ease-in-out infinite;
+}
+
+.sync-progress-note {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.66rem;
+  letter-spacing: 0.06em;
+  color: var(--ink-faded);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sync-progress-fill {
+    transition: none;
+  }
+
+  .sync-progress-fill.waiting {
+    animation: none;
+  }
+}
+
+.spin-icon {
+  animation: spin 1s linear infinite;
+}
+
+.readalong-frame {
+  width: 100%;
+  height: min(72vh, 780px);
+  height: min(72dvh, 780px);
+  min-height: 420px;
+  border: 1px solid rgba(var(--ink-rgb), 0.18);
+  background: #fffdf7;
+}
+
+.epub-catch-up {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 8px 16px;
+  font-size: 12px;
+  flex-shrink: 0;
+  color: var(--reader-ink);
+  background: var(--reader-surface);
+}
+.epub-catch-up:empty { padding: 0; }
+.epub-catch-up button { font: inherit; cursor: pointer; }
+.epub-catch-up label { display: flex; gap: 8px; align-items: center; }
+.epub-catch-up select, .epub-sheet-row select { max-width: 100%; }
+/* The global select takes the app's ink, which stays dark under the reader's
+   own sepia and night themes. */
+.epub-reader select {
+  color: var(--reader-ink);
+  border-bottom-color: var(--reader-line);
+}
+.epub-reader select option {
+  color: var(--reader-ink);
+  background: var(--reader-surface);
+}
+.epub-sheet .epub-catch-up { padding: 0; }
+
+.epub-reader {
+  --reader-surface: #fffdf7;
+  --reader-ink: #241b15;
+  --reader-muted: #786a5d;
+  --reader-line: rgba(36, 27, 21, 0.16);
+  display: grid;
+  overflow: hidden;
+  border: 1px solid var(--reader-line);
+  background: var(--reader-surface);
+  box-shadow: 0 18px 48px -36px rgba(26, 20, 16, 0.65);
+  transition: background 0.25s ease, border-color 0.25s ease;
+}
+
+.epub-reader.theme-sepia {
+  --reader-surface: #f2e5c9;
+  --reader-ink: #3b2b1d;
+  --reader-muted: #6f5d46;
+  --reader-line: rgba(59, 43, 29, 0.18);
+}
+
+.epub-reader.theme-night {
+  --reader-surface: #171411;
+  --reader-ink: #e7dcc8;
+  --reader-muted: #a99d8b;
+  --reader-line: rgba(231, 220, 200, 0.16);
+  box-shadow: 0 22px 58px -32px rgba(0, 0, 0, 0.85);
+}
+
+.epub-reader.fullscreen {
+  position: fixed;
+  inset: 18px;
+  /* Below the player's own sheets (speed, sleep timer, chapters), which the
+     reader opens over itself, and above the shell's bars. */
+  z-index: 100;
+  height: calc(100dvh - 36px);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  border-color: var(--reader-line);
+  box-shadow: 0 24px 90px rgba(0, 0, 0, 0.35);
+}
+
+.epub-font-controls button,
+.epub-tool-button {
+  min-width: 40px;
+  height: 40px;
+  display: inline-grid;
+  place-items: center;
+  color: var(--reader-ink);
+  border: 1px solid var(--reader-line);
+  background: transparent;
+  transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
+}
+
+.epub-font-controls button:hover:not(:disabled),
+.epub-tool-button:hover {
+  color: var(--reader-surface);
+  background: var(--reader-ink);
+  border-color: var(--reader-ink);
+  transform: translateY(-1px);
+}
+
+.epub-theme-options,
+.epub-font-controls {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  border: 1px solid var(--reader-line);
+}
+
+.epub-theme-options button {
+  height: 34px;
+  padding: 0 12px;
+  color: var(--reader-muted);
+  border: 0;
+  border-right: 1px solid var(--reader-line);
+  background: transparent;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.61rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.epub-theme-options button:last-child {
+  border-right: 0;
+}
+
+.epub-theme-options button:hover,
+.epub-theme-options button.selected,
+.epub-tool-button.selected {
+  color: var(--reader-surface);
+  background: var(--reader-ink);
+}
+
+.epub-font-controls button {
+  min-width: 34px;
+  width: 34px;
+  height: 34px;
+  border: 0;
+}
+
+.epub-font-controls button:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.epub-font-controls span {
+  min-width: 74px;
+  text-align: center;
+  color: var(--reader-muted);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.66rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.epub-tool-button {
+  grid-auto-flow: column;
+  gap: 7px;
+  min-width: auto;
+  padding: 0 11px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.61rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.epub-tool-button:last-child {
+  margin-left: auto;
+}
+
+.epub-stage {
+  position: relative;
+  width: 100%;
+  height: min(72vh, 780px);
+  height: min(72dvh, 780px);
+  min-height: 420px;
+  overflow: hidden;
+  background: var(--reader-surface);
+  transition: background 0.25s ease;
+}
+
+/* A page turned by hand (readerPageTurn.ts). The page is paper: it peels
+   back from its free edge along a leaning fold, its pale underside folded
+   over the part still lying flat, and uncovers the next page behind it;
+   turning back, it unfolds onto the page again. The page being turned is cut
+   along the fold, and the underside is the curl layer, mirrored in that same
+   line. Only the transition's snapshots move. */
+.epub-page-curl {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+html[data-page-turn] .epub-stage {
+  view-transition-name: reader-page;
+}
+
+html[data-page-turn] .epub-page-curl {
+  view-transition-name: reader-page-curl;
+}
+
+/* The panes behind the reader keep names for their own transitions. Left
+   named, they would be drawn over the reader's bars for the length of a turn. */
+html[data-page-turn] :not(.epub-stage, .epub-page-curl) {
+  view-transition-name: none !important;
+}
+
+html[data-page-turn]::view-transition-old(root) { display: none; }
+html[data-page-turn]::view-transition-new(root) { animation: none; }
+
+html[data-page-turn]::view-transition-group(reader-page),
+html[data-page-turn]::view-transition-group(reader-page-curl) {
+  animation: none;
+  overflow: clip;
+}
+
+html[data-page-turn]::view-transition-image-pair(reader-page) {
+  isolation: auto;
+}
+
+html[data-page-turn]::view-transition-old(reader-page),
+html[data-page-turn]::view-transition-new(reader-page) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+/* The page being turned: the one leaving when turning forward, the one
+   arriving when turning back. */
+html[data-page-turn="next"]::view-transition-old(reader-page),
+html[data-page-turn="prev"]::view-transition-new(reader-page) {
+  z-index: 1;
+}
+
+html[data-page-turn]::view-transition-old(reader-page-curl) {
+  display: none;
+}
+
+/* The shadow the lifted paper throws, on the flat part of its own page and
+   on the page it has uncovered. */
+html[data-page-turn]::view-transition-image-pair(reader-page-curl) {
+  isolation: auto;
+  filter: drop-shadow(0 0 16px rgba(0, 0, 0, 0.34));
+}
+
+/* The underside: a page-sized sheet showing only what lies past the fold,
+   mirrored in the fold line and drawn a little narrower as it bends over.
+   Paler than the page, darker toward the fold. */
+html[data-page-turn]::view-transition-new(reader-page-curl) {
+  width: 100%;
+  height: 100%;
+  mix-blend-mode: normal;
+  background: linear-gradient(
+    to right,
+    color-mix(in srgb, var(--page-turn-paper, #fffdf7) 72%, #777) 0%,
+    color-mix(in srgb, var(--page-turn-paper, #fffdf7) 86%, #888) 55%,
+    color-mix(in srgb, var(--page-turn-paper, #fffdf7) 90%, #bbb) 100%
+  );
+  transform-origin: 100% 50%;
+  animation: reader-page-curl 0.55s cubic-bezier(0.45, 0.05, 0.3, 1) both;
+}
+
+html[data-page-turn="next"]::view-transition-old(reader-page),
+html[data-page-turn="prev"]::view-transition-new(reader-page) {
+  animation: reader-page-cut 0.55s cubic-bezier(0.45, 0.05, 0.3, 1) both;
+}
+
+html[data-page-turn="prev"]::view-transition-new(reader-page),
+html[data-page-turn="prev"]::view-transition-new(reader-page-curl) {
+  animation-direction: reverse;
+  animation-timing-function: cubic-bezier(0.7, 0, 0.55, 0.95);
+}
+
+/* A page lifted by a dragging finger is held where the finger has it;
+   readerPageTurn.ts moves it along the same keyframes. */
+html[data-page-turn-drag] {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+html[data-page-turn-drag]::view-transition-old(reader-page),
+html[data-page-turn-drag]::view-transition-new(reader-page),
+html[data-page-turn-drag]::view-transition-new(reader-page-curl) {
+  animation-play-state: paused !important;
+  animation-timing-function: linear !important;
+}
+
+/* Both follow the fold from just outside the free edge to just past the
+   spine, in step. The fold crosses the page's middle height at 107% then -9%
+   of its width, leaning 7% either way. */
+@keyframes reader-page-cut {
+  from { clip-path: polygon(0 0, 114.6% 0, 100.6% 100%, 0 100%); }
+  to { clip-path: polygon(0 0, -1.4% 0, -15.4% 100%, 0 100%); }
+}
+
+@keyframes reader-page-curl {
+  from {
+    clip-path: polygon(114% 0, 114% 0, 100% 100%, 100% 100%);
+    transform:
+      translate(calc(var(--page-turn-across, 1.8) * 7%), calc(var(--page-turn-down, 0px) * 7))
+      rotate(var(--page-turn-lean, 0deg)) scaleX(-0.8) rotate(calc(var(--page-turn-lean, 0deg) * -1));
+  }
+  to {
+    clip-path: polygon(-2% 0, 114% 0, 100% 100%, -16% 100%);
+    transform:
+      translate(calc(var(--page-turn-across, 1.8) * -109%), calc(var(--page-turn-down, 0px) * -109))
+      rotate(var(--page-turn-lean, 0deg)) scaleX(-0.8) rotate(calc(var(--page-turn-lean, 0deg) * -1));
+  }
+}
+
+/* App-layer tap catcher over the page (full screen only): WKWebView will not
+   deliver taps to the epub iframe's own listeners, so paging and sentence
+   seeks are handled here, in the layer that does receive taps. The stage-wrap
+   is the middle grid row; the overlay is pinned to it. */
+.epub-stage-wrap {
+  position: relative;
+  min-height: 0;
+  /* A grid so the stage stretches to the wrap's resolved height; a percentage
+     height would not resolve against a stretched grid item. */
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+/* In landscape a notched/Dynamic Island iPhone puts its cutout on the left
+   or right edge instead of the top, so the page text needs the same inset
+   the topbar and bottombar already get vertically. */
+.epub-reader.immersive .epub-stage-wrap {
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+
+.epub-tapzones {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  justify-content: space-between;
+  touch-action: none;
+}
+
+.epub-tapzone {
+  display: block;
+  width: min(32px, 8%);
+  height: 100%;
+}
+
+.epub-stage iframe {
+  background: var(--reader-surface);
+}
+
+.epub-progress {
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  left: 0;
+  height: 2px;
+  background: var(--oxblood);
+  transition: width 0.35s ease;
+  pointer-events: none;
+}
+
+.theme-night .epub-progress {
+  background: var(--gold);
+}
+
+.epub-reader:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+.epub-loading,
+.epub-error {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  font-family: "Fraunces", serif;
+  font-style: italic;
+  color: var(--ink-faded);
+  pointer-events: none;
+}
+
+.epub-error {
+  gap: 8px;
+  text-align: center;
+}
+
+.epub-error small {
+  display: block;
+  max-width: 520px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  font-style: normal;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  color: var(--oxblood);
+}
+
+/* --- Full-screen reading ---
+   The page fills the screen between a slim title bar and a page/audio strip.
+   Both bars keep their space when hidden (opacity only), so hiding them never
+   reflows the book. The native app renders this layer over everything; the
+   web reader uses the same layout for focus mode. */
+.epub-reader.immersive {
+  inset: 0;
+  z-index: 100;
+  height: 100dvh;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.epub-reader.fullscreen .epub-stage {
+  height: auto;
+  min-height: 0;
+}
+
+.epub-topbar {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  color: var(--reader-ink);
+  background: var(--reader-surface);
+  transition: opacity 0.25s ease;
+}
+
+.epub-reader.immersive .epub-topbar {
+  padding-top: calc(env(safe-area-inset-top) + 4px);
+  padding-left: max(8px, env(safe-area-inset-left));
+  padding-right: max(8px, env(safe-area-inset-right));
+}
+
+.epub-topbar-title {
+  display: grid;
+  min-width: 0;
+  text-align: center;
+}
+
+.epub-topbar-title strong {
+  overflow: hidden;
+  font-family: "Fraunces", serif;
+  font-size: 0.98rem;
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.epub-topbar-title span {
+  overflow: hidden;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.58rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--reader-muted);
+}
+
+.epub-topbar-actions {
+  display: flex;
+  gap: 2px;
+}
+
+.epub-icon-button {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: var(--reader-ink);
+  background: transparent;
+  transition: background 0.2s ease, color 0.2s ease;
+}
+
+.epub-icon-button:hover,
+.epub-icon-button.selected {
+  background: color-mix(in srgb, var(--reader-ink) 10%, transparent);
+}
+
+.epub-icon-button.selected {
+  color: var(--oxblood);
+}
+
+.theme-night .epub-icon-button.selected {
+  color: var(--spine-gold);
+}
+
+.epub-bottombar {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  gap: 6px;
+  padding: 4px 16px 10px;
+  color: var(--reader-muted);
+  background: var(--reader-surface);
+  transition: opacity 0.25s ease;
+}
+
+.epub-reader.immersive .epub-bottombar {
+  padding-bottom: max(10px, calc(env(safe-area-inset-bottom) + 6px));
+  padding-left: max(16px, env(safe-area-inset-left));
+  padding-right: max(16px, env(safe-area-inset-right));
+}
+
+.epub-reader.chrome-hidden .epub-topbar,
+.epub-reader.chrome-hidden .epub-bottombar {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.epub-pagebar {
+  height: 2px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--reader-line);
+}
+
+.epub-pagebar i {
+  display: block;
+  height: 100%;
+  background: var(--oxblood);
+  transition: width 0.35s ease;
+}
+
+.theme-night .epub-pagebar i {
+  background: var(--gold);
+}
+
+.epub-pageinfo {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.58rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+}
+
+.epub-pageinfo span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.epub-audiobar {
+  display: grid;
+  grid-template-columns: 40px 48px 40px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.epub-audiobar-extras {
+  display: flex;
+  gap: 0;
+}
+
+.epub-audiobar-extras .epub-icon-button {
+  width: 38px;
+}
+
+.epub-audiobar-speed span {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.epub-audiobar-extras small {
+  position: absolute;
+  right: 2px;
+  bottom: 3px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.42rem;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--oxblood);
+}
+
+.epub-skip small {
+  position: absolute;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.42rem;
+  font-weight: 700;
+  letter-spacing: 0;
+  line-height: 1;
+  padding-top: 1px;
+}
+
+.epub-audiobar-play {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: var(--on-oxblood);
+  background: var(--oxblood);
+  box-shadow: 0 10px 22px -12px rgba(0, 0, 0, 0.6);
+  transition: transform 0.15s ease;
+}
+
+.epub-audiobar-play:active {
+  transform: scale(0.94);
+}
+
+.theme-night .epub-audiobar-play {
+  color: #171411;
+  background: var(--gold);
+}
+
+.epub-audiobar-status {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  padding-left: 4px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.62rem;
+  letter-spacing: 0.06em;
+}
+
+.epub-audiobar-status > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.epub-audiobar-time {
+  font-size: 0.78rem;
+  color: var(--reader-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.epub-audiobar-listen {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 42px;
+  margin-top: 2px;
+  padding: 0 16px;
+  border: 1px solid var(--reader-line);
+  border-radius: 999px;
+  color: var(--reader-ink);
+  background: color-mix(in srgb, var(--reader-ink) 6%, transparent);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.64rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+/* Contents and appearance sheets, drawn inside the reader in its own theme. */
+.epub-sheet-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  /* Clip the sliding sheet so it can never paint above its card, even for a
+     frame while it settles to its capped height. */
+  overflow: hidden;
+}
+
+.epub-sheet-scrim {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  background: rgba(12, 8, 6, 0.42);
+  animation: scrim-fade 0.22s ease both;
+}
+
+.epub-sheet {
+  position: relative;
+  z-index: 1;
+  width: min(100%, 560px);
+  max-height: min(72dvh, 640px);
+  overflow-y: auto;
+  padding: 10px 18px max(18px, calc(env(safe-area-inset-bottom) + 12px));
+  border: 1px solid var(--reader-line);
+  border-bottom: 0;
+  border-radius: 24px 24px 0 0;
+  color: var(--reader-ink);
+  background: var(--reader-surface);
+  box-shadow: 0 -24px 60px -28px rgba(0, 0, 0, 0.6);
+  animation: sheet-up 0.3s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.epub-sheet-grabber {
+  width: 40px;
+  height: 5px;
+  margin: 0 auto 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--reader-ink) 22%, transparent);
+}
+
+.epub-sheet h3 {
+  margin: 14px 0 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.6rem;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--reader-muted);
+}
+
+.epub-sheet h3:first-of-type {
+  margin-top: 4px;
+}
+
+.epub-sheet-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.epub-sheet-row:empty {
+  display: none;
+}
+
+.epub-sheet-row .epub-theme-options {
+  flex: 1 1 100%;
+}
+
+.epub-sheet-row .epub-theme-options button {
+  flex: 1;
+}
+
+.epub-sheet-row .epub-font-controls {
+  flex: 1 1 100%;
+}
+
+.epub-sheet-row .epub-font-controls span {
+  flex: 1;
+  text-align: center;
+}
+
+.epub-sheet .epub-tool-button {
+  width: auto;
+  min-width: auto;
+  height: 36px;
+  margin: 0;
+  padding: 0 12px;
+}
+
+.epub-sheet .epub-tool-button span {
+  display: inline;
+}
+
+.epub-sheet-hint {
+  margin: 0 0 8px;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--reader-muted);
+}
+
+.epub-sheet .readalong-genstatus {
+  margin-top: 8px;
+}
+
+/* Inside the reader the sheet follows the page theme, not the shelf's paper. */
+.epub-sheet .readalong-synchint,
+.epub-sheet .sync-progress-head,
+.epub-sheet .sync-progress-percent,
+.epub-sheet .sync-progress-note {
+  color: var(--reader-muted);
+}
+
+.epub-sheet .sync-progress {
+  margin-top: 8px;
+}
+
+.epub-sheet .sync-progress-track {
+  background: color-mix(in srgb, var(--reader-ink) 16%, transparent);
+}
+
+.epub-sheet .readalong-tabs button {
+  color: var(--reader-ink);
+}
+
+.epub-toc {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.epub-toc button {
+  display: block;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 10px;
+  color: var(--reader-ink);
+  background: transparent;
+  font-family: "Fraunces", serif;
+  font-size: 0.98rem;
+  text-align: left;
+  line-height: 1.3;
+}
+
+.epub-toc button:hover {
+  background: color-mix(in srgb, var(--reader-ink) 7%, transparent);
+}
+
+.epub-toc button.current {
+  color: var(--oxblood);
+  background: color-mix(in srgb, var(--oxblood) 10%, transparent);
+}
+
+.theme-night .epub-toc button.current {
+  color: var(--spine-gold);
+  background: color-mix(in srgb, var(--gold) 14%, transparent);
+}
+
+/* --- The reading room (web) ---
+   The browser's reader takes the whole window: the book's contents down one
+   side, the page set to a reading measure in the middle, narration and sync
+   down the other, and the mini player docked beneath as a running footer.
+   The room lies on the same paper as the rest of the app, with the page as a
+   lifted sheet on it, so opening a book changes what is on the desk and not
+   the desk. Only the night theme darkens the room, to the mini player's tone. */
+.reading-room {
+  position: fixed;
+  inset: 0 0 var(--reader-dock-h, 0px) 0;
+  z-index: 24;
+  display: block;
+  padding: 0;
+  border: 0;
+  background: var(--paper);
+  background-image: var(--paper-wash);
+  background-attachment: fixed;
+  animation: reading-room-in 0.22s ease both;
+}
+
+.reading-room:has(> .theme-night) {
+  background: linear-gradient(180deg, var(--spine), var(--spine-deep));
+}
+
+@keyframes reading-room-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.epub-reader.room {
+  position: relative;
+  grid-template-columns: minmax(200px, 270px) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "rail bar"
+    "rail page"
+    "rail foot";
+  height: 100%;
+  /* Outside the room (a test page), the reader still needs a page height. */
+  min-height: min(72dvh, 780px);
+  --room-measure: 760px;
+  color: var(--reader-ink);
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.epub-reader.room:has(> .reading-room-content) {
+  --room-measure: 1040px;
+}
+
+/* The sheet of paper the page, its tabs, and its page turns are set on. */
+.epub-reader.room::before {
+  content: "";
+  grid-area: 1 / 2 / -1 / 3;
+  justify-self: center;
+  width: min(100% - 24px, var(--room-measure) + 96px);
+  margin: 16px 0;
+  border: 1px solid var(--reader-line);
+  background: var(--reader-surface);
+  box-shadow: 0 18px 48px -36px rgba(26, 20, 16, 0.65);
+  transition: background 0.25s ease, border-color 0.25s ease;
+}
+
+.epub-reader.room.theme-night::before {
+  box-shadow: 0 22px 58px -32px rgba(0, 0, 0, 0.85);
+}
+
+.epub-reader.room.has-aside {
+  grid-template-columns: minmax(200px, 270px) minmax(0, 1fr) minmax(220px, 290px);
+  grid-template-areas:
+    "rail bar aside"
+    "rail page aside"
+    "rail foot aside";
+}
+
+.epub-reader.room .epub-stage-wrap,
+.reading-room-content {
+  grid-area: page;
+  width: min(100% - 72px, var(--room-measure));
+  justify-self: center;
+}
+
+.epub-reader.room .epub-stage {
+  height: auto;
+  min-height: 0;
+}
+
+.reading-room-content {
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: 24px;
+}
+
+.reading-room-content > .readalong-frame {
+  display: block;
+  height: 100%;
+  min-height: 0;
+}
+
+@media (max-width: 899px) {
+  .readalong-panel.reading-room {
+    padding: 0;
+  }
+
+  .epub-reader.room:has(> .reading-room-content) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-areas: "bar" "page";
+    padding: 0;
+  }
+
+  .epub-reader.room:has(> .reading-room-content)::before {
+    grid-area: 1 / 1 / -1 / 2;
+    width: 100%;
+    margin: 0;
+    border: 0;
+  }
+
+  .epub-reader.room:has(> .reading-room-content) > .epub-rail {
+    display: none;
+  }
+
+  .epub-reader.room:has(> .reading-room-content) > :is(.epub-roombar, .reading-room-content) {
+    width: calc(100% - 24px);
+  }
+
+  .epub-reader.room:has(> .reading-room-content) > .epub-roombar {
+    gap: 8px;
+    padding-top: 12px;
+  }
+}
+
+.epub-roombar {
+  grid-area: bar;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: min(100% - 72px, var(--room-measure));
+  justify-self: center;
+  padding: 36px 0 14px;
+}
+
+
+.epub-roombar-files {
+  min-width: 0;
+}
+
+.epub-roombar-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.epub-room-button {
+  display: inline-grid;
+  place-items: center;
+  min-width: 40px;
+  height: 40px;
+  padding: 0 10px;
+  color: var(--reader-ink);
+  border: 1px solid var(--reader-line);
+  background: transparent;
+  text-decoration: none;
+  transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+}
+
+.epub-room-button:hover,
+.epub-room-button.selected {
+  color: var(--reader-surface);
+  background: var(--reader-ink);
+  border-color: var(--reader-ink);
+}
+
+.epub-room-type {
+  font-family: "Fraunces", serif;
+  font-size: 1rem;
+}
+
+/* The book's files as one joined control, the way the theme choices are. */
+.epub-roombar .readalong-tabs {
+  flex-wrap: nowrap;
+  gap: 0;
+  border: 1px solid var(--reader-line);
+}
+
+.epub-roombar .readalong-tabs button {
+  height: 38px;
+  padding: 0 14px;
+  color: var(--reader-muted);
+  border: 0;
+  border-right: 1px solid var(--reader-line);
+}
+
+.epub-roombar .readalong-tabs button:last-child {
+  border-right: 0;
+}
+
+.epub-roombar .readalong-tabs button small {
+  display: none;
+}
+
+.epub-roombar .readalong-tabs button:hover,
+.epub-roombar .readalong-tabs button.selected {
+  color: var(--reader-surface);
+  background: var(--reader-ink);
+}
+
+.epub-rail,
+.epub-aside {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 26px 22px 28px;
+}
+
+/* Off the sheet, the room's own text is written in the app's ink. */
+.epub-reader.room:not(.theme-night) :is(.epub-rail, .epub-aside) {
+  --reader-ink: var(--ink);
+  --reader-muted: var(--ink-faded);
+  --reader-line: rgba(var(--ink-rgb), 0.16);
+}
+
+.epub-rail {
+  grid-area: rail;
+  position: relative;
+}
+
+.epub-aside {
+  grid-area: aside;
+  display: grid;
+  align-content: start;
+}
+
+.epub-rail-back {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  margin-bottom: 22px;
+  color: var(--oxblood);
+  font-family: "Fraunces", serif;
+  font-size: 1.02rem;
+  font-weight: 500;
+  text-align: left;
+}
+
+.epub-rail-back svg {
+  flex-shrink: 0;
+  transition: transform 0.2s ease;
+}
+
+button.epub-rail-back:hover svg {
+  transform: translateX(-3px);
+}
+
+.epub-rail-back span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.theme-night .epub-rail-back {
+  color: var(--spine-gold);
+}
+
+.epub-rail h3,
+.epub-aside h3 {
+  margin: 0 0 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.6rem;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--reader-muted);
+}
+
+.epub-rail .epub-toc {
+  margin: 0 -10px;
+}
+
+.epub-rail .epub-toc button {
+  border-radius: 0;
+  font-size: 0.95rem;
+}
+
+/* The chapter being read is marked the way the shelf marks the book being
+   read: italic, in oxblood, with a rule at the fore-edge. */
+.epub-rail .epub-toc button.current {
+  font-style: italic;
+  background: transparent;
+  box-shadow: inset 2px 0 0 currentColor;
+}
+
+.epub-aside section {
+  min-width: 0;
+  padding: 18px 0;
+  border-top: 1px solid var(--reader-line);
+}
+
+.epub-aside p {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: var(--reader-muted);
+}
+
+/* Following is the column's one control, so it gets the read-along
+   invitation's frame: a lifted panel with a rule at the fore-edge. */
+.epub-aside .epub-aside-follow {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px 16px;
+  border: 1px solid var(--reader-line);
+  border-left: 3px solid var(--oxblood);
+  background: rgba(var(--lift-rgb), 0.34);
+}
+
+.epub-aside-follow h3 {
+  margin: 0;
+  color: var(--oxblood);
+}
+
+.epub-aside-follow p {
+  color: var(--reader-ink);
+}
+
+.epub-aside .epub-tool-button {
+  justify-content: center;
+  width: 100%;
+  margin: 2px 0 0;
+}
+
+.epub-aside .epub-tool-button:hover {
+  transform: none;
+}
+
+.theme-night .epub-aside-follow {
+  border-left-color: var(--gold-soft);
+  background: var(--reader-surface);
+}
+
+.theme-night .epub-aside-follow h3 {
+  color: var(--spine-gold);
+}
+
+/* The follow panel carries its own frame; the section after it needs no rule. */
+.epub-aside-follow + section,
+.epub-aside > section:first-child:not(.epub-aside-follow) {
+  border-top: 0;
+}
+
+.epub-aside-place {
+  display: grid;
+  gap: 4px;
+}
+
+.epub-aside-place strong {
+  font-size: 1rem;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--reader-ink);
+}
+
+.epub-aside-place span,
+.epub-aside-file {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.62rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+}
+
+.epub-aside-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 18px;
+  color: var(--reader-muted);
+  border-top: 1px solid var(--reader-line);
+  text-decoration: none;
+  transition: color 0.2s ease;
+}
+
+.epub-aside-file:hover {
+  color: var(--reader-ink);
+}
+
+.epub-aside .epub-audiobar-listen {
+  margin: 0 0 18px;
+}
+
+.epub-aside .epub-catch-up {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  padding: 10px 0 0;
+  background: transparent;
+}
+
+.epub-aside .epub-catch-up:empty {
+  padding: 0;
+}
+
+.epub-aside .epub-catch-up button,
+.epub-sheet .epub-catch-up button {
+  color: var(--oxblood);
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.theme-night .epub-catch-up button {
+  color: var(--spine-gold);
+}
+
+.epub-aside .download-btn {
+  color: var(--reader-ink);
+  border-color: var(--reader-line);
+}
+
+.epub-aside .download-btn:hover {
+  color: var(--reader-surface);
+  background: var(--reader-ink);
+  border-color: var(--reader-ink);
+}
+
+.epub-aside .epub-sheet-row {
+  margin-bottom: 10px;
+}
+
+.epub-aside .readalong-synchint,
+.epub-aside .sync-progress-head,
+.epub-aside .sync-progress-percent,
+.epub-aside .sync-progress-note {
+  color: var(--reader-muted);
+}
+
+.epub-aside .sync-progress,
+.epub-aside .readalong-genstatus {
+  margin-top: 10px;
+}
+
+.epub-pagefoot {
+  grid-area: foot;
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) 40px;
+  align-items: center;
+  gap: 12px;
+  width: min(100% - 72px, var(--room-measure));
+  justify-self: center;
+  padding: 10px 0 30px;
+}
+
+.epub-pagefoot button {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  color: var(--reader-ink);
+  border: 1px solid var(--reader-line);
+  transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+}
+
+.epub-pagefoot button:hover {
+  color: var(--reader-surface);
+  background: var(--reader-ink);
+  border-color: var(--reader-ink);
+}
+
+.epub-pagefoot p {
+  display: flex;
+  justify-content: center;
+  gap: 8px 18px;
+  min-width: 0;
+  margin: 0;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.6rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+  color: var(--reader-muted);
+}
+
+.epub-pagefoot p span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* In the room the appearance sheet opens as a panel under its button rather
+   than rising from the foot of the page. */
+.epub-reader.room .epub-sheet-layer {
+  grid-area: 1 / 2 / -1 / 3;
+  position: relative;
+  inset: auto;
+  align-items: flex-start;
+  justify-content: flex-end;
+  width: min(100% - 72px, var(--room-measure));
+  justify-self: center;
+  padding-top: 82px;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.epub-reader.room .epub-sheet-scrim {
+  position: fixed;
+  background: transparent;
+  animation: none;
+  pointer-events: auto;
+}
+
+.epub-reader.room .epub-sheet {
+  width: min(100%, 380px);
+  max-height: min(70dvh, 620px);
+  padding: 16px 18px 18px;
+  border-bottom: 1px solid var(--reader-line);
+  border-radius: 0;
+  box-shadow: 0 24px 60px -28px rgba(0, 0, 0, 0.55);
+  animation: none;
+  pointer-events: auto;
+}
+
+.epub-reader.room .epub-sheet-grabber {
+  display: none;
+}
+
+.room :is(.epub-room-button, .epub-rail-back, .epub-aside-file, .epub-aside .epub-tool-button, .epub-toc button, .epub-pagefoot button):focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reading-room {
+    animation: none;
+  }
+
+  .epub-rail-back svg,
+  .epub-room-button,
+  .epub-pagefoot button {
+    transition: none;
+  }
+}
+
+.readalong-fallback {
+  min-height: 260px;
+  display: grid;
+  place-items: center;
+  gap: 12px;
+  padding: 32px;
+  text-align: center;
+  color: var(--ink-faded);
+  border: 1px dashed rgba(var(--ink-rgb), 0.22);
+}
+
+.readalong-fallback p {
+  max-width: 420px;
+  margin: 0;
+  font-family: "Fraunces", serif;
+  font-style: italic;
+  line-height: 1.45;
+}
+
+.readalong-sync {
+  padding-top: 2px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-faded);
+}
+
+/* --------- Now-playing track + timeline --------- */
+.track-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 16px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(var(--ink-rgb), 0.15);
+}
+
+.track-line .title {
+  font-family: "Fraunces", serif;
+  font-style: italic;
+  font-size: 1.35rem;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.track-line .ordinal {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.2em;
+  color: var(--ink-faded);
+  flex-shrink: 0;
+}
+
+.timeline {
+  min-width: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.chapter-now {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 16px;
+  min-width: 0;
+  max-width: 100%;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  color: var(--ink-faded);
+}
+
+.chapter-now span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-soft);
+}
+
+.chapter-now span:last-child {
+  flex-shrink: 0;
+  color: var(--oxblood);
+  text-transform: uppercase;
+}
+
+.chapter-segments {
+  display: flex;
+  align-items: stretch;
+  gap: 3px;
+  width: 100%;
+  height: 18px;
+}
+
+.chapter-segment {
+  position: relative;
+  min-width: 5px;
+  height: 100%;
+  overflow: hidden;
+  background: rgba(var(--ink-rgb), 0.13);
+  border: 1px solid rgba(var(--ink-rgb), 0.08);
+  transition: transform 0.2s ease, background 0.2s ease, border-color 0.2s ease;
+}
+
+.chapter-segment:first-child {
+  border-radius: 999px 0 0 999px;
+}
+
+.chapter-segment:last-child {
+  border-radius: 0 999px 999px 0;
+}
+
+.chapter-segment span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--oxblood);
+}
+
+.chapter-segment.complete span {
+  background: rgba(var(--oxblood-rgb), 0.48);
+}
+
+.chapter-segment.active {
+  background: rgba(var(--oxblood-rgb), 0.12);
+  border-color: var(--oxblood);
+  transform: translateY(-2px);
+}
+
+.chapter-segment:hover {
+  background: rgba(var(--oxblood-rgb), 0.2);
+  border-color: rgba(var(--oxblood-rgb), 0.6);
+}
+
+/* Continuous fallback when a book has more chapters than the segmented bar
+   can fit on screen. */
+.book-progressbar {
+  position: relative;
+  width: 100%;
+  height: 12px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(var(--ink-rgb), 0.13);
+  border: 1px solid rgba(var(--ink-rgb), 0.08);
+}
+
+.book-progressbar span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--oxblood);
+  border-radius: inherit;
+}
+
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  background: transparent;
+  height: 24px;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  background:
+    linear-gradient(var(--oxblood), var(--oxblood)) left center / var(--scrub-progress, 0%) 4px no-repeat,
+    linear-gradient(rgba(var(--ink-rgb), 0.22), rgba(var(--ink-rgb), 0.22)) left center / 100% 2px no-repeat;
+  border-radius: 0;
+}
+
+input[type="range"]::-moz-range-track {
+  height: 4px;
+  background:
+    linear-gradient(var(--oxblood), var(--oxblood)) left center / var(--scrub-progress, 0%) 4px no-repeat,
+    linear-gradient(rgba(var(--ink-rgb), 0.22), rgba(var(--ink-rgb), 0.22)) left center / 100% 2px no-repeat;
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: var(--oxblood);
+  box-shadow: 0 0 0 4px var(--paper), 0 0 0 5px var(--oxblood);
+  cursor: grab;
+  transition: transform 0.2s ease;
+}
+
+input[type="range"]::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--oxblood);
+  border: 4px solid var(--paper);
+  box-shadow: 0 0 0 1px var(--oxblood);
+  cursor: grab;
+}
+
+.time-row {
+  display: flex;
+  justify-content: space-between;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-faded);
+  letter-spacing: 0.05em;
+}
+
+.time-row .elapsed {
+  color: var(--oxblood);
+  font-weight: 500;
+}
+
+.book-time-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(var(--ink-rgb), 0.1);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.05em;
+  color: var(--ink-faded);
+}
+
+.book-time-row span:last-child {
+  flex-shrink: 0;
+  color: var(--oxblood);
+  font-weight: 500;
+}
+
+.transport {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(18px, 7vw, 36px);
+  padding: 18px 0 22px;
+}
+
+/* One centered composition: play, what pressing play does, and a quiet
+   pointer back to whatever is already on the player. */
+.book-preview-actions {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  padding: 32px 0 26px;
+  border-top: 1px solid rgba(var(--ink-rgb), 0.18);
+  border-bottom: 1px solid rgba(var(--ink-rgb), 0.18);
+}
+
+.book-preview-actions .round-button.primary {
+  flex-shrink: 0;
+}
+
+.preview-cta {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  font-weight: 500;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: var(--ink-faded);
+}
+
+.preview-return {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 8px 12px;
+  font-family: "Fraunces", serif;
+  font-style: italic;
+  font-size: 0.98rem;
+  color: var(--ink-faded);
+  transition: color 0.2s ease;
+}
+
+.preview-return em {
+  font-family: "Instrument Serif", serif;
+  font-style: italic;
+  color: var(--oxblood);
+}
+
+.preview-return:hover {
+  color: var(--ink-soft);
+}
+
+.round-button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  transition: transform 0.3s ease, background 0.3s ease, color 0.3s ease;
+}
+
+.round-button.secondary {
+  width: 58px;
+  height: 58px;
+  color: var(--ink);
+  border: 1px solid rgba(var(--ink-rgb), 0.2);
+  background: transparent;
+}
+
+.round-button.secondary:hover {
+  border-color: var(--oxblood);
+  color: var(--oxblood);
+  transform: translateY(-2px);
+}
+
+.round-button.secondary small {
+  position: absolute;
+  bottom: -22px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.62rem;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  color: var(--ink-faded);
+}
+
+.round-button.transport-skip {
+  display: grid;
+  place-items: center;
+  gap: 3px;
+}
+
+.round-button.transport-skip small {
+  position: static;
+  display: block;
+  font-size: 0.54rem;
+  line-height: 1;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.round-button.secondary:disabled,
+.mini-actions button:disabled {
+  cursor: default;
+  opacity: 0.3;
+  transform: none;
+}
+
+.round-button.primary {
+  width: 92px;
+  height: 92px;
+  color: var(--on-ink);
+  background: var(--ink);
+  box-shadow:
+    0 14px 36px -10px rgba(26, 20, 16, 0.5),
+    inset 0 0 0 1px rgba(var(--spine-gold-rgb), 0.18);
+}
+
+.round-button.primary::after {
+  content: "";
+  position: absolute;
+  inset: -8px;
+  border: 1px solid rgba(var(--ink-rgb), 0.2);
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.round-button.primary:hover {
+  background: var(--oxblood);
+  transform: scale(1.04);
+}
+
+.controls-grid {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr 1fr;
+  gap: 0;
+  border-top: 1px solid rgba(var(--ink-rgb), 0.18);
+  border-bottom: 1px solid rgba(var(--ink-rgb), 0.18);
+}
+
+.control-section {
+  display: grid;
+  gap: 14px;
+  padding: 22px clamp(14px, 2vw, 28px);
+  border-right: 1px solid rgba(var(--ink-rgb), 0.12);
+  min-width: 0;
+}
+
+.control-section:last-child {
+  border-right: 0;
+}
+
+.section-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.66rem;
+  font-weight: 500;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: var(--ink-faded);
+}
+
+.speed-control {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.speed-slider-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.speed-slider-heading output {
+  color: var(--ink);
+  font-size: 1.05rem;
+  font-weight: 500;
+}
+
+.speed-slider-heading span {
+  color: var(--ink-faded);
+  font-size: 0.58rem;
+  letter-spacing: 0.04em;
+}
+
+.speed-control > input[type="range"] {
+  height: 20px;
+}
+
+.speed-range-labels {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--ink-faded);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.58rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+}
+
+/* The gain stepper row wears the same shell so the two controls read as one
+   family. */
+.speed-wheel-shell,
+.book-volume-slider-row {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) 38px;
+  align-items: center;
+  gap: 7px;
+}
+
+.speed-wheel-shell > button,
+.book-volume-slider-row > button {
+  display: grid;
+  place-items: center;
+  min-height: 42px;
+  padding: 0;
+  color: var(--ink);
+  border: 1px solid rgba(var(--ink-rgb), 0.16);
+  border-radius: 999px;
+  background: transparent;
+  transition: border-color 0.2s ease, color 0.2s ease, transform 0.2s ease;
+}
+
+.speed-wheel-shell > button:hover:not(:disabled),
+.book-volume-slider-row > button:hover:not(:disabled) {
+  color: var(--oxblood);
+  border-color: var(--oxblood);
+  transform: translateY(-1px);
+}
+
+.speed-wheel-shell > button:disabled,
+.book-volume-slider-row > button:disabled {
+  cursor: default;
+  opacity: 0.32;
+}
+
+.speed-wheel {
+  position: relative;
+  height: 72px;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid rgba(var(--ink-rgb), 0.1);
+  border-radius: 24px;
+  background: rgba(var(--field-rgb), 0.28);
+  perspective: 260px;
+  touch-action: pan-y;
+  cursor: ew-resize;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 14%, #000 86%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 14%, #000 86%, transparent);
+}
+
+.speed-wheel:focus-visible {
+  outline: 2px solid var(--oxblood);
+  outline-offset: 2px;
+}
+
+.speed-wheel.dragging {
+  cursor: grabbing;
+}
+
+.speed-wheel-lens {
+  position: absolute;
+  z-index: 0;
+  top: 50%;
+  left: 50%;
+  width: 54px;
+  height: 40px;
+  border-radius: 999px;
+  background: var(--ink);
+  box-shadow: 0 9px 22px -14px rgba(26, 20, 16, 0.7);
+  transform: translate(-50%, -50%);
+}
+
+.speed-wheel-pointer {
+  position: absolute;
+  z-index: 2;
+  top: 5px;
+  left: 50%;
+  width: 14px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--oxblood);
+  transform: translateX(-50%);
+}
+
+.speed-wheel-value {
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  left: 50%;
+  color: var(--ink-soft);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  opacity: 0;
+  transform: translate(-50%, -50%) translateX(var(--speed-x)) rotateY(var(--speed-turn));
+  transform-origin: center;
+  transition: color 0.18s ease, font-size 0.18s ease, opacity 0.18s ease, transform 0.18s ease;
+}
+
+.speed-wheel.dragging .speed-wheel-value {
+  transition: color 0.1s ease, font-size 0.1s ease, opacity 0.1s ease;
+}
+
+.speed-wheel-value.distance-1 { opacity: 0.72; }
+.speed-wheel-value.distance-2 { opacity: 0.4; }
+.speed-wheel-value.distance-3 { opacity: 0.18; }
+
+.speed-wheel-value.selected {
+  color: var(--on-ink);
+  font-size: 1rem;
+  font-weight: 600;
+  opacity: 1;
+}
+
+.speed-wheel-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+  color: var(--ink-faded);
+  font-family: "Fraunces", serif;
+  font-size: 0.68rem;
+  font-style: italic;
+}
+
+.speed-wheel-hint span:last-child {
+  flex-shrink: 0;
+  color: var(--oxblood);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.57rem;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.speed-presets {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 3px;
+}
+
+.speed-presets button {
+  min-width: 0;
+  min-height: 30px;
+  padding: 5px 3px;
+  color: var(--ink-soft);
+  border: 1px solid rgba(var(--ink-rgb), 0.13);
+  border-radius: 5px;
+  background: transparent;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.66rem;
+  font-variant-numeric: tabular-nums;
+  transition: border-color 0.2s ease, color 0.2s ease, background 0.2s ease;
+}
+
+.speed-presets button:hover {
+  border-color: var(--ink-soft);
+}
+
+.speed-presets button.selected {
+  color: var(--on-ink);
+  border-color: var(--ink);
+  background: var(--ink);
+}
+
+select {
+  min-height: 38px;
+  padding: 6px 32px 6px 12px;
+  font-family: "Fraunces", serif;
+  font-style: italic;
+  font-size: 1rem;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid rgba(var(--ink-rgb), 0.3);
+  border-radius: 0;
+  appearance: none;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'><path d='M1 1l5 5 5-5' stroke='%238b2e1f' stroke-width='1.5' fill='none' stroke-linecap='round'/></svg>");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+}
+
+select:focus {
+  outline: none;
+  border-bottom-color: var(--oxblood);
+}
+
+.sleep-custom {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sleep-custom input[type="number"] {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 0;
+  border-bottom: 1px solid rgba(var(--ink-rgb), 0.3);
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: "Fraunces", serif;
+  font-size: 1rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.sleep-custom input[type="number"] {
+  appearance: textfield;
+}
+
+.sleep-custom input::-webkit-inner-spin-button,
+.sleep-custom input::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+.sleep-custom input[type="number"]:focus {
+  outline: none;
+  border-bottom-color: var(--oxblood);
+}
+
+.sleep-custom button {
+  flex: 0 0 auto;
+  min-height: 44px;
+  padding: 6px 14px;
+  border: 1px solid rgba(var(--ink-rgb), 0.2);
+  border-radius: 999px;
+  color: var(--ink);
+  background: transparent;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.65rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.sleep-custom button.sleep-custom-cancel {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  padding: 0;
+  border-color: transparent;
+}
+
+.sleep-custom button:disabled,
+.sleep-custom-editor button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.sleep-copy {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--oxblood);
+  letter-spacing: 0.06em;
+}
+
+/* --------- Per-book volume --------- */
+
+.book-volume {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.book-volume input[type="range"] {
+  width: 100%;
+  accent-color: var(--oxblood);
+}
+
+/* Mirrors .speed-slider-heading / .speed-range-labels: the same control shape
+   in the same card deserves the same typography, not a second dialect. */
+.book-volume-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.book-volume-heading output {
+  color: var(--ink);
+  font-size: 1.05rem;
+  font-weight: 500;
+}
+
+.book-volume-heading span {
+  color: var(--ink-faded);
+  font-size: 0.58rem;
+  letter-spacing: 0.04em;
+}
+
+.book-volume-slider-row > input[type="range"] {
+  height: 20px;
+}
+
+/* Keep the end labels under the track rather than under the steppers. */
+.book-volume-full .book-volume-range-labels {
+  margin: 0 45px;
+}
+
+.book-volume-range-labels {
+  position: relative;
+}
+
+.book-volume-range-labels {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--ink-faded);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.58rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+}
+
+.book-volume-presets {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 3px;
+}
+
+.book-volume-presets button {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.book-volume-presets button {
+  min-width: 0;
+  min-height: 30px;
+  padding: 5px 3px;
+  color: var(--ink-soft);
+  border: 1px solid rgba(var(--ink-rgb), 0.13);
+  border-radius: 5px;
+  background: transparent;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.66rem;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: border-color 0.2s ease, color 0.2s ease, background 0.2s ease;
+}
+
+.book-volume-presets button:hover {
+  border-color: var(--ink-soft);
+}
+
+.book-volume-presets button.selected {
+  color: var(--on-ink);
+  border-color: var(--ink);
+  background: var(--ink);
+}
+
+.book-volume-hint {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.6rem;
+  line-height: 1.5;
+  letter-spacing: 0.06em;
+  color: var(--ink-faded);
+}
+
+.speed-sheet-volume {
+  display: grid;
+  gap: 8px;
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid rgba(var(--ink-rgb), 0.12);
+}
+
+.speed-sheet-volume .sleep-sheet-hint {
+  margin: 0;
+}
+
+.auto-volume-notice {
+  display: grid;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+/* The settings row is drawn for the paper panels; this one sits on the dark
+   playback sheet. */
+.auto-volume-notice .settings-toggle-row strong {
+  color: var(--on-spine);
+  font-weight: 500;
+}
+
+.auto-volume-notice .settings-toggle-row small {
+  color: rgba(var(--on-spine-rgb), 0.74);
+}
+
+.auto-volume-notice .settings-switch:not([aria-checked="true"]) {
+  background: rgba(var(--on-spine-rgb), 0.24);
+}
+
+.auto-volume-notice .book-volume-hint {
+  color: rgba(var(--on-spine-rgb), 0.62);
+}
+
+.track-list-section {
+  display: grid;
+  gap: 16px;
+}
+
+.track-list-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(var(--ink-rgb), 0.18);
+}
+
+.track-list-header .title-of-contents {
+  font-family: "Instrument Serif", serif;
+  font-style: italic;
+  font-size: 1.6rem;
+  color: var(--ink);
+}
+
+.track-list-toggle {
+  width: 100%;
+  text-align: left;
+}
+
+.track-list-toggle:hover .title-of-contents {
+  color: var(--oxblood);
+}
+
+.track-list-toggle .toggle-chevron {
+  transition: transform 0.2s ease;
+}
+
+.track-list-toggle .toggle-chevron.open {
+  transform: rotate(180deg);
+}
+
+.track-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.track-row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  gap: 18px;
+  align-items: baseline;
+  padding: 14px 4px;
+  text-align: left;
+  border-bottom: 1px dotted rgba(var(--ink-rgb), 0.2);
+  color: var(--ink);
+  position: relative;
+  transition: padding 0.3s ease, color 0.3s ease;
+}
+
+.track-row:hover {
+  padding-left: 14px;
+  color: var(--oxblood);
+}
+
+.track-row.active {
+  padding-left: 14px;
+  color: var(--oxblood);
+}
+
+.track-row.active::before {
+  content: "▸";
+  position: absolute;
+  left: -4px;
+  color: var(--oxblood);
+  font-size: 0.85rem;
+}
+
+.track-row .num {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+  color: var(--ink-faded);
+}
+
+.track-row.active .num {
+  color: var(--oxblood);
+}
+
+.track-row strong {
+  font-family: "Fraunces", serif;
+  font-weight: 400;
+  font-size: 1.05rem;
+  font-style: italic;
+  letter-spacing: -0.005em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.track-row em {
+  font-family: "JetBrains Mono", monospace;
+  font-style: normal;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.05em;
+  color: var(--ink-faded);
+}
+
+/* --------- Empty states --------- */
+.empty-state {
+  font-family: "Fraunces", serif;
+  font-style: italic;
+  font-size: 0.95rem;
+  color: rgba(var(--on-spine-rgb), 0.55);
+  padding: 18px 4px;
+  border-top: 1px dotted rgba(var(--spine-gold-rgb), 0.2);
+}
+
+.empty-state.error {
+  color: var(--cv-error-light, #e8a99a);
+}
+
+.device-empty-state {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+}
+
+.device-empty-state .download-btn {
+  color: var(--on-spine);
+  border-color: rgba(var(--on-spine-rgb), 0.28);
+}
+
+/* --------- Connect-a-server pitch on the local shelf --------- */
+.connect-server-card {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  margin-bottom: 18px;
+  padding: 14px;
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.22);
+  background: rgba(var(--spine-gold-rgb), 0.06);
+}
+
+.connect-server-card .section-label {
+  color: var(--spine-gold);
+}
+
+.connect-server-card p {
+  margin: 0;
+  font-family: "Fraunces", serif;
+  font-style: italic;
+  font-size: 0.92rem;
+  line-height: 1.4;
+  color: rgba(var(--on-spine-rgb), 0.68);
+}
+
+.connect-server-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+}
+
+.connect-server-guide {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: "Fraunces", serif;
+  font-style: italic;
+  font-size: 0.88rem;
+  color: var(--spine-gold);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.connect-server-guide:hover {
+  color: var(--on-spine);
+}
+
+.connect-server-card .download-btn {
+  color: var(--on-spine);
+  border-color: rgba(var(--on-spine-rgb), 0.28);
+}
+
+/* The shelf is always dark, so the paper-surface hover/press recolors from
+   .download-btn:hover and the native transparent-hover override would paint
+   these buttons ink-on-dark — invisible, and iOS keeps :hover stuck after a
+   tap. Keep the cream treatment with a subtle lift instead. */
+.device-empty-state .download-btn:hover,
+.device-empty-state .download-btn:active,
+.connect-server-card .download-btn:hover,
+.connect-server-card .download-btn:active,
+html.native-app .device-empty-state .download-btn:not(.active):hover,
+html.native-app .connect-server-card .download-btn:not(.active):hover {
+  background: rgba(var(--on-spine-rgb), 0.14);
+  color: var(--on-spine);
+  border-color: rgba(var(--on-spine-rgb), 0.45);
+}
+
+.connect-server-dismiss {
+  padding: 4px 0;
+  border: none;
+  background: none;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.66rem;
+  font-weight: 500;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: rgba(var(--on-spine-rgb), 0.62);
+  cursor: pointer;
+  transition: color 0.2s ease;
+}
+
+.connect-server-dismiss:hover {
+  color: rgba(var(--on-spine-rgb), 0.8);
+}
+
+.empty-player {
+  align-self: center;
+  justify-self: center;
+  max-width: 480px;
+  text-align: center;
+  padding: 60px 28px;
+  color: var(--ink-faded);
+}
+
+.empty-player svg {
+  color: var(--oxblood);
+  opacity: 0.7;
+}
+
+.empty-player h2 {
+  margin: 28px 0 12px;
+  font-family: "Fraunces", serif;
+  font-weight: 300;
+  font-size: 2.4rem;
+  line-height: 1;
+  color: var(--ink);
+  letter-spacing: -0.02em;
+}
+
+.empty-player h2 em {
+  font-family: "Instrument Serif", serif;
+  color: var(--oxblood);
+}
+
+.empty-player p {
+  margin: 0;
+  font-family: "Fraunces", serif;
+  font-style: italic;
+  line-height: 1.5;
+}
+

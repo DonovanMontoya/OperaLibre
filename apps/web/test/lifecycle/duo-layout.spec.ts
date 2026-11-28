@@ -1,8 +1,8 @@
 import { test, expect, type Page } from '@playwright/test';
-import { readFileSync } from 'node:fs';
 import { createServer, type ViteDevServer } from 'vite';
 import type { DeviceFoldState } from '../../src/deviceFold';
 import { library } from '../performance/fixtures';
+import { readStylesheet } from '../readStyles';
 
 let server: ViteDevServer;
 let url: string;
@@ -59,7 +59,7 @@ for (const reset of ['Undo move', 'Restart this shelf'] as const) {
 for (const width of [768, 1194]) {
   test(`iPad Shelf closes between the arriving index and reading page at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 834 });
-    const stylesheet = readFileSync(new URL('../../src/styles.css', import.meta.url), 'utf8');
+    const stylesheet = readStylesheet(new URL('../../src/styles.css', import.meta.url));
     await page.route('http://localhost/shelf-transition-fixture', route => route.fulfill({ contentType: 'text/html', body: `<html class="native-app platform-ios"><head><style>${stylesheet}</style></head><body>
       <style>
         .wall, .index, .page { position: absolute; height: 834px; animation-duration: 440ms;
@@ -175,7 +175,7 @@ for (const entry of ['Listening', 'book details'] as const) {
 
 test('regular portrait iPhone gives the player transport stronger emphasis', async ({ page }) => {
   await page.setViewportSize({ width: 430, height: 932 });
-  const stylesheet = readFileSync(new URL('../../src/styles.css', import.meta.url), 'utf8');
+  const stylesheet = readStylesheet(new URL('../../src/styles.css', import.meta.url));
   await page.setContent(`<html class="native-app"><head><style>${stylesheet}</style></head><body>
     <main class="native-shell">
       <section class="player-pane has-native-player native-player-view-now fit-playback">
@@ -295,7 +295,7 @@ test('unfolded spread keeps the mini player in the side rail, off the fold', asy
 
 test('wide Duo gives Shelf both leaves while Listening keeps the player spread', async ({ page }) => {
   await page.setViewportSize({ width: 951, height: 669 });
-  const stylesheet = readFileSync(new URL('../../src/styles.css', import.meta.url), 'utf8');
+  const stylesheet = readStylesheet(new URL('../../src/styles.css', import.meta.url));
   await page.setContent(`<html class="native-app side-rail" data-fold-posture="half-open" data-fold-axis="vertical" data-fold-active><head>
     <style>${stylesheet}</style>
     </head><body><main class="native-shell tab-shelf has-mini-player shelf-landscape shelf-folded">
@@ -404,7 +404,7 @@ test('wide Duo gives Shelf both leaves while Listening keeps the player spread',
 
 test('Duo page headers keep useful controls and drop decorative subtitles', async ({ page }) => {
   await page.setViewportSize({ width: 951, height: 669 });
-  const stylesheet = readFileSync(new URL('../../src/styles.css', import.meta.url), 'utf8');
+  const stylesheet = readStylesheet(new URL('../../src/styles.css', import.meta.url));
   await page.setContent(`<html class="native-app" data-fold-posture="half-open" data-fold-axis="vertical" data-fold-active><head>
     <style>${stylesheet}</style>
     </head><body><main class="native-shell tab-shelf">
