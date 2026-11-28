@@ -4,7 +4,7 @@ import { GiftOwnerConfiguration, type GiftOwnerSetupApi } from "../src/GiftOwner
 import type { GiftOwnerConfiguration as Configuration, GiftOwnerConfigurationRequest } from "../src/giftOwnerSetupModel";
 import { getGiftOwnerConfiguration, saveGiftOwnerConfiguration } from "../src/api";
 
-const calls: { kind: string; input?: GiftOwnerConfigurationRequest; install?: { apiToken: string; accountId?: string } }[] = [];
+const calls: { kind: string; input?: GiftOwnerConfigurationRequest; install?: { apiToken: string; accountId?: string; relayOnly?: boolean } }[] = [];
 let contextVersion = 0;
 let snapshot: Configuration = { configured: true, brokerOrigin: "https://broker.example", ownerSecretConfigured: true, allowReaders: false, productionEnabled: false, connectivity: { iceServers: [{ urls: ["turn:relay.example:3478?transport=udp"], usernameConfigured: false, credentialConfigured: false, turnRestSecretConfigured: true }], relayAllowed: true, requireRelay: false } };
 // `?fresh=1` starts with no broker saved, as on a server that just turned gifts on.
@@ -13,6 +13,10 @@ const api: GiftOwnerSetupApi = {
   async install(input) {
     calls.push({ kind: "install", install: { ...input } });
     if (input.apiToken !== "CLOUDFLARE_TOKEN_FOR_TEST_ONLY_1234") throw new Error("Cloudflare did not accept this token. Create a new one with the link above and paste it again.");
+    if (input.relayOnly) {
+      snapshot = { ...snapshot, connectivity: { ...snapshot.connectivity, cloudflareTurnConfigured: true, relayAllowed: true } };
+      return structuredClone(snapshot);
+    }
     snapshot = { ...snapshot, configured: true, brokerOrigin: "https://operalibre-share-broker.home.workers.dev", ownerSecretConfigured: true, connectivity: { iceServers: [{ urls: ["stun:stun.cloudflare.com:3478"], usernameConfigured: false, credentialConfigured: false, turnRestSecretConfigured: false }], relayAllowed: false, requireRelay: false } };
     return structuredClone(snapshot);
   },

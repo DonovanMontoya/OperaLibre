@@ -2000,9 +2000,9 @@ pub(crate) async fn start_invitation_sender_with_recovery(
     let random_id = || URL_SAFE_NO_PAD.encode(rand::random::<[u8; 24]>());
     let recipient_nonce = random_id();
     let gift_id = random_id();
-    let connectivity = connectivity
-        .for_invitation(&gift_id, expires_at, now)
-        .map_err(|_| ApiError::bad_request("Invalid invitation connectivity configuration."))?;
+    let (connectivity, cloudflare_turn) = connectivity
+        .prepare_invitation(&gift_id, expires_at, share_now()? as u64, true).await
+        .map_err(|_| ApiError::bad_request("Could not prepare gift connection settings. Check the relay credentials and try again."))?;
     let signing = ed25519_dalek::SigningKey::from_bytes(&rand::random::<[u8; 32]>());
     let preview_key = rand::random::<[u8; 32]>();
     let mut preview = crate::share_preview_crypto::preview_from_archive(
@@ -2022,6 +2022,10 @@ pub(crate) async fn start_invitation_sender_with_recovery(
     if let Some(recipient) = connectivity.recipient_configuration() {
         preview["connectivity"] = serde_json::to_value(recipient)
             .map_err(|_| ApiError::internal("Cannot prepare recipient connectivity."))?;
+    }
+    if let Some(credentials) = cloudflare_turn {
+        preview["cloudflareTurn"] = serde_json::to_value(credentials)
+            .map_err(|_| ApiError::internal("Cannot prepare recipient relay."))?;
     }
     omit_cover_if_preview_exceeds_payload_limit(&mut preview)?;
     let encrypted =

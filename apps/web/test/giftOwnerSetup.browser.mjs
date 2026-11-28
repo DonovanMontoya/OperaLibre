@@ -205,6 +205,11 @@ test("a fresh server is set up by pasting one Cloudflare token, which is never k
     assert.deepEqual(installs.at(-1).install, { apiToken: "CLOUDFLARE_TOKEN_FOR_TEST_ONLY_1234" });
     assert.equal((await page.locator("body").innerText()).includes("CLOUDFLARE_TOKEN_FOR_TEST_ONLY"), false);
     assert.equal(await page.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]).includes("CLOUDFLARE_TOKEN")), false);
+    await page.getByLabel("Cloudflare relay setup token").fill("CLOUDFLARE_TOKEN_FOR_TEST_ONLY_1234");
+    await page.getByRole("button", { name: "Enable Cloudflare relay" }).click();
+    await page.getByRole("status").filter({ hasText: "Cloudflare relay enabled for new gifts" }).waitFor();
+    assert.equal((await page.evaluate(() => window.ownerSetupCalls)).at(-1).install.relayOnly, true);
+    assert.equal(await page.getByRole("button", { name: "Enable Cloudflare relay" }).count(), 0);
     await page.getByText("Update or reinstall the broker", { exact: true }).first().click();
     await page.getByRole("button", { name: "Reinstall broker" }).waitFor();
   } finally { await browser.close(); }

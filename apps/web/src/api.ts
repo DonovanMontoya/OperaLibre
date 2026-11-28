@@ -637,9 +637,9 @@ export async function saveGiftOwnerConfiguration(input: GiftOwnerConfigurationRe
 }
 
 /** The token goes only to the owner's own server, which uses it once and does not keep it. */
-export async function installGiftBrokerOnCloudflare(input: { apiToken: string; accountId?: string }, signal?: AbortSignal) {
+export async function installGiftBrokerOnCloudflare(input: { apiToken: string; accountId?: string; relayOnly?: boolean }, signal?: AbortSignal) {
   requireGiftSetupTransport();
-  const body = { apiToken: input.apiToken, ...(input.accountId ? { accountId: input.accountId } : {}) };
+  const body = { apiToken: input.apiToken, ...(input.relayOnly ? { relayOnly: true } : {}), ...(input.accountId ? { accountId: input.accountId } : {}) };
   try {
     return parseGiftOwnerConfiguration(await request<unknown>("/api/admin/shares/config/cloudflare", { method: "POST", signal, redirect: "error", ignoreUnauthorized: true, body: JSON.stringify(body) }, 120_000));
   } finally { forgetBookGiftsStatus(); }

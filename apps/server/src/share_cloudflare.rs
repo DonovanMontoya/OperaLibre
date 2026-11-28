@@ -265,13 +265,7 @@ fn upload(metadata: &serde_json::Value) -> (String, Vec<u8>) {
     (format!("multipart/form-data; boundary={boundary}"), body)
 }
 
-/// Installs or replaces the broker and gives it fresh secrets. Replacing it
-/// invalidates every link made with the old secrets, so the caller checks
-/// that no gift is waiting.
-pub(crate) async fn install(
-    token: &str,
-    account: Option<&str>,
-) -> Result<InstalledBroker, ApiError> {
+async fn account_api(token: &str, account: Option<&str>) -> Result<(Account, String), ApiError> {
     let api = Account {
         client: http_client_builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -290,6 +284,123 @@ pub(crate) async fn install(
         }
         None => find_account(&api).await?,
     };
+    Ok((api, account))
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct TurnKey {
+    id: String,
+    token: String,
+}
+
+impl TurnKey {
+    pub(crate) fn valid(&self) -> bool {
+        account_id_shaped(&self.id)
+            && (20..=512).contains(&self.token.len())
+            && self.token.bytes().all(|b| b.is_ascii_graphic())
+    }
+
+    pub(crate) async fn credentials(&self, ttl: u64) -> anyhow::Result<TurnCredentials> {
+        let base = "https://rtc.live.cloudflare.com/v1/turn/keys";
+        #[cfg(test)]
+        let fixture = TEST_API.lock().unwrap().clone();
+        #[cfg(test)]
+        let base = fixture.as_deref().unwrap_or(base);
+        let invalid = || anyhow::anyhow!("Cloudflare could not issue gift relay credentials.");
+        anyhow::ensure!(
+            self.valid() && (1..=crate::share::GIFT_MAX_LIFETIME_SECONDS).contains(&ttl),
+            "Invalid gift relay key or lifetime."
+        );
+        let response = http_client_builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|_| invalid())?
+            .post(format!(
+                "{base}/{}/credentials/generate-ice-servers",
+                self.id
+            ))
+            .bearer_auth(&self.token)
+            .json(&serde_json::json!({ "ttl": ttl }))
+            .send()
+            .await
+            .map_err(|_| invalid())?;
+        anyhow::ensure!(
+            response.status().is_success(),
+            "Cloudflare refused gift relay credentials."
+        );
+        let body = decode_response(response).await.map_err(|_| invalid())?;
+        let entry = body["iceServers"]
+            .as_array()
+            .and_then(|servers| {
+                servers.iter().find(|entry| {
+                    entry["urls"]
+                        .as_array()
+                        .is_some_and(|urls| urls.iter().any(|url| url == TURN_UDP))
+                })
+            })
+            .ok_or_else(invalid)?;
+        let read = |field: &str| {
+            entry[field]
+                .as_str()
+                .filter(|s| {
+                    !s.is_empty()
+                        && s.len() <= 512
+                        && s.bytes().all(|b| b.is_ascii_graphic())
+                        && *s != self.token
+                })
+                .map(str::to_owned)
+                .ok_or_else(invalid)
+        };
+        anyhow::ensure!(
+            entry["urls"]
+                .as_array()
+                .is_some_and(|urls| urls.iter().any(|url| url == TURN_TLS)),
+            "Cloudflare did not offer the gift TLS relay."
+        );
+        Ok(TurnCredentials {
+            username: read("username")?,
+            credential: read("credential")?,
+        })
+    }
+}
+
+pub(crate) const TURN_UDP: &str = "turn:turn.cloudflare.com:3478?transport=udp";
+const TURN_TLS: &str = "turns:turn.cloudflare.com:443?transport=tcp";
+
+/// These short-lived credentials can only be used at the provider's TURN endpoints.
+#[derive(Serialize)]
+pub(crate) struct TurnCredentials {
+    pub(crate) username: String,
+    pub(crate) credential: String,
+}
+
+pub(crate) async fn install_relay(token: &str, account: Option<&str>) -> Result<TurnKey, ApiError> {
+    let (api, account) = account_api(token, account).await?;
+    let key = api.json(reqwest::Method::POST, &format!("/accounts/{account}/calls/turn_keys"),
+        serde_json::json!({ "name": "OperaLibre book gifts" })).await
+        .map_err(|_| ApiError::bad_request("Cloudflare could not create the relay key. Check that the account has Realtime TURN enabled and the token can edit Cloudflare Realtime."))?;
+    let key = TurnKey {
+        id: key["uid"].as_str().unwrap_or_default().to_owned(),
+        token: key["key"].as_str().unwrap_or_default().to_owned(),
+    };
+    if !key.valid() || key.token == token {
+        return Err(ApiError::bad_request(
+            "Cloudflare returned an unusable relay key.",
+        ));
+    }
+    Ok(key)
+}
+
+/// Installs or replaces the broker and gives it fresh secrets. Replacing it
+/// invalidates every link made with the old secrets, so the caller checks
+/// that no gift is waiting.
+pub(crate) async fn install(
+    token: &str,
+    account: Option<&str>,
+) -> Result<InstalledBroker, ApiError> {
+    let (api, account) = account_api(token, account).await?;
     let subdomain = workers_subdomain(&api, &account).await?;
     let owner_secret = random_hex();
     let mut metadata = serde_json::json!({

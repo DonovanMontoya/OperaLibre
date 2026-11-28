@@ -28,6 +28,8 @@ pub(crate) struct Connectivity {
     pub(crate) relay_allowed: bool,
     #[serde(default)]
     pub(crate) require_relay: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cloudflare_turn: Option<crate::share_cloudflare::TurnKey>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -220,6 +222,12 @@ impl Connectivity {
             !self.require_relay || (self.relay_allowed && has_turn),
             "Relay-only requires a configured TURN server."
         );
+        if let Some(key) = &self.cloudflare_turn {
+            anyhow::ensure!(
+                key.valid() && self.relay_allowed && !has_turn && !self.require_relay,
+                "Invalid Cloudflare relay configuration."
+            );
+        }
         Ok(())
     }
 
@@ -233,7 +241,40 @@ impl Connectivity {
                 "turnRestSecretConfigured": server.turn_rest_secret.is_some(),
             })).collect::<Vec<_>>(),
             "relayAllowed": self.relay_allowed, "requireRelay": self.require_relay,
+            "cloudflareTurnConfigured": self.cloudflare_turn.is_some(),
         }))
+    }
+
+    pub(crate) async fn prepare_invitation(
+        &self,
+        gift_id: &str,
+        expires_at: u64,
+        now: u64,
+        new_preview: bool,
+    ) -> anyhow::Result<(
+        ConnectivityConfig,
+        Option<crate::share_cloudflare::TurnCredentials>,
+    )> {
+        let mut config = self.for_invitation(gift_id, expires_at, now)?;
+        let Some(key) = &self.cloudflare_turn else {
+            return Ok((config, None));
+        };
+        let ttl = expires_at - now;
+        let sender = key.credentials(ttl);
+        let recipient = async {
+            if new_preview {
+                Ok(Some(key.credentials(ttl).await?))
+            } else {
+                Ok(None)
+            }
+        };
+        let (sender, recipient) = tokio::try_join!(sender, recipient)?;
+        config.sender_servers.push(RTCIceServer {
+            urls: vec![crate::share_cloudflare::TURN_UDP.to_owned()],
+            username: sender.username,
+            credential: sender.credential,
+        });
+        Ok((config, recipient))
     }
 
     /// Requires an explicitly configured coturn-compatible TURN REST shared

@@ -1,4 +1,4 @@
-import { GiftScreenError } from "./GiftScreen";
+import { GiftScreenError } from "./giftFailure.ts";
 import type { GiftLink } from "./ExperimentalGiftRoute";
 import type { VerifiedPreviewSource } from "./giftRecipientTransport";
 import { verifyEncryptedGiftPreview, type EncryptedGiftPreview } from "./giftSignedPreview";

@@ -1,4 +1,4 @@
-import { GiftScreenError } from "./GiftScreen";
+import { GiftScreenError } from "./giftFailure.ts";
 import type { GiftDetails, GiftLink, GiftTransport } from "./ExperimentalGiftRoute";
 import { GiftChunkReceiver, type GiftChunkSink } from "./giftChunkReceiver";
 import { createNativeGiftStaging, recoverNativeGiftStaging } from "./giftNativeStaging";

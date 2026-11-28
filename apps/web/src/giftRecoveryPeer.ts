@@ -1,8 +1,11 @@
 import { openRecipientRecoverySignaling, type RecipientRecoveryProtocol, type RecipientRecoverySignalingOptions } from "./giftRecipientRecovery.ts";
+import { GiftScreenError } from "./giftFailure.ts";
 
 const MAX_FRAME = 64 * 1024 + 21;
 const MAX_QUEUED = 256 * 1024;
 const GATHER_WAIT_MS = 2500;
+const RELAY_GATHER_WAIT_MS = 12_000;
+const CONNECTION_WAIT_MS = 30_000;
 const unavailable = () => new Error("Recovery peer unavailable.");
 
 function pause(milliseconds: number, signal: AbortSignal): Promise<void> {
@@ -30,22 +33,30 @@ export function createExperimentalRecoveryPeer(options: RecipientRecoverySignali
     const abort = () => controller.abort();
     outerSignal.addEventListener("abort", abort, { once: true });
     if (outerSignal.aborted) controller.abort();
-    let timer = setTimeout(abort, Math.max(1, Math.min(30_000, binding.expiresAt * 1000 - Date.now())));
+    let timer = setTimeout(abort, Math.max(1, Math.min(CONNECTION_WAIT_MS, binding.expiresAt * 1000 - Date.now())));
+    let channelTimer: ReturnType<typeof setTimeout> | undefined;
     let peer: RTCPeerConnection | undefined, channel: RTCDataChannel | undefined;
     let failed = false, closed = false, completing = false, confirmed = false;
     let queued = 0, reading = false;
     let persisted = binding.offset;
     const frames: Uint8Array[] = [];
     let wake: (() => void) | undefined;
-    const live = () => { if (closed || failed || controller.signal.aborted) throw unavailable(); };
+    let connectionError: GiftScreenError | undefined;
+    const failure = () => Date.now() >= binding.expiresAt * 1000 ? new GiftScreenError("expired") : connectionError ?? unavailable();
+    const live = () => { if (closed || failed || controller.signal.aborted) throw failure(); };
     const close = () => {
       if (closed) return;
-      closed = true; clearTimeout(timer); controller.abort();
+      closed = true; clearTimeout(timer); clearTimeout(channelTimer); controller.abort();
       outerSignal.removeEventListener("abort", abort);
       frames.length = 0; queued = 0;
       channel?.close(); peer?.close(); wake?.();
     };
     const fail = () => { failed = true; close(); };
+    const connectionFailed = () => {
+      if (closed) return;
+      connectionError = new GiftScreenError("connection");
+      fail();
+    };
     controller.signal.addEventListener("abort", fail, { once: true });
     try {
       live();
@@ -54,12 +65,18 @@ export function createExperimentalRecoveryPeer(options: RecipientRecoverySignali
       peer = (options.peer ?? (configuration => new RTCPeerConnection(configuration)))({ iceServers: options.iceServers ?? [], iceTransportPolicy: options.iceTransportPolicy ?? "all" });
       const connection = peer;
       connection.addEventListener("connectionstatechange", () => {
-        if (connection.connectionState === "failed" || connection.connectionState === "closed") fail();
+        if (connection.connectionState === "failed") connectionFailed();
+        else if (connection.connectionState === "closed") fail();
+      });
+      connection.addEventListener("iceconnectionstatechange", () => {
+        if (connection.iceConnectionState === "failed") connectionFailed();
       });
       connection.addEventListener("datachannel", event => {
         const incoming = event.channel;
         if (closed || channel || incoming.label !== "operalibre-share" || !incoming.ordered || incoming.maxRetransmits !== null || incoming.maxPacketLifeTime !== null || incoming.negotiated || incoming.protocol) { incoming.close(); fail(); return; }
         channel = incoming; incoming.binaryType = "arraybuffer";
+        if (incoming.readyState === "open") clearTimeout(channelTimer);
+        else incoming.addEventListener("open", () => clearTimeout(channelTimer), { once: true });
         incoming.addEventListener("error", fail, { once: true });
         incoming.addEventListener("close", () => { if (!confirmed) fail(); }, { once: true });
         incoming.addEventListener("message", event => {
@@ -84,17 +101,25 @@ export function createExperimentalRecoveryPeer(options: RecipientRecoverySignali
       }
       await connection.setRemoteDescription(JSON.parse(offer)); live();
       await connection.setLocalDescription(await connection.createAnswer()); live();
-      // Gathering can outlast the connection attempt, for example while a STUN
-      // server goes unanswered on one interface. After a short wait, answer
-      // with the addresses found so far; the sender learns any other working
-      // address from the connection checks themselves.
-      const gatherUntil = Date.now() + (options.gatherWaitMs ?? GATHER_WAIT_MS);
-      while (connection.iceGatheringState !== "complete" && !(Date.now() >= gatherUntil && connection.localDescription?.sdp.includes("a=candidate:"))) await pause(50, controller.signal);
+      // The answer is sent once. Give a configured relay time to gather even
+      // when a host candidate appears immediately on an unreachable LAN.
+      const hasTurn = options.iceServers?.some(server => [server.urls].flat().some(url => /^turns?:/.test(url)));
+      const started = Date.now();
+      const gatherUntil = started + (options.gatherWaitMs ?? GATHER_WAIT_MS);
+      const relayUntil = started + RELAY_GATHER_WAIT_MS;
+      while (connection.iceGatheringState !== "complete") {
+        const sdp = connection.localDescription?.sdp ?? "";
+        if (sdp.includes("a=candidate:") && Date.now() >= gatherUntil
+          && (!hasTurn || / typ relay\b/.test(sdp) || Date.now() >= relayUntil)) break;
+        await pause(50, controller.signal);
+      }
       const answer = JSON.stringify(connection.localDescription);
       if (!answer) throw unavailable();
       await signaling.answer(answer); live();
       clearTimeout(timer);
       timer = setTimeout(abort, Math.max(1, binding.expiresAt * 1000 - Date.now()));
+      // A broker-accepted answer can still leave the phone without a route to the sender.
+      if (channel?.readyState !== "open") channelTimer = setTimeout(connectionFailed, CONNECTION_WAIT_MS);
       // Monitor generation as well as revoke/expiry; a competing rotation must
       // stop this attempt. Already in-flight frames cannot be recalled.
       void (async () => {
@@ -143,6 +168,6 @@ export function createExperimentalRecoveryPeer(options: RecipientRecoverySignali
         },
         close,
       };
-    } catch { fail(); throw unavailable(); }
+    } catch { fail(); throw failure(); }
   } };
 }

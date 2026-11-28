@@ -711,22 +711,30 @@ pub(crate) async fn create_configured_peer(
     connectivity: &ConnectivityConfig,
     handler: Arc<dyn PeerConnectionEventHandler>,
 ) -> anyhow::Result<Arc<dyn PeerConnection>> {
+    Ok(Arc::new(
+        configured_peer_builder(connectivity, handler)?
+            .with_udp_addrs(vec!["0.0.0.0:0".to_owned()])
+            .build()
+            .await?,
+    ))
+}
+
+pub(crate) fn configured_peer_builder(
+    connectivity: &ConnectivityConfig,
+    handler: Arc<dyn PeerConnectionEventHandler>,
+) -> anyhow::Result<PeerConnectionBuilder<String>> {
     let runtime = webrtc::runtime::default_runtime()
         .ok_or_else(|| anyhow::anyhow!("WebRTC runtime unavailable"))?;
     let mut media = MediaEngine::default();
     media.register_default_codecs()?;
     let registry = register_default_interceptors(Registry::new(), &mut media)?;
-    let peer = PeerConnectionBuilder::new()
+    Ok(PeerConnectionBuilder::new()
         .with_configuration(connectivity.rtc_configuration())
         .with_media_engine(media)
         .with_interceptor_registry(registry)
         .with_runtime(runtime)
         .with_handler(handler)
-        .with_udp_addrs(vec!["0.0.0.0:0".to_string()])
-        .with_data_channel_send_buffer_limit(MAX_OUTSTANDING)
-        .build()
-        .await?;
-    Ok(Arc::new(peer))
+        .with_data_channel_send_buffer_limit(MAX_OUTSTANDING))
 }
 
 #[async_trait::async_trait]

@@ -1,5 +1,6 @@
 import { createRoot } from "react-dom/client";
-import { GiftScreen, GiftScreenError, type GiftPreview } from "../src/GiftScreen";
+import { GiftScreen, type GiftPreview } from "../src/GiftScreen";
+import { GiftScreenError } from "../src/giftFailure.ts";
 import "../src/styles.css";
 import "../src/giftScreen.css";
 

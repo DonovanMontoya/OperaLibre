@@ -85,6 +85,23 @@ test("only authenticated per-invitation ICE reaches the recipient peer configura
   }
 });
 
+test("a signed Cloudflare gift keeps STUN and adds the provider's UDP and TLS relay addresses", async () => {
+  const connectivity = { giftId: record.giftId, expiresAt: record.expiresAt, iceTransportPolicy: "all", iceServers: [{ urls: ["stun:example.org"] }] };
+  const credentials = { username: "temporary-user", credential: "temporary-password" };
+  const verify = async (cloudflareTurn: unknown) => {
+    const input = await envelope({ ...record, connectivity, cloudflareTurn });
+    return verifyEncryptedGiftPreview(input.envelope, input.key, input.publicKey, 100);
+  };
+  const verified = await verify(credentials);
+  assert.deepEqual(verified.connectivity, {
+    iceTransportPolicy: "all",
+    iceServers: [...connectivity.iceServers, { ...credentials, urls: ["turn:turn.cloudflare.com:3478?transport=udp", "turns:turn.cloudflare.com:443?transport=tcp"] }],
+  });
+  for (const invalid of [null, {}, { ...credentials, urls: ["turns:other.example"] }, { ...credentials, credential: "" }]) {
+    await assert.rejects(verify(invalid), /Invalid gift relay credentials/);
+  }
+});
+
 test("accepts the Rust server's encrypted and signed envelope", { skip: !process.env.OPERALIBRE_PREVIEW_FIXTURE_PATH }, async () => {
   const fixture = JSON.parse(readFileSync(process.env.OPERALIBRE_PREVIEW_FIXTURE_PATH!, "utf8"));
   const verified = await verifyEncryptedGiftPreview(fixture.envelope, fixture.key, fixture.publicKey, 100);
