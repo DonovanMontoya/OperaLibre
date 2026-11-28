@@ -27,4 +27,4 @@ Recognition supplies the phrases that anchor each alignment window and the word 
 
 An English book needs one recognition pass per window in the usual case. The add-on package grows by the small model and the speech runtime. The recognizer needs a newer system C library than the aligner does; an older system keeps whisper and the sync says so. A recognizer that the card brings down in the middle of a book is handled as any recognizer crash is: the chapter is retried once, led by the small model on the processor. The next sync tests the card again.
 
-See [recognize.mjs](../../addons/readalong-sync/recognize.mjs), [sync.rs](../../apps/server/src/sync.rs), and [recognition windows](0028-bound-readalong-recognition-and-prefetch.md).
+See [recognize.mjs](../../addons/readalong-sync/recognize.mjs), [sync](../../apps/server/src/sync/mod.rs), and [recognition windows](0028-bound-readalong-recognition-and-prefetch.md).
