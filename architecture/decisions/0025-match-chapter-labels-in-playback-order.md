@@ -17,4 +17,4 @@ Audiobook tracks, embedded chapters, and EPUB contents can use different label f
 
 Repeated names can match their correct occurrence. An uncertain interior heading can keep its place in the surrounding scope without supplying a guessed timestamp.
 
-See [alignment.rs](../../apps/server/src/alignment.rs) and [speech evidence](0024-require-speech-evidence-for-readalong-timing.md).
+See [alignment](../../apps/server/src/alignment/mod.rs) and [speech evidence](0024-require-speech-evidence-for-readalong-timing.md).

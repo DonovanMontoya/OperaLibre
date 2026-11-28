@@ -18,4 +18,4 @@ Forced alignment will distribute text across audio even when the narrator omitte
 
 Repeated phrases and uncertain clocks can leave gaps. The reader keeps its last supported position until an independently aligned passage resumes.
 
-See [alignment.rs](../../apps/server/src/alignment.rs) and [EPUB mapping](0023-map-readalong-to-the-original-epub.md).
+See [alignment](../../apps/server/src/alignment/mod.rs) and [EPUB mapping](0023-map-readalong-to-the-original-epub.md).

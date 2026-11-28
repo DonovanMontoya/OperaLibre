@@ -186,7 +186,9 @@ async fn checkpoint_fingerprint(
 ) -> anyhow::Result<String> {
     let mut hash = Sha256::new();
     hash.update(include_str!("sync.rs"));
-    hash.update(include_str!("alignment.rs"));
+    for part in alignment::SOURCE_FINGERPRINT_PARTS {
+        hash.update(part);
+    }
     hash.update(format!(
         "{}:{:?}:{:?}:{:?}",
         alignment::MAPPING_REVISION,

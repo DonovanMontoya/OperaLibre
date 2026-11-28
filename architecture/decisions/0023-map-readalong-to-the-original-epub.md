@@ -18,4 +18,4 @@ The reader needs to connect audiobook time to text in an EPUB. Editions can diff
 
 An old or partial map can keep working, and a new map points into the edition's existing documents without rewriting them.
 
-See [alignment.rs](../../apps/server/src/alignment.rs), [API contract](../../docs/api.md), and [read-along](../../docs/using-operalibre.md).
+See [alignment](../../apps/server/src/alignment/mod.rs), [API contract](../../docs/api.md), and [read-along](../../docs/using-operalibre.md).
