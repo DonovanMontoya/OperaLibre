@@ -30,12 +30,12 @@ static WORKER: LazyLock<Worker> = LazyLock::new(|| {
 #[cfg(test)]
 pub(crate) static TEST_API: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-fn api_base() -> String {
+fn provider_url(base: &str, path: &str) -> String {
     #[cfg(test)]
     if let Some(base) = TEST_API.lock().unwrap().clone() {
-        return base;
+        return format!("{base}{path}");
     }
-    API.to_string()
+    format!("{base}{path}")
 }
 
 pub(crate) struct InstalledBroker {
@@ -93,7 +93,6 @@ async fn decode_response(mut response: reqwest::Response) -> Result<serde_json::
 
 struct Account {
     client: reqwest::Client,
-    base: String,
     token: String,
 }
 
@@ -106,7 +105,7 @@ impl Account {
     ) -> Result<serde_json::Value, Failure> {
         let mut request = self
             .client
-            .request(method, format!("{}{path}", self.base))
+            .request(method, provider_url(API, path))
             .bearer_auth(&self.token);
         if let Some((content_type, bytes)) = body {
             request = request
@@ -265,26 +264,34 @@ fn upload(metadata: &serde_json::Value) -> (String, Vec<u8>) {
     (format!("multipart/form-data; boundary={boundary}"), body)
 }
 
-async fn account_api(token: &str, account: Option<&str>) -> Result<(Account, String), ApiError> {
-    let api = Account {
-        client: http_client_builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(45))
-            .build()
-            .map_err(|_| ApiError::internal("Cannot prepare the Cloudflare connection."))?,
-        base: api_base(),
-        token: token.to_string(),
-    };
-    let account = match account {
-        Some(account) if account_id_shaped(account) => account.to_ascii_lowercase(),
-        Some(_) => {
-            return Err(ApiError::bad_request(
+fn provider_client(timeout: Duration) -> Result<reqwest::Client, reqwest::Error> {
+    let builder = http_client_builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout);
+    // Only the test executable uses an HTTP fixture on loopback.
+    #[cfg(not(test))]
+    let builder = builder.https_only(true);
+    builder.build()
+}
+
+impl Account {
+    fn new(token: &str) -> Result<Self, ApiError> {
+        Ok(Self {
+            client: provider_client(Duration::from_secs(45))
+                .map_err(|_| ApiError::internal("Cannot prepare the Cloudflare connection."))?,
+            token: token.to_owned(),
+        })
+    }
+
+    async fn resolve_id(&self, account: Option<&str>) -> Result<String, ApiError> {
+        match account {
+            Some(id) if account_id_shaped(id) => Ok(id.to_ascii_lowercase()),
+            Some(_) => Err(ApiError::bad_request(
                 "A Cloudflare Account ID is 32 letters and digits.",
-            ));
+            )),
+            None => find_account(self).await,
         }
-        None => find_account(&api).await?,
-    };
-    Ok((api, account))
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -303,23 +310,16 @@ impl TurnKey {
 
     pub(crate) async fn credentials(&self, ttl: u64) -> anyhow::Result<TurnCredentials> {
         let base = "https://rtc.live.cloudflare.com/v1/turn/keys";
-        #[cfg(test)]
-        let fixture = TEST_API.lock().unwrap().clone();
-        #[cfg(test)]
-        let base = fixture.as_deref().unwrap_or(base);
         let invalid = || anyhow::anyhow!("Cloudflare could not issue gift relay credentials.");
         anyhow::ensure!(
             self.valid() && (1..=crate::share::GIFT_MAX_LIFETIME_SECONDS).contains(&ttl),
             "Invalid gift relay key or lifetime."
         );
-        let response = http_client_builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(10))
-            .build()
+        let response = provider_client(Duration::from_secs(10))
             .map_err(|_| invalid())?
-            .post(format!(
-                "{base}/{}/credentials/generate-ice-servers",
-                self.id
+            .post(provider_url(
+                base,
+                &format!("/{}/credentials/generate-ice-servers", self.id),
             ))
             .bearer_auth(&self.token)
             .json(&serde_json::json!({ "ttl": ttl }))
@@ -377,7 +377,8 @@ pub(crate) struct TurnCredentials {
 }
 
 pub(crate) async fn install_relay(token: &str, account: Option<&str>) -> Result<TurnKey, ApiError> {
-    let (api, account) = account_api(token, account).await?;
+    let api = Account::new(token)?;
+    let account = api.resolve_id(account).await?;
     let key = api.json(reqwest::Method::POST, &format!("/accounts/{account}/calls/turn_keys"),
         serde_json::json!({ "name": "OperaLibre book gifts" })).await
         .map_err(|_| ApiError::bad_request("Cloudflare could not create the relay key. Check that the account has Realtime TURN enabled and the token can edit Cloudflare Realtime."))?;
@@ -400,7 +401,8 @@ pub(crate) async fn install(
     token: &str,
     account: Option<&str>,
 ) -> Result<InstalledBroker, ApiError> {
-    let (api, account) = account_api(token, account).await?;
+    let api = Account::new(token)?;
+    let account = api.resolve_id(account).await?;
     let subdomain = workers_subdomain(&api, &account).await?;
     let owner_secret = random_hex();
     let mut metadata = serde_json::json!({
