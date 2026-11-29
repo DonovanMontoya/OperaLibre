@@ -6,27 +6,9 @@ import { restrictEpubContent } from "./readerContentPolicy";
 import { Capacitor } from "@capacitor/core";
 import { classifyPageGesture, narrationTextOffset, pageTurnAtEdge } from "./readerPagination";
 import { beginPageTurnDrag, cancelPageTurn, pageTurnAnimates, runPageTurn, type PageTurnDirection, type PageTurnDrag } from "./readerPageTurn";
-import { type AnnotationStore, type MarkedView, pruneUntrackedHighlights, removeHighlight } from "./readerAnnotations";
-import {
-  ALargeSmall,
-  ArrowLeft,
-  ChevronLeft,
-  ChevronRight,
-  ExternalLink,
-  List,
-  ListMusic,
-  LocateFixed,
-  Maximize2,
-  Minus,
-  Pause,
-  Play,
-  Plus,
-  RotateCcw,
-  RotateCw,
-  Timer,
-  X
-} from "lucide-react";
-import type { Contents, Book as EpubBook, EpubCFI, Location, NavItem, Rendition } from "epubjs";
+import { type AnnotationStore, removeHighlight } from "./readerAnnotations";
+import { LocateFixed } from "lucide-react";
+import type { Contents, Book as EpubBook, EpubCFI, Location, Rendition } from "epubjs";
 import {
   anchorAfterRelocation,
   anchorOnPage,
@@ -41,7 +23,6 @@ import {
 import {
   applyReaderThemeColors,
   currentAppPrefersDark,
-  READER_THEME_CHOICES,
   type ReaderThemeChoice,
   readReaderThemeChoice,
   resolveReaderTheme,
@@ -49,8 +30,6 @@ import {
   writeReaderThemeChoice
 } from "./readerTheme";
 import {
-  READER_FONT_SCALE_MAX,
-  READER_FONT_SCALE_MIN,
   readerFontScaleBucket,
   readStoredFontScale
 } from "./readerFontScale";
@@ -68,192 +47,33 @@ import {
 } from "./readalongPreferences";
 import { useLandscapeOrientation, useReadingRoomWindow, useWideSpreadWindow } from "./useOrientation";
 import { errorMessage } from "./formatting";
+import {
+  buildDocumentSearchIndex,
+  caretAtPoint,
+  type DocumentSearchIndex,
+  findRangeInSearchIndex,
+  type FlattenedTocItem,
+  flattenToc,
+  fragmentAtIndexPosition,
+  type FragmentRange,
+  indexPositionForCaret,
+  locateFragments,
+  pointOnText,
+  pruneReadalongMarks
+} from "./epubDocumentIndex";
+import { useEpubOverlayGestures } from "./useEpubOverlayGestures";
+import {
+  EpubCatchUpControls,
+  type EpubPlaybackControls,
+  EpubReaderAside,
+  EpubReaderFooter,
+  EpubReaderHeader,
+  EpubReaderRail,
+  EpubReaderSheet,
+  type EpubSheetKind
+} from "./EpubReadalongChrome";
 
 const EMPTY_ILLUSTRATION_GAPS: IllustrationGap[] = [];
-
-function flattenToc(items: NavItem[], book: EpubBook, depth = 0): Array<NavItem & { depth: number }> {
-  const navigationPath = book.packaging.navPath || book.packaging.ncxPath;
-  return items.flatMap((item) => {
-    let href = item.href;
-    // Contents links are relative to the navigation document; epub.js's
-    // display() expects paths relative to the package instead.
-    if (href && navigationPath) {
-      const target = new URL(href, new URL(book.resolve(navigationPath), "https://epub.invalid/"));
-      const path = book.path.relative(target.pathname);
-      href = `${book.spine.get(path)?.href ?? path}${target.hash}`;
-    }
-    return [{ ...item, href, depth }, ...flattenToc(item.subitems ?? [], book, depth + 1)];
-  });
-}
-
-type DocumentSearchIndex = {
-  doc: Document;
-  text: string;
-  map: Array<{ node: Text; offset: number }>;
-};
-
-function buildDocumentSearchIndex(doc: Document): DocumentSearchIndex {
-  const pieces: string[] = [];
-  const map: Array<{ node: Text; offset: number }> = [];
-  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
-  let lastWasSpace = true;
-  let node: Node | null;
-  while ((node = walker.nextNode())) {
-    const textNode = node as Text;
-    const data = textNode.data;
-    for (let offset = 0; offset < data.length; offset += 1) {
-      const ch = data[offset];
-      if (ch === "\u00AD") {
-        continue;
-      }
-      if (/\s/.test(ch)) {
-        if (!lastWasSpace) {
-          pieces.push(" ");
-          map.push({ node: textNode, offset });
-          lastWasSpace = true;
-        }
-      } else {
-        for (const lower of ch.toLowerCase()) {
-          pieces.push(lower);
-          map.push({ node: textNode, offset });
-        }
-        lastWasSpace = false;
-      }
-    }
-  }
-  return { doc, text: pieces.join(""), map };
-}
-
-function findRangeInSearchIndex(index: DocumentSearchIndex, needle: string, fromOffset: number) {
-  if (!needle) {
-    return null;
-  }
-  let at = index.text.indexOf(needle, Math.min(fromOffset, index.text.length));
-  if (at === -1) {
-    at = index.text.indexOf(needle);
-  }
-  if (at === -1) {
-    return null;
-  }
-  const start = index.map[at];
-  const end = index.map[at + needle.length - 1];
-  if (!start || !end) {
-    return null;
-  }
-  const range = index.doc.createRange();
-  range.setStart(start.node, start.offset);
-  range.setEnd(end.node, Math.min(end.offset + 1, end.node.data.length));
-  return { range, endOffset: at + needle.length };
-}
-
-type FragmentRange = { index: number; start: number; end: number };
-
-/**
- * Where every fragment of the displayed document sits in its search index,
- * found in order so a repeated sentence lands on its own occurrence. Sorted
- * by position so a tap can be resolved with one scan.
- */
-function locateFragments(index: DocumentSearchIndex, fragments: SyncFragment[], href: string): FragmentRange[] {
-  const ranges: FragmentRange[] = [];
-  let cursor = 0;
-  fragments.forEach((fragment, position) => {
-    if (!hrefsMatch(href, fragment.href)) {
-      return;
-    }
-    const needle = normalizeSyncNeedle(fragment.text);
-    if (!needle) {
-      return;
-    }
-    let at = index.text.indexOf(needle, cursor);
-    if (at === -1) {
-      at = index.text.indexOf(needle);
-      if (at === -1) {
-        return;
-      }
-    }
-    ranges.push({ index: position, start: at, end: at + needle.length });
-    cursor = at + needle.length;
-  });
-  return ranges.sort((a, b) => a.start - b.start);
-}
-
-/** The fragment a tap at `position` belongs to: the last one that starts at or before it. */
-function fragmentAtIndexPosition(ranges: FragmentRange[], position: number) {
-  let best = -1;
-  for (const range of ranges) {
-    if (range.start > position) {
-      break;
-    }
-    best = range.index;
-  }
-  return best;
-}
-
-/** The search-index position of a caret inside a text node, or -1. */
-function indexPositionForCaret(index: DocumentSearchIndex, node: Node, offset: number) {
-  if (node.nodeType !== Node.TEXT_NODE) {
-    // A caret on an element: use its first text node.
-    const walker = index.doc.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-    const first = walker.nextNode();
-    if (!first) {
-      return -1;
-    }
-    node = first;
-    offset = 0;
-  }
-  let last = -1;
-  for (let position = 0; position < index.map.length; position += 1) {
-    const entry = index.map[position];
-    if (entry.node !== node) {
-      continue;
-    }
-    if (entry.offset >= offset) {
-      return position;
-    }
-    last = position;
-  }
-  return last;
-}
-
-/** Whether a point lies on one of the text node's line boxes (with a little slack). */
-function pointOnText(node: Node, x: number, y: number): boolean {
-  const doc = node.ownerDocument;
-  if (!doc || node.nodeType !== Node.TEXT_NODE) {
-    return false;
-  }
-  const range = doc.createRange();
-  range.selectNodeContents(node);
-  const slack = 6;
-  for (const rect of Array.from(range.getClientRects())) {
-    if (x >= rect.left - slack && x <= rect.right + slack && y >= rect.top - slack && y <= rect.bottom + slack) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/** The text position under a point in the reader document, on any browser. */
-function caretAtPoint(doc: Document, x: number, y: number): { node: Node; offset: number } | null {
-  const withCaret = doc as Document & {
-    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
-    caretRangeFromPoint?: (x: number, y: number) => Range | null;
-  };
-  if (typeof withCaret.caretPositionFromPoint === "function") {
-    const caret = withCaret.caretPositionFromPoint(x, y);
-    return caret ? { node: caret.offsetNode, offset: caret.offset } : null;
-  }
-  if (typeof withCaret.caretRangeFromPoint === "function") {
-    const range = withCaret.caretRangeFromPoint(x, y);
-    return range ? { node: range.startContainer, offset: range.startOffset } : null;
-  }
-  return null;
-}
-
-/** Erases narrated-sentence marks that a relayout drew twice and orphaned. */
-function pruneReadalongMarks(rendition: Rendition) {
-  const views = rendition.views() as unknown as MarkedView[] | { all(): MarkedView[] };
-  pruneUntrackedHighlights(Array.isArray(views) ? views : views.all(), "readalong-highlight");
-}
 
 export function EpubReadalong({
   bookId,
@@ -305,16 +125,7 @@ export function EpubReadalong({
   chapterTitle?: string | null;
   positionLabel?: string | null;
   /** Transport for the book being read, when it is the one playing. */
-  playback?: {
-    playing: boolean;
-    speed: number;
-    sleepRemaining: number;
-    sleepAtChapterEnd: boolean;
-    onToggle: () => void;
-    onSkip: (delta: number) => void;
-    /** Open the app's speed, sleep timer, or chapter sheet over the reader. */
-    onOpen: (sheet: "speed" | "sleep" | "chapters") => void;
-  } | null;
+  playback?: EpubPlaybackControls | null;
   /** Start playing this book, offered when it is not the one playing. */
   onListen?: () => void;
   /** App-level sync actions and notices, shown in the appearance sheet. */
@@ -392,7 +203,7 @@ export function EpubReadalong({
   loadSourceRef.current = loadSource;
   loadCachedSourceRef.current = loadCachedSource;
   loadWholeFileRef.current = loadWholeFile;
-  const [toc, setToc] = useState<Array<NavItem & { depth: number }>>([]);
+  const [toc, setToc] = useState<FlattenedTocItem[]>([]);
   const [location, setLocation] = useState<Location | null>(null);
   const [activeHref, setActiveHref] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -402,7 +213,7 @@ export function EpubReadalong({
     url: string;
     fragments: SyncFragment[];
     audioChapters: Chapter[] | undefined;
-    toc: Array<NavItem & { depth: number }>;
+    toc: FlattenedTocItem[];
     gaps: IllustrationGap[];
   } | null>(null);
   // The book is still downloading or unpacking after a while: worth a word
@@ -525,7 +336,7 @@ export function EpubReadalong({
   const fullscreenRef = useRef(fullscreen);
   fullscreenRef.current = fullscreen;
   const [chromeHidden, setChromeHidden] = useState(false);
-  const [sheet, setSheet] = useState<"contents" | "appearance" | null>(null);
+  const [sheet, setSheet] = useState<EpubSheetKind>(null);
   const sheetRef = useRef(sheet);
   sheetRef.current = sheet;
   const locationStorageKey = readerStorageKey(storageScope, bookId, "location");
@@ -742,153 +553,18 @@ export function EpubReadalong({
     [ensureSearchIndex, tapFragment, turnPage]
   );
 
-  // A horizontal swipe on the overlay turns the page as well.
-  const overlaySwipeRef = useRef<{ x: number; y: number; at: number } | null>(null);
-  const overlayDragRef = useRef<{ direction: PageTurnDirection; drag: PageTurnDrag } | null>(null);
-  // The finger the overlay's gesture belongs to, until it lifts.
-  const overlayPointerRef = useRef<number | null>(null);
-  const beginOverlayGesture = useCallback((clientX: number, clientY: number) => {
-    overlaySwipeRef.current = { x: clientX, y: clientY, at: performance.now() };
-  }, []);
-  // Once the finger is plainly travelling sideways the page lifts and follows
-  // it, rather than waiting for the finger to leave before it moves.
-  const moveOverlayGesture = useCallback((clientX: number, clientY: number) => {
-    const start = overlaySwipeRef.current;
-    const width = viewerRef.current?.getBoundingClientRect().width ?? 0;
-    if (!start || width <= 0) return;
-    const deltaX = clientX - start.x;
-    let dragging = overlayDragRef.current;
-    if (!dragging) {
-      if (Math.abs(deltaX) <= 12 || Math.abs(deltaX) < Math.abs(clientY - start.y) * 1.15) return;
-      const direction = deltaX < 0 ? "next" : "prev";
-      const drag = beginPageDrag(direction);
-      if (!drag) return;
-      dragging = overlayDragRef.current = { direction, drag };
-    }
-    dragging.drag.move((dragging.direction === "next" ? -deltaX : deltaX) / width);
-  }, [beginPageDrag]);
-  const endOverlayGesture = useCallback(
-    (clientX: number, clientY: number) => {
-      const start = overlaySwipeRef.current;
-      overlaySwipeRef.current = null;
-      overlayPointerRef.current = null;
-      const dragging = overlayDragRef.current;
-      overlayDragRef.current = null;
-      const stage = viewerRef.current?.getBoundingClientRect();
-      if (dragging) {
-        // Far enough, or flicked: the page goes over. Otherwise it is put down.
-        const travelled = start ? (dragging.direction === "next" ? start.x - clientX : clientX - start.x) : 0;
-        const duration = start ? performance.now() - start.at : 0;
-        const flicked = travelled >= 18 && travelled / Math.max(duration, 1) >= 0.35;
-        dragging.drag.release(!!stage && stage.width > 0 && (flicked || travelled / stage.width >= 0.3));
-        return;
-      }
-      if (!start || !stage || stage.width === 0) {
-        return;
-      }
-      const deltaX = clientX - start.x;
-      const deltaY = clientY - start.y;
-      const duration = performance.now() - start.at;
-      const gesture = classifyPageGesture(deltaX, deltaY, duration);
-      if (gesture === "next" || gesture === "prev") {
-        turnPage(gesture);
-        return;
-      }
-      if (gesture === "tap") {
-        handleOverlayTap(clientX - stage.left, clientX, clientY);
-        return;
-      }
-    },
-    [handleOverlayTap, turnPage]
-  );
-  const handleOverlayPointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
-    overlayPointerRef.current = event.pointerId;
-    beginOverlayGesture(event.clientX, event.clientY);
-    // Keep the lift on this layer even if the finger ends over the bars.
-    try {
-      event.currentTarget.setPointerCapture(event.pointerId);
-    } catch {
-      // Capture is a nicety; the gesture still resolves where it lifts.
-    }
-  }, [beginOverlayGesture]);
-  const handleOverlayPointerMove = useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => moveOverlayGesture(event.clientX, event.clientY),
-    [moveOverlayGesture]
-  );
-  const handleOverlayPointerCancel = useCallback(() => {
-    overlayPointerRef.current = null;
-    overlaySwipeRef.current = null;
-    overlayDragRef.current?.drag.release(false);
-    overlayDragRef.current = null;
-  }, []);
-  const handleOverlayPointerUp = useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => endOverlayGesture(event.clientX, event.clientY),
-    [endOverlayGesture]
-  );
-
-  // While a turn is animating, the web view hands the finger to the
-  // transition's snapshots, addressed to the root element, instead of to the
-  // overlay beneath them. Paging quickly must not lose those touches, so a
-  // gesture that starts over the overlay then is resolved as one made on it.
-  //
-  // The same happens to the rest of a drag the overlay has already captured:
-  // its lift, or the system's cancel when the app is left or the device is
-  // folded, can arrive at the root. A dragged turn holds the page until it is
-  // let go, and every tap meanwhile, the reader's bars included, lands on the
-  // root and does nothing, so those must still reach the drag.
-  const tapzonesRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    const root = document.documentElement;
-    let tracking = false;
-    const strayed = (event: PointerEvent) =>
-      event.pointerId === overlayPointerRef.current && !tapzonesRef.current?.contains(event.target as Node | null);
-    const letGo = () => {
-      tracking = false;
-      handleOverlayPointerCancel();
-    };
-    const handlePointerDown = (event: PointerEvent) => {
-      // A new first finger means the last one has lifted, even if the web
-      // view never said so: lay its page down rather than hold it.
-      if (event.isPrimary && overlayPointerRef.current !== null && event.pointerId !== overlayPointerRef.current) {
-        letGo();
-      }
-      const zone = tapzonesRef.current?.getBoundingClientRect();
-      if (event.target !== root || !root.dataset.pageTurn || !zone
-        || event.clientX < zone.left || event.clientX > zone.right
-        || event.clientY < zone.top || event.clientY > zone.bottom) {
-        return;
-      }
-      tracking = true;
-      overlayPointerRef.current = event.pointerId;
-      beginOverlayGesture(event.clientX, event.clientY);
-    };
-    const handlePointerMove = (event: PointerEvent) => {
-      if (!tracking && strayed(event)) moveOverlayGesture(event.clientX, event.clientY);
-    };
-    const handlePointerUp = (event: PointerEvent) => {
-      if (!tracking && !strayed(event)) return;
-      tracking = false;
-      endOverlayGesture(event.clientX, event.clientY);
-    };
-    const handlePointerCancel = (event: PointerEvent) => {
-      if (tracking || strayed(event)) letGo();
-    };
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === "hidden") letGo();
-    };
-    document.addEventListener("pointerdown", handlePointerDown, true);
-    document.addEventListener("pointermove", handlePointerMove, true);
-    document.addEventListener("pointerup", handlePointerUp, true);
-    document.addEventListener("pointercancel", handlePointerCancel, true);
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    return () => {
-      document.removeEventListener("pointerdown", handlePointerDown, true);
-      document.removeEventListener("pointermove", handlePointerMove, true);
-      document.removeEventListener("pointerup", handlePointerUp, true);
-      document.removeEventListener("pointercancel", handlePointerCancel, true);
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-    };
-  }, [beginOverlayGesture, endOverlayGesture, handleOverlayPointerCancel, moveOverlayGesture]);
+  const {
+    tapzonesRef,
+    handleOverlayPointerDown,
+    handleOverlayPointerMove,
+    handleOverlayPointerUp,
+    handleOverlayPointerCancel
+  } = useEpubOverlayGestures({
+    viewerRef,
+    beginPageDrag,
+    turnPage,
+    handleOverlayTap
+  });
 
   useEffect(() => {
     const stage = viewerRef.current;
@@ -1827,7 +1503,7 @@ export function EpubReadalong({
     if (!href) {
       return null;
     }
-    let match: (NavItem & { depth: number }) | null = null;
+    let match: FlattenedTocItem | null = null;
     for (const item of toc) {
       if (hrefsMatch(href, item.href)) {
         match = item;
@@ -1873,49 +1549,13 @@ export function EpubReadalong({
     }
   };
 
-  const themeOptions = (
-    <div className="epub-theme-options" aria-label="Reading theme">
-      {READER_THEME_CHOICES.map((choice) => (
-        <button
-          type="button"
-          key={choice}
-          className={readerThemeChoice === choice ? "selected" : ""}
-          aria-pressed={readerThemeChoice === choice}
-          onClick={() => setReaderThemeChoice(choice)}
-          title={choice === "auto" ? `Follows the app: ${readerTheme} right now` : undefined}
-        >
-          {choice}
-        </button>
-      ))}
-    </div>
-  );
-  const fontControls = (
-    <div className="epub-font-controls">
-      <button
-        type="button"
-        aria-label="Decrease reader text size"
-        disabled={fontScale <= READER_FONT_SCALE_MIN}
-        onClick={() => setFontScale((size) => Math.max(READER_FONT_SCALE_MIN, size - 10))}
-      >
-        <Minus size={15} />
-      </button>
-      <span aria-label={`Reader text size ${fontScale}%`}>Aa&nbsp; {fontScale}%</span>
-      <button
-        type="button"
-        aria-label="Increase reader text size"
-        disabled={fontScale >= READER_FONT_SCALE_MAX}
-        onClick={() => setFontScale((size) => Math.min(READER_FONT_SCALE_MAX, size + 10))}
-      >
-        <Plus size={15} />
-      </button>
-    </div>
-  );
   const followActionLabel = follow ? "Stop following narration" : "Follow narration";
+  const toggleFollow = () => (follow ? setFollow(false) : resumeFollowing());
   const followButton = hasSync ? (
     <button
       type="button"
       className={`epub-tool-button ${follow ? "selected" : ""}`}
-      onClick={() => (follow ? setFollow(false) : resumeFollowing())}
+      onClick={toggleFollow}
       aria-pressed={follow}
       aria-label={followActionLabel}
       title={followActionLabel}
@@ -1946,26 +1586,24 @@ export function EpubReadalong({
     </div>
   );
 
+  const showCatchUp = isReady && canCatchUp(anchorCfiRef.current, catchUpCfi, (a, b) => {
+    const Cfi = epubCfiClassRef.current;
+    return Cfi ? new Cfi().compare(a, b) : 0;
+  });
   const catchUpControls = (
-    <div className="epub-catch-up" aria-label="Reading and listening place">
-      {isReady && canCatchUp(anchorCfiRef.current, catchUpCfi, (a, b) => {
-        const Cfi = epubCfiClassRef.current;
-        return Cfi ? new Cfi().compare(a, b) : 0;
-      }) ? (
-        <button type="button" disabled={catchUpBusy} onClick={() => void moveReaderTo(catchUpCfi!, false)}>
-          Go to listening chapter{listeningChapter ? ` · ${listeningChapter}` : ""}
-        </button>
-      ) : null}
-      {returnLocation ? (
-        <button type="button" disabled={!isReady || catchUpBusy} onClick={() => void moveReaderTo(returnLocation, true)}>
-          Return to previous reading place
-        </button>
-      ) : null}
-      {catchUpNotice ? <span role="status">{catchUpNotice}</span> : null}
-      {offerOpeningPreference ? (
-        <span>Open at your listening chapter next time? <button type="button" onClick={() => changeOpeningPreference(true)}>Yes</button> <button type="button" onClick={() => setOfferOpeningPreference(false)}>Not now</button></span>
-      ) : null}
-    </div>
+    <EpubCatchUpControls
+      showCatchUp={showCatchUp}
+      catchUpBusy={catchUpBusy}
+      listeningChapter={listeningChapter}
+      onCatchUp={() => void moveReaderTo(catchUpCfi!, false)}
+      returnLocation={returnLocation}
+      isReady={isReady}
+      onReturn={() => void moveReaderTo(returnLocation!, true)}
+      catchUpNotice={catchUpNotice}
+      offerOpeningPreference={offerOpeningPreference}
+      onAcceptOpeningPreference={() => changeOpeningPreference(true)}
+      onDismissOpeningPreference={() => setOfferOpeningPreference(false)}
+    />
   );
 
   // The room's appearance popover closes on Escape; full screen has its own
@@ -1997,28 +1635,6 @@ export function EpubReadalong({
         ? illustrationGap.divider ? "Illustrated page" : illustrationGap.heading ? "Chapter heading" : "Narrated illustration"
         : recoveringSync ? "Waiting for a reliable match" : "Waiting for narration"
     : "Reading freely";
-  const tocList = (onPicked?: () => void) => (
-    <ul className="epub-toc">
-      {toc.map((item) => {
-        const current = hrefsMatch(selectedTocHref, item.href);
-        return (
-          <li key={`${item.href}-${item.label}`} style={{ paddingLeft: `${item.depth * 16}px` }}>
-            <button
-              type="button"
-              className={current ? "current" : ""}
-              aria-current={current ? "location" : undefined}
-              onClick={() => {
-                goToHref(item.href);
-                onPicked?.();
-              }}
-            >
-              {item.label.trim()}
-            </button>
-          </li>
-        );
-      })}
-    </ul>
-  );
 
   const reader = (
     <div
@@ -2026,86 +1642,25 @@ export function EpubReadalong({
       tabIndex={0}
       onKeyDown={handleReaderKeyDown}
     >
-      {fullscreen ? (
-        <header className="epub-topbar">
-          <button
-            type="button"
-            className="epub-icon-button"
-            onClick={closeFullscreen}
-            aria-label="Close the reader"
-          >
-            <X size={20} />
-          </button>
-          <div className="epub-topbar-title">
-            <strong>{title}</strong>
-            {chapterLabel ? <span>{chapterLabel}</span> : null}
-          </div>
-          <div className="epub-topbar-actions">
-            {hasSync ? (
-              <button
-                type="button"
-                className={`epub-icon-button ${follow ? "selected" : ""}`}
-                onClick={() => (follow ? setFollow(false) : resumeFollowing())}
-                aria-pressed={follow}
-                aria-label={followActionLabel}
-              >
-                <LocateFixed size={19} />
-              </button>
-            ) : null}
-            <button type="button" className="epub-icon-button" onClick={() => setSheet("contents")} aria-label="Contents">
-              <List size={20} />
-            </button>
-            <button type="button" className="epub-icon-button" onClick={() => setSheet("appearance")} aria-label="Appearance and sync">
-              <ALargeSmall size={22} />
-            </button>
-          </div>
-        </header>
-      ) : (
-        <header className="epub-roombar">
-          <div className="epub-roombar-files">{companionSwitcher}</div>
-          <div className="epub-roombar-actions">
-            {hasSync && !roomAside ? (
-              <button
-                type="button"
-                className={`epub-room-button ${follow ? "selected" : ""}`}
-                onClick={() => (follow ? setFollow(false) : resumeFollowing())}
-                aria-pressed={follow}
-                aria-label={followActionLabel}
-                title={followActionLabel}
-              >
-                <LocateFixed size={17} />
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className={`epub-room-button epub-room-type ${sheet === "appearance" ? "selected" : ""}`}
-              onClick={() => setSheet(sheet === "appearance" ? null : "appearance")}
-              aria-label={roomAside ? "Appearance" : "Appearance and sync"}
-              aria-expanded={sheet === "appearance"}
-              title="Theme and text size"
-            >
-              Aa
-            </button>
-            <button
-              type="button"
-              className="epub-room-button"
-              onClick={() => {
-                setSheet(null);
-                setFocusMode(true);
-              }}
-              aria-label="Open reader focus mode"
-              title="Focus mode"
-            >
-              <Maximize2 size={16} />
-            </button>
-            {onClose ? (
-              <button type="button" className="epub-room-button" onClick={onClose} aria-label="Close the reader" title="Close the reader">
-                <X size={17} />
-              </button>
-            ) : null}
-          </div>
-        </header>
-      )}
+      <EpubReaderHeader
+        fullscreen={fullscreen}
+        roomAside={roomAside}
+        title={title}
+        chapterLabel={chapterLabel}
+        companionSwitcher={companionSwitcher}
+        hasSync={hasSync}
+        follow={follow}
+        followActionLabel={followActionLabel}
+        sheet={sheet}
+        onToggleFollow={toggleFollow}
+        onSetSheet={setSheet}
+        onEnterFocusMode={() => {
+          setSheet(null);
+          setFocusMode(true);
+        }}
+        onCloseFullscreen={closeFullscreen}
+        onClose={onClose}
+      />
       <div className="epub-stage-wrap">
         {stage}
         {fullscreen ? (
@@ -2123,234 +1678,79 @@ export function EpubReadalong({
           </div>
         ) : null}
       </div>
-      {fullscreen ? (
-        <footer className="epub-bottombar">
-          <div className="epub-pagebar" aria-hidden="true">
-            <i style={{ width: `${Math.max(0, Math.min(100, (percent ?? 0) * 100))}%` }} />
-          </div>
-          <div className="epub-pageinfo">
-            <span>
-              {hasSync
-                ? follow
-                  ? fragmentIndex >= 0
-                    ? followLabel
-                    : recoveringSync ? "Waiting for a reliable match" : "Waiting for narration"
-                  : "Reading freely"
-                : locationLabel}
-            </span>
-            <span>{pageInfo ?? locationLabel}</span>
-          </div>
-          {playback ? (
-            <div className="epub-audiobar">
-              <button type="button" className="epub-icon-button epub-skip" onClick={() => playback.onSkip(-15)} aria-label="Back 15 seconds">
-                <RotateCcw size={19} />
-                <small>15</small>
-              </button>
-              <button
-                type="button"
-                className="epub-audiobar-play"
-                onClick={playback.onToggle}
-                aria-label={playback.playing ? "Pause" : "Play"}
-              >
-                {playback.playing ? <Pause size={22} /> : <Play size={22} />}
-              </button>
-              <button type="button" className="epub-icon-button epub-skip" onClick={() => playback.onSkip(30)} aria-label="Forward 30 seconds">
-                <RotateCw size={19} />
-                <small>30</small>
-              </button>
-              <div className="epub-audiobar-status" role="status">
-                <span className="epub-audiobar-time">{positionLabel ?? ""}</span>
-              </div>
-              {/* The rest of the player without leaving the page: the app's own
-                  speed, sleep, and chapter sheets open over the reader. */}
-              <div className="epub-audiobar-extras">
-                <button
-                  type="button"
-                  className="epub-icon-button epub-audiobar-speed"
-                  onClick={() => playback.onOpen("speed")}
-                  aria-label={`Playback speed, ${playback.speed}×`}
-                >
-                  <span>{playback.speed}×</span>
-                </button>
-                <button
-                  type="button"
-                  className="epub-icon-button"
-                  onClick={() => playback.onOpen("sleep")}
-                  aria-label={playback.sleepAtChapterEnd ? "Sleep timer, stops at the end of the chapter" : playback.sleepRemaining > 0 ? `Sleep timer, ${Math.ceil(playback.sleepRemaining / 60)} minutes left` : "Sleep timer"}
-                >
-                  <Timer size={18} />
-                  {playback.sleepAtChapterEnd ? <small>Ch.</small> : playback.sleepRemaining > 0 ? <small>{Math.ceil(playback.sleepRemaining / 60)}m</small> : null}
-                </button>
-                <button type="button" className="epub-icon-button" onClick={() => playback.onOpen("chapters")} aria-label="Chapters">
-                  <ListMusic size={18} />
-                </button>
-              </div>
-            </div>
-          ) : onListen ? (
-            <button type="button" className="epub-audiobar-listen" onClick={onListen}>
-              <Play size={15} />
-              <span>Listen while you read</span>
-            </button>
-          ) : null}
-        </footer>
-      ) : (
-        // The way through the book sits under the page, never over the
-        // words: a listener reading ahead must keep every line legible.
-        <footer className="epub-pagefoot">
-          <button
-            type="button"
-            onClick={() => turnPage("prev")}
-            aria-label="Previous page"
-          >
-            <ChevronLeft size={17} />
-          </button>
-          <p aria-live="polite">
-            {hasSync && !roomAside ? <span>{followState}</span> : null}
-            {chapterLabel ? <span>{chapterLabel}</span> : null}
-            <span>{pageInfo ?? locationLabel}</span>
-          </p>
-          <button
-            type="button"
-            onClick={() => turnPage("next")}
-            aria-label="Next page"
-          >
-            <ChevronRight size={17} />
-          </button>
-        </footer>
-      )}
+      <EpubReaderFooter
+        fullscreen={fullscreen}
+        roomAside={roomAside}
+        percent={percent}
+        hasSync={hasSync}
+        follow={follow}
+        fragmentIndex={fragmentIndex}
+        followLabel={followLabel}
+        followState={followState}
+        recoveringSync={recoveringSync}
+        locationLabel={locationLabel}
+        pageInfo={pageInfo}
+        chapterLabel={chapterLabel}
+        positionLabel={positionLabel}
+        playback={playback}
+        onListen={onListen}
+        onTurnPage={turnPage}
+      />
       {sheet ? (
-        <div className="epub-sheet-layer" role="presentation">
-          <button type="button" className="epub-sheet-scrim" aria-label="Close" onClick={() => setSheet(null)} />
-          <section
-            className="epub-sheet"
-            ref={sheetRootRef}
-            role="dialog"
-            aria-modal="true"
-            aria-label={sheet === "contents" ? "Contents" : !fullscreen && roomAside ? "Appearance" : "Appearance and sync"}
-          >
-            <div className="epub-sheet-grabber" aria-hidden="true" />
-            {sheet === "contents" ? (
-              <>
-                <h3>Contents</h3>
-                {toc.length === 0 ? (
-                  <p className="epub-sheet-hint">This book has no table of contents.</p>
-                ) : tocList(() => setSheet(null))}
-                {companionSwitcher ? (
-                  <>
-                    <h3>Other files</h3>
-                    {companionSwitcher}
-                  </>
-                ) : null}
-              </>
-            ) : (
-              <>
-                <h3>Appearance</h3>
-                <div className="epub-sheet-row">{themeOptions}</div>
-                <div className="epub-sheet-row">{fontControls}</div>
-                {fullscreen && flatSide ? (
-                  <div className="epub-sheet-row">
-                    <div className="epub-theme-options" role="group" aria-label="Pages when fully open">
-                      {([[false, "One page"], [true, "Two pages"]] as const).map(([enabled, label]) => (
-                        <button
-                          type="button"
-                          key={label}
-                          className={flatSpread === enabled ? "selected" : ""}
-                          aria-pressed={flatSpread === enabled}
-                          onClick={() => setFlatSpread(enabled)}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-                {fullscreen || !roomAside ? (
-                  <>
-                    <h3>Reading place</h3>
-                    {catchUpControls}
-                  </>
-                ) : null}
-                <h3>When opening</h3>
-                <label className="epub-sheet-row">Starting place
-                  <select value={openAtListening ? "listening" : "reading"} onChange={(event) => changeOpeningPreference(event.target.value === "listening")}>
-                    <option value="reading">Resume reading</option>
-                    <option value="listening">Open at listening chapter</option>
-                  </select>
-                </label>
-                <p className="epub-sheet-hint">Opens at the beginning of your listening chapter when it is ahead. Your previous page stays available. Follow is controlled separately. Saved for this account on this device.</p>
-                {(fullscreen || !roomAside) && (hasSync || syncTools) ? (
-                  <>
-                    <h3>Narration</h3>
-                    {hasSync ? (
-                      <>
-                        {fullscreen ? <div className="epub-sheet-row">{followButton}</div> : null}
-                        <p className="epub-sheet-hint">{hint}</p>
-                      </>
-                    ) : null}
-                    {syncTools}
-                  </>
-                ) : null}
-              </>
-            )}
-          </section>
-        </div>
+        <EpubReaderSheet
+          sheet={sheet}
+          sheetRootRef={sheetRootRef}
+          fullscreen={fullscreen}
+          roomAside={roomAside}
+          toc={toc}
+          selectedTocHref={selectedTocHref}
+          onSelectHref={goToHref}
+          companionSwitcher={companionSwitcher}
+          readerTheme={readerTheme}
+          readerThemeChoice={readerThemeChoice}
+          onSelectThemeChoice={setReaderThemeChoice}
+          fontScale={fontScale}
+          onChangeFontScale={setFontScale}
+          flatSide={flatSide}
+          flatSpread={flatSpread}
+          onSetFlatSpread={setFlatSpread}
+          catchUpControls={catchUpControls}
+          openAtListening={openAtListening}
+          onChangeOpeningPreference={changeOpeningPreference}
+          hasSync={hasSync}
+          followButton={followButton}
+          hint={hint}
+          syncTools={syncTools}
+          onClose={() => setSheet(null)}
+        />
       ) : null}
       {fullscreen ? null : (
-        <nav className="epub-rail" aria-label="Contents" ref={railRef}>
-          {onClose ? (
-            <button type="button" className="epub-rail-back" onClick={onClose} title="Back to the book">
-              <ArrowLeft size={15} />
-              <span>{title}</span>
-            </button>
-          ) : (
-            <strong className="epub-rail-back">{title}</strong>
-          )}
-          <h3>Contents</h3>
-          {toc.length === 0 ? (
-            <p className="epub-sheet-hint">{isReady ? "This book has no table of contents." : "Opening the book…"}</p>
-          ) : tocList()}
-        </nav>
+        <EpubReaderRail
+          railRef={railRef}
+          title={title}
+          toc={toc}
+          selectedTocHref={selectedTocHref}
+          isReady={isReady}
+          onSelectHref={goToHref}
+          onClose={onClose}
+        />
       )}
       {!fullscreen && roomAside ? (
-        <aside className="epub-aside" aria-label="Narration and sync">
-          {hasSync ? (
-            <section className="epub-aside-follow">
-              <h3 role="status">{followState}</h3>
-              <p>
-                {follow
-                  ? "Turning a page pauses following. Tap any sentence to play from there."
-                  : "You’re turning pages yourself. Tap any sentence to play from there."}
-              </p>
-              {followButton}
-            </section>
-          ) : null}
-          {onListen && !playback ? (
-            <button type="button" className="epub-audiobar-listen" onClick={onListen}>
-              <Play size={15} />
-              <span>Listen while you read</span>
-            </button>
-          ) : null}
-          <section>
-            <h3>Your place</h3>
-            <p className="epub-aside-place">
-              {chapterLabel ? <strong>{chapterLabel}</strong> : null}
-              <span>{[pageInfo, Number.isFinite(percent ?? NaN) ? `${locationLabel} of the book` : pageInfo ? null : locationLabel].filter(Boolean).join(" · ")}</span>
-            </p>
-            {catchUpControls}
-          </section>
-          {syncTools ? (
-            <section>
-              <h3>Sync</h3>
-              {syncTools}
-            </section>
-          ) : null}
-          {fileUrl ? (
-            <a className="epub-aside-file" href={fileUrl} target="_blank" rel="noreferrer">
-              <ExternalLink size={13} />
-              <span>Open the EPUB file</span>
-            </a>
-          ) : null}
-        </aside>
+        <EpubReaderAside
+          hasSync={hasSync}
+          follow={follow}
+          followState={followState}
+          followButton={followButton}
+          playback={playback}
+          onListen={onListen}
+          chapterLabel={chapterLabel}
+          pageInfo={pageInfo}
+          percent={percent}
+          locationLabel={locationLabel}
+          catchUpControls={catchUpControls}
+          syncTools={syncTools}
+          fileUrl={fileUrl}
+        />
       ) : null}
     </div>
   );
