@@ -2072,3 +2072,32 @@ fn recognized_runs_are_counted_against_the_text_in_any_order() {
         (3, 0)
     );
 }
+
+#[test]
+fn source_fingerprint_covers_every_alignment_production_module() {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/alignment");
+    let mut production_files = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|entry| {
+            let path = entry.unwrap().path();
+            let is_rust =
+                path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("rs");
+            let is_test = path.file_name().and_then(|name| name.to_str()) == Some("tests.rs");
+            (is_rust && !is_test).then_some(path)
+        })
+        .collect::<Vec<_>>();
+    production_files.sort();
+    assert_eq!(
+        SOURCE_FINGERPRINT_PARTS.len(),
+        production_files.len(),
+        "every non-test file under src/alignment/ must be included in SOURCE_FINGERPRINT_PARTS: {production_files:?}"
+    );
+    for path in &production_files {
+        let source = std::fs::read_to_string(path).unwrap();
+        assert!(
+            SOURCE_FINGERPRINT_PARTS.contains(&source.as_str()),
+            "missing {} from alignment::SOURCE_FINGERPRINT_PARTS",
+            path.display()
+        );
+    }
+}
