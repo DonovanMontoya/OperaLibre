@@ -242,7 +242,7 @@ When changing alignment or preparing a release, decide whether existing maps
 would benefit enough from regeneration to recommend remapping. The decision is
 explicit; a release or dependency version bump alone is not a reason to remap.
 
-- `MAPPING_REVISION` in `apps/server/src/alignment.rs` is the remapping threshold.
+- `MAPPING_REVISION` in `apps/server/src/alignment/mod.rs` is the remapping threshold.
   Increment it only for an intentional remapping recommendation, and explain
   the improvement in the release notes. Do not reset it or derive it from an
   application or add-on version. Ordinary releases leave it unchanged.
