@@ -3,7 +3,7 @@ import { abandonConfiguredGiftSenders, captureGiftOwnerSetupGuard, cleanupConfig
 import { giftConnectivityEdit, giftOwnerConfigurationRequest, parseGiftOwnerConfiguration, type GiftOwnerConfiguration as Configuration, type GiftOwnerConfigurationRequest } from "./giftOwnerSetupModel";
 import "./giftOwnerSetup.css";
 
-export type GiftOwnerSetupApi = { captureGuard?: () => () => boolean; load(signal: AbortSignal): Promise<Configuration>; install?(input: { apiToken: string; accountId?: string }, signal: AbortSignal): Promise<Configuration>; save(input: GiftOwnerConfigurationRequest, signal: AbortSignal): Promise<Configuration>; remove(signal: AbortSignal): Promise<void>; cleanup(signal: AbortSignal): Promise<{ completed: number; pending: number }>; recover?(signal: AbortSignal): Promise<{ recovered: number; alreadyActive: number; pending: number }>; abandon?(signal: AbortSignal): Promise<{ abandoned: number; completed: number; pending: number }> };
+export type GiftOwnerSetupApi = { captureGuard?: () => () => boolean; load(signal: AbortSignal): Promise<Configuration>; install?(input: { apiToken: string; accountId?: string; relayOnly?: boolean }, signal: AbortSignal): Promise<Configuration>; save(input: GiftOwnerConfigurationRequest, signal: AbortSignal): Promise<Configuration>; remove(signal: AbortSignal): Promise<void>; cleanup(signal: AbortSignal): Promise<{ completed: number; pending: number }>; recover?(signal: AbortSignal): Promise<{ recovered: number; alreadyActive: number; pending: number }>; abandon?(signal: AbortSignal): Promise<{ abandoned: number; completed: number; pending: number }> };
 const setupApi: GiftOwnerSetupApi = { captureGuard: captureGiftOwnerSetupGuard, load: getGiftOwnerConfiguration, install: installGiftBrokerOnCloudflare, save: saveGiftOwnerConfiguration, remove: deleteGiftOwnerConfiguration, cleanup: cleanupConfiguredGiftBroker, recover: recoverConfiguredGiftSenders, abandon: abandonConfiguredGiftSenders };
 type Action = "load" | "save" | "install" | "delete" | "cleanup" | "recover" | "abandon";
 // Opens Cloudflare's token form with only the one permission the broker needs.
@@ -11,6 +11,7 @@ const CLOUDFLARE_TOKEN_LINK = `https://dash.cloudflare.com/profile/api-tokens?pe
 
 function connectionSummary(connectivity: Configuration["connectivity"]) {
   const urls = connectivity.iceServers.flatMap(server => server.urls);
+  if (connectivity.cloudflareTurnConfigured) return "Cloudflare TURN is enabled for gifts that need a relay.";
   if (!urls.length) return "Direct connections only, with no STUN or TURN server.";
   return `${urls.join(", ")}. ${connectivity.requireRelay ? "Every gift goes through the TURN relay." : connectivity.relayAllowed ? "The TURN relay is used when a direct connection fails." : "Direct connections only."}`;
 }
@@ -51,7 +52,7 @@ export function GiftOwnerConfiguration({ secure, api = setupApi, onChanged }: { 
     setChangeIce(false); setStunUrl(""); setTurnUrl(""); setRelayAllowed(false); setRequireRelay(false);
     if (turnSecret.current) turnSecret.current.value = "";
   }
-  async function run(kind: Action, input?: GiftOwnerConfigurationRequest, cloudflare?: { apiToken: string; accountId?: string }) {
+  async function run(kind: Action, input?: GiftOwnerConfigurationRequest, cloudflare?: { apiToken: string; accountId?: string; relayOnly?: boolean }) {
     if (!secure || operating.current) return;
     if (kind === "load") sameServer.current = api.captureGuard?.() ?? (() => true);
     else if (!sameServer.current?.()) { setConfiguration(null); setMessage("The connected server or sign-in changed. Reload these settings before saving."); return; }
@@ -60,7 +61,7 @@ export function GiftOwnerConfiguration({ secure, api = setupApi, onChanged }: { 
     try {
       if (kind === "load") { const response = await api.load(controller.signal); if (!controller.signal.aborted) { if (!sameServer.current?.()) { setConfiguration(null); throw new Error("setup context changed"); } apply(response); } }
       else if (kind === "save") { const response = await api.save(input!, controller.signal); if (!controller.signal.aborted) { apply(response); setMessage("Saved. Gifts can be sent from a book's page."); onChanged?.(); } }
-      else if (kind === "install") { if (!api.install || !cloudflare) throw new Error("Cloudflare setup is unavailable."); const response = await api.install(cloudflare, controller.signal); if (!controller.signal.aborted) { apply(response); setCloudflareAccount(""); setMessage("Your broker is installed and gifts are ready. Send one from a book's page. A brand new broker can take a minute to answer."); onChanged?.(); } }
+      else if (kind === "install") { if (!api.install || !cloudflare) throw new Error("Cloudflare setup is unavailable."); const response = await api.install(cloudflare, controller.signal); if (!controller.signal.aborted) { apply(response); setCloudflareAccount(""); setMessage(cloudflare.relayOnly ? "Cloudflare relay enabled for new gifts." : "Your broker is installed. Enable a relay for phones on networks that block direct connections. A new broker can take a minute to answer."); onChanged?.(); } }
       else if (kind === "delete") { await api.remove(controller.signal); if (!controller.signal.aborted) { apply({ configured: false, brokerOrigin: null, ownerSecretConfigured: false, allowReaders: false, productionEnabled: false, connectivity: { iceServers: [], relayAllowed: false, requireRelay: false } }); setMessage("Setup removed from this server. Server backups may still contain the secrets, and your broker keeps running until you delete it."); onChanged?.(); } }
       else if (kind === "recover") { if (!api.recover) throw new Error("Unavailable sender recovery"); const result = await api.recover(controller.signal); if (!controller.signal.aborted) setMessage(`Kept gifts: ${result.recovered} started; ${result.alreadyActive} already active; ${result.pending} pending.`); }
       else if (kind === "abandon") { if (!api.abandon || !abandonConfirmed) throw new Error("Confirmation required"); const result = await api.abandon(controller.signal); if (!controller.signal.aborted) { setAbandonConfirmed(false); setMessage(`Kept gifts cancelled: ${result.abandoned}. Broker cleanup completed: ${result.completed}; pending: ${result.pending}. Copies a recipient already accepted cannot be recalled.`); } }
@@ -130,6 +131,22 @@ export function GiftOwnerConfiguration({ secure, api = setupApi, onChanged }: { 
       {!busy ? <button type="button" onClick={() => void run("load")}>Reload gift settings</button> : null}
     </> : <>
       {configuration.configured ? null : cloudflare}
+      {configuration.configured && api.install && !configuration.connectivity.relayAllowed ? <form onSubmit={event => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const data = new FormData(form);
+        const apiToken = String(data.get("relayToken") ?? "").trim();
+        const accountId = String(data.get("relayAccount") ?? "").trim();
+        form.reset();
+        void run("install", undefined, { apiToken, ...(accountId ? { accountId } : {}), relayOnly: true });
+      }} autoComplete="off"><fieldset disabled={busy}>
+        <h4>Gifts across networks</h4>
+        <p>Enable Cloudflare TURN so a phone on cellular or another Wi-Fi network can receive the book when a direct connection fails. Cloudflare carries the encrypted transfer and may charge your account for bandwidth.</p>
+        <label>Cloudflare relay setup token<input name="relayToken" type="password" required autoComplete="new-password" maxLength={512} />
+          <small><a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noreferrer">Create a custom API token</a> with the account permission <strong>Cloudflare Realtime · Edit</strong> for your account. OperaLibre uses it once to create a relay key.</small></label>
+        <label>Account ID (optional)<input name="relayAccount" autoCapitalize="none" spellCheck={false} maxLength={64} /></label>
+        <button type="submit" className="gift-owner-configuration__primary">Enable Cloudflare relay</button>
+      </fieldset></form> : null}
       {manual(<form onSubmit={save} autoComplete="off" noValidate><fieldset disabled={busy}>
         <h4>{configuration.configured ? "Your gift broker" : "Connect your gift broker"}</h4>
         <label>Broker address<input type="url" inputMode="url" autoCapitalize="none" spellCheck={false} value={broker} maxLength={512} required placeholder="https://operalibre-share-broker.example.workers.dev" onChange={event => { setBroker(event.currentTarget.value); setConfirmed(false); }} /></label>
@@ -138,7 +155,7 @@ export function GiftOwnerConfiguration({ secure, api = setupApi, onChanged }: { 
 
         <details><summary>Connection servers</summary>
           <p>{connectionSummary(configuration.connectivity)}</p>
-          <p>A STUN server lets two devices behind home routers find each other. A TURN relay carries the book when they still cannot connect, and may cost money. Only UDP servers work.</p>
+          <p>A STUN server lets two devices behind home routers find each other. A TURN relay carries the book when they still cannot connect, and may cost money. Custom coturn relays use UDP.</p>
           <label className="gift-owner-configuration__check"><input type="checkbox" checked={changeIce} onChange={event => {
             if (turnSecret.current) turnSecret.current.value = "";
             setChangeIce(event.currentTarget.checked);

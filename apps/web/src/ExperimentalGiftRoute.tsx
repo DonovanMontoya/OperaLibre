@@ -1,7 +1,8 @@
 import { useCallback, useRef } from "react";
 import { createStagedGiftTracker, type StagedGiftTracker } from "./giftStagedCleanup";
 import { cleanupNativeGiftStaging } from "./giftNativeStaging";
-import { GiftScreen, GiftScreenError, type GiftPreview } from "./GiftScreen";
+import { GiftScreen, type GiftPreview } from "./GiftScreen";
+import { GiftScreenError } from "./giftFailure.ts";
 import { importNativeGift, pendingGiftImportId, type NativeGiftAsset, type GiftMetadata } from "./giftDeviceImport";
 import "./giftScreen.css";
 import type { GiftLink } from "./giftAppLinks";

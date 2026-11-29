@@ -1,5 +1,5 @@
 import type { GiftLink, GiftTransport } from "./ExperimentalGiftRoute";
-import { GiftScreenError } from "./GiftScreen";
+import { GiftScreenError } from "./giftFailure.ts";
 import { giftBrokerOrigin } from "./giftBrokerOrigin.ts";
 import { buildImportBase } from "./giftDeviceImport.ts";
 import type { GiftChunkSink } from "./giftChunkReceiver.ts";

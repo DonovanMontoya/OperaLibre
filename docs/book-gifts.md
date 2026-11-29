@@ -7,7 +7,7 @@ nav_order: 9
 
 A book gift sends one book from your server to one person as a private link. They open the link in the OperaLibre app on their phone, unwrap it, read your note, and accept. The book is then saved on their phone and works with no account and no server of their own.
 
-The book travels directly from your server to their phone. Your server makes only outgoing connections, so it does not need a port forwarded or a public address. Book gifts are off until the owner turns them on.
+The book travels over an encrypted connection from your server to their phone. With a relay enabled, it can also cross networks that block a direct connection. Your server makes only outgoing connections, so it does not need a port forwarded or a public address. Book gifts are off until the owner turns them on.
 
 Book gifts are experimental. They have been tested from a Linux server to the iPhone app in the simulator, over a home network and Tailscale. They have not yet been tested on a physical phone, on Android, or between two separate home networks. Expect rough edges and report what you find.
 
@@ -64,6 +64,14 @@ For links longer than 15 minutes, update the server and recipient app, then rein
 After a server update that changes gifts, open **Update or reinstall the broker** and paste a token again. This also replaces the broker's secrets, so links you have already sent stop working.
 
 The Workers free plan allows about 100,000 requests a day, far more than personal gifting uses. Check [Cloudflare's current limits](https://developers.cloudflare.com/workers/platform/limits/) before relying on that; when a free limit is reached, gifts fail until the next day.
+
+### Enable gifts across networks
+
+Under **Gifts across networks**, choose **Create a custom API token** and grant **Cloudflare Realtime · Edit** in your Cloudflare account. Paste the token and choose **Enable Cloudflare relay**. OperaLibre creates a TURN key in that account and keeps the key on your server. Each new gift gets temporary relay credentials that expire with the link. Existing links keep their original settings.
+
+The server needs outbound UDP to the relay. An updated recipient app can use either UDP or TLS on port 443. Earlier gift-capable builds can use the sender’s relay when their network allows UDP. Cloudflare bills relayed bandwidth to the owner after its shared monthly free allowance. [Cloudflare Realtime pricing](https://developers.cloudflare.com/realtime/sfu/platform/pricing/)
+
+To turn this off, replace the connection servers under **Connection servers**. You can delete the OperaLibre TURN key in Cloudflare to stop issuing credentials with that key.
 
 Optional settings, once the broker is set up:
 
@@ -123,15 +131,11 @@ The book appears on the shelf as a book on this device.
 
 ## When the two sides cannot connect
 
-A direct connection works in most homes, but not all. It usually fails when both sides sit behind strict networks, for example a phone on some mobile carriers and a server behind carrier-grade NAT, or a network that blocks UDP. The recipient then sees "This gift is unavailable right now."
+The parcel and note come from the broker. After the recipient taps **Accept book**, the phone connects to the sender's server to download the files. If the phone reports that this connection failed, one of the networks may block the direct connection.
 
-Things to try, in order:
+On the sender’s server, check that **Connection servers** shows a relay. If it only shows STUN, enable **Gifts across networks** and create a new gift. The recipient can open it on their existing connection.
 
-1. Ask the recipient to switch between Wi-Fi and mobile data and open the link again.
-2. Check that a STUN server is saved under **Connection servers**.
-3. Add a TURN relay. OperaLibre supports [coturn](https://github.com/coturn/coturn) with a shared secret (`use-auth-secret` and `static-auth-secret`), over UDP. Enter it as `turn:relay.example.com:3478?transport=udp`, enter the shared secret, and tick **Allow the TURN relay**. A relay must itself be reachable from the internet, so it needs a public host such as a small cloud server. Relayed gifts use that host's bandwidth.
-
-Cloudflare's hosted TURN service is not supported yet, and neither are TCP or TLS relays.
+Owners who run [coturn](https://github.com/coturn/coturn) can use their own public UDP relay. Under **Connection servers**, enter the TURN URL (for example, `turn:relay.example.com:3478?transport=udp`), the coturn `static-auth-secret` used with `use-auth-secret`, and tick **Allow the TURN relay**. Relayed transfers use that host’s bandwidth.
 
 ## Limits
 

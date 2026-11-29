@@ -36,3 +36,19 @@ export function parseGiftIceConfiguration(value: unknown, giftId: string, expire
   if (record.iceTransportPolicy === "relay" && !hasTurn) return fail();
   return { iceServers, iceTransportPolicy: record.iceTransportPolicy as RTCIceTransportPolicy };
 }
+
+/** Older recipients ignore this signed preview extension and use the sender's
+ * relay candidate. Only provider-issued, temporary peer credentials belong here. */
+export function withCloudflareGiftRelay(base: RTCConfiguration | undefined, relay: unknown): RTCConfiguration | undefined {
+  if (relay === undefined) return base;
+  if (!relay || typeof relay !== "object" || Object.keys(relay).sort().join(",") !== "credential,username"
+    || !("username" in relay) || !("credential" in relay)
+    || typeof relay.username !== "string" || typeof relay.credential !== "string"
+    || !/^[!-~]{1,512}$/.test(relay.username) || !/^[!-~]{1,512}$/.test(relay.credential)) {
+    throw new Error("Invalid gift relay credentials.");
+  }
+  return { ...base, iceServers: [...base?.iceServers ?? [], {
+    urls: ["turn:turn.cloudflare.com:3478?transport=udp", "turns:turn.cloudflare.com:443?transport=tcp"],
+    username: relay.username, credential: relay.credential,
+  }] };
+}

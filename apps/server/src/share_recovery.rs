@@ -244,9 +244,11 @@ pub(crate) async fn recover_saved_senders(
                 continue;
             }
         };
-        let configured = match connectivity.for_invitation(&record.gift_id, record.expires_at, now)
+        let configured = match connectivity
+            .prepare_invitation(&record.gift_id, record.expires_at, now, false)
+            .await
         {
-            Ok(configured) => configured,
+            Ok((configured, _)) => configured,
             Err(_) => {
                 report.pending += 1;
                 continue;

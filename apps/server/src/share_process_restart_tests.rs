@@ -74,43 +74,25 @@ async fn gift_boot_process_child() -> anyhow::Result<()> {
                     .clone(),
             )
         };
-        let invitation = crate::share::create_selected_share_for_user(
-            &state,
-            &auth,
-            crate::share::CreateSelectedShareRequest {
+        let Json(gift) = crate::share_setup::create_configured_share(
+            State(state.clone()),
+            Extension(auth),
+            Json(crate::share::CreateSelectedShareRequest {
                 book_id,
                 selected_asset_ids: vec![ebook_id],
                 personal_message: Some("Keep this private".into()),
                 expires_in_seconds: Some(300),
-            },
+            }),
         )
         .await
-        .map_err(|_| anyhow::anyhow!("child invitation creation failed"))?;
-        println!("GIFT_BOOT_PHASE invitation-created");
-        let origin = std::env::var("OPERALIBRE_GIFT_BOOT_TEST_BROKER")?;
-        let broker = crate::share_broker::BrokerClient::local(&origin)?;
-        let prepared = crate::share::start_invitation_sender_with_recovery(
-            true,
-            &state,
-            &auth,
-            &invitation.token,
-            &broker,
-            FIXTURE_OWNER,
-            &crate::share_connectivity::Connectivity::default(),
-            true,
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("child sender creation failed"))?;
-        println!("GIFT_BOOT_PHASE sender-prepared");
+        .map_err(|_| anyhow::anyhow!("child gift creation failed"))?;
+        let gift = serde_json::to_value(gift)?;
         write_json_atomic(
             &config.data_dir.join("gift-process-result.json"),
-            &serde_json::json!({"giftUrl":prepared.gift_url,"token":invitation.token}),
+            &serde_json::json!({"giftUrl":gift["giftUrl"],"token":gift["managementToken"]}),
         )
         .await
         .map_err(|_| anyhow::anyhow!("cannot publish private child result"))?;
-        tokio::spawn(async move {
-            let _ = prepared.wait().await;
-        });
     }
     let (observed, completed) = tokio::sync::oneshot::channel();
     let _boot = crate::share_setup::observe_boot_recovery(state.clone(), observed).unwrap();
@@ -128,14 +110,12 @@ async fn gift_boot_process_child() -> anyhow::Result<()> {
 
 async fn child(
     config: &FsPath,
-    broker: &crate::share_broker::BrokerClient,
     mode: &str,
 ) -> anyhow::Result<(tokio::process::Child, reqwest::Url)> {
     let mut child = tokio::process::Command::new(std::env::current_exe()?)
         .args([CHILD_TEST, "--exact", "--ignored", "--nocapture"])
         .env("OPERALIBRE_SERVER_CONFIG", config)
         .env("OPERALIBRE_GIFT_BOOT_CHILD_MODE", mode)
-        .env("OPERALIBRE_GIFT_BOOT_TEST_BROKER", broker.origin().as_str())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::inherit())
         .kill_on_drop(true)
@@ -224,7 +204,7 @@ async fn selected_sender_survives_full_process_restart() -> anyhow::Result<()> {
         fixture.state.database.transaction(move |db| write_document(db, "share-owner-configuration-v1", &configuration)).await.unwrap();
         let config = fixture._root.path().join("gift-process.config");
         std::fs::write(&config, format!("deployment_mode = proxy\nhost = 127.0.0.1\nport = 0\nlibrary_root = {}\ndata_dir = {}\n", fixture.library_root.display(), data.display()))?;
-        let (mut first, _) = child(&config, &broker, "create").await?;
+        let (mut first, _) = child(&config, "create").await?;
         let result: Value = serde_json::from_slice(&fs::read(data.join("gift-process-result.json")).await?)?;
         let pins = parse_pins(result["giftUrl"].as_str().ok_or_else(|| anyhow::anyhow!("missing original gift"))?)?;
         let record = store.list().await?.remove(0);
@@ -233,7 +213,7 @@ async fn selected_sender_survives_full_process_restart() -> anyhow::Result<()> {
         assert!(!prefix.is_empty() && (prefix.len() as u64) < record.archive_size);
         first.kill().await?;
         interrupted_peer.0.close().await?;
-        let (mut second, second_origin) = child(&config, &broker, "recover").await?;
+        let (mut second, second_origin) = child(&config, "recover").await?;
         let (restored, generation) = recovered_generation(&store, &broker, &record.id()).await?;
         assert_eq!(generation, 1);
         assert_eq!(restored.archive_sha256, record.archive_sha256);
@@ -249,7 +229,7 @@ async fn selected_sender_survives_full_process_restart() -> anyhow::Result<()> {
         assert_eq!(revoked.status(), StatusCode::NO_CONTENT);
         second.kill().await?;
         // Relaunch once more: durable revocation must never be undone by boot.
-        let (mut third, third_origin) = child(&config, &broker, "recover").await?;
+        let (mut third, third_origin) = child(&config, "recover").await?;
         let preview = client.get(third_origin.join(&format!("api/shares/{}/preview", result["token"].as_str().unwrap()))?).send().await?;
         assert_eq!(preview.status(), StatusCode::NOT_FOUND);
         assert_eq!(checked_claims.load(std::sync::atomic::Ordering::SeqCst), 1, "restart must rotate, never reclaim the original producer");
@@ -257,7 +237,7 @@ async fn selected_sender_survives_full_process_restart() -> anyhow::Result<()> {
         // Both terminal states must reclaim a genuinely dormant retained
         // archive after a process death, not merely reject an empty snapshot.
         for terminal in ["revoked", "expired"] {
-            let (mut creator, _) = child(&config, &broker, "create").await?;
+            let (mut creator, _) = child(&config, "create").await?;
             let result: Value = serde_json::from_slice(&fs::read(data.join("gift-process-result.json")).await?)?;
             let pins = parse_pins(result["giftUrl"].as_str().unwrap())?;
             let dormant = store.list().await?.into_iter().find(|record| record.gift_id == pins.gift_id).ok_or_else(|| anyhow::anyhow!("dormant snapshot missing"))?;
@@ -275,7 +255,7 @@ async fn selected_sender_survives_full_process_restart() -> anyhow::Result<()> {
                     write_document(db, crate::share::SHARE_INVITATIONS_DOCUMENT, &records.to_string())
                 }).await.unwrap();
             }
-            let (mut recovery, _) = child(&config, &broker, "recover").await?;
+            let (mut recovery, _) = child(&config, "recover").await?;
             tokio::time::timeout(Duration::from_secs(10), async {
                 loop {
                     if let Ok(records) = store.list().await

@@ -605,6 +605,9 @@ struct FakeCloudflare {
     installed: bool,
     uploads: Vec<String>,
     enabled: bool,
+    relay_keys: usize,
+    relay_credentials: usize,
+    reject_credentials: bool,
 }
 
 const CLOUDFLARE_TOKEN: &str = "cloudflare-test-token-0123456789abcdef";
@@ -620,6 +623,30 @@ async fn fake_cloudflare(
     let refuse = |status: StatusCode, code: u64, message: &str| {
         (status, Json(serde_json::json!({"success": false, "errors": [{"code": code, "message": message}]}))).into_response()
     };
+    if request.uri().path()
+        == format!("/client/v4/{CLOUDFLARE_ACCOUNT}/credentials/generate-ice-servers")
+    {
+        assert_eq!(request.method(), "POST");
+        assert_eq!(
+            request.headers()[header::AUTHORIZATION],
+            "Bearer private-relay-key-for-fixture"
+        );
+        let body = axum::body::to_bytes(request.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"ttl": 300})
+        );
+        let mut cloud = cloud.lock().unwrap();
+        if cloud.reject_credentials {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        cloud.relay_credentials += 1;
+        return Json(serde_json::json!({"iceServers":[{"urls":["stun:stun.cloudflare.com:3478"]},
+            {"urls":[crate::share_cloudflare::TURN_UDP, "turns:turn.cloudflare.com:443?transport=tcp"],
+             "username":format!("temporary-{}",cloud.relay_credentials),"credential":"temporary-password"}]})).into_response();
+    }
     let authorized = request
         .headers()
         .get(header::AUTHORIZATION)
@@ -638,6 +665,12 @@ async fn fake_cloudflare(
     let script = format!("{account}/scripts/operalibre-share-broker");
     let mut cloud = cloud.lock().unwrap();
     match (method.as_str(), path.as_str()) {
+        ("POST", path)
+            if path == format!("/client/v4/accounts/{CLOUDFLARE_ACCOUNT}/calls/turn_keys") =>
+        {
+            cloud.relay_keys += 1;
+            ok(serde_json::json!({"uid":CLOUDFLARE_ACCOUNT,"key":"private-relay-key-for-fixture"}))
+        }
         ("GET", "/client/v4/accounts") => {
             ok(serde_json::json!([{"id": CLOUDFLARE_ACCOUNT, "name": "Home"}]))
         }
@@ -784,6 +817,65 @@ async fn a_pasted_cloudflare_token_installs_the_broker_and_saves_the_setup() {
         assert!(upload.contains("name=\"index.js\""));
         assert!(upload.contains("export class SecureRoom"));
     }
+
+    for _ in 0..2 {
+        let mut relay = install(CLOUDFLARE_TOKEN, owner.clone(), true);
+        *relay.body_mut() = Body::from(
+            serde_json::json!({"apiToken": CLOUDFLARE_TOKEN, "relayOnly":true}).to_string(),
+        );
+        let response = server.send(relay).await;
+        assert_eq!(response.status, StatusCode::OK);
+        assert_eq!(
+            response.json()["connectivity"]["cloudflareTurnConfigured"],
+            true
+        );
+        assert!(!response.text().contains("private-relay-key"));
+        let saved = stored(&server).await;
+        assert_eq!(saved["ownerSecret"], first["ownerSecret"]);
+        assert_eq!(
+            saved["connectivity"]["cloudflareTurn"]["token"],
+            "private-relay-key-for-fixture"
+        );
+        assert!(!saved.to_string().contains(CLOUDFLARE_TOKEN));
+    }
+    assert_eq!(cloud.lock().unwrap().relay_keys, 1);
+
+    let saved = stored(&server).await;
+    let config: crate::share_connectivity::Connectivity =
+        serde_json::from_value(saved["connectivity"].clone()).unwrap();
+    let (peers, recipient) = config
+        .prepare_invitation("gift_fixture_1234567", 400, 100, true)
+        .await
+        .unwrap();
+    let rtc = peers.rtc_configuration();
+    let sender = rtc
+        .ice_servers()
+        .iter()
+        .find(|server| server.urls == [crate::share_cloudflare::TURN_UDP])
+        .unwrap();
+    let recipient = recipient.unwrap();
+    assert_ne!(recipient.username, sender.username);
+    assert_eq!(recipient.credential, "temporary-password");
+    // Pre-extension clients still get a valid STUN-only projection.
+    let legacy = serde_json::to_value(peers.recipient_configuration()).unwrap();
+    assert_eq!(legacy["iceServers"].as_array().unwrap().len(), 1);
+    assert!(!legacy.to_string().contains("private-relay-key"));
+    assert!(
+        config
+            .prepare_invitation("gift_fixture_1234567", 400, 100, false)
+            .await
+            .unwrap()
+            .1
+            .is_none()
+    );
+    assert_eq!(cloud.lock().unwrap().relay_credentials, 3);
+    cloud.lock().unwrap().reject_credentials = true;
+    assert!(
+        config
+            .prepare_invitation("gift_fixture_1234567", 400, 100, true)
+            .await
+            .is_err()
+    );
 
     // Installing again updates the broker in place and keeps the owner's choices.
     let allowed = put(&server, &owner, serde_json::json!({"brokerOrigin": first["brokerOrigin"], "allowReaders": true, "ownerControlsBroker": true}), true).await;

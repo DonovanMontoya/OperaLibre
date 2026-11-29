@@ -5,7 +5,7 @@ use std::sync::{
 };
 use std::time::Duration;
 use webrtc::data_channel::{DataChannel, DataChannelEvent};
-use webrtc::peer_connection::{PeerConnectionEventHandler, RTCIceGatheringState};
+use webrtc::peer_connection::{PeerConnection, PeerConnectionEventHandler, RTCIceGatheringState};
 
 const GIFT: &str = "gift_connectivity1";
 const SECRET: &str = "private-test-rest-secret-32-bytes-long";
@@ -288,13 +288,17 @@ async fn two_peers(config: &ConnectivityConfig, candidate: Option<&str>) -> anyh
     let (a_tx, mut a_rx) = tokio::sync::mpsc::channel(1);
     let (b_tx, mut b_rx) = tokio::sync::mpsc::channel(1);
     let (received_tx, mut received_rx) = tokio::sync::mpsc::channel(1);
-    let a = crate::share_sender::create_configured_peer(
+    // One local socket per peer keeps the bounded relay fixture independent
+    // of how many Docker, VPN, or physical interfaces the host has.
+    let a = crate::share_sender::configured_peer_builder(
         config,
         Arc::new(Handler {
             gathered: a_tx,
             received: None,
         }),
-    )
+    )?
+    .with_udp_addrs(vec!["127.0.0.1:0".to_owned()])
+    .build()
     .await?;
     let recipient_config = config
         .recipient_configuration()
@@ -312,13 +316,15 @@ async fn two_peers(config: &ConnectivityConfig, candidate: Option<&str>) -> anyh
             require_relay: recipient.ice_transport_policy == "relay",
         })
         .unwrap_or_default();
-    let b = crate::share_sender::create_configured_peer(
+    let b = crate::share_sender::configured_peer_builder(
         &recipient_config,
         Arc::new(Handler {
             gathered: b_tx,
             received: Some(received_tx),
         }),
-    )
+    )?
+    .with_udp_addrs(vec!["127.0.0.1:0".to_owned()])
+    .build()
     .await?;
     let outcome = tokio::time::timeout(Duration::from_secs(20), async {
         let channel = a.create_data_channel("gift-connectivity", None).await?;

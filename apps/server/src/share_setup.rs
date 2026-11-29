@@ -343,6 +343,8 @@ pub(crate) struct InstallCloudflareBroker {
     /// Used for this installation only. It is not stored.
     api_token: String,
     account_id: Option<String>,
+    #[serde(default)]
+    relay_only: bool,
 }
 
 /// Installs the broker in the owner's Cloudflare account and saves the
@@ -373,15 +375,39 @@ pub(crate) async fn install_cloudflare_broker(
         .filter(|account| !account.is_empty());
     let _gate = SETUP_GATE.lock().await;
     ensure_experiment(&state).await?;
+    let previous = load(&state).await?;
+    if input.relay_only {
+        let mut config = previous.ok_or_else(|| {
+            ApiError::bad_request("Set up the gift broker before enabling the relay.")
+        })?;
+        if config.connectivity.cloudflare_turn.is_some() {
+            return Ok(Json(snapshot(Some(&config))?));
+        }
+        if config
+            .connectivity
+            .ice_servers
+            .iter()
+            .any(|server| server.turn_rest_secret.is_some() || server.credential.is_some())
+        {
+            return Err(ApiError::bad_request(
+                "A custom TURN relay is already configured.",
+            ));
+        }
+        config.connectivity.cloudflare_turn =
+            Some(crate::share_cloudflare::install_relay(token, account).await?);
+        config.connectivity.relay_allowed = true;
+        return save_installed_configuration(&state, config).await;
+    }
     // A new installation replaces the broker's secrets, which would strand
     // any gift that is still waiting.
     crate::share::ensure_no_pending_broker_rooms(&state).await?;
-    let previous = load(&state).await?;
     let installed = crate::share_cloudflare::install(token, account).await?;
     let connectivity = previous
         .as_ref()
         .map(|config| config.connectivity.clone())
-        .filter(|connectivity| !connectivity.ice_servers.is_empty())
+        .filter(|connectivity| {
+            !connectivity.ice_servers.is_empty() || connectivity.cloudflare_turn.is_some()
+        })
         .unwrap_or_else(|| crate::share_connectivity::Connectivity {
             ice_servers: vec![crate::share_connectivity::IceServer {
                 urls: vec![crate::share_cloudflare::DEFAULT_STUN.to_string()],
@@ -391,6 +417,7 @@ pub(crate) async fn install_cloudflare_broker(
             }],
             relay_allowed: false,
             require_relay: false,
+            cloudflare_turn: None,
         });
     let config = StoredConfiguration {
         version: 1,
@@ -405,6 +432,13 @@ pub(crate) async fn install_cloudflare_broker(
             .is_some_and(|config| config.auto_recover_senders),
         connectivity,
     };
+    save_installed_configuration(&state, config).await
+}
+
+async fn save_installed_configuration(
+    state: &AppState,
+    config: StoredConfiguration,
+) -> Result<Json<GiftSharingConfiguration>, ApiError> {
     let response = snapshot(Some(&config))?;
     let payload = serde_json::to_string(&config)
         .map_err(|_| ApiError::internal("Cannot save gift configuration."))?;
@@ -657,7 +691,7 @@ async fn create_owned(
             "The owner has not enabled gifts for readers.",
         ));
     }
-    let broker = crate::share_broker::BrokerClient::new(&config.broker_origin)
+    let broker = configured_broker(&config.broker_origin)
         .map_err(|_| ApiError::service_unavailable("Gift broker configuration is invalid."))?;
     if config.retain_sender_state {
         crate::share::prune_confirmed_recovery(&state).await?;

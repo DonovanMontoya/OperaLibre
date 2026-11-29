@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { GiftScreenError, type GiftFailure } from "./giftFailure.ts";
 
 export type GiftPreview = {
   sender: string;
@@ -11,10 +12,6 @@ export type GiftPreview = {
   formats: string[];
   sizeBytes: number | null;
 };
-export type GiftFailure = "expired" | "revoked" | "offline" | "unsupported" | "unavailable";
-export class GiftScreenError extends Error {
-  constructor(public readonly reason: GiftFailure) { super(reason); }
-}
 type Phase = "loading" | "wrapped" | "opening" | "revealed" | "accepting" | "accepted" | "declined" | "error";
 
 function failureMessage(reason: GiftFailure) {
@@ -22,6 +19,7 @@ function failureMessage(reason: GiftFailure) {
     case "expired": return "This gift link has expired. Ask the sender for a new one.";
     case "revoked": return "The sender has withdrawn this gift.";
     case "offline": return "You appear to be offline. Reconnect and try again.";
+    case "connection": return "Your phone couldn’t connect to the sender. Ask them to check that their server is online and their gift relay is enabled.";
     case "unsupported": return "This gift includes contents this app cannot import yet. Ask the sender for an EPUB or supported audiobook without read-along data.";
     default: return "This gift is unavailable right now. Please try again.";
   }
