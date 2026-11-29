@@ -18,4 +18,4 @@ Aligning an audiobook can take hours. Pausing, restarting, or updating the serve
 
 A restart can repeat unfinished work while retaining completed alignment. Queue or runtime problems do not stop playback and progress sync.
 
-See [sync.rs](../../apps/server/src/sync.rs) and [managed update trials](0015-start-managed-updates-as-trials.md).
+See [sync](../../apps/server/src/sync/mod.rs) and [managed update trials](0015-start-managed-updates-as-trials.md).

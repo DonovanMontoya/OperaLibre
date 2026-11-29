@@ -18,4 +18,4 @@ One chapter can be difficult to align while the rest of the book has usable timi
 
 A chapter retry can repair one part of the book while leaving successful timing intact. A report can explain why a scope still places no text.
 
-See [sync.rs](../../apps/server/src/sync.rs), [speech evidence](0024-require-speech-evidence-for-readalong-timing.md), and [chapter order](0025-match-chapter-labels-in-playback-order.md).
+See [sync](../../apps/server/src/sync/mod.rs), [speech evidence](0024-require-speech-evidence-for-readalong-timing.md), and [chapter order](0025-match-chapter-labels-in-playback-order.md).

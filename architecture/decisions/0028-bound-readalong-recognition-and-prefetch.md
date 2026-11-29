@@ -18,4 +18,4 @@ A forced aligner's working memory grows with audio length. A recognition window'
 
 Long jobs can reconcile each window without holding an entire audiobook in the aligner. Prefetch overlaps recognition with alignment and keeps missing speech from becoming guessed timing.
 
-See [sync.rs](../../apps/server/src/sync.rs) and [speech evidence](0024-require-speech-evidence-for-readalong-timing.md).
+See [sync](../../apps/server/src/sync/mod.rs) and [speech evidence](0024-require-speech-evidence-for-readalong-timing.md).
