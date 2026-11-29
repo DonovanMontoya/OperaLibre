@@ -31,8 +31,26 @@ struct ResumeWidgetBook: Codable, Equatable {
     }
 }
 
+struct ReadingStreakLedger: Codable, Equatable {
+    let requestedAt: Double
+    let day: Int
+    let current: Int
+    let longest: Int
+    let activeDays: Set<Int>
+}
+
 struct ReadingStreakHistory: Codable {
     private(set) var secondsByDay: [Int: Double] = [:]
+
+    private(set) var ledger: ReadingStreakLedger?
+
+    mutating func updateLedger(_ snapshot: ReadingStreakLedger) -> Bool {
+        if let ledger, ledger.requestedAt >= snapshot.requestedAt { return false }
+        // Start measuring new local listening on the day covered by this refresh.
+        secondsByDay.removeValue(forKey: snapshot.day)
+        ledger = snapshot
+        return true
+    }
 
     static var file: URL? {
         ResumeWidgetBook.file?.deletingLastPathComponent().appendingPathComponent("reading-streak-local.json")
@@ -60,13 +78,22 @@ struct ReadingStreakHistory: Codable {
 
     func streak(asOf date: Date) -> ReadingStreak {
         let today = Self.day(date)
-        let active = Set(secondsByDay.compactMap { day, seconds in
-            day <= today && seconds > Self.activeDayThreshold ? day : nil
+        let ledger = self.ledger.flatMap { $0.day <= today ? $0 : nil }
+        let localDays = Set(secondsByDay.compactMap { day, seconds in
+            day <= today && day >= (ledger?.day ?? Int.min) && seconds > Self.activeDayThreshold ? day : nil
         })
-        var run = 0
-        var longest = 0
-        var previous: Int?
-        for day in active.sorted() {
+        let ledgerDays = ledger.map { snapshot in
+            snapshot.activeDays.filter { $0 <= snapshot.day }
+        } ?? []
+        let active = localDays.union(ledgerDays)
+        var run = ledger?.current ?? 0
+        var longest = ledger?.longest ?? 0
+        var previous = ledger.flatMap { snapshot in
+            snapshot.current > 0
+                ? (snapshot.activeDays.contains(snapshot.day) ? snapshot.day : snapshot.day - 1)
+                : nil
+        }
+        for day in localDays.subtracting(ledgerDays).sorted() {
             run = previous == day - 1 ? run + 1 : 1
             longest = max(longest, run)
             previous = day

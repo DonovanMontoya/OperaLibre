@@ -4,6 +4,8 @@ import { getProfileStats, getServerStorageKey, isNetworkError, mediaUrl } from "
 import { errorMessage } from "./formatting";
 import { Achievements } from "./Achievements";
 import { AvatarFace } from "./Avatar";
+import { syncReadingStreakLedger } from "./carPlay";
+import { isDemoMode } from "./demo";
 import { readingStatus } from "./bookProgress";
 import { getOfflineCoverUrl, releaseOfflineMediaUrl } from "./offline";
 import {
@@ -123,6 +125,7 @@ export function ProfilePage({
     setCachedAt(cached?.cachedAt ?? null);
     setLoading(!cached);
     setError(null);
+    const requestedAt = Date.now();
     getProfileStats()
       .then((next) => {
         if (cancelled) return;
@@ -132,6 +135,9 @@ export function ProfilePage({
           user.id,
           next
         );
+        if (!isDemoMode()) {
+          void syncReadingStreakLedger(`${serverScope}:${user.id}`, next, requestedAt).catch(console.error);
+        }
         setStats(next);
         setCachedAt(snapshot.cachedAt);
         setOfflineSource(null);

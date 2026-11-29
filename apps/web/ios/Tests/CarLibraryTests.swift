@@ -282,6 +282,7 @@ struct CarLibraryTests {
         precondition(emptyBase.baseUpdatedAt == "", "an empty base reaches the web player")
 
         try! checkLocalReadingStreak()
+        try! checkLedgerReadingStreak()
         print("CarLibraryTests passed")
     }
 
@@ -308,6 +309,49 @@ struct CarLibraryTests {
         precondition(Array(streak.activity.suffix(3)) == [true, true, false])
         let expired = history.streak(asOf: day(1))
         precondition(expired.current == 0 && expired.longest == 2)
+    }
+
+    private static func checkLedgerReadingStreak() throws {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        let day = ReadingStreakHistory.day(today)
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: today)!
+        let dayAfter = calendar.date(byAdding: .day, value: 2, to: today)!
+
+        var history = ReadingStreakHistory()
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: today)!
+        _ = history.record(seconds: 31, on: yesterday)
+        let snapshot = ReadingStreakLedger(requestedAt: 2, day: day, current: 56, longest: 56,
+                                          activeDays: Set((day - 49)...day))
+        precondition(history.updateLedger(snapshot))
+        precondition(!history.updateLedger(ReadingStreakLedger(requestedAt: 1, day: day, current: 0,
+                                                              longest: 0, activeDays: [])))
+
+        // The app and widget share this encoded snapshot across process launches.
+        let saved = try JSONEncoder().encode(history)
+        history = try JSONDecoder().decode(ReadingStreakHistory.self, from: saved)
+        let synced = history.streak(asOf: today)
+        precondition(synced.current == 56 && synced.longest == 56)
+        precondition(synced.activity.allSatisfy { $0 })
+
+        let expired = history.streak(asOf: dayAfter)
+        precondition(expired.current == 0 && expired.longest == 56)
+        _ = history.record(seconds: 31, on: tomorrow)
+        let offline = history.streak(asOf: dayAfter)
+        precondition(offline.current == 57 && offline.longest == 57)
+        precondition(Array(offline.activity.suffix(3)) == [true, true, false])
+
+        let corrected = ReadingStreakLedger(requestedAt: 3, day: day + 1, current: 1, longest: 56,
+                                           activeDays: [day])
+        precondition(history.updateLedger(corrected))
+        let syncedAgain = history.streak(asOf: dayAfter)
+        precondition(syncedAgain.current == 0 && syncedAgain.longest == 56)
+        precondition(Array(syncedAgain.activity.suffix(3)) == [true, false, false])
+
+        _ = history.record(seconds: 31, on: tomorrow)
+        let listenedOfflineOnSyncDay = history.streak(asOf: dayAfter)
+        precondition(listenedOfflineOnSyncDay.current == 2)
+        precondition(Array(listenedOfflineOnSyncDay.activity.suffix(3)) == [true, true, false])
     }
 
 }

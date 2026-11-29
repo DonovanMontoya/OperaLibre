@@ -1,3 +1,5 @@
+import { tzOffsetMinutes } from "./reliability";
+import type { ProfileStats } from "./types";
 import { Capacitor, registerPlugin, type PluginListenerHandle } from "@capacitor/core";
 
 /**
@@ -38,6 +40,7 @@ interface CarPlayBridgePlugin {
   setLibrary(options: { snapshot: string }): Promise<void>;
   takeWidgetResume(options: { scope: string }): Promise<{ bookId?: string } | undefined>;
   setReadingStreakScope(options: { scope: string }): Promise<void>;
+  setReadingStreakLedger(options: { scope: string; snapshot: string }): Promise<void>;
   clearLibrary(): Promise<void>;
   stopPlayback(options: { bookId: string }): Promise<{ connected: boolean; carOwnedBookId?: string; sessions: string }>;
   getState(): Promise<{ connected: boolean; carOwnedBookId?: string; sessions: string }>;
@@ -83,6 +86,23 @@ const libraryAccess = new CarLibraryAccess();
 export function beginCarLibrarySession(scope: string) {
   libraryAccess.begin(scope);
   if (supportsCarPlay()) void CarPlayBridge.setReadingStreakScope({ scope }).catch(console.error);
+}
+
+export async function syncReadingStreakLedger(scope: string, stats: ProfileStats, requestedAt: number) {
+  if (!supportsCarPlay() || !libraryAccess.allows(scope)) return;
+  const dayMs = 86_400_000;
+  const offset = tzOffsetMinutes(new Date(requestedAt)) * 60_000;
+  const snapshot = {
+    requestedAt,
+    day: Math.floor((requestedAt + offset) / dayMs),
+    current: stats.currentStreakDays,
+    longest: stats.longestStreakDays,
+    activeDays: stats.streakCalendar
+      .filter(({ minutes }) => minutes > 0.5)
+      .map(({ date }) => Date.parse(`${date}T00:00:00Z`) / dayMs)
+      .filter(Number.isInteger)
+  };
+  await CarPlayBridge.setReadingStreakLedger({ scope, snapshot: JSON.stringify(snapshot) });
 }
 
 export async function clearCarLibrary() {

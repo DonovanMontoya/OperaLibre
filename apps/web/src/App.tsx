@@ -1065,6 +1065,7 @@ function MainApp({
     booksRef,
     currentUser,
     downloadedBookIds,
+    syncLedger: !localMode && !demoMode,
     flushProgressSaveQueue,
     progressMutationVersion,
     queuedProgressSaves,

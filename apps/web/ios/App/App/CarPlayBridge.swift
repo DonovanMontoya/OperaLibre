@@ -8,6 +8,7 @@ public final class CarPlayBridgePlugin: CAPPlugin, CAPBridgedPlugin {
     public let jsName = "CarPlayBridge"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "setReadingStreakScope", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setReadingStreakLedger", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "takeWidgetResume", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setLibrary", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "clearLibrary", returnType: CAPPluginReturnPromise),
@@ -58,6 +59,20 @@ public final class CarPlayBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         }
         DispatchQueue.main.async {
             ReadingStreakStore.shared.select(scope)
+            call.resolve()
+        }
+    }
+
+    @objc public func setReadingStreakLedger(_ call: CAPPluginCall) {
+        guard let scope = call.getString("scope"),
+              let json = call.getString("snapshot"),
+              let data = json.data(using: .utf8),
+              let snapshot = try? JSONDecoder().decode(ReadingStreakLedger.self, from: data) else {
+            call.reject("Invalid reading streak ledger.")
+            return
+        }
+        DispatchQueue.main.async {
+            ReadingStreakStore.shared.updateLedger(snapshot, scope: scope)
             call.resolve()
         }
     }
@@ -140,7 +155,7 @@ final class ReadingStreakStore {
 
     func select(_ scope: String?) {
         guard self.scope != scope else { return }
-        saveHistory()
+        if unsavedSeconds > 0 { saveHistory() }
         self.scope = scope
         defaults.set(scope, forKey: Self.scopeKey)
         history = loadHistory()
@@ -148,6 +163,12 @@ final class ReadingStreakStore {
         if let file = ReadingStreakHistory.file {
             try? FileManager.default.removeItem(at: file)
         }
+        publishHistory()
+    }
+
+    func updateLedger(_ snapshot: ReadingStreakLedger, scope: String) {
+        guard self.scope == scope, history.updateLedger(snapshot) else { return }
+        saveHistory()
         publishHistory()
     }
 
@@ -177,7 +198,7 @@ final class ReadingStreakStore {
     }
 
     private func saveHistory() {
-        guard unsavedSeconds > 0, let historyKey,
+        guard let historyKey,
               let data = try? JSONEncoder().encode(history) else { return }
         defaults.set(data, forKey: historyKey)
         unsavedSeconds = 0
