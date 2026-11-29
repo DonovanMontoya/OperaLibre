@@ -517,7 +517,8 @@ async fn invitation_archive_runs_through_experimental_service_and_peer() -> anyh
         let broker_task = tokio::spawn(async move { axum::serve(listener, broker_app).await });
         let broker = crate::share_broker::BrokerClient::local(&format!("http://{address}/"))?;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
-        let session = crate::share_service::start(true, &broker, "owner", "room____________", "nonce___________", now + 60, move |_, _| async move {
+        let nonce = general_purpose::URL_SAFE_NO_PAD.encode(rand::random::<[u8; 12]>());
+        let session = crate::share_service::start(true, &broker, "owner", "room____________", &nonce, now + 60, move |_, _| async move {
             let digest = Sha256::digest(&archive).into();
             let mut staged = crate::share_transfer::Receiver::resume(tempfile::tempfile()?, 0, archive.len() as u64, digest)?;
             crate::share_peer_tests::transfer_round(&archive, 0, archive.len(), &mut staged, false, false).await?;
