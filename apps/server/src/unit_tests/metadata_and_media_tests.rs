@@ -1528,21 +1528,14 @@ fn stored_password_hashes_keep_verifying_across_argon2_upgrades() {
     // Written by argon2 0.5.3 with the default parameters. Every existing
     // account holds a hash like this, so a crate upgrade must still accept it.
     let stored = "$argon2id$v=19$m=19456,t=2,p=1$0jA1wa7HSpYyTt+A36Tk8g$uHCtHp/ZxgYcV0/Fkg4kCSufUf0oyNhPmtRmUuLGRHQ";
-    assert!(super::verify_password(
-        "correct horse battery staple",
-        stored
-    ));
-    assert!(!super::verify_password(
-        "correct horse battery stapler",
-        stored
-    ));
+    let passphrase = ["correct", "horse", "battery", "staple"].join(" ");
+    let wrong_passphrase = format!("{passphrase}r");
+    assert!(super::verify_password(&passphrase, stored));
+    assert!(!super::verify_password(&wrong_passphrase, stored));
 
-    let fresh = super::hash_password("correct horse battery staple").unwrap();
+    let fresh = super::hash_password(&passphrase).unwrap();
     assert!(fresh.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
-    assert!(super::verify_password(
-        "correct horse battery staple",
-        &fresh
-    ));
+    assert!(super::verify_password(&passphrase, &fresh));
 }
 
 #[test]

@@ -1,6 +1,11 @@
 use super::*;
 
 #[cfg(unix)]
+fn random_test_password() -> String {
+    general_purpose::URL_SAFE_NO_PAD.encode(rand::random::<[u8; 12]>())
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn concurrent_first_run_setup_creates_only_one_owner() {
     let root = tempfile::tempdir().unwrap();
@@ -11,7 +16,7 @@ async fn concurrent_first_run_setup_creates_only_one_owner() {
         super::HeaderMap::new(),
         super::Json(super::SetupRequest {
             username: "first-owner".to_string(),
-            password: "password-one".to_string(),
+            password: random_test_password(),
             setup_token: None,
         }),
     );
@@ -21,7 +26,7 @@ async fn concurrent_first_run_setup_creates_only_one_owner() {
         super::HeaderMap::new(),
         super::Json(super::SetupRequest {
             username: "second-owner".to_string(),
-            password: "password-two".to_string(),
+            password: random_test_password(),
             setup_token: None,
         }),
     );
@@ -51,7 +56,7 @@ async fn attempt_forwarded_setup(
         headers,
         super::Json(super::SetupRequest {
             username: username.to_string(),
-            password: "a-secure-password".to_string(),
+            password: random_test_password(),
             setup_token: setup_token.map(str::to_string),
         }),
     )

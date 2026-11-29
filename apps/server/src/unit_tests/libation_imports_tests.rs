@@ -535,7 +535,7 @@ async fn libation_browser_sign_in_rejects_account_ids_shaped_like_options() {
         )
         .await
         .err()
-        .unwrap_or_else(|| panic!("{account_id:?} must be rejected"));
+        .unwrap_or_else(|| panic!("invalid Libation account id must be rejected"));
         assert_eq!(error.status, axum::http::StatusCode::BAD_REQUEST);
     }
     assert!(state.libation_login_sessions.lock().await.is_empty());
