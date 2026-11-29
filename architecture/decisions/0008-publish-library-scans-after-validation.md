@@ -18,4 +18,4 @@ A traversal failure or unstable mount can look like a large deletion. While a sc
 
 A transient mount failure can leave the previous catalogue in place, and a stable loss eventually becomes visible. Cover and metadata preparation happens outside the publication lock. The server cannot publish references to newly assigned IDs until those IDs survive a restart.
 
-See [library.rs](../../apps/server/src/library.rs).
+See [library](../../apps/server/src/library/mod.rs).
