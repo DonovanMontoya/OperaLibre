@@ -8,10 +8,11 @@ import {
   setCarPlaybackOwner,
   supportsCarPlay,
   stopCarPlayback,
-  syncCarLibrary
+  syncCarLibrary,
+  syncReadingStreakLedger
 } from "./carPlay";
 import { BOOK_GAIN_DEFAULT } from "./bookVolume";
-import { getServerStorageKey, mediaUrl } from "./api";
+import { getProfileStats, getServerStorageKey, mediaUrl } from "./api";
 import { buildCarLibrarySnapshot, type CarPlaybackSession, carSessionIsWorthSaving } from "./carLibrary.ts";
 import { cacheProgress, getCachedProgress, getOfflineCoverUrl, getOfflineTrackUrl, warnCacheFailure } from "./offline";
 import type { PluginListenerHandle } from "@capacitor/core";
@@ -51,6 +52,7 @@ export function useCarPlay({
   booksRef,
   currentUser,
   downloadedBookIds,
+  syncLedger,
   flushProgressSaveQueue,
   progressMutationVersion,
   queuedProgressSaves,
@@ -65,6 +67,7 @@ export function useCarPlay({
   booksRef: RefObject<Book[]>;
   currentUser: AuthUser;
   downloadedBookIds: Set<string>;
+  syncLedger: boolean;
   flushProgressSaveQueue: () => Promise<void>;
   progressMutationVersion: RefObject<number>;
   queuedProgressSaves: RefObject<Map<string, QueuedProgressSave>>;
@@ -103,6 +106,33 @@ export function useCarPlay({
   useEffect(() => {
     beginCarLibrarySession(scope);
   }, [scope]);
+
+  useEffect(() => {
+    if (!supportsCarPlay() || !syncLedger) return;
+    let active = true;
+    let refreshing = false;
+    const refresh = async () => {
+      if (document.hidden || refreshing) return;
+      refreshing = true;
+      const requestedAt = Date.now();
+      try {
+        const stats = await getProfileStats();
+        if (active) await syncReadingStreakLedger(scope, stats, requestedAt);
+      } catch {
+        // The widget can still use its saved activity when the server is unavailable.
+      } finally {
+        refreshing = false;
+      }
+    };
+    void refresh();
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("online", refresh);
+    return () => {
+      active = false;
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("online", refresh);
+    };
+  }, [scope, syncLedger]);
 
   useEffect(() => {
     if (!supportsCarPlay() || carLibrarySignature === "") return;
