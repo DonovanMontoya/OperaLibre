@@ -64,7 +64,7 @@ action. The tests "a rejected library replay cannot authorize native recovery
 over another revision" and "restore adopts the server after the journal was
 healed while its replay was rejected" show how to hold a request open, heal the
 journal mid-flight, and fail or answer a save. Server steps are
-`decide_progress_checkpoint` cases in `apps/server/src/unit_tests.rs`. If the
+`decide_progress_checkpoint` cases in `apps/server/src/unit_tests/progress_decisions_tests.rs`. If the
 code does not repeat the path, the model is wrong: fix the model, not the rule.
 
 ## Coverage record
