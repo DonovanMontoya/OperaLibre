@@ -20,4 +20,4 @@ Progress, preferences, overrides, and access grants refer to the audiobook editi
 
 A move or compatible rewrite can preserve progress. Ambiguous matches produce fresh IDs. A legacy migration or uncertain scan can defer reuse until the server has enough evidence.
 
-See [library.rs](../../apps/server/src/library.rs) and [work matching](0009-group-editions-without-sharing-playback-position.md).
+See [library](../../apps/server/src/library/mod.rs) and [work matching](0009-group-editions-without-sharing-playback-position.md).

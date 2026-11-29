@@ -19,4 +19,4 @@ Book metadata can come from audio tags, download metadata, adjacent documents, o
 
 Explicit edits and pairings remain authoritative, and the scan can cache expensive document and media reads without treating unverified metadata as a file location.
 
-See [library.rs](../../apps/server/src/library.rs) and [API documentation](../../docs/api.md).
+See [library](../../apps/server/src/library/mod.rs) and [API documentation](../../docs/api.md).

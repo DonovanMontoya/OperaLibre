@@ -17,4 +17,4 @@ Two recordings of the same work can belong together in reading history. A time o
 
 Work links can change retrospectively in reading history. The listener's position follows the edition's track layout. An uncertain match costs an extra history entry pending review and preserves the option to join it later.
 
-See [works.rs](../../apps/server/src/works.rs) and [library.rs](../../apps/server/src/library.rs).
+See [works.rs](../../apps/server/src/works.rs) and [library](../../apps/server/src/library/mod.rs).

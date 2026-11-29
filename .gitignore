@@ -9,6 +9,7 @@ server.config
 data
 library
 Library
+!/apps/server/src/library/
 .idea
 xcuserdata
 nohup.out
