@@ -1,0 +1,1806 @@
+/* ============================================================
+   iPad — the open codex
+
+   A phone is a pocket remote and shows one screen at a time. An
+   iPad is held the way a book is held, so at regular width the
+   shell stops being a stack of tab pages and becomes a single
+   opened volume: the bound spine on the verso carrying the
+   collection, the paper recto carrying whatever is being read or
+   heard. The two are joined by a real gutter — both pages fall
+   into the fold — and the tab bar is left exactly as the phone
+   draws it, spanning the foot of the spread.
+
+   Consequences that follow from the metaphor, and are the reason
+   this block is not just the browser layout at tablet size:
+     · the library never disappears, so "back to library" and the
+       floating mini-player both go away;
+     · the shelf is set as an index — flat rules, no cards — and
+       the book now playing is marked with a silk ribbon rather
+       than a second highlight competing with the selection;
+     · the reading page has asymmetric margins (tight at the
+       gutter, generous at the fore-edge) and a running head, the
+       way a printed page does;
+     · nothing floats above the page: the playback card loses its
+       raised surface and its cover is mounted as a tipped-in
+       plate instead.
+
+   Gated on height as well as width so an iPhone held in
+   landscape (up to 932pt wide, but under 500pt tall) keeps the
+   phone layout. The 720pt width includes iPad mini portrait and
+   remains usable in larger Stage Manager windows. Narrow Split
+   View windows fall back to the single-pane navigation.
+   ============================================================ */
+@media (min-width: 720px) and (min-height: 500px) {
+  html.native-app {
+    /* The verso is sized to hold a two-line title at the shelf's
+       list size without hyphenating. */
+    --verso-w: clamp(316px, 30vw, 396px);
+    /* Half of the fold's visible width falls on each page. */
+    --gutter: 30px;
+    --gutter-margin: clamp(26px, 3vw, 46px);
+    --fore-edge: clamp(34px, 5vw, 84px);
+  }
+
+  /* --- The spread ------------------------------------------------ */
+
+  html.native-app .native-shell.tab-shelf,
+  html.native-app .native-shell.tab-reading {
+    position: relative;
+    display: grid;
+    grid-template-columns: var(--verso-w) minmax(0, 1fr);
+    min-height: var(--native-viewport-height);
+  }
+
+  html.native-app .native-shell.tab-shelf > .library-pane,
+  html.native-app .native-shell.tab-shelf > .player-pane,
+  html.native-app .native-shell.tab-reading > .library-pane,
+  html.native-app .native-shell.tab-reading > .player-pane,
+  html.native-app .native-shell.tab-shelf.library-book-open > .library-pane,
+  html.native-app .native-shell.tab-shelf.library-book-open > .player-pane {
+    position: relative;
+    inset: auto;
+    grid-row: 1;
+    height: var(--native-viewport-height);
+    opacity: 1;
+    visibility: visible;
+    transform: none;
+    pointer-events: auto;
+    transition: none;
+  }
+
+  html.native-app .native-shell.tab-shelf > .library-pane,
+  html.native-app .native-shell.tab-reading > .library-pane,
+  html.native-app .native-shell.tab-shelf.library-book-open > .library-pane {
+    grid-column: 1;
+  }
+
+  html.native-app .native-shell.tab-shelf > .player-pane,
+  html.native-app .native-shell.tab-reading > .player-pane,
+  html.native-app .native-shell.tab-shelf.library-book-open > .player-pane {
+    grid-column: 2;
+  }
+
+  /* The fold. Both pages curve into it, so the shadow is drawn
+     across the seam rather than as a border on either page, and
+     the binding thread is stitched down the middle of it. */
+  html.native-app .native-shell.tab-shelf::after,
+  html.native-app .native-shell.tab-reading::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    /* Stops at the tab bar rather than running under it on the devices
+       that still render one at the bottom (see the .floating-tabs
+       override below): the bar is frosted (backdrop-filter), so anything
+       left behind it gets blurred up into the bar as a smudge at the seam. */
+    bottom: var(--tabs-h);
+    left: calc(var(--verso-w) - var(--gutter) / 2);
+    width: var(--gutter);
+    z-index: 4;
+    pointer-events: none;
+    background-image:
+      repeating-linear-gradient(
+        180deg,
+        rgba(var(--spine-gold-rgb), 0.38) 0 12px,
+        rgba(var(--spine-gold-rgb), 0) 12px 26px
+      ),
+      linear-gradient(
+        90deg,
+        rgba(0, 0, 0, 0) 0%,
+        rgba(0, 0, 0, 0.42) 30%,
+        rgba(0, 0, 0, 0.9) 47%,
+        rgba(0, 0, 0, 0.96) 50%,
+        rgba(58, 38, 22, 0.5) 53%,
+        rgba(58, 38, 22, 0.16) 74%,
+        rgba(58, 38, 22, 0) 100%
+      );
+    background-size: 1.5px 26px, 100% 100%;
+    background-position: center top, 0 0;
+    background-repeat: repeat-y, no-repeat;
+  }
+
+  /* The tab bar floats above the page instead of sitting in a full-width
+     bottom strip only once iOS 18's top-floating presentation is actually
+     active (set by the native shell as html.floating-tabs); earlier iPadOS
+     still renders a real bottom bar the fold must duck under, above. Here,
+     nothing needs the seam to stop early, so running it to the true edge
+     avoids a visible cutoff line just above the mini-player. */
+  html.native-app.floating-tabs .native-shell.tab-shelf::after,
+  html.native-app.floating-tabs .native-shell.tab-reading::after {
+    bottom: 0;
+  }
+
+  /* The recto carries the full transport whenever it is showing the
+     book that is playing, so the floating ribbon would only repeat
+     it. Any other time — inspecting a different title while
+     something else plays — the mini-player is the only transport
+     there is, so it stays, docked over the recto. */
+  html.native-app .native-shell.tab-shelf > .player-pane.has-native-player ~ .mini-player,
+  html.native-app .native-shell.tab-reading > .player-pane.has-native-player ~ .mini-player {
+    display: none;
+  }
+
+  html.native-app .native-shell.has-mini-player.tab-shelf
+    > .player-pane:not(.has-native-player) ~ .mini-player,
+  html.native-app .native-shell.has-mini-player.tab-reading
+    > .player-pane:not(.has-native-player) ~ .mini-player {
+    display: grid;
+    left: calc(var(--verso-w) + var(--gutter) / 2);
+    right: max(16px, env(safe-area-inset-right));
+  }
+
+  html.native-app .library-open-btn {
+    display: none;
+  }
+
+  /* The visible verso is only a reference column while a detail page is
+     open. Returning to the actual two-leaf library is a distinct action, so
+     its button shares the recto's running head instead of disappearing. */
+  html.native-app .native-shell.tab-shelf.library-book-open > .player-pane {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  html.native-app .native-shell.tab-shelf.library-book-open .native-player-return {
+    grid-column: 1;
+    grid-row: 1;
+    align-self: center;
+    margin: 0 0 0 -5px;
+  }
+
+  /* A book's own page says what it is in its heading; the running head
+     would only repeat a track count beside the way back. */
+  html.native-app .native-shell.tab-shelf.library-book-open .folio {
+    display: none;
+  }
+
+  html.native-app .native-shell.tab-shelf.library-book-open > .player-pane > :not(.native-player-return):not(.folio) {
+    grid-column: 1 / -1;
+  }
+
+  /* --- Verso: the collection ------------------------------------- */
+
+  html.native-app .native-shell.tab-shelf > .library-pane,
+  html.native-app .native-shell.tab-reading > .library-pane,
+  html.native-app .native-shell.tab-shelf.library-book-open > .library-pane {
+    padding: calc(var(--status-h) + 24px) calc(var(--gutter) / 2 + 12px)
+      calc(var(--tabs-h) + 28px) max(24px, env(safe-area-inset-left));
+    border-right: 0;
+    /* Leather grain, darkening as the page turns into the fold. */
+    background-image:
+      linear-gradient(90deg, rgba(0, 0, 0, 0) 58%, rgba(0, 0, 0, 0.55) 100%),
+      linear-gradient(180deg, var(--shelf-top) 0%, var(--shelf-low) 100%),
+      repeating-linear-gradient(
+        0deg,
+        rgba(255, 255, 255, 0.012) 0 2px,
+        transparent 2px 4px
+      );
+    background-blend-mode: normal, normal, overlay;
+    box-shadow: none;
+  }
+
+  html.native-app .native-shell > .library-pane::before {
+    display: none;
+  }
+
+  /* The verso is a fixed share of the window, so whether the wordmark
+     and its actions share a line depends on how many actions there
+     are, not the viewport. Wrap the actions under it when they don't
+     fit rather than pushing them past the fold. */
+  html.native-app .pane-title {
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 14px 12px;
+  }
+
+  html.native-app .library-pane h1 {
+    margin: 0;
+    font-size: clamp(1.9rem, 3.4vw, 2.3rem);
+  }
+
+  /* The shelf is set as an index: hairlines between entries, no
+     card for each row. Selection is a warm wash plus a gold rule
+     at the fore-edge, the way a reader's finger marks a column. */
+  html.native-app .native-shell .book-list.is-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+  }
+
+  html.native-app .native-shell .book-list.is-list .book-row {
+    padding: 13px 26px 13px 10px;
+    border-radius: 0;
+    border-top: 1px solid rgba(var(--spine-gold-rgb), 0.13);
+    background: none;
+  }
+
+  html.native-app .native-shell .book-list.is-list .book-row:last-child {
+    border-bottom: 1px solid rgba(var(--spine-gold-rgb), 0.13);
+  }
+
+  html.native-app .native-shell .book-list.is-list .book-row.active {
+    padding-left: 10px;
+    background: linear-gradient(
+      90deg,
+      rgba(var(--spine-gold-rgb), 0.13),
+      rgba(var(--spine-gold-rgb), 0.03)
+    );
+    box-shadow: inset 3px 0 0 var(--gold);
+  }
+
+  /* Tall two-pane rows: pinned to the top it rode the divider. */
+  html.native-app .native-shell .book-list.is-list .book-availability {
+    top: 50%;
+    right: 26px;
+    transform: translateY(-50%);
+  }
+
+  /* The reading ribbon. Bound into the gutter, laid across the
+     entry that is playing, so the spread says what is selected and
+     what is sounding at the same time without two highlights
+     fighting each other. */
+  html.native-app .native-shell .book-list.is-list .book-row.playing::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    right: 0;
+    width: 26px;
+    height: 21px;
+    margin-top: -10.5px;
+    background:
+      linear-gradient(180deg, rgba(var(--spine-gold-rgb), 0.85) 0 1px, rgba(var(--spine-gold-rgb), 0) 1px),
+      linear-gradient(180deg, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0) 46%),
+      linear-gradient(90deg, var(--oxblood-deep), var(--oxblood));
+    clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%, 11px 50%);
+    box-shadow: -6px 0 12px -8px rgba(0, 0, 0, 0.9);
+    transform-origin: right center;
+    animation: ipad-ribbon 0.42s cubic-bezier(0.2, 0.9, 0.25, 1) both;
+  }
+
+  @keyframes ipad-ribbon {
+    from { transform: scaleX(0); }
+    to { transform: scaleX(1); }
+  }
+
+  /* --- Recto: the page ------------------------------------------- */
+
+  html.native-app .native-shell.tab-shelf > .player-pane,
+  html.native-app .native-shell.tab-reading > .player-pane,
+  html.native-app .native-shell.tab-shelf.library-book-open > .player-pane {
+    padding: calc(var(--status-h) + 22px) max(var(--fore-edge), env(safe-area-inset-right))
+      calc(var(--tabs-h) + 30px) calc(var(--gutter) / 2 + var(--gutter-margin));
+    background-image: linear-gradient(
+      90deg,
+      rgba(58, 38, 22, 0.07) 0,
+      rgba(58, 38, 22, 0) calc(var(--gutter-margin) + 30px)
+    );
+  }
+
+  /* When the mini-player docks over the recto (viewing a book other than
+     the one playing), it needs more scroll room reserved below than the
+     base recto padding leaves, or its content — the chapter list and
+     controls — ends up hidden beneath the docked player. */
+  html.native-app .native-shell.has-mini-player > .player-pane:not(.has-native-player) {
+    padding-bottom: calc(var(--tabs-h) + var(--mini-player-height) + 24px);
+  }
+
+  html.native-app .native-shell > .player-pane::before {
+    display: none;
+  }
+
+  /* A running head belongs on every page of a book, including the
+     one being listened to — so both states of the recto keep it.
+     It sits after the playback card in source order, so on the
+     listening page it is pulled back to the top. */
+  html.native-app .native-shell.tab-shelf .folio,
+  html.native-app .native-shell.tab-reading .folio,
+  html.native-app .native-shell .has-native-player.native-player-view-now > .folio {
+    display: flex;
+  }
+
+  html.native-app .native-shell .native-player-view-now > .folio {
+    order: -1;
+  }
+
+  html.native-app .native-shell > .player-pane.has-native-player.native-player-view-now {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+  }
+
+  html.native-app .native-shell .folio {
+    flex: 0 0 auto;
+    font-family: "Instrument Serif", serif;
+    font-size: 1.02rem;
+    font-style: italic;
+    letter-spacing: 0.01em;
+    text-transform: none;
+    color: rgba(var(--ink-rgb), 0.62);
+    padding-bottom: 13px;
+    border-bottom: 1px solid rgba(184, 137, 58, 0.4);
+  }
+
+  html.native-app .native-shell .folio span:last-child {
+    font-family: "JetBrains Mono", monospace;
+    font-size: 0.62rem;
+    font-style: normal;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    color: rgba(var(--ink-rgb), 0.62);
+  }
+
+  html.native-app .native-shell .folio .dot {
+    /* lint-colors: allow fixed-text: a separator dot, not text */
+    color: var(--gold);
+  }
+
+  /* Nothing floats above the page: the playback surface is printed
+     on it. */
+  html.native-app .native-shell .native-player-view-now .native-now-playing {
+    flex: 1 1 auto;
+    width: 100%;
+    max-width: none;
+    min-height: 0;
+    margin: 0;
+    padding: clamp(20px, 4vh, 46px) 0 0;
+    overflow: visible;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+    align-content: center;
+  }
+
+  /* The cover is mounted like a tipped-in plate — cream mat, gold
+     keyline, square corners — rather than a rounded app tile. */
+  html.native-app .native-shell .native-now-artwork .large-cover {
+    border-radius: 7px;
+    background-image: none;
+    background-color: rgba(var(--sheet-rgb), 0.94);
+    box-shadow:
+      0 0 0 7px rgba(var(--sheet-rgb), 0.94),
+      0 0 0 8px rgba(184, 137, 58, 0.42),
+      0 30px 52px -34px rgba(39, 24, 14, 0.82);
+  }
+
+  html.native-app .native-shell .native-now-artwork {
+    padding: 11px;
+  }
+
+  /* Chapter titles are set at page scale, not at control-label
+     scale, and range left from the gutter. */
+  html.native-app .native-shell .native-now-copy h2 {
+    max-width: 19ch;
+    margin: 0 0 -0.08em;
+    font-size: clamp(1.9rem, 3.1vw, 2.85rem);
+    font-weight: 380;
+    line-height: 1.04;
+    letter-spacing: -0.015em;
+  }
+
+  html.native-app .native-shell .native-now-copy p {
+    font-size: 1.24rem;
+  }
+
+  /* The running head names the page and the ribbon in the spine
+     names what is sounding, so the book page's own state label has
+     nothing left to say. */
+  html.native-app .native-shell .book-heading .eyebrow {
+    display: none;
+  }
+
+  /* Book details and the shelf's book page get the same page
+     measure so the two states of the recto sit on one grid. */
+  html.native-app .native-shell .book-description,
+  html.native-app .native-shell .metadata-strip {
+    max-width: 68ch;
+  }
+
+  html.native-app .book-heading {
+    grid-template-columns: auto minmax(0, 1fr);
+    justify-items: start;
+    align-items: end;
+    gap: clamp(20px, 3vw, 40px);
+  }
+
+  html.native-app .book-heading .meta {
+    align-items: flex-start;
+    text-align: left;
+  }
+
+  html.native-app .book-heading h2 {
+    margin: 14px 0 12px;
+    font-size: clamp(2.2rem, 3.4vw, 3.1rem);
+    max-width: 20ch;
+  }
+
+  html.native-app .large-cover {
+    width: clamp(120px, 16vw, 200px);
+  }
+
+  html.native-app .metadata-strip {
+    justify-content: flex-start;
+  }
+
+  /* The phone shrinks this hero to clear its mini-player. The recto
+     has neither the mini-player nor the width problem, and these
+     selectors are the more specific ones, so they are restated
+     rather than inherited. */
+  html.native-app .native-shell.tab-shelf.library-book-open .book-heading {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: end;
+    justify-items: start;
+    gap: clamp(20px, 3vw, 40px);
+  }
+
+  html.native-app .native-shell.tab-shelf.library-book-open .book-heading .book-cover-column {
+    width: clamp(120px, 16vw, 200px);
+    justify-self: start;
+  }
+
+  html.native-app .native-shell.tab-shelf.library-book-open .book-heading h2 {
+    max-width: 20ch;
+    margin: 14px 0 12px;
+    font-size: clamp(2.2rem, 3.4vw, 3.1rem);
+    line-height: 1.04;
+  }
+
+  html.native-app .native-shell.tab-shelf.library-book-open .book-heading .heading-actions {
+    width: auto;
+    margin-top: 10px;
+    gap: 8px;
+  }
+
+  html.native-app .native-shell.tab-shelf.library-book-open .heading-actions .download-btn {
+    flex: 0 0 auto;
+    padding-inline: 14px;
+    font-size: 0.6rem;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html.native-app .native-shell .book-list.is-list .book-row.playing::after {
+      animation: none;
+    }
+  }
+}
+
+/* The Shelf keeps a persistent player above the tab bar. In phone landscape,
+   treat it as a compact transport strip: the portrait two-row card consumes
+   most of the short viewport, and its five controls run beneath the Dynamic
+   Island. Inset the whole surface—not just its contents—inside the safe area. */
+@media (orientation: landscape) and (max-height: 499px) {
+  /* Games need the same desk-like composition as iPad landscape. The regular
+     phone stack leaves only a sliver for a board once the tab bar and the
+     persistent player have claimed their height. Keep the picker in a narrow
+     rail and let the active game use the full opposite column instead. */
+  html.native-app .games-shell {
+    display: grid;
+    grid-template-columns: minmax(118px, 0.48fr) minmax(0, 1.52fr);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    column-gap: clamp(10px, 2.5vw, 22px);
+    padding-top: max(8px, var(--status-h));
+    padding-bottom: calc(var(--tabs-h) + 10px);
+  }
+
+  html.native-app .games-head { grid-column: 1; grid-row: 1; }
+  html.native-app .games-head h1 { margin: 0; font-size: clamp(1.28rem, 3.2vw, 1.7rem); }
+  html.native-app .games-head p { display: none; }
+  html.native-app .games-head .eyebrow { font-size: .52rem; }
+
+  html.native-app .games-switcher {
+    grid-column: 1;
+    grid-row: 2;
+    align-self: start;
+    margin: 8px 0 0;
+  }
+
+  html.native-app .games-switcher button {
+    min-height: 36px;
+    font-size: .7rem;
+  }
+
+  html.native-app .game-card {
+    grid-column: 2;
+    grid-row: 1 / 4;
+    align-self: stretch;
+    padding: 10px;
+    border-radius: 16px;
+  }
+
+  html.native-app .games-privacy {
+    grid-column: 1;
+    grid-row: 3;
+    margin: 0 2px 2px;
+    text-align: left;
+    font-size: .55rem;
+  }
+
+  /* Chapter Match gives the board its own full-height column. The small
+     information rail remains readable without taking height away from the
+     seven-row play field. */
+  html.native-app .match-game {
+    grid-template-columns: minmax(0, 1fr) minmax(86px, 0.42fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+    column-gap: 10px;
+  }
+
+  html.native-app .match-game .game-title-row,
+  html.native-app .match-record,
+  html.native-app .match-score { grid-column: 2; grid-row: 1; }
+  html.native-app .match-game .game-title-row { align-self: start; grid-template-columns: auto 1fr; gap: 6px; }
+  html.native-app .match-game .game-title-row .section-label { display: none; }
+  html.native-app .match-game .game-title-row h2 { font-size: .86rem; line-height: 1.05; }
+  html.native-app .match-game .game-mark { width: 30px; height: 30px; border-radius: 9px; }
+  html.native-app .match-game .game-mark svg { width: 17px; height: 17px; }
+  html.native-app .match-game .game-reset { grid-column: 1 / -1; width: 30px; height: 30px; margin-top: 4px; }
+  html.native-app .match-record { align-self: center; margin: 0; font-size: .52rem; }
+  html.native-app .match-record strong { font-size: .74rem; }
+  html.native-app .match-score { align-self: end; margin: 0; font-size: .56rem; }
+  html.native-app .match-game .game-message { grid-column: 1 / -1; grid-row: 2; margin: 3px 0 0; font-size: .66rem; }
+
+  html.native-app .native-shell:is(.tab-shelf, .tab-games) .mini-player {
+    left: max(10px, env(safe-area-inset-left));
+    right: max(10px, env(safe-area-inset-right));
+    bottom: calc(var(--tabs-h) + 8px);
+    min-height: 64px;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-rows: 1fr;
+    gap: 10px;
+    padding: 6px 10px 10px;
+    border-radius: 16px;
+  }
+
+  html.native-app .native-shell:is(.tab-shelf, .tab-games) .mini-cover-button {
+    width: auto;
+    height: 44px;
+  }
+
+  html.native-app .native-shell:is(.tab-shelf, .tab-games) .mini-meta {
+    gap: 1px;
+  }
+
+  html.native-app .native-shell:is(.tab-shelf, .tab-games) .mini-meta::before {
+    font-size: 0.46rem;
+    letter-spacing: 0.22em;
+  }
+
+  html.native-app .native-shell:is(.tab-shelf, .tab-games) .mini-meta strong {
+    font-size: 0.88rem;
+  }
+
+  html.native-app .native-shell:is(.tab-shelf, .tab-games) .mini-meta > span {
+    font-size: 0.76rem;
+  }
+
+  html.native-app .native-shell:is(.tab-shelf, .tab-games) .mini-actions {
+    gap: 5px;
+  }
+
+  html.native-app .native-shell:is(.tab-shelf, .tab-games) .mini-actions button {
+    width: 36px;
+    height: 36px;
+  }
+
+  html.native-app .native-shell:is(.tab-shelf, .tab-games) .mini-actions .mini-play {
+    width: 42px;
+    height: 42px;
+  }
+
+  html.native-app .native-shell:is(.tab-shelf, .tab-games) .mini-actions .mini-chapter {
+    display: none;
+  }
+
+  html.native-app .native-shell:is(.tab-shelf, .tab-games) .mini-progress {
+    position: absolute;
+    right: 10px;
+    bottom: 1px;
+    left: 10px;
+    display: block;
+    padding: 0;
+  }
+
+  html.native-app .native-shell:is(.tab-shelf, .tab-games) .mini-progress input[type="range"] {
+    display: block;
+    height: 7px;
+  }
+
+  html.native-app .native-shell:is(.tab-shelf, .tab-games) .mini-progress input[type="range"]::-webkit-slider-thumb {
+    width: 7px;
+    height: 7px;
+    margin-top: -1.5px;
+    box-shadow: 0 0 0 2px var(--spine), 0 0 0 1px var(--gold-soft);
+  }
+
+  html.native-app .native-shell:is(.tab-shelf, .tab-games) .mini-progress input[type="range"]::-moz-range-thumb {
+    width: 7px;
+    height: 7px;
+    border-width: 2px;
+    box-shadow: none;
+  }
+
+  html.native-app .native-shell:is(.tab-shelf, .tab-games) .mini-progress > span {
+    display: none;
+  }
+}
+
+/* Shared reading feed — the bell in the library header, its badge, and the
+   panel it opens. Modelled on .user-menu, which sits beside it. */
+/* Deliberately not a positioning context: the library pane is only ~380px wide
+   and clips its overflow, so a panel hung off this button — which sits in the
+   middle of the header row — runs off one edge or the other whichever side it
+   is anchored to. Leaving this static lets the panel position against the pane
+   itself and span it. */
+.finish-feed-wrap {
+  position: static;
+}
+
+.finish-feed-button {
+  position: relative;
+}
+
+.finish-feed-badge {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--oxblood);
+  color: var(--on-oxblood);
+  font: 600 0.62rem/15px "Inter", system-ui, sans-serif;
+  text-align: center;
+}
+
+.finish-feed-panel {
+  position: absolute;
+  /* Clears the header row the bell sits in. Anchored to .library-pane rather
+     than to the button — see .finish-feed-wrap. */
+  top: 84px;
+  left: max(1rem, env(safe-area-inset-left));
+  right: max(1rem, env(safe-area-inset-right));
+  z-index: 30;
+  background: rgba(var(--sheet-rgb), 0.98);
+  border: 1px solid rgba(var(--ink-rgb), 0.18);
+  border-radius: 10px;
+  box-shadow: 0 18px 36px rgba(26, 20, 16, 0.18);
+  padding: 0.5rem;
+}
+
+.finish-feed-panel header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0.15rem 0.35rem 0.4rem;
+  border-bottom: 1px solid rgba(var(--ink-rgb), 0.1);
+}
+
+.finish-feed-panel header strong {
+  font-family: "Fraunces", serif;
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: var(--ink-soft);
+}
+
+.finish-feed-panel ul {
+  list-style: none;
+  margin: 0;
+  padding: 0.25rem 0 0;
+  /* Long enough to be worth scrolling, short enough not to cover the shelf. */
+  max-height: min(340px, 50vh);
+  overflow-y: auto;
+}
+
+.finish-feed-panel li button {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 0.4rem 0.35rem;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.finish-feed-panel li button:hover {
+  background: rgba(var(--ink-rgb), 0.06);
+}
+
+.finish-feed-text {
+  font: 0.85rem/1.35 "Fraunces", serif;
+  color: var(--ink-soft);
+}
+
+/* The one unread marker: a weight change, not a second colour. */
+.finish-feed-panel li.unseen .finish-feed-text {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.finish-feed-when {
+  flex: 0 0 auto;
+  font: 0.7rem/1 "Inter", system-ui, sans-serif;
+  color: var(--ink-faded);
+  white-space: nowrap;
+}
+
+.finish-feed-empty {
+  margin: 0;
+  padding: 0.6rem 0.35rem 0.35rem;
+  font: italic 0.85rem/1.4 "Fraunces", serif;
+  color: var(--ink-faded);
+}
+
+/* Libro.fm setup and import activity share the administration palette. */
+.libro-imports { display: grid; gap: 14px; }
+.libro-imports .admin-card { min-width: 0; }
+.libro-folder-optional { margin-top: 18px; }
+.libro-folder-optional > summary { cursor: pointer; padding: 12px 0; }
+.libro-catalog {
+  --catalog-ink: var(--on-spine);
+  --catalog-selected-text: #1a1410;
+  --catalog-muted: rgba(var(--on-spine-rgb), 0.7);
+  --catalog-border: rgba(var(--spine-gold-rgb), 0.25);
+  --catalog-surface: rgba(var(--on-spine-bright-rgb), 0.04);
+  padding: 18px 14px;
+  color: var(--catalog-ink);
+  text-align: left;
+  min-width: 0;
+}
+.admin-shell .libro-catalog {
+  --catalog-ink: var(--ink);
+  --catalog-selected-text: var(--on-ink);
+  --catalog-muted: var(--ink-faded);
+  --catalog-border: rgba(var(--ink-rgb), 0.2);
+  --catalog-surface: rgba(var(--lift-rgb), 0.72);
+  border: 1px solid var(--catalog-border);
+  border-radius: 12px;
+  padding: 20px;
+}
+.libro-catalog-head { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 14px; margin-bottom: 18px; }
+.libro-catalog h2 { margin: 0 0 6px; font: 400 1.8rem "Instrument Serif", serif; }
+.libro-catalog p { margin: 5px 0; color: var(--catalog-muted); line-height: 1.5; overflow-wrap: anywhere; }
+.libro-catalog button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 10px 12px; border: 1px solid var(--catalog-border); border-radius: 8px; background: var(--catalog-surface); color: var(--catalog-ink); font: 500 0.75rem "JetBrains Mono", monospace; cursor: pointer; }
+.libro-catalog button:hover:not(:disabled) { background: var(--gold-soft); color: var(--on-gold); }
+.libro-catalog button:focus-visible, .libro-catalog input:focus-visible { outline: 2px solid var(--gold-soft); outline-offset: 2px; }
+.libro-catalog button:disabled { opacity: 0.6; cursor: default; }
+.libro-catalog-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.libro-connection-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; width: 100%; padding: 16px 0; border-block: 1px solid var(--catalog-border); font: 400 .8rem/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+.libro-connection-copy, .libro-account-identity { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.libro-connection-copy > svg, .libro-account-identity > svg { flex: 0 0 auto; color: var(--spine-gold); }
+.libro-connection-copy strong { display: block; font-weight: 500; }
+.libro-connection-copy small { display: block; margin-top: 3px; font-size: .72rem; color: var(--catalog-muted); overflow-wrap: anywhere; }
+.libro-sidebar-actions { display: flex; gap: 6px; }
+.libro-catalog .libro-sidebar-actions > button { padding: 8px 10px; font: 600 .76rem/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; letter-spacing: normal; text-transform: none; }
+.libro-catalog .libro-sidebar-actions .libro-refresh-action { width: 44px; padding: 8px; }
+.libro-sidebar-actions .libro-refresh-action > span { display: none; }
+.libro-catalog-head:has(.libro-connection-row) { margin-bottom: 0; }
+.library-pane .libro-catalog:has(.libro-connection-row) { padding: 0; }
+.libro-management { display: grid; gap: 16px; color: var(--catalog-ink); font: 400 .875rem/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+.libro-management button { font: 500 .8rem/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; letter-spacing: normal; text-transform: none; }
+.libro-catalog .libro-management input { font-size: 16px; }
+.libro-account-list { display: grid; gap: 16px; }
+.libro-account-list article { display: grid; gap: 12px; min-width: 0; padding-bottom: 16px; border-bottom: 1px solid var(--catalog-border); }
+.libro-account-identity { align-items: flex-start; }
+.libro-account-identity > svg { margin-top: 3px; }
+.libro-account-identity > div { min-width: 0; }
+.libro-account-identity strong, .libro-account-identity small { display: block; overflow-wrap: anywhere; }
+.libro-account-identity small { margin-top: 3px; color: var(--catalog-muted); font-size: .78rem; }
+.libro-catalog .libro-primary-action { background: var(--gold-soft); border-color: var(--gold-soft); color: var(--on-gold); }
+.libro-catalog .libro-primary-action:not(:disabled):hover { background: #e5c58f; }
+.libro-management-scrim { z-index: 149; padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)); }
+.libro-management-dialog { --catalog-ink: var(--ink); --catalog-muted: var(--ink-faded); --catalog-border: rgba(var(--ink-rgb), .22); --catalog-surface: rgba(var(--lift-rgb), .65); background: rgb(var(--sheet-rgb)); width: min(560px, 100%); max-height: calc(100dvh - 64px); padding: 24px; box-sizing: border-box; }
+.libro-management-dialog h2 { font: 600 1.25rem/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+.libro-management-dialog .icon-button { flex: 0 0 44px; width: 44px; padding: 8px; }
+.libro-management-dialog .libro-catalog-error { font: 400 .8rem/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+
+
+/* Keep the first purchase above the phone mini-player without shrinking taps. */
+@media (max-width: 700px) and (orientation: portrait) {
+  html.native-app .library-pane.purchase-browsing { padding-top: calc(var(--status-h) + 8px); }
+  html.native-app .library-pane.purchase-browsing .pane-title { gap: 6px; padding-bottom: 8px; margin-bottom: 8px; align-items: center; }
+  html.native-app .library-pane.purchase-browsing .pane-title .eyebrow { display: none; }
+  html.native-app .library-pane.purchase-browsing .pane-title h1 { font-size: 1.65rem; margin: 0; line-height: 1.1; }
+  html.native-app .library-pane.purchase-browsing .pane-actions { gap: 4px; }
+  html.native-app .library-pane.purchase-browsing .pane-actions .icon-button { width: 40px; height: 40px; min-height: 40px; }
+  html.native-app .library-pane.purchase-browsing > .library-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(130px, 0.65fr); gap: 6px; margin-bottom: 2px; }
+  html.native-app .library-pane.purchase-browsing .shelf-navigation,
+  html.native-app .library-pane.purchase-browsing .purchase-source { grid-column: 1 / -1; }
+  html.native-app .library-pane.purchase-browsing .shelf-navigation button { min-height: 38px; padding: 4px 10px; }
+  html.native-app .library-pane.purchase-browsing .purchase-source { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  html.native-app .library-pane.purchase-browsing .purchase-tabs { padding: 2px; }
+  html.native-app .library-pane.purchase-browsing .purchase-tabs button { min-height: 36px; padding-block: 4px; }
+  html.native-app .library-pane.purchase-browsing .purchase-source > label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  html.native-app .library-pane.purchase-browsing .purchase-source select { min-height: 38px; padding: 4px 10px; font-size: 0.88rem; }
+  html.native-app .library-pane.purchase-browsing .purchase-source select:only-of-type { grid-column: 1 / -1; }
+  html.native-app .library-pane.purchase-browsing .library-results-summary { grid-column: 1 / -1; padding: 0; margin: 0; font-size: 0.65rem; }
+  html.native-app .library-pane.purchase-browsing .library-search-row { grid-column: 1 / -1; }
+  html.native-app .library-pane.purchase-browsing .library-search { padding: 5px 8px; min-height: 40px; box-sizing: border-box; }
+  html.native-app .library-pane.purchase-browsing .library-search input { font-size: 0.9rem; }
+  html.native-app .library-pane.purchase-browsing .library-controls { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) 44px auto; flex-wrap: nowrap; gap: 6px; }
+  html.native-app .library-pane.purchase-browsing .library-sort { min-width: 0; padding: 0; min-height: 44px; }
+  html.native-app .library-pane.purchase-browsing .library-sort > span { padding-left: 12px; }
+  html.native-app .library-pane.purchase-browsing .library-sort select { width: 100%; min-width: 0; min-height: 44px; font-size: 0.75rem; }
+  html.native-app .library-pane.purchase-browsing .library-sort-direction { width: 44px; min-width: 44px; height: 44px; }
+  html.native-app .library-pane.purchase-browsing .view-toggle { margin-left: 0; }
+  html.native-app .library-pane.purchase-browsing .view-toggle button { width: 44px; min-height: 44px; }
+  html.native-app .library-pane.purchase-browsing .purchase-account-filter { margin-bottom: 4px; }
+  html.native-app .library-pane.purchase-browsing .purchase-account-filter select { min-height: 38px; padding-block: 5px; }
+  html.native-app .library-pane.purchase-browsing .libro-catalog { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; padding: 6px 0 14px; }
+  html.native-app .library-pane.purchase-browsing .libro-catalog > * { width: 100%; }
+  html.native-app .library-pane.purchase-browsing .libro-catalog > .libro-catalog-head { width: auto; flex: 1; order: -1; }
+  /* A store heading with its Settings link takes the whole row, link beside the name. Libro.fm keeps its books in
+     the same section and Audible does not, so the heading row sets the gap above and below for both. */
+  html.native-app .library-pane.purchase-browsing .libro-catalog:has(> .libro-catalog-head .purchase-settings-link) { padding: 0; }
+  html.native-app .library-pane.purchase-browsing .libro-catalog > .libro-catalog-head:has(.purchase-settings-link) { width: 100%; flex: none; flex-wrap: nowrap; align-items: center; margin: 0; padding: 16px 0 12px; }
+  html.native-app .library-pane.purchase-browsing .libro-catalog-head .purchase-settings-link { min-height: 40px; padding: 6px 10px 6px 12px; }
+  html.native-app .library-pane.purchase-browsing .libro-catalog > .libro-view-toolbar { width: auto; margin: 0 0 8px; order: -1; gap: 8px; }
+  html.native-app .library-pane.purchase-browsing .libro-view-toolbar .libro-catalog-summary { font-size: 0.7rem; }
+}
+.libro-connect { display: grid; gap: 14px; max-width: 32rem; }
+.libro-connect label { display: grid; gap: 6px; font-size: 0.85rem; }
+.libro-catalog input { box-sizing: border-box; width: 100%; min-width: 0; min-height: 44px; padding: 10px 12px; border: 1px solid var(--catalog-border); border-radius: 8px; background: var(--catalog-surface); color: var(--catalog-ink); font: inherit; }
+.libro-connect > p { font-size: 0.8rem; }
+.libro-catalog-search { display: flex; align-items: center; gap: 10px; }
+.libro-catalog-summary { font-size: 0.8rem; padding: 10px 0; }
+.libro-catalog .libro-catalog-error { padding: 10px; border: 1px solid var(--catalog-border); border-left: 3px solid var(--gold-soft); color: var(--catalog-ink); }
+.libro-purchases { list-style: none; padding: 0; margin: 0; }
+.libro-purchases > li { display: grid; grid-template-columns: 50px minmax(0, 1fr) auto; align-items: start; gap: 12px; padding: 16px 0; border-top: 1px solid var(--catalog-border); }
+.libro-purchase-cover { display: grid; place-items: center; aspect-ratio: 1; border-radius: 5px; overflow: hidden; background: var(--catalog-surface); }
+.libro-purchase-cover img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.libro-purchase-copy { min-width: 0; overflow-wrap: anywhere; }
+.libro-purchase-copy h3 { margin: 0; font-size: 1rem; line-height: 1.3; }
+.libro-purchase-copy p, .libro-purchase-copy small { font-size: 0.8rem; color: var(--catalog-muted); }
+.libro-owned-status { display: block; margin-top: 4px; font-size: 0.75rem; color: var(--catalog-muted); }
+.libro-purchases--list > li { grid-template-columns: 50px minmax(0, 1fr) 108px; align-items: center; }
+.libro-purchases--list > li > button { width: 100%; box-sizing: border-box; padding: 10px 6px; white-space: nowrap; }
+.libro-view-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 8px 0 16px; }
+.libro-view-toggle { display: flex; gap: 4px; }
+.libro-view-toggle button[aria-pressed="true"] { background: var(--catalog-ink); color: var(--catalog-selected-text); }
+.libro-purchase-cover { position: relative; }
+.libro-cover-fallback { display: flex; position: absolute; inset: 0; align-items: center; justify-content: center; flex-direction: column; gap: 12px; padding: 12px; text-align: center; color: var(--catalog-muted); }
+.libro-cover-fallback > span { font: 400 1.2rem "Instrument Serif", serif; }
+.libro-purchase-cover img { position: relative; z-index: 1; }
+.libro-purchases--list .libro-cover-fallback > span { display: none; }
+.libro-purchases.libro-purchases--grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 28px 20px; }
+.libro-purchases.libro-purchases--grid > li { display: flex; flex-direction: column; gap: 10px; padding: 0; border: 0; min-width: 0; }
+.libro-purchases--grid .libro-purchase-cover { width: 100%; border-radius: 4px; box-shadow: 0 4px 10px rgba(var(--ink-rgb), 0.16); }
+.libro-purchases--grid .libro-purchase-copy h3 { font: 400 1.35rem/1.15 "Instrument Serif", serif; }
+.libro-purchases--grid .libro-purchase-copy small { display: none; }
+.libro-purchases--grid > li > button { margin-top: auto; width: 100%; }
+@media (max-width: 480px) {
+  .libro-catalog { padding: 14px; }
+  .libro-purchases.libro-purchases--grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 14px; }
+  .libro-purchases--grid > li > button { padding: 10px 6px; font-size: 0.68rem; }
+}
+@media (max-width: 480px) {
+  .source-toggle button { padding: 8px 6px; justify-content: center; gap: 4px; letter-spacing: 0.03em; }
+  .source-toggle button > svg { display: none; }
+  .libro-purchases--list > li { grid-template-columns: 44px minmax(0, 1fr) 100px; gap: 10px; }
+  .libro-purchases--list > li > button { grid-column: 3; font-size: 0.7rem; }
+}
+.libro-intro > h2 { margin-bottom: 0.5rem; }
+.libro-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.5rem; padding: 0 0 0 1.3rem; margin: 1.5rem 0; }
+.libro-steps li { padding-left: 0.25rem; }
+.libro-steps li::marker { color: var(--ink-faded); }
+.libro-steps strong, .libro-steps span { display: block; }
+.libro-steps span { margin-top: 0.5rem; font-size: 0.88rem; line-height: 1.6; color: var(--ink-faded); }
+.libro-external { display: inline-flex; align-items: center; gap: 0.5rem; }
+.libro-folder-form { display: grid; gap: 0.6rem; }
+.libro-folder-form > input { width: 100%; min-width: 0; min-height: 44px; box-sizing: border-box; padding: 10px 12px; border: 1px solid rgba(var(--ink-rgb), 0.22); border-radius: 8px; color: var(--ink); background: rgba(var(--field-rgb), 0.65); font: inherit; }
+.libro-folder-form > input:focus-visible { outline: 2px solid var(--oxblood); outline-offset: 2px; }
+.libro-folder-form > p { margin: 0; font-size: 0.85rem; color: var(--ink-faded); }
+.libro-actions { display: flex; flex-wrap: wrap; gap: 0.65rem; margin-top: 0.4rem; }
+.libro-badge { display: inline-flex; flex-shrink: 0; width: fit-content; border: 1px solid currentColor; border-radius: 2rem; padding: 0.3rem 0.6rem; font-size: 0.75rem; line-height: 1.3; color: var(--ink-faded); }
+.libro-badge.imported { color: var(--ink); }
+.libro-badge.review, .libro-badge.missing { color: var(--oxblood); }
+.libro-activity { list-style: none; padding: 0; margin: 0; }
+.libro-activity li { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; border-top: 1px solid rgba(var(--ink-rgb), 0.15); padding: 1rem 0; }
+.libro-activity li > div { min-width: 0; overflow-wrap: anywhere; }
+.libro-activity p { margin: 0.4rem 0; font-size: 0.85rem; color: var(--ink-faded); }
+.libro-activity small { color: var(--ink-faded); }
+.libro-empty { display: grid; justify-items: center; padding: 1.5rem; text-align: center; color: var(--ink-faded); }
+.libro-empty p { max-width: 30rem; line-height: 1.6; }
+@media (max-width: 640px) {
+  .libro-steps { grid-template-columns: 1fr; gap: 1rem; }
+  .libro-activity li { flex-direction: column; gap: 0.65rem; }
+  .libro-imports .admin-section-head { flex-wrap: wrap; }
+}
+
+/* The two finish settings sit under the sharing switch they depend on. */
+.settings-toggle-nested {
+  margin-top: 0.85rem;
+  padding-left: 0.9rem;
+  border-left: 2px solid rgba(var(--ink-rgb), 0.12);
+}
+
+/* The car has the player. Says so on the shelf, where the book's own row
+   would otherwise look idle, and offers to bring it back to the phone. */
+.carplay-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+  padding: 12px 14px;
+  border-top: 1px solid rgba(var(--spine-gold-rgb), 0.18);
+  border-bottom: 1px solid rgba(var(--spine-gold-rgb), 0.18);
+  background: rgba(var(--spine-gold-rgb), 0.05);
+}
+
+.carplay-banner-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.carplay-banner-copy strong {
+  font-size: 0.78rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-faded);
+}
+
+.carplay-banner-copy span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+.carplay-banner button {
+  flex: none;
+  padding: 7px 14px;
+  border: 1px solid var(--gold);
+  border-radius: 999px;
+  background: var(--gold-soft);
+  color: var(--on-gold);
+  font: inherit;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.carplay-banner button:hover {
+  background: var(--gold);
+}
+
+/* Reader's ledger: a collection of bookplates and live reading companions. */
+.ledger-achievements { margin: 32px 0; padding-top: 28px; border-top: 1px solid rgba(var(--ink-rgb), .2); }
+.achievements-heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+.achievements-heading h2 { font-size: clamp(1.5rem, 4vw, 32px); font-weight: 500; line-height: 1.15; margin: 12px 0 8px; }
+.achievements-heading p, .ledger-rivalries > p { color: var(--ink-faded); font-size: 0.8125rem; line-height: 1.6; }
+.achievement-tally { flex-shrink: 0; display: grid; gap: 5px; text-align: right; }
+.achievement-tally > strong { font-size: 2.25rem; font-weight: 500; }
+.achievement-tally strong span { font-size: 1.1875rem; color: var(--ink-faded); }
+.achievement-tally > span { font-size: 0.6875rem; color: var(--ink-faded); }
+.achievement-filters { display: flex; gap: 8px; margin: 22px 0 16px; }
+.achievement-filters button { padding: 8px 14px; border: 1px solid rgba(var(--ink-rgb), .22); border-radius: 20px; background: transparent; color: var(--ink-soft); font: inherit; font-size: 0.75rem; cursor: pointer; }
+.achievement-filters button[aria-pressed="true"] { background: var(--ink); color: var(--on-ink); }
+.achievement-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.achievement-card { display: flex; flex-direction: column; min-width: 0; padding: 18px; border: 1px solid rgba(var(--ink-rgb), .17); border-radius: 5px; background: rgba(var(--lift-rgb), .2); }
+.achievement-card.is-earned { background: linear-gradient(140deg, rgba(184,137,58,.16), rgba(var(--lift-rgb), .4)); border-color: var(--gold); }
+.achievement-card-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.achievement-seal { display: grid; place-items: center; width: 43px; height: 43px; border-radius: 50%; border: 1px solid rgba(var(--ink-rgb), .22); color: var(--ink-faded); }
+.is-earned .achievement-seal { border: 1px solid var(--gold); background: var(--gold-soft); color: var(--on-gold); box-shadow: inset 0 0 0 3px var(--paper); }
+.achievement-state { display: flex; align-items: center; gap: 3px; font-size: 0.625rem; color: var(--ink-faded); }
+.achievement-card h3 { font-size: 1.125rem; line-height: 1.2; font-weight: 500; margin: 16px 0 8px; overflow-wrap: anywhere; }
+.achievement-card p { font-size: 0.75rem; line-height: 1.6; color: var(--ink-faded); margin: 0 0 18px; }
+.achievement-progress { margin-top: auto; display: grid; gap: 7px; font-size: 0.625rem; color: var(--ink-faded); }
+.achievement-progress progress { appearance: none; border: none; border-radius: 4px; overflow: hidden; width: 100%; height: 4px; background: rgba(var(--ink-rgb), .12); }
+.achievement-progress progress::-webkit-progress-bar { background: rgba(var(--ink-rgb), .12); }
+.achievement-progress progress::-webkit-progress-value { background: var(--gold); }
+.achievement-progress progress::-moz-progress-bar { background: var(--gold); }
+.achievement-evidence { background: none; border: none; border-top: 1px solid rgba(var(--ink-rgb), .12); padding: 10px 0 0; margin-top: 12px; text-align: left; color: var(--ink-soft); font: inherit; font-size: 0.6875rem; cursor: pointer; overflow-wrap: anywhere; }
+.achievement-note { color: var(--ink-faded); font-size: 0.6875rem; line-height: 1.6; margin: 16px 0; }
+.ledger-rivalries { margin-top: 26px; border: 1px solid rgba(var(--ink-rgb), .2); padding: 20px; border-radius: 5px; }
+.ledger-rivalries header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ledger-rivalries h3 { margin: 0; font-size: 1.125rem; font-weight: 500; }
+.ledger-rivalries header > span { margin-left: auto; font-size: 0.625rem; color: var(--ink-faded); }
+.ledger-rivalries ul { list-style: none; padding: 0; margin: 14px 0 0; }
+.ledger-rivalries li + li { border-top: 1px solid rgba(var(--ink-rgb), .12); }
+.ledger-rivalries li button { display: flex; gap: 12px; align-items: center; width: 100%; padding: 13px 0; text-align: left; background: none; border: none; color: var(--ink); font: inherit; cursor: pointer; }
+.ledger-rivalries li button > span:nth-child(2) { flex: 1; min-width: 0; display: grid; gap: 4px; }
+.ledger-rivalries li strong { font-size: 0.875rem; font-weight: 500; }
+.ledger-rivalries li span span { color: var(--ink-faded); font-size: 0.75rem; line-height: 1.5; overflow-wrap: anywhere; }
+.rivalry-symbol { font-size: 1.5rem; color: var(--ink-faded); }
+@media (max-width: 700px) { .achievement-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .achievement-card { padding: 14px; } }
+@media (max-width: 420px) { .achievements-heading { align-items: flex-start; } .achievement-tally > strong { font-size: 28px; } .achievement-tally > span { max-width: 80px; } .achievement-card-top { flex-wrap: wrap; } .ledger-rivalries { padding: 16px; } }
+
+/* UIKit floats its bar over the page rather than beside it: the web view
+   spans the whole screen, and the bar's clearance arrives as the bottom safe
+   area. Screens run their background under it and pad their content past it. */
+html.native-app.uikit-tabs {
+  --tabs-h: env(safe-area-inset-bottom);
+}
+
+.admin-back { margin-bottom: 16px; }
+
+/* Spend the room above and below the phone player on its artwork and controls.
+   The artwork's existing shrinkable grid track still protects short screens. */
+@media (min-height: 660px) and (max-width: 719px) and (orientation: portrait) {
+  html.native-app .has-native-player.native-player-view-now .native-now-artwork .cover-art-frame.large-cover {
+    width: min(78vw, 320px, calc(37vh * var(--cover-art-ratio, 1)));
+    max-width: min(78vw, 320px);
+    max-height: min(37vh, 100%);
+  }
+  html.native-app .has-native-player.native-player-view-now .native-now-artwork span.large-cover:not(.cover-art-frame) {
+    width: min(78vw, 320px);
+  }
+  html.native-app .native-now-play { width: 88px; height: 88px; flex-shrink: 0; }
+  html.native-app .native-now-play svg { width: 38px; height: 38px; }
+  html.native-app .native-now-transport .native-now-seek { height: 58px; }
+  html.native-app .native-now-utility button { min-height: 50px; }
+  html.native-app .native-now-copy h2 { font-size: clamp(1.35rem, 5.6vw, 1.7rem); }
+}
+
+@media (min-width: 720px) and (min-height: 500px) {
+  html.native-app .native-now-play { width: 104px; height: 104px; flex-shrink: 0; }
+  html.native-app .native-now-play svg { width: 44px; height: 44px; }
+  html.native-app .native-now-transport .native-now-seek { flex-basis: 56px; width: 56px; height: 64px; }
+  html.native-app .native-now-utility button { min-height: 62px; font-size: 0.64rem; }
+  html.native-app .native-now-utility button svg { width: 22px; height: 22px; }
+  html.native-app .native-now-time-row { font-size: 0.78rem; }
+}
+@media (min-width: 720px) and (orientation: portrait) {
+  html.native-app .has-native-player.native-player-view-now .native-now-artwork .cover-art-frame.large-cover {
+    width: min(100%, 420px, calc(42vh * var(--cover-art-ratio, 1)));
+    max-width: min(100%, 420px);
+    max-height: min(42vh, 100%);
+  }
+  html.native-app .has-native-player.native-player-view-now .native-now-artwork span.large-cover:not(.cover-art-frame) {
+    width: min(100%, 420px);
+  }
+}
+
+/* The iPad mini and 11-inch iPads pair the artwork with the controls in a
+   recto only ~690pt wide. At the default 0.9/1.1 split the controls column is
+   narrower than the transport, so the chapter labels run into the seek
+   buttons. The artwork gives up that width instead. */
+@media (min-width: 1100px) and (max-width: 1299px) and (min-height: 500px) {
+  html.native-app .native-player-view-now .native-now-playing {
+    grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.22fr);
+    column-gap: clamp(24px, 3vw, 40px);
+  }
+
+  html.native-app .native-now-transport {
+    gap: clamp(8px, 1.1vw, 14px);
+  }
+}
+
+/* The iPad mini in landscape leaves ~628pt for the page. Scale the stack by
+   height so the player fits without the page scrolling, down to the 500pt
+   floor of the iPad layout. */
+@media (min-width: 1100px) and (min-height: 500px) and (max-height: 699px) {
+  html.native-app .native-player-view-now .native-now-playing {
+    row-gap: clamp(8px, 2.2vh, 26px);
+  }
+
+  html.native-app .native-shell .native-now-copy h2 {
+    font-size: clamp(1.6rem, min(3.1vw, 5.2vh), 2.85rem);
+  }
+
+  html.native-app .native-now-play { width: clamp(80px, 15vh, 104px); height: clamp(80px, 15vh, 104px); }
+  html.native-app .native-now-transport .native-now-seek { height: clamp(52px, 9vh, 64px); }
+  html.native-app .native-now-utility button { min-height: clamp(46px, 8.5vh, 62px); font-size: 0.58rem; }
+}
+
+/* Ledger: a reading dashboard, with habits ahead of milestones. */
+html.native-app:not(.dark-mode) .profile-shell { background: var(--paper); }
+.profile-page.ledger-dashboard {
+  --ledger-base: var(--paper);
+  --ledger-surface: rgb(var(--sheet-rgb));
+  --ledger-line: rgba(var(--ink-rgb), .11);
+  background-color: var(--ledger-base);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  gap: 28px;
+  border-radius: 24px;
+}
+.dark-mode .profile-page.ledger-dashboard { --ledger-base: var(--dark-bg); --ledger-surface: var(--dark-card); }
+html.native-app .profile-page.ledger-dashboard { border-radius: 0; max-width: 1080px; margin: 0 auto; }
+.ledger-dashboard .profile-head { gap: 14px; }
+.ledger-dashboard .profile-mono { width: 48px; height: 48px; flex: 0 0 48px; border-radius: 16px; font: 600 1.25rem -apple-system, BlinkMacSystemFont, sans-serif; background: rgba(184,137,58,.16); color: var(--ink); }
+.ledger-dashboard .profile-id h1 { font-size: 2rem; line-height: 1.1; }
+.ledger-dashboard .ledger-owner { display: block; margin-top: 6px; font-size: 0.875rem; color: var(--ink-soft); }
+.ledger-dashboard .profile-id p { font: inherit; font-size: 0.75rem; line-height: 1.5; margin-top: 5px; }
+.ledger-dashboard .profile-headline { background: var(--spine); border-radius: 22px; border: 0; padding: 24px; gap: 24px; align-items: center; }
+.ledger-dashboard .headline-primary { padding: 0; border: 0; gap: 10px; }
+.ledger-dashboard .headline-value { font: 500 clamp(2.75rem, 6vw, 64px)/1 -apple-system, BlinkMacSystemFont, sans-serif; letter-spacing: -.04em; font-variant-numeric: tabular-nums; color: var(--on-spine); }
+.ledger-dashboard .headline-unit { font-size: .4em; color: var(--spine-gold); }
+.ledger-dashboard .headline-label { font: inherit; font-size: 0.75rem; line-height: 1.5; color: rgba(var(--on-spine-rgb), 0.62); }
+.ledger-dashboard .headline-secondary { gap: 20px 16px; align-items: start; }
+.ledger-dashboard .headline-secondary > div { gap: 7px; }
+.ledger-dashboard .headline-secondary dd { font: 500 1.6875rem/1 -apple-system, BlinkMacSystemFont, sans-serif; color: var(--on-spine); font-variant-numeric: tabular-nums; }
+.ledger-dashboard .headline-secondary dt { font: inherit; font-size: 0.75rem; line-height: 1.4; color: rgba(var(--on-spine-rgb), 0.62); }
+.ledger-dashboard .headline-secondary .dd-unit { color: var(--spine-gold); }
+.ledger-dashboard .profile-calendar { padding: 22px; background: var(--ledger-surface); border: 1px solid var(--ledger-line); border-radius: 18px; }
+.ledger-dashboard .profile-calendar h2, .ledger-dashboard .profile-recent h2 { font: 600 1.1875rem/1.3 -apple-system, BlinkMacSystemFont, sans-serif; letter-spacing: -.025em; }
+.ledger-dashboard .profile-calendar header span { font: inherit; font-size: 0.75rem; }
+/* The selected day's 2px outline plus 1px offset must stay inside the
+   scrollable grid, including its first/last rows and columns. */
+.ledger-dashboard .calendar-grid {
+  grid-template-columns: auto minmax(0, 1fr);
+  padding: 3px;
+}
+.ledger-dashboard .calendar-weekdays { font: inherit; font-size: 0.625rem; }
+.ledger-dashboard .calendar-weeks { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 5px; }
+.ledger-dashboard .calendar-week { gap: 5px; }
+.ledger-dashboard .calendar-cell { width: 100%; height: 20px; border-radius: 4px; border: 0; padding: 0; }
+.ledger-dashboard button.calendar-cell { cursor: pointer; }
+.ledger-dashboard .calendar-cell[aria-pressed="true"] { outline: 2px solid var(--ink); outline-offset: 1px; }
+.ledger-dashboard .calendar-weekdays { gap: 5px; }
+.ledger-dashboard .calendar-weekdays span { height: 20px; }
+.calendar-footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 16px; }
+.calendar-footer p { margin: 0; font-size: 0.75rem; line-height: 1.5; color: var(--ink-faded); }
+.calendar-legend { display: flex; align-items: center; gap: 4px; font-size: 0.625rem; color: var(--ink-faded); }
+.ledger-dashboard .calendar-legend .calendar-cell { width: 10px; height: 10px; border-radius: 3px; }
+.ledger-dashboard .profile-favorites { padding: 0; gap: 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ledger-dashboard .profile-favorites > div { min-width: 0; gap: 6px; }
+.ledger-dashboard .profile-favorites span, .ledger-dashboard .profile-favorites strong { font-family: inherit; font-style: normal; }
+.ledger-dashboard .profile-favorites span { font-size: 0.75rem; }
+.ledger-dashboard .profile-favorites strong { font-size: 0.9375rem; font-weight: 500; overflow-wrap: anywhere; }
+.ledger-dashboard .ledger-achievements { margin: 0; padding-top: 26px; border-color: var(--ledger-line); }
+.ledger-dashboard .achievements-heading { gap: 14px; }
+.ledger-dashboard .achievements-heading h2 { font: 600 1.3125rem/1.2 -apple-system, BlinkMacSystemFont, sans-serif; margin: 0 0 7px; letter-spacing: -.025em; }
+.ledger-dashboard .achievements-heading p { margin: 0; font-size: 0.75rem; }
+.ledger-dashboard .achievement-tally > strong { font-size: 1.5625rem; font-weight: 600; letter-spacing: -.04em; }
+.ledger-dashboard .achievement-tally strong span { font-size: 0.9375rem; }
+.ledger-dashboard .achievement-tally > span { font-size: 0.625rem; }
+.ledger-dashboard .achievement-filters { width: fit-content; padding: 4px; border-radius: 12px; background: rgba(var(--ink-rgb), .055); gap: 2px; margin: 20px 0 16px; }
+.ledger-dashboard .achievement-filters button { border: 0; border-radius: 9px; min-height: 36px; padding: 8px 14px; font-weight: 500; }
+.ledger-dashboard .achievement-filters button[aria-pressed="true"] { background: var(--ledger-surface); color: var(--ink); box-shadow: 0 1px 4px rgba(0,0,0,.1); }
+.ledger-dashboard .achievement-card { border-radius: 16px; padding: 18px; background: var(--ledger-surface); border-color: var(--ledger-line); }
+.ledger-dashboard .achievement-card.is-earned { border-color: rgba(184,137,58,.4); background: var(--ledger-surface); }
+.ledger-dashboard .achievement-seal { width: 38px; height: 38px; border: 0; border-radius: 12px; background: rgba(var(--ink-rgb), .06); }
+.ledger-dashboard .is-earned .achievement-seal { background: rgba(184,137,58,.2); color: var(--ink); box-shadow: none; }
+.ledger-dashboard .achievement-state { font-size: 0.625rem; }
+.ledger-dashboard .achievement-card h3 { font-size: 0.9375rem; font-weight: 600; margin: 14px 0 7px; }
+.ledger-dashboard .achievement-card p { font-size: 0.75rem; line-height: 1.5; }
+.ledger-dashboard .achievement-progress { font-variant-numeric: tabular-nums; }
+.ledger-dashboard .achievement-progress progress { height: 5px; }
+.ledger-dashboard .achievement-evidence { line-height: 1.5; }
+.ledger-dashboard .ledger-rivalries { background: transparent; border-radius: 16px; border-color: var(--ledger-line); }
+.ledger-dashboard .ledger-rivalries h3 { font-size: 1.0625rem; font-weight: 600; }
+.ledger-dashboard .recent-text strong, .ledger-dashboard .recent-text span, .ledger-dashboard .recent-time { font-family: inherit; }
+.ledger-dashboard button:focus-visible { outline: 2px solid var(--oxblood); outline-offset: 3px; }
+@media (max-width: 720px) {
+  .ledger-dashboard .profile-headline { grid-template-columns: 1fr; gap: 22px; padding: 22px; }
+  .ledger-dashboard .headline-primary { border-bottom: 1px solid rgba(var(--on-spine-rgb), 0.14); padding-bottom: 20px; }
+  .ledger-dashboard .headline-secondary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ledger-dashboard .profile-calendar { padding: 18px; }
+  .ledger-dashboard .achievement-card { padding: 14px; }
+}
+
+/* A landscape iPad reads the Ledger as a dashboard rather than a long phone
+   column: the totals card and the habits calendar share the first row at
+   matching heights, and the lists below run in more columns at a tighter
+   scale. Everything keeps its source order, so a missing section simply
+   closes up. */
+@media (orientation: landscape) and (min-width: 1000px) and (min-height: 500px) {
+  html.native-app .native-shell.device-ipad .profile-page.ledger-dashboard {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: start;
+    gap: 14px 18px;
+    max-width: 1240px;
+    padding-top: calc(var(--status-h) + 8px);
+    padding-inline: max(24px, env(safe-area-inset-left)) max(24px, env(safe-area-inset-right));
+  }
+  html.native-app .ledger-dashboard > :not(.ledger-upper):not(.ledger-lower), html.native-app .ledger-dashboard > :is(.ledger-upper, .ledger-lower) > * { grid-column: 1 / -1; min-width: 0; }
+  html.native-app .ledger-dashboard .profile-headline,
+  html.native-app .ledger-dashboard .profile-calendar { grid-column: auto; }
+  html.native-app .ledger-dashboard.ledger-device-only > .profile-headline { grid-column: 1 / -1; }
+
+  html.native-app .ledger-dashboard .profile-head { gap: 12px; }
+  html.native-app .ledger-dashboard .profile-mono { width: 38px; height: 38px; flex-basis: 38px; font-size: 16px; border-radius: 12px; }
+  html.native-app .ledger-dashboard .profile-id h1 { font-size: 24px; }
+  html.native-app .ledger-dashboard .ledger-owner { margin-top: 3px; font-size: 13px; }
+  html.native-app .ledger-dashboard .profile-id p { margin-top: 2px; font-size: 11px; }
+
+  /* The total on the left, its four companions in a square beside it. */
+  html.native-app .ledger-dashboard .profile-headline { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 22px; padding: 18px 20px; border-radius: 18px; }
+  html.native-app .ledger-dashboard .headline-primary { padding: 0 22px 0 0; border-right: 1px solid #514439; }
+  html.native-app .ledger-dashboard .headline-value { font-size: clamp(42px, 4.4vw, 54px); }
+  html.native-app .ledger-dashboard .headline-label { font-size: 11px; }
+  html.native-app .ledger-dashboard .headline-secondary { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 14px; }
+  html.native-app .ledger-dashboard .headline-secondary > div { gap: 4px; }
+  html.native-app .ledger-dashboard .headline-secondary dd { font-size: 22px; }
+  html.native-app .ledger-dashboard .headline-secondary dt { font-size: 11px; }
+
+  html.native-app .ledger-dashboard .profile-calendar { display: flex; flex-direction: column; justify-content: space-between; padding: 14px 16px; border-radius: 16px; }
+  html.native-app .ledger-dashboard .profile-calendar header { margin-bottom: 8px; }
+  html.native-app .ledger-dashboard .profile-calendar h2 { font-size: 16px; }
+  html.native-app .ledger-dashboard .calendar-weeks,
+  html.native-app .ledger-dashboard .calendar-week,
+  html.native-app .ledger-dashboard .calendar-week-starts,
+  html.native-app .ledger-dashboard .calendar-weekdays { gap: 4px; }
+  html.native-app .ledger-dashboard .calendar-cell,
+  html.native-app .ledger-dashboard .calendar-weekdays span { height: 15px; }
+  html.native-app .ledger-dashboard .calendar-footer { margin-top: 8px; }
+
+  html.native-app .ledger-dashboard .profile-favorites { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 18px; padding: 0 4px; }
+  html.native-app .ledger-dashboard .profile-favorites > div { gap: 2px; }
+  html.native-app .ledger-dashboard .profile-favorites span { font-size: 11px; }
+  html.native-app .ledger-dashboard .profile-favorites strong { font-size: 14px; }
+
+  html.native-app .ledger-dashboard .ledger-achievements { padding-top: 16px; }
+  html.native-app .ledger-dashboard .achievements-heading h2 { font-size: 18px; margin-bottom: 3px; }
+  html.native-app .ledger-dashboard .achievements-heading p { font-size: 11px; }
+  html.native-app .ledger-dashboard .achievement-tally > strong { font-size: 21px; }
+  html.native-app .ledger-dashboard .achievement-filters { margin: 10px 0; }
+  html.native-app .ledger-dashboard .achievement-filters button { min-height: 32px; padding: 6px 12px; }
+  html.native-app .ledger-dashboard .achievement-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  html.native-app .ledger-dashboard .achievement-card { padding: 12px 14px; border-radius: 14px; }
+  html.native-app .ledger-dashboard .achievement-seal { width: 30px; height: 30px; border-radius: 10px; }
+  html.native-app .ledger-dashboard .achievement-card h3 { font-size: 14px; margin: 9px 0 4px; }
+  html.native-app .ledger-dashboard .achievement-card p { font-size: 11px; line-height: 1.4; }
+
+  /* Recent books pair up rather than running one to a line. */
+  html.native-app .ledger-dashboard .profile-recent header { margin-bottom: 6px; }
+  html.native-app .ledger-dashboard .profile-recent h2 { font-size: 16px; }
+  html.native-app .ledger-dashboard .profile-recent ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px; }
+  html.native-app .ledger-dashboard .profile-recent li:nth-last-child(2):nth-child(odd) { border-bottom: 1px solid rgba(var(--ink-rgb), 0.1); }
+  html.native-app .ledger-dashboard .recent-row { grid-template-columns: 36px minmax(0, 1fr) auto; gap: 12px; padding: 8px 0; }
+  html.native-app .ledger-dashboard .recent-cover { width: 36px; height: 36px; }
+}
+
+/* Landscape iPads hang the tab bar in the middle of the top edge, leaving the
+   band either side of it empty. Headings that sit at a screen's edges move
+   up into that band — each opens with a row exactly as tall as the bar's
+   clearance — while anything that spans the middle still clears the bar. */
+@media (orientation: landscape) and (min-width: 1000px) and (min-height: 500px) {
+  html.native-app .native-shell.device-ipad {
+    --clock-h: env(safe-area-inset-top);
+    --bar-band: var(--native-tabs-top, 0px);
+  }
+
+  /* Shelf: the verso is narrower than the gap beside the bar. */
+  html.native-app .native-shell.device-ipad.tab-shelf > .library-pane,
+  html.native-app .native-shell.device-ipad.tab-reading > .library-pane,
+  html.native-app .native-shell.device-ipad.tab-shelf.library-book-open > .library-pane {
+    padding-top: calc(var(--clock-h) + 18px);
+  }
+
+  /* Ledger: the heading fills the band on the left. */
+  html.native-app .native-shell.device-ipad .profile-page.ledger-dashboard {
+    padding-top: calc(var(--clock-h) + 6px);
+  }
+  html.native-app .native-shell.device-ipad .ledger-dashboard .profile-head {
+    min-height: var(--bar-band);
+  }
+
+  /* Games: the reading column starts in the band; the board, which reaches
+     under the bar, keeps clear of it. */
+  html.native-app .native-shell.device-ipad .games-shell {
+    padding-top: calc(var(--clock-h) + 10px);
+  }
+  html.native-app .native-shell.device-ipad .match-board-frame {
+    margin-top: var(--bar-band);
+  }
+
+  /* Settings: title left and Administration right frame the bar, and the
+     cards set in two columns below it. */
+  html.native-app .native-shell.device-ipad .settings-shell {
+    gap: 0;
+    padding-top: calc(var(--clock-h) + 6px);
+    padding-inline: max(28px, env(safe-area-inset-left)) max(28px, env(safe-area-inset-right));
+  }
+  html.native-app .native-shell.device-ipad .settings-head {
+    min-height: var(--bar-band);
+    margin-bottom: 14px;
+  }
+  html.native-app .native-shell.device-ipad .settings-head h1 { font-size: 2.1rem; }
+  html.native-app .native-shell.device-ipad .settings-cards {
+    display: block;
+    column-count: 2;
+    column-gap: 18px;
+  }
+  /* Inline-level cards carry their bottom margin inside their own line, so
+     a column never opens with the previous column's leftover spacing. */
+  html.native-app .native-shell.device-ipad .settings-cards .settings-card {
+    display: inline-grid;
+    width: 100%;
+    vertical-align: top;
+    break-inside: avoid;
+    margin-bottom: 18px;
+  }
+}
+
+/* The Shelf spread's own layout switches. They only mean something where
+   the collection and the player share the screen — on iPad that is the Shelf
+   tab, whether the web shell calls it shelf or reading underneath. */
+.shelf-layout-controls,
+.shelf-reveal-button {
+  display: none;
+}
+
+@media (min-width: 720px) and (min-height: 500px) {
+  html.native-app .native-shell:is(.tab-shelf, .tab-reading) .shelf-layout-controls {
+    display: flex;
+    gap: 6px;
+    flex: none;
+  }
+  html.native-app .shelf-layout-controls .icon-button {
+    width: 36px;
+    height: 36px;
+  }
+
+  /* Player alone: the recto takes both pages, and a tab at the top left
+     brings the collection back. */
+  html.native-app .native-shell:is(.tab-shelf, .tab-reading).shelf-player > .library-pane {
+    display: none;
+  }
+  html.native-app .native-shell:is(.tab-shelf, .tab-reading).shelf-player > .player-pane {
+    grid-column: 1 / -1;
+    padding-left: max(var(--fore-edge), env(safe-area-inset-left));
+  }
+  html.native-app .native-shell:is(.tab-shelf, .tab-reading).shelf-player.has-mini-player
+    > .player-pane:not(.has-native-player) ~ .mini-player {
+    left: max(16px, env(safe-area-inset-left));
+  }
+
+  html.native-app .native-shell:is(.tab-shelf, .tab-reading).shelf-player .shelf-reveal-button {
+    position: fixed;
+    z-index: 30;
+    top: calc(env(safe-area-inset-top) + 12px);
+    left: max(18px, env(safe-area-inset-left));
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 40px;
+    padding: 8px 14px 8px 11px;
+    border: 1px solid rgba(var(--spine-gold-rgb), 0.4);
+    border-radius: 999px;
+    color: var(--gold-soft);
+    background: var(--spine);
+    box-shadow: 0 10px 24px -16px #000;
+    font: 600 0.7rem "JetBrains Mono", monospace;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+
+  /* Collection alone: the verso spreads across both pages at a larger grid,
+     with the playing book in the floating transport. */
+  html.native-app .native-shell:is(.tab-shelf, .tab-reading).shelf-library > .player-pane {
+    display: none;
+  }
+  html.native-app .native-shell:is(.tab-shelf, .tab-reading).shelf-library > .library-pane {
+    grid-column: 1 / -1;
+    padding-right: max(24px, env(safe-area-inset-right));
+    padding-bottom: calc(var(--tabs-h) + 28px);
+    background-image: linear-gradient(180deg, var(--shelf-top) 0%, var(--shelf-low) 100%);
+  }
+  html.native-app .native-shell:is(.tab-shelf, .tab-reading).shelf-library.has-mini-player > .library-pane {
+    padding-bottom: calc(var(--tabs-h) + var(--mini-player-height) + 36px);
+  }
+  html.native-app .native-shell:is(.tab-shelf, .tab-reading).shelf-library .book-list.is-grid {
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 26px 22px;
+  }
+  html.native-app .native-shell.has-mini-player:is(.tab-shelf, .tab-reading).shelf-library > .player-pane ~ .mini-player {
+    display: grid;
+    left: max(16px, env(safe-area-inset-left));
+    right: max(16px, env(safe-area-inset-right));
+  }
+
+  /* With the collection put away, the screen is the player's paper, and the
+     clock and bar take its tone instead of the shelf's. */
+  html.native-app .native-shell:is(.tab-shelf, .tab-reading).shelf-player {
+    --native-chrome: var(--paper);
+    --native-bar: var(--paper-bar);
+  }
+  html.native-app.platform-ios.dark-mode .native-shell:is(.tab-shelf, .tab-reading).shelf-player {
+    --native-chrome: var(--dark-bg);
+    --native-bar: var(--dark-bg);
+  }
+
+  html.native-app .native-shell:is(.tab-shelf, .tab-reading).shelf-player::after,
+  html.native-app .native-shell:is(.tab-shelf, .tab-reading).shelf-library::after {
+    display: none;
+  }
+}
+
+/* Changing the spread's layout moves its pages rather than swapping screens
+   (see runShelfLayoutTransition, which names the direction). Between the
+   Shelf and Reading tabs the collection opens across the spread and closes
+   back to its page, carrying the player with its edge. Putting the shelf
+   away slides it off the spine edge. The panes are the snapshots the fold
+   transitions already name.
+
+   Everything moves on one curve for one duration. The groups take their
+   final place at once rather than resizing every frame, and each snapshot
+   keeps the width it was captured at, so nothing stretches. The gutter rides
+   the seam with whichever page is moving. */
+html.native-app.platform-ios[data-shelf-transition] .native-shell:is(.tab-shelf, .tab-reading)::after {
+  view-transition-name: shelf-gutter;
+}
+
+html.native-app[data-shelf-transition]::view-transition-old(root) { display: none; }
+html.native-app[data-shelf-transition]::view-transition-new(root) { animation: none; }
+
+html.native-app[data-shelf-transition]::view-transition-group(duo-library),
+html.native-app[data-shelf-transition]::view-transition-group(duo-player),
+html.native-app[data-shelf-transition]::view-transition-group(shelf-gutter) {
+  animation: none;
+}
+html.native-app[data-shelf-transition]::view-transition-group(shelf-gutter) { z-index: 2; }
+html.native-app[data-shelf-transition]::view-transition-group(duo-mini-player) {
+  z-index: 3;
+  animation-duration: 440ms;
+  animation-timing-function: cubic-bezier(.32, .72, 0, 1);
+}
+
+html.native-app[data-shelf-transition]::view-transition-old(duo-library),
+html.native-app[data-shelf-transition]::view-transition-new(duo-library),
+html.native-app[data-shelf-transition]::view-transition-old(duo-player),
+html.native-app[data-shelf-transition]::view-transition-new(duo-player) {
+  block-size: 100%;
+  mix-blend-mode: normal;
+  animation: none;
+}
+
+/* Shelf and Reading: the collection at one page and at both. The paper is
+   the shell's, not the player pane's, so the page cannot be slid as a sheet
+   of its own. Instead the wide wall is opened and closed at its edge, over
+   paper that never moves, and the player's content keeps exactly to that
+   edge: the same distance on the same curve. The narrow index slides off
+   the spine edge and back rather than dissolving in place, because it and
+   the wall set the same header and titles in different places and would
+   double. On the way to the Shelf tab both departing pages also drop back
+   and thin out as they near the edges, so the eye stays on the wall they
+   uncover; coming back, they arrive solid and full size. */
+html.native-app[data-shelf-transition="split-library"]::view-transition-old(duo-library),
+html.native-app[data-shelf-transition="library-split"]::view-transition-new(duo-library) {
+  inline-size: var(--verso-w);
+  z-index: 1;
+}
+html.native-app[data-shelf-transition$="-library"]::view-transition-new(duo-library),
+html.native-app[data-shelf-transition="library-split"]::view-transition-old(duo-library) {
+  inline-size: 100vw;
+}
+html.native-app[data-shelf-transition="split-library"]::view-transition-old(duo-library) {
+  animation: shelf-index-recede 440ms cubic-bezier(.32, .72, 0, 1) both, shelf-recede 240ms ease-in both;
+}
+html.native-app[data-shelf-transition="library-split"]::view-transition-new(duo-library) {
+  animation: shelf-slide-back 440ms cubic-bezier(.32, .72, 0, 1) both;
+}
+html.native-app[data-shelf-transition="split-library"]::view-transition-new(duo-library) {
+  animation: shelf-wall-open 440ms cubic-bezier(.32, .72, 0, 1) both;
+}
+html.native-app[data-shelf-transition="library-split"]::view-transition-old(duo-library) {
+  animation: shelf-wall-close 440ms cubic-bezier(.32, .72, 0, 1) both;
+}
+html.native-app[data-shelf-transition="split-library"]::view-transition-old(duo-player) {
+  animation: shelf-page-recede 440ms cubic-bezier(.32, .72, 0, 1) both, shelf-recede 240ms ease-in both;
+}
+html.native-app[data-shelf-transition="library-split"]::view-transition-new(duo-player) {
+  animation: shelf-page-on 440ms cubic-bezier(.32, .72, 0, 1) both;
+}
+html.native-app[data-shelf-transition="split-library"]::view-transition-old(shelf-gutter) {
+  animation: shelf-seam-off 440ms cubic-bezier(.32, .72, 0, 1) both, shelf-recede 240ms ease-in both;
+}
+html.native-app[data-shelf-transition="library-split"]::view-transition-new(shelf-gutter) {
+  animation: shelf-seam-on 440ms cubic-bezier(.32, .72, 0, 1) both;
+}
+
+/* From the player alone there is no shelf on screen to widen, so the
+   collection slides in from the spine over the page. */
+html.native-app[data-shelf-transition="player-library"]::view-transition-group(duo-library) {
+  z-index: 1;
+}
+html.native-app[data-shelf-transition="player-library"]::view-transition-new(duo-library) {
+  animation: shelf-slide-back 440ms cubic-bezier(.32, .72, 0, 1) both;
+}
+html.native-app[data-shelf-transition="player-library"]::view-transition-old(duo-player) {
+  animation: shelf-page-off 440ms cubic-bezier(.32, .72, 0, 1) both;
+}
+
+/* The transport that stands in for the page rises as it leaves and sinks
+   as it returns. */
+html.native-app[data-shelf-transition$="-library"]::view-transition-new(duo-mini-player) {
+  animation: shelf-transport-in 440ms cubic-bezier(.32, .72, 0, 1) both;
+}
+html.native-app[data-shelf-transition^="library-"]::view-transition-old(duo-mini-player) {
+  animation: shelf-transport-out 440ms cubic-bezier(.32, .72, 0, 1) both;
+}
+
+/* Hiding and showing the shelf: the shelf slides, above paper that does not
+   move, and shoves the player's content with it. That content is centred
+   half a shelf's width apart at its two widths, so the page's new setting
+   travels that far into place and the old one is dropped at the start,
+   while everything is moving, rather than dissolved. */
+html.native-app:is([data-shelf-transition="split-player"], [data-shelf-transition="player-split"])::view-transition-group(duo-library) {
+  z-index: 1;
+}
+html.native-app:is([data-shelf-transition="split-player"], [data-shelf-transition="player-split"])::view-transition-old(duo-player),
+html.native-app:is([data-shelf-transition="split-player"], [data-shelf-transition="player-split"])::view-transition-new(duo-player) {
+  inset-inline: auto 0;
+}
+html.native-app[data-shelf-transition="split-player"]::view-transition-old(duo-player),
+html.native-app[data-shelf-transition="player-split"]::view-transition-new(duo-player) {
+  inline-size: calc(100vw - var(--verso-w));
+}
+html.native-app[data-shelf-transition="split-player"]::view-transition-new(duo-player),
+html.native-app[data-shelf-transition="player-split"]::view-transition-old(duo-player) {
+  inline-size: 100vw;
+}
+html.native-app:is([data-shelf-transition="split-player"], [data-shelf-transition="player-split"])::view-transition-old(duo-player) {
+  opacity: 0;
+}
+html.native-app[data-shelf-transition="split-player"]::view-transition-new(duo-player) {
+  animation: shelf-page-centre 440ms cubic-bezier(.32, .72, 0, 1) both;
+}
+html.native-app[data-shelf-transition="player-split"]::view-transition-new(duo-player) {
+  animation: shelf-page-aside 440ms cubic-bezier(.32, .72, 0, 1) both;
+}
+html.native-app[data-shelf-transition="split-player"]::view-transition-old(duo-library) {
+  animation: shelf-slide-away 440ms cubic-bezier(.32, .72, 0, 1) both;
+}
+html.native-app[data-shelf-transition="player-split"]::view-transition-new(duo-library) {
+  animation: shelf-slide-back 440ms cubic-bezier(.32, .72, 0, 1) both;
+}
+html.native-app[data-shelf-transition="split-player"]::view-transition-old(shelf-gutter) {
+  animation: shelf-seam-away 440ms cubic-bezier(.32, .72, 0, 1) both;
+}
+html.native-app[data-shelf-transition="player-split"]::view-transition-new(shelf-gutter) {
+  animation: shelf-seam-back 440ms cubic-bezier(.32, .72, 0, 1) both;
+}
+
+@keyframes shelf-wall-open {
+  from { clip-path: inset(0 calc(100vw - var(--verso-w)) 0 0); }
+  to { clip-path: inset(0); }
+}
+
+@keyframes shelf-wall-close {
+  from { clip-path: inset(0); }
+  /* The arriving index covers the left edge while the player uncovers the
+     right. Leave no strip of the old grid behind either page. */
+  to { clip-path: inset(0 calc(100vw - var(--verso-w)) 0 var(--verso-w)); }
+}
+
+@keyframes shelf-recede {
+  to { opacity: 0; }
+}
+
+@keyframes shelf-index-recede {
+  to { transform: translateX(-100%) scale(0.9); }
+}
+
+@keyframes shelf-page-recede {
+  to { transform: translateX(calc(100vw - var(--verso-w))) scale(0.9); }
+}
+
+@keyframes shelf-page-off {
+  to { transform: translateX(calc(100vw - var(--verso-w))); }
+}
+
+@keyframes shelf-page-on {
+  from { transform: translateX(calc(100vw - var(--verso-w))); }
+}
+
+/* The seam travels with the page beside it, and its own width further so
+   that it leaves the screen instead of standing at the edge. */
+@keyframes shelf-seam-off {
+  to { transform: translateX(calc(100vw - var(--verso-w) + var(--gutter))); }
+}
+
+@keyframes shelf-seam-on {
+  from { transform: translateX(calc(100vw - var(--verso-w) + var(--gutter))); }
+}
+
+@keyframes shelf-seam-away {
+  to { transform: translateX(calc(-1 * var(--verso-w) - var(--gutter))); }
+}
+
+@keyframes shelf-seam-back {
+  from { transform: translateX(calc(-1 * var(--verso-w) - var(--gutter))); }
+}
+
+@keyframes shelf-page-centre {
+  from { transform: translateX(calc(var(--verso-w) / 2)); }
+}
+
+@keyframes shelf-page-aside {
+  from { transform: translateX(calc(var(--verso-w) / -2)); }
+}
+
+@keyframes shelf-transport-in {
+  from { transform: translateY(160%); }
+}
+
+@keyframes shelf-transport-out {
+  to { transform: translateY(160%); }
+}
+
+@keyframes shelf-slide-away {
+  to { transform: translateX(-100%); }
+}
+
+@keyframes shelf-slide-back {
+  from { transform: translateX(-100%); }
+}
+
+/* A phone on its side is held by both ends and has little height to spare,
+   so it takes the iPad's lessons at phone scale. Games put the play surface
+   against the right edge under a thumb and hand the now-playing strip to
+   the column the game is not using, so the board keeps the full height.
+   The Ledger and Settings spread into two columns instead of a long scroll.
+   Side insets keep everything clear of the Dynamic Island. */
+@media (orientation: landscape) and (max-height: 499px) {
+  html.native-app .native-shell {
+    /* Height between the shell's top padding and the tab bar's clearance:
+       as wide as the square board's column needs to be. */
+    --phone-play-h: calc(var(--native-viewport-height) - max(8px, var(--status-h)) - var(--tabs-h) - 10px);
+    --phone-board-col: min(var(--phone-play-h), 50vw);
+    --phone-games-gap: clamp(12px, 2.4vw, 22px);
+  }
+
+  html.native-app .games-shell,
+  html.native-app .native-shell.has-mini-player .games-shell {
+    grid-template-columns: minmax(0, 1fr) var(--phone-board-col);
+    grid-template-rows: auto auto auto auto auto minmax(0, 1fr) auto;
+    column-gap: var(--phone-games-gap);
+    padding: max(8px, var(--status-h)) max(12px, env(safe-area-inset-right))
+      calc(var(--tabs-h) + 10px) max(12px, env(safe-area-inset-left));
+  }
+  html.native-app .games-shell > .game-card { display: contents; }
+
+  /* The tab bar already names the parlour; its heading and footnote give
+     their height to the boards. */
+  html.native-app .games-head,
+  html.native-app .games-privacy { display: none; }
+
+  html.native-app .games-switcher {
+    grid-column: 1;
+    grid-row: 2;
+    margin: 0;
+  }
+
+  html.native-app .game-card .game-title-row {
+    grid-column: 1;
+    grid-row: 3;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    gap: 8px;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(var(--spine-gold-rgb), 0.14);
+  }
+  html.native-app .game-card .game-reset { grid-column: auto; margin: 0; }
+
+  html.native-app .game-card .game-message {
+    grid-column: 1;
+    grid-row: 7;
+    margin: 6px 2px 0;
+    text-align: left;
+    font-size: .7rem;
+    line-height: 1.4;
+  }
+
+  /* Chapter Match: tallies under the title, the board flush right at full
+     height. The playing strip docks under the reading column. */
+  html.native-app .match-record { grid-column: 1; grid-row: 4; align-self: auto; margin: 10px 2px 0; }
+  html.native-app .match-score { grid-column: 1; grid-row: 5; align-self: auto; margin: 6px 2px 0; }
+  html.native-app .match-score strong { font-size: 1.35rem; }
+  html.native-app .match-board-frame { grid-column: 2; grid-row: 1 / -1; min-height: 0; place-items: center end; }
+  html.native-app .match-piece { font-size: 16px; }
+  html.native-app .match-board,
+  html.native-app .native-shell.has-mini-player .match-board {
+    width: min(100%, var(--phone-play-h));
+  }
+  @supports (width: 1cqh) {
+    html.native-app .match-board,
+    html.native-app .native-shell.has-mini-player .match-board { width: min(100%, 100cqh); }
+  }
+  html.native-app .native-shell.has-mini-player .match-game .game-message {
+    margin-bottom: calc(var(--mini-player-height) + 10px);
+  }
+  html.native-app .native-shell.tab-games .mini-player {
+    right: calc(max(12px, env(safe-area-inset-right)) + var(--phone-board-col) + var(--phone-games-gap));
+  }
+
+  html.native-app .profile-page.ledger-dashboard {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: start;
+    gap: 12px 14px;
+    padding-top: max(10px, var(--status-h));
+    padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right));
+  }
+  html.native-app .ledger-dashboard > :not(.ledger-upper):not(.ledger-lower), html.native-app .ledger-dashboard > :is(.ledger-upper, .ledger-lower) > * { grid-column: 1 / -1; min-width: 0; }
+  html.native-app .ledger-dashboard .profile-headline,
+  html.native-app .ledger-dashboard .profile-calendar { grid-column: auto; }
+  html.native-app .ledger-dashboard.ledger-device-only > .profile-headline { grid-column: 1 / -1; }
+
+  html.native-app .ledger-dashboard .profile-head { gap: 10px; }
+  html.native-app .ledger-dashboard .profile-mono { width: 32px; height: 32px; flex-basis: 32px; font-size: 14px; border-radius: 10px; }
+  html.native-app .ledger-dashboard .profile-id h1 { font-size: 20px; }
+  html.native-app .ledger-dashboard .ledger-owner { margin-top: 2px; font-size: 12px; }
+  html.native-app .ledger-dashboard .profile-id p { margin-top: 1px; font-size: 10px; }
+
+  html.native-app .ledger-dashboard .profile-headline { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 14px; padding: 12px 14px; border-radius: 14px; }
+  html.native-app .ledger-dashboard .headline-primary { padding: 0 14px 0 0; border-right: 1px solid #514439; border-bottom: 0; }
+  html.native-app .ledger-dashboard .headline-value { font-size: 36px; }
+  html.native-app .ledger-dashboard .headline-label { font-size: 10px; }
+  html.native-app .ledger-dashboard .headline-secondary { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 10px; }
+  html.native-app .ledger-dashboard .headline-secondary > div { gap: 3px; }
+  html.native-app .ledger-dashboard .headline-secondary dd { font-size: 18px; }
+  html.native-app .ledger-dashboard .headline-secondary dt { font-size: 10px; }
+
+  html.native-app .ledger-dashboard .profile-calendar { display: flex; flex-direction: column; justify-content: space-between; padding: 10px 12px; border-radius: 14px; }
+  html.native-app .ledger-dashboard .profile-calendar header { margin-bottom: 6px; }
+  html.native-app .ledger-dashboard .profile-calendar h2 { font-size: 14px; }
+  html.native-app .ledger-dashboard .calendar-weeks,
+  html.native-app .ledger-dashboard .calendar-week,
+  html.native-app .ledger-dashboard .calendar-week-starts,
+  html.native-app .ledger-dashboard .calendar-weekdays { gap: 3px; }
+  html.native-app .ledger-dashboard .calendar-cell,
+  html.native-app .ledger-dashboard .calendar-weekdays span { height: 11px; }
+  html.native-app .ledger-dashboard .calendar-footer { margin-top: 6px; }
+  html.native-app .ledger-dashboard .calendar-footer p { font-size: 10px; }
+
+  html.native-app .ledger-dashboard .profile-favorites { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; padding: 0 4px; }
+  html.native-app .ledger-dashboard .profile-favorites span { font-size: 10px; }
+  html.native-app .ledger-dashboard .profile-favorites strong { font-size: 13px; }
+
+  html.native-app .ledger-dashboard .ledger-achievements { padding-top: 12px; }
+  html.native-app .ledger-dashboard .achievements-heading h2 { font-size: 16px; margin-bottom: 2px; }
+  html.native-app .ledger-dashboard .achievements-heading p { font-size: 10px; }
+  html.native-app .ledger-dashboard .achievement-tally > strong { font-size: 18px; }
+  html.native-app .ledger-dashboard .achievement-filters { margin: 8px 0; }
+  html.native-app .ledger-dashboard .achievement-filters button { min-height: 30px; padding: 5px 10px; }
+  html.native-app .ledger-dashboard .achievement-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  html.native-app .ledger-dashboard .achievement-card { padding: 10px 12px; border-radius: 12px; }
+  html.native-app .ledger-dashboard .achievement-seal { width: 26px; height: 26px; border-radius: 8px; }
+  html.native-app .ledger-dashboard .achievement-card h3 { font-size: 13px; margin: 6px 0 3px; }
+  html.native-app .ledger-dashboard .achievement-card p { font-size: 10px; line-height: 1.35; }
+
+  html.native-app .ledger-dashboard .profile-recent h2 { font-size: 14px; }
+  html.native-app .ledger-dashboard .profile-recent ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 18px; }
+  html.native-app .ledger-dashboard .profile-recent li:nth-last-child(2):nth-child(odd) { border-bottom: 1px solid rgba(var(--ink-rgb), 0.1); }
+  html.native-app .ledger-dashboard .recent-row { grid-template-columns: 32px minmax(0, 1fr) auto; gap: 10px; padding: 6px 0; }
+  html.native-app .ledger-dashboard .recent-cover { width: 32px; height: 32px; }
+
+  html.native-app .settings-shell {
+    gap: 0;
+    padding: max(10px, var(--status-h)) max(16px, env(safe-area-inset-right))
+      calc(var(--tabs-h) + 24px) max(16px, env(safe-area-inset-left));
+  }
+  html.native-app .settings-head { margin-bottom: 10px; }
+  html.native-app .settings-head h1 { font-size: 1.7rem; }
+  html.native-app .settings-cards {
+    display: block;
+    column-count: 2;
+    column-gap: 14px;
+  }
+  /* Inline-level cards carry their bottom margin inside their own line, so
+     a column never opens with the previous column's leftover spacing. */
+  html.native-app .settings-cards .settings-card {
+    display: inline-grid;
+    width: 100%;
+    vertical-align: top;
+    break-inside: avoid;
+    margin-bottom: 14px;
+  }
+}
+

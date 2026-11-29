@@ -1,0 +1,2279 @@
+:root {
+  --paper: #f1e7d0;
+  --paper-deep: #e6d9b8;
+  --ink: #1a1410;
+  --ink-soft: #3a2e26;
+  --ink-faded: #5f5044;
+  --oxblood: #8b2e1f;
+  --oxblood-deep: #5e1e13;
+  --gold: #b8893a;
+  --gold-soft: #d9b574;
+  /* Text and tints on the shelf, games and sheets: paper and pale gold on
+     the dark surfaces. iOS light mode turns those surfaces to paper and
+     retints these to ink and a deeper gold. */
+  --on-spine: var(--paper);
+  --on-spine-rgb: 241, 231, 208;
+  --on-spine-bright-rgb: 255, 250, 237;
+  --spine-gold: var(--gold-soft);
+  --spine-gold-rgb: 217, 181, 116;
+  --spine: #1a1410;
+  --spine-deep: #0e0a07;
+
+  /* RGB triples for the translucent tones the theme is built from, so the
+     iOS dark appearance can flip them in one place. --ink-rgb backs the
+     hairlines and tints drawn as transparent ink over paper; the rest are
+     the lifted/frosted light surfaces. Shadows keep literal dark rgba(). */
+  --ink-rgb: 26, 20, 16;
+  --lift-rgb: 255, 252, 244;
+  --lift-soft-rgb: 255, 253, 247;
+  --sheet-rgb: 255, 250, 235;
+  --sheet-deep-rgb: 241, 230, 207;
+  --sheen-rgb: 236, 220, 190;
+  --field-rgb: 255, 255, 255;
+  /* The accent's tints and the deeper tone of the shadows under accent
+     buttons, so light themes with another accent recolor them too. */
+  --oxblood-rgb: 139, 46, 31;
+  --oxblood-shadow-rgb: 112, 37, 24;
+  /* Text sitting on a gold-soft fill: constant, never flips — gold stays
+     mid-tone in both appearances, so its label must stay near-black. */
+  --on-gold: #1a1410;
+  /* Text on an ink-filled control; flips opposite to --ink. */
+  --on-ink: #f1e7d0;
+  /* Text on a filled --oxblood accent. The dark themes turn the accent gold,
+     so they flip this with it. */
+  --on-oxblood: var(--paper);
+  /* The always-dark screens. They stay dark in light mode too, so these live
+     here rather than with the dark appearance; dark themes retint them. */
+  --spine-top: #211710;
+  --shelf-top: #241a12;
+  --shelf-low: #100a06;
+  --games-top: #21150f;
+  --games-low: #0f0b08;
+  /* What the iOS bar's glass is tinted with over a paper screen: the grain
+     and wash leave the sheet reading a shade deeper than --paper. */
+  --paper-bar: #e1d7c1;
+  /* The warm wash and grain every paper surface of the app lies on. The two
+     tints are tokens so light themes can retint the wash without the grain. */
+  --wash-glow: rgba(184, 137, 58, 0.18);
+  --wash-accent: rgba(var(--oxblood-rgb), 0.12);
+  --paper-wash:
+    radial-gradient(
+      ellipse at 20% 0%,
+      var(--wash-glow),
+      transparent 50%
+    ),
+    radial-gradient(
+      ellipse at 100% 100%,
+      var(--wash-accent),
+      transparent 55%
+    ),
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.1 0 0 0 0 0.08 0 0 0 0 0.06 0 0 0 0.35 0'/></filter><rect width='100%' height='100%' filter='url(%23n)' opacity='0.55'/></svg>");
+
+  color-scheme: light;
+  font-family: "Fraunces", "Times New Roman", serif;
+  font-optical-sizing: auto;
+  color: var(--ink);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* A field without its own placeholder rule would get the browser's fixed
+   grey, which is too faint on the dark surfaces. This follows the field's
+   text colour instead. */
+::placeholder {
+  color: color-mix(in srgb, currentColor 68%, transparent);
+  opacity: 1;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
+  /* iOS ignores overflow-x on body alone; html needs it too or the
+     viewport itself can still be panned sideways. */
+  overflow-x: hidden;
+  /* Prevent iOS WKWebView from auto-inflating ("boosting") text sizes,
+     which otherwise renders rem-based type at ~3-4x on device. */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  min-width: 320px;
+  overflow-x: hidden;
+  background: var(--paper);
+  background-image: var(--paper-wash);
+  background-attachment: fixed;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  background: none;
+  border: 0;
+  padding: 0;
+  /* Remove the gray flash box iOS draws over tapped elements. */
+  -webkit-tap-highlight-color: transparent;
+}
+
+.shell {
+  display: grid;
+  grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+/* On the web, the shelf and reading room are two viewport-bound panes. Keep
+   the shelf's book count from increasing the grid row (and therefore the
+   document height); each pane owns its vertical scrolling instead. */
+html:not(.native-app) .web-shell {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+}
+
+html:not(.native-app) .web-shell > .library-pane,
+html:not(.native-app) .web-shell > .player-pane {
+  height: 100%;
+  min-height: 0;
+  overscroll-behavior-y: contain;
+}
+
+/* --------- Library spine --------- */
+.library-pane {
+  position: relative;
+  background: var(--spine);
+  background-image:
+    linear-gradient(180deg, var(--spine-top) 0%, var(--shelf-low) 100%),
+    repeating-linear-gradient(
+      0deg,
+      rgba(255, 255, 255, 0.012) 0 2px,
+      transparent 2px 4px
+    );
+  background-blend-mode: normal, overlay;
+  color: var(--on-spine);
+  /* The mini-player floats over this pane too, so the last shelf rows need
+     the same clearance the reading pane already reserves. */
+  padding: 36px 28px 140px;
+  overflow-y: auto;
+  /* overflow-y alone leaves overflow-x computed as auto, letting wide
+     content pan the whole pane sideways on touch screens. */
+  overflow-x: hidden;
+  border-right: 1px solid #000;
+  box-shadow: inset -10px 0 24px rgba(0, 0, 0, 0.55);
+}
+
+.library-pane::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 6px;
+  background: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.55),
+    rgba(184, 137, 58, 0.35),
+    rgba(0, 0, 0, 0.7)
+  );
+}
+
+.pane-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 22px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid rgba(var(--spine-gold-rgb), 0.22);
+}
+
+.pane-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+/* Carries .icon-button too, whose own display rule sits later in this file at
+   equal specificity, so hiding needs both classes to win the cascade. */
+.icon-button.library-close {
+  display: none;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.library-toolbar {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 22px;
+}
+
+/* A grid item's automatic minimum is its min-content width, and a bare <input>
+   reports an intrinsic ~20ch that ignores the min-width:0 on the field itself.
+   Without this the search row alone widens the whole column past the pane and
+   drags every other row of the toolbar out with it. */
+.library-toolbar > * {
+  min-width: 0;
+}
+
+.library-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  background: rgba(var(--spine-gold-rgb), 0.06);
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.18);
+  color: var(--spine-gold);
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.library-search:focus-within {
+  border-color: var(--gold-soft);
+  background: rgba(var(--spine-gold-rgb), 0.12);
+}
+
+.library-search input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  outline: 0;
+  padding: 0;
+  font-family: "Fraunces", serif;
+  /* >=16px so iOS doesn't zoom the page when the field is focused. */
+  font-size: 1rem;
+  font-style: italic;
+  color: var(--on-spine);
+}
+
+.library-search input::placeholder {
+  color: rgba(var(--on-spine-rgb), 0.62);
+  font-style: italic;
+}
+
+.library-search input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.library-search-clear {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  min-height: 32px;
+  margin: -6px -6px -6px 0;
+  color: var(--spine-gold);
+  background: transparent;
+}
+
+/* --------- Shelf filters ---------
+   The search field asks one question; the filter panel asks the orthogonal
+   ones. It sits directly under the field, opens in place rather than as a
+   modal, and keeps the two chip clouds side by side so genre and tag read as
+   two independent axes you stack rather than one list you scroll. */
+.library-search-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.library-search-row .library-search {
+  flex: 1;
+  min-width: 0;
+}
+
+.library-filter-toggle {
+  flex: none;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 13px;
+  background: rgba(var(--spine-gold-rgb), 0.06);
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.18);
+  color: rgba(var(--on-spine-rgb), 0.62);
+  font: 0.66rem "JetBrains Mono", monospace;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  transition: color 0.2s ease, border-color 0.2s ease, background 0.2s ease;
+}
+
+.library-filter-toggle:hover,
+.library-filter-toggle.open {
+  color: var(--spine-gold);
+  border-color: rgba(var(--spine-gold-rgb), 0.45);
+  background: rgba(var(--spine-gold-rgb), 0.12);
+}
+
+/* A filter left on is a fact about what you are looking at, so the button
+   carries it in the accent colour even when the panel is shut. */
+.library-filter-toggle.engaged,
+.library-filter-toggle.status-engaged {
+  color: var(--spine-gold);
+  border-color: var(--gold-soft);
+}
+
+.library-filter-toggle em.beside-status {
+  display: none;
+}
+
+.library-filter-toggle em {
+  display: inline-grid;
+  place-items: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  background: var(--gold-soft);
+  color: var(--on-gold);
+  font: 0.62rem "JetBrains Mono", monospace;
+  font-style: normal;
+  letter-spacing: 0;
+}
+
+.library-filters {
+  display: grid;
+  gap: 0;
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.2);
+  background: rgba(var(--spine-gold-rgb), 0.05);
+  animation: filters-unfold 0.18s ease both;
+}
+
+.library-filters-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  border-bottom: 1px solid rgba(var(--spine-gold-rgb), 0.14);
+}
+
+.library-filters-heading strong {
+  color: var(--on-spine);
+  font: 1rem "Fraunces", serif;
+}
+
+.library-filters-heading .library-clear-filters {
+  min-height: 36px;
+  padding: 8px;
+  border: 0;
+  color: var(--spine-gold);
+}
+
+.library-filters-body {
+  display: grid;
+  gap: 16px;
+  max-height: min(44dvh, 420px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px;
+  scrollbar-width: thin;
+}
+
+.shelf-facet-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  min-width: 0;
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.22);
+  color: var(--spine-gold);
+}
+
+.shelf-facet-search input {
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--on-spine);
+  font-size: 1rem;
+  outline: 0;
+}
+
+.shelf-facet-search:focus-within {
+  outline: 2px solid var(--gold-soft);
+  outline-offset: 2px;
+}
+
+.library-toolbar button:focus-visible {
+  outline: 2px solid var(--gold-soft);
+  outline-offset: 3px;
+}
+
+.library-toolbar button:not(:disabled):active {
+  opacity: 0.75;
+}
+
+@keyframes filters-unfold {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .library-filters {
+    animation: none;
+  }
+}
+
+.shelf-facet {
+  min-width: 0;
+  display: grid;
+  gap: 9px;
+  align-content: start;
+}
+
+.shelf-facet-availability {
+  padding-top: 15px;
+  border-top: 1px solid rgba(var(--spine-gold-rgb), 0.14);
+}
+
+.shelf-facet-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+}
+
+.shelf-facet-title {
+  color: rgba(var(--on-spine-rgb), 0.62);
+  font: 0.55rem "JetBrains Mono", monospace;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.shelf-facet-count {
+  color: var(--spine-gold);
+  font: 0.55rem "JetBrains Mono", monospace;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.shelf-facet-hint {
+  margin: 0;
+  color: rgba(var(--on-spine-rgb), 0.62);
+  font-family: "Fraunces", serif;
+  font-style: italic;
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+
+/* Progress is a pick-one axis, so it reads as a segmented control rather than
+   as loose chips like the two multi-select groups below it. Four across would
+   ellipsise "Not started" in a 380px pane, so it sits as a 2x2 block where the
+   labels can be read in full. */
+.shelf-status-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.22);
+}
+
+.shelf-status-row button {
+  min-width: 0;
+  min-height: 38px;
+  padding: 5px 10px;
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 7px;
+  background: transparent;
+  color: rgba(var(--on-spine-rgb), 0.58);
+  font: 0.6rem "JetBrains Mono", monospace;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  transition: color 0.2s ease, background 0.2s ease;
+}
+
+.shelf-status-row button:nth-child(odd) {
+  border-right: 1px solid rgba(var(--spine-gold-rgb), 0.22);
+}
+
+.shelf-status-row button:nth-child(n + 3) {
+  border-top: 1px solid rgba(var(--spine-gold-rgb), 0.22);
+}
+
+.shelf-status-row button > span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shelf-status-row button em {
+  font-style: normal;
+  font-size: 0.58rem;
+  letter-spacing: 0.04em;
+  opacity: 0.85;
+}
+
+.shelf-status-row button:not(:disabled):hover {
+  color: var(--spine-gold);
+  background: rgba(var(--spine-gold-rgb), 0.1);
+}
+
+.shelf-status-row button.selected {
+  color: var(--on-gold);
+  background: var(--gold-soft);
+}
+
+.shelf-status-row button:disabled {
+  opacity: 0.32;
+  cursor: default;
+}
+
+/* Genre and tag are two independent axes you stack, so they get equal billing
+   under their own headings rather than one being nested inside the other. The
+   shelf pane is capped at 380px on every screen, so they read as two ruled
+   bands down the panel rather than as two columns across it. */
+.shelf-facet-groups {
+  display: grid;
+  gap: 15px;
+}
+
+.shelf-facet-groups > .shelf-facet + .shelf-facet {
+  padding-top: 15px;
+  border-top: 1px solid rgba(var(--spine-gold-rgb), 0.14);
+}
+
+.shelf-facet-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.facet-chip {
+  max-width: 100%;
+  min-height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  background: rgba(var(--on-spine-rgb), 0.04);
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.2);
+  color: rgba(var(--on-spine-rgb), 0.72);
+  font-family: "Fraunces", serif;
+  font-size: 0.82rem;
+  line-height: 1.1;
+  text-align: left;
+  transition: color 0.18s ease, border-color 0.18s ease, background 0.18s ease;
+}
+
+.facet-chip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.facet-chip em {
+  flex: none;
+  color: rgba(var(--on-spine-rgb), 0.62);
+  font: 0.6rem "JetBrains Mono", monospace;
+  font-style: normal;
+  letter-spacing: 0.04em;
+}
+
+.facet-chip:not(:disabled, .selected):hover {
+  color: var(--spine-gold);
+  border-color: rgba(var(--spine-gold-rgb), 0.5);
+  background: rgba(var(--spine-gold-rgb), 0.1);
+}
+
+.facet-chip.selected {
+  background: var(--gold-soft);
+  border-color: var(--gold-soft);
+  color: var(--on-gold);
+}
+
+.facet-chip.selected em {
+  color: var(--on-gold);
+}
+
+.facet-chip:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.shelf-facet-more {
+  justify-self: start;
+  padding: 2px 0;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px dotted rgba(var(--spine-gold-rgb), 0.45);
+  color: rgba(var(--on-spine-rgb), 0.55);
+  font: 0.58rem "JetBrains Mono", monospace;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.shelf-facet-more:hover {
+  color: var(--spine-gold);
+}
+
+/* Reads back what is narrowing the shelf when the panel is closed, so a filter
+   can never be in force without being visible next to the results. */
+.library-active-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.library-active-filters-caption {
+  margin-right: 2px;
+  color: rgba(var(--on-spine-rgb), 0.62);
+  font: 0.55rem "JetBrains Mono", monospace;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.active-filter-chip {
+  max-width: 100%;
+  min-height: 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 8px;
+  background: rgba(var(--spine-gold-rgb), 0.12);
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.38);
+  color: var(--spine-gold);
+  transition: color 0.18s ease, border-color 0.18s ease, background 0.18s ease;
+}
+
+.active-filter-caption {
+  flex: none;
+  color: rgba(var(--on-spine-rgb), 0.62);
+  font: 0.52rem "JetBrains Mono", monospace;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.active-filter-label {
+  min-width: 0;
+  overflow: hidden;
+  font-family: "Fraunces", serif;
+  font-size: 0.82rem;
+  font-style: italic;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.active-filter-chip:hover {
+  color: var(--on-spine);
+  border-color: var(--gold-soft);
+  background: rgba(var(--spine-gold-rgb), 0.2);
+}
+
+.library-clear-filters {
+  padding: 3px 0;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px dotted rgba(var(--spine-gold-rgb), 0.45);
+  color: rgba(var(--on-spine-rgb), 0.55);
+  font: 0.58rem "JetBrains Mono", monospace;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.library-clear-filters:hover {
+  color: var(--spine-gold);
+}
+
+.shelf-empty-state {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+}
+
+.library-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.library-results-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: rgba(var(--on-spine-rgb), 0.65);
+  font: 0.65rem "JetBrains Mono", monospace;
+}
+
+.library-expand-all {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 44px;
+  padding: 0 8px;
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.22);
+  background: transparent;
+  color: var(--spine-gold);
+  font: inherit;
+  white-space: nowrap;
+}
+
+.library-expand-all:hover {
+  background: rgba(var(--spine-gold-rgb), 0.08);
+}
+
+.library-sort {
+  /* Gives way before the view toggle does, so a slightly narrower shelf
+     keeps all three on one row; still wide enough to read as a labelled
+     control when the toggle has to wrap below it. */
+  flex: 1 1 120px;
+  min-width: 0;
+  position: relative;
+  display: flex;
+  align-items: center;
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.22);
+}
+
+.library-sort > span {
+  flex: none;
+  padding-left: 10px;
+  color: rgba(var(--on-spine-rgb), 0.55);
+  font: 0.6rem "JetBrains Mono", monospace;
+}
+
+.library-sort:focus-within {
+  outline: 2px solid var(--gold-soft);
+  outline-offset: 2px;
+}
+
+.library-sort select {
+  flex: 1;
+  min-width: 0;
+  width: 0;
+  min-height: 44px;
+  padding: 6px 24px 6px 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  font-style: normal;
+  color: var(--on-spine);
+  background-color: transparent;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'><path d='M1 1l5 5 5-5' stroke='%23d9b574' stroke-width='1.5' fill='none' stroke-linecap='round'/></svg>");
+  border: 0;
+  border-radius: 0;
+}
+
+.library-sort-direction {
+  flex: none;
+  width: 44px;
+  min-height: 44px;
+  display: grid;
+  place-items: center;
+  color: var(--spine-gold);
+  background: rgba(var(--spine-gold-rgb), 0.06);
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.22);
+}
+
+.library-sort-direction:hover,
+.library-sort-direction[aria-pressed="true"] {
+  background: rgba(var(--spine-gold-rgb), 0.18);
+  border-color: var(--gold-soft);
+}
+
+.library-sort select:focus {
+  outline: 0;
+  border-color: var(--gold-soft);
+}
+
+.library-sort select option {
+  background: var(--spine);
+  color: var(--on-spine);
+}
+
+.view-toggle {
+  display: flex;
+  margin-left: auto;
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.22);
+}
+
+.view-toggle button {
+  /* Three densities have to share the row with the sort control, so each
+     button is only as wide as its glyph needs. Tall enough to tap when the
+     toggle wraps onto a row of its own. */
+  width: 34px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(var(--on-spine-rgb), 0.55);
+  background: transparent;
+  transition: color 0.2s ease, background 0.2s ease;
+}
+
+.view-toggle button + button {
+  border-left: 1px solid rgba(var(--spine-gold-rgb), 0.22);
+}
+
+.view-toggle button:hover {
+  color: var(--spine-gold);
+}
+
+.view-toggle button.selected {
+  color: var(--on-gold);
+  background: var(--gold-soft);
+}
+
+.source-toggle {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.22);
+}
+
+.source-toggle button {
+  min-width: 0;
+  min-height: 48px;
+  padding: 7px 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.66rem;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: rgba(var(--on-spine-rgb), 0.58);
+  border-right: 1px solid rgba(var(--spine-gold-rgb), 0.22);
+}
+
+.source-toggle button:last-child {
+  border-right: 0;
+}
+
+.source-toggle button:hover {
+  color: var(--spine-gold);
+}
+
+.source-toggle button.selected {
+  color: var(--on-gold);
+  background: var(--gold-soft);
+}
+
+/* Task navigation stays above search; stores belong only to Get books. */
+.source-toggle.shelf-navigation {
+  padding: 0;
+  gap: 0;
+  border: 0;
+  border-bottom: 1px solid rgba(var(--spine-gold-rgb), 0.25);
+  border-radius: 0;
+  background: none;
+}
+
+.source-toggle.shelf-navigation button {
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 8px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  font-family: "Fraunces", "Times New Roman", serif;
+  font-size: 1rem;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.source-toggle.shelf-navigation button.selected {
+  color: var(--spine-gold);
+  background: none;
+  border-bottom-color: var(--gold-soft);
+}
+
+.shelf-navigation .source-health-badge { margin-left: 0; }
+
+/* In a wide window the row ends with the toggle that gives the Shelf the
+   whole window: a square icon beside the tabs. */
+.source-toggle.shelf-navigation.with-expand-button { display: flex; }
+.source-toggle.shelf-navigation.with-expand-button > button { flex: 1 1 0; min-width: 0; }
+.source-toggle.shelf-navigation > button.shelf-expand-button {
+  flex: none;
+  width: 44px;
+  color: rgba(var(--on-spine-rgb), 0.55);
+}
+.source-toggle.shelf-navigation > button.shelf-expand-button:hover { color: var(--spine-gold); }
+
+.purchase-source { display: grid; gap: 7px; min-width: 0; }
+.purchase-source label {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.65rem;
+  color: rgba(var(--on-spine-rgb), 0.65);
+}
+.purchase-source select {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 9px 12px;
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.3);
+  border-radius: 4px;
+  color: var(--spine-gold);
+  background: var(--spine);
+  font-size: 0.95rem;
+  color-scheme: dark;
+}
+.shelf-navigation button:focus-visible,
+.purchase-source select:focus-visible { outline: 2px solid var(--gold-soft); outline-offset: 3px; }
+
+.source-health-badge {
+  margin-left: auto;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.58rem;
+  letter-spacing: 0;
+  color: #2a1612;
+  border-radius: 999px;
+  background: var(--cv-error-light, #e8a99a);
+}
+
+.nav-alert-badge {
+  position: absolute;
+  top: 4px;
+  right: calc(50% - 20px);
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  font: 600 0.56rem/1 "JetBrains Mono", monospace;
+  font-style: normal;
+  color: #2a1612;
+  border-radius: 999px;
+  background: var(--cv-error-light, #e8a99a);
+}
+
+.account-list {
+  display: grid;
+  gap: 6px;
+}
+
+.account-list article {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  padding: 8px;
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.14);
+  background: rgba(13, 16, 15, 0.24);
+}
+
+.account-health-icon {
+  display: inline-flex;
+  color: var(--spine-gold);
+}
+
+.account-list-copy {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.64rem;
+  letter-spacing: 0.05em;
+  color: rgba(var(--on-spine-rgb), 0.56);
+}
+
+.account-list-copy strong,
+.account-list-copy small,
+.account-list-copy em {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-list-copy strong {
+  color: rgba(var(--on-spine-rgb), 0.82);
+}
+
+.account-list-copy em {
+  font-family: "Fraunces", serif;
+  font-size: 0.72rem;
+  font-style: italic;
+}
+
+.account-list article.warn,
+.account-list article.warn .account-health-icon,
+.account-list article.warn .account-list-copy small,
+.account-list article.warn .account-list-copy em {
+  color: var(--audible-warn, var(--cv-error-light, #e8a99a));
+}
+
+html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-dialog) {
+  --audible-warn: var(--cv-error-light, #e8a99a);
+}
+
+.account-list-actions {
+  display: inline-flex;
+  gap: 5px;
+}
+
+.account-list-actions button {
+  min-height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 8px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.58rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--on-spine);
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.22);
+  background: transparent;
+}
+
+.account-list-actions button.danger {
+  color: var(--cv-error-light, #e8a99a);
+}
+
+.audible-account-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.audible-account-badge {
+  width: fit-content;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+  padding: 3px 6px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.56rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--spine-gold);
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.18);
+}
+
+@media (max-width: 620px) {
+
+  .account-list article {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .account-list-actions {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+}
+
+.audible-row button,
+.audible-row .audible-download-status {
+  min-height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 7px 10px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.64rem;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--on-spine);
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.24);
+  background: transparent;
+}
+
+.audible-row button:hover {
+  color: var(--on-gold);
+  background: var(--gold-soft);
+}
+
+.audible-row button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.audible-row .audible-download-status {
+  box-sizing: border-box;
+  color: var(--spine-gold);
+  border-color: rgba(var(--spine-gold-rgb), 0.14);
+  background: rgba(var(--spine-gold-rgb), 0.055);
+}
+
+.audible-row .audible-download-status > span {
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+}
+
+.audible-row .audible-download-status.queued {
+  color: rgba(var(--on-spine-rgb), 0.62);
+  background: rgba(var(--on-spine-rgb), 0.035);
+}
+
+.audible-row .audible-download-status.finalizing {
+  color: var(--spine-gold);
+}
+
+.audible-download-action:active,
+.audible-row .local-marker:active {
+  transform: scale(0.97);
+}
+
+.audible-row .audible-download-action.retry {
+  color: var(--cv-error-light, #e8a99a);
+  border-color: rgba(232, 169, 154, 0.34);
+}
+
+.job-card {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.18);
+  color: rgba(var(--on-spine-rgb), 0.62);
+}
+
+.job-card-head {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+}
+
+.job-card-head strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: "Fraunces", serif;
+  font-size: 0.96rem;
+  font-weight: 500;
+  color: var(--on-spine);
+}
+
+.job-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.62rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--spine-gold);
+}
+
+.job-card.running .job-state svg {
+  animation: spin 1s linear infinite;
+}
+
+.job-card.failed .job-state {
+  color: var(--cv-error-light, #e8a99a);
+}
+
+.job-card p {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: "Fraunces", serif;
+  font-size: 0.88rem;
+  line-height: 1.35;
+  color: inherit;
+}
+
+.job-card p {
+  white-space: normal;
+}
+
+.job-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin: 0;
+}
+
+.job-meta div {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.job-meta dt,
+.job-meta dd {
+  margin: 0;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.6rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.job-meta dt {
+  color: rgba(var(--on-spine-rgb), 0.62);
+}
+
+.job-meta dd {
+  color: rgba(var(--on-spine-rgb), 0.72);
+}
+
+.job-output {
+  max-height: 180px;
+  margin: 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  border: 1px solid rgba(232, 169, 154, 0.22);
+  background: rgba(26, 14, 12, 0.48);
+  padding: 9px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.66rem;
+  line-height: 1.45;
+  color: rgba(var(--on-spine-rgb), 0.76);
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes bell-jingle {
+  0%, 100% {
+    transform: rotate(0deg) scale(1);
+  }
+  25% {
+    transform: rotate(-10deg) scale(1.1);
+  }
+  50% {
+    transform: rotate(9deg) scale(1.1);
+  }
+  75% {
+    transform: rotate(-5deg) scale(1.1);
+  }
+}
+
+@keyframes upload-lift {
+  to {
+    transform: translateY(-4px);
+  }
+}
+
+.audible-list {
+  display: grid;
+  gap: 2px;
+}
+
+.audible-row {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 4px;
+  border-top: 1px solid rgba(var(--spine-gold-rgb), 0.12);
+}
+
+.audible-row:last-child {
+  border-bottom: 1px solid rgba(var(--spine-gold-rgb), 0.12);
+}
+
+.audible-list--compact .audible-row {
+  grid-template-columns: 42px minmax(0, 1fr) auto;
+  gap: 9px;
+  padding-block: 8px;
+}
+
+.audible-list--compact .audible-cover {
+  width: 42px;
+}
+
+.audible-list--compact .audible-row strong {
+  -webkit-line-clamp: 1;
+  font-size: 0.9rem;
+}
+
+.audible-list--compact .audible-account-badge {
+  display: none;
+}
+
+.audible-list--grid {
+  grid-template-columns: repeat(auto-fill, minmax(142px, 1fr));
+  gap: 18px 12px;
+  padding-top: 8px;
+}
+
+.audible-list--grid .audible-row {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 0 0 12px;
+  border-top: 0;
+  border-bottom: 1px solid rgba(var(--spine-gold-rgb), 0.12);
+}
+
+.audible-list--grid .audible-cover {
+  width: 100%;
+}
+
+.audible-list--grid .audible-copy {
+  min-height: 70px;
+}
+
+.audible-list--grid .audible-download-action,
+.audible-list--grid .local-marker,
+.audible-list--grid .audible-download-status {
+  width: 100%;
+  box-sizing: border-box;
+  justify-content: center;
+}
+
+.audible-row > .audible-copy {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.audible-cover {
+  width: 52px;
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  object-fit: cover;
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.18);
+  background: rgba(var(--spine-gold-rgb), 0.08);
+  color: rgba(var(--spine-gold-rgb), 0.55);
+}
+
+.audible-cover.placeholder {
+  overflow: hidden;
+}
+
+.audible-row strong {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  font-family: "Fraunces", serif;
+  font-weight: 400;
+  font-size: 1rem;
+  line-height: 1.18;
+  color: var(--on-spine);
+}
+
+.audible-row span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.64rem;
+  letter-spacing: 0.04em;
+  color: rgba(var(--on-spine-rgb), 0.62);
+  text-transform: uppercase;
+}
+
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 0.66rem;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.24em;
+  color: var(--spine-gold);
+}
+
+.library-pane h1 {
+  margin: 0;
+  font-family: "Fraunces", serif;
+  font-weight: 300;
+  font-style: italic;
+  font-size: 2.6rem;
+  line-height: 0.95;
+  letter-spacing: -0.02em;
+  color: var(--on-spine);
+}
+
+.icon-button {
+  width: 42px;
+  height: 42px;
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.3);
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--spine-gold);
+  background: transparent;
+  transition: transform 0.4s ease, border-color 0.3s ease, color 0.3s ease;
+}
+
+.icon-button:hover {
+  color: var(--on-spine);
+  border-color: var(--gold-soft);
+}
+
+.upload-icon-button:hover svg {
+  animation: upload-lift 0.45s ease-out both;
+}
+
+.finish-feed-button:hover svg {
+  animation: bell-jingle 0.6s ease-in-out both;
+}
+
+.refresh-icon-button:hover svg {
+  animation: spin 0.7s ease-in-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .upload-icon-button:hover svg,
+  .finish-feed-button:hover svg,
+  .refresh-icon-button:hover svg {
+    animation: none;
+  }
+}
+
+.continue-reading {
+  margin-bottom: 24px;
+}
+
+.continue-reading-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.continue-reading-heading h2 {
+  margin: 0;
+  color: var(--spine-gold);
+  font: 400 1.5rem/1.2 "Instrument Serif", serif;
+}
+
+.continue-reading-toggle {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.continue-reading-toggle:focus-visible {
+  outline: 2px solid var(--gold-soft);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.continue-reading-toggle > span {
+  font: 0.65rem "JetBrains Mono", monospace;
+}
+
+.continue-reading-chevron {
+  flex: none;
+  align-self: center;
+  color: rgba(var(--on-spine-rgb), 0.62);
+  transition: transform 160ms ease;
+}
+
+.continue-reading.is-collapsed .continue-reading-chevron {
+  transform: rotate(-90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .continue-reading-chevron {
+    transition: none;
+  }
+}
+
+.continue-reading-list {
+  display: grid;
+  gap: 9px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.continue-reading-rest {
+  margin-top: 9px;
+}
+
+.continue-reading-up-next h3 {
+  margin: 12px 0 0;
+  color: var(--spine-gold);
+  font: 400 1.2rem/1.2 "Instrument Serif", serif;
+}
+.continue-reading-up-next h3 span { font: 0.65rem "JetBrains Mono", monospace; }
+
+.continue-reading-row {
+  position: relative;
+}
+
+.continue-reading-book {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 54px 12px 12px;
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.24);
+  border-radius: 3px;
+  background: rgba(var(--spine-gold-rgb), 0.06);
+  color: var(--on-spine);
+  text-align: left;
+  transition: background 160ms ease, border-color 160ms ease;
+}
+
+.continue-reading-book:hover {
+  border-color: var(--gold-soft);
+  background: rgba(var(--spine-gold-rgb), 0.12);
+}
+
+.continue-reading-book:focus-visible {
+  outline: 2px solid var(--gold-soft);
+  outline-offset: 3px;
+}
+
+.continue-reading-book .cover-mark {
+  width: 44px;
+  height: 58px;
+  object-fit: contain;
+}
+
+.continue-reading-book .cover-art-frame.cover-mark {
+  height: auto;
+  max-height: 58px;
+}
+
+.continue-reading-copy {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.continue-reading-copy > strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font: 500 0.95rem/1.25 "Fraunces", serif;
+}
+
+.continue-reading-author {
+  overflow: hidden;
+  color: rgba(var(--on-spine-rgb), 0.65);
+  font: italic 0.85rem "Instrument Serif", serif;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.continue-reading-progress {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 3px;
+  color: var(--spine-gold);
+  font: 0.58rem "JetBrains Mono", monospace;
+}
+
+.continue-reading-meter {
+  height: 3px;
+  overflow: hidden;
+  background: rgba(var(--spine-gold-rgb), 0.18);
+}
+
+.continue-reading-meter > i {
+  display: block;
+  height: 100%;
+  background: var(--gold-soft);
+}
+
+.continue-reading-play {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: 0;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--gold-soft);
+  color: var(--spine);
+}
+
+.continue-reading-play:focus-visible {
+  outline: 2px solid var(--gold-soft);
+  outline-offset: 3px;
+}
+
+.continue-reading-library-heading {
+  margin: 0 0 10px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(var(--spine-gold-rgb), 0.2);
+  color: rgba(var(--on-spine-rgb), 0.6);
+  font: 0.65rem "JetBrains Mono", monospace;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+}
+
+.book-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.book-list.is-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  gap: 18px 14px;
+  padding: 4px 0;
+}
+
+.book-sort-group {
+  min-width: 0;
+  grid-column: 1 / -1;
+  margin: 18px 0 5px;
+  border-bottom: 1px solid rgba(var(--spine-gold-rgb), 0.2);
+}
+
+.book-sort-group:first-child {
+  margin-top: 2px;
+}
+
+/* A folded group is only its heading, so a run of them packs like a list. */
+.book-sort-run.is-collapsed + .book-sort-run.is-collapsed > .book-sort-group {
+  margin-top: 4px;
+}
+
+.book-sort-group-toggle {
+  min-width: 0;
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  padding: 0 4px 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.book-sort-group-toggle:focus-visible {
+  outline: 2px solid var(--gold-soft);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.book-sort-group-chevron {
+  flex: none;
+  align-self: center;
+  color: rgba(var(--on-spine-rgb), 0.62);
+  transition: transform 160ms ease;
+}
+
+.book-sort-run.is-collapsed .book-sort-group-chevron {
+  transform: rotate(-90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .book-sort-group-chevron {
+    transition: none;
+  }
+}
+
+.book-sort-group-toggle:hover .book-sort-group-chevron {
+  color: var(--spine-gold);
+}
+
+.book-sort-group-toggle > em {
+  flex: none;
+  margin-left: auto;
+  color: rgba(var(--on-spine-rgb), 0.62);
+  font: 0.55rem "JetBrains Mono", monospace;
+  font-style: normal;
+  letter-spacing: 0.08em;
+}
+
+.book-sort-group-toggle > span {
+  flex: none;
+  color: rgba(var(--on-spine-rgb), 0.62);
+  font: 0.55rem "JetBrains Mono", monospace;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.book-sort-group-toggle > strong {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--spine-gold);
+  font: italic 1rem "Instrument Serif", serif;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.book-list.is-grid .book-row {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+  padding: 0;
+  border: 0;
+  text-align: left;
+}
+
+.book-list.is-grid .book-row:last-child {
+  border-bottom: 0;
+}
+
+.book-list.is-grid .book-row::before {
+  display: none;
+}
+
+.book-list.is-grid .book-row:hover,
+.book-list.is-grid .book-row.active {
+  padding-left: 0;
+}
+
+.book-list.is-grid .cover-mark {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  box-shadow:
+    inset 4px 0 0 rgba(0, 0, 0, 0.28),
+    inset 6px 0 0 rgba(184, 137, 58, 0.35),
+    0 8px 18px -8px rgba(0, 0, 0, 0.6);
+  transition: transform 0.3s ease;
+}
+
+.book-list.is-grid .book-row:hover .cover-mark {
+  transform: translateY(-3px);
+}
+
+.book-list.is-grid .book-row.active .cover-mark {
+  outline: 1px solid var(--gold-soft);
+  outline-offset: 3px;
+}
+
+/* Every tile keeps the same places whatever its book has to say: two lines
+   for the title, one for the byline, one for its place in an order, one for
+   its facts, and the reading state last. A place a book cannot fill stays
+   empty, so covers and states line up across a row. */
+.book-list.is-grid .book-text {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-rows: auto auto auto 20px auto;
+  gap: 0 8px;
+  align-content: start;
+}
+
+.book-list.is-grid .book-text > * {
+  grid-column: 1 / -1;
+}
+
+.book-list.is-grid .book-text strong {
+  grid-row: 1;
+  min-height: 2.4em;
+  font-size: 0.9rem;
+  -webkit-line-clamp: 2;
+}
+
+.book-list.is-grid .book-text span {
+  font-size: 0.62rem;
+}
+
+.book-list.is-grid .book-text > strong + span {
+  grid-row: 2;
+  margin-top: 4px;
+}
+
+.book-list.is-grid .book-text > .book-sort-context {
+  grid-row: 3;
+  align-self: end;
+}
+
+/* Only a group that numbers its books keeps the line for it. */
+.book-list.is-grid .book-sort-run:has(.book-sort-context) .book-text {
+  grid-template-rows: auto auto 18px 20px auto;
+}
+
+/* The facts share one quiet line: runtime first, then a glyph for the text
+   and one for the household, none of them louder than the others. */
+.book-list.is-grid .book-text > :is(.book-runtime-tag, .book-readalong-tag, .book-shared-readers) {
+  grid-row: 4;
+  align-self: center;
+  color: rgba(var(--on-spine-rgb), 0.55) !important;
+}
+
+.book-list.is-grid .book-text > .book-runtime-tag {
+  grid-column: 1;
+}
+
+.book-list.is-grid .book-text > .book-readalong-tag {
+  grid-column: 2;
+}
+
+.book-list.is-grid .book-text > .book-shared-readers {
+  grid-column: 3;
+  gap: 4px;
+  letter-spacing: 0.04em;
+}
+
+.book-list.is-grid .book-progress {
+  grid-row: 5;
+  margin-top: 4px;
+}
+
+.book-row {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 14px;
+  width: 100%;
+  padding: 16px 8px 16px 4px;
+  text-align: left;
+  color: var(--on-spine);
+  border-top: 1px solid rgba(var(--spine-gold-rgb), 0.12);
+  position: relative;
+  transition: padding 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.book-row:last-child {
+  border-bottom: 1px solid rgba(var(--spine-gold-rgb), 0.12);
+}
+
+.book-row::before {
+  content: "";
+  position: absolute;
+  left: -28px;
+  top: 50%;
+  width: 18px;
+  height: 1px;
+  background: var(--gold);
+  transform: scaleX(0);
+  transform-origin: right;
+  transition: transform 0.4s ease;
+}
+
+.book-row:hover {
+  padding-left: 14px;
+}
+
+.book-row:hover::before,
+.book-row.active::before {
+  transform: scaleX(1);
+}
+
+.book-row.active {
+  padding-left: 14px;
+}
+
+/* Offline mode: cached books without a local download can't play — mute
+   them so the shelf reads as "what's actually listenable right now". */
+.book-row.offline-unavailable {
+  opacity: 0.4;
+}
+
+.book-row.offline-unavailable .cover-mark {
+  filter: grayscale(1);
+}
+
+.book-availability {
+  position: absolute;
+  z-index: 2;
+  top: 13px;
+  right: 8px;
+  min-width: 26px;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.24);
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  color: rgba(var(--on-spine-rgb), 0.62);
+  background: rgba(16, 25, 27, 0.9);
+  box-shadow: 0 5px 12px -7px rgba(0, 0, 0, 0.8);
+  pointer-events: none;
+}
+
+.book-availability.has-device-copy {
+  border-color: rgba(var(--cv-success-rgb, 122, 159, 132), 0.52);
+  background: rgba(30, 52, 42, 0.94);
+}
+
+.book-row.has-offline-warning {
+  --offline-warning-space: 16px;
+}
+
+.book-row.has-offline-warning .book-availability {
+  pointer-events: auto;
+}
+
+.book-availability .offline-warning-icon {
+  color: var(--cv-warning-light, #f2c46d);
+}
+
+.book-availability .device-availability-icon {
+  color: var(--cv-success-light, #d4e6d4);
+}
+
+.book-availability.server-and-device .server-availability-icon {
+  color: rgba(var(--spine-gold-rgb), 0.72);
+}
+
+.book-list.is-list .book-text {
+  padding-right: calc(42px + var(--offline-warning-space, 0px));
+}
+
+.book-list.is-list .book-availability.server-and-device + .book-text {
+  padding-right: calc(60px + var(--offline-warning-space, 0px));
+}
+
+.book-list.is-grid .book-availability {
+  top: 6px;
+  right: 6px;
+}
+
+/* ------------------------------------------------------------------
+   Compact shelf
+
+   The same rows as the list with the air taken out: a smaller spine, the
+   title on one line, and the byline sharing the line below it with
+   progress instead of stacking under a run of badges. A few hundred
+   books is then a scroll rather than an expedition — while the roomy
+   list stays the default for shelves small enough to browse. Compact
+   carries `.is-list` too, so everything here is an override rather than
+   a second layout.
+   ------------------------------------------------------------------ */
+.book-list.is-compact {
+  gap: 0;
+}
+
+.book-list.is-compact .book-row {
+  grid-template-columns: 26px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  padding: 7px 8px 7px 4px;
+}
+
+.book-list.is-compact .book-row:hover,
+.book-list.is-compact .book-row.active {
+  padding-left: 10px;
+}
+
+.book-list.is-compact .cover-mark {
+  width: 26px;
+}
+
+.book-list.is-compact .book-row .index {
+  padding-top: 0;
+  font-size: 0.62rem;
+}
+
+/* Title takes the full width; byline, the read-along glyph and progress share
+   the line below it. The glyph's column collapses to nothing on the rows that
+   have no ebook, so progress stays hard against the right edge either way. */
+.book-list.is-compact .book-text {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 2px 8px;
+  align-items: center;
+  padding-right: calc(38px + var(--offline-warning-space, 0px));
+}
+
+.book-list.is-compact .book-availability.server-and-device + .book-text {
+  padding-right: calc(54px + var(--offline-warning-space, 0px));
+}
+
+.book-list.is-compact .book-text strong {
+  grid-column: 1 / -1;
+  font-size: 0.92rem;
+  -webkit-line-clamp: 1;
+}
+
+.book-list.is-compact .book-text > span:not([class]) {
+  font-size: 0.62rem;
+}
+
+.book-list.is-compact .book-text .book-progress {
+  width: auto;
+  max-width: 100%;
+  height: 15px;
+  padding: 0 7px;
+  justify-self: end;
+}
+
+/* Compact trades the wording for the icon alone — the full sentence stays on
+   the title and aria-label, so the row loses width, not meaning. */
+.book-list.is-compact .book-readalong-tag.is-glyph {
+  gap: 0;
+  justify-self: end;
+}
+
+.book-list.is-compact .book-progress em {
+  font-size: 0.55rem;
+  letter-spacing: 0.1em;
+}
+
+.book-list.is-compact .book-availability {
+  top: 50%;
+  height: 20px;
+  min-width: 22px;
+  padding: 0 5px;
+  transform: translateY(-50%);
+}
+
+.book-list.is-compact .book-sort-group {
+  margin: 12px 0 3px;
+}
+
+.book-list.is-compact .book-sort-group-toggle {
+  padding-bottom: 5px;
+}
+
+.book-list.is-compact .book-sort-group-toggle > strong {
+  font-size: 0.88rem;
+}
+
+.book-row .index {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  color: var(--spine-gold);
+  padding-top: 6px;
+  opacity: 0.7;
+}
+
+.book-row.active .index {
+  color: var(--spine-gold);
+  opacity: 1;
+}
+
+.cover-mark {
+  width: 32px;
+  aspect-ratio: 2 / 3;
+  object-fit: contain;
+  border-radius: 1px 3px 3px 1px;
+  background: var(--oxblood);
+  color: var(--spine-gold);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: inset 3px 0 0 rgba(0, 0, 0, 0.25);
+}
+
+/* As with the hero cover, artwork sets its own ratio; the 2:3 spine shape
+   above is for the fallback glyph. */
+.cover-art-frame.cover-mark {
+  aspect-ratio: var(--cover-art-ratio, 1);
+  height: auto;
+}
+
+.book-text {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.book-text strong {
+  font-family: "Fraunces", serif;
+  font-weight: 400;
+  font-size: 1.05rem;
+  line-height: 1.2;
+  color: var(--on-spine);
+  letter-spacing: -0.01em;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.book-row.active .book-text strong {
+  font-style: italic;
+  color: var(--spine-gold);
+}
+
+.book-text span {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+  letter-spacing: 0.04em;
+  color: rgba(var(--on-spine-rgb), 0.62);
+  text-transform: uppercase;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.book-text .book-sort-context {
+  color: var(--spine-gold);
+  font-size: 0.6rem;
+  letter-spacing: 0.08em;
+}
+
+.book-text .book-progress {
+  width: min(180px, 100%);
+  height: 18px;
+  position: relative;
+  overflow: hidden;
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.16);
+  border-radius: 999px;
+  background: rgba(16, 25, 27, 0.64);
+  display: inline-flex;
+  align-items: center;
+  padding: 0 8px;
+  text-overflow: clip;
+}
+
+.book-progress em {
+  position: relative;
+  z-index: 1;
+  font-style: normal;
+  font-size: 0.62rem;
+  line-height: 1;
+  color: rgba(var(--on-spine-rgb), 0.68);
+}
+
+.book-progress i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  min-width: 2px;
+  background: rgba(var(--cv-success-rgb, 122, 159, 132), 0.38);
+}
+
+.book-progress em {
+  font-family: "JetBrains Mono", monospace;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.book-progress.notStarted {
+  border-color: rgba(var(--spine-gold-rgb), 0.14);
+  background: rgba(16, 25, 27, 0.42);
+}
+
+.book-progress.notStarted em {
+  color: rgba(var(--on-spine-rgb), 0.62);
+}
+
+.book-progress.inProgress {
+  border-color: rgba(var(--spine-gold-rgb), 0.32);
+  background: rgba(16, 25, 27, 0.78);
+}
+
+/* The label runs across the fill, so it is brighter than the gold under it. */
+.book-progress.inProgress em {
+  color: rgb(var(--on-spine-bright-rgb));
+}
+
+.book-progress.inProgress i {
+  background: linear-gradient(
+    90deg,
+    rgba(var(--spine-gold-rgb), 0.55),
+    rgba(184, 137, 58, 0.42)
+  );
+}
+
+.book-progress.finished {
+  border-color: rgba(var(--cv-success-rgb, 122, 159, 132), 0.5);
+  background: rgba(var(--cv-success-rgb, 122, 159, 132), 0.22);
+}
+
+.book-progress.finished em {
+  color: var(--cv-success-light, #d4e6d4);
+}
+
+.book-progress.finished em::before {
+  content: "✓ ";
+  color: var(--cv-success-light, rgba(var(--cv-success-rgb, 122, 159, 132), 0.85));
+}
+
+.book-runtime-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.62rem !important;
+  letter-spacing: 0.14em;
+  color: rgba(var(--on-spine-rgb), 0.55) !important;
+  text-transform: uppercase;
+}
+
+.book-runtime-tag svg {
+  opacity: 0.7;
+}
+
+.book-shared-readers {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.6rem !important;
+  letter-spacing: 0.1em;
+  color: rgba(var(--on-spine-rgb), 0.62) !important;
+  /* The surrounding row uppercases its metadata labels. These are people's
+     names, so keep the casing they chose instead of shouting it. `.book-text
+     span` is more specific, hence the override. */
+  text-transform: none !important;
+}
+
+.book-shared-readers svg {
+  flex: none;
+  opacity: 0.65;
+}
+
+/* Someone finishing a book is the stronger signal, so it earns the accent the
+   plain "still reading" list does not. */
+.book-shared-readers.has-finishers {
+  color: var(--cv-success-light, rgba(var(--cv-success-rgb, 122, 159, 132), 0.85)) !important;
+}
+
+.book-shared-readers.has-finishers svg {
+  opacity: 0.85;
+}
+

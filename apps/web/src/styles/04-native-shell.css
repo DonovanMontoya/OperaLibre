@@ -1,0 +1,964 @@
+/* ============================================================
+   Native mobile shell
+   Everything below is scoped to html.native-app, which is only
+   set inside the Capacitor build. The web app is untouched.
+   The idea: the app is the bound book you hold — the library is
+   the dark spine, the reading screen is the paper, and a spine
+   tab bar replaces the web's hamburger drawer.
+   ============================================================ */
+html.native-app {
+  --tabs-h: calc(54px + env(safe-area-inset-bottom));
+  /* iPad's floating tab bar hangs below the clock; the iOS shell reports its
+     height as --native-tabs-top so screens pad past both. */
+  --status-h: calc(env(safe-area-inset-top) + var(--native-tabs-top, 0px));
+  /* Fallback matching the slim transport ribbon (40px cover + 16px padding +
+     border). JavaScript overwrites it with the measured height, but the
+     measurement is 0 while the ribbon is display:none (e.g. Reading tab). */
+  --mini-player-height: 60px;
+  /* JavaScript replaces this with visualViewport.height and keeps it current
+     through WKWebView's multi-phase rotation. 100vh remains a safe fallback
+     for the earliest supported iOS 15 releases, before dvh was available. */
+  --native-viewport-height: 100vh;
+  --native-viewport-top: 0px;
+  /* Unlike the visual viewport, this does not collapse behind the software
+     keyboard. It is reserved for full-height, internally scrolling sheets. */
+  --native-layout-height: 100vh;
+}
+
+/* Touch hygiene: no web text-selection, no long-press callout, no
+   whole-page rubber-band. Inputs and reading content stay selectable. */
+html.native-app,
+html.native-app body {
+  overscroll-behavior: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+html.native-app input,
+html.native-app textarea,
+html.native-app select,
+html.native-app [contenteditable="true"],
+html.native-app .book-description,
+html.native-app .readalong-panel {
+  -webkit-user-select: auto;
+  user-select: auto;
+}
+
+/* The web landing-page load stagger reads like a website; a native
+   screen just appears. Tab switches carry the motion instead. */
+html.native-app .player-pane > * {
+  animation: none;
+}
+
+/* --- Shell becomes a stack of full-screen tab panels --- */
+html.native-app .native-shell {
+  display: block;
+  min-height: var(--native-viewport-height);
+}
+
+html.native-app .native-shell > .library-pane,
+html.native-app .native-shell > .player-pane {
+  position: fixed;
+  inset: 0;
+  width: auto;
+  max-width: none;
+  transform: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  z-index: 1;
+  box-shadow: none;
+  transition: opacity 0.26s ease, transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1),
+    visibility 0.26s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.native-app .native-shell > .library-pane,
+  html.native-app .native-shell > .player-pane {
+    transition: none;
+  }
+}
+
+/* Inactive panels are hidden and can't steal scroll or focus. */
+html.native-app .native-shell > .library-pane,
+html.native-app .native-shell > .player-pane {
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(8px);
+  pointer-events: none;
+}
+
+html.native-app .native-shell.tab-shelf > .library-pane,
+html.native-app .native-shell.tab-reading > .player-pane {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  pointer-events: auto;
+}
+
+/* A selected book is a child page of the Library tab, not a Reading page. */
+html.native-app .native-shell.tab-shelf.library-book-open > .library-pane {
+  opacity: 0;
+  visibility: hidden;
+  transform: translateX(-18px);
+  pointer-events: none;
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open > .player-pane {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  pointer-events: auto;
+}
+
+/* The shelf's mini-player consumes the lower part of the viewport. Keep the
+   book hero compact on its child page so the title and primary actions remain
+   visible above it. */
+html.native-app .native-shell.tab-shelf.library-book-open .book-heading {
+  grid-template-columns: min(31vw, 124px) minmax(0, 1fr);
+  align-items: center;
+  justify-items: stretch;
+  gap: 16px;
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .book-heading .book-cover-column {
+  width: 100%;
+  justify-self: start;
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .book-heading .meta {
+  align-items: flex-start;
+  text-align: left;
+  gap: 4px;
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .book-heading h2 {
+  max-width: none;
+  margin: 2px 0;
+  font-size: clamp(1.45rem, 6vw, 2rem);
+  line-height: 1.02;
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .book-heading .heading-actions {
+  justify-content: flex-start;
+  width: 100%;
+  margin-top: 7px;
+  gap: 6px;
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .heading-actions .download-btn {
+  flex: 1 1 auto;
+  padding-inline: 9px;
+  font-size: 0.56rem;
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .book-heading .book-runtime {
+  margin-top: 4px;
+}
+
+/* Give each screen room for the notch on top and the spine bar below. */
+html.native-app .native-shell > .library-pane {
+  padding: calc(var(--status-h) + 22px)
+    max(20px, env(safe-area-inset-right)) calc(var(--tabs-h) + 40px)
+    max(20px, env(safe-area-inset-left));
+}
+
+html.native-app .native-shell > .player-pane {
+  padding: calc(var(--status-h) + 18px)
+    max(20px, env(safe-area-inset-right)) calc(var(--tabs-h) + 40px)
+    max(20px, env(safe-area-inset-left));
+}
+
+/* All UI binds to the device screen — nothing ever pans sideways.
+   Applied at every width because the native shell also runs on iPad,
+   where the phone media queries don't kick in. */
+html.native-app,
+html.native-app body {
+  width: 100%;
+  overflow-x: hidden;
+}
+
+html.native-app .native-shell > .library-pane,
+html.native-app .native-shell > .player-pane,
+html.native-app .profile-shell,
+html.native-app .modal-card {
+  overflow-x: hidden;
+  max-width: 100vw;
+}
+
+html.native-app .chapter-segments {
+  gap: 2px;
+  min-width: 0;
+}
+
+html.native-app .chapter-segment {
+  min-width: 0;
+  flex-basis: 0;
+}
+
+/* Web navigation chrome has no place in the native shell. */
+html.native-app .library-open-btn,
+html.native-app .library-close,
+html.native-app .library-scrim {
+  display: none;
+}
+
+html.native-app .native-shell > .library-pane::before {
+  display: none;
+}
+
+/* --- The color each screen hands to UIKit ---
+   The page covers the screen, so this is what shows only where the page
+   cannot reach: behind the window during a rotation, above an iPad's
+   top-hung bar, and under the launch screen before the shell has loaded.
+   UIKit also reads it to decide whether the clock is set in ink or paper. */
+html.native-app .native-shell {
+  --native-chrome: var(--paper);
+  --native-bar: var(--paper-bar);
+}
+
+html.native-app.platform-ios.dark-mode .native-shell {
+  --native-chrome: var(--dark-bg);
+  --native-bar: var(--dark-bg);
+}
+
+html.native-app:not(.dark-mode) .native-shell.tab-ledger {
+  --native-chrome: #f5f2eb;
+  --native-bar: #f5f2eb;
+}
+
+/* The shelf and the games parlour are dark in either appearance. */
+html.native-app .native-shell.tab-shelf,
+html.native-app.platform-ios.dark-mode .native-shell.tab-shelf {
+  --native-chrome: var(--shelf-low);
+  --native-bar: var(--shelf-low);
+}
+
+html.native-app .native-shell.tab-games,
+html.native-app.platform-ios.dark-mode .native-shell.tab-games {
+  --native-chrome: var(--games-low);
+  --native-bar: var(--games-low);
+}
+
+/* The page itself now runs cleanly behind the native status indicators. A
+   backdrop veil reads as a wide blurred stripe on folding screens. */
+html.native-app .ios-status-veil { display: none; }
+
+/* A phone's clock sits over the Dynamic Island strip, where text scrolling
+   up behind it collides with the time. Blur only: any tint is a shade off
+   the page underneath and reads as a bar. Foldables and iPad keep the clean
+   edge above. */
+html.native-app:not([data-fold-posture]) .native-shell:not(.device-ipad) .ios-status-veil {
+  display: block;
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: env(safe-area-inset-top);
+  z-index: 90;
+  pointer-events: none;
+  -webkit-backdrop-filter: blur(16px) saturate(1.04);
+  backdrop-filter: blur(16px) saturate(1.04);
+  -webkit-mask-image: linear-gradient(180deg, #000 70%, transparent);
+  mask-image: linear-gradient(180deg, #000 70%, transparent);
+}
+
+/* --- The spine tab bar --- */
+html.native-app .spine-tabs {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: var(--tabs-h);
+  padding-bottom: env(safe-area-inset-bottom);
+  display: flex;
+  align-items: stretch;
+  z-index: 80;
+  background: linear-gradient(180deg, var(--spine-top) 0%, #0e0a07 100%), var(--spine);
+  border-top: 1px solid rgba(var(--spine-gold-rgb), 0.22);
+  box-shadow: 0 -14px 34px -20px rgba(0, 0, 0, 0.85);
+}
+
+/* The same gold hairline the mini-player and library spine wear. */
+html.native-app .spine-tabs::before {
+  content: "";
+  position: absolute;
+  inset: -1px 0 auto 0;
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(184, 137, 58, 0.4) 18%,
+    var(--gold-soft) 50%,
+    rgba(184, 137, 58, 0.4) 82%,
+    transparent 100%
+  );
+  pointer-events: none;
+}
+
+html.native-app .spine-tab {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding-top: 6px;
+  color: rgba(var(--on-spine-rgb), 0.8);
+  transition: color 0.2s ease, transform 0.08s ease;
+}
+
+html.native-app .spine-tab span {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.56rem;
+  font-weight: 500;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+}
+
+html.native-app .spine-tab.active {
+  color: var(--spine-gold);
+}
+
+html.native-app .spine-tab:active {
+  transform: scale(0.93);
+}
+
+/* Active tab is marked with a slipped-in gold ribbon. */
+html.native-app .spine-tab.active::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  width: 30px;
+  height: 2px;
+  border-radius: 0 0 2px 2px;
+  background: var(--gold-soft);
+  box-shadow: 0 0 10px -1px rgba(var(--spine-gold-rgb), 0.7);
+}
+
+/* --- Mini-player as a bookmark ribbon docked above the spine --- */
+html.native-app .mini-player {
+  display: none;
+  left: 0;
+  right: 0;
+  bottom: var(--tabs-h);
+  z-index: 45;
+  border-radius: 0;
+  border-left: 0;
+  border-right: 0;
+  border-bottom: 0;
+  padding-left: max(16px, env(safe-area-inset-left));
+  padding-right: max(16px, env(safe-area-inset-right));
+  box-shadow: 0 -10px 26px -18px rgba(0, 0, 0, 0.8);
+}
+
+/* Persist playback controls while browsing the shelf; the Reading
+   screen already has the full transport, so hide it there. */
+html.native-app .native-shell.tab-shelf .mini-player,
+html.native-app .native-shell.tab-games .mini-player {
+  display: grid;
+}
+
+/* --- Games: quiet, tactile diversions that remain entirely on-device. --- */
+html.native-app .games-shell {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  overscroll-behavior: none;
+  padding: calc(var(--status-h) + 14px) max(16px, env(safe-area-inset-right)) calc(var(--tabs-h) + 10px) max(16px, env(safe-area-inset-left));
+  color: var(--on-spine);
+  background:
+    radial-gradient(circle at 85% 8%, rgba(184, 137, 58, 0.16), transparent 28%),
+    linear-gradient(155deg, var(--games-top), var(--games-low) 68%);
+  z-index: 2;
+}
+
+/* The parlour surface runs all the way down behind the floating mini-player;
+   only the content clears it, so no light strip shows through beneath. */
+html.native-app .native-shell.has-mini-player .games-shell {
+  padding-bottom: calc(var(--tabs-h) + var(--mini-player-height) + 20px);
+}
+
+html.native-app .games-head { flex: none; }
+html.native-app .games-head h1 { margin: 3px 0 1px; font-size: clamp(1.9rem, 8vw, 2.65rem); }
+html.native-app .games-head p { margin: 0; color: rgba(var(--on-spine-rgb), 0.55); }
+
+/* A row of tabs on a shared rule. Auto columns give each name its full width
+   when there is room and shrink no further than its longest word, so larger
+   system text wraps a name onto two centred lines instead of spilling out. */
+html.native-app .games-switcher {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  gap: 6px;
+  margin: 14px 0 10px;
+  border-bottom: 1px solid rgba(var(--spine-gold-rgb), 0.16);
+}
+
+html.native-app .games-switcher button {
+  position: relative;
+  display: flex; align-items: center; justify-content: center;
+  min-height: 44px; padding: 6px 4px 9px;
+  color: rgba(var(--on-spine-rgb), 0.6);
+  font-size: 0.82rem; font-weight: 600; line-height: 1.15;
+  text-align: center; text-wrap: balance;
+}
+html.native-app .games-switcher button.active { color: var(--spine-gold); }
+html.native-app .games-switcher button.active::after {
+  content: "";
+  position: absolute;
+  inset: auto 12% -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: currentColor;
+}
+html.native-app .games-switcher button:focus-visible { outline: 2px solid var(--spine-gold); outline-offset: -2px; border-radius: 6px; }
+
+html.native-app .game-card {
+  flex: 0 1 auto;
+  min-height: 0;
+  padding: 14px;
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.16);
+  border-radius: 20px;
+  background: rgba(255, 252, 244, 0.055);
+  box-shadow: 0 24px 50px -36px #000;
+}
+html.native-app .match-game { flex: 1 1 auto; display: grid; grid-template-rows: auto auto auto minmax(0, 1fr) auto; }
+html.native-app .game-title-row { display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; gap: 9px; }
+html.native-app .game-title-row h2 { margin: 1px 0 0; font-size: 1.22rem; }
+/* .section-label's ink color is meant for paper surfaces; on the dark card it
+   falls below readable contrast. */
+html.native-app .game-card .section-label { color: rgba(var(--spine-gold-rgb), 0.78); }
+html.native-app .game-mark { display: grid; place-items: center; width: 39px; height: 39px; border-radius: 12px; color: var(--spine-gold); background: rgba(184, 137, 58, 0.12); }
+html.native-app .game-stat, html.native-app .game-reset { color: rgba(var(--on-spine-rgb), 0.72); font: 600 0.72rem "JetBrains Mono", monospace; }
+html.native-app .game-reset { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; background: rgba(255,255,255,.06); }
+
+/* On short screens the parlour dressing gives its space to the board: it
+   sizes itself from its frame row's measured height, so every pixel of
+   chrome shed here comes back as board. (--match-board-min, below, floors
+   only the iOS 15 fallback.) */
+@media (max-height: 700px) {
+  html.native-app .games-head h1 { margin: 0; font-size: 1.4rem; }
+  html.native-app .games-head p { display: none; }
+  html.native-app .games-switcher { margin: 8px 0; }
+  html.native-app .game-card { padding: 10px; }
+}
+
+/* Tall phones still have a short play area after the safe areas, tabs and
+   mini-player are reserved. Keep the portrait heading on one line instead
+   of waiting for the raw viewport to fall below the short-screen cutoff.
+   Give that space to the measured board frames; a board minimum would bring
+   back the overlap with the message. */
+@media (orientation: portrait) and (max-width: 599px) {
+  html.native-app .games-shell { padding-top: calc(var(--status-h) + 8px); }
+  html.native-app .games-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  html.native-app .games-head h1 { margin: 0; font-size: 1.4rem; }
+  html.native-app .games-head p { display: none; }
+  html.native-app .games-switcher { margin: 8px 0; }
+  html.native-app .game-card { padding: 10px; }
+}
+
+html.native-app .game-message { min-height: 1.2em; margin: 10px 0 2px; text-align: center; color: rgba(var(--on-spine-rgb),.78); font-size: .8rem; }
+
+html.native-app .match-record { display: flex; align-items: baseline; justify-content: space-between; margin: 10px 2px 0; color: rgba(var(--on-spine-rgb),.62); font-size: .62rem; letter-spacing: .1em; text-transform: uppercase; }
+html.native-app .match-record strong { color: rgba(var(--spine-gold-rgb), 0.78); font: 700 .85rem "JetBrains Mono", monospace; letter-spacing: 0; }
+html.native-app .match-score { display: flex; align-items: baseline; justify-content: space-between; margin: 2px 2px 7px; color: rgba(var(--on-spine-rgb),.62); font-size: .68rem; letter-spacing: .1em; text-transform: uppercase; }
+html.native-app .match-score strong { color: var(--spine-gold); font: 700 1.1rem "JetBrains Mono", monospace; letter-spacing: 0; transform-origin: right center; }
+html.native-app .match-score strong.score-bump { animation: match-score-bump .34s cubic-bezier(.2,.85,.35,1.3); }
+/* The frame is the card's flexible row; sizing the board from its measured
+   height (100cqh) keeps the square inside the card on any screen, and
+   min(100%) still wins on very narrow screens. The board never exceeds the
+   frame: a floor that outgrew the row would overflow it and paint under the
+   status line below. Small pieces stay playable: swipe-to-swap needs no tap
+   precision. --match-board-min is only the iOS 15 fallback's floor, where
+   the height is approximated rather than measured. */
+html.native-app {
+  --match-piece-min: 36px;
+  /* 7 pieces + 6 gaps + the board's own padding. */
+  --match-board-min: calc(7 * var(--match-piece-min) + 6 * 3px + 12px);
+}
+@media (max-height: 700px) { html.native-app { --match-piece-min: 32px; } }
+@media (max-height: 600px) { html.native-app { --match-piece-min: 27px; } }
+/* Landscape and fold layouts place these children directly in their grids. */
+html.native-app .match-play-area { display: contents; }
+
+/* In portrait, the hint travels with the square board. The frame can shrink
+   on short screens, while spare height is shared above and below the pair. */
+@media (orientation: portrait) and (max-width: 599px) {
+  html.native-app:not([data-fold-active]) .match-game {
+    grid-template-rows: auto auto auto minmax(0, 1fr);
+  }
+  html.native-app:not([data-fold-active]) .match-play-area {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    min-height: 0;
+  }
+  html.native-app:not([data-fold-active]) .match-play-area .match-board-frame {
+    flex: 0 1 auto;
+    width: 100%;
+    aspect-ratio: 1;
+    min-height: 0;
+  }
+  html.native-app:not([data-fold-active]) .match-play-area .game-message {
+    flex: none;
+  }
+}
+/* The small floor guards the degenerate case: in a frame-starved layout
+   (e.g. a squat multitasking window that misses both landscape gates) chrome
+   can eat the whole column, and 100cqh would size the board to nothing. At
+   worst the frame overflows its row by this much — bounded, unlike the old
+   full-size board floor — and the board stays visible and swipeable. */
+html.native-app .match-board-frame { min-height: 140px; container-type: size; display: grid; place-items: start center; }
+/* iOS 15 WebKit lacks container units, so the board first approximates its
+   frame's height from the shell chrome. That approximation runs small on
+   purpose, so the floor keeps the board from collapsing when the guessed
+   chrome overshoots. */
+html.native-app .match-board { position: relative; display: grid; grid-template-columns: repeat(7, 1fr); grid-auto-rows: minmax(0, 1fr); width: min(100%, max(var(--match-board-min), calc(var(--native-viewport-height) - var(--status-h) - var(--tabs-h) - 440px))); aspect-ratio: 1; gap: 3px; padding: 6px; border-radius: 15px; background: rgba(0,0,0,.22); transition: box-shadow .2s ease, background .2s ease; }
+html.native-app .native-shell.has-mini-player .match-board { width: min(100%, max(var(--match-board-min), calc(var(--native-viewport-height) - var(--status-h) - var(--tabs-h) - var(--mini-player-height) - 440px))); }
+@supports (width: 1cqh) {
+  html.native-app .match-board,
+  html.native-app .native-shell.has-mini-player .match-board { width: min(100%, 100cqh); }
+}
+html.native-app .match-board.busy { background: rgba(0,0,0,.28); box-shadow: inset 0 0 22px rgba(184,137,58,.07); }
+/* touch-action: none — a drag on a piece is a swap gesture, never a scroll;
+   without it the browser takes over the pointer stream mid-swipe. */
+/* lint-colors: allow fixed-text: each kind of piece paints its own colour under the symbol */
+html.native-app .match-piece { position: relative; display: grid; place-items: center; min-width: 0; min-height: 0; aspect-ratio: 1; border-radius: 9px; color: white; font: 700 16px/1 "Helvetica Neue", Arial, sans-serif; text-shadow: 0 1px 3px rgba(0,0,0,.35); transition: transform .16s ease, box-shadow .16s ease, filter .16s ease, opacity .16s ease; will-change: transform; touch-action: none; }
+/* Entrance plays only during the board's brief arriving phase; if it lived on
+   the base rule, removing any modifier class would replay it on settled
+   pieces. :where keeps specificity level with the base rule so the modifier
+   animations below still win. */
+html.native-app .match-board:where(.arriving) .match-piece { animation: match-piece-arrive .3s both; animation-delay: var(--match-delay, 0ms); }
+html.native-app .match-piece:active { transform: scale(.9); }
+/* Grows rather than shrinks: the selected piece is the likeliest next touch
+   target, so its visual (and perceived) size shouldn't drop on selection. */
+html.native-app .match-piece.selected { z-index: 2; transform: scale(1.06) rotate(-3deg); box-shadow: 0 0 0 3px var(--paper), 0 0 18px rgba(var(--on-spine-rgb),.28); animation: match-selected-pulse .9s ease-in-out infinite; }
+html.native-app .match-piece.neighbor { box-shadow: inset 0 0 0 2px rgba(var(--on-spine-rgb),.42); filter: brightness(1.12); }
+html.native-app .match-piece.swapping { z-index: 4; animation: match-piece-swap .19s cubic-bezier(.45,0,.2,1) both; }
+html.native-app .match-piece.clearing { z-index: 3; pointer-events: none; animation: match-piece-clear .26s ease-in both; }
+html.native-app .match-piece.clearing::after { content: ""; position: absolute; inset: 0; border-radius: inherit; border: 2px solid rgba(255, 243, 196, 0.85); animation: match-clear-ring .26s ease-out both; }
+/* lint-colors: allow fixed-text: score bursts float over the coloured pieces and carry their own shadow */
+html.native-app .match-popup { position: absolute; z-index: 6; transform: translate(-50%, -50%); pointer-events: none; color: #ffe9b0; font: 800 1.02rem "JetBrains Mono", monospace; letter-spacing: -0.02em; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9), 0 3px 10px rgba(0, 0, 0, 0.6); animation: match-popup-rise .85s cubic-bezier(.2, .7, .3, 1) both; }
+/* lint-colors: allow fixed-text: as above */
+html.native-app .match-popup.cascade { color: #fff3c4; font-size: 1.22rem; }
+html.native-app .match-piece.falling { animation: match-piece-fall .31s cubic-bezier(.15,.75,.25,1) both; }
+html.native-app .match-piece.invalid { animation: match-piece-invalid .22s ease-in-out; filter: saturate(.55) brightness(.85); }
+html.native-app .match-piece.kind-0 { background: #a94a3d; } html.native-app .match-piece.kind-1 { background: #447f8e; }
+html.native-app .match-piece.kind-2 { background: #9b7732; } html.native-app .match-piece.kind-3 { background: #6c5b91; }
+html.native-app .match-piece.kind-4 { background: #54815e; } html.native-app .match-piece.kind-5 { background: #a24d6a; }
+html.native-app .match-message { display: inline-block; animation: match-message-in .25s ease-out both; }
+
+@keyframes match-piece-arrive {
+  from { opacity: 0; transform: translateY(-8px) scale(.78); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes match-selected-pulse {
+  0%, 100% { transform: scale(1.06) rotate(-3deg); }
+  50% { transform: scale(1.12) rotate(2deg); }
+}
+@keyframes match-piece-swap {
+  from { transform: none; }
+  45% { transform: translate(var(--match-mid-x), var(--match-mid-y)) scale(1.14); filter: brightness(1.3); box-shadow: 0 6px 16px -6px rgba(0, 0, 0, 0.7); }
+  to { transform: translate(var(--match-x), var(--match-y)); filter: brightness(1); }
+}
+@keyframes match-clear-ring {
+  from { opacity: .9; transform: scale(.7); }
+  to { opacity: 0; transform: scale(1.5); }
+}
+@keyframes match-popup-rise {
+  0% { opacity: 0; transform: translate(-50%, -30%) scale(.55); }
+  18% { opacity: 1; transform: translate(-50%, -65%) scale(1.12); }
+  30% { transform: translate(-50%, -75%) scale(1); }
+  72% { opacity: 1; }
+  100% { opacity: 0; transform: translate(-50%, -190%) scale(.96); }
+}
+@keyframes match-piece-clear {
+  0% { opacity: 1; transform: scale(1); filter: brightness(1); }
+  45% { opacity: 1; transform: scale(1.22) rotate(7deg); filter: brightness(1.5); }
+  100% { opacity: 0; transform: scale(.15) rotate(-14deg); filter: brightness(1.8); }
+}
+@keyframes match-piece-fall {
+  from { opacity: .15; transform: translateY(-85%) scale(.88); }
+  70% { opacity: 1; transform: translateY(5%) scale(1.03); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes match-piece-invalid {
+  0%, 100% { transform: translateX(0); }
+  30% { transform: translateX(-4px) rotate(-4deg); }
+  65% { transform: translateX(4px) rotate(4deg); }
+}
+@keyframes match-score-bump {
+  0% { transform: scale(1); color: var(--spine-gold); }
+  /* lint-colors: allow fixed-text: a flash on the way between two token colours */
+  45% { transform: scale(1.38) rotate(-3deg); color: #fff3c4; }
+  100% { transform: scale(1); color: var(--spine-gold); }
+}
+@keyframes match-message-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.native-app .match-piece,
+  html.native-app .match-board:where(.arriving) .match-piece,
+  html.native-app .match-piece.selected,
+  html.native-app .match-piece.swapping,
+  html.native-app .match-piece.clearing,
+  html.native-app .match-piece.falling,
+  html.native-app .match-piece.invalid,
+  html.native-app .match-piece.clearing::after,
+  html.native-app .match-popup,
+  html.native-app .match-score strong.score-bump,
+  html.native-app .match-message { animation: none; transition-duration: 0s; }
+}
+/* Shelf Sort and Cover Grid wear Chapter Match's layout classes (match-game,
+   match-record, match-score, match-board-frame, match-board), so every
+   posture above and below places their boards exactly as it places the
+   match board. Only what sits inside the square board is their own. */
+html.native-app .game-reset:disabled { opacity: .35; }
+html.native-app .match-board.shelf-board {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+  gap: 6px;
+  padding: 12px 10px 10px;
+}
+/* Each row of stacks stands on one plank that runs the width of the board. */
+html.native-app .shelf-row {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(var(--shelf-columns), minmax(0, 1fr));
+  gap: 6px;
+  padding: 0 4px 9px;
+}
+html.native-app .shelf-row::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 9px;
+  border-radius: 2px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.18), transparent 35%, rgba(0, 0, 0, 0.28)),
+    rgb(var(--spine-gold-rgb));
+  box-shadow: 0 7px 10px -6px rgba(0, 0, 0, 0.55);
+  opacity: .7;
+}
+html.native-app .shelf-stack {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  padding: 10px 2px 0;
+  border-radius: 8px 8px 0 0;
+  /* A faint recess marks each place on the plank, so an empty one still reads as room. */
+  background: linear-gradient(180deg, transparent, rgba(var(--on-spine-rgb), 0.06));
+  touch-action: manipulation;
+  transition: background .16s ease;
+}
+html.native-app .shelf-books { display: flex; flex-direction: column-reverse; gap: 2px; height: 100%; }
+html.native-app .shelf-stack.selected { background: linear-gradient(180deg, rgba(var(--spine-gold-rgb), 0.04), rgba(var(--spine-gold-rgb), 0.2)); }
+html.native-app .shelf-stack:focus-visible { outline: 2px solid var(--gold-soft); outline-offset: 1px; }
+html.native-app .shelf-stack.rejected .shelf-books { animation: match-piece-invalid .3s ease-in-out; }
+html.native-app :is(.shelf-slot, .shelf-book) { flex: 1 1 0; min-height: 0; border-radius: 3px; }
+/* The space arriving books would take, on every stack that can take them. */
+html.native-app .shelf-slot.opening { margin-inline: 8%; outline: 1.5px dashed rgba(var(--spine-gold-rgb), 0.55); outline-offset: -1.5px; }
+html.native-app .shelf-stack.hint-to .shelf-slot.opening { outline-style: solid; outline-color: var(--gold-soft); background: rgba(var(--spine-gold-rgb), 0.14); }
+/* A book lying flat shows its spine: cloth with a rounded light along the
+   top, gilt bands near either end, and the volume number between them. */
+html.native-app .shelf-book {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: var(--book-w, 94%);
+  margin-inline: auto;
+  color: rgba(255, 244, 220, 0.94);
+  font: 700 clamp(.62rem, 3cqw, .92rem)/1 "Fraunces", Georgia, serif;
+  letter-spacing: .06em;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.04) 38%, rgba(0, 0, 0, 0.22)),
+    var(--book);
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.3);
+  transition: transform .18s cubic-bezier(.3, .7, .3, 1), box-shadow .18s ease;
+}
+html.native-app .shelf-book::before {
+  content: "";
+  position: absolute;
+  inset: 22% 11%;
+  border-inline: 1.5px solid rgba(240, 210, 140, 0.55);
+  pointer-events: none;
+}
+html.native-app .shelf-book.lifting { transform: translateY(-8px); box-shadow: 0 7px 10px -5px rgba(0, 0, 0, 0.55); }
+html.native-app .shelf-stack.hint-from .shelf-book.lifting { box-shadow: 0 0 0 2px var(--gold-soft), 0 7px 10px -5px rgba(0, 0, 0, 0.55); }
+html.native-app .shelf-book.landing { animation: shelf-book-land .26s cubic-bezier(.2, .8, .3, 1.15); }
+@keyframes shelf-book-land {
+  from { transform: translateY(-12px); opacity: .4; }
+  to { transform: none; opacity: 1; }
+}
+/* Each colour keeps its own width, like a series printed to one size. */
+html.native-app .shelf-book.color-0 { --book: #7d2f2a; --book-w: 96%; }
+html.native-app .shelf-book.color-1 { --book: #36593b; --book-w: 88%; }
+html.native-app .shelf-book.color-2 { --book: #2c4066; --book-w: 100%; }
+html.native-app .shelf-book.color-3 { --book: #8a6122; --book-w: 91%; }
+html.native-app .shelf-book.color-4 { --book: #64385d; --book-w: 97%; }
+html.native-app .shelf-book.color-5 { --book: #2b6b69; --book-w: 86%; }
+html.native-app .shelf-book.color-6 { --book: #5a6068; --book-w: 93%; }
+/* A finished stack gets a brass plate on the plank. */
+html.native-app .shelf-plate {
+  position: absolute;
+  left: 50%;
+  bottom: -10px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 11px;
+  border-radius: 2px;
+  color: #3a2810;
+  background: linear-gradient(180deg, #f0d79c, #c79a4a);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+  transform: translateX(-50%);
+  z-index: 1;
+}
+html.native-app .shelf-done {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 6px;
+  border-radius: inherit;
+  background: radial-gradient(circle, rgba(16, 10, 6, 0.78) 30%, rgba(16, 10, 6, 0.3) 75%);
+  animation: match-message-in .3s ease both;
+  z-index: 2;
+}
+/* lint-colors: allow fixed-text: .shelf-done paints a dark veil under these in every appearance */
+html.native-app .shelf-done strong { color: #f0dcae; font: 600 1.5rem "Fraunces", Georgia, serif; }
+/* lint-colors: allow fixed-text: as above */
+html.native-app .shelf-done span { color: rgba(240, 220, 174, 0.7); font-size: .8rem; }
+html.native-app .shelf-done button { min-height: 44px; margin-top: 8px; padding: 0 22px; border-radius: 999px; color: #24150d; background: var(--gold-soft); font-weight: 700; }
+/* More controls than Chapter Match's one: outranks every posture's grid title
+   row, and drops the controls to their own line in a narrow side column. */
+html.native-app .game-card:is(.shelf-game, .cover-game) .game-title-row { display: flex; flex-wrap: wrap; gap: 6px; }
+html.native-app .game-card:is(.shelf-game, .cover-game) .game-title-row > div { flex: 1 1 6em; min-width: 0; }
+html.native-app .game-controls { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+html.native-app :is(.shelf-game, .cover-game) .game-title-row .section-label { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+/* Cover Grid: a cover cut into --slide-size squares. Each piece is placed by
+   transform alone, so a slide is one cheap transition, and shows its own
+   slice of the cover by background position. */
+html.native-app .match-board.slide-board {
+  display: block;
+  padding: 6px;
+  outline: none;
+}
+html.native-app .slide-board:focus-visible { box-shadow: 0 0 0 2px var(--gold-soft); }
+html.native-app .slide-tile {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  width: calc((100% - 12px) / var(--slide-size));
+  height: calc((100% - 12px) / var(--slide-size));
+  padding: 1.5px;
+  border: 0;
+  background: none;
+  transform: translate(calc(var(--col) * 100%), calc(var(--row) * 100%));
+  transition: transform .16s cubic-bezier(.3, .7, .3, 1), padding .5s ease .15s;
+  touch-action: manipulation;
+}
+html.native-app .slide-face {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 5px;
+  background-image: var(--slide-image);
+  background-size: calc(var(--slide-size) * 100%) calc(var(--slide-size) * 100%);
+  background-position:
+    calc(var(--home-col) / (var(--slide-size) - 1) * 100%)
+    calc(var(--home-row) / (var(--slide-size) - 1) * 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), inset 0 -2px 0 rgba(0, 0, 0, 0.22), 0 1px 3px rgba(0, 0, 0, 0.35);
+  transition: border-radius .5s ease .15s, box-shadow .5s ease .15s;
+}
+html.native-app .slide-face.bumped { animation: match-piece-invalid .3s ease-in-out; }
+html.native-app .slide-number {
+  position: absolute;
+  top: 5%;
+  left: 6%;
+  min-width: 1.6em;
+  padding: .15em .3em;
+  border-radius: 999px;
+  color: #f0dcae;
+  background: rgba(16, 10, 6, 0.7);
+  font: 700 clamp(.56rem, 2.6cqw, .8rem)/1 "JetBrains Mono", monospace;
+  text-align: center;
+}
+html.native-app .slide-board.loading .slide-tile { opacity: .35; }
+/* Solved: the seams close, the corners square off, and the last piece, held
+   back as the gap the whole game, settles into place. */
+html.native-app .slide-board.solved .slide-tile { padding: 0; }
+html.native-app .slide-board.solved .slide-face { border-radius: 0; box-shadow: none; }
+html.native-app .slide-tile.final .slide-face { animation: slide-final .6s cubic-bezier(.2, .8, .3, 1) both; }
+@keyframes slide-final {
+  from { opacity: 0; transform: scale(.85); }
+  to { opacity: 1; transform: none; }
+}
+html.native-app .slide-peek {
+  position: absolute;
+  inset: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  overflow: hidden;
+  background: none;
+  z-index: 2;
+  animation: match-message-in .18s ease both;
+}
+html.native-app .slide-peek img { display: block; width: 100%; height: 100%; object-fit: cover; }
+/* Some layouts stack .match-score's label over its number; the tools stay a row. */
+html.native-app .games-shell .match-score.cover-tools { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 6px; }
+html.native-app .cover-tool-group { display: flex; gap: 2px; margin-right: auto; padding: 2px; border-radius: 999px; background: rgba(var(--on-spine-rgb), 0.06); }
+html.native-app .cover-tool-pair { display: flex; gap: 6px; }
+html.native-app .cover-tools button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  color: rgba(var(--on-spine-rgb), 0.66);
+  font-size: .68rem;
+  font-weight: 700;
+  letter-spacing: .04em;
+}
+html.native-app .cover-tools button.active,
+html.native-app .cover-tools .cover-action.on { color: #24150d; background: var(--gold-soft); }
+html.native-app .cover-tools .cover-action { width: 36px; padding: 0; background: rgba(var(--on-spine-rgb), 0.06); }
+html.native-app .cover-tools button:disabled { opacity: .35; }
+/* A choice that would throw progress away asks twice. */
+html.native-app :is(.game-reset, .cover-tools button).armed { color: #24150d; background: var(--gold-soft); box-shadow: 0 0 0 2px rgba(var(--spine-gold-rgb), 0.45); }
+
+@media (prefers-reduced-motion: reduce) {
+  html.native-app :is(.shelf-stack.rejected .shelf-books, .shelf-book.landing, .shelf-done, .slide-face, .slide-peek) { animation: none; }
+  html.native-app :is(.slide-tile, .slide-face) { transition: none; }
+  html.native-app :is(.shelf-book, .shelf-stack) { transition: none; }
+}
+
+html.native-app .games-privacy { flex: none; margin: 8px 4px 0; color: rgba(var(--on-spine-rgb),.62); text-align: center; font-size: .66rem; }
+
+/* Landscape iPads are held by their sides, so the play surface belongs under
+   a thumb: the board runs full height against the
+   right edge, and everything read rather than touched — the parlour heading,
+   game picker, title, tallies and hint — shares one column on the left. The
+   game card dissolves (display: contents) so its pieces join the shell's grid
+   directly. The height gate keeps short iPhone landscape layouts on their
+   compact phone treatment. */
+@media (orientation: landscape) and (min-width: 800px) and (min-height: 500px) {
+  html.native-app .games-shell {
+    /* The height the play column has, so the square board's column can be
+       exactly as wide as the board is tall. */
+    --games-play-h: calc(var(--native-viewport-height) - var(--status-h) - var(--tabs-h) - 26px);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) min(var(--games-play-h), 64vw);
+    grid-template-rows: auto auto auto auto auto minmax(0, 1fr) auto auto;
+    column-gap: clamp(24px, 3vw, 44px);
+    padding-top: calc(var(--status-h) + 10px);
+    padding-bottom: calc(var(--tabs-h) + 16px);
+  }
+
+  html.native-app .native-shell.has-mini-player .games-shell {
+    --games-play-h: calc(var(--native-viewport-height) - var(--status-h) - var(--tabs-h) - var(--mini-player-height) - 26px);
+    padding-bottom: calc(var(--tabs-h) + var(--mini-player-height) + 16px);
+  }
+
+  html.native-app .games-shell > .game-card { display: contents; }
+  html.native-app .games-head { grid-column: 1; grid-row: 1; }
+  html.native-app .games-head h1 { font-size: clamp(2.1rem, 4vw, 3.1rem); }
+
+  html.native-app .games-switcher {
+    grid-column: 1;
+    grid-row: 2;
+    align-self: start;
+    margin: 16px 0 0;
+  }
+
+  html.native-app .games-switcher button { min-height: 48px; }
+
+  html.native-app .game-card .game-title-row {
+    grid-column: 1;
+    grid-row: 3;
+    margin-top: 16px;
+    padding-top: 14px;
+    border-top: 1px solid rgba(var(--spine-gold-rgb), 0.14);
+  }
+
+  html.native-app .game-card .game-message {
+    grid-column: 1;
+    grid-row: 7;
+    margin: 12px 2px 0;
+    text-align: left;
+    line-height: 1.45;
+  }
+
+  html.native-app .games-privacy {
+    grid-column: 1;
+    grid-row: 8;
+    margin: 10px 2px 2px;
+    text-align: left;
+  }
+
+  /* Chapter Match: tallies under the title, the board flush right. */
+  html.native-app .match-record { grid-column: 1; grid-row: 4; margin: 18px 2px 0; }
+  html.native-app .match-score { grid-column: 1; grid-row: 5; flex-direction: column; align-items: flex-start; gap: 6px; margin: 14px 2px 0; }
+  html.native-app .match-score strong { font-size: 2.2rem; transform-origin: left center; }
+  html.native-app .match-board-frame { grid-column: 2; grid-row: 1 / -1; min-height: 0; place-items: center end; }
+  html.native-app .match-board { gap: 5px; padding: 8px; border-radius: 18px; }
+  html.native-app .match-piece { border-radius: 12px; font-size: 16px; }
+  html.native-app .match-board,
+  html.native-app .native-shell.has-mini-player .match-board { width: min(100%, var(--games-play-h)); }
+  @supports (width: 1cqh) {
+    html.native-app .match-board,
+    html.native-app .native-shell.has-mini-player .match-board { width: min(100%, 100cqh); }
+  }
+}
+
+/* --- Press feedback instead of sticky hover states --- */
+html.native-app .mini-cover-button:hover,
+html.native-app .mini-actions button:hover,
+html.native-app .library-open-btn:hover {
+  transform: none;
+  background: none;
+}
+
+html.native-app .mini-actions .mini-play:hover {
+  background: var(--gold-soft);
+}
+
+html.native-app .round-button:active,
+html.native-app .mini-actions button:active,
+html.native-app .book-row:active,
+html.native-app .track-row:active,
+html.native-app .chapter-segment:active,
+html.native-app .download-btn:active,
+html.native-app .icon-button:active {
+  transform: scale(0.96);
+}
+
+html.native-app .book-row,
+html.native-app .track-row,
+html.native-app .round-button {
+  transition: transform 0.09s ease, background 0.2s ease, color 0.2s ease;
+}
+
+/* --- Ledger tab sits above the spine bar, below the notch veil --- */
+html.native-app .profile-shell {
+  bottom: 0;
+  padding-top: calc(var(--status-h) + 20px);
+  padding-bottom: 40px;
+}
+

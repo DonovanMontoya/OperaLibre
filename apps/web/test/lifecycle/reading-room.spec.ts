@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
-import { readFileSync } from 'node:fs';
+import { readStylesheet } from '../readStyles';
 
-const stylesheet = readFileSync(new URL('../../src/styles.css', import.meta.url), 'utf8');
+const stylesheet = readStylesheet(new URL('../../src/styles.css', import.meta.url));
 
 for (const view of ['details', 'now']) {
   test(`the ${view} reader docks on desktop and releases the whole viewport on phones`, async ({ page }) => {

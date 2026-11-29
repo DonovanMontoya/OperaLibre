@@ -1,0 +1,4229 @@
+/* ============================================================
+   iOS-native pass
+   App-native navigation, sheets, controls, touch targets, and
+   interactions. Scoped to html.native-app so the web and macOS
+   layouts are untouched.
+   ============================================================ */
+
+@keyframes sheet-up {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: none;
+  }
+}
+
+@keyframes scrim-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* --- Tab bar: landscape safe areas, legible labels --- */
+html.native-app .spine-tabs {
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+
+html.native-app .spine-tab span {
+  font-size: 0.6rem;
+  letter-spacing: 0.16em;
+}
+
+/* Keep the final shelf row scrollable above the floating player. Its height is
+   measured because the transport gains a second row at narrower widths. */
+html.native-app .native-shell.tab-shelf > .library-pane {
+  padding-bottom: calc(var(--tabs-h) + var(--mini-player-height) + 24px);
+}
+
+/* --- Pull-to-refresh indicator (Shelf) --- */
+html.native-app .pull-indicator {
+  position: fixed;
+  top: calc(var(--status-h) + 14px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 60;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--spine-gold);
+  background: rgba(33, 23, 16, 0.94);
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.28);
+  box-shadow: 0 10px 22px -10px rgba(0, 0, 0, 0.7);
+  opacity: 0;
+  pointer-events: none;
+}
+
+html.native-app .pull-indicator.refreshing {
+  opacity: 1;
+}
+
+html.native-app .pull-indicator.refreshing svg {
+  animation: spin 0.9s linear infinite;
+}
+
+/* --- 44pt touch targets --- */
+html.native-app .icon-button {
+  width: 44px;
+  height: 44px;
+}
+
+html.native-app .view-toggle {
+  border-radius: 12px;
+  overflow: hidden;
+  border-color: rgba(var(--spine-gold-rgb), 0.16);
+}
+
+html.native-app .view-toggle button {
+  width: 42px;
+  min-height: 44px;
+}
+
+html.native-app .library-sort select {
+  min-height: 44px;
+  border-radius: 0;
+  border: 0;
+  background-color: transparent;
+}
+
+html.native-app .library-sort,
+html.native-app .library-sort-direction,
+html.native-app .shelf-facet-search {
+  border-radius: 12px;
+  border-color: rgba(var(--spine-gold-rgb), 0.16);
+  background-color: rgba(255, 255, 255, 0.05);
+}
+
+html.native-app .library-sort {
+  overflow: hidden;
+}
+
+/* --- Shelf filters, phone dressing --- */
+html.native-app .library-filter-toggle {
+  min-height: 44px;
+  padding: 0 15px;
+  border-radius: var(--m-radius-sm);
+  border-color: rgba(var(--spine-gold-rgb), 0.16);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+html.native-app .library-filter-toggle em {
+  border-radius: 999px;
+}
+
+html.native-app .library-filters {
+  border-radius: var(--m-radius-sm);
+  border-color: rgba(var(--spine-gold-rgb), 0.16);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+html.native-app .shelf-status-row {
+  padding: 3px;
+  gap: 3px;
+  border-radius: var(--m-radius-sm);
+  border-color: rgba(var(--spine-gold-rgb), 0.16);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+/* The gap already separates the cells here, so the dividing rules the web
+   segmented control draws would only double up on them. */
+html.native-app .shelf-status-row button {
+  min-height: 42px;
+  border: 0;
+  border-radius: 999px;
+}
+
+html.native-app .facet-chip {
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border-color: rgba(var(--spine-gold-rgb), 0.16);
+}
+
+html.native-app .active-filter-chip {
+  min-height: 34px;
+  padding: 5px 12px;
+  border-radius: 999px;
+}
+
+html.native-app .shelf-facet-more,
+html.native-app .library-clear-filters {
+  min-height: 32px;
+}
+
+@media (pointer: coarse) {
+  .shelf-status-row button,
+  html.native-app .shelf-status-row button,
+  .facet-chip,
+  html.native-app .facet-chip,
+  .active-filter-chip,
+  html.native-app .active-filter-chip,
+  .shelf-facet-more,
+  html.native-app .shelf-facet-more,
+  .library-clear-filters,
+  html.native-app .library-clear-filters {
+    min-height: 44px;
+  }
+}
+
+html.native-app .mini-actions button {
+  width: 44px;
+  height: 44px;
+}
+
+html.native-app .audible-row button,
+html.native-app .audible-download-status {
+  min-height: 44px;
+  border-radius: 12px;
+}
+
+html.native-app .download-btn {
+  min-height: 40px;
+  border-radius: 999px;
+}
+
+/* On the phone the boxed chips read as tag soup; set the metadata as a
+   single imprint line, the way a title page would. */
+html.native-app .metadata-strip {
+  gap: 0;
+  row-gap: 2px;
+}
+
+html.native-app .metadata-strip span {
+  display: inline-flex;
+  align-items: center;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  font-size: 0.62rem;
+  letter-spacing: 0.18em;
+}
+
+html.native-app .metadata-strip span + span::before {
+  content: "·";
+  margin: 0 10px;
+  color: var(--oxblood);
+}
+
+html.native-app .control-section select {
+  min-height: 48px;
+}
+
+/* --- iOS-style segmented source switch --- */
+html.native-app .source-toggle:not(.shelf-navigation) {
+  padding: 3px;
+  gap: 3px;
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.16);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+html.native-app .source-toggle:not(.shelf-navigation) button {
+  min-height: 48px;
+  border-right: 0;
+  border-radius: 999px;
+}
+
+/* --- Neutralize sticky hover states (iOS applies :hover on tap) --- */
+html.native-app .book-row:hover {
+  padding-left: 12px;
+}
+
+html.native-app .book-list.is-grid .book-row:hover {
+  padding-left: 0;
+}
+
+html.native-app .book-list.is-grid .book-row:hover .cover-mark {
+  transform: none;
+}
+
+html.native-app .track-row:not(.active):hover {
+  padding-left: 4px;
+  color: var(--ink);
+}
+
+html.native-app .track-row:not(.active):hover .num {
+  color: var(--ink-faded);
+}
+
+html.native-app .recent-row:hover {
+  padding-left: 0;
+}
+
+html.native-app .icon-button:hover {
+  transform: none;
+  color: var(--spine-gold);
+  border-color: rgba(var(--spine-gold-rgb), 0.3);
+}
+
+html.native-app .round-button.primary:hover {
+  transform: none;
+  background: linear-gradient(160deg, var(--oxblood) 0%, var(--oxblood-deep) 100%);
+}
+
+html.native-app .round-button.secondary:hover {
+  transform: none;
+  border-color: transparent;
+  color: var(--ink-soft);
+}
+
+html.native-app .download-btn:not(.active):hover {
+  background: transparent;
+  color: var(--ink);
+  border-color: rgba(var(--ink-rgb), 0.25);
+  transform: none;
+}
+
+html.native-app .heading-actions .download-btn:not(.active):hover {
+  background: var(--m-card-light);
+  border-color: rgba(var(--ink-rgb), 0.14);
+}
+
+/* The library detail page shares its lower edge with the persistent player.
+   Keep the player compact, and reserve matching scroll room so the final
+   chapter rows can always clear it. */
+html.native-app .native-shell.tab-shelf.library-book-open > .player-pane {
+  gap: 12px;
+  padding-top: calc(var(--status-h) + 12px);
+  padding-bottom: calc(var(--tabs-h) + 88px);
+}
+
+/* The pill's padding and border sit outside the page edge, so the round
+   back button lines up with the cover below it. */
+html.native-app .native-shell.tab-shelf.library-book-open .native-player-return {
+  min-height: 40px;
+  margin-bottom: 2px;
+  margin-left: -5px;
+  padding: 3px 12px 3px 4px;
+  font-size: 0.58rem;
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .native-player-return-icon {
+  width: 32px;
+  height: 32px;
+  flex-basis: 32px;
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .book-credits {
+  max-width: 100%;
+  font-size: 0.88rem;
+  line-height: 1.22;
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .book-credits > :is(.book-author, .book-narrator):not(.clamped) {
+  display: block;
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .book-credits span + span::before {
+  display: none;
+  content: "";
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .heading-actions .download-btn.device-status {
+  flex: 0 0 auto;
+  min-height: 30px;
+  margin-top: 2px;
+  padding: 4px 9px;
+  color: var(--ink-faded);
+  background: rgba(var(--ink-rgb), 0.045);
+  border-color: rgba(var(--ink-rgb), 0.09);
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .heading-actions .download-btn.device-status svg {
+  color: var(--oxblood);
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .book-runtime {
+  gap: 9px;
+  padding-block: 5px;
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .book-runtime-label {
+  font-size: 0.56rem;
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .book-runtime-value {
+  font-size: 1.45rem;
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .mini-player {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-rows: 1fr;
+  min-height: 58px;
+  gap: 7px;
+  padding: 6px 9px 9px;
+  border-radius: 15px;
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .mini-cover-button {
+  height: 42px;
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .mini-meta {
+  gap: 2px;
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .mini-meta::before {
+  font-size: 0.48rem;
+  letter-spacing: 0.2em;
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .mini-meta strong {
+  font-size: 0.84rem;
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .mini-meta > span {
+  font-size: 0.72rem;
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .mini-actions {
+  gap: 5px;
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .mini-actions button {
+  width: 36px;
+  height: 36px;
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .mini-actions .mini-play {
+  width: 40px;
+  height: 40px;
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .mini-progress {
+  position: absolute;
+  right: 9px;
+  bottom: 1px;
+  left: 9px;
+  display: block;
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .mini-progress input[type="range"] {
+  display: block;
+  height: 7px;
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .mini-progress input[type="range"]::-webkit-slider-thumb {
+  width: 7px;
+  height: 7px;
+  margin-top: -1.5px;
+  box-shadow: 0 0 0 2px var(--spine), 0 0 0 1px var(--gold-soft);
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .mini-progress input[type="range"]::-moz-range-thumb {
+  width: 7px;
+  height: 7px;
+  border-width: 2px;
+  box-shadow: none;
+}
+
+html.native-app .native-shell.tab-shelf.library-book-open .mini-progress > span {
+  display: none;
+}
+
+/* A labeled action belongs to the title-page hierarchy more naturally than
+   a second oversized transport control. */
+html.native-app .preview-primary {
+  min-width: min(100%, 260px);
+  min-height: 50px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 11px;
+  padding: 8px 20px 8px 9px;
+  border-radius: 999px;
+  color: var(--on-oxblood);
+  background: linear-gradient(160deg, var(--oxblood) 0%, var(--oxblood-deep) 100%);
+  box-shadow: 0 12px 24px -14px rgba(var(--oxblood-rgb), 0.72);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+html.native-app .preview-primary-icon {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+html.native-app .preview-primary:active {
+  transform: scale(0.98);
+}
+
+html.native-app .book-preview-actions {
+  gap: 10px;
+  padding: 18px 0 15px;
+}
+
+html.native-app .preview-return {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 6px 12px;
+  border: 1px solid rgba(var(--oxblood-rgb), 0.12);
+  border-radius: 999px;
+  background: rgba(var(--lift-soft-rgb), 0.42);
+  color: var(--oxblood);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.58rem;
+  font-style: normal;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+html.native-app .preview-return em {
+  font-family: "Fraunces", serif;
+  font-size: 0.82rem;
+  text-transform: none;
+}
+
+html.native-app .chapter-jump-top {
+  position: fixed;
+  right: max(18px, env(safe-area-inset-right));
+  bottom: calc(var(--tabs-h) + 82px);
+  z-index: 46;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 42px;
+  padding: 8px 14px 8px 11px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  color: var(--on-oxblood);
+  background: linear-gradient(155deg, var(--oxblood), var(--oxblood-deep));
+  box-shadow: 0 14px 28px -12px rgba(55, 22, 15, 0.76);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.58rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  animation: rise 0.2s ease both;
+}
+
+html.native-app .chapter-jump-top:active {
+  transform: scale(0.96);
+}
+
+html.native-app .chapter-segment:not(.active):hover {
+  background: rgba(var(--ink-rgb), 0.13);
+  border-color: rgba(var(--ink-rgb), 0.08);
+}
+
+html.native-app .audible-row button:not(:disabled):hover {
+  background: transparent;
+  color: var(--on-spine);
+}
+
+html.native-app .audible-download-status:hover {
+  color: var(--spine-gold);
+  background: rgba(var(--spine-gold-rgb), 0.055);
+}
+
+html.native-app .audible-download-status.queued:hover {
+  color: rgba(var(--on-spine-rgb), 0.62);
+  background: rgba(var(--on-spine-rgb), 0.035);
+}
+
+html.native-app .audible-row .local-marker:hover {
+  background: rgba(184, 137, 58, 0.18);
+  color: var(--ink-soft);
+}
+
+html.native-app .view-toggle button:not(.selected):hover {
+  color: rgba(var(--on-spine-rgb), 0.55);
+}
+
+html.native-app .source-toggle button:not(.selected):hover {
+  color: rgba(var(--on-spine-rgb), 0.58);
+}
+
+html.native-app .library-search:focus-within {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+/* --- Modals present as bottom sheets --- */
+html.native-app .modal-scrim {
+  align-items: end;
+  padding: 0;
+  z-index: 95;
+  background: rgba(10, 6, 4, 0.5);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+  animation: scrim-fade 0.24s ease both;
+}
+
+/* Confirmations launched from player details must cover that sheet (z 110). */
+html.native-app .unplayed-confirm-scrim {
+  z-index: 140;
+}
+
+html.native-app .modal-card {
+  width: 100%;
+  max-height: calc(var(--native-viewport-height) - var(--status-h) - 12px);
+  border-radius: 22px 22px 0 0;
+  border-left: 0;
+  border-right: 0;
+  border-bottom: 0;
+  padding: 12px 18px calc(env(safe-area-inset-bottom) + 20px);
+  animation: sheet-up 0.34s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+/* Keep the editor inside the visible screen as the keyboard opens. The header
+   and actions stay put while the fields have their own scroll area. */
+html.native-app .metadata-editor-scrim {
+  top: var(--native-viewport-top);
+  bottom: auto;
+  height: var(--native-viewport-height);
+  align-items: stretch;
+  padding-top: var(--status-h);
+  /* The closed Duo draws its clock in a column beside the content. */
+  padding-right: env(safe-area-inset-right);
+  padding-left: env(safe-area-inset-left);
+}
+
+html.native-app .metadata-editor-card {
+  height: 100%;
+  max-height: none;
+  min-height: 0;
+  overflow: hidden;
+  padding-bottom: max(12px, env(safe-area-inset-bottom));
+}
+
+html.native-app .metadata-editor-card::before {
+  display: none;
+}
+
+html.native-app.native-keyboard-open .metadata-editor-card {
+  padding-bottom: 8px;
+}
+
+html.native-app .metadata-editor-card .modal-head {
+  flex-shrink: 0;
+  margin: 0 -18px;
+  padding: 12px 18px;
+  background: rgba(var(--sheet-rgb), 0.98);
+  box-shadow: 0 8px 14px rgba(26, 20, 16, 0.05);
+}
+
+html.native-app .metadata-edit-fields {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+}
+
+html.native-app .metadata-edit-form {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  align-content: start;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scroll-padding-block: 12px 20px;
+  padding: 2px 0 12px;
+}
+
+html.native-app .metadata-editor-card :is(input, textarea) {
+  scroll-margin-block: 12px 20px;
+}
+
+html.native-app .metadata-editor-card .metadata-edit-actions {
+  flex-shrink: 0;
+  padding-top: 10px;
+  border-top: 1px solid rgba(var(--ink-rgb), 0.12);
+}
+
+/* Sheet grabber */
+html.native-app .modal-card::before {
+  content: "";
+  align-self: center;
+  flex-shrink: 0;
+  width: 40px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(var(--ink-rgb), 0.18);
+}
+
+html.native-app .metadata-edit-form input,
+html.native-app .metadata-edit-form textarea {
+  min-height: 48px;
+  border-radius: 12px;
+}
+
+html.native-app .metadata-edit-form textarea {
+  min-height: 0;
+}
+
+html.native-app .metadata-edit-actions button {
+  min-height: 50px;
+  border-radius: 999px;
+}
+
+/* --- Account menu as a bottom action sheet --- */
+html.native-app .user-menu-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 96;
+}
+
+html.native-app .user-menu-scrim {
+  position: absolute;
+  inset: 0;
+  background: rgba(10, 6, 4, 0.45);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+  animation: scrim-fade 0.2s ease both;
+}
+
+html.native-app .user-menu {
+  position: fixed;
+  top: auto;
+  /* The tab bar stays up beside this sheet, so it keeps clear of a side bar
+     the same way it sits above a bottom one. */
+  left: calc(env(safe-area-inset-left) + 10px);
+  right: calc(env(safe-area-inset-right) + 10px);
+  bottom: calc(env(safe-area-inset-bottom) + 12px);
+  width: auto;
+  min-width: 0;
+  padding: 8px;
+  border-radius: 20px;
+  box-shadow: 0 24px 60px -18px rgba(0, 0, 0, 0.5);
+  animation: sheet-up 0.3s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+html.native-app .user-menu::before {
+  content: "";
+  align-self: center;
+  width: 40px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(var(--ink-rgb), 0.16);
+  margin-bottom: 4px;
+}
+
+html.native-app .user-menu-account {
+  border-radius: 14px;
+}
+
+html.native-app .user-menu .avatar-picker-reset {
+  min-height: 44px;
+}
+
+html.native-app .user-menu :is(button, a)[role="menuitem"] {
+  min-height: 52px;
+  padding: 0.6rem 0.8rem;
+  gap: 0.7rem;
+  border-radius: 14px;
+  font-size: 1.02rem;
+}
+
+html.native-app .user-menu :is(button, a)[role="menuitem"]:active {
+  background: rgba(184, 137, 58, 0.18);
+}
+
+/* --- Auth screens read as native onboarding, not a web card --- */
+html.native-app .auth-shell {
+  padding-top: max(2.6rem, calc(env(safe-area-inset-top) + 1.2rem));
+}
+
+html.native-app .auth-card {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 1rem 0.4rem;
+  gap: 1.1rem;
+}
+
+html.native-app .auth-card h1 {
+  font-size: 2.3rem;
+  font-weight: 300;
+  letter-spacing: -0.02em;
+}
+
+html.native-app .auth-card input {
+  min-height: 52px;
+  padding: 0.7rem 0.95rem;
+  border-radius: 14px;
+  border-color: rgba(var(--ink-rgb), 0.18);
+  background: rgba(var(--lift-rgb), 0.75);
+}
+
+/* Keep the startup mark centered even though native auth forms begin near the
+   top of the screen. */
+.auth-shell.startup-shell,
+html.native-app .auth-shell.startup-shell {
+  align-items: center;
+  padding: max(24px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom));
+}
+
+html.native-app .auth-submit {
+  min-height: 52px;
+  border-radius: 16px;
+  font-size: 1.05rem;
+}
+
+/* --- Ledger is a full-bleed screen, not a modal card --- */
+html.native-app .profile-shell {
+  display: block;
+  padding: 0;
+  background: var(--paper);
+}
+
+html.native-app .profile-page {
+  max-width: none;
+  min-height: 100%;
+  border-radius: 0;
+  box-shadow: none;
+  padding: calc(var(--status-h) + 24px) max(20px, env(safe-area-inset-right))
+    calc(var(--tabs-h) + 56px) max(20px, env(safe-area-inset-left));
+  gap: 32px;
+}
+
+/* The Ledger is a tab, not a pushed screen — no back affordance. */
+html.native-app .profile-back {
+  display: none;
+}
+
+/* --- Administration --- */
+.admin-shell {
+  color: var(--ink);
+  text-align: left;
+}
+
+.admin-navigation { display: contents; }
+
+.admin-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  overflow: auto;
+  padding: clamp(24px, 4vw, 56px);
+  background:
+    radial-gradient(circle at 82% 5%, rgba(184, 137, 58, 0.13), transparent 32%),
+    var(--paper);
+}
+
+.admin-head {
+  width: min(1180px, 100%);
+  margin: 0 auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+}
+
+.admin-head h1 {
+  margin: 5px 0 3px;
+  font: 400 clamp(2.2rem, 5vw, 4rem)/0.98 "Instrument Serif", serif;
+}
+
+.admin-head p,
+.admin-card p {
+  margin: 0;
+  color: var(--ink-faded);
+  line-height: 1.5;
+}
+
+/* The shared icon button is drawn for the dark player surface, where faint
+   gold on transparent reads fine. On the admin panel's paper background it
+   nearly disappears, so the close control gets real contrast of its own. */
+.admin-close {
+  flex: 0 0 auto;
+  border-color: rgba(var(--oxblood-shadow-rgb), 0.34);
+  color: var(--oxblood);
+  background: rgba(var(--lift-rgb), 0.95);
+  box-shadow: 0 10px 24px -16px rgba(26, 20, 16, 0.7);
+  cursor: pointer;
+}
+
+.admin-close:hover,
+.admin-close:focus-visible {
+  color: var(--on-oxblood);
+  border-color: var(--oxblood);
+  background: var(--oxblood);
+  transform: none;
+}
+
+.admin-nav {
+  width: min(1180px, 100%);
+  margin: 28px auto 20px;
+  display: flex;
+  gap: 5px;
+  padding: 5px;
+  border: 1px solid rgba(var(--ink-rgb), 0.12);
+  border-radius: 12px;
+  background: rgba(var(--lift-rgb), 0.55);
+}
+
+.admin-nav > button {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 42px;
+  border: 0;
+  border-radius: 8px;
+  color: var(--ink-faded);
+  background: transparent;
+  font: 600 0.69rem "JetBrains Mono", monospace;
+  letter-spacing: 0.04em;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+  cursor: pointer;
+}
+
+.admin-nav > button.selected {
+  color: var(--on-oxblood);
+  background: var(--oxblood);
+  box-shadow: 0 5px 14px rgba(var(--oxblood-shadow-rgb), 0.18);
+}
+
+.admin-content,
+.admin-message {
+  width: min(1180px, 100%);
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.admin-message {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 10px;
+  margin-bottom: 10px;
+  padding: 10px 13px;
+  border-radius: 8px;
+  font-size: 0.88rem;
+}
+
+.admin-message.error { color: var(--cv-error, #7b2018); background: rgba(160, 49, 34, 0.1); }
+.admin-message.success { color: var(--cv-success, #315b3c); background: rgba(var(--cv-success-rgb, 55, 112, 71), 0.1); }
+
+.admin-update-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.admin-update-actions button,
+.admin-update-actions a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 38px;
+  padding: 8px 12px;
+  border: 1px solid rgba(var(--ink-rgb), 0.18);
+  border-radius: 999px;
+  color: var(--on-oxblood);
+  background: var(--oxblood);
+  font: 600 0.68rem "JetBrains Mono", monospace;
+  text-decoration: none;
+  cursor: pointer;
+}
+.admin-update-actions .quiet-button { color: var(--ink); background: rgba(var(--lift-rgb), 0.9); }
+.admin-update-actions button:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.admin-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.admin-metrics article,
+.admin-card {
+  border: 1px solid rgba(var(--ink-rgb), 0.13);
+  border-radius: 12px;
+  background: rgba(var(--lift-rgb), 0.72);
+  box-shadow: 0 16px 36px -30px rgba(26, 20, 16, 0.55);
+}
+
+.admin-metrics article {
+  display: grid;
+  gap: 5px;
+  padding: 18px;
+}
+
+.admin-metrics article > span,
+.admin-create-user label > span {
+  color: var(--ink-faded);
+  font: 0.64rem "JetBrains Mono", monospace;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+.admin-metrics strong { font: 400 2.45rem "Instrument Serif", serif; }
+.admin-metrics small { color: var(--ink-faded); font-size: 0.78rem; }
+
+.admin-card { padding: 20px; }
+.admin-card h2 { margin: 0 0 4px; font: 400 1.55rem "Instrument Serif", serif; }
+
+.admin-quick-actions,
+.admin-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.admin-quick-actions { margin-top: 14px; }
+.admin-software-card {
+  margin-top: 14px;
+  display: grid;
+  gap: 16px;
+  container: admin-software / inline-size;
+}
+
+.admin-backup-card {
+  margin-top: 14px;
+}
+
+.admin-backup-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
+}
+
+.admin-backup-input {
+  display: none;
+}
+
+.admin-software-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.admin-software-copy {
+  display: grid;
+  gap: 3px;
+}
+
+.admin-software-copy p {
+  max-width: 590px;
+  margin: 0;
+}
+
+.admin-software-actions {
+  display: flex;
+  flex: 0 0 auto;
+}
+
+.admin-software-actions button {
+  min-height: 36px;
+}
+
+.admin-software-versions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.admin-software-versions > article {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid rgba(var(--ink-rgb), 0.1);
+  border-radius: 10px;
+  background: rgba(var(--oxblood-shadow-rgb), 0.025);
+}
+
+.admin-software-versions > article.update-available {
+  border-color: rgba(156, 104, 21, 0.3);
+  background: linear-gradient(120deg, rgba(184, 137, 58, 0.14), rgba(var(--lift-rgb), 0.72));
+}
+
+.admin-software-version-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.admin-software-version-head > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.admin-software-version-head > div > span {
+  color: var(--ink-faded);
+  font: 0.58rem "JetBrains Mono", monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+/* The admin page can occupy only one leaf or the cover screen while the
+   viewport itself is still tablet-sized. Respond to the card's real width,
+   not the hardware viewport, so Software versions behaves like iPhone
+   Settings whenever its content column is narrow. */
+@container admin-software (max-width: 700px) {
+  .admin-software-head {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .admin-software-actions button { width: 100%; }
+  .admin-software-versions { grid-template-columns: minmax(0, 1fr); }
+  .admin-software-version-head { align-items: flex-start; flex-wrap: wrap; }
+  .admin-update-actions { width: 100%; }
+  .admin-update-actions button,
+  .admin-update-actions a { flex: 1; }
+}
+
+.admin-software-versions strong {
+  overflow: hidden;
+  font: 400 1.18rem "Instrument Serif", serif;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-update-badge,
+.admin-current-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  padding: 5px 7px;
+  border-radius: 999px;
+  color: var(--oxblood);
+  background: rgba(156, 104, 21, 0.14);
+  font: 600 0.56rem "JetBrains Mono", monospace;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.admin-current-badge {
+  color: var(--cv-success, #315b3c);
+  background: rgba(var(--cv-success-rgb, 55, 112, 71), 0.1);
+}
+
+.admin-experiment-list { min-width: 0; }
+
+.admin-experiment-list p {
+  margin: 0;
+  color: var(--ink-faded);
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+
+.admin-experiment-list strong {
+  font: 400 1.18rem "Instrument Serif", serif;
+}
+
+.admin-experiment-list .admin-experiment-detail {
+  font-size: 0.72rem;
+}
+
+/* Experiments: a list of the experiments with their state, and one open at a
+   time. By default the list is the page and choosing one opens it in its
+   place, which suits a phone. Where Administration gives navigation a column
+   of its own, further down, the list moves there and stays beside the open
+   experiment. */
+.admin-experiments { display: grid; gap: 14px; }
+.admin-experiments[data-picked="false"] > .experiment-panel,
+.admin-experiments[data-picked="true"] > .experiment-index { display: none; }
+.experiment-side-slot { display: none; }
+
+.experiment-list { display: grid; margin: 14px 0 -8px; padding: 0; list-style: none; }
+.experiment-list li + li { border-top: 1px solid rgba(var(--ink-rgb), 0.1); }
+.admin-shell .experiment-list button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 12px;
+  width: 100%;
+  min-height: 60px;
+  padding: 10px 4px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.experiment-list-name { font: 400 1.25rem/1.2 "Instrument Serif", serif; overflow-wrap: anywhere; }
+.experiment-list .experiment-state { grid-column: 1; grid-row: 2; }
+.experiment-list svg { grid-column: 2; grid-row: 1 / 3; color: var(--ink-faded); }
+
+.experiment-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-faded);
+  font: 500 0.74rem "JetBrains Mono", monospace;
+  white-space: nowrap;
+}
+.experiment-state::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgba(var(--ink-rgb), 0.28);
+}
+.experiment-state-on { color: var(--cv-success, #315b3c); }
+.experiment-state-on::before { background: currentColor; }
+.experiment-state-attention { color: var(--cv-warning, #765315); }
+.experiment-state-attention::before { background: var(--gold); }
+html.dark-mode .experiment-state-on { color: var(--cv-success-light, #9fd3ac); }
+html.dark-mode .experiment-state-attention { color: var(--cv-warning-light, #e0bd7a); }
+
+.experiment-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; }
+.experiment-panel:focus { outline: none; }
+.admin-card .experiment-back {
+  justify-self: start;
+  min-height: 44px;
+  margin: -8px 0 -6px -8px;
+  padding: 0 12px 0 6px;
+  border-color: transparent;
+  background: none;
+  color: var(--ink-soft);
+}
+.experiment-head { display: flex; align-items: center; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; }
+.admin-card .experiment-head h2 { margin: 0; font-size: 1.9rem; line-height: 1.05; }
+.experiment-head-control { display: flex; align-items: center; gap: 12px; margin-left: auto; }
+.admin-card .experiment-summary { color: var(--ink-soft); font-size: 0.98rem; max-width: 62ch; }
+
+.admin-card .experiment-switch {
+  position: relative;
+  flex: 0 0 auto;
+  justify-content: flex-start;
+  width: 50px;
+  min-height: 0;
+  height: 30px;
+  padding: 3px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(var(--ink-rgb), 0.2);
+}
+.experiment-switch > span {
+  display: block;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--paper);
+  box-shadow: 0 1px 4px rgba(26, 20, 16, 0.26);
+  transition: transform 0.18s ease;
+}
+.admin-card .experiment-switch[aria-checked="true"] { background: var(--oxblood); }
+.experiment-switch[aria-checked="true"] > span { transform: translateX(20px); }
+.experiment-switch:focus-visible { outline: 2px solid var(--oxblood); outline-offset: 3px; }
+/* The switch is small to look at and a full touch target to press. */
+.experiment-switch::after { content: ""; position: absolute; inset: -8px -4px; }
+.admin-card .experiment-primary { border-color: var(--oxblood); background: var(--oxblood); color: var(--on-oxblood); }
+@media (prefers-reduced-motion: reduce) { .experiment-switch > span { transition: none; } }
+
+.experiment-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 14px 28px;
+  margin: 0;
+  padding: 16px 0;
+  border-block: 1px solid rgba(var(--ink-rgb), 0.12);
+}
+.experiment-facts > div { display: grid; gap: 3px; align-content: start; min-width: 0; }
+.experiment-facts dt { color: var(--ink-faded); font: 500 0.68rem "JetBrains Mono", monospace; }
+.experiment-facts dd { margin: 0; color: var(--ink-soft); font-size: 0.86rem; line-height: 1.45; overflow-wrap: anywhere; }
+.experiment-facts a { color: inherit; }
+
+.experiment-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.experiment-body:empty { display: none; }
+.experiment-body > [hidden] { display: none; }
+.experiment-tabs {
+  display: flex;
+  gap: 4px 22px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid rgba(var(--ink-rgb), 0.12);
+}
+.experiment-tabs::-webkit-scrollbar { display: none; }
+.admin-card .experiment-tabs button {
+  flex: 0 0 auto;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: var(--ink-faded);
+  white-space: nowrap;
+}
+.admin-card .experiment-tabs button.selected { color: var(--ink); border-bottom-color: var(--oxblood); }
+.experiment-block { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.experiment-block-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 14px; flex-wrap: wrap; }
+.admin-card .experiment-block-head h3 { margin: 0; font: 400 1.25rem/1.2 "Instrument Serif", serif; }
+.experiment-block-head span { color: var(--ink-faded); font: 500 0.72rem "JetBrains Mono", monospace; overflow-wrap: anywhere; }
+/* Inside a tab the recognition choice needs no rule or heading of its own. */
+.experiment-body .recognition-choice { padding-top: 0; border-top: 0; }
+.experiment-body .recognition-choice legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.experiment-body .chapter-notes-provider fieldset { margin-top: 0; padding-top: 0; border-top: 0; min-width: 0; }
+.chapter-notes-provider label { min-width: 0; }
+
+/* Navigation has a column of its own: a wide browser window, and either pane
+   layout of an unfolded phone. The list sits under the sections there, and
+   the open experiment has the content to itself. */
+@media (min-width: 1200px) and (min-height: 640px) {
+  html:not(.native-app) .admin-overlay .experiment-side-slot { display: block; }
+  html:not(.native-app) .admin-overlay .admin-experiments > .experiment-index,
+  html:not(.native-app) .admin-overlay .admin-experiments .experiment-back { display: none; }
+  html:not(.native-app) .admin-overlay .admin-experiments[data-picked="false"] > .experiment-panel { display: grid; }
+}
+/* The unfolded section buttons wrap in rows; the list takes a row of its own. */
+html.native-app[data-fold-active][data-fold-axis] .admin-shell:not(.admin-overlay) .experiment-side-slot { display: block; flex: 1 1 100%; }
+/* A phone on its side has the column but not the height for a longer list in it. */
+@media (orientation: landscape) and (min-width: 700px) and (min-height: 500px) {
+  html.native-app .admin-shell:not(.admin-overlay) .experiment-side-slot { display: block; }
+  html.native-app .admin-shell:not(.admin-overlay) .admin-experiments > .experiment-index,
+  html.native-app .admin-shell:not(.admin-overlay) .admin-experiments .experiment-back { display: none; }
+  html.native-app .admin-shell:not(.admin-overlay) .admin-experiments[data-picked="false"] > .experiment-panel { display: grid; }
+}
+html.native-app[data-fold-active][data-fold-axis] .admin-shell:not(.admin-overlay) .admin-experiments > .experiment-index,
+html.native-app[data-fold-active][data-fold-axis] .admin-shell:not(.admin-overlay) .admin-experiments .experiment-back { display: none; }
+html.native-app[data-fold-active][data-fold-axis] .admin-shell:not(.admin-overlay) .admin-experiments[data-picked="false"] > .experiment-panel { display: grid; }
+.experiment-side .experiment-list { margin: 0; padding: 0 0 0 10px; border-left: 1px solid rgba(var(--ink-rgb), 0.14); }
+.experiment-side .experiment-list li + li { border-top: 0; }
+/* A narrow column drops the state under the name instead of squeezing both. */
+.admin-shell .experiment-side .experiment-list button { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; min-height: 46px; padding: 6px 12px; }
+.experiment-side .experiment-list-name { font: 500 0.95rem/1.25 "Fraunces", serif; }
+.experiment-side .experiment-list svg { display: none; }
+.admin-shell .experiment-side .experiment-list button.selected { background: rgba(var(--ink-rgb), 0.08); }
+.admin-shell .experiment-list button:focus-visible { outline: 2px solid var(--oxblood); outline-offset: -2px; }
+
+.admin-sync-monitor, .admin-sync-jobs, .admin-sync-job { display: grid; gap: 10px; min-width: 0; }
+.admin-sync-job { padding: 12px; border: 1px solid rgba(var(--ink-rgb), 0.12); border-radius: 8px; }
+.admin-sync-job-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.admin-sync-job-heading > button { white-space: normal; text-align: left; }
+.admin-sync-job-heading > strong, .admin-sync-job-heading > button { overflow-wrap: anywhere; min-width: 0; }
+.admin-sync-job-state { font-size: 0.72rem; color: var(--ink-faded); }
+.admin-sync-job .sync-progress { max-width: none; }
+.admin-sync-job p { overflow-wrap: anywhere; }
+
+.admin-software-update {
+  display: grid;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(156, 104, 21, 0.22);
+}
+
+.admin-software-update p {
+  margin: 0;
+  color: var(--ink-faded);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.admin-faststart-card {
+  margin-top: 14px;
+  display: grid;
+  gap: 14px;
+}
+
+.admin-faststart-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 26px;
+  margin: 0;
+}
+
+.admin-faststart-stats > div {
+  display: grid;
+  gap: 3px;
+}
+
+.admin-faststart-stats dt {
+  color: var(--ink-faded);
+  font: 0.58rem "JetBrains Mono", monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.admin-faststart-stats dd {
+  margin: 0;
+  font: 400 1.35rem "Instrument Serif", serif;
+}
+
+.admin-faststart-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--ink-faded);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.admin-faststart-note code {
+  font: 0.74rem "JetBrains Mono", monospace;
+}
+
+.admin-faststart-books {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.admin-faststart-books li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: rgba(var(--oxblood-shadow-rgb), 0.03);
+  font-size: 0.84rem;
+}
+
+.admin-faststart-books li > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-faststart-books li > em,
+.admin-faststart-more {
+  flex: 0 0 auto;
+  color: var(--ink-faded);
+  font: 0.6rem "JetBrains Mono", monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-style: normal;
+}
+
+.admin-faststart-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+
+.admin-faststart-actions > span {
+  flex: 1 1 260px;
+  color: var(--ink-faded);
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+.admin-faststart-confirm {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid rgba(156, 104, 21, 0.3);
+  border-radius: 10px;
+  background: linear-gradient(120deg, rgba(184, 137, 58, 0.14), rgba(var(--lift-rgb), 0.72));
+}
+
+.admin-faststart-confirm strong {
+  font: 400 1.15rem "Instrument Serif", serif;
+}
+
+.admin-faststart-confirm p {
+  margin: 0;
+  max-width: 620px;
+  color: var(--ink-faded);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.admin-faststart-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.admin-faststart-job {
+  display: grid;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(var(--ink-rgb), 0.1);
+}
+
+.admin-faststart-job-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-faded);
+  font: 600 0.6rem "JetBrains Mono", monospace;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.admin-faststart-job-state.failed { color: var(--oxblood); }
+.admin-faststart-job-state.completed { color: var(--cv-success, #315b3c); }
+
+.admin-faststart-log {
+  max-height: 200px;
+  margin: 0;
+  overflow: auto;
+  padding: 10px;
+  border: 1px solid rgba(var(--ink-rgb), 0.12);
+  border-radius: 8px;
+  background: rgba(var(--ink-rgb), 0.035);
+  font: 0.68rem/1.5 "JetBrains Mono", monospace;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.admin-quick-actions > div:last-child,
+.admin-section-head > button,
+.admin-row-actions { display: flex; gap: 8px; }
+
+.admin-card button,
+.admin-create-user > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 38px;
+  padding: 8px 12px;
+  border: 1px solid rgba(var(--ink-rgb), 0.18);
+  border-radius: 999px;
+  background: rgba(var(--lift-rgb), 0.9);
+  color: var(--ink);
+  font: 600 0.68rem "JetBrains Mono", monospace;
+  cursor: pointer;
+}
+
+.admin-card button:disabled { opacity: 0.5; cursor: not-allowed; }
+.admin-card button.danger { color: var(--oxblood); }
+
+.admin-user-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 310px;
+  gap: 14px;
+  align-items: start;
+}
+
+.admin-user-list { display: grid; gap: 10px; margin-top: 18px; }
+.admin-user { border: 1px solid rgba(var(--ink-rgb), 0.11); border-radius: 10px; overflow: hidden; }
+.admin-user-head { display: flex; align-items: center; gap: 11px; padding: 12px; }
+.admin-avatar { width: 36px; height: 36px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 50%; color: var(--on-oxblood); background: var(--oxblood); font: 1.1rem "Instrument Serif", serif; }
+.admin-user-head > div:nth-child(2) { min-width: 0; display: grid; flex: 1; }
+.admin-user-head > div:nth-child(2) span { color: var(--ink-faded); font-size: 0.77rem; }
+.admin-row-actions button { min-height: 32px; padding: 5px 9px; }
+
+.admin-access { padding: 12px; border-top: 1px solid rgba(var(--ink-rgb), 0.1); background: rgba(var(--oxblood-shadow-rgb), 0.025); }
+.admin-libation-access { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid rgba(var(--ink-rgb), 0.09); }
+.admin-libation-access > span { display: grid; }
+.admin-libation-access small { color: var(--ink-faded); font-size: 0.72rem; }
+.admin-libation-access select { min-width: 190px; padding: 8px 10px; border: 1px solid rgba(var(--ink-rgb), 0.18); border-radius: 8px; color: var(--ink); background: rgba(var(--lift-rgb), 0.9); font: 0.78rem "Fraunces", serif; }
+.admin-all-access { display: flex; align-items: center; gap: 10px; }
+.admin-all-access > span { display: grid; }
+.admin-all-access small { color: var(--ink-faded); font-size: 0.72rem; }
+.admin-all-access input,
+.admin-book-checks input { accent-color: var(--oxblood); }
+.admin-book-checks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 16px; max-height: 230px; overflow: auto; margin-top: 12px; padding-top: 12px; border-top: 1px solid rgba(var(--ink-rgb), 0.09); }
+.admin-book-checks label { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 0.82rem; }
+.admin-book-checks label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.admin-create-user { display: grid; gap: 12px; position: sticky; top: 20px; }
+.admin-create-user label { display: grid; gap: 5px; }
+.admin-create-user input[type="text"],
+.admin-create-user input[type="password"],
+.admin-create-user label input,
+.chapter-notes-provider :is(input, select),
+.recognition-choice-detail label:not(.recognition-choice-option) input {
+  width: 100%;
+  min-width: 0;
+  padding: 10px 11px;
+  border: 1px solid rgba(var(--ink-rgb), 0.18);
+  border-radius: 8px;
+  background: rgba(var(--field-rgb), 0.58);
+  color: var(--ink);
+  font: 1rem "Fraunces", serif;
+}
+.admin-create-user > button { color: var(--on-oxblood); background: var(--oxblood); border-color: transparent; }
+
+.admin-library-list { display: grid; gap: 7px; margin-top: 18px; }
+.admin-request-list { display: grid; gap: 8px; margin-top: 18px; }
+.admin-request { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 12px; border: 1px solid rgba(var(--ink-rgb), 0.11); border-radius: 10px; }
+.admin-request > div:first-child { display: grid; min-width: 0; }
+.admin-request > div:first-child strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.admin-request > div:first-child span { color: var(--ink-faded); font-size: 0.76rem; }
+.admin-request-state { color: var(--ink-faded); font: 0.64rem "JetBrains Mono", monospace; letter-spacing: 0.08em; text-transform: uppercase; }
+.admin-request.pending .admin-request-state { color: var(--oxblood); }
+.admin-library-row { display: flex; align-items: stretch; gap: 7px; }
+.admin-library-row .admin-book-open { width: 100%; display: grid; grid-template-columns: 42px minmax(0, 1fr) auto; justify-content: stretch; text-align: left; border-radius: 9px; }
+.admin-library-row .admin-book-open > span:nth-child(2) { display: grid; min-width: 0; }
+.admin-library-row .admin-book-open strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.admin-library-row .admin-book-open small { color: var(--ink-faded); font-family: "Fraunces", serif; font-weight: 400; }
+.admin-library-row .admin-delete-book { flex: 0 0 auto; border-radius: 9px; }
+.admin-book-cover { width: 34px; height: 42px; display: grid; place-items: center; overflow: hidden; border-radius: 4px; color: var(--on-oxblood); background: var(--oxblood); }
+.admin-book-cover img { width: 100%; height: 100%; object-fit: cover; }
+.admin-grant-count { display: flex; align-items: center; gap: 5px; color: var(--ink-faded); }
+.admin-empty { display: flex; align-items: center; justify-content: center; gap: 7px; padding: 28px; color: var(--ink-faded); }
+
+html.native-app .admin-shell:not(.admin-overlay) {
+  position: fixed;
+  inset: 0;
+  z-index: 48;
+  overflow: auto;
+  /* Keep a flick inside the panel instead of chaining into the page behind it,
+     which reads as a stutter at the ends of the list on iOS. */
+  overscroll-behavior: contain;
+  padding: calc(var(--status-h) + 22px) max(18px, env(safe-area-inset-right)) calc(var(--tabs-h) + 48px) max(18px, env(safe-area-inset-left));
+  background: var(--paper);
+}
+
+@media (max-width: 760px) {
+  .admin-overlay { padding: 22px 15px 40px; }
+  .admin-head h1 { font-size: 2.5rem; }
+  .admin-nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .admin-nav > button { min-height: 44px; font-size: 0.75rem; line-height: 1.4; padding: 10px 12px; }
+  .admin-nav > button svg { display: none; }
+  .admin-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .admin-user-layout { grid-template-columns: 1fr; }
+  .admin-create-user { position: static; order: -1; }
+  .admin-quick-actions, .admin-section-head { align-items: flex-start; flex-direction: column; }
+  .admin-update-actions { width: 100%; }
+  .admin-update-actions button, .admin-update-actions a { flex: 1; }
+  .admin-experiment-list .admin-update-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .admin-experiment-list .admin-update-actions > * { min-width: 0; }
+  .admin-software-head { align-items: stretch; flex-direction: column; }
+  .admin-backup-actions { width: 100%; }
+  .admin-backup-actions button { flex: 1; }
+  .admin-software-actions button { width: 100%; }
+  .admin-software-versions { grid-template-columns: 1fr; }
+  .admin-user-head { align-items: flex-start; flex-wrap: wrap; }
+  .admin-row-actions { width: 100%; padding-left: 47px; }
+  .admin-libation-access { align-items: stretch; flex-direction: column; }
+  .admin-libation-access select { min-width: 0; width: 100%; }
+  .admin-request { grid-template-columns: minmax(0, 1fr) auto; }
+  .admin-request .admin-row-actions { grid-column: 1 / -1; padding-left: 0; }
+  .admin-book-checks { grid-template-columns: 1fr; }
+  .admin-library-row .admin-delete-book span { display: none; }
+}
+
+@media (max-width: 480px) {
+  .admin-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* Below the modal scrim (z 50) so Manage readers opens on top. */
+.settings-shell {
+  position: fixed;
+  inset: 0;
+  z-index: 48;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  background: var(--paper);
+  padding: calc(var(--status-h) + 24px) max(20px, env(safe-area-inset-right))
+    calc(var(--tabs-h) + 56px) max(20px, env(safe-area-inset-left));
+  text-align: left;
+  animation: profile-fade-in 0.2s ease both;
+}
+
+/* Groups the cards for wide layouts; elsewhere it adds no box of its own. */
+.settings-cards { display: contents; }
+.settings-pane-guide { display: none; }
+
+.settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 6px;
+}
+
+.settings-heading { display: grid; gap: 6px; }
+/* Settings is a paper screen off the iPhone, where the pale gold washes out. */
+html.native-app:not(.platform-ios) .settings-heading .eyebrow { color: var(--oxblood); }
+
+.settings-admin-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid rgba(184, 137, 58, 0.4);
+  border-radius: 14px;
+  background: linear-gradient(145deg, rgba(var(--lift-soft-rgb), 0.8), rgba(184, 137, 58, 0.09));
+  box-shadow: inset 0 1px 0 rgba(var(--sheen-rgb), 0.6);
+  color: var(--ink);
+  font-family: "Instrument Serif", serif;
+  font-size: 1.05rem;
+  white-space: nowrap;
+}
+
+.settings-admin-button > svg { flex: 0 0 auto; color: var(--oxblood); }
+.settings-admin-button:active { background: rgba(184, 137, 58, 0.18); }
+@media (max-width: 360px) {
+  .settings-admin-button { gap: 5px; padding-inline: 9px; font-size: 0.95rem; }
+  .settings-admin-button > svg:last-child { display: none; }
+}
+
+.settings-head h1 {
+  margin: 0;
+  font-family: "Instrument Serif", serif;
+  font-weight: 400;
+  font-size: 2.4rem;
+  line-height: 1.05;
+  color: var(--ink);
+}
+
+.settings-card {
+  display: grid;
+  justify-items: start;
+  gap: 14px;
+  padding: 18px;
+  border: 1px solid rgba(var(--ink-rgb), 0.08);
+  border-radius: var(--m-radius-sm);
+  background: var(--m-card-light);
+}
+
+/* Grid items default to min-width:auto, so a long nowrap book title would
+   widen the track past the card and push buttons off screen; keep every
+   card child clamped to the card so titles ellipsize instead. */
+.settings-card > *,
+.settings-download-row {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.purchase-provider-settings { gap: 10px; }
+.store-settings-group {
+  width: 100%;
+  border-top: 1px solid rgba(var(--ink-rgb), 0.1);
+}
+.store-settings-group:last-child { border-bottom: 1px solid rgba(var(--ink-rgb), 0.1); }
+.store-settings-group > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 58px;
+  padding: 8px 2px;
+  cursor: pointer;
+  list-style: none;
+}
+.store-settings-group > summary::-webkit-details-marker { display: none; }
+/* Settings scrolls under the status bar; a heading scrolled to must clear it. */
+.store-settings-group > summary { scroll-margin-top: calc(var(--status-h, 0px) + 12px); }
+.store-settings-group > summary > span { display: grid; gap: 2px; min-width: 0; }
+.store-settings-group > summary strong { color: var(--ink); font: 500 1rem/1.2 "Fraunces", serif; }
+.store-settings-group > summary small { color: var(--ink-faded); font: 0.7rem/1.35 "JetBrains Mono", monospace; }
+.store-settings-group > summary > svg { flex: none; transition: transform 160ms ease; }
+.store-settings-group[open] > summary > svg { transform: rotate(180deg); }
+.store-settings-group > summary:focus-visible { outline: 2px solid var(--oxblood); outline-offset: 2px; border-radius: 6px; }
+.store-settings-body { display: grid; gap: 14px; padding: 4px 2px 16px; }
+.store-destination {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(140px, auto);
+  align-items: center;
+  gap: 14px;
+}
+.store-destination > span { display: grid; gap: 3px; }
+.store-destination strong { color: var(--ink); font: 500 0.92rem/1.2 "Fraunces", serif; }
+.store-destination small { color: var(--ink-faded); font: 0.72rem/1.35 "Fraunces", serif; font-style: italic; }
+.store-destination select {
+  min-height: 44px;
+  max-width: 220px;
+  padding: 8px 30px 8px 10px;
+  border: 1px solid rgba(var(--ink-rgb), 0.18);
+  border-radius: 9px;
+  background: rgba(var(--lift-rgb), 0.72);
+  color: var(--ink);
+}
+.purchase-provider-settings .libro-catalog {
+  --catalog-ink: var(--ink);
+  --catalog-selected-text: var(--paper);
+  --catalog-muted: var(--ink-faded);
+  --catalog-border: rgba(var(--ink-rgb), 0.18);
+  --catalog-surface: rgba(var(--lift-rgb), 0.72);
+  padding: 0;
+}
+.purchase-provider-settings .libro-catalog-head { margin-bottom: 4px; }
+.purchase-provider-settings .libro-catalog h2 { font-size: 1.25rem; }
+.purchase-provider-settings .account-list { width: 100%; }
+.purchase-provider-settings .account-list article { border-color: rgba(var(--ink-rgb), 0.12); background: rgba(var(--lift-rgb), 0.5); }
+.purchase-provider-settings .account-list-copy { color: var(--ink); }
+.store-settings-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.audible-management, .audible-login-dialog {
+  --audible-ink: var(--ink);
+  --audible-muted: var(--ink-faded);
+  --audible-warn: var(--cv-error, #7b2018);
+  --audible-border: rgba(var(--ink-rgb), .22);
+  --audible-surface: rgba(var(--lift-rgb), .65);
+  color: var(--audible-ink);
+  font: 400 .875rem/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+.audible-management { gap: 16px; }
+.audible-management :is(.download-btn, .quiet-button), .audible-login-dialog :is(.download-btn, .quiet-button) {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: 44px; padding: 10px 14px; border: 1px solid var(--audible-border); border-radius: 8px;
+  background: var(--audible-surface); color: var(--audible-ink); font: 600 .82rem/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  letter-spacing: normal; text-transform: none; text-decoration: none; transform: none;
+}
+.audible-management .audible-primary-action, .audible-login-dialog .audible-primary-action { background: var(--gold-soft); border-color: var(--gold-soft); color: var(--on-gold); }
+.audible-management :is(.download-btn, .quiet-button):not(:disabled):hover, .audible-login-dialog :is(.download-btn, .quiet-button):not(:disabled):hover { border-color: var(--gold); transform: none; }
+.audible-management .audible-primary-action:not(:disabled):hover, .audible-login-dialog .audible-primary-action:not(:disabled):hover { background: #e5c58f; color: var(--on-gold); }
+.audible-management button:disabled, .audible-login-dialog button:disabled { opacity: .65; cursor: not-allowed; }
+.audible-management :is(button, a, input):focus-visible, .audible-login-dialog :is(button, a, input, select, textarea):focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
+.audible-management a:not(.download-btn), .audible-login-dialog a:not(.download-btn) { color: var(--audible-ink); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--gold); }
+.audible-management .store-settings-actions .download-btn { flex: 1 1 140px; }
+.audible-management .settings-hint, .audible-login-dialog .settings-hint { color: var(--audible-muted); font: inherit; font-size: .78rem; line-height: 1.5; font-style: normal; margin: 0; }
+.audible-setup { display: grid; gap: 12px; width: 100%; }
+.audible-section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.audible-section-head > strong { font-size: .9rem; line-height: 1.3; }
+.audible-section-head .quiet-button { flex-shrink: 0; padding: 8px 10px; min-height: 40px; font-size: .75rem; font-weight: 500; }
+/* lint-colors: allow fixed-text: the success and failure variants below paint the disc */
+.audible-setup-result { width: 18px; height: 18px; padding: 2px; box-sizing: border-box; border-radius: 50%; color: white; }
+.audible-setup-result.success { background: #237a40; }
+.audible-setup-result.failure { background: #b22f36; }
+.audible-setup p, .audible-check p, .audible-error p { margin: 4px 0; line-height: 1.5; }
+.audible-setup .audible-intro { margin: 0; color: var(--audible-muted); font-size: .82rem; }
+.audible-server-setup { display: grid; gap: 8px; padding-top: 14px; border-top: 1px solid var(--audible-border); font-size: .8rem; }
+.audible-checks-ready { display: inline-flex; align-items: center; gap: 4px; color: var(--audible-muted); font-size: .72rem; white-space: nowrap; }
+.audible-error summary { cursor: pointer; padding: 6px 0; }
+.audible-check { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; padding: 10px 0; }
+.audible-check svg { margin-top: 3px; }
+.audible-check p { color: var(--audible-muted); }
+.audible-setup pre, .audible-error pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .7rem; max-height: 180px; overflow: auto; }
+.audible-accounts article { grid-template-columns: 18px minmax(0, 1fr); align-items: start; }
+.audible-management .audible-accounts article { border-color: var(--audible-border); background: var(--audible-surface); }
+.audible-accounts .account-list-copy { grid-template-columns: minmax(0, 1fr); color: var(--audible-ink); gap: 6px; font: inherit; font-size: .8rem; letter-spacing: normal; }
+.audible-accounts .account-list-copy strong, .audible-accounts .account-list-copy small { color: inherit; white-space: normal; overflow-wrap: anywhere; }
+.audible-accounts .account-list-actions { grid-column: auto; flex-wrap: wrap; }
+.audible-management .account-list-actions :is(button, a) { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; padding: 8px 10px; color: var(--audible-ink); border: 1px solid var(--audible-border); border-radius: 6px; font: inherit; font-size: .78rem; letter-spacing: normal; text-transform: none; }
+.audible-auto-import { display: flex; align-items: flex-start; gap: 9px; padding-top: 8px; cursor: pointer; }
+.audible-auto-import input { flex: 0 0 auto; margin: 2px 0 0; }
+.audible-auto-import span { display: grid; gap: 4px; }
+.audible-auto-import small { font-family: inherit; line-height: 1.5; }
+.audible-account-edit { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.audible-account-edit label { display: grid; gap: 5px; }
+.audible-account-edit input { min-width: 0; max-width: 100%; }
+.audible-error { color: var(--audible-ink, inherit); border-left: 2px solid var(--gold-soft); padding-left: 10px; font-family: inherit; letter-spacing: normal; font-size: .8rem; }
+.audible-import-controls { display: grid; gap: 10px; padding-top: 14px; border-top: 1px solid var(--audible-border); }
+.audible-management-scrim { z-index: 149; padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)); }
+.audible-management-dialog { width: min(560px, 100%); max-height: calc(100dvh - 64px); overflow-y: auto; box-sizing: border-box; background: rgb(var(--sheet-rgb)); }
+.audible-management-dialog h2 { font: 600 1.25rem/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+.audible-management-dialog .audible-accounts article { padding: 12px 0; border: 0; border-top: 1px solid var(--audible-border); border-radius: 0; background: transparent; }
+.audible-login-scrim { z-index: 150; padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)); }
+.audible-login-dialog { width: min(560px, 100%); max-height: calc(100dvh - 64px); overflow-y: auto; box-sizing: border-box; color: var(--ink); }
+.audible-login-dialog .modal-head { align-items: center; }
+.audible-login-dialog h2 { font-size: 1.4rem; }
+.audible-login-dialog > p { font-size: .9rem; line-height: 1.5; }
+.audible-login-dialog h2 { font-family: inherit; font-weight: 600; }
+.audible-login-form { display: grid; gap: 16px; }
+.audible-login-form label { display: grid; gap: 7px; font-size: .85rem; }
+.audible-login-form input, .audible-login-form select, .audible-login-form textarea { width: 100%; min-width: 0; box-sizing: border-box; padding: 10px; border: 1px solid rgba(var(--ink-rgb), .25); color: var(--ink); background: rgba(var(--lift-rgb), .7); border-radius: 4px; font: inherit; font-size: 16px; }
+.audible-login-form small { font-size: .75rem; line-height: 1.5; }
+.audible-sign-in-steps { display: grid; gap: 14px; margin: 0; padding-left: 22px; font-size: .85rem; }
+.audible-sign-in-steps p { margin: 6px 0 0; line-height: 1.5; }
+.audible-login-dialog .download-btn, .audible-login-dialog .quiet-button { min-height: 44px; }
+@media (max-width: 520px) {
+  .store-destination { grid-template-columns: minmax(0, 1fr); }
+  .store-destination select { width: 100%; max-width: none; }
+}
+
+.settings-field {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  width: 100%;
+}
+
+.settings-label {
+  font-family: "Fraunces", serif;
+  font-size: 0.95rem;
+  color: var(--ink-soft);
+}
+
+.settings-hint {
+  margin: 0;
+  font-family: "Fraunces", serif;
+  font-style: italic;
+  font-size: 0.85rem;
+  color: var(--ink-faded);
+}
+
+.settings-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  width: 100%;
+}
+
+/* The whole row flips its switch, like an iOS settings cell. */
+.settings-toggle-row:has(> .settings-switch) {
+  position: relative;
+}
+
+.settings-toggle-row > .settings-switch {
+  position: static;
+}
+
+.settings-toggle-row > .settings-switch::after {
+  content: "";
+  position: absolute;
+  inset: -6px 0;
+}
+
+.settings-toggle-row > span {
+  display: grid;
+  gap: 4px;
+}
+
+.settings-follow-group {
+  display: grid;
+  gap: 16px;
+  width: 100%;
+  padding-top: 14px;
+  border-top: 1px solid rgba(var(--ink-rgb), 0.1);
+}
+
+.follow-aggressiveness {
+  display: grid;
+  gap: 5px;
+  width: 100%;
+  padding-right: 2px;
+}
+
+.follow-aggressiveness-heading,
+.follow-aggressiveness-labels {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.follow-aggressiveness-heading label {
+  font-family: "Fraunces", serif;
+  font-size: 0.88rem;
+  color: var(--ink-soft);
+}
+
+.follow-aggressiveness-heading output,
+.follow-aggressiveness-labels {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.58rem;
+  letter-spacing: 0.04em;
+  color: var(--ink-faded);
+}
+
+.follow-aggressiveness > input[type="range"] {
+  height: 20px;
+}
+
+.settings-toggle-row strong {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-family: "Fraunces", serif;
+  font-size: 0.95rem;
+  font-weight: 500;
+  color: var(--ink-soft);
+}
+
+/* iOS appearance option. The shelf and tab bar are already dark; this turns
+   the paper screens into a warm near-black while preserving OperaLibre's
+   oxblood and gold accents. */
+html.native-app.platform-ios.dark-mode {
+  /* --paper deliberately does NOT flip: it doubles as the light-text color on
+     the app's always-dark surfaces (the shelf spine, sheets, tab bar). The
+     paper *screens* are darkened by the background rules below instead. */
+  --dark-bg: #17120f;
+  --dark-card: #241e19;
+  --paper-deep: #211914;
+  --ink: #f3ead8;
+  --ink-soft: #ddd0bb;
+  --ink-faded: #aa9b86;
+  --oxblood: #c65b49;
+  /* Matches --oxblood: -deep is mostly small label text in the sheets, and
+     the darker red reads as mud on the lifted dark cards. Gradients built
+     from the pair flatten to a solid, which is fine at phone size. */
+  --oxblood-deep: #c65b49;
+  --gold: #c99a4b;
+  --on-ink: var(--dark-bg);
+  --m-card-light: rgba(255, 255, 255, 0.055);
+  /* Hairlines/tints flip to translucent cream; the frosted light surfaces
+     become lifted warm darks. Same alphas as light mode throughout. */
+  --ink-rgb: 243, 234, 216;
+  --lift-rgb: 56, 45, 36;
+  --lift-soft-rgb: 62, 50, 40;
+  --sheet-rgb: 34, 27, 22;
+  --sheet-deep-rgb: 28, 22, 17;
+  --sheen-rgb: 74, 60, 46;
+  --field-rgb: 10, 7, 5;
+  color-scheme: dark;
+}
+
+/* Warm keeps a red accent, so the emblem on a book without a cover takes the
+   accent's label colour; gold on that red is about 2:1. */
+html.native-app.platform-ios.dark-mode:not([data-dark-theme]) :is(.cover-mark, .large-cover) {
+  color: var(--on-oxblood);
+}
+
+/* The dark themes picked in Settings. Warm is the block above and has no
+   attribute; these retint its tokens and use gold as the only accent. */
+html.native-app.platform-ios.dark-mode[data-dark-theme] {
+  --oxblood: var(--gold-soft);
+  --oxblood-deep: var(--gold-soft);
+  --gold: var(--gold-soft);
+  --on-oxblood: var(--on-gold);
+  --on-ink: var(--dark-bg);
+  --spine: var(--shelf-low);
+  --spine-deep: var(--shelf-low);
+}
+
+html.native-app.platform-ios.dark-mode[data-dark-theme="graphite"] {
+  --dark-bg: #161615;
+  --dark-card: #222220;
+  --spine-top: #1f1f1d;
+  --shelf-top: #1f1f1d;
+  --shelf-low: #111110;
+  --games-top: #1f1f1d;
+  --games-low: #0f0f0e;
+  --paper-deep: #1e1e1c;
+  --ink: #efece4;
+  --ink-soft: #d6d3cb;
+  --ink-faded: #a8a59d;
+  --ink-rgb: 239, 236, 228;
+  --lift-rgb: 34, 34, 32;
+  --lift-soft-rgb: 34, 34, 32;
+  --sheet-rgb: 30, 30, 28;
+  --sheet-deep-rgb: 24, 24, 23;
+  --sheen-rgb: 60, 60, 56;
+  --field-rgb: 8, 8, 8;
+}
+
+html.native-app.platform-ios.dark-mode[data-dark-theme="midnight"] {
+  --dark-bg: #10141c;
+  --dark-card: #1a202b;
+  --spine-top: #18202c;
+  --shelf-top: #18202c;
+  --shelf-low: #0b0e14;
+  --games-top: #18202c;
+  --games-low: #0a0d13;
+  --paper-deep: #161b25;
+  --ink: #ebe8df;
+  --ink-soft: #d2d2cf;
+  --ink-faded: #9fa8b5;
+  --ink-rgb: 235, 232, 223;
+  --lift-rgb: 32, 40, 53;
+  --lift-soft-rgb: 32, 40, 53;
+  --sheet-rgb: 26, 32, 43;
+  --sheet-deep-rgb: 20, 25, 34;
+  --sheen-rgb: 52, 62, 78;
+  --field-rgb: 6, 8, 12;
+}
+
+html.native-app.platform-ios.dark-mode[data-dark-theme="reading-room"] {
+  --dark-bg: #0f1613;
+  --dark-card: #18231e;
+  --spine-top: #17221d;
+  --shelf-top: #17221d;
+  --shelf-low: #0a100d;
+  --games-top: #17221d;
+  --games-low: #090e0c;
+  --paper-deep: #141d19;
+  --ink: #ebe8da;
+  --ink-soft: #d3d3c6;
+  --ink-faded: #9ca99f;
+  --ink-rgb: 235, 232, 218;
+  --lift-rgb: 30, 43, 37;
+  --lift-soft-rgb: 30, 43, 37;
+  --sheet-rgb: 24, 35, 30;
+  --sheet-deep-rgb: 19, 28, 24;
+  --sheen-rgb: 50, 66, 58;
+  --field-rgb: 6, 9, 8;
+}
+
+html.native-app.platform-ios.dark-mode[data-dark-theme="true-black"] {
+  --dark-bg: #000000;
+  --dark-card: #141414;
+  --spine-top: #000000;
+  --shelf-top: #000000;
+  --shelf-low: #000000;
+  --games-top: #000000;
+  --games-low: #000000;
+  --paper-deep: #0c0c0c;
+  --ink: #f5f1e8;
+  --ink-soft: #dbd8d0;
+  --ink-faded: #a09e98;
+  --ink-rgb: 245, 241, 232;
+  --lift-rgb: 26, 26, 26;
+  --lift-soft-rgb: 26, 26, 26;
+  --sheet-rgb: 20, 20, 20;
+  --sheet-deep-rgb: 14, 14, 14;
+  --sheen-rgb: 48, 48, 48;
+  --field-rgb: 10, 10, 10;
+}
+
+/* The light themes picked in Settings. Parchment is the :root palette and has
+   no attribute. These retint --paper itself, which light mode is free to do:
+   it is also the light text on the always-dark shelf, and every theme's paper
+   stays near-white there. */
+html.native-app.platform-ios:not(.dark-mode)[data-light-theme] {
+  --on-ink: var(--paper);
+  /* The Games parlour stays dark like the Shelf and takes its tint. */
+  --games-top: var(--shelf-top);
+  --games-low: var(--spine-deep);
+}
+
+html.native-app.platform-ios:not(.dark-mode)[data-light-theme] .native-shell.tab-ledger {
+  --native-chrome: var(--paper);
+  --native-bar: var(--paper-bar);
+}
+
+html.native-app.platform-ios:not(.dark-mode)[data-light-theme="linen"] {
+  --paper: #f5f2eb;
+  --paper-deep: #e8e3d8;
+  --paper-bar: #e7e3da;
+  --ink: #1c1a17;
+  --ink-soft: #3b3833;
+  --ink-faded: #5a554e;
+  --ink-rgb: 28, 26, 23;
+  --lift-rgb: 255, 254, 251;
+  --lift-soft-rgb: 255, 254, 252;
+  --sheet-rgb: 252, 250, 245;
+  --sheet-deep-rgb: 238, 234, 225;
+  --sheen-rgb: 228, 222, 210;
+  --wash-glow: rgba(184, 137, 58, 0.08);
+  --wash-accent: rgba(var(--oxblood-rgb), 0.05);
+}
+
+html.native-app.platform-ios:not(.dark-mode)[data-light-theme="sage"] {
+  --paper: #e8ede5;
+  --paper-deep: #d8e0d3;
+  --paper-bar: #d9e0d5;
+  --ink: #17201b;
+  --ink-soft: #323f38;
+  --ink-faded: #49574f;
+  --oxblood: #2e5b44;
+  --oxblood-deep: #1e3f2f;
+  --oxblood-rgb: 46, 91, 68;
+  --oxblood-shadow-rgb: 30, 63, 47;
+  --ink-rgb: 23, 32, 27;
+  --lift-rgb: 250, 252, 248;
+  --lift-soft-rgb: 252, 253, 250;
+  --sheet-rgb: 245, 249, 242;
+  --sheet-deep-rgb: 226, 233, 222;
+  --sheen-rgb: 208, 220, 203;
+  --wash-glow: rgba(160, 150, 90, 0.12);
+  --wash-accent: rgba(var(--oxblood-rgb), 0.1);
+}
+
+html.native-app.platform-ios:not(.dark-mode)[data-light-theme="harbor"] {
+  --paper: #e7ecf1;
+  --paper-deep: #d5dde6;
+  --paper-bar: #d8dfe6;
+  --ink: #131a23;
+  --ink-soft: #2e3946;
+  --ink-faded: #4a5563;
+  --oxblood: #2a5079;
+  --oxblood-deep: #1b3656;
+  --oxblood-rgb: 42, 80, 121;
+  --oxblood-shadow-rgb: 27, 54, 86;
+  --ink-rgb: 19, 26, 35;
+  --lift-rgb: 250, 252, 254;
+  --lift-soft-rgb: 252, 253, 255;
+  --sheet-rgb: 244, 247, 251;
+  --sheet-deep-rgb: 224, 231, 238;
+  --sheen-rgb: 204, 215, 228;
+  --wash-glow: rgba(184, 137, 58, 0.08);
+  --wash-accent: rgba(var(--oxblood-rgb), 0.1);
+}
+
+html.native-app.platform-ios:not(.dark-mode)[data-light-theme="pure-white"] {
+  --paper: #ffffff;
+  --paper-deep: #efefef;
+  --paper-bar: #f2f2f2;
+  --ink: #111111;
+  --ink-soft: #2e2e2e;
+  --ink-faded: #5e5e5e;
+  --ink-rgb: 17, 17, 17;
+  --lift-rgb: 255, 255, 255;
+  --lift-soft-rgb: 255, 255, 255;
+  --sheet-rgb: 250, 250, 250;
+  --sheet-deep-rgb: 238, 238, 238;
+  --sheen-rgb: 224, 224, 224;
+}
+
+/* No wash or grain on Pure White: it is meant to be the plainest sheet. */
+/* The Shelf stays dark in light mode, but each light theme tints it toward
+   its own paper, the way the dark themes retint it. */
+html.native-app.platform-ios:not(.dark-mode)[data-light-theme="linen"] {
+  --spine: #1a1917;
+  --spine-deep: #0e0d0c;
+  --spine-top: #201f1c;
+  --shelf-top: #23221f;
+  --shelf-low: #100f0d;
+}
+
+html.native-app.platform-ios:not(.dark-mode)[data-light-theme="sage"] {
+  --spine: #121a16;
+  --spine-deep: #09100c;
+  --spine-top: #17211b;
+  --shelf-top: #19241e;
+  --shelf-low: #0a110d;
+}
+
+html.native-app.platform-ios:not(.dark-mode)[data-light-theme="harbor"] {
+  --spine: #111823;
+  --spine-deep: #090e16;
+  --spine-top: #16202d;
+  --shelf-top: #182331;
+  --shelf-low: #0a0f17;
+}
+
+html.native-app.platform-ios:not(.dark-mode)[data-light-theme="pure-white"] {
+  --spine: #161616;
+  --spine-deep: #0b0b0b;
+  --spine-top: #1c1c1c;
+  --shelf-top: #1f1f1f;
+  --shelf-low: #0d0d0d;
+}
+
+html.native-app.platform-ios:not(.dark-mode)[data-light-theme="pure-white"] body,
+html.native-app.platform-ios:not(.dark-mode)[data-light-theme="pure-white"] .reading-room,
+html.native-app.platform-ios:not(.dark-mode)[data-light-theme="pure-white"] .profile-page {
+  background-image: none;
+}
+
+/* Warm-tinted surfaces that are not tokens because light mode shares them.
+   The mini player is dark lacquer in light mode too, so the light themes
+   give it their tinted shelf. */
+html.native-app.platform-ios.dark-mode[data-dark-theme] .spine-tabs,
+html.native-app.platform-ios.dark-mode[data-dark-theme] .mini-player,
+html.native-app.platform-ios:not(.dark-mode)[data-light-theme] .mini-player {
+  background: var(--shelf-low);
+}
+
+html.native-app.platform-ios.dark-mode[data-dark-theme] .continue-reading-book,
+html.native-app.platform-ios.dark-mode[data-dark-theme] .settings-admin-button {
+  background: rgb(var(--lift-rgb));
+}
+
+html.native-app.platform-ios.dark-mode[data-dark-theme] .book-list .book-row.active {
+  background: rgb(var(--lift-rgb));
+}
+
+html.native-app.platform-ios.dark-mode[data-dark-theme] .games-shell,
+html.native-app.platform-ios:not(.dark-mode)[data-light-theme] .games-shell {
+  background: linear-gradient(155deg, var(--games-top), var(--games-low) 68%);
+}
+
+html.native-app.platform-ios.dark-mode[data-dark-theme] .pull-indicator,
+html.native-app.platform-ios.dark-mode[data-dark-theme] .native-shell:is(.tab-shelf, .tab-reading).shelf-player .shelf-reveal-button {
+  background: rgb(var(--sheet-rgb));
+}
+
+/* The speed, volume and sleep timer sheets. */
+html.native-app.platform-ios.dark-mode[data-dark-theme] .sleep-sheet {
+  background:
+    radial-gradient(circle at 80% 0, rgba(var(--oxblood-rgb), 0.2), transparent 42%),
+    linear-gradient(180deg, rgb(var(--sheet-rgb)), rgb(var(--sheet-deep-rgb)) 72%);
+}
+
+html.native-app.platform-ios.dark-mode[data-dark-theme] .details-sheet-grabber {
+  background: rgba(var(--on-spine-rgb), 0.3);
+}
+
+html.native-app.platform-ios.dark-mode[data-dark-theme] .job-output {
+  background: rgba(var(--field-rgb), 0.48);
+}
+
+html.native-app.platform-ios.dark-mode[data-dark-theme] .details-sheet-hero {
+  background: rgb(var(--lift-rgb));
+}
+
+html.native-app.platform-ios.dark-mode[data-dark-theme] .cover-mark,
+html.native-app.platform-ios.dark-mode[data-dark-theme] .large-cover {
+  color: var(--on-gold);
+}
+
+/* Dark heatmap: empty days stay visible and every listening tier clears 3:1 against the page. */
+html.native-app.platform-ios.dark-mode .calendar-cell { background: rgba(var(--on-spine-rgb), 0.1); }
+html.native-app.platform-ios.dark-mode .calendar-cell.tier-1 { background: rgba(var(--spine-gold-rgb), 0.62); }
+html.native-app.platform-ios.dark-mode .calendar-cell.tier-2 { background: rgba(var(--spine-gold-rgb), 0.78); }
+html.native-app.platform-ios.dark-mode .calendar-cell.tier-3 { background: rgba(var(--spine-gold-rgb), 0.9); }
+html.native-app.platform-ios.dark-mode .calendar-cell.tier-4 { background: rgb(var(--spine-gold-rgb)); }
+
+html.native-app.platform-ios.dark-mode body,
+html.native-app.platform-ios.dark-mode .native-shell > .player-pane,
+html.native-app.platform-ios.dark-mode .settings-shell,
+html.native-app.platform-ios.dark-mode .profile-shell,
+html.native-app.platform-ios.dark-mode .profile-page,
+html.native-app.platform-ios.dark-mode .admin-shell:not(.admin-overlay),
+html.native-app.platform-ios.dark-mode .admin-overlay,
+html.native-app.platform-ios.dark-mode .native-launch-cover {
+  background-color: var(--dark-bg);
+  background-image: none;
+}
+
+html.native-app.platform-ios.dark-mode .settings-card,
+html.native-app.platform-ios.dark-mode .chapter-now,
+html.native-app.platform-ios.dark-mode .heading-actions .download-btn,
+html.native-app.platform-ios.dark-mode .round-button.secondary {
+  border-color: rgba(243, 234, 216, 0.1);
+  background: rgba(255, 255, 255, 0.055);
+}
+
+html.native-app.platform-ios.dark-mode .settings-switch {
+  background: rgba(var(--ink-rgb), 0.2);
+}
+
+html.native-app.platform-ios.dark-mode .settings-switch > span {
+  background: var(--ink);
+}
+
+html.native-app.platform-ios.dark-mode .settings-switch[aria-checked="true"] {
+  background: var(--oxblood);
+}
+
+html.native-app.platform-ios.dark-mode .timeline input[type="range"]::-webkit-slider-runnable-track {
+  background:
+    linear-gradient(var(--oxblood), var(--oxblood)) left center / var(--scrub-progress, 0%) 6px no-repeat,
+    linear-gradient(rgba(243, 234, 216, 0.2), rgba(243, 234, 216, 0.2)) left center / 100% 3px no-repeat;
+}
+
+.settings-toggle-row small {
+  color: var(--ink-faded);
+  font: italic 0.85rem/1.35 "Fraunces", serif;
+}
+
+/* Three-way appearance choice (Light / Dark / System). Wraps under its label
+   on narrow phones rather than squeezing the copy. */
+.settings-appearance-row {
+  flex-wrap: wrap;
+}
+
+.settings-mode-toggle {
+  flex: 0 0 auto;
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid rgba(var(--ink-rgb), 0.16);
+  border-radius: 999px;
+  background: rgba(var(--ink-rgb), 0.05);
+}
+
+.settings-mode-toggle button {
+  min-height: 30px;
+  padding: 5px 13px;
+  border-radius: 999px;
+  font: 500 0.62rem "JetBrains Mono", monospace;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-faded);
+  transition: background 0.18s ease, color 0.18s ease;
+}
+
+.settings-mode-toggle button.selected {
+  color: var(--on-ink);
+  background: var(--ink);
+}
+
+/* Theme pickers: a binder's sample book, light and dark side by side. Each
+   swatch is book cloth in the theme's real background, sewn in its accent, so a
+   theme can be judged without switching to it. */
+.settings-theme-samples {
+  flex: 1 0 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-width: 420px;
+  gap: 4px 12px;
+  padding-top: 4px;
+}
+
+.settings-theme-column {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.settings-theme-heading {
+  padding-bottom: 2px;
+  color: var(--ink-faded);
+  font: 600 0.68rem/1.2 "Fraunces", serif;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.settings-theme-samples button {
+  min-width: 0;
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ink-soft);
+  font: 500 0.86rem/1.15 "Fraunces", serif;
+  text-align: left;
+}
+
+.settings-theme-cloth {
+  position: relative;
+  flex: none;
+  display: block;
+  width: 26px;
+  height: 32px;
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.24);
+  background:
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.06) 0 1px, transparent 1px 3px),
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.04) 0 1px, rgba(0, 0, 0, 0.2) 1px 2px, transparent 2px 3px),
+    var(--cloth);
+}
+
+.settings-theme-cloth::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border: 1px dashed var(--thread);
+  border-radius: 1px;
+  opacity: 0.85;
+}
+
+.settings-theme-samples button.selected {
+  color: var(--ink);
+  font-weight: 600;
+  background: rgba(var(--ink-rgb), 0.07);
+}
+.settings-theme-samples button.selected .settings-theme-cloth { box-shadow: 0 0 0 2px var(--ink); }
+.settings-theme-samples button.selected .settings-theme-cloth::after { border-width: 1.5px; opacity: 1; }
+
+.settings-theme-samples button:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+}
+
+.settings-theme-samples [data-theme="warm"] { --cloth: #17120f; --thread: #c65b49; }
+.settings-theme-samples [data-theme="graphite"] { --cloth: #161615; --thread: #d9b574; }
+.settings-theme-samples [data-theme="midnight"] { --cloth: #10141c; --thread: #d9b574; }
+.settings-theme-samples [data-theme="reading-room"] { --cloth: #0f1613; --thread: #d9b574; }
+.settings-theme-samples [data-theme="true-black"] { --cloth: #000; --thread: #d9b574; }
+.settings-theme-samples [data-theme="parchment"] { --cloth: #f1e7d0; --thread: #8b2e1f; }
+.settings-theme-samples [data-theme="linen"] { --cloth: #f5f2eb; --thread: #8b2e1f; }
+.settings-theme-samples [data-theme="sage"] { --cloth: #e8ede5; --thread: #2e5b44; }
+.settings-theme-samples [data-theme="harbor"] { --cloth: #e7ecf1; --thread: #2a5079; }
+.settings-theme-samples [data-theme="pure-white"] { --cloth: #fff; --thread: #8b2e1f; }
+
+/* Pale cloth needs an ink edge to show on a light settings page. */
+.settings-theme-samples :is([data-theme="parchment"], [data-theme="linen"], [data-theme="sage"], [data-theme="harbor"], [data-theme="pure-white"]) .settings-theme-cloth {
+  box-shadow: 0 0 0 1px rgba(var(--ink-rgb), 0.2);
+}
+
+/* Changing theme turns the old screen away like a cover, hinged where the
+   reader's pages are. The new theme is already underneath. */
+html[data-theme-turn]::view-transition-image-pair(root) { perspective: 1400px; }
+html[data-theme-turn]::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+html[data-theme-turn]::view-transition-old(root) {
+  z-index: 1;
+  transform-origin: left center;
+  mix-blend-mode: normal;
+  animation: theme-cover-turn 0.46s cubic-bezier(0.45, 0.05, 0.55, 0.95) both;
+}
+
+@keyframes theme-cover-turn {
+  to {
+    transform: rotateY(-96deg);
+    filter: brightness(0.55);
+  }
+}
+
+.settings-switch {
+  position: relative;
+  flex: 0 0 auto;
+  width: 48px;
+  height: 28px;
+  padding: 2px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(var(--ink-rgb), 0.18);
+  cursor: pointer;
+  transition: background 0.18s ease;
+}
+
+.settings-switch > span {
+  display: block;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--paper);
+  box-shadow: 0 1px 4px rgba(26, 20, 16, 0.26);
+  transition: transform 0.18s ease;
+}
+
+.settings-switch[aria-checked="true"] {
+  background: var(--oxblood);
+}
+
+.settings-switch[aria-checked="true"] > span {
+  transform: translateX(20px);
+}
+
+.settings-switch:focus-visible {
+  outline: 2px solid var(--oxblood);
+  outline-offset: 3px;
+}
+
+.settings-switch:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.settings-error {
+  color: var(--oxblood);
+}
+
+.settings-kv {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+}
+
+.settings-kv > span:first-child {
+  flex-shrink: 0;
+  font-family: "Fraunces", serif;
+  font-size: 0.95rem;
+  color: var(--ink-soft);
+}
+
+.settings-value {
+  min-width: 0;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  letter-spacing: 0.02em;
+  color: var(--ink-faded);
+  text-align: right;
+  /* Break at the separator first, and inside an address only when it
+     cannot fit on a line of its own. */
+  overflow-wrap: anywhere;
+}
+
+.settings-downloads {
+  display: grid;
+  width: 100%;
+}
+
+.settings-download-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 0;
+  border-bottom: 1px dotted rgba(var(--ink-rgb), 0.18);
+}
+
+/* Keeps room for the title and file status; the remove button wraps below
+   when a narrow card cannot fit both. */
+.settings-download-info {
+  flex: 1 1 240px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.book-offline-files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 22px;
+  padding: 14px 16px;
+  border: 1px solid rgba(var(--ink-rgb), 0.18);
+  border-left: 2px solid var(--gold);
+}
+
+.book-offline-files .download-status {
+  flex-basis: 100%;
+}
+
+.book-download-status {
+  display: block;
+  margin-bottom: 22px;
+}
+
+.offline-readiness {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-family: "DM Sans", sans-serif;
+  font-size: 0.72rem;
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+
+.offline-readiness .is-missing {
+  color: var(--accent);
+}
+
+.settings-download-row:first-child {
+  padding-top: 0;
+}
+
+.settings-download-row:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.settings-download-row strong {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: "Fraunces", serif;
+  font-weight: 500;
+  font-size: 0.98rem;
+  color: var(--ink);
+}
+
+.settings-download-row .download-btn {
+  flex-shrink: 0;
+}
+
+.settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.settings-actions .connection-primary {
+  color: var(--on-oxblood);
+  border-color: var(--oxblood);
+  background: var(--oxblood);
+}
+
+.server-aliases {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+  padding-top: 4px;
+}
+
+.server-alias-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 9px 0;
+  border-bottom: 1px dotted rgba(var(--ink-rgb), 0.18);
+}
+
+.server-alias-row > span {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.server-alias-row strong { font-family: "Fraunces", serif; font-weight: 500; }
+.server-alias-row small { overflow: hidden; color: var(--ink-faded); text-overflow: ellipsis; white-space: nowrap; }
+.server-alias-row > div { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+
+.server-alias-form {
+  display: grid;
+  grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.3fr) auto;
+  gap: 7px;
+  width: 100%;
+}
+
+.server-alias-form.server-alias-sign-in {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.server-alias-form.agent-secret-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.agent-created,
+.agent-connect {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+}
+
+.agent-created > strong {
+  font-family: "Fraunces", serif;
+  font-weight: 500;
+}
+
+.agent-secret-row input[readonly] {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8rem;
+}
+
+.server-alias-form input {
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid rgba(var(--ink-rgb), 0.14);
+  border-radius: 8px;
+  background: rgba(var(--field-rgb), 0.55);
+  color: var(--ink);
+}
+
+@media (max-width: 520px) {
+  .server-alias-form,
+  .server-alias-form.server-alias-sign-in { grid-template-columns: 1fr; }
+  .server-alias-form .download-btn { justify-self: start; }
+}
+
+html.native-app .recent-row {
+  min-height: 60px;
+}
+
+/* --- Motion respect --- */
+@media (prefers-reduced-motion: reduce) {
+  html.native-app .modal-scrim,
+  html.native-app .modal-card,
+  html.native-app .user-menu,
+  html.native-app .user-menu-scrim {
+    animation: none;
+  }
+}
+
+/* --- Sleep timer bottom sheet --- */
+.sleep-sheet-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  display: flex;
+  align-items: end;
+  justify-content: center;
+}
+
+.sleep-sheet-scrim {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  background: rgba(12, 8, 6, 0.56);
+  -webkit-backdrop-filter: blur(5px);
+  backdrop-filter: blur(5px);
+  animation: scrim-fade 0.22s ease both;
+}
+
+.sleep-sheet {
+  position: relative;
+  z-index: 1;
+  width: min(100%, 560px);
+  max-height: min(78dvh, 680px);
+  overflow-y: auto;
+  padding: 13px max(22px, env(safe-area-inset-right))
+    max(24px, calc(env(safe-area-inset-bottom) + 16px))
+    max(22px, env(safe-area-inset-left));
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.18);
+  border-bottom: 0;
+  border-radius: 30px 30px 0 0;
+  color: var(--on-spine);
+  background:
+    radial-gradient(circle at 80% 0, rgba(var(--oxblood-rgb), 0.2), transparent 42%),
+    linear-gradient(180deg, #211713, #120d0b 72%);
+  box-shadow: 0 -24px 60px -28px rgba(0, 0, 0, 0.85);
+  animation: sheet-up 0.32s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.sleep-sheet-grabber {
+  width: 42px;
+  height: 5px;
+  margin: 0 auto 18px;
+  border-radius: 999px;
+  background: rgba(var(--on-spine-rgb), 0.35);
+}
+
+.sleep-sheet header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.sleep-sheet header > div {
+  display: grid;
+  gap: 4px;
+}
+
+.sleep-sheet .eyebrow {
+  color: var(--spine-gold);
+}
+
+.sleep-sheet h2 {
+  margin: 0;
+  font-family: "Instrument Serif", serif;
+  font-size: 2rem;
+  font-weight: 400;
+}
+
+.sleep-sheet .icon-button {
+  color: var(--on-spine);
+  border-color: rgba(var(--on-spine-rgb), 0.14);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.sleep-sheet-hint {
+  margin: 12px 0 17px;
+  color: rgba(var(--on-spine-rgb), 0.74);
+  font-family: "Fraunces", serif;
+  font-size: 0.86rem;
+  font-style: italic;
+}
+
+/* A compact bookplate for information needed during playback. The full
+   library details page remains available as a deliberate second step. */
+.details-sheet {
+  --details-sheet-pad-bottom: max(22px, calc(env(safe-area-inset-bottom) + 14px));
+  position: relative;
+  z-index: 1;
+  width: min(100%, 560px);
+  max-height: min(86dvh, 760px);
+  overflow-y: auto;
+  padding: 13px max(20px, env(safe-area-inset-right))
+    var(--details-sheet-pad-bottom)
+    max(20px, env(safe-area-inset-left));
+  border: 1px solid rgba(var(--oxblood-rgb), 0.15);
+  border-bottom: 0;
+  border-radius: 30px 30px 0 0;
+  color: var(--ink);
+  background:
+    radial-gradient(circle at 88% 4%, rgba(184, 137, 58, 0.2), transparent 32%),
+    linear-gradient(180deg, rgb(var(--sheet-rgb)), rgb(var(--sheet-deep-rgb)) 100%);
+  box-shadow: 0 -24px 60px -28px rgba(0, 0, 0, 0.72);
+  animation: sheet-up 0.32s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.details-sheet-grabber {
+  width: 42px;
+  height: 5px;
+  margin: 0 auto 14px;
+  border-radius: 999px;
+  background: rgba(73, 48, 33, 0.22);
+}
+
+.details-sheet-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  margin-bottom: 12px;
+}
+
+.details-sheet-header .eyebrow {
+  color: var(--oxblood);
+}
+
+.details-sheet-header .icon-button {
+  flex: 0 0 auto;
+  color: var(--ink-soft);
+  border-color: rgba(var(--ink-rgb), 0.12);
+  background: rgba(var(--field-rgb), 0.5);
+}
+
+.details-sheet-hero {
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+  padding: 16px;
+  overflow: hidden;
+  border-radius: 20px;
+  color: var(--on-spine);
+  background:
+    radial-gradient(circle at 92% 4%, rgba(184, 137, 58, 0.25), transparent 40%),
+    linear-gradient(145deg, #3d211c, #17100d);
+  box-shadow: 0 18px 34px -25px rgba(26, 12, 8, 0.85);
+}
+
+.details-sheet-hero .cover-mark {
+  width: 82px;
+  height: 82px;
+  border-radius: 12px;
+  box-shadow: 0 14px 24px -16px rgba(0, 0, 0, 0.9);
+}
+
+.details-sheet-hero > div {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.details-sheet-hero > div > span {
+  color: var(--spine-gold);
+  font: 0.58rem "JetBrains Mono", monospace;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+}
+
+.details-sheet-hero h2 {
+  margin: 0;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font: 400 1.6rem/1.05 "Instrument Serif", serif;
+}
+
+.details-sheet-hero p {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: rgba(var(--on-spine-rgb), 0.74);
+  font: italic 0.82rem/1.35 "Fraunces", serif;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.details-sheet-progress {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 7px 12px;
+  padding: 16px 2px 14px;
+}
+
+.details-sheet-progress > div:first-child {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  grid-column: 1 / -1;
+}
+
+.details-sheet-progress span,
+.details-sheet-progress small {
+  color: var(--ink-faded);
+  font: 0.58rem "JetBrains Mono", monospace;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.details-sheet-progress strong {
+  color: var(--oxblood);
+  font: 500 0.76rem "JetBrains Mono", monospace;
+}
+
+.details-sheet-progressbar {
+  position: relative;
+  height: 5px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(var(--ink-rgb), 0.12);
+}
+
+.details-sheet-progressbar i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
+  background: var(--oxblood);
+}
+
+.details-sheet-progress small {
+  white-space: nowrap;
+}
+
+.details-sheet-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  overflow: hidden;
+  border: 1px solid rgba(var(--ink-rgb), 0.1);
+  border-radius: 13px;
+  background: rgba(var(--lift-soft-rgb), 0.5);
+}
+
+.details-sheet-facts > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  padding: 11px 12px;
+}
+
+.details-sheet-facts > div + div {
+  border-left: 1px solid rgba(var(--ink-rgb), 0.09);
+}
+
+.details-sheet-facts span {
+  color: var(--ink-faded);
+  font: 0.54rem "JetBrains Mono", monospace;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.details-sheet-facts strong {
+  overflow: hidden;
+  font: 400 1rem "Instrument Serif", serif;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.details-sheet-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 12px;
+}
+
+.details-sheet-tags span {
+  padding: 5px 8px;
+  border: 1px solid rgba(var(--oxblood-rgb), 0.13);
+  border-radius: 999px;
+  color: var(--oxblood-deep);
+  background: rgba(var(--lift-soft-rgb), 0.48);
+  font: 0.56rem "JetBrains Mono", monospace;
+  letter-spacing: 0.05em;
+}
+
+.details-sheet-description {
+  max-height: 18dvh;
+  margin: 13px 2px 0;
+  overflow-y: auto;
+  color: var(--ink-soft);
+  font: 0.88rem/1.55 "Fraunces", serif;
+}
+
+/* The bar absorbs the sheet's bottom padding so it sits flush with the
+   sheet edge; the safe area is counted once, and scrolled text never shows
+   beneath or through the buttons. */
+.details-sheet-actions {
+  position: sticky;
+  bottom: calc(-1 * var(--details-sheet-pad-bottom));
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  gap: 8px;
+  margin: 16px -2px calc(-1 * var(--details-sheet-pad-bottom));
+  padding: 14px 2px var(--details-sheet-pad-bottom);
+  background: linear-gradient(180deg, rgba(var(--sheet-deep-rgb), 0), rgb(var(--sheet-deep-rgb)) 14px);
+}
+
+.details-sheet-actions button {
+  min-height: 46px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 9px 12px;
+  border: 1px solid rgba(var(--oxblood-rgb), 0.2);
+  border-radius: 999px;
+  font: 600 0.62rem "JetBrains Mono", monospace;
+  letter-spacing: 0.03em;
+}
+
+.details-sheet-actions .details-sheet-completion {
+  color: var(--oxblood-deep);
+  background: rgba(var(--lift-soft-rgb), 0.7);
+}
+
+.details-sheet-actions .details-sheet-reset {
+  grid-column: 1 / -1;
+  color: var(--oxblood-deep);
+  background: rgba(var(--lift-soft-rgb), 0.52);
+}
+
+.details-sheet-actions .details-sheet-full {
+  color: var(--on-oxblood);
+  border-color: var(--oxblood);
+  background: var(--oxblood);
+}
+
+.details-sheet-actions button:disabled {
+  opacity: 0.55;
+}
+
+.sleep-options {
+  display: grid;
+  border-top: 1px solid rgba(var(--on-spine-rgb), 0.13);
+}
+
+.sleep-options button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 58px;
+  padding: 0 3px;
+  border-bottom: 1px solid rgba(var(--on-spine-rgb), 0.13);
+  color: rgba(var(--on-spine-bright-rgb), 0.88);
+  text-align: left;
+}
+
+.sleep-options button span {
+  font-family: "Fraunces", serif;
+  font-size: 1rem;
+}
+
+.sleep-options button svg {
+  color: rgba(var(--spine-gold-rgb), 0.55);
+}
+
+.sleep-options button em {
+  color: var(--spine-gold);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.61rem;
+  font-style: normal;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.sleep-options button.selected span {
+  color: var(--spine-gold);
+}
+
+.sleep-options .sleep-off span {
+  color: rgba(var(--on-spine-rgb), 0.62);
+}
+
+.sleep-custom-editor {
+  padding-top: 20px;
+}
+
+.sleep-custom-row {
+  gap: 12px;
+  margin-top: 8px;
+  border-bottom: 1px solid rgba(var(--on-spine-rgb), 0.22);
+}
+
+.sleep-custom-row:focus-within {
+  border-bottom-color: var(--gold-soft);
+}
+
+.sleep-custom-row input[type="number"] {
+  padding: 8px 3px;
+  border: 0;
+  color: rgba(var(--on-spine-bright-rgb), 0.92);
+  font-family: "Instrument Serif", serif;
+  font-size: 2rem;
+}
+
+.sleep-custom-row input[type="number"]::placeholder {
+  color: rgba(var(--on-spine-rgb), 0.55);
+}
+
+.sleep-custom-unit {
+  color: var(--spine-gold);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+}
+
+.sleep-custom-editor .sleep-sheet-hint {
+  margin: 10px 0 0;
+}
+
+.sleep-sheet .speed-control {
+  gap: 11px;
+}
+
+.sleep-sheet .speed-wheel-shell > button,
+.sleep-sheet .book-volume-slider-row > button {
+  color: var(--on-spine);
+  border-color: rgba(var(--on-spine-rgb), 0.18);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.sleep-sheet .speed-wheel-shell > button:hover:not(:disabled),
+.sleep-sheet .book-volume-slider-row > button:hover:not(:disabled) {
+  color: var(--spine-gold);
+  border-color: rgba(var(--spine-gold-rgb), 0.7);
+}
+
+.sleep-sheet .speed-wheel-hint {
+  color: rgba(var(--on-spine-rgb), 0.55);
+}
+
+.sleep-sheet .speed-wheel-hint span:last-child {
+  color: var(--spine-gold);
+}
+
+.sleep-sheet .speed-wheel {
+  border-color: rgba(var(--on-spine-rgb), 0.12);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.sleep-sheet .speed-wheel:focus-visible {
+  outline-color: var(--gold-soft);
+}
+
+.sleep-sheet .speed-wheel-lens {
+  background: var(--gold-soft);
+  box-shadow: 0 10px 24px -14px rgba(0, 0, 0, 0.9);
+}
+
+.sleep-sheet .speed-wheel-pointer {
+  background: var(--gold-soft);
+}
+
+.sleep-sheet .speed-wheel-value {
+  color: rgba(var(--on-spine-bright-rgb), 0.72);
+}
+
+.sleep-sheet .speed-wheel-value.selected {
+  color: var(--on-gold);
+}
+
+.sleep-sheet .speed-presets button {
+  color: rgba(var(--on-spine-bright-rgb), 0.75);
+  border-color: rgba(var(--on-spine-rgb), 0.14);
+}
+
+.sleep-sheet .speed-presets button:hover {
+  border-color: rgba(var(--spine-gold-rgb), 0.55);
+}
+
+.sleep-sheet .speed-presets button.selected {
+  color: var(--on-gold);
+  border-color: var(--gold-soft);
+  background: var(--gold-soft);
+}
+
+/* Kept as two rules: a vendor pseudo-element one engine does not know
+   invalidates the whole selector list, taking the other engine's down too.
+   The rail is flat — the value is stated above the track, and the app's other
+   non-scrubber sliders do not fill either. */
+.sleep-sheet :is(.book-volume, .speed-control) input[type="range"]::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(var(--on-spine-rgb), 0.16);
+}
+
+.sleep-sheet :is(.book-volume, .speed-control) input[type="range"]::-moz-range-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(var(--on-spine-rgb), 0.16);
+}
+
+.sleep-sheet :is(.book-volume, .speed-control) input[type="range"]::-webkit-slider-thumb {
+  width: 20px;
+  height: 20px;
+  margin-top: -7px;
+  background: var(--gold-soft);
+  box-shadow: 0 2px 8px -1px rgba(0, 0, 0, 0.8);
+}
+
+.sleep-sheet :is(.book-volume, .speed-control) input[type="range"]::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border: 0;
+  background: var(--gold-soft);
+}
+
+.sleep-sheet :is(.book-volume-heading, .speed-slider-heading) output {
+  color: var(--on-spine);
+}
+
+.sleep-sheet :is(.book-volume-heading, .speed-slider-heading) span,
+.sleep-sheet :is(.book-volume-range-labels, .speed-range-labels) {
+  color: rgba(var(--on-spine-bright-rgb), 0.7);
+}
+
+.sleep-sheet .book-volume-presets button {
+  color: rgba(var(--on-spine-bright-rgb), 0.75);
+  border-color: rgba(var(--on-spine-rgb), 0.14);
+}
+
+.sleep-sheet .book-volume-presets button:hover {
+  border-color: rgba(var(--spine-gold-rgb), 0.55);
+}
+
+.sleep-sheet .book-volume-presets button.selected {
+  color: var(--on-gold);
+  border-color: var(--gold-soft);
+  background: var(--gold-soft);
+}
+
+.sleep-sheet .book-volume-hint {
+  color: rgba(var(--on-spine-bright-rgb), 0.7);
+}
+
+.speed-sheet-done {
+  width: 100%;
+  min-height: 46px;
+  margin-top: 18px;
+  color: var(--on-gold);
+  border-radius: 999px;
+  background: var(--gold-soft);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.chapter-sheet {
+  max-height: min(82dvh, 720px);
+}
+
+.chapter-sheet-options button {
+  min-width: 0;
+}
+
+.chapter-sheet-options .chapter-sheet-label {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+}
+
+.chapter-sheet-label small {
+  color: rgba(var(--spine-gold-rgb), 0.85);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.61rem;
+  letter-spacing: 0.08em;
+}
+
+.chapter-sheet-label strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: "Fraunces", serif;
+  font-size: 1rem;
+  font-weight: 400;
+}
+
+.chapter-sheet-options button.selected .chapter-sheet-label strong {
+  color: var(--spine-gold);
+}
+
+.chapter-sheet-options .chapter-sheet-time {
+  flex: 0 0 auto;
+  color: rgba(var(--on-spine-rgb), 0.62);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.61rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.05em;
+}
+
+.clip-sheet {
+  max-height: min(82dvh, 720px);
+  padding-bottom: max(28px, calc(16px + env(safe-area-inset-bottom)));
+}
+
+/* The title block sits beside Back rather than centring between the buttons. */
+.clip-sheet header > div {
+  flex: 1;
+  min-width: 0;
+}
+
+@media (min-width: 720px) {
+  /* A centred dialog cannot be dragged, so it does not show a handle. */
+  .clip-sheet .sleep-sheet-grabber {
+    display: none;
+  }
+
+  .clip-sheet:has(.clip-empty) {
+    max-width: 560px;
+  }
+}
+
+/* Warnings in the sheet are pale red on its dark wood; on the paper it turns
+   to in iOS light mode they take the page's error red. */
+.clip-sheet {
+  --clip-danger: var(--cv-error-light, #f3c3b4);
+}
+
+html.native-app.platform-ios:not(.dark-mode) .clip-sheet {
+  --clip-danger: var(--cv-error, #7b2018);
+}
+
+.clip-sheet header .eyebrow {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.clip-ribbon-glyph {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: center;
+  padding-top: 5px;
+  color: var(--on-gold);
+  width: 22px;
+  height: 30px;
+  margin-top: 3px;
+  background: linear-gradient(90deg, #c9a15a, var(--gold-soft) 45%, #cfa862);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% calc(100% - 7px), 0 100%);
+}
+
+.clip-save-now {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 8px 16px;
+  border: 1px solid var(--gold-soft);
+  border-radius: 999px;
+  color: var(--on-gold);
+  background: var(--gold-soft);
+  font: 600 0.68rem "JetBrains Mono", monospace;
+  letter-spacing: 0.03em;
+}
+
+.clip-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border: 1px solid rgba(214, 120, 96, 0.4);
+  border-radius: 12px;
+  color: var(--clip-danger);
+  background: rgba(139, 46, 31, 0.24);
+  font-family: "Fraunces", serif;
+  font-size: 0.86rem;
+}
+
+.clip-error button {
+  flex: 0 0 auto;
+  display: inline-flex;
+  padding: 4px;
+  color: inherit;
+}
+
+.clip-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid rgba(var(--on-spine-rgb), 0.13);
+  list-style: none;
+}
+
+.clip-row {
+  border-bottom: 1px solid rgba(var(--on-spine-rgb), 0.13);
+}
+
+.clip-row.open {
+  border-bottom: 0;
+}
+
+.clip-row:not(.open) .clip-summary:hover {
+  background: rgba(var(--on-spine-bright-rgb), 0.04);
+}
+
+.clip-summary {
+  border-radius: 10px;
+}
+
+.clip-summary:focus-visible {
+  outline: 2px solid var(--spine-gold);
+  outline-offset: 2px;
+}
+
+.clip-row-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  min-height: 62px;
+  padding: 8px 3px;
+}
+
+.clip-play {
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.32);
+  border-radius: 999px;
+  color: var(--spine-gold);
+  background: rgba(var(--spine-gold-rgb), 0.08);
+}
+
+.clip-row.playing .clip-play {
+  color: var(--on-gold);
+  background: var(--gold-soft);
+}
+
+.clip-summary {
+  min-width: 0;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: rgba(var(--on-spine-bright-rgb), 0.88);
+  text-align: left;
+}
+
+.clip-summary-text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.clip-summary strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: "Fraunces", serif;
+  font-size: 1rem;
+  font-weight: 400;
+}
+
+.clip-row.playing .clip-summary strong {
+  color: var(--spine-gold);
+}
+
+.clip-summary small {
+  color: rgba(var(--on-spine-rgb), 0.74);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.05em;
+}
+
+.clip-note {
+  display: -webkit-box;
+  overflow: hidden;
+  color: rgba(var(--on-spine-rgb), 0.78);
+  font-family: "Fraunces", serif;
+  font-size: 0.84rem;
+  font-style: italic;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.clip-row-chevron {
+  flex: 0 0 auto;
+  color: rgba(var(--spine-gold-rgb), 0.85);
+  transition: transform 0.18s ease;
+}
+
+.clip-row.open .clip-row-chevron {
+  transform: rotate(180deg);
+}
+
+.clip-editor {
+  display: grid;
+  gap: 12px;
+  padding: 2px 3px 18px;
+}
+
+.clip-dial-block {
+  display: grid;
+  gap: 5px;
+}
+
+/* The frame stays put and the audio is dragged beneath it. Vertical swipes
+   still scroll the sheet. */
+.clip-dial {
+  position: relative;
+  height: 78px;
+  border-radius: 16px;
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.clip-dial.dragging {
+  cursor: grabbing;
+}
+
+.clip-dial:focus-visible {
+  outline: 2px solid rgba(var(--spine-gold-rgb), 0.6);
+  outline-offset: 3px;
+}
+
+.clip-dial-audio {
+  position: absolute;
+  inset: 8px 0 12px;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 13%, #000 87%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 13%, #000 87%, transparent);
+}
+
+.clip-dial-audio i {
+  position: absolute;
+  bottom: 0;
+  width: 1.5px;
+  height: 30%;
+  border-radius: 1px;
+  background: rgba(var(--on-spine-rgb), 0.26);
+}
+
+.clip-dial-audio i.major {
+  width: 2px;
+  height: 56%;
+}
+
+.clip-dial-audio b {
+  position: absolute;
+  top: 0;
+  color: rgba(var(--on-spine-rgb), 0.8);
+  font: 400 0.7rem "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+
+.clip-dial-audio i.kept {
+  background: rgba(var(--on-spine-bright-rgb), 0.86);
+}
+
+.clip-dial-audio i.played {
+  background: var(--gold-soft);
+}
+
+/* Where the book starts or ends inside the dial's view. */
+.clip-dial-edge {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  border-left: 1px dashed rgba(var(--spine-gold-rgb), 0.7);
+  pointer-events: none;
+}
+
+.clip-dial-edge span {
+  position: absolute;
+  top: -2px;
+  left: 5px;
+  color: var(--spine-gold);
+  font: 600 0.56rem "JetBrains Mono", monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.clip-dial-edge.end span {
+  left: auto;
+  right: 5px;
+}
+
+/* Matches the share of the dial the clip is drawn across. */
+.clip-dial-frame {
+  position: absolute;
+  inset: 0 20%;
+  border: 2px solid var(--spine-gold);
+  border-radius: 16px;
+  background: rgba(var(--spine-gold-rgb), 0.07);
+  pointer-events: none;
+}
+
+.clip-dial-hint {
+  margin: 0;
+  color: rgba(var(--on-spine-rgb), 0.74);
+  font: 0.72rem/1.4 "JetBrains Mono", monospace;
+  text-wrap: balance;
+  text-align: center;
+}
+
+.clip-row-edit {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: rgba(var(--spine-gold-rgb), 0.9);
+  font: 600 0.66rem "JetBrains Mono", monospace;
+  letter-spacing: 0.04em;
+}
+
+.clip-dial-times {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding-inline: 20%;
+  color: rgba(var(--on-spine-rgb), 0.66);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.66rem;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+/* Each time is centred on the edge of the frame it belongs to. */
+.clip-dial-times output {
+  width: 0;
+  display: flex;
+  justify-content: center;
+  color: var(--on-spine);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+.clip-length {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.clip-length > span,
+.clip-field > span {
+  color: rgba(var(--on-spine-rgb), 0.74);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.clip-length > div {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* The length opens the platform's own picker, a wheel on a phone. The
+   chevron says so, since the native arrow is hidden. */
+.clip-length-picker {
+  position: relative;
+  display: inline-flex;
+}
+
+.clip-length-picker svg {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  color: var(--spine-gold);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.clip-length select {
+  min-width: 96px;
+  height: 44px;
+  padding: 0 30px 0 14px;
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.32);
+  border-radius: 999px;
+  color: var(--on-spine);
+  background: rgba(var(--spine-gold-rgb), 0.08);
+  font-family: "JetBrains Mono", monospace;
+  /* Below 16px iOS zooms the page when the field takes focus. */
+  font-size: 1rem;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  text-align-last: center;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.clip-length button {
+  min-width: 52px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  font: 600 0.72rem "JetBrains Mono", monospace;
+  border: 1px solid rgba(var(--on-spine-rgb), 0.16);
+  border-radius: 999px;
+  color: rgba(var(--on-spine-bright-rgb), 0.88);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.clip-length button:disabled,
+.clip-actions button:disabled {
+  opacity: 0.4;
+}
+
+.clip-field {
+  display: grid;
+  gap: 6px;
+}
+
+.clip-field input,
+.clip-field textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid rgba(var(--on-spine-rgb), 0.16);
+  border-radius: 12px;
+  color: var(--on-spine);
+  background: rgba(255, 255, 255, 0.05);
+  font-family: "Fraunces", serif;
+  /* Below 16px iOS zooms the page when the field takes focus. */
+  font-size: 1rem;
+  resize: none;
+}
+
+.clip-field textarea {
+  min-height: 76px;
+  field-sizing: content;
+}
+
+.clip-field input::placeholder,
+.clip-field textarea::placeholder {
+  color: rgba(var(--on-spine-rgb), 0.58);
+}
+
+.clip-field input:focus,
+.clip-field textarea:focus {
+  border-color: rgba(var(--spine-gold-rgb), 0.6);
+  outline: none;
+}
+
+.clip-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.clip-actions button,
+.clip-removal button {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 14px;
+  border: 1px solid rgba(var(--on-spine-rgb), 0.16);
+  border-radius: 999px;
+  color: rgba(var(--on-spine-bright-rgb), 0.88);
+  background: rgba(255, 255, 255, 0.05);
+  font: 600 0.68rem "JetBrains Mono", monospace;
+  letter-spacing: 0.03em;
+}
+
+.clip-saved-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--spine-gold);
+  font: 600 0.68rem "JetBrains Mono", monospace;
+  letter-spacing: 0.03em;
+}
+
+/* On a phone the actions fill their rows instead of leaving ragged gaps,
+   and the sheet takes most of the screen so the editor fits without
+   scrolling its header away. */
+@media (max-width: 520px) {
+  .clip-sheet {
+    max-height: 94dvh;
+  }
+
+  .clip-actions > * {
+    flex: 1 1 auto;
+    justify-content: center;
+    white-space: nowrap;
+  }
+}
+
+.clip-actions .clip-save:not(:disabled) {
+  color: var(--on-gold);
+  border-color: var(--gold-soft);
+  background: var(--gold-soft);
+}
+
+.clip-removal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 57px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(var(--on-spine-rgb), 0.1);
+  scroll-margin-bottom: 16px;
+}
+
+@media (max-width: 520px) {
+  .clip-removal.confirming > span {
+    flex: 0 0 100%;
+  }
+
+  .clip-removal.confirming {
+    justify-content: space-between;
+  }
+}
+
+.clip-removal.confirming {
+  padding: 12px;
+  border: 1px solid rgba(214, 120, 96, 0.32);
+  border-radius: 12px;
+  background: rgba(139, 46, 31, 0.18);
+}
+
+.clip-removal > span {
+  flex: 1 1 auto;
+  color: var(--clip-danger);
+  font-family: "Fraunces", serif;
+  font-size: 0.95rem;
+}
+
+.clip-removal .clip-remove {
+  color: var(--clip-danger);
+  border-color: rgba(214, 120, 96, 0.4);
+}
+
+.clip-removal.confirming .clip-remove {
+  color: #fff6ef;
+  border-color: #a8442f;
+  background: #8b2e1f;
+}
+
+.clip-empty {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  margin-top: 14px;
+  padding: 18px 0 10px;
+  border-top: 1px solid rgba(var(--on-spine-rgb), 0.1);
+}
+
+.clip-empty strong {
+  display: block;
+  color: var(--on-spine);
+  font: 400 1.15rem "Fraunces", serif;
+}
+
+.clip-empty p {
+  max-width: 42ch;
+  margin: 6px 0 0;
+  color: rgba(var(--on-spine-rgb), 0.74);
+  font-family: "Fraunces", serif;
+  font-size: 0.95rem;
+  line-height: 1.5;
+}
+
+.clip-sheet-footnote {
+  margin-bottom: 0;
+}
+
+.book-contents-tabs {
+  display: flex;
+  margin: 24px 0 16px;
+  border-bottom: 1px solid rgba(var(--ink-rgb), 0.18);
+}
+
+.book-contents-tabs {
+  gap: 8px;
+}
+
+/* Two short words do not need half the page each. */
+.book-contents-tabs button {
+  flex: 0 0 auto;
+  min-height: 48px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 20px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--ink-soft);
+  font: 400 1rem "Fraunces", serif;
+}
+
+.book-contents-tabs button[aria-selected="true"] {
+  border-bottom-color: var(--oxblood);
+  color: var(--oxblood);
+  font-weight: 500;
+}
+
+.book-contents-count {
+  margin-left: 8px;
+  padding: 1px 7px;
+  border: 1px solid rgba(var(--ink-rgb), 0.35);
+  border-radius: 999px;
+  color: var(--ink-soft);
+  font: 0.7rem "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.book-clips {
+  max-width: 40rem;
+}
+
+.book-clips p {
+  color: var(--ink-soft);
+  line-height: 1.5;
+}
+
+.book-clips-empty {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 8px 0 4px;
+}
+
+.book-clips-empty strong {
+  display: block;
+  color: var(--ink);
+  font: 500 1.15rem "Fraunces", serif;
+}
+
+.book-clips-empty p {
+  max-width: 42ch;
+  margin: 6px 0 0;
+  font-size: 0.95rem;
+}
+
+.book-clips-list {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.book-clips-list li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border-bottom: 1px solid rgba(var(--ink-rgb), 0.14);
+  padding: 8px 0;
+}
+
+.book-clip-play {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
+  border: 1px solid rgba(var(--ink-rgb), 0.3);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--oxblood);
+}
+
+.book-clip-detail {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: 1;
+  min-width: 0;
+  min-height: 52px;
+  gap: 12px;
+  padding: 6px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+}
+
+.book-clip-detail strong {
+  display: block;
+  overflow-wrap: anywhere;
+  font: 500 1.05rem "Fraunces", serif;
+}
+
+.book-clip-detail small {
+  display: block;
+  margin-top: 5px;
+  color: var(--ink-soft);
+  font: 0.7rem "JetBrains Mono", monospace;
+}
+
+.book-clip-detail svg {
+  flex-shrink: 0;
+  color: var(--ink-soft);
+}
+
+/* The sheet's gold reads poorly on parchment. */
+.book-clip-detail .clip-row-edit {
+  color: var(--oxblood);
+}
+
+.book-clip-detail .clip-row-edit svg {
+  color: inherit;
+}
+
+.book-clip-note {
+  display: -webkit-box;
+  margin-top: 4px;
+  overflow: hidden;
+  color: var(--ink-soft);
+  font: italic 0.8rem "Fraunces", serif;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.book-clips-manage {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  border: 0;
+  padding: 12px 0;
+  background: transparent;
+  color: var(--oxblood);
+}
+
+.book-saved-clips {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 72px;
+  margin: 14px 0;
+  padding: 14px 18px;
+  border: 1px solid rgba(var(--ink-rgb), 0.12);
+  border-radius: 14px;
+  color: var(--ink);
+  background: rgba(var(--lift-rgb), 0.45);
+  text-align: left;
+  cursor: pointer;
+}
+
+.book-saved-clips > span {
+  display: grid;
+  flex: 1;
+  gap: 4px;
+}
+
+.book-saved-clips strong {
+  font: 500 1.05rem "Fraunces", serif;
+}
+
+.book-saved-clips small {
+  font-size: 0.78rem;
+  line-height: 1.4;
+  color: var(--ink-soft);
+}
+
+.book-saved-clips > svg {
+  flex-shrink: 0;
+}
+
+.book-saved-clips > svg:first-child {
+  color: var(--oxblood);
+}
+
+.book-saved-clips:focus-visible {
+  outline: 2px solid var(--spine-gold);
+  outline-offset: 3px;
+}
+
+.clip-load-error {
+  display: grid;
+  gap: 12px;
+  color: var(--on-spine);
+}
+
+/* Position against the measured cover without changing its adaptive sizing. */
+.native-now-artwork {
+  position: relative;
+}
+
+.native-cover-clip {
+  position: absolute;
+  left: calc(var(--cover-left, 0px) + var(--cover-width, 100%) - 66px);
+  top: calc(var(--cover-top, 0px) - 2px);
+  z-index: 2;
+  align-self: start;
+  justify-self: end;
+  width: 52px;
+  height: 70px;
+  margin: 0;
+  padding: 11px 0 0;
+  display: grid;
+  gap: 3px;
+  justify-items: center;
+  align-content: start;
+  border: 0;
+  background: none;
+  color: var(--on-gold);
+  /* The hairline keeps the ribbon's edge on gold and orange covers. */
+  filter: drop-shadow(0 0 1px rgba(26, 20, 16, 0.75)) drop-shadow(0 5px 5px rgba(26, 20, 16, 0.25));
+  cursor: pointer;
+}
+
+.native-cover-clip:hover {
+  transform: translateY(2px);
+}
+
+.native-cover-clip:focus-visible {
+  outline: 2px solid var(--oxblood);
+  outline-offset: 2px;
+}
+
+.native-cover-clip::before {
+  content: "";
+  position: absolute;
+  inset: 0 6px;
+  background: linear-gradient(90deg, #c9a15a, var(--gold-soft) 45%, #cfa862);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% calc(100% - 10px), 0 100%);
+}
+
+.native-cover-clip svg,
+.native-cover-clip span {
+  position: relative;
+}
+
+.native-cover-clip span {
+  font: 700 0.62rem "JetBrains Mono", monospace;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.native-cover-clip:active {
+  transform: translateY(2px);
+}
+
+.native-cover-clip-notice {
+  position: absolute;
+  /* Sits above the cover, ending at the ribbon, so it never covers the art. */
+  left: calc(var(--cover-left, 0px) + var(--cover-width, 100%));
+  top: calc(var(--cover-top, 0px) - 10px);
+  transform: translate(-100%, -100%);
+  z-index: 2;
+  align-self: start;
+  justify-self: end;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px 8px 16px;
+  /* lint-colors: allow theme-literal: the notice is a dark chip in every appearance, so its edge stays pale */
+  border: 1px solid rgba(217, 181, 116, 0.7);
+  border-radius: 999px;
+  background: #241b14;
+  box-shadow: 0 8px 20px rgba(26, 20, 16, 0.35);
+  color: #f3ead8;
+  font: 0.8rem "JetBrains Mono", monospace;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* Room for the notice above the cover on screens too short to have it. */
+.native-now-artwork.has-clips .large-cover {
+  transform: scale(var(--clip-cover-scale, 1));
+  transform-origin: 50% 100%;
+}
+
+.native-cover-clip-notice-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  /* lint-colors: allow fixed-text: inside the notice's dark chip */
+  color: var(--gold-soft);
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sleep-sheet,
+  .sleep-sheet-scrim {
+    animation: none;
+  }
+
+  .clip-row-chevron {
+    transition: none;
+  }
+}
+
