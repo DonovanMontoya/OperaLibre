@@ -2,19 +2,19 @@
 
 use crate::*;
 
-mod database_and_migration;
-mod libation_imports;
-mod libation_workflows;
-mod library_identity;
-mod metadata_and_media;
-mod progress_decisions;
-mod sidecars_and_sync;
+mod database_and_migration_tests;
+mod libation_imports_tests;
+mod libation_workflows_tests;
+mod library_identity_tests;
+mod metadata_and_media_tests;
+mod progress_decisions_tests;
+mod sidecars_and_sync_tests;
 
-use database_and_migration::{abs_decision_book, legacy_data_dir};
+use database_and_migration_tests::{abs_decision_book, legacy_data_dir};
 #[cfg(unix)]
-use libation_workflows::wait_for_finished_job;
-use library_identity::{IdentityFixture, book_aliases, resolve_scan, write_book};
-use progress_decisions::{decided_position, decision_book, decision_update, stored_at};
+use libation_workflows_tests::wait_for_finished_job;
+use library_identity_tests::{IdentityFixture, book_aliases, resolve_scan, write_book};
+use progress_decisions_tests::{decided_position, decision_book, decision_update, stored_at};
 
 fn track_with_duration(id: &str, index: usize, duration_seconds: Option<f64>) -> super::Track {
     super::Track {
