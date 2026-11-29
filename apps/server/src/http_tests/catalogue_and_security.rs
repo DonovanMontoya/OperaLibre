@@ -1,0 +1,830 @@
+use super::*;
+
+// ---------------------------------------------------------------------------
+// Library listing: conditional requests and paging
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn an_unchanged_library_answers_a_conditional_request_with_304() {
+    let server = TestServer::start(3).await;
+    let token = server.setup_owner().await;
+
+    let first = server.get("/api/books", &token).await;
+    assert_eq!(first.status, StatusCode::OK);
+    let etag = first.header(header::ETAG);
+    assert!(!etag.is_empty(), "the listing carried no ETag");
+
+    let again = server
+        .send(
+            Request::builder()
+                .uri("/api/books")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::IF_NONE_MATCH, &etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(again.status, StatusCode::NOT_MODIFIED);
+    assert!(again.body.is_empty());
+}
+
+#[tokio::test]
+async fn saving_a_position_invalidates_the_listing_tag() {
+    let server = TestServer::start(2).await;
+    let token = server.setup_owner().await;
+    let (book, track) = server.first_book_and_track(&token).await;
+
+    let etag = server.get("/api/books", &token).await.header(header::ETAG);
+    save_position(&server, &token, &book, &track, 5.0, serde_json::json!({})).await;
+
+    let after = server
+        .send(
+            Request::builder()
+                .uri("/api/books")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::IF_NONE_MATCH, &etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(
+        after.status,
+        StatusCode::OK,
+        "a stale tag was accepted after the position moved"
+    );
+}
+
+/// A volume gain does not touch any position, so a tag derived only from
+/// progress timestamps would answer 304 with the old gain still in it.
+#[tokio::test]
+async fn changing_a_gain_invalidates_the_listing_tag() {
+    let server = TestServer::start(2).await;
+    let token = server.setup_owner().await;
+    let (book, _) = server.first_book_and_track(&token).await;
+
+    let etag = server.get("/api/books", &token).await.header(header::ETAG);
+    server
+        .send_json(
+            "PUT",
+            &format!("/api/books/{book}/volume"),
+            &token,
+            serde_json::json!({ "volumeGain": 2.0 }),
+        )
+        .await;
+
+    let after = server
+        .send(
+            Request::builder()
+                .uri("/api/books")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::IF_NONE_MATCH, &etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(after.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_library_can_be_walked_a_page_at_a_time() {
+    let server = TestServer::start(5).await;
+    let token = server.setup_owner().await;
+
+    let whole = server.get("/api/books", &token).await.json();
+    let whole: Vec<String> = whole
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|book| book["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(whole.len(), 5);
+
+    let mut walked = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..10 {
+        let uri = match &cursor {
+            Some(cursor) => format!("/api/books?limit=2&cursor={cursor}"),
+            None => "/api/books?limit=2".to_string(),
+        };
+        let page = server.get(&uri, &token).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.text());
+        for book in page.json().as_array().unwrap() {
+            walked.push(book["id"].as_str().unwrap().to_string());
+        }
+        let next = page.header(axum::http::HeaderName::from_static("x-next-cursor"));
+        if next.is_empty() {
+            break;
+        }
+        cursor = Some(next);
+    }
+
+    assert_eq!(walked, whole, "paging did not reproduce the whole library");
+}
+
+#[tokio::test]
+async fn a_page_only_contains_books_the_listener_may_see() {
+    let server = TestServer::start(4).await;
+    let owner = server.setup_owner().await;
+    let reader = server.add_reader(&owner, "paged").await;
+    let reader_id = server.get("/api/auth/me", &reader).await.json()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let books = server.get("/api/books", &owner).await.json();
+    let allowed: Vec<String> = books.as_array().unwrap()[..2]
+        .iter()
+        .map(|book| book["id"].as_str().unwrap().to_string())
+        .collect();
+    server
+        .send_json(
+            "PUT",
+            &format!("/api/users/{reader_id}/book-access"),
+            &owner,
+            serde_json::json!({ "allowedBookIds": allowed }),
+        )
+        .await;
+
+    let page = server.get("/api/books?limit=10", &reader).await;
+    let listed: Vec<String> = page
+        .json()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|book| book["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        listed, allowed,
+        "paging leaked a book the reader cannot see"
+    );
+}
+
+/// A cursor can name a book that has since been removed, or that the listener
+/// has just lost access to. Restarting the walk is recoverable; a 404 or an
+/// empty page forever is not.
+#[tokio::test]
+async fn an_unknown_cursor_restarts_the_walk() {
+    let server = TestServer::start(3).await;
+    let token = server.setup_owner().await;
+
+    let page = server
+        .get("/api/books?limit=2&cursor=no-such-book", &token)
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.text());
+    assert_eq!(page.json().as_array().unwrap().len(), 2);
+}
+
+/// A page that was exactly full gains a next cursor when a later-sorting book
+/// arrives, with a body that did not change. The tag covers the navigation
+/// state, so the conditional refetch must not answer 304 and hide the new
+/// page from a paginating client.
+#[tokio::test]
+async fn a_new_book_invalidates_a_full_page_that_gained_a_cursor() {
+    let server = TestServer::start(2).await;
+    let token = server.setup_owner().await;
+
+    let next_cursor = axum::http::HeaderName::from_static("x-next-cursor");
+    let first = server.get("/api/books?limit=2", &token).await;
+    assert_eq!(first.status, StatusCode::OK);
+    assert!(
+        first.header(next_cursor.clone()).is_empty(),
+        "the whole library fit on one page, so there was no cursor"
+    );
+    let etag = first.header(header::ETAG);
+
+    // Sorts after both existing books, so the first page's body is unchanged.
+    let folder = server.library_root.join("Book 99");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("01 Track.wav"), fixture_wav()).unwrap();
+    let rescan = server
+        .send_json("POST", "/api/library/rescan", &token, serde_json::json!({}))
+        .await;
+    assert_eq!(rescan.status, StatusCode::OK, "{}", rescan.text());
+
+    let again = server
+        .send(
+            Request::builder()
+                .uri("/api/books?limit=2")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::IF_NONE_MATCH, &etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(
+        again.status,
+        StatusCode::OK,
+        "a stale tag was accepted after the page gained a next cursor"
+    );
+    assert_eq!(again.json().as_array().unwrap().len(), 2);
+    assert!(
+        !again.header(next_cursor).is_empty(),
+        "the refetch did not reveal the new page"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Native CORS and cookie CSRF enforcement
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn android_origin_can_connect_sign_in_and_make_authenticated_changes() {
+    let server = TestServer::start(1).await;
+    server.setup_owner().await;
+    // Capacitor's Android default, deliberately independent of the allowlist.
+    let origin = "https://localhost";
+
+    let status = server
+        .send(
+            Request::builder()
+                .uri("/api/auth/status")
+                .header(header::ORIGIN, origin)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status.status, StatusCode::OK);
+    assert_eq!(status.header(header::ACCESS_CONTROL_ALLOW_ORIGIN), origin);
+    assert_eq!(
+        status.header(header::ACCESS_CONTROL_ALLOW_CREDENTIALS),
+        "true"
+    );
+
+    for uri in ["/api/auth/login", "/api/auth/logout"] {
+        let preflight = server
+            .send(
+                Request::builder()
+                    .method("OPTIONS")
+                    .uri(uri)
+                    .header(header::ORIGIN, origin)
+                    .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+                    .header(
+                        header::ACCESS_CONTROL_REQUEST_HEADERS,
+                        "authorization,content-type",
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert!(preflight.status.is_success());
+        assert_eq!(
+            preflight.header(header::ACCESS_CONTROL_ALLOW_ORIGIN),
+            origin
+        );
+        assert_eq!(
+            preflight.header(header::ACCESS_CONTROL_ALLOW_CREDENTIALS),
+            "true"
+        );
+        assert_eq!(
+            preflight.header(header::ACCESS_CONTROL_ALLOW_METHODS),
+            "POST"
+        );
+        assert_eq!(
+            preflight.header(header::ACCESS_CONTROL_ALLOW_HEADERS),
+            "authorization,content-type"
+        );
+    }
+
+    let login = server
+        .send(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(header::ORIGIN, origin)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "username": "owner",
+                        "password": "owner-password-1234"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(login.status, StatusCode::OK, "{}", login.text());
+    assert_eq!(login.header(header::ACCESS_CONTROL_ALLOW_ORIGIN), origin);
+    let token = login.json()["token"].as_str().unwrap().to_string();
+
+    // A trusted origin does not supply authentication on its own.
+    for authorization in [None, Some("Bearer invalid-session")] {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/api/auth/logout")
+            .header(header::ORIGIN, origin);
+        if let Some(authorization) = authorization {
+            request = request.header(header::AUTHORIZATION, authorization);
+        }
+        let response = server.send(request.body(Body::empty()).unwrap()).await;
+        assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(response.header(header::ACCESS_CONTROL_ALLOW_ORIGIN), origin);
+    }
+
+    let logout = server
+        .send(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/logout")
+                .header(header::ORIGIN, origin)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(logout.status, StatusCode::OK, "{}", logout.text());
+    assert_eq!(logout.header(header::ACCESS_CONTROL_ALLOW_ORIGIN), origin);
+    assert_eq!(
+        server.get("/api/auth/me", &token).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn untrusted_origins_cannot_use_cors_or_make_cookie_authenticated_changes() {
+    let server = TestServer::start(1).await;
+    server.setup_owner().await;
+    let cookie = server.setup_owner_cookie().await;
+
+    for origin in [
+        "https://evil.example",
+        "https://localhost.evil.example",
+        // No shipped app loads from here; any local site on port 80 could.
+        "http://localhost",
+        "https://localhost:4444",
+        "https://127.0.0.1",
+        "null",
+    ] {
+        for method in ["GET", "OPTIONS"] {
+            let response = server
+                .send(
+                    Request::builder()
+                        .method(method)
+                        .uri("/api/auth/status")
+                        .header(header::ORIGIN, origin)
+                        .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+                        .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "content-type")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await;
+            assert!(
+                response
+                    .header(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                    .is_empty(),
+                "{origin}"
+            );
+        }
+        let response = cookie_logout_with(&server, &cookie, &[("origin", origin)]).await;
+        assert_eq!(
+            response.status,
+            StatusCode::FORBIDDEN,
+            "{origin}: {}",
+            response.text()
+        );
+        assert!(
+            response
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_empty()
+        );
+    }
+
+    let token = cookie.split_once('=').unwrap().1;
+    assert_eq!(
+        server.get("/api/auth/me", token).await.status,
+        StatusCode::OK,
+        "denied writes must not revoke the session"
+    );
+}
+
+impl TestServer {
+    /// Sign in as the owner through the real route and return the session
+    /// cookie it sets.
+    async fn setup_owner_cookie(&self) -> String {
+        let response = self
+            .send(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "username": "owner",
+                            "password": "owner-password-1234"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+        let set_cookie = response.header(SET_COOKIE);
+        assert!(
+            set_cookie.starts_with(super::SESSION_COOKIE_NAME),
+            "login did not set the session cookie: {set_cookie}"
+        );
+        set_cookie.split(';').next().unwrap_or_default().to_string()
+    }
+}
+
+/// POST a logout carrying only a session cookie, with extra headers.
+async fn cookie_logout_with(
+    server: &TestServer,
+    cookie: &str,
+    headers: &[(&'static str, &str)],
+) -> TestResponse {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri("/api/auth/logout")
+        .header(header::COOKIE, cookie);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    server.send(builder.body(Body::empty()).unwrap()).await
+}
+
+#[tokio::test]
+async fn a_cookie_change_from_a_foreign_origin_is_refused() {
+    let server = TestServer::start(1).await;
+    server.setup_owner().await;
+    let cookie = server.setup_owner_cookie().await;
+
+    let response =
+        cookie_logout_with(&server, &cookie, &[("origin", "https://evil.example")]).await;
+
+    assert_eq!(
+        response.status,
+        StatusCode::FORBIDDEN,
+        "{}",
+        response.text()
+    );
+}
+
+/// No Origin and no Referer means the request cannot be attributed to the web
+/// app, so it is refused rather than given the benefit of the doubt.
+#[tokio::test]
+async fn a_cookie_change_without_any_origin_is_refused() {
+    let server = TestServer::start(1).await;
+    server.setup_owner().await;
+    let cookie = server.setup_owner_cookie().await;
+
+    let response = cookie_logout_with(&server, &cookie, &[]).await;
+
+    assert_eq!(response.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_null_origin_is_refused() {
+    let server = TestServer::start(1).await;
+    server.setup_owner().await;
+    let cookie = server.setup_owner_cookie().await;
+
+    let response = cookie_logout_with(&server, &cookie, &[("origin", "null")]).await;
+
+    assert_eq!(response.status, StatusCode::FORBIDDEN);
+}
+
+/// The apps sign in with bearer tokens, so a session cookie arriving from one
+/// of their origins belongs to a browser tab on this server and was replayed by
+/// whatever page now holds that origin. On a local install any program can
+/// bind the macOS app's loopback port while the app is not running, and that
+/// page is same-site with the server, so the browser sends the cookie.
+#[tokio::test]
+async fn a_cookie_session_is_not_honored_from_an_official_app_origin() {
+    let server = TestServer::start(1).await;
+    server.setup_owner().await;
+    let cookie = server.setup_owner_cookie().await;
+    let token = cookie.split_once('=').unwrap().1.to_string();
+
+    for origin in [
+        "capacitor://localhost",
+        "https://localhost",
+        "http://127.0.0.1:49201",
+    ] {
+        let request = |method: &str, uri: &str| {
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::HOST, "127.0.0.1:4920")
+                .header(header::ORIGIN, origin)
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap()
+        };
+
+        let me = server.send(request("GET", "/abs/api/me")).await;
+        assert_eq!(me.status, StatusCode::UNAUTHORIZED, "{origin}");
+        assert!(!me.text().contains(&token), "{origin}");
+
+        let status = server.send(request("GET", "/api/auth/status")).await;
+        assert_eq!(status.status, StatusCode::OK, "{origin}");
+        // CORS stays open for the apps' bearer requests.
+        assert_eq!(status.header(header::ACCESS_CONTROL_ALLOW_ORIGIN), origin);
+        assert!(status.json()["user"].is_null(), "{origin}");
+        assert!(status.json()["mediaToken"].is_null(), "{origin}");
+
+        let logout = server.send(request("POST", "/api/auth/logout")).await;
+        assert!(!logout.status.is_success(), "{origin}: {}", logout.text());
+        assert_eq!(
+            server.get("/api/auth/me", &token).await.status,
+            StatusCode::OK,
+            "{origin}: the refused write must not revoke the session"
+        );
+    }
+}
+
+/// A server reached at an address that happens to equal an app origin, such as
+/// a reverse proxy on https://localhost, still serves its own web app's cookie.
+#[tokio::test]
+async fn a_cookie_session_from_the_server_own_origin_is_honored_even_at_an_app_origin() {
+    let server = TestServer::start(1).await;
+    server.setup_owner().await;
+    let cookie = server.setup_owner_cookie().await;
+
+    let response = cookie_logout_with(
+        &server,
+        &cookie,
+        &[("origin", "https://localhost"), ("host", "localhost")],
+    )
+    .await;
+
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+}
+
+/// An owner who lists an app origin in `allowed_origins` trusts it for cookies.
+#[tokio::test]
+async fn a_configured_origin_keeps_cookie_access_even_when_it_is_an_app_origin() {
+    let mut server = TestServer::start(1).await;
+    server.setup_owner().await;
+    let origin = "http://127.0.0.1:49201";
+    let mut state = server.state.clone();
+    state.csrf_allowed_origins = Arc::new(build_csrf_allowed_origins(&[origin.to_string()]));
+    server.router = build_router(state, None, &[origin.to_string()]).unwrap();
+    let cookie = server.setup_owner_cookie().await;
+
+    let response = cookie_logout_with(&server, &cookie, &[("origin", origin)]).await;
+
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+}
+
+/// A same-origin browser request may carry an Origin that names this very
+/// server; matching the Host header accepts it without configuration.
+#[tokio::test]
+async fn a_cookie_change_from_the_server_host_origin_is_allowed() {
+    let server = TestServer::start(1).await;
+    server.setup_owner().await;
+    let cookie = server.setup_owner_cookie().await;
+
+    let response = cookie_logout_with(
+        &server,
+        &cookie,
+        &[
+            ("origin", "http://operalibre.local:4000"),
+            ("host", "operalibre.local:4000"),
+        ],
+    )
+    .await;
+
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+}
+
+/// Some cross-origin form posts strip Origin but keep Referer.
+#[tokio::test]
+async fn a_matching_referer_is_accepted_when_the_origin_is_absent() {
+    let server = TestServer::start(1).await;
+    server.setup_owner().await;
+    let cookie = server.setup_owner_cookie().await;
+
+    let response = cookie_logout_with(
+        &server,
+        &cookie,
+        &[
+            ("referer", "http://operalibre.local:4000/library"),
+            ("host", "operalibre.local:4000"),
+        ],
+    )
+    .await;
+
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+}
+
+/// Bearer callers do not rely on ambient cookies, so a hostile page cannot
+/// make their requests: the origin check does not apply to them.
+#[tokio::test]
+async fn bearer_requests_are_exempt_from_the_origin_check() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+
+    let response = server
+        .send(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/logout")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header("origin", "https://evil.example")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+}
+
+/// The CSRF guard only narrows cookie-authenticated requests; an anonymous
+/// caller must still see the ordinary 401 from missing credentials.
+#[tokio::test]
+async fn an_anonymous_request_is_unauthorized_not_csrf_forbidden() {
+    let server = TestServer::start(1).await;
+    server.setup_owner().await;
+
+    let response = server
+        .send(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/logout")
+                .header("origin", "https://evil.example")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+}
+
+// ---------------------------------------------------------------------------
+// Operational surface
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn metrics_are_owner_only_and_describe_the_server() {
+    let server = TestServer::start(3).await;
+    let owner = server.setup_owner().await;
+    let reader = server.add_reader(&owner, "curious").await;
+
+    let refused = server.get("/api/metrics", &reader).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+
+    let metrics = server.get("/api/metrics", &owner).await;
+    assert_eq!(metrics.status, StatusCode::OK, "{}", metrics.text());
+    let metrics = metrics.json();
+    assert_eq!(metrics["books"], 3);
+    assert_eq!(metrics["tracks"], 6);
+    assert_eq!(metrics["users"], 2);
+    assert_eq!(metrics["listeningNow"], 0);
+    assert!(metrics["activeSessions"].as_u64().unwrap() >= 1);
+    assert!(metrics["databaseBytes"].as_u64().unwrap() > 0);
+    assert!(!metrics["version"].as_str().unwrap().is_empty());
+}
+
+/// Two people on the same book are two listeners, and one person touching two
+/// books is one listener: the count is of people, not of books.
+#[tokio::test]
+async fn listening_now_counts_people_not_books() {
+    let server = TestServer::start(2).await;
+    let owner = server.setup_owner().await;
+    let reader = server.add_reader(&owner, "second").await;
+    let (book, track) = server.first_book_and_track(&owner).await;
+
+    save_position(&server, &owner, &book, &track, 3.0, serde_json::json!({})).await;
+    let metrics = server.get("/api/metrics", &owner).await.json();
+    assert_eq!(metrics["listeningNow"], 1);
+
+    save_position(&server, &reader, &book, &track, 4.0, serde_json::json!({})).await;
+    let metrics = server.get("/api/metrics", &owner).await.json();
+    assert_eq!(
+        metrics["listeningNow"], 2,
+        "two listeners on one book were collapsed into one"
+    );
+}
+
+/// A stray track beside nested book folders makes the parent folder a book of
+/// its own. Deleting that book must not remove the books nested inside it.
+#[tokio::test]
+async fn deleting_a_folder_book_never_removes_books_nested_inside_it() {
+    let server = TestServer::start(0).await;
+    let token = server.setup_owner().await;
+    let author = server.library_root.join("Author");
+    std::fs::create_dir_all(author.join("Book One")).unwrap();
+    std::fs::write(author.join("intro.wav"), fixture_wav()).unwrap();
+    std::fs::write(author.join("Book One").join("01.wav"), fixture_wav()).unwrap();
+    rescan_library(&server.state).await.unwrap();
+
+    let parent = {
+        let library = server.state.library.read().await;
+        assert_eq!(library.book_paths.len(), 2);
+        library
+            .book_paths
+            .iter()
+            .find(|(_, path)| path.ends_with("Author"))
+            .map(|(id, _)| id.clone())
+            .unwrap()
+    };
+
+    let response = server
+        .send_json(
+            "DELETE",
+            &format!("/api/books/{parent}/download"),
+            &token,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::CONFLICT);
+    assert!(author.join("Book One").join("01.wav").exists());
+    assert!(author.join("intro.wav").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn book_downloads_preserve_tracks_with_colliding_sanitized_names() {
+    use std::io::Read;
+
+    let server = TestServer::start(0).await;
+    let token = server.setup_owner().await;
+    let book_dir = server.library_root.join("Colliding names");
+    std::fs::create_dir(&book_dir).unwrap();
+    // These are distinct Unix filenames but collide after archive sanitizing.
+    // A pre-existing suffix must remain unique too.
+    let names = [
+        "Chapter?.wav",
+        "Chapter_.wav",
+        "Chapter_ (2).wav",
+        "Plain.wav",
+    ];
+    let mut expected = Vec::new();
+    for (index, name) in names.iter().enumerate() {
+        let mut bytes = fixture_wav();
+        *bytes.last_mut().unwrap() = index as u8;
+        std::fs::write(book_dir.join(name), &bytes).unwrap();
+        expected.push(bytes);
+    }
+    rescan_library(&server.state).await.unwrap();
+    let (book, _) = server.first_book_and_track(&token).await;
+    let response = server
+        .get(&format!("/api/books/{book}/download"), &token)
+        .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let mut archive = zip::ZipArchive::new(io::Cursor::new(response.body)).unwrap();
+    assert_eq!(archive.len(), names.len());
+    let mut actual = Vec::new();
+    let mut entry_names = HashSet::new();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let name = entry.name().unwrap();
+        assert!(entry_names.insert(name.to_string()));
+        assert!(name.ends_with(".wav"));
+        assert!(!name.contains('?'));
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        actual.push(bytes);
+    }
+    assert!(entry_names.contains("Plain.wav"));
+    actual.sort();
+    expected.sort();
+    assert_eq!(actual, expected);
+}
+
+/// The request timeout must not sit in front of a book download: the archive
+/// is built before the response begins, and a large book takes minutes.
+#[tokio::test]
+async fn downloading_a_book_is_not_behind_the_request_timeout() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let (book, _) = server.first_book_and_track(&token).await;
+
+    let response = server
+        .get(&format!("/api/books/{book}/download"), &token)
+        .await;
+
+    // The point is that the route answers on its own terms. A timeout layer in
+    // front of it would surface as 408 rather than a real answer.
+    assert_ne!(
+        response.status,
+        StatusCode::REQUEST_TIMEOUT,
+        "the download route was placed behind the request timeout"
+    );
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert!(!response.body.is_empty(), "the archive was empty");
+}
+
+#[tokio::test]
+async fn an_oversized_json_body_is_refused() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let (book, track) = server.first_book_and_track(&token).await;
+
+    // Well past MAX_JSON_BODY_BYTES, padded with a field the payload ignores.
+    let padding = "x".repeat(2 * 1024 * 1024);
+    let response = server
+        .send_json(
+            "PUT",
+            &format!("/api/books/{book}/progress"),
+            &token,
+            serde_json::json!({
+                "trackId": track,
+                "positionSeconds": 1.0,
+                "padding": padding,
+            }),
+        )
+        .await;
+
+    assert_eq!(response.status, StatusCode::PAYLOAD_TOO_LARGE);
+}

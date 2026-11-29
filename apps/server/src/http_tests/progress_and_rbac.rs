@@ -1,0 +1,787 @@
+use super::*;
+
+// ---------------------------------------------------------------------------
+// Progress, through the real route
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn linked_redownload_shows_finished_without_reusing_the_old_playback_position() {
+    let server = TestServer::start(2).await;
+    let owner = server.setup_owner().await;
+    let reader = server.add_reader(&owner, "other-reader").await;
+    let books = server.get("/api/books", &owner).await.json();
+    let first = books[0]["id"].as_str().unwrap();
+    let replacement = books[1]["id"].as_str().unwrap();
+    let work_store = server.get("/api/works", &owner).await.json();
+    let work_id = work_store["works"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|work| {
+            work["bookIds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|id| id == first)
+        })
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+
+    let marked = server
+        .send_json(
+            "PUT",
+            &format!("/api/books/{first}/completion"),
+            &owner,
+            serde_json::json!({"finished": true}),
+        )
+        .await;
+    assert_eq!(marked.status, StatusCode::OK, "{}", marked.text());
+    let linked = server
+        .send_json(
+            "POST",
+            "/api/works/link",
+            &owner,
+            serde_json::json!({"bookId": replacement, "workId": work_id}),
+        )
+        .await;
+    assert_eq!(linked.status, StatusCode::OK, "{}", linked.text());
+
+    let listed = server.get("/api/books", &owner).await.json();
+    let replacement_row = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|book| book["id"] == replacement)
+        .unwrap();
+    assert_eq!(replacement_row["progress"]["status"], "finished");
+    assert_eq!(replacement_row["progress"]["bookPositionSeconds"], 0.0);
+    assert_eq!(
+        server
+            .get(&format!("/api/books/{replacement}"), &owner)
+            .await
+            .json()["progress"]["status"],
+        "finished"
+    );
+    assert!(
+        server
+            .get(&format!("/api/books/{replacement}/progress"), &owner)
+            .await
+            .json()
+            .is_null()
+    );
+
+    let other_view = server
+        .get(&format!("/api/books/{replacement}"), &reader)
+        .await
+        .json();
+    assert!(other_view["progress"].is_null());
+    assert_eq!(other_view["sharedProgress"][0]["status"], "finished");
+
+    let unmarked = server
+        .send_json(
+            "PUT",
+            &format!("/api/books/{replacement}/completion"),
+            &owner,
+            serde_json::json!({"finished": false}),
+        )
+        .await;
+    assert_eq!(unmarked.status, StatusCode::OK, "{}", unmarked.text());
+    assert_eq!(
+        server
+            .get(&format!("/api/books/{replacement}"), &owner)
+            .await
+            .json()["progress"]["status"],
+        "notStarted"
+    );
+}
+
+#[tokio::test]
+async fn marking_finished_changes_status_without_inventing_a_read_date() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    // Keep the fixture above the server's 30-second natural-finish window so
+    // position zero is unambiguously not finished.
+    for track in 3..=6 {
+        std::fs::write(
+            server
+                .library_root
+                .join("Book 00")
+                .join(format!("{track:02} Track.wav")),
+            fixture_wav(),
+        )
+        .unwrap();
+    }
+    let rescan = server
+        .send_json("POST", "/api/library/rescan", &token, serde_json::json!({}))
+        .await;
+    assert_eq!(rescan.status, StatusCode::OK, "{}", rescan.text());
+    let library = server.get("/api/books", &token).await.json();
+    let book = &library.as_array().unwrap()[0];
+    let book_id = book["id"].as_str().unwrap();
+    let final_track = book["tracks"].as_array().unwrap().last().unwrap();
+    let final_track_id = final_track["id"].as_str().unwrap();
+    let final_track_duration = final_track["durationSeconds"].as_f64().unwrap();
+    let book_duration = book["durationSeconds"].as_f64().unwrap();
+
+    let marked = server
+        .send_json(
+            "PUT",
+            &format!("/api/books/{book_id}/completion"),
+            &token,
+            serde_json::json!({ "finished": true, "tzOffsetMinutes": -240 }),
+        )
+        .await;
+    assert_eq!(marked.status, StatusCode::OK, "{}", marked.text());
+    assert_eq!(marked.json()["status"], "finished");
+    assert_eq!(
+        server
+            .get("/api/profile/completions", &token)
+            .await
+            .json()
+            .as_array()
+            .unwrap()
+            .len(),
+        0,
+        "a status-only change was presented as a completion today"
+    );
+    assert_eq!(
+        server.get("/api/profile/stats", &token).await.json()["booksFinished"],
+        1,
+        "the library status itself should still change"
+    );
+
+    // Reaching the end later must record the real completion even though the
+    // prior status-only override still says finished.
+    let reached = server
+        .send_json(
+            "PUT",
+            &format!("/api/books/{book_id}/completion"),
+            &token,
+            serde_json::json!({
+                "finished": true,
+                "trackId": final_track_id,
+                "positionSeconds": final_track_duration,
+                "bookPositionSeconds": book_duration,
+                "durationSeconds": final_track_duration,
+                "tzOffsetMinutes": -240
+            }),
+        )
+        .await;
+    assert_eq!(reached.status, StatusCode::OK, "{}", reached.text());
+    let completions = server.get("/api/profile/completions", &token).await.json();
+    assert_eq!(completions.as_array().unwrap().len(), 1);
+    assert_eq!(completions[0]["source"], "reached");
+}
+
+#[tokio::test]
+async fn a_forward_position_is_saved_and_read_back() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let (book, track) = server.first_book_and_track(&token).await;
+
+    save_position(&server, &token, &book, &track, 2.0, serde_json::json!({})).await;
+    let saved = save_position(&server, &token, &book, &track, 6.0, serde_json::json!({})).await;
+
+    assert!((saved["bookPositionSeconds"].as_f64().unwrap() - 6.0).abs() < 0.001);
+
+    let books = server.get("/api/books", &token).await.json();
+    let progress = &books.as_array().unwrap()[0]["progress"];
+    assert!((progress["bookPositionSeconds"].as_f64().unwrap() - 6.0).abs() < 0.001);
+}
+
+#[tokio::test]
+async fn a_replayed_offline_checkpoint_cannot_roll_the_position_back() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let (book, track) = server.first_book_and_track(&token).await;
+
+    save_position(&server, &token, &book, &track, 7.0, serde_json::json!({})).await;
+
+    // An offline queue flushing an hour-old checkpoint.
+    let stale = save_position(
+        &server,
+        &token,
+        &book,
+        &track,
+        1.0,
+        serde_json::json!({ "updatedAtMs": unix_now_millis() - 3_600_000 }),
+    )
+    .await;
+
+    assert!(
+        (stale["bookPositionSeconds"].as_f64().unwrap() - 7.0).abs() < 0.001,
+        "a stale checkpoint overwrote a newer position"
+    );
+}
+
+#[tokio::test]
+async fn an_unintentional_regression_is_refused_but_a_deliberate_seek_is_honored() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let (book, track) = server.first_book_and_track(&token).await;
+
+    save_position(&server, &token, &book, &track, 7.5, serde_json::json!({})).await;
+
+    let drifted = save_position(&server, &token, &book, &track, 0.5, serde_json::json!({})).await;
+    assert!(
+        (drifted["bookPositionSeconds"].as_f64().unwrap() - 7.5).abs() < 0.001,
+        "an unflagged backwards jump was accepted"
+    );
+
+    let sought = save_position(
+        &server,
+        &token,
+        &book,
+        &track,
+        0.5,
+        serde_json::json!({ "intentionalSeek": true }),
+    )
+    .await;
+    assert!(
+        (sought["bookPositionSeconds"].as_f64().unwrap() - 0.5).abs() < 0.001,
+        "a deliberate seek backwards was refused"
+    );
+}
+
+#[tokio::test]
+async fn a_future_skewed_client_clock_cannot_lock_out_other_devices() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let (book, track) = server.first_book_and_track(&token).await;
+
+    // A device a year in the future writes first.
+    save_position(
+        &server,
+        &token,
+        &book,
+        &track,
+        2.0,
+        serde_json::json!({ "updatedAtMs": unix_now_millis() + 31_536_000_000 }),
+    )
+    .await;
+
+    // A correctly-clocked device must still be able to move forward.
+    let later = save_position(&server, &token, &book, &track, 6.5, serde_json::json!({})).await;
+    assert!(
+        (later["bookPositionSeconds"].as_f64().unwrap() - 6.5).abs() < 0.001,
+        "a future-skewed clock locked out a healthy device"
+    );
+}
+
+#[tokio::test]
+async fn progress_is_private_to_each_user() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let reader = server.add_reader(&owner, "listener").await;
+    let (book, track) = server.first_book_and_track(&owner).await;
+
+    save_position(&server, &owner, &book, &track, 6.2, serde_json::json!({})).await;
+
+    let reader_books = server.get("/api/books", &reader).await.json();
+    assert!(
+        reader_books.as_array().unwrap()[0]["progress"].is_null(),
+        "one user's position leaked into another user's library"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Authorization, enforced by the typed extractors
+// ---------------------------------------------------------------------------
+
+/// Owner-only routes, as `(method, path)`.
+const OWNER_ONLY_ROUTES: &[(&str, &str)] = &[
+    ("POST", "/api/update/install"),
+    ("PUT", "/api/update/channel"),
+    ("POST", "/api/frontend-update/install"),
+    ("POST", "/api/experimental-features/readalong-sync/install"),
+    ("PUT", "/api/experimental-features/readalong-sync/enabled"),
+    ("DELETE", "/api/experimental-features/readalong-sync"),
+    ("PUT", "/api/users/someone/role"),
+    ("PUT", "/api/users/someone/libation-approval"),
+];
+
+/// Admin-only routes that a plain reader must never reach.
+///
+/// A wrong path here cannot silently pass: an unmatched route answers 404 from
+/// the API catch-all, which fails the 403 assertion.
+const ADMIN_ONLY_ROUTES: &[(&str, &str)] = &[
+    ("GET", "/api/update/channel"),
+    ("GET", "/api/sync-schedules"),
+    ("GET", "/api/sync-sweep"),
+    ("PUT", "/api/sync-sweep"),
+    ("POST", "/api/sync-sweep/run"),
+    ("PUT", "/api/sync-schedules/book"),
+    ("DELETE", "/api/sync-schedules/book"),
+    ("GET", "/api/users"),
+    ("POST", "/api/users"),
+    ("POST", "/api/library/rescan"),
+    ("GET", "/api/jobs"),
+    ("GET", "/api/libation/status"),
+    ("GET", "/api/libation/setup"),
+    ("PUT", "/api/libation/accounts/someone/auto-import"),
+    ("GET", "/api/library/faststart"),
+    ("GET", "/api/experimental-features/readalong-sync"),
+    ("PUT", "/api/users/someone/book-access"),
+    ("PUT", "/api/users/someone/libation-access"),
+];
+
+#[tokio::test]
+async fn owner_only_routes_refuse_a_plain_administrator() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+
+    // A second administrator who is not the owner.
+    let created = server
+        .send_json(
+            "POST",
+            "/api/users",
+            &owner,
+            serde_json::json!({
+                "username": "deputy",
+                "password": "deputy-password-1234",
+                "isAdmin": true
+            }),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.text());
+    let admin = server.add_reader_login("deputy").await;
+
+    for (method, path) in OWNER_ONLY_ROUTES {
+        let response = server
+            .send_json(method, path, &admin, serde_json::json!({}))
+            .await;
+        assert_eq!(
+            response.status,
+            StatusCode::FORBIDDEN,
+            "{method} {path} was reachable by a non-owner administrator"
+        );
+    }
+}
+
+/// A non-owner administrator cannot mint an approver at creation time: the
+/// flag is only persisted when an owner asked for it. Clients that send the
+/// field regardless of role keep working, and creating administrators stays
+/// owner-only.
+#[tokio::test]
+async fn a_non_owner_administrator_cannot_mint_a_libation_approver() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+
+    let created = server
+        .send_json(
+            "POST",
+            "/api/users",
+            &owner,
+            serde_json::json!({
+                "username": "deputy",
+                "password": "deputy-password-1234",
+                "isAdmin": true
+            }),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.text());
+    let admin = server.add_reader_login("deputy").await;
+
+    let promoted = server
+        .send_json(
+            "POST",
+            "/api/users",
+            &admin,
+            serde_json::json!({
+                "username": "understudy",
+                "password": "understudy-password-1234",
+                "isAdmin": true
+            }),
+        )
+        .await;
+    assert_eq!(
+        promoted.status,
+        StatusCode::FORBIDDEN,
+        "{}",
+        promoted.text()
+    );
+
+    let seeded = server
+        .send_json(
+            "POST",
+            "/api/users",
+            &admin,
+            serde_json::json!({
+                "username": "sleeper",
+                "password": "sleeper-password-1234",
+                "canApproveLibationRequests": true
+            }),
+        )
+        .await;
+    assert_eq!(seeded.status, StatusCode::OK, "{}", seeded.text());
+    assert_eq!(
+        seeded.json()["canApproveLibationRequests"],
+        false,
+        "a non-owner administrator minted an approver"
+    );
+
+    // An owner granting the flag alongside an administrator account still
+    // works: that is the supported path.
+    let granted = server
+        .send_json(
+            "POST",
+            "/api/users",
+            &owner,
+            serde_json::json!({
+                "username": "approver",
+                "password": "approver-password-1234",
+                "isAdmin": true,
+                "canApproveLibationRequests": true
+            }),
+        )
+        .await;
+    assert_eq!(granted.status, StatusCode::OK, "{}", granted.text());
+    assert_eq!(
+        granted.json()["canApproveLibationRequests"],
+        true,
+        "the owner's explicit grant was dropped"
+    );
+}
+
+#[tokio::test]
+async fn every_privileged_route_is_refused_before_its_body_is_read() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let reader = server.add_reader(&owner, "prober").await;
+
+    // A body that would fail validation if it were ever deserialized. The
+    // guard runs first, so the answer must be 403 rather than 400 or 422.
+    for (method, path) in ADMIN_ONLY_ROUTES.iter().chain(OWNER_ONLY_ROUTES) {
+        let response = server
+            .send_json(
+                method,
+                path,
+                &reader,
+                serde_json::json!({ "nonsense": [1, 2, 3] }),
+            )
+            .await;
+        assert_eq!(
+            response.status,
+            StatusCode::FORBIDDEN,
+            "{method} {path} looked at an unauthorized caller's body"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_misspelled_book_access_field_is_refused_rather_than_granting_everything() {
+    let server = TestServer::start(2).await;
+    let owner = server.setup_owner().await;
+    let reader = server.add_reader(&owner, "limited").await;
+    let reader_id = server.get("/api/auth/me", &reader).await.json()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let books = server.get("/api/books", &owner).await.json();
+    let allowed = books.as_array().unwrap()[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    server
+        .send_json(
+            "PUT",
+            &format!("/api/users/{reader_id}/book-access"),
+            &owner,
+            serde_json::json!({ "allowedBookIds": [allowed] }),
+        )
+        .await;
+
+    // `bookIds` is not a field on this payload. Before `deny_unknown_fields`
+    // this deserialized to `None`, which means "clear all restrictions", so a
+    // typo silently handed the reader the entire library.
+    let typo = server
+        .send_json(
+            "PUT",
+            &format!("/api/users/{reader_id}/book-access"),
+            &owner,
+            serde_json::json!({ "bookIds": [] }),
+        )
+        .await;
+    assert_ne!(
+        typo.status,
+        StatusCode::OK,
+        "a misspelled field was accepted as a permission change"
+    );
+
+    let visible = server.get("/api/books", &reader).await.json();
+    assert_eq!(
+        visible.as_array().unwrap().len(),
+        1,
+        "a misspelled field widened the reader's access"
+    );
+}
+
+#[tokio::test]
+async fn one_listeners_gain_does_not_follow_another_listener() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let reader = server.add_reader(&owner, "second-ear").await;
+    let (book, _) = server.first_book_and_track(&owner).await;
+
+    let set = server
+        .send_json(
+            "PUT",
+            &format!("/api/books/{book}/volume"),
+            &owner,
+            serde_json::json!({ "volumeGain": 2.5 }),
+        )
+        .await;
+    assert_eq!(set.status, StatusCode::OK, "{}", set.text());
+
+    let owner_view = server.get("/api/books", &owner).await.json();
+    assert!(
+        (owner_view.as_array().unwrap()[0]["volumeGain"]
+            .as_f64()
+            .unwrap()
+            - 2.5)
+            .abs()
+            < 1e-9
+    );
+
+    let reader_view = server.get("/api/books", &reader).await.json();
+    assert!(
+        (reader_view.as_array().unwrap()[0]["volumeGain"]
+            .as_f64()
+            .unwrap()
+            - 1.0)
+            .abs()
+            < 1e-9,
+        "a gain set by one listener leaked to another"
+    );
+}
+
+/// Seeds a measured analysis for a book's current audio, as the background
+/// pass would have stored it.
+async fn seed_quiet_analysis(server: &TestServer, book_id: &str) {
+    let fingerprint = server
+        .state
+        .library
+        .read()
+        .await
+        .book(book_id)
+        .unwrap()
+        .audio_fingerprint
+        .clone();
+    server
+        .state
+        .audio_analysis
+        .record(
+            book_id,
+            StoredAnalysis {
+                fingerprint,
+                analyzer_version: ANALYZER_VERSION,
+                measurements: Some(Measurements {
+                    integrated_lufs: -30.0,
+                    true_peak_dbtp: -20.0,
+                    track_spread_lu: Some(1.0),
+                    channel_balance_db: Some(0.0),
+                }),
+            },
+            60.0,
+        )
+        .await
+        .unwrap();
+}
+
+fn gain_of(book: &serde_json::Value) -> f64 {
+    book["volumeGain"].as_f64().unwrap()
+}
+
+#[tokio::test]
+async fn a_quiet_book_plays_at_its_suggested_gain_until_the_listener_says_otherwise() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let reader = server.add_reader(&owner, "other-ear").await;
+    let (book, _) = server.first_book_and_track(&owner).await;
+    seed_quiet_analysis(&server, &book).await;
+    let suggested = 10f64.powf(12.0 / 20.0);
+
+    let view = server
+        .get(&format!("/api/books/{book}"), &owner)
+        .await
+        .json();
+    assert!((gain_of(&view) - suggested).abs() < 1e-9, "{view}");
+    assert_eq!(view["volumeGainSource"], "auto");
+    assert_eq!(view["autoVolume"], true);
+    assert_eq!(view["audioAnalysis"]["flags"], serde_json::json!(["quiet"]));
+    assert_eq!(view["audioAnalysis"]["integratedLufs"], -30.0);
+
+    // "Original" chosen by hand wins over the suggestion.
+    let manual = server
+        .send_json(
+            "PUT",
+            &format!("/api/books/{book}/volume"),
+            &owner,
+            serde_json::json!({ "volumeGain": 1.0 }),
+        )
+        .await
+        .json();
+    assert_eq!(gain_of(&manual), 1.0);
+    assert_eq!(manual["volumeGainSource"], "manual");
+    let listed = server.get("/api/books", &owner).await.json();
+    assert_eq!(listed[0]["volumeGainSource"], "manual");
+
+    // Switching automatic back on clears the listener's own level.
+    let auto = server
+        .send_json(
+            "PUT",
+            &format!("/api/books/{book}/auto-volume"),
+            &owner,
+            serde_json::json!({ "enabled": true }),
+        )
+        .await
+        .json();
+    assert!((gain_of(&auto) - suggested).abs() < 1e-9);
+    assert_eq!(auto["volumeGainSource"], "auto");
+
+    // The off switch plays the file's own level and survives a reload.
+    let off = server
+        .send_json(
+            "PUT",
+            &format!("/api/books/{book}/auto-volume"),
+            &owner,
+            serde_json::json!({ "enabled": false }),
+        )
+        .await;
+    assert_eq!(off.status, StatusCode::OK, "{}", off.text());
+    let listed = server.get("/api/books", &owner).await.json();
+    assert_eq!(gain_of(&listed[0]), 1.0);
+    assert_eq!(listed[0]["volumeGainSource"], "default");
+    assert_eq!(listed[0]["autoVolume"], false);
+    // The analysis is still reported, so the switch can be turned back on.
+    assert_eq!(
+        listed[0]["audioAnalysis"]["flags"],
+        serde_json::json!(["quiet"])
+    );
+
+    // A level set while the switch is off still applies, and keeps the switch off.
+    server
+        .send_json(
+            "PUT",
+            &format!("/api/books/{book}/volume"),
+            &owner,
+            serde_json::json!({ "volumeGain": 2.0 }),
+        )
+        .await;
+    let view = server
+        .get(&format!("/api/books/{book}"), &owner)
+        .await
+        .json();
+    assert_eq!(gain_of(&view), 2.0);
+    assert_eq!(view["autoVolume"], false);
+
+    // None of this followed the owner to another listener.
+    let theirs = server
+        .get(&format!("/api/books/{book}"), &reader)
+        .await
+        .json();
+    assert!((gain_of(&theirs) - suggested).abs() < 1e-9);
+    assert_eq!(theirs["volumeGainSource"], "auto");
+}
+
+#[tokio::test]
+async fn an_analysis_of_audio_that_has_since_changed_is_not_applied() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let (book, _) = server.first_book_and_track(&owner).await;
+    seed_quiet_analysis(&server, &book).await;
+    server
+        .state
+        .library
+        .write()
+        .await
+        .books
+        .iter_mut()
+        .find(|candidate| candidate.id == book)
+        .unwrap()
+        .audio_fingerprint = "replaced-audio".into();
+
+    let view = server
+        .get(&format!("/api/books/{book}"), &owner)
+        .await
+        .json();
+    assert_eq!(gain_of(&view), 1.0);
+    assert_eq!(view["volumeGainSource"], "default");
+    assert!(view.get("audioAnalysis").is_none(), "{view}");
+}
+
+/// Without ffmpeg there is no analysis: a scan and a pass both finish without
+/// errors, and every book plays at the level it always did.
+#[tokio::test]
+async fn without_ffmpeg_the_analysis_is_skipped_and_books_are_untouched() {
+    let server = TestServer::start(2).await;
+    let owner = server.setup_owner().await;
+    assert!(server.state.faststart_tools.is_none());
+    rescan_library(&server.state).await.unwrap();
+    run_pass(&server.state).await;
+
+    let stored: i64 = server
+        .state
+        .database
+        .call(|connection| {
+            connection.query_row("SELECT COUNT(*) FROM audio_analysis", [], |row| row.get(0))
+        })
+        .await
+        .unwrap();
+    assert_eq!(stored, 0);
+    let books = server.get("/api/books", &owner).await.json();
+    for book in books.as_array().unwrap() {
+        assert_eq!(gain_of(book), 1.0);
+        assert_eq!(book["volumeGainSource"], "default");
+        assert!(book.get("audioAnalysis").is_none());
+    }
+}
+
+#[tokio::test]
+async fn deleting_a_listener_forgets_their_position_and_settings() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let reader = server.add_reader(&owner, "departing").await;
+    let reader_id = server.get("/api/auth/me", &reader).await.json()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (book, track) = server.first_book_and_track(&reader).await;
+
+    save_position(&server, &reader, &book, &track, 4.0, serde_json::json!({})).await;
+    server
+        .send_json(
+            "PUT",
+            &format!("/api/books/{book}/volume"),
+            &reader,
+            serde_json::json!({ "volumeGain": 3.0 }),
+        )
+        .await;
+
+    let deleted = server
+        .send(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/users/{reader_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.text());
+
+    // Recreating the same username must not inherit the old account's state.
+    let reborn = server.add_reader(&owner, "departing").await;
+    let books = server.get("/api/books", &reborn).await.json();
+    let book_view = &books.as_array().unwrap()[0];
+    assert!(
+        book_view["progress"].is_null(),
+        "a deleted listener's position came back"
+    );
+    assert!(
+        (book_view["volumeGain"].as_f64().unwrap() - 1.0).abs() < 1e-9,
+        "a deleted listener's gain came back"
+    );
+}
