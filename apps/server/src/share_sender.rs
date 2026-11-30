@@ -15,6 +15,14 @@ use webrtc::peer_connection::{
 
 const CHUNK: usize = 16 * 1024;
 const MAX_OUTSTANDING: usize = 256 * 1024;
+/// The peer proof, and every recipient app already installed, accept an offer
+/// of at most this many bytes.
+const MAX_OFFER_BYTES: usize = 4096;
+const GATHER_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+/// Long enough for every local address that can reach the configured servers
+/// to hear back from them.
+const GATHER_SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
+const GATHER_LIMIT: std::time::Duration = std::time::Duration::from_secs(8);
 
 async fn cancellable_send<F>(
     operation: F,
@@ -32,6 +40,103 @@ where
 }
 
 struct GatherHandler(tokio::sync::mpsc::Sender<()>);
+
+/// The offer once it holds every kind of candidate the configured servers can
+/// add, without waiting for gathering to finish. A local address that cannot
+/// reach those servers, such as a VPN or container bridge, keeps gathering
+/// open for its whole retry schedule (about ten seconds) while the recipient's
+/// attempt runs out. `limit` covers servers that never answer at all.
+async fn gathered_offer(
+    peer: &dyn PeerConnection,
+    complete: &mut tokio::sync::mpsc::Receiver<()>,
+    expected: &[&str],
+    settle: std::time::Duration,
+    limit: std::time::Duration,
+) -> anyhow::Result<String> {
+    let started = tokio::time::Instant::now();
+    loop {
+        let finished = tokio::select! {
+            biased;
+            done = complete.recv() => {
+                done.ok_or_else(|| anyhow::anyhow!("ICE gathering closed"))?;
+                true
+            }
+            _ = tokio::time::sleep(GATHER_POLL) => false,
+        };
+        let elapsed = started.elapsed();
+        if !finished && elapsed < settle {
+            continue;
+        }
+        let Some(description) = peer.local_description().await else {
+            anyhow::ensure!(!finished, "missing offer");
+            continue;
+        };
+        let ready = description.sdp.contains("a=candidate:")
+            && expected.iter().all(|kind| {
+                description
+                    .sdp
+                    .lines()
+                    .any(|line| candidate_kind(line) == Some(*kind))
+            });
+        if finished || ready || elapsed >= limit {
+            return bounded_offer(&description.sdp);
+        }
+    }
+}
+
+fn candidate_kind(line: &str) -> Option<&str> {
+    let mut fields = line.strip_prefix("a=candidate:")?.split_ascii_whitespace();
+    fields.find(|field| *field == "typ")?;
+    fields.next()
+}
+
+#[derive(serde::Serialize)]
+struct Offer<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    sdp: &'a str,
+}
+
+/// Serialize the offer within `MAX_OFFER_BYTES`. The peer lists every
+/// candidate twice, the second time for an RTCP component a data channel never
+/// uses, and gathers reflexive and relay candidates from every local address,
+/// so a server with several network interfaces would otherwise outgrow the
+/// limit and fail every attempt. Leaving a candidate out of the offer does not
+/// stop the sender from using it.
+fn bounded_offer(sdp: &str) -> anyhow::Result<String> {
+    let mut lines: Vec<&str> = sdp
+        .split_inclusive('\n')
+        .filter(|line| {
+            line.strip_prefix("a=candidate:")
+                .is_none_or(|candidate| candidate.split_ascii_whitespace().nth(1) == Some("1"))
+        })
+        .collect();
+    loop {
+        let offer = serde_json::to_string(&Offer {
+            kind: "offer",
+            sdp: &lines.concat(),
+        })?;
+        if offer.len() <= MAX_OFFER_BYTES {
+            return Ok(offer);
+        }
+        // Reflexive candidates from one network repeat a single public address
+        // and relay candidates lead to one relay, so those go first. Each host
+        // candidate is a different way in.
+        let spare = ["srflx", "relay", "host"].into_iter().find_map(|kind| {
+            let mut matching = lines
+                .iter()
+                .enumerate()
+                .filter(|(_, line)| candidate_kind(line) == Some(kind))
+                .map(|(index, _)| index);
+            matching.next()?;
+            matching.next_back()
+        });
+        let Some(spare) = spare else {
+            anyhow::bail!("offer exceeds proof limit");
+        };
+        lines.remove(spare);
+    }
+}
 
 #[cfg(test)]
 #[derive(serde::Deserialize)]
@@ -587,18 +692,14 @@ pub(crate) async fn run_authenticated_peer_with_connectivity(
             let channel = peer.create_data_channel("operalibre-share", None).await?;
             peer.set_local_description(peer.create_offer(None).await?)
                 .await?;
-            gather_rx
-                .recv()
-                .await
-                .ok_or_else(|| anyhow::anyhow!("ICE gathering closed"))?;
-            let offer = serde_json::to_string(
-                &peer
-                    .local_description()
-                    .await
-                    .ok_or_else(|| anyhow::anyhow!("missing offer"))?,
-            )?;
-            // The proof primitive accepts descriptions of at most 4096 bytes.
-            anyhow::ensure!(offer.len() <= 4096, "offer exceeds proof limit");
+            let offer = gathered_offer(
+                &*peer,
+                &mut gather_rx,
+                &connectivity.expected_candidates(),
+                GATHER_SETTLE,
+                GATHER_LIMIT,
+            )
+            .await?;
             let binding = crate::share_peer_proof::PeerProofBinding {
                 room: room.clone(),
                 gift_id: auth.gift_id.clone(),
@@ -1225,6 +1326,108 @@ mod tests {
                 .to_string()
                 .contains("resume prefix mismatch")
         );
+        Ok(())
+    }
+
+    fn candidate(component: u8, address: &str, kind: &str) -> String {
+        let related = if kind == "host" {
+            ""
+        } else {
+            " raddr 192.168.0.238 rport 50000"
+        };
+        format!(
+            "a=candidate:1234567890 {component} udp 2130706431 {address} 50000 typ {kind}{related}\r\n"
+        )
+    }
+
+    fn offer_sdp(addresses: usize) -> String {
+        let mut sdp = String::from("v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n");
+        for kind in ["host", "srflx", "relay"] {
+            for index in 0..addresses {
+                let address = match kind {
+                    "host" => format!("172.{}.0.1", 16 + index),
+                    "srflx" => "203.0.113.200".to_owned(),
+                    _ => "198.51.100.200".to_owned(),
+                };
+                sdp += &candidate(1, &address, kind);
+                sdp += &candidate(2, &address, kind);
+            }
+        }
+        sdp + "a=end-of-candidates\r\n"
+    }
+
+    fn offered(offer: &str) -> String {
+        let value: serde_json::Value = serde_json::from_str(offer).unwrap();
+        assert_eq!(value["type"], "offer");
+        value["sdp"].as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn offer_lists_each_candidate_once() {
+        let sdp = offered(&bounded_offer(&offer_sdp(2)).unwrap());
+        let expected: String = offer_sdp(2)
+            .split_inclusive('\n')
+            .filter(|line| !line.starts_with("a=candidate:1234567890 2 "))
+            .collect();
+        assert_eq!(sdp, expected);
+    }
+
+    #[test]
+    fn offer_from_many_interfaces_fits_the_proof_limit() {
+        // Thirty addresses is a server with a few dozen container networks.
+        let offer = bounded_offer(&offer_sdp(30)).unwrap();
+        assert!(offer.len() <= 4096);
+        let sdp = offered(&offer);
+        let count = |kind| {
+            sdp.lines()
+                .filter(|line| candidate_kind(line) == Some(kind))
+                .count()
+        };
+        // Every distinct local address survives before any duplicate route does.
+        assert_eq!(count("host"), 30);
+        assert!(count("srflx") >= 1 && count("relay") >= 1);
+        assert!(sdp.ends_with("a=end-of-candidates\r\n"));
+        // Trimming keeps the first candidates, from the interfaces listed first.
+        assert!(sdp.contains(" 172.16.0.1 "));
+    }
+
+    #[test]
+    fn offer_that_cannot_fit_is_refused() {
+        let sdp = format!("v=0\r\na=fingerprint:{}\r\n", "A".repeat(4096));
+        assert!(bounded_offer(&sdp).is_err());
+    }
+
+    #[tokio::test]
+    async fn unanswered_stun_does_not_hold_the_offer_until_gathering_ends() -> anyhow::Result<()> {
+        // Bound but never answered: its retries keep gathering open for seconds.
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0")?;
+        let owner: crate::share_connectivity::Connectivity = serde_json::from_value(
+            serde_json::json!({"iceServers": [{"urls": [format!("stun:{}", silent.local_addr()?)]}]}),
+        )?;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let connectivity = owner.for_invitation("gift_gather_wait_1", now + 60, now)?;
+        assert_eq!(connectivity.expected_candidates(), ["srflx"]);
+        let (gathered, mut gather_rx) = tokio::sync::mpsc::channel(1);
+        let peer = configured_peer_builder(&connectivity, Arc::new(GatherHandler(gathered)))?
+            .with_udp_addrs(vec!["127.0.0.1:0".to_owned()])
+            .build()
+            .await?;
+        let _channel = peer.create_data_channel("operalibre-share", None).await?;
+        peer.set_local_description(peer.create_offer(None).await?)
+            .await?;
+        let offer = gathered_offer(
+            &peer,
+            &mut gather_rx,
+            &connectivity.expected_candidates(),
+            std::time::Duration::from_millis(50),
+            std::time::Duration::from_millis(400),
+        )
+        .await;
+        let still_gathering = gather_rx.try_recv().is_err();
+        tokio::time::timeout(PEER_CLEANUP_TIMEOUT, peer.close()).await??;
+        let sdp = offered(&offer?);
+        assert!(still_gathering, "the STUN retries had already ended");
+        assert!(sdp.lines().any(|line| candidate_kind(line) == Some("host")));
         Ok(())
     }
 
