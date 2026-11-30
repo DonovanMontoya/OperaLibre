@@ -10,6 +10,7 @@ test("private sender retention is opt-in and recovery contacts the adapter only 
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
     await page.goto(`${origin}/test/gift-owner-setup.html?secure=1`);
+    await page.getByRole("button", { name: "Update setup" }).click();
     await page.getByLabel("Broker address").waitFor();
     await page.getByText("Server restarts", { exact: true }).click();
     await page.getByText("Maintenance", { exact: true }).click();
@@ -48,6 +49,7 @@ test("owner setup shows redacted settings, omits retained secrets/connectivity, 
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } }); const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(`${origin}/test/gift-owner-setup.html?secure=1`);
+    await page.getByRole("button", { name: "Update setup" }).click();
     await page.getByLabel("Broker address").waitFor();
     assert.deepEqual(await page.evaluate(() => window.ownerSetupCalls), [{ kind: "load" }]);
     assert.equal(await page.getByLabel("Broker owner secret").inputValue(), "");
@@ -101,6 +103,7 @@ test("changing server/sign-in after loading blocks saving private credentials un
   try {
     const page = await browser.newPage();
     await page.goto(`${origin}/test/gift-owner-setup.html?secure=1`);
+    await page.getByRole("button", { name: "Update setup" }).click();
     await page.getByLabel("Broker owner secret").fill("OWNER_PRIVATE_SECRET_FOR_TEST_ONLY_1234");
     await page.getByRole("checkbox", { name: /I run this broker/ }).check();
     await page.evaluate(() => window.ownerSetupChangeContext());
@@ -117,6 +120,7 @@ test("advanced connectivity is opt-in, clears private inputs, and posts only exp
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
     const errors = []; page.on("pageerror", error => errors.push(error.message));
     await page.goto(`${origin}/test/gift-owner-setup.html?secure=1`);
+    await page.getByRole("button", { name: "Update setup" }).click();
     await page.getByLabel("Broker address").waitFor();
     await page.getByText("Connection servers", { exact: true }).click();
     const change = page.getByRole("checkbox", { name: "Replace the connection servers" });
@@ -200,6 +204,9 @@ test("a fresh server is set up by pasting one Cloudflare token, which is never k
     await token.fill("  CLOUDFLARE_TOKEN_FOR_TEST_ONLY_1234 ");
     await setUp.click();
     await page.getByRole("status").filter({ hasText: "Your broker is installed" }).waitFor();
+    // A finished setup shows its status; the forms open on request.
+    assert.equal(await page.getByLabel("Broker address").count(), 0);
+    await page.getByRole("button", { name: "Update setup" }).click();
     assert.equal(await page.getByLabel("Broker address").inputValue(), "https://operalibre-share-broker.home.workers.dev");
     const installs = (await page.evaluate(() => window.ownerSetupCalls)).filter(call => call.kind === "install");
     assert.deepEqual(installs.at(-1).install, { apiToken: "CLOUDFLARE_TOKEN_FOR_TEST_ONLY_1234" });
@@ -207,7 +214,7 @@ test("a fresh server is set up by pasting one Cloudflare token, which is never k
     assert.equal(await page.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]).includes("CLOUDFLARE_TOKEN")), false);
     await page.getByLabel("Cloudflare relay setup token").fill("CLOUDFLARE_TOKEN_FOR_TEST_ONLY_1234");
     await page.getByRole("button", { name: "Enable Cloudflare relay" }).click();
-    await page.getByRole("status").filter({ hasText: "Cloudflare relay enabled for new gifts" }).waitFor();
+    await page.getByRole("status").filter({ hasText: "The relay is on. Create a new gift" }).waitFor();
     assert.equal((await page.evaluate(() => window.ownerSetupCalls)).at(-1).install.relayOnly, true);
     assert.equal(await page.getByRole("button", { name: "Enable Cloudflare relay" }).count(), 0);
     await page.getByText("Update or reinstall the broker", { exact: true }).first().click();

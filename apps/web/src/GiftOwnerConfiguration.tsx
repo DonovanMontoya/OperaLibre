@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Check, TriangleAlert } from "lucide-react";
 import { abandonConfiguredGiftSenders, captureGiftOwnerSetupGuard, cleanupConfiguredGiftBroker, deleteGiftOwnerConfiguration, getGiftOwnerConfiguration, installGiftBrokerOnCloudflare, recoverConfiguredGiftSenders, saveGiftOwnerConfiguration } from "./api";
 import { giftConnectivityEdit, giftOwnerConfigurationRequest, parseGiftOwnerConfiguration, type GiftOwnerConfiguration as Configuration, type GiftOwnerConfigurationRequest } from "./giftOwnerSetupModel";
 import "./giftOwnerSetup.css";
@@ -7,13 +8,36 @@ export type GiftOwnerSetupApi = { captureGuard?: () => () => boolean; load(signa
 const setupApi: GiftOwnerSetupApi = { captureGuard: captureGiftOwnerSetupGuard, load: getGiftOwnerConfiguration, install: installGiftBrokerOnCloudflare, save: saveGiftOwnerConfiguration, remove: deleteGiftOwnerConfiguration, cleanup: cleanupConfiguredGiftBroker, recover: recoverConfiguredGiftSenders, abandon: abandonConfiguredGiftSenders };
 type Action = "load" | "save" | "install" | "delete" | "cleanup" | "recover" | "abandon";
 // Opens Cloudflare's token form with only the one permission the broker needs.
-const CLOUDFLARE_TOKEN_LINK = `https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=${encodeURIComponent('[{"key":"workers_scripts","type":"edit"}]')}&accountId=${encodeURIComponent("*")}&zoneId=all&name=${encodeURIComponent("OperaLibre book gifts")}`;
+const CLOUDFLARE_TOKENS = "https://dash.cloudflare.com/profile/api-tokens";
+const CLOUDFLARE_RELAY_PRICING = "https://developers.cloudflare.com/realtime/sfu/platform/pricing/";
+const CLOUDFLARE_TOKEN_LINK = `${CLOUDFLARE_TOKENS}?permissionGroupKeys=${encodeURIComponent('[{"key":"workers_scripts","type":"edit"}]')}&accountId=${encodeURIComponent("*")}&zoneId=all&name=${encodeURIComponent("OperaLibre book gifts")}`;
 
 function connectionSummary(connectivity: Configuration["connectivity"]) {
   const urls = connectivity.iceServers.flatMap(server => server.urls);
   if (connectivity.cloudflareTurnConfigured) return "Cloudflare TURN is enabled for gifts that need a relay.";
   if (!urls.length) return "Direct connections only, with no STUN or TURN server.";
   return `${urls.join(", ")}. ${connectivity.requireRelay ? "Every gift goes through the TURN relay." : connectivity.relayAllowed ? "The TURN relay is used when a direct connection fails." : "Direct connections only."}`;
+}
+
+/** Where setup stands, so the owner can see what is done and what still
+ * keeps a gift from arriving. */
+function SetupStatus({ configuration }: { configuration: Configuration }) {
+  const relay = configuration.connectivity.relayAllowed;
+  const row = (done: boolean, title: string, detail: ReactNode) => <li data-done={done || undefined}>
+    {done ? <Check size={18} aria-hidden="true" /> : <TriangleAlert size={18} aria-hidden="true" />}
+    <span><strong>{title}</strong><small>{detail}</small></span>
+  </li>;
+  return <ul className="gift-owner-configuration__status" aria-label="Gift setup status">
+    {row(configuration.configured, configuration.configured ? "Broker installed" : "Step 1: install the broker",
+      configuration.configured ? <>{configuration.brokerOrigin?.replace(/^https:\/\//, "")}. {configuration.ownerSecretConfigured ? "Its secret is saved on this server, so there is nothing to paste again." : "Its secret is not saved yet: choose Update setup and enter it."}</>
+        : "No broker is saved on this server yet. Gifts cannot be created until this is done.")}
+    {row(relay, relay ? "Gifts reach other networks" : "Step 2: reach phones on other networks",
+      relay ? <>{configuration.connectivity.cloudflareTurnConfigured ? "A Cloudflare relay key is saved on this server" : "Your own TURN relay is saved on this server"}, so there is nothing to paste again. It carries the book when a direct connection fails.</>
+        : configuration.configured ? "No relay key is saved on this server yet. Until one is, a gift only arrives when the phone is on the same network as this server. Cellular and other Wi-Fi fail."
+          : "Comes after step 1. Without it, a gift only arrives on the same network as this server.")}
+    {configuration.configured ? row(true, configuration.allowReaders ? "You and your readers can send" : "Only you can send",
+      <>To send a gift, open a book and choose <b>More</b>, then <b>Gift this book</b>.</>) : null}
+  </ul>;
 }
 
 /** Broker and connection settings for book gifts. Secrets go to the server
@@ -30,6 +54,8 @@ export function GiftOwnerConfiguration({ secure, api = setupApi, onChanged }: { 
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [changeIce, setChangeIce] = useState(false);
+  // A finished setup shows its status, not its forms, until the owner asks to change it.
+  const [editing, setEditing] = useState(false);
   const [stunUrl, setStunUrl] = useState("");
   const [turnUrl, setTurnUrl] = useState("");
   const [relayAllowed, setRelayAllowed] = useState(false);
@@ -61,7 +87,7 @@ export function GiftOwnerConfiguration({ secure, api = setupApi, onChanged }: { 
     try {
       if (kind === "load") { const response = await api.load(controller.signal); if (!controller.signal.aborted) { if (!sameServer.current?.()) { setConfiguration(null); throw new Error("setup context changed"); } apply(response); } }
       else if (kind === "save") { const response = await api.save(input!, controller.signal); if (!controller.signal.aborted) { apply(response); setMessage("Saved. Gifts can be sent from a book's page."); onChanged?.(); } }
-      else if (kind === "install") { if (!api.install || !cloudflare) throw new Error("Cloudflare setup is unavailable."); const response = await api.install(cloudflare, controller.signal); if (!controller.signal.aborted) { apply(response); setCloudflareAccount(""); setMessage(cloudflare.relayOnly ? "Cloudflare relay enabled for new gifts." : "Your broker is installed. Enable a relay for phones on networks that block direct connections. A new broker can take a minute to answer."); onChanged?.(); } }
+      else if (kind === "install") { if (!api.install || !cloudflare) throw new Error("Cloudflare setup is unavailable."); const response = await api.install(cloudflare, controller.signal); if (!controller.signal.aborted) { apply(response); setCloudflareAccount(""); setMessage(cloudflare.relayOnly ? "The relay is on. Create a new gift to use it; links you made earlier keep their old settings." : "Your broker is installed. A new broker can take a minute to answer. Next, do step 2 above so gifts reach phones on other networks."); onChanged?.(); } }
       else if (kind === "delete") { await api.remove(controller.signal); if (!controller.signal.aborted) { apply({ configured: false, brokerOrigin: null, ownerSecretConfigured: false, allowReaders: false, productionEnabled: false, connectivity: { iceServers: [], relayAllowed: false, requireRelay: false } }); setMessage("Setup removed from this server. Server backups may still contain the secrets, and your broker keeps running until you delete it."); onChanged?.(); } }
       else if (kind === "recover") { if (!api.recover) throw new Error("Unavailable sender recovery"); const result = await api.recover(controller.signal); if (!controller.signal.aborted) setMessage(`Kept gifts: ${result.recovered} started; ${result.alreadyActive} already active; ${result.pending} pending.`); }
       else if (kind === "abandon") { if (!api.abandon || !abandonConfirmed) throw new Error("Confirmation required"); const result = await api.abandon(controller.signal); if (!controller.signal.aborted) { setAbandonConfirmed(false); setMessage(`Kept gifts cancelled: ${result.abandoned}. Broker cleanup completed: ${result.completed}; pending: ${result.pending}. Copies a recipient already accepted cannot be recalled.`); } }
@@ -103,13 +129,15 @@ export function GiftOwnerConfiguration({ secure, api = setupApi, onChanged }: { 
     void run("install", undefined, { apiToken, ...(accountId ? { accountId } : {}) });
   }
   const cloudflare = api.install ? <form onSubmit={install} autoComplete="off" noValidate><fieldset disabled={busy}>
-    <h4>{configuration?.configured ? "Update or reinstall the broker" : "Set up with Cloudflare"}</h4>
+    <h4>{configuration?.configured ? "Update or reinstall the broker" : "Step 1: install the broker"}</h4>
     <p>{configuration?.configured
       ? "Installs the current broker again in your Cloudflare account, with new secrets. Do this after a server update that changes gifts. Links you have already sent stop working."
       : "Gifts need a small broker that introduces your server and the recipient's phone. OperaLibre installs it in your own Cloudflare account. A free account is enough for personal use."}</p>
     <ol className="gift-owner-configuration__steps">
-      <li><a href={CLOUDFLARE_TOKEN_LINK} target="_blank" rel="noreferrer">Create a Cloudflare token</a>. Sign in or make a free account, then choose <strong>Continue to summary</strong> and <strong>Create Token</strong>.</li>
-      <li>Copy the token and paste it here.</li>
+      <li><a href={CLOUDFLARE_TOKEN_LINK} target="_blank" rel="noreferrer">Create a Cloudflare token</a>. The link opens Cloudflare in a new tab. Sign in, or make a free account first.</li>
+      <li>The form is already filled in. Scroll to the bottom and choose <strong>Continue to summary</strong>, then <strong>Create Token</strong>.</li>
+      <li>Cloudflare shows the token once. Choose <strong>Copy</strong>, come back to this tab, and paste it below.</li>
+      <li>Choose <strong>{configuration?.configured ? "Reinstall broker" : "Set up gifts"}</strong>.</li>
     </ol>
     <label>Cloudflare API token<input ref={cloudflareToken} type="password" autoComplete="new-password" maxLength={512} /><small>Used once to install the broker, then forgotten. It is not stored on this server, and you can delete it in Cloudflare afterwards.</small></label>
     <details><summary>More than one Cloudflare account?</summary>
@@ -122,6 +150,7 @@ export function GiftOwnerConfiguration({ secure, api = setupApi, onChanged }: { 
     <p role="status">Open OperaLibre in a browser over HTTPS to set up gifts. The broker secret is never sent over plain HTTP, and the phone apps cannot change these settings.</p>
   </section>;
 
+  const collapsed = configuration?.configured && !editing;
   // With no broker yet, the Cloudflare setup leads and the manual form is the alternative.
   const manual = (form: ReactNode) => configuration?.configured || !cloudflare ? form : <details><summary>Use a broker you deployed yourself</summary>{form}</details>;
 
@@ -130,6 +159,7 @@ export function GiftOwnerConfiguration({ secure, api = setupApi, onChanged }: { 
       {busy ? <p role="status">Loading gift settings…</p> : null}
       {!busy ? <button type="button" onClick={() => void run("load")}>Reload gift settings</button> : null}
     </> : <>
+      <SetupStatus configuration={configuration} />
       {configuration.configured ? null : cloudflare}
       {configuration.configured && api.install && !configuration.connectivity.relayAllowed ? <form onSubmit={event => {
         event.preventDefault();
@@ -140,15 +170,31 @@ export function GiftOwnerConfiguration({ secure, api = setupApi, onChanged }: { 
         form.reset();
         void run("install", undefined, { apiToken, ...(accountId ? { accountId } : {}), relayOnly: true });
       }} autoComplete="off"><fieldset disabled={busy}>
-        <h4>Gifts across networks</h4>
-        <p>Enable Cloudflare TURN so a phone on cellular or another Wi-Fi network can receive the book when a direct connection fails. Cloudflare carries the encrypted transfer and may charge your account for bandwidth.</p>
+        <h4>Step 2: reach phones on other networks</h4>
+        <p>A phone on cellular or another Wi-Fi network usually cannot connect straight to your server. A Cloudflare relay in your own account carries the encrypted book when that happens. Cloudflare has a monthly free allowance for relayed data and <a href={CLOUDFLARE_RELAY_PRICING} target="_blank" rel="noreferrer">bills your account</a> beyond it.</p>
+        <p>No relay key is saved yet. Making one needs a second Cloudflare token, with a different permission from the one that installed the broker:</p>
+        <ol className="gift-owner-configuration__steps">
+          <li>Open <a href={CLOUDFLARE_TOKENS} target="_blank" rel="noreferrer">Cloudflare's API tokens page</a> in a new tab and sign in to the account that holds your broker.</li>
+          <li>Choose <strong>Create Token</strong>. At the bottom of the list, beside <strong>Create Custom Token</strong>, choose <strong>Get started</strong>.</li>
+          <li>Give it a name, such as <em>OperaLibre gift relay</em>.</li>
+          <li>Under <strong>Permissions</strong>, set the three boxes to <strong>Account</strong>, <strong>Cloudflare Realtime</strong> and <strong>Edit</strong>.</li>
+          <li>Under <strong>Account Resources</strong>, choose <strong>Include</strong> and your account.</li>
+          <li>Choose <strong>Continue to summary</strong>, then <strong>Create Token</strong>. Cloudflare shows the token once: choose <strong>Copy</strong>.</li>
+          <li>Come back to this tab, paste it below, and choose <strong>Enable Cloudflare relay</strong>.</li>
+        </ol>
         <label>Cloudflare relay setup token<input name="relayToken" type="password" required autoComplete="new-password" maxLength={512} />
-          <small><a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noreferrer">Create a custom API token</a> with the account permission <strong>Cloudflare Realtime · Edit</strong> for your account. OperaLibre uses it once to create a relay key.</small></label>
-        <label>Account ID (optional)<input name="relayAccount" autoCapitalize="none" spellCheck={false} maxLength={64} /></label>
-        <button type="submit" className="gift-owner-configuration__primary">Enable Cloudflare relay</button>
+          <small>Used once to create a relay key, then forgotten. You can delete the token in Cloudflare afterwards.</small></label>
+        <details><summary>More than one Cloudflare account?</summary>
+          <label>Account ID (optional)<input name="relayAccount" autoCapitalize="none" spellCheck={false} maxLength={64} /><small>Shown in the Cloudflare dashboard under Workers &amp; Pages. Only needed when the token works for several accounts.</small></label>
+        </details>
+        <button type="submit" className="gift-owner-configuration__primary">{busy ? "Enabling…" : "Enable Cloudflare relay"}</button>
       </fieldset></form> : null}
-      {manual(<form onSubmit={save} autoComplete="off" noValidate><fieldset disabled={busy}>
-        <h4>{configuration.configured ? "Your gift broker" : "Connect your gift broker"}</h4>
+      {collapsed ? <div className="gift-owner-configuration__update">
+        <button type="button" onClick={() => setEditing(true)}>Update setup</button>
+        <p className="gift-owner-configuration__quiet">Change who can send, the broker or its connection servers, or reinstall or remove the broker.</p>
+      </div> : null}
+      {collapsed ? null : manual(<form onSubmit={save} autoComplete="off" noValidate><fieldset disabled={busy}>
+        <h4>{configuration.configured ? "Broker settings" : "Connect your gift broker"}</h4>
         <label>Broker address<input type="url" inputMode="url" autoCapitalize="none" spellCheck={false} value={broker} maxLength={512} required placeholder="https://operalibre-share-broker.example.workers.dev" onChange={event => { setBroker(event.currentTarget.value); setConfirmed(false); }} /></label>
         <label>Broker owner secret<input ref={secret} type="password" autoComplete="new-password" maxLength={1024} /><small>{configuration.ownerSecretConfigured ? "Saved. Leave blank to keep it." : "The secret you chose when you deployed the broker, 32 characters or more."}</small></label>
         <label className="gift-owner-configuration__check"><input type="checkbox" checked={allowReaders} onChange={event => setAllowReaders(event.currentTarget.checked)} /><span>Let readers send gifts too<small>Readers can gift only books they can already open. Off means only you can send.</small></span></label>
@@ -180,8 +226,8 @@ export function GiftOwnerConfiguration({ secure, api = setupApi, onChanged }: { 
         <button type="submit" className="gift-owner-configuration__primary" disabled={!confirmed}>{busy ? "Saving…" : "Save gift setup"}</button>
         <p className="gift-owner-configuration__quiet">Secrets are stored in this server's database and its backups, and are never shown again.</p>
       </fieldset></form>)}
-      {configuration.configured && cloudflare ? <details><summary>Update or reinstall the broker</summary>{cloudflare}</details> : null}
-      {configuration.configured ? <details><summary>Maintenance</summary><div className="gift-owner-configuration__actions">
+      {configuration.configured && editing && cloudflare ? <details><summary>Update or reinstall the broker</summary>{cloudflare}</details> : null}
+      {configuration.configured && editing ? <details><summary>Maintenance</summary><div className="gift-owner-configuration__actions">
         <div><button type="button" disabled={busy || !configuration.retainSenderState || !api.recover} onClick={() => void run("recover")}>Resume kept gifts</button>
           <p>Restarts gifts that were kept across a server restart. Their links stay the same.</p></div>
         <div><button type="button" disabled={busy} onClick={() => void run("cleanup")}>Retry broker cleanup</button>
