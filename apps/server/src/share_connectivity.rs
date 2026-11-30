@@ -371,6 +371,25 @@ impl ConnectivityConfig {
             .build()
     }
 
+    /// The candidate kinds these servers add to the sender's offer when they
+    /// can be reached. Relay-only gathering asks no STUN server.
+    pub(crate) fn expected_candidates(&self) -> Vec<&'static str> {
+        let configured = |scheme: &str| {
+            self.sender_servers
+                .iter()
+                .flat_map(|server| &server.urls)
+                .any(|url| url.starts_with(scheme))
+        };
+        let mut kinds = Vec::new();
+        if configured("stun:") && !self.require_relay {
+            kinds.push("srflx");
+        }
+        if configured("turn:") {
+            kinds.push("relay");
+        }
+        kinds
+    }
+
     pub(crate) fn recipient_configuration(&self) -> Option<&RecipientConnectivity> {
         self.recipient.as_ref()
     }
