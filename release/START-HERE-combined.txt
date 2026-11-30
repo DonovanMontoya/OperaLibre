@@ -114,6 +114,5 @@ Leave host blank, restart OperaLibre, then open:
 Allow OperaLibre through the computer's firewall if asked. Do not expose this
 plain HTTP address directly to the public internet.
 
-If setup has not been completed yet, the remote setup form also asks for the
-one-time token in data/server.log. The token expires after 30 minutes; restart
-OperaLibre to generate another one.
+In lan mode, until the administrator account exists, any device on the
+network can open the setup form, so create the account right away.
