@@ -574,7 +574,8 @@ export function MainApp({
 
   const continueReadingBookRef = useRef<(book: Book, play?: boolean) => void>(() => undefined);
   continueReadingBookRef.current = (book, play = continueReadingAutoplay) => {
-    selectBook(book);
+    // A Shelf details transition could commit after the player opens.
+    setSelectedBookId(book.id);
     if (play) void playSelectedBook(book);
     else resumeSelectedBook(book, false);
     setLibraryOpen(false);

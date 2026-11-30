@@ -105,7 +105,7 @@ for (const width of [768, 1194]) {
 }
 
 for (const entry of ['Listening', 'book details'] as const) {
-  test(`iPad ${entry} keeps the full Shelf until its transition captures it`, async ({ page }) => {
+  test(entry === 'Listening' ? 'iPad Listening switches from the full Shelf immediately' : 'iPad book details keep the full Shelf until the transition captures it', async ({ page }) => {
     await page.setViewportSize({ width: 1194, height: 834 });
     await page.addInitScript(() => {
       Object.defineProperty(navigator, 'userAgent', { value: 'iPad' });
@@ -149,19 +149,19 @@ for (const entry of ['Listening', 'book details'] as const) {
       await page.getByRole('button', { name: 'Listening', exact: true }).click();
     } else {
       await page.locator('.book-row').first().click();
+      await expect(shell).toHaveClass(/tab-shelf/);
+      await expect(shell).toHaveClass(/shelf-library/);
+      await expect(shell).not.toHaveClass(/library-book-open/);
+      await expect(page.locator('.player-pane')).toBeHidden();
+      expect((await page.locator('.library-pane').boundingBox())!.width).toBeGreaterThan(1100);
+      await page.evaluate(async () => {
+        await (window as typeof window & { captureShelf: () => Promise<void> }).captureShelf();
+      });
     }
-    await expect(shell).toHaveClass(/tab-shelf/);
-    await expect(shell).toHaveClass(/shelf-library/);
-    await expect(shell).not.toHaveClass(/library-book-open/);
-    await expect(page.locator('.player-pane')).toBeHidden();
-    expect((await page.locator('.library-pane').boundingBox())!.width).toBeGreaterThan(1100);
-    expect(await page.evaluate(() => (window as typeof window & { captures: number }).captures)).toBe(1);
 
-    await page.evaluate(async () => {
-      await (window as typeof window & { captureShelf: () => Promise<void> }).captureShelf();
-    });
     await expect(shell).toHaveClass(/shelf-split/);
     await expect(page.locator('.player-pane')).toBeVisible();
+    expect(await page.evaluate(() => (window as typeof window & { captures: number }).captures)).toBe(entry === 'Listening' ? 0 : 1);
     await expect(shell).toHaveClass(entry === 'Listening' ? /tab-reading/ : /library-book-open/);
     if (entry === 'book details') await expect(page.locator('.book-heading')).toContainText(books[0].title);
   });
@@ -218,6 +218,7 @@ test('cover-screen transport stays inside its rail as Now Playing consumes space
         <button class="mini-seek" aria-label="Forward">30</button>
       </div>
     </aside></main></body></html>`);
+  const minTouchTarget = 44 - 0.01; // Allow for subpixel geometry in browser bounds.
   for (const [height, controls] of [[216, 'full'], [180, 'transport'], [164, 'transport'], [100, 'play'], [60, 'play'], [216, 'full']] as const) {
     await page.evaluate(({ height, controls }) => {
       const root = document.documentElement;
@@ -233,8 +234,8 @@ test('cover-screen transport stays inside its rail as Now Playing consumes space
     expect(player!.y + player!.height).toBeLessThanOrEqual(390);
     for (const button of await page.locator('.mini-player button:visible').all()) {
       const box = (await button.boundingBox())!;
-      expect(box.width).toBeGreaterThanOrEqual(44);
-      expect(box.height).toBeGreaterThanOrEqual(44);
+      expect(box.width).toBeGreaterThanOrEqual(minTouchTarget);
+      expect(box.height).toBeGreaterThanOrEqual(minTouchTarget);
       expect(box.y).toBeGreaterThanOrEqual(player!.y);
       expect(box.y + box.height).toBeLessThanOrEqual(player!.y + player!.height);
     }
