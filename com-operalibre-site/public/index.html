@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#76271f">
+  <meta name="description" content="OperaLibre is a self-hosted audiobook server with web, iPhone, iPad, Android and Mac apps. Synced progress, offline downloads, per-reader accounts and an ebook reader beside the audio.">
+  <meta property="og:title" content="OperaLibre — Your private audiobook library">
+  <meta property="og:description" content="Stream your own audiobook folder to the web, iPhone, iPad, Android and Mac. Synced progress, offline downloads and an ebook reader beside the audio.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://operalibre.com/">
+  <meta property="og:image" content="https://operalibre.com/assets/social-preview.jpg">
+  <link rel="canonical" href="https://operalibre.com/">
+  <link rel="icon" href="/assets/icon.png">
+  <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+  <link rel="preload" href="/assets/fraunces.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+  <title>OperaLibre — Your private audiobook library</title>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header wrap">
+    <a class="brand" href="/" aria-label="OperaLibre home"><img src="/assets/icon.png" alt="" width="40" height="40"><span>OperaLibre</span></a>
+    <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+    <nav id="site-nav" aria-label="Main navigation">
+      <a href="#your-books">Your books</a>
+      <a href="#apps">The apps</a>
+      <a href="#read-along">Read along</a>
+      <a href="#demo">Try the demo</a>
+      <a href="https://github.com/DonovanMontoya/OperaLibre">GitHub</a>
+      <a class="nav-cta" href="#install">Install</a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section class="hero wrap" aria-labelledby="hero-title">
+      <h1 id="hero-title">Your Private Audiobook Library.</h1>
+      <div class="hero-copy">
+        <p>OperaLibre streams your audiobook folder to the web, iPhone, iPad, Android and Mac. It keeps each reader’s place, plays offline, and can show the ebook beside the narration.</p>
+        <div class="actions">
+          <a class="button" href="#install">Install the server</a>
+          <a class="text-link" href="#platforms">Get the apps</a>
+          <a class="text-link" href="/demo.html">Try the demo</a>
+        </div>
+        <p class="quiet">Self-hosted and source-available. Runs on macOS, Linux and Windows.</p>
+      </div>
+    </section>
+
+    <section class="product-stage wrap" aria-label="OperaLibre on the web and on iPhone">
+      <div class="screens">
+        <figure class="desktop-screen">
+          <img src="/assets/screens/desktop-player.webp" width="2160" height="1350" alt="OperaLibre in a browser: the library with four books in progress on the left, and the player for Alice’s Adventures in Wonderland on the right." fetchpriority="high">
+        </figure>
+        <figure class="phone phone-screen">
+          <img src="/assets/screens/ios-player.webp" width="804" height="1748" alt="OperaLibre on iPhone playing the same book, with tabs for Shelf, Reading, Games, Ledger and Settings.">
+        </figure>
+      </div>
+      <div class="stage-footer">
+        <p>The web app and the iPhone app, signed in to the same library.</p>
+        <a href="/demo.html">Try it in your browser</a>
+      </div>
+    </section>
+
+    <div class="platform-strip wrap" aria-label="Supported clients">
+      <span>One library, your devices.</span>
+      <p>Web browser</p><p>iPhone and iPad</p><p>Android</p><p>macOS</p>
+    </div>
+
+    <section id="your-books" class="book-sources wrap" aria-labelledby="books-title">
+      <div class="section-intro">
+        <h2 id="books-title">All your books, one place.</h2>
+        <p>Bring your purchases and your own audio files into the same library. Listen across your devices, with one place to keep your progress.</p>
+      </div>
+      <div class="source-grid">
+        <article>
+          <h3>Libro.fm</h3>
+          <p>Connect your Libro.fm account, browse your purchases, and choose which books to import into your OperaLibre library.</p>
+          <a class="text-link" href="https://donovanmontoya.github.io/OperaLibre/libro.html">Set up Libro.fm imports</a>
+        </article>
+        <article>
+          <h3>Audible</h3>
+          <p>Use the optional Libation integration to browse your Audible purchases and download the books you choose into your library.</p>
+          <a class="text-link" href="https://donovanmontoya.github.io/OperaLibre/libation.html">Set up Audible imports</a>
+        </article>
+        <article>
+          <h3>Your own files</h3>
+          <p>Upload an audiobook through the web app, or point the server at your existing audiobook folder. Bring MP3, M4B, FLAC, Opus and other supported audio files.</p>
+          <a class="text-link" href="https://donovanmontoya.github.io/OperaLibre/library-layout.html">Add your own audiobooks</a>
+        </article>
+      </div>
+    </section>
+
+    <section id="apps" class="experience wrap" aria-labelledby="apps-title">
+      <div class="section-intro">
+        <h2 id="apps-title">An app for the long listen.</h2>
+        <p>The iPhone and Android apps connect to your server, pick up where your other devices left off, and keep playing when you’re out of reach.</p>
+      </div>
+      <div class="app-grid">
+        <article>
+          <figure class="phone"><img src="/assets/screens/ios-shelf.webp" width="804" height="1748" loading="lazy" alt="Shelf tab on iPhone: search, filters, sort and view controls above a Continue Reading list with progress for each book."></figure>
+          <h3>Your shelf</h3>
+          <p>Search, sort, and filter by progress, genre or tag. Books you’re in the middle of sit at the top.</p>
+        </article>
+        <article>
+          <figure class="phone"><img src="/assets/screens/ios-book-downloaded.webp" width="804" height="1748" loading="lazy" alt="Book page on iPhone showing the cover, narrator and runtime, with the book marked as downloaded and available offline."></figure>
+          <h3>Offline downloads</h3>
+          <p>Save a book to your phone and it plays with no connection. The next chapter doesn’t need a signal.</p>
+        </article>
+        <article>
+          <figure class="phone"><img src="/assets/screens/ios-playback.webp" width="804" height="1748" loading="lazy" alt="Playback sheet on iPhone: a speed dial set to 1.3 times with presets from 0.75 to 2, and a per-book volume slider from minus 6 to plus 24 decibels."></figure>
+          <h3>Speed and volume</h3>
+          <p>Set the pace in 0.05× steps. Lift one quietly mastered book by up to 24 dB without touching the rest.</p>
+        </article>
+        <article>
+          <figure class="phone"><img src="/assets/screens/ios-sleep-timer.webp" width="804" height="1748" loading="lazy" alt="Sleep timer sheet on iPhone listing 5, 15, 30 and 45 minutes, 1 hour, a custom duration and off."></figure>
+          <h3>Sleep timer</h3>
+          <p>Pick a preset or type your own length. It only counts down while the book is playing.</p>
+        </article>
+      </div>
+      <div class="feature-grid">
+        <article>
+          <h3>Synced progress</h3>
+          <p>Your position is saved on the server as you listen. Stop on the laptop and the phone opens at the same place.</p>
+        </article>
+        <article>
+          <h3>Reader accounts</h3>
+          <p>Everyone in the house gets their own progress, listening stats and reading log, even in the same book.</p>
+          <a href="https://donovanmontoya.github.io/OperaLibre/users.html">How accounts work</a>
+        </article>
+        <article>
+          <h3>Your files, your folder</h3>
+          <p>Point it at a folder of MP3, M4B, FLAC, Opus and other audio. It reads tags, chapters and cover art, and leaves the files where they are.</p>
+          <a href="https://donovanmontoya.github.io/OperaLibre/library-layout.html">Library layout</a>
+        </article>
+      </div>
+    </section>
+
+    <section id="read-along" class="readalong" aria-labelledby="read-title">
+      <div class="wrap readalong-layout">
+        <div class="readalong-screens">
+          <figure class="desktop-screen">
+            <img src="/assets/screens/desktop-reader.webp" width="1280" height="800" loading="lazy" alt="Full-page web EPUB reader with chapter contents, the narrated sentence highlighted, follow controls and a playback bar.">
+          </figure>
+          <figure class="phone phone-screen">
+            <img src="/assets/screens/ios-reader.webp" width="804" height="1748" loading="lazy" alt="Full-screen reader on iPhone with the narrated sentence highlighted and playback controls along the bottom.">
+          </figure>
+        </div>
+        <div class="readalong-copy">
+          <h2 id="read-title">Read the ebook while you listen.</h2>
+          <p>Put an EPUB, PDF or text file in the book’s folder and it opens beside the audio. EPUBs stay on the chapter you’re hearing.</p>
+          <p>With the optional follow-along add-on, the reader highlights each sentence as it’s spoken and turns the page for you. Tap a sentence to play from there. Sentence following is experimental and alignment quality varies by book.</p>
+          <a class="text-link" href="https://donovanmontoya.github.io/OperaLibre/using-operalibre.html#read-along-with-the-ebook">How read along works</a>
+        </div>
+      </div>
+    </section>
+
+    <section id="demo" class="demo-section wrap" aria-labelledby="demo-title">
+      <div class="demo-copy">
+        <h2 id="demo-title">Try it in your browser.</h2>
+        <p>The demo is the OperaLibre web app itself, running without a server. It plays a two-minute excerpt of <cite>Alice’s Adventures in Wonderland</cite>, read by Kristen McQuillin for LibriVox, with the matching Project Gutenberg ebook.</p>
+        <p class="quiet">Uploads, accounts and imports need a real server, so they’re switched off. Sentence following is experimental. Your progress stays in this browser.</p>
+        <a class="button" href="/demo.html">Open the demo</a>
+        <p class="quiet"><a href="/media-credits.html">Audio, ebook and timing-map sources</a></p>
+      </div>
+      <div class="demo-index">
+        <p>Things to try</p>
+        <ul>
+          <li>Open the book and press play</li>
+          <li>Change the speed or set a sleep timer</li>
+          <li>Choose Read along, then Follow</li>
+          <li>Close the tab and come back to your place</li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="install" class="install-section" aria-labelledby="install-title">
+      <div class="wrap">
+        <div class="section-intro">
+          <h2 id="install-title">Install the server.</h2>
+          <p>The server and web app come in one package. Install it on a computer that stays on, then connect your other devices to it.</p>
+        </div>
+        <ol class="install-steps">
+          <li><span class="step-number" aria-hidden="true">1</span><h3>Run the installer</h3><p>On macOS or Linux, one command downloads the newest release, checks its SHA-256 digest and starts the server.</p></li>
+          <li><span class="step-number" aria-hidden="true">2</span><h3>Choose your books</h3><p>Pick your audiobook folder and create the owner account in the web app.</p></li>
+          <li><span class="step-number" aria-hidden="true">3</span><h3>Connect your devices</h3><p>Sign in from a phone or another computer, and add accounts for other readers.</p></li>
+        </ol>
+        <div class="install-command">
+          <div><strong>macOS and Linux</strong><span>Paste into Terminal to run the guided installer.</span></div>
+          <div class="code-row">
+            <code id="install-code">curl -fsSL https://raw.githubusercontent.com/DonovanMontoya/OperaLibre/main/script/install.sh | sh</code>
+            <button id="copy-command" type="button" aria-label="Copy install command">Copy</button>
+          </div>
+          <p id="copy-status" role="status" aria-live="polite"></p>
+          <a href="https://github.com/DonovanMontoya/OperaLibre/blob/main/script/install.sh">Read the installer script</a>
+          <a href="https://donovanmontoya.github.io/OperaLibre/installing-a-release.html">Step-by-step setup</a>
+        </div>
+        <div id="platforms" class="platform-links">
+          <article>
+            <h3>Desktop and server</h3>
+            <p>Windows x64, Linux x64 and ARM64, and Intel and Apple Silicon Macs, as server with web app or server only.</p>
+            <a href="https://github.com/DonovanMontoya/OperaLibre/releases/latest">Download a release</a>
+          </article>
+          <article>
+            <h3>iPhone and iPad</h3>
+            <p>Available on the App Store. Connect to your OperaLibre or Jellyfin server, or try upcoming versions through TestFlight.</p>
+            <div class="platform-actions">
+              <a href="https://apps.apple.com/app/operalibre/id6792065037">Download on the App Store</a>
+              <a href="https://testflight.apple.com/join/x69Ffa33">Join the TestFlight beta</a>
+            </div>
+          </article>
+          <article>
+            <h3>Android</h3>
+            <p>Android APKs are included in GitHub releases. The current APK is unsigned and needs signing before installation. The web app also works in your phone’s browser.</p>
+            <div class="platform-actions">
+              <a href="https://github.com/DonovanMontoya/OperaLibre/releases/latest">Get the Android APK on GitHub</a>
+              <a href="https://github.com/DonovanMontoya/OperaLibre#native-apps">Android build guide</a>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="more wrap">
+      <div>
+        <h2>Works with what you already use.</h2>
+        <ul class="integrations">
+          <li><strong>Jellyfin.</strong> The apps can sign in to a Jellyfin server instead.</li>
+          <li><strong>Other players.</strong> An Audiobookshelf-compatible API for apps such as BookPlayer, and an OPDS catalog.</li>
+        </ul>
+        <a class="text-link" href="https://donovanmontoya.github.io/OperaLibre/">Read the documentation</a>
+      </div>
+      <div class="early-users">
+        <img src="/assets/icon.png" alt="" width="54" height="54">
+        <h3>Still being built.</h3>
+        <p>OperaLibre is in active development. Try it with your own books and tell us what works and what gets in the way.</p>
+        <a href="https://github.com/DonovanMontoya/OperaLibre/issues">Report an issue on GitHub</a>
+        <p class="quiet">Source-available for personal and noncommercial use. Commercial use requires a separate license.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer wrap">
+    <a class="brand" href="/"><img src="/assets/icon.png" alt="" width="32" height="32"><span>OperaLibre</span></a>
+    <nav aria-label="Footer navigation">
+      <a href="https://github.com/DonovanMontoya/OperaLibre">Source</a>
+      <a href="https://donovanmontoya.github.io/OperaLibre/">Docs</a>
+      <a href="https://github.com/DonovanMontoya/OperaLibre/blob/main/LICENSE.md">License</a>
+    </nav>
+  </footer>
+</body>
+</html>

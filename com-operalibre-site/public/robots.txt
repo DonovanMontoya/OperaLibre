@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /product-demo/
+Disallow: /demo.html
+Disallow: /demo-companion.html
+Sitemap: https://operalibre.com/sitemap.xml
