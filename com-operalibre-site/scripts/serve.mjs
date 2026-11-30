@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { readFile, stat } from 'node:fs/promises';
+import { open, readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 const root = path.resolve(process.argv[2] ?? 'public');
@@ -13,8 +13,18 @@ const server = http.createServer(async (request, response) => {
       response.writeHead(403).end('Forbidden');
       return;
     }
-    if ((await stat(file)).isDirectory()) file = path.join(file, 'index.html');
-    const body = await readFile(file);
+    const handle = await open(file, 'r');
+    let body;
+    try {
+      if ((await handle.stat()).isDirectory()) {
+        file = path.join(file, 'index.html');
+        body = await readFile(file);
+      } else {
+        body = await handle.readFile();
+      }
+    } finally {
+      await handle.close();
+    }
     const headers = { 'Content-Type': types[path.extname(file)] ?? 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Accept-Ranges': 'bytes' };
     if (request.headers.range) {
       const match = /^bytes=(\d*)-(\d*)$/.exec(request.headers.range);
