@@ -1,5 +1,5 @@
 import { AlertTriangle, ArrowDown, ArrowUp, Pause, Play, X, ArrowUpRight, BookOpen, Check, ChevronDown, Clock, LoaderCircle, Moon, PlayCircle, RefreshCw, Search } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { cancelBookSyncSchedule, controlSyncJob, removeSyncJob, generateSyncMap, getBooks, getSyncReport, getSyncSweep, listJobs, listSyncSchedules, runSyncSweep, scheduleBookSync, setSyncLanguage, setSyncSweep, type SyncSchedule, type SyncSweep } from "./api";
 import { errorMessage, formatTime } from "./formatting";
 import { jobElapsedMinutes } from "./jobTiming";
@@ -224,36 +224,40 @@ function SyncSweepPanel({ syncEnabled, revision, onQueued }: {
         </span>
       </div>
       <div className="admin-sync-sweep-controls">
-        <button
+        {sweep && pending === 0 && busy !== "run" ? (
+          <p className="admin-sync-sweep-outcome"><Check size={15} aria-hidden="true" /> No books need a new sync</p>
+        ) : <button
           type="button"
           className="admin-sync-sweep-run"
-          disabled={!syncEnabled || busy !== null || !sweep || pending === 0}
+          disabled={!syncEnabled || busy !== null || !sweep}
           onClick={() => void runNow()}
         >
           {busy === "run" ? <LoaderCircle size={15} className="spin-icon" /> : <PlayCircle size={15} />}
-          {busy === "run" ? "Queueing…" : pending === 0 ? "Everything is synced" : `Sync all ${pending} now`}
-        </button>
+          {busy === "run" ? "Queueing…" : sweep ? `Sync all ${pending} now` : "Sync library now"}
+        </button>}
         <div className="admin-sync-sweep-nightly">
-          <label>
+          <label className="admin-sync-nightly-toggle">
             <input
               type="checkbox"
               checked={sweep?.enabled ?? false}
               disabled={!syncEnabled || busy !== null || !sweep}
               onChange={(event) => void saveRule(event.target.checked, time)}
             />
-            <Moon size={13} aria-hidden="true" />Every night at
+            <span><Moon size={13} aria-hidden="true" /> Nightly sync</span>
           </label>
-          <input
-            type="time"
-            value={time}
-            aria-label="Nightly sync time"
-            disabled={!syncEnabled || busy !== null || !sweep}
-            onChange={(event) => {
-              setTime(event.target.value);
-              if (sweep?.enabled) void saveRule(true, event.target.value);
-            }}
-          />
-          <label>Books per night
+          <label className="admin-sync-nightly-field">Time
+            <input
+              type="time"
+              value={time}
+              aria-label="Nightly sync time"
+              disabled={!syncEnabled || busy !== null || !sweep}
+              onChange={(event) => {
+                setTime(event.target.value);
+                if (sweep?.enabled) void saveRule(true, event.target.value);
+              }}
+            />
+          </label>
+          <label className="admin-sync-nightly-field">Books per night
             <select aria-label="Books per night" value={booksPerNight} disabled={!syncEnabled || busy !== null || !sweep}
               onChange={(event) => {
                 const limit = Number(event.target.value);
@@ -282,9 +286,10 @@ function SyncSweepPanel({ syncEnabled, revision, onQueued }: {
   );
 }
 
-export function SyncJobMonitor({ books, onOpenBook, syncEnabled }: {
+export function SyncJobMonitor({ books, onOpenBook, syncEnabled, syncUnavailable = "Turn on Follow along to start or schedule a sync." }: {
   books: Book[];
   syncEnabled: boolean;
+  syncUnavailable?: ReactNode;
   onOpenBook?: (bookId: string) => void;
 }) {
   const [revision, setRevision] = useState(0);
@@ -507,7 +512,7 @@ export function SyncJobMonitor({ books, onOpenBook, syncEnabled }: {
   const syncedTotal = eligibleBooks.filter(isSynced).length;
   const pendingSchedules = schedules?.filter((entry) => entry.status === "scheduled" || entry.status === "dispatching").length ?? 0;
   const stats: { label: string; value: string }[] = [
-    { label: "Synced", value: String(syncedTotal) },
+    { label: "Sync maps", value: String(syncedTotal) },
     { label: "Ready", value: String(eligibleBooks.length - syncedTotal) },
     { label: "Running", value: jobs ? String(running) : "—" },
     { label: "Queued", value: jobs ? String(queued) : "—" },
@@ -526,7 +531,7 @@ export function SyncJobMonitor({ books, onOpenBook, syncEnabled }: {
       </dl>
 
       {!syncEnabled ? (
-        <p className="admin-sync-notice"><AlertTriangle size={14} aria-hidden="true" />Enable Follow along above to start or schedule a sync.</p>
+        <p className="admin-sync-notice"><AlertTriangle size={14} aria-hidden="true" />{syncUnavailable}</p>
       ) : null}
       {scheduleError ? <p className="admin-sync-notice admin-sync-notice-warn" role="alert"><AlertTriangle size={14} aria-hidden="true" />Schedules unavailable: {scheduleError} Retrying automatically…</p> : null}
       {libraryError ? <p className="admin-sync-notice admin-sync-notice-warn" role="alert"><AlertTriangle size={14} aria-hidden="true" />{libraryError}</p> : null}

@@ -1,3 +1,56 @@
+html.native-app.platform-ios .library-pane .book-availability {
+  color: var(--spine-gold);
+}
+
+html.native-app.platform-ios:not(.dark-mode) .library-pane .book-availability.server-only {
+  background: transparent;
+  box-shadow: none;
+}
+
+html.native-app.platform-ios .library-pane .book-list.is-grid .book-text > strong + span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+}
+
+html.native-app.platform-ios .library-pane .book-list.is-grid .book-text > strong {
+  min-height: 0;
+}
+
+html.native-app.platform-ios .library-pane .book-list.is-grid .cover-mark { border-radius: 8px; }
+
+html.native-app.platform-ios .library-pane .book-list.is-grid .book-availability {
+  position: static;
+  grid-column: 4;
+  grid-row: 4;
+  justify-self: end;
+  align-self: center;
+  min-width: 20px;
+  height: 20px;
+  padding-inline: 3px;
+  background: transparent;
+  box-shadow: none;
+}
+
+html.native-app.platform-ios .library-pane .book-list.is-grid .book-text {
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  column-gap: 4px;
+}
+
+html.native-app.platform-ios .library-pane .book-list.is-grid .book-progress.notStarted { display: none; }
+
+html.native-app.platform-ios .library-pane .book-list.is-list .book-progress em {
+  text-transform: none;
+}
+
+html.native-app.platform-ios .library-pane .book-list.is-list :is(.book-row-narrator, .book-text > strong + span) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+}
+
 /* ============================================================
    iOS-native pass
    App-native navigation, sheets, controls, touch targets, and
@@ -20,6 +73,51 @@
   }
   to {
     opacity: 1;
+  }
+}
+
+/* A closing sheet plays its entrance backwards before SheetPresence
+   unmounts it. The exits are shorter than the entrances and accelerate
+   away, the way UIKit dismisses a sheet. */
+.sheet-presence,
+.sheet-presence-content {
+  display: contents;
+}
+
+.sheet-presence-shield {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  touch-action: none;
+}
+
+.sheet-presence[data-closing] :is(.sleep-sheet-scrim, .user-menu-scrim) {
+  animation: scrim-fade-out 0.2s ease-in both;
+}
+
+.sheet-presence[data-closing] :is(.sleep-sheet, .details-sheet) {
+  animation: sheet-down 0.2s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+@keyframes sheet-down {
+  to {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes scrim-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes sink {
+  to {
+    opacity: 0;
+    transform: translateY(12px);
   }
 }
 
@@ -102,6 +200,131 @@ html.native-app .shelf-facet-search {
 
 html.native-app .library-sort {
   overflow: hidden;
+}
+
+html.native-app.platform-ios .native-shell > .library-pane > .pane-title .pane-actions {
+  --shelf-action-gap: 8px;
+  gap: var(--shelf-action-gap);
+}
+
+html.native-app.platform-ios:not(.dark-mode) .native-shell:not(.device-ipad) > .library-pane {
+  scrollbar-width: none;
+}
+
+html.native-app.platform-ios .library-pane .library-search input {
+  min-width: 0;
+  text-overflow: ellipsis;
+  caret-color: var(--spine-gold);
+}
+
+html.native-app.platform-ios .native-shell .library-pane .library-sort select {
+  font-size: 0.75rem;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+/* Give the selected value the entire control in a narrow shelf column. */
+html.native-app.platform-ios .device-ipad:not(.shelf-folded) > .library-pane .library-sort,
+html.native-app.platform-ios.side-rail:not([data-fold-axis]) .library-pane .library-sort {
+  min-width: 112px;
+}
+
+html.native-app.platform-ios.side-rail:not([data-fold-axis]) .library-pane .library-sort > span {
+  display: none;
+}
+
+html.native-app.platform-ios:not(.dark-mode) .library-pane .library-sort select {
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'><path d='M1 1l5 5 5-5' stroke='%23745324' stroke-width='1.5' fill='none' stroke-linecap='round'/></svg>");
+}
+
+html.native-app.platform-ios.side-rail:not([data-fold-axis]) .library-pane .library-search input {
+  font-size: 0.9rem;
+}
+
+html.native-app.platform-ios .library-pane .library-sort:focus-within { outline: none; }
+
+html.native-app.platform-ios .library-pane .library-sort:has(select:focus-visible) {
+  outline: 2px solid var(--spine-gold);
+  outline-offset: -2px;
+}
+
+html.native-app.platform-ios .library-pane .library-results-summary { color: rgba(var(--on-spine-rgb), 0.76); }
+
+html.native-app.platform-ios .library-pane .shelf-empty-state {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  margin-block: 8px;
+  padding: 20px 12px;
+  text-align: center;
+  color: var(--on-spine);
+  background: rgba(var(--spine-gold-rgb), 0.06);
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.18);
+  border-radius: var(--m-radius-sm);
+}
+
+html.native-app.platform-ios .library-pane .shelf-empty-state > span {
+  flex-basis: 100%;
+  font-size: 1rem;
+}
+
+html.native-app.platform-ios .library-pane :is(.shelf-empty-state, .library-filters-heading) .library-clear-filters {
+  min-height: 44px;
+  padding-inline: 14px;
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.4);
+  border-radius: 999px;
+  background: rgba(var(--spine-gold-rgb), 0.1);
+  color: var(--on-spine);
+}
+
+html.native-app.platform-ios .library-pane .shelf-status-row button {
+  min-height: 44px;
+  align-items: center;
+}
+
+html.native-app.platform-ios .library-pane .library-filter-toggle.open {
+  color: var(--spine-gold);
+  border-color: currentColor;
+  background: rgba(var(--spine-gold-rgb), 0.14);
+}
+
+html.native-app.platform-ios .library-pane .library-filters-body {
+  max-height: min(56dvh, 480px);
+  padding-bottom: 20px;
+}
+
+html.native-app.platform-ios .library-pane .facet-chip {
+  min-height: 44px;
+}
+
+html.native-app.platform-ios .library-pane .facet-chip:disabled {
+  border-style: dashed;
+}
+
+html.native-app.platform-ios .library-pane .library-filters-heading .library-clear-filters {
+  color: var(--on-spine);
+  font: 500 0.85rem "Fraunces", serif;
+  /* The label tracking is for the mono face; in the serif it spells out. */
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+@media (min-width: 700px) {
+  html.native-app.platform-ios .device-ipad .library-pane .shelf-status-row {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  html.native-app.platform-ios .device-ipad.shelf-folded .library-pane .library-filter-toggle > span { display: inline; }
+
+  /* The shelf column beside the player is too narrow for the word: the sliders
+     glyph names the control, as in the landscape column. */
+  html.native-app.platform-ios .device-ipad:not(.shelf-folded) .library-pane .library-filter-toggle { padding: 0 13px; }
+
+  html.native-app.platform-ios .device-ipad:not(.shelf-folded) .library-pane .library-filter-toggle > span { display: none; }
+
+  html.native-app.platform-ios .device-ipad:not(.shelf-folded) .library-pane .library-sort > span { display: none; }
 }
 
 /* --- Shelf filters, phone dressing --- */
@@ -251,6 +474,10 @@ html.native-app .track-row:not(.active):hover {
 
 html.native-app .track-row:not(.active):hover .num {
   color: var(--ink-faded);
+}
+
+html.native-app.platform-ios .track-row:not(.active):hover {
+  padding-left: 12px;
 }
 
 html.native-app .recent-row:hover {
@@ -427,6 +654,96 @@ html.native-app .native-shell.tab-shelf.library-book-open .mini-progress > span 
   display: none;
 }
 
+/* On an upright iPhone the mini player is the Shelf's own across the Shelf
+   tab: opening a book left it re-laid out (narrower inset, smaller buttons,
+   a progress line) for the length of the page, a jump in a bar that stays. */
+@media (max-width: 700px) and (orientation: portrait) {
+  html.native-app.platform-ios:not(.side-rail, [data-fold-active], [data-fold-posture]) .native-shell.tab-shelf.library-book-open:not(.device-ipad) {
+    & > .mini-player {
+      left: max(20px, env(safe-area-inset-left));
+      right: max(20px, env(safe-area-inset-right));
+      min-height: 0;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 18px;
+    }
+
+    & .mini-cover-button { height: 40px; }
+    & .mini-meta { gap: 5px; }
+    & .mini-meta::before { font-size: 0.56rem; }
+    & .mini-meta strong { font-size: 0.92rem; }
+    & .mini-meta > span { font-size: 0.78rem; }
+
+    & .mini-actions button,
+    & .mini-actions .mini-play {
+      width: 44px;
+      height: 44px;
+    }
+
+    & .mini-progress { display: none; }
+  }
+}
+
+/* On its side the bar is one row on the Shelf, a book page and Games: title
+   and chapter on one line, the track inline, then the transport. Its circles
+   are drawn at 38px and answer taps across 44px. */
+@media (orientation: landscape) and (max-height: 499px) {
+  html.native-app.platform-ios:not(.side-rail, [data-fold-active], [data-fold-posture]) .native-shell:is(.tab-shelf, .tab-games):not(.device-ipad) {
+    & > .mini-player {
+      bottom: calc(var(--tabs-h) + 6px);
+      min-height: 46px;
+      grid-template-columns: auto minmax(0, 1fr) minmax(96px, 0.9fr) auto;
+      gap: 12px;
+      padding: 0 10px;
+      border-radius: 16px;
+    }
+
+    & .mini-cover-button { height: 34px; }
+    & .mini-meta {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+    }
+    & .mini-meta::before { display: none; }
+    & .mini-meta strong { flex: 0 1 auto; font-size: 0.88rem; }
+    & .mini-meta > span { flex: 1 1 0; min-width: 0; font-size: 0.76rem; }
+
+    & .mini-progress {
+      position: static;
+      grid-row: 1;
+      grid-column: 3;
+    }
+
+    & .mini-actions { gap: 8px; }
+    & .mini-actions button {
+      position: relative;
+      width: 38px;
+      height: 38px;
+    }
+    /* Inset from inside the 1px border: 36 + 8 = 44. */
+    & .mini-actions button::after {
+      content: "";
+      position: absolute;
+      inset: -4px;
+    }
+  }
+
+  /* Games docks the bar under its narrow column; the track runs under the
+     title line so the chapter keeps its width. */
+  html.native-app.platform-ios:not(.side-rail, [data-fold-active], [data-fold-posture]) .native-shell.tab-games:not(.device-ipad) {
+    & > .mini-player {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      grid-template-rows: auto auto;
+      align-content: center;
+      row-gap: 3px;
+    }
+    & .mini-cover-button,
+    & .mini-actions { grid-row: 1 / 3; }
+    & .mini-meta { grid-column: 2; grid-row: 1; }
+    & .mini-progress { grid-column: 2; grid-row: 2; }
+  }
+}
+
 /* A labeled action belongs to the title-page hierarchy more naturally than
    a second oversized transport control. */
 html.native-app .preview-primary {
@@ -493,7 +810,7 @@ html.native-app .preview-return em {
 html.native-app .chapter-jump-top {
   position: fixed;
   right: max(18px, env(safe-area-inset-right));
-  bottom: calc(var(--tabs-h) + 82px);
+  bottom: var(--jump-top-bottom, calc(var(--tabs-h) + 82px));
   z-index: 46;
   display: inline-flex;
   align-items: center;
@@ -515,6 +832,36 @@ html.native-app .chapter-jump-top {
 
 html.native-app .chapter-jump-top:active {
   transform: scale(0.96);
+}
+
+/* While Top floats over the list, the list can scroll its last row clear of
+   it: the reserve is the button's offset plus its 42px and a 12px gap. */
+html.native-app.platform-ios .native-shell.tab-shelf > .player-pane.native-player-view-details:has(> .chapter-jump-top) {
+  padding-bottom: calc(var(--jump-top-bottom, calc(var(--tabs-h) + 82px)) + 54px);
+}
+
+/* The phone's fade behind the mini player (see the uikit-tabs ::after below)
+   reaches 120px above the tab bar and paints over the pane, so Top sits
+   above it rather than half faded. */
+@media (max-width: 700px) {
+  html.native-app.uikit-tabs:not([data-fold-active], .side-rail) .native-shell.has-mini-player.tab-shelf {
+    --jump-top-bottom: calc(var(--tabs-h) + 128px);
+  }
+}
+
+/* The open Duo's column ends inside the rail's safe area; Top lines up with it. */
+html.native-app.side-rail[data-fold-active] .chapter-jump-top {
+  right: calc(env(safe-area-inset-right) + 12px);
+}
+
+/* On iPad the tab bar floats over the top of the page, so the book's rows
+   fade out above the bar's lower edge instead of running under it and the
+   status bar. Content at rest starts below the band. The open Duo's book
+   page has no bar over it, so it fades the same way under the status bar. */
+html.native-app.floating-tabs .native-shell.device-ipad > .player-pane.native-player-view-details,
+html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"]) .native-shell > .player-pane.native-player-view-details {
+  -webkit-mask-image: linear-gradient(transparent calc(var(--status-h) - 14px), #000 calc(var(--status-h) + 14px));
+  mask-image: linear-gradient(transparent calc(var(--status-h) - 14px), #000 calc(var(--status-h) + 14px));
 }
 
 html.native-app .chapter-segment:not(.active):hover {
@@ -565,6 +912,36 @@ html.native-app .modal-scrim {
   animation: scrim-fade 0.24s ease both;
 }
 
+/* The book dialogs (confirmations, uploads, the editor) speak in the serif
+   the other dialog buttons use, and on an iPad they keep the playback
+   sheets' bounded width instead of spanning the screen. */
+html.native-app .unplayed-confirm-actions button {
+  min-height: 50px;
+  font: 600 1rem/1.2 "Fraunces", serif;
+}
+
+html.native-app .unplayed-confirm-summary strong {
+  color: var(--ink);
+}
+
+html.native-app :is(.upload-audiobook-card, .metadata-editor-card) .metadata-edit-actions button {
+  white-space: nowrap;
+}
+
+@media (min-width: 700px) {
+  html.native-app .modal-card:is(.unplayed-confirm-card, .upload-audiobook-card) {
+    width: min(560px, 100%);
+    margin-inline: auto;
+    border: 1px solid rgba(var(--ink-rgb), 0.12);
+    border-bottom: 0;
+  }
+
+  html.native-app .modal-card.metadata-editor-card {
+    width: min(760px, 100%);
+    margin-inline: auto;
+  }
+}
+
 /* Confirmations launched from player details must cover that sheet (z 110). */
 html.native-app .unplayed-confirm-scrim {
   z-index: 140;
@@ -577,7 +954,7 @@ html.native-app .modal-card {
   border-left: 0;
   border-right: 0;
   border-bottom: 0;
-  padding: 12px 18px calc(env(safe-area-inset-bottom) + 20px);
+  padding: 12px 18px calc(var(--sheet-safe-bottom) + 20px);
   animation: sheet-up 0.34s cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
@@ -599,7 +976,7 @@ html.native-app .metadata-editor-card {
   max-height: none;
   min-height: 0;
   overflow: hidden;
-  padding-bottom: max(12px, env(safe-area-inset-bottom));
+  padding-bottom: max(12px, var(--sheet-safe-bottom));
 }
 
 html.native-app .metadata-editor-card::before {
@@ -639,10 +1016,34 @@ html.native-app .metadata-editor-card :is(input, textarea) {
   scroll-margin-block: 12px 20px;
 }
 
+/* A field cut by the footer fades out rather than ending on a hard line,
+   and a long value at rest ends in an ellipsis rather than mid-letter. */
+html.native-app.platform-ios .metadata-edit-form {
+  -webkit-mask-image: linear-gradient(#000 calc(100% - 12px), transparent);
+  mask-image: linear-gradient(#000 calc(100% - 12px), transparent);
+}
+
+html.native-app.platform-ios .metadata-editor-card input {
+  text-overflow: ellipsis;
+}
+
 html.native-app .metadata-editor-card .metadata-edit-actions {
   flex-shrink: 0;
   padding-top: 10px;
   border-top: 1px solid rgba(var(--ink-rgb), 0.12);
+}
+
+/* On iPad the tall editor floats like the player's sheets there: every
+   corner rounded and its foot clear of the screen edge. */
+html.native-app.platform-ios .native-shell.device-ipad .metadata-editor-scrim {
+  padding-bottom: max(24px, env(safe-area-inset-bottom));
+}
+
+html.native-app.platform-ios .native-shell.device-ipad .metadata-editor-card {
+  border: 1px solid rgba(var(--ink-rgb), 0.12);
+  border-radius: 22px;
+  padding-bottom: 14px;
+  box-shadow: 0 30px 80px -24px rgba(0, 0, 0, 0.6);
 }
 
 /* Sheet grabber */
@@ -684,7 +1085,7 @@ html.native-app .user-menu-scrim {
   background: rgba(10, 6, 4, 0.45);
   -webkit-backdrop-filter: blur(3px);
   backdrop-filter: blur(3px);
-  animation: scrim-fade 0.2s ease both;
+  animation: scrim-fade 0.24s cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
 html.native-app .user-menu {
@@ -700,7 +1101,27 @@ html.native-app .user-menu {
   padding: 8px;
   border-radius: 20px;
   box-shadow: 0 24px 60px -18px rgba(0, 0, 0, 0.5);
-  animation: sheet-up 0.3s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  /* The menu floats above the tab bar rather than meeting the screen's
+     edge, so it rises a short way instead of sliding up behind the bar. */
+  animation: user-menu-rise 0.24s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+html.native-app .sheet-presence[data-closing] .user-menu {
+  animation: user-menu-sink 0.2s ease-in both;
+}
+
+@keyframes user-menu-rise {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+}
+
+@keyframes user-menu-sink {
+  to {
+    opacity: 0;
+    transform: translateY(24px);
+  }
 }
 
 html.native-app .user-menu::before {
@@ -731,6 +1152,290 @@ html.native-app .user-menu :is(button, a)[role="menuitem"] {
 
 html.native-app .user-menu :is(button, a)[role="menuitem"]:active {
   background: rgba(184, 137, 58, 0.18);
+}
+
+html.native-app.platform-ios .shelf-menu-card {
+  --shelf-menu-start: max(16px, env(safe-area-inset-left));
+  --shelf-menu-limit: max(16px, env(safe-area-inset-right));
+  --shelf-menu-width: min(360px, calc(100% - var(--shelf-menu-start) - var(--shelf-menu-limit)));
+  position: fixed;
+  left: var(--shelf-menu-start);
+  right: var(--shelf-menu-limit);
+  bottom: max(10px, env(safe-area-inset-bottom));
+  max-width: 420px;
+  max-height: calc(var(--native-viewport-height) - var(--status-h) - env(safe-area-inset-bottom) - 20px);
+  margin-inline: auto;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid rgba(var(--ink-rgb), 0.15);
+  border-radius: 18px;
+  background: rgb(var(--sheet-rgb));
+  box-shadow: 0 18px 48px -18px rgba(0, 0, 0, 0.65);
+  animation: shelf-menu-rise 0.24s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+/* The card is solid within a few frames and travels the rest of the way
+   opaque; fading in over the whole rise, the shelf's titles showed through
+   its rows. */
+@keyframes shelf-menu-rise {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  30% { opacity: 1; }
+}
+
+/* Leaves the way it came: SheetPresence holds it for the 200 ms exit. */
+@media (prefers-reduced-motion: no-preference) {
+  html.native-app.platform-ios .sheet-presence[data-closing] .shelf-menu-card {
+    animation: shelf-menu-fall 0.2s ease-in both;
+  }
+}
+
+@keyframes shelf-menu-fall {
+  to {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+
+/* The iPad paints the menu's first frame a few frames late, when the short
+   fade above is already over, so the card arrived whole while the scrim
+   faded. There it fades on the scrim's timeline, and on the way out it is
+   gone before the scrim, so it never lies over the returning shelf. */
+@media (prefers-reduced-motion: no-preference) {
+  html.native-app.platform-ios:has(.native-shell.device-ipad) .shelf-menu-card {
+    animation-name: shelf-menu-rise-ipad;
+  }
+
+  html.native-app.platform-ios:has(.native-shell.device-ipad) .sheet-presence[data-closing] .shelf-menu-card {
+    animation: shelf-menu-fall 0.12s ease-in both;
+  }
+}
+
+@keyframes shelf-menu-rise-ipad {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  70% { opacity: 1; }
+}
+
+/* On the open Duo the account menu hangs under its avatar, so it grows from
+   there, and shrinks back on the way out. The card and its rows move as one
+   layer: fading the rows on their own showed an empty card for a moment.
+   ShelfMenuLayer holds the entrance until the card is drawn. */
+@media (prefers-reduced-motion: no-preference) {
+  html.native-app.platform-ios:is([data-fold-axis]:not([data-fold-posture="closed"]), .side-rail[data-fold-posture="closed"]) .shelf-menu-card:has(.user-menu-account) {
+    transform-origin: top right;
+    animation: duo-account-menu-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+
+  html.native-app.platform-ios:is([data-fold-axis]:not([data-fold-posture="closed"]), .side-rail[data-fold-posture="closed"]) .sheet-presence[data-closing] .shelf-menu-card:has(.user-menu-account) {
+    animation: duo-account-menu-out 0.12s ease-in both;
+  }
+}
+
+@keyframes duo-account-menu-in {
+  from { opacity: 0; transform: scale(0.9); }
+  40% { opacity: 1; }
+}
+
+@keyframes duo-account-menu-out {
+  to { opacity: 0; transform: scale(0.94); }
+}
+
+html.native-app.platform-ios.side-rail:not([data-fold-axis]) .shelf-menu-card {
+  /* Zero when the rail is on the leading edge, where the safe area clears it. */
+  --shelf-menu-limit: max(16px, calc(var(--rail-trailing-space) + 8px));
+}
+
+html.native-app.platform-ios .shelf-menu-card > .user-menu {
+  position: static;
+  width: 100%;
+  box-sizing: border-box;
+  box-shadow: none;
+  border: 0;
+  background: none;
+  animation: none;
+}
+
+html.native-app.platform-ios .shelf-menu-card > .user-menu::before { content: none; }
+
+html.native-app.platform-ios .shelf-menu-card > .finish-feed-panel {
+  position: static;
+  padding: 10px 12px;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+
+html.native-app.platform-ios .shelf-menu-card .finish-feed-panel :is(header button, li button) {
+  min-height: 44px;
+}
+
+html.native-app.platform-ios .shelf-menu-card .finish-feed-panel header button { min-width: 44px; }
+
+html.native-app.platform-ios .shelf-menu-card.is-popover {
+  top: var(--shelf-menu-top);
+  bottom: auto;
+  width: var(--shelf-menu-width);
+  left: auto;
+  right: clamp(var(--shelf-menu-limit), var(--shelf-menu-end), 100% - var(--shelf-menu-start) - var(--shelf-menu-width));
+  max-height: calc(var(--native-viewport-height) - var(--shelf-menu-top) - env(safe-area-inset-bottom) - 12px);
+  margin: 0;
+}
+
+@media (min-width: 700px) {
+  html.native-app.platform-ios:not([data-fold-active][data-fold-axis="horizontal"]) .shelf-menu-card {
+    top: var(--shelf-menu-top);
+    bottom: auto;
+    width: var(--shelf-menu-width);
+    left: auto;
+    right: clamp(var(--shelf-menu-limit), var(--shelf-menu-end), 100% - var(--shelf-menu-start) - var(--shelf-menu-width));
+    max-height: calc(var(--native-viewport-height) - var(--shelf-menu-top) - env(safe-area-inset-bottom) - 12px);
+    margin: 0;
+  }
+}
+
+/* A phone on its side anchors the account menu under the avatar; at the
+   general width its two short rows ran far past their labels. Rows at
+   their 44pt minimum end it above the mini player instead of across its
+   buttons. A 44pt portrait and closer insets end it clear above the third
+   library row's cloud button rather than cutting across it. */
+@media (orientation: landscape) and (max-height: 499px) {
+  html.native-app.platform-ios:not(.side-rail, [data-fold-active], [data-fold-posture]) .shelf-menu-card:has(.user-menu-account) {
+    --shelf-menu-width: min(300px, calc(100% - var(--shelf-menu-start) - var(--shelf-menu-limit)));
+
+    & > .user-menu { padding-block: 4px; }
+    & .user-menu-account { margin-bottom: 0; }
+    & .user-menu-head { padding-block: 4px; }
+    & .user-menu-portrait { width: 44px; height: 44px; }
+    & [role="menuitem"] { min-height: 44px; padding-block: 0; }
+  }
+}
+
+/* On the iPad the 360pt card ran well past its longest row and covered the
+   Up next card and Filters beside it, leaving cut words at its edge. */
+html.native-app.platform-ios:has(.native-shell.device-ipad) .shelf-menu-card:has(.user-menu-account) {
+  --shelf-menu-width: 300px;
+}
+
+html.native-app.platform-ios[data-fold-active][data-fold-axis="horizontal"] .shelf-menu-card:not(.is-popover) {
+  max-height: calc(var(--native-viewport-height) - var(--fold-y) - var(--fold-height) - 16px);
+}
+
+html.native-app.platform-ios .shelf-menu-card :is(.user-menu-account, [role="menuitem"]) + [role="menuitem"] {
+  border-top: 1px solid rgba(var(--ink-rgb), 0.12);
+  border-radius: 0;
+}
+
+html.native-app.platform-ios .shelf-menu-card .user-menu-account {
+  background: none;
+}
+
+html.native-app.platform-ios .shelf-menu-card .user-menu-portrait-edit {
+  width: 20px;
+  height: 20px;
+}
+
+/* Beside the iPad menu's larger rows the 20pt pencil read as a speck on the
+   rim; tuck a 26pt disc inside the portrait's corner instead. */
+html.native-app.platform-ios:has(.native-shell.device-ipad) .shelf-menu-card .user-menu-portrait-edit {
+  right: -1px;
+  bottom: -1px;
+  width: 26px;
+  height: 26px;
+}
+html.native-app.platform-ios:has(.native-shell.device-ipad) .shelf-menu-card .user-menu-portrait-edit svg {
+  width: 13px;
+  height: 13px;
+}
+
+html.native-app.platform-ios.side-rail:not([data-fold-axis]) .shelf-menu-card:has(.user-menu-account) {
+  max-width: none;
+  border-radius: 18px 18px 0 0;
+  bottom: var(--sheet-safe-bottom);
+}
+
+/* On the Duo's cover screen the card hangs under the avatar that opens it,
+   as on the open Duo, rather than at the foot of the screen far from it. */
+html.native-app.platform-ios.side-rail[data-fold-posture="closed"] .shelf-menu-card:has(.user-menu-account) {
+  --shelf-menu-width: 300px;
+  top: var(--shelf-menu-top);
+  bottom: auto;
+  left: auto;
+  right: clamp(var(--shelf-menu-limit), var(--shelf-menu-end), 100% - var(--shelf-menu-start) - var(--shelf-menu-width));
+  width: var(--shelf-menu-width);
+  max-height: calc(var(--native-viewport-height) - var(--shelf-menu-top) - env(safe-area-inset-bottom) - 12px);
+  margin: 0;
+  border-radius: 18px;
+}
+
+html.native-app.platform-ios.side-rail:not([data-fold-axis]):has(.shelf-menu-card .user-menu-account)
+  .native-shell.tab-shelf:not(.library-book-open) > .mini-player {
+  visibility: hidden;
+}
+
+@media (min-width: 700px) {
+  html.native-app.platform-ios .shelf-menu-layer:has(.user-menu-account) .user-menu-scrim {
+    backdrop-filter: none;
+  }
+}
+
+html.native-app.platform-ios .shelf-menu-card .user-menu-leave {
+  color: var(--oxblood);
+  margin-top: 0;
+}
+
+html.native-app.platform-ios .shelf-menu-card .user-menu-leave::before { content: none; }
+
+html.native-app.platform-ios:not(.dark-mode) .shelf-menu-layer .user-menu-scrim {
+  background: rgba(var(--ink-rgb), 0.25);
+}
+
+/* On the iPad on its side the cream card over the cream page parted from
+   it by its shadow alone. The tab bar dims to the same strength
+   (useNativeTabs). And grown to cover a control under its edge
+   (ShelfMenuLayer), the account card held the extra room under Sign out as
+   an empty band; its rows share it out instead, so the card ends on its
+   last row. */
+@media (orientation: landscape) {
+  html.native-app.platform-ios:not(.dark-mode):has(.native-shell.device-ipad) .shelf-menu-layer .user-menu-scrim {
+    background: rgba(var(--ink-rgb), 0.35);
+  }
+
+  html.native-app.platform-ios:has(.native-shell.device-ipad) .shelf-menu-card[style*="min-height"] {
+    display: flex;
+    flex-direction: column;
+
+    & > .user-menu,
+    & > .user-menu > * { flex: 1 1 auto; }
+    & .user-menu-account {
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+  }
+}
+
+html.native-app.platform-ios .shelf-menu-card .avatar-picker-grid {
+  grid-template-columns: repeat(auto-fill, minmax(52px, 1fr));
+  gap: 10px;
+}
+
+.user-menu .avatar-tile.avatar-tile-initial {
+  background: var(--oxblood);
+  color: var(--on-oxblood);
+  font: 1.6rem/1 "Instrument Serif", serif;
+}
+
+html.native-app.platform-ios .shelf-menu-card .avatar-tile[aria-checked="true"] {
+  box-shadow: 0 0 0 2px rgb(var(--sheet-rgb)), 0 0 0 4px var(--ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.native-app.platform-ios .shelf-menu-layer :is(.shelf-menu-card, .user-menu-scrim) { animation: none; }
 }
 
 /* --- Auth screens read as native onboarding, not a web card --- */
@@ -772,6 +1477,106 @@ html.native-app .auth-submit {
   min-height: 52px;
   border-radius: 16px;
   font-size: 1.05rem;
+}
+
+/* The onboarding screens share the page gutter and sit in the middle of the
+   screen. While typing they move to the top and put away the lockup and the
+   other ways in, so the field and its button stay clear of the clock and the
+   keyboard without the page being panned under the status bar. */
+html.native-app .auth-shell:not(.startup-shell) {
+  align-items: center;
+  padding-right: max(20px, env(safe-area-inset-right));
+  padding-bottom: max(2rem, calc(env(safe-area-inset-bottom) + 1.2rem));
+  padding-left: max(20px, env(safe-area-inset-left));
+}
+
+html.native-app.native-keyboard-open .auth-shell:not(.startup-shell) {
+  align-items: start;
+}
+
+html.native-app.native-keyboard-open :is(.connect-brand, .connect-or, .connect-offline, .connect-more) {
+  display: none;
+}
+
+html.native-app .auth-intro > * {
+  align-self: center;
+  text-align: center;
+}
+
+html.native-app .auth-card .connect-brand {
+  margin-bottom: 0.25rem;
+}
+
+/* Two links fit a phone's width and three do not, so they stack. */
+html.native-app .connect-more {
+  flex-direction: column;
+  align-items: center;
+}
+
+/* Label and address read together; the action keeps the far end. */
+html.native-app .auth-server-meta {
+  justify-content: flex-start;
+}
+
+html.native-app .auth-server-meta .auth-linklike {
+  margin-left: auto;
+}
+
+html.native-app .auth-fields > .auth-server-meta:last-child {
+  justify-content: center;
+}
+
+/* The gold focus ring already outlines the field. */
+html.native-app :is(.connect-form, .auth-card) input:focus-visible {
+  border-color: transparent;
+}
+
+html.native-app .connect-hint code {
+  color: inherit;
+}
+
+/* Paper on the Warm dark theme's coral reads at 3.4:1; this deeper red, the
+   light theme's role, clears 4.5:1 and still stands 3:1 off the page. The
+   other dark themes and the color-vision palettes bring their own accent. */
+html.native-app.platform-ios.dark-mode:not([data-dark-theme]):not([data-color-vision]) .auth-submit {
+  background: #a94a3b;
+}
+
+/* An open foldable: the welcome on the left page and the form on the right,
+   so nothing crosses the hinge. */
+html.native-app[data-fold-active][data-fold-axis="vertical"] .auth-shell:not(.startup-shell) {
+  padding-right: 0;
+  padding-left: 0;
+}
+
+html.native-app[data-fold-active][data-fold-axis="vertical"] :is(.connect-page, .auth-card) {
+  display: grid;
+  grid-template-columns: var(--fold-x) var(--fold-width) minmax(0, 1fr);
+  align-items: center;
+  width: 100%;
+  padding: 0;
+}
+
+html.native-app[data-fold-active][data-fold-axis="vertical"] :is(.connect-intro, .connect-ways, .auth-intro, .auth-fields) {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+  width: min(400px, 100%);
+  justify-self: center;
+  box-sizing: border-box;
+}
+
+html.native-app[data-fold-active][data-fold-axis="vertical"] :is(.connect-intro, .auth-intro) {
+  grid-column: 1;
+  padding-left: max(24px, env(safe-area-inset-left));
+  padding-right: 24px;
+}
+
+html.native-app[data-fold-active][data-fold-axis="vertical"] :is(.connect-ways, .auth-fields) {
+  grid-column: 3;
+  padding-left: 24px;
+  padding-right: max(24px, env(safe-area-inset-right));
 }
 
 /* --- Ledger is a full-bleed screen, not a modal card --- */
@@ -1642,7 +2447,7 @@ html.native-app .admin-shell:not(.admin-overlay) {
 }
 
 /* Groups the cards for wide layouts; elsewhere it adds no box of its own. */
-.settings-cards { display: contents; }
+.settings-cards, .settings-device-cards { display: contents; }
 .settings-pane-guide { display: none; }
 
 .settings-head {
@@ -1744,7 +2549,10 @@ html.native-app:not(.platform-ios) .settings-heading .eyebrow { color: var(--oxb
 .store-destination > span { display: grid; gap: 3px; }
 .store-destination strong { color: var(--ink); font: 500 0.92rem/1.2 "Fraunces", serif; }
 .store-destination small { color: var(--ink-faded); font: 0.72rem/1.35 "Fraunces", serif; font-style: italic; }
+.store-destination-picker > svg { display: none; }
+
 .store-destination select {
+  width: 100%;
   min-height: 44px;
   max-width: 220px;
   padding: 8px 30px 8px 10px;
@@ -1824,6 +2632,137 @@ html.native-app:not(.platform-ios) .settings-heading .eyebrow { color: var(--oxb
 .audible-account-edit input { min-width: 0; max-width: 100%; }
 .audible-error { color: var(--audible-ink, inherit); border-left: 2px solid var(--gold-soft); padding-left: 10px; font-family: inherit; letter-spacing: normal; font-size: .8rem; }
 .audible-import-controls { display: grid; gap: 10px; padding-top: 14px; border-top: 1px solid var(--audible-border); }
+html.native-app.platform-ios .purchase-provider-settings :is(.audible-management, .libro-management) {
+  font: 400 0.88rem/1.5 "Fraunces", serif;
+}
+
+html.native-app.platform-ios .purchase-provider-settings :is(.audible-accounts article, .libro-account-list article) {
+  border-radius: 14px;
+  padding: 12px;
+}
+
+html.native-app.platform-ios .purchase-provider-settings :is(.audible-management, .libro-management) :is(button, .account-list-actions a) {
+  min-height: 44px;
+  font-family: "Fraunces", serif;
+  border-radius: 999px;
+}
+
+html.native-app.platform-ios .purchase-provider-settings :is(.audible-management, .libro-management) .danger {
+  color: var(--oxblood);
+}
+
+html.native-app.platform-ios .purchase-provider-settings .audible-connect-actions .audible-primary-action {
+  flex: none;
+}
+
+html.native-app.platform-ios .purchase-provider-settings .audible-primary-action:disabled {
+  color: var(--ink-faded);
+  background: transparent;
+  border-color: rgba(var(--ink-rgb), 0.24);
+}
+
+html.native-app.platform-ios .purchase-provider-settings .audible-auto-import {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+html.native-app.platform-ios .purchase-provider-settings .audible-auto-import > span {
+  display: contents;
+}
+
+html.native-app.platform-ios .purchase-provider-settings .audible-auto-import small {
+  grid-column: 1 / -1;
+}
+
+html.native-app.platform-ios .purchase-provider-settings .audible-auto-import input {
+  grid-area: 1 / 2;
+  align-self: start;
+}
+
+html.native-app.platform-ios .purchase-provider-settings,
+html.native-app.platform-ios .purchase-provider-settings .store-settings-group {
+  scroll-margin-top: calc(var(--status-h) + 12px);
+}
+
+html.native-app.platform-ios .purchase-provider-settings :is(.audible-management, .libro-management) small,
+html.native-app.platform-ios .purchase-provider-settings .audible-setup .settings-hint {
+  font-size: 0.8125rem;
+}
+
+html.native-app.platform-ios .purchase-provider-settings .audible-connect-hint {
+  order: 1;
+  margin: 0;
+}
+
+html.native-app.platform-ios .purchase-provider-settings .audible-accounts article {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+html.native-app.platform-ios .purchase-provider-settings .audible-accounts .account-health-icon {
+  display: none;
+}
+
+html.native-app.platform-ios .purchase-provider-settings .libro-account-list article {
+  border: 1px solid rgba(var(--ink-rgb), 0.16);
+}
+
+html.native-app.platform-ios .purchase-provider-settings .store-settings-body {
+  padding-inline: 0;
+}
+
+html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
+  .purchase-provider-settings .store-destination {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+html.native-app.platform-ios .purchase-provider-settings .store-destination-picker { position: relative; }
+html.native-app.platform-ios .purchase-provider-settings .store-destination-picker select {
+  appearance: none;
+  font: 500 0.88rem/1.3 "Fraunces", serif;
+}
+
+html.native-app.platform-ios .purchase-provider-settings .store-destination-picker svg {
+  position: absolute;
+  display: block;
+  top: 50%;
+  right: 10px;
+  color: var(--spine-gold);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+/* Settings selects draw their own chevron, and where the picker is wider than
+   its capped select this one would stand loose beside the field. */
+html.native-app.platform-ios .settings-shell .purchase-provider-settings .store-destination-picker svg {
+  display: none;
+}
+
+@media (min-width: 1000px) and (min-height: 500px) {
+  /* Spanning a fragmented inline-grid card can cover the tail of the other
+     column in WebKit. An expanded store card owns a row of its own. */
+  html.native-app.platform-ios .native-shell.device-ipad .settings-cards:has(.store-settings-group[open]) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 18px;
+  }
+
+  html.native-app.platform-ios .native-shell.device-ipad .settings-cards:has(.store-settings-group[open]) .settings-card {
+    margin: 0;
+  }
+
+  html.native-app.platform-ios .native-shell.device-ipad .settings-cards:has(.store-settings-group[open])
+    :is(.purchase-provider-settings, .settings-privacy) {
+    grid-column: 1 / -1;
+  }
+
+  html.native-app.platform-ios .device-ipad .purchase-provider-settings :is(.audible-accounts, .libro-account-list) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .audible-management-scrim { z-index: 149; padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)); }
 .audible-management-dialog { width: min(560px, 100%); max-height: calc(100dvh - 64px); overflow-y: auto; box-sizing: border-box; background: rgb(var(--sheet-rgb)); }
 .audible-management-dialog h2 { font: 600 1.25rem/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
@@ -2242,6 +3181,7 @@ html.native-app.platform-ios.dark-mode[data-dark-theme] .native-shell:is(.tab-sh
 
 /* The speed, volume and sleep timer sheets. */
 html.native-app.platform-ios.dark-mode[data-dark-theme] .sleep-sheet {
+  --sleep-sheet-end-rgb: var(--sheet-deep-rgb);
   background:
     radial-gradient(circle at 80% 0, rgba(var(--oxblood-rgb), 0.2), transparent 42%),
     linear-gradient(180deg, rgb(var(--sheet-rgb)), rgb(var(--sheet-deep-rgb)) 72%);
@@ -2456,6 +3396,28 @@ html[data-theme-turn]::view-transition-old(root) {
   to {
     transform: rotateY(-96deg);
     filter: brightness(0.55);
+  }
+}
+
+/* Seen edge-on in the app, a dark page darkened further reads as a black slab
+   across the new page, so it fades as it stands up rather than darkening. */
+html.native-app.platform-ios[data-theme-turn]::view-transition-old(root) {
+  animation-name: theme-cover-turn-ios;
+}
+
+/* 1400px of depth suits a phone. Across an iPad the page's free edge swings
+   out toward the reader and magnifies the settings, then sweeps the last
+   strip off in a couple of frames. */
+html.native-app[data-theme-turn]:has(.native-shell.device-ipad)::view-transition-image-pair(root) {
+  perspective: 300vmax;
+}
+
+@keyframes theme-cover-turn-ios {
+  55% { opacity: 1; }
+  to {
+    transform: rotateY(-96deg);
+    filter: brightness(0.7);
+    opacity: 0;
   }
 }
 
@@ -2746,7 +3708,7 @@ html.native-app .recent-row {
   max-height: min(78dvh, 680px);
   overflow-y: auto;
   padding: 13px max(22px, env(safe-area-inset-right))
-    max(24px, calc(env(safe-area-inset-bottom) + 16px))
+    max(24px, calc(var(--sheet-safe-bottom, env(safe-area-inset-bottom)) + 16px))
     max(22px, env(safe-area-inset-left));
   border: 1px solid rgba(var(--spine-gold-rgb), 0.18);
   border-bottom: 0;
@@ -2783,6 +3745,29 @@ html.native-app .recent-row {
   color: var(--spine-gold);
 }
 
+/* The current setting, beside Close. */
+.sleep-sheet-state {
+  margin-left: auto;
+  color: rgba(var(--on-spine-rgb), 0.78);
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.sleep-sheet header:has(> .sleep-sheet-state) {
+  gap: 14px;
+}
+
+/* On the iPad's larger sheet the small grey setting was overlooked, and in
+   that grey read as a button label. It takes the gilt of the Nightfall
+   kicker and of the chosen row it names. */
+html.native-app:has(.native-shell.device-ipad) .sleep-sheet-state {
+  color: var(--spine-gold);
+  font-size: 0.78rem;
+}
+
 .sleep-sheet h2 {
   margin: 0;
   font-family: "Instrument Serif", serif;
@@ -2807,7 +3792,7 @@ html.native-app .recent-row {
 /* A compact bookplate for information needed during playback. The full
    library details page remains available as a deliberate second step. */
 .details-sheet {
-  --details-sheet-pad-bottom: max(22px, calc(env(safe-area-inset-bottom) + 14px));
+  --details-sheet-pad-bottom: max(22px, calc(var(--sheet-safe-bottom, env(safe-area-inset-bottom)) + 14px));
   position: relative;
   z-index: 1;
   width: min(100%, 560px);
@@ -2852,6 +3837,39 @@ html.native-app .recent-row {
   color: var(--ink-soft);
   border-color: rgba(var(--ink-rgb), 0.12);
   background: rgba(var(--field-rgb), 0.5);
+}
+
+/* On an iPhone each sheet put Close at its own height: centred on the
+   eyebrow and title together, on the eyebrow alone, or on the clip editor's
+   Back row. Every sheet now starts its header at one depth below the handle,
+   and Close, the eyebrow, Back and the sleep timer's state share that first
+   line, at one inset from the edge. */
+html.native-app.platform-ios:not(.side-rail, [data-fold-active], [data-fold-posture]) .native-shell:not(.device-ipad) {
+  & .sleep-sheet > header:not(.clip-sheet-back) {
+    align-items: flex-start;
+
+    & > div { padding-top: 14px; }
+    & > :is(.icon-button, .sleep-sheet-state) { align-self: flex-start; }
+    & > .sleep-sheet-state { margin-top: 14px; }
+  }
+  & .details-sheet-grabber { margin-bottom: 18px; }
+}
+
+@media (orientation: portrait) {
+  html.native-app.platform-ios:not(.side-rail, [data-fold-active], [data-fold-posture]) .native-shell:not(.device-ipad) .details-sheet-header .icon-button {
+    margin-right: 2px;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 499px) {
+  html.native-app.platform-ios:not(.side-rail, [data-fold-active], [data-fold-posture]) .native-shell:not(.device-ipad) {
+    & .sleep-sheet:has(.speed-sheet-volume) > header { margin-top: -8px; }
+    /* The clip sheet hides its handle here (a centred dialog cannot be
+       dragged), so its header starts lower by the handle's room. */
+    & .clip-sheet { padding-top: 19px; }
+    & .details-sheet { padding-top: 8px; }
+    & .details-sheet-grabber { margin-bottom: 6px; }
+  }
 }
 
 .details-sheet-hero {
@@ -3063,6 +4081,51 @@ html.native-app .recent-row {
   opacity: 0.55;
 }
 
+/* In the apps the two progress actions pair up as equals, with the way to
+   the book page as the full-width primary beneath them. A fact the book
+   lacks is left out, and the rest share the strip. */
+html.native-app .details-sheet-actions {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+html.native-app .details-sheet-actions .details-sheet-reset {
+  grid-column: auto;
+}
+
+html.native-app .details-sheet-actions :is(.details-sheet-full, .details-sheet-completion:first-child) {
+  grid-column: 1 / -1;
+}
+
+/* On the Duo the pinned actions sit solid on the sheet: their fading top
+   edge let the rounded top of the facts card show through above them. */
+html.native-app[data-fold-posture] .details-sheet-actions {
+  background: rgb(var(--sheet-deep-rgb));
+  box-shadow: 0 -1px 0 rgba(var(--on-spine-rgb), 0.12);
+}
+
+html.native-app:not(.dark-mode)[data-fold-posture] .details-sheet-actions {
+  box-shadow: 0 -1px 0 rgba(var(--oxblood-rgb), 0.14);
+}
+
+html.native-app .details-sheet-facts {
+  grid-template-columns: none;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+}
+
+html.native-app .details-sheet-progressbar {
+  grid-column: 1 / -1;
+}
+
+html.native-app .details-sheet-progress small {
+  grid-column: 1 / -1;
+  justify-self: end;
+}
+
+html.native-app.platform-ios.dark-mode .details-sheet-grabber {
+  background: rgba(var(--on-spine-rgb), 0.3);
+}
+
 .sleep-options {
   display: grid;
   border-top: 1px solid rgba(var(--on-spine-rgb), 0.13);
@@ -3086,7 +4149,7 @@ html.native-app .recent-row {
 }
 
 .sleep-options button svg {
-  color: rgba(var(--spine-gold-rgb), 0.55);
+  color: var(--spine-gold);
 }
 
 .sleep-options button em {
@@ -3126,10 +4189,55 @@ html.native-app .recent-row {
   color: rgba(var(--on-spine-bright-rgb), 0.92);
   font-family: "Instrument Serif", serif;
   font-size: 2rem;
+  caret-color: var(--spine-gold);
 }
 
+/* An empty field reads as a field: the hint is smaller and quieter than the
+   number that replaces it. */
 .sleep-custom-row input[type="number"]::placeholder {
   color: rgba(var(--on-spine-rgb), 0.55);
+  font: italic 400 1.15rem "Fraunces", serif;
+  /* Clear of the caret, which otherwise stands on its first letter. */
+  padding-inline-start: 6px;
+}
+
+/* Until a valid number is typed, Start timer is an outline rather than a
+   dimmed fill, which read as a muddy, low-contrast label. */
+.sleep-custom-editor .speed-sheet-done:disabled {
+  opacity: 1;
+  color: rgba(var(--on-spine-rgb), 0.6);
+  border: 1px solid rgba(var(--on-spine-rgb), 0.22);
+  background: transparent;
+}
+
+/* On an iPhone and the foldable that outline still read as an enabled
+   secondary button. */
+html.native-app.platform-ios:not(.side-rail, [data-fold-active], [data-fold-posture]) .native-shell:not(.device-ipad) .sleep-custom-editor .speed-sheet-done:disabled,
+html.native-app.platform-ios[data-fold-posture] .sleep-custom-editor .speed-sheet-done:disabled {
+  color: rgba(var(--on-spine-rgb), 0.36);
+  border-color: rgba(var(--on-spine-rgb), 0.1);
+}
+
+/* On the open Duo's larger card that label faded into the sheet. Still no
+   fill, so it does not pass for the enabled button. */
+html.native-app.platform-ios[data-fold-posture]:not([data-fold-posture="closed"]) .sleep-custom-editor .speed-sheet-done:disabled {
+  color: rgba(var(--on-spine-rgb), 0.56);
+  border-color: rgba(var(--on-spine-rgb), 0.16);
+}
+
+/* On the iPad's larger card the hairline left it hard to tell the empty
+   state's Start timer was a button at all. */
+html.native-app.platform-ios:has(.native-shell.device-ipad) .sleep-custom-editor .speed-sheet-done:disabled {
+  border-color: rgba(var(--on-spine-rgb), 0.42);
+  background: rgba(var(--on-spine-rgb), 0.04);
+}
+
+/* With the keyboard up the web view ends at the keyboard's top, and the
+   floating accessory bar below it sits on the window, not the sheet. The
+   sheet's side rules stopping short there read as a sheet cut off, so an
+   iPhone sheet drops them while the keyboard is up. */
+html.native-app.platform-ios.native-keyboard-open:not(.side-rail, [data-fold-active], [data-fold-posture]) .sleep-sheet {
+  border-inline-color: transparent;
 }
 
 .sleep-custom-unit {
@@ -3304,21 +4412,37 @@ html.native-app .recent-row {
   letter-spacing: 0.08em;
 }
 
+/* Neighbouring chapters often share their opening words, so a title gets a
+   second line before it is cut. */
 .chapter-sheet-label strong {
+  display: -webkit-box;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
   font-family: "Fraunces", serif;
   font-size: 1rem;
   font-weight: 400;
+  line-height: 1.25;
+}
+
+.chapter-sheet-options button {
+  padding-block: 8px;
+}
+
+.chapter-sheet-meta {
+  flex: 0 0 auto;
+  display: grid;
+  justify-items: end;
+  gap: 4px;
 }
 
 .chapter-sheet-options button.selected .chapter-sheet-label strong {
   color: var(--spine-gold);
 }
 
-.chapter-sheet-options .chapter-sheet-time {
+.chapter-sheet-meta .chapter-sheet-time {
   flex: 0 0 auto;
   color: rgba(var(--on-spine-rgb), 0.62);
   font-family: "JetBrains Mono", monospace;
@@ -3327,15 +4451,309 @@ html.native-app .recent-row {
   letter-spacing: 0.05em;
 }
 
+/* The custom sleep timer is the one player sheet that raises the keyboard.
+   Like the metadata editor, its layer follows the visible screen, so the
+   sheet sits on the keyboard (or the iPad's shortcut bar) instead of
+   reaching up under the status bar or leaving Start under the keys. */
+html.native-app .sleep-sheet-layer:has(.sleep-custom-editor) {
+  top: var(--native-viewport-top);
+  bottom: auto;
+  height: var(--native-viewport-height);
+  padding-top: calc(var(--status-h) + 8px);
+}
+
+/* On the iPad --status-h also holds the floating tab bar, which is hidden
+   while a sheet is open. Reserving it cost the sheet its header once the
+   keyboard was up (the field scrolled the title off the top). */
+html.native-app.platform-ios.floating-tabs .sleep-sheet-layer:has(.sleep-custom-editor) {
+  padding-top: env(safe-area-inset-top);
+}
+
+html.native-app .sleep-sheet:has(.sleep-custom-editor) {
+  max-height: 100%;
+}
+
+html.native-app.native-keyboard-open .sleep-sheet:has(.sleep-custom-editor) {
+  padding-bottom: 16px;
+}
+
+/* With the keyboard up the field and Start timer need the room; the sheet
+   cannot be dragged while typing, and the intro is repeated by the field's hint. */
+html.native-app.platform-ios.native-keyboard-open .sleep-sheet:has(.sleep-custom-editor) > :is(.sleep-sheet-grabber, .sleep-sheet-hint) {
+  display: none;
+}
+
+html.native-app.platform-ios.native-keyboard-open .sleep-sheet:has(.sleep-custom-editor) > header {
+  margin: 4px 0 12px;
+}
+
+/* The iPad's floating card keeps a margin above the keys, which its 100%
+   height did not count, so the card rode up under the status bar. Its height
+   leaves that margin, and the spacing gives back what the editor needs to
+   show whole without scrolling. */
+html.native-app.platform-ios.native-keyboard-open:has(.native-shell.device-ipad) .sleep-sheet:has(.sleep-custom-editor) {
+  max-height: calc(100% - 12px);
+  margin-bottom: 12px;
+  padding-bottom: 16px;
+
+  & > header { margin-bottom: 8px; }
+  & .sleep-custom-editor { padding-top: 12px; }
+  & .sleep-custom-editor .speed-sheet-done { margin-top: 14px; }
+}
+
+/* An iPhone on its side has about 160pt above the keys, which scrolled the
+   title away. The title keeps one line beside Close, the Custom duration row
+   (only a way to fold the editor) steps aside, and Start sits beside the
+   field. */
+@media (orientation: landscape) and (max-height: 499px) {
+  html.native-app.platform-ios.native-keyboard-open:not(.side-rail, [data-fold-active], [data-fold-posture]) .sleep-sheet:has(.sleep-custom-editor) {
+    padding-bottom: 8px;
+
+    & > header {
+      align-items: center;
+      margin: 0 0 4px;
+    }
+    & > header .eyebrow { display: none; }
+    & > header h2 {
+      font-size: 1.3rem;
+      line-height: 1.2;
+    }
+    & > .sleep-options { display: none; }
+    & .sleep-custom-editor {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: end;
+      column-gap: 16px;
+      padding-top: 6px;
+    }
+    & .sleep-custom-editor > :not(.speed-sheet-done) { grid-column: 1; }
+    & .sleep-custom-editor > .sleep-custom-row { margin-top: 4px; }
+    & .sleep-custom-editor > .sleep-custom-row input {
+      height: 44px;
+      min-height: 44px;
+    }
+    & .sleep-custom-editor > .speed-sheet-done {
+      grid-row: 2;
+      grid-column: 2;
+      min-width: 160px;
+      margin: 0;
+    }
+    & .sleep-custom-editor > .sleep-sheet-hint { margin-top: 6px; }
+  }
+}
+
+/* When the timer's choices outgrow the sheet, only the list scrolls: the
+   handle, title, Close and the intro stay in place instead of sliding under
+   the sheet's top edge as the current choice is brought into view. The
+   chapter sheet centres its list by scrolling the sheet, so it keeps that. */
+html.native-app.platform-ios .sleep-sheet:not(.chapter-sheet):has(> .sleep-options):not(:has(.sleep-custom-editor)) {
+  display: flex;
+  flex-direction: column;
+  overflow-y: hidden;
+}
+
+html.native-app.platform-ios .sleep-sheet:not(.chapter-sheet):has(> .sleep-options):not(:has(.sleep-custom-editor)) > * {
+  flex-shrink: 0;
+}
+
+html.native-app.platform-ios .sleep-sheet:not(.chapter-sheet):has(> .sleep-options):not(:has(.sleep-custom-editor)) > .sleep-options {
+  flex-shrink: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-mask-image: linear-gradient(transparent, #000 10px, #000 calc(100% - 14px), transparent);
+  mask-image: linear-gradient(transparent, #000 10px, #000 calc(100% - 14px), transparent);
+}
+
+/* On the Duo the scroll indicator runs down the list's trailing edge; keep it
+   off the Selected label. */
+html.native-app.platform-ios[data-fold-posture] .sleep-sheet:not(.chapter-sheet):has(> .sleep-options):not(:has(.sleep-custom-editor)) > .sleep-options {
+  padding-inline-end: 10px;
+}
+
+/* The open Duo's card stops below the clock column. With shorter rows and
+   no grabber on a card that is not dragged (as on the speed sheet), every
+   preset fits down to Off. Where it still runs over (larger text), the list
+   scrolls under its edge fades with no scroll bar. */
+html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"]) .sleep-options > button {
+  min-height: 46px;
+}
+
+html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"]) .sleep-sheet:not(.chapter-sheet):has(> .sleep-options):not(:has(.sleep-custom-editor)) {
+  & > .sleep-sheet-grabber { display: none; }
+  & > header { margin-top: 6px; }
+  & > .sleep-options { scrollbar-width: none; }
+  & > .sleep-options::-webkit-scrollbar { display: none; }
+}
+
+/* None of the open Duo's cards is dragged, so none shows a grabber: the
+   custom timer, Chapters and Details start like the presets. */
+html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"]) {
+  & .sleep-sheet:is(.chapter-sheet, :has(.sleep-custom-editor)) {
+    & > .sleep-sheet-grabber { display: none; }
+    & > header { margin-top: 6px; }
+  }
+
+  & .details-sheet {
+    & > .details-sheet-grabber { display: none; }
+    & > .details-sheet-header { margin-top: 6px; }
+    /* At rest the pinned actions start just under Saved clips; the facts
+       card waits below their edge instead of showing a sliver above it. */
+    & > .book-saved-clips { margin-bottom: 28px; }
+  }
+}
+
+/* The range ends belong to the track above them, not to the presets. They
+   sit inside the slider's tall touch box, so taps pass through to it. */
+html.native-app .sleep-sheet .speed-range-labels {
+  margin-top: -22px;
+  pointer-events: none;
+}
+
+/* A phone on its side is about 400pt tall: the sheet header keeps to the
+   eyebrow and title so the controls, not the introduction, get the room. */
+@media (orientation: landscape) and (max-height: 499px) {
+  html.native-app .sleep-sheet {
+    max-height: calc(var(--native-viewport-height) - max(8px, var(--status-h)) - 8px);
+    padding-top: 8px;
+  }
+
+  html.native-app .sleep-sheet-grabber {
+    margin-bottom: 6px;
+  }
+
+  html.native-app .sleep-sheet h2 {
+    font-size: 1.6rem;
+  }
+
+  html.native-app .sleep-sheet > .sleep-sheet-hint {
+    display: none;
+  }
+
+  html.native-app .sleep-sheet > header + :not(.sleep-sheet-hint) {
+    margin-top: 14px;
+  }
+
+  /* Speed and volume sit side by side, as on the web's short windows, so the
+     whole sheet and Done fit above the home indicator without scrolling. */
+  html.native-app.platform-ios .sleep-sheet:has(.speed-sheet-volume) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 28px;
+    row-gap: 14px;
+    align-items: start;
+    width: min(100%, 760px);
+  }
+
+  html.native-app.platform-ios .sleep-sheet:has(.speed-sheet-volume) > :is(.sleep-sheet-grabber, header) {
+    grid-column: 1 / -1;
+  }
+
+  html.native-app.platform-ios .sleep-sheet:has(.speed-sheet-volume) > .sleep-sheet-grabber {
+    margin-bottom: 0;
+  }
+
+  html.native-app.platform-ios .sleep-sheet:has(.speed-sheet-volume) > .speed-control {
+    grid-column: 1;
+    grid-row: 3;
+  }
+
+  html.native-app.platform-ios .sleep-sheet .speed-sheet-volume {
+    grid-column: 2;
+    grid-row: 3 / span 2;
+    margin-top: 0;
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  html.native-app.platform-ios .sleep-sheet .speed-sheet-volume .sleep-sheet-hint {
+    display: none;
+  }
+
+  html.native-app.platform-ios .sleep-sheet:has(.speed-sheet-volume) > .speed-sheet-done {
+    grid-column: 1;
+    grid-row: 4;
+    align-self: end;
+    margin-top: 0;
+  }
+}
+
 .clip-sheet {
   max-height: min(82dvh, 720px);
-  padding-bottom: max(28px, calc(16px + env(safe-area-inset-bottom)));
+  padding-bottom: max(28px, calc(16px + var(--sheet-safe-bottom, env(safe-area-inset-bottom))));
 }
 
 /* The title block sits beside Back rather than centring between the buttons. */
 .clip-sheet header > div {
   flex: 1;
   min-width: 0;
+}
+
+/* In the editor Back shares a row with Close, so the title keeps the sheet's
+   one left edge instead of starting past the button. A class rather than
+   :has(), which WebKit left stale when the list's header gained the button. */
+.clip-sheet header.clip-sheet-back {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  row-gap: 10px;
+}
+
+/* The book's name rides on the buttons' row, so the header is one row
+   shorter; the title alone takes the next. */
+.clip-sheet header.clip-sheet-back > div {
+  display: contents;
+}
+
+.clip-sheet header.clip-sheet-back .eyebrow {
+  grid-row: 1;
+  grid-column: 2;
+  align-self: center;
+  min-width: 0;
+  margin: 0 0 0 4px;
+}
+
+.clip-sheet header.clip-sheet-back h2 {
+  grid-row: 2;
+  grid-column: 1 / -1;
+}
+
+.clip-sheet header.clip-sheet-back > .icon-button:last-child {
+  grid-column: 3;
+}
+
+/* The editor's list rule sat on the title's descenders on an iPhone. */
+html.native-app.platform-ios:not(.side-rail, [data-fold-active], [data-fold-posture]) .native-shell:not(.device-ipad) .clip-sheet header.clip-sheet-back {
+  padding-bottom: 10px;
+}
+
+/* The iPad's editor is taller than the 82% the sheet otherwise allows, which
+   left Remove clip half under the screen's foot. The sheet may rise to just
+   under the status bar, so the whole editor shows. */
+html.native-app.platform-ios.floating-tabs .clip-sheet {
+  max-height: calc(100dvh - env(safe-area-inset-top) - 16px);
+}
+
+/* On the iPad a sheet ran into the screen's foot, a phone's bottom sheet
+   stretched to a tablet. It floats as a card above the foot instead. */
+html.native-app.platform-ios:has(.native-shell.device-ipad) .sleep-sheet {
+  margin-bottom: max(16px, var(--sheet-safe-bottom, env(safe-area-inset-bottom)));
+  padding-bottom: 24px;
+  border-bottom: 1px solid rgba(var(--spine-gold-rgb), 0.18);
+  border-radius: 30px;
+  box-shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.85);
+}
+
+/* The book's Details sheet floats the same way. */
+html.native-app.platform-ios:has(.native-shell.device-ipad) .details-sheet {
+  --details-sheet-pad-bottom: 22px;
+  margin-bottom: max(16px, var(--sheet-safe-bottom, env(safe-area-inset-bottom)));
+  border-bottom: 1px solid rgba(var(--oxblood-rgb), 0.15);
+  border-radius: 30px;
+  box-shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.72);
+}
+
+html.native-app.platform-ios.floating-tabs:has(.native-shell.device-ipad) .clip-sheet {
+  max-height: calc(100dvh - env(safe-area-inset-top) - 16px - max(16px, var(--sheet-safe-bottom, env(safe-area-inset-bottom))));
 }
 
 @media (min-width: 720px) {
@@ -3431,8 +4849,12 @@ html.native-app.platform-ios:not(.dark-mode) .clip-sheet {
   border-bottom: 0;
 }
 
-.clip-row:not(.open) .clip-summary:hover {
-  background: rgba(var(--on-spine-bright-rgb), 0.04);
+/* Only with a pointer: WebKit keeps :hover on the row a finger last
+   touched, which left one row looking pressed. */
+@media (hover: hover) {
+  .clip-row:not(.open) .clip-summary:hover {
+    background: rgba(var(--on-spine-bright-rgb), 0.04);
+  }
 }
 
 .clip-summary {
@@ -3496,16 +4918,94 @@ html.native-app.platform-ios:not(.dark-mode) .clip-sheet {
   font-weight: 400;
 }
 
+/* A clip without a name takes its chapter's title, which ran past one line
+   on the Duo's sheet and cut every row to the same words. */
+html.native-app[data-fold-posture] .clip-summary strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+}
+
 .clip-row.playing .clip-summary strong {
   color: var(--spine-gold);
 }
 
 .clip-summary small {
+  overflow: hidden;
   color: rgba(var(--on-spine-rgb), 0.74);
   font-family: "JetBrains Mono", monospace;
   font-size: 0.74rem;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.05em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.clip-chapter-head {
+  display: none;
+}
+
+/* On an iPhone every unnamed clip repeated its chapter over two lines, so
+   the list names the chapter once above each run of its clips and a row
+   keeps its time range and length. */
+html.native-app.platform-ios:not(.side-rail, [data-fold-active], [data-fold-posture]):not(:has(.native-shell.device-ipad)) {
+  & .clip-chapter-head {
+    display: block;
+    padding: 14px 2px 8px;
+    border-bottom: 1px solid rgba(var(--on-spine-rgb), 0.13);
+    color: rgba(var(--on-spine-rgb), 0.74);
+    font: italic 400 0.98rem/1.3 "Fraunces", serif;
+  }
+  & .clip-summary-chapter { display: none; }
+}
+
+.clip-summary-range {
+  font-variant-numeric: tabular-nums;
+}
+
+/* The Duo names the chapter once above each run of its clips, as the
+   iPhone does: on each row it was cut to the same few words. The time range
+   leads and the length follows. */
+html.native-app.platform-ios[data-fold-posture] {
+  & .clip-chapter-head {
+    display: block;
+    padding: 14px 2px 8px;
+    border-bottom: 1px solid rgba(var(--on-spine-rgb), 0.13);
+    color: rgba(var(--on-spine-rgb), 0.74);
+    font: italic 400 0.98rem/1.3 "Fraunces", serif;
+  }
+  & .clip-summary-chapter { display: none; }
+  & .clip-summary small { letter-spacing: 0.02em; }
+}
+
+/* On the iPad's wider list the row's first line (the time range of an
+   unnamed clip) leads, set larger; the length and chapter beneath it are a
+   quieter second line rather than a wide mono line of the same weight. */
+html.native-app:has(.native-shell.device-ipad) .clip-summary strong {
+  font-size: 1.12rem;
+}
+
+html.native-app:has(.native-shell.device-ipad) .clip-summary small {
+  color: rgba(var(--on-spine-rgb), 0.78);
+  font-size: 0.8rem;
+  letter-spacing: 0.02em;
+}
+
+/* On the iPad, too, every unnamed clip repeated its chapter, so the rows
+   read as a wall of one line. As on the iPhone, the chapter heads its run
+   of clips once, and a row keeps its time range and length, which then
+   have room to be read. */
+html.native-app.platform-ios:has(.native-shell.device-ipad) {
+  & .clip-chapter-head {
+    display: block;
+    padding: 16px 2px 8px;
+    border-bottom: 1px solid rgba(var(--on-spine-rgb), 0.13);
+    color: rgba(var(--on-spine-rgb), 0.78);
+    font: italic 400 1.05rem/1.3 "Fraunces", serif;
+  }
+  & .clip-summary-chapter { display: none; }
+  & .clip-row-edit { font-size: 0.8rem; }
 }
 
 .clip-note {
@@ -3583,6 +5083,28 @@ html.native-app.platform-ios:not(.dark-mode) .clip-sheet {
   transform: translateX(-50%);
 }
 
+/* On the iPad the ruler's times are what a trim is read against: set them
+   at a readable size and keep the edge fade on the ticks, not the times, so
+   the outer label stays whole. */
+html.native-app:has(.native-shell.device-ipad) .clip-dial-audio {
+  -webkit-mask-image: linear-gradient(#000, #000), linear-gradient(90deg, transparent, #000 13%, #000 87%, transparent);
+  mask-image: linear-gradient(#000, #000), linear-gradient(90deg, transparent, #000 13%, #000 87%, transparent);
+  -webkit-mask-size: 100% 18px, 100% 100%;
+  mask-size: 100% 18px, 100% 100%;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+}
+html.native-app:has(.native-shell.device-ipad) .clip-dial-audio b {
+  color: var(--on-spine);
+  font-size: 0.75rem;
+}
+/* The drag hint is the sheet's caption, set in its italic serif rather
+   than a mono line that read like another time label. */
+html.native-app:has(.native-shell.device-ipad) .clip-dial-hint {
+  color: rgba(var(--on-spine-rgb), 0.86);
+  font: italic 0.92rem/1.4 "Fraunces", serif;
+}
+
 .clip-dial-audio i.kept {
   background: rgba(var(--on-spine-bright-rgb), 0.86);
 }
@@ -3629,8 +5151,12 @@ html.native-app.platform-ios:not(.dark-mode) .clip-sheet {
   margin: 0;
   color: rgba(var(--on-spine-rgb), 0.74);
   font: 0.72rem/1.4 "JetBrains Mono", monospace;
-  text-wrap: balance;
   text-align: center;
+}
+
+/* A narrow sheet breaks between the two sentences, never inside one. */
+.clip-dial-hint span {
+  display: inline-block;
 }
 
 .clip-row-edit {
@@ -3681,7 +5207,9 @@ html.native-app.platform-ios:not(.dark-mode) .clip-sheet {
   text-transform: uppercase;
 }
 
+/* The stepper spans the row like the fields below it; the length takes the slack. */
 .clip-length > div {
+  flex: 1;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -3691,7 +5219,12 @@ html.native-app.platform-ios:not(.dark-mode) .clip-sheet {
    chevron says so, since the native arrow is hidden. */
 .clip-length-picker {
   position: relative;
+  flex: 1;
   display: inline-flex;
+}
+
+.clip-length-picker select {
+  flex: 1;
 }
 
 .clip-length-picker svg {
@@ -3767,6 +5300,17 @@ html.native-app.platform-ios:not(.dark-mode) .clip-sheet {
 .clip-field input::placeholder,
 .clip-field textarea::placeholder {
   color: rgba(var(--on-spine-rgb), 0.58);
+}
+
+/* On an iPhone the Name field's placeholder (the chapter's title) read as a
+   name already given; placeholders are italic and fainter. The ruler's hint
+   takes the sheets' italic hint face, on one line. */
+html.native-app.platform-ios:not(.side-rail, [data-fold-active], [data-fold-posture]):not(:has(.native-shell.device-ipad)) {
+  & .clip-dial-hint { font: italic 0.86rem/1.4 "Fraunces", serif; }
+  & .clip-field :is(input, textarea)::placeholder {
+    color: rgba(var(--on-spine-rgb), 0.45);
+    font-style: italic;
+  }
 }
 
 .clip-field input:focus,
@@ -3871,6 +5415,32 @@ html.native-app.platform-ios:not(.dark-mode) .clip-sheet {
   color: #fff6ef;
   border-color: #a8442f;
   background: #8b2e1f;
+}
+
+/* The iPad's card is wide enough that Remove clip, alone on its own row,
+   left an empty footer under it. It ends the actions' row instead, on the
+   right. Asking to confirm, or Save changes joining the actions, still gives
+   it the row of its own, so neither moves the other actions. The Name
+   field's placeholder (the chapter's title) read as a name already given,
+   as it had on an iPhone, and takes the same italic, fainter face. */
+html.native-app.platform-ios:has(.native-shell.device-ipad) .clip-editor {
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding-bottom: 0;
+
+  & > * { grid-column: 1 / -1; }
+  &:not(:has(.clip-save)) > .clip-actions { grid-column: 1; }
+  &:not(:has(.clip-save)) > .clip-removal:not(.confirming) {
+    grid-column: 2;
+    align-self: start;
+    min-height: 0;
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  & .clip-field :is(input, textarea)::placeholder {
+    color: rgba(var(--on-spine-rgb), 0.45);
+    font-style: italic;
+  }
 }
 
 .clip-empty {
@@ -4013,6 +5583,10 @@ html.native-app.platform-ios:not(.dark-mode) .clip-sheet {
   font: 500 1.05rem "Fraunces", serif;
 }
 
+.book-clip-detail .clip-summary-range {
+  font-variant-numeric: tabular-nums;
+}
+
 .book-clip-detail small {
   display: block;
   margin-top: 5px;
@@ -4113,8 +5687,12 @@ html.native-app.platform-ios:not(.dark-mode) .clip-sheet {
 
 .native-cover-clip {
   position: absolute;
-  left: calc(var(--cover-left, 0px) + var(--cover-width, 100%) - 66px);
+  /* 14px in from the cover's corner; a small landscape cover scales the
+     ribbon down from that corner (`--clip-ribbon-scale`). */
+  left: calc(var(--cover-left, 0px) + var(--cover-width, 100%) - 52px - 14px * var(--clip-ribbon-scale, 1));
   top: calc(var(--cover-top, 0px) - 2px);
+  transform: scale(var(--clip-ribbon-scale, 1));
+  transform-origin: 100% 0;
   z-index: 2;
   align-self: start;
   justify-self: end;
@@ -4134,8 +5712,16 @@ html.native-app.platform-ios:not(.dark-mode) .clip-sheet {
   cursor: pointer;
 }
 
+/* An iPhone's ribbon starts level with the cover's top and keeps a shorter
+   tail, so it covers less of the art. It cannot move nearer the edge: the
+   cover's rounded corner begins just outside it. */
+html.native-app.platform-ios:not(.side-rail, [data-fold-active], [data-fold-posture]) .native-shell:not(.device-ipad) .native-cover-clip {
+  top: var(--cover-top, 0px);
+  height: 62px;
+}
+
 .native-cover-clip:hover {
-  transform: translateY(2px);
+  transform: translateY(2px) scale(var(--clip-ribbon-scale, 1));
 }
 
 .native-cover-clip:focus-visible {
@@ -4163,7 +5749,7 @@ html.native-app.platform-ios:not(.dark-mode) .clip-sheet {
 }
 
 .native-cover-clip:active {
-  transform: translateY(2px);
+  transform: translateY(2px) scale(var(--clip-ribbon-scale, 1));
 }
 
 .native-cover-clip-notice {
@@ -4195,6 +5781,181 @@ html.native-app.platform-ios:not(.dark-mode) .clip-sheet {
 .native-now-artwork.has-clips .large-cover {
   transform: scale(var(--clip-cover-scale, 1));
   transform-origin: 50% 100%;
+}
+
+/* An iPhone in landscape has no room above its short cover. There the
+   stylesheet allows --clip-placement: beside, and `positionRibbon` marks the
+   artwork `data-clip-beside` while the title sits beside the cover. The cover
+   then keeps its size, the ribbon scales down to it on its corner, and the
+   notice ends at the card's trailing edge, level with the cover's foot. */
+@media (orientation: landscape) and (max-height: 499px) {
+  html.native-app.platform-ios:not(.side-rail, [data-fold-active], [data-fold-posture]) .native-shell:not(.device-ipad) .native-now-artwork {
+    --clip-placement: beside;
+  }
+
+  /* The cover's column hugs the cover and starts at the scrubber's edge, so
+     the title follows it instead of a centred cover in a wide column. */
+  html.native-app.platform-ios:not(.side-rail, [data-fold-active], [data-fold-posture]) .native-shell:not(.device-ipad)
+    > .player-pane.has-native-player.native-player-view-now.fit-playback:not(.has-reader) .native-now-lead {
+    display: flex;
+    align-items: stretch;
+    gap: 20px;
+  }
+
+  html.native-app.platform-ios:not(.side-rail, [data-fold-active], [data-fold-posture]) .native-shell:not(.device-ipad)
+    > .player-pane.has-native-player.native-player-view-now.fit-playback:not(.has-reader) .native-now-artwork {
+    flex: none;
+    width: auto;
+    height: 100%;
+    aspect-ratio: 1;
+    justify-content: flex-start;
+    padding: 4px 0;
+  }
+
+  html.native-app.platform-ios:not(.side-rail, [data-fold-active], [data-fold-posture]) .native-shell:not(.device-ipad)
+    > .player-pane.has-native-player.native-player-view-now.fit-playback:not(.has-reader) .native-now-copy {
+    flex: 1 1 0;
+    align-self: center;
+  }
+
+  /* The wide tiles have room for labels at reading size. */
+  html.native-app.platform-ios:not(.side-rail, [data-fold-active], [data-fold-posture]) .native-shell:not(.device-ipad)
+    > .player-pane.has-native-player.native-player-view-now.fit-playback:not(.has-reader) .native-now-utility button {
+    font-size: 0.75rem;
+  }
+
+  /* The scrubber sits close under the header; the space goes below the tiles
+     so they clear the tab bar. */
+  html.native-app.platform-ios:not(.side-rail, [data-fold-active], [data-fold-posture]) .native-shell:not(.device-ipad)
+    > .player-pane.has-native-player.native-player-view-now.fit-playback:not(.has-reader) .native-now-playing:not(.has-reader) {
+    row-gap: 0;
+    padding-bottom: 8px;
+  }
+
+  /* The book's time left sits in the header's empty trailing side, level
+     with the author, so the play button gets equal room above and below.
+     A saved clip's notice takes that corner while it shows. */
+  html.native-app.platform-ios:not(.side-rail, [data-fold-active], [data-fold-posture]) .native-shell:not(.device-ipad)
+    > .player-pane.has-native-player.native-player-view-now.fit-playback:not(.has-reader) {
+    & .native-now-copy { padding-right: 180px; }
+    & .native-now-timeline { position: relative; }
+    & .native-now-timeline > .book-time-row {
+      position: absolute;
+      right: 0;
+      bottom: calc(100% + 17px);
+      display: grid;
+      justify-items: end;
+      gap: 6px;
+      margin: 0;
+      padding: 0;
+      border: 0;
+    }
+    & .native-now-playing:has(.native-cover-clip-notice) .book-time-row { visibility: hidden; }
+    & .native-now-transport { margin-block: 8px; }
+  }
+}
+
+/* On an iPhone 15s and 30s sat on tiles with smaller red captions beside a
+   bare Restart and Next. All four share one style; only play is filled.
+   The icon row is one height, so their captions share a line. The iPad's
+   transport had the same mismatch. */
+html.native-app.platform-ios:not(.side-rail, [data-fold-active], [data-fold-posture]) .native-shell:not(.device-ipad) .native-now-transport,
+html.native-app.platform-ios .native-shell.device-ipad .native-now-transport {
+  & > button:not(.native-now-play) {
+    grid-template-rows: 32px min-content;
+    align-content: center;
+    align-items: center;
+  }
+  & .native-now-seek { background: none; }
+  & .native-now-seek span {
+    color: inherit;
+    font-size: 0.57rem;
+    /* Seconds, not a code: "15s", like the clip sheet's "40s". */
+    text-transform: none;
+  }
+}
+
+/* An upright iPhone: the tile labels were set at 8px; narrow tiles take
+   10.5px on one line, with every icon at the same height. The player starts
+   closer under the status bar and the notice keeps only the room it uses
+   (the card has no visible edge to clear), so the cover grows into the band
+   that was left above it. */
+@media (orientation: portrait) and (max-width: 499px) {
+  html.native-app.platform-ios:not(.side-rail, [data-fold-active], [data-fold-posture]) .native-shell:not(.device-ipad)
+    > .player-pane.has-native-player.native-player-view-now.fit-playback:not(.has-reader) {
+    /* The band above the cover, kept for the clip notice, was wider than
+       the room under the tool row; the column sits 12pt higher. */
+    padding-top: calc(var(--status-h) - 6px);
+    padding-bottom: calc(var(--tabs-h) + 28px);
+
+    /* WebKit kept the landscape height of an `auto` controls row after a
+       turn back to portrait, which shrank the cover; max-content is
+       measured again. */
+    & .native-now-playing:not(.has-reader) { grid-template-rows: minmax(0, 1fr) max-content; }
+    & .native-now-artwork { --clip-callout-room: 54px; }
+    /* The cover is centred here, so its notice is centred over it rather
+       than ending at the ribbon. */
+    & .native-now-artwork:not([data-clip-beside]) > .native-cover-clip-notice {
+      left: calc(var(--cover-left, 0px) + var(--cover-width, 100%) / 2);
+      transform: translate(-50%, -100%);
+    }
+    /* Tiles share the row equally; the longest label still fits on its
+       line. The speed value is set like the other labels, on their line. */
+    & .native-now-utility { display: flex; gap: 4px; }
+    & .native-now-utility button {
+      flex: 1 1 0;
+      min-width: 0;
+      justify-content: flex-start;
+      padding: 11px 3px 4px;
+      font-size: 0.65625rem;
+      white-space: nowrap;
+    }
+    & .native-now-utility .native-now-speed {
+      font-size: inherit;
+      font-weight: inherit;
+      line-height: 1.2;
+    }
+  }
+}
+
+/* On the open Duo the ribbon hung nearly halfway down the cover, over the
+   art's faces. It is a third shorter there; its hit area reaches past its
+   tip, so the target stays the size it was. */
+html.native-app.platform-ios[data-fold-axis]:not([data-fold-posture="closed"]) .native-now-artwork:not([data-clip-beside]) > .native-cover-clip {
+  height: 48px;
+  padding-top: 6px;
+  gap: 1px;
+
+  &::before { clip-path: polygon(0 0, 100% 0, 100% 100%, 50% calc(100% - 7px), 0 100%); }
+  &::after {
+    content: "";
+    position: absolute;
+    inset: -4px -6px -14px;
+  }
+}
+
+/* The scaled-down ribbon keeps a hit area near 44pt. */
+.native-now-artwork[data-clip-beside] > .native-cover-clip::after {
+  content: "";
+  position: absolute;
+  inset: -8px -10px;
+}
+
+/* The iPad: hung over the cover, the ribbon hid a quarter of its art, so it
+   hangs just outside the cover's trailing edge at full size, from the top of
+   the cover's frame rather than of its art. */
+html.native-app.platform-ios .native-shell.device-ipad .native-now-artwork {
+  --clip-placement: beside;
+}
+
+html.native-app.platform-ios .native-shell.device-ipad .native-now-artwork[data-clip-beside] > .native-cover-clip {
+  left: calc(var(--cover-left, 0px) + var(--cover-width, 100%) + 4px);
+  top: calc(var(--cover-top, 0px) - 8px);
+}
+
+.native-now-artwork[data-clip-beside] > .native-cover-clip-notice {
+  left: var(--card-right, 100%);
+  top: calc(var(--cover-top, 0px) + var(--cover-height, 100%));
 }
 
 .native-cover-clip-notice-action {

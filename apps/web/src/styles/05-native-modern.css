@@ -130,6 +130,30 @@ html.native-app .book-heading .heading-actions {
   margin-top: 10px;
 }
 
+/* Beside the cover on a tablet-wide page the credits stay with the title
+   and the listening button follows them, as on the phone and the Duo,
+   filling the column the actions below it share; its Up Next chip keeps
+   to the column's edge. */
+@media (min-width: 621px) {
+  html.native-app.platform-ios .native-shell.tab-shelf.library-book-open .book-heading {
+    & .meta > p { order: 2; }
+    & .book-runtime { order: 3; }
+    & .book-quick-start { order: 4; width: min(100%, 560px); }
+    & .book-quick-queue { justify-self: start; }
+  }
+
+  /* With the iPad's shelf put away the page runs wider than 560pt, and the
+     capped button stopped short of the chapter list's right edge below. */
+  html.native-app.platform-ios .native-shell.device-ipad.shelf-player.tab-shelf.library-book-open .book-heading .book-quick-start {
+    width: 100%;
+  }
+
+  /* The genre line keeps to the page's left edge, as on the iPad. */
+  html.native-app.platform-ios .native-shell.tab-shelf.library-book-open .metadata-strip {
+    justify-content: flex-start;
+  }
+}
+
 /* A title page should offer listening before library administration. The
    oxblood bar is the page's single emphatic action; edit, download and status
    controls remain the quieter utility row beneath the credits. */
@@ -217,6 +241,30 @@ html.native-app .book-heading .heading-actions {
   flex: none;
   margin-right: -4px;
   opacity: 0.7;
+}
+
+/* On the iPad the chip sat small and muted beside full-size actions, and an
+   × set off by a rule read as a second control. It is one toggle, the size
+   of the actions around it: the check and "In Up Next" say it is on, and a
+   tap takes the book off again. */
+.native-shell.device-ipad .book-quick-queue {
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: 22px;
+  color: var(--ink);
+  font-size: 0.7rem;
+}
+
+.native-shell.device-ipad .book-quick-queue > svg {
+  color: var(--oxblood);
+}
+
+/* The cover screen's chip drops the × as the iPad does. Open, the Duo's
+   chip keeps its own size and the iPad's toggle styling is absent, so
+   without the × nothing said a tap takes the book off again. */
+.native-shell.device-ipad .book-quick-queue-remove,
+html.native-app[data-fold-posture="closed"] .book-quick-queue-remove {
+  display: none;
 }
 
 .book-quick-return span {

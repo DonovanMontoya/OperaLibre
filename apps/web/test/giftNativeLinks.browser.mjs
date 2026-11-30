@@ -15,7 +15,7 @@ test("native launch boundary precedes onboarding and never receives content with
     const apiRequests = [];
     page.on("request", request => { if (new URL(request.url()).pathname.startsWith("/api/")) apiRequests.push(request.url()); });
     await page.goto(`${base}?enabled=1`);
-    await page.getByRole("status", { name: "" }).filter({ hasText: "Opening OperaLibre" }).waitFor();
+    await page.getByRole("status", { name: "Opening OperaLibre" }).waitFor();
     await page.waitForFunction(() => window.nativeGiftTest.metrics.launches === 1);
     assert.equal(await page.getByRole("heading", { name: "Server onboarding fallback" }).count(), 0);
     await page.evaluate(uri => window.nativeGiftTest.finish(uri), uri);

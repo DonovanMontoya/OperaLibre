@@ -1,5 +1,5 @@
 import { Headphones } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties } from "react";
 import { getServerStorageKey, mediaUrl } from "./api";
 import { displayCoverPath } from "./bookCover";
@@ -79,20 +79,39 @@ function useFailedCovers(resetKey: string) {
 function CoverImage({ source, className, small, onLoad, onError }: {
   source: string; className: string; small: boolean; onLoad?: () => void; onError: () => void;
 }) {
-  const [loaded, setLoaded] = useState<{ source: string; ratio: number } | null>(null);
+  const [loaded, setLoaded] = useState<{ source: string; ratio: number; instant: boolean } | null>(null);
+  // Art that arrives while the app still holds the placeholder back (see
+  // `cover-placeholder-wait` in the stylesheet) appears at once rather than
+  // fading up through the placeholder's colour. A book's page keeps its
+  // cover mounted when it is handed another title, so the moment is counted
+  // from when this art was asked for, not from the first mount.
+  const shown = useRef({ source, at: performance.now() });
+  if (shown.current.source !== source) shown.current = { source, at: performance.now() };
+  const image = useRef<HTMLImageElement>(null);
   const ready = loaded?.source === source;
+  const markLoaded = (element: HTMLImageElement) => {
+    setLoaded({ source, ratio: element.naturalWidth / element.naturalHeight || 1,
+      instant: performance.now() - shown.current.at < 200 });
+    onLoad?.();
+  };
+  // An image the page already holds (the shelf's copy of the cover this page
+  // shows) is complete before its load event; showing it now keeps the cover
+  // in the first frame instead of an empty frame or two.
+  useLayoutEffect(() => {
+    const element = image.current;
+    if (!ready && element?.complete && element.naturalWidth > 0) markLoaded(element);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [source]);
   const style: CSSProperties & { "--cover-art-ratio": number } = { "--cover-art-ratio": ready ? loaded.ratio : 1 };
   return (
-    <span className={`${className} cover-art-frame${ready ? " is-loaded" : ""}`}
+    <span className={`${className} cover-art-frame${ready ? " is-loaded" : ""}${ready && loaded.instant ? " is-instant" : ""}`}
       style={style} aria-hidden="true">
       <Headphones className="cover-art-placeholder" size={small ? 22 : 42} strokeWidth={1.25} />
-      <img className="cover-art-image" src={source} alt=""
-        loading={small ? "lazy" : "eager"} decoding="async" fetchPriority={small ? "auto" : "high"}
-        onLoad={event => {
-          const image = event.currentTarget;
-          setLoaded({ source, ratio: image.naturalWidth / image.naturalHeight || 1 });
-          onLoad?.();
-        }} onError={onError} />
+      {/* A page's large cover decodes with the frame that shows it; decoded
+          later, WebKit painted the page around an empty cover for a few frames. */}
+      <img ref={image} className="cover-art-image" src={source} alt=""
+        loading={small ? "lazy" : "eager"} decoding={small ? "async" : "sync"} fetchPriority={small ? "auto" : "high"}
+        onLoad={event => { if (!ready) markLoaded(event.currentTarget); }} onError={onError} />
     </span>
   );
 }

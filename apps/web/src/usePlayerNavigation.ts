@@ -8,6 +8,7 @@ import { type NativeTab, shelfRetapped, spreadTab } from "./nativeTabs";
 import { writeGamesEnabled } from "./gamePreferences";
 import type { LibrarySource, ShelfLayout } from "./shelfSort";
 import { rowsOnScreen } from "./shelfOnScreen";
+import { revealDuoBookPage, revealIpadBookPage, revealPhoneBookPage, slideDuoBookPageAway, slideIpadBookPage, slidePhoneBookPage } from "./shelfTransition";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 
 
@@ -168,7 +169,15 @@ export function usePlayerNavigation({
 
   function selectBook(book: Book) {
     rememberShelfScroll();
-    showPlayer(() => selectBookOnPage(book));
+    openFromShelf(() => selectBookOnPage(book));
+  }
+
+  // From the iPad's full Shelf the book page slides in over it; elsewhere
+  // the spread opens and the page eases in.
+  function openFromShelf(update: () => void) {
+    if (native && nativeTab === "shelf" && shelfLayout === "library"
+      && slideIpadBookPage(() => changeShelfLayout("split", false, update))) return;
+    showPlayer(() => withBookPageTransition(update));
   }
 
   // Keep the route and selection on the old page until its snapshot is taken.
@@ -192,7 +201,7 @@ export function usePlayerNavigation({
 
   function openBookDetails(bookId: string) {
     rememberShelfScroll();
-    showPlayer(() => openBookDetailsOnPage(bookId));
+    openFromShelf(() => openBookDetailsOnPage(bookId));
   }
 
   function openBookDetailsOnPage(bookId: string) {
@@ -212,7 +221,29 @@ export function usePlayerNavigation({
   function returnToLibrary() {
     haptic("light");
     restoreShelfScroll.current = shelfScrollBeforeDetails.current !== null;
-    setNativePlayerView("now");
+    // Beside the iPad's shelf column, "now" would leave the browsed book on
+    // the page as a player with no way back. The library the button names is
+    // the whole Shelf, as the Shelf tab gives it.
+    if (native && shelfSpread) {
+      const toShelf = (animate: boolean) => changeShelfLayout("library", animate, () => {
+        setNativeTab("shelf");
+        setNativePlayerView("now");
+      });
+      if (!slideIpadBookPage(() => toShelf(false), true) && !revealIpadBookPage(() => toShelf(true), true)) toShelf(true);
+      return;
+    }
+    withBookPageTransition(() => setNativePlayerView("now"), true);
+  }
+
+  // An iPhone pushes the book page over the Shelf and back; an iPad and the
+  // open Duo ease the arriving page into place over a layout that has
+  // already changed.
+  function withBookPageTransition(update: () => void, back = false) {
+    if (native && nativeTab === "shelf" && (slidePhoneBookPage(update, back) || revealPhoneBookPage(update, back))) return;
+    if (native && nativeTab === "shelf" && revealIpadBookPage(update, back)) return;
+    if (native && nativeTab === "shelf" && back && slideDuoBookPageAway(update)) return;
+    if (native && nativeTab === "shelf") revealDuoBookPage(update, back);
+    else update();
   }
 
   function openNativePlayerSheet(sheet: Exclude<NativePlayerSheet, null>) {
@@ -323,8 +354,13 @@ export function usePlayerNavigation({
       setNativeTab(tab);
       if (tab === "reading" || tab === "shelf") setNativePlayerView("now");
     };
-    if (tab === "shelf" && shelfSpread) changeShelfLayout("library", true, update);
-    else if (tab === "reading") showPlayer(update);
+    // Leaving a book page for the whole Shelf, the iPad slides the page away
+    // as Back to Library does; from Listening it is a plain tab change.
+    const leavingBookPage = nativeTab === "shelf" && nativePlayerView === "details";
+    const toShelf = (animate = true) => changeShelfLayout("library", animate, update);
+    if (tab === "shelf" && shelfSpread && shelfLayout !== "library") {
+      if (!leavingBookPage || (!slideIpadBookPage(() => toShelf(false), true) && !revealIpadBookPage(toShelf, true))) toShelf();
+    } else if (tab === "reading" && shelfLayout === "library") showPlayer(update);
     else update();
   }
 

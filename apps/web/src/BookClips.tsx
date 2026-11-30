@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, LoaderCircle, Play, Scissors, Square } from "lucide-react";
 import { getServerStorageKey, listClips } from "./api";
 import { buildChapterSegments, chapterAtBookPosition } from "./chapters";
@@ -9,22 +9,29 @@ import type { Book } from "./types";
 /**
  * A book's clips, loaded once when its page opens so the Clips tab can show a
  * count before it is chosen. Nothing is requested while `book` is null.
+ * It loads again when the player's clip list changes: a removal can reach the
+ * server after the sheet closed, and the reload on closing missed it.
  */
-export function useBookClips(book: Book | null, userId: string, refreshKey: string | null) {
+export function useBookClips(book: Book | null, userId: string, refreshKey: string | null, clipList: readonly Clip[]) {
   const [saved, setSaved] = useState<Clip[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [supported, setSupported] = useState(true);
   const [retry, setRetry] = useState(0);
   const bookId = book?.id ?? null;
+  const loadedBookId = useRef<string | null>(null);
   useEffect(() => {
     if (!bookId) return;
     let cancelled = false;
-    setSaved([]);
-    setLoading(true);
+    // A reload of the same book keeps its list and count up until it answers.
+    if (loadedBookId.current !== bookId) {
+      setSaved([]);
+      setLoading(true);
+    }
     setError(null);
     void listClips(bookId).then((result) => {
       if (cancelled) return;
+      loadedBookId.current = bookId;
       setSupported(result !== null);
       setSaved(result?.clips ?? []);
     }).catch((failure) => {
@@ -33,7 +40,7 @@ export function useBookClips(book: Book | null, userId: string, refreshKey: stri
       if (!cancelled) setLoading(false);
     });
     return () => { cancelled = true; };
-  }, [bookId, refreshKey, retry]);
+  }, [bookId, clipList, refreshKey, retry]);
   const pending = bookId ? readPendingClips(window.localStorage, pendingClipStorageKey(getServerStorageKey(), userId)) : [];
   const clips = bookId ? clipsForBook(saved, pending, bookId) : [];
   return { clips, loading, error, supported, retry: () => setRetry((value) => value + 1) };
@@ -73,6 +80,7 @@ export function BookClips({ book, state, open, preview, stop, playingClipId, pre
         {passages.map((clip) => {
           const name = clipName(clip, chapterAtBookPosition(segments, clip.startSeconds)?.title);
           const span = clipSpan(clip);
+          const range = `${formatTime(span.start)} – ${formatTime(span.end)}`;
           return (
             <li key={clip.id}>
               <button type="button" className="book-clip-play" disabled={previewPending}
@@ -82,8 +90,9 @@ export function BookClips({ book, state, open, preview, stop, playingClipId, pre
               </button>
               <button type="button" className="book-clip-detail" aria-label={`Edit ${name}`} onClick={() => open(clip.id)}>
                 <span>
-                  <strong>{name}</strong>
-                  <small>{formatTime(span.start)} – {formatTime(span.end)} · {span.length}{clip.pending ? " · Waiting to sync" : ""}</small>
+                  {/* As in the clips sheet: an unnamed clip leads with its time range. */}
+                  {clip.title ? <strong>{name}</strong> : <strong className="clip-summary-range">{range}</strong>}
+                  <small>{clip.title ? `${range} · ${span.length}` : `${span.length} · ${name}`}{clip.pending ? " · Waiting to sync" : ""}</small>
                   {clip.note ? <em className="book-clip-note">{clip.note}</em> : null}
                 </span>
                 <span className="clip-row-edit" aria-hidden="true">Edit <ChevronRight size={16} /></span>

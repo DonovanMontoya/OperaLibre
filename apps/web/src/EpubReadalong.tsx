@@ -4,6 +4,8 @@ import { isBookPosture, isFlatSidePosture, useDeviceFold } from "./deviceFold";
 import { attachEpubReadArchive, prepareEpubRead } from "./streamingEpub";
 import { restrictEpubContent } from "./readerContentPolicy";
 import { Capacitor } from "@capacitor/core";
+import { holdNativeReveal } from "./useNativeTabs";
+import { readerPageDrawn, readerPageReset } from "./readerHandoff";
 import { classifyPageGesture, narrationTextOffset, pageTurnAtEdge } from "./readerPagination";
 import { beginPageTurnDrag, cancelPageTurn, pageTurnAnimates, runPageTurn, type PageTurnDirection, type PageTurnDrag } from "./readerPageTurn";
 import { type AnnotationStore, removeHighlight } from "./readerAnnotations";
@@ -35,7 +37,7 @@ import {
 } from "./readerFontScale";
 import { canCatchUp, resolveListeningCfi } from "./readerCatchUp";
 import { findIllustrationGaps, illustrationGapAt, imageCfiOnPage, type IllustrationGap } from "./readerIllustrationGaps";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Chapter, SyncFragment, SyncRecoveryGap } from "./types";
 import { readStoredValue, writeStoredValue } from "./appStorage";
@@ -219,6 +221,24 @@ export function EpubReadalong({
   // The book is still downloading or unpacking after a while: worth a word
   // to the listener, never a reason to give up on a slow connection.
   const [slowToOpen, setSlowToOpen] = useState(false);
+  // The full-screen reader opens under the native cover. Keep the cover up
+  // until the first page has drawn, so the reader arrives once.
+  const firstPageDrawnRef = useRef(() => {});
+  useLayoutEffect(() => {
+    if (!immersive) return;
+    readerPageReset();
+    holdNativeReveal(new Promise<void>((resolve) => { firstPageDrawnRef.current = resolve; }));
+  }, [immersive]);
+  useEffect(() => {
+    if (!isReady && !error) return;
+    firstPageDrawnRef.current();
+  }, [error, isReady]);
+  // The iPad shows the reader once its page has a place in the book, so its
+  // footer opens on that place rather than on the interim "Ready".
+  const placed = !!location;
+  useEffect(() => {
+    if (immersive && ((isReady && placed) || error)) readerPageDrawn();
+  }, [error, immersive, isReady, placed]);
   const [follow, setFollowState] = useState(readReaderFollowEnabled);
   // Bumped when the listener explicitly asks to return. Follow may already be
   // on, so setting the same boolean is not enough to rerun navigation.
@@ -294,6 +314,7 @@ export function EpubReadalong({
   // narrow window. The bars fade out for reading and a tap on blank page
   // brings them back.
   const fullscreen = immersive || focusMode || !roomFits;
+  const iosReader = immersive && document.documentElement.classList.contains("platform-ios");
   // Immersive is the native reader; only the web reader's focus mode borrows
   // the spread from a wide window.
   const webSpreadWindow = useWideSpreadWindow() && !immersive && !Capacitor.isNativePlatform();
@@ -943,8 +964,17 @@ export function EpubReadalong({
             "margin-bottom": "1.15em !important",
             "text-align": "left !important",
             "-webkit-hyphens": "auto",
-            hyphens: "auto"
+            hyphens: "auto",
+            ...(iosReader ? { orphans: "2 !important", widows: "2 !important" } : {})
           },
+          ...(iosReader ? {
+            "h1, h2, h3": {
+              "line-height": "1.25 !important",
+              "font-weight": "600 !important",
+              "margin-block-start": "0 !important",
+              "break-after": "avoid"
+            }
+          } : {}),
           "p, li, blockquote, div": { "text-align": "left !important" },
           a: { color: "var(--reader-link) !important", "text-decoration": "underline !important" },
           img: { "max-width": "100% !important", height: "auto !important" },
@@ -1168,7 +1198,7 @@ export function EpubReadalong({
       renditionRef.current = null;
       bookRef.current = null;
     };
-  }, [beginRestore, ensureSearchIndex, locationStorageKey, returnLocationKey, tapFragment, turnPage, url]);
+  }, [beginRestore, ensureSearchIndex, iosReader, locationStorageKey, returnLocationKey, tapFragment, turnPage, url]);
 
   useEffect(() => {
     const book = bookRef.current;
@@ -1517,10 +1547,19 @@ export function EpubReadalong({
   const followLabel = "Following by sentence";
   const awayFromNarration = hasSync && !follow && fragmentIndex >= 0;
 
-  const pageInfo =
-    location?.start?.displayed && location.start.displayed.total > 0
-      ? `Page ${location.start.displayed.page} of ${location.start.displayed.total}`
-      : null;
+  const displayed = location?.start?.displayed;
+  const pageInfo = displayed && displayed.total > 0
+    ? `Page ${displayed.page} of ${displayed.total}`
+    : null;
+  const bookPercentLabel = iosReader && Number.isFinite(percent ?? NaN)
+    ? `Book ${percent !== undefined && percent > 0 && percent < 0.01 ? "<1%" : locationLabel}`
+    : locationLabel;
+  const readerPageLabel = iosReader
+    ? [
+        hasSync && Number.isFinite(percent ?? NaN) ? bookPercentLabel : null,
+        displayed && displayed.total > 1 ? `Section page ${displayed.page} of ${displayed.total}` : null
+      ].filter(Boolean).join(" · ")
+    : pageInfo ?? locationLabel;
   const chapterLabel = chapterTitle ?? currentTocItem?.label?.trim() ?? null;
   const hint = awayFromNarration
     ? "Reading freely. The narration marker is off while you turn pages yourself."
@@ -1643,6 +1682,8 @@ export function EpubReadalong({
       onKeyDown={handleReaderKeyDown}
     >
       <EpubReaderHeader
+        iosReader={iosReader}
+        chromeHidden={chromeHidden}
         fullscreen={fullscreen}
         roomAside={roomAside}
         title={title}
@@ -1679,6 +1720,9 @@ export function EpubReadalong({
         ) : null}
       </div>
       <EpubReaderFooter
+        chromeInert={iosReader && (chromeHidden || sheet !== null)}
+        bookPercentLabel={bookPercentLabel}
+        readerPageLabel={readerPageLabel}
         fullscreen={fullscreen}
         roomAside={roomAside}
         percent={percent}
@@ -1698,6 +1742,7 @@ export function EpubReadalong({
       />
       {sheet ? (
         <EpubReaderSheet
+          iosReader={iosReader}
           sheet={sheet}
           sheetRootRef={sheetRootRef}
           fullscreen={fullscreen}

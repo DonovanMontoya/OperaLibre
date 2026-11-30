@@ -10,20 +10,20 @@ export type CoverPicture = {
   image: string;
 };
 
-// Large enough for crisp tiles on an iPad board, small enough to save.
-const IMAGE_SIZE = 480;
+const IMAGE_SIZE = 960;
+// iPad boards can approach 600 points on a 2× display.
+const IOS_IMAGE_SIZE = 1200;
 
 export function bookHasCover(book: Book): boolean {
   return !!book.coverArtUrl || !!book.localCoverPath;
 }
 
-async function coverSources(book: Book): Promise<string[]> {
-  const sources: string[] = [];
-  // A cover already on this device works offline and never touches the server.
+async function coverSources(book: Book, preferOriginal: boolean): Promise<string[]> {
   const local = await getOfflineCoverUrl(book, true).catch(() => null);
-  if (local) sources.push(local);
-  if (book.coverArtUrl) sources.push(mediaUrl(book.coverArtUrl));
-  return sources;
+  const original = book.coverArtUrl ? mediaUrl(book.coverArtUrl) : null;
+  // The local cover can be the smaller copy stored by the shelf.
+  return (preferOriginal ? [original, local] : [local, original])
+    .filter((source): source is string => !!source);
 }
 
 function loadImage(source: string): Promise<HTMLImageElement> {
@@ -66,19 +66,58 @@ function drawSquare(image: HTMLImageElement, size: number): CanvasRenderingConte
   return context;
 }
 
-export async function makeCoverPicture(book: Book, signal: AbortSignal): Promise<CoverPicture | null> {
-  for (const source of await coverSources(book)) {
-    try {
-      const square = drawSquare(await coverImage(source, signal), IMAGE_SIZE);
-      if (!square) return null;
-      return { bookId: book.id, title: book.title, image: square.canvas.toDataURL("image/jpeg", 0.82) };
-    } catch (error) {
-      if (signal.aborted) throw error;
-    } finally {
-      releaseOfflineMediaUrl(source);
+function hasTileDetail(square: CanvasRenderingContext2D, size: number): boolean {
+  const sample = document.createElement("canvas");
+  const stride = size * 8;
+  sample.width = sample.height = stride;
+  const context = sample.getContext("2d");
+  if (!context) return true;
+  context.drawImage(square.canvas, 0, 0, stride, stride);
+  const { data } = context.getImageData(0, 0, stride, stride);
+  // A broad, flat patch reads as another gap. Sample the pieces at the
+  // requested cut and prefer art with color or light variation throughout.
+  for (let row = 0; row < stride; row += 8) {
+    for (let col = 0; col < stride; col += 8) {
+      const low = [255, 255, 255];
+      const high = [0, 0, 0];
+      for (let y = row; y < row + 8; y++) {
+        for (let x = col; x < col + 8; x++) {
+          const pixel = (y * stride + x) * 4;
+          for (let channel = 0; channel < 3; channel++) {
+            low[channel] = Math.min(low[channel], data[pixel + channel]);
+            high[channel] = Math.max(high[channel], data[pixel + channel]);
+          }
+        }
+      }
+      if (high.every((value, channel) => value - low[channel] < 32)) return false;
     }
   }
-  return null;
+  return true;
+}
+
+export async function makeCoverPicture(
+  book: Book, signal: AbortSignal, detailSize?: number
+): Promise<{ picture: CoverPicture; detailed: boolean } | null> {
+  const sources = await coverSources(book, detailSize !== undefined && navigator.onLine);
+  const imageSize = detailSize === undefined ? IMAGE_SIZE : IOS_IMAGE_SIZE;
+  try {
+    for (const source of sources) {
+      try {
+        const image = await coverImage(source, signal);
+        const square = drawSquare(image, Math.min(image.naturalWidth, image.naturalHeight, imageSize));
+        if (!square) return null;
+        return {
+          picture: { bookId: book.id, title: book.title, image: square.canvas.toDataURL("image/jpeg", detailSize ? 0.92 : 0.88) },
+          detailed: detailSize === undefined || hasTileDetail(square, detailSize)
+        };
+      } catch (error) {
+        if (signal.aborted) throw error;
+      }
+    }
+    return null;
+  } finally {
+    sources.forEach(releaseOfflineMediaUrl);
+  }
 }
 
 /**
@@ -86,11 +125,11 @@ export async function makeCoverPicture(book: Book, signal: AbortSignal): Promise
  * with a ruled frame and lettering, so every tile has something to place.
  */
 export function fallbackPicture(): CoverPicture {
+  const side = 480;
   const canvas = document.createElement("canvas");
-  canvas.width = IMAGE_SIZE;
-  canvas.height = IMAGE_SIZE;
+  canvas.width = side;
+  canvas.height = side;
   const context = canvas.getContext("2d")!;
-  const side = IMAGE_SIZE;
   const cloth = context.createLinearGradient(0, 0, side, side);
   cloth.addColorStop(0, "#7d2f2a");
   cloth.addColorStop(1, "#3d1512");

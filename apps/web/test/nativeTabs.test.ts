@@ -4,7 +4,7 @@ import * as nativeTabs from "../src/nativeTabs.ts";
 import * as shelfOnScreen from "../src/shelfOnScreen.ts";
 import { loadHook } from "./hookHarness.ts";
 
-const { nativeTabItems, fullShelfMustYield, longHexColor, nativeTabSelection, spreadTab } = nativeTabs;
+const { computedHexColor, nativeTabItems, fullShelfMustYield, longHexColor, nativeTabSelection, opaqueRgbHex, spreadTab } = nativeTabs;
 
 test("minified screen tones still reach UIKit as six-digit hex", () => {
   assert.equal(longHexColor(" #f1e7d0 "), "#f1e7d0");
@@ -12,6 +12,18 @@ test("minified screen tones still reach UIKit as six-digit hex", () => {
   assert.equal(longHexColor("#000"), "#000000");
   assert.equal(longHexColor("rgb(0, 0, 0)"), undefined);
   assert.equal(longHexColor(""), undefined);
+});
+
+test("a page's computed ground reaches UIKit only when it is opaque", () => {
+  assert.equal(opaqueRgbHex("rgb(241, 231, 208)"), "#f1e7d0");
+  assert.equal(opaqueRgbHex("rgba(23, 18, 15, 1)"), "#17120f");
+  assert.equal(opaqueRgbHex("rgb(0 0 0)"), "#000000");
+  assert.equal(opaqueRgbHex("rgba(0, 0, 0, 0)"), undefined);
+  assert.equal(opaqueRgbHex("rgba(241, 231, 208, 0.5)"), undefined);
+  assert.equal(opaqueRgbHex("transparent"), undefined);
+  // The launch word's ink is translucent and keeps its alpha.
+  assert.equal(computedHexColor("rgba(26, 20, 16, 0.3)"), "#1a14104d");
+  assert.equal(computedHexColor("rgb(243 234 216 / 30%)"), "#f3ead84d");
 });
 
 test("native tabs keep Administration inside Settings and never need More", () => {
@@ -79,7 +91,8 @@ test("tapping Shelf scrolls the library pane to the top only when its list is al
       "./nativeNavigation": { isLeftEdgeBackSwipe: () => false },
       "./nativeTabs": nativeTabs,
       "./shelfOnScreen": shelfOnScreen,
-      "./gamePreferences": { writeGamesEnabled: () => {} }
+      "./gamePreferences": { writeGamesEnabled: () => {} },
+      "./shelfTransition": { revealDuoBookPage: (update: () => void) => update(), revealIpadBookPage: () => false, revealPhoneBookPage: () => false, slideDuoBookPageAway: () => false, slideIpadBookPage: () => false, slidePhoneBookPage: () => false }
     })({
       changeShelfLayout: (_next: string, _animate: boolean, update?: () => void) => update?.(),
       gamesEnabled: true,
@@ -119,7 +132,8 @@ test("Back to Library restores the shelf only after the details trip that left i
     "./nativeNavigation": { isLeftEdgeBackSwipe: () => false },
     "./nativeTabs": nativeTabs,
     "./shelfOnScreen": shelfOnScreen,
-    "./gamePreferences": { writeGamesEnabled: () => {} }
+    "./gamePreferences": { writeGamesEnabled: () => {} },
+    "./shelfTransition": { revealDuoBookPage: (update: () => void) => update(), revealIpadBookPage: () => false, revealPhoneBookPage: () => false, slideDuoBookPageAway: () => false, slideIpadBookPage: () => false, slidePhoneBookPage: () => false }
   });
   const shelf = { scrollTop: 0, scrollTo: () => {} };
   const libraryPaneRef = { current: shelf };
@@ -169,4 +183,43 @@ test("Back to Library restores the shelf only after the details trip that left i
   render().returnToLibrary();
   render();
   assert.equal(shelf.scrollTop, 120);
+});
+
+test("Back to Library on the iPad spread gives back the whole Shelf, not the browsed book as a player", () => {
+  const usePlayerNavigation = loadHook("usePlayerNavigation", {
+    "react": { useRef: (value: unknown) => ({ current: value }), useLayoutEffect: () => {} },
+    "react-dom": { flushSync: (update: () => void) => update() },
+    "./native": { haptic: () => {} },
+    "./nativeNavigation": { isLeftEdgeBackSwipe: () => false },
+    "./nativeTabs": nativeTabs,
+    "./shelfOnScreen": shelfOnScreen,
+    "./gamePreferences": { writeGamesEnabled: () => {} },
+    "./shelfTransition": { revealDuoBookPage: (update: () => void) => update(), revealIpadBookPage: () => false, revealPhoneBookPage: () => false, slideDuoBookPageAway: () => false, slideIpadBookPage: () => false, slidePhoneBookPage: () => false }
+  });
+  let layout = "split";
+  let tab = "shelf";
+  let view = "details";
+  usePlayerNavigation({
+    books: [],
+    changeShelfLayout: (next: string, _animate: boolean, update?: () => void) => { layout = next; update?.(); },
+    gamesEnabled: true,
+    libraryPaneRef: { current: null },
+    librarySource: "local",
+    native: true,
+    nativePlayerView: view,
+    nativeTab: tab,
+    playbackBook: null,
+    playerPaneRef: { current: null },
+    setChaptersOpen: () => {},
+    setNativePlayerView: (next: string) => { view = next; },
+    setNativeTab: (next: string) => { tab = next; },
+    setSelectedBookId: () => {},
+    setShowChapterJumpTop: () => {},
+    shelfLayout: "split",
+    shelfSpread: true
+  }).returnToLibrary();
+  assert.equal(layout, "library");
+  assert.equal(tab, "shelf");
+  assert.equal(view, "now");
+  assert.equal(nativeTabs.spreadTab(tab as nativeTabs.NativeTab, true, layout as "library"), "shelf");
 });

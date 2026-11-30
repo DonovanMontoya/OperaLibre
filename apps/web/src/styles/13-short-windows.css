@@ -1076,6 +1076,21 @@ html:not(.native-app) .book-heading .book-quick-start .book-quick-return {
   aspect-ratio: 1;
 }
 
+/* In the iOS app a page's large cover usually arrives a moment after the page,
+   once the device has looked for a saved copy. Opening a book or a tab would
+   flash the coloured placeholder for those frames, so it waits out the
+   moment in the page's own ground; art that lands within it skips its fade. */
+html.native-app.platform-ios .large-cover:is(.cover-art-pending, .cover-art-frame:not(.is-loaded)) {
+  animation: cover-placeholder-wait 200ms step-end both;
+}
+html.native-app.platform-ios .cover-art-frame.large-cover.is-instant > .cover-art-image {
+  transition: none;
+}
+
+@keyframes cover-placeholder-wait {
+  from { visibility: hidden; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .cover-art-frame.is-loaded > .cover-art-image {
     transition: none;

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   CLIP_MAX_SECONDS,
+  chapterRunStarts,
   clipAround,
   clipFileName,
   clipPreviewFlag,
@@ -207,4 +208,10 @@ test("an unavailable store still keeps the preview flag for this session", () =>
   assert.equal(flag.current, "book");
   assert.equal(interruptedClipPreviewStart(failing, "server", "reader", "book"), null);
   assert.equal(clipPreviewFlag(null, () => { throw new Error("unused"); }).current, null);
+});
+
+test("a list of clips names each chapter once, above the first of its neighbours", () => {
+  const chapters: Record<string, string | null> = { a: "One", b: "One", c: "Two", d: "One", e: null, f: "One" };
+  const starts = chapterRunStarts(Object.keys(chapters).map((id) => ({ id })), (clip) => chapters[clip.id]);
+  assert.deepEqual([...starts], [["a", "One"], ["c", "Two"], ["d", "One"], ["f", "One"]]);
 });

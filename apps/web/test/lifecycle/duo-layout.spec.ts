@@ -50,18 +50,16 @@ for (const reset of ['Undo move', 'Restart this shelf'] as const) {
 }
 
 for (const width of [768, 1194]) {
-  test(`iPad Shelf closes between the arriving index and reading page at ${width}px`, async ({ page }) => {
+  test(`iPad Shelf's arriving index and reading page meet at the spine at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 834 });
     const stylesheet = readStylesheet(new URL('../../src/styles.css', import.meta.url));
     await page.route('http://localhost/shelf-transition-fixture', route => route.fulfill({ contentType: 'text/html', body: `<html class="native-app platform-ios"><head><style>${stylesheet}</style></head><body>
       <style>
-        .wall, .index, .page { position: absolute; height: 834px; animation-duration: 440ms;
+        .index, .page { position: absolute; height: 834px; animation-duration: 440ms;
           animation-timing-function: cubic-bezier(.32, .72, 0, 1); animation-fill-mode: both; }
-        .wall { width: 100vw; animation-name: shelf-wall-close; }
         .index { width: var(--verso-w); animation-name: shelf-slide-back; }
         .page { left: var(--verso-w); width: calc(100vw - var(--verso-w)); animation-name: shelf-page-on; }
       </style>
-      <div class="wall">Outgoing collection controls</div>
       <div class="index">Arriving index controls</div>
       <div class="page">Reading controls</div>
     </body></html>` }));
@@ -77,16 +75,10 @@ for (const width of [768, 1194]) {
       for (const time of [0, 110, 220, 330, 440]) {
         animations.forEach(animation => { animation.currentTime = time; });
         const index = style('.index');
-        const wall = style('.wall');
         const player = style('.page');
-        // Insets bound the old grid's visible pixels. They must meet the
-        // arriving snapshots, including when the old grid disappears.
-        const insets = wall.clipPath.match(/[\d.]+/g)!.map(Number);
-        const right = insets[1] ?? insets[0];
-        const left = insets[3] ?? right;
         result.push({
-          wallLeft: left,
-          wallRight: innerWidth - right,
+          viewportWidth: innerWidth,
+          versoWidth: parseFloat(index.width),
           indexRight: parseFloat(index.width) + new DOMMatrix(index.transform).m41,
           playerLeft: parseFloat(player.left) + new DOMMatrix(player.transform).m41
         });
@@ -94,12 +86,21 @@ for (const width of [768, 1194]) {
       return result;
     });
 
+    // The outgoing wall is not clipped between them (it is dropped, or
+    // on the iPad faded, at the start), so the strip they close is paper.
+    // They start at the screen's edges, travel the same share of their way
+    // on the same curve, never cross, and meet at the spine.
+    const start = samples[0];
+    expect(start.indexRight).toBeCloseTo(0, 1);
+    expect(start.playerLeft).toBeCloseTo(start.viewportWidth, 1);
     for (const sample of samples) {
-      expect(sample.wallLeft).toBeCloseTo(sample.indexRight, 1);
-      expect(sample.wallRight).toBeCloseTo(sample.playerLeft, 1);
+      expect(sample.indexRight).toBeLessThanOrEqual(sample.playerLeft + 0.1);
+      expect(sample.indexRight / sample.versoWidth)
+        .toBeCloseTo((sample.viewportWidth - sample.playerLeft) / (sample.viewportWidth - sample.versoWidth), 3);
     }
     const end = samples[samples.length - 1];
-    expect(end.wallLeft).toBeCloseTo(end.wallRight, 1);
+    expect(end.indexRight).toBeCloseTo(end.versoWidth, 1);
+    expect(end.playerLeft).toBeCloseTo(end.versoWidth, 1);
   });
 }
 

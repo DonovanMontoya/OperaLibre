@@ -21,9 +21,10 @@ import type { ServerCapabilities } from "./serverCapabilities";
  * The top of the account menu: who is signed in, and — where the server can
  * save one — the pictures they can choose from.
  */
-function AccountHead({ user, role, onUserChanged }: {
+function AccountHead({ user, role, onUserChanged, showInitialChoice }: {
   user: AuthUser;
   role: string;
+  showInitialChoice: boolean;
   onUserChanged: (user: AuthUser) => void;
 }) {
   const [choosing, setChoosing] = useState(false);
@@ -74,7 +75,19 @@ function AccountHead({ user, role, onUserChanged }: {
       </div>
       {choosing ? (
         <div className="avatar-picker" id="user-menu-pictures">
+          {showInitialChoice ? <span className="section-label">Choose a picture</span> : null}
           <div className="avatar-picker-grid" role="radiogroup" aria-label="Picture">
+            {showInitialChoice ? <button
+              type="button"
+              className="avatar-tile avatar-tile-initial"
+              role="radio"
+              aria-checked={shown === null}
+              aria-label="Use my initial instead"
+              title="Use my initial instead"
+              onClick={() => void choose(null)}
+            >
+              <AvatarFace user={user} choice={null} />
+            </button> : null}
             {AVATARS.map((avatar) => (
               <button
                 key={avatar.id}
@@ -90,7 +103,7 @@ function AccountHead({ user, role, onUserChanged }: {
               </button>
             ))}
           </div>
-          {chosen ? (
+          {!showInitialChoice && chosen ? (
             <button type="button" className="avatar-picker-reset" onClick={() => void choose(null)}>
               Use my initial instead
             </button>
@@ -168,6 +181,7 @@ export function renderUserMenu({
     <div className="user-menu" role="menu">
       <AccountHead
         user={currentUser}
+        showInitialChoice={native && document.documentElement.classList.contains("platform-ios")}
         role={localMode ? "On-device library" : demoMode ? "On-device demo" : currentUser.isOwner ? "Owner" : currentUser.isAdmin ? "Administrator" : "Reader"}
         onUserChanged={onCurrentUserChanged}
       />

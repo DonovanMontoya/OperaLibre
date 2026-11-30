@@ -124,7 +124,7 @@ test('editing the playing book updates lock-screen metadata without changing its
   await page.getByLabel('Title', { exact: true }).fill('Updated title');
   await page.getByLabel('Author', { exact: true }).fill('Updated author');
   await page.getByRole('button', { name: 'Save Info', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: 'Edit Book Info' })).toHaveCount(0);
+  await expect(page.getByRole('dialog', { name: 'Edit book info' })).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => ({
     album: navigator.mediaSession.metadata?.album,
     artist: navigator.mediaSession.metadata?.artist

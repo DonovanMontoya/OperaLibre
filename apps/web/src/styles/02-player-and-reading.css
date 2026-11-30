@@ -921,19 +921,40 @@ html[data-page-turn]::view-transition-image-pair(reader-page-curl) {
 
 /* The underside: a page-sized sheet showing only what lies past the fold,
    mirrored in the fold line and drawn a little narrower as it bends over.
-   Paler than the page, darker toward the fold. */
+   The page's own paper, shaded toward the fold and catching a little light
+   toward its edge; mixing in a neutral grey turned a dark page's underside
+   into a flat grey slab. */
 html[data-page-turn]::view-transition-new(reader-page-curl) {
   width: 100%;
   height: 100%;
   mix-blend-mode: normal;
   background: linear-gradient(
     to right,
-    color-mix(in srgb, var(--page-turn-paper, #fffdf7) 72%, #777) 0%,
-    color-mix(in srgb, var(--page-turn-paper, #fffdf7) 86%, #888) 55%,
-    color-mix(in srgb, var(--page-turn-paper, #fffdf7) 90%, #bbb) 100%
+    color-mix(in srgb, var(--page-turn-paper, #fffdf7) 76%, #000) 0%,
+    color-mix(in srgb, var(--page-turn-paper, #fffdf7) 94%, #000) 30%,
+    color-mix(in srgb, var(--page-turn-paper, #fffdf7) 94%, #fff) 70%,
+    color-mix(in srgb, var(--page-turn-paper, #fffdf7) 88%, #fff) 100%
   );
   transform-origin: 100% 50%;
   animation: reader-page-curl 0.55s cubic-bezier(0.45, 0.05, 0.3, 1) both;
+}
+
+/* An iPad page is large enough that a shaded underside, light at one end
+   and dark at the other, read as a grey slab crossing the text rather than
+   paper. There the underside is the page's own paper, shaded only in a
+   narrow band at the fold and lit only at its very edge, and its shadow
+   hugs the curl instead of spreading over the text. */
+html:has(.native-shell.device-ipad)[data-page-turn]::view-transition-image-pair(reader-page-curl) {
+  filter: drop-shadow(0 0 10px rgba(0, 0, 0, 0.26));
+}
+html:has(.native-shell.device-ipad)[data-page-turn]::view-transition-new(reader-page-curl) {
+  background: linear-gradient(
+    to right,
+    color-mix(in srgb, var(--page-turn-paper, #fffdf7) 86%, #000) 0%,
+    var(--page-turn-paper, #fffdf7) 12%,
+    var(--page-turn-paper, #fffdf7) 92%,
+    color-mix(in srgb, var(--page-turn-paper, #fffdf7) 94%, #fff) 100%
+  );
 }
 
 html[data-page-turn="next"]::view-transition-old(reader-page),
@@ -941,8 +962,37 @@ html[data-page-turn="prev"]::view-transition-new(reader-page) {
   animation: reader-page-cut 0.55s cubic-bezier(0.45, 0.05, 0.3, 1) both;
 }
 
+/* That plain underside matches the page around it, so on its last stretch
+   the fold read as a wipe, and the new page as sliding in a second time
+   after the curl. Once the underside covers all that is left of the old
+   page, that remainder goes, and the underside fades over the new page
+   instead of sweeping across it. */
+html:has(.native-shell.device-ipad)[data-page-turn="next"]::view-transition-old(reader-page),
+html:has(.native-shell.device-ipad)[data-page-turn="prev"]::view-transition-new(reader-page) {
+  animation:
+    reader-page-cut 0.55s cubic-bezier(0.45, 0.05, 0.3, 1) both,
+    reader-page-covered 0.55s cubic-bezier(0.45, 0.05, 0.3, 1) both;
+}
+html:has(.native-shell.device-ipad)[data-page-turn]::view-transition-new(reader-page-curl) {
+  animation:
+    reader-page-curl 0.55s cubic-bezier(0.45, 0.05, 0.3, 1) both,
+    reader-page-curl-settle 0.55s cubic-bezier(0.45, 0.05, 0.3, 1) both;
+}
+
+@keyframes reader-page-covered {
+  0%, 58% { opacity: 1; }
+  62%, 100% { opacity: 0; }
+}
+
+@keyframes reader-page-curl-settle {
+  0%, 62% { opacity: 1; }
+  90%, 100% { opacity: 0; }
+}
+
 html[data-page-turn="prev"]::view-transition-new(reader-page),
-html[data-page-turn="prev"]::view-transition-new(reader-page-curl) {
+html[data-page-turn="prev"]::view-transition-new(reader-page-curl),
+html:has(.native-shell.device-ipad)[data-page-turn="prev"]::view-transition-new(reader-page),
+html:has(.native-shell.device-ipad)[data-page-turn="prev"]::view-transition-new(reader-page-curl) {
   animation-direction: reverse;
   animation-timing-function: cubic-bezier(0.7, 0, 0.55, 0.95);
 }
@@ -1055,6 +1105,11 @@ html[data-page-turn-drag]::view-transition-new(reader-page-curl) {
   font-style: italic;
   color: var(--ink-faded);
   pointer-events: none;
+}
+
+html.native-app.platform-ios .epub-reader.immersive .epub-loading {
+  text-align: center;
+  font-size: 1rem;
 }
 
 .epub-error {
@@ -1190,6 +1245,46 @@ html[data-page-turn-drag]::view-transition-new(reader-page-curl) {
 .epub-reader.chrome-hidden .epub-bottombar {
   opacity: 0;
   pointer-events: none;
+}
+
+/* The iPad's full-screen reader lays out unseen over the player, the tab bar
+   still up, until its first page is drawn (readerHandoff.ts). Laid out at
+   full size rather than left out, and all but transparent rather than
+   transparent, which WebKit would skip painting: shown, it is already drawn. */
+html.floating-tabs[data-reader-waiting] .epub-reader.immersive {
+  opacity: 0.002;
+}
+html.floating-tabs[data-reader-waiting] :is(.epub-reader.immersive, .epub-reader.immersive *) {
+  pointer-events: none !important;
+}
+/* Its page drawn, it rises over the whole screen, opaque, as UIKit fades the
+   bar (READER_RISE_MS): faded in, the player's cover and controls showed
+   through its text; slid in from the side, the Shelf column stayed beside it
+   for the last third of the way. The attribute (set only on that path)
+   carries the rise. It starts from the bottom edge rather than a frame in:
+   started late, its first frame jumped a third of the way up. The curve
+   eases out without a long tail: one left the text creeping the last 36pt
+   after the page had seemed to land. */
+@media (prefers-reduced-motion: no-preference) {
+  html[data-reader-arriving=""] .epub-reader.immersive {
+    animation: reader-arrive 300ms cubic-bezier(0.33, 1, 0.68, 1) both;
+    box-shadow: 0 -14px 36px -10px rgba(0, 0, 0, 0.4);
+  }
+}
+/* The shell zeroes the bar's clearance as the bar goes; the player under the
+   fading reader keeps its layout until the reader covers it. */
+html[data-reader-arriving] {
+  --native-tabs-top: var(--reader-held-tabs-top) !important;
+}
+@keyframes reader-arrive {
+  from { transform: translate3d(0, 100%, 0); }
+  to { transform: none; }
+}
+/* Meanwhile the tapped Read along stays pressed, so the tap is answered at
+   once; tapped again, it closes the reader that is opening. */
+html.floating-tabs[data-reader-waiting] :is(.native-now-read, .book-action-read).active {
+  border-color: var(--oxblood);
+  color: var(--oxblood);
 }
 
 .epub-pagebar {
@@ -1503,6 +1598,167 @@ html[data-page-turn-drag]::view-transition-new(reader-page-curl) {
 .theme-night .epub-toc button.current {
   color: var(--spine-gold);
   background: color-mix(in srgb, var(--gold) 14%, transparent);
+}
+
+html.native-app.platform-ios .epub-reader.immersive:not(.book-spread) .epub-stage {
+  width: min(100%, 42rem);
+  justify-self: center;
+}
+
+html.native-app.platform-ios .epub-reader.immersive .epub-topbar {
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right));
+}
+
+html.native-app.platform-ios .epub-reader.immersive .epub-icon-button {
+  width: 44px;
+  height: 44px;
+}
+
+html.native-app.platform-ios .epub-reader.immersive .epub-pageinfo {
+  font-size: 0.6875rem;
+  letter-spacing: 0.06em;
+}
+
+html.native-app.platform-ios .epub-reader.immersive .epub-pageinfo span + span { margin-inline-start: auto; }
+
+html.native-app.platform-ios .epub-reader.immersive .epub-audiobar {
+  grid-template-columns: 44px 48px 44px minmax(0, 1fr) auto;
+  gap: clamp(2px, 1.25vw, 8px);
+}
+
+html.native-app.platform-ios .epub-reader.immersive .epub-audiobar-play {
+  color: var(--on-oxblood);
+  background: var(--oxblood);
+}
+
+html.native-app.platform-ios .epub-reader.immersive.chrome-hidden .epub-bottombar {
+  opacity: 1;
+  background: transparent;
+}
+
+html.native-app.platform-ios .epub-reader.immersive.chrome-hidden .epub-bottombar > :not(.epub-pagebar) {
+  visibility: hidden;
+}
+
+/* Reserve the progress row while its line moves to the bottom edge. */
+html.native-app.platform-ios .epub-reader.immersive.chrome-hidden .epub-bottombar::before {
+  content: "";
+  grid-row: 1;
+  height: 2px;
+}
+
+html.native-app.platform-ios .epub-reader.immersive.chrome-hidden .epub-pagebar {
+  position: absolute;
+  inset: auto 16px max(8px, env(safe-area-inset-bottom));
+}
+
+html.native-app.platform-ios .epub-reader.immersive .epub-sheet-scrim { background: rgba(32, 20, 12, 0.48); }
+
+html.native-app.platform-ios .epub-reader.immersive .epub-sheet {
+  max-height: min(84dvh, 640px);
+  overscroll-behavior: contain;
+}
+
+html.native-app.platform-ios .epub-reader.immersive .epub-sheet-heading {
+  position: sticky;
+  top: -10px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 12px;
+  background: var(--reader-surface);
+  border-bottom: 1px solid var(--reader-line);
+}
+
+.epub-sheet-heading h2 {
+  margin: 0;
+  font: 500 1.5rem/1.15 "Fraunces", serif;
+}
+
+html.native-app.platform-ios .epub-reader.immersive .epub-sheet .epub-toc button {
+  min-height: 44px;
+  border: 1px solid transparent;
+}
+html.native-app.platform-ios .epub-reader.immersive .epub-sheet .epub-toc button.current { border-color: var(--reader-line); }
+html.native-app.platform-ios .epub-reader.immersive .epub-sheet .epub-toc li + li { border-top: 1px solid var(--reader-line); }
+
+html.native-app.platform-ios .epub-reader.immersive .epub-sheet :is(.epub-theme-options, .epub-font-controls) {
+  padding: 3px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--reader-ink) 5%, transparent);
+}
+html.native-app.platform-ios .epub-reader.immersive .epub-sheet :is(.epub-theme-options, .epub-font-controls) button {
+  min-width: 44px;
+  height: 44px;
+  padding-inline: 4px;
+  border: 0;
+  border-radius: 10px;
+  font-size: 0.8125rem;
+  letter-spacing: 0.03em;
+}
+html.native-app.platform-ios .epub-reader.immersive .epub-sheet .epub-font-controls span { font-size: 0.8125rem; }
+html.native-app.platform-ios .epub-reader.immersive .epub-sheet :is(.epub-tool-button, .epub-catch-up button) { min-height: 44px; }
+html.native-app.platform-ios .epub-reader.immersive .epub-sheet .epub-theme-options button.selected {
+  color: var(--reader-ink);
+  background: color-mix(in srgb, var(--reader-ink) 12%, var(--reader-surface));
+  box-shadow: inset 0 0 0 1px var(--reader-line);
+}
+
+html.native-app.platform-ios .epub-reader.immersive .epub-sheet .epub-starting-place {
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 12px;
+  border-top: 1px solid var(--reader-line);
+}
+html.native-app.platform-ios .epub-reader.immersive .epub-starting-place select {
+  flex: 1 1 175px;
+  max-width: 280px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 26px 0 10px;
+  appearance: none;
+  border: 1px solid var(--reader-line);
+  border-radius: 10px;
+  background-color: var(--reader-surface);
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'><path d='M1 1l5 5 5-5' stroke='%23ac8450' stroke-width='1.5' fill='none' stroke-linecap='round'/></svg>");
+  font-style: normal;
+  font-size: 1rem;
+}
+html.native-app.platform-ios .epub-reader.immersive .epub-catch-up:empty { display: none; }
+
+@media (min-width: 700px) and (min-height: 500px) {
+  html.native-app.platform-ios:not([data-fold-axis="vertical"], [data-fold-active]) .epub-reader.immersive .epub-sheet-layer {
+    align-items: center;
+    padding: env(safe-area-inset-top) 24px env(safe-area-inset-bottom);
+  }
+  html.native-app.platform-ios:not([data-fold-axis="vertical"], [data-fold-active]) .epub-reader.immersive .epub-sheet {
+    border: 1px solid var(--reader-line);
+    border-radius: 24px;
+    animation: rise 0.24s ease both;
+  }
+  html.native-app.platform-ios:not([data-fold-axis="vertical"], [data-fold-active]) .epub-reader.immersive .epub-sheet-grabber { display: none; }
+}
+
+@media (orientation: portrait) and (max-width: 699px) {
+  html.native-app.platform-ios .epub-reader.immersive:not(.book-spread) .epub-stage { max-width: 36rem; }
+}
+
+@media (orientation: landscape) and (max-height: 499px) {
+  html.native-app.platform-ios:not([data-fold-axis]) .epub-reader.immersive .epub-topbar {
+    padding-block: env(safe-area-inset-top) 0;
+  }
+  html.native-app.platform-ios:not([data-fold-axis]) .epub-reader.immersive:not(.book-spread) .epub-stage {
+    max-width: 36rem;
+  }
+  html.native-app.platform-ios:not([data-fold-axis]) .epub-reader.immersive .epub-bottombar { gap: 3px; }
+  html.native-app.platform-ios:not([data-fold-axis]) .epub-reader.immersive .epub-topbar-title span { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.native-app.platform-ios .epub-reader.immersive :is(.epub-sheet, .epub-sheet-scrim) { animation: none !important; }
 }
 
 /* --- The reading room (web) ---

@@ -268,7 +268,7 @@ function ExperimentSwitch({ label, checked, busy, onChange }: { label: string; c
 }
 
 /** The open experiment: what it is, its switch, what an owner weighs before turning it on, then its own settings. */
-function ExperimentPanel({ back, name, state, control, isOwner, summary, facts, error, children }: {
+function ExperimentPanel({ back, name, state, control, isOwner, summary, facts, error, children, settingsFirst = false }: {
   back: ReactNode;
   name: string;
   state: State;
@@ -278,25 +278,27 @@ function ExperimentPanel({ back, name, state, control, isOwner, summary, facts, 
   facts: Fact[];
   error?: string | null;
   children?: ReactNode;
+  settingsFirst?: boolean;
 }) {
+  const body = children ? <div className="admin-experiment-list experiment-body">{children}</div> : null;
   return (
     <section className="admin-card experiment-panel" aria-label={name} tabIndex={-1}>
       {back}
       <header className="experiment-head">
         <h2>{name}</h2>
         <div className="experiment-head-control">
-          <ExperimentState state={state} />
+          {!control || (state.label !== "On" && state.label !== "Off") ? <ExperimentState state={state} /> : null}
           {control}
         </div>
       </header>
       <p className="experiment-summary">{summary}</p>
       {isOwner ? null : <p className="admin-experiment-detail">Only an owner can change experiments.</p>}
       {error ? <p className="admin-experiment-detail" role="alert">{error}</p> : null}
+      {settingsFirst ? body : null}
       <dl className="experiment-facts">
         {facts.map(([label, detail]) => <div key={label}><dt>{label}</dt><dd>{detail}</dd></div>)}
       </dl>
-      {/* The settings inside were styled as children of the old experiment list. */}
-      <div className="admin-experiment-list experiment-body">{children}</div>
+      {settingsFirst ? null : body}
     </section>
   );
 }
@@ -347,6 +349,7 @@ function FollowAlong({ back, state, isOwner, follow, books, onOpenBook, cloudRec
       state={state}
       control={control}
       isOwner={isOwner}
+      settingsFirst
       summary="Highlights each sentence in the EPUB reader as it is read, plays from a sentence you tap, and turns the pages."
       facts={[
         ["Where it runs", cloudRecognition
@@ -375,14 +378,24 @@ function FollowAlong({ back, state, isOwner, follow, books, onOpenBook, cloudRec
       {/* The monitor polls the server, so it exists only while its tab shows. */}
       {tab === "sync" ? (
         <div role="tabpanel" id="follow-panel-sync" aria-labelledby="follow-tab-sync">
-          <SyncJobMonitor books={books} onOpenBook={onOpenBook} syncEnabled={addon?.enabled === true} />
+          <SyncJobMonitor
+            books={books}
+            onOpenBook={onOpenBook}
+            syncEnabled={addon?.enabled === true}
+            syncUnavailable={installed
+              ? "Turn on Follow along to start or schedule a sync."
+              : <span>Install Follow along from the <button type="button" className="admin-sync-addon-link" onClick={() => {
+                setChosen("addon");
+                document.getElementById("follow-tab-addon")?.focus();
+              }}>Add-on tab</button> to start or schedule a sync.</span>}
+          />
         </div>
       ) : null}
 
       {tab === "addon" ? (
         <div role="tabpanel" id="follow-panel-addon" aria-labelledby="follow-tab-addon" className="experiment-block">
-          <div className="experiment-block-head">
-            <h3>{version}</h3>
+          <div className={installed ? "experiment-block-head" : "experiment-block-head follow-install-heading"}>
+            <h3>{installed ? version : "Install Follow along"}</h3>
             {canUpdate && addon.latestVersion ? <span>Version {addon.latestVersion} is available</span> : null}
           </div>
           <p className="admin-experiment-detail">

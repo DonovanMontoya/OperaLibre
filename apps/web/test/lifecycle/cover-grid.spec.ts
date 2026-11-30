@@ -50,11 +50,11 @@ for (const change of ['another reader', 'another server', 'a removed book'] as c
     const originalPicture = await game.locator('.slide-peek img').getAttribute('src');
     await game.getByRole('button', { name: 'Hide the cover' }).click();
     await game.getByRole('button', { name: /can slide/ }).first().click();
-    await expect(game.locator('.game-stat')).toHaveText('1 move');
+    await expect(game.locator('.match-score strong')).toHaveText('1');
 
     await page.reload();
     game = await openCoverGrid(page);
-    await expect(game.locator('.game-stat')).toHaveText('1 move');
+    await expect(game.locator('.match-score strong')).toHaveText('1');
 
     if (change === 'another reader') state.userId = 'cover-reader';
     else if (change === 'a removed book') state.books = [];
@@ -66,7 +66,7 @@ for (const change of ['another reader', 'another server', 'a removed book'] as c
     state.color = '#228';
     await page.reload();
     game = await openCoverGrid(page);
-    await expect(game.locator('.game-stat')).toHaveText('0 moves');
+    await expect(game.locator('.match-score strong')).toHaveText('0');
     if (change !== 'another reader') {
       await game.getByRole('button', { name: 'Peek at the cover', exact: true }).click();
       await expect(game.locator('.slide-peek img')).not.toHaveAttribute('src', originalPicture ?? '');
@@ -85,7 +85,7 @@ test('Cover Grid discards unscoped legacy artwork', async ({ page }) => {
   });
   await page.goto(`${site.url}test/duo-shell.html`);
   const game = await openCoverGrid(page);
-  await expect(game.locator('.game-stat')).toHaveText('0 moves');
+  await expect(game.locator('.match-score strong')).toHaveText('0');
   expect(await page.evaluate(() => localStorage.getItem('operalibre.games.cover-grid'))).toBeNull();
 });
 
@@ -134,7 +134,7 @@ test('Cover Grid drops an in-flight cover when the account changes', async ({ pa
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   const game = page.getByRole('region', { name: 'Cover Grid game' });
   await expect(game.getByRole('button', { name: 'Peek at the cover', exact: true })).toBeEnabled();
-  await expect(game.locator('.game-stat')).toHaveText('0 moves');
+  await expect(game.locator('.match-score strong')).toHaveText('0');
 });
 
 test('Cover Grid hides a displayed cover when its book leaves the permitted library', async ({ page }) => {

@@ -62,7 +62,7 @@ export function MetadataEditorDialog({ books, editor }: {
       <form ref={dialogRef} className="modal-card metadata-editor-card" onSubmit={saveMetadata}
         role="dialog" aria-modal="true" aria-labelledby="metadata-editor-title" aria-busy={metadataSaving} tabIndex={-1}>
         <div className="modal-head">
-          <h2 id="metadata-editor-title"><Pencil size={18} /> Edit Book Info</h2>
+          <h2 id="metadata-editor-title"><Pencil size={18} /> Edit book info</h2>
           <button
             type="button"
             className="icon-button"

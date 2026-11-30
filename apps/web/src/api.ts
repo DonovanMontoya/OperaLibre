@@ -1,5 +1,5 @@
 import { Capacitor } from "@capacitor/core";
-import { ApiError } from "./apiError";
+import { ApiError, isMissingRoute } from "./apiError";
 import type { Clip } from "./clips";
 import { fetchWithTimeout } from "./fetchWithTimeout";
 import { giftBrokerTransportSecure } from "./giftBrokerOrigin";
@@ -1301,7 +1301,7 @@ export async function listClips(bookId: string): Promise<ClipList | null> {
     // older server, means this server has no clips.
     return Array.isArray(list?.clips) ? list : null;
   } catch (error) {
-    if (error instanceof ApiError && error.status === 404) return null;
+    if (isMissingRoute(error)) return null;
     throw error;
   }
 }

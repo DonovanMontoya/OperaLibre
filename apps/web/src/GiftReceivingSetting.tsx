@@ -10,7 +10,7 @@ export function GiftReceivingSetting() {
       enabled={enabled}
       onToggle={() => { deviceGiftReceiving.set(!enabled); setEnabled(!enabled); }}
     >
-      Experimental. Opens gift links from people who run their own OperaLibre server. Nothing downloads until you accept a gift. Remembered on this device.
+      Experimental. Opens gift links from people who run their own OperaLibre server. Nothing downloads until you accept a gift.
     </SettingsToggle>
   );
 }

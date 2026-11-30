@@ -110,18 +110,23 @@ export function CoverGrid({ books, libraryKey }: { books: Book[]; libraryKey: st
     const fresh = shuffled(candidates.filter((book) => !current.recent.includes(book.id)));
     const repeats = shuffled(candidates.filter((book) => current.recent.includes(book.id) && book.id !== current.puzzle?.bookId));
     const previousCover = candidates.filter((book) => book.id === current.puzzle?.bookId);
+    const detailSize = document.documentElement.classList.contains("platform-ios") ? nextSize : undefined;
     let next: CoverPicture | null = null;
     for (const book of [...fresh, ...repeats, ...previousCover].slice(0, COVER_ATTEMPTS)) {
       try {
-        next = await makeCoverPicture(book, controller.signal);
+        const candidate = await makeCoverPicture(book, controller.signal, detailSize);
+        if (controller.signal.aborted) return;
+        if (!candidate || !permittedPicture(candidate.picture, booksRef.current)) continue;
+        if (candidate.detailed) {
+          next = candidate.picture;
+          break;
+        }
+        if (!next || !permittedPicture(next, booksRef.current)) next = candidate.picture;
       } catch {
         if (controller.signal.aborted) return;
       }
-      if (controller.signal.aborted) return;
-      if (next && permittedPicture(next, booksRef.current)) break;
-      next = null;
     }
-    const puzzle = next ?? fallbackPicture();
+    const puzzle = next && permittedPicture(next, booksRef.current) ? next : fallbackPicture();
     setSave((previous) => ({
       ...previous,
       puzzle,
@@ -132,7 +137,7 @@ export function CoverGrid({ books, libraryKey }: { books: Book[]; libraryKey: st
     }));
     setLoading(false);
     setMessage(puzzle.bookId
-      ? "Which book is it? Slide the pieces back into place to find out."
+      ? "Slide the pieces into place to reveal the cover."
       : "No cover could be read, so here is a plate of our own.");
   }, [storageKey]);
 
@@ -213,7 +218,6 @@ export function CoverGrid({ books, libraryKey }: { books: Book[]; libraryKey: st
       <span className="game-mark"><ImageIcon size={22} /></span>
       <div><span className="section-label">Sliding puzzle</span><h2>Cover Grid</h2></div>
       <span className="game-controls">
-        <span className="game-stat">{save.moves} {save.moves === 1 ? "move" : "moves"}</span>
         <button
           className={`game-reset ${armed === "new" ? "armed" : ""}`}
           type="button"
@@ -223,36 +227,39 @@ export function CoverGrid({ books, libraryKey }: { books: Book[]; libraryKey: st
         ><ImagePlus size={16} /></button>
       </span>
     </div>
-    <div className="match-record"><span>Pictures solved</span><strong>{save.solved}</strong></div>
-    <div className="match-score cover-tools">
-      <div className="cover-tool-group" role="radiogroup" aria-label="Puzzle size">
-        {SLIDE_SIZES.map((option) => <button
-          type="button"
-          role="radio"
-          aria-checked={size === option}
-          aria-label={armed === option ? `Confirm ${option} by ${option}` : `${option} by ${option}`}
-          className={[size === option && "active", armed === option && "armed"].filter(Boolean).join(" ")}
-          onClick={() => chooseSize(option)}
-          disabled={loading}
-          key={option}
-        >{option}×{option}</button>)}
-      </div>
-      <div className="cover-tool-pair">
-        <button
-          className={`cover-action ${save.numbers ? "on" : ""}`}
-          type="button"
-          aria-pressed={save.numbers}
-          aria-label="Show piece numbers"
-          onClick={() => setSave((previous) => ({ ...previous, numbers: !previous.numbers }))}
-        ><Hash size={15} /></button>
-        <button
-          className={`cover-action ${peek ? "on" : ""}`}
-          type="button"
-          aria-pressed={peek}
-          aria-label="Peek at the cover"
-          onClick={() => setPeek((value) => !value)}
-          disabled={!puzzle || loading || solved}
-        ><Eye size={15} /></button>
+    <div className="game-tallies">
+      <div className="match-record"><span>Pictures solved</span><strong>{save.solved}</strong></div>
+      <div className="match-score"><span>Moves</span><strong>{save.moves}</strong></div>
+      <div className="cover-tools">
+        <div className="cover-tool-group" role="radiogroup" aria-label="Puzzle size">
+          {SLIDE_SIZES.map((option) => <button
+            type="button"
+            role="radio"
+            aria-checked={size === option}
+            aria-label={armed === option ? `Confirm ${option} by ${option}` : `${option} by ${option}`}
+            className={[size === option && "active", armed === option && "armed"].filter(Boolean).join(" ")}
+            onClick={() => chooseSize(option)}
+            disabled={loading}
+            key={option}
+          >{option}×{option}</button>)}
+        </div>
+        <div className="cover-tool-pair">
+          <button
+            className={`cover-action ${save.numbers ? "on" : ""}`}
+            type="button"
+            aria-pressed={save.numbers}
+            aria-label="Show piece numbers"
+            onClick={() => setSave((previous) => ({ ...previous, numbers: !previous.numbers }))}
+          ><Hash size={16} /></button>
+          <button
+            className={`cover-action ${peek ? "on" : ""}`}
+            type="button"
+            aria-pressed={peek}
+            aria-label="Peek at the cover"
+            onClick={() => setPeek((value) => !value)}
+            disabled={!puzzle || loading || solved}
+          ><Eye size={16} /></button>
+        </div>
       </div>
     </div>
     <div className="match-play-area">
@@ -267,8 +274,13 @@ export function CoverGrid({ books, libraryKey }: { books: Book[]; libraryKey: st
           onKeyDown={onBoardKeyDown}
         >
           {puzzle && tiles.map((piece, position) => {
-            // The gap's own piece only appears once the rest are home.
-            if (piece === gap && !solved) return null;
+            const positionStyle: CSSProperties & Record<"--row" | "--col", number> = {
+              "--row": Math.floor(position / size),
+              "--col": position % size
+            };
+            if (piece === gap && !solved) return (
+              <span key="gap" className="slide-tile slide-gap" style={positionStyle} aria-hidden="true" />
+            );
             const movable = !solved && slideTiles(tiles, size, position) !== null;
             const home = piece === position;
             return <button
@@ -277,8 +289,7 @@ export function CoverGrid({ books, libraryKey }: { books: Book[]; libraryKey: st
               key={`${size}:${piece}`}
               className={["slide-tile", home && "home", piece === gap && "final"].filter(Boolean).join(" ")}
               style={{
-                "--row": Math.floor(position / size),
-                "--col": position % size,
+                ...positionStyle,
                 "--home-row": Math.floor(piece / size),
                 "--home-col": piece % size
               } as CSSProperties}
