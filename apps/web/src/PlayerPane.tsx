@@ -75,6 +75,7 @@ import type { ServerCapabilities } from "./serverCapabilities";
 import { usePhoneWidthWindow } from "./useOrientation";
 import { useReadingQueue } from "./useReadingQueue";
 import { GiftShareAction, GiftShareDialog, useBookGiftSending } from "./GiftShareDialog";
+import { GIFT_ALIGNMENT_IMPORT_ENABLED } from "./giftMetadata";
 
 // Beyond this the segments are too thin to read or tap, and their fixed
 // borders/gaps overflow a phone screen; fall back to one continuous bar.
@@ -979,7 +980,7 @@ export function PlayerPane({
           ) : null}
           {native ? bookPageMasthead : <div className="book-page-masthead">{bookPageMasthead}</div>}
 
-          {giftOpen && giftSending && selectedBook.source !== "device" ? createPortal(<GiftShareDialog key={selectedBook.id} bookId={selectedBook.id} onClose={() => setGiftOpen(false)} />, document.body) : null}
+          {giftOpen && giftSending && selectedBook.source !== "device" ? createPortal(<GiftShareDialog key={selectedBook.id} bookId={selectedBook.id} alignmentReady={GIFT_ALIGNMENT_IMPORT_ENABLED} onClose={() => setGiftOpen(false)} />, document.body) : null}
           <div className="book-heading">
             <div className="book-cover-column">
               <CoverArt book={selectedBook} size="large" />

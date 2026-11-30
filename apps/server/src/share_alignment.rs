@@ -23,6 +23,9 @@ const MAX_METADATA_BYTES: u64 = 256 * 1024;
 const MAX_FRAGMENTS: usize = 100_000;
 const MAX_CHAPTERS: usize = 4096;
 const MAX_TIMELINE_SECONDS: f64 = (366 * 24 * 60 * 60) as f64;
+// Matches the recipient's 50 ms clock slack for word millisecond rounding,
+// audio codec frame padding at track ends, and chapter-slice boundaries.
+const TIMING_TOLERANCE_SECONDS: f64 = 0.05;
 pub(crate) const ALIGNMENT_ARCHIVE_NAME: &str = "alignment.sync.json";
 
 // Sharing a local sidecar is stricter than merely reading it: reject unknown
@@ -532,19 +535,22 @@ fn validate_map(
         }
         entry.0.push_str(&text);
     }
-    let mut previous = 0.0;
+    let mut previous_start = 0.0;
+    let mut previous_end = 0.0f64;
     let mut word_count = 0usize;
     for fragment in &map.fragments {
         ensure!(
             fragment.start_seconds.is_finite()
                 && fragment.end_seconds.is_finite()
-                && fragment.start_seconds >= previous
+                && fragment.start_seconds >= previous_start
+                && fragment.start_seconds + TIMING_TOLERANCE_SECONDS >= previous_end
                 && fragment.end_seconds > fragment.start_seconds
-                && fragment.end_seconds <= duration
+                && fragment.end_seconds <= duration + TIMING_TOLERANCE_SECONDS
                 && safe_map_href(&fragment.href),
             "Map timing does not match complete audio."
         );
-        previous = fragment.end_seconds;
+        previous_start = fragment.start_seconds;
+        previous_end = previous_end.max(fragment.end_seconds);
         let (text, cursor) = sections
             .get_mut(&fragment.href)
             .ok_or_else(|| anyhow!("Map href does not match the selected EPUB."))?;
@@ -562,7 +568,7 @@ fn validate_map(
         for ch in fragment.text.chars() {
             boundaries.push(boundaries.last().copied().unwrap() + ch.len_utf16() as u64);
         }
-        let mut previous_word = fragment.start_seconds;
+        let mut previous_word = (fragment.start_seconds - TIMING_TOLERANCE_SECONDS).max(0.0);
         let mut previous_offset = 0u64;
         word_count += fragment.words.len();
         ensure!(word_count <= 1_000_000, "Too many alignment words.");
@@ -572,9 +578,8 @@ fn validate_map(
                 word.0.is_finite()
                     && word.1.is_finite()
                     && word.0 >= previous_word
-                    && word.0 >= fragment.start_seconds
                     && word.1 > word.0
-                    && word.1 <= fragment.end_seconds
+                    && word.1 <= fragment.end_seconds + TIMING_TOLERANCE_SECONDS
                     && u64::from(word.2) >= previous_offset
                     && word.3 > 0
                     && end <= utf16_len
@@ -592,7 +597,7 @@ fn validate_map(
                 && gap.end_seconds.is_finite()
                 && gap.start_seconds >= 0.0
                 && gap.end_seconds > gap.start_seconds
-                && gap.end_seconds <= duration,
+                && gap.end_seconds <= duration + TIMING_TOLERANCE_SECONDS,
             "Recovery gap is outside the complete audio."
         );
     }

@@ -35,7 +35,7 @@ export function parseGiftSyncMap(value: unknown, durationSeconds: number): SyncM
     const fragment = object(value);
     if (!finite(fragment.startSeconds, durationSeconds + 0.05) || !finite(fragment.endSeconds, durationSeconds + 0.05) || fragment.endSeconds <= fragment.startSeconds || fragment.startSeconds < previous || !href(fragment.href) || typeof fragment.text !== "string" || !fragment.text.trim() || new TextEncoder().encode(fragment.text).length > 64 * 1024 || /\0/.test(fragment.text)) throw invalid();
     previous = fragment.startSeconds;
-    let wordTime = fragment.startSeconds, wordOffset = 0;
+    let wordTime = Math.max(0, (fragment.startSeconds as number) - 0.05), wordOffset = 0;
     let words: [number, number, number, number][] | undefined;
     if (fragment.words !== undefined) {
       if (!Array.isArray(fragment.words) || (wordCount += fragment.words.length) > 1000000) throw invalid();
