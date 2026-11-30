@@ -126,6 +126,7 @@ test("the gift action follows the server's experiment and API requests use the a
   assert.match(component, /not a guarantee of DRM detection/);
   const pane = await readFile(new URL("../src/PlayerPane.tsx", import.meta.url), "utf8");
   assert.match(pane, /enabled=\{giftSending && selectedBook\.source !== "device"\}/);
+  assert.match(pane, /<GiftShareDialog[^>]*alignmentReady=\{GIFT_ALIGNMENT_IMPORT_ENABLED\}/);
   const api = await readFile(new URL("../src/api.ts", import.meta.url), "utf8");
   assert.ok(api.includes("/api/books/${encodeURIComponent(bookId)}/gift-inventory"));
   assert.ok(api.includes('requestAt<unknown>(originalBase, originalToken, "/api/shares/selected"'));

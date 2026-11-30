@@ -5,7 +5,7 @@ import { createNativeGiftStaging, recoverNativeGiftStaging } from "./giftNativeS
 import { receiveRecoveredGift, type RecipientRecoveryProtocol } from "./giftRecipientRecovery";
 import { verifySignedPeerOffer, type SignedPeerOffer } from "./giftSignedPreview";
 import { createGiftPeerProof } from "./giftPeerProof";
-import { buildGiftDeviceBook } from "./giftDeviceImport";
+import { buildImportBase } from "./giftDeviceImport";
 
 export type VerifiedRecipientDetails = GiftDetails & { connectivity?: RTCConfiguration; transfer: { room: string; size: number; sha256: string; expiresAt: number } };
 type Capability = { payload: string; signature: string };
@@ -79,8 +79,8 @@ export function createExperimentalRecipientTransport(
     async preview(link, signal) { return verifiedPreview(link, signal); },
     async receive(link, details, outerSignal) {
       // Check the actual offline importer before consuming a one-time claim or
-      // downloading assets. In particular, native read-along is not wired yet.
-      try { buildGiftDeviceBook(details.giftId, details.assets, details.metadata); }
+      // downloading assets.
+      try { buildImportBase(details.giftId, details.assets, details.metadata); }
       catch { throw new GiftScreenError("unsupported"); }
       const transfer = (details as Partial<VerifiedRecipientDetails>).transfer;
       if (!transfer || !/^[A-Za-z0-9_-]{16,128}$/.test(transfer.room) || !Number.isSafeInteger(transfer.size) || transfer.size <= 0 || transfer.size > 25 * 1024 ** 3 || !/^[a-f0-9]{64}$/.test(transfer.sha256) || !Number.isSafeInteger(transfer.expiresAt)) throw new GiftScreenError("unavailable");

@@ -328,9 +328,13 @@ fn older_mapping_revision_remains_usable_and_ordered_repetition_is_not_guessed()
     map.version = 1;
     map.precision = None;
     assert!(validate_map(&map, &epub, 30.0).is_ok());
-    map.fragments[0].start_seconds = 1.0004; // Native words cannot precede the fragment.
+    // Sub-millisecond rounding between sentence and word clocks is tolerated.
+    map.fragments[0].start_seconds = 1.0004;
+    assert!(validate_map(&map, &epub, 30.0).is_ok());
+    // Larger gaps where a word precedes its sentence beyond clock slack fail.
+    map.fragments[0].start_seconds = 1.1;
     assert!(validate_map(&map, &epub, 30.0).is_err());
-    map.fragments[0].words[0].0 = 1.0004;
+    map.fragments[0].words[0].0 = 1.1;
     assert!(validate_map(&map, &epub, 30.0).is_ok());
     map.fragments.push(map.fragments[1].clone());
     map.fragments[2].start_seconds = 14.0;
@@ -376,24 +380,54 @@ fn recipient_boundaries_reject_overlaps_overruns_and_unknown_precision() {
     map.fragments[1].start_seconds = 1.5;
     assert!(validate_map(&map, &epub, 30.0).is_err());
     let mut map = Fixture::map();
-    map.fragments[1].start_seconds = map.fragments[0].end_seconds;
-    map.fragments[1].end_seconds = 30.0;
+    map.fragments[1].start_seconds = map.fragments[0].end_seconds - 0.02;
+    map.fragments[1].end_seconds = 30.04;
     assert!(validate_map(&map, &epub, 30.0).is_ok());
-    map.fragments[1].end_seconds = 30.0001;
+    map.fragments[1].end_seconds = 30.06;
     assert!(validate_map(&map, &epub, 30.0).is_err());
     let mut map = Fixture::map();
-    map.fragments[0].words[0].1 = map.fragments[0].end_seconds + 0.0001;
+    map.fragments[0].words[0].1 = map.fragments[0].end_seconds + 0.0004;
+    assert!(validate_map(&map, &epub, 30.0).is_ok());
+    map.fragments[0].words[0].1 = map.fragments[0].end_seconds + 0.06;
     assert!(validate_map(&map, &epub, 30.0).is_err());
     let mut map = Fixture::map();
     map.recovery_gaps.push(alignment::RecoveryGap {
         start_seconds: 29.0,
-        end_seconds: 30.0001,
+        end_seconds: 30.04,
     });
+    assert!(validate_map(&map, &epub, 30.0).is_ok());
+    map.recovery_gaps[0].end_seconds = 30.06;
     assert!(validate_map(&map, &epub, 30.0).is_err());
     let mut map = Fixture::map();
     map.precision = None;
     assert!(validate_map(&map, &epub, 30.0).is_err());
     map.version = 1;
+    assert!(validate_map(&map, &epub, 30.0).is_ok());
+}
+
+#[test]
+fn generated_timeline_with_fractional_chapter_offset_passes_validation() {
+    let epub = alignment::parse_epub(&alignment::build_test_epub()).unwrap();
+    let transcript = alignment::build_transcript(&epub.sections[..1]);
+    let entries = alignment::parse_timeline(
+        r#"[{"type":"sentence","text":"The meadow was quiet.","startTime":0.0,"endTime":1.0002,"startOffsetUtf16":0,"endOffsetUtf16":21,"timeline":[
+            {"type":"word","text":"The","startTime":0.0,"endTime":0.3},
+            {"type":"word","text":"quiet.","startTime":0.7,"endTime":1.0002}
+        ]}]"#,
+    )
+    .unwrap();
+    let fragments = alignment::fragments_from_timeline(&entries, &transcript, 10.0004);
+    assert!(fragments[0].words[0].0 < fragments[0].start_seconds);
+    assert!(fragments[0].words[1].1 > fragments[0].end_seconds);
+    let map = alignment::SyncMap {
+        version: alignment::SYNC_MAP_VERSION,
+        mapping_revision: alignment::MAPPING_REVISION,
+        generator: Some("echogarden".into()),
+        generated_at: None,
+        precision: Some(alignment::PRECISION_SENTENCE.into()),
+        fragments,
+        recovery_gaps: Vec::new(),
+    };
     assert!(validate_map(&map, &epub, 30.0).is_ok());
 }
 

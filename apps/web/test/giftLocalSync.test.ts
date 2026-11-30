@@ -77,6 +77,13 @@ test("only real compatible sentence formats, bounded times/hrefs and valid UTF-1
     (v: any) => { v.fragments[0].text = "🎁gift"; v.fragments[0].words = [[0, 1, 1, 1]]; },
   ]) { const value = structuredClone(map); change(value); assert.throws(() => parseGiftSyncMap(value, 30)); }
   assert.equal(parseGiftSyncMap({ version: 1, fragments: map.fragments }, 30).precision, "sentence", "legacy forced sentence maps stay usable");
+  const rounded = structuredClone(map);
+  rounded.fragments[0].startSeconds = 1.0004;
+  rounded.fragments[0].endSeconds = 5.0004;
+  rounded.fragments[0].words = [[1, 2.5, 0, 5], [2.5, 5.001, 6, 9]];
+  assert.equal(parseGiftSyncMap(rounded, 30).fragments[0].words?.[0][0], 1);
+  rounded.fragments[0].words = [[0.9, 2.5, 0, 5]];
+  assert.throws(() => parseGiftSyncMap(rounded, 30));
   assert.equal(readAlongMode({ readingFile: { extension: "epub" } as any, syncFile: null }, null, false), "unsynced");
 });
 
