@@ -1277,6 +1277,39 @@ test("a rejected library replay cannot authorize native recovery over another re
   assert.equal(f.checkpoint().bookPositionSeconds, 1200);
 });
 
+test("restore follows another device's later save when its own resend is refused after the replay healed the journal", async () => {
+  const f = fixture();
+  f.write(f.local);
+  const healed = { ...f.server, positionSeconds: 1200, bookPositionSeconds: 1200,
+    updatedAt: "1790769900000", accepted: false };
+  // The other device saves again between the replay's answer and restore's resend.
+  const later = { ...healed, positionSeconds: 1500, bookPositionSeconds: 1500, updatedAt: "1790769950000" };
+  const sync = loadHook("useProgressSync", f.dependencies)(f.options);
+  f.options.storeCanonicalServerProgress = sync.storeCanonicalServerProgress;
+  let releaseReplay!: () => void;
+  const pending = new Promise<void>(resolve => { releaseReplay = resolve; });
+  let replayStarted!: () => void;
+  const started = new Promise<void>(resolve => { replayStarted = resolve; });
+  f.dependencies["./api"].getProgress = async () => healed;
+  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+    f.writes.push({ progress, options });
+    if (f.writes.length > 1) return later;
+    replayStarted();
+    await pending;
+    return healed;
+  };
+  await loadHook("useLibrary", f.dependencies)(f.options).loadBooks();
+  await started;
+  const restoring = f.restore();
+  await new Promise(resolve => setImmediate(resolve));
+  releaseReplay();
+  await restoring;
+  assert.equal(f.writes.length, 2);
+  assert.equal(f.seeks.at(-1)!.positionSeconds, 1500);
+  assert.equal(f.checkpoint().bookPositionSeconds, 1500);
+  assert.equal(f.checkpoint().updatedAt, later.updatedAt);
+});
+
 test("cancelling recovery during a library replay preserves a subsequent local edit", async () => {
   const f = fixture();
   f.write(f.local);
