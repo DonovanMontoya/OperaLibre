@@ -291,6 +291,8 @@ export function ChapterSheet({
   const dialogRef = useModalFocus<HTMLElement>(closeNativePlayerSheet);
   // Open on the playing chapter, centred in the sheet. Only on open: following
   // playback afterwards would yank the list away from someone browsing it.
+  // The sheet keeps its scroll when Close takes the focus (data-modal-keep-scroll);
+  // WebKit would otherwise scroll back up to it and undo the centring.
   useLayoutEffect(() => {
     const sheet = dialogRef.current;
     const row = sheet?.querySelector<HTMLElement>(".chapter-sheet-options button.selected");
@@ -306,7 +308,7 @@ export function ChapterSheet({
         aria-label="Close chapters"
         onClick={() => setNativePlayerSheet(null)}
       />
-      <section ref={dialogRef} tabIndex={-1} className="sleep-sheet chapter-sheet" role="dialog" aria-modal="true" aria-labelledby="chapter-sheet-title">
+      <section ref={dialogRef} tabIndex={-1} className="sleep-sheet chapter-sheet" data-modal-keep-scroll role="dialog" aria-modal="true" aria-labelledby="chapter-sheet-title">
         <div className="sleep-sheet-grabber" aria-hidden="true" />
         <header>
           <div>
@@ -324,6 +326,7 @@ export function ChapterSheet({
               type="button"
               key={chapter.id}
               className={activeChapter?.id === chapter.id ? "selected" : ""}
+              aria-current={activeChapter?.id === chapter.id ? "true" : undefined}
               onClick={() => jumpToChapterFromSheet(chapter)}
             >
               <span className="chapter-sheet-label">

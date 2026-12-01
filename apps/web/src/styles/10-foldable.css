@@ -511,7 +511,11 @@ html.native-app.platform-ios .library-pane .book-list.is-grid .book-text > stron
 }
 
 @media (max-width: 700px) and (orientation: portrait) {
-  html.native-app.platform-ios:not(.side-rail) .native-shell.tab-shelf:not(.library-book-open) > .mini-player {
+  /* The mini player keeps one width from tab to tab, on a phone and on the
+     Duo held upright and flat. Propped half open, Games sets it beside the
+     score on the upper leaf instead. */
+  html.native-app.platform-ios:not(.side-rail) .native-shell.tab-shelf:not(.library-book-open) > .mini-player,
+  html.native-app.platform-ios:not(.side-rail, [data-fold-active]) .native-shell.tab-games > .mini-player {
     left: max(20px, env(safe-area-inset-left));
     right: max(20px, env(safe-area-inset-right));
   }

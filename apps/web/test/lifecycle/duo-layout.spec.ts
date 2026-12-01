@@ -1072,3 +1072,59 @@ test('portrait fold bounds the shelf, settings and administration to independent
   await page.getByRole('button', { name: 'Games', exact: true }).click();
   expect(await page.locator('.match-piece').first().evaluate(el => getComputedStyle(el).fontSize)).toBe('16px');
 });
+
+test('a long Now playing title is cut short instead of stretching the listening button', async ({ page }) => {
+  await page.setViewportSize({ width: 466, height: 678 });
+  await page.setContent(`<html class="native-app platform-ios"><head>
+    <link rel="stylesheet" href="${site.url}src/styles.css?direct">
+    </head><body><div id="column" style="width: 362px">
+      <div class="book-quick-start">
+        <button class="book-quick-play"><span>Play</span><span>Begin this reading</span></button>
+        <button class="book-quick-return book-quick-now-playing"><span>Now playing <em>A Title That Runs On Far Past The Width Of Any Cover Screen Column: Audio Collection</em></span></button>
+      </div>
+    </div></body></html>`);
+  const right = async (selector: string) => {
+    const box = (await page.locator(selector).boundingBox())!;
+    return box.x + box.width;
+  };
+  const edge = await right('#column');
+  expect(await right('.book-quick-play')).toBeLessThanOrEqual(edge + 0.5);
+  expect(await right('.book-quick-now-playing')).toBeLessThanOrEqual(edge + 0.5);
+});
+
+test('the upright Duo keeps the mini player one width on Shelf and Games', async ({ page }) => {
+  await page.setViewportSize({ width: 669, height: 951 });
+  await page.setContent(`<html class="native-app platform-ios"><head>
+    <link rel="stylesheet" href="${site.url}src/styles.css?direct">
+    </head><body><main class="native-shell tab-shelf has-mini-player">
+    <aside class="mini-player" aria-label="Mini player"><button class="mini-meta">Book title</button></aside>
+    </main></body></html>`);
+  const bounds = async () => {
+    const box = (await page.locator('.mini-player').boundingBox())!;
+    return { x: box.x, width: box.width };
+  };
+  const shelf = await bounds();
+  await page.locator('main').evaluate(main => main.classList.replace('tab-shelf', 'tab-games'));
+  expect(await bounds()).toEqual(shelf);
+});
+
+test('a cover-screen player sheet takes the whole width and stops below the clock', async ({ page }) => {
+  await page.setViewportSize({ width: 466, height: 678 });
+  await page.setContent(`<html class="native-app platform-ios side-rail" data-fold-posture="closed"
+    style="--rail-x: 382px; --rail-width: 84px; --rail-top: 170px; --rail-bottom: 392px"><head>
+    <link rel="stylesheet" href="${site.url}src/styles.css?direct">
+    </head><body><div class="sleep-sheet-layer">
+      <section class="sleep-sheet" role="dialog" style="animation: none"><div style="height: 900px"></div></section>
+    </div></body></html>`);
+  const sheet = (await page.locator('.sleep-sheet').boundingBox())!;
+  // The rail has faded out, so its column is the sheet's to use.
+  expect(sheet.x).toBe(0);
+  expect(sheet.x + sheet.width).toBe(466);
+  // It sits on the bottom edge like a phone's sheet, not as a card above it.
+  expect(sheet.y + sheet.height).toBe(678);
+  // The clock has not: the sheet's top edge, and its close button, stay under it.
+  expect(sheet.y).toBeGreaterThanOrEqual(170 - 8);
+  // With the rail on the leading edge no clock sits over the sheet's corner.
+  await page.locator('html').evaluate(root => root.style.setProperty('--rail-x', '0px'));
+  expect((await page.locator('.sleep-sheet').boundingBox())!.y).toBe(12);
+});

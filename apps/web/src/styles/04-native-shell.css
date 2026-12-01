@@ -1442,10 +1442,6 @@ html.native-app.platform-ios .slide-tile {
   html.native-app.platform-ios:not(.side-rail) .native-shell.tab-games .games-shell {
     padding-inline: max(20px, env(safe-area-inset-left)) max(20px, env(safe-area-inset-right));
   }
-  html.native-app.platform-ios:not(.side-rail) .native-shell.tab-games > .mini-player {
-    left: max(20px, env(safe-area-inset-left));
-    right: max(20px, env(safe-area-inset-right));
-  }
 }
 
 @media (orientation: landscape) and (min-width: 800px) and (min-height: 500px) {

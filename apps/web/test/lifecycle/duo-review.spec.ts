@@ -1295,3 +1295,35 @@ test('a narrow browser window keeps the Shelf beside the reading room', async ({
   await expect(page.locator('.web-shell')).not.toHaveClass(/shelf-expanded/);
   await expect(page.locator('.shelf-expand-button')).toHaveCount(0);
 });
+
+test('the chapters sheet opens on the current chapter, filled and centred', async ({ page }) => {
+  await page.setViewportSize({ width: 393, height: 852 });
+  const fixtureBooks = library(2);
+  const book = fixtureBooks[0];
+  book.tracks.forEach(track => { track.streamUrl = `/fixture-${track.index}.wav`; });
+  book.chapters = Array.from({ length: 24 }, (_, index) => ({ id: `chapter-${index}`, title: `Chapter ${index + 1}`,
+    trackId: book.tracks[index < 12 ? 0 : 1].id, trackIndex: index < 12 ? 0 : 1,
+    startSeconds: index * 10, endSeconds: (index + 1) * 10, source: 'embedded' }));
+  await openShell(page, true, false, true, fixtureBooks);
+  await serveFixtureAudio(page);
+  await page.route(`**/api/books/${book.id}/progress`, route => route.fulfill({ json: { bookId: book.id,
+    trackId: book.tracks[1].id, positionSeconds: 35, bookPositionSeconds: 155, durationSeconds: 240,
+    updatedAt: '2026-09-30T12:00:00Z' } }));
+  await page.reload();
+  await page.getByRole('button', { name: `Continue reading ${book.title}` }).click();
+  await expect.poll(() => page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.currentTime)).toBe(35);
+  await page.getByRole('button', { name: 'Chapters', exact: true }).click();
+  const sheet = page.getByRole('dialog');
+  const current = sheet.locator('button[aria-current="true"]');
+  await expect(current).toContainText('Chapter 16');
+  // Focus stays on Close: a held Enter must not land on a row and seek.
+  await expect(sheet.getByRole('button', { name: 'Close', exact: true })).toBeFocused();
+  await expect(current).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  // Sixteen rows down, it is out of sight until the sheet scrolls to it; the
+  // sheet stays there once it has settled.
+  await expect.poll(async () => {
+    const [box, row] = [(await sheet.boundingBox())!, (await current.boundingBox())!];
+    return Math.abs((row.y + row.height / 2) - (box.y + box.height / 2));
+  }).toBeLessThan(40);
+  await expect(page.locator('audio')).toHaveJSProperty('paused', true);
+});

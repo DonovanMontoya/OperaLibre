@@ -22,22 +22,39 @@ html.native-app.platform-ios.side-rail[data-fold-posture="closed"] .epub-reader.
 html.native-app.platform-ios.side-rail[data-fold-posture="closed"] .epub-reader.immersive .epub-sheet-layer {
   padding-right: var(--rail-trailing-space);
 }
-/* Player sheets on the cover screen take the page's column, as the reader's
-   do, so the clock and rail beside it stay clear; the sheet's own right
-   inset no longer has to pad for that column. Within it they float as a card
-   inset on every side, and may rise nearly to the top: the column has no
-   clock above it, and the sleep timer's presets then fit down to Off. */
+/* An open sheet fades the rail out, so on the cover screen a player sheet
+   takes the whole width instead of the page's column, flush with the glass
+   at the sides and bottom as on a phone. The clock stays, so a tall sheet
+   stops below it (--rail-top) when the rail's column is on the trailing
+   edge, and scrolls inside; otherwise the clock would cover its close
+   button. */
 html.native-app.platform-ios.side-rail[data-fold-posture="closed"] .sleep-sheet-layer {
-  padding: 0 calc(var(--rail-trailing-space) + 12px) max(12px, env(safe-area-inset-bottom)) 12px;
+  --cover-sheet-top: max(12px, min(calc(var(--rail-top) - 8px), calc(var(--rail-trailing-space) * 1000)));
 }
+html.native-app.platform-ios.side-rail[data-fold-posture="closed"] .sleep-sheet-layer :is(.sleep-sheet, .details-sheet) {
+  max-height: calc(100dvh - var(--cover-sheet-top));
+}
+/* The rail's column is not the sheet's to pad for once the rail is gone. */
 html.native-app.platform-ios.side-rail[data-fold-posture="closed"] .sleep-sheet {
-  max-height: calc(100dvh - 24px - max(12px, env(safe-area-inset-bottom)));
   padding-right: 22px;
-  padding-bottom: 20px;
-  border-radius: 30px;
 }
+/* The sleep timer takes the open leaf's shorter rows and loses its grabber,
+   so most of its presets show at once; the rest scroll under the list's
+   edge fades. */
 html.native-app.platform-ios.side-rail[data-fold-posture="closed"] .sleep-sheet:not(.chapter-sheet) .sleep-options > button {
-  min-height: 52px;
+  min-height: 46px;
+}
+html.native-app.platform-ios.side-rail[data-fold-posture="closed"] .sleep-sheet:not(.chapter-sheet):has(> .sleep-options):not(:has(.sleep-custom-editor)) {
+  & > .sleep-sheet-grabber { display: none; }
+  & > header { margin-top: 6px; }
+}
+/* Below the clock the Playback sheet has to fit without scrolling: no
+   grabber, the two hints left out, less air between its parts, and no Done,
+   which only repeats the close button. */
+html.native-app.platform-ios.side-rail[data-fold-posture="closed"] .sleep-sheet:has(.speed-sheet-volume) {
+  & :is(.sleep-sheet-grabber, .sleep-sheet-hint, .speed-sheet-done) { display: none; }
+  & > .speed-control { margin-top: 12px; }
+  & .speed-sheet-volume { margin-top: 12px; padding-top: 12px; }
 }
 html.native-app.platform-ios.side-rail[data-fold-posture="closed"] .details-sheet {
   padding-right: 20px;
@@ -4261,12 +4278,26 @@ html.native-app.platform-ios:not(.dark-mode) .library-pane .purchase-console {
   background: rgba(var(--lift-rgb), 0.6);
 }
 
-/* The chosen speed preset is an ink pill, like the appearance choice above
-   it in Settings. */
-html.native-app .speed-presets button.selected {
+/* A chosen speed or volume preset is an ink pill, like the appearance choice
+   in Settings. */
+html.native-app :is(.speed-presets, .sleep-sheet .book-volume-presets) button.selected {
   color: var(--on-ink);
   border-color: var(--ink);
   background: var(--ink);
+}
+
+/* A sheet's Done takes the listening button's fill, and its sliders the
+   player scrubber's thumb, so a sheet carries the theme's accent as the page
+   under it does. */
+html.native-app .speed-sheet-done {
+  color: var(--on-oxblood);
+  background: linear-gradient(145deg, var(--oxblood), var(--oxblood-deep));
+}
+html.native-app .sleep-sheet :is(.book-volume, .speed-control) input[type="range"]::-webkit-slider-thumb {
+  background: var(--oxblood);
+}
+html.native-app .sleep-sheet :is(.book-volume, .speed-control) input[type="range"]::-moz-range-thumb {
+  background: var(--oxblood);
 }
 
 /* An empty status (Finished 0) stays readable; its count says why it is off. */

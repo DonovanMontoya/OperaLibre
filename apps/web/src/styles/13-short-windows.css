@@ -1320,3 +1320,15 @@ html.native-app :is(
 }
 
 html.native-app .ledger-dashboard :is(.headline-unit, .dd-unit) { color: inherit; }
+
+/* The same holds in the player's sheets: the timer's state and marks, the
+   chosen preset and the current chapter read in the sheet's ink. */
+html.native-app :is(
+  .sleep-sheet-state,
+  .sleep-options button :is(svg, em),
+  .sleep-options button.selected span,
+  .sleep-custom-unit,
+  .chapter-sheet-options button.selected .chapter-sheet-label strong
+) {
+  color: var(--on-spine);
+}

@@ -4442,6 +4442,16 @@ html.native-app.platform-ios.native-keyboard-open:not(.side-rail, [data-fold-act
   color: var(--spine-gold);
 }
 
+/* The current chapter is a filled row, wider than the list's rules so the
+   fill clears the text; the rule above it is covered by the fill's edge. */
+.chapter-sheet-options button.selected {
+  margin: -1px -10px 0;
+  padding-inline: 13px;
+  border-bottom-color: transparent;
+  border-radius: 14px;
+  background: rgba(var(--on-spine-rgb), 0.1);
+}
+
 .chapter-sheet-meta .chapter-sheet-time {
   flex: 0 0 auto;
   color: rgba(var(--on-spine-rgb), 0.62);
