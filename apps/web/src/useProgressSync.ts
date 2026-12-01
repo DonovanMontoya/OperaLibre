@@ -8,6 +8,7 @@ import {
   rebasePendingProgress,
   syncedProgress,
   progressAfterSave,
+  progressTimestamp,
   readProgressCheckpoint,
   resolveProgressLocation,
   saveWasOverruled,
@@ -168,19 +169,19 @@ export function useProgressSync({
   }
 
   /**
-   * Whether a reply is for the refused checkpoint itself, which then stands in
-   * for the journal. A later refused checkpoint only moves onto the reply's
-   * revision, as the journal's copy would.
+   * The local copy a reply to `entry` is reconciled against. A pending refused
+   * checkpoint made after the entry is this hook's later edit. Otherwise the
+   * entry is the reply's own checkpoint, or a copy CarPlay recorded no earlier,
+   * and the journal on disk is older than both.
    */
-  function replyAnswersUnwrittenCheckpoint(entry: QueuedProgressSave, saved: Progress): boolean {
-    const unwritten = previousCheckpoint(entry.bookId)
-      && unwrittenCheckpointsRef.current.get(unwrittenCheckpointKey(entry.bookId));
-    if (!unwritten) return false;
-    if (progressAfterSave(unwritten.progress, entry.progress, saved) === saved) return true;
-    unwritten.progress = rebasePendingProgress(unwritten.progress, entry.progress, saved);
-    const queued = queuedProgressSaves.current.get(entry.bookId);
-    if (queued) queued.progress = rebasePendingProgress(queued.progress, entry.progress, saved);
-    return false;
+  function checkpointForReply(entry: QueuedProgressSave): Progress | null {
+    const previous = previousCheckpoint(entry.bookId);
+    if (previous?.syncStatus !== "pending"
+      || unwrittenCheckpointsRef.current.get(unwrittenCheckpointKey(entry.bookId))?.progress !== previous) {
+      return previous;
+    }
+    return progressTimestamp(previous.localUpdatedAt ?? previous.updatedAt)
+      > progressTimestamp(entry.progress.localUpdatedAt ?? entry.progress.updatedAt) ? previous : entry.progress;
   }
 
   // The hook outlives a sign-out or a change of server.
@@ -317,9 +318,7 @@ export function useProgressSync({
               entry.intentionalSeekGeneration
             )
           );
-          const stored = readCheckpoint(entry.bookId);
-          const answersUnwritten = replyAnswersUnwrittenCheckpoint(entry, saved);
-          const local = answersUnwritten ? entry.progress : stored;
+          const local = checkpointForReply(entry);
           const reconciled = progressAfterSave(local, entry.progress, saved);
           if (reconciled !== saved) {
             const rebased = rebasePendingProgress(reconciled, entry.progress, saved);
