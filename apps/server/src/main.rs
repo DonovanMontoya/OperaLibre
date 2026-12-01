@@ -105,6 +105,7 @@ mod opds;
 mod packet_audio;
 mod progress;
 mod provider_response;
+mod readalong_export;
 mod reading;
 mod reading_log;
 mod scan_input;

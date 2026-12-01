@@ -277,6 +277,7 @@ pub(crate) struct ReadingFile {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SyncFile {
+    pub(crate) readalong_export_url: String,
     pub(crate) outdated: bool,
     pub(crate) file_name: String,
     pub(crate) source: String,

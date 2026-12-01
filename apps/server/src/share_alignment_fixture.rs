@@ -105,6 +105,7 @@ pub(crate) fn install(
     book.companions.push(companion);
     book.reading_file = Some(reading.clone());
     book.sync_file = Some(SyncFile {
+        readalong_export_url: "/export".into(),
         outdated: false,
         file_name: "fixture.sync.json".into(),
         source: "sidecar".into(),

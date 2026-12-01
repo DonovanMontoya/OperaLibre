@@ -916,6 +916,7 @@ async fn selected_alignment_http_requires_matching_complete_audio_and_verifies_a
             unreadable: false,
         }];
         book.sync_file = Some(SyncFile {
+            readalong_export_url: "/export".into(),
             outdated: false,
             file_name: "served.sync.json".into(),
             source: "generated".into(),
@@ -1085,6 +1086,7 @@ async fn selected_share_rejects_unknown_duplicate_unsupported_and_client_metadat
             .find(|book| book.id == server.book_id)
             .unwrap();
         book.sync_file = Some(SyncFile {
+            readalong_export_url: "/export".into(),
             outdated: false,
             file_name: "alignment.sync.json".into(),
             source: "sidecar".into(),
