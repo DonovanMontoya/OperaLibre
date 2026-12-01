@@ -680,6 +680,9 @@ pub(crate) fn start(state: AppState) {
 }
 
 #[cfg(test)]
+mod property_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use chrono::Timelike;
