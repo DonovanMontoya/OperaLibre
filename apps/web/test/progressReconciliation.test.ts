@@ -2304,8 +2304,12 @@ test("a later CarPlay rewind is not undone by an older phone save the journal re
   c.down.server = false;
   await car.adoptCarPlaybackState();
   assert.equal(c.f.writes.at(-1)!.progress.bookPositionSeconds, 800);
-  assert.equal(c.indexedDB.get("book")!.bookPositionSeconds, 800, "the shelf would resend whatever IndexedDB holds");
   assert.deepEqual(c.acknowledged, [rewoundAt]);
+  // The next shelf refresh replays whatever IndexedDB holds.
+  c.f.options.storeCanonicalServerProgress = sync.storeCanonicalServerProgress;
+  await loadHook("useLibrary", c.f.dependencies)(c.f.options).loadBooks();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(c.f.writes.at(-1)!.progress.bookPositionSeconds, 800, "the server keeps the rewind");
 });
 
 test("a refused journal write does not hide the seek another tab journaled just before it", async () => {
