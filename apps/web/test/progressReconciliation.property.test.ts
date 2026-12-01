@@ -125,11 +125,13 @@ class World {
   storage = {
     getItem: (key: string) => this.values.get(key) ?? null,
     setItem: (key: string, value: string) => {
+      const checkpoint = key.startsWith("operalibre.progressCheckpoint");
       if (this.journalFails) {
-        this.unwritten = true;
+        if (checkpoint) this.unwritten = true;
         throw new Error("storage is full");
       }
       this.values.set(key, value);
+      if (checkpoint) this.unwritten = false;
     },
     removeItem: (key: string) => { this.values.delete(key); }
   };
@@ -261,9 +263,10 @@ class World {
    */
   checkRestored() {
     const journal = this.checkpoint();
-    // A journal that refused a write no longer says where restore put the player.
-    if (!journal || this.unwritten || this.journalBehind || !this.nothingUnsent() || this.refusedAfterRestore) return;
-    assert.ok(near(this.audio.currentTime, journal.bookPositionSeconds),
+    // A journal that refused a write no longer says where restore put the
+    // player. The server's answer still does.
+    if (!journal || !this.nothingUnsent() || this.refusedAfterRestore) return;
+    assert.ok(this.unwritten || this.journalBehind || near(this.audio.currentTime, journal.bookPositionSeconds),
       `restore left the player at ${this.audio.currentTime} s with ${journal.bookPositionSeconds} s saved`);
     assert.ok(!this.seen || near(this.audio.currentTime, this.seen.bookPositionSeconds),
       `restore left the player at ${this.audio.currentTime} s after the server answered with ${this.seen?.bookPositionSeconds} s`);
@@ -700,19 +703,19 @@ test("with no other device, the position the listener last chose survives every 
 });
 
 // Guards restore's reset check as a whole; no single fix was reintroduced for it.
-test("a near-zero checkpoint left over a saved position never reaches the player or the server", async () => {
+test("a near-zero checkpoint left over a saved position never moves the player or replaces the server's position", async () => {
   await fc.assert(fc.asyncProperty(history([...everydayOps, staleZero]), async (generated) => {
     // The server is reachable on the launch that finds the checkpoint, and its
-    // replies come in any order, so restore can read the checkpoint before or
-    // after the shelf's replay of it is answered.
+    // requests are answered in any order, so restore can read the checkpoint
+    // before or after the shelf's replay of it is answered.
     const ops = generated.ops.flatMap((step) => step.kind === "staleZero"
       ? [step, { ...onlineLaunch(false), delays: step.delays }] : [step]);
     assertSettled(await play({ ...generated, ops }));
   }), { seed: SEED, numRuns: 1500 });
 });
 
-// Named histories. The skipped one fails today and the generators above leave
-// it out; it is kept so it can be turned on when the behaviour is fixed.
+// Named histories. The skipped ones fail today and the generators above leave
+// them out; they are kept so they can be turned on when the behaviour is fixed.
 const quiet = { network: "ok" as const, saves: [], delays: [], meanwhile: null, cacheFails: false };
 
 function assertChosenSurvives(played: World, initialPosition: number) {
@@ -801,4 +804,18 @@ test("restore follows the newest refusal when the other device writes during the
     { kind: "restart", refreshFirst: false, heardInBackground: 0, ...quiet, delays: [0, 1],
       meanwhile: { request: 2, position: 1000 } }
   ] });
+});
+
+// A refusal the shelf receives once restore is over rewrites the journal and
+// leaves the player where it was. Listening from there is then dropped for the
+// refused copy on the next return to the foreground.
+test.skip("listening after a refusal the shelf received once restore was over is kept", async () => {
+  const played = await play({ initialPosition: 1000, native: false, clockSkewMs: 0, finalRefreshFirst: false, ops: [
+    { kind: "listen", seconds: [5], ...quiet, network: "down" },
+    { kind: "restart", refreshFirst: false, heardInBackground: 0, ...quiet, saves: ["down"], delays: [1, 0],
+      meanwhile: { request: 1, position: 1000 } },
+    { kind: "listen", seconds: [600], ...quiet, network: "down" },
+    { kind: "foreground", ...quiet }
+  ] });
+  assertChosenSurvives(played, 1000);
 });
