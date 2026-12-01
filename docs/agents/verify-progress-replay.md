@@ -16,7 +16,7 @@ small bounds. Tests check the orders someone thought of; this checks the rest.
 | Invariant | Plain rule | Harm when broken |
 | --- | --- | --- |
 | `NoOrphanedEdit` | A position this device recorded is never refused by the server or overwritten in the journal unless another device saved after the revision it was recorded on. | Listening is silently lost; the listener lands back where they were. |
-| `PlayerShowsNewest` | When restore settles with the journal at the server's newest revision, the player shows that position. If the resend is lost after the journal is healed, the player and journal use the newest revision restore saw. | The player sits on a stale position and the next listening is built on it. |
+| `PlayerShowsNewest` | When restore settles with the journal at the server's newest revision, the player shows that position. If the resend is lost or refused after the journal is healed, the player and journal use the newest revision restore saw. | The player sits on a stale position and the next listening is built on it. |
 | `NoOrphanAfterLostReply` | `NoOrphanedEdit` limited to 0af3ac8c's story: a restore whose save committed but whose reply was lost, followed by refused listening. Checked only on the pre-fix switch. | As for `NoOrphanedEdit`. |
 | `NoResetToStart` | Neither the server nor a pending journal copy falls to the start of the book, since the listener never seeks there in the model. | A 0:00 write replaces real progress. |
 
@@ -40,9 +40,10 @@ script in the `formal` job whenever a file in the coverage record or under
 | `reliable-network.cfg` | current code, no lost messages | passes |
 | `prefix-0af3ac8c.cfg` | `RecordingLineage = FALSE` | breaks `NoOrphanedEdit` (shortest path: reply still in flight) |
 | `prefix-0af3ac8c-lost-reply.cfg` | `RecordingLineage = FALSE` | breaks `NoOrphanAfterLostReply` (the reply is lost) |
-| `prefix-4c7bd6f6.cfg` | `AdoptHealedJournal = FALSE`, no lost messages | breaks `PlayerShowsNewest` |
+| `prefix-4c7bd6f6.cfg` | `AdoptHealedJournal = FALSE`, `FollowNewestRefusal = FALSE`, no lost messages | breaks `PlayerShowsNewest` |
 | `prefix-85fadfd4.cfg` | `AdoptHealedOnLostResend = FALSE` | breaks `PlayerShowsNewest` (the restore's resend is lost) |
 | `prefix-b151c503.cfg` | `PreferNewestOnLostResend = FALSE` | breaks `PlayerShowsNewest` (the healed journal is older than the restore fetch) |
+| `refused-after-heal.cfg` | `FollowNewestRefusal = FALSE`, no lost messages | breaks `PlayerShowsNewest` (the healed journal is older than the copy restore's refused resend brought back) |
 | `unrestored-save.cfg` | `GuardUnrestoredSave = FALSE` | breaks `NoResetToStart` |
 
 The runner fails when a config that must break a rule passes, when a passing

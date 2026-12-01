@@ -309,6 +309,13 @@ export function usePlaybackRestore({
                 || Math.abs(saved.bookPositionSeconds - freshestLocal.bookPositionSeconds) > 0.01;
               target = saved;
               targetIsCanonical = true;
+            } else if (saved.accepted === false && currentCheckpoint?.syncStatus === "synced") {
+              // The shelf's replay was refused and healed the journal, then
+              // another device saved again. Follow the newer of the two copies.
+              serverCorrectedLocal = true;
+              target = progressTimestamp(saved.updatedAt) > progressTimestamp(currentCheckpoint.updatedAt)
+                ? saved : currentCheckpoint;
+              targetIsCanonical = true;
             } else {
               storeCanonicalServerProgress(playbackBook, saved, freshestLocal);
             }

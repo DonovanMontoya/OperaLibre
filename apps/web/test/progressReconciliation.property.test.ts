@@ -598,10 +598,9 @@ const requests = { network, saves: fc.array(network, { maxLength: 2 }),
   delays: fc.array(fc.integer({ min: 0, max: 3 }), { maxLength: 4 }),
   meanwhile: fc.constant(null), cacheFails: fc.boolean(),
   journalFails: fc.constantFrom(false, false, false, true) };
-// The other device writes between this phone's launches and shelf refreshes,
-// and in the middle of its saves, but not in the middle of a launch. An
-// offline launch straight after a near-zero checkpoint is not generated
-// either: the skipped cases at the end of the file fail there.
+// The other device writes at any point, including in the middle of a launch
+// or a shelf refresh. An offline launch straight after a near-zero checkpoint
+// is not generated: the skipped case at the end of the file fails there.
 const whilePlaying = { ...requests,
   meanwhile: fc.option(fc.record({ request: fc.integer({ min: 0, max: 3 }), position }), { freq: 5 }) };
 const everydayOps: Array<fc.WeightedArbitrary<Op>> = [
@@ -611,10 +610,10 @@ const everydayOps: Array<fc.WeightedArbitrary<Op>> = [
   { weight: 2, arbitrary: fc.record({ kind: fc.constant("otherDevice" as const), position }) },
   { weight: 2, arbitrary: fc.record({ kind: fc.constant("foreground" as const), ...whilePlaying }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("hide" as const), clockUnset: fc.boolean(), ...whilePlaying }) },
-  { weight: 2, arbitrary: fc.record({ kind: fc.constant("refresh" as const), twice: fc.boolean(), ...requests }) },
-  { weight: 1, arbitrary: fc.record({ kind: fc.constant("reopen" as const), ...requests }) },
+  { weight: 2, arbitrary: fc.record({ kind: fc.constant("refresh" as const), twice: fc.boolean(), ...whilePlaying }) },
+  { weight: 1, arbitrary: fc.record({ kind: fc.constant("reopen" as const), ...whilePlaying }) },
   { weight: 3, arbitrary: fc.record({ kind: fc.constant("restart" as const), refreshFirst: fc.boolean(),
-    heardInBackground: fc.oneof(fc.constant(0), fc.integer({ min: 5, max: 900 })), ...requests }) }
+    heardInBackground: fc.oneof(fc.constant(0), fc.integer({ min: 5, max: 900 })), ...whilePlaying }) }
 ];
 const staleZero: fc.WeightedArbitrary<Op> = { weight: 2,
   arbitrary: fc.record({ kind: fc.constant("staleZero" as const), position: fc.integer({ min: 0, max: 59 }) }) };
@@ -682,8 +681,8 @@ test("a near-zero checkpoint left over a saved position never reaches the player
   }), { seed: SEED, numRuns: 1500 });
 });
 
-// The skipped cases below fail today. Each is a history the generators above
-// leave out, kept here so it can be turned on when the behaviour is fixed.
+// Named histories. The skipped one fails today and the generators above leave
+// it out; it is kept so it can be turned on when the behaviour is fixed.
 const quiet = { network: "ok" as const, saves: [], delays: [], meanwhile: null, cacheFails: false };
 
 function assertChosenSurvives(played: World, initialPosition: number) {
@@ -715,9 +714,9 @@ test("consecutive saves are kept while the journal cannot be written", async () 
 });
 
 // The shelf's replay is refused and heals the journal, the other device writes
-// again, and restore's own refusal, which carries the newer copy, is dropped:
-// the player stays on the refused position until the app is next foregrounded.
-test.skip("restore follows the newest refusal when the other device writes during the launch", async () => {
+// again, and restore's own refusal carries the newer copy: the player must
+// not stay on the refused position.
+test("restore follows the newest refusal when the other device writes during the launch", async () => {
   await play({ initialPosition: 1000, native: true, clockSkewMs: 0, finalRefreshFirst: false, ops: [
     { kind: "restart", refreshFirst: false, heardInBackground: 5, ...quiet, network: "replyLost",
       meanwhile: { request: 0, position: 1000 } },
