@@ -62,9 +62,52 @@ pub(crate) struct ProgressRecording {
     pub(crate) prior_branches: HashMap<String, u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) deliberate: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) fork_base: Option<Box<ForkBase>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ForkBase {
+    revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seek: Option<SeekReceipt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SeekReceipt {
+    branch_id: Box<str>,
+    sequence: u64,
+    edit_id: Option<Box<str>>,
 }
 
 impl ProgressRecording {
+    fn observed(&self, branch: &str, sequence: u64, edit: Option<&str>) -> bool {
+        self.sequence > sequence
+            && (self.branch_id.as_deref() == Some(branch)
+                || (edit.is_some() && self.parent_edit_id.as_deref() == edit)
+                || self
+                    .prior_branches
+                    .get(branch)
+                    .is_some_and(|through| *through >= sequence))
+    }
+
+    fn fork_base_at(&self, revision: &str, deliberate: bool) -> ForkBase {
+        ForkBase {
+            revision: revision.to_owned(),
+            seek: self
+                .branch_id
+                .as_ref()
+                .filter(|_| deliberate)
+                .map(|branch| SeekReceipt {
+                    branch_id: branch.clone(),
+                    sequence: self.sequence,
+                    edit_id: self.edit_id.clone(),
+                }),
+        }
+    }
+
     fn is_valid(&self) -> bool {
         let valid_id = |id: &str| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit());
         valid_id(&self.id)
@@ -76,6 +119,27 @@ impl ProgressRecording {
                 .iter()
                 .all(|(id, through)| valid_id(id) && *through < self.sequence)
             && (1..=9_007_199_254_740_991).contains(&self.sequence)
+    }
+}
+
+impl ForkBase {
+    fn observed_by(&self, incoming: &ProgressRecording, base: Option<&str>, current: &str) -> bool {
+        if self.seek.as_ref().is_some_and(|seek| {
+            incoming.observed(&seek.branch_id, seek.sequence, seek.edit_id.as_deref())
+        }) {
+            return true;
+        }
+        fn revision(value: &str) -> Option<u64> {
+            if value.is_empty() {
+                Some(0)
+            } else {
+                value.parse().ok()
+            }
+        }
+        matches!(
+            (revision(&self.revision), base.and_then(revision), revision(current)),
+            (Some(floor), Some(observed), Some(current)) if (floor..=current).contains(&observed)
+        )
     }
 }
 
@@ -243,38 +307,47 @@ pub(crate) fn decide_progress_checkpoint(
         .and_then(|value| value.recording.as_ref())
         .zip(checkpoint.recording.as_ref())
         .filter(|(stored, incoming)| stored.id == incoming.id);
-    // Independent windows can both advance the same journal sequence. Their
-    // edit IDs distinguish a fork from a retry. Only automatic forward
-    // listening can win a tie, so replay cannot undo a deliberate rewind.
-    let forward_fork = prior_recording.is_some_and(|(stored, incoming)| {
-        incoming.sequence == stored.sequence
-            && stored.edit_id.is_some()
-            && incoming.edit_id.is_some()
-            && incoming.edit_id != stored.edit_id
-            && stored.parent_edit_id.is_some()
-            && incoming.parent_edit_id == stored.parent_edit_id
-            && !stored.deliberate
-            && !checkpoint.update.intentional_seek
-            && !checkpoint.update.intentional_regression
-    });
     let newer =
         prior_recording.is_some_and(|(stored, incoming)| incoming.sequence > stored.sequence);
-    let continues_recording = forward_fork
-        || prior_recording.is_some_and(|(stored, incoming)| {
-            newer
-                && match stored.branch_id.as_deref() {
-                    None => true, // Checkpoints from clients before branch receipts.
-                    Some(branch) => {
-                        incoming.branch_id.as_deref() == Some(branch)
-                            || (stored.edit_id.is_some()
-                                && incoming.parent_edit_id == stored.edit_id)
-                            || incoming
-                                .prior_branches
-                                .get(branch)
-                                .is_some_and(|through| *through >= stored.sequence)
-                    }
-                }
+    // Legacy clients order their own recording by sequence alone.
+    let descendant = newer
+        && prior_recording.is_some_and(|(stored, incoming)| {
+            stored.branch_id.as_deref().is_none_or(|branch| {
+                incoming.observed(branch, stored.sequence, stored.edit_id.as_deref())
+            })
         });
+    let intentional =
+        checkpoint.update.intentional_seek || checkpoint.update.intentional_regression;
+    let forward_fork = !intentional
+        && !descendant
+        && prior_recording.is_some_and(|(stored, incoming)| {
+            if stored.deliberate
+                || stored.edit_id.is_none()
+                || incoming.edit_id.is_none()
+                || incoming.edit_id == stored.edit_id
+            {
+                return false;
+            }
+            let siblings = incoming.sequence == stored.sequence
+                && stored.parent_edit_id.is_some()
+                && incoming.parent_edit_id == stored.parent_edit_id;
+            // Different branches count local edits independently. A coalesced
+            // checkpoint can have a larger or smaller sequence at a later position.
+            let competing = stored.branch_id.is_some()
+                && incoming.branch_id.is_some()
+                && stored.branch_id != incoming.branch_id
+                && previous.is_some_and(|row| {
+                    stored.fork_base.as_ref().is_some_and(|boundary| {
+                        boundary.observed_by(
+                            incoming,
+                            checkpoint.base_updated_at.as_deref(),
+                            &row.updated_at,
+                        )
+                    })
+                });
+            siblings || competing
+        });
+    let continues_recording = descendant || forward_fork;
     if prior_recording.is_some() && !newer && !forward_fork {
         return ProgressDecision::Keep;
     }
@@ -308,8 +381,28 @@ pub(crate) fn decide_progress_checkpoint(
             saved.recording = checkpoint.recording.clone().map(|mut recording| {
                 // Branch history proves this request; the committed receipt only needs its own branch.
                 recording.prior_branches.clear();
-                recording.deliberate = recording.edit_id.is_some()
-                    && (update.intentional_seek || update.intentional_regression);
+                recording.deliberate = recording.edit_id.is_some() && intentional;
+                // Never trust a floor supplied by the client. Keep the last seek's revision
+                // even after a later automatic checkpoint replaces it.
+                recording.fork_base = recording.branch_id.as_ref().map(|_| {
+                    if intentional {
+                        return Box::new(recording.fork_base_at(&saved.updated_at, true));
+                    }
+                    if let Some((stored, _)) = prior_recording
+                        && let Some(boundary) = &stored.fork_base
+                    {
+                        return boundary.clone();
+                    }
+                    let revision = previous.map_or("", |row| row.updated_at.as_str());
+                    // Rows written before fork boundaries existed may still hold the seek itself.
+                    Box::new(match prior_recording {
+                        Some((stored, _)) => stored.fork_base_at(revision, stored.deliberate),
+                        None => ForkBase {
+                            revision: revision.to_owned(),
+                            seek: None,
+                        },
+                    })
+                });
                 recording
             });
             ProgressDecision::Store {

@@ -907,6 +907,73 @@ async fn two_windows_forking_one_checkpoint_keep_the_furthest_automatic_edit() {
         save_position(&server, &token, &book, &track, 10.0, descendant).await["accepted"],
         true
     );
+    // The rewind still protects later automatic listening. A stale branch
+    // cannot use a larger sequence, a further position or its own claimed floor.
+    let mut stale = edit(19, &"6".repeat(32), &"9".repeat(32), base, false);
+    stale["recording"]["forkBase"] = serde_json::json!({"revision": ""});
+    let reply = save_position(&server, &token, &book, &track, 11.0, stale).await;
+    assert_eq!(reply["accepted"], false);
+    assert_eq!(reply["bookPositionSeconds"], 10.0);
+}
+
+#[tokio::test]
+async fn coalesced_automatic_forks_keep_the_furthest_position_in_either_order() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    std::fs::write(
+        server.library_root.join("Book 00/01 Track.wav"),
+        silent_wav(12),
+    )
+    .unwrap();
+    rescan_library(&server.state).await.unwrap();
+    let (book, track) = server.first_book_and_track(&token).await;
+    let mut base = String::new();
+    for (case, (a_position, b_position, b_first)) in [
+        (4.0, 8.0, false),
+        (4.0, 8.0, true),
+        (8.0, 4.0, false),
+        (8.0, 4.0, true),
+    ]
+    .into_iter()
+    .cycle()
+    .take(8)
+    .enumerate()
+    {
+        let id = format!("{case:032x}");
+        let seed = serde_json::json!({"recording": {"id": id, "sequence": 1,
+            "editId": id, "branchId": id}, "baseUpdatedAt": base, "intentionalSeek": true});
+        let saved = save_position(&server, &token, &book, &track, 2.0, seed).await;
+        assert_eq!(saved["accepted"], true);
+        // In the second pass B restored the pending seek before its reply
+        // arrived. Its branch receipt proves adoption despite its old base.
+        let start = &saved["updatedAt"];
+        let b_base = if case < 4 {
+            start.as_str().unwrap()
+        } else {
+            &base
+        };
+        let a = serde_json::json!({"baseUpdatedAt": start, "recording": {"id": id, "sequence": 2,
+            "editId": "a".repeat(32), "parentEditId": id, "branchId": id}});
+        // B2 was queued locally. Only its descendant B3 is sent.
+        let b = serde_json::json!({"baseUpdatedAt": b_base, "recording": {"id": id, "sequence": 3,
+            "editId": "c".repeat(32), "parentEditId": "b".repeat(32), "branchId": "b".repeat(32),
+            "priorBranches": {(&id): 1}}});
+        let mut deliveries = [(a_position, a), (b_position, b)];
+        if b_first {
+            deliveries.reverse();
+        }
+        let mut furthest = 2.0_f64;
+        for (position, request) in deliveries {
+            let reply =
+                save_position(&server, &token, &book, &track, position, request.clone()).await;
+            assert_eq!(reply["accepted"], position > furthest, "case {case}");
+            furthest = furthest.max(position);
+            assert_eq!(reply["bookPositionSeconds"], furthest, "case {case}");
+            let retry = save_position(&server, &token, &book, &track, position, request).await;
+            assert_eq!(retry["updatedAt"], reply["updatedAt"]);
+            base = reply["updatedAt"].as_str().unwrap().to_owned();
+        }
+    }
 }
 
 #[tokio::test]

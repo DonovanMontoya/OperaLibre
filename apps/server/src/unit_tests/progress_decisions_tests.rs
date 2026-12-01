@@ -795,6 +795,7 @@ fn recording_continuations_keep_position_guards_and_order_intentional_seeks() {
         parent_edit_id: None,
         deliberate: false,
         branch_id: None,
+        fork_base: None,
         prior_branches: Default::default(),
     });
     previous.recording = Some(recording.clone());

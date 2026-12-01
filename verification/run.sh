@@ -18,6 +18,9 @@ java=${java:-java}
 # break X.
 checks=(
   "progress-replay/ForkedProgress.tla|forks.cfg|pass"
+  "progress-replay/ForkedProgress.tla|forks-lost-seek-reply.cfg|violate AutomaticForksConverge"
+  "progress-replay/ForkedProgress.tla|forks-forgotten-seek.cfg|violate PreservesDeliberate"
+  "progress-replay/ForkedProgress.tla|forks-coalesced-before-fix.cfg|violate AutomaticForksConverge"
   "progress-replay/ForkedProgress.tla|forks-legacy.cfg|violate ForwardForkConverges"
   "progress-replay/ForkedProgress.tla|forks-borrowed-journal.cfg|violate PreservesDeliberate"
   "progress-replay/ForkedProgress.tla|forks-unchecked-sequence.cfg|violate PreservesDeliberate"
