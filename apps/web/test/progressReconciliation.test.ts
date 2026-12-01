@@ -1916,10 +1916,10 @@ test("a cold Resume reconciles a newer listening position from another device", 
 });
 
 function carCheckpointFixture(session: { bookPositionSeconds: number; updatedAt: number;
-  intentionalRegression?: boolean; baseUpdatedAt?: string }, { unplayed = false } = {}) {
+  intentionalRegression?: boolean; baseUpdatedAt?: string }, { unplayed = false, journaled = !unplayed } = {}) {
   const f = fixture();
   // An unplayed book has no local copy and is listed without progress.
-  if (!unplayed) f.write(reliability.syncedProgress(f.server, "2026-09-30T11:55:00Z"));
+  if (journaled) f.write(reliability.syncedProgress(f.server, "2026-09-30T11:55:00Z"));
   // Native keeps a session until an acknowledgement at least as new arrives,
   // stamped with the revision its library snapshot carried.
   let native = [{ bookId: "book", trackId: "track", positionSeconds: session.bookPositionSeconds,
@@ -2534,4 +2534,56 @@ test("a lost restore resend preserves native listening after a receipt held only
   assert.equal(f.writes.length, 2);
   assert.equal(f.seeks[0].positionSeconds, 1300);
   assert.equal(f.seeks.at(-1)?.positionSeconds, 1300);
+});
+
+test("an accepted CarPlay rewind advances the next phone save after the journal recovers", async () => {
+  const c = carCheckpointFixture({ bookPositionSeconds: 800, updatedAt: Date.now() + 60_000,
+    intentionalRegression: true }, { journaled: false });
+  const { f } = c;
+  const server = revisionServer(f);
+  const save = f.dependencies["./api"].saveProgress;
+  f.dependencies["./api"].saveProgress = async (...args) => {
+    const receipt = await save(...args);
+    if (receipt.bookPositionSeconds === 800) c.down.localStorageWrites = false;
+    return receipt;
+  };
+  const { car, sync } = c.open();
+  c.down.localStorageWrites = true;
+  f.options.restoredProgressBookId.current = "book";
+  f.options.playbackTouchedRef.current = true;
+  f.options.audioRef.current.currentTime = 1100;
+  await sync.persistProgress();
+  assert.equal(server.get().bookPositionSeconds, 1100);
+  await car.adoptCarPlaybackState();
+  assert.equal(server.get().bookPositionSeconds, 800);
+  f.options.audioRef.current.currentTime = 810;
+  await sync.persistProgress();
+  assert.equal(server.get().bookPositionSeconds, 810);
+  assert.equal(f.checkpoint().syncStatus, "synced");
+});
+
+test("a seek journaled by another tab during receipt reconciliation survives", async () => {
+  const f = fixture();
+  const save = f.dependencies["./api"].saveProgress;
+  f.dependencies["./api"].saveProgress = async (...args) => {
+    const receipt = await save(...args);
+    const { getItem, setItem } = f.storage;
+    f.storage.getItem = key => {
+      const before = getItem(key);
+      if (before && key.startsWith("operalibre.progressCheckpoint")) {
+        f.storage.getItem = getItem;
+        const seek = reliability.pendingProgress({ ...f.server, positionSeconds: 800, bookPositionSeconds: 800 },
+          JSON.parse(before), undefined, true);
+        setItem(key, JSON.stringify(seek));
+      }
+      return before;
+    };
+    return receipt;
+  };
+  f.options.restoredProgressBookId.current = "book";
+  f.options.playbackTouchedRef.current = true;
+  f.options.audioRef.current.currentTime = 1100;
+  await loadHook("useProgressSync", f.dependencies)(f.options).persistProgress();
+  assert.equal(f.checkpoint().bookPositionSeconds, 800);
+  assert.equal(f.checkpoint().syncStatus, "pending");
 });
