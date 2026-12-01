@@ -106,6 +106,7 @@ struct AudiobookLoadRequest {
     var queue: [NativeAudioQueuedTrack]
     var keepsPendingIntentionalSeek = false
     var clipPreview = false
+    var carSeek = false
 }
 
 struct AudiobookNowPlayingRequest {
@@ -209,6 +210,9 @@ public final class AudiobookPlayer {
     private var interruptionIsActive = false
     private var interruptionSerial = 0
     private let sessionQueue = DispatchQueue(label: "com.operalibre.audio-session", qos: .userInitiated)
+    private enum CarSeek { case none, seeking, reached }
+    private var carSeek: CarSeek = .none
+    private(set) var checkpointIsPendingSeek = false
     private var pendingRemoteIntentionalSeek = false
     private var generation = 0
     private var remoteCommandTargets: [Any] = []
@@ -322,6 +326,7 @@ public final class AudiobookPlayer {
             let retainedPlayIntent =
                 self.shouldAutoplay && playIntentAge <= Self.playIntentGraceSeconds
             self.tearDownPlayer()
+            self.carSeek = request.carSeek ? .seeking : .none
             self.isClipPreview = request.clipPreview
             self.generation += 1
             let loadGeneration = self.generation
@@ -437,18 +442,19 @@ public final class AudiobookPlayer {
         }
     }
 
-    func seek(toPositionSeconds requested: Double, clipPreview: Bool = false) {
+    func seek(toPositionSeconds requested: Double, clipPreview: Bool = false, carSeek: Bool = false) {
         let position = max(0, requested)
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             if clipPreview && !self.isClipPreview { self.persistCheckpoint(force: true) }
             let returningFromPreview = self.isClipPreview && !clipPreview
             self.isClipPreview = clipPreview
-            self.performSeek(to: position, intentional: false, requiresExactPosition: returningFromPreview)
+            self.performSeek(to: position, intentional: false, requiresExactPosition: returningFromPreview, carSeek: carSeek)
         }
     }
 
-    private func performSeek(to position: Double, intentional: Bool, requiresExactPosition: Bool = false) {
+    private func performSeek(to position: Double, intentional: Bool, requiresExactPosition: Bool = false, carSeek requestedByCar: Bool = false) {
+        carSeek = intentional || requestedByCar ? .seeking : .none
         listeningSample = nil
         let leavingPreview = requiresExactPosition || (intentional && isClipPreview)
         pendingPosition = position
@@ -457,10 +463,10 @@ public final class AudiobookPlayer {
         if intentional {
             isClipPreview = false
             pendingRemoteIntentionalSeek = true
-            monitor?.audiobookPlayerDidSeekDeliberately(self)
         }
         seekCurrentItem(player, item: item, to: position) { [weak self] reached in
             guard let self else { return }
+            self.carSeek = reached && self.carSeek == .seeking ? .reached : .none
             guard reached || (self.positionEstablished && !leavingPreview) else {
                 if leavingPreview { self.isClipPreview = true }
                 self.failUnreachedResumeSeek()
@@ -752,9 +758,11 @@ public final class AudiobookPlayer {
                         guard let self, generation == self.generation,
                               player === self.player, player.currentItem === item else { return }
                         guard reached else {
+                            self.carSeek = .none
                             self.failUnreachedResumeSeek()
                             return
                         }
+                        if self.carSeek == .seeking { self.carSeek = .reached }
                         self.initialSeekComplete = true
                         self.positionEstablished = true
                         if UIApplication.shared.applicationState == .active {
@@ -828,6 +836,7 @@ public final class AudiobookPlayer {
                 if !self.initialSeekComplete, self.packetAudio != nil {
                     if self.retryWithoutPacketAudio() { return }
                 }
+                if self.carSeek == .seeking { self.carSeek = .none }
                 self.activateQueuedTrack(at: index)
                 self.initialSeekComplete = true
                 self.positionEstablished = true
@@ -1239,7 +1248,7 @@ public final class AudiobookPlayer {
             rate: Double(desiredRate), volume: Double(player.volume), gain: Double(boostGain),
             autoplay: shouldAutoplay, recoveryScopeKey: recoveryScopeKey,
             recoveryTrackId: recoveryTrackId, recoveryBookOffsetSeconds: recoveryBookOffset,
-            queue: queuedTracks, keepsPendingIntentionalSeek: true, clipPreview: isClipPreview)
+            queue: queuedTracks, keepsPendingIntentionalSeek: true, clipPreview: isClipPreview, carSeek: carSeek != .none)
         pendingPosition = position
         lastKnownPosition = position
         initialSeekComplete = false
@@ -1255,6 +1264,7 @@ public final class AudiobookPlayer {
         if let item = player.currentItem,
            let index = queuedItems.firstIndex(where: { $0 === item }),
            index != activeQueueIndex {
+            carSeek = .none
             activateQueuedTrack(at: index)
             initialSeekComplete = true
             positionEstablished = true
@@ -1276,7 +1286,7 @@ public final class AudiobookPlayer {
             recoveryBookOffsetSeconds: recoveryBookOffset,
             queue: remaining,
             keepsPendingIntentionalSeek: true,
-            clipPreview: isClipPreview
+            clipPreview: isClipPreview, carSeek: carSeek != .none
         ))
     }
 
@@ -1453,8 +1463,8 @@ public final class AudiobookPlayer {
             let scopeKey = recoveryScopeKey,
             let trackId = recoveryTrackId
         else { return nil }
-        let now = Date().timeIntervalSince1970 * 1000
-        if !force && now - lastCheckpointWrite < 2_000 { return nil }
+        let uptime = ProcessInfo.processInfo.systemUptime
+        if !force && uptime - lastCheckpointWrite < 2 { return nil }
         let position = positionSeconds ?? stablePlayerPosition()
         lastKnownPosition = position
         let item = queuedItems.indices.contains(activeQueueIndex) ? queuedItems[activeQueueIndex] : nil
@@ -1465,11 +1475,17 @@ public final class AudiobookPlayer {
             positionSeconds: position,
             bookPositionSeconds: recoveryBookOffset + position,
             durationSeconds: duration > 0 ? duration : nil,
-            updatedAt: now
+            updatedAt: Date().timeIntervalSince1970 * 1000
         )
         do {
             try checkpointStore.write(checkpoint)
-            lastCheckpointWrite = now
+            // Native recovery keeps the target even if the app stops during the seek.
+            checkpointIsPendingSeek = carSeek == .seeking
+            lastCheckpointWrite = uptime
+            if carSeek == .reached {
+                carSeek = .none
+                monitor?.audiobookPlayerDidSeekDeliberately(self)
+            }
             monitor?.audiobookPlayer(self, didPersist: checkpoint)
             return nil
         } catch {

@@ -107,13 +107,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
                 required: file.required
             )
         }
-        let existingDestinations = Set(descriptions.compactMap { info -> String? in
-            guard
-                let value = URL(string: info.destination),
-                let destination = try? validatedBackgroundMediaDestination(value)
-            else { return nil }
-            return FileManager.default.fileExists(atPath: destination.path) ? info.destination : nil
-        })
+        let existingDestinations = Set(descriptions.filter(retainedFileExists).map(\.destination))
         if allowlist.origin == "libro-device" {
             var budget = BackgroundBookByteBudget()
             let retained = retainedLibroBytes(descriptions)
@@ -368,6 +362,12 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         return try? JSONDecoder().decode(StoredBackgroundTask.self, from: data)
     }
 
+    private func retainedFileExists(_ info: StoredBackgroundTask) -> Bool {
+        guard let value = URL(string: info.destination),
+              let file = try? validatedBackgroundMediaDestination(value) else { return false }
+        return (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+    }
+
     private func retainedLibroBytes(_ files: [StoredBackgroundTask]) -> [String: Int64] {
         var retained: [String: Int64] = [:]
         for info in files {
@@ -475,6 +475,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
             }
             if job.completed >= job.total {
                 job.state = job.errors.isEmpty ? "completed" : "failed"
+                reconcileFiles(in: &job)
             }
             jobs[info.jobId] = job
             return job.state
@@ -496,7 +497,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     }
 
     private func reconcileFiles(in job: inout StoredBackgroundJob) {
-        guard let files = job.files, !files.isEmpty else { return }
+        let files = job.files ?? []
         if files.contains(where: { $0.allowedOrigin == "libro-device" }) {
             var budget = job.byteBudget ?? BackgroundBookByteBudget()
             guard job.byteBudgetExceeded != true,
@@ -506,19 +507,18 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
             }
             job.byteBudget = budget
         }
-        let existing = files.filter { info in
-            guard
-                let value = URL(string: info.destination),
-                let destination = try? validatedBackgroundMediaDestination(value)
-            else { return false }
-            return FileManager.default.fileExists(atPath: destination.path)
-        }
-        job.completed = max(job.completed, existing.count)
-        job.completedRequired = max(job.completedRequired, existing.filter(\.required).count)
-        if job.completed >= job.total, job.completedRequired >= job.requiredTotal {
+        let existing = files.filter(retainedFileExists)
+        let requiredOnDisk = existing.filter(\.required).count
+        if job.state == "completed" && requiredOnDisk < job.requiredTotal {
+            job.completed = existing.count
+            job.state = "failed"
+            job.errors = ["A required download file is missing. Tap Download to retry."]
+        } else if !files.isEmpty && existing.count == job.total && requiredOnDisk == job.requiredTotal {
+            job.completed = existing.count
             job.state = "completed"
             job.errors = []
         }
+        job.completedRequired = requiredOnDisk
     }
 
     private func recoverAndStartNextJob() {
@@ -583,13 +583,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
                 job.errors = []
                 var queuedTasks = tasksByJob[jobId] ?? []
                 if queuedTasks.isEmpty, let files = job.files {
-                    let existingFiles = files.filter { info in
-                        guard
-                            let value = URL(string: info.destination),
-                            let destination = try? validatedBackgroundMediaDestination(value)
-                        else { return false }
-                        return FileManager.default.fileExists(atPath: destination.path)
-                    }
+                    let existingFiles = files.filter(self.retainedFileExists)
                     job.completed = existingFiles.count
                     job.completedRequired = existingFiles.filter(\.required).count
                     job.handledTaskIds = []

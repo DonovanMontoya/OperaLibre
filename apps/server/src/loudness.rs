@@ -730,7 +730,7 @@ pub(crate) async fn run_pass(state: &AppState) {
         let started = std::time::Instant::now();
         let outcome = tokio::select! {
             outcome = analyze_book(&tools, &candidate.tracks) => outcome,
-            _ = shutdown.recv() => return,
+            _ = crate::wait_for_shutdown(&mut shutdown) => return,
         };
         let (measurements, sampled_seconds) = match outcome {
             Ok(result) => result,

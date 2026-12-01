@@ -29,7 +29,6 @@ final class CarPlayCoordinator: AudiobookPlayerMonitor {
     private var queueStopsBefore: (bookId: String, track: CarLibraryTrack)?
     private var deliberateRegression = false
     private var deliberateRegressionSince: Double?
-    private var deliberateRegressionGeneration = 0
     private static let sessionWriteIntervalSeconds = 15.0
 
     private var lastWidgetBook: ResumeWidgetBook?
@@ -112,6 +111,7 @@ final class CarPlayCoordinator: AudiobookPlayerMonitor {
         }
 
         recordSession(force: true)
+        if carOwnedBookId != book.id { clearDeliberateRegression() }
         carOwnedBookId = book.id
         queueStopsBefore = run.stopsBefore.map { (book.id, $0) }
         let isRegression = requested != nil || book.isFinished
@@ -127,7 +127,7 @@ final class CarPlayCoordinator: AudiobookPlayerMonitor {
             recoveryScopeKey: snapshot.recoveryScopeKey(forBookId: book.id),
             recoveryTrackId: first.trackId,
             recoveryBookOffsetSeconds: first.bookOffsetSeconds,
-            queue: queue
+            queue: queue, carSeek: isRegression
         ))
         engine.setNowPlaying(AudiobookNowPlayingRequest(
             title: first.title,
@@ -138,7 +138,6 @@ final class CarPlayCoordinator: AudiobookPlayerMonitor {
             chapterDurationSeconds: nil,
             chapters: first.chapters
         ))
-        if isRegression { flagDeliberateRegression() }
         notifyWeb("carPlaybackStarted", data: [
             "bookId": book.id,
             "trackId": first.trackId,
@@ -157,9 +156,7 @@ final class CarPlayCoordinator: AudiobookPlayerMonitor {
            position >= track.bookOffsetSeconds,
            position < track.bookOffsetSeconds + (track.durationSeconds ?? .greatestFiniteMagnitude)
         {
-            engine.seek(toPositionSeconds: position - track.bookOffsetSeconds)
-            flagDeliberateRegression()
-            DispatchQueue.main.async { [weak self] in self?.recordSession(force: true) }
+            engine.seek(toPositionSeconds: position - track.bookOffsetSeconds, carSeek: true)
             return true
         }
         return play(book: book, atBookPosition: position)
@@ -339,30 +336,23 @@ final class CarPlayCoordinator: AudiobookPlayerMonitor {
     private func flagDeliberateRegression() {
         deliberateRegression = true
         deliberateRegressionSince = nil
-        deliberateRegressionGeneration += 1
-        let generation = deliberateRegressionGeneration
-        DispatchQueue.main.async { [weak self] in
-            guard let self, generation == self.deliberateRegressionGeneration else { return }
-            self.deliberateRegressionSince = Date().timeIntervalSince1970 * 1000
-        }
     }
 
     private func clearDeliberateRegression() {
         deliberateRegression = false
         deliberateRegressionSince = nil
-        deliberateRegressionGeneration += 1
     }
 
     private func recordSession(force: Bool, finished: Bool = false) {
-        guard !engine.isClipPreview else { return }
+        guard !engine.isClipPreview, !engine.checkpointIsPendingSeek else { return }
         guard let bookId = carOwnedBookId else { return }
-        let now = Date().timeIntervalSince1970 * 1000
-        if !force && now - lastSessionWrite < Self.sessionWriteIntervalSeconds * 1000 { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if !force && now - lastSessionWrite < Self.sessionWriteIntervalSeconds { return }
         let snapshot = store.snapshot()
         let scopeKey = snapshot.recoveryScopeKey(forBookId: bookId)
         guard let checkpoint = engine.recoveryState(forScope: scopeKey) else { return }
         lastSessionWrite = now
-        store.recordSession(CarPlaybackSession(
+        let recordedAt = store.recordSession(CarPlaybackSession(
             bookId: bookId,
             trackId: checkpoint.trackId,
             positionSeconds: checkpoint.positionSeconds,
@@ -373,6 +363,9 @@ final class CarPlayCoordinator: AudiobookPlayerMonitor {
             intentionalRegression: deliberateRegression,
             baseUpdatedAt: snapshot.book(withId: bookId)?.serverRevision
         ))
+        if deliberateRegression && deliberateRegressionSince == nil {
+            deliberateRegressionSince = recordedAt
+        }
     }
 
     private func redrawCarLists() {
@@ -431,6 +424,8 @@ final class CarPlayCoordinator: AudiobookPlayerMonitor {
     }
 
     func audiobookPlayerDidSeekDeliberately(_ player: AudiobookPlayer) {
+        guard let bookId = carOwnedBookId,
+              player.status.scopeKey == store.snapshot().recoveryScopeKey(forBookId: bookId) else { return }
         flagDeliberateRegression()
         recordSession(force: true)
     }

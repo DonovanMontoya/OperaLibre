@@ -17,6 +17,10 @@ java=${java:-java}
 # spec|config|expectation. "pass" must hold every invariant; "violate X" must
 # break X.
 checks=(
+  "progress-replay/ForkedProgress.tla|forks.cfg|pass"
+  "progress-replay/ForkedProgress.tla|forks-legacy.cfg|violate ForwardForkConverges"
+  "progress-replay/ForkedProgress.tla|forks-borrowed-journal.cfg|violate PreservesDeliberate"
+  "progress-replay/ForkedProgress.tla|forks-unchecked-sequence.cfg|violate PreservesDeliberate"
   "progress-replay/ProgressReplay.tla|current.cfg|pass"
   "progress-replay/ProgressReplay.tla|reliable-network.cfg|pass"
   "progress-replay/ProgressReplay.tla|prefix-0af3ac8c.cfg|violate NoOrphanedEdit"

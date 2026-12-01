@@ -76,6 +76,52 @@ fn path_runtime_discovery_preserves_source_and_manual_precedence() {
 }
 
 #[tokio::test]
+async fn checkpoint_detects_replaced_audio_with_unchanged_metadata() {
+    let root = tempfile::tempdir().unwrap();
+    let epub = root.path().join("book.epub");
+    let audio = root.path().join("track.pcm");
+    let cli = root.path().join("cli");
+    for path in [&epub, &cli, &audio] {
+        std::fs::write(path, b"aaa").unwrap();
+    }
+    let runtime = SyncAddonRuntime {
+        cli_path: cli,
+        cli_args: vec![],
+        ffmpeg_path: None,
+        recognizer: None,
+    };
+    let recognition = RecognitionSettings::for_language(Some("en"));
+    let tracks = vec![SyncTrackInput {
+        path: audio.clone(),
+        title: "track".into(),
+        duration_seconds: Some(10.0),
+        chapters: vec![],
+    }];
+    let scopes = vec![SyncAlignmentScope {
+        track_index: 0,
+        section_range: 0..1,
+        audio_range: Some((0.0, 10.0)),
+        time_offset_seconds: 0.0,
+        label: "chapter".into(),
+    }];
+    let before = checkpoint_fingerprint(&epub, &tracks, &scopes, &runtime, &recognition)
+        .await
+        .unwrap();
+    let stamp = std::fs::metadata(&audio).unwrap().modified().unwrap();
+    std::fs::write(&audio, b"bbb").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&audio)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    let after = checkpoint_fingerprint(&epub, &tracks, &scopes, &runtime, &recognition)
+        .await
+        .unwrap();
+    assert_ne!(before, after);
+}
+
+#[tokio::test]
 async fn checkpoint_rejects_changed_runtime_components_at_the_same_paths() {
     let root = tempfile::tempdir().unwrap();
     let epub = root.path().join("book.epub");

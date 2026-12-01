@@ -1648,7 +1648,7 @@ async fn libation_shutdown_preserves_a_download_queued_behind_the_startup_catalo
     })
     .await
     .expect("worker and durable-intent observer must subscribe before shutdown");
-    state.shutdown.send(()).unwrap();
+    state.shutdown.send_replace(true);
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         while state.shutdown.receiver_count() != 0 {
             tokio::task::yield_now().await;
@@ -1699,7 +1699,7 @@ async fn libation_shutdown_preserves_intent_when_the_observer_starts_after_the_s
         state.jobs.read().await.is_empty(),
         "the worker and observer have not been spawned yet"
     );
-    state.shutdown.send(()).unwrap();
+    state.shutdown.send_replace(true);
     drop(registration_guard);
     let created = starting.await.unwrap().unwrap().0;
     let job = wait_for_finished_job(&state, &created.job_id).await;
@@ -1775,7 +1775,7 @@ async fn libation_shutdown_during_a_scan_does_not_start_automatic_imports() {
     })
     .await
     .expect("the account scan must start before shutdown");
-    state.shutdown.send(()).unwrap();
+    state.shutdown.send_replace(true);
     drop(refresh_guard);
     assert_eq!(
         wait_for_finished_job(&state, &job_id).await.status,
@@ -1806,7 +1806,7 @@ async fn libation_refresh_scheduler_honors_shutdown_before_its_task_starts() {
     let (state, _) = fake_libation_state(root.path());
     let _main_shutdown = state.shutdown.subscribe();
     super::schedule_automatic_libation_refresh(state.clone());
-    state.shutdown.send(()).unwrap();
+    state.shutdown.send_replace(true);
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         while state.shutdown.receiver_count() > 1 {
             tokio::task::yield_now().await;
@@ -1834,12 +1834,16 @@ async fn libation_catalogue_wait_honors_shutdown_while_readiness_is_blocked() {
             .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
             .is_pending()
     );
-    state.shutdown.send(()).unwrap();
+    state.shutdown.send_replace(true);
     library.catalogue_ready = true;
     drop(library);
     assert!(
         !waiting.await,
         "readiness must not override buffered shutdown"
+    );
+    assert!(
+        !super::libation_recovery::wait_for_library(&state, state.shutdown.subscribe()).await,
+        "workers admitted after shutdown must observe it too"
     );
 }
 

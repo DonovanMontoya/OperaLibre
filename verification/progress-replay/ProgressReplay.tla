@@ -211,13 +211,14 @@ Decide(cp) ==
                 \/ (cp.base # srv.at /\ ~continues)       \* another revision
                 \* progress_write_is_unintentional_regression / _suspect_reset;
                 \* the model has no deliberate seeks.
-                \/ cp.pos < srv.pos
-        stored == [at |-> clock + 1, pos |-> cp.pos,
+                \/ cp.pos + 2 < srv.pos
+        canonical == IF cp.pos < srv.pos THEN srv.pos ELSE cp.pos
+        stored == [at |-> clock + 1, pos |-> canonical,
                    rid |-> IF RecordingLineage THEN cp.rid ELSE 0,
                    seq |-> IF RecordingLineage THEN cp.seq ELSE 0, eid |-> cp.eid]
         row == IF keep THEN srv ELSE stored
         accepted == ~keep \/ (RecordingLineage /\ cp.rid # 0 /\ cp.rid = row.rid
-                              /\ cp.seq = row.seq /\ row.pos = cp.pos)
+                              /\ cp.seq = row.seq /\ cp.pos <= row.pos /\ row.pos <= cp.pos + 2)
     IN [keep |-> keep, row |-> row, accepted |-> accepted]
 
 ServerHandles(s) ==

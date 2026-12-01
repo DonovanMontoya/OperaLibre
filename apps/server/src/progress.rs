@@ -44,19 +44,37 @@ pub(crate) struct Progress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) finished_override: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) recording: Option<ProgressRecording>,
+    pub(crate) recording: Option<Box<ProgressRecording>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct ProgressRecording {
     pub(crate) id: String,
     pub(crate) sequence: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) edit_id: Option<Box<str>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) parent_edit_id: Option<Box<str>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) branch_id: Option<Box<str>>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub(crate) prior_branches: HashMap<String, u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) deliberate: bool,
 }
 
 impl ProgressRecording {
     fn is_valid(&self) -> bool {
-        self.id.len() == 32
-            && self.id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        let valid_id = |id: &str| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit());
+        valid_id(&self.id)
+            && self.edit_id.as_deref().is_none_or(valid_id)
+            && self.parent_edit_id.as_deref().is_none_or(valid_id)
+            && self.branch_id.as_deref().is_none_or(valid_id)
+            && self
+                .prior_branches
+                .iter()
+                .all(|(id, through)| valid_id(id) && *through < self.sequence)
             && (1..=9_007_199_254_740_991).contains(&self.sequence)
     }
 }
@@ -137,7 +155,7 @@ pub(crate) struct ProgressCheckpoint {
     pub(crate) sent_at_ms: Option<u64>,
     pub(crate) base_updated_at: Option<String>,
     #[serde(default)]
-    pub(crate) recording: Option<ProgressRecording>,
+    pub(crate) recording: Option<Box<ProgressRecording>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -221,19 +239,52 @@ pub(crate) fn decide_progress_checkpoint(
     checkpoint: &ProgressCheckpoint,
     now_millis: u64,
 ) -> ProgressDecision {
-    let recording_order = previous
+    let prior_recording = previous
         .and_then(|value| value.recording.as_ref())
         .zip(checkpoint.recording.as_ref())
-        .filter(|(stored, incoming)| stored.id == incoming.id)
-        .map(|(stored, incoming)| incoming.sequence.cmp(&stored.sequence));
-    let continues_recording = recording_order == Some(std::cmp::Ordering::Greater);
-    if recording_order.is_some() && !continues_recording {
+        .filter(|(stored, incoming)| stored.id == incoming.id);
+    // Independent windows can both advance the same journal sequence. Their
+    // edit IDs distinguish a fork from a retry. Only automatic forward
+    // listening can win a tie, so replay cannot undo a deliberate rewind.
+    let forward_fork = prior_recording.is_some_and(|(stored, incoming)| {
+        incoming.sequence == stored.sequence
+            && stored.edit_id.is_some()
+            && incoming.edit_id.is_some()
+            && incoming.edit_id != stored.edit_id
+            && stored.parent_edit_id.is_some()
+            && incoming.parent_edit_id == stored.parent_edit_id
+            && !stored.deliberate
+            && !checkpoint.update.intentional_seek
+            && !checkpoint.update.intentional_regression
+    });
+    let newer =
+        prior_recording.is_some_and(|(stored, incoming)| incoming.sequence > stored.sequence);
+    let continues_recording = forward_fork
+        || prior_recording.is_some_and(|(stored, incoming)| {
+            newer
+                && match stored.branch_id.as_deref() {
+                    None => true, // Checkpoints from clients before branch receipts.
+                    Some(branch) => {
+                        incoming.branch_id.as_deref() == Some(branch)
+                            || (stored.edit_id.is_some()
+                                && incoming.parent_edit_id == stored.edit_id)
+                            || incoming
+                                .prior_branches
+                                .get(branch)
+                                .is_some_and(|through| *through >= stored.sequence)
+                    }
+                }
+        });
+    if prior_recording.is_some() && !newer && !forward_fork {
         return ProgressDecision::Keep;
     }
     if let (Some(previous), Some(base)) = (previous, &checkpoint.base_updated_at)
         && base != &previous.updated_at
         && !continues_recording
     {
+        return ProgressDecision::Keep;
+    }
+    if newer && !continues_recording && checkpoint.base_updated_at.is_none() {
         return ProgressDecision::Keep;
     }
     let mut update = checkpoint.update.clone();
@@ -247,7 +298,20 @@ pub(crate) fn decide_progress_checkpoint(
             mut saved,
             backup_previous,
         } => {
-            saved.recording = checkpoint.recording.clone();
+            if forward_fork
+                && previous.is_some_and(|row| {
+                    saved.book_position_seconds <= enrich_progress(book, row).book_position_seconds
+                })
+            {
+                return ProgressDecision::Keep;
+            }
+            saved.recording = checkpoint.recording.clone().map(|mut recording| {
+                // Branch history proves this request; the committed receipt only needs its own branch.
+                recording.prior_branches.clear();
+                recording.deliberate = recording.edit_id.is_some()
+                    && (update.intentional_seek || update.intentional_regression);
+                recording
+            });
             ProgressDecision::Store {
                 saved,
                 backup_previous,
@@ -284,7 +348,7 @@ pub(crate) fn decide_progress_write(
         incoming_track_position,
         update.book_position_seconds,
     );
-    let saved = Progress {
+    let mut saved = Progress {
         recording: None,
         book_id: book.id.clone(),
         track_id: track.id.clone(),
@@ -301,19 +365,32 @@ pub(crate) fn decide_progress_write(
 
     let mut backup_previous = false;
     if let Some(previous) = previous {
-        if progress_write_is_unintentional_regression(
-            previous.book_position_seconds,
-            saved.book_position_seconds,
-            update.intentional_seek || update.intentional_regression,
-        ) {
-            return ProgressDecision::Keep;
-        }
         if progress_write_is_suspect_reset(
             previous.book_position_seconds,
             saved.book_position_seconds,
             update.intentional_regression,
         ) {
             return ProgressDecision::Keep;
+        }
+        // A noisy clock may be acknowledged, but must never become the baseline
+        // for another automatic rewind.
+        if !update.intentional_seek
+            && !update.intentional_regression
+            && (incoming_book_position < previous.book_position_seconds
+                || (track.id == previous.track_id
+                    && incoming_track_position < previous.position_seconds))
+        {
+            if track.id != previous.track_id
+                || !within_backward_clock_drift(
+                    previous,
+                    incoming_track_position,
+                    incoming_book_position,
+                )
+            {
+                return ProgressDecision::Keep;
+            }
+            saved.position_seconds = previous.position_seconds;
+            saved.book_position_seconds = previous.book_position_seconds;
         }
         backup_previous = previous.book_position_seconds - saved.book_position_seconds
             > PROGRESS_BACKUP_REGRESSION_SECONDS;
@@ -410,21 +487,33 @@ pub(crate) async fn update_progress(
     )
     .await;
 
+    let attempted_position =
+        clamped_track_position(update.position_seconds, track.duration_seconds);
+    let attempted_book_position = validated_book_position_seconds(
+        &book,
+        &track,
+        attempted_position,
+        update.book_position_seconds,
+    );
+    let same_position = saved.position_seconds == attempted_position
+        && saved.book_position_seconds == attempted_book_position;
+    let normalized_drift = !update.intentional_seek
+        && !update.intentional_regression
+        && within_backward_clock_drift(&saved, attempted_position, attempted_book_position);
     let accepted = previous
         .as_ref()
         .is_none_or(|previous| previous.updated_at != saved.updated_at)
-        || (checkpoint.recording.is_some()
-            && checkpoint.recording == saved.recording
+        || (checkpoint
+            .recording
+            .as_ref()
+            .zip(saved.recording.as_ref())
+            .is_some_and(|(incoming, stored)| {
+                incoming.id == stored.id
+                    && incoming.sequence == stored.sequence
+                    && incoming.edit_id == stored.edit_id
+            })
             && saved.track_id == track.id
-            && saved.position_seconds
-                == clamped_track_position(update.position_seconds, track.duration_seconds)
-            && saved.book_position_seconds
-                == validated_book_position_seconds(
-                    &book,
-                    &track,
-                    saved.position_seconds,
-                    update.book_position_seconds,
-                ));
+            && (same_position || normalized_drift));
     Ok(Json(ProgressCheckpointResponse {
         progress: saved,
         accepted,
@@ -1119,6 +1208,13 @@ pub(crate) fn progress_timestamp_seconds(value: &str) -> f64 {
 }
 
 pub(crate) fn progress_timestamp_millis(value: &str) -> u64 {
+    if let Ok(integer) = value.parse::<u64>() {
+        return if integer < 1_000_000_000_000 {
+            integer * 1000
+        } else {
+            integer
+        };
+    }
     let numeric = value.parse::<f64>().unwrap_or(0.0).max(0.0);
     if numeric >= 1_000_000_000_000.0 {
         numeric.floor() as u64
@@ -1146,9 +1242,15 @@ pub(crate) fn fresh_progress(
 }
 
 pub(crate) fn next_progress_timestamp(previous: Option<&Progress>, now_millis: u64) -> String {
-    let previous_millis = previous
-        .map(|progress| progress_timestamp_millis(&progress.updated_at))
-        .unwrap_or(0);
+    let previous_millis = previous.map_or(0, |row| {
+        let millis = progress_timestamp_millis(&row.updated_at);
+        // Legacy decimal or exponent notation can round down by more than one
+        // millisecond above binary64's exact integer range.
+        if millis >= (1 << 53) && row.updated_at.parse::<u64>().is_err() {
+            return (millis as f64).next_up() as u64;
+        }
+        millis
+    });
     now_millis
         .max(previous_millis.saturating_add(1))
         .to_string()
@@ -1167,6 +1269,17 @@ pub(crate) fn progress_write_is_suspect_reset(
     !intentional
         && incoming_book_position < PROGRESS_NEAR_ZERO_SECONDS
         && previous_book_position - incoming_book_position > PROGRESS_BACKUP_REGRESSION_SECONDS
+}
+
+// A missing duration on a preceding track makes the reported book clock
+// independent of the track clock. Check both before acknowledging drift.
+fn within_backward_clock_drift(saved: &Progress, track_position: f64, book_position: f64) -> bool {
+    let within_drift = |previous, incoming| {
+        incoming <= previous
+            && !progress_write_is_unintentional_regression(previous, incoming, false)
+    };
+    within_drift(saved.position_seconds, track_position)
+        && within_drift(saved.book_position_seconds, book_position)
 }
 
 pub(crate) fn progress_write_is_unintentional_regression(

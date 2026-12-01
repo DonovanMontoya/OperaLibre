@@ -228,7 +228,7 @@ pub(super) async fn run_libation_liberate_job(
     job_id: String,
     profile: LibationProfile,
     asin: String,
-    shutdown: tokio::sync::broadcast::Receiver<()>,
+    shutdown: tokio::sync::watch::Receiver<bool>,
 ) {
     if !crate::libation_recovery::wait_for_library(&state, shutdown).await {
         return;

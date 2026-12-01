@@ -58,9 +58,9 @@ for (const laterTrack of [false, true]) {
 }
 
 
-function fixture() {
+function fixture(sharedStorage?: Pick<Storage, "getItem" | "setItem" | "removeItem">) {
   const values = new Map<string, string>();
-  const storage = {
+  const storage = sharedStorage ?? {
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => { values.set(key, value); },
     removeItem: (key: string) => { values.delete(key); }
@@ -109,7 +109,7 @@ function fixture() {
     "./formatting": { trackOffsetSeconds: () => 0 }
   };
   const options: Record<string, any> = {
-    clipPreviewBookIdRef: ref(null),
+    playbackBaselineRef: ref(null), clipPreviewBookIdRef: ref(null),
     currentUser: { id: "reader" }, playbackBook: book, playbackBookKey: "book", nativeAudio: false,
     acknowledgedServerPositionRef: ref(new Map()), explicitSessionStartBookIdRef: ref(null),
     overruledSaveRef: ref(new Map()), playCancelGenerationRef: ref(0), playWhenTrackLoads: ref(false),
@@ -738,6 +738,90 @@ test("a restore response cannot overwrite listening recorded while its read was 
   assert.equal(f.checkpoint().positionSeconds, 1060);
   assert.equal(f.checkpoint().baseUpdatedAt, f.server.updatedAt);
 });
+
+test("a playing window cannot claim another window's rewind from the shared journal", async () => {
+  const a = fixture();
+  const seed = reliability.syncedProgress({ ...a.local, accepted: true, updatedAt: a.server.updatedAt },
+    a.local.localUpdatedAt, a.local);
+  a.write(seed);
+  // Both players resume the same owned checkpoint before the rewind.
+  Object.assign(a.dependencies["./api"], { getProgress: async () => null });
+  await a.restore();
+  const b = fixture(a.storage);
+  b.dependencies["./reliability"] = await import(new URL("../src/reliability.ts?playing-window", import.meta.url).href);
+  Object.assign(b.dependencies["./api"], { getProgress: async () => null });
+  await b.restore();
+  const secondPlayer = loadHook("useProgressSync", b.dependencies)(b.options);
+  a.options.playbackTouchedRef.current = b.options.playbackTouchedRef.current = true;
+  a.options.intentionalSeekGenerationRef.current.set("book", 1);
+  a.options.intentionalSeekTargetRef.current.set("book", 90);
+  a.options.audioRef.current.currentTime = 90;
+  b.options.audioRef.current.currentTime = 1062;
+  seekIntent.recordProgressSeekIntent(a.storage, "server", "reader", "book", 90);
+  let finish!: (saved: Progress) => void;
+  let rewind!: Progress;
+  a.dependencies["./api"].saveProgress = async (_id: string, progress: Progress) => {
+    rewind = progress;
+    return new Promise<Progress>(resolve => { finish = resolve; });
+  };
+  const firstPlayer = loadHook("useProgressSync", a.dependencies)(a.options);
+  const saving = firstPlayer.persistProgress();
+  await secondPlayer.persistProgress();
+  assert.equal(b.writes.length, 0);
+  assert.equal(b.checkpoint().positionSeconds, 90, "the pending seek must survive offline");
+  const revision = "1790769660000";
+  finish({ ...a.server, ...rewind, recording: { ...rewind.recording!, deliberate: true }, accepted: true, updatedAt: revision });
+  await saving;
+  assert.equal(b.checkpoint().updatedAt, revision);
+  await secondPlayer.persistProgress();
+  assert.equal(b.writes.length, 1);
+  const tick = b.writes[0].progress;
+  assert.equal(tick.positionSeconds, 1062);
+  assert.equal(tick.baseUpdatedAt, seed.updatedAt);
+  assert.notEqual(tick.recording?.parentEditId, rewind.recording?.editId);
+  assert.notEqual(tick.recording?.branchId, rewind.recording?.branchId);
+  assert.ok((tick.recording?.priorBranches?.[rewind.recording!.branchId!] ?? 0) < rewind.recording!.sequence);
+  assert.equal(b.writes[0].options.intentionalSeek, false);
+});
+
+for (const source of ["server revision", "pending edit", "local shelf summary", "shelf summary with empty base"]) {
+  test(`continuing a sample saves from the adopted ${source}`, async () => {
+    const f = fixture();
+    const latest = { ...f.server, bookPositionSeconds: 2400, positionSeconds: 2400, updatedAt: "1790769660000" };
+    const pending = reliability.pendingProgress({ ...latest, positionSeconds: 2410, bookPositionSeconds: 2410 },
+      reliability.syncedProgress(latest));
+    pending.updatedAt = new Date(Number(latest.updatedAt) + 2000).toISOString();
+    if (source === "shelf summary with empty base") {
+      pending.baseUpdatedAt = "";
+      pending.acknowledgedUpdatedAt = undefined;
+    }
+    const summary = reliability.summarizeBookProgress(f.book, pending);
+    const shelf = reliability.progressFromBookSummary(f.book.id, summary);
+    const local = source === "pending edit" ? pending : source === "server revision" ? f.server : shelf;
+    f.options.playbackBaselineRef.current = reliability.syncedProgress(f.server);
+    f.options.restoredProgressBookId.current = f.book.id;
+    const noop = () => {};
+    Object.assign(f.dependencies["./api"], { getProgress: async () => latest });
+    const sync = loadHook("useProgressSync", f.dependencies)(f.options);
+    const controls = loadHook("usePlaybackControls", {
+      ...f.dependencies,
+      "./offlinePlayback": { playbackRestoreBookAfterAction: () => f.book.id },
+      "./formatting": { durationFromTracks: () => 7200 },
+      "./playbackGain": {}, "./bookVolume": { BOOK_GAIN_DEFAULT: 1 }, "./carPlay": { carPlaybackOwnsEngine: () => false },
+      "./playbackPending": {}, "./native": { haptic: noop }, "./nativeAudioStartup": {}, "./playbackSpeed": {}
+    })({ ...f.options, ...sync, lastKnownProgressFor: () => local,
+      playPendingBookIdRef: { current: null }, playbackBookIdRef: { current: f.book.id },
+      playbackGainRef: { current: 1 }, gainChainRef: { current: { isAttachedTo: () => false } },
+      autoResumePlayEventPendingRef: { current: false }, setPlayPending: noop, setPlaybackError: noop });
+    f.options.audioRef.current.play = async () => {};
+    assert.equal(await controls.continuePreview(f.book, undefined, () => true), true);
+    await sync.flushProgressSaveQueue();
+    assert.equal(f.writes[0].progress.baseUpdatedAt, source === "shelf summary with empty base" ? "" : latest.updatedAt);
+    assert.equal(f.writes[0].progress.positionSeconds, source === "server revision" ? latest.positionSeconds : pending.positionSeconds);
+    if (source === "pending edit") assert.equal(f.writes[0].progress.recording?.parentEditId, pending.recording!.editId);
+    assert.equal(f.writes[0].options.intentionalSeek, false);
+  });
+}
 
 test("a rejected same-position response never rebases a newer queued checkpoint", async () => {
   const f = fixture();

@@ -151,7 +151,7 @@ async fn boot_recovery_never_contacts_a_broker_without_gate_optin_and_ready_libr
         }
         let task = crate::share_setup::start_boot_recovery(server.state.clone(), true).unwrap();
         if auto {
-            let _ = server.state.shutdown.send(());
+            server.state.shutdown.send_replace(true);
         }
         tokio::time::timeout(Duration::from_secs(3), task).await??;
         assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -177,7 +177,7 @@ async fn startup_recovery_shutdown_does_not_wait_for_a_stalled_configuration_dat
     });
     entered.notified().await;
     let task = crate::share_setup::start_boot_recovery(fixture.state.clone(), true).unwrap();
-    let _ = fixture.state.shutdown.send(());
+    fixture.state.shutdown.send_replace(true);
     let result = tokio::time::timeout(Duration::from_secs(3), task).await;
     // Always release the fixture's worker, even when the assertion fails.
     release.send(()).unwrap();
