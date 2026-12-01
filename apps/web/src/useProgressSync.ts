@@ -120,9 +120,9 @@ export function useProgressSync({
   wantsAutoplayRef: RefObject<boolean>;
 }) {
   const journaledSeekGenerationRef = useRef(new Map<string, number>());
-  // Checkpoints localStorage refused, with what it held when they were made,
-  // so the saves that follow still descend from them. Restore, the shelf and
-  // CarPlay read storage itself: nothing here is durable.
+  // The checkpoint localStorage last refused, with what storage held when it
+  // was made, so the chain of saves does not break. Nothing here is durable:
+  // the shelf, CarPlay and the start of a restore read storage itself.
   const unwrittenCheckpointsRef = useRef(new Map<string, { progress: Progress; stored: string }>());
   const readJournalRef = useRef(new Map<string, string>());
   const foregroundProgressActionsRef = useRef({
@@ -132,20 +132,28 @@ export function useProgressSync({
     nativeAudio, persistProgress, adoptNewerServerProgress, refreshClock: showMediaClock
   };
 
-  // `answered` is the copy a server reply is for. One recorded after the
-  // refused checkpoint, by CarPlay or found by the shelf, replaces it.
-  function readCheckpoint(bookId: string, answered?: Progress | null): Progress | null {
+  /** The checkpoint the next save follows. */
+  function previousCheckpoint(bookId: string): Progress | null {
     const stored = readProgressCheckpoint(window.localStorage, getServerStorageKey(), currentUser.id, bookId);
     const key = unwrittenCheckpointKey(bookId);
     readJournalRef.current.set(key, JSON.stringify(stored));
     const unwritten = unwrittenCheckpointsRef.current.get(key);
     if (!unwritten) return stored;
     // A copy that reached storage since, from here or elsewhere, is newer.
-    if (JSON.stringify(stored) === unwritten.stored
-      && !(answered && answered !== unwritten.progress
-        && freshestProgress(unwritten.progress, answered) === answered)) return unwritten.progress;
+    if (JSON.stringify(stored) === unwritten.stored) return unwritten.progress;
     unwrittenCheckpointsRef.current.delete(key);
     return stored;
+  }
+
+  /**
+   * What the journal holds, for reconciling. A refused checkpoint counts once
+   * the server has answered it; one still pending must not outrank a copy
+   * CarPlay or another device recorded after it.
+   */
+  function readCheckpoint(bookId: string): Progress | null {
+    const previous = previousCheckpoint(bookId);
+    return previous?.syncStatus === "synced" ? previous
+      : readProgressCheckpoint(window.localStorage, getServerStorageKey(), currentUser.id, bookId);
   }
 
   function writeCheckpoint(progress: Progress) {
@@ -157,6 +165,22 @@ export function useProgressSync({
     // Another tab can write between the read this checkpoint was built on and
     // the refusal, so the read is the baseline.
     unwrittenCheckpointsRef.current.set(key, { progress, stored: readJournalRef.current.get(key) ?? "null" });
+  }
+
+  /**
+   * Whether a reply is for the refused checkpoint itself, which then stands in
+   * for the journal. A later refused checkpoint only moves onto the reply's
+   * revision, as the journal's copy would.
+   */
+  function replyAnswersUnwrittenCheckpoint(entry: QueuedProgressSave, saved: Progress): boolean {
+    const unwritten = previousCheckpoint(entry.bookId)
+      && unwrittenCheckpointsRef.current.get(unwrittenCheckpointKey(entry.bookId));
+    if (!unwritten) return false;
+    if (progressAfterSave(unwritten.progress, entry.progress, saved) === saved) return true;
+    unwritten.progress = rebasePendingProgress(unwritten.progress, entry.progress, saved);
+    const queued = queuedProgressSaves.current.get(entry.bookId);
+    if (queued) queued.progress = rebasePendingProgress(queued.progress, entry.progress, saved);
+    return false;
   }
 
   // The hook outlives a sign-out or a change of server.
@@ -201,7 +225,7 @@ export function useProgressSync({
         : Number.isFinite(audioRef.current.duration) ? audioRef.current.duration : currentTrack.durationSeconds,
       updatedAt: new Date().toISOString(),
       finishedOverride: playbackBook.progress?.finishedOverride ?? null
-    }, readCheckpoint(playbackBook.id),
+    }, previousCheckpoint(playbackBook.id),
     serverRevisionFromSummary(playbackBook.progress), newIntentionalSeek);
     if (!reconciling) progressMutationVersion.current += 1;
     if (newIntentionalSeek) {
@@ -293,7 +317,9 @@ export function useProgressSync({
               entry.intentionalSeekGeneration
             )
           );
-          const local = readCheckpoint(entry.bookId, entry.progress);
+          const stored = readCheckpoint(entry.bookId);
+          const answersUnwritten = replyAnswersUnwrittenCheckpoint(entry, saved);
+          const local = answersUnwritten ? entry.progress : stored;
           const reconciled = progressAfterSave(local, entry.progress, saved);
           if (reconciled !== saved) {
             const rebased = rebasePendingProgress(reconciled, entry.progress, saved);
@@ -306,7 +332,7 @@ export function useProgressSync({
           }
           if (reconciled === saved) {
             const book = books.find((candidate) => candidate.id === entry.bookId);
-            if (book) storeCanonicalServerProgress(book, saved, entry.progress);
+            if (book) storeCanonicalServerProgress(book, saved, entry.progress, undefined, local);
             if (saveWasOverruled(entry.progress, saved)) {
               overruledSaveRef.current.set(entry.bookId, entry.progress);
               void foregroundProgressActionsRef.current.adoptNewerServerProgress();
@@ -345,8 +371,9 @@ export function useProgressSync({
     );
   }
 
-  function storeCanonicalServerProgress(book: Book, saved: Progress, attempted?: Progress | null, journal?: Progress | null) {
-    const local = readCheckpoint(book.id, attempted);
+  // `local` is passed only for a reply to a checkpoint the journal refused.
+  function storeCanonicalServerProgress(book: Book, saved: Progress, attempted?: Progress | null, journal?: Progress | null,
+    local = readCheckpoint(book.id)) {
     if (attempted !== undefined) {
       const current = progressAfterSave(local, journal === undefined ? attempted : journal, saved);
       if (current !== saved) {
