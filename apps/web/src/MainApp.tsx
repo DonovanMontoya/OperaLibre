@@ -665,6 +665,7 @@ export function MainApp({
     flushProgressSaveQueue,
     foregroundProgressActionsRef,
     persistProgress,
+    readCheckpoint,
     storeCanonicalServerProgress,
     updateBookProgress
   } = useProgressSync({
@@ -1441,6 +1442,7 @@ export function MainApp({
     setRestoredPlaybackBookId,
     startupProgressAppliedRef,
     startupViewReadyRef,
+    readCheckpoint,
     storeCanonicalServerProgress,
     updateBookProgress
   });
