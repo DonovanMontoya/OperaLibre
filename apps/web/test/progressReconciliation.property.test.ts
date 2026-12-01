@@ -266,7 +266,7 @@ class World {
     this.books = [];
     this.audio = { currentTime: 0, duration: BOOK_SECONDS, paused: true };
     this.options = {
-      clipPreviewBookIdRef: ref(null),
+      playbackBaselineRef: ref(null), clipPreviewBookIdRef: ref(null),
       currentUser: { id: "reader" }, playbackBook: null, playbackBookKey: "book", nativeAudio: this.native,
       acknowledgedServerPositionRef: ref(new Map()), explicitSessionStartBookIdRef: ref(null),
       overruledSaveRef: ref(new Map()), playCancelGenerationRef: ref(0), playWhenTrackLoads: ref(false),
