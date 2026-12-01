@@ -11,11 +11,11 @@ fn paperback() -> Vec<u8> {
             "OPS/book.opf",
             r#"<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="book">
         <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf"><dc:creator opf:role="aut" opf:file-as="Author, Example">Example Author</dc:creator><dc:title>Test</dc:title><dc:identifier id="book" opf:scheme="local">test</dc:identifier><dc:language>en</dc:language></metadata>
-        <manifest><item id='ch' media-type='application/xhtml+xml' href='text/one.xhtml'></item><item id='afterword' media-type='application/xhtml+xml' href='text/afterword.xhtml'/></manifest><spine><itemref idref='ch'/><itemref idref='afterword'/></spine></package>"#,
+        <manifest><item id='ch' media-type='application/xhtml+xml' href='./text/Part%20%231/ch%26one.xhtml'></item><item id='afterword' media-type='application/xhtml+xml' href='text/afterword.xhtml'/></manifest><spine><itemref idref='ch'/><itemref idref='afterword'/></spine></package>"#,
         ),
         (
-            "OPS/text/one.xhtml",
-            r#"<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd"><html xmlns="http://www.w3.org/1999/xhtml"><head><title>One</title></head><body><p>First. <em id="italic">H&eacute;llo &amp; welcome.</em> Again. Again.</p></body></html>"#,
+            "OPS/text/Part #1/ch&one.xhtml",
+            r#"<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd"><html xmlns="http://www.w3.org/1999/xhtml"><head><title>One</title></head><body><p>F<![CDATA[ir]]>st. <em id="italic">H&eacute;llo &amp; welcome.</em> Again &amp;eacute;. <![CDATA[Again]]> &amp;eacute;.</p></body></html>"#,
         ),
         (
             "OPS/text/afterword.xhtml",
@@ -57,9 +57,9 @@ async fn readalong_export_splits_track_clocks_and_keeps_original_text_and_audio(
     );
     let boundary = books[0]["tracks"][0]["durationSeconds"].as_f64().unwrap();
     let mut map = serde_json::json!({"version":1, "fragments":[
-        {"href":"text/one.xhtml","text":"First. Héllo & welcome.","startSeconds":boundary - 2.0,"endSeconds":boundary+1.5},
-        {"href":"text/one.xhtml","text":"Again.","startSeconds":boundary+2.0,"endSeconds":boundary+3.0},
-        {"href":"text/one.xhtml","text":"Again.","startSeconds":boundary+4.0,"endSeconds":boundary+5.0}
+        {"href":"./text/Part%20%231/ch%26one.xhtml","text":"First. H&eacute;llo & welcome.","startSeconds":boundary - 2.0,"endSeconds":boundary+1.5},
+        {"href":"./text/Part%20%231/ch%26one.xhtml","text":"Again &eacute;.","startSeconds":boundary+2.0,"endSeconds":boundary+3.0},
+        {"href":"./text/Part%20%231/ch%26one.xhtml","text":"Again &eacute;.","startSeconds":boundary+4.0,"endSeconds":boundary+5.0}
     ], "recoveryGaps":[{"startSeconds":boundary+2.5,"endSeconds":boundary+2.75}]});
     server
         .add_companions_to_first_book(
@@ -108,7 +108,7 @@ async fn readalong_export_splits_track_clocks_and_keeps_original_text_and_audio(
         zip.by_name(path).unwrap().read_to_string(&mut xml).unwrap();
         xml
     };
-    let chapter = read("OPS/text/one.xhtml");
+    let chapter = read("OPS/text/Part #1/ch&one.xhtml");
     let doc = roxmltree::Document::parse(&chapter).unwrap();
     let texts: Vec<String> = doc
         .descendants()
@@ -120,12 +120,29 @@ async fn readalong_export_splits_track_clocks_and_keeps_original_text_and_audio(
                 .collect()
         })
         .collect();
-    assert_eq!(texts, ["First. Héllo & welcome.", "Again.", "Again."]);
+    assert_eq!(
+        texts,
+        [
+            "First. Héllo & welcome.",
+            "Again &eacute;.",
+            "Again &eacute;."
+        ]
+    );
     assert_eq!(
         doc.descendants()
             .filter(|n| n.attribute("id") == Some("italic"))
             .count(),
         1
+    );
+    let paragraph = doc.descendants().find(|n| n.has_tag_name("p")).unwrap();
+    let paragraph_text: String = paragraph
+        .descendants()
+        .filter(|n| n.is_text())
+        .filter_map(|n| n.text())
+        .collect();
+    assert_eq!(
+        paragraph_text,
+        "First. Héllo & welcome. Again &eacute;. Again &eacute;."
     );
     let smil = read("OPS/ol-readalong-1/0.smil");
     let smil = roxmltree::Document::parse(&smil).unwrap();
@@ -146,7 +163,8 @@ async fn readalong_export_splits_track_clocks_and_keeps_original_text_and_audio(
             assert_eq!(start, last_clip.1);
         }
         last_clip = (src, end);
-        let target = text.attribute("src").unwrap().split_once('#').unwrap().1;
+        let (document, target) = text.attribute("src").unwrap().split_once('#').unwrap();
+        assert_eq!(document, "../text/Part%20%231/ch%26one.xhtml");
         assert!(doc.descendants().any(|n| n.attribute("id") == Some(target)));
         if target.contains("-sentence-") {
             mapped.push((src, start, end));

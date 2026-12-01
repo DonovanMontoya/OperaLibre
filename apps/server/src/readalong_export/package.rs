@@ -137,6 +137,28 @@ fn millis(seconds: f64) -> u64 {
     (seconds * 1000.0).round() as u64
 }
 
+// The plugin looks up ZIP members directly. Resolve dot segments before
+// emitting the relative URI, and encode punctuation that belongs to the name.
+fn relative_member_href(directory: &str, member: &str) -> String {
+    const ENCODE: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+        .remove(b'/')
+        .remove(b'-')
+        .remove(b'.')
+        .remove(b'_')
+        .remove(b'~');
+    let mut parts = member.split('/').peekable();
+    let levels_up = directory
+        .split_terminator('/')
+        .skip_while(|dir| parts.next_if_eq(dir).is_some())
+        .count();
+    let path = parts.collect::<Vec<_>>().join("/");
+    format!(
+        "{}{}",
+        "../".repeat(levels_up),
+        percent_encoding::utf8_percent_encode(&path, ENCODE)
+    )
+}
+
 fn overlay(
     href: &str,
     cues: &[alignment::SyncFragment],
@@ -145,9 +167,8 @@ fn overlay(
     prefix: &str,
     gaps: &[(u64, u64)],
 ) -> anyhow::Result<String> {
-    let href = opds::xml_escape(href);
     let mut smil = format!(
-        r#"<smil xmlns="http://www.w3.org/ns/SMIL" xmlns:epub="http://www.idpf.org/2007/ops" version="3.0"><body><seq epub:textref="../{href}">"#
+        r#"<smil xmlns="http://www.w3.org/ns/SMIL" xmlns:epub="http://www.idpf.org/2007/ops" version="3.0"><body><seq epub:textref="{href}">"#
     );
     // Play the complete recording, including introductions and unaligned
     // passages. Only the mapped parts address a visible sentence.
@@ -180,7 +201,7 @@ fn overlay(
             let target = if mapped { "sentence" } else { "gap" };
             write!(
                 smil,
-                r#"<par><text src="../{href}#{prefix}-{target}-{i}"/><audio src="{}" clipBegin="{}" clipEnd="{}"/></par>"#,
+                r#"<par><text src="{href}#{prefix}-{target}-{i}"/><audio src="{}" clipBegin="{}" clipEnd="{}"/></par>"#,
                 track.href(track_idx),
                 duration(pos - track.start_ms),
                 duration(stop - track.start_ms)
@@ -370,7 +391,14 @@ pub(super) fn write(
             .find(|p| !chapter.contains(p))
             .unwrap();
         let length = end - start;
-        let smil = overlay(href, cues, start..end, tracks, &prefix, &merged)?;
+        let smil = overlay(
+            &relative_member_href(&dir, &path),
+            cues,
+            start..end,
+            tracks,
+            &prefix,
+            &merged,
+        )?;
         let marked = anchors::annotate(&chapter, cues, &prefix)?;
         ensure!(
             replaced.insert(path.clone()),

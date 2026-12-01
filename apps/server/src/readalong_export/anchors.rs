@@ -50,16 +50,28 @@ pub(super) fn annotate(
 
     let mut cursor = 0;
     for (index, cue) in cues.iter().enumerate() {
-        let needle: String = cue.text.chars().filter(|c| !c.is_whitespace()).collect();
-        ensure!(
-            !needle.is_empty(),
-            "The sync map contains an empty sentence."
-        );
-        let start = cursor
-            + searchable[cursor..]
-                .find(&needle)
-                .context("A mapped sentence does not match the paired EPUB in reading order.")?;
-        cursor = start + needle.len();
+        let find = |text: &str| {
+            let needle: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+            if needle.is_empty() {
+                return None;
+            }
+            let start = cursor + searchable[cursor..].find(&needle)?;
+            Some(start..start + needle.len())
+        };
+        let hit = find(&cue.text)
+            .or_else(|| {
+                // Older generated maps retain some named XHTML entities verbatim.
+                // Prefer the literal cue, including books that print entity names.
+                if !cue.text.contains('&') {
+                    return None;
+                }
+                let mut decoded = String::new();
+                legacy::append_xhtml_entities(&mut decoded, &cue.text, String::push_str);
+                find(&decoded)
+            })
+            .context("A mapped sentence does not match the paired EPUB in reading order.")?;
+        let start = hit.start;
+        cursor = hit.end;
         let (a, start_byte) = locations[start];
         let (b, end_byte) = locations[cursor - 1];
         let first = runs[a as usize].node;
@@ -73,7 +85,7 @@ pub(super) fn annotate(
             r#"<span id="{prefix}-gap-{index}"></span><span id="{prefix}-sentence-{index}">"#
         );
         let close = "</span>";
-        let end = end_byte as usize + needle.chars().next_back().unwrap().len_utf8();
+        let end = end_byte as usize + searchable[hit].chars().next_back().unwrap().len_utf8();
         if let (Some(before), Some(after)) = (
             boundary(xml, first, common, &open),
             boundary(xml, last, common, close),
@@ -107,7 +119,17 @@ pub(super) fn annotate(
             start = end;
         }
         output.push_str(&opds::xml_escape(&text[start..]));
-        cursor = range.end;
+        // roxmltree merges adjacent text and CDATA, but its source range ends
+        // at the first token. Replace everything up to the next XML node.
+        cursor = if let Some(sibling) = run.node.next_sibling() {
+            sibling.range().start
+        } else {
+            let parent = run.node.parent_element().context("Missing text parent.")?;
+            range.end
+                + xml[range.end..parent.range().end]
+                    .rfind("</")
+                    .context("Missing chapter closing tag.")?
+        };
     }
     output.push_str(&xml[cursor..]);
     Ok(output)
