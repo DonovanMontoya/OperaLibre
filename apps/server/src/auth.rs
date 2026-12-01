@@ -1938,3 +1938,6 @@ pub(crate) async fn update_user_role(
         .await?;
     Ok(Json(public))
 }
+
+#[cfg(test)]
+mod property_tests;

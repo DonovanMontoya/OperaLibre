@@ -70,5 +70,6 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
 tokio = { version = "1.45", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }

@@ -1105,6 +1105,9 @@ pub(crate) async fn delete_downloaded_book(
 }
 
 #[cfg(test)]
+mod property_tests;
+
+#[cfg(test)]
 mod etag_budget_tests {
     use super::*;
 
