@@ -321,7 +321,7 @@ class World {
     this.slot = 0;
     const sync = useProgressSync(this.options);
     this.options.storeCanonicalServerProgress = sync.storeCanonicalServerProgress;
-    this.options.readCheckpoint = sync.readCheckpoint;
+    this.options.previousCheckpoint = sync.previousCheckpoint;
     this.options.updateBookProgress = sync.updateBookProgress;
     this.rendering = "useLibrary";
     this.slot = 0;
