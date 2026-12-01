@@ -709,7 +709,10 @@ test.skip("listening after an offline launch that found a near-zero checkpoint i
 // not name the revision the first one replaced.
 test("consecutive saves are kept while the journal cannot be written", async () => {
   const played = await play({ initialPosition: 1000, native: false, clockSkewMs: 0, finalRefreshFirst: false, ops: [
-    { kind: "listen", seconds: [5, 5], ...quiet, journalFails: true }
+    { kind: "listen", seconds: [5, 5], ...quiet, journalFails: true },
+    { kind: "listen", seconds: [5], ...quiet, journalFails: true },
+    { kind: "seek", target: 2000, ...quiet, journalFails: true },
+    { kind: "listen", seconds: [5], ...quiet, journalFails: true }
   ] });
   assertChosenSurvives(played, 1000);
 });

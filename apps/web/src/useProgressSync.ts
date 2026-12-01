@@ -133,21 +133,28 @@ export function useProgressSync({
 
   function readCheckpoint(bookId: string): Progress | null {
     const stored = readProgressCheckpoint(window.localStorage, getServerStorageKey(), currentUser.id, bookId);
-    const unwritten = unwrittenCheckpointsRef.current.get(bookId);
+    const key = unwrittenCheckpointKey(bookId);
+    const unwritten = unwrittenCheckpointsRef.current.get(key);
     if (!unwritten) return stored;
     // A copy that reached storage since, from here or elsewhere, is newer.
     if (JSON.stringify(stored) === unwritten.stored) return unwritten.progress;
-    unwrittenCheckpointsRef.current.delete(bookId);
+    unwrittenCheckpointsRef.current.delete(key);
     return stored;
   }
 
   function writeCheckpoint(progress: Progress) {
+    const key = unwrittenCheckpointKey(progress.bookId);
     if (writeProgressCheckpoint(window.localStorage, getServerStorageKey(), currentUser.id, progress)) {
-      unwrittenCheckpointsRef.current.delete(progress.bookId);
+      unwrittenCheckpointsRef.current.delete(key);
       return;
     }
-    unwrittenCheckpointsRef.current.set(progress.bookId, { progress, stored: JSON.stringify(
+    unwrittenCheckpointsRef.current.set(key, { progress, stored: JSON.stringify(
       readProgressCheckpoint(window.localStorage, getServerStorageKey(), currentUser.id, progress.bookId)) });
+  }
+
+  // The hook outlives a sign-out or a change of server.
+  function unwrittenCheckpointKey(bookId: string) {
+    return JSON.stringify([getServerStorageKey(), currentUser.id, bookId]);
   }
 
   function persistProgress(options?: { keepalive?: boolean }): Promise<void> {
