@@ -171,6 +171,8 @@ export function usePlaybackRestore({
         currentUser.id,
         playbackBook.id
       );
+      // A receipt can predate this restore even if the journal never stored it.
+      let observedCheckpoint = previousCheckpoint(playbackBook.id);
       const deviceBook = deviceBookId ? getDeviceBooks().find((book) => book.id === deviceBookId) : null;
       const deviceTrackIndex = deviceBook?.tracks.findIndex((track) => track.id === device?.trackId) ?? -1;
       const mappedServerTrack = deviceTrackIndex >= 0 ? playbackBook.tracks[deviceTrackIndex] : null;
@@ -226,6 +228,7 @@ export function usePlaybackRestore({
             if (acknowledgedReplay?.syncStatus === "synced"
               && acknowledgedReplay.updatedAt === replayed.saved.updatedAt) {
               checkpoint = acknowledgedReplay;
+              observedCheckpoint = acknowledgedReplay;
             }
           }
         }
@@ -277,6 +280,7 @@ export function usePlaybackRestore({
           freshestLocal = identifyProgressRecording(freshestLocal);
           if (journalProgressAttempt(window.localStorage, getServerStorageKey(), currentUser.id, freshestLocal, checkpoint)) {
             checkpoint = freshestLocal;
+            observedCheckpoint = freshestLocal;
           }
           const saved = await saveProgress(
             playbackBook.id,
@@ -319,7 +323,7 @@ export function usePlaybackRestore({
               storeCanonicalServerProgress(playbackBook, saved, freshestLocal);
             }
           } else if (currentCheckpoint?.syncStatus === "synced"
-            && (checkpoint?.syncStatus !== "synced" || currentCheckpoint.updatedAt !== checkpoint.updatedAt)) {
+            && (observedCheckpoint?.syncStatus !== "synced" || currentCheckpoint.updatedAt !== observedCheckpoint.updatedAt)) {
             // A reconnect reply can heal the journal before the restore's
             // GET sees a later server revision. Keep the newest observed copy.
             serverCorrectedLocal = true;
@@ -327,6 +331,9 @@ export function usePlaybackRestore({
               ? server : currentCheckpoint;
             targetIsCanonical = true;
           }
+          // Automatic resume can start before the first playback checkpoint.
+          // Reconcile the reply above, but leave the active playhead in place.
+          if (playbackTouchedRef.current) return;
         }
       }
       if (
