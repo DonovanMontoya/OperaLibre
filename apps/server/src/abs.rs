@@ -1159,3 +1159,6 @@ pub(crate) fn track_at_book_position(book: &Book, book_position: f64) -> Option<
     let ((start, _), track) = offsets.last().zip(book.tracks.last())?;
     Some((track.clone(), (book_position - start).max(0.0)))
 }
+
+#[cfg(test)]
+mod property_tests;

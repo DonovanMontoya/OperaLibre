@@ -8,6 +8,7 @@ mod libation_workflows_tests;
 mod library_identity_tests;
 mod metadata_and_media_tests;
 mod progress_decisions_tests;
+pub(crate) mod property_tests;
 mod sidecars_and_sync_tests;
 
 use database_and_migration_tests::{abs_decision_book, legacy_data_dir};

@@ -1591,6 +1591,9 @@ fn show_message(message: &str) {
 }
 
 #[cfg(test)]
+mod property_tests;
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn server_only_staging_leaves_web_and_absent_version_alone() {
