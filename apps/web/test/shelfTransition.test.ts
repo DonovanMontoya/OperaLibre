@@ -115,13 +115,17 @@ test("going back on the open Duo eases the Shelf's contents in the same way", ()
   assert.equal(revealDuringUpdate, "back");
 });
 
-test("on the open Duo a later open or back keeps its ease to the end", async () => {
+test("on the open Duo a later open or back keeps its ease to the end", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const { root, dataset } = duoRoot({ foldAxis: "vertical", foldPosture: "flat" });
   revealDuoBookPage(() => {}, false, root);
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  t.mock.timers.tick(200);
   revealDuoBookPage(() => {}, true, root);
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  // Past the first open's end, short of the second's.
+  t.mock.timers.tick(200);
   assert.equal(dataset.bookReveal, "back");
+  t.mock.timers.tick(100);
+  assert.equal(dataset.bookReveal, undefined);
 });
 
 for (const [name, fold, options] of [
@@ -289,13 +293,16 @@ test("a tab change on the open Duo eases the arriving page in from the first fra
   assert.equal(dataset.duoTab, undefined);
 });
 
-test("a later tab change on the open Duo keeps the mark for its own ease", async () => {
+test("a later tab change on the open Duo keeps the mark for its own ease", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const { root, dataset } = duoTabRoot({ foldAxis: "vertical", foldPosture: "flat" });
   markDuoTabArrival(root);
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  t.mock.timers.tick(200);
   markDuoTabArrival(root);
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  t.mock.timers.tick(200);
   assert.equal(dataset.duoTab, "arrive");
+  t.mock.timers.tick(100);
+  assert.equal(dataset.duoTab, undefined);
 });
 
 for (const [name, fold, options] of [

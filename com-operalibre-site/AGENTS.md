@@ -9,7 +9,7 @@ OperaLibre's marketing website uses plain HTML, CSS, JavaScript, and a dependenc
 - `public/product-demo/`: bundled upstream release and website-specific demo bootstrap. Follow `demo-source/README.md` when refreshing it; avoid hand-editing release bundles.
 - `demo-source/`: capture scripts, fixture provenance, and verification notes.
 - `scripts/`: build and local server utilities; `dist/` is generated output.
-- `tests/`: build regressions and browser tests; `.github/workflows/ci.yml` defines CI.
+- `tests/`: build regressions and browser tests; the repository's `.github/workflows/website.yml` defines CI.
 
 ## Build, Test, and Development Commands
 
