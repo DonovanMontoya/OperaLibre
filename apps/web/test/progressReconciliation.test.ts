@@ -2289,3 +2289,42 @@ test("a CarPlay checkpoint with no local copy and no recorded base stays on the 
   assert.deepEqual(c.acknowledged, []);
   assert.equal(c.native().length, 1);
 });
+
+test("a later CarPlay rewind is not undone by an older phone save the journal refused", async () => {
+  const rewoundAt = Date.now() + 60_000;
+  const c = carCheckpointFixture({ bookPositionSeconds: 800, updatedAt: rewoundAt, intentionalRegression: true });
+  Object.assign(c.down, { localStorageWrites: true, server: true });
+  const { car, sync } = c.open();
+  c.f.options.restoredProgressBookId.current = "book";
+  c.f.options.playbackTouchedRef.current = true;
+  c.f.options.audioRef.current.currentTime = 1100;
+  await sync.persistProgress();
+  assert.equal(c.indexedDB.get("book")!.bookPositionSeconds, 1100);
+  c.down.server = false;
+  await car.adoptCarPlaybackState();
+  assert.equal(c.f.writes.at(-1)!.progress.bookPositionSeconds, 800);
+  assert.equal(c.indexedDB.get("book")!.bookPositionSeconds, 800, "the shelf would resend whatever IndexedDB holds");
+  assert.deepEqual(c.acknowledged, [rewoundAt]);
+});
+
+test("a refused journal write does not hide the seek another tab journaled just before it", async () => {
+  const f = fixture();
+  f.write(reliability.syncedProgress(f.server, "2026-09-30T11:55:00Z"));
+  const otherTab = reliability.pendingProgress({ ...f.server, positionSeconds: 800, bookPositionSeconds: 800,
+    updatedAt: new Date(Date.now() + 60_000).toISOString() }, f.checkpoint(), undefined, true);
+  const { setItem } = f.storage;
+  let refuse = true;
+  f.storage.setItem = (key: string, value: string) => {
+    if (!refuse || !key.startsWith("operalibre.progressCheckpoint")) return setItem(key, value);
+    refuse = false;
+    setItem(key, JSON.stringify(otherTab));
+    throw new Error("QuotaExceededError");
+  };
+  f.options.restoredProgressBookId.current = "book";
+  f.options.playbackTouchedRef.current = true;
+  f.options.audioRef.current.currentTime = 1100;
+  const sync = loadHook("useProgressSync", f.dependencies)(f.options);
+  await sync.persistProgress();
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.checkpoint().bookPositionSeconds, 800, "the acknowledgement must not replace the other tab's seek");
+});
