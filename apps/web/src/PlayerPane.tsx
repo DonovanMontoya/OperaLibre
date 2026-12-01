@@ -45,6 +45,7 @@ import {
   SkipForward,
   Square,
   Timer,
+  Usb,
   Users,
   Volume2,
   X,
@@ -55,6 +56,7 @@ import { PlaybackSpeedControl, ScrubSlider } from "./PlaybackControls";
 import { durationFromTracks, formatDurationLabel, formatTime } from "./formatting";
 import { haptic } from "./native";
 import { Capacitor } from "@capacitor/core";
+import { KoboExportDialog } from "./KoboExportDialog";
 import { bookDownloadUrl } from "./api";
 import { displayPublishedDate, tagsForBook } from "./bookMetadata";
 import { readerStatusLabel } from "./sharedProgress";
@@ -382,6 +384,7 @@ export function PlayerPane({
     .slice(0, 3), [books]);
   const compactActions = native || phoneWidth;
   const [bookActionsOpen, setBookActionsOpen] = useState(false);
+  const [koboBookId, setKoboBookId] = useState<string | null>(null);
   const [giftOpen, setGiftOpen] = useState(false);
   useEffect(() => setGiftOpen(false), [selectedBook?.id, giftSending]);
   const [bookActionsAbove, setBookActionsAbove] = useState(false);
@@ -464,6 +467,7 @@ export function PlayerPane({
   let completionAction: ReactNode = null;
   let resetAction: ReactNode = null;
   let editAction: ReactNode = null;
+  let koboExportAction: ReactNode = null;
   let epubAction: ReactNode = null;
   if (selectedBook) {
     const downloaded = downloadedBookIds.has(selectedBook.id);
@@ -616,6 +620,19 @@ export function PlayerPane({
         {actionFace(<Pencil size={actionIcon} />, "Edit")}
       </span>
     ) : null;
+
+    if (capabilities.downloads && selectedBook.source !== "device" &&
+      selectedBook.readingFile?.extension === "epub" && selectedBook.syncFile?.readalongExportUrl) {
+      koboExportAction = (
+        <button type="button" className={menuItem} onClick={() => {
+          if (compactActions) bookActionsRef.current?.querySelector<HTMLButtonElement>(".book-action-more")?.focus();
+          setBookActionsOpen(false);
+          setKoboBookId(selectedBook.id);
+        }}>
+          <Usb size={actionIcon} /><span>Send to Kobo</span>
+        </button>
+      );
+    }
 
     epubAction = canAddEpub ? (
       <button
@@ -980,6 +997,9 @@ export function PlayerPane({
           ) : null}
           {native ? bookPageMasthead : <div className="book-page-masthead">{bookPageMasthead}</div>}
 
+          {koboBookId === selectedBook.id && selectedBook.syncFile?.readalongExportUrl && createPortal(
+            <KoboExportDialog bookId={selectedBook.id} title={selectedBook.title} path={selectedBook.syncFile.readalongExportUrl} onClose={() => setKoboBookId(null)} />, document.body
+          )}
           {giftOpen && giftSending && selectedBook.source !== "device" ? createPortal(<GiftShareDialog key={selectedBook.id} bookId={selectedBook.id} alignmentReady={GIFT_ALIGNMENT_IMPORT_ENABLED} onClose={() => setGiftOpen(false)} />, document.body) : null}
           <div className="book-heading">
             <div className="book-cover-column">
@@ -1022,6 +1042,7 @@ export function PlayerPane({
                           bookActionsRef.current?.querySelector<HTMLButtonElement>(".book-action-more")?.focus();
                           setGiftOpen(true);
                         }} />
+                        {koboExportAction}
                         {completionAction}
                         {resetAction}
                         {epubAction}
@@ -1035,6 +1056,7 @@ export function PlayerPane({
                       {resetAction}
                       {readAction}
                       {storageAction}
+                      {koboExportAction}
                       {giftSending && selectedBook.source !== "device" ? <div className="book-action-overflow">
                         <button type="button" className="download-btn book-action-more" aria-label="More book actions" aria-expanded={bookActionsOpen} aria-controls={bookActionsId} onClick={() => setBookActionsOpen(open => !open)}><Ellipsis size={13} /> More</button>
                         {createPortal(<div ref={bookActionsMenuRef} id={bookActionsId} role="group" aria-label="Book actions" className={`book-action-menu is-desktop ${bookActionsOpen ? "is-open" : ""}`}>

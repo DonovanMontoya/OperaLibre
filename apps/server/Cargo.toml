@@ -34,6 +34,9 @@ tempfile = "3"
 tokio = { version = "1.45", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "time"] }
 tokio-util = { version = "0.7", features = ["io"] }
 rayon = "1.11"
+roxmltree = "0.20"
+quick-xml = { version = "0.41", features = ["escape-html"] }
+percent-encoding = "2"
 # Session timestamps use checked u64/SQLite INTEGER conversions.
 rusqlite = { version = "0.41.1", features = ["bundled", "fallible_uint"] }
 # Outbound TLS keeps rustls on ring with the bundled Mozilla roots; see

@@ -624,7 +624,7 @@ pub(crate) fn query_token_allowed(method: &Method, path: &str) -> bool {
             | ["api", "books", _, "companions", _]
             | ["api", "books", _, "companions", _, "entries", _, ..]
             | ["api", "books", _, "sync"]
-            | ["api", "books", _, "download"]
+            | ["api", "books", _, "download" | "readalong.epub"]
             | ["api", "books", _, "tracks", _, "stream" | "packet-stream"]
             | ["abs", "api", "books", _, "cover"]
             | [

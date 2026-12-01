@@ -97,3 +97,7 @@ The experimental MCP `get_book_onto_server` tool is read-only and returns
 and direct the listener to **Get books**. `alreadyOnServer` still identifies an
 accessible library book. Imports and owner-approval requests require the listener’s
 normal session; an agent token cannot perform them.
+
+## Kobo USB read-along
+
+A client can offer a read-along EPUB download for a book with a paired EPUB and a `syncFile.readalongExportUrl`. Older servers omit this URL. The file contains EPUB 3 SMIL media overlays and can be copied to an audio-capable Kobo over USB. Synchronized playback on Kobo e-ink devices requires KOReader with the Audiobook Read-Along plugin. [USB transfer instructions](using-operalibre.md#send-a-read-along-book-to-kobo-over-usb)
