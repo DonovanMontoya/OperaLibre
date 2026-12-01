@@ -91,6 +91,10 @@ class World {
   seen: Progress | null = null;
   // What the hooks did wrong where they would have swallowed a thrown error.
   broken: string[] = [];
+  // Saves that carried a position near 0:00; the server's guards refuse them.
+  nearZeroSaves = 0;
+  // Named cases turn this on to reach journal failures the generators leave out.
+  anyJournalFailure = false;
   refusedAfterRestore = false;
   // The oracle.
   lastLocal: number | null = null;
@@ -182,6 +186,7 @@ class World {
     const network = this.saveNetworks.shift() ?? this.network;
     await this.travel();
     if (network === "down") throw new Error("server unreachable");
+    if (progress.bookPositionSeconds < NEAR_ZERO_SECONDS) this.nearZeroSaves += 1;
     const stored = this.server;
     const sameRecording = !!progress.recording && stored.recording?.id === progress.recording.id;
     const continues = sameRecording && progress.recording!.sequence > stored.recording!.sequence;
@@ -404,10 +409,10 @@ class World {
       this.cacheFails = op.cacheFails;
       // With the journal unwritable and a save unanswered, nothing durable
       // holds the position, so the journal only fails while saves get through.
-      // It never fails on a native phone: a journal that missed a save lets a
-      // later launch take the native player's older record for new listening.
-      this.journalFails = op.journalFails === true && !this.native && op.network === "ok"
-        && op.saves.every((save) => save === "ok");
+      // It never fails on a native phone either: the skipped cases at the end
+      // of the file fail there.
+      this.journalFails = op.journalFails === true && (this.anyJournalFailure
+        || (!this.native && op.network === "ok" && op.saves.every((save) => save === "ok")));
     }
     // Nothing plays until a restore has placed the player.
     const playable = this.books.length > 0 && this.options.restoredProgressBookId.current === "book";
@@ -644,10 +649,12 @@ function history(ops: Array<fc.WeightedArbitrary<Op>>) {
     clockSkewMs: fc.constantFrom(0, 0, -7_200_000, -45_000, 45_000, 7_200_000),
     ops: fc.array(fc.oneof(...ops), { maxLength: 16 }), finalRefreshFirst: fc.boolean() });
 }
-type History = { initialPosition: number; native: boolean; clockSkewMs: number; ops: Op[]; finalRefreshFirst: boolean };
+type History = { initialPosition: number; native: boolean; clockSkewMs: number; ops: Op[]; finalRefreshFirst: boolean;
+  anyJournalFailure?: boolean };
 
-async function play({ initialPosition, native, clockSkewMs, ops, finalRefreshFirst }: History) {
+async function play({ initialPosition, native, clockSkewMs, ops, finalRefreshFirst, anyJournalFailure }: History) {
   const played = new World(initialPosition, native, clockSkewMs);
+  played.anyJournalFailure = anyJournalFailure === true;
   await inWorld(played, async () => {
     // Whatever happened, the next launch with a working connection settles it.
     for (const step of [onlineLaunch(true), ...ops, onlineLaunch(finalRefreshFirst)]) {
@@ -723,6 +730,38 @@ test("listening after a restore is kept when an earlier save had been overruled"
     { kind: "listen", seconds: [5], ...quiet, network: "down" },
     { kind: "foreground", ...quiet }
   ] }));
+});
+
+// The shelf's replay sends a near-zero checkpoint as it found it. Only the
+// server's reset and regression guards keep it from replacing the position.
+test.skip("a near-zero checkpoint nobody chose is never sent to the server", async () => {
+  const played = await play({ initialPosition: 1000, native: false, clockSkewMs: 0, finalRefreshFirst: false, ops: [
+    { kind: "staleZero", position: 0, delays: [] }
+  ] });
+  assert.equal(played.nearZeroSaves, 0);
+});
+
+// The journal and the database both refuse the write, the save is accepted,
+// and the app is closed. The journal on disk still names the revision before
+// that save, so listening the native player recorded afterwards is refused.
+test.skip("background listening is kept after a session whose journal could not be written", async () => {
+  const played = await play({ initialPosition: 1000, native: true, clockSkewMs: 0, finalRefreshFirst: false,
+    anyJournalFailure: true, ops: [
+      { kind: "seek", target: 1000, ...quiet, cacheFails: true, journalFails: true },
+      { kind: "restart", refreshFirst: false, heardInBackground: 5, ...quiet }
+    ] });
+  assertChosenSurvives(played, 1000);
+});
+
+// The journal missed a save, so it does not show that the native player's
+// record was already accounted for. After another device moves the book back,
+// a later launch takes that older record for new listening and resends it.
+test.skip("a native record already saved is not resent over another device's later position", async () => {
+  await play({ initialPosition: 1000, native: true, clockSkewMs: 0, finalRefreshFirst: false,
+    anyJournalFailure: true, ops: [
+      { kind: "listen", seconds: [5], ...quiet, journalFails: true },
+      { kind: "restart", refreshFirst: false, heardInBackground: 0, ...quiet, meanwhile: { request: 0, position: 1000 } }
+    ] });
 });
 
 // An offline launch that finds a near-zero checkpoint falls back to the cached
