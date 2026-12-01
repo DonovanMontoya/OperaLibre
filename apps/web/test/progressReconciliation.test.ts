@@ -119,6 +119,7 @@ function fixture() {
     scheduleStartupReveal: noop, setCurrentTrackId: noop, setDuration: noop, setPosition: noop,
     setRestoredPlaybackBookId: noop, setPendingSeek: (seek: any) => seeks.push(seek),
     storeCanonicalServerProgress: (_book: unknown, progress: Progress) => canonical.push(progress), updateBookProgress: noop,
+    readCheckpoint: (bookId: string) => reliability.readProgressCheckpoint(storage, "server", "reader", bookId),
     audioRef: ref({ currentTime: 0, duration: 7200, paused: true }), initialLibraryHydrated: ref(true),
     libraryRequestGenerationRef: ref(0), libraryRetryTimerRef: ref(null), loadBooksRef: ref(noop),
     localMode: false, native: false, nativeAudioRef: ref(false), nativePlaybackPlayingRef: ref(false), onServerReachable: noop,
@@ -2328,3 +2329,56 @@ test("a refused journal write does not hide the seek another tab journaled just 
   assert.equal(f.writes.length, 1);
   assert.equal(f.checkpoint().bookPositionSeconds, 800, "the acknowledgement must not replace the other tab's seek");
 });
+
+for (const reply of ["a later refusal", "the healed revision", "nothing"] as const) {
+  test(`listening recorded after automatic resume while the journal is full survives ${reply} answering the resend`, async () => {
+    const f = fixture();
+    f.write(f.local);
+    f.options.resumeAutoplayBookIdRef.current = f.book.id;
+    const healed = { ...f.server, accepted: false, updatedAt: "1790769900000" };
+    const later = { ...healed, positionSeconds: 0, bookPositionSeconds: 0, updatedAt: "1790769950000" };
+    const controls = controlsFor(f);
+    const cacheWrites: Progress[] = [];
+    f.dependencies["./offline"].cacheProgress = async (_user: string, value: Progress) => { cacheWrites.push(value); };
+    const sync = loadHook("useProgressSync", f.dependencies)(f.options);
+    f.options.storeCanonicalServerProgress = sync.storeCanonicalServerProgress;
+    f.options.readCheckpoint = sync.readCheckpoint;
+    const shelfRequest = Promise.withResolvers<void>();
+    const shelfReply = Promise.withResolvers<Progress>();
+    const restoreRequest = Promise.withResolvers<void>();
+    const restoreReply = Promise.withResolvers<Progress>();
+    f.dependencies["./api"].getProgress = async () => healed;
+    f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+      f.writes.push({ progress, options });
+      if (f.writes.length === 1) {
+        shelfRequest.resolve();
+        return shelfReply.promise;
+      }
+      restoreRequest.resolve();
+      return restoreReply.promise;
+    };
+    await loadHook("useLibrary", f.dependencies)(f.options).loadBooks();
+    await shelfRequest.promise;
+    const restoring = f.restore();
+    await new Promise(resolve => setImmediate(resolve));
+    shelfReply.resolve(healed);
+    await restoreRequest.promise;
+    assert.equal(f.checkpoint().syncStatus, "synced");
+    assert.equal(f.options.resumeAutoplayPendingRef.current, true);
+    assert.equal(f.seeks.at(-1)?.positionSeconds, 1060);
+    // Media consumes the pending seek and autoplays without cancelling restore.
+    f.options.pendingSeekRef.current = null;
+    controls.markPlaybackTouched(false, undefined, false);
+    f.options.audioRef.current.currentTime = 1070;
+    f.storage.setItem = () => { throw new Error("QuotaExceededError"); };
+    await sync.persistProgress({ keepalive: true });
+    assert.equal(f.checkpoint().updatedAt, healed.updatedAt);
+    assert.equal(cacheWrites.at(-1)?.bookPositionSeconds, 1070);
+    assert.equal(cacheWrites.at(-1)?.syncStatus, "pending");
+    if (reply === "nothing") restoreReply.reject(new TypeError("Failed to fetch"));
+    else restoreReply.resolve(reply === "a later refusal" ? later : healed);
+    await restoring;
+    assert.deepEqual({ seek: f.seeks.at(-1)?.positionSeconds, cached: cacheWrites.at(-1)?.bookPositionSeconds,
+      status: cacheWrites.at(-1)?.syncStatus }, { seek: 1060, cached: 1070, status: "pending" });
+  });
+}

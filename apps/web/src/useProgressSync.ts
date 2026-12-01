@@ -121,8 +121,8 @@ export function useProgressSync({
 }) {
   const journaledSeekGenerationRef = useRef(new Map<string, number>());
   // Checkpoints localStorage refused, with what it held when they were made,
-  // so the saves that follow still descend from them. Restore, the shelf and
-  // CarPlay read storage itself: nothing here is durable.
+  // so the saves that follow still descend from them. The shelf, CarPlay and
+  // the start of a restore read storage itself: nothing here is durable.
   const unwrittenCheckpointsRef = useRef(new Map<string, { progress: Progress; stored: string }>());
   const readJournalRef = useRef(new Map<string, string>());
   const foregroundProgressActionsRef = useRef({
@@ -488,6 +488,7 @@ export function useProgressSync({
     flushProgressSaveQueue,
     foregroundProgressActionsRef,
     persistProgress,
+    readCheckpoint,
     storeCanonicalServerProgress,
     updateBookProgress
   };

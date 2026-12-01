@@ -52,6 +52,7 @@ export function usePlaybackRestore({
   setRestoredPlaybackBookId,
   startupProgressAppliedRef,
   startupViewReadyRef,
+  readCheckpoint,
   storeCanonicalServerProgress,
   updateBookProgress
 }: {
@@ -80,6 +81,7 @@ export function usePlaybackRestore({
   setRestoredPlaybackBookId: Dispatch<SetStateAction<string | null>>;
   startupProgressAppliedRef: RefObject<boolean>;
   startupViewReadyRef: RefObject<boolean>;
+  readCheckpoint: (bookId: string) => Progress | null;
   storeCanonicalServerProgress: (book: Book, saved: Progress, attempted?: Progress | null, journal?: Progress | null) => void;
   updateBookProgress: (bookId: string, saved: Progress) => void;
 }) {
@@ -282,12 +284,9 @@ export function usePlaybackRestore({
             seekOptions ?? undefined
           ).catch(() => null);
           if (cancelled || playbackActionVersionRef.current !== restoreActionVersion) return;
-          const currentCheckpoint = readProgressCheckpoint(
-            window.localStorage,
-            getServerStorageKey(),
-            currentUser.id,
-            playbackBook.id
-          );
+          // Playback can start while the resend is in flight, and the save
+          // queue holds a checkpoint the journal refused.
+          const currentCheckpoint = readCheckpoint(playbackBook.id);
           if (saved) {
             if (seekOptions?.intentionalSeek) {
               acknowledgeProgressSeekIntent(progressSeekStorage(), getServerStorageKey(), currentUser.id, playbackBook.id, seekIntent?.id);
