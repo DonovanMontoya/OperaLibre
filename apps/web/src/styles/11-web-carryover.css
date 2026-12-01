@@ -810,8 +810,7 @@ html.native-app[data-book-reveal="open"] .native-shell.tab-shelf > .player-pane 
 
 /* Under an open book the flat Duo's Shelf stays as it was on the left leaf.
    What it had on the right leaf gives way to the book page, and the right
-   leaf's books follow the left's, so the whole collection can still be
-   scrolled to. */
+   leaf's rows follow the left's, so every row can still be scrolled to. */
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
   .native-shell.tab-shelf.library-book-open > .library-pane:not(.purchase-browsing) {
   & :is(.library-toolbar > :is(.shelf-navigation, .library-controls, .library-results-summary), .continue-reading-up-next) {
@@ -825,6 +824,17 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
   & .book-list.is-list > .book-leaf + .book-leaf {
     grid-column: 1;
   }
+}
+
+/* The book page has no ground of its own: on every device it stands on the
+   body's. Here the Shelf still runs under it, so the Shelf is cut off at the
+   hinge and nothing left on its right leaf, drawn or tappable, can show
+   through the page. Covers read across both leaves in one flow and have no
+   second leaf to move, so the ones on the right wait there until the page
+   closes. */
+html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
+  .native-shell.tab-shelf.library-book-open > .library-pane:not(.purchase-browsing) {
+  clip-path: inset(0 calc(100% - var(--fold-x)) 0 0);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -961,6 +971,9 @@ html.native-app[data-fold-axis]:not([data-fold-posture="closed"]) .native-shell.
 
 html.native-app[data-fold-axis]:not([data-fold-posture="closed"]) .native-shell.tab-shelf.library-book-open {
   & .metadata-strip:not(.book-heading-subjects) { display: none; }
+  /* The description tucks up under that strip. Without it the action
+     captions are what it would tuck under, and held upright it ran over them. */
+  & .book-description-wrap { margin-top: 14px; }
   & .book-heading .book-heading-subjects:not(:empty) { display: flex; justify-content: flex-start; margin: 0; }
 }
 
@@ -977,6 +990,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 @media (orientation: portrait) {
   html.native-app[data-fold-posture="closed"] .native-shell.tab-shelf.library-book-open {
     & .metadata-strip:not(.book-heading-subjects) { display: none; }
+    & .book-description-wrap { margin-top: 14px; }
     & .book-heading .book-heading-subjects:not(:empty) { display: flex; justify-content: flex-start; margin: 0; }
     & .book-heading:has(.book-heading-subjects:not(:empty)) {
       & .book-cover-column { grid-row: 1 / 6; }
@@ -2249,10 +2263,6 @@ html:not(.native-app) .library-pane.purchase-browsing {
     display: none;
   }
 
-  html.native-app.platform-ios .native-shell.tab-shelf.library-book-open .book-heading .book-quick-queue {
-    justify-self: start;
-  }
-
   html.native-app.platform-ios .native-shell.tab-shelf.library-book-open .book-heading .meta {
     row-gap: 2px;
   }
@@ -3346,10 +3356,6 @@ html.native-app.platform-ios:not(.dark-mode) .book-sort-group-toggle > strong {
   font-size: 0.95rem;
 }
 
-html.native-app.platform-ios:not(.dark-mode) :is(.game-card .section-label, .match-record strong) {
-  color: var(--spine-gold);
-}
-
 html.native-app.platform-ios:not(.dark-mode) :is(.spine-tabs, .details-sheet-hero, .cover-mark, .large-cover) {
   --gold: #b8893a;
   --gold-soft: #d9b574;
@@ -4255,12 +4261,12 @@ html.native-app.platform-ios:not(.dark-mode) .library-pane .purchase-console {
   background: rgba(var(--lift-rgb), 0.6);
 }
 
-/* Speed presets select in gold everywhere in the apps, as in the player's
-   speed sheet. */
+/* The chosen speed preset is an ink pill, like the appearance choice above
+   it in Settings. */
 html.native-app .speed-presets button.selected {
-  color: var(--on-gold);
-  border-color: var(--gold-soft);
-  background: var(--gold-soft);
+  color: var(--on-ink);
+  border-color: var(--ink);
+  background: var(--ink);
 }
 
 /* An empty status (Finished 0) stays readable; its count says why it is off. */

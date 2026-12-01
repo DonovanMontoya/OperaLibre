@@ -176,7 +176,10 @@ html.native-app.platform-ios .library-pane .purchase-book-list .libro-purchase-c
   }
 
   html.native-app.platform-ios:not(.side-rail, [data-fold-active]) .native-shell.tab-shelf.shelf-folded:not(.library-book-open)
-    > .library-pane .continue-reading :is(.continue-reading-heading, .continue-reading-up-next h3) {
+    > .library-pane .continue-reading:has(> .continue-reading-lead > .is-playback-book):has(> .continue-reading-up-next)
+    :is(.continue-reading-heading, .continue-reading-up-next h3) {
+    /* Only the two-column band above spaces its headings with its own gap;
+       stacked, they keep their margins or sit on the cards beneath them. */
     margin: 0;
   }
 
@@ -1517,7 +1520,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
   .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .library-status-inline button.selected {
-  color: var(--spine-gold);
+  color: var(--on-spine);
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
@@ -2434,6 +2437,34 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
   .native-shell.tab-shelf .book-list.is-grid.is-lettered > .book-letter-index > button:focus-visible {
   outline: 2px solid var(--gold-soft);
   border-radius: 4px;
+}
+
+/* Beside the player on Listening the same covers stand in one leaf's narrow
+   grid, with no margin for a letter to hold. Each letter heads its books as
+   a rule across the leaf instead of taking a cover's cell. */
+html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
+  .native-shell.tab-reading .book-list.is-grid.is-lettered {
+  & .book-letter {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    padding-top: 8px;
+    border-top: 1px solid rgba(var(--spine-gold-rgb), 0.5);
+  }
+
+  & .book-letter > strong {
+    color: var(--on-spine);
+    font: 1.5rem/1 "Instrument Serif", serif;
+  }
+
+  & .book-letter > em {
+    color: rgba(var(--on-spine-rgb), 0.62);
+    font: 0.55rem "JetBrains Mono", monospace;
+    font-style: normal;
+  }
+
+  & > .book-letter-index { display: none; }
 }
 
 /* Give title-sorted covers two readable columns per leaf on the inner Duo. */

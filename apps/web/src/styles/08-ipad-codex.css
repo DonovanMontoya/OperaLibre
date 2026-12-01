@@ -1268,10 +1268,6 @@ html.native-app.platform-ios .ledger-dashboard :is(.headline-unit, .dd-unit) {
 html.native-app.platform-ios .ledger-dashboard .profile-recent li:only-child { grid-column: 1 / -1; }
 html.native-app.platform-ios .ledger-dashboard .recent-cover { border-radius: 5px; }
 html.native-app.platform-ios .ledger-dashboard .achievement-filters button { min-width: 44px; min-height: 44px; }
-html.native-app.platform-ios .ledger-dashboard .achievement-filters button[aria-pressed="true"] {
-  background: var(--gold-soft);
-  color: var(--on-gold);
-}
 html.native-app.platform-ios .ledger-dashboard .achievement-tally > span { max-width: none; }
 html.native-app.platform-ios .ledger-dashboard .achievement-grid { align-items: stretch; }
 html.native-app.platform-ios .ledger-dashboard .achievement-card p { margin-bottom: 12px; }
@@ -1421,13 +1417,15 @@ html.native-app.platform-ios:not(.dark-mode) .ledger-dashboard .calendar-cell.ti
     margin-top: var(--bar-band);
   }
 
+  /* Games: the game's name and tallies follow the picker at the top of the
+     reading column, and the hint and privacy note rest at its foot. */
   html.native-app.platform-ios .native-shell.device-ipad .games-shell {
-    grid-template-rows: auto auto minmax(0, 1fr) auto auto auto auto minmax(0, 2fr);
+    grid-template-rows: auto auto auto auto minmax(0, 1fr) auto auto;
     grid-template-columns: minmax(0, 30rem) min(var(--games-play-h), 64vw);
     justify-content: center;
   }
-  html.native-app.platform-ios .native-shell.device-ipad .games-shell .game-title-row { grid-row: 4; }
-  html.native-app.platform-ios .native-shell.device-ipad .games-shell .game-tallies { grid-row: 5; }
+  html.native-app.platform-ios .native-shell.device-ipad .games-shell .game-title-row { grid-row: 3; }
+  html.native-app.platform-ios .native-shell.device-ipad .games-shell .game-tallies { grid-row: 4; }
   html.native-app.platform-ios .native-shell.device-ipad .games-shell .game-message { grid-row: 6; }
   html.native-app.platform-ios .native-shell.device-ipad .games-privacy { grid-row: 7; }
 

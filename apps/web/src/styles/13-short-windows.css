@@ -1276,3 +1276,47 @@ html.native-app.platform-ios .cover-art-frame.large-cover.is-instant > .cover-ar
   color: var(--paper);
   padding: 2px;
 }
+
+/* Gold is kept for rules, meters and cover spines. In the apps, labels and
+   counts read in the surface's own ink and a chosen segment is an ink pill,
+   so the type and the controls do not tint a whole screen gold. */
+html.native-app .library-pane :is(
+  .view-toggle button.selected,
+  .shelf-status-row button.selected,
+  .purchase-tabs button[aria-selected="true"]
+) {
+  color: var(--shelf-top);
+  background: var(--on-spine);
+}
+
+html.native-app :is(
+  .library-pane :is(
+    .continue-reading-progress > span,
+    .book-sort-context,
+    .add-books-button > span,
+    .purchase-settings-link,
+    .library-clear-filters
+  ),
+  .game-card .section-label
+),
+html.native-app.platform-ios .eyebrow {
+  color: rgba(var(--on-spine-rgb), 0.72);
+}
+
+html.native-app :is(
+  .library-pane :is(
+    .source-toggle.shelf-navigation > button.selected,
+    .continue-reading-heading > h2,
+    .continue-reading-toggle,
+    .continue-reading-toggle > span,
+    .book-row .book-text > strong,
+    .book-sort-group-toggle > strong,
+    .library-filter-toggle.open > span
+  ),
+  .games-switcher > button.active,
+  .game-card :is(.match-record, .match-score) strong
+) {
+  color: var(--on-spine);
+}
+
+html.native-app .ledger-dashboard :is(.headline-unit, .dd-unit) { color: inherit; }

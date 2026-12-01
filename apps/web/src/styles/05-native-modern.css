@@ -132,14 +132,14 @@ html.native-app .book-heading .heading-actions {
 
 /* Beside the cover on a tablet-wide page the credits stay with the title
    and the listening button follows them, as on the phone and the Duo,
-   filling the column the actions below it share; its Up Next chip keeps
-   to the column's edge. */
+   filling the column the actions below it share; its Up Next chip sits
+   centred under it. */
 @media (min-width: 621px) {
   html.native-app.platform-ios .native-shell.tab-shelf.library-book-open .book-heading {
     & .meta > p { order: 2; }
     & .book-runtime { order: 3; }
     & .book-quick-start { order: 4; width: min(100%, 560px); }
-    & .book-quick-queue { justify-self: start; }
+    & .book-quick-queue { justify-self: center; }
   }
 
   /* With the iPad's shelf put away the page runs wider than 560pt, and the

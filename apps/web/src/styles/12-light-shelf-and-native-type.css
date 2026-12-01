@@ -312,10 +312,10 @@ html.native-app .settings-shell .speed-presets {
   }
 }
 
-/* Small tracked labels clear 4.5:1: the darker gold on parchment, and
+/* Small tracked labels clear 4.5:1: softened ink on parchment, and
    stronger muted text for status words and subject strips. */
 html.native-app.platform-ios:not(.dark-mode) .eyebrow {
-  color: var(--spine-gold);
+  color: rgba(var(--ink-rgb), 0.72);
 }
 
 html.native-app .purchase-console > summary > strong {
@@ -730,8 +730,8 @@ html.native-app.platform-ios :is(.settings-shell, .admin-shell) :is(
   .settings-switch[aria-checked="true"], .experiment-switch[aria-checked="true"],
   :is(.audible-auto-import, .admin-all-access, .admin-sync-sweep-nightly > label) input[type="checkbox"]:checked
 ) {
-  border-color: var(--gold);
-  background: var(--gold-soft);
+  border-color: var(--oxblood);
+  background: var(--oxblood);
 }
 
 /* No min-height here: the label and description already make every row
@@ -778,8 +778,8 @@ html.native-app.platform-ios .settings-shell .settings-mode-toggle button {
 }
 
 html.native-app.platform-ios .settings-shell .settings-mode-toggle button.selected {
-  background: var(--gold-soft);
-  color: var(--on-gold);
+  background: var(--ink);
+  color: var(--on-ink);
 }
 
 html.native-app.platform-ios .settings-shell .settings-theme-samples { max-width: none; }

@@ -218,6 +218,8 @@ test('cover-screen transport stays inside its rail as Now Playing consumes space
         <button class="mini-seek" aria-label="Forward">30</button>
       </div>
     </aside></main></body></html>`);
+  // The capsule eases up into its slot; its bounds are the slot's once it rests.
+  await page.locator('.mini-player').evaluate(player => Promise.all(player.getAnimations().map(animation => animation.finished)));
   const minTouchTarget = 44 - 0.01; // Allow for subpixel geometry in browser bounds.
   for (const [height, controls] of [[216, 'full'], [180, 'transport'], [164, 'transport'], [100, 'play'], [60, 'play'], [216, 'full']] as const) {
     await page.evaluate(({ height, controls }) => {
@@ -386,6 +388,29 @@ test('wide Duo gives Shelf both leaves while Listening keeps the player spread',
   expect(Math.abs(long[6].x - viewport.x)).toBeLessThan(1);
   expect((await shown()).every(offHinge)).toBe(true);
   expect(await shown()).toHaveLength(2);
+
+  // An open book takes the right leaf. The covers that were there must not
+  // show through its page, and the left leaf's covers keep their places.
+  const coverPlaces = () => page.locator('.book-row').evaluateAll(rows => rows.map(row => {
+    const box = row.getBoundingClientRect();
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    return { x, y, onScreen: x > 0 && x < innerWidth && y > 0 && y < innerHeight,
+      shown: row.contains(document.elementFromPoint(x, y)) };
+  }));
+  const closed = (await coverPlaces()).filter(cover => cover.onScreen);
+  expect(closed.filter(cover => cover.x > 491 && cover.shown).length).toBeGreaterThan(0);
+  await page.locator('main').evaluate(main => main.classList.add('library-book-open'));
+  await expect(page.locator('.player-pane')).toBeVisible();
+  const open = (await coverPlaces()).filter(cover => cover.onScreen);
+  expect(open.map(({ x, y }) => ({ x, y }))).toEqual(closed.map(({ x, y }) => ({ x, y })));
+  expect(open.filter(cover => cover.x < 460).every(cover => cover.shown)).toBe(true);
+  expect(open.filter(cover => cover.x > 460).some(cover => cover.shown)).toBe(false);
+  // Without the page over them, they are still not drawn.
+  await page.locator('.player-pane').evaluate(pane => { pane.style.display = 'none'; });
+  expect((await coverPlaces()).filter(cover => cover.onScreen && cover.x > 460).some(cover => cover.shown)).toBe(false);
+  await page.locator('.player-pane').evaluate(pane => { pane.style.display = ''; });
+  await page.locator('main').evaluate(main => main.classList.remove('library-book-open'));
 
   await page.locator('main').evaluate(main => {
     main.classList.remove('tab-shelf');

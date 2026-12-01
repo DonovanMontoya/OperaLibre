@@ -749,6 +749,11 @@ test('grid tiles keep their title, facts and reading state in the same places wh
   };
   expect(await offsets(short)).toEqual(await offsets(long));
   await expect(unread.locator('.book-progress')).toBeHidden();
+  // A tile with no reading state is shorter than the one beside it, and still
+  // sets its title under the cover rather than lower down the row.
+  const titleTop = async (tile: Locator) => (await tile.locator('.book-text > strong').boundingBox())!.y;
+  expect((await unread.boundingBox())!.y).toBe((await long.boundingBox())!.y);
+  expect(await titleTop(unread)).toBe(await titleTop(long));
   // Who else has read it sits on the facts line, not on a line of its own.
   const readerBadge = long.locator('.book-shared-readers');
   const readers = (await readerBadge.boundingBox())!;
@@ -903,6 +908,12 @@ async function expectCompactDetails(page: Page) {
     expect(actions!.y).toBeGreaterThanOrEqual(play!.y + play!.height - 1);
     expect(actions!.x).toBeCloseTo(cover!.x, 0);
     expect(actions!.width).toBeGreaterThan(cover!.width * 2);
+    // The Up Next chip sits centred under the listening button, not at its edge.
+    const queue = await heading.locator('.book-quick-queue').boundingBox();
+    if (queue) {
+      const begin = (await heading.locator('.book-quick-start > :not(.book-quick-queue)').first().boundingBox())!;
+      expect(queue.x + queue.width / 2).toBeCloseTo(begin.x + begin.width / 2, 0);
+    }
     if (await page.locator('html.side-rail').count()) {
       const pane = page.locator('.native-shell > .player-pane');
       const bounds = (await pane.boundingBox())!;
