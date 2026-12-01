@@ -450,6 +450,7 @@ async fn existing_sync_maps_are_graded_in_the_background_for_administrators() {
             track.duration_seconds = Some(10.0);
         }
         book.sync_file = Some(SyncFile {
+            readalong_export_url: "/export".into(),
             outdated: false,
             file_name: "map.sync.json".into(),
             source: "generated".into(),
@@ -741,6 +742,7 @@ async fn chapter_reruns_need_a_current_generated_map_and_survive_restarts() {
             track.duration_seconds = Some(10.0);
         }
         book.sync_file = Some(SyncFile {
+            readalong_export_url: "/export".into(),
             outdated: false,
             file_name: "map.sync.json".into(),
             source: "generated".into(),

@@ -151,6 +151,7 @@ export type CompanionFile = {
 };
 
 export type SyncFile = {
+  readalongExportUrl?: string;
   outdated?: boolean;
   fileName: string;
   /** `sidecar` and `generated` are both forced alignments. */

@@ -169,15 +169,14 @@ export function useProgressSync({
   }
 
   /**
-   * The local copy a reply to `entry` is reconciled against. A pending refused
+   * The local copy a reply to `entry` is reconciled against. A refused
    * checkpoint made after the entry is this hook's later edit. Otherwise the
    * entry is the reply's own checkpoint, or a copy CarPlay recorded no earlier,
    * and the journal on disk is older than both.
    */
   function checkpointForReply(entry: QueuedProgressSave): Progress | null {
     const previous = previousCheckpoint(entry.bookId);
-    if (previous?.syncStatus !== "pending"
-      || unwrittenCheckpointsRef.current.get(unwrittenCheckpointKey(entry.bookId))?.progress !== previous) {
+    if (!previous || unwrittenCheckpointsRef.current.get(unwrittenCheckpointKey(entry.bookId))?.progress !== previous) {
       return previous;
     }
     return progressTimestamp(previous.localUpdatedAt ?? previous.updatedAt)
@@ -331,7 +330,8 @@ export function useProgressSync({
           }
           if (reconciled === saved) {
             const book = books.find((candidate) => candidate.id === entry.bookId);
-            if (book) storeCanonicalServerProgress(book, saved, entry.progress, undefined, local);
+            // Another tab may have journaled a seek since the first reconciliation.
+            if (book) storeCanonicalServerProgress(book, saved, entry.progress, undefined, checkpointForReply(entry));
             if (saveWasOverruled(entry.progress, saved)) {
               overruledSaveRef.current.set(entry.bookId, entry.progress);
               void foregroundProgressActionsRef.current.adoptNewerServerProgress();
@@ -370,7 +370,7 @@ export function useProgressSync({
     );
   }
 
-  // `local` is passed only for a reply to a checkpoint the journal refused.
+  // Queue receipts include the latest local copy, accounting for refused writes.
   function storeCanonicalServerProgress(book: Book, saved: Progress, attempted?: Progress | null, journal?: Progress | null,
     local = readCheckpoint(book.id)) {
     if (attempted !== undefined) {

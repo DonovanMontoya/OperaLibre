@@ -803,6 +803,7 @@ async fn the_nightly_sweep_counts_only_books_that_still_need_alignment() {
     // An interpolated map is not alignment, so the book still needs a sync.
     for (source, pending) in [("estimated", 1), ("sidecar", 0), ("generated", 0)] {
         server.state.library.write().await.books[0].sync_file = Some(SyncFile {
+            readalong_export_url: "/export".into(),
             outdated: false,
             file_name: "book.json".into(),
             source: source.into(),

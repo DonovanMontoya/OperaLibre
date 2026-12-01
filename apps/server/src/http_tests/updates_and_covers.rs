@@ -331,6 +331,7 @@ async fn nightly_sync_limits_batches_and_includes_outdated_maps() {
                 url: "/readalong".into(),
             });
             book.sync_file = Some(SyncFile {
+                readalong_export_url: "/export".into(),
                 outdated: true,
                 file_name: "map.json".into(),
                 source: "generated".into(),

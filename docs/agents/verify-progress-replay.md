@@ -100,7 +100,8 @@ coverage changes, update `FORMAL_INPUTS` in `script/ci/select_checks.py`.
 
 ## Left out
 
-Native recovery, the IndexedDB cache and device mirror as separate copies (the
+Automatic resume before its first checkpoint, receipts held only in memory,
+native recovery, the IndexedDB cache and device mirror as separate copies (the
 journal is the only local copy, so 5f126ccb's earlier on-disk base cannot be
 reached); deliberate seeks, `intentionalRegression` and seek intents; clock
 skew and the legacy timestamp path; foreground adoption
