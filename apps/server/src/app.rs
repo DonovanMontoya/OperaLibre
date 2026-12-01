@@ -472,6 +472,10 @@ pub(crate) fn build_router(
             "/api/books/{book_id}/download",
             get(download_book).delete(delete_downloaded_book),
         )
+        .route(
+            "/api/books/{book_id}/readalong.epub",
+            get(readalong_export::download),
+        )
         .route("/abs/api/items/{item_id}/download", get(download_book))
         .layer(middleware::from_fn_with_state(
             state.clone(),

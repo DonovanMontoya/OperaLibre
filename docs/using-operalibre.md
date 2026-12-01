@@ -346,6 +346,17 @@ Development and manually managed installations may instead set `alignment_cli_pa
 
 Audible titles often come with a PDF of maps or illustrations rather than the book's text. OperaLibre opens each companion during a scan and tells the two apart, so a picture PDF is offered as **Extras** instead of being presented as the book. A book can have both: the reader then shows tabs above the page for the ebook, each supplement, and a gallery of any loose pictures in the book's folder (in the phone reader these are listed under **Other files** in the Contents sheet). A book with only extras shows a **View extras** invitation in place of the reader.
 
+### Send a read-along book to Kobo over USB
+
+OperaLibre exports one EPUB containing the ebook, the complete audiobook, and sentence timings. Synchronized playback on an audio-capable Kobo requires KOReader with the **Audiobook Read-Along** plugin. Install it once. The stock Kobo e-ink reader displays the text only. [Plugin setup and supported devices](https://github.com/stradichenko/audiobook.koplugin#quick-start)
+
+1. Plug the Kobo into the device running the OperaLibre client and tap **Connect** on the Kobo.
+2. Open the book’s details and choose **Send to Kobo**. On smaller screens, open **More** first.
+3. Choose **Choose Kobo drive…**, select **KOBOeReader**, and save. Supported browsers remember the folder for your next book. The macOS app offers **Choose save location…**. If your browser offers **Download EPUB**, you can copy the finished download onto the Kobo. On a phone or tablet, **Save or share EPUB…** opens the system share sheet.
+4. When the copy finishes, eject the Kobo. Open the EPUB in KOReader, connect your headphones, and choose **Tools → Audiobook Read-Along → Start reading from current page**.
+
+**Send to Kobo** appears for server books with a paired EPUB and a sync map. Existing maps work even when the follow-along generator is off. Playback continues through unmapped passages. The server needs FFmpeg for audio formats other than MP3 and MPEG-4.
+
 ## Connect an AI assistant
 
 An AI assistant you already use can read from your server: to recap a book you set down weeks ago without spoiling what comes next, suggest what to read next from your own shelf, track a series or your achievements, or answer questions about your listening. Nothing is shared until you connect one, and each listener connects their own.

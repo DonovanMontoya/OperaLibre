@@ -1553,7 +1553,7 @@ fn head_requests_may_carry_a_query_token_on_media_routes() {
 
 #[test]
 fn download_filenames_carry_an_encoded_form_beside_the_ascii_one() {
-    let disposition = super::download_content_disposition("Les Misérables");
+    let disposition = super::download_content_disposition("Les Misérables", "zip");
     assert_eq!(
         disposition,
         "attachment; filename=\"Les Mis_rables.zip\"; filename*=UTF-8''Les%20Mis%C3%A9rables.zip"

@@ -34,6 +34,7 @@ mod clips;
 mod companions_and_sync;
 mod libro_and_users;
 mod progress_and_rbac;
+mod readalong_export;
 mod sharing;
 mod third_party;
 mod updates_and_covers;

@@ -774,18 +774,8 @@ pub(crate) async fn download_book(
     Path(book_id): Path<String>,
 ) -> Result<Response, ApiError> {
     require_book_access(&auth, &book_id)?;
-    let download_permit = state
-        .download_task_slots
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| {
-            ApiError::too_many_requests(
-                "The configured number of book archives are already being prepared or downloaded. Try again shortly.",
-            )
-        })?;
-    let max_book_download_bytes = state.max_book_download_bytes;
+    let download_permit = download_slot(&state)?;
     let download_temp_dir = state.download_temp_dir.clone();
-    let min_download_free_bytes = state.min_download_free_bytes;
     let (book_title, tracks) = {
         let library = state.library.read().await;
         let book = library.book(&book_id)?;
@@ -824,28 +814,7 @@ pub(crate) async fn download_book(
     })
     .await
     .map_err(|error| ApiError::internal(error.to_string()))??;
-    if let Some(limit) = max_book_download_bytes
-        && source_bytes > limit
-    {
-        return Err(ApiError {
-            status: StatusCode::PAYLOAD_TOO_LARGE,
-            message: format!(
-                "Book downloads are limited to {} GiB.",
-                limit / GIBIBYTE_BYTES
-            ),
-        });
-    }
-    let available_bytes = fs2::available_space(&download_temp_dir)?;
-    if !download_volume_has_capacity(available_bytes, source_bytes, min_download_free_bytes) {
-        return Err(ApiError {
-            status: StatusCode::INSUFFICIENT_STORAGE,
-            message: format!(
-                "Not enough archive space: this download needs {} GiB while preserving the configured {} GiB free-space reserve.",
-                source_bytes.div_ceil(GIBIBYTE_BYTES),
-                min_download_free_bytes / GIBIBYTE_BYTES
-            ),
-        });
-    }
+    check_download_capacity(&state, source_bytes)?;
 
     // The archive stays under its `TempPath` guard until the response owns it,
     // so the file is removed on every path that does not end in a download:
@@ -884,29 +853,85 @@ pub(crate) async fn download_book(
     .await
     .map_err(|error| ApiError::internal(error.to_string()))??;
 
+    archive_response(
+        zip_path,
+        download_permit,
+        &book_title,
+        "zip",
+        "application/zip",
+    )
+    .await
+}
+
+pub(crate) fn download_slot(state: &AppState) -> Result<OwnedSemaphorePermit, ApiError> {
+    state
+        .download_task_slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| {
+            ApiError::too_many_requests(
+                "The configured number of book archives are already being prepared or downloaded. Try again shortly.",
+            )
+        })
+}
+
+pub(crate) fn check_download_capacity(state: &AppState, source_bytes: u64) -> Result<(), ApiError> {
+    if let Some(limit) = state.max_book_download_bytes
+        && source_bytes > limit
+    {
+        return Err(ApiError {
+            status: StatusCode::PAYLOAD_TOO_LARGE,
+            message: format!(
+                "Book downloads are limited to {} GiB.",
+                limit / GIBIBYTE_BYTES
+            ),
+        });
+    }
+    let available_bytes = fs2::available_space(&state.download_temp_dir)?;
+    if !download_volume_has_capacity(available_bytes, source_bytes, state.min_download_free_bytes) {
+        return Err(ApiError {
+            status: StatusCode::INSUFFICIENT_STORAGE,
+            message: format!(
+                "Not enough archive space: this download needs {} GiB while preserving the configured {} GiB free-space reserve.",
+                source_bytes.div_ceil(GIBIBYTE_BYTES),
+                state.min_download_free_bytes / GIBIBYTE_BYTES
+            ),
+        });
+    }
+
+    Ok(())
+}
+
+pub(crate) async fn archive_response(
+    zip_path: tempfile::TempPath,
+    download_permit: OwnedSemaphorePermit,
+    book_title: &str,
+    extension: &str,
+    content_type: &str,
+) -> Result<Response, ApiError> {
     let file = fs::File::open(&zip_path).await?;
     let metadata = file.metadata().await?;
     let file_size = metadata.len();
 
-    let safe_filename = sanitize_filename(&book_title);
+    let safe_filename = sanitize_filename(book_title);
     let stream = ReaderStream::new(RemoveOnDropFile::guarded(file, zip_path, download_permit));
     let body = Body::from_stream(stream);
 
     Ok(Response::builder()
         .status(StatusCode::OK)
-        .header(CONTENT_TYPE, "application/zip")
+        .header(CONTENT_TYPE, content_type)
         .header(CONTENT_LENGTH, file_size.to_string())
         .header(CACHE_CONTROL, MEDIA_CACHE_CONTROL)
         .header(
             axum::http::header::CONTENT_DISPOSITION,
-            download_content_disposition(&safe_filename),
+            download_content_disposition(&safe_filename, extension),
         )
         .body(body)?)
 }
 
 /// `attachment` with the plain ASCII name every client understands and the
 /// RFC 8187 form that carries the title's real characters.
-pub(crate) fn download_content_disposition(safe_filename: &str) -> String {
+pub(crate) fn download_content_disposition(safe_filename: &str, extension: &str) -> String {
     let ascii_fallback: String = safe_filename
         .chars()
         .map(|character| {
@@ -918,7 +943,7 @@ pub(crate) fn download_content_disposition(safe_filename: &str) -> String {
         })
         .collect();
     format!(
-        "attachment; filename=\"{ascii_fallback}.zip\"; filename*=UTF-8''{}.zip",
+        "attachment; filename=\"{ascii_fallback}.{extension}\"; filename*=UTF-8''{}.{extension}",
         rfc8187_encode(safe_filename)
     )
 }

@@ -75,6 +75,7 @@ impl Fixture {
             reading_file: Some(reading),
             companions: vec![companion],
             sync_file: Some(SyncFile {
+                readalong_export_url: "/export".into(),
                 outdated: false,
                 file_name: "source.sync.json".into(),
                 source: "sidecar".into(),

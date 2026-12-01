@@ -924,6 +924,7 @@ pub(super) fn find_sync_file_in(
     let report = sync_report::read_current_report(sync_dir, book_id, &probe.identity);
     Some(DiscoveredSyncFile {
         file: SyncFile {
+            readalong_export_url: format!("/api/books/{book_id}/readalong.epub"),
             outdated: probe.outdated,
             file_name: path
                 .file_name()
