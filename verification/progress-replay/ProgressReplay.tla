@@ -31,6 +31,7 @@ CONSTANTS
     \* resend was lost. FALSE is the restore before it.
     AdoptHealedOnLostResend,
     PreferNewestOnLostResend, \* also compare the preceding GET with the healed journal
+    FollowNewestRefusal,      \* a refused resend newer than the healed journal moves the player
     \* useProgressSync.ts persistProgress returns early until restore has
     \* applied a position (restoredProgressBookId). FALSE removes that guard.
     GuardUnrestoredSave,
@@ -501,19 +502,26 @@ RstReply ==
                     /\ current.pos = saved.pos
                 corrected == saved.acc = "no" \/ saved.pos # rstLocal.pos
                 adopt == unchanged \/ ~KeptLocal(current, rstLocal)
+                \* The journal was healed to a revision the server has since
+                \* replaced, and this refusal carries the replacement.
+                healedOlder == ~adopt /\ ~journalHealed /\ saved.acc = "no"
+                    /\ current.st = "synced"
+                observed == IF saved.upd > current.upd THEN saved ELSE current
+                follow == FollowNewestRefusal /\ healedOlder
                 afterStore == IF adopt
                               THEN StoreCanonical(saved, TRUE, rstLocal,
                                                   IF unchanged THEN rstCp ELSE rstLocal)
-                              ELSE IF journalHealed THEN jr
+                              ELSE IF journalHealed \/ follow THEN jr
                               ELSE StoreCanonical(saved, TRUE, rstLocal, rstLocal)
                 queueAfter == IF adopt
                               THEN QueueAfterCanonical(saved, TRUE, rstLocal,
                                                        IF unchanged THEN rstCp ELSE rstLocal)
-                              ELSE IF journalHealed THEN queue
+                              ELSE IF journalHealed \/ follow THEN queue
                               ELSE QueueAfterCanonical(saved, TRUE, rstLocal, rstLocal)
-                target == IF adopt \/ journalHealed THEN saved ELSE rstLocal
-                canonical == adopt \/ journalHealed
-                again == Reapply(target, (adopt \/ journalHealed) /\ corrected)
+                target == IF adopt \/ journalHealed THEN saved
+                          ELSE IF follow THEN observed ELSE rstLocal
+                canonical == adopt \/ journalHealed \/ follow
+                again == Reapply(target, ((adopt \/ journalHealed) /\ corrected) \/ follow)
                 finalJr == IF again /\ canonical
                            THEN Synced([target EXCEPT !.acc = "undef"], afterStore.lt, None)
                            ELSE afterStore
@@ -521,8 +529,10 @@ RstReply ==
             IN /\ jr' = finalJr
                /\ player' = [pos |-> finalPos, restored |-> TRUE]
                /\ queue' = queueAfter
-               /\ RstEnd(SettleCheck(finalPos, finalJr,
-                                     libPc = "idle" /\ qPc = "idle"))
+               /\ RstEnd(IF healedOlder /\ (finalPos # observed.pos \/ finalJr.upd # observed.upd)
+                        THEN "stale"
+                        ELSE SettleCheck(finalPos, finalJr,
+                                         libPc = "idle" /\ qPc = "idle"))
     /\ UNCHANGED <<srv, clock, otherSave, committedEid, nextRid, edits, losses, req,
                    libPc, libGen, libActive, libQueued, libPrev, libCp, libAtt,
                    libRes, rstCancelled, rstWait, rstCp, rstLocal, rstOpt, rstNewer, rstFetched,

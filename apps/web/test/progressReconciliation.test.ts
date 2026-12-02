@@ -119,6 +119,7 @@ function fixture(sharedStorage?: Pick<Storage, "getItem" | "setItem" | "removeIt
     scheduleStartupReveal: noop, setCurrentTrackId: noop, setDuration: noop, setPosition: noop,
     setRestoredPlaybackBookId: noop, setPendingSeek: (seek: any) => seeks.push(seek),
     storeCanonicalServerProgress: (_book: unknown, progress: Progress) => canonical.push(progress), updateBookProgress: noop,
+    previousCheckpoint: (bookId: string) => reliability.readProgressCheckpoint(storage, "server", "reader", bookId),
     audioRef: ref({ currentTime: 0, duration: 7200, paused: true }), initialLibraryHydrated: ref(true),
     libraryRequestGenerationRef: ref(0), libraryRetryTimerRef: ref(null), loadBooksRef: ref(noop),
     localMode: false, native: false, nativeAudioRef: ref(false), nativePlaybackPlayingRef: ref(false), onServerReachable: noop,
@@ -1361,6 +1362,39 @@ test("a rejected library replay cannot authorize native recovery over another re
   assert.equal(f.checkpoint().bookPositionSeconds, 1200);
 });
 
+test("restore follows another device's later save when its own resend is refused after the replay healed the journal", async () => {
+  const f = fixture();
+  f.write(f.local);
+  const healed = { ...f.server, positionSeconds: 1200, bookPositionSeconds: 1200,
+    updatedAt: "1790769900000", accepted: false };
+  // The other device saves again between the replay's answer and restore's resend.
+  const later = { ...healed, positionSeconds: 1500, bookPositionSeconds: 1500, updatedAt: "1790769950000" };
+  const sync = loadHook("useProgressSync", f.dependencies)(f.options);
+  f.options.storeCanonicalServerProgress = sync.storeCanonicalServerProgress;
+  let releaseReplay!: () => void;
+  const pending = new Promise<void>(resolve => { releaseReplay = resolve; });
+  let replayStarted!: () => void;
+  const started = new Promise<void>(resolve => { replayStarted = resolve; });
+  f.dependencies["./api"].getProgress = async () => healed;
+  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+    f.writes.push({ progress, options });
+    if (f.writes.length > 1) return later;
+    replayStarted();
+    await pending;
+    return healed;
+  };
+  await loadHook("useLibrary", f.dependencies)(f.options).loadBooks();
+  await started;
+  const restoring = f.restore();
+  await new Promise(resolve => setImmediate(resolve));
+  releaseReplay();
+  await restoring;
+  assert.equal(f.writes.length, 2);
+  assert.equal(f.seeks.at(-1)!.positionSeconds, 1500);
+  assert.equal(f.checkpoint().bookPositionSeconds, 1500);
+  assert.equal(f.checkpoint().updatedAt, later.updatedAt);
+});
+
 test("cancelling recovery during a library replay preserves a subsequent local edit", async () => {
   const f = fixture();
   f.write(f.local);
@@ -2384,6 +2418,68 @@ test("a refused journal write does not hide the seek another tab journaled just 
   assert.equal(f.checkpoint().bookPositionSeconds, 800, "the acknowledgement must not replace the other tab's seek");
 });
 
+for (const reply of ["a refusal before the first checkpoint", "a later refusal", "the healed revision", "nothing"] as const) {
+  test(`automatic resume survives ${reply} answering the resend`, async () => {
+    const f = fixture();
+    f.write(f.local);
+    f.options.resumeAutoplayBookIdRef.current = f.book.id;
+    const healed = { ...f.server, accepted: false, updatedAt: "1790769900000" };
+    const later = { ...healed, positionSeconds: 0, bookPositionSeconds: 0, updatedAt: "1790769950000" };
+    const controls = controlsFor(f);
+    const cacheWrites: Progress[] = [];
+    f.dependencies["./offline"].cacheProgress = async (_user: string, value: Progress) => { cacheWrites.push(value); };
+    const sync = loadHook("useProgressSync", f.dependencies)(f.options);
+    f.options.storeCanonicalServerProgress = sync.storeCanonicalServerProgress;
+    f.options.previousCheckpoint = sync.previousCheckpoint;
+    const shelfRequest = Promise.withResolvers<void>();
+    const shelfReply = Promise.withResolvers<Progress>();
+    const restoreRequest = Promise.withResolvers<void>();
+    const restoreReply = Promise.withResolvers<Progress>();
+    f.dependencies["./api"].getProgress = async () => healed;
+    f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+      f.writes.push({ progress, options });
+      if (f.writes.length === 1) {
+        shelfRequest.resolve();
+        return shelfReply.promise;
+      }
+      restoreRequest.resolve();
+      return restoreReply.promise;
+    };
+    await loadHook("useLibrary", f.dependencies)(f.options).loadBooks();
+    await shelfRequest.promise;
+    const restoring = f.restore();
+    await new Promise(resolve => setImmediate(resolve));
+    shelfReply.resolve(healed);
+    await restoreRequest.promise;
+    assert.equal(f.checkpoint().syncStatus, "synced");
+    assert.equal(f.options.resumeAutoplayPendingRef.current, true);
+    assert.equal(f.seeks.at(-1)?.positionSeconds, 1060);
+    // Media consumes the pending seek and autoplays without cancelling restore.
+    f.options.pendingSeekRef.current = null;
+    controls.markPlaybackTouched(false, undefined, false);
+    f.options.audioRef.current.currentTime = 1070;
+    if (reply === "a refusal before the first checkpoint") {
+      const cacheCount = cacheWrites.length;
+      restoreReply.resolve(later);
+      await restoring;
+      assert.equal(f.seeks.at(-1)?.positionSeconds, 1060);
+      assert.equal(f.checkpoint().updatedAt, healed.updatedAt);
+      assert.equal(cacheWrites.length, cacheCount);
+      return;
+    }
+    f.storage.setItem = () => { throw new Error("QuotaExceededError"); };
+    await sync.persistProgress({ keepalive: true });
+    assert.equal(f.checkpoint().updatedAt, healed.updatedAt);
+    assert.equal(cacheWrites.at(-1)?.bookPositionSeconds, 1070);
+    assert.equal(cacheWrites.at(-1)?.syncStatus, "pending");
+    if (reply === "nothing") restoreReply.reject(new TypeError("Failed to fetch"));
+    else restoreReply.resolve(reply === "a later refusal" ? later : healed);
+    await restoring;
+    assert.deepEqual({ seek: f.seeks.at(-1)?.positionSeconds, cached: cacheWrites.at(-1)?.bookPositionSeconds,
+      status: cacheWrites.at(-1)?.syncStatus }, { seek: 1060, cached: 1070, status: "pending" });
+  });
+}
+
 // A server that keeps its copy on a stale base or an unflagged rewind.
 function revisionServer(f: ReturnType<typeof fixture>) {
   let stored = f.server;
@@ -2492,6 +2588,36 @@ test("reopening in the session of a refused checkpoint follows another device an
   c.f.options.audioRef.current.currentTime = 810;
   await sync.persistProgress();
   assert.equal(server.get().bookPositionSeconds, 810);
+});
+
+test("a lost restore resend preserves native listening after a receipt held only in memory", async () => {
+  const c = carCheckpointFixture(carSession);
+  const { f } = c;
+  Object.assign(c.down, { localStorageWrites: true, indexedDB: true });
+  const server = revisionServer(f);
+  const sync = loadHook("useProgressSync", f.dependencies)(f.options);
+  f.options.previousCheckpoint = sync.previousCheckpoint;
+  f.options.storeCanonicalServerProgress = sync.storeCanonicalServerProgress;
+  f.options.restoredProgressBookId.current = f.book.id;
+  f.options.playbackTouchedRef.current = true;
+  f.options.audioRef.current.currentTime = 1060;
+  await sync.persistProgress();
+  assert.equal(server.get().bookPositionSeconds, 1060);
+  assert.equal(sync.previousCheckpoint(f.book.id)?.syncStatus, "synced");
+  assert.equal(f.checkpoint().bookPositionSeconds, 1000);
+  f.options.nativeAudio = true;
+  f.dependencies["./nativeAudio"].getNativeAudioRecovery = async () => ({
+    trackId: "track", positionSeconds: 1300, bookPositionSeconds: 1300, updatedAt: Date.now() + 1000
+  });
+  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress) => {
+    assert.equal(progress.bookPositionSeconds, 1300);
+    f.writes.push({ progress, options: undefined });
+    throw new TypeError("Failed to fetch");
+  };
+  await f.restore();
+  assert.equal(f.writes.length, 2);
+  assert.equal(f.seeks[0].positionSeconds, 1300);
+  assert.equal(f.seeks.at(-1)?.positionSeconds, 1300);
 });
 
 test("an accepted CarPlay rewind advances the next phone save after the journal recovers", async () => {

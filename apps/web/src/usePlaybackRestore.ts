@@ -54,6 +54,7 @@ export function usePlaybackRestore({
   setRestoredPlaybackBookId,
   startupProgressAppliedRef,
   startupViewReadyRef,
+  previousCheckpoint,
   storeCanonicalServerProgress,
   updateBookProgress
 }: {
@@ -83,6 +84,7 @@ export function usePlaybackRestore({
   setRestoredPlaybackBookId: Dispatch<SetStateAction<string | null>>;
   startupProgressAppliedRef: RefObject<boolean>;
   startupViewReadyRef: RefObject<boolean>;
+  previousCheckpoint: (bookId: string) => Progress | null;
   storeCanonicalServerProgress: (book: Book, saved: Progress, attempted?: Progress | null, journal?: Progress | null) => void;
   updateBookProgress: (bookId: string, saved: Progress) => void;
 }) {
@@ -174,6 +176,8 @@ export function usePlaybackRestore({
         currentUser.id,
         playbackBook.id
       );
+      // A receipt can predate this restore even if the journal never stored it.
+      let observedCheckpoint = previousCheckpoint(playbackBook.id);
       const deviceBook = deviceBookId ? getDeviceBooks().find((book) => book.id === deviceBookId) : null;
       const deviceTrackIndex = deviceBook?.tracks.findIndex((track) => track.id === device?.trackId) ?? -1;
       const mappedServerTrack = deviceTrackIndex >= 0 ? playbackBook.tracks[deviceTrackIndex] : null;
@@ -229,6 +233,7 @@ export function usePlaybackRestore({
             if (acknowledgedReplay?.syncStatus === "synced"
               && acknowledgedReplay.updatedAt === replayed.saved.updatedAt) {
               checkpoint = acknowledgedReplay;
+              observedCheckpoint = acknowledgedReplay;
             }
           }
         }
@@ -280,6 +285,7 @@ export function usePlaybackRestore({
           freshestLocal = identifyProgressRecording(freshestLocal);
           if (journalProgressAttempt(window.localStorage, getServerStorageKey(), currentUser.id, freshestLocal, checkpoint)) {
             checkpoint = freshestLocal;
+            observedCheckpoint = freshestLocal;
           }
           const saved = await saveProgress(
             playbackBook.id,
@@ -287,12 +293,9 @@ export function usePlaybackRestore({
             seekOptions ?? undefined
           ).catch(() => null);
           if (cancelled || playbackActionVersionRef.current !== restoreActionVersion) return;
-          const currentCheckpoint = readProgressCheckpoint(
-            window.localStorage,
-            getServerStorageKey(),
-            currentUser.id,
-            playbackBook.id
-          );
+          // Playback can start while the resend is in flight, and the save
+          // queue holds a checkpoint the journal refused.
+          const currentCheckpoint = previousCheckpoint(playbackBook.id);
           if (saved) {
             if (seekOptions?.intentionalSeek) {
               acknowledgeProgressSeekIntent(progressSeekStorage(), getServerStorageKey(), currentUser.id, playbackBook.id, seekIntent?.id);
@@ -314,11 +317,18 @@ export function usePlaybackRestore({
                 || Math.abs(saved.bookPositionSeconds - freshestLocal.bookPositionSeconds) > 0.01;
               target = saved;
               targetIsCanonical = true;
+            } else if (saved.accepted === false && currentCheckpoint?.syncStatus === "synced") {
+              // The shelf's replay was refused and healed the journal, then
+              // another device saved again. Follow the newer of the two copies.
+              serverCorrectedLocal = true;
+              target = progressTimestamp(saved.updatedAt) > progressTimestamp(currentCheckpoint.updatedAt)
+                ? saved : currentCheckpoint;
+              targetIsCanonical = true;
             } else {
               storeCanonicalServerProgress(playbackBook, saved, freshestLocal);
             }
           } else if (currentCheckpoint?.syncStatus === "synced"
-            && (checkpoint?.syncStatus !== "synced" || currentCheckpoint.updatedAt !== checkpoint.updatedAt)) {
+            && (observedCheckpoint?.syncStatus !== "synced" || currentCheckpoint.updatedAt !== observedCheckpoint.updatedAt)) {
             // A reconnect reply can heal the journal before the restore's
             // GET sees a later server revision. Keep the newest observed copy.
             serverCorrectedLocal = true;
@@ -326,6 +336,9 @@ export function usePlaybackRestore({
               ? server : currentCheckpoint;
             targetIsCanonical = true;
           }
+          // Automatic resume can start before the first playback checkpoint.
+          // Reconcile the reply above, but leave the active playhead in place.
+          if (playbackTouchedRef.current) return;
         }
       }
       if (
