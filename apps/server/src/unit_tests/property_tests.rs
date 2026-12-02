@@ -299,12 +299,7 @@ proptest! {
         }
     }
 
-    // Fails today, so it is ignored: each automatic write may sit up to the
-    // regression slack behind the stored position, and the next write is
-    // measured against the position that one left. A run of them walks the
-    // book back as far as it likes without a seek or a restart.
     #[test]
-    #[ignore = "automatic writes can walk the position back one slack at a time"]
     fn a_run_of_automatic_writes_never_drifts_back_past_the_slack(
         start in 600u32..3000,
         steps in prop::collection::vec(0u32..=8, 1..400),
