@@ -514,6 +514,7 @@ export function useProgressSync({
     flushProgressSaveQueue,
     foregroundProgressActionsRef,
     persistProgress,
+    previousCheckpoint,
     storeCanonicalServerProgress,
     updateBookProgress
   };
