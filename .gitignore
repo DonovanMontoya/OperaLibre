@@ -8,6 +8,8 @@ target
 server.config
 data
 library
+/audiobooks
+/docker-data
 Library
 !/apps/server/src/library/
 .idea

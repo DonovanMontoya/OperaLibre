@@ -5,7 +5,7 @@ nav_order: 2
 
 # Install a Release
 
-This is the easiest way to use OperaLibre. You do not need Rust, Node.js, Xcode, or programming experience.
+This is the easiest way to use OperaLibre. You do not need Rust, Node.js, Xcode, or programming experience. If your home server runs its apps in Docker, see [Docker](docker.md) instead.
 
 ## One-line install on macOS and Linux
 
