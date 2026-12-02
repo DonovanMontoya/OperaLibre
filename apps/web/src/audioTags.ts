@@ -475,8 +475,8 @@ async function readMp4Tags(source: ByteSource): Promise<AudioFileTags | null> {
   tags.genres = genre ? splitGenres(genre) : [];
   tags.rawFields = values.rawFields;
 
-  tags.chapters = readNeroChapters(bytes, root);
-  if (!tags.chapters.length) tags.chapters = await readQuickTimeChapters(source, bytes, root);
+  tags.chapters = await readQuickTimeChapters(source, bytes, root);
+  if (!tags.chapters.length) tags.chapters = readNeroChapters(bytes, root);
   return tags;
 }
 
@@ -595,17 +595,24 @@ function readNeroChapters(bytes: Uint8Array, root: Box) {
  */
 async function readQuickTimeChapters(source: ByteSource, bytes: Uint8Array, root: Box) {
   const traks = [...childBoxes(bytes, root.start, root.end)].filter((box) => box.type === "trak");
-  let chapterTrackId: number | null = null;
+  const targets = traks.map(trak => ({ trak, id: trackId(bytes, trak) }));
+  const trackIds = new Set(targets.map(target => target.id));
+  let chapterTrack: Box | undefined;
+  let references = 0;
   for (const trak of traks) {
     const chap = findPath(bytes, trak, "tref", "chap");
-    if (chap && chap.start + 4 <= chap.end) {
-      chapterTrackId = readUint32(bytes, chap.start);
+    if (!chap) continue;
+    const ids = new Set<number>();
+    for (let at = chap.start; at + 4 <= chap.end; at += 4) {
+      if (++references > 10_000) return [];
+      const id = readUint32(bytes, at);
+      if (trackIds.has(id)) ids.add(id);
+    }
+    if (ids.size) {
+      chapterTrack = targets.find(({ id }) => id !== null && ids.has(id))?.trak;
       break;
     }
   }
-  if (chapterTrackId === null) return [];
-
-  const chapterTrack = traks.find((trak) => trackId(bytes, trak) === chapterTrackId);
   const mdia = chapterTrack ? findBox(bytes, chapterTrack.start, chapterTrack.end, "mdia") : null;
   const mdhd = mdia ? findBox(bytes, mdia.start, mdia.end, "mdhd") : null;
   const stbl = findPath(bytes, mdia, "minf", "stbl");
@@ -614,13 +621,25 @@ async function readQuickTimeChapters(source: ByteSource, bytes: Uint8Array, root
     bytes[mdhd.start] === 1 ? readUint32(bytes, mdhd.start + 20) : readUint32(bytes, mdhd.start + 12);
   if (!timescale) return [];
 
-  const samples = sampleTable(bytes, stbl);
+  const { chapterReader } = await import("./chapterSamples.ts");
+  const reader = await chapterReader();
+  const body = (type: string) => {
+    const box = findBox(bytes, stbl.start, stbl.end, type);
+    return box ? bytes.subarray(box.start, box.end) : null;
+  };
+  const sizes = body("stsz"), runs = body("stsc"), times = body("stts");
+  const wide = body("co64");
+  const offsets = wide ?? body("stco");
+  const samples = sizes && runs && offsets
+    ? reader.samples(sizes, runs, times ?? new Uint8Array(8), offsets, wide !== null, MAX_CHAPTERS)
+    : [];
   if (!samples.length) return [];
 
   const chapters: EmbeddedChapter[] = [];
   // Samples of one chunk sit back to back, so read each chunk once instead of
   // making one range request per chapter.
-  for (const run of chapterReadRuns(samples.slice(0, MAX_CHAPTERS))) {
+  let titleBytes = 0;
+  for (const run of chapterReadRuns(samples)) {
     const buffer = await source.read(run.offset, run.length);
     for (const sample of run.samples) {
       // Each sample is a 16-bit length followed by the title text; anything
@@ -629,13 +648,14 @@ async function readQuickTimeChapters(source: ByteSource, bytes: Uint8Array, root
       const start = sample.offset - run.offset;
       const raw = buffer.subarray(start, start + Math.min(sample.size, MAX_CHAPTER_SAMPLE_BYTES));
       if (raw.length < 2) continue;
-      const length = Math.min((raw[0] << 8) + raw[1], raw.length - 2);
-      const text = raw.subarray(2, 2 + length);
-      const title =
-        text.length >= 2 && ((text[0] === 0xfe && text[1] === 0xff) || (text[0] === 0xff && text[1] === 0xfe))
-          ? decodeUtf16(text, true)
-          : decodeUtf8(text);
-      chapters.push({ title: cleanTagText(title), startSeconds: sample.startTicks / timescale });
+      const length = (raw[0] << 8) + raw[1];
+      if (length + 2 > sample.size || titleBytes + length > MAX_BUFFERED_BYTES) return [];
+      titleBytes += length;
+      const text = length + 2 <= raw.length ? raw.subarray(2, 2 + length) : await source.read(sample.offset + 2, length);
+      if (text.length !== length) return [];
+      const title = reader.title(text);
+      if (title === null) return [];
+      chapters.push({ title, startSeconds: sample.startTicks / timescale });
     }
   }
   return chapters;
@@ -675,97 +695,6 @@ function trackId(bytes: Uint8Array, trak: Box) {
 
 type SampleLocation = { offset: number; size: number; startTicks: number };
 
-/**
- * The most entries any one sample table is read with. Each count below is
- * first clamped to what its box actually holds, so this only bounds the
- * arrays built from a huge (but genuinely present) table: the chapter track
- * has one sample per chapter, so even a thousand-chapter book needs a few
- * thousand entries, and a million is far past any real file.
- */
-const MAX_SAMPLE_TABLE_ENTRIES = 1_000_000;
-
-/**
- * A table's entry count, no larger than the entries that fit between
- * `entriesStart` and the end of the box. A count claiming billions of entries
- * would otherwise be walked off the end of the buffer, where every read is
- * NaN and a `<` loop never ends.
- */
-function tableEntryCount(bytes: Uint8Array, box: Box, entriesStart: number, entrySize: number) {
-  const count = readUint32(bytes, entriesStart - 4);
-  if (!Number.isFinite(count)) throw new Error("Sample table lies outside its box.");
-  const available = Math.max(0, Math.floor((box.end - entriesStart) / entrySize));
-  return Math.min(count, available, MAX_SAMPLE_TABLE_ENTRIES);
-}
-
-/** Resolves a chapter track's sample table into file offsets and start times. */
-function sampleTable(bytes: Uint8Array, stbl: Box): SampleLocation[] {
-  const stts = findBox(bytes, stbl.start, stbl.end, "stts");
-  const stsz = findBox(bytes, stbl.start, stbl.end, "stsz");
-  const stsc = findBox(bytes, stbl.start, stbl.end, "stsc");
-  const stco = findBox(bytes, stbl.start, stbl.end, "stco");
-  const co64 = findBox(bytes, stbl.start, stbl.end, "co64");
-  if (!stsz || !stsc || (!stco && !co64)) return [];
-
-  const sizes: number[] = [];
-  const uniformSize = readUint32(bytes, stsz.start + 4);
-  // A uniform size means the table itself is empty and the count is only a
-  // number, so it cannot be checked against the box like the others.
-  const sampleCount = uniformSize
-    ? readUint32(bytes, stsz.start + 8)
-    : tableEntryCount(bytes, stsz, stsz.start + 12, 4);
-  for (let index = 0; index < sampleCount && index < MAX_CHAPTERS; index += 1) {
-    sizes.push(uniformSize || readUint32(bytes, stsz.start + 12 + index * 4));
-  }
-
-  const chunkOffsets: number[] = [];
-  if (co64) {
-    const count = tableEntryCount(bytes, co64, co64.start + 8, 8);
-    for (let index = 0; index < count; index += 1) chunkOffsets.push(readUint64(bytes, co64.start + 8 + index * 8));
-  } else if (stco) {
-    const count = tableEntryCount(bytes, stco, stco.start + 8, 4);
-    for (let index = 0; index < count; index += 1) chunkOffsets.push(readUint32(bytes, stco.start + 8 + index * 4));
-  }
-
-  const runs: { firstChunk: number; samplesPerChunk: number }[] = [];
-  const runCount = tableEntryCount(bytes, stsc, stsc.start + 8, 12);
-  for (let index = 0; index < runCount; index += 1) {
-    const entry = stsc.start + 8 + index * 12;
-    runs.push({
-      firstChunk: readUint32(bytes, entry),
-      samplesPerChunk: readUint32(bytes, entry + 4)
-    });
-  }
-
-  const durations: number[] = [];
-  if (stts) {
-    const entries = tableEntryCount(bytes, stts, stts.start + 8, 8);
-    for (let index = 0; index < entries && durations.length < sizes.length; index += 1) {
-      const entry = stts.start + 8 + index * 8;
-      const count = readUint32(bytes, entry);
-      const delta = readUint32(bytes, entry + 4);
-      for (let repeat = 0; repeat < count && durations.length < sizes.length; repeat += 1) durations.push(delta);
-    }
-  }
-
-  const samples: SampleLocation[] = [];
-  let sampleIndex = 0;
-  let startTicks = 0;
-  // stsc runs are in ascending first-chunk order, so the run in force only
-  // ever moves forward as the chunks are walked.
-  let runIndex = -1;
-  for (let chunk = 0; chunk < chunkOffsets.length && sampleIndex < sizes.length; chunk += 1) {
-    while (runIndex + 1 < runs.length && runs[runIndex + 1].firstChunk <= chunk + 1) runIndex += 1;
-    const perChunk = runIndex >= 0 ? runs[runIndex].samplesPerChunk : 1;
-    let offset = chunkOffsets[chunk];
-    for (let inChunk = 0; inChunk < perChunk && sampleIndex < sizes.length; inChunk += 1) {
-      samples.push({ offset, size: sizes[sampleIndex], startTicks });
-      offset += sizes[sampleIndex];
-      startTicks += durations[sampleIndex] ?? 0;
-      sampleIndex += 1;
-    }
-  }
-  return samples;
-}
 
 // ---------------------------------------------------------------------------
 // ID3v2 (.mp3)

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFile } from "node:fs/promises";
 import { bytesSource, readAudioFileTags, rangeSource } from "../src/audioTags.ts";
 
 const encoder = new TextEncoder();
@@ -393,4 +394,25 @@ test("a chunk's chapter samples are fetched with one read", async () => {
   const tags = await readAudioFileTags(counting);
   assert.equal(tags?.chapters.length, 3);
   assert.deepEqual(mediaReads, [mdatLength]);
+});
+
+test("the server and device read the same chapter track beyond 4 GiB", async () => {
+  const fixture = await readFile(new URL("../../../script/fixtures/quicktime-chapters.hex", import.meta.url), "utf8");
+  const regions = fixture.trim().split("\n").filter(line => !line.startsWith("#")).map(line => {
+    const [offset, hex] = line.split(" ");
+    return { start: Number(offset), bytes: Buffer.from(hex, "hex") };
+  });
+  const size = Math.max(...regions.map(region => region.start + region.bytes.length));
+  let fetched = 0;
+  const tags = await readAudioFileTags({ size, async read(offset, length) {
+    fetched += length;
+    assert.ok(fetched < 4096, "import must skip the payload");
+    const bytes = new Uint8Array(Math.min(length, size - offset));
+    for (const region of regions) {
+      const start = Math.max(offset, region.start), end = Math.min(offset + bytes.length, region.start + region.bytes.length);
+      if (start < end) bytes.set(region.bytes.subarray(start - region.start, end - region.start), start - offset);
+    }
+    return bytes;
+  } });
+  assert.deepEqual(tags?.chapters, [{ title: "雪", startSeconds: 0 }, { title: "Résumé", startSeconds: 3.125 }]);
 });
