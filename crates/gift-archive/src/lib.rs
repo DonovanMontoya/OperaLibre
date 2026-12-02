@@ -17,10 +17,9 @@ fn name_valid(name: &[u8]) -> bool {
         && std::str::from_utf8(name).is_ok_and(|s| {
             s.chars().all(|c| {
                 !matches!(c, '/' | '\\')
-                    && !matches!(
-                        get_general_category(c),
-                        GeneralCategory::Control | GeneralCategory::Format
-                    )
+                    // The server rejects only control characters, so joiners that real
+                    // Persian and emoji filenames need must pass here too.
+                    && get_general_category(c) != GeneralCategory::Control
             })
         })
 }
@@ -278,6 +277,14 @@ mod tests {
     fn file_names_are_limited_in_utf8_bytes() {
         assert!(name_valid("é".repeat(127).as_bytes()));
         assert!(!name_valid("é".repeat(128).as_bytes()));
-        assert!(!name_valid("x\u{200d}".as_bytes()));
+        assert!(!name_valid("x\u{85}".as_bytes()));
+        assert!(!name_valid("x\u{7f}".as_bytes()));
+    }
+
+    #[test]
+    fn names_the_server_accepts_are_accepted() {
+        // Zero width non-joiner in Persian, zero width joiner in an emoji sequence.
+        assert!(name_valid("می\u{200c}خواهم.mp3".as_bytes()));
+        assert!(name_valid("\u{1f469}\u{200d}\u{1f4bb}.m4b".as_bytes()));
     }
 }
