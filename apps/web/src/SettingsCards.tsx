@@ -1,10 +1,10 @@
+import { SettingsToggle } from "./SettingsToggle";
 import { AppIconSetting } from "./AppIconSetting";
-import type { ColorVision } from "./colorVision";
+import type { useDisplaySettings } from "./useDisplaySettings";
+import type { useServerAliases } from "./useServerAliases";
 import { ColorVisionSettings } from "./ColorVisionSettings";
 import { DemoMediaCredits } from "./DemoMediaCredits";
-import { BehaviorSection } from "./BehaviorSection";
-import { BookPreviewSetting } from "./BookPreviewSetting";
-import { ContinueReadingSetting } from "./ContinueReadingSetting";
+import { BehaviorSection, BookPreviewSetting, ContinueReadingSetting } from "./BehaviorSection";
 import { GiftReceivingSetting } from "./GiftReceivingSetting";
 import { DeviceImportNotice } from "./DeviceImportNotice";
 import {
@@ -26,19 +26,17 @@ import {
 import { supportsLibroDevice } from "./libroDevice";
 import { LibroCatalog } from "./LibroCatalog";
 import { getDeviceBooks, mergeDeviceAndServerBooks } from "./localLibrary";
-import { PageTurnSetting } from "./PageTurnSetting";
 import { FOLLOW_AGGRESSIVENESS_LABELS, type FollowAggressiveness } from "./readalongPreferences";
 import { Fragment, useEffect, useRef } from "react";
-import type { CSSProperties, Dispatch, FormEvent, ReactNode, RefObject, SetStateAction } from "react";
+import type { CSSProperties, Dispatch, ReactNode, RefObject, SetStateAction } from "react";
 import {
   getServerAliases,
   getServerIdentityUrl,
   getServerUrl,
   hasSignInAt,
-  removeServerAlias,
-  type ServerAlias
+  removeServerAlias
 } from "./api";
-import { DARK_THEMES, LIGHT_THEMES, type AppearanceMode, type DarkTheme, type LightTheme } from "./appearance";
+import { DARK_THEMES, LIGHT_THEMES } from "./appearance";
 import type { AuthUser, Book, LibationAccount, LibroAccountSummary } from "./types";
 import type { DeviceNotice } from "./ConfirmDialogs";
 import type { NativeTab, StoreSettingsTarget } from "./nativeTabs";
@@ -105,23 +103,9 @@ export function DisplaySettings({
   updateAppearanceMode,
   updateDarkTheme,
   updateLightTheme
-}: {
-  colorVision: ColorVision;
-  strongerVisualCues: boolean;
-  updateColorVision: (mode: ColorVision) => void;
-  toggleStrongerVisualCues: () => void;
-  appearanceMode: AppearanceMode;
-  darkTheme: DarkTheme;
+}: ReturnType<typeof useDisplaySettings> & {
   ios: boolean;
-  lightTheme: LightTheme;
   rotationLockAvailable: boolean;
-  rotationLockBusy: boolean;
-  rotationLockEnabled: boolean;
-  rotationLockError: string | null;
-  toggleRotationLock: () => Promise<void>;
-  updateAppearanceMode: (mode: AppearanceMode) => void;
-  updateDarkTheme: (theme: DarkTheme) => void;
-  updateLightTheme: (theme: LightTheme) => void;
 }) {
   return (
     <section className="settings-card">
@@ -167,23 +151,14 @@ export function DisplaySettings({
       <AppIconSetting />
       <ColorVisionSettings colorVision={colorVision} strongerVisualCues={strongerVisualCues}
         updateColorVision={updateColorVision} toggleStrongerVisualCues={toggleStrongerVisualCues} />
-      {rotationLockAvailable ? <div className="settings-toggle-row">
-        <span>
-          <strong>Rotation lock</strong>
-          <small>Keeps OperaLibre in its current orientation, even when device rotation is on.</small>
-        </span>
-        <button
-          type="button"
-          className="settings-switch"
-          role="switch"
-          aria-checked={rotationLockEnabled}
-          aria-label="Rotation lock"
-          disabled={rotationLockBusy}
-          onClick={() => void toggleRotationLock()}
-        >
-          <span aria-hidden="true" />
-        </button>
-      </div> : null}
+      {rotationLockAvailable ? <SettingsToggle
+        disabled={rotationLockBusy}
+        label="Rotation lock"
+        enabled={rotationLockEnabled}
+        onToggle={() => void toggleRotationLock()}
+      >
+        Keeps OperaLibre in its current orientation, even when device rotation is on.
+      </SettingsToggle> : null}
       {rotationLockError ? <p className="settings-hint settings-error">{rotationLockError}</p> : null}
     </section>
   );
@@ -335,42 +310,30 @@ export function BehaviorSettings({
       <BehaviorSection>
         <ContinueReadingSetting enabled={continueReadingAutoplay} onToggle={toggleContinueReadingAutoplay} />
         {finishedDownloadRemovalAvailable ? (
-          <div className="settings-toggle-row">
-            <span>
-              <strong>Remove downloads when finished</strong>
-              <small>Deletes a book's downloaded copy from this device when you finish it. The book stays in your library to stream or download again.</small>
-            </span>
-            <button
-              type="button"
-              className="settings-switch"
-              role="switch"
-              aria-checked={removeFinishedDownloads}
-              aria-label="Remove downloads when finished"
-              onClick={toggleRemoveFinishedDownloads}
-            >
-              <span aria-hidden="true" />
-            </button>
-          </div>
+          <SettingsToggle
+            label="Remove downloads when finished"
+            enabled={removeFinishedDownloads}
+            onToggle={toggleRemoveFinishedDownloads}
+          >
+            Deletes a book's downloaded copy from this device when you finish it. The book stays in your library to stream or download again.
+          </SettingsToggle>
         ) : null}
         {bookPreviewsAvailable ? <BookPreviewSetting enabled={bookPreviewsEnabled} onToggle={toggleBookPreviewsEnabled} /> : null}
         <GiftReceivingSetting />
-        <div className="settings-toggle-row">
-          <span>
-            <strong>Games tab</strong>
-            <small>Shows optional, on-device games in the bottom navigation.</small>
-          </span>
-          <button
-            type="button"
-            className="settings-switch"
-            role="switch"
-            aria-checked={gamesEnabled}
-            aria-label="Games tab"
-            onClick={toggleGamesEnabled}
-          >
-            <span aria-hidden="true" />
-          </button>
-        </div>
-        <PageTurnSetting enabled={pageTurnAnimation} onToggle={togglePageTurnAnimation} />
+        <SettingsToggle
+          label="Games tab"
+          enabled={gamesEnabled}
+          onToggle={toggleGamesEnabled}
+        >
+          Shows optional, on-device games in the bottom navigation.
+        </SettingsToggle>
+        <SettingsToggle
+          label="Page turn animation"
+          enabled={pageTurnAnimation}
+          onToggle={togglePageTurnAnimation}
+        >
+          Curls the page over like paper when you turn it in the ebook reader. Remembered on this device.
+        </SettingsToggle>
         {sentenceFollowAvailable ? (
           <div className="settings-follow-group">
             <div className="settings-toggle-row">
@@ -571,11 +534,7 @@ export function ConnectionSettings({
   signInToAlias,
   switchToAlias,
   switchingAliasId
-}: {
-  aliasError: string | null;
-  aliasPassword: string;
-  aliasName: string;
-  aliasUrl: string;
+}: ReturnType<typeof useServerAliases> & {
   audioRef: RefObject<HTMLAudioElement | null>;
   capabilities: ServerCapabilities;
   currentUser: AuthUser;
@@ -584,18 +543,7 @@ export function ConnectionSettings({
   onConnectServer: () => void;
   onLogout: () => void | Promise<void>;
   pausePlayback: (audio: HTMLAudioElement | null | undefined) => void;
-  saveAlias: (event: FormEvent) => void;
-  serverAliases: ServerAlias[];
-  setAliasName: Dispatch<SetStateAction<string>>;
-  setAliasUrl: Dispatch<SetStateAction<string>>;
-  setAliasPassword: Dispatch<SetStateAction<string>>;
-  setServerAliases: Dispatch<SetStateAction<ServerAlias[]>>;
-  setSignInAliasId: Dispatch<SetStateAction<string | null>>;
   setUploadModalOpen: Dispatch<SetStateAction<boolean>>;
-  signInAliasId: string | null;
-  signInToAlias: (event: FormEvent, alias: ServerAlias, username: string) => Promise<void>;
-  switchToAlias: (alias: ServerAlias) => Promise<void>;
-  switchingAliasId: string | null;
 }) {
   return (
     <section className="settings-card">

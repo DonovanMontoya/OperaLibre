@@ -1,15 +1,8 @@
 import { test, expect, type Page } from '@playwright/test';
-import { createServer, type ViteDevServer } from 'vite';
+import { useViteServer } from './viteServer';
 import { library } from '../performance/fixtures';
 
-let server: ViteDevServer;
-let url: string;
-test.beforeAll(async () => {
-  server = await createServer({ server: { host: '127.0.0.1', port: 0 } });
-  await server.listen();
-  url = server.resolvedUrls!.local[0];
-});
-test.afterAll(async () => { await server?.close(); });
+const site = useViteServer();
 
 async function openShelf(page: Page, source: string) {
   const user = { id: 'reader', username: 'Reader', isAdmin: false, isOwner: false,
@@ -39,7 +32,7 @@ async function openShelf(page: Page, source: string) {
     else if (path === '/api/me/libro/refresh') requests.libro++;
     await route.fulfill({ json: body });
   });
-  await page.goto(`${url}test/duo-shell.html`);
+  await page.goto(`${site.url}test/duo-shell.html`);
   await expect(page.locator('.book-row')).toHaveCount(1);
   await expect(page.locator('.native-launch-cover')).toHaveCount(0);
   await page.getByRole('button', { name: 'Get books', exact: true }).click();

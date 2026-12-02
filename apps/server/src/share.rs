@@ -222,7 +222,6 @@ pub(crate) struct TrustedShareFile {
 
 #[derive(Debug, Clone)]
 pub(crate) struct PlannedShareFile {
-    pub(crate) id: String,
     pub(crate) kind: ShareAssetKind,
     pub(crate) archive_name: String,
     pub(crate) path: PathBuf,
@@ -233,32 +232,6 @@ pub(crate) struct PlannedShareFile {
 pub(crate) struct GeneratedArchiveEntry {
     pub(crate) archive_name: String,
     pub(crate) contents: Vec<u8>,
-}
-
-/// A typed generated entry is deliberately separate from a file-backed asset.
-/// It can only be created by server code such as `canonical_share_metadata`.
-pub(crate) fn write_generated_entries(
-    output: &FsPath,
-    entries: &[GeneratedArchiveEntry],
-) -> anyhow::Result<()> {
-    let file = std::fs::File::create(output)?;
-    let mut writer = zip::ZipWriter::new(file);
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Stored)
-        .large_file(true);
-    let mut names = HashSet::new();
-    for entry in entries {
-        if entry.archive_name.is_empty()
-            || entry.archive_name.contains(['/', '\\'])
-            || !names.insert(entry.archive_name.clone())
-        {
-            anyhow::bail!("invalid or duplicate generated archive entry")
-        }
-        writer.start_file(&entry.archive_name, options)?;
-        writer.write_all(&entry.contents)?;
-    }
-    writer.finish()?;
-    Ok(())
 }
 
 /// Resolve only trusted candidates and reject traversal, symlinks escaping an
@@ -303,7 +276,6 @@ pub(crate) fn plan_selected_assets(
             anyhow::bail!("selected assets exceed the configured size limit")
         }
         planned.push(PlannedShareFile {
-            id: candidate.id.clone(),
             kind: candidate.kind,
             archive_name: candidate.file_name.clone(),
             path: canonical,
@@ -311,85 +283,6 @@ pub(crate) fn plan_selected_assets(
         });
     }
     Ok(planned)
-}
-
-/// Write exactly the planned files. There is deliberately no API here that
-/// accepts a book id and discovers extra files implicitly.
-pub(crate) fn write_selected_archive(
-    output: &FsPath,
-    planned: &[PlannedShareFile],
-    allowed_roots: &[&FsPath],
-) -> anyhow::Result<()> {
-    let file = std::fs::File::create(output)?;
-    let mut writer = zip::ZipWriter::new(file);
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Stored)
-        .large_file(true);
-    let mut names = HashSet::new();
-    for item in planned {
-        let current = item.path.canonicalize()?;
-        if !current.is_file()
-            || !allowed_roots.iter().any(|root| {
-                root.canonicalize()
-                    .ok()
-                    .is_some_and(|root| current.starts_with(root))
-            })
-        {
-            anyhow::bail!("planned asset moved outside the allowed roots")
-        }
-        if !names.insert(item.archive_name.clone()) {
-            anyhow::bail!("duplicate archive entry")
-        }
-        writer.start_file(&item.archive_name, options)?;
-        let mut source = open_selected_source(&item.path, allowed_roots)?;
-        std::io::copy(&mut source, &mut writer)?;
-    }
-    writer.finish()?;
-    Ok(())
-}
-
-pub(crate) fn write_mixed_archive(
-    output: &FsPath,
-    files: &[PlannedShareFile],
-    generated: &[GeneratedArchiveEntry],
-    allowed_roots: &[&FsPath],
-) -> anyhow::Result<()> {
-    let file = std::fs::File::create(output)?;
-    let mut writer = zip::ZipWriter::new(file);
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Stored)
-        .large_file(true);
-    let mut names = HashSet::new();
-    for item in files {
-        let current = item.path.canonicalize()?;
-        if !current.is_file()
-            || !allowed_roots.iter().any(|root| {
-                root.canonicalize()
-                    .ok()
-                    .is_some_and(|root| current.starts_with(root))
-            })
-        {
-            anyhow::bail!("planned asset moved outside the allowed roots")
-        }
-        if !names.insert(item.archive_name.clone()) {
-            anyhow::bail!("duplicate archive entry")
-        }
-        writer.start_file(&item.archive_name, options)?;
-        let mut source = open_selected_source(&item.path, allowed_roots)?;
-        std::io::copy(&mut source, &mut writer)?;
-    }
-    for entry in generated {
-        if entry.archive_name.is_empty()
-            || entry.archive_name.contains(['/', '\\'])
-            || !names.insert(entry.archive_name.clone())
-        {
-            anyhow::bail!("invalid or duplicate generated archive entry")
-        }
-        writer.start_file(&entry.archive_name, options)?;
-        writer.write_all(&entry.contents)?;
-    }
-    writer.finish()?;
-    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -426,8 +319,19 @@ fn safe_archive_name(name: &str) -> bool {
             .any(|c| c == '/' || c == '\\' || c.is_control())
 }
 
-/// Hash the exact bytes while writing the selected archive, then hash the
-/// resulting ZIP. Nothing from a client-supplied digest is used here.
+#[cfg(test)]
+pub(crate) fn write_archive_fixture(
+    output: &FsPath,
+    planned: &[PlannedShareFile],
+    generated: &[GeneratedArchiveEntry],
+    root: &FsPath,
+) -> anyhow::Result<()> {
+    std::fs::File::create(output)?;
+    write_verified_archive(output, planned, generated, root, u64::MAX)?;
+    Ok(())
+}
+
+#[cfg(test)]
 pub(crate) fn write_verified_archive(
     output: &FsPath,
     files: &[PlannedShareFile],
@@ -438,6 +342,8 @@ pub(crate) fn write_verified_archive(
     write_verified_archive_roots(output, files, generated, &[root], max_bytes)
 }
 
+/// Hash the exact bytes while writing the selected archive, then hash the
+/// resulting ZIP. Nothing from a client-supplied digest is used here.
 fn write_verified_archive_roots(
     output: &FsPath,
     files: &[PlannedShareFile],
@@ -543,15 +449,96 @@ fn write_verified_archive_roots(
     })
 }
 
+struct PreparedArchive {
+    archive: fs::File,
+    receipt: VerifiedArchive,
+    temp: tempfile::TempPath,
+    permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+async fn prepare_invitation_archive<T>(
+    state: &AppState,
+    invitation: &ShareInvitation,
+    slots: &Arc<Semaphore>,
+    capacity_message: &'static str,
+    snapshot: impl FnOnce(&Book) -> T,
+) -> Result<(PreparedArchive, T), ApiError> {
+    let library = state.library.read().await;
+    let candidates = trusted_candidates_for_book(&library, &invitation.manifest.book_id)?;
+    let planned = plan_selected_assets(
+        &candidates,
+        &invitation.selected_asset_ids,
+        &[
+            state.library_root.as_path(),
+            state.covers_dir.as_path(),
+            state.sync_dir.as_path(),
+        ],
+        state.max_book_download_bytes.unwrap_or(u64::MAX),
+    )
+    .map_err(|error| ApiError::conflict(format!("Share contents changed: {error}")))?;
+    let book = library.book(&invitation.manifest.book_id)?;
+    let alignment = invitation_alignment(&library, invitation)?;
+    let generated = if invitation.include_metadata {
+        vec![GeneratedArchiveEntry {
+            archive_name: "metadata.json".into(),
+            contents: invitation_metadata(book, invitation, alignment.as_ref())?,
+        }]
+    } else {
+        Vec::new()
+    };
+    let snapshot = snapshot(book);
+    drop(library);
+    let limit = share_archive_limit(state, &planned, &generated)?;
+    let permit = slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| ApiError::too_many_requests(capacity_message))?;
+    let output = tempfile::NamedTempFile::new_in(&state.download_temp_dir)?;
+    let temp = output.into_temp_path();
+    let archive_path = temp.to_path_buf();
+    let root = state.library_root.clone();
+    let covers_root = state.covers_dir.clone();
+    let sync_root = state.sync_dir.clone();
+    let temp_root = state.download_temp_dir.clone();
+    let (receipt, permit) = blocking_share_preparation(permit, move || {
+        let receipt = write_verified_archive_roots(
+            &archive_path,
+            &planned,
+            &generated,
+            &[root.as_path(), covers_root.as_path(), sync_root.as_path()],
+            limit,
+        )?;
+        verify_alignment_archive(&archive_path, &temp_root, alignment, &receipt)?;
+        Ok::<_, anyhow::Error>(receipt)
+    })
+    .await
+    .map_err(|error| ApiError::internal(error.to_string()))?;
+    let receipt =
+        receipt.map_err(|error| ApiError::conflict(format!("Share contents changed: {error}")))?;
+    verify_invitation_receipt(invitation, &receipt)?;
+    let archive = fs::File::open(&temp).await?;
+    if archive.metadata().await?.len() != receipt.size {
+        return Err(ApiError::conflict(
+            "Share archive changed during preparation.",
+        ));
+    }
+    Ok((
+        PreparedArchive {
+            archive,
+            receipt,
+            temp,
+            permit,
+        },
+        snapshot,
+    ))
+}
+
 fn share_archive_limit(
     state: &AppState,
     planned: &[PlannedShareFile],
     generated: &[GeneratedArchiveEntry],
 ) -> Result<u64, ApiError> {
-    let limit = state
-        .max_book_download_bytes
-        .unwrap_or(DEFAULT_MAX_BOOK_DOWNLOAD_GIB * GIBIBYTE_BYTES)
-        .min(DEFAULT_MAX_BOOK_DOWNLOAD_GIB * GIBIBYTE_BYTES);
+    let limit = selected_share_max_bytes(state);
     let estimated = planned
         .iter()
         .try_fold(0_u64, |sum, asset| sum.checked_add(asset.size_bytes))
@@ -988,10 +975,7 @@ pub(crate) async fn create_selected_share_for_user(
     if selected.len() + 1 > SHARE_MAX_ASSETS {
         return Err(ApiError::bad_request("Too many selected assets."));
     }
-    let limit = state
-        .max_book_download_bytes
-        .unwrap_or(DEFAULT_MAX_BOOK_DOWNLOAD_GIB * GIBIBYTE_BYTES)
-        .min(DEFAULT_MAX_BOOK_DOWNLOAD_GIB * GIBIBYTE_BYTES);
+    let limit = selected_share_max_bytes(state);
     let library_root = state.library_root.clone();
     let covers_root = state.covers_dir.clone();
     let metadata_book = selection.book.clone();
@@ -1925,75 +1909,21 @@ pub(crate) async fn start_invitation_sender_with_recovery(
         }
     }
     require_book_access(auth, &invitation.manifest.book_id)?;
-    let library = state.library.read().await;
-    let candidates = trusted_candidates_for_book(&library, &invitation.manifest.book_id)?;
-    let planned = plan_selected_assets(
-        &candidates,
-        &invitation.selected_asset_ids,
-        &[
-            state.library_root.as_path(),
-            state.covers_dir.as_path(),
-            state.sync_dir.as_path(),
-        ],
-        state.max_book_download_bytes.unwrap_or(u64::MAX),
+    let (prepared, book) = prepare_invitation_archive(
+        state,
+        &invitation,
+        &state.gift_sender_slots,
+        "Share transfer capacity is full.",
+        Book::clone,
     )
-    .map_err(|error| ApiError::conflict(format!("Share contents changed: {error}")))?;
-    let book = library.book(&invitation.manifest.book_id)?.clone();
-    let alignment = invitation_alignment(&library, &invitation)?;
-    let generated = if invitation.include_metadata {
-        vec![GeneratedArchiveEntry {
-            archive_name: "metadata.json".into(),
-            contents: invitation_metadata(&book, &invitation, alignment.as_ref())
-                .map_err(|error| ApiError::internal(error.to_string()))?,
-        }]
-    } else {
-        Vec::new()
-    };
-    drop(library);
-    let limit = share_archive_limit(state, &planned, &generated)?;
-    let permit = state
-        .gift_sender_slots
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| ApiError::too_many_requests("Share transfer capacity is full."))?;
-    let output = tempfile::NamedTempFile::new_in(&state.download_temp_dir)
-        .map_err(|error| ApiError::internal(error.to_string()))?;
-    let temp = output.into_temp_path();
-    let path = temp.to_path_buf();
-    let archive_path = path.clone();
-    let root = state.library_root.clone();
-    let covers_root = state.covers_dir.clone();
-    let sync_root = state.sync_dir.clone();
-    let temp_root = state.download_temp_dir.clone();
-    let (receipt, mut permit) = blocking_share_preparation(permit, move || {
-        let receipt = write_verified_archive_roots(
-            &archive_path,
-            &planned,
-            &generated,
-            &[root.as_path(), covers_root.as_path(), sync_root.as_path()],
-            limit,
-        )?;
-        verify_alignment_archive(&archive_path, &temp_root, alignment, &receipt)?;
-        Ok::<_, anyhow::Error>(receipt)
-    })
-    .await
-    .map_err(|error| ApiError::internal(error.to_string()))?;
-    let receipt =
-        receipt.map_err(|error| ApiError::conflict(format!("Share contents changed: {error}")))?;
-    verify_invitation_receipt(&invitation, &receipt)?;
-    let mut archive = fs::File::open(path)
-        .await
-        .map_err(|error| ApiError::internal(error.to_string()))?;
-    let size = archive
-        .metadata()
-        .await
-        .map_err(|error| ApiError::internal(error.to_string()))?
-        .len();
-    if size != receipt.size {
-        return Err(ApiError::conflict(
-            "Share archive changed during preparation.",
-        ));
-    }
+    .await?;
+    let PreparedArchive {
+        mut archive,
+        receipt,
+        temp,
+        mut permit,
+    } = prepared;
+    let size = receipt.size;
     let cover = selected_archive_cover_preview(&mut archive, &receipt).await?;
     let expires_at =
         (invitation.expires_at as u64).min(now.saturating_add(GIFT_MAX_LIFETIME_SECONDS));
@@ -2319,87 +2249,20 @@ pub(crate) async fn share_download(
             "This invitation has no safe selected-asset inventory.",
         ));
     }
-    let library = state.library.read().await;
-    let candidates = trusted_candidates_for_book(&library, &invitation.manifest.book_id)?;
-    let planned = plan_selected_assets(
-        &candidates,
-        &invitation.selected_asset_ids,
-        &[
-            state.library_root.as_path(),
-            state.covers_dir.as_path(),
-            state.sync_dir.as_path(),
-        ],
-        state.max_book_download_bytes.unwrap_or(u64::MAX),
+    let (prepared, ()) = prepare_invitation_archive(
+        &state,
+        &invitation,
+        &state.download_task_slots,
+        "The configured number of share transfers are already active.",
+        |_| (),
     )
-    .map_err(|error| ApiError::conflict(format!("Share contents changed: {error}")))?;
-    let alignment = invitation_alignment(&library, &invitation)?;
-    let generated = if invitation.include_metadata {
-        vec![GeneratedArchiveEntry {
-            archive_name: "metadata.json".into(),
-            contents: invitation_metadata(
-                library.book(&invitation.manifest.book_id)?,
-                &invitation,
-                alignment.as_ref(),
-            )
-            .map_err(|error| ApiError::internal(error.to_string()))?,
-        }]
-    } else {
-        Vec::new()
-    };
-    drop(library);
-    let limit = share_archive_limit(&state, &planned, &generated)?;
-    let permit = state
-        .download_task_slots
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| {
-            ApiError::too_many_requests(
-                "The configured number of share transfers are already active.",
-            )
-        })?;
-    let output = tempfile::NamedTempFile::new_in(&state.download_temp_dir)
-        .map_err(|error| ApiError::internal(error.to_string()))?;
-    let temp_path = output.into_temp_path();
-    let path = temp_path.to_path_buf();
-    let archive_path = path.clone();
-    let library_root = state.library_root.clone();
-    let covers_root = state.covers_dir.clone();
-    let sync_root = state.sync_dir.clone();
-    let temp_root = state.download_temp_dir.clone();
-    let (receipt, permit) = blocking_share_preparation(permit, move || {
-        let receipt = write_verified_archive_roots(
-            &archive_path,
-            &planned,
-            &generated,
-            &[
-                library_root.as_path(),
-                covers_root.as_path(),
-                sync_root.as_path(),
-            ],
-            limit,
-        )?;
-        verify_alignment_archive(&archive_path, &temp_root, alignment, &receipt)?;
-        Ok::<_, anyhow::Error>(receipt)
-    })
-    .await
-    .map_err(|error| ApiError::internal(error.to_string()))?;
-    let receipt =
-        receipt.map_err(|error| ApiError::conflict(format!("Share contents changed: {error}")))?;
-    verify_invitation_receipt(&invitation, &receipt)?;
-    let file = fs::File::open(&path)
-        .await
-        .map_err(|error| ApiError::internal(error.to_string()))?;
-    let size = file
-        .metadata()
-        .await
-        .map_err(|error| ApiError::internal(error.to_string()))?
-        .len();
-    if size != receipt.size {
-        return Err(ApiError::conflict(
-            "Share archive changed during preparation.",
-        ));
-    }
-    let stream = ReaderStream::new(RemoveOnDropFile::guarded(file, temp_path, permit));
+    .await?;
+    let size = prepared.receipt.size;
+    let stream = ReaderStream::new(RemoveOnDropFile::guarded(
+        prepared.archive,
+        prepared.temp,
+        prepared.permit,
+    ));
     Ok(Response::builder()
         .status(StatusCode::OK)
         .header(CONTENT_TYPE, "application/zip")
@@ -2524,7 +2387,7 @@ mod tests {
         };
         let selected =
             plan_selected_assets(&[candidate], &["ebook".into()], &[root.path()], 1024).unwrap();
-        write_selected_archive(std::path::Path::new(&output), &selected, &[root.path()]).unwrap();
+        write_archive_fixture(std::path::Path::new(&output), &selected, &[], root.path()).unwrap();
     }
     fn asset(kind: ShareAssetKind, size: u64) -> ShareAsset {
         ShareAsset {
@@ -2683,7 +2546,7 @@ mod tests {
         let planned =
             plan_selected_assets(&candidates, &["ebook".into()], &[root.path()], 100).unwrap();
         let archive = root.path().join("share.zip");
-        write_selected_archive(&archive, &planned, &[root.path()]).unwrap();
+        write_archive_fixture(&archive, &planned, &[], root.path()).unwrap();
         let file = std::fs::File::open(archive).unwrap();
         let mut zip = zip::ZipArchive::new(file).unwrap();
         assert_eq!(zip.len(), 1);
@@ -2694,12 +2557,22 @@ mod tests {
     fn generated_metadata_entry_is_typed_and_bounded() {
         let root = tempdir().unwrap();
         let archive = root.path().join("metadata.zip");
-        write_generated_entries(
+        let ebook = root.path().join("book.epub");
+        std::fs::write(&ebook, b"ebook").unwrap();
+        let planned = [PlannedShareFile {
+            kind: ShareAssetKind::Ebook,
+            archive_name: "book.epub".into(),
+            path: ebook,
+            size_bytes: 5,
+        }];
+        write_archive_fixture(
             &archive,
+            &planned,
             &[GeneratedArchiveEntry {
                 archive_name: "metadata.json".into(),
                 contents: br#"{"title":"Trusted"}"#.to_vec(),
             }],
+            root.path(),
         )
         .unwrap();
         let file = std::fs::File::open(archive).unwrap();
@@ -2712,12 +2585,14 @@ mod tests {
             .unwrap();
         assert_eq!(contents, r#"{"title":"Trusted"}"#);
         assert!(
-            write_generated_entries(
+            write_archive_fixture(
                 &root.path().join("bad.zip"),
+                &planned,
                 &[GeneratedArchiveEntry {
                     archive_name: "../private.json".into(),
                     contents: vec![1],
-                }]
+                }],
+                root.path(),
             )
             .is_err()
         );
@@ -2753,14 +2628,14 @@ mod tests {
         )
         .unwrap();
         let archive = root.path().join("mixed.zip");
-        write_mixed_archive(
+        write_archive_fixture(
             &archive,
             &planned,
             &[GeneratedArchiveEntry {
                 archive_name: "metadata.json".into(),
                 contents: br#"{"title":"Trusted"}"#.to_vec(),
             }],
-            &[root.path()],
+            root.path(),
         )
         .unwrap();
         let file = std::fs::File::open(archive).unwrap();
@@ -2841,14 +2716,13 @@ mod tests {
         std::fs::write(&target, b"ebook").unwrap();
         std::os::unix::fs::symlink(&target, &link).unwrap();
         let planned = PlannedShareFile {
-            id: "ebook".into(),
             kind: ShareAssetKind::Ebook,
             archive_name: "book.epub".into(),
             path: link,
             size_bytes: 5,
         };
         assert!(
-            write_selected_archive(&root.path().join("race.zip"), &[planned], &[root.path()])
+            write_archive_fixture(&root.path().join("race.zip"), &[planned], &[], root.path())
                 .is_err()
         );
     }
@@ -2865,17 +2739,17 @@ mod tests {
         let ancestor = real.join("chapter");
         std::os::unix::fs::symlink(outside.path(), &ancestor).unwrap();
         let planned = PlannedShareFile {
-            id: "ebook".into(),
             kind: ShareAssetKind::Ebook,
             archive_name: "book.epub".into(),
             path: ancestor.join("book.epub"),
             size_bytes: 5,
         };
         assert!(
-            write_selected_archive(
+            write_archive_fixture(
                 &root.path().join("race-ancestor.zip"),
                 &[planned],
-                &[root.path()]
+                &[],
+                root.path(),
             )
             .is_err()
         );

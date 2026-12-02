@@ -1,18 +1,11 @@
 import { test, expect } from '@playwright/test';
-import { createServer, type ViteDevServer } from 'vite';
+import { useViteServer } from './viteServer';
 
-let server: ViteDevServer;
-let url: string;
-test.beforeAll(async () => {
-  server = await createServer({ server: { host: '127.0.0.1', port: 0 } });
-  await server.listen();
-  url = server.resolvedUrls!.local[0];
-});
-test.afterAll(async () => { await server?.close(); });
+const site = useViteServer();
 
 for (const name of ['upload', 'ebook', 'sync', 'unplayed', 'speed', 'metadata']) {
   test(`${name} contains focus, dismisses on Escape and restores its opener repeatedly`, async ({ page }) => {
-    await page.goto(`${url}test/modal-focus.html`);
+    await page.goto(`${site.url}test/modal-focus.html`);
     const opener = page.getByRole('button', { name: `Open ${name}`, exact: true });
     for (let cycle = 0; cycle < 2; cycle++) {
       await opener.click();
@@ -34,7 +27,7 @@ for (const name of ['upload', 'ebook', 'sync', 'unplayed', 'speed', 'metadata'])
 }
 
 test('Escape closes metadata suggestions before dismissing unsaved edits', async ({ page }) => {
-  await page.goto(`${url}test/modal-focus.html`);
+  await page.goto(`${site.url}test/modal-focus.html`);
   const opener = page.getByRole('button', { name: 'Open metadata', exact: true });
   await opener.click();
   const dialog = page.getByRole('dialog');
@@ -56,7 +49,7 @@ test('Escape closes metadata suggestions before dismissing unsaved edits', async
 
 for (const name of ['upload', 'ebook', 'unplayed']) {
   test(`${name} remains contained when every action is disabled`, async ({ page }) => {
-    await page.goto(`${url}test/modal-focus.html`);
+    await page.goto(`${site.url}test/modal-focus.html`);
     await page.getByLabel('Busy', { exact: true }).check();
     await page.getByRole('button', { name: `Open ${name}`, exact: true }).click();
     const dialog = page.getByRole('dialog');

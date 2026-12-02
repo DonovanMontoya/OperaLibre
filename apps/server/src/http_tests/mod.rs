@@ -43,13 +43,13 @@ mod uploads;
 use agent::{call_agent_tool, create_agent};
 use companions_and_sync::long_chapter_text;
 
-struct TestServer {
-    router: Router,
-    state: AppState,
+pub(crate) struct TestServer {
+    pub(crate) router: Router,
+    pub(crate) state: AppState,
     /// Where the scanned library lives, for tests that grow it mid-flight.
-    library_root: PathBuf,
+    pub(crate) library_root: PathBuf,
     /// Held so the temporary directory outlives the server.
-    _root: tempfile::TempDir,
+    pub(crate) _root: tempfile::TempDir,
 }
 
 /// Minimal valid WAV the library scanner can read a duration from.
@@ -80,132 +80,36 @@ fn silent_wav(seconds: usize) -> Vec<u8> {
 impl TestServer {
     /// Boot a server whose library holds `book_count` two-track books.
     async fn start(book_count: usize) -> Self {
+        Self::start_with_download_reserve(
+            book_count,
+            DEFAULT_MIN_DOWNLOAD_FREE_GIB * GIBIBYTE_BYTES,
+        )
+        .await
+    }
+
+    pub(crate) async fn start_with_download_reserve(
+        book_count: usize,
+        min_download_free_bytes: u64,
+    ) -> Self {
         let root = tempfile::tempdir().unwrap();
-        let library_root = root.path().join("library");
-        let data_dir = root.path().join("data");
-        std::fs::create_dir_all(&library_root).unwrap();
-        std::fs::create_dir_all(&data_dir).unwrap();
+        let mut config = crate::test_support::test_config(root.path());
+        config.min_download_free_bytes = min_download_free_bytes;
+        std::fs::create_dir_all(&config.library_root).unwrap();
         // Startup creates this; a harness that skips it makes the download
         // route fail for a reason that has nothing to do with the test.
-        std::fs::create_dir_all(data_dir.join("download-temp")).unwrap();
+        std::fs::create_dir_all(&config.download_temp_dir).unwrap();
 
         let audio = fixture_wav();
         for book in 0..book_count {
-            let folder = library_root.join(format!("Book {book:02}"));
+            let folder = config.library_root.join(format!("Book {book:02}"));
             std::fs::create_dir_all(&folder).unwrap();
             for track in 1..=2 {
                 std::fs::write(folder.join(format!("{track:02} Track.wav")), &audio).unwrap();
             }
         }
 
-        let database = Database::open(&data_dir.join("operalibre.db")).unwrap();
-        let state = AppState {
-            deployment_mode: DeploymentMode::Local,
-            csrf_allowed_origins: Arc::new(build_csrf_allowed_origins(&[])),
-            setup_token: Arc::new(Mutex::new(None)),
-            max_upload_bytes: Some(DEFAULT_MAX_UPLOAD_GIB * GIBIBYTE_BYTES),
-            max_book_download_bytes: Some(DEFAULT_MAX_BOOK_DOWNLOAD_GIB * GIBIBYTE_BYTES),
-            download_temp_dir: data_dir.join("download-temp"),
-            min_download_free_bytes: DEFAULT_MIN_DOWNLOAD_FREE_GIB * GIBIBYTE_BYTES,
-            server_id: Arc::from(load_or_create_server_id(&data_dir).await.unwrap()),
-            library_root: library_root.clone(),
-            library_identities_file: data_dir.join("library-identities.json"),
-            progress: Arc::new(ProgressStore::new(database.clone())),
-            book_settings: Arc::new(BookSettingsStore::new(database.clone())),
-            libation_accounts_root: data_dir.join("libation-accounts"),
-            libation_config: LibationConfig {
-                cli_path: None,
-                libation_files_dir: None,
-                library_root,
-                auto_refresh_hours: None,
-                reader_refreshes_per_hour: DEFAULT_LIBATION_READER_REFRESHES_PER_HOUR,
-            },
-            alignment_config: AlignmentConfig::Managed,
-            faststart_tools: None,
-            audio_analysis: Arc::new(AudioAnalysisStore::new(database.clone())),
-            update_manager: updates::UpdateManager::new(data_dir.clone(), None, 4000).unwrap(),
-            sync_dir: data_dir.join("sync"),
-            sync_schedule_lock: Arc::new(Mutex::new(())),
-            sync_report_backfill: Arc::default(),
-            covers_dir: data_dir.join("covers"),
-            database: database.clone(),
-            database_path: data_dir.join("operalibre.db"),
-            library: Arc::new(RwLock::new(LibraryState::default())),
-            metadata_overrides: Arc::new(MetadataOverrides::new(
-                database.clone(),
-                StoreShape::Document(METADATA_OVERRIDES_DOCUMENT),
-                MetadataOverrideStore::default(),
-            )),
-            jobs: Arc::new(RwLock::new(std::collections::HashMap::new())),
-            users: Arc::new(UserStore::new(
-                database.clone(),
-                StoreShape::Users,
-                UsersStore::default(),
-            )),
-            sessions: Arc::new(SessionStore::new(
-                database.clone(),
-                StoreShape::Sessions,
-                std::collections::HashMap::new(),
-            )),
-            activity: Arc::new(ActivityLog::new(
-                database.clone(),
-                StoreShape::Activity,
-                ActivityStore::default(),
-            )),
-            reading_history: Arc::new(ReadingHistoryStore::new(
-                database.clone(),
-                StoreShape::Document(READING_HISTORY_DOCUMENT),
-                ReadingHistory::default(),
-            )),
-            open_sessions: Arc::new(Mutex::new(OpenSessions::default())),
-            shutdown: tokio::sync::broadcast::channel(1).0,
-            update_trial: Arc::new(UpdateTrial::none()),
-            works: Arc::new(WorksStore::new(
-                database.clone(),
-                StoreShape::Document(WORKS_DOCUMENT),
-                WorkStore::default(),
-            )),
-            libation_requests: Arc::new(LibationRequests::new(
-                database.clone(),
-                StoreShape::Document(LIBATION_REQUESTS_DOCUMENT),
-                LibationRequestStore::default(),
-            )),
-            libation_refreshes: Arc::new(LibationRefreshes::new(
-                database.clone(),
-                StoreShape::Document(LIBATION_REFRESHES_DOCUMENT),
-                LibationRefreshStore::default(),
-            )),
-            libation_accounts: Arc::new(LibationAccounts::new(
-                database.clone(),
-                StoreShape::Document(LIBATION_ACCOUNTS_DOCUMENT),
-                ManagedLibationAccountStore::default(),
-            )),
-            agent_tokens: Arc::new(AgentTokens::new(
-                database.clone(),
-                StoreShape::Document(AGENT_TOKENS_DOCUMENT),
-                AgentTokenStore::default(),
-            )),
-            libation_login_sessions: Arc::new(Mutex::new(std::collections::HashMap::new())),
-            libation_status_accounts: Arc::new(RwLock::new(Vec::new())),
-            libation_account_registration_lock: Arc::new(Mutex::new(())),
-            rescan_lock: Arc::new(Mutex::new(())),
-            libation_job_lock: Arc::new(Mutex::new(())),
-            libation_refresh_reservation_lock: Arc::new(Mutex::new(())),
-            faststart_lock: Arc::new(Mutex::new(())),
-            login_attempts: Arc::new(Mutex::new(std::collections::HashMap::new())),
-            credential_issuance_lock: Arc::new(Mutex::new(())),
-            password_request_slots: Arc::new(Semaphore::new(PASSWORD_REQUEST_CAPACITY)),
-            password_task_slots: Arc::new(Semaphore::new(PASSWORD_TASK_CONCURRENCY)),
-            download_task_slots: Arc::new(Semaphore::new(DEFAULT_MAX_CONCURRENT_BOOK_DOWNLOADS)),
-            gift_sender_slots: Arc::new(Semaphore::new(DEFAULT_MAX_CONCURRENT_BOOK_DOWNLOADS)),
-            catalogue_slots: Arc::new(Semaphore::new(CATALOGUE_CONCURRENCY)),
-            catalogue_account_slots: Arc::new(Mutex::new(HashMap::new())),
-            epub_entry_slots: Arc::new(Semaphore::new(EPUB_ENTRY_CONCURRENCY)),
-            epub_entry_account_slots: Arc::new(Mutex::new(std::collections::HashMap::new())),
-            upload_lock: Arc::new(Mutex::new(())),
-            libro: Arc::new(LibroImports::default()),
-            backup_lock: Arc::new(Mutex::new(BackupLifecycle::default())),
-        };
+        let server_id = load_or_create_server_id(&config.data_dir).await.unwrap();
+        let state = crate::test_support::test_app_state(&config, server_id);
 
         rescan_library(&state).await.unwrap();
         // The gift suites exercise an experiment the owner has turned on;

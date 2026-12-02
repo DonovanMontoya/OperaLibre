@@ -1,18 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
-import { createServer, type ViteDevServer } from 'vite';
+import { useViteServer } from './viteServer';
 
-let server: ViteDevServer;
-let url: string;
+const site = useViteServer();
 const policy = 'https://donovanmontoya.github.io/OperaLibre/privacy-policy.html';
 const user = { id: 'reader', username: 'Reader', isAdmin: false, isOwner: false,
   allowedBookIds: null, libationAccess: 'none', createdAt: '1700000000' };
-
-test.beforeAll(async () => {
-  server = await createServer({ server: { host: '127.0.0.1', port: 0 } });
-  await server.listen();
-  url = server.resolvedUrls!.local[0];
-});
-test.afterAll(async () => { await server?.close(); });
 
 async function openPolicy(page: Page, menu = false) {
   await page.context().route(policy, route => route.fulfill({ contentType: 'text/html', body: '<h1>Privacy policy destination</h1>' }));
@@ -50,7 +42,7 @@ for (const native of [false, true]) {
         if (path === '/api/me/libro') json = { connected: false, accounts: [], books: [], jobs: [] };
         return route.fulfill({ json });
       });
-      await page.goto(native ? `${url}test/duo-shell.html` : url);
+      await page.goto(native ? `${site.url}test/duo-shell.html` : site.url);
       const authenticated = ['connected', 'demo', 'local'].includes(state);
       if (authenticated) {
         await page.getByRole('button', { name: native ? 'Settings' : 'Account menu', exact: true }).click();
@@ -65,7 +57,7 @@ for (const native of [false, true]) {
 
 test('server selection exposes privacy before connecting', async ({ page }) => {
   await page.route('**/api/**', route => route.fulfill({ json: { setupRequired: false, user: null } }));
-  await page.goto(url);
+  await page.goto(site.url);
   await expect(page.getByRole('heading', { name: 'Connect your library' })).toBeVisible();
   await expect(page.getByRole('button', { name: /Jellyfin/ })).toHaveCount(0);
   await openPolicy(page);
@@ -91,7 +83,7 @@ for (const native of [false, true]) {
         'https://media.example': { token: 'jellyfin-token', mediaToken: 'jellyfin-token' }
       }));
     }, native);
-    await page.goto(url);
+    await page.goto(site.url);
     await expect(page.getByRole('heading', { name: 'Connect your library' })).toBeVisible();
     await expect(page.getByRole('status')).toContainText('connects only to OperaLibre servers');
     await expect(page.getByLabel('OperaLibre server address')).toBeVisible();

@@ -1164,10 +1164,6 @@ html.native-app .settings-shell .speed-presets {
 /* Phone store rows: tighter lines and a narrower action, so two purchases
    fit above the mini player even with a notice showing. */
 @media (max-width: 700px) and (orientation: portrait) {
-  html.native-app:not([data-fold-active]) .library-pane.purchase-browsing .purchase-book-list--list .purchase-book-row {
-    padding-block: 10px;
-  }
-
   html.native-app:not([data-fold-active]) .library-pane.purchase-browsing .purchase-book-list--list .libro-purchase-copy :is(p, small) {
     margin-block: 0;
     line-height: 1.3;
@@ -1177,9 +1173,7 @@ html.native-app .settings-shell .speed-presets {
     padding-inline: 12px;
     gap: 6px;
   }
-}
 
-@media (max-width: 700px) and (orientation: portrait) {
   html.native-app:not([data-fold-active]) .library-pane.purchase-browsing .purchase-book-list--list .libro-purchase-copy > small:last-of-type {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1189,9 +1183,7 @@ html.native-app .settings-shell .speed-presets {
   html.native-app:not([data-fold-active]) .library-pane.purchase-browsing .libro-catalog-head:has(.purchase-settings-link) {
     padding-top: 0;
   }
-}
 
-@media (max-width: 700px) and (orientation: portrait) {
   html.native-app:not([data-fold-active]) .library-pane.purchase-browsing .libro-catalog .libro-error-action {
     min-height: 38px;
   }

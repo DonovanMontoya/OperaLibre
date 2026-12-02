@@ -1,15 +1,8 @@
 import { test, expect, type CDPSession, type Page } from '@playwright/test';
-import { createServer, type ViteDevServer } from 'vite';
+import { useViteServer } from './viteServer';
 import { library } from '../performance/fixtures';
 
-let server: ViteDevServer;
-let url: string;
-test.beforeAll(async () => {
-  server = await createServer({ server: { host: '127.0.0.1', port: 0 } });
-  await server.listen();
-  url = server.resolvedUrls!.local[0];
-});
-test.afterAll(async () => { await server?.close(); });
+const site = useViteServer();
 
 test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
@@ -35,7 +28,7 @@ async function openShelf(page: Page) {
       return value === null && key.startsWith('operalibre.readingQueue.') && !key.endsWith('.collapsed') ? JSON.stringify(ids) : value;
     };
   }, planned);
-  await page.goto(`${url}test/duo-shell.html`);
+  await page.goto(`${site.url}test/duo-shell.html`);
   await expect(page.locator('.queue-row')).toHaveCount(3);
   await expect(page.locator('.native-launch-cover')).toHaveCount(0);
 }

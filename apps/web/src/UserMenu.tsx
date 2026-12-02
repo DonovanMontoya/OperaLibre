@@ -1,10 +1,8 @@
 import { BetaFeaturesSettings } from "./BetaFeaturesSettings";
 import { ColorVisionSettings, type ColorVisionSettingsProps } from "./ColorVisionSettings";
 import { PrivacyPolicyLink } from "./PrivacyPolicyLink";
-import { BehaviorSection } from "./BehaviorSection";
+import { BehaviorSection, BookPreviewSetting, ContinueReadingSetting } from "./BehaviorSection";
 import { AgentAccessMenuItem } from "./AgentAccess";
-import { BookPreviewSetting } from "./BookPreviewSetting";
-import { ContinueReadingSetting } from "./ContinueReadingSetting";
 import type { usePurchases } from "./usePurchases";
 import type { useReadalong } from "./useReadalong";
 import type { useReaderPreferences } from "./useReaderPreferences";

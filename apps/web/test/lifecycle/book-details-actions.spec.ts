@@ -1,15 +1,8 @@
 import { test, expect, type Page } from '@playwright/test';
-import { createServer, type ViteDevServer } from 'vite';
+import { useViteServer } from './viteServer';
 import { library, wav } from '../performance/fixtures';
 
-let server: ViteDevServer;
-let url: string;
-test.beforeAll(async () => {
-  server = await createServer({ server: { host: '127.0.0.1', port: 0 } });
-  await server.listen();
-  url = server.resolvedUrls!.local[0];
-});
-test.afterAll(async () => { await server?.close(); });
+const site = useViteServer();
 
 async function setup(page: Page, platform: 'ios' | 'android' | 'web', admin = true) {
   await page.addInitScript(() => {
@@ -87,7 +80,7 @@ async function setup(page: Page, platform: 'ios' | 'android' | 'web', admin = tr
       };
     });
   }
-  await page.goto(platform === 'web' ? url : `${url}test/duo-shell.html?platform=${platform}`);
+  await page.goto(platform === 'web' ? site.url : `${site.url}test/duo-shell.html?platform=${platform}`);
   if (platform === 'web') {
     await page.getByRole('button', { name: 'List view', exact: true }).waitFor({ state: 'attached' });
     const openLibrary = page.getByRole('button', { name: 'Open library', exact: true });

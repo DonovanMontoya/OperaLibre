@@ -1,5 +1,6 @@
 //! Trusted selection tests use disposable libraries and real loopback HTTP.
 use super::*;
+use crate::http_tests::TestServer;
 
 #[tokio::test]
 async fn cancelled_revocation_waiter_still_persists_revocation_and_cancels_live_sender() {
@@ -80,7 +81,7 @@ async fn cancelled_revocation_waiter_still_persists_revocation_and_cancels_live_
 
 #[tokio::test]
 async fn selected_metadata_indexes_only_selected_audio_and_public_book_fields() {
-    let fixture = TestServer::start(1).await;
+    let fixture = TestServer::start_with_download_reserve(1, 0).await;
     let mut book = fixture.state.library.read().await.books[0].clone();
     book.author = Some("Author".into());
     book.narrator = Some("Narrator".into());
@@ -130,7 +131,7 @@ async fn selected_metadata_indexes_only_selected_audio_and_public_book_fields() 
 
 #[tokio::test]
 async fn selected_metadata_is_bounded_and_legacy_invitations_keep_exact_canonical_bytes() {
-    let fixture = TestServer::start(1).await;
+    let fixture = TestServer::start_with_download_reserve(1, 0).await;
     let mut book = fixture.state.library.read().await.books[0].clone();
     let mut invitation = capacity_invitation("user", 200);
     assert_eq!(
@@ -158,7 +159,7 @@ async fn selected_metadata_is_bounded_and_legacy_invitations_keep_exact_canonica
 
 #[tokio::test]
 async fn selected_share_preview_accepts_one_thousand_unicode_code_points() {
-    let fixture = TestServer::start(1).await;
+    let fixture = TestServer::start_with_download_reserve(1, 0).await;
     let book = fixture.state.library.read().await.books[0].clone();
     let receipt = VerifiedArchive {
         assets: vec![VerifiedArchiveAsset {
@@ -231,7 +232,6 @@ async fn selected_share_cover_preview_uses_receipt_and_rewinds_archive() {
     let receipt = write_verified_archive(
         &archive_path,
         &[PlannedShareFile {
-            id: "cover".into(),
             kind: ShareAssetKind::Cover,
             archive_name: "cover.png".into(),
             size_bytes: std::fs::metadata(&cover_path).unwrap().len(),
@@ -393,7 +393,7 @@ async fn selected_share_preparation_keeps_capacity_after_http_waiter_is_cancelle
 
 #[tokio::test]
 async fn selected_and_legacy_capacity_fail_before_inventory_or_hashing() {
-    let fixture = TestServer::start(0).await;
+    let fixture = TestServer::start_with_download_reserve(0, 0).await;
     let auth = AuthUser {
         id: "sender".into(),
         username: "Sender".into(),
@@ -438,186 +438,6 @@ async fn selected_and_legacy_capacity_fail_before_inventory_or_hashing() {
     assert_eq!(result.unwrap_err().status, StatusCode::TOO_MANY_REQUESTS);
 }
 
-/// A booted server with a temporary data directory and a fixture library.
-struct TestServer {
-    router: Router,
-    state: AppState,
-    /// Where the scanned library lives, for tests that grow it mid-flight.
-    library_root: PathBuf,
-    /// Held so the temporary directory outlives the server.
-    _root: tempfile::TempDir,
-}
-
-/// Minimal valid WAV the library scanner can read a duration from.
-fn fixture_wav() -> Vec<u8> {
-    silent_wav(10)
-}
-
-fn silent_wav(seconds: usize) -> Vec<u8> {
-    // 16_000 bytes per second at this format.
-    let samples = vec![0u8; 16_000 * seconds];
-    let mut wav = Vec::new();
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&(36u32 + samples.len() as u32).to_le_bytes());
-    wav.extend_from_slice(b"WAVEfmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());
-    wav.extend_from_slice(&8_000u32.to_le_bytes());
-    wav.extend_from_slice(&16_000u32.to_le_bytes());
-    wav.extend_from_slice(&2u16.to_le_bytes());
-    wav.extend_from_slice(&16u16.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&(samples.len() as u32).to_le_bytes());
-    wav.extend_from_slice(&samples);
-    wav
-}
-
-impl TestServer {
-    /// Boot a server whose library holds `book_count` two-track books.
-    async fn start(book_count: usize) -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let library_root = root.path().join("library");
-        let data_dir = root.path().join("data");
-        std::fs::create_dir_all(&library_root).unwrap();
-        std::fs::create_dir_all(&data_dir).unwrap();
-        // Startup creates this; a harness that skips it makes the download
-        // route fail for a reason that has nothing to do with the test.
-        std::fs::create_dir_all(data_dir.join("download-temp")).unwrap();
-
-        let audio = fixture_wav();
-        for book in 0..book_count {
-            let folder = library_root.join(format!("Book {book:02}"));
-            std::fs::create_dir_all(&folder).unwrap();
-            for track in 1..=2 {
-                std::fs::write(folder.join(format!("{track:02} Track.wav")), &audio).unwrap();
-            }
-        }
-
-        let database = Database::open(&data_dir.join("operalibre.db")).unwrap();
-        let state = AppState {
-            deployment_mode: DeploymentMode::Local,
-            csrf_allowed_origins: Arc::new(build_csrf_allowed_origins(&[])),
-            setup_token: Arc::new(Mutex::new(None)),
-            max_upload_bytes: Some(DEFAULT_MAX_UPLOAD_GIB * GIBIBYTE_BYTES),
-            max_book_download_bytes: Some(DEFAULT_MAX_BOOK_DOWNLOAD_GIB * GIBIBYTE_BYTES),
-            download_temp_dir: data_dir.join("download-temp"),
-            // Disposable byte-sized fixtures should not require the owner's
-            // production disk reserve on a shared build volume.
-            min_download_free_bytes: 0,
-            server_id: Arc::from(load_or_create_server_id(&data_dir).await.unwrap()),
-            library_root: library_root.clone(),
-            library_identities_file: data_dir.join("library-identities.json"),
-            progress: Arc::new(ProgressStore::new(database.clone())),
-            book_settings: Arc::new(BookSettingsStore::new(database.clone())),
-            libation_accounts_root: data_dir.join("libation-accounts"),
-            libation_config: LibationConfig {
-                cli_path: None,
-                libation_files_dir: None,
-                library_root,
-                auto_refresh_hours: None,
-                reader_refreshes_per_hour: DEFAULT_LIBATION_READER_REFRESHES_PER_HOUR,
-            },
-            alignment_config: AlignmentConfig::Managed,
-            faststart_tools: None,
-            audio_analysis: Arc::new(AudioAnalysisStore::new(database.clone())),
-            update_manager: updates::UpdateManager::new(data_dir.clone(), None, 4000).unwrap(),
-            sync_dir: data_dir.join("sync"),
-            sync_schedule_lock: Arc::new(Mutex::new(())),
-            sync_report_backfill: Arc::default(),
-            covers_dir: data_dir.join("covers"),
-            database: database.clone(),
-            database_path: data_dir.join("operalibre.db"),
-            library: Arc::new(RwLock::new(LibraryState::default())),
-            metadata_overrides: Arc::new(MetadataOverrides::new(
-                database.clone(),
-                StoreShape::Document(METADATA_OVERRIDES_DOCUMENT),
-                MetadataOverrideStore::default(),
-            )),
-            jobs: Arc::new(RwLock::new(std::collections::HashMap::new())),
-            users: Arc::new(UserStore::new(
-                database.clone(),
-                StoreShape::Users,
-                UsersStore::default(),
-            )),
-            sessions: Arc::new(SessionStore::new(
-                database.clone(),
-                StoreShape::Sessions,
-                std::collections::HashMap::new(),
-            )),
-            activity: Arc::new(ActivityLog::new(
-                database.clone(),
-                StoreShape::Activity,
-                ActivityStore::default(),
-            )),
-            reading_history: Arc::new(ReadingHistoryStore::new(
-                database.clone(),
-                StoreShape::Document(READING_HISTORY_DOCUMENT),
-                ReadingHistory::default(),
-            )),
-            open_sessions: Arc::new(Mutex::new(OpenSessions::default())),
-            shutdown: tokio::sync::broadcast::channel(1).0,
-            update_trial: Arc::new(UpdateTrial::none()),
-            works: Arc::new(WorksStore::new(
-                database.clone(),
-                StoreShape::Document(WORKS_DOCUMENT),
-                WorkStore::default(),
-            )),
-            libation_requests: Arc::new(LibationRequests::new(
-                database.clone(),
-                StoreShape::Document(LIBATION_REQUESTS_DOCUMENT),
-                LibationRequestStore::default(),
-            )),
-            libation_refreshes: Arc::new(LibationRefreshes::new(
-                database.clone(),
-                StoreShape::Document(LIBATION_REFRESHES_DOCUMENT),
-                LibationRefreshStore::default(),
-            )),
-            libation_accounts: Arc::new(LibationAccounts::new(
-                database.clone(),
-                StoreShape::Document(LIBATION_ACCOUNTS_DOCUMENT),
-                ManagedLibationAccountStore::default(),
-            )),
-            agent_tokens: Arc::new(AgentTokens::new(
-                database.clone(),
-                StoreShape::Document(AGENT_TOKENS_DOCUMENT),
-                AgentTokenStore::default(),
-            )),
-            libation_login_sessions: Arc::new(Mutex::new(std::collections::HashMap::new())),
-            libation_status_accounts: Arc::new(RwLock::new(Vec::new())),
-            libation_account_registration_lock: Arc::new(Mutex::new(())),
-            rescan_lock: Arc::new(Mutex::new(())),
-            libation_job_lock: Arc::new(Mutex::new(())),
-            libation_refresh_reservation_lock: Arc::new(Mutex::new(())),
-            faststart_lock: Arc::new(Mutex::new(())),
-            login_attempts: Arc::new(Mutex::new(std::collections::HashMap::new())),
-            credential_issuance_lock: Arc::new(Mutex::new(())),
-            password_request_slots: Arc::new(Semaphore::new(PASSWORD_REQUEST_CAPACITY)),
-            password_task_slots: Arc::new(Semaphore::new(PASSWORD_TASK_CONCURRENCY)),
-            download_task_slots: Arc::new(Semaphore::new(DEFAULT_MAX_CONCURRENT_BOOK_DOWNLOADS)),
-            gift_sender_slots: Arc::new(Semaphore::new(DEFAULT_MAX_CONCURRENT_BOOK_DOWNLOADS)),
-            catalogue_slots: Arc::new(Semaphore::new(CATALOGUE_CONCURRENCY)),
-            catalogue_account_slots: Arc::new(Mutex::new(HashMap::new())),
-            epub_entry_slots: Arc::new(Semaphore::new(EPUB_ENTRY_CONCURRENCY)),
-            epub_entry_account_slots: Arc::new(Mutex::new(std::collections::HashMap::new())),
-            upload_lock: Arc::new(Mutex::new(())),
-            libro: Arc::new(LibroImports::default()),
-            backup_lock: Arc::new(Mutex::new(BackupLifecycle::default())),
-        };
-
-        rescan_library(&state).await.unwrap();
-        crate::share_setup::enable_experiment_for_test(&state).await;
-
-        let library_root = state.library_root.clone();
-        Self {
-            router: build_router(state.clone(), None, &[]).unwrap(),
-            state,
-            library_root,
-            _root: root,
-        }
-    }
-}
-
 struct SelectionHttp {
     fixture: TestServer,
     client: reqwest::Client,
@@ -635,7 +455,7 @@ impl Drop for SelectionHttp {
 
 impl SelectionHttp {
     async fn start() -> Self {
-        let fixture = TestServer::start(2).await;
+        let fixture = TestServer::start_with_download_reserve(2, 0).await;
         let book_id = fixture.state.library.read().await.books[0].id.clone();
         let ebook_path = fixture.library_root.join("selected.epub");
         std::fs::write(&ebook_path, b"trusted ebook fixture").unwrap();
