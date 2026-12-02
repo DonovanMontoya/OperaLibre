@@ -76,6 +76,52 @@ fn path_runtime_discovery_preserves_source_and_manual_precedence() {
 }
 
 #[tokio::test]
+async fn checkpoint_detects_replaced_audio_with_unchanged_metadata() {
+    let root = tempfile::tempdir().unwrap();
+    let epub = root.path().join("book.epub");
+    let audio = root.path().join("track.pcm");
+    let cli = root.path().join("cli");
+    for path in [&epub, &cli, &audio] {
+        std::fs::write(path, b"aaa").unwrap();
+    }
+    let runtime = SyncAddonRuntime {
+        cli_path: cli,
+        cli_args: vec![],
+        ffmpeg_path: None,
+        recognizer: None,
+    };
+    let recognition = RecognitionSettings::for_language(Some("en"));
+    let tracks = vec![SyncTrackInput {
+        path: audio.clone(),
+        title: "track".into(),
+        duration_seconds: Some(10.0),
+        chapters: vec![],
+    }];
+    let scopes = vec![SyncAlignmentScope {
+        track_index: 0,
+        section_range: 0..1,
+        audio_range: Some((0.0, 10.0)),
+        time_offset_seconds: 0.0,
+        label: "chapter".into(),
+    }];
+    let before = checkpoint_fingerprint(&epub, &tracks, &scopes, &runtime, &recognition)
+        .await
+        .unwrap();
+    let stamp = std::fs::metadata(&audio).unwrap().modified().unwrap();
+    std::fs::write(&audio, b"bbb").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&audio)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    let after = checkpoint_fingerprint(&epub, &tracks, &scopes, &runtime, &recognition)
+        .await
+        .unwrap();
+    assert_ne!(before, after);
+}
+
+#[tokio::test]
 async fn checkpoint_rejects_changed_runtime_components_at_the_same_paths() {
     let root = tempfile::tempdir().unwrap();
     let epub = root.path().join("book.epub");
@@ -220,6 +266,75 @@ async fn a_books_language_override_replaces_the_epub_label_for_recognition() {
     let other = book_recognition(&state, "other", &epub).await;
     assert_eq!(other.language.as_deref(), Some("nl"));
     assert_eq!(other.larger().unwrap().model, "small");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn manual_pause_interrupts_checkpoint_fingerprinting() {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let (state, _) = crate::unit_tests::fake_libation_state(root.path());
+    let epub = root.path().join("book.epub");
+    fs::write(&epub, alignment::build_test_epub())
+        .await
+        .unwrap();
+    let audio = root.path().join("slow.wav");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&audio)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let tracks = [SyncTrackInput {
+        path: audio.clone(),
+        title: "Chapter 1".into(),
+        duration_seconds: Some(60.0),
+        chapters: vec![],
+    }];
+    let runtime = SyncAddonRuntime {
+        cli_path: root.path().join("unused"),
+        cli_args: vec![],
+        ffmpeg_path: None,
+        recognizer: None,
+    };
+    let (id, _) = create_queued_job(&state, SYNC_GENERATE_JOB_KIND, Some("fixture".into())).await;
+    update_job_running(&state, &id).await;
+    let request_pause = async {
+        // The writer opens only once fingerprinting has started reading the track.
+        let writer = loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&audio)
+            {
+                Ok(writer) => break writer,
+                Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
+                    tokio::task::yield_now().await
+                }
+                Err(error) => panic!("{error}"),
+            }
+        };
+        state
+            .jobs
+            .write()
+            .await
+            .get_mut(&id)
+            .unwrap()
+            .pause_requested = true;
+        state.update_manager.sync_queue_changed.notify_waiters();
+        writer
+    };
+    let generation = run_sync_generation(&state, &id, "fixture", &runtime, &epub, &tracks, None);
+    let (result, _writer) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(generation, request_pause)
+    })
+    .await
+    .expect("pause must complete while the audio reader is waiting for bytes");
+    let error = result.unwrap_err();
+    assert!(error.is::<SyncPaused>(), "{error:#}");
+    assert_eq!(state.jobs.read().await[&id].status, "paused");
 }
 
 #[cfg(unix)]

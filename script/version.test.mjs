@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { androidVersionCode, bumpBuild, readFields, setApp, setServer, versionProblems, writeFields } from "./version.mjs";
 
 const texts = {
@@ -21,6 +25,10 @@ test("Android version codes keep rising across builds and app versions", () => {
   assert.ok(androidVersionCode("1.99.99", 99) < androidVersionCode("2.0.0", 1));
   assert.throws(() => androidVersionCode("1.3.2", 100));
   assert.throws(() => androidVersionCode("1.100.0", 1));
+  assert.equal(androidVersionCode("2099.99.99", 99), 2_099_999_999);
+  for (const version of ["2100.0.0", "2148.0.0", "9007199255.0.0", "01.3.2"]) {
+    assert.throws(() => setApp(fields, version));
+  }
 });
 
 test("the server and app lines are checked separately", () => {
@@ -82,4 +90,46 @@ test("build raises the shared build number without touching versions", () => {
 test("Windows line endings in lockfiles are still read", () => {
   const crlf = { ...texts, serverLock: texts.serverLock.replaceAll("\n", "\r\n") };
   assert.equal(readFields(crlf).serverLock, "0.5.0");
+});
+
+test("a failed iOS replacement rolls back Android and the same bump can be retried", t => {
+  const root = mkdtempSync(join(tmpdir(), "operalibre-version-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const paths = {
+    server: "apps/server/Cargo.toml", serverLock: "apps/server/Cargo.lock",
+    launcher: "apps/launcher/Cargo.toml", launcherLock: "apps/launcher/Cargo.lock",
+    android: "apps/web/android/app/build.gradle", ios: "apps/web/ios/App/App.xcodeproj/project.pbxproj"
+  };
+  for (const [key, path] of Object.entries(paths)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), texts[key]);
+  }
+  // Preserve the CLI's directory layout so it uses only the fixture files.
+  const script = join(root, "script");
+  mkdirSync(script);
+  for (const file of ["version.mjs", "resolve_release.mjs"]) {
+    copyFileSync(new URL(file, import.meta.url), join(script, file));
+  }
+  const hook = join(root, "fail.mjs");
+  writeFileSync(hook, `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      if (from.endsWith("ios.next")) throw new Error("fixture rename failure");
+      return rename(from, to);
+    };
+    syncBuiltinESMExports();
+  `);
+  const cli = join(script, "version.mjs");
+  const run = (...args) => spawnSync(process.execPath, args, { encoding: "utf8" });
+  const failure = run("--import", hook, cli, "build");
+  assert.equal(failure.status, 1);
+  assert.match(failure.stderr, /fixture rename failure/);
+  for (const key of ["android", "ios"]) assert.equal(readFileSync(join(root, paths[key]), "utf8"), texts[key]);
+  assert.equal(run(cli, "check").status, 0);
+  assert.equal(run(cli, "build").status, 0);
+  const checked = run(cli, "check");
+  assert.equal(checked.status, 0);
+  assert.match(checked.stdout, /build 2/);
 });

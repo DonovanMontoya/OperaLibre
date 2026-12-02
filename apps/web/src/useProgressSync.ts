@@ -4,6 +4,7 @@ import { trackOffsetSeconds } from "./formatting";
 import {
   adoptableServerProgress,
   freshestProgress,
+  fromOtherProgressWriter,
   pendingProgress,
   rebasePendingProgress,
   syncedProgress,
@@ -28,6 +29,7 @@ import { acknowledgeProgressSeekIntent, progressSeekStorage, progressSeekOptions
 
 
 export function useProgressSync({
+  playbackBaselineRef,
   clipPreviewBookIdRef,
   acknowledgedSeekGenerationRef,
   acknowledgedServerPositionRef,
@@ -74,6 +76,7 @@ export function useProgressSync({
   showMediaClock,
   wantsAutoplayRef
 }: {
+  playbackBaselineRef: RefObject<Progress | null>;
   clipPreviewBookIdRef: RefObject<string | null>;
   acknowledgedSeekGenerationRef: RefObject<Map<string, number>>;
   acknowledgedServerPositionRef: RefObject<Map<string, number>>;
@@ -215,6 +218,18 @@ export function useProgressSync({
     const newIntentionalSeek = (intentionalSeekGenerationRef.current.get(playbackBook.id) ?? 0)
       > Math.max(acknowledgedSeekGenerationRef.current.get(playbackBook.id) ?? 0,
         journaledSeekGenerationRef.current.get(playbackBook.id) ?? 0);
+    const journal = previousCheckpoint(playbackBook.id);
+    const seekIntent = readProgressSeekIntent(progressSeekStorage(), getServerStorageKey(), currentUser.id, playbackBook.id);
+    const baseline = playbackBaselineRef.current;
+    const foreignJournal = fromOtherProgressWriter(journal)
+      && (!baseline?.recording?.editId || baseline.recording.editId !== journal?.recording?.editId);
+    // Leave a different window's offline seek available for its replay.
+    if (foreignJournal && !newIntentionalSeek && journal?.syncStatus === "pending"
+      && progressSeekOptions(seekIntent, journal).intentionalSeek) return Promise.resolve();
+    // CarPlay can save a later edit in this window while the phone player is idle.
+    const newerLocalEdit = journal?.localWriterId && !foreignJournal
+      && progressTimestamp(journal.localUpdatedAt ?? journal.updatedAt) > progressTimestamp(baseline?.localUpdatedAt ?? baseline?.updatedAt ?? "0");
+    const previous = baseline?.bookId === playbackBook.id && !newerLocalEdit ? baseline : foreignJournal ? null : journal;
     const localProgress = pendingProgress({
       bookId: playbackBook.id,
       trackId: currentTrack.id,
@@ -225,8 +240,9 @@ export function useProgressSync({
         : Number.isFinite(audioRef.current.duration) ? audioRef.current.duration : currentTrack.durationSeconds,
       updatedAt: new Date().toISOString(),
       finishedOverride: playbackBook.progress?.finishedOverride ?? null
-    }, previousCheckpoint(playbackBook.id),
-    serverRevisionFromSummary(playbackBook.progress), newIntentionalSeek);
+    }, previous, foreignJournal && !previous && !newIntentionalSeek ? ""
+      : serverRevisionFromSummary(playbackBook.progress), newIntentionalSeek);
+    playbackBaselineRef.current = localProgress;
     if (!reconciling) progressMutationVersion.current += 1;
     if (newIntentionalSeek) {
       journaledSeekGenerationRef.current.set(playbackBook.id, intentionalSeekGenerationRef.current.get(playbackBook.id)!);
@@ -245,8 +261,7 @@ export function useProgressSync({
     }
 
     const existingQueued = queuedProgressSaves.current.get(playbackBook.id);
-    const seekIntent = readProgressSeekIntent(progressSeekStorage(), getServerStorageKey(), currentUser.id, playbackBook.id);
-    const persistedIntent = progressSeekOptions(seekIntent, localProgress, acknowledgedServerPositionRef.current.get(playbackBook.id));
+    const persistedIntent = progressSeekOptions(foreignJournal && !newIntentionalSeek ? null : seekIntent, localProgress, acknowledgedServerPositionRef.current.get(playbackBook.id));
     const intentionalSeekGeneration = Math.max(
       existingQueued?.intentionalSeekGeneration ?? 0,
       intentionalSeekGenerationRef.current.get(playbackBook.id) ?? 0
@@ -307,6 +322,7 @@ export function useProgressSync({
               keepalive: entry.keepalive === true
             }
           );
+          updatePlaybackBaseline(entry.progress, saved);
           entry.onServerResponse?.(saved);
           acknowledgeProgressSeekIntent(progressSeekStorage(), getServerStorageKey(), currentUser.id, entry.bookId, entry.seekIntentId);
           acknowledgedServerPositionRef.current.set(entry.bookId, saved.bookPositionSeconds);
@@ -370,9 +386,24 @@ export function useProgressSync({
     );
   }
 
+  function updatePlaybackBaseline(attempted: Progress, saved: Progress) {
+    const baseline = playbackBaselineRef.current;
+    if (baseline?.bookId !== attempted.bookId || baseline.syncStatus !== "pending") return;
+    if (progressAfterSave(baseline, attempted, saved) === saved) {
+      // A refusal acknowledges the other position without moving this player.
+      playbackBaselineRef.current = saved.accepted === false
+        ? { ...baseline, acknowledgedUpdatedAt: saved.updatedAt }
+        : syncedProgress(saved, attempted.localUpdatedAt, attempted);
+    } else {
+      playbackBaselineRef.current = rebasePendingProgress(baseline, attempted, saved);
+    }
+  }
+
   // Queue receipts include the latest local copy, accounting for refused writes.
   function storeCanonicalServerProgress(book: Book, saved: Progress, attempted?: Progress | null, journal?: Progress | null,
     local = readCheckpoint(book.id)) {
+    if (!saved.trackId && saved.baseUpdatedAt !== undefined && saved.syncStatus !== "synced") return; // Locally summarized edit, without a full checkpoint.
+    if (attempted) updatePlaybackBaseline(attempted, saved);
     if (attempted !== undefined) {
       const current = progressAfterSave(local, journal === undefined ? attempted : journal, saved);
       if (current !== saved) {
@@ -472,6 +503,7 @@ export function useProgressSync({
       if (!adopted) return;
       const location = resolveProgressLocation(book.tracks, adopted);
       if (!location) return;
+      playbackBaselineRef.current = syncedProgress(adopted);
       storeCanonicalServerProgress(book, adopted);
       setCurrentTrackId(location.trackId);
       setPendingSeek(location);
@@ -489,6 +521,7 @@ export function useProgressSync({
   }
 
   function clearPlaybackSession() {
+    playbackBaselineRef.current = null;
     playbackSessionVersion.current += 1;
     playbackTouchedRef.current = false;
     nativePlaybackPlayingRef.current = false;

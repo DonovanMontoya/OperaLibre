@@ -263,7 +263,7 @@ pub(crate) fn schedule_libation_request_completion(
     state: AppState,
     request_id: String,
     job_id: String,
-    shutdown: tokio::sync::broadcast::Receiver<()>,
+    shutdown: tokio::sync::watch::Receiver<bool>,
 ) {
     tokio::spawn(async move {
         if !crate::libation_recovery::wait_for_terminal(&state, &job_id, shutdown).await {

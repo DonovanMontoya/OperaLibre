@@ -556,7 +556,7 @@ impl TestServer {
                 ReadingHistory::default(),
             )),
             open_sessions: Arc::new(Mutex::new(OpenSessions::default())),
-            shutdown: tokio::sync::broadcast::channel(1).0,
+            shutdown: tokio::sync::watch::channel(false).0,
             update_trial: Arc::new(UpdateTrial::none()),
             works: Arc::new(WorksStore::new(
                 database.clone(),

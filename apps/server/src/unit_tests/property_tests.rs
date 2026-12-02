@@ -250,6 +250,19 @@ fn recording_id() -> impl Strategy<Value = String> {
     "[0-9a-f]{32}"
 }
 
+fn legacy_recording(id: String, sequence: u64) -> Box<ProgressRecording> {
+    Box::new(ProgressRecording {
+        id,
+        sequence,
+        edit_id: None,
+        parent_edit_id: None,
+        branch_id: None,
+        prior_branches: Default::default(),
+        deliberate: false,
+        fork_base: None,
+    })
+}
+
 /// A device clock as far off the server's as it likes, including days behind
 /// the stored revision.
 fn device_clock() -> impl Strategy<Value = Option<u64>> {
@@ -286,12 +299,7 @@ proptest! {
         }
     }
 
-    // Fails today, so it is ignored: each automatic write may sit up to the
-    // regression slack behind the stored position, and the next write is
-    // measured against the position that one left. A run of them walks the
-    // book back as far as it likes without a seek or a restart.
     #[test]
-    #[ignore = "automatic writes can walk the position back one slack at a time"]
     fn a_run_of_automatic_writes_never_drifts_back_past_the_slack(
         start in 600u32..3000,
         steps in prop::collection::vec(0u32..=8, 1..400),
@@ -442,15 +450,12 @@ proptest! {
         sent_at_ms in device_clock(),
     ) {
         let mut previous = case.previous.clone();
-        previous.recording = Some(ProgressRecording { id: id.clone(), sequence: stored_sequence });
+        previous.recording = Some(legacy_recording(id.clone(), stored_sequence));
         let checkpoint = ProgressCheckpoint {
             update: case.update.clone(),
             sent_at_ms,
             base_updated_at: base,
-            recording: Some(ProgressRecording {
-                id,
-                sequence: stored_sequence.saturating_sub(replay_back).max(1),
-            }),
+            recording: Some(legacy_recording(id, stored_sequence.saturating_sub(replay_back).max(1))),
         };
         let decision = decide_progress_checkpoint(
             &case.book,
@@ -476,8 +481,8 @@ proptest! {
         sent_at_ms in device_clock(),
     ) {
         let mut previous = case.previous.clone();
-        previous.recording = Some(ProgressRecording { id: id.clone(), sequence: stored_sequence });
-        let recording = ProgressRecording { id, sequence: stored_sequence + ahead };
+        previous.recording = Some(legacy_recording(id.clone(), stored_sequence));
+        let recording = legacy_recording(id, stored_sequence + ahead);
         let mut update = case.update.clone();
         update.updated_at_ms = updated_at_ms;
         let checkpoint = ProgressCheckpoint {

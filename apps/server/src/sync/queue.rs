@@ -202,6 +202,7 @@ pub(super) async fn checkpoint_fingerprint(
     ));
     hash.update(format!("{:?}", runtime.ffmpeg_path));
     hash.update(recognition.describe());
+    let mut buffer = vec![0; 128 * 1024];
     for path in std::iter::once(epub)
         .chain(tracks.iter().map(|track| track.path.as_path()))
         .chain(std::iter::once(runtime.cli_path.as_path()))
@@ -215,12 +216,20 @@ pub(super) async fn checkpoint_fingerprint(
         .chain(runtime.ffmpeg_path.as_deref())
         .chain(runtime.recognizer.as_deref())
     {
-        let metadata = fs::metadata(path).await?;
+        let mut file = fs::File::open(path).await?;
+        let metadata = file.metadata().await?;
         hash.update(format!(
             "{path:?}:{}:{:?}",
             metadata.len(),
             metadata.modified()?
         ));
+        loop {
+            let count = file.read(&mut buffer).await?;
+            if count == 0 {
+                break;
+            }
+            hash.update(&buffer[..count]);
+        }
     }
     Ok(hex_digest(hash.finalize()))
 }

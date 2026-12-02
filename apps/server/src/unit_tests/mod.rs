@@ -272,7 +272,7 @@ exit 0
             super::ReadingHistory::default(),
         )),
         open_sessions: super::Arc::new(super::Mutex::new(super::OpenSessions::default())),
-        shutdown: tokio::sync::broadcast::channel(1).0,
+        shutdown: tokio::sync::watch::channel(false).0,
         update_trial: super::Arc::new(super::UpdateTrial::none()),
         works: super::Arc::new(super::WorksStore::new(
             database.clone(),

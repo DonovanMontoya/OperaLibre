@@ -10,6 +10,7 @@ import type { ClipPreviewFlag } from "./clips";
 import type { AuthUser, Book, Chapter, Progress, Track } from "./types";
 import { hasPlaybackSource } from "./nativeAudioStartup";
 import {
+  adoptedProgressBaseline,
   endedShortOfTrack,
   freshestProgress,
   progressNeedsSync,
@@ -50,6 +51,7 @@ const START_OVER_PROGRESS_CHECK_MS = 2_500;
  * playing book, over either the web audio element or the native player.
  */
 export function usePlaybackControls({
+  playbackBaselineRef,
   clipPreviewBookIdRef,
   activeChapter,
   activeTrackIndex,
@@ -123,6 +125,7 @@ export function usePlaybackControls({
   volume,
   wantsAutoplayRef
 }: {
+  playbackBaselineRef: RefObject<Progress | null>;
   clipPreviewBookIdRef: ClipPreviewFlag;
   activeChapter: ChapterSegment | null;
   activeTrackIndex: number;
@@ -718,6 +721,7 @@ export function usePlaybackControls({
           if (!location) return false;
           // Reconcile even when the loaded book would otherwise take the
           // same-book resume shortcut. Adoption is not a deliberate rewind.
+          playbackBaselineRef.current = adoptedProgressBaseline(saved, saved === server || !saved.trackId);
           seekBookPositionInBook(book, saved.bookPositionSeconds, true,
             { ...location, bookPositionSeconds: saved.bookPositionSeconds }, false);
         } else {

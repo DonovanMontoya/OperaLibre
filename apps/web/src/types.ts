@@ -297,6 +297,8 @@ export type BookProgress = {
   updatedAt: string;
   /** Client-only provenance for a locally summarized checkpoint; null means no known server revision. */
   serverUpdatedAt?: string | null;
+  /** Original base of a pending edit when only its shelf summary is available. */
+  baseUpdatedAt?: string;
 };
 
 export type Chapter = {
@@ -338,7 +340,7 @@ export type Progress = {
   /** Present only on a checkpoint PUT response; false means the server retained its copy. */
   accepted?: boolean;
   /** Identifies ordered checkpoints created by this local journal. */
-  recording?: { id: string; sequence: number };
+  recording?: { id: string; sequence: number; editId?: string; parentEditId?: string; branchId?: string; priorBranches?: Record<string, number>; deliberate?: boolean };
   /** Device-only journal metadata; never compare a pending device clock to a server revision. */
   syncStatus?: "pending" | "synced";
   baseUpdatedAt?: string;
@@ -346,6 +348,7 @@ export type Progress = {
   localUpdatedAt?: string;
   /** Local ownership; a fetched recording identifier must never be inherited. */
   localRecordingId?: string;
+  localWriterId?: string;
   /** Explicit reader choice; null/undefined means infer completion from position. */
   finishedOverride?: boolean | null;
 };

@@ -244,7 +244,7 @@ mod admission_tests {
                 .len(),
             105
         );
-        restarted.shutdown.send(()).unwrap();
+        restarted.shutdown.send_replace(true);
         drop(execution);
     }
 
@@ -401,12 +401,12 @@ async fn remove_pending(state: &AppState, id: &str) -> Result<(), ApiError> {
 pub(crate) async fn wait_for_terminal(
     state: &AppState,
     job_id: &str,
-    mut shutdown: tokio::sync::broadcast::Receiver<()>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> bool {
     loop {
         tokio::select! {
             biased;
-            _ = shutdown.recv() => return false,
+            _ = crate::wait_for_shutdown(&mut shutdown) => return false,
             _ = await_job_outcome(state, job_id) => {},
         }
         if state
@@ -416,34 +416,25 @@ pub(crate) async fn wait_for_terminal(
             .get(job_id)
             .is_none_or(|job| !is_active_job(job))
         {
-            return matches!(
-                shutdown.try_recv(),
-                Err(tokio::sync::broadcast::error::TryRecvError::Empty)
-            );
+            return !*shutdown.borrow();
         }
     }
 }
 
 pub(crate) async fn wait_for_library(
     state: &AppState,
-    mut shutdown: tokio::sync::broadcast::Receiver<()>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> bool {
     loop {
-        if !matches!(
-            shutdown.try_recv(),
-            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
-        ) {
+        if *shutdown.borrow() {
             return false;
         }
         if state.library.read().await.catalogue_ready {
-            return matches!(
-                shutdown.try_recv(),
-                Err(tokio::sync::broadcast::error::TryRecvError::Empty)
-            );
+            return !*shutdown.borrow();
         }
         tokio::select! {
             biased;
-            _ = shutdown.recv() => return false,
+            _ = crate::wait_for_shutdown(&mut shutdown) => return false,
             _ = tokio::time::sleep(Duration::from_secs(1)) => {},
         }
     }
