@@ -56,7 +56,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, SeekFrom};
 use tokio::{
     fs,
     process::Command,
-    sync::{Mutex, OwnedMutexGuard, OwnedSemaphorePermit, RwLock, Semaphore, broadcast},
+    sync::{Mutex, OwnedMutexGuard, OwnedSemaphorePermit, RwLock, Semaphore, watch},
 };
 use tokio_util::io::ReaderStream;
 use tower_http::{
@@ -317,7 +317,7 @@ async fn main() -> anyhow::Result<()> {
     )
     .with_graceful_shutdown(async move {
         let reason = shutdown_signal(shutdown).await;
-        let _ = shutdown_sender.send(());
+        shutdown_sender.send_replace(true);
         let _ = shutdown_reason_sender.send(reason);
     });
     serve_until_shutdown(serve, shutdown_reason).await?;
@@ -418,7 +418,7 @@ async fn start_startup_scan(state: AppState) {
             }
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {}
-                _ = shutdown.recv() => return,
+                _ = wait_for_shutdown(&mut shutdown) => return,
             }
             // Another trigger (an upload, a job, the rescan route) may have
             // published in the meantime.
@@ -468,7 +468,11 @@ async fn serve_until_shutdown(
     Ok(serve.await?)
 }
 
-async fn shutdown_signal(mut shutdown: broadcast::Receiver<()>) -> ShutdownReason {
+async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
+    let _ = shutdown.wait_for(|stopping| *stopping).await;
+}
+
+async fn shutdown_signal(mut shutdown: watch::Receiver<bool>) -> ShutdownReason {
     #[cfg(unix)]
     {
         let mut terminate =
@@ -477,13 +481,13 @@ async fn shutdown_signal(mut shutdown: broadcast::Receiver<()>) -> ShutdownReaso
         tokio::select! {
             _ = tokio::signal::ctrl_c() => ShutdownReason::Signal,
             _ = terminate.recv() => ShutdownReason::Signal,
-            _ = shutdown.recv() => ShutdownReason::Update,
+            _ = wait_for_shutdown(&mut shutdown) => ShutdownReason::Update,
         }
     }
     #[cfg(not(unix))]
     tokio::select! {
         _ = tokio::signal::ctrl_c() => ShutdownReason::Signal,
-        _ = shutdown.recv() => ShutdownReason::Update,
+        _ = wait_for_shutdown(&mut shutdown) => ShutdownReason::Update,
     }
 }
 
@@ -647,7 +651,7 @@ fn build_app_state(
     libation_accounts_root: PathBuf,
     server_id: String,
 ) -> anyhow::Result<AppState> {
-    let (shutdown, _) = broadcast::channel(1);
+    let (shutdown, _) = watch::channel(false);
     Ok(AppState {
         deployment_mode: config.deployment_mode,
         csrf_allowed_origins: Arc::new(build_csrf_allowed_origins(&config.allowed_origins)),

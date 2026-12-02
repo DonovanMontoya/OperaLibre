@@ -68,9 +68,11 @@ journal mid-flight, and fail or answer a save. Server steps are
 `decide_progress_checkpoint` cases in `apps/server/src/unit_tests/progress_decisions_tests.rs`. If the
 code does not repeat the path, the model is wrong: fix the model, not the rule.
 
+The companion `ForkedProgress.tla` model starts two windows from the same journal entry and gives each three edits. Either window can miss the acknowledgement of the shared starting seek or restart after its first edit. The server can receive any edit first, skip intermediate edits or receive a retry. The model checks that all delivered automatic edits converge to the furthest position, even when their sequence numbers differ, a competing branch cannot undo an accepted deliberate edit, and higher edits from the selected branch are accepted across a restart. It assumes fresh random IDs and one shared starting revision. The negative controls reproduce a lost forward sibling, coalesced forward edits refused after the other window saved or the seed reply was lost, a stale branch overwriting a rewind immediately or after the next automatic save, and an active player borrowing a parent from a shared journal it never applied. The hook test `a playing window cannot claim another window's rewind from the shared journal` exercises two active players before and after the rewind’s acknowledgement. The HTTP tests `two_windows_forking_one_checkpoint_keep_the_furthest_automatic_edit` and `coalesced_automatic_forks_keep_the_furthest_position_in_either_order` exercise these decisions, including a stale save after listening resumes from a rewind.
+
 ## Coverage record
 
-Synced with the code at `617dcbf5a10d72eb6d510fef8e9315f3878a7141`.
+The replay paths were synchronized at `617dcbf5a10d72eb6d510fef8e9315f3878a7141`. The server decision now acknowledges up to two seconds of same-track backward clock drift at the stored position. The HTTP regression test `automatic_clock_drift_cannot_accumulate` checks its position and retry semantics.
 
 | Model action or operator | Code |
 | --- | --- |

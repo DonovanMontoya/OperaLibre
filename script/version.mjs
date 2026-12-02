@@ -14,7 +14,7 @@
 //   node script/version.mjs set app X.Y.Z    app builds restart at 1
 //   node script/version.mjs build [N]        next app build, or build N
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compareStableTags } from "./resolve_release.mjs";
@@ -42,7 +42,10 @@ export function androidVersionCode(version, build) {
   const [major, minor, patch] = parseVersion(version);
   if (minor > 99 || patch > 99) throw new Error(`${version}: minor and patch must stay below 100 for Android version codes.`);
   if (!Number.isInteger(build) || build < 1 || build > MAX_BUILD) throw new Error(`App build numbers run from 1 to ${MAX_BUILD}.`);
-  return major * 1_000_000 + minor * 10_000 + patch * 100 + build;
+  const code = major * 1_000_000 + minor * 10_000 + patch * 100 + build;
+  if (code > 2_100_000_000) throw new Error(`${version}: Android versionCode exceeds the Google Play limit of 2100000000.`);
+  if ([major, minor, patch].join(".") !== version) throw new Error(`${version}: use canonical app version components without leading zeroes.`);
+  return code;
 }
 
 // Each field is [pattern, file key]; patterns capture the value as group 2
@@ -161,8 +164,40 @@ function load() {
 }
 
 function save(before, after) {
-  for (const [key, path] of Object.entries(FILES)) {
-    if (after[key] !== before[key]) writeFileSync(join(ROOT, path), after[key]);
+  const changed = Object.keys(FILES).filter(key => after[key] !== before[key]);
+  if (!changed.length) return;
+  const staging = join(ROOT, ".operalibre-version-update");
+  // All target files are in this checkout. Stage both generations before the
+  // first rename, so a failed install can restore the exact original files.
+  mkdirSync(staging, { mode: 0o700 });
+  const installed = [];
+  let keepBackups = false;
+  try {
+    for (const key of changed) {
+      const target = join(ROOT, FILES[key]);
+      const backup = join(staging, key + ".before");
+      const next = join(staging, key + ".next");
+      copyFileSync(target, backup);
+      if (readFileSync(backup, "utf8") !== before[key]) throw new Error(`${FILES[key]} changed during the version update. Retry.`);
+      copyFileSync(backup, next);
+      writeFileSync(next, after[key]);
+    }
+    for (const key of changed) {
+      renameSync(join(staging, key + ".next"), join(ROOT, FILES[key]));
+      installed.push(key);
+    }
+  } catch (error) {
+    for (const key of installed.reverse()) {
+      try {
+        renameSync(join(staging, key + ".before"), join(ROOT, FILES[key]));
+      } catch (rollbackError) {
+        keepBackups = true;
+        throw new Error(`${error.message}. Could not restore ${FILES[key]}: ${rollbackError.message}. Backups remain in ${staging}.`);
+      }
+    }
+    throw error;
+  } finally {
+    if (!keepBackups) rmSync(staging, { recursive: true });
   }
 }
 

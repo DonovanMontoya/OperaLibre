@@ -82,9 +82,28 @@ export function writeProgressCheckpoint(
   }
 }
 
+function randomProgressId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    value => value.toString(16).padStart(2, "0")).join("");
+}
+
+// A reload creates a new writer but can still replay an earlier edit verbatim.
+let writerId: string | undefined;
+function localWriterId(): string {
+  return writerId ??= randomProgressId();
+}
+
+export function fromOtherProgressWriter(progress: Progress | null): boolean {
+  return !!progress?.localWriterId && progress.localWriterId !== localWriterId();
+}
+
+// Only the next edit of our last issued tip may stay on its branch. A stale
+// read in this window forks just like a second window or a cold start.
+let lastIssuedEdit: string | undefined;
 function newProgressRecording(): NonNullable<Progress["recording"]> {
-  return { id: Array.from(crypto.getRandomValues(new Uint8Array(16)),
-    value => value.toString(16).padStart(2, "0")).join(""), sequence: 1 };
+  const id = randomProgressId();
+  lastIssuedEdit = id;
+  return { id, sequence: 1, editId: id, branchId: id };
 }
 
 function ownedProgressRecording(progress: Progress | null): Progress["recording"] {
@@ -98,7 +117,7 @@ function ownedProgressRecording(progress: Progress | null): Progress["recording"
 export function identifyProgressRecording(progress: Progress): Progress {
   if (ownedProgressRecording(progress)) return progress;
   const recording = newProgressRecording();
-  return { ...progress, recording, localRecordingId: recording.id };
+  return { ...progress, recording, localRecordingId: recording.id, localWriterId: localWriterId() };
 }
 
 /** Journal the wire identity before sending, without replacing an intervening edit. */
@@ -189,7 +208,7 @@ export function resolveActivePlaybackBookId(
 export function progressFromBookSummary(
   bookId: string,
   summary:
-    | { status: string; bookPositionSeconds: number; durationSeconds: number | null; updatedAt: string }
+    | { status: string; bookPositionSeconds: number; durationSeconds: number | null; updatedAt: string; serverUpdatedAt?: string | null; baseUpdatedAt?: string }
     | null
     | undefined
 ): Progress | null {
@@ -200,7 +219,11 @@ export function progressFromBookSummary(
     positionSeconds: 0,
     bookPositionSeconds: Math.max(0, summary.bookPositionSeconds),
     durationSeconds: summary.durationSeconds,
-    updatedAt: summary.updatedAt
+    updatedAt: summary.updatedAt,
+    ...(summary.baseUpdatedAt !== undefined || (summary.serverUpdatedAt !== undefined && summary.serverUpdatedAt !== summary.updatedAt)
+      ? { baseUpdatedAt: summary.baseUpdatedAt ?? summary.serverUpdatedAt ?? "",
+          acknowledgedUpdatedAt: summary.serverUpdatedAt ?? undefined }
+      : {})
   };
 }
 
@@ -252,9 +275,21 @@ export function pendingProgress(
   const previousRecording = ownedProgressRecording(previous);
   const inheritedRecording = previousRecording
     && previousRecording.sequence < Number.MAX_SAFE_INTEGER ? previousRecording : null;
-  const recording = inheritedRecording
-    ? { ...inheritedRecording, sequence: inheritedRecording.sequence + 1 }
-    : newProgressRecording();
+  let recording: NonNullable<Progress["recording"]>;
+  if (inheritedRecording) {
+    const editId = randomProgressId();
+    const continues = inheritedRecording.editId === lastIssuedEdit && inheritedRecording.branchId;
+    let priorBranches = previous?.syncStatus === "pending" ? inheritedRecording.priorBranches : undefined;
+    if (!continues && inheritedRecording.branchId) {
+      priorBranches = { ...priorBranches, [inheritedRecording.branchId]: inheritedRecording.sequence };
+    }
+    recording = { id: inheritedRecording.id, sequence: inheritedRecording.sequence + 1,
+      parentEditId: inheritedRecording.editId ?? inheritedRecording.id, editId,
+      branchId: continues || editId, priorBranches };
+    lastIssuedEdit = editId;
+  } else {
+    recording = newProgressRecording();
+  }
   return {
     ...progress,
     syncStatus: "pending",
@@ -265,6 +300,7 @@ export function pendingProgress(
     acknowledgedUpdatedAt,
     recording,
     localRecordingId: recording.id,
+    localWriterId: localWriterId(),
     localUpdatedAt: new Date(Math.max(progressTimestamp(progress.updatedAt),
       progressTimestamp(previous?.localUpdatedAt ?? "0") + 1)).toISOString()
   };
@@ -277,10 +313,22 @@ export function serverRevisionFromSummary(summary: Pick<BookProgress, "updatedAt
 export function syncedProgress(progress: Progress, localUpdatedAt = new Date().toISOString(), attempted?: Progress | null): Progress {
   const owned = progress.accepted === true && progress.recording
     && progress.recording.id === attempted?.localRecordingId
-    && progress.recording.sequence === attempted.recording?.sequence;
+    && progress.recording.sequence === attempted.recording?.sequence
+    && (!progress.recording.editId || progress.recording.editId === attempted.recording?.editId);
   return { ...progress, localRecordingId: owned ? attempted.localRecordingId : undefined,
+    localWriterId: owned ? attempted.localWriterId : undefined,
     syncStatus: "synced", baseUpdatedAt: progress.updatedAt,
     acknowledgedUpdatedAt: progress.updatedAt, localUpdatedAt };
+}
+
+/** Only adopting a position in the player lets its next tick use that revision. */
+export function adoptedProgressBaseline(progress: Progress | null, fromServer: boolean): Progress | null {
+  if (!progress) return null;
+  // A shelf fallback has no track ID. Its display clock can come from an
+  // offline edit even when the position was actually adopted by the player.
+  if (!progress.trackId && progress.baseUpdatedAt !== undefined) return { ...progress, syncStatus: "pending" };
+  if (progress.syncStatus === "synced") return { ...progress, baseUpdatedAt: progress.updatedAt };
+  return fromServer ? syncedProgress(progress) : progress;
 }
 
 /** Old unmarked journals keep their timestamp fallback; acknowledged copies never need a replay. */
@@ -301,13 +349,23 @@ export function rebasePendingProgress(local: Progress, attempted: Progress, save
   if (saved.accepted !== true || local.syncStatus !== "pending" || local.baseUpdatedAt !== attempted.baseUpdatedAt
     || saved.trackId !== attempted.trackId) return local;
   const previousRecording = ownedProgressRecording(local);
+  const receipt = saved.recording;
+  if (previousRecording?.branchId && receipt?.branchId) {
+    const descendsFromReceipt = previousRecording.id === receipt.id && (
+      previousRecording.branchId === receipt.branchId
+      || previousRecording.parentEditId === receipt.editId
+      || (previousRecording.priorBranches?.[receipt.branchId] ?? 0) >= receipt.sequence
+    );
+    if (!descendsFromReceipt && (receipt.deliberate || local.localWriterId !== attempted.localWriterId)) return local;
+  }
   // Recovery can read an older journal when cache reads or journal writes
   // fail. An actual accepted receipt orders its newer edit after that save.
-  const recording = previousRecording && saved.recording?.id === previousRecording.id
-    && previousRecording.sequence <= saved.recording.sequence
-    ? saved.recording.sequence < Number.MAX_SAFE_INTEGER
-      ? { ...previousRecording, sequence: saved.recording.sequence + 1 } : newProgressRecording()
-    : previousRecording;
+  let recording = previousRecording;
+  if (recording && receipt?.id === recording.id && recording.sequence <= receipt.sequence) {
+    recording = receipt.sequence < Number.MAX_SAFE_INTEGER
+      ? { ...recording, sequence: receipt.sequence + 1, parentEditId: receipt.editId ?? receipt.id }
+      : newProgressRecording();
+  }
   return { ...local, baseUpdatedAt: saved.updatedAt, acknowledgedUpdatedAt: saved.updatedAt,
     ...(recording ? { recording, localRecordingId: recording.id } : {}) };
 }
@@ -320,6 +378,7 @@ function isSameProgressRevision(left: Progress, right: Progress): boolean {
     && left.localUpdatedAt === right.localUpdatedAt
     && left.recording?.id === right.recording?.id
     && left.recording?.sequence === right.recording?.sequence
+    && left.recording?.editId === right.recording?.editId
     && left.trackId === right.trackId
     && left.positionSeconds === right.positionSeconds
     && left.bookPositionSeconds === right.bookPositionSeconds;
@@ -558,6 +617,7 @@ export function summarizeBookProgress(
     remainingSeconds: remaining,
     percentComplete: percent,
     updatedAt: progress.updatedAt,
+    ...(progress.syncStatus === "pending" && progress.baseUpdatedAt !== undefined ? { baseUpdatedAt: progress.baseUpdatedAt } : {}),
     serverUpdatedAt: progress.acknowledgedUpdatedAt
       ?? (progress.syncStatus === "synced" ? progress.updatedAt : null)
   };

@@ -13,7 +13,8 @@ import {
   readProgressCheckpoint,
   rebasePendingProgress,
   resolveProgressLocation,
-  serverRevisionFromSummary
+  serverRevisionFromSummary,
+  adoptedProgressBaseline
 } from "./reliability";
 import { getNativeAudioRecovery } from "./nativeAudio";
 import { forgetInterruptedClipPreview, interruptedClipPreviewStart } from "./clips";
@@ -27,6 +28,7 @@ import { acknowledgeProgressSeekIntent, progressSeekStorage, progressSeekOptions
 const RESTORE_PROGRESS_TIMEOUT_MS = 8_000;
 
 export function usePlaybackRestore({
+  playbackBaselineRef,
   acknowledgedServerPositionRef,
   currentUser,
   libraryProgressReplaysRef,
@@ -56,6 +58,7 @@ export function usePlaybackRestore({
   storeCanonicalServerProgress,
   updateBookProgress
 }: {
+  playbackBaselineRef: RefObject<Progress | null>;
   acknowledgedServerPositionRef: RefObject<Map<string, number>>;
   currentUser: AuthUser;
   libraryProgressReplaysRef: RefObject<Map<string, Promise<LibraryProgressReplay>>>;
@@ -91,6 +94,7 @@ export function usePlaybackRestore({
     }
 
     let cancelled = false;
+    playbackBaselineRef.current = null;
     restoredProgressBookId.current = null;
     setRestoredPlaybackBookId(null);
     if (!startupViewReadyRef.current) startupProgressAppliedRef.current = false;
@@ -117,6 +121,7 @@ export function usePlaybackRestore({
       ) {
         return;
       }
+      playbackBaselineRef.current = adoptedProgressBaseline(progress, canonical);
       const location = resolveProgressLocation(playbackBook.tracks, progress);
       setCurrentTrackId(location?.trackId ?? null);
       setPendingSeek(location);

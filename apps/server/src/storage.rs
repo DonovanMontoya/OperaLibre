@@ -448,6 +448,11 @@ impl ProgressStore {
                         saved,
                         backup_previous,
                     } => {
+                        if previous.as_ref().is_some_and(|row| progress_timestamp_millis(&row.updated_at) == u64::MAX) {
+                            return Err(rusqlite::Error::InvalidParameterName(
+                                "Stored playback revision exceeds the supported clock range".into()
+                            ));
+                        }
                         if backup_previous
                             && let Some(previous) = &previous
                         {
@@ -634,7 +639,7 @@ impl BookSettingsStore {
 pub(crate) struct CachedStore<T> {
     db: Database,
     persist: StoreShape,
-    value: RwLock<T>,
+    value: Arc<RwLock<T>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -650,7 +655,7 @@ impl<T: Serialize + Clone + Send + Sync + 'static> CachedStore<T> {
         Self {
             db,
             persist,
-            value: RwLock::new(value),
+            value: Arc::new(RwLock::new(value)),
         }
     }
 
@@ -666,42 +671,46 @@ impl<T: Serialize + Clone + Send + Sync + 'static> CachedStore<T> {
     where
         F: FnOnce(&mut T) -> Result<R, ApiError>,
     {
-        let _state_guard = self.db.state_read_guard().await;
-        self.mutate_while_guarded(change).await
+        let state_guard = self.db.state_read_guard().await;
+        self.mutate_while_guarded(state_guard, change, |_| {}).await
     }
 
-    async fn mutate_while_guarded<R, F>(&self, change: F) -> Result<R, ApiError>
-    where
-        F: FnOnce(&mut T) -> Result<R, ApiError>,
-    {
-        let mut value = self.value.write().await;
+    async fn mutate_while_guarded<R>(
+        &self,
+        state_guard: tokio::sync::OwnedRwLockReadGuard<()>,
+        change: impl FnOnce(&mut T) -> Result<R, ApiError>,
+        after_commit: impl FnOnce(&T) + Send + 'static,
+    ) -> Result<R, ApiError> {
+        let mut value = self.value.clone().write_owned().await;
         let mut draft = value.clone();
         let outcome = change(&mut draft)?;
-        self.persist_while_guarded(&draft).await?;
-        *value = draft;
-        Ok(outcome)
-    }
-
-    async fn persist_while_guarded(&self, draft: &T) -> Result<(), ApiError> {
-        let payload = serde_json::to_string(draft)?;
+        let payload = serde_json::to_string(&draft)?;
         let shape = self.persist;
+        // Once submitted, the worker owns both guards through commit and cache
+        // publication, even if a request timeout drops the waiting future.
         self.db
-            .transaction_while_guarded(move |transaction| {
+            .call_while_guarded(move |connection| {
+                let _state_guard = state_guard;
+                let transaction = connection.transaction()?;
                 match shape {
-                    StoreShape::Document(name) => write_document(transaction, name, &payload)?,
+                    StoreShape::Document(name) => write_document(&transaction, name, &payload)?,
                     StoreShape::Users => {
-                        write_users_rows(transaction, &payload)?;
+                        write_users_rows(&transaction, &payload)?;
                     }
                     StoreShape::Sessions => {
-                        write_sessions_rows(transaction, &payload)?;
+                        write_sessions_rows(&transaction, &payload)?;
                     }
                     StoreShape::Activity => {
-                        write_activity_rows(transaction, &payload)?;
+                        write_activity_rows(&transaction, &payload)?;
                     }
                 }
+                transaction.commit()?;
+                *value = draft;
+                after_commit(&value);
                 Ok(())
             })
-            .await
+            .await?;
+        Ok(outcome)
     }
 }
 
@@ -817,8 +826,7 @@ pub(crate) type UserStore = CachedStore<UsersStore>;
 #[derive(Debug)]
 pub(crate) struct SessionStore {
     inner: CachedStore<HashMap<String, Session>>,
-    by_media_token: RwLock<HashMap<String, String>>,
-    mutate_gate: tokio::sync::Mutex<()>,
+    by_media_token: Arc<RwLock<HashMap<String, String>>>,
 }
 
 fn media_token_index(sessions: &HashMap<String, Session>) -> HashMap<String, String> {
@@ -835,11 +843,10 @@ impl SessionStore {
         persist: StoreShape,
         sessions: HashMap<String, Session>,
     ) -> Self {
-        let by_media_token = RwLock::new(media_token_index(&sessions));
+        let by_media_token = Arc::new(RwLock::new(media_token_index(&sessions)));
         Self {
             inner: CachedStore::new(db, persist, sessions),
             by_media_token,
-            mutate_gate: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -851,12 +858,13 @@ impl SessionStore {
     where
         F: FnOnce(&mut HashMap<String, Session>) -> Result<R, ApiError>,
     {
-        let _state_guard = self.inner.db.state_read_guard().await;
-        let _gate = self.mutate_gate.lock().await;
-        let outcome = self.inner.mutate_while_guarded(change).await?;
-        let rebuilt = media_token_index(&*self.inner.read().await);
-        *self.by_media_token.write().await = rebuilt;
-        Ok(outcome)
+        let state_guard = self.inner.db.state_read_guard().await;
+        let mut index = self.by_media_token.clone().write_owned().await;
+        self.inner
+            .mutate_while_guarded(state_guard, change, move |sessions| {
+                *index = media_token_index(sessions);
+            })
+            .await
     }
 
     pub(crate) async fn session_for_media_token(&self, media_token: &str) -> Option<String> {
@@ -865,10 +873,10 @@ impl SessionStore {
     }
 
     pub(crate) async fn adopt_restored(&self, restored: HashMap<String, Session>) {
-        let _gate = self.mutate_gate.lock().await;
-        let rebuilt = media_token_index(&restored);
-        self.inner.adopt_restored(restored).await;
-        *self.by_media_token.write().await = rebuilt;
+        let mut index = self.by_media_token.write().await;
+        let mut sessions = self.inner.value.write().await;
+        *index = media_token_index(&restored);
+        *sessions = restored;
     }
 }
 pub(crate) type ActivityLog = CachedStore<ActivityStore>;
@@ -880,8 +888,8 @@ impl ActivityLog {
         day: &str,
         delta_seconds: f64,
     ) -> Result<f64, ApiError> {
-        let _state_guard = self.db.state_read_guard().await;
-        let mut value = self.value.write().await;
+        let state_guard = self.db.state_read_guard().await;
+        let mut value = self.value.clone().write_owned().await;
         let total = value
             .by_user
             .get(user_id)
@@ -890,26 +898,26 @@ impl ActivityLog {
             .unwrap_or(0.0)
             + delta_seconds;
         let (row_user_id, row_day) = (user_id.to_string(), day.to_string());
-        let written = self
-            .db
-            .transaction_while_guarded(move |transaction| {
-                transaction.execute(
+        self.db
+            .call_while_guarded(move |connection| {
+                let _state_guard = state_guard;
+                let written = connection.execute(
                     "INSERT INTO activity (user_id, day, seconds)
                      SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?1)
                      ON CONFLICT (user_id, day) DO UPDATE SET seconds = excluded.seconds",
                     params![row_user_id, row_day, total],
-                )
+                )?;
+                if written == 0 {
+                    return Ok(0.0);
+                }
+                value
+                    .by_user
+                    .entry(row_user_id)
+                    .or_default()
+                    .insert(row_day, total);
+                Ok(total)
             })
-            .await?;
-        if written == 0 {
-            return Ok(0.0);
-        }
-        value
-            .by_user
-            .entry(user_id.to_string())
-            .or_default()
-            .insert(day.to_string(), total);
-        Ok(total)
+            .await
     }
 }
 pub(crate) type MetadataOverrides = CachedStore<MetadataOverrideStore>;
@@ -1068,4 +1076,61 @@ pub(crate) fn read_cached_snapshot(
         works: read_document_store(connection, WORKS_DOCUMENT)?,
         agent_tokens: read_document_store(connection, AGENT_TOKENS_DOCUMENT)?,
     })
+}
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelled_waiter_cannot_separate_a_cache_update_from_its_commit() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Database::open(&root.path().join("scratch.db")).unwrap();
+        let key = "counter-fixture";
+        let store = CachedStore::new(db.clone(), StoreShape::Document(key), 0_u64);
+        store
+            .mutate(|draft| {
+                *draft = 0;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        // Hold the connection so the new draft must suspend on its blocking task.
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let held = db.clone();
+        let holder = tokio::spawn(async move {
+            held.call(move |_| {
+                entered_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok(())
+            })
+            .await
+            .unwrap()
+        });
+        entered_rx.await.unwrap();
+        let drafted = std::cell::Cell::new(false);
+        let mut update = Box::pin(store.mutate(|draft| {
+            *draft = 1;
+            drafted.set(true);
+            Ok(())
+        }));
+        let waker = std::task::Waker::noop();
+        assert!(
+            std::future::Future::poll(update.as_mut(), &mut std::task::Context::from_waker(waker))
+                .is_pending()
+        );
+        assert!(drafted.get());
+        drop(update);
+        release_tx.send(()).unwrap();
+        holder.await.unwrap();
+
+        assert_eq!(*store.read().await, 1);
+        let persisted = db
+            .call(move |connection| db::read_document(connection, key))
+            .await
+            .unwrap();
+        assert_eq!(persisted.as_deref(), Some("1"));
+    }
 }

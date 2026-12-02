@@ -37,7 +37,7 @@ fn start(
         let deadline = tokio::time::Instant::now() + BOOT_LIFETIME;
         let configuration = tokio::select! {
             biased;
-            _ = shutdown.recv() => return,
+            _ = crate::wait_for_shutdown(&mut shutdown) => return,
             _ = tokio::time::sleep_until(deadline) => return,
             result = async {
                 let _gate = SETUP_GATE.lock().await;
@@ -56,7 +56,7 @@ fn start(
         }
         let ready = tokio::select! {
             biased;
-            _ = shutdown.recv() => false,
+            _ = crate::wait_for_shutdown(&mut shutdown) => false,
             result = tokio::time::timeout_at(deadline,
                 crate::libation_recovery::wait_for_library(&state, state.shutdown.subscribe())) => result.unwrap_or(false),
         };
@@ -67,7 +67,7 @@ fn start(
             // Never log configuration, provider errors, room IDs or keys.
             let result = tokio::select! {
                 biased;
-                _ = shutdown.recv() => {
+                _ = crate::wait_for_shutdown(&mut shutdown) => {
                     crate::share::pause_sender_runtime(&state).await;
                     return;
                 }
@@ -84,7 +84,7 @@ fn start(
             }
             tokio::select! {
                 biased;
-                _ = shutdown.recv() => {
+                _ = crate::wait_for_shutdown(&mut shutdown) => {
                     crate::share::pause_sender_runtime(&state).await;
                     return;
                 }
