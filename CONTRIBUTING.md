@@ -33,6 +33,8 @@ Open <http://localhost:5173> and create the first administrator account. See the
 [README](README.md#build-and-run-from-source) for native app builds and
 [Configuration](docs/configuration.md) for every option.
 
+Native app builds use rustup to compile the gift archive validator for each target architecture. Android uses NDK 27.3.13750724.
+
 | Area | Location |
 | --- | --- |
 | Server (Rust/axum) | `apps/server` |
