@@ -29,8 +29,8 @@ type Network = "ok" | "replyLost" | "down";
 // the first saves, so a reply can be lost between two that succeed. `delays`
 // holds the step's first requests back, so replies arrive out of order.
 // `meanwhile` has the other device write as the step's nth request arrives,
-// and `cacheFails` makes the phone's database copy fail to write. The
-// generators never set `journalFails`; see the skipped cases at the end.
+// `cacheFails` makes the phone's database copy fail to write, and
+// `journalFails` does the same to the journal in localStorage.
 type Requests = { network: Network; saves: Network[]; delays: number[];
   meanwhile: { request: number; position: number } | null; cacheFails: boolean; journalFails?: boolean };
 type Op =
@@ -60,6 +60,8 @@ class World {
   meanwhile: { request: number; position: number } | null = null;
   cacheFails = false;
   journalFails = false;
+  // The page holds a checkpoint that storage refused.
+  unwritten = false;
   arrived = 0;
   inFlight = 0;
   // What survives the app being killed.
@@ -112,7 +114,10 @@ class World {
   storage = {
     getItem: (key: string) => this.values.get(key) ?? null,
     setItem: (key: string, value: string) => {
-      if (this.journalFails) throw new Error("storage is full");
+      if (this.journalFails) {
+        this.unwritten = true;
+        throw new Error("storage is full");
+      }
       this.values.set(key, value);
     },
     removeItem: (key: string) => { this.values.delete(key); }
@@ -240,7 +245,8 @@ class World {
    */
   checkRestored() {
     const journal = this.checkpoint();
-    if (!journal || !this.nothingUnsent() || this.refusedAfterRestore) return;
+    // A journal that refused a write no longer says where restore put the player.
+    if (!journal || this.unwritten || !this.nothingUnsent() || this.refusedAfterRestore) return;
     assert.ok(near(this.audio.currentTime, journal.bookPositionSeconds),
       `restore left the player at ${this.audio.currentTime} s with ${journal.bookPositionSeconds} s saved`);
 
@@ -383,7 +389,10 @@ class World {
       this.delays = [...op.delays];
       this.meanwhile = op.meanwhile;
       this.cacheFails = op.cacheFails;
-      this.journalFails = op.journalFails === true;
+      // With the journal unwritable and a save unanswered, nothing durable
+      // holds the position, so the journal only fails while saves get through.
+      this.journalFails = op.journalFails === true && op.network === "ok"
+        && op.saves.every((save) => save === "ok");
     }
     // Nothing plays until a restore has placed the player.
     const playable = this.books.length > 0 && this.options.restoredProgressBookId.current === "book";
@@ -449,6 +458,16 @@ class World {
       this.checkRestored();
     } else if (op.kind === "restart") {
       this.cleanups.forEach((cleanup) => cleanup());
+      if (this.unwritten) {
+        // The journal on disk is behind this phone's own accepted saves, so
+        // the next launch meets them as it would another device's.
+        this.unwritten = false;
+        this.highestAcknowledged = 0;
+        const held = this.locals.findLastIndex((local) => near(local, this.server.bookPositionSeconds));
+        if (held >= 0) this.freshFrom = Math.max(this.freshFrom, held + 1);
+        this.lastLocal = null;
+        this.otherDevice = this.otherDeviceLatest = this.server.bookPositionSeconds;
+      }
       if (this.native && op.heardInBackground > 0 && playable && !this.staleZero) {
         // The native player kept going after the page was gone.
         const heard = this.audio.currentTime + op.heardInBackground;
@@ -577,11 +596,12 @@ const position = fc.integer({ min: 1000, max: 300_000 });
 const network = fc.constantFrom<Network>("ok", "ok", "ok", "replyLost", "down");
 const requests = { network, saves: fc.array(network, { maxLength: 2 }),
   delays: fc.array(fc.integer({ min: 0, max: 3 }), { maxLength: 4 }),
-  meanwhile: fc.constant(null), cacheFails: fc.boolean() };
+  meanwhile: fc.constant(null), cacheFails: fc.boolean(),
+  journalFails: fc.constantFrom(false, false, false, true) };
 // The other device writes between this phone's launches and shelf refreshes,
-// and in the middle of its saves, but not in the middle of a launch. Journal
-// write failures, and an offline launch straight after a near-zero checkpoint,
-// are not generated either: the skipped cases at the end of the file fail there.
+// and in the middle of its saves, but not in the middle of a launch. An
+// offline launch straight after a near-zero checkpoint is not generated
+// either: the skipped cases at the end of the file fail there.
 const whilePlaying = { ...requests,
   meanwhile: fc.option(fc.record({ request: fc.integer({ min: 0, max: 3 }), position }), { freq: 5 }) };
 const everydayOps: Array<fc.WeightedArbitrary<Op>> = [
@@ -644,7 +664,7 @@ test("after any generated history, a launch with a working connection leaves the
 test("with no other device, the position the listener last chose survives every lost reply, outage and restart", async () => {
   await fc.assert(fc.asyncProperty(history(everydayOps), async (generated) => {
     const played = await play({ ...generated, ops: generated.ops.filter((step) => step.kind !== "otherDevice")
-      .map((step) => "meanwhile" in step ? { ...step, meanwhile: null } : step) });
+      .map((step) => "meanwhile" in step ? { ...step, meanwhile: null, journalFails: false } : step) });
     const chosen = played.chosen ?? generated.initialPosition;
     assert.ok(near(played.server.bookPositionSeconds, chosen),
       `the listener chose ${chosen} s and the server ended on ${played.server.bookPositionSeconds} s`);
@@ -662,7 +682,7 @@ test("a near-zero checkpoint left over a saved position never reaches the player
   }), { seed: SEED, numRuns: 1500 });
 });
 
-// The three cases below fail today. Each is a history the generators above
+// The skipped cases below fail today. Each is a history the generators above
 // leave out, kept here so it can be turned on when the behaviour is fixed.
 const quiet = { network: "ok" as const, saves: [], delays: [], meanwhile: null, cacheFails: false };
 
@@ -685,11 +705,14 @@ test.skip("listening after an offline launch that found a near-zero checkpoint i
   assertChosenSurvives(played, 1000);
 });
 
-// With the journal unwritable, the second save still names the revision the
-// first one replaced, so the server refuses it.
-test.skip("consecutive saves are kept while the journal cannot be written", async () => {
+// With the journal unwritable, the second save must still follow the first,
+// not name the revision the first one replaced.
+test("consecutive saves are kept while the journal cannot be written", async () => {
   const played = await play({ initialPosition: 1000, native: false, clockSkewMs: 0, finalRefreshFirst: false, ops: [
-    { kind: "listen", seconds: [5, 5], ...quiet, journalFails: true }
+    { kind: "listen", seconds: [5, 5], ...quiet, journalFails: true },
+    { kind: "listen", seconds: [5], ...quiet, journalFails: true },
+    { kind: "seek", target: 2000, ...quiet, journalFails: true },
+    { kind: "listen", seconds: [5], ...quiet, journalFails: true }
   ] });
   assertChosenSurvives(played, 1000);
 });

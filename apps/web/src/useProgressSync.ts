@@ -9,6 +9,7 @@ import {
   rebasePendingProgress,
   syncedProgress,
   progressAfterSave,
+  progressTimestamp,
   readProgressCheckpoint,
   resolveProgressLocation,
   saveWasOverruled,
@@ -123,12 +124,72 @@ export function useProgressSync({
   wantsAutoplayRef: RefObject<boolean>;
 }) {
   const journaledSeekGenerationRef = useRef(new Map<string, number>());
+  // The checkpoint localStorage last refused, with what storage held when it
+  // was made, so the chain of saves does not break. Nothing here is durable:
+  // the shelf, CarPlay and the start of a restore read storage itself.
+  const unwrittenCheckpointsRef = useRef(new Map<string, { progress: Progress; stored: string }>());
+  const readJournalRef = useRef(new Map<string, string>());
   const foregroundProgressActionsRef = useRef({
     nativeAudio, persistProgress, adoptNewerServerProgress, refreshClock: showMediaClock
   });
   foregroundProgressActionsRef.current = {
     nativeAudio, persistProgress, adoptNewerServerProgress, refreshClock: showMediaClock
   };
+
+  /** The checkpoint the next save follows. */
+  function previousCheckpoint(bookId: string): Progress | null {
+    const stored = readProgressCheckpoint(window.localStorage, getServerStorageKey(), currentUser.id, bookId);
+    const key = unwrittenCheckpointKey(bookId);
+    readJournalRef.current.set(key, JSON.stringify(stored));
+    const unwritten = unwrittenCheckpointsRef.current.get(key);
+    if (!unwritten) return stored;
+    // A copy that reached storage since, from here or elsewhere, is newer.
+    if (JSON.stringify(stored) === unwritten.stored) return unwritten.progress;
+    unwrittenCheckpointsRef.current.delete(key);
+    return stored;
+  }
+
+  /**
+   * What the journal holds, for reconciling. A refused checkpoint counts once
+   * the server has answered it; one still pending must not outrank a copy
+   * CarPlay or another device recorded after it.
+   */
+  function readCheckpoint(bookId: string): Progress | null {
+    const previous = previousCheckpoint(bookId);
+    return previous?.syncStatus === "synced" ? previous
+      : readProgressCheckpoint(window.localStorage, getServerStorageKey(), currentUser.id, bookId);
+  }
+
+  function writeCheckpoint(progress: Progress) {
+    const key = unwrittenCheckpointKey(progress.bookId);
+    if (writeProgressCheckpoint(window.localStorage, getServerStorageKey(), currentUser.id, progress)) {
+      unwrittenCheckpointsRef.current.delete(key);
+      return;
+    }
+    // Another tab can write between the read this checkpoint was built on and
+    // the refusal, so the read is the baseline.
+    unwrittenCheckpointsRef.current.set(key, { progress, stored: readJournalRef.current.get(key) ?? "null" });
+  }
+
+  /**
+   * The local copy a reply to `entry` is reconciled against. A refused
+   * checkpoint made after the entry is this hook's later edit. Otherwise the
+   * entry is the reply's own checkpoint, or a copy CarPlay recorded no earlier,
+   * and the journal on disk is older than both.
+   */
+  function checkpointForReply(entry: QueuedProgressSave): Progress | null {
+    const previous = previousCheckpoint(entry.bookId);
+    if (!previous || unwrittenCheckpointsRef.current.get(unwrittenCheckpointKey(entry.bookId))?.progress !== previous) {
+      return previous;
+    }
+    return progressTimestamp(previous.localUpdatedAt ?? previous.updatedAt)
+      > progressTimestamp(entry.progress.localUpdatedAt ?? entry.progress.updatedAt) ? previous : entry.progress;
+  }
+
+  // The hook outlives a sign-out or a change of server.
+  function unwrittenCheckpointKey(bookId: string) {
+    return JSON.stringify([getServerStorageKey(), currentUser.id, bookId]);
+  }
 
   function persistProgress(options?: { keepalive?: boolean }): Promise<void> {
     if (playbackBook && clipPreviewBookIdRef.current === playbackBook.id) return Promise.resolve();
@@ -157,7 +218,7 @@ export function useProgressSync({
     const newIntentionalSeek = (intentionalSeekGenerationRef.current.get(playbackBook.id) ?? 0)
       > Math.max(acknowledgedSeekGenerationRef.current.get(playbackBook.id) ?? 0,
         journaledSeekGenerationRef.current.get(playbackBook.id) ?? 0);
-    const journal = readProgressCheckpoint(window.localStorage, getServerStorageKey(), currentUser.id, playbackBook.id);
+    const journal = previousCheckpoint(playbackBook.id);
     const seekIntent = readProgressSeekIntent(progressSeekStorage(), getServerStorageKey(), currentUser.id, playbackBook.id);
     const baseline = playbackBaselineRef.current;
     const foreignJournal = fromOtherProgressWriter(journal)
@@ -165,7 +226,10 @@ export function useProgressSync({
     // Leave a different window's offline seek available for its replay.
     if (foreignJournal && !newIntentionalSeek && journal?.syncStatus === "pending"
       && progressSeekOptions(seekIntent, journal).intentionalSeek) return Promise.resolve();
-    const previous = baseline?.bookId === playbackBook.id ? baseline : foreignJournal ? null : journal;
+    // CarPlay can save a later edit in this window while the phone player is idle.
+    const newerLocalEdit = journal?.localWriterId && !foreignJournal
+      && progressTimestamp(journal.localUpdatedAt ?? journal.updatedAt) > progressTimestamp(baseline?.localUpdatedAt ?? baseline?.updatedAt ?? "0");
+    const previous = baseline?.bookId === playbackBook.id && !newerLocalEdit ? baseline : foreignJournal ? null : journal;
     const localProgress = pendingProgress({
       bookId: playbackBook.id,
       trackId: currentTrack.id,
@@ -184,7 +248,7 @@ export function useProgressSync({
       journaledSeekGenerationRef.current.set(playbackBook.id, intentionalSeekGenerationRef.current.get(playbackBook.id)!);
       overruledSaveRef.current.delete(playbackBook.id);
     }
-    writeProgressCheckpoint(window.localStorage, getServerStorageKey(), currentUser.id, localProgress);
+    writeCheckpoint(localProgress);
     void cacheProgress(currentUser.id, localProgress).catch(warnCacheFailure("cache listening progress"));
     if (playbackBook.deviceBookId) {
       const deviceBook = getDeviceBooks().find((book) => book.id === playbackBook.deviceBookId);
@@ -269,12 +333,7 @@ export function useProgressSync({
               entry.intentionalSeekGeneration
             )
           );
-          const local = readProgressCheckpoint(
-            window.localStorage,
-            getServerStorageKey(),
-            currentUser.id,
-            entry.bookId
-          );
+          const local = checkpointForReply(entry);
           const reconciled = progressAfterSave(local, entry.progress, saved);
           if (reconciled !== saved) {
             const rebased = rebasePendingProgress(reconciled, entry.progress, saved);
@@ -287,7 +346,8 @@ export function useProgressSync({
           }
           if (reconciled === saved) {
             const book = books.find((candidate) => candidate.id === entry.bookId);
-            if (book) storeCanonicalServerProgress(book, saved, entry.progress);
+            // Another tab may have journaled a seek since the first reconciliation.
+            if (book) storeCanonicalServerProgress(book, saved, entry.progress, undefined, checkpointForReply(entry));
             if (saveWasOverruled(entry.progress, saved)) {
               overruledSaveRef.current.set(entry.bookId, entry.progress);
               void foregroundProgressActionsRef.current.adoptNewerServerProgress();
@@ -338,9 +398,10 @@ export function useProgressSync({
     }
   }
 
-  function storeCanonicalServerProgress(book: Book, saved: Progress, attempted?: Progress | null, journal?: Progress | null) {
-    if (!saved.trackId && saved.baseUpdatedAt !== undefined) return; // Locally summarized edit, without a full checkpoint.
-    const local = readProgressCheckpoint(window.localStorage, getServerStorageKey(), currentUser.id, book.id);
+  // Queue receipts include the latest local copy, accounting for refused writes.
+  function storeCanonicalServerProgress(book: Book, saved: Progress, attempted?: Progress | null, journal?: Progress | null,
+    local = readCheckpoint(book.id)) {
+    if (!saved.trackId && saved.baseUpdatedAt !== undefined && saved.syncStatus !== "synced") return; // Locally summarized edit, without a full checkpoint.
     if (attempted) updatePlaybackBaseline(attempted, saved);
     if (attempted !== undefined) {
       const current = progressAfterSave(local, journal === undefined ? attempted : journal, saved);
@@ -367,12 +428,7 @@ export function useProgressSync({
   }
 
   function storeProgressCopies(book: Book, saved: Progress) {
-    writeProgressCheckpoint(
-      window.localStorage,
-      getServerStorageKey(),
-      currentUser.id,
-      saved
-    );
+    writeCheckpoint(saved);
     void cacheProgress(currentUser.id, saved).catch(warnCacheFailure("cache listening progress"));
     if (book.deviceBookId) {
       const deviceBook = getDeviceBooks().find((candidate) => candidate.id === book.deviceBookId);
@@ -438,12 +494,7 @@ export function useProgressSync({
       ) {
         return;
       }
-      const checkpoint = readProgressCheckpoint(
-        window.localStorage,
-        getServerStorageKey(),
-        currentUser.id,
-        book.id
-      );
+      const checkpoint = readCheckpoint(book.id);
       const overruled = overruledSaveRef.current.get(book.id);
       const adopted = overruled
         ? server
