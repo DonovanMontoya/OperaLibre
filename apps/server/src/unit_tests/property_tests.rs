@@ -299,6 +299,40 @@ proptest! {
         }
     }
 
+    // Fails today, so it is ignored: each automatic write may sit up to the
+    // regression slack behind the stored position, and the next write is
+    // measured against the position that one left. A run of them walks the
+    // book back as far as it likes without a seek or a restart.
+    #[test]
+    #[ignore = "automatic writes can walk the position back one slack at a time"]
+    fn a_run_of_automatic_writes_never_drifts_back_past_the_slack(
+        start in 600u32..3000,
+        steps in prop::collection::vec(0u32..=8, 1..400),
+    ) {
+        let durations = [Some(3600.0)];
+        let book = book_of(&durations, Some(3600.0));
+        let start = f64::from(start);
+        let mut stored = stored_progress(
+            &book, 0, start, StoredShape::Current, NOW_MILLIS.to_string(), None,
+        );
+        for (index, quarters) in steps.iter().enumerate() {
+            let position = stored.book_position_seconds - f64::from(*quarters) / 4.0;
+            let update = update_for(&book, 0, position.max(0.0));
+            let now = NOW_MILLIS + 1000 * (index as u64 + 1);
+            if let ProgressDecision::Store { saved, .. } =
+                decide_progress_write(&book, &book.tracks[0], Some(&stored), &update, now)
+            {
+                stored = saved;
+            }
+        }
+        prop_assert!(
+            stored.book_position_seconds + PROGRESS_AUTOMATIC_REGRESSION_SLACK_SECONDS >= start,
+            "{} writes took {start} back to {}",
+            steps.len(),
+            stored.book_position_seconds
+        );
+    }
+
     // 2875d26e, d2bb4979: a seek alone never swaps real progress for the
     // first minute of the book; only an explicit restart does.
     #[test]
