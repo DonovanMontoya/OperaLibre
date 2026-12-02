@@ -2545,3 +2545,33 @@ test("a seek journaled by another tab during receipt reconciliation survives", a
   assert.equal(f.checkpoint().bookPositionSeconds, 800);
   assert.equal(f.checkpoint().syncStatus, "pending");
 });
+
+test("a playing tab that catches up after a refused save continues its own recording", async () => {
+  const f = fixture();
+  const seed = reliability.syncedProgress({ ...f.local, accepted: true, updatedAt: f.server.updatedAt },
+    f.local.localUpdatedAt, f.local);
+  const siblingWriter = await import(new URL("../src/reliability.ts?faster-window", import.meta.url).href);
+  const sibling = siblingWriter.pendingProgress({ ...f.server, positionSeconds: 1200, bookPositionSeconds: 1200 }, seed);
+  const winner = { ...sibling, updatedAt: String(Number(seed.updatedAt) + 1000), accepted: false };
+  f.write(seed);
+  f.options.playbackBaselineRef.current = seed;
+  f.options.playbackTouchedRef.current = true;
+  f.options.restoredProgressBookId.current = "book";
+  f.options.audioRef.current.paused = false;
+  f.dependencies["./api"].saveProgress = async (_book, progress, options) => {
+    f.writes.push({ progress, options });
+    return winner;
+  };
+  const player = loadHook("useProgressSync", f.dependencies)(f.options);
+  f.options.audioRef.current.currentTime = 1100;
+  await player.persistProgress();
+  assert.equal(f.checkpoint().bookPositionSeconds, 1200);
+  f.options.audioRef.current.currentTime = 1250;
+  await player.persistProgress();
+  const [slower, caughtUp] = f.writes.map(write => write.progress);
+  assert.equal(caughtUp.bookPositionSeconds, 1250);
+  assert.equal(caughtUp.recording?.id, seed.recording?.id);
+  assert.equal(caughtUp.recording?.parentEditId, slower.recording?.editId);
+  assert.notEqual(caughtUp.recording?.branchId, sibling.recording.branchId);
+  assert.equal(caughtUp.baseUpdatedAt, seed.updatedAt);
+});

@@ -390,9 +390,10 @@ export function useProgressSync({
     const baseline = playbackBaselineRef.current;
     if (baseline?.bookId !== attempted.bookId || baseline.syncStatus !== "pending") return;
     if (progressAfterSave(baseline, attempted, saved) === saved) {
-      const canonical = syncedProgress(saved, attempted.localUpdatedAt, attempted);
-      if (saved.accepted === false) canonical.baseUpdatedAt = attempted.baseUpdatedAt;
-      playbackBaselineRef.current = canonical;
+      // A refusal acknowledges the other position without moving this player.
+      playbackBaselineRef.current = saved.accepted === false
+        ? { ...baseline, acknowledgedUpdatedAt: saved.updatedAt }
+        : syncedProgress(saved, attempted.localUpdatedAt, attempted);
     } else {
       playbackBaselineRef.current = rebasePendingProgress(baseline, attempted, saved);
     }
