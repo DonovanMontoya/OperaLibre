@@ -5,6 +5,7 @@ import {
   deviceBookMatchesServer,
   endedShortOfTrack,
   freshestProgress,
+  identifyProgressRecording,
   isSuspectProgressReset,
   progressAfterSave,
   pendingProgress,
@@ -720,6 +721,44 @@ test("recording provenance survives own acknowledgments but never follows anothe
   const seek = pendingProgress(progress({ bookPositionSeconds: 10 }), next, saved.updatedAt, true);
   assert.equal(seek.recording!.id, next.recording!.id);
   assert.equal(seek.recording!.sequence, next.recording!.sequence + 1);
+});
+
+test("two windows reading the same journal create distinct edits and preserve their retry identities", async () => {
+  const otherWindow = await import(new URL("../src/reliability.ts?other-window", import.meta.url).href);
+  const previous = pendingProgress(progress(), null);
+  const first = pendingProgress(progress({ positionSeconds: 4 }), previous);
+  const second = otherWindow.pendingProgress(progress({ positionSeconds: 6 }), previous);
+  assert.equal(first.recording!.id, second.recording!.id);
+  assert.equal(first.recording!.sequence, second.recording!.sequence);
+  assert.notEqual(first.recording!.editId, second.recording!.editId);
+  assert.deepEqual(identifyProgressRecording(second).recording, second.recording);
+  const receipt = { ...first, accepted: true, updatedAt: "1790769600001" };
+  assert.equal(rebasePendingProgress(second, first, receipt), second);
+  assert.equal(syncedProgress(receipt, receipt.updatedAt, second).localRecordingId, undefined);
+
+  const originalBranch = first.recording!.branchId!;
+  assert.equal(previous.recording!.branchId, originalBranch);
+  assert.notEqual(second.recording!.branchId, originalBranch);
+  let queued = second;
+  for (let position = 7; position <= 12; position++) {
+    queued = otherWindow.pendingProgress(progress({ positionSeconds: position }), queued);
+  }
+  assert.equal(queued.recording!.branchId, second.recording!.branchId);
+  assert.deepEqual(queued.recording!.priorBranches, { [originalBranch]: previous.recording!.sequence });
+  assert.equal(rebasePendingProgress(queued, first, receipt), queued);
+
+  const restarted = await import(new URL("../src/reliability.ts?restarted-window", import.meta.url).href);
+  const resumed = restarted.pendingProgress(progress({ positionSeconds: 13 }), queued);
+  assert.notEqual(resumed.recording.branchId, queued.recording!.branchId);
+  assert.deepEqual(resumed.recording.priorBranches, {
+    [originalBranch]: previous.recording!.sequence,
+    [queued.recording!.branchId!]: queued.recording!.sequence
+  });
+  const descendant = restarted.pendingProgress(progress({ positionSeconds: 14 }), resumed);
+  assert.deepEqual(descendant.recording.priorBranches, resumed.recording.priorBranches);
+  const ownReceipt = { ...second, accepted: true, updatedAt: "1790769600002" };
+  assert.equal(rebasePendingProgress(descendant, second, ownReceipt).baseUpdatedAt, ownReceipt.updatedAt);
+  assert.equal(rebasePendingProgress(descendant, first, receipt), descendant);
 });
 
 test("local mutations in the same millisecond stay distinct from their acknowledgement", () => {

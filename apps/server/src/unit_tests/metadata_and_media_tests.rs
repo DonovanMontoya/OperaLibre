@@ -275,6 +275,19 @@ fn fuzz_accepted_progress_revisions_are_strictly_monotonic() {
         updated_at: "1785801600".to_string(),
         finished_override: None,
     };
+    previous.updated_at = "9007199254740993".into();
+    assert_eq!(
+        super::next_progress_timestamp(Some(&previous), 0),
+        "9007199254740994"
+    );
+    previous.updated_at = "9007199254740993.0".into();
+    assert!(
+        super::next_progress_timestamp(Some(&previous), 0)
+            .parse::<u64>()
+            .unwrap()
+            > 9_007_199_254_740_993
+    );
+    previous.updated_at = "1785801600".into();
     for _ in 0..200_000 {
         state ^= state >> 12;
         state ^= state << 25;

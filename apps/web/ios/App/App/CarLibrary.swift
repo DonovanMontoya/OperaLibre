@@ -145,6 +145,10 @@ struct CarPlaybackSession: Codable {
     /// across a restart is not saved on top of a later revision.
     var baseUpdatedAt: String? = nil
 
+    mutating func order(after previous: Double) {
+        updatedAt = max(updatedAt, previous + 1, previous.nextUp)
+    }
+
     static func remainingAfterAcknowledgement(
         _ sessions: [CarPlaybackSession],
         acknowledged: [String: Double],

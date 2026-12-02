@@ -56,8 +56,9 @@ pub(crate) struct AppState {
     /// listening sessions before they are persisted.
     pub(crate) open_sessions: Arc<Mutex<OpenSessions>>,
     /// A server-owned stop request, used when an in-process update needs the
-    /// same graceful drain path as a signal-driven shutdown.
-    pub(crate) shutdown: broadcast::Sender<()>,
+    /// same graceful drain path as a signal-driven shutdown. Late subscribers
+    /// must see that draining has already started.
+    pub(crate) shutdown: watch::Sender<bool>,
     /// Whether this start is an update the updater has not committed yet.
     pub(crate) update_trial: Arc<UpdateTrial>,
     /// The work identity index above individual audio-file editions.
@@ -825,7 +826,7 @@ pub(crate) async fn install_update(
     .await?;
     // The updater waits for this process, so let `main` own the exit. That
     // runs the reading-session drain after this response has been accepted.
-    let _ = state.shutdown.send(());
+    state.shutdown.send_replace(true);
     Ok(Json(started))
 }
 

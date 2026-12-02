@@ -372,8 +372,12 @@ impl Database {
         F: FnOnce(&mut Connection) -> rusqlite::Result<T> + Send + 'static,
         T: Send + 'static,
     {
-        let _state_guard = self.state_read_guard().await;
-        self.call_while_guarded(work).await
+        let state_guard = self.state_read_guard().await;
+        self.call_while_guarded(move |connection| {
+            let _state_guard = state_guard;
+            work(connection)
+        })
+        .await
     }
 
     /// Run a query while the caller already holds a state gate guard.
@@ -400,17 +404,7 @@ impl Database {
         F: FnOnce(&rusqlite::Transaction<'_>) -> rusqlite::Result<T> + Send + 'static,
         T: Send + 'static,
     {
-        let _state_guard = self.state_read_guard().await;
-        self.transaction_while_guarded(work).await
-    }
-
-    /// Run a transaction while the caller already holds a state gate guard.
-    pub(crate) async fn transaction_while_guarded<T, F>(&self, work: F) -> Result<T, ApiError>
-    where
-        F: FnOnce(&rusqlite::Transaction<'_>) -> rusqlite::Result<T> + Send + 'static,
-        T: Send + 'static,
-    {
-        self.call_while_guarded(move |connection| {
+        self.call(move |connection| {
             let transaction = connection.transaction()?;
             let outcome = work(&transaction)?;
             transaction.commit()?;

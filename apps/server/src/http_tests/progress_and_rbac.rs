@@ -785,3 +785,217 @@ async fn deleting_a_listener_forgets_their_position_and_settings() {
         "a deleted listener's gain came back"
     );
 }
+
+#[tokio::test]
+async fn automatic_clock_drift_cannot_accumulate() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    std::fs::write(
+        server.library_root.join("Book 00/01 Track.wav"),
+        silent_wav(601),
+    )
+    .unwrap();
+    let scan = server
+        .send_json("POST", "/api/library/rescan", &token, serde_json::json!({}))
+        .await;
+    assert_eq!(scan.status, StatusCode::OK);
+    let (book, track) = server.first_book_and_track(&token).await;
+    let mut base = String::new();
+    for (sequence, seconds) in [600, 598, 596, 594].into_iter().enumerate() {
+        let checkpoint = serde_json::json!({
+            "baseUpdatedAt": base,
+            "recording": {"id": "0123456789abcdef0123456789abcdef", "sequence": sequence + 1}
+        });
+        let saved = save_position(
+            &server,
+            &token,
+            &book,
+            &track,
+            f64::from(seconds),
+            checkpoint.clone(),
+        )
+        .await;
+        assert_eq!(saved["accepted"], seconds >= 598);
+        assert_eq!(saved["bookPositionSeconds"].as_f64(), Some(600.0));
+        base = saved["updatedAt"].as_str().unwrap().to_owned();
+        if seconds == 598 {
+            let retry = save_position(&server, &token, &book, &track, 598.0, checkpoint).await;
+            assert_eq!(retry["accepted"], true);
+            assert_eq!(retry["updatedAt"], base);
+            assert_eq!(retry["positionSeconds"], 600.0);
+        }
+    }
+    let last = server
+        .get(&format!("/api/books/{book}/progress"), &token)
+        .await
+        .json();
+    assert_eq!(last["bookPositionSeconds"].as_f64(), Some(600.0));
+    let rewind = save_position(
+        &server,
+        &token,
+        &book,
+        &track,
+        70.0,
+        serde_json::json!({"baseUpdatedAt": base, "intentionalRegression": true}),
+    )
+    .await;
+    assert_eq!(rewind["bookPositionSeconds"].as_f64(), Some(70.0));
+}
+
+#[tokio::test]
+async fn two_windows_forking_one_checkpoint_keep_the_furthest_automatic_edit() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    std::fs::write(
+        server.library_root.join("Book 00/01 Track.wav"),
+        silent_wav(12),
+    )
+    .unwrap();
+    rescan_library(&server.state).await.unwrap();
+    let (book, track) = server.first_book_and_track(&token).await;
+    let id = "a".repeat(32);
+    let edit = |sequence, parent: &str, child: &str, base: &str, seek: bool| {
+        serde_json::json!({
+            "recording": {"id": id, "sequence": sequence, "parentEditId": parent, "editId": child, "branchId": child},
+            "baseUpdatedAt": base, "intentionalSeek": seek
+        })
+    };
+    let seed = save_position(
+        &server,
+        &token,
+        &book,
+        &track,
+        2.0,
+        edit(1, &id, &id, "", false),
+    )
+    .await;
+    let base = seed["updatedAt"].as_str().unwrap();
+    let a = edit(2, &id, &"b".repeat(32), base, false);
+    let b = edit(2, &id, &"c".repeat(32), base, false);
+    for (offset, request, expected) in [
+        (4.0, a.clone(), true),
+        (6.0, b.clone(), true),
+        (4.0, a, false),
+        (6.0, b, true),
+    ] {
+        let reply = save_position(&server, &token, &book, &track, offset, request).await;
+        assert_eq!(reply["accepted"], expected);
+        assert_eq!(
+            reply["bookPositionSeconds"],
+            if expected { offset } else { 6.0 }
+        );
+    }
+    let rewind = edit(3, &"c".repeat(32), &"d".repeat(32), base, true);
+    assert_eq!(
+        save_position(&server, &token, &book, &track, 1.0, rewind).await["accepted"],
+        true
+    );
+    let delayed = edit(3, &"c".repeat(32), &"e".repeat(32), base, false);
+    let reply = save_position(&server, &token, &book, &track, 9.0, delayed).await;
+    assert_eq!(reply["accepted"], false);
+    assert_eq!(reply["bookPositionSeconds"], 1.0);
+    for seq in [4, 17] {
+        let mut stale = edit(seq, &"e".repeat(32), &"f".repeat(32), base, false);
+        stale["recording"]["priorBranches"] = serde_json::json!({("c".repeat(32)): 2});
+        let reply = save_position(&server, &token, &book, &track, 10.0, stale).await;
+        assert_eq!(reply["accepted"], false);
+        assert_eq!(reply["bookPositionSeconds"], 1.0);
+    }
+    let mut descendant = edit(18, &"7".repeat(32), &"8".repeat(32), base, false);
+    descendant["recording"]["priorBranches"] = serde_json::json!({("d".repeat(32)): 3});
+    assert_eq!(
+        save_position(&server, &token, &book, &track, 10.0, descendant).await["accepted"],
+        true
+    );
+    // The rewind still protects later automatic listening. A stale branch
+    // cannot use a larger sequence, a further position or its own claimed floor.
+    let mut stale = edit(19, &"6".repeat(32), &"9".repeat(32), base, false);
+    stale["recording"]["forkBase"] = serde_json::json!({"revision": ""});
+    let reply = save_position(&server, &token, &book, &track, 11.0, stale).await;
+    assert_eq!(reply["accepted"], false);
+    assert_eq!(reply["bookPositionSeconds"], 10.0);
+}
+
+#[tokio::test]
+async fn coalesced_automatic_forks_keep_the_furthest_position_in_either_order() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    std::fs::write(
+        server.library_root.join("Book 00/01 Track.wav"),
+        silent_wav(12),
+    )
+    .unwrap();
+    rescan_library(&server.state).await.unwrap();
+    let (book, track) = server.first_book_and_track(&token).await;
+    let mut base = String::new();
+    for (case, (a_position, b_position, b_first)) in [
+        (4.0, 8.0, false),
+        (4.0, 8.0, true),
+        (8.0, 4.0, false),
+        (8.0, 4.0, true),
+    ]
+    .into_iter()
+    .cycle()
+    .take(8)
+    .enumerate()
+    {
+        let id = format!("{case:032x}");
+        let seed = serde_json::json!({"recording": {"id": id, "sequence": 1,
+            "editId": id, "branchId": id}, "baseUpdatedAt": base, "intentionalSeek": true});
+        let saved = save_position(&server, &token, &book, &track, 2.0, seed).await;
+        assert_eq!(saved["accepted"], true);
+        // In the second pass B restored the pending seek before its reply
+        // arrived. Its branch receipt proves adoption despite its old base.
+        let start = &saved["updatedAt"];
+        let b_base = if case < 4 {
+            start.as_str().unwrap()
+        } else {
+            &base
+        };
+        let a = serde_json::json!({"baseUpdatedAt": start, "recording": {"id": id, "sequence": 2,
+            "editId": "a".repeat(32), "parentEditId": id, "branchId": id}});
+        // B2 was queued locally. Only its descendant B3 is sent.
+        let b = serde_json::json!({"baseUpdatedAt": b_base, "recording": {"id": id, "sequence": 3,
+            "editId": "c".repeat(32), "parentEditId": "b".repeat(32), "branchId": "b".repeat(32),
+            "priorBranches": {(&id): 1}}});
+        let mut deliveries = [(a_position, a), (b_position, b)];
+        if b_first {
+            deliveries.reverse();
+        }
+        let mut furthest = 2.0_f64;
+        for (position, request) in deliveries {
+            let reply =
+                save_position(&server, &token, &book, &track, position, request.clone()).await;
+            assert_eq!(reply["accepted"], position > furthest, "case {case}");
+            furthest = furthest.max(position);
+            assert_eq!(reply["bookPositionSeconds"], furthest, "case {case}");
+            let retry = save_position(&server, &token, &book, &track, position, request).await;
+            assert_eq!(retry["updatedAt"], reply["updatedAt"]);
+            base = reply["updatedAt"].as_str().unwrap().to_owned();
+        }
+    }
+}
+
+#[tokio::test]
+async fn unavailable_root_restarts_shrink_confirmation() {
+    let server = TestServer::start(4).await;
+    let root = &server.library_root;
+    let parked = server._root.path().join("parked");
+    std::fs::create_dir(&parked).unwrap();
+    for i in 1..4 {
+        let name = format!("Book {i:02}");
+        std::fs::rename(root.join(&name), parked.join(name)).unwrap();
+    }
+    for _ in 0..2 {
+        rescan_library(&server.state).await.unwrap();
+        assert_eq!(server.state.library.read().await.books.len(), 4);
+    }
+    let unavailable = server._root.path().join("offline");
+    std::fs::rename(root, &unavailable).unwrap();
+    assert!(rescan_library(&server.state).await.is_err());
+    std::fs::rename(&unavailable, root).unwrap();
+    for expected in [4, 4, 1] {
+        rescan_library(&server.state).await.unwrap();
+        assert_eq!(server.state.library.read().await.books.len(), expected);
+    }
+}

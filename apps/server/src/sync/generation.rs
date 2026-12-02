@@ -295,8 +295,15 @@ pub(crate) async fn run_sync_generation(
         .max(f64::MIN_POSITIVE);
     let mut done_weight = 0.0f64;
     let checkpoint_path = sync_checkpoint_path(state, job_id);
-    let fingerprint =
-        checkpoint_fingerprint(epub_path, tracks, &scopes, runtime, &recognition).await?;
+    let fingerprint = checkpoint_fingerprint(epub_path, tracks, &scopes, runtime, &recognition);
+    tokio::pin!(fingerprint);
+    let fingerprint = loop {
+        tokio::select! {
+            biased;
+            _ = wait_for_manual_pause(state, job_id) => pause_at_checkpoint(state, job_id).await?,
+            result = &mut fingerprint => break result?,
+        }
+    };
     let mut run = SyncCheckpoint {
         fingerprint,
         completed_scopes: 0,

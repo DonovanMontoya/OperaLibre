@@ -561,6 +561,86 @@ final class PerformanceTests: XCTestCase {
         XCTAssertEqual(observer.errors.last, "The audio track could not be loaded.")
     }
 
+    private func carTestAudio() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        var wav = Data()
+        func u16(_ value: UInt16) { var v = value.littleEndian; withUnsafeBytes(of: &v) { wav.append(contentsOf: $0) } }
+        func u32(_ value: UInt32) { var v = value.littleEndian; withUnsafeBytes(of: &v) { wav.append(contentsOf: $0) } }
+        wav.append(Data("RIFF".utf8)); u32(96_036); wav.append(Data("WAVEfmt ".utf8)); u32(16)
+        u16(1); u16(1); u32(8000); u32(16000); u16(2); u16(16)
+        wav.append(Data("data".utf8)); u32(96_000); wav.append(Data(repeating: 0, count: 96_000))
+        try wav.write(to: url)
+        return url
+    }
+
+    @MainActor
+    private func until(_ name: String, _ predicate: @escaping () -> Bool) {
+        let done = expectation(description: name)
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.01, repeats: true) { timer in
+            MainActor.assumeIsolated {
+                if predicate() { timer.invalidate(); done.fulfill() }
+            }
+        }
+        defer { timer.invalidate() }
+        wait(for: [done], timeout: 15)
+    }
+
+    @MainActor
+    func testCarSeekAcknowledgementWaitsForReachedCheckpoint() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let queue = SeekControlledQueuePlayer()
+        let engine = AudiobookPlayer(checkpointStore: NativeAudioCheckpointStore(directory: directory), makeQueuePlayer: { items in
+            for item in items { queue.insert(item, after: nil) }
+            return queue
+        })
+        let coordinator = CarPlayCoordinator(engine: engine)
+        engine.monitor = coordinator
+        let store = CarLibraryStore.shared
+        let url = try carTestAudio()
+        defer {
+            engine.stopOnMainThread(releaseSession: true)
+            store.clear()
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        store.clear()
+        let book = CarLibraryBook(id: "rewind", title: "Rewind", author: nil, artworkUrl: nil,
+            durationSeconds: 6, positionSeconds: 3, status: "inProgress", downloaded: true, volumeGain: nil,
+            tracks: [CarLibraryTrack(id: "one", title: "One", url: url.absoluteString, durationSeconds: 6, bookOffsetSeconds: 0)],
+            chapters: [])
+        store.save(CarLibrarySnapshot(scopePrefix: "seek-test", playbackRate: 1, updatedAt: 0, books: [book]))
+        XCTAssertTrue(coordinator.play(book: book, atBookPosition: nil))
+        until("resume position is reached") { engine.status.isPlaying && engine.status.positionSeconds >= 3 }
+        engine.pause()
+        coordinator.carSceneDidDisconnect()
+        queue.holdNextSeek = true
+        engine.skip(bySeconds: -2)
+        until("remote rewind is waiting on the media engine") { queue.heldSeek != nil }
+        let before = try XCTUnwrap(coordinator.pendingSessions().first)
+        XCTAssertGreaterThanOrEqual(before.positionSeconds, 3)
+        XCTAssertFalse(before.intentionalRegression)
+        engine.pause()
+        let pending = try XCTUnwrap(engine.recoveryState(forScope: "seek-test:rewind"))
+        XCTAssertEqual(pending.positionSeconds, before.positionSeconds - 2, accuracy: 0.1)
+        coordinator.carSceneDidDisconnect()
+        let whileSeeking = try XCTUnwrap(coordinator.pendingSessions().first)
+        XCTAssertEqual(whileSeeking.positionSeconds, before.positionSeconds, accuracy: 0.1)
+        XCTAssertFalse(whileSeeking.intentionalRegression)
+        coordinator.acknowledgeSessions([book.id: whileSeeking.updatedAt])
+        queue.releaseHeldSeek()
+        until("reached rewind published") {
+            guard let saved = coordinator.pendingSessions().first else { return false }
+            return saved.positionSeconds < before.positionSeconds - 1 && saved.intentionalRegression
+        }
+        let after = try XCTUnwrap(coordinator.pendingSessions().first)
+        XCTAssertGreaterThan(after.updatedAt, whileSeeking.updatedAt)
+        coordinator.acknowledgeSessions([book.id: whileSeeking.updatedAt])
+        XCTAssertEqual(coordinator.pendingSessions().first?.intentionalRegression, true)
+        coordinator.acknowledgeSessions([book.id: after.updatedAt])
+        coordinator.carSceneDidDisconnect()
+        XCTAssertEqual(coordinator.pendingSessions().first?.intentionalRegression, false)
+    }
+
     @MainActor
     func testCarGapStopSavesTheRetriedEndOfTrack() throws {
         try exerciseCarGapStop(retrySucceeds: true)
@@ -583,14 +663,7 @@ final class PerformanceTests: XCTestCase {
         let monitor = GapStopMonitor(coordinator: coordinator)
         engine.monitor = monitor
         let store = CarLibraryStore.shared
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
-        var wav = Data()
-        func u16(_ value: UInt16) { var v = value.littleEndian; withUnsafeBytes(of: &v) { wav.append(contentsOf: $0) } }
-        func u32(_ value: UInt32) { var v = value.littleEndian; withUnsafeBytes(of: &v) { wav.append(contentsOf: $0) } }
-        wav.append(Data("RIFF".utf8)); u32(96_036); wav.append(Data("WAVEfmt ".utf8)); u32(16)
-        u16(1); u16(1); u32(8000); u32(16000); u16(2); u16(16)
-        wav.append(Data("data".utf8)); u32(96_000); wav.append(Data(repeating: 0, count: 96_000))
-        try wav.write(to: url)
+        let url = try carTestAudio()
         func setWritable(_ writable: Bool) throws {
             try FileManager.default.setAttributes([.posixPermissions: writable ? 0o755 : 0o555],
                                                   ofItemAtPath: checkpointDirectory.path)
@@ -601,17 +674,6 @@ final class PerformanceTests: XCTestCase {
             store.clear()
             try? FileManager.default.removeItem(at: url)
             try? FileManager.default.removeItem(at: checkpointDirectory)
-        }
-
-        func until(_ name: String, _ predicate: @escaping () -> Bool) {
-            let done = expectation(description: name)
-            let timer = Timer.scheduledTimer(withTimeInterval: 0.01, repeats: true) { timer in
-                MainActor.assumeIsolated {
-                    if predicate() { timer.invalidate(); done.fulfill() }
-                }
-            }
-            defer { timer.invalidate() }
-            wait(for: [done], timeout: 15)
         }
 
         store.clear()

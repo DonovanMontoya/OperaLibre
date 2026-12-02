@@ -229,7 +229,7 @@ pub(crate) fn schedule_libro_imports(state: AppState) {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
-                _ = shutdown.recv() => break,
+                _ = crate::wait_for_shutdown(&mut shutdown) => break,
                 _ = interval.tick() => {
                     match load_settings(&state).await {
                         Ok(settings) if settings.folder.is_some() => { start_scan(&state).await; }
