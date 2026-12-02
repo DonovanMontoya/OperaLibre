@@ -106,6 +106,12 @@ struct CarLibraryTests {
         )
         precondition(snapshot.resuming(book(positionSeconds: 100), sessions: [drive]).resumePositionSeconds == 1_500,
                      "a cold car launch resumes the previous drive without a WebView")
+        var afterClockChange = drive
+        afterClockChange.updatedAt = drive.updatedAt - 1_000
+        afterClockChange.order(after: drive.updatedAt)
+        precondition(CarPlaybackSession.remainingAfterAcknowledgement(
+            [afterClockChange], acknowledged: [drive.bookId: drive.updatedAt], clearRegressionForBookId: nil
+        ).count == 1, "acknowledging a prior checkpoint after clock rollback keeps the new session")
         var rewind = drive
         rewind.updatedAt = 20
         rewind.bookPositionSeconds = 200

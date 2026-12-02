@@ -668,7 +668,7 @@ pub(crate) fn start(state: AppState) {
         let mut interval = tokio::time::interval(Duration::from_secs(15));
         loop {
             tokio::select! {
-                _ = shutdown.recv() => break,
+                _ = crate::wait_for_shutdown(&mut shutdown) => break,
                 _ = interval.tick() => {
                     if let Err(error) = tick(&state).await {
                         tracing::error!(?error, "could not process sync schedules");

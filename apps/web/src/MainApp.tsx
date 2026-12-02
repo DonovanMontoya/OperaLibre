@@ -14,6 +14,7 @@ import {
   useState
 } from "react";
 import {
+  adoptedProgressBaseline,
   freshestProgress,
   isSuspectProgressReset,
   progressFromBookSummary,
@@ -272,6 +273,7 @@ export function MainApp({
   // is still running, and that automatic start must not make a fresher server
   // reply look stale.
   const playbackActionVersionRef = useRef(0);
+  const playbackBaselineRef = useRef<Progress | null>(null);
   const restoredProgressBookId = useRef<string | null>(null);
   // Tearing a session down (completion, reset) is not a progress mutation and
   // not a listener action, so neither version above moves. Foreground adoption
@@ -669,6 +671,7 @@ export function MainApp({
     storeCanonicalServerProgress,
     updateBookProgress
   } = useProgressSync({
+    playbackBaselineRef,
     clipPreviewBookIdRef,
     acknowledgedSeekGenerationRef,
     acknowledgedServerPositionRef,
@@ -771,11 +774,10 @@ export function MainApp({
     ) {
       return;
     }
-    const location = resolveProgressLocation(
-      playbackBook.tracks,
-      lastKnownProgressFor(playbackBook)
-    );
+    const saved = lastKnownProgressFor(playbackBook);
+    const location = resolveProgressLocation(playbackBook.tracks, saved);
     if (!location) return;
+    playbackBaselineRef.current = adoptedProgressBaseline(saved, !saved?.trackId);
     const wasPlaying = nativeAudio ? nativePlaybackPlayingRef.current : isPlaying;
     setCurrentTrackId(location.trackId);
     setPendingSeek(location);
@@ -996,6 +998,7 @@ export function MainApp({
     updateBookGain,
     updateSpeed
   } = usePlaybackControls({
+    playbackBaselineRef,
     clipPreviewBookIdRef,
     activeChapter,
     activeTrackIndex,
@@ -1417,6 +1420,7 @@ export function MainApp({
     writeStoredBookId(currentUser.id, "playbackBookId", playbackBookId);
   }, [currentUser.id, playbackBookId]);
   usePlaybackRestore({
+    playbackBaselineRef,
     acknowledgedServerPositionRef,
     currentUser,
     libraryProgressReplaysRef,

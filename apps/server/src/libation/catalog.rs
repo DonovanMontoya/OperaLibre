@@ -733,7 +733,7 @@ pub(super) async fn record_selected_legacy_ownership(
 }
 
 pub(crate) fn spawn_libation_sync_job(state: AppState, job_id: String) {
-    let mut shutdown = state.shutdown.subscribe();
+    let shutdown = state.shutdown.subscribe();
     tokio::spawn(run_job(state.clone(), job_id.clone(), async move {
         let _libation_guard = acquire_libation_job_lock(&state).await;
         update_job_running(&state, &job_id).await;
@@ -807,10 +807,7 @@ pub(crate) fn spawn_libation_sync_job(state: AppState, job_id: String) {
                 }
             }
         }
-        if !matches!(
-            shutdown.try_recv(),
-            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
-        ) {
+        if *shutdown.borrow() {
             return;
         }
         if let Err(error) =
@@ -885,7 +882,7 @@ pub(crate) fn schedule_automatic_libation_refresh(state: AppState) {
         loop {
             tokio::select! {
                 biased;
-                _ = shutdown.recv() => return,
+                _ = crate::wait_for_shutdown(&mut shutdown) => return,
                 _ = timer.tick() => {},
             }
             let due = {
@@ -916,7 +913,7 @@ pub(crate) fn schedule_automatic_libation_refresh(state: AppState) {
                 spawn_libation_sync_job(state.clone(), job_id.clone());
                 let completed = tokio::select! {
                     biased;
-                    _ = shutdown.recv() => return,
+                    _ = crate::wait_for_shutdown(&mut shutdown) => return,
                     completed = await_job_outcome(&state, &job_id) => completed,
                 };
                 if completed {

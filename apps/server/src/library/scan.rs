@@ -117,13 +117,6 @@ pub(crate) async fn rescan_library(state: &AppState) -> anyhow::Result<()> {
 }
 
 pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()> {
-    let input_root = ScanRoot::new(&state.library_root)?;
-    let scan_root = state.library_root.clone();
-    let (groups, walk_errors) = tokio::task::spawn_blocking(move || {
-        let walk = walk_audio_files_checked(&scan_root);
-        (group_files_into_books(&scan_root, walk.files), walk.errors)
-    })
-    .await?;
     let mut identities = match load_library_identities(&state.library_identities_file).await {
         Ok(identities) => identities,
         Err(error) if error.downcast_ref::<NewerIdentityFormat>().is_some() => {
@@ -133,6 +126,23 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
         Err(error) => return Err(error),
     };
 
+    let input_root = match ScanRoot::new(&state.library_root) {
+        Ok(root) => root,
+        Err(error) => {
+            if identities.pending_shrink.remove(DEFAULT_ROOT_ID).is_some() {
+                write_json_atomic(&state.library_identities_file, &identities)
+                    .await
+                    .map_err(|error| anyhow::anyhow!(error.message))?;
+            }
+            return Err(error);
+        }
+    };
+    let scan_root = state.library_root.clone();
+    let (groups, walk_errors) = tokio::task::spawn_blocking(move || {
+        let walk = walk_audio_files_checked(&scan_root);
+        (group_files_into_books(&scan_root, walk.files), walk.errors)
+    })
+    .await?;
     let scanned_aliases = groups
         .iter()
         .map(|(group_key, _)| library_identity_path(&state.library_root, group_key))

@@ -108,6 +108,36 @@ fn moving_forward_is_stored() {
 }
 
 #[test]
+fn an_unknown_track_duration_cannot_hide_a_rewind_on_the_next_track() {
+    let mut book = decision_book();
+    book.tracks[0].duration_seconds = None;
+    let track = &book.tracks[1];
+    let mut previous = stored_at(600.0, 0);
+    previous.track_id = track.id.clone();
+    previous.position_seconds = 80.0;
+    for (offset, should_acknowledge) in [(78.0, true), (76.0, false)] {
+        let mut update = decision_update(offset);
+        update.track_id = track.id.clone();
+        update.book_position_seconds = Some(600.0);
+        match super::decide_progress_write(
+            &book,
+            track,
+            Some(&previous),
+            &update,
+            super::unix_now_millis(),
+        ) {
+            super::ProgressDecision::Store { saved, .. } => {
+                assert!(should_acknowledge);
+                assert_eq!(saved.position_seconds, 80.0);
+                assert_eq!(saved.book_position_seconds, 600.0);
+                previous = saved;
+            }
+            super::ProgressDecision::Keep => assert!(!should_acknowledge),
+        }
+    }
+}
+
+#[test]
 fn a_replayed_checkpoint_is_refused() {
     let previous = stored_at(300.0, 1_000);
     let mut update = decision_update(10.0);
@@ -758,17 +788,23 @@ fn recording_continuations_keep_position_guards_and_order_intentional_seeks() {
     let now = 1_750_000_000_000;
     let mut previous = stored_at(500.0, 0);
     previous.updated_at = now.to_string();
-    let recording = super::ProgressRecording {
+    let recording = Box::new(super::ProgressRecording {
         id: "11111111111111111111111111111111".to_string(),
         sequence: 2,
-    };
+        edit_id: None,
+        parent_edit_id: None,
+        deliberate: false,
+        branch_id: None,
+        fork_base: None,
+        prior_branches: Default::default(),
+    });
     previous.recording = Some(recording.clone());
     for position in [0.0, 400.0] {
         let mut checkpoint = checkpoint_at(position, now - 3_600_000, now, Some("old-base"));
-        checkpoint.recording = Some(super::ProgressRecording {
+        checkpoint.recording = Some(Box::new(super::ProgressRecording {
             sequence: 3,
-            ..recording.clone()
-        });
+            ..(*recording).clone()
+        }));
         assert!(matches!(
             super::decide_progress_checkpoint(
                 &book,
@@ -781,10 +817,10 @@ fn recording_continuations_keep_position_guards_and_order_intentional_seeks() {
         ));
     }
     let mut seek = checkpoint_at(160.0, now - 3_600_000, now, Some("old-base"));
-    seek.recording = Some(super::ProgressRecording {
+    seek.recording = Some(Box::new(super::ProgressRecording {
         sequence: 3,
-        ..recording.clone()
-    });
+        ..(*recording).clone()
+    }));
     seek.update.intentional_seek = true;
     seek.update.intentional_regression = true;
     let rewound = match super::decide_progress_checkpoint(

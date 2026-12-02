@@ -93,11 +93,20 @@ final class CarLibraryStore {
         StoredRecordList(decoding: UserDefaults.standard.data(forKey: sessionsKey))
     }
 
-    func recordSession(_ session: CarPlaybackSession) {
+    @discardableResult
+    func recordSession(_ checkpoint: CarPlaybackSession) -> Double {
         var sessions = storedSessions()
+        var session = checkpoint
+        // The high-water mark survives acknowledgement, relaunch and wall-clock rollback.
+        let clockKey = "operalibre.car-playback-session-clock"
+        let last = max(UserDefaults.standard.double(forKey: clockKey),
+                       sessions.records.map(\.updatedAt).max() ?? 0)
+        session.order(after: last)
+        UserDefaults.standard.set(session.updatedAt, forKey: clockKey)
         sessions.records.removeAll { $0.bookId == session.bookId }
         sessions.records.append(session)
         persistSessions(sessions)
+        return session.updatedAt
     }
 
     func acknowledgeSessions(_ acknowledged: [String: Double], clearRegressionForBookId: String? = nil) {
