@@ -475,7 +475,13 @@ async function readMp4Tags(source: ByteSource): Promise<AudioFileTags | null> {
   tags.genres = genre ? splitGenres(genre) : [];
   tags.rawFields = values.rawFields;
 
-  tags.chapters = await readQuickTimeChapters(source, bytes, root);
+  // A failed chapter-sample read must not discard the tags already read, and
+  // the Nero list still works without any further requests.
+  try {
+    tags.chapters = await readQuickTimeChapters(source, bytes, root);
+  } catch {
+    tags.chapters = [];
+  }
   if (!tags.chapters.length) tags.chapters = readNeroChapters(bytes, root);
   return tags;
 }

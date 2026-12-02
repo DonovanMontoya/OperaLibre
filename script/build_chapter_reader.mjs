@@ -18,7 +18,14 @@ execFileSync(tool("cargo"), ["build", "--locked", "--release", "--target", targe
 const wasm = readFileSync(path.join(crate, "target", target, "release/m4b_chapters.wasm"));
 const file = path.join(root, "apps/web/src/generated/chapterWasm.ts");
 const source = `export default "${wasm.toString("base64")}";\n`;
-if (!existsSync(file) || readFileSync(file, "utf8") !== source) {
+// Read once and write only when the contents differ, with no separate existence check.
+let current;
+try {
+  current = readFileSync(file, "utf8");
+} catch (error) {
+  if (error.code !== "ENOENT") throw error;
+}
+if (current !== source) {
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, source);
 }

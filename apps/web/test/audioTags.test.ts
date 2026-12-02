@@ -331,7 +331,7 @@ test("range reads fall back to streaming when a server ignores Range", async () 
 });
 
 /** The chapter-track fixture from the QuickTime test, with the sample table counts pluggable. */
-function quickTimeChapterFile(titles: string[], options: { counts?: number; co64?: boolean } = {}) {
+function quickTimeChapterFile(titles: string[], options: { counts?: number; co64?: boolean; udta?: Uint8Array } = {}) {
   const samples = titles.map((title) => concat(u16(encoder.encode(title).length), encoder.encode(title)));
   const sampleSizes = samples.map((sample) => sample.length);
   const mdat = box("mdat", ...samples);
@@ -358,7 +358,7 @@ function quickTimeChapterFile(titles: string[], options: { counts?: number; co64
     box("tkhd", u32(0), u32(0), u32(0), u32(1), new Uint8Array(60)),
     box("tref", box("chap", u32(2)))
   );
-  return { file: concat(ftyp, mdat, box("moov", mvhd(1_000, 30_000), audioTrack, chapterTrack)), mdatDataOffset };
+  return { file: concat(ftyp, mdat, box("moov", mvhd(1_000, 30_000), ...(options.udta ? [options.udta] : []), audioTrack, chapterTrack)), mdatDataOffset };
 }
 
 test("sample tables claiming billions of entries are clamped to their boxes", async () => {
@@ -394,6 +394,27 @@ test("a chunk's chapter samples are fetched with one read", async () => {
   const tags = await readAudioFileTags(counting);
   assert.equal(tags?.chapters.length, 3);
   assert.deepEqual(mediaReads, [mdatLength]);
+});
+
+test("tags and Nero chapters survive a failed QuickTime chapter read", async () => {
+  const nero = box(
+    "udta",
+    box("chpl", u8(1), new Uint8Array(3), u32(0), u8(1), u64(0), u8(7), encoder.encode("Opening")),
+    box("meta", box("hdlr", u32(0), u32(0), latin1("mdir"), latin1("appl"), u32(0), u32(0), u8(0)), box("ilst", textItem("©nam", "Dune")))
+  );
+  const { file, mdatDataOffset } = quickTimeChapterFile(["One", "Two"], { udta: nero });
+  const inner = bytesSource(file);
+  const tags = await readAudioFileTags({
+    get size() {
+      return inner.size;
+    },
+    async read(offset, length) {
+      if (offset >= mdatDataOffset && offset < mdatDataOffset + 10) throw new Error("range request failed");
+      return inner.read(offset, length);
+    }
+  });
+  assert.equal(tags?.title, "Dune");
+  assert.deepEqual(tags?.chapters, [{ title: "Opening", startSeconds: 0 }]);
 });
 
 test("the server and device read the same chapter track beyond 4 GiB", async () => {
