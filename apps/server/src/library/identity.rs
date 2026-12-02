@@ -381,25 +381,69 @@ pub(crate) fn historical_file_time(
     })
 }
 
-pub(super) fn claim_unambiguous_edges(
-    proposals: &[Vec<usize>],
-    claimed: &mut [Option<usize>],
-    used: &mut HashSet<usize>,
-) {
-    let mut proposal_count: HashMap<usize, usize> = HashMap::new();
-    for candidates in proposals {
-        for index in candidates {
-            *proposal_count.entry(*index).or_insert(0) += 1;
+#[derive(Eq, Hash, PartialEq)]
+enum IdentityKey<'a> {
+    Path(&'a str, &'a str),
+    Fingerprint(&'a str),
+}
+
+#[derive(Default)]
+struct IdentityMatcher<'a> {
+    by_key: HashMap<IdentityKey<'a>, Vec<usize>>,
+    used: Vec<bool>,
+}
+
+impl<'a> IdentityMatcher<'a> {
+    fn add(&mut self, paths: &'a [IdentityPath], fingerprint: &'a str, history: &'a [String]) {
+        let index = self.used.len();
+        self.used.push(false);
+        let paths = paths
+            .iter()
+            .map(|path| IdentityKey::Path(&path.root_id, &path.relative_path));
+        let fingerprints = std::iter::once(fingerprint).chain(history.iter().map(String::as_str));
+        for key in paths.chain(fingerprints.map(IdentityKey::Fingerprint)) {
+            let indices = self.by_key.entry(key).or_default();
+            // A repeated alias in a saved identity is still only one candidate.
+            if indices.last() != Some(&index) {
+                indices.push(index);
+            }
         }
     }
 
-    for (position, candidates) in proposals.iter().enumerate() {
-        if let [only] = candidates[..]
-            && proposal_count.get(&only).copied().unwrap_or(0) == 1
-            && !used.contains(&only)
-        {
-            claimed[position] = Some(only);
-            used.insert(only);
+    /// Claim only one-to-one matches. Even a group with several candidates
+    /// competes for each of them until this pass is complete.
+    fn claim<'b>(
+        &mut self,
+        claimed: &mut [Option<usize>],
+        keys: impl Iterator<Item = IdentityKey<'b>>,
+        eligible: impl Fn(usize, usize) -> bool,
+    ) {
+        let mut demand = vec![0usize; self.used.len()];
+        let mut proposals = Vec::new();
+        let mut matches = Vec::new();
+        for (position, (claim, key)) in claimed.iter().zip(keys).enumerate() {
+            if claim.is_some() {
+                continue;
+            }
+            let Some(indices) = self.by_key.get(&key) else {
+                continue;
+            };
+            matches.clear();
+            for &index in indices {
+                if !self.used[index] && eligible(position, index) {
+                    demand[index] += 1;
+                    matches.push(index);
+                }
+            }
+            if let [only] = matches[..] {
+                proposals.push((position, only));
+            }
+        }
+        for (position, index) in proposals {
+            if demand[index] == 1 {
+                claimed[position] = Some(index);
+                self.used[index] = true;
+            }
         }
     }
 }
@@ -411,19 +455,25 @@ pub(crate) fn resolve_library_identities(
 ) -> Vec<(String, Vec<String>)> {
     let scan = store.scan_counter.saturating_add(1);
     let mut claimed_by: Vec<Option<usize>> = vec![None; groups.len()];
-    let mut used: HashSet<usize> = HashSet::new();
+    let mut matcher = IdentityMatcher::default();
+    for book in &store.books {
+        matcher.add(&book.paths, &book.fingerprint, &book.fingerprint_history);
+    }
+    let paths = || {
+        groups
+            .iter()
+            .map(|group| IdentityKey::Path(group.root_id, group.group_alias))
+    };
+    let fingerprints = || {
+        groups
+            .iter()
+            .map(|group| IdentityKey::Fingerprint(group.book_fingerprint))
+    };
 
     let scanned_fingerprints: HashSet<&str> = groups
         .iter()
         .map(|group| group.book_fingerprint)
         .collect::<HashSet<_>>();
-
-    let path_matches = |identity: &BookIdentity, group: &ScannedGroup<'_>| {
-        identity
-            .paths
-            .iter()
-            .any(|path| path.root_id == group.root_id && path.relative_path == group.group_alias)
-    };
 
     fn unclaimed_fingerprints<'a>(
         groups: &[ScannedGroup<'a>],
@@ -499,65 +549,38 @@ pub(crate) fn resolve_library_identities(
         (!ignored.is_empty()).then_some(ignored)
     };
 
-    let claim_pass =
-        |claimed_by: &mut Vec<Option<usize>>,
-         used: &mut HashSet<usize>,
-         eligible: &dyn Fn(&BookIdentity, &ScannedGroup<'_>) -> bool| {
-            let mut proposals: Vec<Vec<usize>> = Vec::with_capacity(groups.len());
-            for (position, group) in groups.iter().enumerate() {
-                if claimed_by[position].is_some() {
-                    proposals.push(Vec::new());
-                    continue;
-                }
-                proposals.push(
-                    store
-                        .books
-                        .iter()
-                        .enumerate()
-                        .filter(|(index, identity)| {
-                            !used.contains(index) && eligible(identity, group)
-                        })
-                        .map(|(index, _)| index)
-                        .collect(),
-                );
-            }
-            claim_unambiguous_edges(&proposals, claimed_by, used);
-        };
+    let current_matches = |position: usize, index: usize| {
+        store.books[index].fingerprint == groups[position].book_fingerprint
+    };
+    matcher.claim(&mut claimed_by, paths(), current_matches);
+    matcher.claim(&mut claimed_by, fingerprints(), current_matches);
 
-    claim_pass(&mut claimed_by, &mut used, &|identity, group| {
-        path_matches(identity, group) && identity.fingerprint == group.book_fingerprint
-    });
-
-    claim_pass(&mut claimed_by, &mut used, &|identity, group| {
-        identity.fingerprint == group.book_fingerprint
+    let unclaimed = unclaimed_fingerprints(groups, &claimed_by);
+    matcher.claim(&mut claimed_by, paths(), |position, index| {
+        let identity = &store.books[index];
+        !current_is_present(identity, &unclaimed)
+            && identity.matches_fingerprint(groups[position].book_fingerprint)
     });
 
     let unclaimed = unclaimed_fingerprints(groups, &claimed_by);
-    claim_pass(&mut claimed_by, &mut used, &|identity, group| {
-        !current_is_present(identity, &unclaimed)
-            && identity.matches_fingerprint(group.book_fingerprint)
-            && path_matches(identity, group)
-    });
-
-    let unclaimed = unclaimed_fingerprints(groups, &claimed_by);
-    claim_pass(&mut claimed_by, &mut used, &|identity, group| {
-        !current_is_present(identity, &unclaimed)
-            && identity.matches_fingerprint(group.book_fingerprint)
+    matcher.claim(&mut claimed_by, fingerprints(), |_, index| {
+        !current_is_present(&store.books[index], &unclaimed)
     });
 
     let unclaimed_p5 = unclaimed_fingerprints(groups, &claimed_by);
-    claim_pass(&mut claimed_by, &mut used, &|identity, group| {
-        path_matches(identity, group)
-            && absent_from_scan(identity, &unclaimed_p5)
+    matcher.claim(&mut claimed_by, paths(), |position, index| {
+        let identity = &store.books[index];
+        absent_from_scan(identity, &unclaimed_p5)
             && recently_seen(identity)
-            && layout_matches(identity, group)
+            && layout_matches(identity, &groups[position])
     });
 
     let unclaimed_p6 = unclaimed_fingerprints(groups, &claimed_by);
     let before_pass_6 = claimed_by.clone();
-    claim_pass(&mut claimed_by, &mut used, &|identity, group| {
-        path_matches(identity, group)
-            && absent_from_scan(identity, &unclaimed_p6)
+    matcher.claim(&mut claimed_by, paths(), |position, index| {
+        let identity = &store.books[index];
+        let group = &groups[position];
+        absent_from_scan(identity, &unclaimed_p6)
             && (recently_seen(identity)
                 || (identity.last_seen_scan == 0
                     && store.scan_counter == 0
@@ -567,6 +590,7 @@ pub(crate) fn resolve_library_identities(
                     })))
             && ignored_track_indexes(identity, group).is_some()
     });
+    drop(matcher);
     let retirements: Vec<(usize, Vec<usize>)> = claimed_by
         .iter()
         .zip(&before_pass_6)
@@ -605,7 +629,6 @@ pub(crate) fn resolve_library_identities(
             added_at: unix_now_seconds(),
         });
         claimed_by[position] = Some(index);
-        used.insert(index);
     }
 
     let mut outcomes = Vec::with_capacity(groups.len());
@@ -660,7 +683,6 @@ pub(super) fn resolve_track_identities(
     mint: &mut dyn FnMut() -> String,
     taken_track_ids: &mut HashSet<String>,
 ) -> Vec<String> {
-    let mut used: HashSet<usize> = HashSet::new();
     let mut claimed: Vec<Option<usize>> = vec![None; group.grouped_files.len()];
 
     let scanned: HashSet<&str> = group
@@ -669,48 +691,26 @@ pub(super) fn resolve_track_identities(
         .map(String::as_str)
         .collect();
 
-    let path_matches = |track: &TrackIdentity, alias: &str| {
-        track
-            .paths
+    let mut matcher = IdentityMatcher::default();
+    for track in &identity.tracks {
+        matcher.add(&track.paths, &track.fingerprint, &[]);
+    }
+    let paths = || {
+        group
+            .track_aliases
             .iter()
-            .any(|path| path.root_id == group.root_id && path.relative_path == alias)
+            .map(|alias| IdentityKey::Path(group.root_id, alias))
     };
-
-    let claim_track_pass =
-        |claimed: &mut Vec<Option<usize>>,
-         used: &mut HashSet<usize>,
-         eligible: &dyn Fn(&TrackIdentity, usize, &str) -> bool| {
-            let mut proposals: Vec<Vec<usize>> = Vec::with_capacity(group.track_aliases.len());
-            for (position, alias) in group.track_aliases.iter().enumerate() {
-                if claimed[position].is_some() {
-                    proposals.push(Vec::new());
-                    continue;
-                }
-                proposals.push(
-                    identity
-                        .tracks
-                        .iter()
-                        .enumerate()
-                        .filter(|(index, track)| {
-                            !used.contains(index) && eligible(track, position, alias)
-                        })
-                        .map(|(index, _)| index)
-                        .collect(),
-                );
-            }
-            claim_unambiguous_edges(&proposals, claimed, used);
-        };
-
-    claim_track_pass(&mut claimed, &mut used, &|track, position, alias| {
-        path_matches(track, alias) && track.fingerprint == group.track_fingerprints[position]
+    let fingerprints = group
+        .track_fingerprints
+        .iter()
+        .map(|fp| IdentityKey::Fingerprint(fp));
+    matcher.claim(&mut claimed, paths(), |position, index| {
+        identity.tracks[index].fingerprint == group.track_fingerprints[position]
     });
-
-    claim_track_pass(&mut claimed, &mut used, &|track, position, _alias| {
-        track.fingerprint == group.track_fingerprints[position]
-    });
-
-    claim_track_pass(&mut claimed, &mut used, &|track, _position, alias| {
-        path_matches(track, alias) && !scanned.contains(track.fingerprint.as_str())
+    matcher.claim(&mut claimed, fingerprints, |_, _| true);
+    matcher.claim(&mut claimed, paths(), |_, index| {
+        !scanned.contains(identity.tracks[index].fingerprint.as_str())
     });
 
     let mut track_ids = Vec::with_capacity(group.grouped_files.len());

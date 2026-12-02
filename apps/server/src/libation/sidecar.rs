@@ -17,7 +17,7 @@ pub(crate) fn libation_sidecar_for_group_in(
 ) -> Option<LibationSidecarMetadata> {
     let directory = grouped_files.first()?.parent()?;
     let mut candidates = listings
-        .files(directory)
+        .non_audio_files(directory)
         .iter()
         .filter(|path| {
             path.file_name()
@@ -29,6 +29,9 @@ pub(crate) fn libation_sidecar_for_group_in(
         })
         .cloned()
         .collect::<Vec<_>>();
+    if candidates.is_empty() {
+        return None;
+    }
     candidates.sort();
 
     let known_asins = grouped_files
