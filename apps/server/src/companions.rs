@@ -158,6 +158,10 @@ pub(crate) fn discover_candidates(
     }) else {
         return Vec::new();
     };
+    let files = listings.non_audio_files(&search_dir);
+    if files.is_empty() {
+        return Vec::new();
+    }
     let audio_stems = grouped_files
         .iter()
         .filter_map(|path| path.file_stem().and_then(|name| name.to_str()))
@@ -172,8 +176,7 @@ pub(crate) fn discover_candidates(
     .map(normalize_match_key);
     let title_key = normalize_match_key(book_title);
 
-    let mut candidates = listings
-        .files(&search_dir)
+    let mut candidates = files
         .iter()
         .filter(|path| is_document(path) || is_image(path))
         .filter(|path| {

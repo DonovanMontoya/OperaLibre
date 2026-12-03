@@ -38,15 +38,39 @@ async fn library_performance_baseline() {
         )
         .await;
     assert_eq!(grant.status, StatusCode::OK);
+    let identities_path = &server.state.library_identities_file;
+    let initial_scan = load_library_identities(identities_path)
+        .await
+        .unwrap()
+        .scan_counter;
+    const REQUESTS: u64 = 25;
     let mut measurements = Vec::new();
-    for (name, token, uri, expected_count, conditional) in [
-        ("full", &owner, "/api/books", count, false),
-        ("restricted", &reader, "/api/books", 1, false),
-        ("page", &owner, "/api/books?limit=10", 10, false),
-        ("unchanged", &owner, "/api/books", count, true),
+    for (name, method, token, uri, expected_count, conditional) in [
+        ("full", "GET", &owner, "/api/books", count, false),
+        ("restricted", "GET", &reader, "/api/books", 1, false),
+        ("page", "GET", &owner, "/api/books?limit=10", 10, false),
+        ("unchanged", "GET", &owner, "/api/books", count, true),
+        (
+            "rescan",
+            "POST",
+            &owner,
+            "/api/library/rescan",
+            count,
+            false,
+        ),
     ] {
-        let first = server.get(uri, token).await;
+        let request = || {
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        };
+        let first = server.send(request().body(Body::empty()).unwrap()).await;
+        assert_eq!(first.status, StatusCode::OK);
         assert_eq!(first.json().as_array().unwrap().len(), expected_count);
+        if name == "rescan" {
+            assert_eq!(first.body, full.body, "rescan changed the catalogue");
+        }
         // Fixed byte-level ETag contract, including the pagination suffix.
         let mut hash_input = first.body.clone();
         if let Some(cursor) = first.headers.get("x-next-cursor") {
@@ -58,10 +82,8 @@ async fn library_performance_baseline() {
         let etag = first.header(header::ETAG);
         assert_eq!(etag, bytes_etag(&hash_input));
         let mut samples = Vec::new();
-        for iteration in 0..25 {
-            let mut request = Request::builder()
-                .uri(uri)
-                .header(header::AUTHORIZATION, format!("Bearer {token}"));
+        for iteration in 0..REQUESTS {
+            let mut request = request();
             if conditional {
                 request = request.header(header::IF_NONE_MATCH, &etag);
             }
@@ -83,6 +105,15 @@ async fn library_performance_baseline() {
         measurements.push(serde_json::json!({"scenario": name, "samplesMs": samples,
             "medianMs": (samples[9] + samples[10]) / 2.0, "p95Ms": samples[18], "responseBytes": first.body.len()}));
     }
+    let final_scan = load_library_identities(identities_path)
+        .await
+        .unwrap()
+        .scan_counter;
+    assert_eq!(
+        final_scan,
+        initial_scan + 1 + REQUESTS,
+        "each rescan must complete"
+    );
     // A future cache optimization must still invalidate on real writes.
     let before = server.get("/api/books", &reader).await.header(header::ETAG);
     save_position(&server, &reader, allowed, track, 5.0, serde_json::json!({})).await;
