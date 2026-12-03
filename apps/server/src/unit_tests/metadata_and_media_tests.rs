@@ -790,12 +790,13 @@ fn library_scan_walks_a_root_whose_own_name_is_hidden() {
 }
 
 #[test]
-fn directory_listings_leave_out_hidden_files() {
+fn companion_listings_leave_out_audio_and_hidden_files() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("Real Book");
     std::fs::create_dir_all(&dir).unwrap();
     for name in [
         "Real Book.epub",
+        "Real Book.M4B",
         "._Real Book.epub",
         "cover.jpg",
         "._cover.jpg",
@@ -806,7 +807,7 @@ fn directory_listings_leave_out_hidden_files() {
 
     let mut listings = super::DirectoryFiles::default();
     let mut names = listings
-        .files(&dir)
+        .non_audio_files(&dir)
         .iter()
         .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
         .collect::<Vec<_>>();
