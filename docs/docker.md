@@ -105,3 +105,4 @@ Then set `OPERALIBRE_IMAGE=operalibre` in `.env`. Compiling the server takes a l
 
 - The read-along sync add-on cannot be installed from Administration. Companion books with their own sync files still work.
 - Audible import through Libation is not included.
+- **Move library** in Administration does not work in the container. To move the library, stop the container, move the folder on the host, and set `OPERALIBRE_AUDIOBOOKS` to the new location.
