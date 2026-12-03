@@ -174,6 +174,8 @@ Uploads are limited to 20 GiB by default. Administrators can change the upload a
 
 You can also copy audiobooks into the package's `audiobooks` folder, then choose **Rescan library**. See [Library Layout](library-layout.md) if you want covers, chapters, or readalong files to be matched automatically.
 
+To copy your current library to another drive, follow [Move your library to another folder or drive](configuration.md#move-your-library-to-another-folder-or-drive).
+
 ## Use an existing audiobook folder
 
 Stop OperaLibre and open `server.config` in a plain text editor. Change:

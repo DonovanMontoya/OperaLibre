@@ -30,11 +30,15 @@ pub(crate) async fn download_title(
     config: &LibationConfig,
     asin: &str,
 ) -> anyhow::Result<std::process::Output> {
+    let _lease = state.relocation.writers.read().await;
+    let state = &state.current_library();
+    let mut config = config.clone();
+    config.library_root.clone_from(&state.library_root);
     if crate::find_book_id_by_asin(&state.library.read().await.books, asin).is_some() {
         return Ok(already_imported());
     }
     download_with_budget(
-        config,
+        &config,
         asin,
         Budget {
             limit: state.max_upload_bytes,

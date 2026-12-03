@@ -1032,7 +1032,8 @@ pub(crate) fn schedule_backfill(state: &AppState) {
     tokio::spawn(async move {
         loop {
             while backfill.requested.swap(false, Ordering::SeqCst) {
-                backfill_reports(&state).await;
+                let _lease = state.relocation.writers.read().await;
+                backfill_reports(&state.current_library()).await;
             }
             backfill.running.store(false, Ordering::SeqCst);
             // A request landing between the last pass and the store above

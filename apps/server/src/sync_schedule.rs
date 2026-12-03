@@ -663,14 +663,15 @@ pub(crate) async fn tick(state: &AppState) -> Result<(), ApiError> {
 }
 
 pub(crate) fn start(state: AppState) {
+    let mut shutdown = state.shutdown.subscribe();
+    let server = crate::library_migration::LiveServer::new(state);
     tokio::spawn(async move {
-        let mut shutdown = state.shutdown.subscribe();
         let mut interval = tokio::time::interval(Duration::from_secs(15));
         loop {
             tokio::select! {
                 _ = crate::wait_for_shutdown(&mut shutdown) => break,
                 _ = interval.tick() => {
-                    if let Err(error) = tick(&state).await {
+                    if let Err(error) = tick(&server.snapshot()).await {
                         tracing::error!(?error, "could not process sync schedules");
                     }
                 }

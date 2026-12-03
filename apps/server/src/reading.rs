@@ -89,11 +89,13 @@ pub(crate) async fn persist_sessions(state: &AppState, sessions: Vec<ReadingSess
 /// Close quiet sessions in production. The lock is released before SQLite I/O
 /// so a progress checkpoint never waits on a history write while coalescing.
 pub(crate) fn schedule_reading_session_sweeper(state: AppState) {
+    let server = crate::library_migration::LiveServer::new(state);
     tokio::spawn(async move {
         let mut timer = tokio::time::interval(Duration::from_secs(60));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             timer.tick().await;
+            let state = server.snapshot();
             let sessions = state
                 .open_sessions
                 .lock()

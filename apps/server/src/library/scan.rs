@@ -113,7 +113,7 @@ pub(super) fn note_shrink_observation(
 
 pub(crate) async fn rescan_library(state: &AppState) -> anyhow::Result<()> {
     let _rescan_guard = state.rescan_lock.lock().await;
-    rescan_library_locked(state).await
+    rescan_library_locked(&state.current_library()).await
 }
 
 pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()> {

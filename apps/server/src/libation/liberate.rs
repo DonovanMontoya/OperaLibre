@@ -386,7 +386,8 @@ pub(super) async fn try_libation_liberate(
                 ));
             }
             let downloaded_book_found =
-                find_book_id_by_asin(&state.library.read().await.books, asin).is_some();
+                find_book_id_by_asin(&state.current_library().library.read().await.books, asin)
+                    .is_some();
             if !downloaded_book_found {
                 return Err((
                     output.status.code(),
@@ -478,6 +479,7 @@ pub(crate) async fn schedule_libation_access_grant(
         }
         update_job_running(&state, &task_job_id).await;
 
+        let state = state.current_library();
         let outcome = match find_book_id_by_asin(&state.library.read().await.books, &asin) {
             Some(book_id) => {
                 // Liberation may succeed without downloading anything; an

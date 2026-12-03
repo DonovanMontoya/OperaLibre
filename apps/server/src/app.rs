@@ -104,6 +104,7 @@ pub(crate) struct AppState {
     pub(crate) upload_lock: Arc<Mutex<()>>,
     pub(crate) libro: Arc<LibroImports>,
     /// Excludes backups and restores from the updater handoff through shutdown.
+    pub(crate) relocation: Arc<library_migration::Relocation>,
     pub(crate) backup_lock: Arc<Mutex<BackupLifecycle>>,
 }
 
@@ -114,6 +115,8 @@ pub(crate) fn build_router(
     web_dist_dir: Option<&FsPath>,
     allowed_origins: &[String],
 ) -> anyhow::Result<Router> {
+    let deployment_mode = state.deployment_mode;
+    let state = library_migration::LiveServer::new(state);
     let public_routes = Router::new()
         .route("/api/health", get(health))
         .route("/api/auth/status", get(auth_status))
@@ -150,6 +153,14 @@ pub(crate) fn build_router(
         .route("/api/auth/logout", post(logout))
         .route("/api/auth/me", get(me))
         .route("/api/profile/stats", get(profile_stats))
+        .route(
+            "/api/library/migration",
+            get(library_migration::status).post(library_migration::start),
+        )
+        .route(
+            "/api/library/migration/validate",
+            post(library_migration::validate),
+        )
         .route("/api/metrics", get(metrics))
         // OPDS: the catalogue a third-party reader can browse. Authenticated
         // the same way everything else is, so a reader that only speaks HTTP
@@ -676,7 +687,7 @@ pub(crate) fn build_router(
             }),
         )
         .layer(middleware::from_fn_with_state(
-            state.deployment_mode,
+            deployment_mode,
             security_headers,
         ))
         .with_state(state))

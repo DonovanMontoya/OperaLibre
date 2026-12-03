@@ -291,6 +291,9 @@ async fn progress_is_private_to_each_user() {
 
 /// Owner-only routes, as `(method, path)`.
 const OWNER_ONLY_ROUTES: &[(&str, &str)] = &[
+    ("POST", "/api/library/migration/validate"),
+    ("GET", "/api/library/migration"),
+    ("POST", "/api/library/migration"),
     ("POST", "/api/update/install"),
     ("PUT", "/api/update/channel"),
     ("POST", "/api/frontend-update/install"),

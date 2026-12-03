@@ -658,11 +658,11 @@ pub(crate) fn schedule_analysis(state: &AppState) {
     if store.running.swap(true, Ordering::SeqCst) {
         return;
     }
-    let state = state.clone();
+    let server = crate::library_migration::LiveServer::new(state.clone());
     tokio::spawn(async move {
         loop {
             while store.requested.swap(false, Ordering::SeqCst) {
-                run_pass(&state).await;
+                run_pass(&server.snapshot()).await;
             }
             store.running.store(false, Ordering::SeqCst);
             if !store.requested.load(Ordering::SeqCst) || store.running.swap(true, Ordering::SeqCst)
@@ -732,8 +732,20 @@ pub(crate) async fn run_pass(state: &AppState) {
             outcome = analyze_book(&tools, &candidate.tracks) => outcome,
             _ = crate::wait_for_shutdown(&mut shutdown) => return,
         };
+        // A move schedules another pass on the published catalogue. Drop any
+        // sample that raced the switch before recording its fingerprint.
+        if !Arc::ptr_eq(&state.library, &state.current_library().library) {
+            return;
+        }
         let (measurements, sampled_seconds) = match outcome {
             Ok(result) => result,
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                continue;
+            }
             Err(error) => {
                 // ffmpeg itself could not be started: stop rather than mark
                 // every remaining book as unmeasurable.
@@ -861,6 +873,9 @@ async fn measure_window(
         Err(_) => return Ok(None),
     };
     if !output.status.success() {
+        // A missing source is retryable. A file that exists but cannot be
+        // decoded can be cached as unmeasurable.
+        tokio::fs::metadata(path).await?;
         return Ok(None);
     }
     Ok(parse_ffmpeg_report(&String::from_utf8_lossy(

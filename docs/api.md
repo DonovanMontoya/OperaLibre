@@ -109,6 +109,9 @@ The archive includes accounts, permissions, progress, per-book settings, saved c
 
 | Method | Path | Description |
 | --- | --- | --- |
+| `GET` | `/api/library/migration` | Owner only. Returns the active `libraryRoot` and the latest move state (`idle`, `moving`, `complete`, or `failed`). Moving and complete include `destination`. Moving also includes `completedBytes` and `totalBytes` across copying and verification. Failed includes `message`. |
+| `POST` | `/api/library/migration/validate` | Owner only. Send `{ "destination": "/absolute/server/path" }` to check the path and return its resolved `destination` for confirmation. |
+| `POST` | `/api/library/migration` | Owner only. Send the destination and `"confirmed": true`. Returns 202 when accepted. Poll GET for progress. Streaming continues through the switch and the original files are retained. |
 | `GET` | `/api/books` | List books the current user is allowed to access, cursor-paged (the next cursor is returned in the `x-next-cursor` response header, with an `ETag` for caching). Administrators always receive the full library. |
 | `GET` | `/api/books/{book_id}` | Detailed metadata, tracks, and chapters for one book. |
 | `PUT` | `/api/books/{book_id}/metadata` | Save metadata overrides for a book, including repeatable custom tags with optional positions. Admin only. Overrides win over embedded audio tags and Libation sidecar metadata. |

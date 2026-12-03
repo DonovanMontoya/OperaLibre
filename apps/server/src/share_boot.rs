@@ -33,6 +33,7 @@ fn start(
     // Subscribe before spawning: a shutdown between admission and the first
     // poll must not turn into an outbound recovery request.
     let mut shutdown = state.shutdown.subscribe();
+    let server = crate::library_migration::LiveServer::new(state);
     Some(tokio::spawn(async move {
         let deadline = tokio::time::Instant::now() + BOOT_LIFETIME;
         let configuration = tokio::select! {
@@ -41,7 +42,7 @@ fn start(
             _ = tokio::time::sleep_until(deadline) => return,
             result = async {
                 let _gate = SETUP_GATE.lock().await;
-                load(&state).await
+                load(&server.snapshot()).await
             } => result,
         };
         {
@@ -58,13 +59,14 @@ fn start(
             biased;
             _ = crate::wait_for_shutdown(&mut shutdown) => false,
             result = tokio::time::timeout_at(deadline,
-                crate::libation_recovery::wait_for_library(&state, state.shutdown.subscribe())) => result.unwrap_or(false),
+                async { let state = server.snapshot(); crate::libation_recovery::wait_for_library(&state, state.shutdown.subscribe()).await }) => result.unwrap_or(false),
         };
         if !ready {
             return;
         }
         loop {
             // Never log configuration, provider errors, room IDs or keys.
+            let state = server.snapshot();
             let result = tokio::select! {
                 biased;
                 _ = crate::wait_for_shutdown(&mut shutdown) => {

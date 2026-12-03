@@ -289,11 +289,11 @@ pub(super) async fn enqueue_sync_map_inner(
     let (epub_path, tracks, book_title) = {
         let library = state.library.read().await;
         let (epub_path, tracks) = sync_inputs(&library, &book_id)?;
+        if tracks.is_empty() {
+            return Err(ApiError::bad_request("This book has no audio tracks."));
+        }
         (epub_path, tracks, library.book(&book_id)?.title.clone())
     };
-    if tracks.is_empty() {
-        return Err(ApiError::bad_request("This book has no audio tracks."));
-    }
 
     let resuming = resume_id.is_some();
     if let Some(chapters) = &mut chapters {
@@ -391,7 +391,13 @@ pub(super) async fn enqueue_sync_map_inner(
         )
         .await;
 
+        let _lease = state_for_job.relocation.writers.read().await;
+        let state_for_job = state_for_job.current_library();
         let run = async {
+            let (epub_path, tracks) = {
+                let library = state_for_job.library.read().await;
+                sync_inputs(&library, &book_id).map_err(|e| anyhow::anyhow!(e.message))?
+            };
             if chapters.is_some() {
                 rerun_map_path(&state_for_job, &book_id)
                     .await

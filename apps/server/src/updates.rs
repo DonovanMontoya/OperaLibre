@@ -42,7 +42,7 @@ const DETACHED_PROCESS: u32 = 0x0000_0008;
 #[derive(Clone)]
 pub struct UpdateManager {
     data_dir: PathBuf,
-    web_dist_dir: Option<PathBuf>,
+    pub(crate) web_dist_dir: Option<PathBuf>,
     port: u16,
     client: Client,
     cache: Arc<Mutex<Option<CachedUpdateStatus>>>,

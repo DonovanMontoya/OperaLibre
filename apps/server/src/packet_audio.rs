@@ -427,9 +427,19 @@ fn file_key(_: &std::fs::Metadata) -> Option<FileKey> {
     None
 }
 
+pub(crate) fn file_revision(metadata: &std::fs::Metadata) -> Option<u64> {
+    file_key(metadata).map(revision)
+}
+fn revision(key: FileKey) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hash);
+    hash.finish()
+}
+
 pub(crate) struct CachedAudio {
     pub audio: PacketAudio,
-    pub revision: String,
+    pub revision: u64,
     key: FileKey,
 }
 impl CachedAudio {
@@ -440,7 +450,6 @@ impl CachedAudio {
 type CacheEntry = (FileKey, Option<std::sync::Arc<CachedAudio>>);
 static CACHE: std::sync::Mutex<Vec<CacheEntry>> = std::sync::Mutex::new(Vec::new());
 pub(crate) fn cached(file: &mut File) -> Option<std::sync::Arc<CachedAudio>> {
-    use std::hash::{Hash, Hasher};
     let key = file_key(&file.metadata().ok()?)?;
     // Bound construction as well as retained memory. These indexes may contain
     // millions of packets, even when the header delivered to the phone is tiny.
@@ -451,12 +460,10 @@ pub(crate) fn cached(file: &mut File) -> Option<std::sync::Arc<CachedAudio>> {
         cache.push(entry);
         return result;
     }
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    key.hash(&mut hash);
     let result = PacketAudio::open(file).map(|audio| {
         std::sync::Arc::new(CachedAudio {
             audio,
-            revision: format!("{:016x}", hash.finish()),
+            revision: revision(key),
             key,
         })
     });

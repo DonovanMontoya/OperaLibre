@@ -1050,6 +1050,7 @@ pub(crate) async fn delete_downloaded_book(
     Path(book_id): Path<String>,
 ) -> Result<Json<Vec<Book>>, ApiError> {
     let _upload_guard = state.upload_lock.lock().await;
+    let state = state.current_library();
 
     let (book_path, contains_other_books) = {
         let library = state.library.read().await;
@@ -1175,17 +1176,18 @@ pub(crate) async fn packet_stream_track(
     {
         return Err(ApiError::bad_request("Invalid packet audio request"));
     }
-    let path = {
+    let (path, revisions) = {
         let library = state.library.read().await;
         let book = library.book(&book_id)?;
         if !book.tracks.iter().any(|t| t.id == track_id) {
             return Err(ApiError::not_found("Track not found"));
         }
-        library
+        let path = library
             .track_paths
             .get(&track_id)
             .cloned()
-            .ok_or(ApiError::not_found("Track path not found"))?
+            .ok_or(ApiError::not_found("Track path not found"))?;
+        (path, library.packet_revisions.clone())
     };
     let root = state.library_root.clone();
     let (body, content_type) = tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
@@ -1195,6 +1197,10 @@ pub(crate) async fn packet_stream_track(
         let plan = packet_audio::cached(&mut file).ok_or(ApiError::not_found(
             "Packet audio is unavailable for this track",
         ))?;
+        let revision = format!(
+            "{:016x}",
+            revisions.get(&plan.revision).unwrap_or(&plan.revision)
+        );
         let audio = &plan.audio;
         let (bytes, content_type) = if query.op == "bootstrap" {
             let prefix = audio
@@ -1202,13 +1208,13 @@ pub(crate) async fn packet_stream_track(
                 .map_err(|_| ApiError::internal("Could not read audio"))?;
             let data = serde_json::to_vec(&serde_json::json!({
                 "length": audio.length,
-                "revision": plan.revision,
+                "revision": revision,
                 "data": general_purpose::STANDARD.encode(prefix)
             }))
             .map_err(|_| ApiError::internal("Could not prepare audio"))?;
             (data, "application/json")
         } else {
-            if query.revision.as_deref() != Some(&plan.revision) {
+            if query.revision.as_deref() != Some(revision.as_str()) {
                 return Err(ApiError::conflict("Audio source changed"));
             }
             let bytes = audio

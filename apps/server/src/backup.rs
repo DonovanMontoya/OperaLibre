@@ -8,10 +8,14 @@ const BACKUP_FORMAT_VERSION: u32 = 1;
 #[derive(Default)]
 pub(crate) struct BackupLifecycle {
     pub(crate) update_started: bool,
+    pub(crate) library_move: library_migration::MoveStatus,
 }
 
 impl BackupLifecycle {
     pub(crate) fn ensure_available(&self) -> Result<(), ApiError> {
+        if self.library_move.pending_destination().is_some() {
+            return Err(ApiError::conflict("A library move is in progress."));
+        }
         if self.update_started {
             return Err(ApiError::conflict(
                 "The server is restarting for an update. Retry after it restarts.",
