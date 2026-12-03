@@ -1152,7 +1152,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .library-pane.purchase-browsing > .pane-title {
+  .native-shell.tab-shelf > .library-pane.purchase-browsing > .pane-title {
   grid-column: 1;
   grid-row: 1;
   min-width: 0;
@@ -1162,7 +1162,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .library-pane.purchase-browsing > .library-toolbar {
+  .native-shell.tab-shelf > .library-pane.purchase-browsing > .library-toolbar {
   grid-column: 1;
   grid-row: 2;
   display: grid;

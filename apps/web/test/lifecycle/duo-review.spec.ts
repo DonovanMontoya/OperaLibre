@@ -1356,3 +1356,30 @@ test('the open Duo details sheet shows there is more above its pinned actions un
   await sheet.evaluate(element => { element.scrollTop = element.scrollHeight; });
   await expect.poll(async () => (await cue()).opacity).toEqual(['0', '0']);
 });
+
+test('on the open Duo Listening tab, Get books keeps the header and shelf tabs where Library has them', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 951, height: 669 });
+  const { books } = await openShell(page, true);
+  await page.evaluate(async () => {
+    const path = '/src/deviceFold.ts';
+    const { applyDeviceFold } = await import(path);
+    applyDeviceFold(document.documentElement, { posture: 'half-open', angle: 110,
+      fold: { x: 460, y: 0, width: 31, height: 669, axis: 'vertical', active: true } });
+  });
+  await page.locator('.book-row').first().click();
+  await page.getByRole('button', { name: `Play ${books[0].title}`, exact: true }).click();
+  await page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.pause());
+  await page.getByRole('button', { name: 'Listening', exact: true }).dispatchEvent('click');
+  await expect(page.locator('.native-shell')).toHaveClass(/tab-reading/);
+  const pane = page.locator('.library-pane');
+  const places = async () => {
+    const [title, library] = [(await pane.locator('.pane-title h1').boundingBox())!,
+      (await pane.locator('.shelf-navigation button').first().boundingBox())!];
+    return [title.x, title.y, library.x, library.y].map(Math.round);
+  };
+  const onLibrary = await places();
+  await pane.locator('.shelf-navigation button').filter({ hasText: 'Get books' }).click();
+  await expect(pane).toHaveClass(/purchase-browsing/);
+  await expect.poll(places).toEqual(onLibrary);
+});
