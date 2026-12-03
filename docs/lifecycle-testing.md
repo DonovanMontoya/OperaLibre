@@ -6,7 +6,7 @@ Prioritize real web-client lifecycle validation on Linux. Android APK builds are
 
 ## Automated browser checks
 
-From the repository root:
+Install FFmpeg for the native packet-stream fixture, then run these commands from the repository root:
 
 ```sh
 npm ci
@@ -18,6 +18,7 @@ The command builds the Rust server and production web client, then runs Chromium
 
 Coverage:
 
+- Library migration from Administration, including path errors, confirmation, uninterrupted audio, native AAC packet ranges, uploaded covers and restart from the new location. On Linux the suite uses a separate filesystem when available.
 - First-run owner creation, real audio playback, seek, pause and reload.
 - Abrupt termination of the fixture server: saved progress, account sessions and book/track identities survive restart.
 - Network loss during buffered playback: an offline pause survives closing the tab and synchronizes after reconnection.

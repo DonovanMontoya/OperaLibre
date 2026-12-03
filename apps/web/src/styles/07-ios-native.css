@@ -966,6 +966,10 @@ html.native-app .profile-back {
 .admin-metrics small { color: var(--ink-faded); font-size: 0.78rem; }
 
 .admin-card { padding: 20px; }
+.admin-library-location { min-width: 0; overflow-wrap: anywhere; }
+.admin-library-location input[aria-invalid="true"] { border: 2px solid var(--cv-error, #7b2018); }
+.admin-library-location .admin-message.error { border-inline-start: 3px solid currentColor; }
+.admin-library-location .admin-message svg { flex: none; }
 .admin-card h2 { margin: 0 0 4px; font: 400 1.55rem "Instrument Serif", serif; }
 
 .admin-quick-actions,

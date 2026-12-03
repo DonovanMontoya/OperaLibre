@@ -47,6 +47,7 @@ pub(crate) async fn upload_audiobook(
     mut multipart: Multipart,
 ) -> Result<Json<Vec<Book>>, ApiError> {
     let _upload_guard = state.upload_lock.lock().await;
+    let state = state.current_library();
     fs::create_dir_all(&state.library_root).await?;
 
     let staging_name = format!("{UPLOAD_STAGING_PREFIX}{}", generate_session_token());
@@ -70,6 +71,7 @@ pub(crate) async fn upload_ebook(
     mut multipart: Multipart,
 ) -> Result<Json<Vec<Book>>, ApiError> {
     let _upload_guard = state.upload_lock.lock().await;
+    let state = state.current_library();
     {
         let library = state.library.read().await;
         let book = library.book(&book_id)?;

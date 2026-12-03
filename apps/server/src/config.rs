@@ -148,18 +148,24 @@ impl SetupToken {
     }
 }
 
+pub(crate) fn server_config_path(current_dir: &FsPath) -> PathBuf {
+    env::var_os("OPERALIBRE_SERVER_CONFIG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| current_dir.join("server.config"))
+}
+
 impl ServerConfig {
     pub(crate) fn load() -> anyhow::Result<Self> {
         let current_dir = env::current_dir()?;
-        let explicit_config_path = env::var_os("OPERALIBRE_SERVER_CONFIG").map(PathBuf::from);
-        let config_path = explicit_config_path
-            .clone()
-            .unwrap_or_else(|| current_dir.join("server.config"));
+        let config_path = server_config_path(&current_dir);
         let config_dir = config_path
             .parent()
             .map(FsPath::to_path_buf)
             .unwrap_or_else(|| current_dir.clone());
-        let values = read_server_config_file(&config_path, explicit_config_path.is_some())?;
+        let values = read_server_config_file(
+            &config_path,
+            env::var_os("OPERALIBRE_SERVER_CONFIG").is_some(),
+        )?;
 
         let library_root = config_path_value(&values, &config_dir, "library_root")
             .or_else(|| config_path_value(&values, &config_dir, "audiobook_library"))
