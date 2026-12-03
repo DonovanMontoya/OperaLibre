@@ -670,7 +670,7 @@ pub(crate) fn start(state: AppState) {
             tokio::select! {
                 _ = crate::wait_for_shutdown(&mut shutdown) => break,
                 _ = interval.tick() => {
-                    if let Err(error) = tick(&state).await {
+                    if let Err(error) = tick(&state.current_library()).await {
                         tracing::error!(?error, "could not process sync schedules");
                     }
                 }

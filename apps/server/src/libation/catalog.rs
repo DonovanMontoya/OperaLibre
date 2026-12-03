@@ -910,7 +910,7 @@ pub(crate) fn schedule_automatic_libation_refresh(state: AppState) {
                     "starting scheduled Libation library refresh"
                 );
                 last_attempt = Some(std::time::Instant::now());
-                spawn_libation_sync_job(state.clone(), job_id.clone());
+                spawn_libation_sync_job(state.current_library(), job_id.clone());
                 let completed = tokio::select! {
                     biased;
                     _ = crate::wait_for_shutdown(&mut shutdown) => return,

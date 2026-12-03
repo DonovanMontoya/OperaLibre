@@ -369,6 +369,8 @@ fn discover(folder: &FsPath) -> anyhow::Result<Vec<Candidate>> {
 }
 
 async fn import_scan(state: &AppState, job: &str) -> anyhow::Result<()> {
+    let _lease = state.relocation.writers.read().await;
+    let state = &state.current_library();
     let mut observations = state.libro.gate.lock().await;
     let mut settings = load_settings(state)
         .await

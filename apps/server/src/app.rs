@@ -104,6 +104,7 @@ pub(crate) struct AppState {
     pub(crate) upload_lock: Arc<Mutex<()>>,
     pub(crate) libro: Arc<LibroImports>,
     /// Excludes backups and restores from the updater handoff through shutdown.
+    pub(crate) relocation: Arc<library_migration::Relocation>,
     pub(crate) backup_lock: Arc<Mutex<BackupLifecycle>>,
 }
 
@@ -150,6 +151,14 @@ pub(crate) fn build_router(
         .route("/api/auth/logout", post(logout))
         .route("/api/auth/me", get(me))
         .route("/api/profile/stats", get(profile_stats))
+        .route(
+            "/api/library/migration",
+            get(library_migration::status).post(library_migration::start),
+        )
+        .route(
+            "/api/library/migration/validate",
+            post(library_migration::validate),
+        )
         .route("/api/metrics", get(metrics))
         // OPDS: the catalogue a third-party reader can browse. Authenticated
         // the same way everything else is, so a reader that only speaks HTTP
@@ -679,7 +688,7 @@ pub(crate) fn build_router(
             state.deployment_mode,
             security_headers,
         ))
-        .with_state(state))
+        .with_state(library_migration::LiveServer(state)))
 }
 
 pub(crate) async fn api_not_found() -> ApiError {

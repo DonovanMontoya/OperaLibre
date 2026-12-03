@@ -95,6 +95,7 @@ mod libation_download;
 mod libation_recovery;
 mod libation_setup;
 mod library;
+mod library_migration;
 mod libro;
 mod libro_account;
 mod loudness;
@@ -196,10 +197,13 @@ use works::*;
 async fn main() -> anyhow::Result<()> {
     init_tracing();
 
-    let config = ServerConfig::load()?;
+    let destination = library_migration::destination_arg()?;
+    let (_library_lock, config) = library_migration::locked_config(destination.is_some())?;
+    if let Some(path) = destination {
+        return library_migration::migrate(&config, &path, |_, _| {});
+    }
     log_startup_configuration(&config);
 
-    create_private_directory(&config.data_dir)?;
     create_private_directory(&config.download_temp_dir)?;
     secure_existing_state_files(&config).await?;
 
@@ -386,6 +390,7 @@ async fn start_startup_scan(state: AppState) {
         let mut shutdown = state.shutdown.subscribe();
         let mut delay = STARTUP_SCAN_RETRY_INITIAL;
         loop {
+            let state = state.current_library();
             match rescan_library(&state).await {
                 Ok(()) => {
                     let library = state.library.read().await;
@@ -756,6 +761,7 @@ fn build_app_state(
         epub_entry_account_slots: Arc::new(Mutex::new(HashMap::new())),
         upload_lock: Arc::new(Mutex::new(())),
         libro: Arc::new(LibroImports::default()),
+        relocation: Default::default(),
         backup_lock: Arc::new(Mutex::new(BackupLifecycle::default())),
     })
 }

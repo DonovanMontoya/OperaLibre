@@ -1602,6 +1602,29 @@ export async function getAlignmentStatus() {
   return request<AlignmentStatus>("/api/alignment/status");
 }
 
+export type LibraryMove = { libraryRoot: string } & (
+  | { state: "idle" }
+  | { state: "complete"; destination: string }
+  | { state: "moving"; destination: string; completedBytes: number; totalBytes: number }
+  | { state: "failed"; message: string }
+);
+
+export function getLibraryMove() {
+  return request<LibraryMove>("/api/library/migration");
+}
+
+export function validateLibraryMove(destination: string) {
+  return request<{ destination: string }>("/api/library/migration/validate", {
+    method: "POST", body: JSON.stringify({ destination })
+  });
+}
+
+export function startLibraryMove(destination: string) {
+  return request<LibraryMove>("/api/library/migration", {
+    method: "POST", body: JSON.stringify({ destination, confirmed: true })
+  });
+}
+
 export async function getFaststartStatus() {
   return request<FaststartStatus>("/api/library/faststart");
 }

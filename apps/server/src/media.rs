@@ -1050,6 +1050,7 @@ pub(crate) async fn delete_downloaded_book(
     Path(book_id): Path<String>,
 ) -> Result<Json<Vec<Book>>, ApiError> {
     let _upload_guard = state.upload_lock.lock().await;
+    let state = state.current_library();
 
     let (book_path, contains_other_books) = {
         let library = state.library.read().await;

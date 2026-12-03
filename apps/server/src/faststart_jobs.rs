@@ -244,6 +244,8 @@ pub(crate) fn spawn_faststart_job(state: AppState, job_id: String, request: Fast
     tokio::spawn(run_job(state.clone(), job_id.clone(), async move {
         // One conversion at a time: these rewrite files under the library
         // root, and a queued second job should wait rather than interleave.
+        let _lease = state.relocation.writers.read().await;
+        let state = state.current_library();
         let _guard = state.faststart_lock.lock().await;
         update_job_running(&state, &job_id).await;
         match run_faststart_job(&state, &job_id, &request).await {

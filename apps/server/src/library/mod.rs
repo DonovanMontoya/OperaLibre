@@ -53,7 +53,7 @@ pub(crate) struct BookMetadataOverride {
     pub(crate) sync_language: Option<String>,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct LibraryState {
     pub(crate) books: Vec<Book>,
     pub(crate) book_paths: HashMap<String, PathBuf>,

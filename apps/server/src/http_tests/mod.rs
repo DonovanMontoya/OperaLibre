@@ -204,6 +204,7 @@ impl TestServer {
             epub_entry_account_slots: Arc::new(Mutex::new(std::collections::HashMap::new())),
             upload_lock: Arc::new(Mutex::new(())),
             libro: Arc::new(LibroImports::default()),
+            relocation: Default::default(),
             backup_lock: Arc::new(Mutex::new(BackupLifecycle::default())),
         };
 
