@@ -118,6 +118,7 @@ export function PlayerPane({
   handlePlayerPaneScroll,
   hasNextChapter,
   hasPreviousChapter,
+  isOperaLibre,
   isPlaying,
   isViewingPlayingBook,
   jumpToChapter,
@@ -217,6 +218,7 @@ export function PlayerPane({
   handlePlayerPaneScroll: (event: UIEvent<HTMLElement>) => void;
   hasNextChapter: boolean;
   hasPreviousChapter: boolean;
+  isOperaLibre: boolean;
   isPlaying: boolean;
   isViewingPlayingBook: boolean;
   jumpToChapter: (chapter: Chapter) => void;
@@ -287,7 +289,7 @@ export function PlayerPane({
   volume: number;
   withWebViewTransition: (update: () => void) => void;
 }) {
-  const giftSending = useBookGiftSending(!demoMode && !localMode);
+  const giftSending = useBookGiftSending(isOperaLibre && !demoMode && !localMode);
   const {
     cancelOfflineDownload,
     downloadForOffline,
@@ -552,7 +554,7 @@ export function PlayerPane({
           ? actionFace(compactActions ? <Check size={actionIcon} /> : <CircleCheck size={actionIcon} />, "On device")
           : actionFace(<Download size={actionIcon} />, "Download", "Download to device")}
       </button>
-    ) : capabilities.downloads ? (
+    ) : capabilities.bookArchive ? (
       <a
         className={`${chip} book-action-storage`}
         href={bookDownloadUrl(selectedBook.id)}
@@ -1727,7 +1729,9 @@ export function PlayerPane({
               <h2>An empty <em>shelf</em></h2>
               <p>{localMode
                 ? "Choose audiobook files from this device to start listening."
-                : "Add audiobook files to your server’s library folder, then refresh the library."}</p>
+                : isOperaLibre
+                  ? "Add audiobook files to your server’s library folder, then refresh the library."
+                  : "Check your Jellyfin Books library and this account’s access, then refresh the library."}</p>
             </>
           )}
         </div>
