@@ -30,3 +30,4 @@ CLAUDE.md
 output/
 
 __pycache__/
+/apps/web/src/generated/chapterWasm.ts

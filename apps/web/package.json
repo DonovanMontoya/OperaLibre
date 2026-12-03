@@ -4,6 +4,10 @@
   "license": "SEE LICENSE IN ../../LICENSE.md",
   "type": "module",
   "scripts": {
+    "chapters:build": "node ../../script/build_chapter_reader.mjs",
+    "predev": "npm run chapters:build",
+    "prebuild": "npm run chapters:build",
+    "pretest": "npm run chapters:build",
     "dev": "vite --host 0.0.0.0 --port 5173",
     "build": "tsc -b && vite build",
     "android:sync": "npm run build && cap sync android",
