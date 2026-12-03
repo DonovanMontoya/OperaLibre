@@ -457,7 +457,7 @@ html.native-app.platform-ios:not(.native-keyboard-open)[data-fold-axis="vertical
 html.native-app.platform-ios .native-shell.tab-shelf:not(.library-book-open)
   .library-pane .continue-reading-play,
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .library-pane .continue-reading-play {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .library-pane .continue-reading-play {
   width: 44px;
   height: 44px;
 }
@@ -1046,7 +1046,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane {
   /* The two columns every Shelf layout here shares: one per physical leaf,
      with an equal margin either side of the hinge. */
   --leaf-margin: 22px;
@@ -1069,12 +1069,12 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf :is(.shelf-layout-controls, .shelf-reveal-button) {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) :is(.shelf-layout-controls, .shelf-reveal-button) {
   display: none;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf::after {
+  .native-shell.tab-shelf:where(:not(.library-book-open))::after {
   display: none;
 }
 
@@ -1090,7 +1090,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
    painted across a fake binding. Each toolbar lane belongs to a leaf and the
    physical hinge supplies all the separation the composition needs. */
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .shelf-navigation {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .shelf-navigation {
   grid-column: 1 / -1;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   column-gap: calc(var(--fold-width) + 24px);
@@ -1098,12 +1098,12 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .shelf-navigation button {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .shelf-navigation button {
   border-bottom: 1px solid rgba(var(--spine-gold-rgb), 0.25);
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .shelf-navigation button.selected {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .shelf-navigation button.selected {
   border-bottom-width: 2px;
   border-bottom-color: var(--gold-soft);
 }
@@ -1113,7 +1113,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
    Each leaf scrolls independently, so settings never push the first title
    below the fold. */
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf:has(> .library-pane.purchase-browsing) > .player-pane {
+  .native-shell.tab-shelf:where(:not(.library-book-open)):has(> .library-pane.purchase-browsing) > .player-pane {
   display: none;
 }
 
@@ -1132,7 +1132,7 @@ html.native-app.side-rail[data-fold-axis="vertical"]:not([data-fold-posture="clo
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane.purchase-browsing {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane.purchase-browsing {
   position: relative;
   inset: auto;
   grid-column: 1 / -1;
@@ -1152,7 +1152,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane.purchase-browsing > .pane-title {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane.purchase-browsing > .pane-title {
   grid-column: 1;
   grid-row: 1;
   min-width: 0;
@@ -1162,7 +1162,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane.purchase-browsing > .library-toolbar {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane.purchase-browsing > .library-toolbar {
   grid-column: 1;
   grid-row: 2;
   display: grid;
@@ -1174,24 +1174,24 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane.purchase-browsing {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane.purchase-browsing {
   grid-template-rows: auto repeat(5, auto) minmax(0, 1fr);
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane.purchase-browsing > .library-toolbar {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane.purchase-browsing > .library-toolbar {
   display: contents;
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane.purchase-browsing > .library-toolbar >
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane.purchase-browsing > .library-toolbar >
   :is(.shelf-navigation, .purchase-source, .library-search-row, .library-controls, .library-results-summary) {
   grid-column: 1;
   margin: 0 20px 10px max(24px, env(safe-area-inset-left));
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane.purchase-browsing > .library-toolbar > .shelf-navigation {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane.purchase-browsing > .library-toolbar > .shelf-navigation {
   grid-column: 3;
   grid-row: 1;
   align-self: end;
@@ -1201,23 +1201,23 @@ html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"][data-fold-posture="flat"]
-  .native-shell.tab-shelf > .library-pane.purchase-browsing > .library-toolbar > .shelf-navigation {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane.purchase-browsing > .library-toolbar > .shelf-navigation {
   margin-left: max(0px, calc(50vw + 14px - var(--fold-x) - var(--fold-width)));
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane.purchase-browsing > .library-toolbar > .purchase-source {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane.purchase-browsing > .library-toolbar > .purchase-source {
   grid-row: 2;
   margin-top: 12px;
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane.purchase-browsing .purchase-settings-pane {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane.purchase-browsing .purchase-settings-pane {
   grid-row: 7;
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane.purchase-browsing .library-toolbar > .purchase-account-filter {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane.purchase-browsing .library-toolbar > .purchase-account-filter {
   grid-column: 1;
   grid-row: 6;
   width: auto;
@@ -1225,13 +1225,13 @@ html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane.purchase-browsing .purchase-books-pane {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane.purchase-browsing .purchase-books-pane {
   grid-row: 2 / -1;
   padding-top: 12px;
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane.purchase-browsing > .pane-title {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane.purchase-browsing > .pane-title {
   padding-top: max(24px, calc(env(safe-area-inset-top) + 10px));
   padding-bottom: 15px;
 }
@@ -1239,18 +1239,18 @@ html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="
 /* The landscape shelf toolbar normally pairs search with sorting. This leaf
    is intentionally narrower, so keep every control full-width and legible. */
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane.purchase-browsing > .library-toolbar {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane.purchase-browsing > .library-toolbar {
   grid-template-columns: minmax(0, 1fr);
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane.purchase-browsing > .library-toolbar > * {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane.purchase-browsing > .library-toolbar > * {
   grid-column: 1;
   min-width: 0;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane.purchase-browsing > .library-toolbar > .purchase-source {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane.purchase-browsing > .library-toolbar > .purchase-source {
   grid-column: 1;
   min-width: 0;
 }
@@ -1363,7 +1363,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane.purchase-browsing
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane.purchase-browsing
   :is(.purchase-book-list--list, .purchase-book-list--compact) .purchase-book-row {
   grid-template-columns: auto minmax(0, 1fr);
   align-items: start;
@@ -1403,7 +1403,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-list {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-list {
   display: grid;
   grid-template-columns: var(--leaf-left) minmax(0, 1fr);
   column-gap: var(--leaf-gap);
@@ -1414,7 +1414,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
    The toolbar and the results dissolve into the page grid so each row can
    give a leaf to each of its parts; anything not placed below spans both. */
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) {
   display: grid;
   grid-template-columns: var(--leaf-left) minmax(0, 1fr);
   grid-template-rows: repeat(11, auto) 1fr;
@@ -1423,22 +1423,22 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) > :is(.library-toolbar, .purchase-results) {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) > :is(.library-toolbar, .purchase-results) {
   display: contents;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) > *,
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) > *,
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) > .library-toolbar > *,
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) > .library-toolbar > *,
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .purchase-books-pane > * {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .purchase-books-pane > * {
   grid-column: 1 / -1;
   min-width: 0;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) > .pane-title {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) > .pane-title {
   grid-column: 1;
   grid-row: 1;
   width: auto;
@@ -1447,13 +1447,13 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) > .library-toolbar > * {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) > .library-toolbar > * {
   margin: 0 0 12px;
 }
 
 /* Library and Get books sit beside the wordmark, on the same rule. */
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) > .library-toolbar > .shelf-navigation {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) > .library-toolbar > .shelf-navigation {
   grid-column: 2;
   grid-row: 1;
   align-self: end;
@@ -1463,19 +1463,19 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) > .library-toolbar > .library-search-row {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) > .library-toolbar > .library-search-row {
   grid-column: 1;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) > .library-toolbar > .library-controls {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) > .library-toolbar > .library-controls {
   grid-column: 2;
   justify-self: stretch;
 }
 
 /* The count and the order caption the collection, opposite its heading. */
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) > .library-toolbar > .library-results-summary {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) > .library-toolbar > .library-results-summary {
   grid-column: 2;
   grid-row: 11;
   align-self: center;
@@ -1486,7 +1486,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
    room, so it stands above the collection as plain words with their counts.
    It names the collection well enough that the heading need not be drawn. */
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) > .library-toolbar > .library-status-inline {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) > .library-toolbar > .library-status-inline {
   grid-column: 1;
   grid-row: 11;
   display: flex;
@@ -1495,7 +1495,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .library-status-inline button {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .library-status-inline button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1510,65 +1510,65 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .library-status-inline button > span {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .library-status-inline button > span {
   padding: 4px 0;
   border-bottom: 1px solid transparent;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .library-status-inline button em {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .library-status-inline button em {
   font-style: normal;
   letter-spacing: 0.04em;
   opacity: 0.85;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .library-status-inline button.selected {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .library-status-inline button.selected {
   color: var(--on-spine);
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .library-status-inline button.selected > span {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .library-status-inline button.selected > span {
   border-bottom-color: currentColor;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .library-status-inline button:disabled {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .library-status-inline button:disabled {
   opacity: 1;
   color: rgba(var(--on-spine-rgb), 0.5);
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .library-filters .shelf-facet-status {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .library-filters .shelf-facet-status {
   display: none;
 }
 
 /* The selected word is the whole account of a progress choice here: it adds
    nothing to the Filters button or to the summary of filters that are on. */
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) :is(.library-active-filters.status-only, .active-filter-chip.status, .library-filter-toggle em.counts-status) {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) :is(.library-active-filters.status-only, .active-filter-chip.status, .library-filter-toggle em.counts-status) {
   display: none;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .library-filter-toggle em.beside-status {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .library-filter-toggle em.beside-status {
   display: inline-grid;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .library-filter-toggle.status-engaged:not(.engaged, .open) {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .library-filter-toggle.status-engaged:not(.engaged, .open) {
   border-color: rgba(var(--spine-gold-rgb), 0.16);
   color: rgba(var(--on-spine-rgb), 0.62);
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .library-filters .shelf-facet-availability {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .library-filters .shelf-facet-availability {
   padding-top: 0;
   border-top: 0;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-library-heading {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-library-heading {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -1577,7 +1577,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .book-list {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .book-list {
   grid-row: 12;
 }
 
@@ -1586,7 +1586,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
    that scrolls sideways within the right one. However long the plan grows,
    the band keeps its height and the collection keeps its place. */
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading {
   grid-row: 10;
   position: relative;
   display: grid;
@@ -1598,12 +1598,12 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading > * {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading > * {
   grid-column: 1 / -1;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-heading {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-heading {
   grid-column: 1;
   grid-row: 1;
   display: grid;
@@ -1615,7 +1615,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-heading h2 {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-heading h2 {
   color: rgba(var(--on-spine-rgb), 0.6);
   font: 0.65rem/1.5 "JetBrains Mono", monospace;
   letter-spacing: 0.18em;
@@ -1623,7 +1623,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-lead {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-lead {
   grid-column: 1;
   grid-row: 1;
   min-height: 84px;
@@ -1631,7 +1631,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-rest {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-rest {
   display: flex;
   gap: 0;
   margin: 0;
@@ -1647,14 +1647,14 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-up-next {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-up-next {
   grid-column: 2;
   grid-row: 1;
   min-width: 0;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-up-next h3 {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-up-next h3 {
   margin: 0 0 8px;
   color: rgba(var(--on-spine-rgb), 0.6);
   font: 0.65rem/1.5 "JetBrains Mono", monospace;
@@ -1663,12 +1663,12 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-rest::-webkit-scrollbar {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-rest::-webkit-scrollbar {
   display: none;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .queue-hint {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .queue-hint {
   display: block;
   grid-column: 2;
   grid-row: 1;
@@ -1680,7 +1680,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 
 /* Neither the lead nor the row draws a box: the band's rules hold them. */
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-book {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-book {
   height: 100%;
   border: 0;
   border-radius: 0;
@@ -1688,80 +1688,80 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-lead > li .continue-reading-book {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-lead > li .continue-reading-book {
   grid-template-columns: 60px minmax(0, 1fr);
   gap: 14px;
   padding: 0 56px 0 0;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-lead > li.queue-row .continue-reading-book {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-lead > li.queue-row .continue-reading-book {
   padding-right: 128px;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-lead > li .cover-mark {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-lead > li .cover-mark {
   width: 68px;
   height: 68px;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-lead > li .cover-art-frame.cover-mark {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-lead > li .cover-art-frame.cover-mark {
   height: 68px;
   max-height: none;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-lead > li .continue-reading-copy > strong {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-lead > li .continue-reading-copy > strong {
   font-size: 1.15rem;
   line-height: 1.2;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-lead > li .continue-reading-author {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-lead > li .continue-reading-author {
   font-size: 0.95rem;
 }
 
 /* The measure first, then what it says, as on a ledger line. */
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-lead > li .continue-reading-meter {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-lead > li .continue-reading-meter {
   order: 1;
   height: 2px;
   margin-top: 4px;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-lead > li .continue-reading-progress {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-lead > li .continue-reading-progress {
   order: 2;
   flex-direction: row-reverse;
   margin-top: 0;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-lead > li.queue-row .continue-reading-progress {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-lead > li.queue-row .continue-reading-progress {
   flex-direction: row;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-lead > li .continue-reading-play {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-lead > li .continue-reading-play {
   right: 0;
   width: 40px;
   height: 40px;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-lead > li .continue-reading-play svg {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-lead > li .continue-reading-play svg {
   width: 16px;
   height: 16px;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-lead > li .queue-actions {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-lead > li .queue-actions {
   right: 48px;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-rest > li {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-rest > li {
   flex: 0 0 204px;
   scroll-snap-align: start;
   padding: 0 14px;
@@ -1769,13 +1769,13 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-rest > li:first-child {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-rest > li:first-child {
   padding-left: 0;
   border-left: 0;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-rest > li .continue-reading-book {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-rest > li .continue-reading-book {
   grid-template-columns: 46px minmax(0, 1fr);
   align-items: start;
   gap: 12px;
@@ -1783,34 +1783,34 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-rest > li .cover-mark {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-rest > li .cover-mark {
   width: 52px;
   height: 52px;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-rest > li .cover-art-frame.cover-mark {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-rest > li .cover-art-frame.cover-mark {
   height: 52px;
   max-height: none;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-rest > li .continue-reading-copy {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-rest > li .continue-reading-copy {
   gap: 3px;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-rest > li .continue-reading-copy > strong {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-rest > li .continue-reading-copy > strong {
   font-size: 0.9rem;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-rest > li .continue-reading-author {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-rest > li .continue-reading-author {
   font-size: 0.8rem;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-rest > li .continue-reading-play {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-rest > li .continue-reading-play {
   top: 0;
   right: 14px;
   width: 28px;
@@ -1820,20 +1820,20 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 
 /* In a row, earlier is to the left. */
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-rest > li .queue-actions {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-rest > li .queue-actions {
   top: auto;
   right: 8px;
   bottom: -6px;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-rest > li .queue-actions button {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-rest > li .queue-actions button {
   width: 32px;
   height: 36px;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .continue-reading-rest > li .queue-move svg {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-rest > li .queue-move svg {
   transform: rotate(-90deg);
 }
 
@@ -1919,7 +1919,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 .book-run-books { display: contents; }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list > .book-leaf {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list > .book-leaf {
   display: flex;
   flex-direction: column;
   align-self: start;
@@ -1927,29 +1927,29 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-list > .book-leaf > .book-sort-run {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-list > .book-leaf > .book-sort-run {
   display: block;
   min-width: 0;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-list > .book-leaf > .book-sort-run .book-row {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-list > .book-leaf > .book-sort-run .book-row {
   width: 100%;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-list > .book-leaf > .book-sort-run > .book-sort-group {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-list > .book-leaf > .book-sort-run > .book-sort-group {
   width: 100%;
   margin-top: 0;
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) .library-filters {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .library-filters {
   grid-column: 1;
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane:has(.library-filters) {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:has(.library-filters) {
   & .library-filters {
     grid-row: 9 / 11;
     align-self: start;
@@ -1983,7 +1983,7 @@ html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .library-pane .book-list.is-list .book-text > strong {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .library-pane .book-list.is-list .book-text > strong {
   -webkit-line-clamp: 2;
 }
 
@@ -1999,55 +1999,55 @@ html.native-app.platform-ios .library-pane .queue-hint > strong {
 html.native-app.platform-ios .library-pane .queue-hint > p { margin: 0; }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .library-pane .continue-reading-heading {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .library-pane .continue-reading-heading {
   width: auto;
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .library-pane .continue-reading-lead {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .library-pane .continue-reading-lead {
   grid-row: 2;
   padding-left: 0;
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .library-pane .continue-reading-up-next {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .library-pane .continue-reading-up-next {
   grid-row: 1 / 3;
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .library-pane .continue-reading-rest:has(> li:only-child) {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .library-pane .continue-reading-rest:has(> li:only-child) {
   mask-image: none;
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .library-pane .continue-reading-rest > li:only-child {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .library-pane .continue-reading-rest > li:only-child {
   flex-basis: 100%;
   box-sizing: border-box;
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .library-pane .continue-reading-rest > .queue-row .continue-reading-book {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .library-pane .continue-reading-rest > .queue-row .continue-reading-book {
   padding: 0 52px 44px 0;
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .library-pane .continue-reading-rest > .queue-row .queue-actions {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .library-pane .continue-reading-rest > .queue-row .queue-actions {
   bottom: 0;
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .library-pane .continue-reading-rest > .queue-row:only-child .continue-reading-book {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .library-pane .continue-reading-rest > .queue-row:only-child .continue-reading-book {
   padding: 0 150px 0 0;
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .library-pane .continue-reading-rest > .queue-row:only-child .queue-actions {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .library-pane .continue-reading-rest > .queue-row:only-child .queue-actions {
   top: 0;
   right: 52px;
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .library-pane .continue-reading-rest > .queue-row .continue-reading-play {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .library-pane .continue-reading-rest > .queue-row .continue-reading-play {
   right: 4px;
   width: 44px;
   height: 44px;
@@ -2063,7 +2063,7 @@ html.native-app.platform-ios .library-pane .queue-actions button {
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .library-pane .continue-reading-rest > li .queue-actions button {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .library-pane .continue-reading-rest > li .queue-actions button {
   width: 44px;
   height: 44px;
 }
@@ -2072,7 +2072,7 @@ html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="
    three to the narrower leaf, so a row reads straight across the fold: three
    on the left, a turn of the page over the hinge, three on the right. */
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid {
   container-type: inline-size;
   display: grid;
   grid-template-columns: var(--leaf-left) minmax(0, 1fr);
@@ -2081,64 +2081,64 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid > .book-leaf {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid > .book-leaf {
   --tile: calc((min(var(--leaf-left), 100cqw - var(--leaf-left) - var(--leaf-gap)) - 28px) / 3);
   --turn: calc(var(--leaf-left) + var(--leaf-gap) - 3 * var(--tile) - 42px);
   display: contents;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid:not(:has(.book-sort-group)) > .book-leaf,
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:not(:has(.book-sort-group)) > .book-leaf,
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run:has(.book-row:nth-child(4)) > .book-run-books {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run:has(.book-row:nth-child(4)) > .book-run-books {
   display: grid;
   grid-template-columns: repeat(3, var(--tile)) calc(var(--tile) + var(--turn)) repeat(2, var(--tile));
   gap: 24px 14px;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid:not(:has(.book-sort-group)) > .book-leaf {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:not(:has(.book-sort-group)) > .book-leaf {
   grid-column: 1 / -1;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid:not(:has(.book-sort-group)) > .book-leaf > .book-sort-run:nth-child(6n + 4) .book-row,
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:not(:has(.book-sort-group)) > .book-leaf > .book-sort-run:nth-child(6n + 4) .book-row,
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run:has(.book-row:nth-child(4)) .book-row:nth-child(6n + 4) {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run:has(.book-row:nth-child(4)) .book-row:nth-child(6n + 4) {
   justify-self: end;
   width: var(--tile);
 }
 
 /* A group of three or fewer keeps to a leaf, so two of them share a row. */
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run {
   display: block;
   min-width: 0;
   max-width: calc(3 * var(--tile) + 28px);
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run > .book-sort-group {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run > .book-sort-group {
   width: 100%;
   margin: 0 0 12px;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run > .book-run-books {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run > .book-run-books {
   display: grid;
   grid-template-columns: repeat(3, var(--tile));
   gap: 24px 14px;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run:has(.book-row:nth-child(4)) {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run:has(.book-row:nth-child(4)) {
   grid-column: 1 / -1;
   max-width: none;
 }
 
 /* Its name stays on the left leaf; only the rule beneath runs across. */
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run:has(.book-row:nth-child(4)) .book-sort-group-toggle > strong {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run:has(.book-row:nth-child(4)) .book-sort-group-toggle > strong {
   max-width: calc(var(--leaf-left) - 120px);
 }
 
@@ -2146,7 +2146,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
    turns a spread at a time, three covers to a leaf, so a rest never leaves a
    cover on the hinge. */
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books {
   grid-template-columns: var(--tile);
   grid-auto-columns: var(--tile) var(--tile) calc(var(--tile) + var(--turn)) var(--tile) var(--tile) var(--tile);
   grid-auto-flow: column;
@@ -2158,24 +2158,24 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books::-webkit-scrollbar {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books::-webkit-scrollbar {
   display: none;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books > .book-row:nth-child(6n + 4) {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books > .book-row:nth-child(6n + 4) {
   justify-self: end;
   width: var(--tile);
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books > .book-row:nth-child(6n + 1) {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books > .book-row:nth-child(6n + 1) {
   scroll-snap-align: start;
 }
 
 /* More than the spread can show: the count says there is further to go. */
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(7)) .book-sort-group-toggle > em::after {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(7)) .book-sort-group-toggle > em::after {
   content: "›";
   margin-left: 7px;
   color: var(--spine-gold);
@@ -2186,35 +2186,35 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
    shows past a spread, so it comes to rest with its first cover at the left
    edge like every other. */
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books:has(> .book-row:last-child:nth-child(6n + 1))::after,
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books:has(> .book-row:last-child:nth-child(6n + 1))::after,
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books:has(> .book-row:last-child:nth-child(6n + 2))::after,
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books:has(> .book-row:last-child:nth-child(6n + 2))::after,
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books:has(> .book-row:last-child:nth-child(6n + 3))::after,
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books:has(> .book-row:last-child:nth-child(6n + 3))::after,
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books:has(> .book-row:last-child:nth-child(6n + 4))::after,
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books:has(> .book-row:last-child:nth-child(6n + 4))::after,
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books:has(> .book-row:last-child:nth-child(6n + 5))::after {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books:has(> .book-row:last-child:nth-child(6n + 5))::after {
   content: "";
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books:has(> .book-row:last-child:nth-child(6n + 1))::after {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books:has(> .book-row:last-child:nth-child(6n + 1))::after {
   grid-column: span 5;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books:has(> .book-row:last-child:nth-child(6n + 2))::after {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books:has(> .book-row:last-child:nth-child(6n + 2))::after {
   grid-column: span 4;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books:has(> .book-row:last-child:nth-child(6n + 3))::after {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books:has(> .book-row:last-child:nth-child(6n + 3))::after {
   grid-column: span 3;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books:has(> .book-row:last-child:nth-child(6n + 4))::after {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books:has(> .book-row:last-child:nth-child(6n + 4))::after {
   grid-column: span 2;
 }
 
@@ -2222,7 +2222,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
    the covers are a little narrower, so the edge of the seventh stands in
    view. Each turn still rests with three covers either side of the hinge. */
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(7)) > .book-run-books {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(7)) > .book-run-books {
   --tile: min((var(--leaf-left) - 28px) / 3, (100cqw - var(--leaf-left) - var(--leaf-gap) - 42px) / 3.35);
   --turn: calc(var(--leaf-left) + var(--leaf-gap) - 3 * var(--tile) - 42px);
   padding-right: max(0px, 100cqw - var(--leaf-left) - var(--leaf-gap) - 3 * var(--tile) - 28px);
@@ -2231,7 +2231,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 /* Fully open, the inner screen is one slab. The Shelf's two columns become an
    ordinary two-up with an ordinary gutter (iOS keeps the hinge clear, below). */
 html.native-app[data-fold-axis="vertical"][data-fold-posture="flat"]
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) {
   --leaf-left: minmax(0, 1fr);
   --leaf-gap: 28px;
 }
@@ -2240,41 +2240,41 @@ html.native-app[data-fold-axis="vertical"][data-fold-posture="flat"]
    keeps its columns either side of it, as Settings does: grids keep the same
    covers on the same leaf, and the second list column starts past the crease. */
 html.native-app.platform-ios[data-fold-axis="vertical"][data-fold-posture="flat"]
-  .native-shell.tab-shelf > .library-pane:not(.purchase-browsing) {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) {
   --leaf-left: calc(var(--fold-x) - max(24px, env(safe-area-inset-left)) - var(--leaf-margin));
   --leaf-gap: calc(var(--fold-width) + 2 * var(--leaf-margin));
 }
 
 html.native-app:not(.platform-ios)[data-fold-axis="vertical"][data-fold-posture="flat"]
-  .native-shell.tab-shelf .book-list.is-grid {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid {
   column-gap: 14px;
 }
 
 html.native-app:not(.platform-ios)[data-fold-axis="vertical"][data-fold-posture="flat"]
-  .native-shell.tab-shelf .book-list.is-grid > .book-leaf {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid > .book-leaf {
   --tile: calc((100cqw - 70px) / 6);
   --turn: 0px;
 }
 
 html.native-app[data-fold-axis="vertical"][data-fold-posture="flat"]
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books {
   scroll-snap-type: x proximity;
 }
 
 html.native-app[data-fold-axis="vertical"][data-fold-posture="flat"]
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books > .book-row {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books > .book-row {
   scroll-snap-align: start;
 }
 
 html.native-app[data-fold-axis="vertical"][data-fold-posture="flat"]
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books:has(> .book-row:last-child:nth-child(n))::after {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(4)) > .book-run-books:has(> .book-row:last-child:nth-child(n))::after {
   content: none;
 }
 
 /* A series with more than the slab can show says so at its edge: the covers
    are a little narrower, so part of the seventh stands in view. */
 html.native-app[data-fold-axis="vertical"][data-fold-posture="flat"]
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(7)) > .book-run-books {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(7)) > .book-run-books {
   --tile: calc((100cqw - 84px) / 6.6);
   --turn: 0px;
   padding-right: 0;
@@ -2306,14 +2306,14 @@ html.native-app[data-fold-axis="vertical"][data-fold-posture="flat"]
   /* Half open, a turn rests against the row's left edge, so only the far
      edge fades. */
   html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(7)) > .book-run-books {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(7)) > .book-run-books {
     mask-image: linear-gradient(to right, #000 calc(100% - var(--shelf-row-fade-end) * 0.75), transparent);
     animation: shelf-row-edges linear both;
     animation-timeline: scroll(self inline);
   }
 
   html.native-app[data-fold-axis="vertical"][data-fold-posture="flat"]
-  .native-shell.tab-shelf .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(7)) > .book-run-books {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid:has(.book-sort-group) > .book-leaf > .book-sort-run.is-sequence:has(.book-row:nth-child(7)) > .book-run-books {
     mask-image: linear-gradient(to right, transparent, #000 var(--shelf-row-fade-start),
       #000 calc(100% - var(--shelf-row-fade-end)), transparent);
     animation: shelf-row-edges linear both;
@@ -2325,13 +2325,13 @@ html.native-app[data-fold-axis="vertical"][data-fold-posture="flat"]
    letter stands in a margin beside its books and stays in view while they
    pass, and an index down the far edge jumps from one letter to another. */
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid.is-lettered {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid.is-lettered {
   grid-template-columns: minmax(0, 1fr) 26px;
   column-gap: 10px;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid.is-lettered:not(:has(.book-sort-group)) > .book-leaf {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid.is-lettered:not(:has(.book-sort-group)) > .book-leaf {
   --letter: 46px;
   --tile: calc((min(var(--leaf-left) - var(--letter), 100cqw - var(--leaf-left) - var(--leaf-gap) - 36px) - 28px) / 3);
   --turn: calc(var(--leaf-left) + var(--leaf-gap) - var(--letter) - 3 * var(--tile) - 42px);
@@ -2343,13 +2343,13 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app:not(.platform-ios)[data-fold-axis="vertical"][data-fold-posture="flat"]
-  .native-shell.tab-shelf .book-list.is-grid.is-lettered:not(:has(.book-sort-group)) > .book-leaf {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid.is-lettered:not(:has(.book-sort-group)) > .book-leaf {
   --tile: calc((100cqw - var(--letter) - 106px) / 6);
   --turn: 0px;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid.is-lettered > .book-leaf > .book-sort-run {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid.is-lettered > .book-leaf > .book-sort-run {
   display: grid;
   grid-template-columns: var(--letter) minmax(0, 1fr);
   align-items: start;
@@ -2359,25 +2359,25 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid.is-lettered > .book-leaf > .book-sort-run > .book-run-books {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid.is-lettered > .book-leaf > .book-sort-run > .book-run-books {
   display: grid;
   grid-template-columns: repeat(3, var(--tile)) calc(var(--tile) + var(--turn)) repeat(2, var(--tile));
   gap: 24px 14px;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid.is-lettered > .book-leaf > .book-sort-run > .book-run-books > .book-row {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid.is-lettered > .book-leaf > .book-sort-run > .book-run-books > .book-row {
   justify-self: start;
   width: var(--tile);
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid.is-lettered > .book-leaf > .book-sort-run > .book-run-books > .book-row:nth-child(6n + 4) {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid.is-lettered > .book-leaf > .book-sort-run > .book-run-books > .book-row:nth-child(6n + 4) {
   justify-self: end;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid.is-lettered .book-letter {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid.is-lettered .book-letter {
   position: sticky;
   top: 0;
   display: flex;
@@ -2389,20 +2389,20 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid.is-lettered .book-letter > strong {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid.is-lettered .book-letter > strong {
   color: var(--on-spine);
   font: 2.1rem/0.9 "Instrument Serif", serif;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid.is-lettered .book-letter > em {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid.is-lettered .book-letter > em {
   color: rgba(var(--on-spine-rgb), 0.62);
   font: 0.55rem "JetBrains Mono", monospace;
   font-style: normal;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid.is-lettered > .book-letter-index {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid.is-lettered > .book-letter-index {
   grid-column: 2;
   grid-row: 1;
   position: sticky;
@@ -2417,7 +2417,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid.is-lettered > .book-letter-index > button {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid.is-lettered > .book-letter-index > button {
   display: grid;
   place-items: center;
   color: rgba(var(--on-spine-rgb), 0.7);
@@ -2425,20 +2425,20 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid.is-lettered > .book-letter-index > button:disabled {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid.is-lettered > .book-letter-index > button:disabled {
   color: rgba(var(--on-spine-rgb), 0.18);
   /* A press on an empty letter still starts a drag along the strip. */
   pointer-events: none;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid.is-lettered > .book-letter-index > button[aria-current] {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid.is-lettered > .book-letter-index > button[aria-current] {
   color: var(--spine-gold);
   font-weight: 700;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid.is-lettered > .book-letter-index > button:focus-visible {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid.is-lettered > .book-letter-index > button:focus-visible {
   outline: 2px solid var(--gold-soft);
   border-radius: 4px;
 }
@@ -2473,7 +2473,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 
 /* Give title-sorted covers two readable columns per leaf on the inner Duo. */
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf .book-list.is-grid.is-lettered:not(:has(.book-sort-group)) > .book-leaf {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .book-list.is-grid.is-lettered:not(:has(.book-sort-group)) > .book-leaf {
   --tile: calc((min(var(--leaf-left) - var(--letter), 100cqw - var(--leaf-left) - var(--leaf-gap) - 36px) - 14px) / 2);
   --turn: calc(var(--leaf-left) + var(--leaf-gap) - var(--letter) - 2 * var(--tile) - 28px);
 
@@ -2759,7 +2759,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"]) .us
    times a page away from their lines, so it keeps to the leaf the bell is on.
    Elsewhere the pane is already one leaf wide. */
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf > .library-pane .finish-feed-panel {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane .finish-feed-panel {
   right: var(--verso-sheet-right);
 }
 

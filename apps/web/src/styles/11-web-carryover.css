@@ -803,11 +803,12 @@ html.native-app[data-fold-transition="view"]::view-transition-new(duo-games-stag
 }
 
 /* A book page opening beside the open Duo's Shelf, or the Shelf coming back
-   (see revealDuoBookPage). Held flat, the Shelf keeps its two-leaf layout
-   under an open book (below), so only the right leaf changes: the book page
-   arrives over it, or the Shelf's own right-leaf parts come back, in the
-   change's first frame, dimmed and a few points short of their place, and
-   ease in. Upright, the Shelf takes its new layout in a single frame and its
+   (see revealDuoBookPage). Held flat, the left leaf takes the Listening tab's
+   layout under an open book in a single frame, with its header where it was
+   and the tapped row kept in place, so only the right leaf eases: the book
+   page arrives over it, or the Shelf's own right-leaf parts come back, in the
+   change's first frame, dimmed and a few points short of their place. Upright,
+   the Shelf takes its new layout in a single frame and its
    contents ease in beside the book page with the same offset and curve. The
    Shelf's contents move rather than the Shelf, whose shaded ground would
    leave a band of another tone at its edge. Its cards' border and background
@@ -823,35 +824,6 @@ html.native-app:is([data-book-reveal], [data-duo-sheet]) .native-shell.tab-shelf
    there instead of an empty slot held back for the placeholder's wait. */
 html.native-app[data-book-reveal="open"] .native-shell.tab-shelf > .player-pane .large-cover {
   animation: none;
-}
-
-/* Under an open book the flat Duo's Shelf stays as it was on the left leaf.
-   What it had on the right leaf gives way to the book page, and the right
-   leaf's rows follow the left's, so every row can still be scrolled to. */
-html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf.library-book-open > .library-pane:not(.purchase-browsing) {
-  & :is(.library-toolbar > :is(.shelf-navigation, .library-controls, .library-results-summary), .continue-reading-up-next) {
-    visibility: hidden;
-  }
-
-  /* Hidden, the empty queue's hint still set the height of the Now
-     listening heading's row. */
-  & .queue-hint { display: none; }
-
-  & .book-list.is-list > .book-leaf + .book-leaf {
-    grid-column: 1;
-  }
-}
-
-/* The book page has no ground of its own: on every device it stands on the
-   body's. Here the Shelf still runs under it, so the Shelf is cut off at the
-   hinge and nothing left on its right leaf, drawn or tappable, can show
-   through the page. Covers read across both leaves in one flow and have no
-   second leaf to move, so the ones on the right wait there until the page
-   closes. */
-html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf.library-book-open > .library-pane:not(.purchase-browsing) {
-  clip-path: inset(0 calc(100% - var(--fold-x)) 0 0);
 }
 
 @media (prefers-reduced-motion: no-preference) {

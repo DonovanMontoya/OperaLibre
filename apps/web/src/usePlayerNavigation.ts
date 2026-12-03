@@ -67,6 +67,7 @@ export function usePlayerNavigation({
 }) {
   const shelfScrollBeforeDetails = useRef<number | null>(null);
   const restoreShelfScroll = useRef(false);
+  const openedShelfRow = useRef<{ element: Element; top: number } | null>(null);
 
   // The remembered place belongs to one trip into details. Leaving it any
   // other way (playing the book, another tab) forgets it, so a later details
@@ -80,9 +81,28 @@ export function usePlayerNavigation({
     shelfScrollBeforeDetails.current = null;
   }, [nativePlayerView, libraryPaneRef]);
 
-  function rememberShelfScroll() {
+  // The open Duo's Shelf takes the Listening tab's narrower layout beside a
+  // book page, so the rows reflow. A tapped row the reflow would carry out of
+  // sight is put back where it was; one still in sight leaves the header be.
+  useLayoutEffect(() => {
+    const row = openedShelfRow.current;
+    openedShelfRow.current = null;
+    const pane = libraryPaneRef.current;
+    if (nativePlayerView !== "details" || !row?.element.isConnected || !pane) return;
+    const box = row.element.getBoundingClientRect();
+    const view = pane.getBoundingClientRect();
+    if (box.top < view.top || box.bottom > view.bottom) pane.scrollTop += box.top - row.top;
+  }, [nativePlayerView, libraryPaneRef]);
+
+  function rememberShelfScroll(bookId: string) {
     if (native && nativeTab === "shelf" && nativePlayerView !== "details") {
-      shelfScrollBeforeDetails.current = libraryPaneRef.current?.scrollTop ?? null;
+      const pane = libraryPaneRef.current;
+      shelfScrollBeforeDetails.current = pane?.scrollTop ?? null;
+      const fold = pane?.ownerDocument?.documentElement.dataset;
+      const element = fold?.foldAxis === "vertical" && fold.foldPosture !== "closed"
+        ? pane?.querySelector(`[data-book-id="${CSS.escape(bookId)}"]`)
+        : null;
+      openedShelfRow.current = element ? { element, top: element.getBoundingClientRect().top } : null;
     }
   }
   // On the web, changing books or returning to Now Playing reshapes the page
@@ -168,7 +188,7 @@ export function usePlayerNavigation({
   }
 
   function selectBook(book: Book) {
-    rememberShelfScroll();
+    rememberShelfScroll(book.id);
     openFromShelf(() => selectBookOnPage(book));
   }
 
@@ -200,7 +220,7 @@ export function usePlayerNavigation({
   }
 
   function openBookDetails(bookId: string) {
-    rememberShelfScroll();
+    rememberShelfScroll(bookId);
     openFromShelf(() => openBookDetailsOnPage(bookId));
   }
 

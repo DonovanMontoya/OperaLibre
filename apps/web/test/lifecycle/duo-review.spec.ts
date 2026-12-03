@@ -1393,3 +1393,33 @@ test('on the open Duo Listening tab, Get books keeps the header and shelf tabs w
   await expect(pane).toHaveClass(/purchase-browsing/);
   await expect.poll(places).toEqual(onLibrary);
 });
+
+test('on the open Duo, a book opened from the Shelf leaves the left leaf as Listening has it and its row in place', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 951, height: 669 });
+  const books = library(30);
+  await openShell(page, true, false, false, books);
+  await page.evaluate(async () => {
+    const path = '/src/deviceFold.ts';
+    const { applyDeviceFold } = await import(path);
+    applyDeviceFold(document.documentElement, { posture: 'half-open', angle: 110,
+      fold: { x: 460, y: 0, width: 31, height: 669, axis: 'vertical', active: true } });
+  });
+  const pane = page.locator('.library-pane');
+  const row = pane.locator(`[data-book-id="${books[20].id}"]`);
+  await row.scrollIntoViewIfNeeded();
+  const before = (await row.boundingBox())!;
+  await row.click();
+  await expect(page.locator('.native-shell')).toHaveClass(/library-book-open/);
+  await expect.poll(async () => Math.round((await row.boundingBox())!.y)).toBe(Math.round(before.y));
+
+  const leaf = async () => {
+    const boxes = await Promise.all([pane, pane.locator('.pane-title h1'), pane.locator('.shelf-navigation button').first()]
+      .map(async locator => (await locator.boundingBox())!));
+    return boxes.flatMap(box => [box.x, box.y, box.width]).map(Math.round);
+  };
+  const onShelf = await leaf();
+  await page.getByRole('button', { name: 'Listening', exact: true }).dispatchEvent('click');
+  await expect(page.locator('.native-shell')).toHaveClass(/tab-reading/);
+  await expect.poll(leaf).toEqual(onShelf);
+});
