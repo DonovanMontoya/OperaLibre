@@ -1,15 +1,8 @@
 import { test, expect, type Page } from '@playwright/test';
-import { createServer, type ViteDevServer } from 'vite';
+import { useViteServer } from './viteServer';
 import { library } from '../performance/fixtures';
 
-let server: ViteDevServer;
-let url: string;
-test.beforeAll(async () => {
-  server = await createServer({ server: { host: '127.0.0.1', port: 0 } });
-  await server.listen();
-  url = server.resolvedUrls!.local[0];
-});
-test.afterAll(async () => { await server?.close(); });
+const site = useViteServer();
 
 async function coverLibrary(page: Page) {
   const books = library(1);
@@ -51,7 +44,7 @@ async function openCoverGrid(page: Page) {
 for (const change of ['another reader', 'another server', 'a removed book'] as const) {
   test(`Cover Grid isolates saved artwork after ${change}`, async ({ page }) => {
     const state = await coverLibrary(page);
-    await page.goto(`${url}test/duo-shell.html`);
+    await page.goto(`${site.url}test/duo-shell.html`);
     let game = await openCoverGrid(page);
     await game.getByRole('button', { name: 'Peek at the cover', exact: true }).click();
     const originalPicture = await game.locator('.slide-peek img').getAttribute('src');
@@ -69,7 +62,7 @@ for (const change of ['another reader', 'another server', 'a removed book'] as c
       const modulePath = '/src/api.ts';
       const { setServerConnection } = await import(modulePath);
       setServerConnection(serverUrl, 'second-server');
-    }, new URL('second-server', url).href);
+    }, new URL('second-server', site.url).href);
     state.color = '#228';
     await page.reload();
     game = await openCoverGrid(page);
@@ -90,7 +83,7 @@ test('Cover Grid discards unscoped legacy artwork', async ({ page }) => {
       size: 3, tiles: [0, 1, 2, 3, 4, 5, 6, 8, 7], moves: 12, numbers: false, solved: 0, recent: []
     }));
   });
-  await page.goto(`${url}test/duo-shell.html`);
+  await page.goto(`${site.url}test/duo-shell.html`);
   const game = await openCoverGrid(page);
   await expect(game.locator('.game-stat')).toHaveText('0 moves');
   expect(await page.evaluate(() => localStorage.getItem('operalibre.games.cover-grid'))).toBeNull();
@@ -98,7 +91,7 @@ test('Cover Grid discards unscoped legacy artwork', async ({ page }) => {
 
 test('Cover Grid reuses the only readable cover for a new puzzle', async ({ page }) => {
   await coverLibrary(page);
-  await page.goto(`${url}test/duo-shell.html`);
+  await page.goto(`${site.url}test/duo-shell.html`);
   const game = await openCoverGrid(page);
   await game.getByRole('button', { name: 'Peek at the cover', exact: true }).click();
   const picture = await game.locator('.slide-peek img').getAttribute('src');
@@ -113,7 +106,7 @@ test('Cover Grid recovers from a stalled cover request', async ({ page }) => {
   const state = await coverLibrary(page);
   state.stallCover = true;
   await page.clock.install();
-  await page.goto(`${url}test/duo-shell.html`);
+  await page.goto(`${site.url}test/duo-shell.html`);
   await page.waitForFunction(() => !document.querySelector('.native-launch-cover'));
   await page.getByRole('button', { name: 'Games', exact: true }).click();
   const request = page.waitForRequest(request => request.url().includes('/cover.svg') && request.resourceType() === 'fetch');
@@ -129,7 +122,7 @@ test('Cover Grid recovers from a stalled cover request', async ({ page }) => {
 test('Cover Grid drops an in-flight cover when the account changes', async ({ page }) => {
   const state = await coverLibrary(page);
   state.stallCover = true;
-  await page.goto(`${url}test/duo-shell.html`);
+  await page.goto(`${site.url}test/duo-shell.html`);
   await page.waitForFunction(() => !document.querySelector('.native-launch-cover'));
   await page.getByRole('button', { name: 'Games', exact: true }).click();
   const request = page.waitForRequest(request => request.url().includes('/cover.svg') && request.resourceType() === 'fetch');
@@ -146,7 +139,7 @@ test('Cover Grid drops an in-flight cover when the account changes', async ({ pa
 
 test('Cover Grid hides a displayed cover when its book leaves the permitted library', async ({ page }) => {
   const state = await coverLibrary(page);
-  await page.goto(`${url}test/duo-shell.html`);
+  await page.goto(`${site.url}test/duo-shell.html`);
   await page.waitForFunction(() => !document.querySelector('.native-launch-cover'));
   const fixture = await page.evaluateHandle(async books => {
     const reactPath = '/node_modules/.vite/deps/react.js';
@@ -180,7 +173,7 @@ test('Cover Grid hides a displayed cover when its book leaves the permitted libr
 test('Cover Grid removes revoked artwork after refreshing reader permissions', async ({ page }) => {
   const state = await coverLibrary(page);
   state.isAdmin = false;
-  await page.goto(`${url}test/duo-shell.html`);
+  await page.goto(`${site.url}test/duo-shell.html`);
   const game = await openCoverGrid(page);
   await game.getByRole('button', { name: 'Peek at the cover', exact: true }).click();
   const picture = await game.locator('.slide-peek img').getAttribute('src');
@@ -209,7 +202,7 @@ for (const mode of ['administrator', 'device book'] as const) {
       }, deviceBook);
       state.books = [];
     }
-    await page.goto(`${url}test/duo-shell.html`);
+    await page.goto(`${site.url}test/duo-shell.html`);
     const game = await openCoverGrid(page);
     await game.getByRole('button', { name: 'Peek at the cover', exact: true }).click();
     const picture = await game.locator('.slide-peek img').getAttribute('src');

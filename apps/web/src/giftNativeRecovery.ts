@@ -104,6 +104,5 @@ export function createNativeGiftRecoveryStorage(backend: NativeGiftRecoveryBacke
 }
 
 const storage = createNativeGiftRecoveryStorage(native);
-export const loadNativeGiftRecoveryState = storage.load;
 export const loadOptionalNativeGiftRecoveryState = storage.loadOptional;
 export const compareAndSwapNativeGiftRecoveryState = storage.compareAndSwap;

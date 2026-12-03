@@ -1,15 +1,8 @@
 import { expect, test } from "@playwright/test";
-import { createServer, type ViteDevServer } from "vite";
+import { useViteServer } from "./viteServer";
 import type { SyncAddonStatus } from "../../src/types";
 
-let server: ViteDevServer;
-let url: string;
-test.beforeAll(async () => {
-  server = await createServer({ server: { host: "127.0.0.1", port: 0 } });
-  await server.listen();
-  url = server.resolvedUrls!.local[0];
-});
-test.afterAll(async () => { await server?.close(); });
+const site = useViteServer();
 
 for (const source of ["path", "manual", "managed", "older-server"] as const) {
   for (const role of ["owner", "admin", "reader"]) {
@@ -40,7 +33,7 @@ for (const source of ["path", "manual", "managed", "older-server"] as const) {
           await route.fulfill({ status: 503, json: { error: "Unavailable in this fixture" } });
         }
       });
-      await page.goto(`${url}test/readalong-runtime.html?role=${role}`);
+      await page.goto(`${site.url}test/readalong-runtime.html?role=${role}`);
       await page.getByRole("button", { name: "Experiments", exact: true }).click();
       // The list is the page on a narrow window and sits beside the open experiment on a wide one.
       await page.getByRole("button", { name: /^Follow along/ }).filter({ visible: true }).click();

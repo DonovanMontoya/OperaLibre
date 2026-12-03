@@ -140,7 +140,6 @@ impl Fixture {
         metadata_change(&mut metadata);
         let mut files = vec![
             PlannedShareFile {
-                id: "primary-epub".into(),
                 kind: ShareAssetKind::Ebook,
                 archive_name: "book.epub".into(),
                 path: self.library.reading_paths["primary-epub"].clone(),
@@ -149,7 +148,6 @@ impl Fixture {
                     .len(),
             },
             PlannedShareFile {
-                id: "sync:trusted-book".into(),
                 kind: ShareAssetKind::Alignment,
                 archive_name: ALIGNMENT_ARCHIVE_NAME.into(),
                 path: self.library.sync_paths["trusted-book"].clone(),
@@ -160,7 +158,6 @@ impl Fixture {
         ];
         for track in &book.tracks {
             files.push(PlannedShareFile {
-                id: track.id.clone(),
                 kind: ShareAssetKind::Audio,
                 archive_name: track.file_name.clone(),
                 path: self.library.track_paths[&track.id].clone(),
@@ -210,9 +207,9 @@ fn trusted_plan_preserves_nonlexical_audio_order_and_compact_metadata() {
     );
     let (path, receipt) = fixture.archive(|_| {}, None);
     let mut archive = std::fs::File::open(path).unwrap();
-    let validated = plan.validate_archive(&mut archive, &receipt).unwrap();
-    assert_eq!(validated.fragment_count, 2);
-    assert_eq!(validated.bindings.len(), 5);
+    let fragments = plan.validate_archive(&mut archive, &receipt).unwrap();
+    assert_eq!(fragments, 2);
+    assert_eq!(receipt.assets.len(), 5);
     assert_eq!(archive.stream_position().unwrap(), 0);
 }
 

@@ -1,16 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
-import { createServer, type ViteDevServer } from 'vite';
+import { useViteServer } from './viteServer';
 import { library, wav } from '../performance/fixtures';
 import { auditContrast, type ContrastIssue } from './contrastAudit';
 
-let server: ViteDevServer;
-let url: string;
-test.beforeAll(async () => {
-  server = await createServer({ server: { host: '127.0.0.1', port: 0 } });
-  await server.listen();
-  url = server.resolvedUrls!.local[0];
-});
-test.afterAll(async () => { await server?.close(); });
+const site = useViteServer();
 
 async function setup(page: Page, shell: 'ios' | 'android' | 'web') {
   const books = library(3);
@@ -60,7 +53,7 @@ async function setup(page: Page, shell: 'ios' | 'android' | 'web') {
   });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize(shell === 'web' ? { width: 1280, height: 800 } : { width: 390, height: 844 });
-  await page.goto(shell === 'web' ? url : `${url}test/duo-shell.html?platform=${shell}`);
+  await page.goto(shell === 'web' ? site.url : `${site.url}test/duo-shell.html?platform=${shell}`);
   await expect(page.locator('.book-row').first()).toBeAttached();
   await page.waitForFunction(() => !document.querySelector('.native-launch-cover'));
   // A colour caught halfway through a transition is not the colour on screen.

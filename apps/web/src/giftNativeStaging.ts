@@ -134,7 +134,6 @@ export function createNativeGiftStagingManager(backend: NativeGiftStagingBackend
 
 const native = createNativeGiftStagingManager(verifier);
 
-export const inspectNativeGiftStaging = native.inspect;
 export const createNativeGiftStaging = native.create;
 export const recoverNativeGiftStaging = native.recover;
 export const cleanupNativeGiftStaging = native.cleanup;

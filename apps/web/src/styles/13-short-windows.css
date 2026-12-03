@@ -299,7 +299,6 @@ html.native-app .empty-player-browse {
 
   html:not(.native-app) .empty-player h2 {
     margin-top: 0;
-    font-size: 1.9rem;
   }
 }
 
@@ -628,9 +627,7 @@ html:not(.native-app) .audible-management .audible-primary-action:disabled {
   html:not(.native-app) .admin-overlay .libro-connection-row small {
     display: none;
   }
-}
 
-@media (max-height: 520px) {
   html:not(.native-app) .admin-overlay .admin-head .eyebrow {
     display: none;
   }
@@ -713,9 +710,7 @@ html:not(.native-app) .modal-card > .metadata-edit-actions {
   html:not(.native-app) .metadata-cover-field small:not(:first-of-type) {
     display: none;
   }
-}
 
-@media (max-height: 520px) {
   /* All stores in a short window shows purchases first. Each store's own tab
      still carries its connection row with Manage and refresh. */
   html:not(.native-app) .library-pane .purchase-results:has(.audible-sidebar):has(.libro-catalog) :is(.audible-connection-row, .libro-connection-row) {
@@ -725,9 +720,7 @@ html:not(.native-app) .modal-card > .metadata-edit-actions {
   html:not(.native-app) .library-pane .purchase-account-filter .purchase-control-label {
     font-size: 0.6rem;
   }
-}
 
-@media (max-height: 520px) {
   html:not(.native-app) .library-pane .purchase-results:has(.audible-sidebar):has(.libro-catalog) .audible-sidebar:not(:has(.audible-error, [role="status"], [role="alert"])) {
     display: none;
   }

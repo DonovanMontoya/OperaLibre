@@ -1,62 +1,9 @@
 import assert from "node:assert/strict";
-import { register } from "node:module";
 import { test } from "node:test";
+import { bridge, ControlElement, emit } from "./nativeAudioHarness.ts";
 
-// Stands in for the Capacitor bridge: every NativeAudio.load is recorded and
-// listeners are kept so the test can emit AVPlayer state like the plugin does.
-type Listener = (event: Record<string, unknown>) => void;
-const bridge = {
-  loads: [] as Array<{ positionSeconds: number; recoveryTrackId: string }>,
-  listeners: new Map<string, Listener[]>()
-};
-Reflect.set(globalThis, "__nativeAudioBridge", bridge);
-
-const mocks: Record<string, string> = {
-  "@capacitor/core": `
-    const bridge = globalThis.__nativeAudioBridge;
-    export const Capacitor = { isNativePlatform: () => true, getPlatform: () => "ios" };
-    export function registerPlugin() {
-      return new Proxy({}, {
-        get: (_target, method) => {
-          if (method === "then") return undefined;
-          if (method === "addListener") return async (name, listener) => {
-            const list = bridge.listeners.get(name) ?? [];
-            list.push(listener);
-            bridge.listeners.set(name, list);
-            return { remove: async () => bridge.listeners.set(name, (bridge.listeners.get(name) ?? []).filter((l) => l !== listener)) };
-          };
-          if (method === "load") return async (options) => { bridge.loads.push(options); };
-          if (method === "getSleepTimer") return async () => ({ remainingSeconds: 0 });
-          return async () => undefined;
-        }
-      });
-    }`,
-  "./carPlay": "export const carPlaybackOwnsEngine = () => false;"
-};
-register(`data:text/javascript,${encodeURIComponent(`
-  const mocks = ${JSON.stringify(mocks)};
-  export function resolve(specifier, context, nextResolve) {
-    if (context.parentURL?.endsWith("/src/nativeAudio.ts") && specifier in mocks) {
-      return { url: "data:text/javascript," + encodeURIComponent(mocks[specifier]), shortCircuit: true };
-    }
-    // The real clock and startup helpers load too; source imports omit ".ts".
-    if (context.parentURL?.includes("/src/") && specifier.startsWith("./") && !specifier.slice(2).includes(".")) {
-      return nextResolve(specifier + ".ts", context);
-    }
-    return nextResolve(specifier, context);
-  }
-`)}`, import.meta.url);
 const { attachNativeAudioPlayer, forgetDetachedNativeClock } = await import("../src/nativeAudio.ts");
-
-/** The iOS control element: it never gets a source, so on its own it reads 0:00. */
-class ControlElement extends EventTarget {
-  currentTime = 0;
-  muted = false;
-  volume = 1;
-  playbackRate = 1;
-  defaultPlaybackRate = 1;
-  pause() {}
-}
+bridge.adoptable = undefined;
 
 function attach(audio: ControlElement, trackId: string, pending?: number) {
   return attachNativeAudioPlayer(
@@ -83,10 +30,6 @@ function attach(audio: ControlElement, trackId: string, pending?: number) {
     () => undefined
   );
 }
-
-const emit = (name: string, event: Record<string, unknown>) => {
-  for (const listener of bridge.listeners.get(name) ?? []) listener(event);
-};
 
 async function loaded() {
   const count = bridge.loads.length;

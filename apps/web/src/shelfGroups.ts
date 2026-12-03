@@ -1,4 +1,4 @@
-import { compareShelfLabels } from "./shelfLabels";
+import { compareShelfLabels } from "./shelfLabels.ts";
 
 // Group headings the reader has folded away, per grouping sort, so collapsing a
 // series under Series leaves the same name alone under Tag. Kept on the device:

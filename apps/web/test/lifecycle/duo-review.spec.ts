@@ -1,16 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
-import { createServer, type ViteDevServer } from 'vite';
+import { useViteServer } from './viteServer';
 import { library, wav } from '../performance/fixtures';
 import type { DeviceFoldState } from '../../src/deviceFold';
 
-let server: ViteDevServer;
-let url: string;
-test.beforeAll(async () => {
-  server = await createServer({ server: { host: '127.0.0.1', port: 0 } });
-  await server.listen();
-  url = server.resolvedUrls!.local[0];
-});
-test.afterAll(async () => { await server?.close(); });
+const site = useViteServer();
 
 async function openShell(page: Page, native: boolean, admin = false, inProgress = false, books = library(6), extraDeviceRows = 0) {
   const user = { id: 'review-reader', username: 'Reader', isAdmin: admin, isOwner: admin,
@@ -46,7 +39,7 @@ async function openShell(page: Page, native: boolean, admin = false, inProgress 
     else if (path === '/api/libation/sync') body = { jobId: 'refresh-fixture' };
     await route.fulfill({ json: body });
   });
-  await page.goto(native ? `${url}test/duo-shell.html` : url);
+  await page.goto(native ? `${site.url}test/duo-shell.html` : site.url);
   await expect(page.locator('.book-row')).toHaveCount(books.length + extraDeviceRows);
   return { books, writes };
 }
@@ -1079,7 +1072,6 @@ test('at large system text sizes the Add button drops its word but keeps its nam
   await action.click();
   await expect(page.getByRole('menuitem', { name: 'Add files to this device', exact: true })).toBeVisible();
 });
-
 
 test('a shelf warning opens book details and clears after retrying only missing files', async ({ page, context }) => {
   const books = library(2);

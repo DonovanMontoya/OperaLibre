@@ -1,3 +1,4 @@
+import { SettingsToggle } from "./SettingsToggle";
 import { Bot, Check, Copy, Plus, Trash2, X } from "lucide-react";
 import { type FormEvent, useEffect, useId, useState } from "react";
 import { createPortal } from "react-dom";
@@ -218,22 +219,14 @@ export function AgentAccessCard({ labelId }: { labelId?: string }) {
       {adding ? (
         <form className="agent-connect" onSubmit={(event) => void connect(event)}>
           {SCOPES.map((entry) => (
-            <div className="settings-toggle-row" key={entry.scope}>
-              <span>
-                <strong>{entry.title}</strong>
-                <small>{entry.detail}</small>
-              </span>
-              <button
-                type="button"
-                className="settings-switch"
-                role="switch"
-                aria-checked={scopes.includes(entry.scope)}
-                aria-label={entry.title}
-                onClick={() => toggleScope(entry.scope)}
-              >
-                <span aria-hidden="true" />
-              </button>
-            </div>
+            <SettingsToggle
+              key={entry.scope}
+              label={entry.title}
+              enabled={scopes.includes(entry.scope)}
+              onToggle={() => toggleScope(entry.scope)}
+            >
+              {entry.detail}
+            </SettingsToggle>
           ))}
           <div className="server-alias-form agent-secret-row">
             <input

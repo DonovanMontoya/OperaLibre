@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { createServer as createHttpServer } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
-import { createServer, type ViteDevServer } from 'vite';
+import { useViteServer } from './viteServer';
 
 type ReaderWindow = Window & {
   __operalibreReader: {
@@ -16,24 +16,13 @@ type ReaderWindow = Window & {
   };
 };
 
-let server: ViteDevServer;
-let url: string;
-
-test.beforeAll(async () => {
-  server = await createServer({ server: { host: '127.0.0.1', port: 0 } });
-  await server.listen();
-  url = server.resolvedUrls!.local[0];
-});
-
-test.afterAll(async () => {
-  await server?.close();
-});
+const site = useViteServer();
 
 async function openReader(page: Page, narration = false) {
   if (narration) {
     await page.addInitScript(() => localStorage.setItem('operalibre.readerFollow', '1'));
   }
-  await page.goto(`${url}test/reader-catch-up.html${narration ? '?narration' : ''}`);
+  await page.goto(`${site.url}test/reader-catch-up.html${narration ? '?narration' : ''}`);
   await expect(page.locator('.epub-loading')).toHaveCount(0);
   await expect(page.locator('.epub-stage iframe')).toHaveCount(1);
   await expect(page.locator('.epub-error')).toHaveCount(0);
@@ -51,7 +40,7 @@ for (const nestedToc of [false, true]) {
     await page.addInitScript(() => {
       if (window === window.top) localStorage.setItem('operalibre.readerFollow', '1');
     });
-    await page.goto(`${url}test/reader-catch-up.html?immersive&narration${nestedToc ? "&nested-toc" : ""}`);
+    await page.goto(`${site.url}test/reader-catch-up.html?immersive&narration${nestedToc ? "&nested-toc" : ""}`);
     await expect(page.frameLocator('.epub-stage iframe').locator('h1')).toHaveText('Chapter 1');
     await expect.poll(() => annotations(page)).toHaveLength(1);
     // A toolbar or viewport change can resize the page while the chapter
@@ -114,7 +103,7 @@ test('a resize before the first page reports its location lays the page out agai
       }
     });
   });
-  await page.goto(`${url}test/reader-catch-up.html`);
+  await page.goto(`${site.url}test/reader-catch-up.html`);
   await expect(page.locator('.epub-loading')).toHaveCount(0);
   await expect.poll(() => page.evaluate(() =>
     (window as unknown as ReaderWindow).__operalibreReader.rendition.currentLocation()?.start?.href)).toContain('c1.xhtml');
@@ -147,13 +136,13 @@ test('Focus preserves the EPUB host and rendition through resizing and returning
 
 test('a book without a sentence map offers no Follow control', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('operalibre.readerFollow', '1'));
-  await page.goto(`${url}test/reader-catch-up.html`);
+  await page.goto(`${site.url}test/reader-catch-up.html`);
   await expect(page.locator('.epub-loading')).toHaveCount(0);
   await expect(page.getByRole('button', { name: /follow/i })).toHaveCount(0);
 });
 
 test('Follow starts off and keeps the reader choice on reopening', async ({ page }) => {
-  await page.goto(`${url}test/reader-catch-up.html?narration`);
+  await page.goto(`${site.url}test/reader-catch-up.html?narration`);
   await expect(page.locator('.epub-loading')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Follow narration', exact: true })).toHaveAttribute('aria-pressed', 'false');
   await expect.poll(() => annotations(page)).toHaveLength(0);
@@ -282,10 +271,9 @@ for (const failure of ['missing sentence', 'CFI conversion'] as const) {
   });
 }
 
-
 test('immersive reading keeps place controls in the sheet and returns to the saved page quietly', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(`${url}test/reader-catch-up.html?immersive`);
+  await page.goto(`${site.url}test/reader-catch-up.html?immersive`);
   await expect(page.locator('.epub-loading')).toHaveCount(0);
   await expect.poll(() => place(page)).toBeTruthy();
   const saved = await place(page);
@@ -325,7 +313,7 @@ for (const markup of ['standard', 'mixed-case', 'cdata', 'comment', 'processing-
     await new Promise<void>(resolve => tracker.listen(0, '127.0.0.1', resolve));
     try {
       const origin = `http://127.0.0.1:${(tracker.address() as AddressInfo).port}`;
-      await page.goto(`${url}test/reader-catch-up.html?tracker=${encodeURIComponent(origin)}&trackerMarkup=${markup}`);
+      await page.goto(`${site.url}test/reader-catch-up.html?tracker=${encodeURIComponent(origin)}&trackerMarkup=${markup}`);
       await expect(page.locator('.epub-loading')).toHaveCount(0);
       await expect(page.locator('.epub-error')).toHaveCount(0);
       const chapter = page.frameLocator('.epub-stage iframe');

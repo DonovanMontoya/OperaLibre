@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { register } from "node:module";
+import { mockSourceImports } from "./sourceMocks.mjs";
 import { test } from "node:test";
 import { getDemoBooks } from "../src/demo.ts";
 import { canPublishNativeQueue, nativeQueueIdentityAfterRestore, nativeQueueIsReady, resolveLocalFirstSources } from "../src/offlinePlayback.ts";
@@ -42,15 +42,7 @@ const mocks: Record<string, string> = {
   "./companionCache": "export const revalidatedCompanion = null;",
   "./offlineDownload": "export const downloadWebBook = null;"
 };
-register(`data:text/javascript,${encodeURIComponent(`
-  const mocks = ${JSON.stringify(mocks)};
-  export function resolve(specifier, context, nextResolve) {
-    if (context.parentURL?.endsWith("/src/offline.ts") && specifier in mocks) {
-      return { url: "data:text/javascript," + encodeURIComponent(mocks[specifier]), shortCircuit: true };
-    }
-    return nextResolve(specifier, context);
-  }
-`)}`, import.meta.url);
+mockSourceImports("offline.ts", mocks);
 const {
   cacheLibrary,
   getCachedLibrary,

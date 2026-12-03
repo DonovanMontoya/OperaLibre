@@ -1047,6 +1047,7 @@ pub(crate) fn read_activity_rows(
     Ok(store)
 }
 
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct CachedSnapshot {
     pub(crate) users: UsersStore,
     pub(crate) sessions: HashMap<String, Session>,

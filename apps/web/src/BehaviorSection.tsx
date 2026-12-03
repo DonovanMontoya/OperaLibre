@@ -1,5 +1,6 @@
 import { ChevronDown } from "lucide-react";
 import type { ReactNode } from "react";
+import { SettingsToggle, type ToggleControl } from "./SettingsToggle";
 
 export function BehaviorSection({ children }: { children: ReactNode }) {
   return (
@@ -13,5 +14,21 @@ export function BehaviorSection({ children }: { children: ReactNode }) {
       </summary>
       <div className="behavior-settings-body">{children}</div>
     </details>
+  );
+}
+
+export function ContinueReadingSetting(props: ToggleControl) {
+  return (
+    <SettingsToggle label="Play when opening a book in progress" {...props}>
+      Start playback when you tap a book you are partway through in Up Next. The play button always starts playback. Remembered on this device.
+    </SettingsToggle>
+  );
+}
+
+export function BookPreviewSetting(props: ToggleControl) {
+  return (
+    <SettingsToggle label="Audio previews" {...props}>
+      Show a Preview bar beneath a book’s cover that plays its opening minutes. Remembered on this device.
+    </SettingsToggle>
   );
 }

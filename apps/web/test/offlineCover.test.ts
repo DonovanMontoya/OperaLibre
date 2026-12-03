@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { register } from "node:module";
+import { mockSourceImports } from "./sourceMocks.mjs";
 import { test } from "node:test";
 import { library } from "./performance/fixtures.ts";
 
@@ -20,15 +20,7 @@ const mocks: Record<string, string> = {
   "./companionCache": "export const revalidatedCompanion = null;",
   "./offlineDownload": "export const downloadWebBook = null;"
 };
-register(`data:text/javascript,${encodeURIComponent(`
-  const mocks = ${JSON.stringify(mocks)};
-  export function resolve(specifier, context, nextResolve) {
-    if (context.parentURL?.endsWith('/src/offline.ts') && specifier in mocks) {
-      return { url: 'data:text/javascript,' + encodeURIComponent(mocks[specifier]), shortCircuit: true };
-    }
-    return nextResolve(specifier, context);
-  }
-`)}`, import.meta.url);
+mockSourceImports("offline.ts", mocks);
 const { getOfflineCoverUrl } = await import("../src/offline.ts");
 const directory = "offline-media/server-a/book-0";
 const book = { ...library(1)[0], coverArtUrl: "/api/books/book-0/cover?v=new", coverArtContentType: "image/png" };
