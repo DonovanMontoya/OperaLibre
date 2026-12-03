@@ -200,7 +200,7 @@ async fn main() -> anyhow::Result<()> {
     let destination = library_migration::destination_arg()?;
     let (_library_lock, config) = library_migration::locked_config(destination.is_some())?;
     if let Some(path) = destination {
-        return library_migration::migrate(&config, &path, |_, _| {});
+        return library_migration::migrate(&config, &path, |_, _| {}).map(|_| ());
     }
     log_startup_configuration(&config);
 
@@ -322,7 +322,9 @@ async fn main() -> anyhow::Result<()> {
         shutdown_sender.send_replace(true);
         let _ = shutdown_reason_sender.send(reason);
     });
+    let server = library_migration::LiveServer::new(state);
     serve_until_shutdown(serve, shutdown_reason).await?;
+    let state = server.snapshot();
     // Signal shutdown waits for detached restores. Update initiation excludes
     // them before launching the updater, so its exit deadline is not extended.
     let _backup_guard = state.backup_lock.lock().await;

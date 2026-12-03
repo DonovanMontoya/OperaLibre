@@ -115,6 +115,8 @@ pub(crate) fn build_router(
     web_dist_dir: Option<&FsPath>,
     allowed_origins: &[String],
 ) -> anyhow::Result<Router> {
+    let deployment_mode = state.deployment_mode;
+    let state = library_migration::LiveServer::new(state);
     let public_routes = Router::new()
         .route("/api/health", get(health))
         .route("/api/auth/status", get(auth_status))
@@ -685,10 +687,10 @@ pub(crate) fn build_router(
             }),
         )
         .layer(middleware::from_fn_with_state(
-            state.deployment_mode,
+            deployment_mode,
             security_headers,
         ))
-        .with_state(library_migration::LiveServer(state)))
+        .with_state(state))
 }
 
 pub(crate) async fn api_not_found() -> ApiError {

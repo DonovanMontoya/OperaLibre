@@ -88,6 +88,58 @@ fn conflicts_and_overlapping_paths_leave_the_original_configuration_active() {
     assert!(!root.join("books/nested").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn copied_entries_keep_ordinary_unix_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let install = fixture();
+    let root = install.path();
+    fs::set_permissions(root.join("books/Novel"), fs::Permissions::from_mode(0o750)).unwrap();
+    fs::set_permissions(
+        root.join("books/Novel/track.mp3"),
+        fs::Permissions::from_mode(0o640),
+    )
+    .unwrap();
+    let dest = root.join("copy");
+    assert!(migrate(root, &dest).status.success());
+    assert_eq!(
+        fs::metadata(dest.join("Novel"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o750
+    );
+    assert_eq!(
+        fs::metadata(dest.join("Novel/track.mp3"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o640
+    );
+}
+
+#[test]
+fn publicly_served_folders_cannot_become_the_library() {
+    let install = fixture();
+    let root = install.path();
+    let config = format!("{CONFIG}web_dist_dir = web\r\n");
+    fs::write(root.join("server.config"), &config).unwrap();
+    assert!(!migrate(root, &root.join("web")).status.success());
+    assert!(!root.join("web").exists());
+    fs::create_dir(root.join("web")).unwrap();
+    let dest = root.join("web/books");
+    let out = migrate(root, &dest);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("web files"));
+    assert!(!dest.exists());
+    assert_eq!(
+        fs::read_to_string(root.join("server.config")).unwrap(),
+        config
+    );
+}
+
 #[test]
 fn environment_only_install_gets_a_config_after_the_copy_succeeds() {
     let root = tempfile::tempdir().unwrap();

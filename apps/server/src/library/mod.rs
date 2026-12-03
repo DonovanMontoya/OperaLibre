@@ -55,6 +55,8 @@ pub(crate) struct BookMetadataOverride {
 
 #[derive(Default, Clone)]
 pub(crate) struct LibraryState {
+    /// Verified copies keep the packet revision already held by connected players.
+    pub(crate) packet_revisions: Arc<HashMap<u64, u64>>,
     pub(crate) books: Vec<Book>,
     pub(crate) book_paths: HashMap<String, PathBuf>,
     pub(crate) track_paths: HashMap<String, PathBuf>,

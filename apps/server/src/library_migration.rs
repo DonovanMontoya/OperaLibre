@@ -119,11 +119,24 @@ fn verify(source: &mut File, copy: &mut File, mut advance: impl FnMut(usize)) ->
     }
 }
 
+fn create_copy_directory(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(path)
+    }
+    #[cfg(not(unix))]
+    fs::create_dir(path)
+}
+
 fn copy_library(
     source: &Path,
     destination: &Path,
     mut progress: impl FnMut(u64, u64),
-) -> Result<()> {
+) -> Result<RevisionMap> {
+    let mut revisions = RevisionMap::new();
+    #[cfg(unix)]
+    let mut created_directories = Vec::new();
     let entries = directory_entries(source)?;
     let mut copied = directory_entries(destination)?;
     // Permit resuming a partial copy, but never absorb extra books or overwrite files.
@@ -154,17 +167,20 @@ fn copy_library(
         let target = destination.join(relative);
         if *entry == Entry::Directory {
             if !copied.contains_key(relative) {
-                fs::create_dir(&target)
+                create_copy_directory(&target)
                     .with_context(|| format!("Creating {}", target.display()))?;
+                #[cfg(unix)]
+                created_directories.push(relative);
                 copied.insert(relative.clone(), Entry::Directory);
             }
             continue;
         }
         let (mut original, metadata) = input.open(&source.join(relative))?;
-        if copied.contains_key(relative) {
-            let (mut copy, _) = output.open(&target)?;
+        let copy_metadata = if copied.contains_key(relative) {
+            let (mut copy, copy_metadata) = output.open(&target)?;
             verify(&mut original, &mut copy, |count| advance(count * 2))
                 .with_context(|| format!("Verifying {}", target.display()))?;
+            copy_metadata
         } else {
             let mut staged = NamedTempFile::new_in(target.parent().unwrap())?;
             let mut buffer = [0u8; 128 * 1024];
@@ -178,6 +194,15 @@ fn copy_library(
                     .with_context(|| format!("Copying {}", relative.display()))?;
                 advance(count);
             }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                staged
+                    .as_file()
+                    .set_permissions(fs::Permissions::from_mode(
+                        metadata.permissions().mode() & 0o777,
+                    ))?;
+            }
             staged.as_file().set_modified(metadata.modified()?)?;
             staged.as_file().sync_all()?;
             verify(&mut original, staged.as_file_mut(), &mut advance)
@@ -185,7 +210,17 @@ fn copy_library(
             let verified = staged
                 .persist_noclobber(&target)
                 .with_context(|| format!("Saving {}", target.display()))?;
-            copied.insert(relative.clone(), Entry::file(verified.metadata()?)?);
+            let copy_metadata = verified.metadata()?;
+            copied.insert(relative.clone(), Entry::file(copy_metadata.clone())?);
+            copy_metadata
+        };
+        if crate::is_supported_audio_file(relative)
+            && let (Some(old), Some(new)) = (
+                crate::packet_audio::file_revision(&metadata),
+                crate::packet_audio::file_revision(&copy_metadata),
+            )
+        {
+            revisions.insert(new, old);
         }
     }
     ensure!(
@@ -194,6 +229,11 @@ fn copy_library(
     );
     #[cfg(unix)]
     {
+        use std::os::unix::fs::PermissionsExt;
+        for relative in created_directories.into_iter().rev() {
+            let mode = fs::metadata(source.join(relative))?.permissions().mode() & 0o777;
+            fs::set_permissions(destination.join(relative), fs::Permissions::from_mode(mode))?;
+        }
         for (relative, _) in entries
             .iter()
             .rev()
@@ -206,8 +246,10 @@ fn copy_library(
             File::open(parent)?.sync_all()?;
         }
     }
-    Ok(())
+    Ok(revisions)
 }
+
+type RevisionMap = std::collections::HashMap<u64, u64>;
 
 fn config_with_root(contents: &str, destination: &Path) -> Result<String> {
     let path = destination
@@ -254,14 +296,14 @@ fn config_with_root(contents: &str, destination: &Path) -> Result<String> {
     Ok(result)
 }
 
-pub(super) fn checked_paths(
-    library: &Path,
-    data_dir: &Path,
+fn checked_paths(
+    config: &ServerConfig,
     config_path: &Path,
     destination: &Path,
 ) -> Result<(PathBuf, PathBuf)> {
-    let source = fs::canonicalize(library).context("Opening the configured library folder")?;
-    let data = fs::canonicalize(data_dir)?;
+    let source =
+        fs::canonicalize(&config.library_root).context("Opening the configured library folder")?;
+    let data = fs::canonicalize(&config.data_dir)?;
     let requested = std::path::absolute(destination)?;
     let dest = match fs::symlink_metadata(&requested) {
         Ok(meta) => {
@@ -294,6 +336,20 @@ pub(super) fn checked_paths(
             && !config_path.starts_with(&dest),
         "Keep server.config and the server data directory separate from the library migration"
     );
+    if let Some(web) = &config.web_dist_dir {
+        // An offline move can create the configured web directory before the
+        // next startup. Resolve its existing ancestors even if it is absent.
+        let absolute = std::path::absolute(web)?;
+        let existing = absolute
+            .ancestors()
+            .find(|p| p.exists())
+            .context("Cannot resolve the server's web folder")?;
+        let web = fs::canonicalize(existing)?.join(absolute.strip_prefix(existing)?);
+        ensure!(
+            !dest.starts_with(&web) && !web.starts_with(&dest),
+            "Choose a folder outside the server's web files."
+        );
+    }
     Ok((source, dest))
 }
 
@@ -301,7 +357,7 @@ pub(super) fn migrate(
     config: &ServerConfig,
     destination: &Path,
     progress: impl FnMut(u64, u64),
-) -> Result<()> {
+) -> Result<RevisionMap> {
     let config_path = std::path::absolute(server_config_path(&std::env::current_dir()?))?;
     let (config_path, original) = match fs::canonicalize(&config_path) {
         Ok(path) => {
@@ -316,12 +372,7 @@ pub(super) fn migrate(
         }
         Err(err) => return Err(err.into()),
     };
-    let (source, dest) = checked_paths(
-        &config.library_root,
-        &config.data_dir,
-        &config_path,
-        destination,
-    )?;
+    let (source, dest) = checked_paths(config, &config_path, destination)?;
     let updated = config_with_root(original.as_deref().unwrap_or(""), &dest)?;
     let mut staged = NamedTempFile::new_in(
         config_path
@@ -341,35 +392,63 @@ pub(super) fn migrate(
         source.display(),
         dest.display()
     );
-    if !dest.try_exists()? {
-        fs::create_dir(&dest)?;
+    let new_destination = !dest.try_exists()?;
+    if new_destination {
+        create_copy_directory(&dest)?;
     }
     ensure!(
         !same_file::is_same_file(&source, &dest)?,
         "The destination is the source library"
     );
-    copy_library(&source, &dest, progress)?;
+    let revisions = copy_library(&source, &dest, progress)?;
+    #[cfg(unix)]
+    if new_destination {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = File::open(&dest)?;
+        directory.set_permissions(fs::Permissions::from_mode(
+            fs::metadata(&source)?.permissions().mode() & 0o777,
+        ))?;
+        directory.sync_all()?;
+    }
     let current = ServerConfig::load()?;
     ensure!(
         current.library_root == config.library_root && current.data_dir == config.data_dir,
         "Library configuration changed during migration. Retry with the current configuration."
     );
-    if let Some(contents) = original {
-        ensure!(
-            fs::read_to_string(&config_path)? == contents,
-            "server.config changed during migration. Retry with the current configuration."
-        );
-        staged.persist(&config_path)?;
-    } else {
-        staged.persist_noclobber(&config_path)?;
-    }
-    #[cfg(unix)]
-    File::open(config_path.parent().unwrap())?.sync_all()?;
-    println!(
+    publish_config(staged, &config_path, original, |parent| {
+        #[cfg(unix)]
+        File::open(parent)?.sync_all()?;
+        #[cfg(not(unix))]
+        let _ = parent;
+        Ok(())
+    })?;
+    tracing::info!(
         "Library migrated to {}. Check your books before removing the original folder at {}.",
         dest.display(),
         source.display()
     );
+    Ok(revisions)
+}
+
+fn publish_config(
+    staged: NamedTempFile,
+    config_path: &Path,
+    original: Option<String>,
+    sync_directory: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<()> {
+    if let Some(contents) = original {
+        ensure!(
+            fs::read_to_string(config_path)? == contents,
+            "server.config changed during migration. Retry with the current configuration."
+        );
+        staged.persist(config_path)?;
+    } else {
+        staged.persist_noclobber(config_path)?;
+    }
+    if let Err(error) = sync_directory(config_path.parent().unwrap()) {
+        // The config rename already committed. Keep the live root in step with the one on disk.
+        tracing::warn!(%error, "Library configuration published, but syncing its parent directory failed");
+    }
     Ok(())
 }
 
@@ -441,21 +520,17 @@ async fn validate_path(state: &AppState, destination: PathBuf) -> Result<PathBuf
     }
     let library = state.library_root.clone();
     let db_path = state.database_path.clone();
+    let served_web_dir = state.update_manager.web_dist_dir.clone();
     tokio::task::spawn_blocking(move || -> Result<PathBuf> {
         let cfg = ServerConfig::load()?;
         ensure!(
-            cfg.library_root == library && cfg.data_dir.join("operalibre.db") == db_path,
+            cfg.library_root == library
+                && cfg.data_dir.join("operalibre.db") == db_path
+                && cfg.web_dist_dir == served_web_dir,
             "The server configuration has changed. Restart before moving the library."
         );
         let config_path = std::path::absolute(server_config_path(&std::env::current_dir()?))?;
-        let (_, dest) = checked_paths(&library, &cfg.data_dir, &config_path, &destination)?;
-        if let Some(web) = cfg.web_dist_dir.as_ref().filter(|path| path.exists()) {
-            let web = fs::canonicalize(web)?;
-            ensure!(
-                !dest.starts_with(&web) && !web.starts_with(&dest),
-                "Choose a folder outside the server's web files."
-            );
-        }
+        let (_, dest) = checked_paths(&cfg, &config_path, &destination)?;
         let parent = if dest.exists() {
             dest.as_path()
         } else {
@@ -545,11 +620,33 @@ struct ActiveLibrary {
 }
 
 #[derive(Clone)]
-pub(crate) struct LiveServer(pub(crate) AppState);
+pub(crate) struct LiveServer(AppState);
+
+impl LiveServer {
+    /// Long-lived services keep only the current catalogue. Requests pin a
+    /// snapshot until their work completes, including across a root switch.
+    pub(crate) fn new(mut state: AppState) -> Self {
+        let catalog = std::mem::take(&mut state.library);
+        state
+            .relocation
+            .active
+            .write()
+            .unwrap()
+            .get_or_insert_with(|| ActiveLibrary {
+                root: state.library_root.clone(),
+                catalog,
+            });
+        Self(state)
+    }
+
+    pub(crate) fn snapshot(&self) -> AppState {
+        self.0.current_library()
+    }
+}
 
 impl axum::extract::FromRef<LiveServer> for AppState {
     fn from_ref(server: &LiveServer) -> Self {
-        server.0.current_library()
+        server.snapshot()
     }
 }
 
@@ -565,8 +662,11 @@ impl AppState {
     }
 }
 
-fn rebase(path: &mut PathBuf, source: &Path, dest: &Path) {
-    if let Ok(relative) = path.strip_prefix(source) {
+fn rebase(path: &mut PathBuf, source: &Path, canonical_source: &Path, dest: &Path) {
+    if let Ok(relative) = path
+        .strip_prefix(source)
+        .or_else(|_| path.strip_prefix(canonical_source))
+    {
         *path = dest.join(relative);
     }
 }
@@ -580,12 +680,14 @@ async fn relocate(state: &AppState, dest: &Path) -> Result<()> {
     let config = ServerConfig::load()?;
     ensure!(
         config.library_root == state.library_root
-            && config.data_dir.join("operalibre.db") == state.database_path,
+            && config.data_dir.join("operalibre.db") == state.database_path
+            && config.web_dist_dir == state.update_manager.web_dist_dir,
         "Library configuration changed before the move."
     );
+    let canonical_source = fs::canonicalize(&config.library_root)?;
     let target = dest.to_owned();
     let lifecycle = state.backup_lock.clone();
-    tokio::task::spawn_blocking(move || {
+    let revisions = tokio::task::spawn_blocking(move || {
         let mut last = std::time::Instant::now();
         migrate(&config, &target, |done, total| {
             if done == 0 || done == total || last.elapsed() >= std::time::Duration::from_millis(200)
@@ -604,7 +706,23 @@ async fn relocate(state: &AppState, dest: &Path) -> Result<()> {
         })
     })
     .await??;
+    publish_catalogue(state, &canonical_source, dest, revisions).await;
+    Ok(())
+}
+
+async fn publish_catalogue(
+    state: &AppState,
+    canonical_source: &Path,
+    dest: &Path,
+    mut revisions: RevisionMap,
+) {
     let mut catalogue = state.library.read().await.clone();
+    for old in revisions.values_mut() {
+        if let Some(previous) = catalogue.packet_revisions.get(old) {
+            *old = *previous;
+        }
+    }
+    catalogue.packet_revisions = std::sync::Arc::new(revisions);
     for path in catalogue
         .book_paths
         .values_mut()
@@ -612,20 +730,20 @@ async fn relocate(state: &AppState, dest: &Path) -> Result<()> {
         .chain(catalogue.reading_paths.values_mut())
         .chain(catalogue.sync_paths.values_mut())
     {
-        rebase(path, &state.library_root, dest);
+        rebase(path, &state.library_root, canonical_source, dest);
     }
     for cover in catalogue
         .cover_art
         .values_mut()
         .chain(catalogue.embedded_cover_art.values_mut())
     {
-        rebase(&mut cover.path, &state.library_root, dest);
+        rebase(&mut cover.path, &state.library_root, canonical_source, dest);
     }
     catalogue.companion_analyses = catalogue
         .companion_analyses
         .into_iter()
         .map(|(mut path, analysis)| {
-            rebase(&mut path, &state.library_root, dest);
+            rebase(&mut path, &state.library_root, canonical_source, dest);
             (path, analysis)
         })
         .collect();
@@ -633,5 +751,43 @@ async fn relocate(state: &AppState, dest: &Path) -> Result<()> {
         root: dest.to_owned(),
         catalog: std::sync::Arc::new(crate::RwLock::new(catalogue)),
     });
-    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn published_config_stands_when_directory_sync_fails() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("server.config");
+        let mut staged = NamedTempFile::new_in(directory.path()).unwrap();
+        staged.write_all(b"library_root = moved").unwrap();
+        publish_config(staged, &path, None, |_| {
+            Err(io::Error::other("sync failure"))
+        })
+        .unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), "library_root = moved");
+    }
+
+    #[tokio::test]
+    async fn old_catalogue_drops_after_the_last_request() {
+        let directory = tempfile::tempdir().unwrap();
+        let (state, _) = crate::unit_tests::fake_libation_state(directory.path());
+        let old = std::sync::Arc::downgrade(&state.library);
+        let server = LiveServer::new(state);
+        let reader = server.snapshot();
+        let destination = directory.path().join("moved");
+        publish_catalogue(
+            &reader,
+            &reader.library_root,
+            &destination,
+            RevisionMap::new(),
+        )
+        .await;
+        assert_eq!(server.snapshot().library_root, destination);
+        assert!(old.upgrade().is_some());
+        drop(reader);
+        assert!(old.upgrade().is_none());
+    }
 }
