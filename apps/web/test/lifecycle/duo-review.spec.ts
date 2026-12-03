@@ -786,7 +786,10 @@ for (const native of [false, true]) {
     }
     if (native) {
       await expect(page.locator('.native-shell')).toHaveClass(/tab-shelf.*library-book-open/);
-      await expect(page.getByRole('button', { name: 'Back to Library', exact: true })).toBeVisible();
+      // Opened from Now Playing, the page goes back there rather than to the Shelf.
+      await page.getByRole('button', { name: 'Back to Listening', exact: true }).click();
+      await expect(page.locator('.native-shell')).toHaveClass(/tab-reading/);
+      await expect(page.locator('.native-shell')).not.toHaveClass(/library-book-open/);
     } else {
       await expect(page.locator('.book-colophon')).toBeVisible();
       const returnToPlayer = page.getByRole('button', { name: 'Return to Now Playing', exact: true });
@@ -951,7 +954,8 @@ for (const playing of [false, true]) {
       await page.getByRole('button', { name: `Play ${books[1].title}`, exact: true }).click();
       await page.locator('.native-now-utility').getByRole('button', { name: 'Details', exact: true }).click();
       await page.getByRole('button', { name: 'Full book page', exact: true }).click();
-      await page.getByRole('button', { name: 'Back to Library', exact: true }).click();
+      await page.getByRole('button', { name: 'Back to Listening', exact: true }).click();
+      await page.getByRole('button', { name: 'Shelf', exact: true }).dispatchEvent('click');
       await page.locator('.book-row').first().click();
     }
     for (const posture of ['closed', 'half-open', 'flat', 'closed'] as const) {
@@ -1422,4 +1426,32 @@ test('on the open Duo, a book opened from the Shelf leaves the left leaf as List
   await page.getByRole('button', { name: 'Listening', exact: true }).dispatchEvent('click');
   await expect(page.locator('.native-shell')).toHaveClass(/tab-reading/);
   await expect.poll(leaf).toEqual(onShelf);
+});
+
+test('on the open Duo, a book page opened from Listening goes back to Listening', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 951, height: 669 });
+  const { books } = await openShell(page, true);
+  await page.evaluate(async () => {
+    const path = '/src/deviceFold.ts';
+    const { applyDeviceFold } = await import(path);
+    applyDeviceFold(document.documentElement, { posture: 'half-open', angle: 110,
+      fold: { x: 460, y: 0, width: 31, height: 669, axis: 'vertical', active: true } });
+  });
+  await page.locator('.book-row').first().click();
+  await page.getByRole('button', { name: `Play ${books[0].title}`, exact: true }).click();
+  await page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.pause());
+  await page.getByRole('button', { name: 'Listening', exact: true }).dispatchEvent('click');
+  await expect(page.locator('.native-shell')).toHaveClass(/tab-reading/);
+
+  await page.locator(`.library-pane [data-book-id="${books[2].id}"]`).click();
+  await expect(page.locator('.native-shell')).toHaveClass(/library-book-open/);
+  await page.getByRole('button', { name: 'Back to Listening', exact: true }).click();
+  await expect(page.locator('.native-shell')).toHaveClass(/tab-reading/);
+  await expect(page.locator('.native-shell')).not.toHaveClass(/library-book-open/);
+
+  // From the Shelf the way back is still the Library.
+  await page.getByRole('button', { name: 'Shelf', exact: true }).dispatchEvent('click');
+  await page.locator(`.library-pane [data-book-id="${books[2].id}"]`).click();
+  await expect(page.getByRole('button', { name: 'Back to Library', exact: true })).toBeVisible();
 });

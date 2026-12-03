@@ -163,6 +163,7 @@ export function PlayerPane({
   restartOrPreviousChapter,
   closeShelfBook,
   returnToLibrary,
+  bookPageFromListening,
   scrollToPlayer,
   scrubbedElapsed,
   seekBookPosition,
@@ -266,6 +267,7 @@ export function PlayerPane({
   /** Set while this page is a popup over the whole-window Shelf. */
   closeShelfBook: (() => void) | null;
   returnToLibrary: () => void;
+  bookPageFromListening: boolean;
   scrollToPlayer: () => void;
   scrubbedElapsed: number;
   seekBookPosition: (value: number, autoPlay?: boolean) => void;
@@ -755,7 +757,7 @@ export function PlayerPane({
           }}
         >
           {native && nativeTab === "shelf" ? (
-            <><span className="native-player-return-icon"><ChevronLeft size={21} /></span><span>Back to Library</span></>
+            <><span className="native-player-return-icon"><ChevronLeft size={21} /></span><span>{bookPageFromListening ? "Back to Listening" : "Back to Library"}</span></>
           ) : (
             <><span className="native-player-return-icon"><ChevronLeft size={21} /></span><span>Back to Now Playing</span></>
           )}
@@ -789,7 +791,7 @@ export function PlayerPane({
       onTouchCancel={() => { bookDetailsSwipeStartRef.current = null; }}
     >
       {native && nativeTab === "shelf" && nativePlayerView === "details" && selectedBook ? (
-        <CompactNavBar scroller={playerPaneRef} threshold={90} title={selectedBook.title} backLabel="Library" onBack={returnToLibrary} />
+        <CompactNavBar scroller={playerPaneRef} threshold={90} title={selectedBook.title} backLabel={bookPageFromListening ? "Listening" : "Library"} onBack={returnToLibrary} />
       ) : null}
       <button
         type="button"

@@ -1712,6 +1712,7 @@ export function MainApp({
     openNativeTab,
     openPlaybackView,
     returnToLibrary,
+    bookPageFromListening,
     scrollToPlayer,
     selectBook,
     showYourLibrary,
@@ -2262,6 +2263,7 @@ export function MainApp({
         closeShelfBook={shelfBookOpen ? closeShelfBook : null}
         restartOrPreviousChapter={restartOrPreviousChapter}
         returnToLibrary={returnToLibrary}
+        bookPageFromListening={bookPageFromListening}
         scrollToPlayer={shelfExpanded ? showPlayerFromShelf : scrollToPlayer}
         scrubbedElapsed={scrubbedElapsed}
         seekBookPosition={seekBookPosition}

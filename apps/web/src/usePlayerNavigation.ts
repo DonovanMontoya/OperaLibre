@@ -1,5 +1,5 @@
 import { flushSync } from "react-dom";
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { Book } from "./types";
 import { haptic } from "./native";
 import type { NativePlayerSheet } from "./PlayerSheets";
@@ -68,12 +68,16 @@ export function usePlayerNavigation({
   const shelfScrollBeforeDetails = useRef<number | null>(null);
   const restoreShelfScroll = useRef(false);
   const openedShelfRow = useRef<{ element: Element; top: number } | null>(null);
+  // A book page opened from Listening (its Up Next, the player's sheet, or
+  // the open Duo's list beside the player) goes back there, not to the Shelf.
+  const [bookPageFromListening, setBookPageFromListening] = useState(false);
 
   // The remembered place belongs to one trip into details. Leaving it any
   // other way (playing the book, another tab) forgets it, so a later details
   // page opened from elsewhere cannot return to a stale position.
   useLayoutEffect(() => {
     if (nativePlayerView === "details") return;
+    setBookPageFromListening(false);
     if (restoreShelfScroll.current && libraryPaneRef.current && shelfScrollBeforeDetails.current !== null) {
       libraryPaneRef.current.scrollTop = shelfScrollBeforeDetails.current;
     }
@@ -82,28 +86,29 @@ export function usePlayerNavigation({
   }, [nativePlayerView, libraryPaneRef]);
 
   // The open Duo's Shelf takes the Listening tab's narrower layout beside a
-  // book page, so the rows reflow. A tapped row the reflow would carry out of
-  // sight is put back where it was; one still in sight leaves the header be.
+  // book page, so the rows reflow. The tapped row is kept where it was, so
+  // it does not jump on the way in or (with the scroll restored) on the way
+  // back. A Shelf still at its top stays there, with its header in view.
   useLayoutEffect(() => {
     const row = openedShelfRow.current;
     openedShelfRow.current = null;
     const pane = libraryPaneRef.current;
     if (nativePlayerView !== "details" || !row?.element.isConnected || !pane) return;
-    const box = row.element.getBoundingClientRect();
-    const view = pane.getBoundingClientRect();
-    if (box.top < view.top || box.bottom > view.bottom) pane.scrollTop += box.top - row.top;
+    pane.scrollTop += row.element.getBoundingClientRect().top - row.top;
   }, [nativePlayerView, libraryPaneRef]);
 
-  function rememberShelfScroll(bookId: string) {
-    if (native && nativeTab === "shelf" && nativePlayerView !== "details") {
-      const pane = libraryPaneRef.current;
-      shelfScrollBeforeDetails.current = pane?.scrollTop ?? null;
-      const fold = pane?.ownerDocument?.documentElement.dataset;
-      const element = fold?.foldAxis === "vertical" && fold.foldPosture !== "closed"
-        ? pane?.querySelector(`[data-book-id="${CSS.escape(bookId)}"]`)
-        : null;
-      openedShelfRow.current = element ? { element, top: element.getBoundingClientRect().top } : null;
-    }
+  function rememberWayBack(bookId: string) {
+    // Moving from one book page to another keeps the first page's way back.
+    if (!native || nativePlayerView === "details") return;
+    setBookPageFromListening(nativeTab === "reading");
+    if (nativeTab !== "shelf" && nativeTab !== "reading") return;
+    const pane = libraryPaneRef.current;
+    shelfScrollBeforeDetails.current = pane?.scrollTop ?? null;
+    const fold = pane?.ownerDocument?.documentElement.dataset;
+    const element = fold?.foldAxis === "vertical" && fold.foldPosture !== "closed" && !!pane?.scrollTop
+      ? pane?.querySelector(`[data-book-id="${CSS.escape(bookId)}"]`)
+      : null;
+    openedShelfRow.current = element ? { element, top: element.getBoundingClientRect().top } : null;
   }
   // On the web, changing books or returning to Now Playing reshapes the page
   // as one surface, the way the Duo's posture changes do, with the cover
@@ -188,7 +193,7 @@ export function usePlayerNavigation({
   }
 
   function selectBook(book: Book) {
-    rememberShelfScroll(book.id);
+    rememberWayBack(book.id);
     openFromShelf(() => selectBookOnPage(book));
   }
 
@@ -220,7 +225,7 @@ export function usePlayerNavigation({
   }
 
   function openBookDetails(bookId: string) {
-    rememberShelfScroll(bookId);
+    rememberWayBack(bookId);
     openFromShelf(() => openBookDetailsOnPage(bookId));
   }
 
@@ -241,6 +246,14 @@ export function usePlayerNavigation({
   function returnToLibrary() {
     haptic("light");
     restoreShelfScroll.current = shelfScrollBeforeDetails.current !== null;
+    if (native && bookPageFromListening) {
+      showPlayer(() => {
+        if (playbackBook) setSelectedBookId(playbackBook.id);
+        setNativeTab("reading");
+        setNativePlayerView("now");
+      });
+      return;
+    }
     // Beside the iPad's shelf column, "now" would leave the browsed book on
     // the page as a player with no way back. The library the button names is
     // the whole Shelf, as the Shelf tab gives it.
@@ -402,6 +415,7 @@ export function usePlayerNavigation({
     openNativeTab,
     openPlaybackView,
     returnToLibrary,
+    bookPageFromListening,
     scrollToPlayer,
     selectBook,
     showYourLibrary,
