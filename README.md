@@ -47,7 +47,7 @@ The main package stays small. Owners who want experimental follow-along sync gen
 
 For a headless machine, `--server-only` installs the server without the bundled web app and writes background start/stop helper scripts beside it.
 
-Windows and manual installs use the release packages below.
+Windows and manual installs use the release packages below. To run it in Docker instead, see [Docker](docs/docker.md).
 
 ## Download
 

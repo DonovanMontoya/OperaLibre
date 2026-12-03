@@ -53,6 +53,17 @@ jobs:
       id-token: write
       attestations: write
 
+  docker:
+    name: Docker image
+    needs: release
+    if: needs.release.outputs.channel == 'stable' && needs.release.outputs.publish == 'true'
+    uses: ./.github/workflows/docker-image.yml
+    with:
+      tag: ${{ needs.release.outputs.tag }}
+    permissions:
+      contents: read
+      packages: write
+
   nightly:
     name: Nightly from stable source
     needs: release

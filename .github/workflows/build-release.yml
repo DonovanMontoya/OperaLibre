@@ -31,6 +31,15 @@ on:
       nightly_needed:
         description: Whether this stable release should refresh nightly
         value: ${{ jobs.prepare.outputs.nightly_needed }}
+      channel:
+        description: Resolved release channel
+        value: ${{ jobs.prepare.outputs.channel }}
+      publish:
+        description: Whether this run publishes a GitHub release
+        value: ${{ jobs.prepare.outputs.publish }}
+      tag:
+        description: Resolved release tag
+        value: ${{ jobs.prepare.outputs.tag }}
 
 permissions:
   contents: read

@@ -1,0 +1,31 @@
+# OperaLibre with Docker Compose. See docs/docker.md.
+#
+#   docker compose up -d
+#
+# Then open http://<this-machine>:4920 and create the owner account.
+
+services:
+  operalibre:
+    # Set OPERALIBRE_IMAGE to pin a version (ghcr.io/donovanmontoya/operalibre:0.5.6)
+    # or to use an image you built yourself.
+    image: ${OPERALIBRE_IMAGE:-ghcr.io/donovanmontoya/operalibre:latest}
+    container_name: operalibre
+    restart: unless-stopped
+    init: true
+    # Give in-flight progress saves and downloads time to finish on stop.
+    stop_grace_period: 30s
+    environment:
+      # The account that owns your audiobook folder (`id -u` and `id -g`).
+      PUID: ${OPERALIBRE_UID:-1000}
+      PGID: ${OPERALIBRE_GID:-1000}
+    ports:
+      - "${OPERALIBRE_PORT:-4920}:4920"
+    volumes:
+      # Accounts, listening progress, and the database. Back this up. Kept
+      # apart from a source checkout's own data folder, which a server
+      # started with `npm run dev` uses; two servers must never share one.
+      - ${OPERALIBRE_DATA:-./docker-data}:/data
+      # Your audiobook folder. Uploads and imports write here.
+      - ${OPERALIBRE_AUDIOBOOKS:-./audiobooks}:/audiobooks
+      # Optional: settings the environment can't set, such as upload limits.
+      # - ./server.config:/app/server.config:ro
