@@ -140,49 +140,6 @@ where
     })
 }
 
-/// Start a sender for an archive already selected and opened by the server.
-/// This remains unregistered; callers must bind the handle to an authorized
-/// invitation and enforce the sender's permission before enabling the feature.
-#[cfg(test)]
-// Keep this test adapter's ownership arguments explicit at the service boundary.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn start_sender(
-    enabled: bool,
-    broker: &BrokerClient,
-    owner_secret: &str,
-    room: &str,
-    nonce: &str,
-    expires_at: u64,
-    archive: tokio::fs::File,
-    size: u64,
-    offset: u64,
-) -> anyhow::Result<ShareSession> {
-    let peer_broker = broker.clone();
-    let peer_room = room.to_string();
-    start(
-        enabled,
-        broker,
-        owner_secret,
-        room,
-        nonce,
-        expires_at,
-        move |capability, stop| async move {
-            crate::share_sender::run_peer(
-                peer_broker,
-                peer_room,
-                capability,
-                archive,
-                size,
-                offset,
-                expires_at,
-                stop,
-            )
-            .await
-        },
-    )
-    .await
-}
-
 #[cfg(test)]
 mod ownership_tests {
     use super::*;

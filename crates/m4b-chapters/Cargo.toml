@@ -1,0 +1,12 @@
+[package]
+name = "m4b-chapters"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[profile.release]
+opt-level = "s"
+strip = true

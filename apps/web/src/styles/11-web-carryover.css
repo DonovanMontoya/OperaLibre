@@ -321,7 +321,6 @@ html:not(.native-app) .book-heading {
   html:not(.native-app) .book-heading .book-quick-start {
     grid-row: 4;
     display: flex;
-    flex-wrap: nowrap;
     align-items: center;
     gap: 18px;
     width: auto;
@@ -473,7 +472,6 @@ html:not(.native-app) .book-heading {
   html:not(.native-app) .admin-overlay .admin-nav {
     flex-direction: column;
     width: auto;
-    margin: 12px 0 0;
   }
   html:not(.native-app) .admin-overlay .admin-nav > button {
     flex: none;
@@ -1484,9 +1482,7 @@ html.native-app .native-shell.tab-shelf.library-book-open .book-heading .heading
     transform: none;
     transition: none;
   }
-}
 
-@media (prefers-reduced-motion: reduce) {
   .queue-actions button {
     transition: none;
   }

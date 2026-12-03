@@ -1213,9 +1213,6 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
   font-size: 0.88rem;
   line-height: 1.35;
   color: inherit;
-}
-
-.job-card p {
   white-space: normal;
 }
 

@@ -1,14 +1,7 @@
 import { expect, test, type Locator } from "@playwright/test";
-import { createServer, type ViteDevServer } from "vite";
+import { useViteServer } from "./viteServer";
 
-let server: ViteDevServer;
-let url: string;
-test.beforeAll(async () => {
-  server = await createServer({ server: { host: "127.0.0.1", port: 0 } });
-  await server.listen();
-  url = server.resolvedUrls!.local[0];
-});
-test.afterAll(async () => { await server?.close(); });
+const site = useViteServer();
 
 async function buttonContrast(button: Locator) {
   return button.evaluate(element => {
@@ -30,7 +23,7 @@ async function buttonContrast(button: Locator) {
 
 test("the narrow shelf has a direct connect action without account dropdowns", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 780 });
-  await page.goto(`${url}test/audible-management.html?empty`);
+  await page.goto(`${site.url}test/audible-management.html?empty`);
   const connect = page.getByRole("button", { name: "Connect Audible", exact: true });
   await expect(connect).toBeEnabled();
   const box = (await connect.boundingBox())!;
@@ -54,7 +47,7 @@ async function openManagement(page: import("@playwright/test").Page) {
 
 test("account management opens outside the shelf and returns focus when closed", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 780 });
-  await page.goto(`${url}test/audible-management.html?connected`);
+  await page.goto(`${site.url}test/audible-management.html?connected`);
   const manage = page.getByRole("button", { name: "Manage Audible", exact: true });
   await expect(manage).toBeVisible();
   await expect(page.getByText("Connected", { exact: true })).toBeVisible();
@@ -81,7 +74,7 @@ test("account management opens outside the shelf and returns focus when closed",
 
 test("account controls stack without squeezing import settings in a narrow shelf", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 780 });
-  await page.goto(`${url}test/audible-management.html`);
+  await page.goto(`${site.url}test/audible-management.html`);
   await openManagement(page);
   const reconnect = page.getByRole("button", { name: "Reconnect", exact: true });
   await expect(reconnect).toBeEnabled();
@@ -99,7 +92,7 @@ test("account controls stack without squeezing import settings in a narrow shelf
 for (const [surface, query] of [["dark shelf", ""], ["light settings", "?native"], ["dark settings", "?native&dark"]]) {
   test(`Audible primary and secondary buttons are readable in ${surface}`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto(`${url}test/audible-management.html${query}`);
+    await page.goto(`${site.url}test/audible-management.html${query}`);
     if (!query) await openManagement(page);
     const connect = page.getByRole("button", { name: "Connect Audible", exact: true });
     await expect(connect).toBeEnabled();
@@ -115,7 +108,7 @@ for (const [surface, query] of [["dark shelf", ""], ["light settings", "?native"
 for (const native of [false, true]) {
   test(`Audible sign-in completes and returns focus at ${native ? "phone" : "desktop"} width`, async ({ page }) => {
     await page.setViewportSize(native ? { width: 390, height: 844 } : { width: 1280, height: 800 });
-    await page.goto(`${url}test/audible-management.html${native ? "?native" : ""}`);
+    await page.goto(`${site.url}test/audible-management.html${native ? "?native" : ""}`);
     if (!native) await openManagement(page);
     await page.getByRole("button", { name: "Connect Audible", exact: true }).press("Enter");
     const dialog = page.getByRole("dialog", { name: "Connect Audible", exact: true });
@@ -138,7 +131,7 @@ for (const native of [false, true]) {
 }
 
 test("connecting the first account returns focus to Manage in the shelf", async ({ page }) => {
-  await page.goto(`${url}test/audible-management.html?empty`);
+  await page.goto(`${site.url}test/audible-management.html?empty`);
   await page.getByRole("button", { name: "Connect Audible", exact: true }).press("Enter");
   await page.getByLabel("Account label", { exact: true }).fill("Personal");
   await page.getByLabel("Audible email or login").fill("personal@example.test");
@@ -152,7 +145,7 @@ test("connecting the first account returns focus to Manage in the shelf", async 
 });
 
 test("closing during a slow start cancels the session when its response arrives", async ({ page }) => {
-  await page.goto(`${url}test/audible-management.html?slow`);
+  await page.goto(`${site.url}test/audible-management.html?slow`);
   await openManagement(page);
   await page.getByRole("button", { name: "Connect Audible", exact: true }).press("Enter");
   await page.getByLabel("Account label", { exact: true }).fill("Personal");
@@ -166,7 +159,7 @@ test("closing during a slow start cancels the session when its response arrives"
 });
 
 test("an unfinished sign-in can be resumed and cancelled after reopening settings", async ({ page }) => {
-  await page.goto(`${url}test/audible-management.html?pending`);
+  await page.goto(`${site.url}test/audible-management.html?pending`);
   await page.getByRole("button", { name: "Continue sign-in", exact: true }).press("Enter");
   await expect(page.getByLabel("Paste the final sign-in address")).toBeVisible();
   await page.keyboard.press("Escape");
@@ -175,7 +168,7 @@ test("an unfinished sign-in can be resumed and cancelled after reopening setting
 });
 
 test("failed sign-in stays retryable and ICU failures provide the specific repair", async ({ page }) => {
-  await page.goto(`${url}test/audible-management.html?failure&icu`);
+  await page.goto(`${site.url}test/audible-management.html?failure&icu`);
   await openManagement(page);
   await expect(page.getByText(/Libation needs the ICU system dependency/)).toBeVisible();
   await page.getByRole("button", { name: "Reconnect", exact: true }).press("Enter");
@@ -187,7 +180,7 @@ test("failed sign-in stays retryable and ICU failures provide the specific repai
 });
 
 test("an unnamed account managed in Libation can reconnect with its original identity", async ({ page }) => {
-  await page.goto(`${url}test/audible-management.html?legacy`);
+  await page.goto(`${site.url}test/audible-management.html?legacy`);
   await openManagement(page);
   await page.getByRole("button", { name: "Reconnect", exact: true }).press("Enter");
   await expect(page.getByLabel("Account label", { exact: true })).toBeDisabled();
@@ -201,7 +194,7 @@ test("an unnamed account managed in Libation can reconnect with its original ide
 });
 
 test("reader settings expose refresh without credentials or account administration", async ({ page }) => {
-  await page.goto(`${url}test/audible-management.html?reader&native`);
+  await page.goto(`${site.url}test/audible-management.html?reader&native`);
   await expect(page.getByRole("button", { name: "Refresh purchases" })).toBeEnabled();
   await expect(page.getByRole("button", { name: "Connect Audible", exact: true })).toHaveCount(0);
   await expect(page.getByText("family@example.test")).toHaveCount(0);
@@ -209,7 +202,7 @@ test("reader settings expose refresh without credentials or account administrati
 });
 
 test("an unavailable installation can be inspected without a sidebar dropdown", async ({ page }) => {
-  await page.goto(`${url}test/audible-management.html?missing`);
+  await page.goto(`${site.url}test/audible-management.html?missing`);
   await openManagement(page);
   await expect(page.getByRole("button", { name: "Connect Audible", exact: true })).toBeDisabled();
   await expect(page.getByRole("region", { name: "Server setup" })).toContainText("Install Libation on the server.");
@@ -218,7 +211,7 @@ test("an unavailable installation can be inspected without a sidebar dropdown", 
 for (const dark of [false, true]) {
   test(`setup check briefly shows success in native ${dark ? "dark" : "light"} settings and resets on retry`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto(`${url}test/audible-management.html?native${dark ? "&dark" : ""}`);
+    await page.goto(`${site.url}test/audible-management.html?native${dark ? "&dark" : ""}`);
     const check = page.getByRole("button", { name: "Check setup", exact: true });
     await expect(check).toBeEnabled();
     await page.clock.install();
@@ -240,7 +233,7 @@ for (const dark of [false, true]) {
 }
 
 test("setup check shows failure when a completed check needs attention", async ({ page }) => {
-  await page.goto(`${url}test/audible-management.html?missing`);
+  await page.goto(`${site.url}test/audible-management.html?missing`);
   await openManagement(page);
   const check = page.getByRole("button", { name: "Check setup", exact: true });
   await expect(check).toBeEnabled();
@@ -254,7 +247,7 @@ test("setup check shows failure when a completed check needs attention", async (
 });
 
 test("setup check shows request failure and keeps the error after the icon resets", async ({ page }) => {
-  await page.goto(`${url}test/audible-management.html?native&setup-failure`);
+  await page.goto(`${site.url}test/audible-management.html?native&setup-failure`);
   const check = page.getByRole("button", { name: "Check setup", exact: true });
   await expect(check).toBeEnabled();
   await page.clock.install();
@@ -275,7 +268,7 @@ async function setFailure(page: import("@playwright/test").Page, kind: string, e
 
 for (const native of [false, true]) {
   test(`connection checks fail honestly and recover in ${native ? "native settings" : "web management"}`, async ({ page }) => {
-    await page.goto(`${url}test/audible-management.html?connected${native ? "&native" : ""}`);
+    await page.goto(`${site.url}test/audible-management.html?connected${native ? "&native" : ""}`);
     if (!native) await openManagement(page);
     const check = page.getByRole("button", { name: "Check setup", exact: true });
     await expect(check).toBeEnabled();
@@ -291,7 +284,7 @@ for (const native of [false, true]) {
   });
 
   test(`account changes repair cached purchases and filters when reloading fails in ${native ? "native settings" : "web management"}`, async ({ page }) => {
-    await page.goto(`${url}test/audible-management.html?connected&catalog${native ? "&native" : ""}`);
+    await page.goto(`${site.url}test/audible-management.html?connected&catalog${native ? "&native" : ""}`);
     const catalog = page.getByRole("region", { name: "Cached Audible purchases" });
     await expect(catalog).toContainText("Family Purchase — Family");
     await catalog.getByLabel("Account filter", { exact: true }).selectOption("family");
@@ -317,7 +310,7 @@ for (const native of [false, true]) {
 }
 
 test("healthy connection checks preserve unrelated acquisition errors", async ({ page }) => {
-  await page.goto(`${url}test/audible-management.html?connected&native`);
+  await page.goto(`${site.url}test/audible-management.html?connected&native`);
   await setFailure(page, "import", true);
   await page.getByRole("button", { name: "Add all purchases to server", exact: true }).press("Enter");
   await expect(page.getByRole("alert")).toContainText("Fixture acquisition failed.");
@@ -332,7 +325,7 @@ test("healthy connection checks preserve unrelated acquisition errors", async ({
 });
 
 test("a catalog response started before disconnect cannot restore a removed account", async ({ page }) => {
-  await page.goto(`${url}test/audible-management.html?connected&catalog&native`);
+  await page.goto(`${site.url}test/audible-management.html?connected&catalog&native`);
   const catalog = page.getByRole("region", { name: "Cached Audible purchases" });
   await expect(catalog).toContainText("Family Purchase");
   await page.evaluate(() => (window as unknown as { holdAudibleCatalog: () => void }).holdAudibleCatalog());
@@ -351,7 +344,7 @@ test("a catalog response started before disconnect cannot restore a removed acco
 
 test("a discovery poll started before refresh cannot discard its optimistic job", async ({ page }) => {
   await page.clock.install();
-  await page.goto(`${url}test/audible-management.html?connected&native`);
+  await page.goto(`${site.url}test/audible-management.html?connected&native`);
   const refresh = page.getByRole("button", { name: "Refresh purchases", exact: true });
   await expect(refresh).toBeEnabled();
   await page.evaluate(() => (window as unknown as { holdAudibleJobs: () => void }).holdAudibleJobs());
@@ -369,7 +362,7 @@ test("a discovery poll started before refresh cannot discard its optimistic job"
 });
 
 test("connection status captured before disconnect cannot restore the removed account", async ({ page }) => {
-  await page.goto(`${url}test/audible-management.html?connected&catalog&native`);
+  await page.goto(`${site.url}test/audible-management.html?connected&catalog&native`);
   const catalog = page.getByRole("region", { name: "Cached Audible purchases" });
   await expect(catalog).toContainText("Family Purchase");
   await page.evaluate(() => (window as unknown as { holdAudibleStatus: () => void }).holdAudibleStatus());
@@ -385,7 +378,7 @@ test("connection status captured before disconnect cannot restore the removed ac
 });
 
 test("a successful account update clears a previous connection-status error", async ({ page }) => {
-  await page.goto(`${url}test/audible-management.html?connected&native`);
+  await page.goto(`${site.url}test/audible-management.html?connected&native`);
   const check = page.getByRole("button", { name: "Check setup", exact: true });
   await expect(check).toBeEnabled();
   await setFailure(page, "status", true);
@@ -399,7 +392,7 @@ test("a successful account update clears a previous connection-status error", as
 });
 
 test("an ordinary catalog refresh does not invalidate a successful connection check", async ({ page }) => {
-  await page.goto(`${url}test/audible-management.html?connected&catalog&native`);
+  await page.goto(`${site.url}test/audible-management.html?connected&catalog&native`);
   await expect(page.getByRole("region", { name: "Cached Audible purchases" })).toContainText("Family Purchase");
   await page.evaluate(() => (window as unknown as { holdAudibleStatus: () => void }).holdAudibleStatus());
   const check = page.getByRole("button", { name: "Check setup", exact: true });
@@ -424,7 +417,7 @@ test("an approved request refreshes on its timer without a catalog fetch restart
     requests += 1;
     await route.fulfill({ json: [approvedRequest] });
   });
-  await page.goto(`${url}test/audible-management.html?connected&reader&catalog`);
+  await page.goto(`${site.url}test/audible-management.html?connected&reader&catalog`);
   await expect(page.getByRole("region", { name: "Cached Audible purchases" })).toContainText("Family Purchase");
   await page.evaluate(() => (window as unknown as { refreshAudibleCatalog: () => Promise<void> }).refreshAudibleCatalog());
   expect(requests).toBe(1);
@@ -448,7 +441,7 @@ test("a slow request poll avoids overlapping fetches and retries after a failure
       await route.fulfill({ json: [] });
     }
   });
-  await page.goto(`${url}test/audible-management.html?connected&reader&catalog`);
+  await page.goto(`${site.url}test/audible-management.html?connected&reader&catalog`);
   await expect.poll(() => requests).toBe(1);
   await page.clock.fastForward(5000);
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));

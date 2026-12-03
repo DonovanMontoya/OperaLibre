@@ -1,6 +1,7 @@
 apply plugin: 'com.android.application'
 
 android {
+    ndkVersion "27.3.13750724"
     namespace = "com.operalibre.mobile"
     compileSdk = rootProject.ext.compileSdkVersion
     buildToolsVersion = rootProject.ext.buildToolsVersion
@@ -53,4 +54,22 @@ try {
     }
 } catch(Exception e) {
     logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}
+
+def giftRoot = rootProject.file("../../..")
+def giftOutput = layout.buildDirectory.dir("gift-libs")
+def ndkDir = androidComponents.sdkComponents.ndkDirectory
+abstract class BuildGiftValidator extends Exec {
+    @OutputDirectory abstract DirectoryProperty getLibraryDirectory()
+}
+def buildGiftValidator = tasks.register("buildGiftValidator", BuildGiftValidator) {
+    libraryDirectory.set(giftOutput)
+    inputs.files(fileTree(new File(giftRoot, "crates/gift-archive")) { exclude "target/**" })
+    inputs.file(new File(giftRoot, "script/build_gift_android.mjs"))
+    doFirst {
+        commandLine "node", new File(giftRoot, "script/build_gift_android.mjs"), ndkDir.get().asFile, giftOutput.get().asFile
+    }
+}
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    variant.sources.jniLibs.addGeneratedSourceDirectory(buildGiftValidator, { it.libraryDirectory })
 }

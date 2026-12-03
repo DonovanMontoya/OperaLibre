@@ -1,23 +1,16 @@
 import { test, expect } from '@playwright/test';
-import { createServer, type ViteDevServer } from 'vite';
+import { useViteServer } from './viteServer';
 import type { Book } from 'epubjs';
 import type Section from 'epubjs/types/section';
 import type { Chapter, SyncMap } from '../../src/types';
 
 type InspectionFixture = { createInspectionBook(): Promise<Book>; chapters: Chapter[]; map: SyncMap };
 
-let server: ViteDevServer;
-let url: string;
-test.beforeAll(async () => {
-  server = await createServer({ server: { host: '127.0.0.1', port: 0 } });
-  await server.listen();
-  url = server.resolvedUrls!.local[0];
-});
-test.afterAll(async () => { await server?.close(); });
+const site = useViteServer();
 
 for (const inline of [false, true]) {
   test(`illustration inspection leaves the real EPUB cache untouched and preserves CFIs (inline: ${inline})`, async ({ page }) => {
-    await page.goto(`${url}test/follow-along/reader.html${inline ? '?inline' : ''}`);
+    await page.goto(`${site.url}test/follow-along/reader.html${inline ? '?inline' : ''}`);
     await expect(page.locator('.epub-loading')).toHaveCount(0);
     const result = await page.evaluate(async () => {
       const fixturePath = '/test/follow-along/reader.tsx';
@@ -53,7 +46,7 @@ for (const inline of [false, true]) {
 }
 
 test('an aborted illustration scan stops after its in-flight read without populating the EPUB cache', async ({ page }) => {
-  await page.goto(`${url}test/follow-along/reader.html`);
+  await page.goto(`${site.url}test/follow-along/reader.html`);
   await expect(page.locator('.epub-loading')).toHaveCount(0);
   const result = await page.evaluate(async () => {
     const fixturePath = '/test/follow-along/reader.tsx';

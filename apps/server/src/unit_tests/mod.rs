@@ -209,130 +209,14 @@ exit 0
     );
     write_fake_libation_cli(&cli_path, &script);
 
-    let database = super::Database::open(&data_dir.join("operalibre.db")).unwrap();
-    let state = super::AppState {
-        deployment_mode: super::DeploymentMode::Local,
-        csrf_allowed_origins: super::Arc::new(std::collections::HashSet::new()),
-        setup_token: super::Arc::new(super::Mutex::new(None)),
-        max_upload_bytes: Some(super::DEFAULT_MAX_UPLOAD_GIB * super::GIBIBYTE_BYTES),
-        max_book_download_bytes: Some(super::DEFAULT_MAX_BOOK_DOWNLOAD_GIB * super::GIBIBYTE_BYTES),
-        download_temp_dir: data_dir.join("download-temp"),
-        min_download_free_bytes: super::DEFAULT_MIN_DOWNLOAD_FREE_GIB * super::GIBIBYTE_BYTES,
-        server_id: super::Arc::from("test-server-identity"),
-        library_root: library_root.clone(),
-        library_identities_file: data_dir.join("library-identities.json"),
-        progress: super::Arc::new(super::ProgressStore::new(database.clone())),
-        book_settings: super::Arc::new(super::BookSettingsStore::new(database.clone())),
-        libation_accounts_root: data_dir.join("libation-accounts"),
-        libation_config: super::LibationConfig {
-            cli_path: Some(cli_path),
-            libation_files_dir: None,
-            library_root,
-            auto_refresh_hours: Some(super::DEFAULT_LIBATION_AUTO_REFRESH_HOURS),
-            reader_refreshes_per_hour: super::DEFAULT_LIBATION_READER_REFRESHES_PER_HOUR,
-        },
-        alignment_config: super::AlignmentConfig::Managed,
-        faststart_tools: None,
-        audio_analysis: super::Arc::new(super::AudioAnalysisStore::new(database.clone())),
-        update_manager: super::updates::UpdateManager::new(data_dir.clone(), None, 4000).unwrap(),
-        sync_dir: data_dir.join("sync"),
-        sync_schedule_lock: super::Arc::new(super::Mutex::new(())),
-        sync_report_backfill: super::Arc::default(),
-        covers_dir: data_dir.join("covers"),
-        database: database.clone(),
-        database_path: data_dir.join("operalibre.db"),
-        library: super::Arc::new(super::RwLock::new(super::LibraryState {
-            catalogue_ready: true,
-            ..super::LibraryState::default()
-        })),
-        metadata_overrides: super::Arc::new(super::MetadataOverrides::new(
-            database.clone(),
-            super::StoreShape::Document(super::METADATA_OVERRIDES_DOCUMENT),
-            super::MetadataOverrideStore::default(),
-        )),
-        jobs: super::Arc::new(super::RwLock::new(std::collections::HashMap::new())),
-        users: super::Arc::new(super::UserStore::new(
-            database.clone(),
-            super::StoreShape::Users,
-            super::UsersStore::default(),
-        )),
-        sessions: super::Arc::new(super::SessionStore::new(
-            database.clone(),
-            super::StoreShape::Sessions,
-            std::collections::HashMap::new(),
-        )),
-        activity: super::Arc::new(super::ActivityLog::new(
-            database.clone(),
-            super::StoreShape::Activity,
-            super::ActivityStore::default(),
-        )),
-        reading_history: super::Arc::new(super::ReadingHistoryStore::new(
-            database.clone(),
-            super::StoreShape::Document(super::READING_HISTORY_DOCUMENT),
-            super::ReadingHistory::default(),
-        )),
-        open_sessions: super::Arc::new(super::Mutex::new(super::OpenSessions::default())),
-        shutdown: tokio::sync::watch::channel(false).0,
-        update_trial: super::Arc::new(super::UpdateTrial::none()),
-        works: super::Arc::new(super::WorksStore::new(
-            database.clone(),
-            super::StoreShape::Document(super::WORKS_DOCUMENT),
-            super::WorkStore::default(),
-        )),
-        libation_requests: super::Arc::new(super::LibationRequests::new(
-            database.clone(),
-            super::StoreShape::Document(super::LIBATION_REQUESTS_DOCUMENT),
-            super::LibationRequestStore::default(),
-        )),
-        libation_refreshes: super::Arc::new(super::LibationRefreshes::new(
-            database.clone(),
-            super::StoreShape::Document(super::LIBATION_REFRESHES_DOCUMENT),
-            super::LibationRefreshStore::default(),
-        )),
-        libation_accounts: super::Arc::new(super::LibationAccounts::new(
-            database.clone(),
-            super::StoreShape::Document(super::LIBATION_ACCOUNTS_DOCUMENT),
-            super::ManagedLibationAccountStore::default(),
-        )),
-        libation_login_sessions: super::Arc::new(super::Mutex::new(
-            std::collections::HashMap::new(),
-        )),
-        libation_status_accounts: super::Arc::new(super::RwLock::new(Vec::new())),
-        libation_account_registration_lock: super::Arc::new(super::Mutex::new(())),
-        rescan_lock: super::Arc::new(super::Mutex::new(())),
-        libation_job_lock: super::Arc::new(super::Mutex::new(())),
-        libation_refresh_reservation_lock: super::Arc::new(super::Mutex::new(())),
-        faststart_lock: super::Arc::new(super::Mutex::new(())),
-        login_attempts: super::Arc::new(super::Mutex::new(std::collections::HashMap::new())),
-        credential_issuance_lock: super::Arc::new(super::Mutex::new(())),
-        password_request_slots: super::Arc::new(super::Semaphore::new(
-            super::PASSWORD_REQUEST_CAPACITY,
-        )),
-        password_task_slots: super::Arc::new(super::Semaphore::new(
-            super::PASSWORD_TASK_CONCURRENCY,
-        )),
-        download_task_slots: super::Arc::new(super::Semaphore::new(
-            super::DEFAULT_MAX_CONCURRENT_BOOK_DOWNLOADS,
-        )),
-        gift_sender_slots: super::Arc::new(super::Semaphore::new(
-            super::DEFAULT_MAX_CONCURRENT_BOOK_DOWNLOADS,
-        )),
-        catalogue_slots: super::Arc::new(super::Semaphore::new(super::CATALOGUE_CONCURRENCY)),
-        catalogue_account_slots: super::Arc::new(super::Mutex::new(super::HashMap::new())),
-        epub_entry_slots: super::Arc::new(super::Semaphore::new(super::EPUB_ENTRY_CONCURRENCY)),
-        epub_entry_account_slots: super::Arc::new(super::Mutex::new(
-            std::collections::HashMap::new(),
-        )),
-        upload_lock: super::Arc::new(super::Mutex::new(())),
-        libro: super::Arc::new(super::LibroImports::default()),
-        relocation: Default::default(),
-        backup_lock: super::Arc::new(super::Mutex::new(super::BackupLifecycle::default())),
-        agent_tokens: super::Arc::new(super::AgentTokens::new(
-            database.clone(),
-            super::StoreShape::Document(super::AGENT_TOKENS_DOCUMENT),
-            super::AgentTokenStore::default(),
-        )),
-    };
+    let mut config = crate::test_support::test_config(root);
+    config.libation_cli_path = Some(cli_path);
+    config.libation_auto_refresh_hours = DEFAULT_LIBATION_AUTO_REFRESH_HOURS;
+    let mut state = crate::test_support::test_app_state(&config, "test-server-identity".into());
+    state.library = Arc::new(RwLock::new(LibraryState {
+        catalogue_ready: true,
+        ..LibraryState::default()
+    }));
     (state, log_path)
 }
 

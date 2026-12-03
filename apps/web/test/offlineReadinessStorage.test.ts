@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { register } from "node:module";
+import { mockSourceImports } from "./sourceMocks.mjs";
 import { test } from "node:test";
 import { library } from "./performance/fixtures.ts";
 import type { Book, Progress, SyncMap } from "../src/types.ts";
@@ -81,17 +81,7 @@ const mocks: Record<string, string> = {
     };`,
   "./mediaFiles": `export const fileExtension = (name, fallback) => name.split('.').pop() || fallback; export const storedMediaExtension = value => value;`
 };
-register(`data:text/javascript,${encodeURIComponent(`
-  const mocks = ${JSON.stringify(mocks)};
-  export function resolve(specifier, context, nextResolve) {
-    if (context.parentURL?.includes('/src/offline.ts') && specifier in mocks) {
-      return {url: 'data:text/javascript,' + encodeURIComponent(mocks[specifier]), shortCircuit: true};
-    }
-    if (context.parentURL?.includes('/src/offline.ts') && specifier === './companionCache') return nextResolve('./companionCache.ts', context);
-    if (context.parentURL?.includes('/src/offline.ts') && specifier === './offlineDownload') return nextResolve('./offlineDownload.ts', context);
-    return nextResolve(specifier, context);
-  }
-`)}`, import.meta.url);
+mockSourceImports("offline.ts", mocks);
 const offline = await import("../src/offline.ts");
 const epub = { id: "ebook", fileName: "book.epub", extension: "epub", contentType: "application/epub+zip", url: "/ebook" };
 const book: Book = { ...library(1)[0], readingFile: epub,

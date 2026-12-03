@@ -144,6 +144,8 @@ mod sync_schedule;
 #[cfg(test)]
 mod test_alloc;
 #[cfg(test)]
+mod test_support;
+#[cfg(test)]
 mod unit_tests;
 #[path = "../../shared/update_backups.rs"]
 mod update_backups;

@@ -63,7 +63,6 @@ pub(crate) struct RecoveryAuthority<'a> {
 }
 
 pub(crate) struct RestoredSender {
-    pub(crate) record: PersistedSender,
     pub(crate) archive: tokio::fs::File,
     pub(crate) authentication: PeerAuthentication,
 }
@@ -618,7 +617,6 @@ impl RecoveryStore {
         };
         Ok((
             RestoredSender {
-                record,
                 archive: tokio::fs::File::from_std(file),
                 authentication,
             },

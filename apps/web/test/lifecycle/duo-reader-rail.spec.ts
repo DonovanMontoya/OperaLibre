@@ -1,19 +1,12 @@
 import { test, expect } from '@playwright/test';
-import { createServer, type ViteDevServer } from 'vite';
+import { useViteServer } from './viteServer';
 
-let server: ViteDevServer;
-let url: string;
-test.beforeAll(async () => {
-  server = await createServer({ server: { host: '127.0.0.1', port: 0 } });
-  await server.listen();
-  url = server.resolvedUrls!.local[0];
-});
-test.afterAll(async () => { await server?.close(); });
+const site = useViteServer();
 
 test('the Duo Book reader title clears the close target and stays before the crease', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 951, height: 669 });
-  await page.goto(`${url}test/reader-catch-up.html?immersive&narration&listening=1`);
+  await page.goto(`${site.url}test/reader-catch-up.html?immersive&narration&listening=1`);
   await page.evaluate(async () => {
     const path = '/src/deviceFold.ts';
     const { applyDeviceFold } = await import(path);
@@ -41,7 +34,7 @@ for (const edge of ['left', 'right'] as const) {
         await page.setViewportSize({ width, height: posture === 'closed' ? 466 : 669 });
         const cdp = await page.context().newCDPSession(page);
         await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { [edge]: 84 } });
-        await page.goto(`${url}test/reader-catch-up.html?immersive&narration&listening=1`);
+        await page.goto(`${site.url}test/reader-catch-up.html?immersive&narration&listening=1`);
         await page.evaluate(({ edge, height, width, posture }) => {
           const root = document.documentElement;
           root.classList.add('side-rail');
@@ -88,7 +81,7 @@ for (const edge of ['left', 'right'] as const) {
 
 test('a short Duo reader keeps all listening controls reachable when the native rail is unavailable', async ({ page }) => {
   await page.setViewportSize({ width: 720, height: 360 });
-  await page.goto(`${url}test/reader-catch-up.html?immersive&narration&listening=1`);
+  await page.goto(`${site.url}test/reader-catch-up.html?immersive&narration&listening=1`);
   await expect(page.locator('.epub-loading')).toHaveCount(0);
   for (const button of await page.locator('.epub-audiobar button:visible').all()) {
     const bounds = (await button.boundingBox())!;
@@ -110,7 +103,7 @@ test('a short Duo reader keeps all listening controls reachable when the native 
 
 test('the reader resizes its page when epub.js measures the new stage before the observer', async ({ page }) => {
   await page.setViewportSize({ width: 951, height: 669 });
-  await page.goto(`${url}test/reader-catch-up.html?immersive&narration&listening=1`);
+  await page.goto(`${site.url}test/reader-catch-up.html?immersive&narration&listening=1`);
   await expect(page.frameLocator('.epub-stage iframe').locator('p').first()).toBeVisible();
   const layout = () => page.evaluate(() => {
     const stage = document.querySelector<HTMLElement>('.epub-stage')!;

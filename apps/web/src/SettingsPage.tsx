@@ -115,23 +115,6 @@ export function SettingsPage({
   uploads: ReturnType<typeof useUploads>;
 }) {
   const {
-    aliasError,
-    aliasPassword,
-    aliasName,
-    aliasUrl,
-    saveAlias,
-    serverAliases,
-    setAliasName,
-    setAliasUrl,
-    setAliasPassword,
-    setServerAliases,
-    setSignInAliasId,
-    signInAliasId,
-    signInToAlias,
-    switchToAlias,
-    switchingAliasId
-  } = serverAliasesState;
-  const {
     allAudibleAccounts,
     brokenLibationAccounts,
     canBrowseLibation,
@@ -142,22 +125,6 @@ export function SettingsPage({
     setLibroAccounts,
     setLibroDestination
   } = purchases;
-  const {
-    colorVision,
-    strongerVisualCues,
-    updateColorVision,
-    toggleStrongerVisualCues,
-    appearanceMode,
-    darkTheme,
-    lightTheme,
-    rotationLockBusy,
-    rotationLockEnabled,
-    rotationLockError,
-    toggleRotationLock,
-    updateAppearanceMode,
-    updateDarkTheme,
-    updateLightTheme
-  } = displaySettings;
   const {
     cancelOfflineDownload,
     deleteDeviceBook,
@@ -228,24 +195,7 @@ export function SettingsPage({
           </details>
         </section>
 
-        <DisplaySettings
-          colorVision={colorVision}
-          strongerVisualCues={strongerVisualCues}
-          updateColorVision={updateColorVision}
-          toggleStrongerVisualCues={toggleStrongerVisualCues}
-          appearanceMode={appearanceMode}
-          darkTheme={darkTheme}
-          ios={ios}
-          lightTheme={lightTheme}
-          rotationLockAvailable={rotationLockAvailable}
-          rotationLockBusy={rotationLockBusy}
-          rotationLockEnabled={rotationLockEnabled}
-          rotationLockError={rotationLockError}
-          toggleRotationLock={toggleRotationLock}
-          updateAppearanceMode={updateAppearanceMode}
-          updateDarkTheme={updateDarkTheme}
-          updateLightTheme={updateLightTheme}
-        />
+        <DisplaySettings {...displaySettings} ios={ios} rotationLockAvailable={rotationLockAvailable} />
 
         {capabilities.clips ? <section className="settings-card">
           <BetaFeaturesSettings enabled={clippingEnabled} onToggle={toggleClippingEnabled} />
@@ -334,10 +284,7 @@ export function SettingsPage({
         /> : null}
 
         <ConnectionSettings
-          aliasError={aliasError}
-          aliasPassword={aliasPassword}
-          aliasName={aliasName}
-          aliasUrl={aliasUrl}
+          {...serverAliasesState}
           audioRef={audioRef}
           capabilities={capabilities}
           currentUser={currentUser}
@@ -346,18 +293,7 @@ export function SettingsPage({
           onConnectServer={onConnectServer}
           onLogout={onLogout}
           pausePlayback={pausePlayback}
-          saveAlias={saveAlias}
-          serverAliases={serverAliases}
-          setAliasName={setAliasName}
-          setAliasUrl={setAliasUrl}
-          setAliasPassword={setAliasPassword}
-          setServerAliases={setServerAliases}
-          setSignInAliasId={setSignInAliasId}
-          signInAliasId={signInAliasId}
-          signInToAlias={signInToAlias}
           setUploadModalOpen={setUploadModalOpen}
-          switchToAlias={switchToAlias}
-          switchingAliasId={switchingAliasId}
         />
         <section className="settings-card" aria-label="Privacy">
           <PrivacyPolicyLink />

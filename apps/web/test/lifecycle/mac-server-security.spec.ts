@@ -1,18 +1,11 @@
 import { test, expect } from '@playwright/test';
-import { createServer, type ViteDevServer } from 'vite';
+import { useViteServer } from './viteServer';
 
-let vite: ViteDevServer;
-let origin: string;
-test.beforeAll(async () => {
-  vite = await createServer({ server: { host: '127.0.0.1', port: 0 } });
-  await vite.listen();
-  origin = vite.resolvedUrls!.local[0];
-});
-test.afterAll(async () => { await vite?.close(); });
+const site = useViteServer();
 
 test('macOS refuses public HTTP before sending passwords or candidate requests', async ({ page }) => {
-  await page.route(`${origin}test/security-shell`, route => route.fulfill({ contentType: 'text/html', body: '<html></html>' }));
-  await page.goto(`${origin}test/security-shell`);
+  await page.route(`${site.url}test/security-shell`, route => route.fulfill({ contentType: 'text/html', body: '<html></html>' }));
+  await page.goto(`${site.url}test/security-shell`);
   const result = await page.evaluate(async () => {
     Object.assign(window, { __OPERALIBRE_NATIVE_SHELL__: true });
     localStorage.setItem('operalibre.serverUrl', 'http://books.example.org/Library');
