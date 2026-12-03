@@ -113,7 +113,7 @@ The archive includes accounts, permissions, progress, per-book settings, saved c
 | `POST` | `/api/library/migration/validate` | Owner only. Send `{ "destination": "/absolute/server/path" }` to check the path and return its resolved `destination` for confirmation. |
 | `POST` | `/api/library/migration` | Owner only. Send the destination and `"confirmed": true`. Returns 202 when accepted. Poll GET for progress. Streaming continues through the switch and the original files are retained. |
 | `GET` | `/api/books` | List books the current user is allowed to access, cursor-paged (the next cursor is returned in the `x-next-cursor` response header, with an `ETag` for caching). Administrators always receive the full library. |
-| `GET` | `/api/books/{book_id}` | Detailed metadata, tracks, and chapters for one book. |
+| `GET` | `/api/books/{book_id}` | Detailed metadata, tracks, and chapters for one book. Chapters imported from a CUE sheet have `source: "cue-sheet"`. Chapter times are relative to the book in `chapters` and to each file in `tracks[].chapters`. |
 | `PUT` | `/api/books/{book_id}/metadata` | Save metadata overrides for a book, including repeatable custom tags with optional positions. Admin only. Overrides win over embedded audio tags and Libation sidecar metadata. |
 | `POST` | `/api/books/{book_id}/cover` | Replace cover art with one multipart `file` (JPEG, PNG, or WebP). Admin only. Maximum 8 MiB, 16 million pixels, and 8192 pixels per side; decoded and re-encoded as PNG up to 1600 pixels per side. Returns the updated book. |
 | `DELETE` | `/api/books/{book_id}/cover` | Remove the uploaded override and restore embedded art, or no cover when none exists. Admin only. Returns the updated book. |
@@ -165,7 +165,7 @@ The archive includes accounts, permissions, progress, per-book settings, saved c
 | `GET` | `/api/books/{book_id}/clips/{clip_id}/audio` | The clip as an AAC `.m4a` attachment, encoded on request and joined across tracks when it spans them. Requires ffmpeg; 404 otherwise. One export runs at a time. |
 | `PUT` | `/api/books/{book_id}/auto-volume` | Turn the suggested gain on or off for the current user's copy of the book. Body `{ "enabled": boolean }`. Turning it on also clears the user's own level for the book. Returns the updated book. |
 | `POST` | `/api/library/rescan` | Re-scan `library_root` for changes. Admin only. |
-| `POST` | `/api/library/upload` | Upload one or more audio files as a new library folder. Admin only; multipart fields are `bookName` and one or more `files`. Subject to `max_upload_gib`. |
+| `POST` | `/api/library/upload` | Upload audio as a new library folder. Administrators send `bookName` and repeated multipart `files` fields with at least one audio file and optional matching UTF-8 `.cue` sheets (up to 1 MiB each). Subject to `max_upload_gib`. |
 | `POST` | `/api/books/{book_id}/ebook` | Pair one validated, unencrypted EPUB with an existing book. Admin only; multipart field `file`. Limited to 64 MiB or `max_upload_gib`, whichever is lower. Does not overwrite files; refuses books with an existing paired EPUB or sync map. Returns the refreshed book list. |
 | `GET` | `/api/library/faststart` | Report which MP4/M4B files still keep their `moov` index behind the audio. Admin only. |
 | `POST` | `/api/library/faststart` | Start a faststart conversion job. Admin only; body `{ "bookId": string \| null, "includeActive": bool }`. Returns `{ "jobId": ... }` to poll on `/api/jobs/{job_id}`. |

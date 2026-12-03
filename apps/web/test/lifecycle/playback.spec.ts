@@ -1,4 +1,6 @@
 import type { BrowserContext, Page } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { test, expect, type AppServer } from './server';
 
 async function setup(page: Page, server: AppServer) {
@@ -64,6 +66,33 @@ async function expectResume(page: Page, saved: number) {
   await expect.poll(async () => Math.abs(await position(page) - saved)).toBeLessThan(1);
   await expect.poll(() => page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.paused)).toBe(true);
 }
+
+test('uploading a CUE sheet makes a chapter seekable inside a single recording', async ({ page, server }) => {
+  await setup(page, server);
+  await page.getByRole('button', { name: 'Upload audiobook', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Upload audiobook' });
+  const picker = dialog.locator('input[type=file]');
+  const cue = { name: 'Chapters #1.CUE', mimeType: 'text/plain', buffer: Buffer.from(
+    'FILE "Disc 1.wav" WAVE\nTRACK 01 AUDIO\nTITLE Arrival\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nTITLE "The crossing"\nINDEX 01 01:04:15'
+  ) };
+  await picker.setInputFiles(cue);
+  const upload = dialog.getByRole('button', { name: 'Upload to library' });
+  await expect(upload).toBeDisabled();
+  const audio = await readFile(join(server.directory, 'library', 'First Book', '01 Track.wav'));
+  await picker.setInputFiles([cue, { name: 'Disc 1.wav', mimeType: 'audio/wav', buffer: audio }]);
+  await expect(dialog.getByLabel('Book name', { exact: true })).toHaveValue('Disc 1');
+  await upload.click();
+  await expect(dialog).toHaveCount(0);
+
+  await page.locator('.book-row').filter({ hasText: 'Disc 1' }).click();
+  const contents = page.locator('.track-list-section');
+  const toggle = contents.getByRole('button', { name: /Chapters.*2 Markers/i });
+  await expect(toggle).toBeVisible();
+  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+  await contents.getByRole('button', { name: /The crossing/ }).click();
+  await expect.poll(() => position(page)).toBeGreaterThanOrEqual(64.2);
+  expect(await position(page)).toBeLessThan(69);
+});
 
 test('browsing another book and pausing the mini-player keeps the live position', async ({ page, server }) => {
   const book = await setup(page, server);

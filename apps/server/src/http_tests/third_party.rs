@@ -869,3 +869,66 @@ async fn the_compatibility_layer_requires_a_session() {
         assert_eq!(response.status, StatusCode::UNAUTHORIZED, "{uri}");
     }
 }
+
+#[tokio::test]
+async fn cue_rescans_update_native_and_abs_chapters_and_preserve_reader_progress() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let reader = server.add_reader(&owner, "listener").await;
+    let books = server.get("/api/books", &reader).await.json();
+    let id = books[0]["id"].as_str().unwrap();
+    let track = &books[0]["tracks"][1]["id"];
+    let url = format!("/api/books/{id}");
+    let saved = server
+        .send_json(
+            "PUT",
+            &format!("{url}/progress"),
+            &reader,
+            serde_json::json!({
+                "trackId": track, "positionSeconds": 6.0, "bookPositionSeconds": 16.0
+            }),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text());
+    let before = server.get(&url, &reader).await.json();
+    assert_eq!(before["progress"]["bookPositionSeconds"], 16.0);
+
+    let sheet = server.library_root.join("Book 00/Disc.CUE");
+    std::fs::write(
+        &sheet,
+        "FILE \"02 Track.wav\" WAVE\nTRACK 01 AUDIO\nTITLE Shore\nINDEX 01 00:00:00\n\
+        TRACK 02 AUDIO\nTITLE Inland\nINDEX 00 00:04:00\nINDEX 01 00:04:15",
+    )
+    .unwrap();
+    rescan_library(&server.state).await.unwrap();
+    let book = server.get(&url, &reader).await.json();
+    assert_eq!(book["progress"], before["progress"]);
+    assert_eq!(book["tracks"][1]["id"], before["tracks"][1]["id"]);
+    assert_eq!(book["tracks"][1]["chapters"][1]["startSeconds"], 4.2);
+    assert_eq!(book["chapters"].as_array().unwrap().len(), 3);
+    assert_eq!(book["chapters"][0], before["chapters"][0]);
+    assert_eq!(book["chapters"][1]["startSeconds"], 10.0);
+    assert_eq!(book["chapters"][1]["endSeconds"], 14.2);
+    assert_eq!(book["chapters"][2]["source"], "cue-sheet");
+    let abs = server
+        .get(&format!("/abs/api/items/{id}"), &reader)
+        .await
+        .json();
+    assert_eq!(
+        abs["media"]["chapters"][2],
+        serde_json::json!({
+            "id": 2, "title": "Inland", "start": 14.2, "end": 20.0
+        })
+    );
+
+    std::fs::remove_file(sheet).unwrap();
+    rescan_library(&server.state).await.unwrap();
+    let restored = server.get(&url, &reader).await.json();
+    assert_eq!(restored["chapters"], before["chapters"]);
+    assert_eq!(restored["tracks"], before["tracks"]);
+    assert_eq!(restored["progress"], before["progress"]);
+    assert_eq!(
+        std::fs::read(server.library_root.join("Book 00/02 Track.wav")).unwrap(),
+        fixture_wav()
+    );
+}
