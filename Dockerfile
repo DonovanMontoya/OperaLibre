@@ -13,13 +13,24 @@
 # The `release` target packages the server and web app from a published GitHub
 # release instead; .github/workflows/docker-image.yml stages them in docker-dist/.
 
-FROM node:22-trixie-slim AS web
+FROM node:22-trixie-slim AS node
+
+# The web build compiles the chapter reader in crates/m4b-chapters to
+# WebAssembly, so it needs Rust as well as Node.
+FROM rust:1-trixie AS web
 ARG OPERALIBRE_VERSION
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && rustup target add wasm32-unknown-unknown
 WORKDIR /src
 COPY package.json package-lock.json ./
 COPY apps/web/package.json apps/web/
-# The root postinstall patches a native file-picker plugin.
+# The root postinstall patches a native file-picker plugin and builds the
+# chapter reader.
 COPY script/file-picker script/file-picker
+COPY script/build_chapter_reader.mjs script/
+COPY crates/m4b-chapters crates/m4b-chapters
 RUN npm ci --no-audit --no-fund
 COPY script/dev_proxy.mjs script/
 COPY apps/web apps/web
@@ -38,6 +49,7 @@ ARG CARGO_BUILD_JOBS
 WORKDIR /src
 COPY release release
 COPY apps/shared apps/shared
+COPY crates/m4b-chapters crates/m4b-chapters
 COPY apps/server apps/server
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/apps/server/target \
