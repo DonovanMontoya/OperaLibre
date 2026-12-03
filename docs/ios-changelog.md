@@ -13,7 +13,7 @@ uploads of each app version from 1, and Android uses the same build number.
 
 ## 1.3.3 (1)
 
-Prepared for App Store release.
+Uploaded to App Store Connect on December 3, 2026.
 
 - Connect to a Jellyfin Books library on iPhone or iPad and resume listening across devices.
 - Save whole audiobooks for offline listening when your Jellyfin account allows media downloads, including on servers with legacy authentication disabled.
