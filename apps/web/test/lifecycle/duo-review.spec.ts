@@ -891,7 +891,9 @@ async function foldDetails(page: Page, posture: 'closed' | 'half-open' | 'flat')
   await expect(page.locator('html')).toHaveAttribute('data-fold-posture', posture);
 }
 
-async function expectCompactDetails(page: Page) {
+// The front screen keeps the cover beside the title; the open Duo stacks the
+// heading down the leaf as a tall phone does.
+async function expectCompactDetails(page: Page, stacked = false) {
   const heading = page.locator('.book-heading');
   await expect(async () => {
     const cover = await heading.locator('.large-cover').boundingBox();
@@ -901,13 +903,21 @@ async function expectCompactDetails(page: Page) {
     const play = await heading.locator('.book-quick-start').boundingBox();
     const actions = await heading.locator('.heading-actions').boundingBox();
     expect(cover && title && credits && runtime && play && actions).toBeTruthy();
-    expect(title!.x).toBeGreaterThan(cover!.x + cover!.width);
-    expect(credits!.x).toBeCloseTo(title!.x, 0);
-    expect(title!.y).toBeLessThan(cover!.y + cover!.height);
+    if (stacked) {
+      const middle = (box: { x: number; width: number }) => box.x + box.width / 2;
+      expect(title!.y).toBeGreaterThanOrEqual(cover!.y + cover!.height);
+      expect(middle(title!)).toBeCloseTo(middle(cover!), 0);
+      expect(middle(credits!)).toBeCloseTo(middle(cover!), 0);
+      expect(actions!.width).toBeGreaterThan(cover!.width * 2);
+    } else {
+      expect(title!.x).toBeGreaterThan(cover!.x + cover!.width);
+      expect(credits!.x).toBeCloseTo(title!.x, 0);
+      expect(title!.y).toBeLessThan(cover!.y + cover!.height);
+      expect(actions!.x).toBeCloseTo(cover!.x, 0);
+      expect(actions!.width).toBeGreaterThan(cover!.width * 2);
+    }
     expect(play!.y).toBeGreaterThanOrEqual(Math.max(cover!.y + cover!.height, runtime!.y + runtime!.height) - 1);
     expect(actions!.y).toBeGreaterThanOrEqual(play!.y + play!.height - 1);
-    expect(actions!.x).toBeCloseTo(cover!.x, 0);
-    expect(actions!.width).toBeGreaterThan(cover!.width * 2);
     // The Up Next chip sits centred under the listening button, not at its edge.
     const queue = await heading.locator('.book-quick-queue').boundingBox();
     if (queue) {
@@ -925,7 +935,7 @@ async function expectCompactDetails(page: Page) {
       await expect(pane).toHaveCSS('overflow-y', 'auto');
     }
   }).toPass({ timeout: 5000 });
-  await expect(heading.locator('.heading-actions')).toHaveCSS('display', 'grid');
+  if (!stacked) await expect(heading.locator('.heading-actions')).toHaveCSS('display', 'grid');
 }
 
 for (const playing of [false, true]) {
@@ -946,7 +956,7 @@ for (const playing of [false, true]) {
     }
     for (const posture of ['closed', 'half-open', 'flat', 'closed'] as const) {
       await foldDetails(page, posture);
-      await expectCompactDetails(page);
+      await expectCompactDetails(page, posture !== 'closed');
       const toggle = page.getByRole('button', { name: /^Show all narrators/ });
       await expect(toggle).toHaveAttribute('aria-expanded', 'false');
       const narrator = page.locator('.book-narrator:not(.book-narrator-measure)');
@@ -961,12 +971,12 @@ for (const playing of [false, true]) {
       await expect(less).toHaveAttribute('aria-expanded', 'true');
       expect((await narrator.boundingBox())!.height).toBeGreaterThan(collapsed);
       await expect(page.locator('.book-author')).toHaveText(books[0].author!);
-      await expectCompactDetails(page);
+      await expectCompactDetails(page, posture !== 'closed');
       if (posture !== 'closed') {
         const pane = page.locator('.native-shell > .player-pane');
         await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });
         expect(await pane.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
-        await expectCompactDetails(page);
+        await expectCompactDetails(page, true);
         await pane.evaluate(el => { el.scrollTop = 0; });
       }
       if (!playing) await page.screenshot({ path: testInfo.outputPath(`${posture}-expanded.png`) });
