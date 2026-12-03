@@ -351,7 +351,9 @@ jobs:
             apps/web/android/app/src/main/java/com/operalibre/mobile/GiftDocumentLifecycle.java \
             apps/web/android/tests/GiftDocumentLifecycleTest.java \
             apps/web/android/tests/GiftAndroidPublicApiTest.java
-          java -cp "$gift_test_dir" GiftArchiveExtractorTest
+          cargo test --locked --manifest-path crates/gift-archive/Cargo.toml
+          cargo build --locked --manifest-path crates/gift-archive/Cargo.toml --features android-jni
+          java -Djava.library.path=crates/gift-archive/target/debug -cp "$gift_test_dir" GiftArchiveExtractorTest
           java -cp "$gift_test_dir" com.operalibre.mobile.GiftDocumentLifecycleTest
           java -cp "$gift_test_dir" GiftAndroidPublicApiTest
 
