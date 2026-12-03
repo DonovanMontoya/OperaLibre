@@ -273,6 +273,27 @@ fn identical_duplicate_books_keep_separate_identities() {
     }
 }
 
+#[test]
+fn repeated_saved_aliases_do_not_change_book_or_track_ids() {
+    let root = tempfile::tempdir().unwrap();
+    let copies = ["Main", "Backup"].map(|folder| {
+        let tracks = ["01.mp3", "02.mp3"]
+            .map(|name| write_book(root.path(), folder, name, b"same recording"));
+        IdentityFixture::read(folder, &tracks)
+    });
+    let mut identities = super::LibraryIdentityStore::default();
+    let before = resolve_scan(&mut identities, &copies);
+    for (book, other_copy) in identities.books.iter_mut().zip(copies.iter().rev()) {
+        book.paths.extend_from_within(..);
+        book.paths
+            .push(super::IdentityPath::new("other-root", &other_copy.alias));
+        for track in &mut book.tracks {
+            track.paths.extend_from_within(..);
+        }
+    }
+    assert_eq!(resolve_scan(&mut identities, &copies), before);
+}
+
 /// A book that genuinely moves, with no duplicate to confuse it, is carried by
 /// the fingerprint tier alone.
 #[test]
@@ -302,6 +323,22 @@ fn a_uniquely_fingerprinted_book_survives_a_move() {
     );
     assert_eq!(after[0].0, before[0].0);
     assert_eq!(after[0].1, before[0].1);
+}
+
+#[test]
+fn restoring_an_older_recording_at_a_new_path_keeps_its_book_id() {
+    let root = tempfile::tempdir().unwrap();
+    let original = write_book(root.path(), "Old", "01.mp3", b"original recording");
+    let mut identities = super::LibraryIdentityStore::default();
+    let mut scan =
+        |folder, track| resolve_scan(&mut identities, &[IdentityFixture::read(folder, &[track])]);
+    let before = scan("Old", original.clone());
+    std::fs::write(&original, b"retagged recording").unwrap();
+    assert_eq!(scan("Old", original.clone()), before);
+
+    std::fs::remove_file(original).unwrap();
+    let restored = write_book(root.path(), "Restored", "01.mp3", b"original recording");
+    assert_eq!(scan("Restored", restored)[0].0, before[0].0);
 }
 
 /// Identity ids are what progress and access grants hang off, so a format

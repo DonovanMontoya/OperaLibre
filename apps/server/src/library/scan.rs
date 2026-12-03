@@ -756,6 +756,17 @@ pub(super) fn find_companion_file(
     } else {
         group_key.parent()?.to_path_buf()
     };
+    let mut candidates = listings
+        .non_audio_files(&search_dir)
+        .iter()
+        .filter(|path| is_candidate(path))
+        .cloned()
+        .collect::<Vec<_>>();
+    if candidates.is_empty() {
+        return None;
+    }
+    candidates.sort_by_key(|a| natural_path_key(a));
+
     let audio_stems = grouped_files
         .iter()
         .filter_map(|path| path.file_stem().and_then(|name| name.to_str()))
@@ -766,14 +777,6 @@ pub(super) fn find_companion_file(
         .and_then(|name| name.to_str())
         .map(normalize_match_key);
     let title_key = normalize_match_key(book_title);
-
-    let mut candidates = listings
-        .files(&search_dir)
-        .iter()
-        .filter(|path| is_candidate(path))
-        .cloned()
-        .collect::<Vec<_>>();
-    candidates.sort_by_key(|a| natural_path_key(a));
 
     candidates
         .iter()
@@ -954,13 +957,16 @@ pub(super) fn find_sync_file_in(
 pub(crate) struct DirectoryFiles(HashMap<PathBuf, Vec<PathBuf>>);
 
 impl DirectoryFiles {
-    pub(crate) fn files(&mut self, directory: &FsPath) -> &[PathBuf] {
+    /// Loose books share the root directory. Exclude audio on the first walk
+    /// so each book only checks neighboring files that could accompany it.
+    pub(crate) fn non_audio_files(&mut self, directory: &FsPath) -> &[PathBuf] {
         self.0.entry(directory.to_path_buf()).or_insert_with(|| {
             WalkDir::new(directory)
                 .max_depth(1)
                 .into_iter()
                 .filter_map(Result::ok)
                 .filter(|entry| entry.file_type().is_file())
+                .filter(|entry| !is_supported_audio_file(entry.path()))
                 .filter(|entry| {
                     !is_ignored_library_entry(&entry.file_name().to_string_lossy(), false)
                 })
