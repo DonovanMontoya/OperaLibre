@@ -92,7 +92,7 @@ pub(crate) async fn rescan(
     let lease = CatalogueLease::acquire(&state, &auth).await?;
     rescan_library(&state).await?;
     catalogue_books_response(
-        &state,
+        &state.current_library(),
         auth,
         ListBooksQuery {
             limit: None,
@@ -120,6 +120,8 @@ pub(crate) async fn update_book_metadata(
     Path(book_id): Path<String>,
     Json(payload): Json<BookMetadataUpdate>,
 ) -> Result<Json<Book>, ApiError> {
+    let _lease = state.relocation.writers.read().await;
+    let state = state.current_library();
     let mut metadata_override = metadata_override_from_update(payload)?;
     state.library.read().await.book(&book_id)?;
 

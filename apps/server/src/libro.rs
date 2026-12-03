@@ -223,14 +223,16 @@ async fn start_scan(state: &AppState) -> String {
 }
 
 pub(crate) fn schedule_libro_imports(state: AppState) {
+    let mut shutdown = state.shutdown.subscribe();
+    let server = crate::library_migration::LiveServer::new(state);
     tokio::spawn(async move {
-        let mut shutdown = state.shutdown.subscribe();
         let mut interval = tokio::time::interval(Duration::from_secs(30));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 _ = crate::wait_for_shutdown(&mut shutdown) => break,
                 _ = interval.tick() => {
+                    let state = server.snapshot();
                     match load_settings(&state).await {
                         Ok(settings) if settings.folder.is_some() => { start_scan(&state).await; }
                         Ok(_) => {}
@@ -369,6 +371,8 @@ fn discover(folder: &FsPath) -> anyhow::Result<Vec<Candidate>> {
 }
 
 async fn import_scan(state: &AppState, job: &str) -> anyhow::Result<()> {
+    let _lease = state.relocation.writers.read().await;
+    let state = &state.current_library();
     let mut observations = state.libro.gate.lock().await;
     let mut settings = load_settings(state)
         .await

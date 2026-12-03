@@ -67,6 +67,7 @@ import type {
 } from "./types";
 import { FRONTEND_VERSION } from "./version";
 import { CompactNavBar } from "./CompactNavBar";
+import { LibraryMoveSettings } from "./LibraryMoveSettings";
 import { LibroImports } from "./LibroImports";
 import { LibroCatalog } from "./LibroCatalog";
 import { Experiments } from "./Experiments";
@@ -779,6 +780,8 @@ export function AdminPanel({
               </button>
             </div>
           </section>
+
+          {currentUser.isOwner ? <LibraryMoveSettings /> : null}
 
           {currentUser.isOwner ? (
             <section className="admin-card admin-backup-card">

@@ -66,6 +66,8 @@ Uploads accept the audio types listed in [Library Layout](library-layout.md#supp
 
 Cover changes survive rescans and server restarts. They require a writable book folder; keep its hidden OperaLibre cover files when moving or backing up your library, alongside a server backup containing your metadata edits.
 
+To move the whole library to another folder or drive, the owner can open **Settings → Administration → Overview → Library location**. You can keep listening while OperaLibre copies and verifies the library. [Move your library to another folder or drive](configuration.md#move-your-library-to-another-folder-or-drive).
+
 For a book without an EPUB, an administrator can choose **Add EPUB** on the details page (under **More** on mobile) and select a matching, unencrypted ebook up to 64 MiB (or the configured upload limit, if lower). OperaLibre validates it, saves it beside the audio, and rescans. Existing files are never overwritten, and a book with a sync map cannot be paired with a different reading copy until that map is removed. Other [companion formats](library-layout.md#readalong-companions) can be copied into the book's folder, followed by a rescan.
 
 ### Organize books with custom tags

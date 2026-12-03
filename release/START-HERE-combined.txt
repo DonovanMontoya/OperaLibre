@@ -85,6 +85,11 @@ moving this installation.
 When upgrading, use the Stop action first, extract the new version into a new
 folder, then copy your old data and audiobooks folders into it before starting.
 
+To move your current library to another drive, open Administration, then
+Library location under Overview. See the configuration guide for details:
+
+  https://donovanmontoya.github.io/OperaLibre/configuration.html#move-your-library-to-another-folder-or-drive
+
 To use an existing audiobook folder elsewhere on the computer, stop
 OperaLibre and edit library_root in server.config. The full setup guide
 explains how to write the path:

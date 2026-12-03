@@ -848,6 +848,8 @@ async fn acquire_book_with_api(
     job: &str,
     api: &Api,
 ) -> Result<(), ApiError> {
+    let _lease = state.relocation.writers.read().await;
+    let state = &state.current_library();
     let mut publication_guard = Some(state.upload_lock.lock().await);
     let destination = state.library_root.join(destination(book));
     fs::create_dir_all(&state.library_root).await?;

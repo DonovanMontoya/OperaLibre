@@ -867,6 +867,7 @@ pub(crate) fn schedule_automatic_libation_refresh(state: AppState) {
     }
 
     let mut shutdown = state.shutdown.subscribe();
+    let server = crate::library_migration::LiveServer::new(state);
     tokio::spawn(async move {
         let interval_seconds = interval_hours.saturating_mul(60 * 60);
         let poll_seconds = interval_seconds.clamp(1, LIBATION_REFRESH_SCHEDULER_POLL_SECONDS);
@@ -885,6 +886,7 @@ pub(crate) fn schedule_automatic_libation_refresh(state: AppState) {
                 _ = crate::wait_for_shutdown(&mut shutdown) => return,
                 _ = timer.tick() => {},
             }
+            let state = server.snapshot();
             let due = {
                 let refreshes = state.libation_refreshes.read().await;
                 refreshes

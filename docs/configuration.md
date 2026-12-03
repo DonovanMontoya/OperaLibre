@@ -5,7 +5,7 @@ nav_order: 4
 
 # Configuration
 
-The server is configured by a plain text file named `server.config` in the installation folder. These settings are changed in the file, not in Administration. Some keys also have an environment-variable fallback (listed [below](#environment-variables)); the config file always wins when both are set. Other features, such as update channels, nightly sync schedules, and watched-folder imports, have their own controls in Administration.
+The server is configured by a plain text file named `server.config` in the installation folder. Edit this file to change the settings below. Moving the library from Administration also updates the library path here. Some keys also have an environment-variable fallback (listed [below](#environment-variables)); the config file always wins when both are set. Other features, such as update channels, nightly sync schedules, and watched-folder imports, have their own controls in Administration.
 
 ## File location
 
@@ -110,6 +110,35 @@ When nginx is used, its `client_max_body_size` is an additional upload ceiling. 
 | Key | Default | Description |
 | --- | --- | --- |
 | `library_root` | `library` | Path to the folder containing your audiobook files; a relative path resolves against the folder holding `server.config`, and the default is a `library` folder in the server's working directory. Set it explicitly in any real installation. The scanner reads from this folder; the web uploader writes new books into it. See [Library Layout](library-layout.md). The key `audiobook_library` is accepted as a legacy alias. |
+
+#### Move your library to another folder or drive
+
+As the server owner, open **Settings → Administration → Overview → Library location**. Enter the full path to a new or empty folder on the server, including the drive if it is on another disk. The parent folder must already exist. Pause any other programs writing to the library and make sure the server account can write to the destination and the configuration folder. For a systemd service with `ReadWritePaths`, grant access to the destination first.
+
+Choose **Move library**, then **Confirm move**. OperaLibre checks the destination before confirmation, then shows progress as it copies and verifies your files. You can keep listening and saving your place throughout the move. Library writes wait while the copy runs. Once verification finishes, the server switches to the new folder. You can close the page during the move. Check a book and your listening position before removing the original folder.
+
+**From the command line**
+
+1. Stop OperaLibre, including its service if you run one. Pause any other program that writes to the library.
+2. From the installation folder, run the command below as the account that runs the server. Use the same `OPERALIBRE_SERVER_CONFIG` setting you use to start it. Choose a new or empty folder on a mounted drive with room for the whole library. Its parent folder must exist. The server account needs write access there and in the folder containing `server.config`.
+
+   **Linux or macOS**
+
+   ```sh
+   ./operalibre-server --migrate-library "/mnt/new drive/Audiobooks"
+   ```
+
+   **Windows PowerShell**
+
+   ```powershell
+   .\operalibre-server.exe --migrate-library "E:\Audiobooks"
+   ```
+
+3. When the command reports success, restart OperaLibre and resume a book to check your saved position. If you use a systemd service with `ReadWritePaths`, grant it write access to the new folder before restarting. Once you have checked the new library, you can remove the old copy to free space.
+
+The command copies the whole folder, including companions, hidden covers, and empty directories. It verifies the files byte for byte before updating `library_root` in `server.config`. Accounts, book identities, and listening progress stay in the existing data directory. Companion file URLs change with the library path. Reopen the book to get its current links.
+
+If the copy fails, the original library stays active. You can retry with the same destination. The command checks previously copied files and stops if it finds different contents, extra entries, symbolic links, or special files. If an interruption leaves a temporary file, move the reported extra file out of the destination before retrying.
 
 ### Data directory
 

@@ -285,6 +285,9 @@ jobs:
       - name: Build web app
         run: npm run build -w @operalibre/web
 
+      - name: Install FFmpeg for the AAC streaming fixture
+        run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+
       - name: Test playback progress, queue, and reconnect
         run: |
           npx playwright install --with-deps chromium

@@ -19,6 +19,7 @@ pub(crate) async fn upload_cover(
     // Keep decoding serialized even if a client disconnects while the blocking
     // worker is running. Otherwise cancelled uploads can bypass this bound.
     let upload_guard = state.upload_lock.clone().lock_owned().await;
+    let state = state.current_library();
     state.library.read().await.book(&book_id)?;
     let limit = state
         .max_upload_bytes
@@ -106,6 +107,7 @@ pub(crate) async fn remove_cover_override(
 ) -> Result<Json<Book>, ApiError> {
     tokio::spawn(async move {
         let _upload_guard = state.upload_lock.lock().await;
+        let state = state.current_library();
         let _scan_guard = state.rescan_lock.lock().await;
         state.library.read().await.book(&book_id)?;
         let previous = state
