@@ -58,7 +58,8 @@ The combined package runs in the background. Closing the browser does not stop i
 
 - For `.m4b` / `.m4a` files, the server reads MP4 chapter tracks. If your file doesn't have them, you can add them with [mp4chaps](https://github.com/nikola/m4b-tool) or `MP4Box`.
 - For MP3s, the server reads ID3 `CHAP` frames. Most ID3 editors don't expose these; [Mp3Tag](https://www.mp3tag.de/en/) can.
-- For multi-file folder books, each audio file becomes one chapter automatically — sorted by filename, so use zero-padded prefixes (`01`, `02`, …).
+- For audio without embedded chapters, put a [CUE sheet](library-layout.md#chapter-detection) beside the recording and choose **Rescan library**. If markers are missing, check the [server log](#where-are-the-logs) for the sheet and the filename it expected. Match each `FILE` name to the audio filename. Each `INDEX 01` must start later than the previous one in that file and before the audio ends.
+- If a folder book has no embedded chapters or CUE sheet, each audio file becomes a chapter. Use zero-padded filename prefixes (`01`, `02`, …) to put the tracks in order.
 
 ## Cover art doesn't show up
 

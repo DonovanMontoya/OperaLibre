@@ -1,6 +1,6 @@
 import { type Dispatch, type SetStateAction, useState } from "react";
 import type { Book } from "./types";
-import { isSupportedAudioFileName, SUPPORTED_AUDIO_EXTENSIONS } from "./mediaFiles";
+import { isSupportedAudioFileName } from "./mediaFiles";
 import { uploadAudiobook, uploadEbook } from "./api";
 import { FilePicker, type PickedFile } from "@capawesome/capacitor-file-picker";
 import { addDeviceEpub, getDeviceBooks } from "./localLibrary";
@@ -38,16 +38,17 @@ export function useUploads({
 
   function chooseUploadFiles(event: React.ChangeEvent<HTMLInputElement>) {
     const chosen = Array.from(event.currentTarget.files ?? []);
-    const files = chosen.filter((file) => isSupportedAudioFileName(file.name));
-    const skipped = chosen.filter((file) => !isSupportedAudioFileName(file.name));
-    setUploadFiles(files);
-    setUploadError(
-      skipped.length
-        ? `Left out ${skipped.map((file) => file.name).join(", ")}: the library takes ${SUPPORTED_AUDIO_EXTENSIONS.join(", ")} files.`
-        : null
-    );
-    if (!uploadBookName.trim() && files.length > 0) {
-      setUploadBookName(files[0].name.replace(/\.[^.]+$/, ""));
+    const audio = chosen.find((file) => isSupportedAudioFileName(file.name));
+    const supported = (file: File) => isSupportedAudioFileName(file.name) || file.name.toLowerCase().endsWith(".cue");
+    const skipped = chosen.filter((file) => !supported(file));
+    setUploadFiles(audio ? chosen.filter(supported) : []);
+    if (chosen.length && !audio) {
+      setUploadError("Choose at least one audio file to upload.");
+    } else {
+      setUploadError(skipped.length ? `Skipped unsupported files (${skipped.map((file) => file.name).join(", ")}).` : null);
+    }
+    if (!uploadBookName.trim() && audio) {
+      setUploadBookName(audio.name.replace(/\.[^.]+$/, ""));
     }
   }
 

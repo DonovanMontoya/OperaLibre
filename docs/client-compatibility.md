@@ -16,6 +16,8 @@ so clients must keep original and compact representations separate in their cach
 
 ## BookPlayer
 
+Audiobookshelf item details include book-relative chapter times from CUE sheets alongside chapters from embedded audio tags. Downloaded audio files retain their original tags.
+
 Choose **Audiobookshelf** in BookPlayer, use `https://your-server/abs`, and sign in with your OperaLibre username and password. A reverse proxy must forward `/abs/` to the server. BookPlayer's inspected source has Audiobookshelf and Jellyfin integrations but no OPDS implementation.
 
 Source inspected: [BookPlayer revision 154895b](https://github.com/TortugaPower/BookPlayer/tree/154895b90b5b3612b77972923bd1d22fde49fffa), on September 8, 2026. This is a development-branch snapshot, not a guarantee about every App Store version.

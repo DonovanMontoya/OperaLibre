@@ -38,7 +38,7 @@ A standalone audio file directly inside `library_root` is its own book. This is 
 
 `.mp3`, `.m4b`, `.m4a`, `.mp4`, `.aac`, `.flac`, `.ogg`, `.opus`, `.wav`, `.aiff`
 
-Extensions are matched case-insensitively. Everything else is ignored by the scanner.
+The scanner matches audio extensions case-insensitively.
 
 ### Hidden files and system folders
 
@@ -46,13 +46,23 @@ Files and folders whose names begin with a single dot are skipped, along with co
 
 ## Chapter detection
 
-Chapters are discovered in this order:
+OperaLibre reads embedded chapters from MP4 chapter tracks or lists in `.m4a`, `.m4b`, and `.mp4` files, and from ID3 `CHAP` frames in MP3s. For a file without embedded chapters, you can supply a CUE sheet. In a multi-file book that has no embedded chapters, each file starts a chapter of its own unless a CUE sheet supplies its markers.
 
-1. **MP4 chapter tracks / chapter lists** in `.m4a`/`.m4b`/`.mp4` files.
-2. **MP3 ID3 `CHAP` frames** inside MP3 files.
-3. **Multi-file track boundaries** — each audio file in a folder book becomes one chapter.
+For example, save this as `Disc 1.cue` beside `Disc 1.flac` and choose **Rescan library**. The player will offer **Arrival** and **The crossing**, both within the original recording.
 
-If a single `.m4b` has internal chapters, those win. If not, you get one chapter per file.
+```text
+FILE "Disc 1.flac" WAVE
+  TRACK 01 AUDIO
+    TITLE "Arrival"
+    INDEX 01 00:00:00
+  TRACK 02 AUDIO
+    TITLE "The crossing"
+    INDEX 01 12:34:15
+```
+
+Each `FILE` line gives the exact filename of an audio file in the same folder, including its extension. A sheet can name several files. Times restart for each file and use minutes, seconds, and CD frames (75 frames per second). OperaLibre uses the `INDEX 01` start for each audio track.
+
+Save the sheet as UTF-8, up to 1 MiB. You can also select it alongside the audio in **Upload audiobook**. To change or remove the markers later, edit or remove the sheet and rescan. Your listening position stays with the audio.
 
 Embedded tags have a 32 MiB budget per track, enough for full-resolution cover art; MP4 container tables have a separate 64 MiB allowance so long recordings still work. Malformed, compressed, or oversized tags are skipped without rewriting the audio. Text fields keep at most 16 KiB, the first 100 raw fields and genres are retained, and chapter tracks are limited to 10,000 entries. If the combined imported track metadata exceeds 128 MiB, the scan stops and the previous catalogue stays available. Reduce oversized tags and rescan.
 

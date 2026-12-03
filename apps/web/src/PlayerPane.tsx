@@ -1656,7 +1656,7 @@ export function PlayerPane({
                   });
                 }}
               >
-                <span className="title-of-contents">Embedded Chapters</span>
+                <span className="title-of-contents">Chapters</span>
                 <span className="section-label">
                   <ListMusic size={13} /> {selectedChapterSegments.length} Markers
                   <ChevronDown size={14} className={`toggle-chevron ${chaptersOpen ? "open" : ""}`} />

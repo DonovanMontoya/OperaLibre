@@ -404,6 +404,50 @@ async fn audiobook_upload_publishes_the_book_without_leaving_staging() {
 }
 
 #[tokio::test]
+async fn cue_upload_errors_leave_the_book_unpublished() {
+    let server = TestServer::start(0).await;
+    let owner = server.setup_owner().await;
+    let boundary = "operalibre-audiobook-test-boundary";
+    let sheet = |file, time| format!("FILE \"{file}\" WAVE\nTRACK 01 AUDIO\nINDEX 01 {time}");
+    for (audio, cue, status) in [
+        (
+            false,
+            sheet("01 Track.wav", "00:00:00"),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            true,
+            sheet("Missing.wav", "00:00:00"),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            true,
+            sheet("01 Track.wav", "00:10:00"),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            true,
+            "x".repeat(MAX_CUE_BYTES as usize + 1),
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ),
+    ] {
+        let mut body = if audio {
+            audiobook_upload_head("Disc")
+        } else {
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"bookName\"\r\n\r\nDisc")
+                .into_bytes()
+        };
+        body.extend_from_slice(format!("\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"Disc.cue\"\r\n\r\n{cue}\r\n--{boundary}--\r\n").as_bytes());
+        let response = server
+            .send(audiobook_upload_request(&owner, Body::from(body)))
+            .await;
+        assert_eq!(response.status, status, "{}", response.text());
+        assert!(!server.library_root.join("Disc").exists());
+        assert!(upload_staging_dirs(&server.library_root).is_empty());
+    }
+}
+
+#[tokio::test]
 async fn audiobook_upload_cancellation_removes_the_staging_folder() {
     let server = Arc::new(TestServer::start(0).await);
     let owner = server.setup_owner().await;

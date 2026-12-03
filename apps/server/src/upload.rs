@@ -419,7 +419,8 @@ pub(crate) async fn receive_audiobook_upload(
     library_root: &FsPath,
 ) -> Result<String, ApiError> {
     let mut book_name = None;
-    let mut audio_file_count = 0usize;
+    let mut audio_files = HashSet::new();
+    let mut cue_files = Vec::new();
     let mut total_bytes = 0u64;
     let mut uploaded_names = HashSet::new();
 
@@ -451,7 +452,7 @@ pub(crate) async fn receive_audiobook_upload(
                 book_name = Some(safe_name);
             }
             Some("files") => {
-                if audio_file_count >= MAX_UPLOAD_FILES {
+                if uploaded_names.len() >= MAX_UPLOAD_FILES {
                     return Err(ApiError::bad_request(format!(
                         "An audiobook can contain at most {MAX_UPLOAD_FILES} files."
                     )));
@@ -465,7 +466,8 @@ pub(crate) async fn receive_audiobook_upload(
                         "The file name '{file_name}' is too long."
                     )));
                 }
-                if !is_supported_audio_file(FsPath::new(&file_name)) {
+                let cue = is_cue_sheet(FsPath::new(&file_name));
+                if !cue && !is_supported_audio_file(FsPath::new(&file_name)) {
                     return Err(ApiError::bad_request(format!(
                         "'{file_name}' is not a supported audiobook file."
                     )));
@@ -482,6 +484,11 @@ pub(crate) async fn receive_audiobook_upload(
                 while let Some(chunk) = field.chunk().await.map_err(multipart_error)? {
                     total_bytes = total_bytes.saturating_add(chunk.len() as u64);
                     file_bytes = file_bytes.saturating_add(chunk.len() as u64);
+                    if cue && file_bytes > MAX_CUE_BYTES {
+                        return Err(ApiError::payload_too_large(
+                            "CUE sheets are limited to 1 MiB.",
+                        ));
+                    }
                     if let Some(limit) = max_upload_bytes
                         && total_bytes > limit
                     {
@@ -498,16 +505,29 @@ pub(crate) async fn receive_audiobook_upload(
                     )));
                 }
                 output.flush().await?;
-                audio_file_count += 1;
+                if cue {
+                    cue_files.push(file_name);
+                } else {
+                    audio_files.insert(file_name);
+                }
             }
             _ => {}
         }
     }
 
-    if audio_file_count == 0 {
+    if audio_files.is_empty() {
         return Err(ApiError::bad_request(
             "Choose at least one supported audiobook file to upload.",
         ));
+    }
+
+    if !cue_files.is_empty() {
+        let staging = staging_path.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            validate_uploaded_cues(&staging, &cue_files, &audio_files)
+        })
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))??;
     }
 
     book_name.ok_or_else(|| ApiError::bad_request("Book name is required."))
