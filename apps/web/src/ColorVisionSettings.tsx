@@ -1,3 +1,4 @@
+import { SettingsToggle } from "./SettingsToggle";
 import { COLOR_VISION_OPTIONS } from "./colorVision";
 import type { useDisplaySettings } from "./useDisplaySettings";
 
@@ -21,16 +22,13 @@ export function ColorVisionSettings({ colorVision, strongerVisualCues, updateCol
         </select>
         <small id="color-vision-description">{COLOR_VISION_OPTIONS.find(({ id }) => id === colorVision)?.description}</small>
       </div>
-      <div className="settings-toggle-row">
-        <span>
-          <strong>Stronger visual cues</strong>
-          <small>Outlines for selected controls, underlined links, patterned progress, and a numbered listening calendar.</small>
-        </span>
-        <button type="button" className="settings-switch" role="switch"
-          aria-checked={strongerVisualCues} aria-label="Stronger visual cues" onClick={toggleStrongerVisualCues}>
-          <span aria-hidden="true" />
-        </button>
-      </div>
+      <SettingsToggle
+        label="Stronger visual cues"
+        enabled={strongerVisualCues}
+        onToggle={toggleStrongerVisualCues}
+      >
+        Outlines for selected controls, underlined links, patterned progress, and a numbered listening calendar.
+      </SettingsToggle>
     </>
   );
 }

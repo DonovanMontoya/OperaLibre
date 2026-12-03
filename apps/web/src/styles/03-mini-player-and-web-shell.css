@@ -1118,7 +1118,6 @@ html:not(.native-app) .web-shell.shelf-expanded > .library-pane.purchase-browsin
     margin-top: 10px;
     font-size: clamp(2rem, 10vw, 2.65rem);
     line-height: 1;
-    max-width: none;
   }
 
   .heading-top {
@@ -1359,14 +1358,6 @@ html:not(.native-app) .web-shell.shelf-expanded > .library-pane.purchase-browsin
 
   .folio {
     justify-content: flex-end;
-  }
-
-  .auth-card {
-    padding: 1.65rem 1.25rem;
-  }
-
-  .auth-card h1 {
-    font-size: 1.65rem;
   }
 }
 
@@ -3133,7 +3124,8 @@ button.upload-file-picker {
   margin-bottom: 14px;
 }
 
-.profile-calendar h2 {
+.profile-calendar h2,
+.profile-recent h2 {
   margin: 0;
   font-family: "Fraunces", serif;
   font-weight: 400;
@@ -3227,14 +3219,6 @@ button.upload-file-picker {
 
 .profile-recent header {
   margin-bottom: 12px;
-}
-
-.profile-recent h2 {
-  margin: 0;
-  font-family: "Fraunces", serif;
-  font-weight: 400;
-  font-size: 1.2rem;
-  color: var(--ink);
 }
 
 .profile-recent ul {

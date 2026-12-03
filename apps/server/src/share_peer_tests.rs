@@ -866,7 +866,7 @@ pub(crate) async fn transfer_round(
 #[tokio::test]
 async fn selected_archive_resumes_over_local_webrtc_and_checks_digest() -> anyhow::Result<()> {
     use crate::share::{
-        ShareAssetKind, TrustedShareFile, plan_selected_assets, write_selected_archive,
+        ShareAssetKind, TrustedShareFile, plan_selected_assets, write_archive_fixture,
     };
     use sha2::{Digest, Sha256};
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
@@ -894,7 +894,7 @@ async fn selected_archive_resumes_over_local_webrtc_and_checks_digest() -> anyho
         let planned =
             plan_selected_assets(&candidates, &["ebook".into()], &[root.path()], 200_000)?;
         let archive = root.path().join("selected.zip");
-        write_selected_archive(&archive, &planned, &[root.path()])?;
+        write_archive_fixture(&archive, &planned, &[], root.path())?;
         let source = std::fs::read(&archive)?;
         let digest = Sha256::digest(&source).into();
         let stage = tempfile::tempfile()?;

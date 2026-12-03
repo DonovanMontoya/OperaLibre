@@ -16,12 +16,6 @@ export type GiftTransport = {
   receive(link: GiftLink, details: GiftDetails, signal: AbortSignal): Promise<void>;
 };
 
-/** There is no approved live transport yet. This must fail closed. */
-export const unavailableGiftTransport: GiftTransport = {
-  async preview() { throw new GiftScreenError("unavailable"); },
-  async receive() { throw new GiftScreenError("unavailable"); }
-};
-
 export const deviceStagedGifts = createStagedGiftTracker(() => localStorage, cleanupNativeGiftStaging, giftId => pendingGiftImportId(localStorage) === giftId);
 
 export function ExperimentalGiftRoute({ link, transport, onClose, importGift = importNativeGift, staged = deviceStagedGifts }: {

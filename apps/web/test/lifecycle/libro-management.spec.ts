@@ -1,14 +1,7 @@
 import { expect, test, type Locator } from "@playwright/test";
-import { createServer, type ViteDevServer } from "vite";
+import { useViteServer } from "./viteServer";
 
-let server: ViteDevServer;
-let url: string;
-test.beforeAll(async () => {
-  server = await createServer({ server: { host: "127.0.0.1", port: 0 } });
-  await server.listen();
-  url = server.resolvedUrls!.local[0];
-});
-test.afterAll(async () => { await server?.close(); });
+const site = useViteServer();
 
 async function foregroundContrast(target: Locator) {
   return target.evaluate(element => {
@@ -28,10 +21,9 @@ async function foregroundContrast(target: Locator) {
   });
 }
 
-
 test("a narrow Libro.fm shelf keeps account forms out of the purchase list", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 780 });
-  await page.goto(`${url}test/libro-management.html`);
+  await page.goto(`${site.url}test/libro-management.html`);
   const manage = page.getByRole("button", { name: "Manage Libro.fm", exact: true });
   await expect(manage).toBeEnabled();
   await expect(page.locator("details")).toHaveCount(0);
@@ -52,7 +44,7 @@ test("a narrow Libro.fm shelf keeps account forms out of the purchase list", asy
 
 test("Manage edits a nickname only on demand and returns focus to the shelf", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 780 });
-  await page.goto(`${url}test/libro-management.html`);
+  await page.goto(`${site.url}test/libro-management.html`);
   const manage = page.getByRole("button", { name: "Manage Libro.fm", exact: true });
   await manage.press("Enter");
   const dialog = page.getByRole("dialog", { name: "Libro.fm accounts", exact: true });
@@ -74,7 +66,7 @@ test("Manage edits a nickname only on demand and returns focus to the shelf", as
 });
 
 test("reconnect targets one account and discards a cancelled password", async ({ page }) => {
-  await page.goto(`${url}test/libro-management.html?multiple`);
+  await page.goto(`${site.url}test/libro-management.html?multiple`);
   await page.getByRole("button", { name: "Manage Libro.fm", exact: true }).press("Enter");
   const dialog = page.getByRole("dialog", { name: "Libro.fm accounts", exact: true });
   await dialog.locator("article").filter({ hasText: "Family" }).getByRole("button", { name: "Reconnect", exact: true }).press("Enter");
@@ -92,7 +84,7 @@ test("reconnect targets one account and discards a cancelled password", async ({
 });
 
 test("adding and disconnecting an account preserves the other library", async ({ page }) => {
-  await page.goto(`${url}test/libro-management.html`);
+  await page.goto(`${site.url}test/libro-management.html`);
   await page.getByRole("button", { name: "Manage Libro.fm", exact: true }).press("Enter");
   const dialog = page.getByRole("dialog", { name: "Libro.fm accounts", exact: true });
   await dialog.getByRole("button", { name: "Add Libro.fm account", exact: true }).press("Enter");
@@ -112,7 +104,7 @@ test("adding and disconnecting an account preserves the other library", async ({
 });
 
 test("the first connection returns focus to Manage and exposes purchases", async ({ page }) => {
-  await page.goto(`${url}test/libro-management.html?empty`);
+  await page.goto(`${site.url}test/libro-management.html?empty`);
   const connect = page.getByRole("button", { name: "Connect Libro.fm", exact: true });
   await expect(connect).toBeEnabled();
   await connect.press("Enter");
@@ -127,7 +119,7 @@ test("the first connection returns focus to Manage and exposes purchases", async
 });
 
 test("a failed connection clears the password and remains retryable", async ({ page }) => {
-  await page.goto(`${url}test/libro-management.html?empty&failure`);
+  await page.goto(`${site.url}test/libro-management.html?empty&failure`);
   await page.getByRole("button", { name: "Connect Libro.fm", exact: true }).press("Enter");
   const dialog = page.getByRole("dialog", { name: "Libro.fm accounts", exact: true });
   await dialog.getByLabel("Email", { exact: true }).fill("personal@example.test");
@@ -139,7 +131,7 @@ test("a failed connection clears the password and remains retryable", async ({ p
 });
 
 test("a failed refresh stays visible outside account management", async ({ page }) => {
-  await page.goto(`${url}test/libro-management.html?refresh-failure`);
+  await page.goto(`${site.url}test/libro-management.html?refresh-failure`);
   await page.getByRole("button", { name: "Refresh all accounts", exact: true }).press("Enter");
   await expect(page.getByRole("alert")).toHaveText("Libro.fm connection expired. Reconnect your account.");
   await page.getByRole("button", { name: "Manage Libro.fm", exact: true }).press("Enter");
@@ -150,7 +142,7 @@ test("a failed refresh stays visible outside account management", async ({ page 
 for (const dark of [false, true]) {
   test(`native ${dark ? "dark" : "light"} settings show account actions without an inner dropdown`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto(`${url}test/libro-management.html?native${dark ? "&dark" : ""}`);
+    await page.goto(`${site.url}test/libro-management.html?native${dark ? "&dark" : ""}`);
     const reconnect = page.getByRole("button", { name: "Reconnect", exact: true });
     await expect(reconnect).toBeEnabled();
     await expect(page.locator("details")).toHaveCount(0);
@@ -166,7 +158,7 @@ for (const dark of [false, true]) {
 
 for (const dark of [false, true]) {
   test(`administration purchases have readable text in ${dark ? "iOS dark" : "light"} list and grid views`, async ({ page }) => {
-    await page.goto(`${url}test/libro-management.html?admin${dark ? "&native&dark" : ""}`);
+    await page.goto(`${site.url}test/libro-management.html?admin${dark ? "&native&dark" : ""}`);
     for (const view of ["Compact list", "Cover grid"]) {
       const toggle = page.getByRole("button", { name: view, exact: true });
       await expect(toggle).toBeEnabled();

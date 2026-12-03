@@ -103,11 +103,6 @@ html.native-app[data-fold-active][data-fold-axis="horizontal"] .native-shell
 }
 
 html.native-app[data-fold-active][data-fold-axis="horizontal"] .native-shell
-  .has-native-player.native-player-view-now .native-now-playing:not(.has-reader) .native-now-copy.has-clipper {
-  padding-left: 0;
-}
-
-html.native-app[data-fold-active][data-fold-axis="horizontal"] .native-shell
   .has-native-player.native-player-view-now .native-now-playing:not(.has-reader) .native-now-controls {
   grid-row: 3;
   padding: 16px max(24px, env(safe-area-inset-right)) calc(var(--tabs-h) + 12px)
@@ -1642,7 +1637,6 @@ html.native-app[data-fold-active][data-fold-axis="vertical"] .admin-shell:not(.a
 }
 
 html.native-app[data-fold-active][data-fold-axis="vertical"] .admin-shell:not(.admin-overlay) > .admin-content {
-  grid-column: 2;
   grid-row: 1 / -1;
   min-height: 0;
   width: auto;
@@ -2826,7 +2820,6 @@ html.native-app .native-shell > .player-pane.has-native-player.native-player-vie
     }
     & .native-now-copy h2 { font-size: 1.15rem; }
     & .native-now-copy { text-align: left; }
-    & .native-now-copy.has-clipper { padding-left: 0; }
     & .native-now-copy h2 { margin-inline: 0; }
     & .native-now-playing:not(.has-reader) { gap: 8px; }
   }

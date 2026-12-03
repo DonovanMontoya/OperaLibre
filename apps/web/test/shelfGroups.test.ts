@@ -1,24 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { register } from "node:module";
 import { memoryStorage } from "./memoryStorage.ts";
-
-register(`data:text/javascript,${encodeURIComponent(`
-  export async function resolve(specifier, context, nextResolve) {
-    if (specifier.startsWith(".") && !specifier.endsWith(".ts")) {
-      try { return await nextResolve(specifier + ".ts", context); } catch {}
-    }
-    return nextResolve(specifier, context);
-  }
-`)}`, import.meta.url);
-const {
+import {
   expandShelfGroups,
   isShelfGroupCollapsed,
   readCollapsedShelfGroups,
   SHELF_COLLAPSED_GROUPS_STORAGE_KEY,
   toggleCollapsedShelfGroup,
   writeCollapsedShelfGroups
-} = await import("../src/shelfGroups.ts");
+} from "../src/shelfGroups.ts";
 
 test("a folded series stays folded after the app reopens", () => {
   const storage = memoryStorage();

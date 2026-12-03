@@ -1,17 +1,10 @@
 import { test, expect, type Page } from '@playwright/test';
-import { createServer, type ViteDevServer } from 'vite';
+import { useViteServer } from './viteServer';
 import type { DeviceFoldState } from '../../src/deviceFold';
 import { library } from '../performance/fixtures';
 import { readStylesheet } from '../readStyles';
 
-let server: ViteDevServer;
-let url: string;
-test.beforeAll(async () => {
-  server = await createServer({ server: { host: '127.0.0.1', port: 0 } });
-  await server.listen();
-  url = server.resolvedUrls!.local[0];
-});
-test.afterAll(async () => { await server?.close(); });
+const site = useViteServer();
 
 for (const reset of ['Undo move', 'Restart this shelf'] as const) {
   test(`Shelf Sort hints remain legal after ${reset}`, async ({ page }) => {
@@ -33,7 +26,7 @@ for (const reset of ['Undo move', 'Restart this shelf'] as const) {
       else if (path === '/api/me/libro') body = { connected: false, accounts: [], books: [], jobs: [] };
       await route.fulfill({ json: body });
     });
-    await page.goto(`${url}test/duo-shell.html`);
+    await page.goto(`${site.url}test/duo-shell.html`);
     await page.waitForFunction(() => !document.querySelector('.native-launch-cover'));
     await page.getByRole('button', { name: 'Games', exact: true }).click();
     await page.getByRole('tab', { name: 'Shelf Sort', exact: true }).click();
@@ -129,7 +122,7 @@ for (const entry of ['Listening', 'book details'] as const) {
       else if (path === '/api/me/libro') body = { connected: false, accounts: [], books: [], jobs: [] };
       await route.fulfill({ json: body });
     });
-    await page.goto(`${url}test/duo-shell.html`);
+    await page.goto(`${site.url}test/duo-shell.html`);
     await expect(page.locator('.book-row')).toHaveCount(3);
     const shell = page.locator('main.native-shell');
     await expect(shell).toHaveClass(/shelf-library/);
@@ -211,7 +204,7 @@ test('regular portrait iPhone gives the player transport stronger emphasis', asy
 test('cover-screen transport stays inside its rail as Now Playing consumes space', async ({ page }) => {
   await page.setViewportSize({ width: 466, height: 678 });
   await page.setContent(`<html class="native-app side-rail"><head>
-    <link rel="stylesheet" href="${url}src/styles.css?direct">
+    <link rel="stylesheet" href="${site.url}src/styles.css?direct">
     </head><body><main class="native-shell tab-shelf has-mini-player">
     <aside class="mini-player" aria-label="Mini player">
       <button class="mini-cover-button" aria-label="Open current book">Book</button>
@@ -270,7 +263,7 @@ test('cover-screen transport stays inside its rail as Now Playing consumes space
 test('unfolded spread keeps the mini player in the side rail, off the fold', async ({ page }) => {
   await page.setViewportSize({ width: 951, height: 669 });
   await page.setContent(`<html class="native-app side-rail" data-fold-posture="flat" data-fold-axis="vertical" data-fold-active><head>
-    <link rel="stylesheet" href="${url}src/styles.css?direct">
+    <link rel="stylesheet" href="${site.url}src/styles.css?direct">
     </head><body><main class="native-shell tab-shelf has-mini-player shelf-landscape">
     <section class="library-pane"></section><section class="player-pane has-native-player"></section>
     <aside class="mini-player" aria-label="Mini player">
@@ -438,7 +431,7 @@ test('Duo page headers keep useful controls and drop decorative subtitles', asyn
 test('Get Books keeps controls on the left leaf and books on the right leaf', async ({ page }) => {
   await page.setViewportSize({ width: 951, height: 669 });
   await page.setContent(`<html class="native-app side-rail" data-fold-posture="flat" data-fold-axis="vertical"><head>
-    <link rel="stylesheet" href="${url}src/styles.css?direct">
+    <link rel="stylesheet" href="${site.url}src/styles.css?direct">
     </head><body><main class="native-shell tab-shelf shelf-split shelf-landscape device-ipad has-mini-player">
       <aside class="library-pane purchase-browsing">
         <header class="pane-title"><h1>OperaLibre</h1></header>
@@ -510,7 +503,7 @@ test('Get Books keeps controls on the left leaf and books on the right leaf', as
 test('Ledger keeps its two leaves when flat; half-open Settings splits into two scrollers', async ({ page }) => {
   await page.setViewportSize({ width: 951, height: 669 });
   await page.setContent(`<html class="native-app" data-fold-axis="vertical" data-fold-active><head>
-    <link rel="stylesheet" href="${url}src/styles.css?direct">
+    <link rel="stylesheet" href="${site.url}src/styles.css?direct">
     </head><body>
     <article class="profile-page ledger-dashboard">
       <div class="ledger-upper"><p style="height:1200px">Upper</p></div>
@@ -577,7 +570,7 @@ test('Ledger keeps its two leaves when flat; half-open Settings splits into two 
 test('Ledger totals keep every value on one baseline when labels wrap', async ({ page }) => {
   await page.setViewportSize({ width: 951, height: 500 });
   await page.setContent(`<html class="native-app"><head>
-    <link rel="stylesheet" href="${url}src/styles.css?direct">
+    <link rel="stylesheet" href="${site.url}src/styles.css?direct">
     </head><body>
     <article class="profile-page ledger-dashboard">
       <section class="profile-headline">
@@ -599,7 +592,7 @@ test('Ledger totals keep every value on one baseline when labels wrap', async ({
 test('Software versions collapses to the phone layout inside a narrow Duo leaf', async ({ page }) => {
   await page.setViewportSize({ width: 951, height: 669 });
   await page.setContent(`<html class="native-app"><head>
-    <link rel="stylesheet" href="${url}src/styles.css?direct">
+    <link rel="stylesheet" href="${site.url}src/styles.css?direct">
     </head><body>
     <section class="admin-card admin-software-card" style="width:520px">
       <div class="admin-software-head">
@@ -624,7 +617,7 @@ test('Software versions collapses to the phone layout inside a narrow Duo leaf',
 
 test('half-open reader clears the horizontal hinge and keeps its transport on the lower half', async ({ page }) => {
   await page.setViewportSize({ width: 669, height: 951 });
-  await page.goto(`${url}test/reader-catch-up.html?immersive`);
+  await page.goto(`${site.url}test/reader-catch-up.html?immersive`);
   await expect(page.locator('.epub-loading')).toHaveCount(0);
   await expect(page.locator('.epub-stage iframe')).toHaveCount(1);
   await page.evaluate(async () => {
@@ -644,7 +637,7 @@ test('half-open reader clears the horizontal hinge and keeps its transport on th
 
 test('closed landscape reader docks listening controls beside the page', async ({ page }) => {
   await page.setViewportSize({ width: 951, height: 669 });
-  await page.goto(`${url}test/reader-catch-up.html?immersive&narration`);
+  await page.goto(`${site.url}test/reader-catch-up.html?immersive&narration`);
   await expect(page.locator('.epub-loading')).toHaveCount(0);
   await page.evaluate(async () => {
     const modulePath = '/src/deviceFold.ts';
@@ -665,7 +658,7 @@ test('closed landscape reader docks listening controls beside the page', async (
 });
 
 test('the reader remembers a different text size for the closed screen than the open one', async ({ page }) => {
-  await page.goto(`${url}test/reader-catch-up.html`);
+  await page.goto(`${site.url}test/reader-catch-up.html`);
   await expect(page.locator('.epub-loading')).toHaveCount(0);
   const size = page.locator('.epub-font-controls span');
   const grow = page.getByRole('button', { name: 'Increase reader text size' });
@@ -707,7 +700,7 @@ async function readerSettled(page: Page) {
 
 test('a sentence near the left of the reader seeks narration instead of turning back', async ({ page }) => {
   await page.setViewportSize({ width: 669, height: 951 });
-  await page.goto(`${url}test/reader-catch-up.html?immersive&narration`);
+  await page.goto(`${site.url}test/reader-catch-up.html?immersive&narration`);
   await readerSettled(page);
   const paragraph = page.frameLocator('.epub-stage iframe').locator('p').nth(1);
   const box = (await paragraph.boundingBox())!;
@@ -722,7 +715,7 @@ test('a sentence near the left of the reader seeks narration instead of turning 
 
 test('a tap in the wrapper padding at the right of the page turns forward instead of seeking hidden text', async ({ page }) => {
   await page.setViewportSize({ width: 951, height: 669 });
-  await page.goto(`${url}test/reader-catch-up.html?immersive&narration`);
+  await page.goto(`${site.url}test/reader-catch-up.html?immersive&narration`);
   await expect(page.locator('.epub-loading')).toHaveCount(0);
   await expect(page.locator('.epub-stage iframe')).toHaveCount(1);
   await page.evaluate(async () => {
@@ -752,7 +745,7 @@ test('a fold that turns on the spread and shortens the stage lays the page out a
   await page.setViewportSize({ width: 951, height: 669 });
   // Listening where the reader opens means no catch-up row arrives to resize
   // the stage before the fold does.
-  await page.goto(`${url}test/reader-catch-up.html?immersive&listening=1`);
+  await page.goto(`${site.url}test/reader-catch-up.html?immersive&listening=1`);
   await expect(page.locator('.epub-loading')).toHaveCount(0);
   const page0 = () => page.evaluate(() => {
     const stage = document.querySelector<HTMLElement>('.epub-stage')!;
@@ -782,7 +775,7 @@ test('a fold that turns on the spread and shortens the stage lays the page out a
 });
 
 test('reader survives folding, rotating, flattening and closing without replacing its book', async ({ page }) => {
-  await page.goto(`${url}test/reader-catch-up.html?immersive`);
+  await page.goto(`${site.url}test/reader-catch-up.html?immersive`);
   await expect(page.locator('.epub-loading')).toHaveCount(0);
   await expect(page.locator('.epub-stage iframe')).toHaveCount(1);
   const rendition = await page.evaluateHandle(() => (window as any).__operalibreReader.rendition);
@@ -817,7 +810,7 @@ test('reader survives folding, rotating, flattening and closing without replacin
 test('choosing one page keeps the flat reader single while half open still splits', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('operalibre.reader.flatSpread', '0'));
   await page.setViewportSize({ width: 951, height: 669 });
-  await page.goto(`${url}test/reader-catch-up.html?immersive`);
+  await page.goto(`${site.url}test/reader-catch-up.html?immersive`);
   await expect(page.locator('.epub-stage iframe')).toHaveCount(1);
   const rendition = await page.evaluateHandle(() => (window as any).__operalibreReader.rendition);
   const fold = (state: DeviceFoldState) => page.evaluate(async state => {
@@ -834,7 +827,7 @@ test('choosing one page keeps the flat reader single while half open still split
 test('fully opening the reader redraws the active follow-along highlight', async ({ page }) => {
   await page.setViewportSize({ width: 669, height: 951 });
   await page.addInitScript(() => localStorage.setItem('operalibre.readerFollow', '1'));
-  await page.goto(`${url}test/reader-catch-up.html?immersive&narration`);
+  await page.goto(`${site.url}test/reader-catch-up.html?immersive&narration`);
   await expect(page.locator('.epub-loading')).toHaveCount(0);
   await page.evaluate(async () => {
     const modulePath = '/src/deviceFold.ts';
@@ -889,7 +882,7 @@ test('portrait fold bounds the shelf, settings and administration to independent
       streakCalendar: [], recentBooks: [], measuringSince: null };
     await route.fulfill({ json: body });
   });
-  await page.goto(`${url}test/duo-shell.html`);
+  await page.goto(`${site.url}test/duo-shell.html`);
   await expect(page.locator('.book-row')).toHaveCount(30);
   await page.evaluate(async () => {
     const modulePath = '/src/deviceFold.ts';

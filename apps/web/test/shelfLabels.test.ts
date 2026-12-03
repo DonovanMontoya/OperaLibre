@@ -1,16 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { register } from "node:module";
-
-register(`data:text/javascript,${encodeURIComponent(`
-  export async function resolve(specifier, context, nextResolve) {
-    if (specifier.startsWith(".") && !specifier.endsWith(".ts")) {
-      try { return await nextResolve(specifier + ".ts", context); } catch {}
-    }
-    return nextResolve(specifier, context);
-  }
-`)}`, import.meta.url);
-const { shelfLetterIndex, titleInitial } = await import("../src/shelfLabels.ts");
+import { shelfLetterIndex, titleInitial } from "../src/shelfLabels.ts";
 
 test("a title files under its first letter, without accents or case", () => {
   assert.equal(titleInitial("the Atlas Paradox"), "T");
