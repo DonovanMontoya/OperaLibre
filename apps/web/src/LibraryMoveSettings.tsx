@@ -16,6 +16,7 @@ export function LibraryMoveSettings() {
   const [confirming, setConfirming] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
+  const [conflict, setConflict] = useState<{ message: string; libraryRoot?: string }>();
   const [pathError, setPathError] = useState("");
   const [revision, setRevision] = useState(0);
 
@@ -27,6 +28,7 @@ export function LibraryMoveSettings() {
         const status = await getLibraryMove();
         if (!active) return;
         setInfo(status);
+        setConflict(previous => status.state !== "moving" && previous?.libraryRoot === status.libraryRoot ? previous : undefined);
         setError("");
         if (status.state === "moving") timer = setTimeout(refresh, 750);
       } catch (err) {
@@ -45,6 +47,7 @@ export function LibraryMoveSettings() {
 
   async function move() {
     setSending(true);
+    setConflict(undefined);
     setPathError("");
     setError("");
     try {
@@ -60,6 +63,13 @@ export function LibraryMoveSettings() {
       setDestination("");
       setRevision(value => value + 1);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setConflict({ message: err.message, libraryRoot: info?.libraryRoot });
+        setConfirming(false);
+        setInfo(null);
+        setRevision(value => value + 1);
+        return;
+      }
       if (isNetworkError(err)) {
         // A lost response may follow a successful submission.
         // Recover via GET so a lost response never submits a second move.
@@ -78,6 +88,7 @@ export function LibraryMoveSettings() {
     }
   }
 
+  const locationError = error || conflict?.message;
   const moving = info?.state === "moving";
   const percent = moving && info.totalBytes > 0 ? Math.floor(100 * info.completedBytes / info.totalBytes) : undefined;
   return (
@@ -91,7 +102,7 @@ export function LibraryMoveSettings() {
       </div>}
       {info?.state === "complete" && <p role="status">Library moved. Check a book before removing the original folder.</p>}
       {info?.state === "failed" && <MoveError title="Library move failed" message={info.message} />}
-      {error && <MoveError title="Library location error" message={error} />}
+      {locationError && <MoveError title="Library location error" message={locationError} />}
       {info && !moving && (
         <form className="libro-folder-form" onSubmit={event => {
           event.preventDefault();

@@ -707,6 +707,7 @@ async fn relocate(state: &AppState, dest: &Path) -> Result<()> {
     })
     .await??;
     publish_catalogue(state, &canonical_source, dest, revisions).await;
+    crate::schedule_analysis(&state.current_library());
     Ok(())
 }
 
@@ -768,6 +769,46 @@ mod tests {
         })
         .unwrap();
         assert_eq!(fs::read_to_string(path).unwrap(), "library_root = moved");
+    }
+
+    #[tokio::test]
+    async fn loudness_retries_a_missing_source_in_the_new_catalogue() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut state, _) = crate::unit_tests::fake_libation_state(directory.path());
+        let template = directory.path().join("template.wav");
+        let track = "Audio.wav";
+        fs::copy(&template, state.library_root.join(track)).unwrap();
+        crate::rescan_library(&state).await.unwrap();
+        // A failed decode of a present file is cacheable. The same exit for
+        // a missing file must leave its fingerprint eligible for another pass.
+        state.faststart_tools = Some(crate::faststart::Tools {
+            ffmpeg: "/bin/false".into(),
+            ffprobe: None,
+        });
+        async fn rows(state: &AppState) -> i64 {
+            state
+                .database
+                .call(|db| {
+                    db.query_row("SELECT COUNT(*) FROM audio_analysis", [], |row| row.get(0))
+                })
+                .await
+                .unwrap()
+        }
+        let server = LiveServer::new(state);
+        let old = server.snapshot();
+        let moved = directory.path().join("moved");
+        fs::rename(&old.library_root, &moved).unwrap();
+        publish_catalogue(&old, &old.library_root, &moved, RevisionMap::new()).await;
+        crate::run_pass(&old).await;
+        assert_eq!(rows(&old).await, 0);
+
+        let current = server.snapshot();
+        fs::remove_file(moved.join(track)).unwrap();
+        crate::run_pass(&current).await;
+        assert_eq!(rows(&current).await, 0);
+        fs::copy(template, moved.join(track)).unwrap();
+        crate::run_pass(&current).await;
+        assert_eq!(rows(&current).await, 1);
     }
 
     #[tokio::test]

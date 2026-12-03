@@ -2,9 +2,10 @@ import { mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from '
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { get, type IncomingMessage } from 'node:http';
-import { test, expect } from './server';
+import type { Page } from '@playwright/test';
+import { test, expect, type AppServer } from './server';
 
-test('the owner moves the library from Administration and resumes from the new folder', async ({ page, server }, testInfo) => {
+async function openOwnerAdministration(page: Page, server: AppServer) {
   await page.goto(server.url);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
   await page.getByLabel('Username', { exact: true }).fill('owner');
@@ -13,11 +14,15 @@ test('the owner moves the library from Administration and resumes from the new f
   const setup = page.waitForResponse(response => response.url().endsWith('/api/auth/setup') && response.request().method() === 'POST');
   await page.getByRole('button', { name: 'Create owner', exact: true }).click();
   server.token = (await (await setup).json()).token;
+  await page.getByRole('button', { name: 'Account menu', exact: true }).click();
+  await page.getByRole('menuitem', { name: /^Administration/ }).click();
+}
+
+test('the owner moves the library from Administration and resumes from the new folder', async ({ page, server }, testInfo) => {
+  await openOwnerAdministration(page, server);
   const [book] = await server.books();
   const track = book.tracks[0];
   await server.json(`/api/books/${book.id}/progress`, 'PUT', { trackId: track.id, positionSeconds: 42, bookPositionSeconds: 42 });
-  await page.getByRole('button', { name: 'Account menu', exact: true }).click();
-  await page.getByRole('menuitem', { name: /^Administration/ }).click();
   const folder = page.getByLabel('New folder on the server');
   const conflict = join(server.directory, 'Occupied folder');
   await mkdir(conflict);
@@ -97,6 +102,32 @@ test('the owner moves the library from Administration and resumes from the new f
   });
   expect(stream.ok()).toBe(true);
   expect((await stream.body()).equals(await readFile(join(destination, book.title, '01 Track.wav')))).toBe(true);
+});
+
+test('a conflicting confirmation follows the move already in progress', async ({ page, server }) => {
+  await openOwnerAdministration(page, server);
+  const original = join(server.directory, 'library');
+  const other = join(server.directory, 'Other destination');
+  await page.getByLabel('New folder on the server').fill(join(server.directory, 'My destination'));
+  await page.getByRole('button', { name: 'Move library', exact: true }).click();
+  let submitted = 0;
+  let complete = false;
+  await page.route('**/api/library/migration', route => {
+    if (route.request().method() === 'POST') {
+      submitted++;
+      return route.fulfill({ status: 409, json: { error: 'A library move is in progress.' } });
+    }
+    return route.fulfill({ json: complete
+      ? { state: 'complete', libraryRoot: other, destination: other }
+      : { state: 'moving', libraryRoot: original, destination: other, completedBytes: 20, totalBytes: 100 } });
+  });
+  await page.getByRole('button', { name: 'Confirm move' }).click();
+  await expect(page.getByRole('progressbar')).toHaveAttribute('value', '20');
+  await expect(page.getByText('Moving the library to', { exact: false })).toContainText(other);
+  complete = true;
+  await expect(page.getByText('Library moved.', { exact: false })).toBeVisible();
+  await expect(page.getByText('Current server folder', { exact: false })).toContainText(other);
+  expect(submitted).toBe(1);
 });
 
 test('a verified move preserves native packet ranges and an uploaded cover from a linked library', async ({ server, request }) => {
