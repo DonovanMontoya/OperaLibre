@@ -362,10 +362,10 @@ fn audiobook_upload_request(token: &str, body: Body) -> Request<Body> {
 }
 
 /// The book name part and the start of one audio part, left open.
-fn audiobook_upload_head(book_name: &str) -> Vec<u8> {
+fn audiobook_upload_head(book_name: &str, audio_name: &str) -> Vec<u8> {
     let boundary = "operalibre-audiobook-test-boundary";
     let mut body = format!(
-        "--{boundary}\r\nContent-Disposition: form-data; name=\"bookName\"\r\n\r\n{book_name}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"01 Track.wav\"\r\nContent-Type: audio/wav\r\n\r\n"
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"bookName\"\r\n\r\n{book_name}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"{audio_name}\"\r\nContent-Type: audio/wav\r\n\r\n"
     )
     .into_bytes();
     body.extend_from_slice(&fixture_wav());
@@ -390,7 +390,7 @@ fn upload_staging_dirs(library_root: &std::path::Path) -> Vec<std::path::PathBuf
 async fn audiobook_upload_publishes_the_book_without_leaving_staging() {
     let server = TestServer::start(0).await;
     let owner = server.setup_owner().await;
-    let mut body = audiobook_upload_head("Uploaded Book");
+    let mut body = audiobook_upload_head("Uploaded Book", "01 Track.wav");
     body.extend_from_slice(b"\r\n--operalibre-audiobook-test-boundary--\r\n");
     let response = server
         .send(audiobook_upload_request(&owner, Body::from(body)))
@@ -432,7 +432,7 @@ async fn cue_upload_errors_leave_the_book_unpublished() {
         ),
     ] {
         let mut body = if audio {
-            audiobook_upload_head("Disc")
+            audiobook_upload_head("Disc", "01 Track.wav")
         } else {
             format!("--{boundary}\r\nContent-Disposition: form-data; name=\"bookName\"\r\n\r\nDisc")
                 .into_bytes()
@@ -448,6 +448,51 @@ async fn cue_upload_errors_leave_the_book_unpublished() {
 }
 
 #[tokio::test]
+async fn cue_upload_keeps_chapters_when_an_audio_filename_changes_on_disk() {
+    let server = TestServer::start(0).await;
+    let owner = server.setup_owner().await;
+    let boundary = "operalibre-audiobook-test-boundary";
+    let sheet = |file| {
+        format!(
+            "\u{feff}file\t\"{file}\"  WAVE\r\n  REM Part: One.wav\r\n  TRACK 01 AUDIO\r\n    TITLE \"Part: One.wav\"\r\n    INDEX 01 00:00:15\r\n"
+        )
+    };
+    let request = |file| {
+        let mut body = audiobook_upload_head("Disc", "Part: One.wav");
+        body.extend_from_slice(format!(
+            "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"Disc.cue\"\r\n\r\n{}\r\n--{boundary}--\r\n", sheet(file)
+        ).as_bytes());
+        audiobook_upload_request(&owner, Body::from(body))
+    };
+    // The two original names would sanitize identically. Only the selected one matches.
+    let mismatch = server.send(request("Part? One.wav")).await;
+    assert_eq!(
+        mismatch.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        mismatch.text()
+    );
+    assert!(!server.library_root.join("Disc").exists());
+
+    let uploaded = server.send(request("Part: One.wav")).await;
+    assert_eq!(uploaded.status, StatusCode::OK, "{}", uploaded.text());
+    let folder = server.library_root.join("Disc");
+    assert_eq!(
+        std::fs::read(folder.join("Part_ One.wav")).unwrap(),
+        fixture_wav()
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.join("Disc.cue")).unwrap(),
+        sheet("Part_ One.wav")
+    );
+    rescan_library(&server.state).await.unwrap();
+    let books = server.get("/api/books", &owner).await.json();
+    assert_eq!(books[0]["tracks"][0]["fileName"], "Part_ One.wav");
+    assert_eq!(books[0]["chapters"][0]["title"], "Part: One.wav");
+    assert_eq!(books[0]["chapters"][0]["startSeconds"], 0.2);
+}
+
+#[tokio::test]
 async fn audiobook_upload_cancellation_removes_the_staging_folder() {
     let server = Arc::new(TestServer::start(0).await);
     let owner = server.setup_owner().await;
@@ -456,7 +501,7 @@ async fn audiobook_upload_cancellation_removes_the_staging_folder() {
     // handler.
     let (mut client, body) = tokio::io::duplex(1024 * 1024);
     client
-        .write_all(&audiobook_upload_head("Abandoned Book"))
+        .write_all(&audiobook_upload_head("Abandoned Book", "01 Track.wav"))
         .await
         .unwrap();
     let task_server = server.clone();

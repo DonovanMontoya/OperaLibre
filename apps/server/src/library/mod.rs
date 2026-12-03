@@ -12,7 +12,7 @@ mod scan;
 mod tests;
 
 pub(crate) use api::*;
-pub(crate) use cue::{MAX_CUE_BYTES, is_cue_sheet, validate_uploaded_cues};
+pub(crate) use cue::{MAX_CUE_BYTES, is_cue_sheet, prepare_uploaded_cues};
 pub(crate) use identity::*;
 pub(crate) use metadata::*;
 pub(crate) use scan::*;

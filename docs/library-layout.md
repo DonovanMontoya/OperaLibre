@@ -62,7 +62,7 @@ FILE "Disc 1.flac" WAVE
 
 Each `FILE` line gives the exact filename of an audio file in the same folder, including its extension. A sheet can name several files. Times restart for each file and use minutes, seconds, and CD frames (75 frames per second). OperaLibre uses the `INDEX 01` start for each audio track.
 
-Save the sheet as UTF-8, up to 1 MiB. You can also select it alongside the audio in **Upload audiobook**. To change or remove the markers later, edit or remove the sheet and rescan. Your listening position stays with the audio.
+Save the sheet as UTF-8, up to 1 MiB. You can also select it alongside the audio in **Upload audiobook**. If an upload changes an audio filename for compatibility, OperaLibre updates its `FILE` line in the saved sheet. To change or remove the markers later, edit or remove the sheet and rescan. Your listening position stays with the audio.
 
 Embedded tags have a 32 MiB budget per track, enough for full-resolution cover art; MP4 container tables have a separate 64 MiB allowance so long recordings still work. Malformed, compressed, or oversized tags are skipped without rewriting the audio. Text fields keep at most 16 KiB, the first 100 raw fields and genres are retained, and chapter tracks are limited to 10,000 entries. If the combined imported track metadata exceeds 128 MiB, the scan stops and the previous catalogue stays available. Reduce oversized tags and rescan.
 

@@ -27,27 +27,33 @@ fn unquote(value: &str) -> Option<&str> {
     }
 }
 
+fn directive(line: &str) -> (&str, &str) {
+    let line = line.trim_start_matches('\u{feff}').trim();
+    let (key, value) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    (key, value.trim())
+}
+
+fn file_operand(value: &str) -> anyhow::Result<&str> {
+    let (name, _) = value
+        .rsplit_once(char::is_whitespace)
+        .context("FILE needs a filename and type")?;
+    let name = unquote(name.trim_end()).context("Unclosed FILE name")?;
+    ensure!(
+        !name.contains(['/', '\\']),
+        "FILE must name an audio file in the same folder"
+    );
+    Ok(name)
+}
+
 fn parse_sheet(text: &str) -> anyhow::Result<HashMap<String, Vec<ParsedChapter>>> {
     let mut files = HashMap::<String, Vec<ParsedChapter>>::new();
     let mut file_chapters = None;
-    let mut lines = text
-        .trim_start_matches('\u{feff}')
-        .lines()
-        .map(|line| {
-            let line = line.trim();
-            let (key, value) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
-            (key, value.trim())
-        })
-        .peekable();
+    let mut lines = text.lines().map(directive).peekable();
     while let Some((key, value)) = lines.next() {
         if key.eq_ignore_ascii_case("FILE") {
-            let (name, _) = value
-                .rsplit_once(char::is_whitespace)
-                .context("FILE needs a filename and type")?;
-            let name = unquote(name.trim_end()).context("Unclosed FILE name")?;
+            let name = file_operand(value)?;
             ensure!(
-                !name.contains(['/', '\\'])
-                    && FsPath::new(name).file_name().and_then(|v| v.to_str()) == Some(name),
+                FsPath::new(name).file_name().and_then(|v| v.to_str()) == Some(name),
                 "FILE must name an audio file in the same folder"
             );
             file_chapters = Some(files.entry(name.to_owned()).or_default());
@@ -110,10 +116,7 @@ fn parse_sheet(text: &str) -> anyhow::Result<HashMap<String, Vec<ParsedChapter>>
     Ok(files)
 }
 
-fn read_cue_sheet(
-    root: &ScanRoot,
-    path: &FsPath,
-) -> anyhow::Result<HashMap<String, Vec<ParsedChapter>>> {
+fn read_cue_text(root: &ScanRoot, path: &FsPath) -> anyhow::Result<(String, std::fs::Permissions)> {
     let (file, stat) = root.open(path)?;
     ensure!(stat.len() <= MAX_CUE_BYTES, "CUE sheet exceeds 1 MiB");
     let mut text = String::new();
@@ -124,7 +127,7 @@ fn read_cue_sheet(
         text.len() as u64 <= MAX_CUE_BYTES,
         "CUE sheet exceeds 1 MiB"
     );
-    parse_sheet(&text)
+    Ok((text, stat.permissions()))
 }
 
 fn set_end(chapters: &mut [ParsedChapter], duration: Option<f64>) -> anyhow::Result<()> {
@@ -138,17 +141,50 @@ fn set_end(chapters: &mut [ParsedChapter], duration: Option<f64>) -> anyhow::Res
     Ok(())
 }
 
-pub(crate) fn validate_uploaded_cues(
+/// Edit only the filename in FILE directives. Titles, comments, the BOM and line
+/// endings belong to the supplied sheet and should survive the upload.
+fn remap_uploaded_files(text: &str, renamed: &HashMap<&str, &str>) -> anyhow::Result<String> {
+    let mut output = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let (key, value) = directive(line);
+        if key.eq_ignore_ascii_case("FILE") {
+            let name = file_operand(value)?;
+            if let Some(saved) = renamed.get(name) {
+                output.push_str(&line.replacen(name, saved, 1));
+                continue;
+            }
+        }
+        output.push_str(line);
+    }
+    Ok(output)
+}
+
+pub(crate) fn prepare_uploaded_cues(
     staging: &FsPath,
     sheets: &[String],
-    audio_files: &HashSet<String>,
+    audio_names: &HashMap<String, String>,
 ) -> Result<(), ApiError> {
     let root = ScanRoot::new(staging)?;
+    let saved_names: HashSet<_> = audio_names.values().map(String::as_str).collect();
+    let renamed: HashMap<_, _> = audio_names
+        .iter()
+        .filter(|(original, saved)| original != saved)
+        .map(|(original, saved)| (original.as_str(), saved.as_str()))
+        .collect();
     let mut durations = HashMap::new();
     for sheet in sheets {
         let invalid = |error| ApiError::bad_request(format!("Could not use '{sheet}': {error}."));
-        for (name, mut chapters) in read_cue_sheet(&root, &staging.join(sheet)).map_err(invalid)? {
-            if !audio_files.contains(&name) {
+        let path = staging.join(sheet);
+        let (text, permissions) = read_cue_text(&root, &path).map_err(invalid)?;
+        let remapped = if renamed.is_empty() {
+            None
+        } else {
+            let updated = remap_uploaded_files(&text, &renamed).map_err(invalid)?;
+            (updated != text).then_some(updated)
+        };
+        let files = parse_sheet(remapped.as_deref().unwrap_or(&text)).map_err(invalid)?;
+        for (name, mut chapters) in files {
+            if !saved_names.contains(name.as_str()) {
                 return Err(ApiError::bad_request(format!(
                     "'{sheet}' names '{name}'. Choose the matching audio file or correct the FILE line."
                 )));
@@ -161,6 +197,13 @@ pub(crate) fn validate_uploaded_cues(
                 }
             };
             set_end(&mut chapters, duration).map_err(invalid)?;
+        }
+        if let Some(remapped) = remapped {
+            let mut replacement = tempfile::Builder::new()
+                .permissions(permissions)
+                .tempfile_in(staging)?;
+            replacement.write_all(remapped.as_bytes())?;
+            replacement.persist(&path).map_err(|error| error.error)?;
         }
     }
     Ok(())
@@ -176,7 +219,7 @@ pub(super) fn apply_cue_sheets(
         let Some(parent) = path.parent() else {
             continue;
         };
-        let files = match read_cue_sheet(root, path) {
+        let files = match read_cue_text(root, path).and_then(|(text, _)| parse_sheet(&text)) {
             Ok(files) => files,
             Err(error) => {
                 tracing::warn!(path = %path.display(), "Skipping CUE sheet: {error}");

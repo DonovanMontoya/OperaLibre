@@ -340,6 +340,20 @@ impl UploadStaging {
     async fn discard(self) {
         let _ = tokio::task::spawn_blocking(move || drop(self)).await;
     }
+
+    /// A cancelled request drops its join handle. Keep the folder with the
+    /// worker until validation closes every file and directory handle.
+    async fn validate(
+        self,
+        check: impl FnOnce(&FsPath) -> Result<(), ApiError> + Send + 'static,
+    ) -> Result<Self, ApiError> {
+        tokio::task::spawn_blocking(move || {
+            check(self.path())?;
+            Ok(self)
+        })
+        .await
+        .map_err(|error| ApiError::internal(format!("Could not validate the upload: {error}")))?
+    }
 }
 
 impl Drop for UploadStaging {
@@ -370,19 +384,27 @@ async fn stage_and_publish_upload(
         &state.library_root,
     )
     .await;
-    let book_name = match received {
-        Ok(book_name) => book_name,
+    let upload = match received {
+        Ok(upload) => upload,
         Err(error) => {
             staging.discard().await;
             return Err(error);
         }
     };
-    // Checked again now that the whole upload is in: the early check while
-    // receiving only saves the client the transfer.
-    let destination = state.library_root.join(&book_name);
+    let staging = if upload.cue_files.is_empty() {
+        staging
+    } else {
+        staging
+            .validate(move |path| {
+                prepare_uploaded_cues(path, &upload.cue_files, &upload.audio_names)
+            })
+            .await?
+    };
+    // Recheck after validation, immediately before publishing the folder.
+    let destination = state.library_root.join(&upload.book_name);
     if fs::try_exists(&destination).await? {
         staging.discard().await;
-        return Err(book_name_taken(&book_name));
+        return Err(book_name_taken(&upload.book_name));
     }
     // The rename and the decision to keep the folder run together on the
     // blocking pool, where a dropped request cannot split them. Removing the
@@ -409,17 +431,23 @@ fn book_name_taken(book_name: &str) -> ApiError {
     ))
 }
 
+struct ReceivedAudiobook {
+    book_name: String,
+    audio_names: HashMap<String, String>,
+    cue_files: Vec<String>,
+}
+
 /// Receive the multipart body into `staging_path`. When the book name arrives
 /// before the files — the order the web app sends — a name already in use
 /// under `library_root` is refused before the audio is transferred.
-pub(crate) async fn receive_audiobook_upload(
+async fn receive_audiobook_upload(
     staging_path: &FsPath,
     multipart: &mut Multipart,
     max_upload_bytes: Option<u64>,
     library_root: &FsPath,
-) -> Result<String, ApiError> {
+) -> Result<ReceivedAudiobook, ApiError> {
     let mut book_name = None;
-    let mut audio_files = HashSet::new();
+    let mut audio_names = HashMap::new();
     let mut cue_files = Vec::new();
     let mut total_bytes = 0u64;
     let mut uploaded_names = HashSet::new();
@@ -459,8 +487,9 @@ pub(crate) async fn receive_audiobook_upload(
                 }
                 let original_name = field
                     .file_name()
-                    .ok_or_else(|| ApiError::bad_request("Every upload must have a file name."))?;
-                let file_name = sanitize_filename(original_name);
+                    .ok_or_else(|| ApiError::bad_request("Every upload must have a file name."))?
+                    .to_owned();
+                let file_name = sanitize_filename(&original_name);
                 if file_name.len() > 255 {
                     return Err(ApiError::bad_request(format!(
                         "The file name '{file_name}' is too long."
@@ -508,31 +537,62 @@ pub(crate) async fn receive_audiobook_upload(
                 if cue {
                     cue_files.push(file_name);
                 } else {
-                    audio_files.insert(file_name);
+                    audio_names.insert(original_name, file_name);
                 }
             }
             _ => {}
         }
     }
 
-    if audio_files.is_empty() {
+    if audio_names.is_empty() {
         return Err(ApiError::bad_request(
             "Choose at least one supported audiobook file to upload.",
         ));
     }
 
-    if !cue_files.is_empty() {
-        let staging = staging_path.to_path_buf();
-        tokio::task::spawn_blocking(move || {
-            validate_uploaded_cues(&staging, &cue_files, &audio_files)
-        })
-        .await
-        .map_err(|error| ApiError::internal(error.to_string()))??;
-    }
-
-    book_name.ok_or_else(|| ApiError::bad_request("Book name is required."))
+    Ok(ReceivedAudiobook {
+        book_name: book_name.ok_or_else(|| ApiError::bad_request("Book name is required."))?,
+        audio_names,
+        cue_files,
+    })
 }
 
 pub(crate) fn multipart_error(error: axum::extract::multipart::MultipartError) -> ApiError {
     ApiError::bad_request(format!("The audiobook upload could not be read: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cue_upload_cancelled_during_validation_cleans_up_after_its_handles_close() {
+        let library = tempfile::tempdir().unwrap();
+        let path = library.path().join("staging");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::File::create(path.join("Disc.cue")).unwrap();
+        let (opened, handles_open) = tokio::sync::oneshot::channel();
+        let (release, wait_for_release) = std::sync::mpsc::channel();
+        let staging = UploadStaging(Some(path.clone()));
+        let request = tokio::spawn(staging.validate(move |path| {
+            let root = ScanRoot::new(path)?;
+            let file = root.open(&path.join("Disc.cue"))?;
+            opened.send(()).unwrap();
+            wait_for_release.recv().unwrap();
+            drop((file, root));
+            Ok(())
+        }));
+        handles_open.await.unwrap();
+        request.abort();
+        assert!(matches!(request.await, Err(e) if e.is_cancelled()));
+        assert!(path.join("Disc.cue").is_file());
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while path.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
 }
