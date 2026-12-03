@@ -138,9 +138,13 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
         }
     };
     let scan_root = state.library_root.clone();
-    let (groups, walk_errors) = tokio::task::spawn_blocking(move || {
+    let (groups, cue_sheets, walk_errors) = tokio::task::spawn_blocking(move || {
         let walk = walk_audio_files_checked(&scan_root);
-        (group_files_into_books(&scan_root, walk.files), walk.errors)
+        (
+            group_files_into_books(&scan_root, walk.files),
+            walk.cue_sheets,
+            walk.errors,
+        )
     })
     .await?;
     let scanned_aliases = groups
@@ -183,36 +187,32 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
     });
     let metadata_root = input_root.clone();
     let metadata_task = tokio::task::spawn_blocking(move || {
-        let mut retained = 0u64;
-        metadata_files
-            .into_iter()
-            .map(|path| -> anyhow::Result<_> {
-                let mut metadata = read_track_metadata_in(&metadata_root, &path)?;
-                let cover = metadata
-                    .cover_art
-                    .take()
-                    .map(|image| ScannedCover::from_image_in(metadata_root.clone(), &path, &image));
-                let mut count = MetadataCounter {
-                    bytes: 0,
-                    remaining: (128 * 1024 * 1024u64).saturating_sub(retained),
-                };
-                serde_json::to_writer(&mut count, &metadata)?;
-                retained += count.bytes;
-                Ok((path, metadata, cover))
-            })
-            .collect::<anyhow::Result<Vec<_>>>()
+        let mut metadata_by_path = HashMap::new();
+        let mut covers_by_path = HashMap::new();
+        let mut budget = MetadataCounter {
+            remaining: 128 * 1024 * 1024,
+        };
+        for path in metadata_files {
+            let mut metadata = read_track_metadata_in(&metadata_root, &path)?;
+            if let Some(image) = metadata.cover_art.take() {
+                let cover = ScannedCover::from_image_in(metadata_root.clone(), &path, &image);
+                covers_by_path.insert(path.clone(), cover);
+            }
+            serde_json::to_writer(&mut budget, &metadata)?;
+            metadata_by_path.insert(path, metadata);
+        }
+        cue::apply_cue_sheets(
+            &metadata_root,
+            &cue_sheets,
+            &mut metadata_by_path,
+            &mut budget,
+        )?;
+        Ok::<_, anyhow::Error>((metadata_by_path, covers_by_path))
     });
     let fingerprints = fingerprint_task.await?;
     let metadata_results = metadata_task.await?;
     let (track_fingerprints_by_path, fingerprint_cache) = fingerprints?;
-    let mut metadata_by_path = HashMap::new();
-    let mut covers_by_path = HashMap::new();
-    for (path, metadata, cover) in metadata_results? {
-        if let Some(cover) = cover {
-            covers_by_path.insert(path.clone(), cover);
-        }
-        metadata_by_path.insert(path, metadata);
-    }
+    let (mut metadata_by_path, mut covers_by_path) = metadata_results?;
     identities
         .fingerprint_cache
         .insert(DEFAULT_ROOT_ID.to_string(), fingerprint_cache);
@@ -402,10 +402,7 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
                     metadata[0].asin = Some(asin);
                 }
             }
-            let mut book_chapters = build_book_chapters(&tracks);
-            if book_chapters.is_empty() && tracks.len() > 1 {
-                book_chapters = derive_track_chapters(&tracks);
-            }
+            let book_chapters = build_book_chapters(&tracks);
             let sync_file = find_sync_file_in(
                 &input_root,
                 &book_id,
@@ -995,6 +992,7 @@ pub(crate) fn is_supported_audio_file(path: &FsPath) -> bool {
 
 pub(crate) struct AudioWalk {
     pub(crate) files: Vec<PathBuf>,
+    cue_sheets: Vec<PathBuf>,
     pub(crate) errors: Vec<String>,
 }
 
@@ -1017,7 +1015,9 @@ pub(crate) fn is_ignored_library_entry(name: &str, is_dir: bool) -> bool {
 
 pub(crate) fn walk_audio_files_checked(root: &FsPath) -> AudioWalk {
     let mut errors = Vec::new();
-    let mut files = WalkDir::new(root)
+    let mut files = Vec::new();
+    let mut cue_sheets = Vec::new();
+    for path in WalkDir::new(root)
         .into_iter()
         .filter_entry(|entry| {
             entry.depth() == 0
@@ -1036,11 +1036,21 @@ pub(crate) fn walk_audio_files_checked(root: &FsPath) -> AudioWalk {
         .filter(|entry| entry.file_type().is_file())
         .map(|entry| entry.into_path())
         .filter(|path| !faststart::is_work_file(path))
-        .filter(|path| is_supported_audio_file(path))
-        .collect::<Vec<_>>();
+    {
+        if is_supported_audio_file(&path) {
+            files.push(path);
+        } else if is_cue_sheet(&path) {
+            cue_sheets.push(path);
+        }
+    }
 
     files.sort_by_key(|a| natural_path_key(a));
-    AudioWalk { files, errors }
+    cue_sheets.sort_unstable();
+    AudioWalk {
+        files,
+        cue_sheets,
+        errors,
+    }
 }
 
 pub(crate) fn group_files_into_books(

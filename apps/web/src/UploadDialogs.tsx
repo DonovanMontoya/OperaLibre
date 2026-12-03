@@ -13,6 +13,7 @@ import type { Book } from "./types";
  */
 const UPLOAD_FILE_ACCEPT = [
   ...SUPPORTED_AUDIO_EXTENSIONS.map((extension) => `.${extension}`),
+  ".cue",
   "audio/mp4",
   "audio/x-m4a",
   "audio/x-m4b",
@@ -70,8 +71,7 @@ export function AudiobookUploadDialog({
           </button>
         </div>
         <p className="upload-audiobook-hint">
-          Choose one file for an M4B or all audio tracks for a multi-file book. Files are kept
-          together in a new library folder.
+          Choose the audio files for one book. Include its CUE sheet if it has chapter times.
         </p>
         <label className="upload-audiobook-field">
           <span>Book name</span>

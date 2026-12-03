@@ -574,8 +574,25 @@ pub(crate) fn merge_two_summaries(
 pub(crate) fn build_book_chapters(tracks: &[Track]) -> Vec<Chapter> {
     let mut offset = 0.0;
     let mut chapters = Vec::new();
+    // In books with embedded chapters, an unmarked file can continue the previous chapter.
+    let use_track_boundaries = tracks.len() > 1
+        && tracks
+            .iter()
+            .flat_map(|track| &track.chapters)
+            .all(|chapter| chapter.source == cue::CHAPTER_SOURCE);
 
     for track in tracks {
+        if use_track_boundaries && track.chapters.is_empty() {
+            chapters.push(Chapter {
+                id: stable_id(&format!("{}:{offset}", track.id)),
+                title: track.title.clone(),
+                track_id: track.id.clone(),
+                track_index: track.index,
+                start_seconds: offset,
+                end_seconds: track.duration_seconds.map(|duration| offset + duration),
+                source: "track-boundary".to_string(),
+            });
+        }
         for chapter in &track.chapters {
             let mut book_chapter = chapter.clone();
             book_chapter.start_seconds += offset;
@@ -586,26 +603,6 @@ pub(crate) fn build_book_chapters(tracks: &[Track]) -> Vec<Chapter> {
     }
 
     chapters.sort_by(|a, b| a.start_seconds.total_cmp(&b.start_seconds));
-    chapters
-}
-
-pub(crate) fn derive_track_chapters(tracks: &[Track]) -> Vec<Chapter> {
-    let mut offset = 0.0;
-    let mut chapters = Vec::new();
-
-    for track in tracks {
-        chapters.push(Chapter {
-            id: stable_id(&format!("{}:{offset}", track.id)),
-            title: track.title.clone(),
-            track_id: track.id.clone(),
-            track_index: track.index,
-            start_seconds: offset,
-            end_seconds: track.duration_seconds.map(|duration| offset + duration),
-            source: "track-boundary".to_string(),
-        });
-        offset += track.duration_seconds.unwrap_or(0.0);
-    }
-
     chapters
 }
 

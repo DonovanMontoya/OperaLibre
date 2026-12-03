@@ -136,6 +136,9 @@ jobs:
       - name: Test Windows gift selected-file denial boundary
         run: cargo test --locked share::windows_open::tests -- --nocapture
 
+      - name: Test CUE uploads and cancellation on Windows
+        run: cargo test --locked cue_upload_
+
   launcher:
     needs: changes
     if: needs.changes.outputs.launcher == 'true'

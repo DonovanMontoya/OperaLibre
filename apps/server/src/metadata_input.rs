@@ -666,7 +666,6 @@ pub(crate) fn read_bounded_tags(
 }
 
 pub(crate) struct MetadataCounter {
-    pub(crate) bytes: u64,
     pub(crate) remaining: u64,
 }
 impl Write for MetadataCounter {
@@ -675,7 +674,6 @@ impl Write for MetadataCounter {
             return Err(invalid());
         }
         self.remaining -= bytes.len() as u64;
-        self.bytes += bytes.len() as u64;
         Ok(bytes.len())
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -746,13 +744,10 @@ mod tests {
     }
     #[test]
     fn metadata_aggregate_budget_rejects_before_write() {
-        let mut count = MetadataCounter {
-            bytes: 0,
-            remaining: 12,
-        };
+        let mut count = MetadataCounter { remaining: 12 };
         count.write_all(b"1234567").unwrap();
         assert!(count.write_all(b"123456").is_err());
-        assert_eq!(count.bytes, 7);
+        assert_eq!(count.remaining, 5);
     }
     #[test]
     fn metadata_normalizes_embedded_raster_and_omits_invalid_art() {
