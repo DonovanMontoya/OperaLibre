@@ -1328,7 +1328,7 @@ test('the chapters sheet opens on the current chapter, filled and centred', asyn
   await expect(page.locator('audio')).toHaveJSProperty('paused', true);
 });
 
-test('the open Duo details sheet fades into its pinned actions until the end', async ({ page }) => {
+test('the open Duo details sheet shows there is more above its pinned actions until the end', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 951, height: 669 });
   const fixtureBooks = library(6);
@@ -1346,11 +1346,13 @@ test('the open Duo details sheet fades into its pinned actions until the end', a
   // The tab bar covers the utility row in this harness, which has no side rail.
   await page.locator('.native-now-utility').getByRole('button', { name: 'Details', exact: true }).dispatchEvent('click');
   const sheet = page.locator('.details-sheet');
-  const fade = () => sheet.evaluate(element => ({
-    more: element.scrollHeight > element.clientHeight + 1,
-    opacity: getComputedStyle(element.querySelector('.details-sheet-actions')!, '::before').opacity
-  }));
-  await expect.poll(fade).toEqual({ more: true, opacity: '1' });
+  // The fade and the chevron above the bar.
+  const cue = () => sheet.evaluate(element => {
+    const bar = element.querySelector('.details-sheet-actions')!;
+    return { more: element.scrollHeight > element.clientHeight + 1,
+      opacity: ['::before', '::after'].map(part => getComputedStyle(bar, part).opacity) };
+  });
+  await expect.poll(cue).toEqual({ more: true, opacity: ['1', '1'] });
   await sheet.evaluate(element => { element.scrollTop = element.scrollHeight; });
-  await expect.poll(async () => (await fade()).opacity).toBe('0');
+  await expect.poll(async () => (await cue()).opacity).toEqual(['0', '0']);
 });
