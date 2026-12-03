@@ -994,8 +994,9 @@ html.native-app[data-fold-axis="horizontal"]:not([data-fold-posture="closed"]) .
   & .book-heading .book-heading-subjects:not(:empty) { display: flex; justify-content: flex-start; margin: 0; }
 }
 
-/* The cover screen upright lays the heading out as the open Duo does. On its
-   side it has a layout of its own and keeps the strip under the actions. */
+/* The cover screen upright lays the heading out as the open Duo held upright
+   does. On its side it has a layout of its own and keeps the strip under the
+   actions. */
 @media (orientation: portrait) {
   html.native-app[data-fold-posture="closed"] .native-shell.tab-shelf.library-book-open {
     & .metadata-strip:not(.book-heading-subjects) { display: none; }
@@ -2474,11 +2475,12 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
   & .book-credits { grid-column: 1; grid-row: 4; margin: 0; text-align: center; }
   & .book-runtime { grid-column: 1; grid-row: 5; margin: 0; padding: 0; border: 0; }
   & .book-quick-start { grid-column: 1; grid-row: 6; width: 100%; }
-  & .book-quick-queue { grid-column: 1; grid-row: 7; }
-  & .heading-actions { grid-column: 1; grid-row: 8; width: 100%; }
+  & .heading-actions { grid-column: 1; grid-row: 7; width: 100%; }
 
-  /* As on the phone, the Up Next chip takes the eyebrow's line. */
+  /* As on the phone, the Up Next chip takes the eyebrow's line and some of
+     the cover's height. */
   &:has(.book-quick-queue) .eyebrow { display: none; }
+  &:has(.book-quick-queue) .book-cover-column { width: clamp(110px, 16vh, 130px); }
 }
 
 /* Credits own their wrapping: neither desktop ellipsis nor native span rules
@@ -2519,11 +2521,10 @@ html .book-heading .book-credits .book-narrator-measure {
 
 .book-credits-toggle { display: block; }
 
-/* The open Duo held upright lays the book's heading out as the flat pose
-   does: the cover beside the title and credits, then the play bar and the
-   actions across the whole page under both, rather than indented beside an
-   empty strip under the cover. Spare height under a short heading goes to
-   its last line, not between the lines. */
+/* The open Duo held upright sets the cover beside the title and credits,
+   then the play bar and the actions across the whole page under both,
+   rather than indented beside an empty strip under the cover. Spare height
+   under a short heading goes to its last line, not between the lines. */
 html.native-app[data-fold-axis="horizontal"]:not([data-fold-posture="closed"])
   .native-shell.tab-shelf.library-book-open .book-heading {
   grid-template-rows: auto auto auto minmax(0, 1fr);
