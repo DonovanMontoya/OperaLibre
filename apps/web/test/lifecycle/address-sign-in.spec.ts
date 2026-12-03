@@ -1,17 +1,10 @@
 import { test, expect, type Page } from '@playwright/test';
-import { createServer, type ViteDevServer } from 'vite';
+import { useViteServer } from './viteServer';
 import { library } from '../performance/fixtures';
 
 // The phone app, with both server addresses played by the test so every
 // request an address receives can be inspected.
-let vite: ViteDevServer;
-let shell: string;
-test.beforeAll(async () => {
-  vite = await createServer({ server: { host: '127.0.0.1', port: 0 } });
-  await vite.listen();
-  shell = `${vite.resolvedUrls!.local[0]}test/duo-shell.html`;
-});
-test.afterAll(async () => { await vite?.close(); });
+const site = useViteServer();
 
 const HOME = 'http://home.lan:4920';
 const AWAY = 'http://away.lan:4920';
@@ -97,7 +90,7 @@ async function open(page: Page, seed: Seed) {
       localStorage.setItem('operalibre.credentials', JSON.stringify(seed.signIns));
     }
   }, [seed, HOME, AWAY] as const);
-  await page.goto(shell);
+  await page.goto(`${site.url}test/duo-shell.html`);
 }
 
 const stored = (page: Page) => page.evaluate(() => ({

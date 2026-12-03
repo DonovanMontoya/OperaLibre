@@ -5,10 +5,8 @@
    paper / oxblood / gold / Fraunces identity intact. Native only.
    ============================================================ */
 html.native-app {
-  --m-radius: 22px;
   --m-radius-sm: 14px;
   --m-card-light: rgba(var(--lift-rgb), 0.5);
-  --m-card-dark: rgba(255, 255, 255, 0.05);
 }
 
 /* --- Frosted, flattened tab bar --- */
@@ -466,10 +464,6 @@ html.native-app .native-player-return {
   color: var(--oxblood-deep);
   box-shadow: 0 8px 20px -15px rgba(44, 24, 15, 0.72);
   font-family: "JetBrains Mono", monospace;
-  font-size: 0.64rem;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
 }
 
 html.native-app .native-player-return-icon {

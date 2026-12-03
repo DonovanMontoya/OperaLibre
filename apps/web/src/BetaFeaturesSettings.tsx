@@ -1,6 +1,7 @@
 import { ChevronDown } from "lucide-react";
+import { SettingsToggle, type ToggleControl } from "./SettingsToggle";
 
-export function BetaFeaturesSettings({ enabled, onToggle }: { enabled: boolean; onToggle: () => void }) {
+export function BetaFeaturesSettings(props: ToggleControl) {
   return (
     <details className="behavior-settings">
       <summary>
@@ -8,16 +9,9 @@ export function BetaFeaturesSettings({ enabled, onToggle }: { enabled: boolean; 
         <ChevronDown size={16} aria-hidden="true" />
       </summary>
       <div className="behavior-settings-body">
-        <div className="settings-toggle-row">
-          <span>
-            <strong>Audio clips</strong>
-            <small>Save and share private passages. Off by default; remembered on this device. Turning it off keeps saved clips.</small>
-          </span>
-          <button type="button" className="settings-switch" role="switch" aria-checked={enabled}
-            aria-label="Audio clips" onClick={onToggle}>
-            <span aria-hidden="true" />
-          </button>
-        </div>
+        <SettingsToggle label="Audio clips" {...props}>
+          Save and share private passages. Off by default; remembered on this device. Turning it off keeps saved clips.
+        </SettingsToggle>
       </div>
     </details>
   );

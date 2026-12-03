@@ -1,15 +1,8 @@
 import { test, expect } from '@playwright/test';
-import { createServer, type ViteDevServer } from 'vite';
+import { useViteServer } from './viteServer';
 import { library } from '../performance/fixtures';
 
-let server: ViteDevServer;
-let url: string;
-test.beforeAll(async () => {
-  server = await createServer({ server: { host: '127.0.0.1', port: 0 } });
-  await server.listen();
-  url = server.resolvedUrls!.local[0];
-});
-test.afterAll(async () => { await server?.close(); });
+const site = useViteServer();
 
 for (const platform of ['web', 'ios', 'android'] as const) {
   test(`${platform} expands filtered-out shelf groups and remembers them after reload`, async ({ page }) => {
@@ -38,7 +31,7 @@ for (const platform of ['web', 'ios', 'android'] as const) {
       else if (path.endsWith('/progress')) body = null;
       await route.fulfill({ json: body });
     });
-    await page.goto(platform === 'web' ? url : `${url}test/duo-shell.html?platform=${platform}`);
+    await page.goto(platform === 'web' ? site.url : `${site.url}test/duo-shell.html?platform=${platform}`);
     const expand = page.getByRole('button', { name: 'Expand all', exact: true });
     await expect(page.locator('.book-sort-run.is-collapsed')).toHaveCount(3);
     const bounds = await expand.boundingBox();

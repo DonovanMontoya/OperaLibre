@@ -9,7 +9,7 @@
 
 use crate::alignment;
 use crate::library::LibraryState;
-use crate::share::{ShareAssetKind, VerifiedArchive, VerifiedArchiveAsset};
+use crate::share::{ShareAssetKind, VerifiedArchive};
 use anyhow::{Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -128,14 +128,6 @@ pub(crate) struct AlignmentPlan {
     selected_audio: Vec<SelectedAudio>,
     reading_file_name: String,
     duration_seconds: f64,
-}
-
-pub(crate) struct ValidatedAlignment {
-    /// Receipt hashes bind metadata, the EPUB, map and all audio together in
-    /// the same signed preview/archive. Never serialize server paths or IDs.
-    pub(crate) bindings: Vec<VerifiedArchiveAsset>,
-    pub(crate) fragment_count: usize,
-    pub(crate) mapping_revision: u32,
 }
 
 fn safe_name(value: &str) -> bool {
@@ -333,7 +325,7 @@ impl AlignmentPlan {
         &self,
         archive: R,
         receipt: &VerifiedArchive,
-    ) -> Result<ValidatedAlignment> {
+    ) -> Result<usize> {
         ensure!(receipt.assets.len() <= 256, "Too many archive entries.");
         let mut expected = HashMap::from([
             ("metadata.json".to_string(), ShareAssetKind::Metadata),
@@ -408,11 +400,7 @@ impl AlignmentPlan {
         // File clones share an underlying seek position; leave a successful
         // archive ready for the existing sender even when passed as &mut File.
         zip.into_inner().seek(SeekFrom::Start(0))?;
-        Ok(ValidatedAlignment {
-            bindings: receipt.assets.clone(),
-            fragment_count: map.fragments.len(),
-            mapping_revision: map.mapping_revision,
-        })
+        Ok(map.fragments.len())
     }
 }
 
@@ -630,7 +618,3 @@ fn validate_map(
 #[cfg(test)]
 #[path = "share_alignment_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "share_alignment_fixture.rs"]
-pub(crate) mod fixture;

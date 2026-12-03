@@ -896,52 +896,14 @@ async fn catalogue_listings_are_unavailable_until_the_startup_scan_finishes() {
     // Assembled through the real startup builder rather than the harness so
     // the test keeps the state the router shares and can flip the scan flag
     // mid-flight, the way the startup scan task does.
-    let config = ServerConfig {
-        deployment_mode: DeploymentMode::Local,
-        host: "127.0.0.1".to_string(),
-        port: 4000,
-        max_upload_bytes: Some(DEFAULT_MAX_UPLOAD_GIB * GIBIBYTE_BYTES),
-        max_book_download_bytes: Some(DEFAULT_MAX_BOOK_DOWNLOAD_GIB * GIBIBYTE_BYTES),
-        max_concurrent_book_downloads: DEFAULT_MAX_CONCURRENT_BOOK_DOWNLOADS,
-        download_temp_dir: data_dir.join("download-temp"),
-        min_download_free_bytes: DEFAULT_MIN_DOWNLOAD_FREE_GIB * GIBIBYTE_BYTES,
-        library_root: library_root.clone(),
-        data_dir: data_dir.clone(),
-        progress_file: data_dir.join("progress.json"),
-        users_file: data_dir.join("users.json"),
-        sessions_file: data_dir.join("sessions.json"),
-        activity_file: data_dir.join("activity.json"),
-        metadata_overrides_file: data_dir.join("metadata-overrides.json"),
-        libation_requests_file: data_dir.join("libation-requests.json"),
-        libation_cli_path: None,
-        libation_files_dir: None,
-        libation_auto_refresh_hours: 0,
-        libation_reader_refreshes_per_hour: DEFAULT_LIBATION_READER_REFRESHES_PER_HOUR,
-        alignment_cli_path: None,
-        ffmpeg_path: None,
-        ffprobe_path: None,
-        allowed_origins: Vec::new(),
-        web_dist_dir: None,
-    };
+    let config = crate::test_support::test_config(root.path());
     let database_path = data_dir.join("operalibre.db");
     let database = Database::open(&database_path).unwrap();
-    let snapshot = CachedSnapshot {
-        users: UsersStore::default(),
-        sessions: std::collections::HashMap::new(),
-        activity: ActivityStore::default(),
-        metadata_overrides: MetadataOverrideStore::default(),
-        libation_requests: LibationRequestStore::default(),
-        libation_refreshes: LibationRefreshStore::default(),
-        libation_accounts: ManagedLibationAccountStore::default(),
-        reading_history: ReadingHistory::default(),
-        works: WorkStore::default(),
-        agent_tokens: AgentTokenStore::default(),
-    };
     let state = build_app_state(
         &config,
         database,
         database_path,
-        snapshot,
+        CachedSnapshot::default(),
         None,
         data_dir.join("libation-accounts"),
         load_or_create_server_id(&data_dir).await.unwrap(),

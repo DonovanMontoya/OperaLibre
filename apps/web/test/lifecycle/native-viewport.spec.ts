@@ -1,19 +1,12 @@
 import { test, expect } from '@playwright/test';
-import { createServer, type ViteDevServer } from 'vite';
+import { useViteServer } from './viteServer';
 
-let server: ViteDevServer;
-let url: string;
-test.beforeAll(async () => {
-  server = await createServer({ server: { host: '127.0.0.1', port: 0 } });
-  await server.listen();
-  url = server.resolvedUrls!.local[0];
-});
-test.afterAll(async () => { await server?.close(); });
+const site = useViteServer();
 
 test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 669, height: 951 });
   await page.route('**/api/**', route => route.fulfill({ json: [] }));
-  await page.goto(`${url}test/duo-shell.html`);
+  await page.goto(`${site.url}test/duo-shell.html`);
   await expect(page.locator('html')).toHaveCSS('--native-layout-height', '951px');
   await page.clock.install();
 });

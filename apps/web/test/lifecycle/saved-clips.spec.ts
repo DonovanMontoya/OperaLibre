@@ -1,16 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
-import { createServer, type ViteDevServer } from 'vite';
+import { useViteServer } from './viteServer';
 import { library, wav } from '../performance/fixtures';
 import type { Clip } from '../../src/clips';
 
-let server: ViteDevServer;
-let url: string;
-test.beforeAll(async () => {
-  server = await createServer({ server: { host: '127.0.0.1', port: 0 } });
-  await server.listen();
-  url = server.resolvedUrls!.local[0];
-});
-test.afterAll(async () => { await server?.close(); });
+const site = useViteServer();
 
 async function setup(page: Page, progressAvailable = true, enableClips = true) {
   const books = library(2);
@@ -78,7 +71,7 @@ async function setup(page: Page, progressAvailable = true, enableClips = true) {
     await route.fulfill({ json: body });
   });
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.goto(url);
+  await page.goto(site.url);
   await expect(page.locator('.book-row')).toHaveCount(2);
   const openLibrary = page.getByRole('button', { name: 'Open library', exact: true });
   if (await openLibrary.isVisible()) await openLibrary.click();

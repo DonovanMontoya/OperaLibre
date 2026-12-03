@@ -506,10 +506,7 @@
   html.native-app .games-head .eyebrow { font-size: .52rem; }
 
   html.native-app .games-switcher {
-    grid-column: 1;
-    grid-row: 2;
     align-self: start;
-    margin: 8px 0 0;
   }
 
   html.native-app .games-switcher button {
@@ -551,9 +548,9 @@
   html.native-app .match-game .game-mark { width: 30px; height: 30px; border-radius: 9px; }
   html.native-app .match-game .game-mark svg { width: 17px; height: 17px; }
   html.native-app .match-game .game-reset { grid-column: 1 / -1; width: 30px; height: 30px; margin-top: 4px; }
-  html.native-app .match-record { align-self: center; margin: 0; font-size: .52rem; }
+  html.native-app .match-record { font-size: .52rem; }
   html.native-app .match-record strong { font-size: .74rem; }
-  html.native-app .match-score { align-self: end; margin: 0; font-size: .56rem; }
+  html.native-app .match-score { font-size: .56rem; }
   html.native-app .match-game .game-message { grid-column: 1 / -1; grid-row: 2; margin: 3px 0 0; font-size: .66rem; }
 
   html.native-app .native-shell:is(.tab-shelf, .tab-games) .mini-player {
@@ -894,8 +891,7 @@
   .libro-catalog { padding: 14px; }
   .libro-purchases.libro-purchases--grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 14px; }
   .libro-purchases--grid > li > button { padding: 10px 6px; font-size: 0.68rem; }
-}
-@media (max-width: 480px) {
+
   .source-toggle button { padding: 8px 6px; justify-content: center; gap: 4px; letter-spacing: 0.03em; }
   .source-toggle button > svg { display: none; }
   .libro-purchases--list > li { grid-template-columns: 44px minmax(0, 1fr) 100px; gap: 10px; }

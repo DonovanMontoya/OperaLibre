@@ -847,26 +847,6 @@ impl PeerConnectionEventHandler for GatherHandler {
     }
 }
 
-/// Experimental non-trickle host-ICE sender. The broker capability has
-/// already been issued and claimed by the service. TURN is not configured.
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)] // Test-only adapter for an already authorized archive session.
-pub(crate) async fn run_peer(
-    broker: crate::share_broker::BrokerClient,
-    room: String,
-    capability: crate::share_broker::Capability,
-    file: tokio::fs::File,
-    size: u64,
-    offset: u64,
-    expires_at: u64,
-    stop: tokio::sync::watch::Receiver<bool>,
-) -> anyhow::Result<()> {
-    run_peer_generation(
-        broker, room, capability, 0, file, size, offset, expires_at, stop,
-    )
-    .await
-}
-
 /// Run one peer using an already active capability and signaling generation.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)] // Test-only signaling generation and bounded archive inputs.

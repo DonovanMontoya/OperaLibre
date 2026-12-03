@@ -760,7 +760,6 @@
 
 .epub-font-controls button,
 .epub-tool-button {
-  min-width: 40px;
   height: 40px;
   display: inline-grid;
   place-items: center;
@@ -2469,7 +2468,8 @@ input[type="range"]::-moz-range-thumb {
   min-width: 0;
 }
 
-.speed-slider-heading {
+.speed-slider-heading,
+.book-volume-heading {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
@@ -2478,23 +2478,27 @@ input[type="range"]::-moz-range-thumb {
   font-variant-numeric: tabular-nums;
 }
 
-.speed-slider-heading output {
+.speed-slider-heading output,
+.book-volume-heading output {
   color: var(--ink);
   font-size: 1.05rem;
   font-weight: 500;
 }
 
-.speed-slider-heading span {
+.speed-slider-heading span,
+.book-volume-heading span {
   color: var(--ink-faded);
   font-size: 0.58rem;
   letter-spacing: 0.04em;
 }
 
-.speed-control > input[type="range"] {
+.speed-control > input[type="range"],
+.book-volume-slider-row > input[type="range"] {
   height: 20px;
 }
 
-.speed-range-labels {
+.speed-range-labels,
+.book-volume-range-labels {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2719,9 +2723,6 @@ select:focus {
   font-family: "Fraunces", serif;
   font-size: 1rem;
   font-variant-numeric: tabular-nums;
-}
-
-.sleep-custom input[type="number"] {
   appearance: textfield;
 }
 
@@ -2785,33 +2786,6 @@ select:focus {
   accent-color: var(--oxblood);
 }
 
-/* Mirrors .speed-slider-heading / .speed-range-labels: the same control shape
-   in the same card deserves the same typography, not a second dialect. */
-.book-volume-heading {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  font-family: "JetBrains Mono", monospace;
-  font-variant-numeric: tabular-nums;
-}
-
-.book-volume-heading output {
-  color: var(--ink);
-  font-size: 1.05rem;
-  font-weight: 500;
-}
-
-.book-volume-heading span {
-  color: var(--ink-faded);
-  font-size: 0.58rem;
-  letter-spacing: 0.04em;
-}
-
-.book-volume-slider-row > input[type="range"] {
-  height: 20px;
-}
-
 /* Keep the end labels under the track rather than under the steppers. */
 .book-volume-full .book-volume-range-labels {
   margin: 0 45px;
@@ -2819,18 +2793,6 @@ select:focus {
 
 .book-volume-range-labels {
   position: relative;
-}
-
-.book-volume-range-labels {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  color: var(--ink-faded);
-  font-family: "JetBrains Mono", monospace;
-  font-size: 0.58rem;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0.04em;
 }
 
 .book-volume-presets {
@@ -2844,9 +2806,6 @@ select:focus {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.book-volume-presets button {
   min-width: 0;
   min-height: 30px;
   padding: 5px 3px;

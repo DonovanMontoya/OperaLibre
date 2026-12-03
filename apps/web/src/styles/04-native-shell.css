@@ -62,7 +62,6 @@ html.native-app .native-shell > .player-pane {
   position: fixed;
   inset: 0;
   width: auto;
-  max-width: none;
   transform: none;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -277,7 +276,6 @@ html.native-app .spine-tabs {
   z-index: 80;
   background: linear-gradient(180deg, var(--spine-top) 0%, #0e0a07 100%), var(--spine);
   border-top: 1px solid rgba(var(--spine-gold-rgb), 0.22);
-  box-shadow: 0 -14px 34px -20px rgba(0, 0, 0, 0.85);
 }
 
 /* The same gold hairline the mini-player and library spine wear. */
@@ -304,7 +302,6 @@ html.native-app .spine-tab {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 4px;
   padding-top: 6px;
   color: rgba(var(--on-spine-rgb), 0.8);
   transition: color 0.2s ease, transform 0.08s ease;
@@ -312,9 +309,7 @@ html.native-app .spine-tab {
 
 html.native-app .spine-tab span {
   font-family: "JetBrains Mono", monospace;
-  font-size: 0.56rem;
   font-weight: 500;
-  letter-spacing: 0.2em;
   text-transform: uppercase;
 }
 
@@ -341,11 +336,8 @@ html.native-app .spine-tab.active::after {
 /* --- Mini-player as a bookmark ribbon docked above the spine --- */
 html.native-app .mini-player {
   display: none;
-  left: 0;
-  right: 0;
   bottom: var(--tabs-h);
   z-index: 45;
-  border-radius: 0;
   border-left: 0;
   border-right: 0;
   border-bottom: 0;

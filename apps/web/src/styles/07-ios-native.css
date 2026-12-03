@@ -302,7 +302,6 @@ html.native-app .native-shell.tab-shelf.library-book-open .native-player-return 
   margin-bottom: 2px;
   margin-left: -5px;
   padding: 3px 12px 3px 4px;
-  font-size: 0.58rem;
 }
 
 html.native-app .native-shell.tab-shelf.library-book-open .native-player-return-icon {
@@ -1311,7 +1310,7 @@ html.native-app[data-fold-active][data-fold-axis] .admin-shell:not(.admin-overla
 .admin-sync-job-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .admin-sync-job-heading > button { white-space: normal; text-align: left; }
 .admin-sync-job-heading > strong, .admin-sync-job-heading > button { overflow-wrap: anywhere; min-width: 0; }
-.admin-sync-job-state { font-size: 0.72rem; color: var(--ink-faded); }
+.admin-sync-job-state { font-size: 0.72rem; }
 .admin-sync-job .sync-progress { max-width: none; }
 .admin-sync-job p { overflow-wrap: anywhere; }
 
@@ -3516,16 +3515,6 @@ html.native-app.platform-ios:not(.dark-mode) .clip-sheet {
   -webkit-line-clamp: 2;
 }
 
-.clip-row-chevron {
-  flex: 0 0 auto;
-  color: rgba(var(--spine-gold-rgb), 0.85);
-  transition: transform 0.18s ease;
-}
-
-.clip-row.open .clip-row-chevron {
-  transform: rotate(180deg);
-}
-
 .clip-editor {
   display: grid;
   gap: 12px;
@@ -3912,9 +3901,6 @@ html.native-app.platform-ios:not(.dark-mode) .clip-sheet {
   display: flex;
   margin: 24px 0 16px;
   border-bottom: 1px solid rgba(var(--ink-rgb), 0.18);
-}
-
-.book-contents-tabs {
   gap: 8px;
 }
 
@@ -4220,10 +4206,6 @@ html.native-app.platform-ios:not(.dark-mode) .clip-sheet {
   .sleep-sheet,
   .sleep-sheet-scrim {
     animation: none;
-  }
-
-  .clip-row-chevron {
-    transition: none;
   }
 }
 

@@ -693,10 +693,6 @@ html:not(.native-app) .native-player-return-icon {
     text-align: left;
   }
 
-  html:not(.native-app) .native-now-copy.has-clipper {
-    padding-left: 0;
-  }
-
   html:not(.native-app) .native-now-copy h2 {
     max-width: none;
     margin: 0;

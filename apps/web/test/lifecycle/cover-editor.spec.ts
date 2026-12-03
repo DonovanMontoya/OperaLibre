@@ -1,17 +1,10 @@
 import { test, expect, type Page } from '@playwright/test';
-import { createServer, type ViteDevServer } from 'vite';
+import { useViteServer } from './viteServer';
 import { library } from '../performance/fixtures';
 
-let server: ViteDevServer;
-let url: string;
+const site = useViteServer();
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAIAAAA2iEnWAAAAEElEQVR4nGPYYsMFRAwoFABBlwXdHiVjTAAAAABJRU5ErkJggg==', 'base64');
 const file = { name: 'new-cover.png', mimeType: 'image/png', buffer: png };
-test.beforeAll(async () => {
-  server = await createServer({ server: { host: '127.0.0.1', port: 0 } });
-  await server.listen();
-  url = server.resolvedUrls!.local[0];
-});
-test.afterAll(async () => { await server?.close(); });
 
 test('artwork stays behind its placeholder until loaded and requests the display copy', async ({ page }, testInfo) => {
   let release!: () => void;
@@ -22,7 +15,7 @@ test('artwork stays behind its placeholder until loaded and requests the display
     await held;
     await route.fulfill({ contentType: 'image/png', body: png });
   });
-  await page.goto(`${url}test/cover-editor.html`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${site.url}test/cover-editor.html`, { waitUntil: 'domcontentloaded' });
   const frame = page.getByTestId('current-cover').locator('.cover-art-frame');
   await expect(frame).toBeVisible();
   await expect(frame).not.toHaveClass(/is-loaded/);
@@ -65,7 +58,7 @@ async function setup(page: Page, options: { override?: boolean; failCover?: bool
     book.coverArtUrl = `/api/books/${book.id}/cover?v=${method === 'POST' ? 'replacement' : 'restored'}`;
     return route.fulfill({ json: book });
   });
-  await page.goto(`${url}test/cover-editor.html${options.native ? '?native' : ''}`);
+  await page.goto(`${site.url}test/cover-editor.html${options.native ? '?native' : ''}`);
   if (options.override) {
     // First exercise the actual upload flow to establish the override in client state.
     await page.getByRole('button', { name: 'Edit Info', exact: true }).click();

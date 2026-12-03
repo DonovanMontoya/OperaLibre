@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { createServer, type ViteDevServer } from 'vite';
+import { useViteServer } from './viteServer';
 
 declare global { interface Window { __operalibreReader: { rendition: {
   next(): Promise<unknown>;
@@ -7,20 +7,13 @@ declare global { interface Window { __operalibreReader: { rendition: {
   q: { enqueue(action: () => void): Promise<void> };
 } }; pendingTurn: { release(): void; turns(): number }; } }
 
-let server: ViteDevServer;
-let url: string;
-test.beforeAll(async () => {
-  server = await createServer({ server: { host: '127.0.0.1', port: 0 } });
-  await server.listen();
-  url = server.resolvedUrls!.local[0];
-});
-test.afterAll(async () => { await server?.close(); });
+const site = useViteServer();
 
 // Lifts the page partway with the finger still down, the way a sideways
 // swipe begins a dragged turn.
 async function liftPage(page: Page) {
   await page.setViewportSize({ width: 678, height: 466 });
-  await page.goto(`${url}test/reader-catch-up.html?immersive&page-turn`);
+  await page.goto(`${site.url}test/reader-catch-up.html?immersive&page-turn`);
   await expect(page.frameLocator('.epub-stage iframe').locator('p').first()).toBeVisible();
   const zone = (await page.locator('.epub-tapzones').boundingBox())!;
   const pointer = page.evaluate(() => new Promise<number>((resolve) => {
@@ -79,7 +72,7 @@ test('a new first finger lets go of a page whose lift never arrived', async ({ p
 for (const gap of [60, 100]) {
   test(`a turn begun ${gap}ms after a dragged page is laid down finishes, on the right page`, async ({ page }) => {
     await page.setViewportSize({ width: 678, height: 466 });
-    await page.goto(`${url}test/reader-catch-up.html?immersive&page-turn`);
+    await page.goto(`${site.url}test/reader-catch-up.html?immersive&page-turn`);
     await expect(page.frameLocator('.epub-stage iframe').locator('p').first()).toBeVisible();
     const place = () => page.evaluate(() =>
       (window as any).__operalibreReader?.rendition?.currentLocation()?.start?.cfi as string | undefined);
@@ -109,7 +102,7 @@ test('rapid forward swipes retain every page turn and release the transition ani
   await reference.setViewportSize({ width: 390, height: 844 });
   try {
     for (const target of [page, reference]) {
-      await target.goto(`${url}test/reader-catch-up.html?immersive&long-chapters${target === page ? '&page-turn' : ''}`);
+      await target.goto(`${site.url}test/reader-catch-up.html?immersive&long-chapters${target === page ? '&page-turn' : ''}`);
       await expect(target.frameLocator('.epub-stage iframe').locator('p').first()).toBeVisible();
     }
     const zone = (await page.locator('.epub-tapzones').boundingBox())!;
@@ -136,7 +129,7 @@ test('rapid forward swipes retain every page turn and release the transition ani
 
 test('closing the reader cancels a transition before its pending page turn runs', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(`${url}test/reader-catch-up.html?immersive&page-turn`);
+  await page.goto(`${site.url}test/reader-catch-up.html?immersive&page-turn`);
   await expect(page.frameLocator('.epub-stage iframe').locator('p').first()).toBeVisible();
   await page.evaluate(async () => {
     const modulePath = '/src/readerPageTurn.ts';

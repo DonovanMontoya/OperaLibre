@@ -1,24 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { check, fc } from "./propertyCheck.ts";
-import { register } from "node:module";
 import { compareShelfLabels } from "../src/shelfLabels.ts";
-
-// shelfGroups imports its neighbour without an extension, as the bundler allows.
-register(`data:text/javascript,${encodeURIComponent(`
-  export async function resolve(specifier, context, nextResolve) {
-    if (specifier.startsWith(".") && !specifier.endsWith(".ts")) {
-      try { return await nextResolve(specifier + ".ts", context); } catch {}
-    }
-    return nextResolve(specifier, context);
-  }
-`)}`, import.meta.url);
-const {
+import {
   isShelfGroupCollapsed,
   readCollapsedShelfGroups,
   toggleCollapsedShelfGroup,
   writeCollapsedShelfGroups
-} = await import("../src/shelfGroups.ts");
+} from "../src/shelfGroups.ts";
 
 const word = fc.stringMatching(/^[A-Za-z]{1,8}$/);
 const label = fc.tuple(fc.array(word, { minLength: 1, maxLength: 3 }), fc.option(fc.integer({ min: 1, max: 40 }), { nil: null }));
