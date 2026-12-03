@@ -30,7 +30,7 @@
     "test:follow:corpus": "python3 script/follow-along/corpus.py",
     "test:follow:audio": "python3 script/follow-along/audio_faults.py",
     "test:follow:library": "python3 script/follow-along/verify.py",
-    "postinstall": "node script/file-picker/patch.mjs"
+    "postinstall": "node script/file-picker/patch.mjs && node script/build_chapter_reader.mjs"
   },
   "devDependencies": {
     "typescript": "^7.0.2"

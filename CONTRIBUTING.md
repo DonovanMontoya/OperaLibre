@@ -18,7 +18,7 @@ improvements, and features are all welcome.
 
 ## Development setup
 
-You need Node.js 22.12+, Rust 1.89 or newer, and a folder with a few audiobook files.
+You need Node.js 22.12+, Rust 1.89 or newer installed with rustup, and a folder with a few audiobook files.
 
 ```bash
 git clone https://github.com/DonovanMontoya/OperaLibre.git
@@ -28,6 +28,8 @@ cp server.config.example server.config
 # edit server.config: set library_root to your audiobook folder
 npm run dev
 ```
+
+The web build compiles the device chapter reader to WebAssembly and installs the Rust target on first use.
 
 Open <http://localhost:5173> and create the first administrator account. See the
 [README](README.md#build-and-run-from-source) for native app builds and

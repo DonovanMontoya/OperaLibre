@@ -795,103 +795,32 @@ fn read_track_chapters(input: &mut MetadataInput, track: &Track) -> io::Result<V
         return Err(invalid());
     }
     let table = |key: &[u8; 4]| track.tables.get(key).map(Vec::as_slice).ok_or_else(invalid);
-    let sizes = table(b"stsz")?;
-    let uniform = be32(&sizes[4..])?;
-    let stsc = table(b"stsc")?;
-    let stts = table(b"stts")?;
-    let chunks = track
-        .tables
-        .get(b"co64")
-        .or_else(|| track.tables.get(b"stco"))
-        .ok_or_else(invalid)?;
     let wide = track.tables.contains_key(b"co64");
-    let chunk_count = be32(&chunks[4..])? as usize;
-    if chunk_count > MAX_ITEMS {
-        return Err(invalid());
-    }
-    let runs = stsc[8..].as_chunks::<12>().0;
-    if runs.is_empty() || be32(&runs[0])? != 1 {
-        return Err(invalid());
-    }
-    let mut previous = 0;
-    for run in runs {
-        let first = be32(run)?;
-        if first <= previous || first as usize > chunk_count {
+    let samples = m4b_chapters::samples(
+        table(b"stsz")?,
+        table(b"stsc")?,
+        table(b"stts")?,
+        table(if wide { b"co64" } else { b"stco" })?,
+        wide,
+        m4b_chapters::ReadMode::Scan(MAX_ITEMS),
+    )
+    .ok_or_else(invalid)?;
+    let mut retained = 0;
+    let mut chapters = Vec::with_capacity(samples.len());
+    for sample in samples {
+        let header = input.chapter_bytes(sample.offset, 2)?;
+        let len = u64::from(u16::from_be_bytes(header[..2].try_into().unwrap()));
+        if len + 2 > u64::from(sample.size) || retained + len > TAG_BYTES {
             return Err(invalid());
         }
-        previous = first;
-    }
-    let mut durations = stts[8..].as_chunks::<8>().0.iter().flat_map(|row| {
-        std::iter::repeat_n(
-            u32::from_be_bytes(row[4..8].try_into().unwrap()),
-            u32::from_be_bytes(row[..4].try_into().unwrap()) as usize,
-        )
-    });
-    let mut run = 0;
-    let mut sample = 0;
-    let mut ticks = 0u64;
-    let mut retained = 0u64;
-    let mut chapters = Vec::new();
-    for index in 0..chunk_count {
-        while run + 1 < runs.len() && be32(&runs[run + 1])? as usize <= index + 1 {
-            run += 1;
-        }
-        let width = if wide { 8 } else { 4 };
-        let at = 8 + index * width;
-        let mut offset = if wide {
-            u64::from_be_bytes(chunks[at..at + 8].try_into().unwrap())
-        } else {
-            u64::from(be32(&chunks[at..])?)
-        };
-        for _ in 0..be32(&runs[run][4..])? {
-            if sample >= MAX_ITEMS || sample as u64 >= track.samples {
-                return Err(invalid());
-            }
-            let size = if uniform != 0 {
-                uniform
-            } else {
-                be32(sizes.get(12 + sample * 4..).ok_or_else(invalid)?)?
-            };
-            let header = input.chapter_bytes(offset, 2)?;
-            let len = u16::from_be_bytes(header[..2].try_into().unwrap()) as u64;
-            if len + 2 > u64::from(size) || retained + len > TAG_BYTES {
-                return Err(invalid());
-            }
-            let text = input.chapter_bytes(offset.checked_add(2).ok_or_else(invalid)?, len)?;
-            retained += len;
-            let bom = text
-                .get(..2)
-                .map(|bytes| u16::from_be_bytes(bytes.try_into().unwrap()))
-                .unwrap_or(0);
-            let title = if matches!(bom, 0xfeff | 0xfffe) {
-                if len < 2 || !len.is_multiple_of(2) {
-                    return Err(invalid());
-                }
-                let units = text[2..].as_chunks::<2>().0.iter().map(|b| {
-                    if bom == 0xfeff {
-                        u16::from_be_bytes(*b)
-                    } else {
-                        u16::from_le_bytes(*b)
-                    }
-                });
-                char::decode_utf16(units)
-                    .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
-                    .collect()
-            } else {
-                String::from_utf8(text).map_err(|_| invalid())?
-            };
-            chapters.push(ParsedChapter {
-                title,
-                start_seconds: ticks as f64 / f64::from(track.timescale),
-                end_seconds: None,
-                source: "mp4-chapter-track".into(),
-            });
-            ticks = ticks
-                .checked_add(u64::from(durations.next().ok_or_else(invalid)?))
-                .ok_or_else(invalid)?;
-            offset = offset.checked_add(u64::from(size)).ok_or_else(invalid)?;
-            sample += 1;
-        }
+        let text = input.chapter_bytes(sample.offset.checked_add(2).ok_or_else(invalid)?, len)?;
+        retained += len;
+        chapters.push(ParsedChapter {
+            title: m4b_chapters::title(&text).ok_or_else(invalid)?,
+            start_seconds: sample.ticks as f64 / f64::from(track.timescale),
+            end_seconds: None,
+            source: "mp4-chapter-track".into(),
+        });
     }
     for i in 0..chapters.len().saturating_sub(1) {
         chapters[i].end_seconds = Some(chapters[i + 1].start_seconds);
@@ -953,6 +882,32 @@ mod chapter_tests {
         file.write_all(&[ftyp, moov(offset, size, count), atom(b"mdat", payload)].concat())?;
         MetadataInput::new(file)
     }
+    #[test]
+    fn chapter_track_beyond_four_gib_matches_device_import() {
+        let mut file = tempfile::tempfile().unwrap();
+        for line in include_str!("../../../script/fixtures/quicktime-chapters.hex")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+        {
+            let (offset, hex) = line.split_once(' ').unwrap();
+            let bytes: Vec<_> = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect();
+            file.seek(StdSeekFrom::Start(offset.parse().unwrap()))
+                .unwrap();
+            file.write_all(&bytes).unwrap();
+        }
+        let chapters = MetadataInput::new(file).unwrap().take_chapter_track();
+        assert_eq!(
+            chapters
+                .iter()
+                .map(|c| (c.title.as_str(), c.start_seconds))
+                .collect::<Vec<_>>(),
+            [("雪", 0.0), ("Résumé", 3.125)]
+        );
+    }
+
     #[test]
     fn metadata_chapter_tracks_keep_titles_timing_and_order() {
         let mut input = parse(b"\0\x03One\0\x03Two", 5).unwrap();
