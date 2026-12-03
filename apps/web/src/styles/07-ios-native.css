@@ -4107,6 +4107,29 @@ html.native-app:not(.dark-mode)[data-fold-posture] .details-sheet-actions {
   box-shadow: 0 -1px 0 rgba(var(--oxblood-rgb), 0.14);
 }
 
+/* The solid bar can end the sheet exactly where its facts begin, so nothing
+   showed there was more to read. While the sheet can still scroll, what sits
+   above the bar fades into it; at the end, or with nothing to scroll, the
+   fade is gone. */
+@keyframes details-sheet-more {
+  from, 92% { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@supports (animation-timeline: scroll()) {
+  html.native-app[data-fold-posture] .details-sheet-actions::before {
+    content: "";
+    position: absolute;
+    inset: auto 0 100%;
+    height: 44px;
+    background: linear-gradient(rgba(var(--sheet-deep-rgb), 0), rgb(var(--sheet-deep-rgb)));
+    opacity: 0;
+    pointer-events: none;
+    animation: details-sheet-more linear both;
+    animation-timeline: scroll(nearest block);
+  }
+}
+
 html.native-app .details-sheet-facts {
   grid-template-columns: none;
   grid-auto-columns: minmax(0, 1fr);

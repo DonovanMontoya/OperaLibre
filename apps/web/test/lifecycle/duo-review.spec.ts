@@ -1327,3 +1327,30 @@ test('the chapters sheet opens on the current chapter, filled and centred', asyn
   }).toBeLessThan(40);
   await expect(page.locator('audio')).toHaveJSProperty('paused', true);
 });
+
+test('the open Duo details sheet fades into its pinned actions until the end', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 951, height: 669 });
+  const fixtureBooks = library(6);
+  fixtureBooks[0].description = 'A description long enough to run the sheet past its pinned actions. '.repeat(12);
+  const { books } = await openShell(page, true, false, false, fixtureBooks);
+  await page.evaluate(async () => {
+    const path = '/src/deviceFold.ts';
+    const { applyDeviceFold } = await import(path);
+    applyDeviceFold(document.documentElement, { posture: 'half-open', angle: 110,
+      fold: { x: 460, y: 0, width: 31, height: 669, axis: 'vertical', active: true } });
+  });
+  await page.locator('.book-row').first().click();
+  await page.getByRole('button', { name: `Play ${books[0].title}`, exact: true }).click();
+  await page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.pause());
+  // The tab bar covers the utility row in this harness, which has no side rail.
+  await page.locator('.native-now-utility').getByRole('button', { name: 'Details', exact: true }).dispatchEvent('click');
+  const sheet = page.locator('.details-sheet');
+  const fade = () => sheet.evaluate(element => ({
+    more: element.scrollHeight > element.clientHeight + 1,
+    opacity: getComputedStyle(element.querySelector('.details-sheet-actions')!, '::before').opacity
+  }));
+  await expect.poll(fade).toEqual({ more: true, opacity: '1' });
+  await sheet.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await expect.poll(async () => (await fade()).opacity).toBe('0');
+});
