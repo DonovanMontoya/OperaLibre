@@ -28,14 +28,16 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: docker-image-${{ github.event_name == 'pull_request' && github.ref || inputs.tag }}
-  cancel-in-progress: false
-
 jobs:
   image:
     name: Docker image
     runs-on: ubuntu-24.04
+    # Publishing runs one at a time, so each one decides whether its version
+    # is `latest` after any earlier push has finished, and `latest` never
+    # moves back to an older release.
+    concurrency:
+      group: ${{ github.event_name == 'pull_request' && format('docker-image-{0}', github.ref) || 'docker-image-publish' }}
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write
