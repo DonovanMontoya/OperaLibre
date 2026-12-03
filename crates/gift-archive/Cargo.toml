@@ -1,0 +1,15 @@
+[package]
+name = "operalibre-gift-archive"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+android-jni = ["dep:jni"]
+
+[dependencies]
+jni = { version = "0.21", optional = true }
+unicode-general-category = "1"
