@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- OperaLibre can run in Docker. `docker compose up -d --build` builds one container with the server and web app, keeping data and audiobooks in folders on the host. See the new Docker guide.
+- OperaLibre runs in Docker. Download `compose.yaml` and run `docker compose up -d`. Each stable release publishes an image for x64 and ARM64 at `ghcr.io/donovanmontoya/operalibre`. See the new Docker guide.
 - iPhone and iPad have two Home Screen widgets. Continue listening comes in small, medium, and large sizes, and tapping it resumes the book it shows. The reading streak widget shows your current and longest streaks and recent activity. ([#535](https://github.com/DonovanMontoya/OperaLibre/pull/535))
 - On a phone or tablet, hold a planned book in Up Next and drag it to a new place. ([#520](https://github.com/DonovanMontoya/OperaLibre/pull/520))
 - Settings → Behavior in the iPhone and Android apps has Remove downloads when finished, which deletes a book's downloaded audio from the phone when you finish it. It is off by default, and books imported from the phone are never removed. ([#519](https://github.com/DonovanMontoya/OperaLibre/pull/519))

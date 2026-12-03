@@ -10,6 +10,7 @@ data
 library
 /audiobooks
 /docker-data
+/docker-dist
 Library
 !/apps/server/src/library/
 .idea

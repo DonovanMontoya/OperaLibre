@@ -8,6 +8,7 @@ data
 library
 audiobooks
 docker-data
+release-assets
 .env
 server.config
 output

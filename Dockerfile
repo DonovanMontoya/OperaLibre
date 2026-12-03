@@ -2,11 +2,16 @@
 #
 # OperaLibre server and web app in one image. See docs/docker.md.
 #
-#   docker compose up -d --build
+# The default target builds from source:
+#
+#   docker build -t operalibre .
 #
 # Pass --build-arg OPERALIBRE_VERSION=0.5.6 to stamp a release version into the
 # server and web app; without it the server reports its crate version and the
 # web app reports a development build.
+#
+# The `release` target packages the server and web app from a published GitHub
+# release instead; .github/workflows/docker-image.yml stages them in docker-dist/.
 
 FROM node:22-trixie-slim AS web
 ARG OPERALIBRE_VERSION
@@ -41,16 +46,13 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
  && cargo build --release --locked --manifest-path apps/server/Cargo.toml \
  && cp apps/server/target/release/operalibre-server /usr/local/bin/operalibre-server
 
-FROM debian:trixie-slim
+FROM debian:trixie-slim AS runtime
 # ffmpeg powers loudness analysis, MP4 faststart conversion, and audio clips.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ffmpeg \
  && rm -rf /var/lib/apt/lists/* \
- && useradd --system --uid 1000 --user-group --no-create-home operalibre \
- && mkdir -p /data /audiobooks \
- && chown operalibre:operalibre /data /audiobooks
-COPY --from=server /usr/local/bin/operalibre-server /app/operalibre-server
-COPY --from=web /src/apps/web/dist /app/web
+ && mkdir -p /data /audiobooks
+COPY --chmod=755 release/docker-entrypoint.sh /usr/local/bin/operalibre-entrypoint
 
 # A server.config mounted at /app/server.config overrides these.
 ENV OPERALIBRE_DEPLOYMENT_MODE=lan \
@@ -60,7 +62,18 @@ ENV OPERALIBRE_DEPLOYMENT_MODE=lan \
     OPERALIBRE_WEB_DIST_DIR=/app/web
 
 WORKDIR /app
-USER operalibre
 EXPOSE 4920
 VOLUME ["/data"]
+# The entrypoint fixes the data folder's owner, then runs the server as
+# PUID:PGID (default 1000:1000).
+ENTRYPOINT ["operalibre-entrypoint"]
 CMD ["/app/operalibre-server"]
+
+FROM runtime AS release
+ARG TARGETARCH
+COPY --chmod=755 docker-dist/${TARGETARCH}/operalibre-server /app/operalibre-server
+COPY docker-dist/web /app/web
+
+FROM runtime
+COPY --from=server /usr/local/bin/operalibre-server /app/operalibre-server
+COPY --from=web /src/apps/web/dist /app/web
