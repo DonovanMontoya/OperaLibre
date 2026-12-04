@@ -1,0 +1,137 @@
+use std::path::PathBuf;
+
+use rune::ColorScheme;
+use rune::credentials::Credentials;
+use serde::{Deserialize, Serialize};
+
+const CREDENTIAL_SERVICE: &str = "com.operalibre.desktop.session";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedSessionSecret {
+    pub server_url: String,
+    pub token: String,
+    pub media_token: Option<String>,
+    pub username: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DesktopPrefs {
+    pub last_server_url: String,
+    pub appearance: String, // "system" | "light" | "dark"
+    pub playback_speed: f32,
+    pub master_volume: f32,
+    pub library_grid: bool,
+    pub last_book_id: Option<String>,
+}
+
+impl Default for DesktopPrefs {
+    fn default() -> Self {
+        Self {
+            last_server_url: "http://127.0.0.1:4920".to_owned(),
+            appearance: "system".to_owned(),
+            playback_speed: 1.0,
+            master_volume: 0.9,
+            library_grid: true,
+            last_book_id: None,
+        }
+    }
+}
+
+impl DesktopPrefs {
+    pub fn color_scheme(&self) -> ColorScheme {
+        match self.appearance.as_str() {
+            "light" => ColorScheme::Light,
+            "dark" => ColorScheme::Dark,
+            _ => ColorScheme::System,
+        }
+    }
+
+    pub fn set_color_scheme(&mut self, scheme: ColorScheme) {
+        self.appearance = match scheme {
+            ColorScheme::Light => "light",
+            ColorScheme::Dark => "dark",
+            ColorScheme::System => "system",
+        }
+        .to_owned();
+    }
+}
+
+fn prefs_path() -> Option<PathBuf> {
+    if rune::is_headless() {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME")?;
+        Some(
+            PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("OperaLibreDesktop")
+                .join("prefs.json"),
+        )
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let appdata = std::env::var_os("APPDATA")?;
+        Some(
+            PathBuf::from(appdata)
+                .join("OperaLibreDesktop")
+                .join("prefs.json"),
+        )
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let home = std::env::var_os("HOME")?;
+        Some(
+            PathBuf::from(home)
+                .join(".config")
+                .join("operalibre-desktop")
+                .join("prefs.json"),
+        )
+    }
+}
+
+pub fn load_prefs() -> DesktopPrefs {
+    let Some(path) = prefs_path() else {
+        return DesktopPrefs::default();
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return DesktopPrefs::default();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+pub fn save_prefs(prefs: &DesktopPrefs) {
+    let Some(path) = prefs_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(prefs) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+/// Read saved session credentials off the UI thread (Keychain on macOS, Credential Manager on Windows).
+pub fn load_saved_session() -> Option<SavedSessionSecret> {
+    let store = Credentials::system();
+    let cred = store.read(CREDENTIAL_SERVICE).ok()??;
+    serde_json::from_slice(cred.secret()).ok()
+}
+
+/// Write session credentials off the UI thread.
+pub fn save_session(secret: &SavedSessionSecret) {
+    if let Ok(bytes) = serde_json::to_vec(secret) {
+        let store = Credentials::system();
+        let _ = store.write(CREDENTIAL_SERVICE, &secret.username, &bytes);
+    }
+}
+
+/// Remove saved session credentials off the UI thread.
+pub fn clear_saved_session() {
+    let store = Credentials::system();
+    let _ = store.delete(CREDENTIAL_SERVICE);
+}
