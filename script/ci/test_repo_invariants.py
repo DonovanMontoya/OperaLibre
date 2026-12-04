@@ -102,6 +102,25 @@ class RepoInvariantTests(unittest.TestCase):
             )
             self.assertEqual(check_ffmpeg_protocol_whitelist(root), [])
 
+    def test_ffmpeg_whitelist_check_scopes_cfg_test_to_marked_item(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(
+                root,
+                "apps/server/src/media.rs",
+                '#[cfg(test)]\n'
+                'fn test_helper(ffmpeg: &str) {\n'
+                '    let _ = Command::new(ffmpeg).arg("-version");\n'
+                '}\n'
+                '\n'
+                'fn prod_run(ffmpeg: &str) {\n'
+                '    let _ = Command::new(ffmpeg).arg("-i").arg("a.mp3");\n'
+                '}\n',
+            )
+            errors = check_ffmpeg_protocol_whitelist(root)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("media.rs:7:", errors[0])
+
     def test_unannotated_playwright_sleep_fails_and_annotated_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -124,6 +143,20 @@ class RepoInvariantTests(unittest.TestCase):
             self.assertIn("a -> b -> a", errors[0])
             write(root, "apps/web/src/b.ts", 'import type { A } from "./a.ts";\nexport const b = 1;\n')
             self.assertEqual(check_web_no_import_cycles(root), [])
+            write(
+                root,
+                "apps/web/src/b.ts",
+                'import { type A, type A2 as Alias } from "./a.ts";\n'
+                'export { type A } from "./a.ts";\n'
+                'export const b = 1;\n',
+            )
+            self.assertEqual(check_web_no_import_cycles(root), [])
+            write(
+                root,
+                "apps/web/src/b.ts",
+                'import { type A, a } from "./a.ts";\nexport const b = () => a();\n',
+            )
+            self.assertEqual(len(check_web_no_import_cycles(root)), 1)
 
     def test_api_routes_documented_catches_undocumented_route_and_ignores_cfg_test(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -133,14 +166,31 @@ class RepoInvariantTests(unittest.TestCase):
                 "apps/server/src/app.rs",
                 'Router::new()\n'
                 '  .route("/api/books/{book_id}/progress", get(get_progress))\n'
-                '  .route("/api/books/{book_id}/progress/reset", post(reset_progress));\n'
+                '  .route("/api/books/{book_id}/progress/reset", post(reset_progress))\n'
+                '  .route(\n'
+                '      "/api/update/channel",\n'
+                '      get(get_channel),\n'
+                '  );\n'
                 '#[cfg(test)]\n'
-                'let test_only = Router::new().route("/api/test-only", get(ok));\n',
+                'let test_only = Router::new().route(\n'
+                '    "/api/test-only",\n'
+                '    get(ok),\n'
+                ');\n'
+                'let after_test = Router::new().route(\n'
+                '    "/api/library/migration",\n'
+                '    get(migration_status),\n'
+                ');\n',
             )
-            write(root, "docs/api.md", "| `GET` | `/api/books/{book_id}/progress` | Read |\n")
+            write(
+                root,
+                "docs/api.md",
+                "| `GET` | `/api/books/{book_id}/progress` | Read |\n"
+                "| `GET` | `/api/library/migration` | Status |\n",
+            )
             errors = check_api_routes_documented(root)
-            self.assertEqual(len(errors), 1)
-            self.assertIn("/api/books/{book_id}/progress/reset", errors[0])
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(any("/api/books/{book_id}/progress/reset" in e for e in errors))
+            self.assertTrue(any("/api/update/channel" in e for e in errors))
 
     def test_verification_configs_exist_catches_missing_cfg(self):
         with tempfile.TemporaryDirectory() as tmp:

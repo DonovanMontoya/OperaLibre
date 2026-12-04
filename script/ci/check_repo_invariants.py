@@ -131,6 +131,219 @@ def check_playback_speed_parity(root: Path) -> list[str]:
     return []
 
 
+_RUST_SEMICOLON_PREFIXES = ("use", "let", "const", "static", "type")
+_RUST_ITEM_OR_STMT_KEYWORDS = (
+    "pub",
+    "async",
+    "unsafe",
+    "extern",
+    "fn",
+    "mod",
+    "impl",
+    "struct",
+    "enum",
+    "trait",
+    "union",
+    "use",
+    "let",
+    "const",
+    "static",
+    "type",
+    "if",
+    "match",
+    "for",
+    "while",
+    "loop",
+)
+
+
+def _advance_rust_comment_or_string(source: str, i: int) -> int:
+    """If source[i] starts a Rust comment, string, or char literal, return index after it; else i."""
+    n = len(source)
+    ch = source[i]
+    if ch == "/" and i + 1 < n:
+        nxt = source[i + 1]
+        if nxt == "/":
+            end = source.find("\n", i + 2)
+            return n if end == -1 else end
+        if nxt == "*":
+            depth = 1
+            j = i + 2
+            while j + 1 < n and depth > 0:
+                if source[j:j + 2] == "/*":
+                    depth += 1
+                    j += 2
+                elif source[j:j + 2] == "*/":
+                    depth -= 1
+                    j += 2
+                else:
+                    j += 1
+            return j
+    # Raw string literal: r"...", r#"..."#, br#"..."#
+    if ch in ("r", "b"):
+        j = i + 1 if ch == "r" else (i + 2 if i + 1 < n and source[i + 1] == "r" else -1)
+        if j != -1 and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] == "_")):
+            hashes = 0
+            while j < n and source[j] == "#":
+                hashes += 1
+                j += 1
+            if j < n and source[j] == '"':
+                closing = '"' + ("#" * hashes)
+                end = source.find(closing, j + 1)
+                return n if end == -1 else end + len(closing)
+    if ch == '"':
+        j = i + 1
+        while j < n:
+            if source[j] == "\\":
+                j += 2
+            elif source[j] == '"':
+                return j + 1
+            else:
+                j += 1
+        return n
+    if ch == "'":
+        # Char literal ('a', '\'', '\n', '\x7f', '\u{...}') vs lifetime ('a).
+        if i + 2 < n and source[i + 1] == "\\":
+            j = i + 3
+            while j < n and source[j] != "'":
+                j += 1
+            return min(n, j + 1)
+        if i + 2 < n and source[i + 2] == "'":
+            return i + 3
+    return i
+
+
+def _skip_rust_ws_and_comments(source: str, i: int) -> int:
+    n = len(source)
+    while i < n:
+        if source[i].isspace():
+            i += 1
+        elif source[i] == "/" and i + 1 < n and source[i + 1] in ("/", "*"):
+            i = _advance_rust_comment_or_string(source, i)
+        else:
+            break
+    return i
+
+
+def _find_cfg_test_item_end(source: str, start: int) -> int:
+    """Return index right after the item/statement annotated by #[cfg(test)] starting at `start`."""
+    n = len(source)
+    i = _skip_rust_ws_and_comments(source, start)
+
+    # Skip stacked outer attributes like #[derive(...)] or #[allow(...)]
+    while i + 1 < n and source[i:i + 2] == "#[":
+        bracket_depth = 0
+        while i < n:
+            nxt = _advance_rust_comment_or_string(source, i)
+            if nxt != i:
+                i = nxt
+                continue
+            if source[i] == "[":
+                bracket_depth += 1
+            elif source[i] == "]":
+                bracket_depth -= 1
+                if bracket_depth == 0:
+                    i += 1
+                    break
+            i += 1
+        i = _skip_rust_ws_and_comments(source, i)
+
+    lead_match = re.match(r"[A-Za-z_][A-Za-z0-9_]*", source[i:])
+    lead_word = lead_match.group(0) if lead_match else ""
+    # Handle `pub(crate) use ...` / `pub const ...`
+    first_keyword = lead_word
+    if lead_word == "pub":
+        j = i + 3
+        j = _skip_rust_ws_and_comments(source, j)
+        if j < n and source[j] == "(":
+            p = 0
+            while j < n:
+                if source[j] == "(":
+                    p += 1
+                elif source[j] == ")":
+                    p -= 1
+                    if p == 0:
+                        j += 1
+                        break
+                j += 1
+            j = _skip_rust_ws_and_comments(source, j)
+        m2 = re.match(r"[A-Za-z_][A-Za-z0-9_]*", source[j:])
+        if m2:
+            first_keyword = m2.group(0)
+
+    needs_semicolon = first_keyword in _RUST_SEMICOLON_PREFIXES
+    is_item_or_stmt = lead_word in _RUST_ITEM_OR_STMT_KEYWORDS or (i < n and source[i] == "{")
+    is_if = lead_word == "if"
+
+    brace_depth = 0
+    paren_depth = 0
+    bracket_depth = 0
+    saw_top_brace = False
+
+    while i < n:
+        nxt = _advance_rust_comment_or_string(source, i)
+        if nxt != i:
+            i = nxt
+            continue
+        ch = source[i]
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+        elif ch == "{":
+            if brace_depth == 0 and paren_depth == 0 and bracket_depth == 0:
+                saw_top_brace = True
+            brace_depth += 1
+        elif ch == "}":
+            if brace_depth == 0:
+                # Reached enclosing block's closing brace (e.g. last struct field without comma).
+                return i
+            brace_depth -= 1
+            if brace_depth == 0 and paren_depth == 0 and bracket_depth == 0 and saw_top_brace and not needs_semicolon:
+                after = i + 1
+                if is_if:
+                    lookahead = _skip_rust_ws_and_comments(source, after)
+                    if re.match(r"else\b", source[lookahead:]):
+                        i = lookahead + 4
+                        continue
+                return after
+        elif ch == ";" and brace_depth == 0 and paren_depth == 0 and bracket_depth == 0:
+            return i + 1
+        elif ch == "," and not is_item_or_stmt and brace_depth == 0 and paren_depth == 0 and bracket_depth == 0:
+            return i + 1
+        i += 1
+    return n
+
+
+def strip_rust_cfg_test(source: str) -> str:
+    """Replace #[cfg(test)]-annotated items/statements with spaces while preserving line numbers."""
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    cfg_re = re.compile(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+    while i < n:
+        nxt = _advance_rust_comment_or_string(source, i)
+        if nxt != i:
+            out.append(source[i:nxt])
+            i = nxt
+            continue
+        if source[i] == "#":
+            m = cfg_re.match(source, i)
+            if m:
+                end = _find_cfg_test_item_end(source, m.end())
+                segment = source[i:end]
+                out.append("".join("\n" if c == "\n" else " " for c in segment))
+                i = end
+                continue
+        out.append(source[i])
+        i += 1
+    return "".join(out)
+
+
 def check_ffmpeg_protocol_whitelist(root: Path) -> list[str]:
     errors: list[str] = []
     server_src = root / "apps/server/src"
@@ -140,13 +353,8 @@ def check_ffmpeg_protocol_whitelist(root: Path) -> list[str]:
         rel = str(path.relative_to(root))
         if "unit_tests" in rel or "http_tests" in rel or rel.endswith("_tests.rs") or "/tests/" in rel or rel.endswith("/tests.rs"):
             continue
-        lines = path.read_text().splitlines()
-        in_cfg_test = False
+        lines = strip_rust_cfg_test(path.read_text()).splitlines()
         for i, line in enumerate(lines):
-            if "#[cfg(test)]" in line:
-                in_cfg_test = True
-            if in_cfg_test:
-                continue
             if re.search(r"Command::new\([^)]*(?:ffmpeg|ffprobe)", line):
                 window = "\n".join(lines[max(0, i - 2):min(len(lines), i + 20)])
                 if "FFMPEG_TRACK_INPUT_OPTIONS" not in window and "allow-unwhitelisted-media-tool:" not in window:
@@ -175,6 +383,30 @@ def check_no_unannotated_test_sleeps(root: Path) -> list[str]:
     return errors
 
 
+def _strip_js_comments(source: str) -> str:
+    pattern = re.compile(
+        r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|//[^\n]*|/\*.*?\*/""",
+        re.S,
+    )
+    return pattern.sub(lambda m: m.group(1) or "", source)
+
+
+def _is_type_only_clause(clause: str) -> bool:
+    stripped = clause.strip()
+    if re.match(r"^type(?:\s|\{|\*)", stripped):
+        return True
+    if stripped.startswith("{") and stripped.endswith("}"):
+        inner = stripped[1:-1].strip()
+        if not inner:
+            return False
+        specifiers = [part.strip() for part in inner.split(",") if part.strip()]
+        return bool(specifiers) and all(
+            re.match(r"^type\s+(?!as\s+[A-Za-z_$])[A-Za-z_$]", spec)
+            for spec in specifiers
+        )
+    return False
+
+
 def check_web_no_import_cycles(root: Path) -> list[str]:
     src = root / "apps/web/src"
     if not src.is_dir():
@@ -183,12 +415,17 @@ def check_web_no_import_cycles(root: Path) -> list[str]:
     known = {p.stem for p in files}
     graph: dict[str, set[str]] = {}
     import_re = re.compile(
-        r"""(?:import|export)\s+(?!type\b)(?:[^'"]*?\s+from\s+)?['"]\./([^'"]+)['"]"""
+        r"""(?:^|[;\n])\s*(?:import|export)\s+(?:(?P<clause>[^;'"]*?)\s+from\s+)?['"]\./(?P<target>[^'"]+)['"]""",
+        re.S,
     )
     for path in files:
         targets: set[str] = set()
-        for match in import_re.finditer(path.read_text()):
-            target = re.sub(r"\.(?:ts|tsx|js|mjs)$", "", match.group(1))
+        cleaned = _strip_js_comments(path.read_text())
+        for match in import_re.finditer(cleaned):
+            clause = match.group("clause")
+            if clause is not None and _is_type_only_clause(clause):
+                continue
+            target = re.sub(r"\.(?:ts|tsx|js|mjs)$", "", match.group("target"))
             if target in known:
                 targets.add(target)
         graph[path.stem] = targets
@@ -217,6 +454,7 @@ def check_web_no_import_cycles(root: Path) -> list[str]:
 
 
 UNDOCUMENTED_EXPERIMENTAL_API_ROUTES = {
+    "/api/admin/shares/config",
     "/api/admin/shares/config/abandon",
     "/api/admin/shares/config/cleanup",
     "/api/admin/shares/config/recover",
@@ -228,24 +466,14 @@ def check_api_routes_documented(root: Path) -> list[str]:
     docs_api = root / "docs/api.md"
     if not (app_rs.is_file() and docs_api.is_file()):
         return []
-    lines = app_rs.read_text().splitlines()
+    production_source = strip_rust_cfg_test(app_rs.read_text())
     docs_text = docs_api.read_text()
     routes: set[str] = set()
-    skip_next_stmt = False
-    for line in lines:
-        stripped = line.strip()
-        if stripped == "#[cfg(test)]":
-            skip_next_stmt = True
+    for match in re.finditer(r'\.route\(\s*"(/api/[^"]+)"', production_source):
+        route = match.group(1)
+        if "{*path}" in route:
             continue
-        if skip_next_stmt:
-            if ";" in stripped:
-                skip_next_stmt = False
-            continue
-        for match in re.finditer(r'\.route\(\s*"(/api/[^"]+)"', line):
-            route = match.group(1)
-            if "{*path}" in route:
-                continue
-            routes.add(route)
+        routes.add(route)
 
     def normalize_route(route: str) -> str:
         return re.sub(r"\{[^}]+\}", "{}", route)
