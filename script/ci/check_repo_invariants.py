@@ -175,6 +175,112 @@ def check_no_unannotated_test_sleeps(root: Path) -> list[str]:
     return errors
 
 
+def check_web_no_import_cycles(root: Path) -> list[str]:
+    src = root / "apps/web/src"
+    if not src.is_dir():
+        return []
+    files = sorted(src.glob("*.ts")) + sorted(src.glob("*.tsx"))
+    known = {p.stem for p in files}
+    graph: dict[str, set[str]] = {}
+    import_re = re.compile(
+        r"""(?:import|export)\s+(?!type\b)(?:[^'"]*?\s+from\s+)?['"]\./([^'"]+)['"]"""
+    )
+    for path in files:
+        targets: set[str] = set()
+        for match in import_re.finditer(path.read_text()):
+            target = re.sub(r"\.(?:ts|tsx|js|mjs)$", "", match.group(1))
+            if target in known:
+                targets.add(target)
+        graph[path.stem] = targets
+
+    state: dict[str, int] = {}
+    cycles: list[list[str]] = []
+
+    def dfs(node: str, trail: list[str]) -> None:
+        state[node] = 1
+        for nxt in sorted(graph.get(node, ())):
+            if state.get(nxt) == 1:
+                idx = trail.index(nxt)
+                cycles.append(trail[idx:] + [nxt])
+            elif state.get(nxt, 0) == 0:
+                dfs(nxt, trail + [nxt])
+        state[node] = 2
+
+    for node in sorted(graph):
+        if state.get(node, 0) == 0:
+            dfs(node, [node])
+
+    return [
+        f"apps/web/src: circular value import detected: {' -> '.join(cycle)}"
+        for cycle in cycles
+    ]
+
+
+UNDOCUMENTED_EXPERIMENTAL_API_ROUTES = {
+    "/api/admin/shares/config/abandon",
+    "/api/admin/shares/config/cleanup",
+    "/api/admin/shares/config/recover",
+}
+
+
+def check_api_routes_documented(root: Path) -> list[str]:
+    app_rs = root / "apps/server/src/app.rs"
+    docs_api = root / "docs/api.md"
+    if not (app_rs.is_file() and docs_api.is_file()):
+        return []
+    lines = app_rs.read_text().splitlines()
+    docs_text = docs_api.read_text()
+    routes: set[str] = set()
+    skip_next_stmt = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped == "#[cfg(test)]":
+            skip_next_stmt = True
+            continue
+        if skip_next_stmt:
+            if ";" in stripped:
+                skip_next_stmt = False
+            continue
+        for match in re.finditer(r'\.route\(\s*"(/api/[^"]+)"', line):
+            route = match.group(1)
+            if "{*path}" in route:
+                continue
+            routes.add(route)
+
+    def normalize_route(route: str) -> str:
+        return re.sub(r"\{[^}]+\}", "{}", route)
+
+    documented_routes = {
+        normalize_route(match.group(0))
+        for match in re.finditer(r"/api/[A-Za-z0-9_./{*}-]+", docs_text)
+    }
+
+    errors: list[str] = []
+    for route in sorted(routes):
+        if route in UNDOCUMENTED_EXPERIMENTAL_API_ROUTES:
+            continue
+        if normalize_route(route) not in documented_routes:
+            errors.append(
+                f"docs/api.md: missing documentation for server route `{route}`"
+            )
+    return errors
+
+
+def check_verification_configs_exist(root: Path) -> list[str]:
+    run_sh = root / "verification/run.sh"
+    if not run_sh.is_file():
+        return []
+    errors: list[str] = []
+    for spec, cfg in re.findall(r'"([^"]+\.tla)\|([^"]+\.cfg)\|', run_sh.read_text()):
+        spec_path = root / "verification" / spec
+        cfg_path = spec_path.parent / cfg
+        if not spec_path.is_file():
+            errors.append(f"verification/run.sh: missing TLA+ spec `{spec}`")
+        if not cfg_path.is_file():
+            errors.append(f"verification/run.sh: missing TLA+ config `{cfg}` for `{spec}`")
+    return errors
+
+
 def run_all_checks(root: Path = REPO_ROOT) -> list[str]:
     return [
         *check_workflow_action_pinning(root),
@@ -184,6 +290,9 @@ def run_all_checks(root: Path = REPO_ROOT) -> list[str]:
         *check_playback_speed_parity(root),
         *check_ffmpeg_protocol_whitelist(root),
         *check_no_unannotated_test_sleeps(root),
+        *check_web_no_import_cycles(root),
+        *check_api_routes_documented(root),
+        *check_verification_configs_exist(root),
     ]
 
 

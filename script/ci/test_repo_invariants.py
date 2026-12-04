@@ -4,12 +4,15 @@ import unittest
 
 from check_repo_invariants import (
     REPO_ROOT,
+    check_api_routes_documented,
     check_ffmpeg_protocol_whitelist,
     check_mapping_revision_literal,
     check_no_forbidden_tracked_files,
     check_no_unannotated_test_sleeps,
     check_playback_speed_parity,
     check_server_config_parity,
+    check_verification_configs_exist,
+    check_web_no_import_cycles,
     check_workflow_action_pinning,
     run_all_checks,
 )
@@ -110,3 +113,44 @@ class RepoInvariantTests(unittest.TestCase):
                 "// allow-sleep: gesture timing\nawait page.waitForTimeout(50);\n",
             )
             self.assertEqual(check_no_unannotated_test_sleeps(root), [])
+
+    def test_web_import_cycle_detection_flags_value_cycles_and_allows_type_imports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, "apps/web/src/a.ts", 'import { b } from "./b.ts";\nexport const a = () => b();\n')
+            write(root, "apps/web/src/b.ts", 'import { a } from "./a.ts";\nexport const b = () => a();\n')
+            errors = check_web_no_import_cycles(root)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("a -> b -> a", errors[0])
+            write(root, "apps/web/src/b.ts", 'import type { A } from "./a.ts";\nexport const b = 1;\n')
+            self.assertEqual(check_web_no_import_cycles(root), [])
+
+    def test_api_routes_documented_catches_undocumented_route_and_ignores_cfg_test(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(
+                root,
+                "apps/server/src/app.rs",
+                'Router::new()\n'
+                '  .route("/api/books/{book_id}/progress", get(get_progress))\n'
+                '  .route("/api/books/{book_id}/progress/reset", post(reset_progress));\n'
+                '#[cfg(test)]\n'
+                'let test_only = Router::new().route("/api/test-only", get(ok));\n',
+            )
+            write(root, "docs/api.md", "| `GET` | `/api/books/{book_id}/progress` | Read |\n")
+            errors = check_api_routes_documented(root)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("/api/books/{book_id}/progress/reset", errors[0])
+
+    def test_verification_configs_exist_catches_missing_cfg(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, "verification/progress-replay/ProgressReplay.tla", "")
+            write(
+                root,
+                "verification/run.sh",
+                'checks=(\n  "progress-replay/ProgressReplay.tla|explicit-reset.cfg|pass"\n)\n',
+            )
+            errors = check_verification_configs_exist(root)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("explicit-reset.cfg", errors[0])
