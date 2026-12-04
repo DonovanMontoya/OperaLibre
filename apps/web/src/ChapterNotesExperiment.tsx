@@ -1,11 +1,16 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { LoaderCircle } from "lucide-react";
 import {
+  getChapterNotesSchedule,
   removeChapterNotesProvider,
   setChapterNotesProvider,
+  setChapterNotesSchedule,
   type ChapterNotesProviderKind,
+  type ChapterNotesSchedule,
+  type ChapterNotesScheduleRule,
   type ChapterNotesStatus
 } from "./api";
+import { ExperimentSwitch } from "./ExperimentSwitch";
 import { errorMessage } from "./formatting";
 
 const DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-5";
@@ -97,5 +102,108 @@ export function ChapterNotesProviderForm({ status, onSaved }: { status: ChapterN
         </div>
       </fieldset>
     </form>
+  );
+}
+
+export function ChapterNotesSchedulePanel({ hasModel }: { hasModel: boolean }) {
+  const form = useRef<HTMLFormElement>(null);
+  const [schedule, setSchedule] = useState<ChapterNotesSchedule | null>(null);
+  const [localTime, setLocalTime] = useState("02:00");
+  const [booksPerRun, setBooksPerRun] = useState("2");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    getChapterNotesSchedule().then(next => {
+      if (!active) return;
+      setSchedule(next);
+      setLocalTime(next.localTime);
+      setBooksPerRun(String(next.booksPerRun));
+    }).catch(failure => {
+      if (active) setError(errorMessage(failure, "Could not load the schedule."));
+    });
+    return () => { active = false; };
+  }, []);
+
+  async function save(rule: ChapterNotesScheduleRule) {
+    setBusy(true);
+    setError(null);
+    try {
+      setSchedule(await setChapterNotesSchedule(rule));
+    } catch (failure) {
+      setError(errorMessage(failure, "Could not save the schedule."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const timeZone = schedule?.enabled ? schedule.timeZone : Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const draft = { localTime, timeZone, booksPerRun: Number(booksPerRun) };
+
+  function toggle() {
+    if (!schedule) return;
+    if (schedule.enabled) {
+      void save({ ...schedule, enabled: false });
+    } else if (form.current?.reportValidity()) {
+      void save({ ...draft, enabled: true });
+    }
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    if (schedule) void save({ ...draft, enabled: schedule.enabled });
+  }
+
+  return (
+    <div className="experiment-block">
+      <div className="experiment-block-head">
+        <h3>Schedule chapter note generation</h3>
+        {schedule ? (
+          <div className="experiment-head-control">
+            <span>{schedule.enabled ? (hasModel ? "On" : "Paused") : "Off"}</span>
+            <ExperimentSwitch
+              label="Schedule chapter note generation"
+              checked={schedule.enabled}
+              disabled={busy || (!schedule.enabled && !hasModel)}
+              onChange={toggle}
+            />
+          </div>
+        ) : null}
+      </div>
+      <p className="admin-experiment-detail">
+        Queue books without written notes. Books need a follow-along map or the transcription add-on.
+        They run one at a time and may finish after the scheduled start.
+      </p>
+      {!hasModel ? <p className="admin-experiment-detail">Save a model to run the schedule.</p> : null}
+      {schedule?.nextRunAt && hasModel ? (
+        <p className="admin-experiment-detail">Next run {new Date(schedule.nextRunAt).toLocaleString(undefined, { timeZone })} ({timeZone})</p>
+      ) : null}
+      {schedule?.lastQueued != null ? (
+        <p className="admin-experiment-detail">Last run queued {schedule.lastQueued} {schedule.lastQueued === 1 ? "book" : "books"}.</p>
+      ) : null}
+      {schedule?.lastError ? <p className="admin-experiment-detail">{schedule.lastError}</p> : null}
+      {error ? <p className="admin-experiment-detail" role="alert">{error}</p> : null}
+      {schedule ? (
+        <form ref={form} className="chapter-notes-provider" onSubmit={submit}>
+          <fieldset disabled={busy}>
+            <label>
+              <span>Start time ({timeZone})</span>
+              <input type="time" value={localTime} onChange={event => setLocalTime(event.target.value)} required />
+            </label>
+            <label>
+              <span>Books per run</span>
+              <input type="number" min="1" max="100" value={booksPerRun} onChange={event => setBooksPerRun(event.target.value)} required />
+            </label>
+            <div className="admin-update-actions">
+              <button type="submit" disabled={
+                (schedule.enabled && !hasModel) ||
+                (draft.localTime === schedule.localTime && draft.booksPerRun === schedule.booksPerRun)
+              }>Save schedule</button>
+            </div>
+          </fieldset>
+        </form>
+      ) : null}
+    </div>
   );
 }

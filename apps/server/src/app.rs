@@ -598,6 +598,10 @@ pub(crate) fn build_router(
             put(crate::chapter_notes::set_chapter_notes_provider)
                 .delete(crate::chapter_notes::remove_chapter_notes_provider),
         )
+        .route(
+            "/api/experimental-features/chapter-notes/schedule",
+            get(chapter_notes::schedule::get).put(chapter_notes::schedule::set),
+        )
         .layer(middleware::from_fn_with_state(
             state.clone(),
             crate::chapter_notes::require_experiment,

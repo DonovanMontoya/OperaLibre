@@ -300,6 +300,7 @@ async fn main() -> anyhow::Result<()> {
         schedule_automatic_libation_refresh(deferred.clone());
         schedule_libro_imports(deferred.clone());
         schedule_reading_session_sweeper(deferred.clone());
+        chapter_notes::schedule::start(deferred.clone());
         sync_schedule::start(deferred);
     });
 
