@@ -193,3 +193,43 @@ test("VITE_API_BASE is rejected in dev, packaged builds, and loopback builds, wh
     /Invalid VITE_API_BASE/
   );
 });
+
+test("vite.config.ts validates VITE_API_BASE loaded from Vite env files while preserving shell precedence", async (t) => {
+  const { loadConfigFromFile } = await import("vite");
+  const mode = `testenvfile_${process.pid}_${Date.now()}`;
+  const envFile = path.join(repositoryRoot, "apps/web", `.env.${mode}`);
+  await writeFile(envFile, "VITE_API_BASE=http://localhost:4920\n");
+  t.after(() => rm(envFile, { force: true }));
+
+  const prevApiBase = process.env.VITE_API_BASE;
+  const prevPackaged = process.env.OPERALIBRE_PACKAGED_BUILD;
+  delete process.env.VITE_API_BASE;
+  delete process.env.OPERALIBRE_PACKAGED_BUILD;
+  t.after(() => {
+    if (prevApiBase === undefined) delete process.env.VITE_API_BASE;
+    else process.env.VITE_API_BASE = prevApiBase;
+    if (prevPackaged === undefined) delete process.env.OPERALIBRE_PACKAGED_BUILD;
+    else process.env.OPERALIBRE_PACKAGED_BUILD = prevPackaged;
+  });
+
+  await assert.rejects(
+    () => loadConfigFromFile({ command: "build", mode }, path.join(repositoryRoot, "apps/web/vite.config.ts")),
+    /must not bake in a loopback address/
+  );
+
+  // Explicit remote value in .env.<mode> is rejected for packaged builds.
+  await writeFile(envFile, "VITE_API_BASE=https://books.example.com\n");
+  process.env.OPERALIBRE_PACKAGED_BUILD = "1";
+  await assert.rejects(
+    () => loadConfigFromFile({ command: "build", mode }, path.join(repositoryRoot, "apps/web/vite.config.ts")),
+    /must stay unset for packaged/
+  );
+
+  // Shell env empty override clears the .env file value and succeeds.
+  process.env.VITE_API_BASE = "";
+  const loaded = await loadConfigFromFile(
+    { command: "build", mode },
+    path.join(repositoryRoot, "apps/web/vite.config.ts")
+  );
+  assert.equal(loaded.config.base, "./");
+});

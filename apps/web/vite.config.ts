@@ -1,13 +1,18 @@
-import { defineConfig, type ViteDevServer } from "vite";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { defineConfig, loadEnv, type ViteDevServer } from "vite";
 import react from "@vitejs/plugin-react";
 import { devProxyTarget, validateViteApiBase } from "../../script/dev_proxy.mjs";
+
+const webRoot = path.dirname(fileURLToPath(import.meta.url));
 
 const frontendVersion = (process.env.OPERALIBRE_VERSION ?? "dev")
   .trim()
   .replace(/^[vV]/, "");
 
-export default defineConfig(({ command, isPreview }) => {
-  validateViteApiBase({ command, isPreview, env: process.env });
+export default defineConfig(({ command, mode, isPreview }) => {
+  const viteEnv = loadEnv(mode, webRoot, "VITE_");
+  validateViteApiBase({ command, isPreview, env: { ...viteEnv, ...process.env } });
   const proxyTarget = command === "serve" ? devProxyTarget() : undefined;
   // Set by `npm run testenv` to sign every request in as a test account
   // instead of the browser's own session.
