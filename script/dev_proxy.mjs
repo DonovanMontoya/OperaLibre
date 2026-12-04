@@ -4,6 +4,39 @@ import { fileURLToPath } from "node:url";
 
 export const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0"]);
+
+export function validateViteApiBase({ command, isPreview = false, env = process.env } = {}) {
+  const configured = env.VITE_API_BASE?.trim();
+  if (!configured) return;
+
+  if (command === "serve" && !isPreview) {
+    throw new Error(
+      "VITE_API_BASE must stay unset in development; Vite proxies /api to the configured server."
+    );
+  }
+
+  if (env.OPERALIBRE_PACKAGED_BUILD === "1") {
+    throw new Error(
+      "VITE_API_BASE must stay unset for packaged native and desktop builds; apps choose their server at runtime."
+    );
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(configured);
+  } catch {
+    throw new Error(`Invalid VITE_API_BASE "${configured}": expected a full http(s) origin.`);
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  if (LOOPBACK_HOSTS.has(host) || host.endsWith(".localhost")) {
+    throw new Error(
+      `VITE_API_BASE must not bake in a loopback address ("${configured}"); leave it unset instead.`
+    );
+  }
+}
+
 export function devServerEnvironment(env = process.env, cwd = process.cwd()) {
   return {
     ...env,

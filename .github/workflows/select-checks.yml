@@ -70,6 +70,8 @@ jobs:
           echo "${ACTIONLINT_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color
+      - name: Check repository invariants
+        run: python3 script/ci/check_repo_invariants.py
       - name: Test change selection
         run: python3 -m unittest discover -s script/ci -p 'test_*.py'
       - name: Select checks

@@ -6,7 +6,7 @@ import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { devProxyTarget, devServerEnvironment, repositoryRoot } from "./dev_proxy.mjs";
+import { devProxyTarget, devServerEnvironment, repositoryRoot, validateViteApiBase } from "./dev_proxy.mjs";
 import { browserApiBase } from "../apps/web/src/serverAddress.ts";
 
 async function fixture(t, contents) {
@@ -155,4 +155,41 @@ test("proxy connects to the configured host and maps wildcard binds to loopback"
   for (const [host, target] of [["0.0.0.0", "127.0.0.1"], ["::", "[::1]"], ["::1", "[::1]"]]) {
     assert.equal(devProxyTarget({ HOST: host }, root), `http://${target}:4000`);
   }
+});
+
+test("VITE_API_BASE is rejected in dev, packaged builds, and loopback builds, while remote web builds pass", () => {
+  assert.doesNotThrow(() => validateViteApiBase({ command: "serve", env: {} }));
+  assert.doesNotThrow(() => validateViteApiBase({ command: "build", env: { OPERALIBRE_PACKAGED_BUILD: "1" } }));
+  assert.doesNotThrow(() => validateViteApiBase({
+    command: "build",
+    env: { VITE_API_BASE: "https://books.example.com" }
+  }));
+
+  assert.throws(
+    () => validateViteApiBase({ command: "serve", env: { VITE_API_BASE: "https://books.example.com" } }),
+    /must stay unset in development/
+  );
+  assert.throws(
+    () => validateViteApiBase({
+      command: "build",
+      env: { OPERALIBRE_PACKAGED_BUILD: "1", VITE_API_BASE: "https://books.example.com" }
+    }),
+    /must stay unset for packaged/
+  );
+  for (const loopback of [
+    "http://localhost:4920",
+    "http://127.0.0.1:4920",
+    "http://[::1]:4920",
+    "http://0.0.0.0:4920",
+    "http://dev.localhost:4920"
+  ]) {
+    assert.throws(
+      () => validateViteApiBase({ command: "build", env: { VITE_API_BASE: loopback } }),
+      /must not bake in a loopback address/
+    );
+  }
+  assert.throws(
+    () => validateViteApiBase({ command: "build", env: { VITE_API_BASE: "not-a-url" } }),
+    /Invalid VITE_API_BASE/
+  );
 });

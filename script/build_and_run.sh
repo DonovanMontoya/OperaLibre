@@ -71,7 +71,7 @@ stop_previous_build() {
 
 stop_previous_build
 
-npm run build -w @operalibre/web
+OPERALIBRE_PACKAGED_BUILD=1 npm run build -w @operalibre/web
 swift build --product "$APP_NAME"
 BUILD_BINARY="$(swift build --show-bin-path)/$APP_NAME"
 

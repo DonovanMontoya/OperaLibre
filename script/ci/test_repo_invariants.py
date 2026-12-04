@@ -1,0 +1,112 @@
+from pathlib import Path
+import tempfile
+import unittest
+
+from check_repo_invariants import (
+    REPO_ROOT,
+    check_ffmpeg_protocol_whitelist,
+    check_mapping_revision_literal,
+    check_no_forbidden_tracked_files,
+    check_no_unannotated_test_sleeps,
+    check_playback_speed_parity,
+    check_server_config_parity,
+    check_workflow_action_pinning,
+    run_all_checks,
+)
+
+
+def write(root: Path, rel: str, content: str) -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content)
+
+
+class RepoInvariantTests(unittest.TestCase):
+    def test_current_repository_passes_all_invariants(self):
+        self.assertEqual(run_all_checks(REPO_ROOT), [])
+
+    def test_workflow_action_pinning_rejects_tags_and_allows_shas_and_local_calls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(
+                root,
+                ".github/workflows/example.yml",
+                "steps:\n"
+                "  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n"
+                "  - uses: ./.github/workflows/select-checks.yml\n"
+                "  - uses: actions/setup-node@v4\n",
+            )
+            errors = check_workflow_action_pinning(root)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("actions/setup-node@v4", errors[0])
+
+    def test_forbidden_tracked_files(self):
+        errors = check_no_forbidden_tracked_files(
+            REPO_ROOT,
+            tracked_files=[
+                "server.config.example",
+                "server.config",
+                "data/operalibre.db",
+                "apps/web/dist/index.html",
+                "apps/server/src/main.rs",
+            ],
+        )
+        self.assertEqual(len(errors), 3)
+
+    def test_server_config_parity_catches_unknown_template_key_and_undocumented_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(
+                root,
+                "apps/server/src/config.rs",
+                'let allowed_keys = ["port", "undocumented_key"];\n',
+            )
+            write(root, "server.config.example", "port = 4920\n# bogus_key = 1\n")
+            write(root, "docs/configuration.md", "| `port` | Port |\n")
+            errors = check_server_config_parity(root)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(any("bogus_key" in e for e in errors))
+            self.assertTrue(any("undocumented_key" in e for e in errors))
+
+    def test_mapping_revision_must_be_positive_integer_literal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, "apps/server/src/alignment/mod.rs", "pub const MAPPING_REVISION: u32 = 0;\n")
+            self.assertEqual(len(check_mapping_revision_literal(root)), 1)
+            write(root, "apps/server/src/alignment/mod.rs", "pub const MAPPING_REVISION: u32 = 2;\n")
+            self.assertEqual(check_mapping_revision_literal(root), [])
+
+    def test_playback_speed_parity_catches_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, "apps/web/src/playbackSpeed.ts", "export const PLAYBACK_SPEED_PRESETS = [0.75, 1, 1.5] as const;\n")
+            write(root, "apps/web/ios/App/App/CarPlayCoordinator.swift", "static let playbackRates: [Double] = [1, 1.5, 2]\n")
+            self.assertEqual(len(check_playback_speed_parity(root)), 1)
+
+    def test_ffmpeg_whitelist_check_flags_missing_options(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(
+                root,
+                "apps/server/src/media.rs",
+                'fn run(ffmpeg: &str) { let _ = Command::new(ffmpeg).arg("-i").arg("a.mp3"); }\n',
+            )
+            self.assertEqual(len(check_ffmpeg_protocol_whitelist(root)), 1)
+            write(
+                root,
+                "apps/server/src/media.rs",
+                'fn run(ffmpeg: &str) { let _ = Command::new(ffmpeg).args(FFMPEG_TRACK_INPUT_OPTIONS).arg("a.mp3"); }\n',
+            )
+            self.assertEqual(check_ffmpeg_protocol_whitelist(root), [])
+
+    def test_unannotated_playwright_sleep_fails_and_annotated_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, "apps/web/test/a.spec.ts", "await page.waitForTimeout(500);\n")
+            self.assertEqual(len(check_no_unannotated_test_sleeps(root)), 1)
+            write(
+                root,
+                "apps/web/test/a.spec.ts",
+                "// allow-sleep: gesture timing\nawait page.waitForTimeout(50);\n",
+            )
+            self.assertEqual(check_no_unannotated_test_sleeps(root), [])
