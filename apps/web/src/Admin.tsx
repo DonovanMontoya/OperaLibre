@@ -1033,7 +1033,7 @@ export function AdminPanel({
                           {currentUser.isOwner ? (
                             <div className="admin-libation-access">
                               <span><strong>Account role</strong></span>
-                              {user.isOwner && Capacitor.getPlatform() === "ios" ? (
+                              {user.id === currentUser.id && Capacitor.getPlatform() === "ios" ? (
                                 <strong className="admin-account-role-fixed">Owner</strong>
                               ) : (
                                 <select aria-label={`Role for ${user.username}`} value={role} disabled={user.id === currentUser.id || busyKey === `role:${user.id}`} onChange={(event) => void saveRole(user, event.currentTarget.value as AccountRole)}>

@@ -57,6 +57,28 @@ async function serveFixtureAudio(page: Page) {
   });
 }
 
+test('iOS owners can demote another owner from Administration', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openShell(page, true, true);
+  const owner = { id: 'review-reader', username: 'Reader', isAdmin: true, isOwner: true,
+    allowedBookIds: null, libationAccess: 'direct' };
+  const otherOwner = { ...owner, id: 'other-owner', username: 'Other owner' };
+  await page.route('**/api/users', route => route.fulfill({ json: [owner, otherOwner] }));
+  await page.route('**/api/users/other-owner/role', route => route.fulfill({
+    json: { ...otherOwner, isOwner: false }
+  }));
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Administration', exact: true }).click();
+  await page.getByRole('button', { name: 'Users & access', exact: true }).click();
+  await expect(page.getByRole('combobox', { name: 'Role for Reader', exact: true })).toHaveCount(0);
+  const picker = page.getByRole('combobox', { name: 'Role for Other owner', exact: true });
+  await expect(picker).toHaveValue('owner');
+  const request = page.waitForRequest('**/api/users/other-owner/role');
+  await picker.selectOption('admin');
+  expect((await request).postDataJSON()).toEqual({ isAdmin: true, isOwner: false });
+  await expect(picker).toHaveValue('admin');
+});
+
 test('removing the selected offline download closes playback without a format error', async ({ page }) => {
   const books = library(2);
   const book = books[0];

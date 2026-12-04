@@ -43,11 +43,6 @@ final class TabsOverlayView: UIView {
 private final class BarTouchTracker: UIGestureRecognizer {
     private var start = CGPoint.zero
     private(set) var strayed = false
-    private var leftBar = false
-    var onTouchDown: ((CGPoint) -> Void)?
-    /// Once per touch, as soon as it leaves the bar or the system takes it.
-    var onStray: (() -> Void)?
-    var onTouchEnd: (() -> Void)?
     private static let slop: CGFloat = 24
 
     override init(target: Any?, action: Selector?) {
@@ -62,24 +57,12 @@ private final class BarTouchTracker: UIGestureRecognizer {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         if let touch = touches.first { start = touch.location(in: view) }
         strayed = false
-        leftBar = false
-        onTouchDown?(start)
-    }
-
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
-        guard !leftBar, let overlay = view, let point = touches.first?.location(in: overlay),
-              strays(to: point, in: overlay) else { return }
-        leftBar = true
-        onStray?()
-    }
-
-    private func strays(to point: CGPoint, in overlay: UIView) -> Bool {
-        overlay.hitTest(point, with: nil) == nil && hypot(point.x - start.x, point.y - start.y) > Self.slop
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         guard let overlay = view, let end = touches.first?.location(in: overlay) else { return finish(strayed: false) }
-        finish(strayed: strays(to: end, in: overlay))
+        finish(strayed: overlay.hitTest(end, with: nil) == nil
+            && hypot(end.x - start.x, end.y - start.y) > Self.slop)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -88,8 +71,6 @@ private final class BarTouchTracker: UIGestureRecognizer {
 
     private func finish(strayed: Bool) {
         self.strayed = strayed
-        if strayed && !leftBar { onStray?() }
-        onTouchEnd?()
         state = .failed
         DispatchQueue.main.async { [weak self] in self?.strayed = false }
     }
@@ -138,10 +119,6 @@ final class NativeTabsController: UIViewController, UITabBarControllerDelegate {
     private var configuring = false
     private var requestedSelection: String?
     private var selectionThisTurn: String?
-    /// The tab selected as the finger landed, whose own selection on lifting
-    /// is not a second tap.
-    private var touchSelected: String?
-    private var selectedBeforeTouch: String?
     private var cover: UIView?
     private var launchCover: UIView?
     private var tabsRevealed = false
@@ -214,14 +191,6 @@ final class NativeTabsController: UIViewController, UITabBarControllerDelegate {
         tabsOverlay.hostViews = { [weak self] in self?.hosts.values.compactMap(\.viewIfLoaded) ?? [] }
         tabsOverlay.controlRegion = { [weak self] in self?.tabControlRegion() }
         tabsOverlay.pageRail = { [weak self] in self?.appliedRail }
-        barTouch.onTouchDown = { [weak self] point in self?.selectAtTouch(point) }
-        barTouch.onStray = { [weak self] in self?.returnTouchSelection() }
-        barTouch.onTouchEnd = { [weak self] in
-            DispatchQueue.main.async {
-                self?.touchSelected = nil
-                self?.selectedBeforeTouch = nil
-            }
-        }
         tabsOverlay.addGestureRecognizer(barTouch)
         view.addSubview(tabsOverlay)
         layoutContent(in: self)
@@ -909,43 +878,6 @@ final class NativeTabsController: UIViewController, UITabBarControllerDelegate {
         }
     }
 
-    /// The bar's lens starts toward the touched tab as the finger lands, while
-    /// UIKit selects it only as the finger lifts. Selecting at the touch, as the
-    /// side rail does, lets the page arrive with the lens instead of after it.
-    private func selectAtTouch(_ point: CGPoint) {
-        touchSelected = nil
-        guard case .reserved = presentation, !configuring, navigationVisible,
-              navigation.view.isUserInteractionEnabled, #available(iOS 18.0, *) else { return }
-        // The phone's bar items are controls and the iPad's floating bar items
-        // are cells; both carry their tab's title.
-        var hit = tabsOverlay.hitTest(point, with: nil)
-        var touched: String?
-        while let view = hit, touched == nil {
-            touched = identifiers.first { id in view.accessibilityLabel.map { $0 == hosts[id]?.tabBarItem.title } ?? false }
-            hit = view.superview
-        }
-        guard let id = touched, id != requestedSelection else { return }
-        touchSelected = id
-        selectedBeforeTouch = requestedSelection
-        selectWithoutAnimation(id)
-    }
-
-    /// A touch that strays off the bar selects nothing, so the tab it landed
-    /// on gives the selection back as soon as it leaves.
-    private func returnTouchSelection() {
-        guard let previous = selectedBeforeTouch, #available(iOS 18.0, *) else { return }
-        touchSelected = nil
-        selectedBeforeTouch = nil
-        selectWithoutAnimation(previous)
-    }
-
-    @available(iOS 18.0, *)
-    private func selectWithoutAnimation(_ id: String) {
-        guard let tab = navigation.tabs.first(where: { $0.identifier == id }) else { return }
-        UIView.performWithoutAnimation { navigation.selectedTab = tab }
-        selectContent(id: id)
-    }
-
     @available(iOS 18.0, *)
     func tabBarController(_ tabBarController: UITabBarController, shouldSelectTab tab: UITab) -> Bool {
         guard !barTouch.strayed else { return false }
@@ -962,7 +894,6 @@ final class NativeTabsController: UIViewController, UITabBarControllerDelegate {
 
     @available(iOS 18.0, *)
     func tabBarController(_ tabBarController: UITabBarController, didSelectTab selectedTab: UITab, previousTab: UITab?) {
-        if touchSelected == selectedTab.identifier { return }
         selectContent(id: selectedTab.identifier)
     }
 
