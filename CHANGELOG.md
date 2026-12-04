@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- OperaLibre runs in Docker. Download `compose.yaml` and run `docker compose up -d`. Each stable release publishes an image for x64 and ARM64 at `ghcr.io/donovanmontoya/operalibre`. See the new Docker guide.
+- OperaLibre runs in Docker. Download `compose.yaml` and run `docker compose up -d`. Each stable release publishes an image for x64 and ARM64 at `ghcr.io/donovanmontoya/operalibre`. See the new Docker guide. ([#606](https://github.com/DonovanMontoya/OperaLibre/pull/606))
 - iPhone and iPad have two Home Screen widgets. Continue listening comes in small, medium, and large sizes, and tapping it resumes the book it shows. The reading streak widget shows your current and longest streaks and recent activity. ([#535](https://github.com/DonovanMontoya/OperaLibre/pull/535))
 - On a phone or tablet, hold a planned book in Up Next and drag it to a new place. ([#520](https://github.com/DonovanMontoya/OperaLibre/pull/520))
 - Settings → Behavior in the iPhone and Android apps has Remove downloads when finished, which deletes a book's downloaded audio from the phone when you finish it. It is off by default, and books imported from the phone are never removed. ([#519](https://github.com/DonovanMontoya/OperaLibre/pull/519))
@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Settings → Display offers eight Home Screen icons on iOS and Android. The choice applies to the device, and Classic restores the original icon. ([#570](https://github.com/DonovanMontoya/OperaLibre/pull/570))
 - Administration → Experiments lists the experiments with their state and opens one at a time. Where Administration has a navigation column, the list sits beside the open experiment. ([#565](https://github.com/DonovanMontoya/OperaLibre/pull/565))
 - Nightly builds now offer new sync add-on releases that match the add-on version in their source. ([#563](https://github.com/DonovanMontoya/OperaLibre/pull/563))
+- Readers can choose Send to Kobo on a book with a paired EPUB and a sentence sync map. OperaLibre packages the ebook, the complete audiobook, and the sentence timings in one EPUB. On desktop it can save straight to a connected Kobo, browsers also offer a download, and the iPhone and Android apps open the share sheet. Synchronized playback on the Kobo needs KOReader with the Audiobook Read-Along plugin, and the stock Kobo reader shows the text. ([#592](https://github.com/DonovanMontoya/OperaLibre/pull/592))
+- Library scans and uploads import named chapters from UTF-8 CUE sheets, including a sheet that covers several audio files. Chapters embedded in the audio take precedence. When a sheet names a missing file, the upload reports it, and a library scan records it in the server log. ([#607](https://github.com/DonovanMontoya/OperaLibre/pull/607))
+- The server owner can move the library to another drive from Administration → Overview. OperaLibre checks the destination, then copies and verifies the files in the background while people keep listening, and keeps the original files so you can check the new library first. A stopped server can make the same copy with `--migrate-library`. ([#608](https://github.com/DonovanMontoya/OperaLibre/pull/608))
+- Owners who turn on book gifts can add a Cloudflare relay key in the gift setup, so a gift can reach a recipient whose network blocks a direct connection, such as a phone on cellular. Updated apps can also reach the relay over TLS on port 443. ([#574](https://github.com/DonovanMontoya/OperaLibre/pull/574))
 
 ### Changed
 
@@ -27,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The one-line installer now requires a verified release signature before it installs, and explains how to set up OpenSSL 3 when it cannot check one. It no longer installs releases older than 0.4.6. ([#522](https://github.com/DonovanMontoya/OperaLibre/pull/522)), ([#551](https://github.com/DonovanMontoya/OperaLibre/pull/551))
 - Chapter notes start collapsed behind a toggle that shows the chapter count and the current chapter, and fold back up when you are done. ([#561](https://github.com/DonovanMontoya/OperaLibre/pull/561))
 - English follow-along sync recognizes speech with NVIDIA Parakeet models, sized to the server. ([#562](https://github.com/DonovanMontoya/OperaLibre/pull/562))
+- The book gifts setup screen opens with a list of what is done and what is left, warns when no relay key is saved, and gives step-by-step directions for creating each Cloudflare token. Once setup is finished, the forms move behind Update setup. ([#587](https://github.com/DonovanMontoya/OperaLibre/pull/587))
+- Library rescans are faster on large libraries and on folders that hold many loose audiobooks. ([#598](https://github.com/DonovanMontoya/OperaLibre/pull/598))
 
 ### Fixed
 
@@ -50,6 +56,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CarPlay stops at an unavailable track instead of skipping it, and keeps your listening progress until it has been saved. ([#553](https://github.com/DonovanMontoya/OperaLibre/pull/553)), ([#558](https://github.com/DonovanMontoya/OperaLibre/pull/558))
 - Android downloads no longer get stuck when one finishes while the download worker is shutting down. ([#554](https://github.com/DonovanMontoya/OperaLibre/pull/554))
 - A managed update that was applied but whose confirmation was lost now recovers without restoring old data. ([#557](https://github.com/DonovanMontoya/OperaLibre/pull/557))
+- Chapter notes no longer stop with the last chapter missing when generation finishes. ([#572](https://github.com/DonovanMontoya/OperaLibre/pull/572))
+- The iOS Reading Streak widget now uses the streak and recent listening days from the Ledger, so it matches the Ledger, and listening done offline can still extend it. ([#584](https://github.com/DonovanMontoya/OperaLibre/pull/584))
+- When gifting a book with a sync map, the Follow-along timing option can be turned on, and gifts that include a real sync map are no longer rejected. Gifts also start sooner on servers with several network addresses, and the gift offer stays under the size limit the apps accept. ([#586](https://github.com/DonovanMontoya/OperaLibre/pull/586), [#588](https://github.com/DonovanMontoya/OperaLibre/pull/588))
+- The iPhone and Android apps check book gift archives with the same rules, including a 255-byte limit on file names. ([#600](https://github.com/DonovanMontoya/OperaLibre/pull/600))
+- Listening position holds through small clock drift, lost replies, two browser tabs playing the same book, and CarPlay acknowledgements, and a stale tab can no longer undo a deliberate seek. ([#593](https://github.com/DonovanMontoya/OperaLibre/pull/593))
+- Progress keeps saving when the browser's storage is full, instead of the server ignoring every save after the first. When a reopened book's unsent position is refused because another device listened since, the player moves to the newer position. ([#594](https://github.com/DonovanMontoya/OperaLibre/pull/594), [#595](https://github.com/DonovanMontoya/OperaLibre/pull/595))
+- An M4B book imported from a phone gets the same chapter list as the same file added to the server. ([#601](https://github.com/DonovanMontoya/OperaLibre/pull/601))
+- The server and the follow-along add-on use dependency versions that fix security advisories in curve25519-dalek, ws, and tar. ([#585](https://github.com/DonovanMontoya/OperaLibre/pull/585), [#604](https://github.com/DonovanMontoya/OperaLibre/pull/604), [#609](https://github.com/DonovanMontoya/OperaLibre/pull/609))
 
 ## [0.5.5] - 2026-11-15
 
