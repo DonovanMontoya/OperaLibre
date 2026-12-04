@@ -21,7 +21,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WEB_DIR="$ROOT_DIR/apps/web"
 
 cd "$ROOT_DIR"
-npm run build -w @operalibre/web
+OPERALIBRE_PACKAGED_BUILD=1 npm run build -w @operalibre/web
 (
   cd "$WEB_DIR"
   npx cap sync android

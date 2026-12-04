@@ -86,6 +86,7 @@ for (const gap of [60, 100]) {
     await page.mouse.move(x - 30, y, { steps: 3 });
     await expect(page.locator('html[data-page-turn-drag]')).toHaveCount(1);
     await page.mouse.up();
+    // allow-sleep: intentionally tests interrupting the page-laydown transition after a fixed gesture gap
     await page.waitForTimeout(gap);
     // Back a page from the one the drag turned to: where the reader began.
     await page.mouse.click(zone.x + 8, y);

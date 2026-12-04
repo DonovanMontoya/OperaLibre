@@ -27,9 +27,8 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(select(['docs/api.md', 'apps/launcher/src/main.rs', 'apps/web/src/App.tsx']), {'launcher', 'web', 'playback', 'android'})
 
     def test_formal_inputs_match_the_model_coverage_record(self):
-        skill = (Path(__file__).resolve().parents[2] / 'docs/agents/verify-progress-replay.md').read_text()
-        covered = {path for line in skill.splitlines() if line.startswith('| ')
-                   for path in re.findall(r'apps/[\w/.-]+\.(?:rs|ts)', line)}
+        model = (Path(__file__).resolve().parents[2] / 'verification/progress-replay/ProgressReplay.tla').read_text()
+        covered = {path for path in re.findall(r'apps/[\w/.-]+\.(?:rs|ts)', model)}
         self.assertEqual(covered, FORMAL_INPUTS)
 
     def test_formal_models_run_for_the_model_and_the_code_it_describes(self):

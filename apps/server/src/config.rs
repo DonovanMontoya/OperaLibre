@@ -166,58 +166,73 @@ impl ServerConfig {
             &config_path,
             env::var_os("OPERALIBRE_SERVER_CONFIG").is_some(),
         )?;
+        Self::from_values(&values, &config_dir, &current_dir, |key| env::var_os(key))
+    }
 
-        let library_root = config_path_value(&values, &config_dir, "library_root")
-            .or_else(|| config_path_value(&values, &config_dir, "audiobook_library"))
-            .or_else(|| env_path_value("OPERALIBRE_LIBRARY"))
+    pub(crate) fn from_values(
+        values: &HashMap<String, String>,
+        config_dir: &FsPath,
+        current_dir: &FsPath,
+        env_var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    ) -> anyhow::Result<Self> {
+        let env_path = |key: &str| {
+            env_var(key)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        };
+        let env_string = |key: &str| env_string_value_from(&env_var, key);
+        let env_u16 = |key: &str| env_u16_value_from(&env_var, key);
+
+        let library_root = config_path_value(values, config_dir, "library_root")
+            .or_else(|| config_path_value(values, config_dir, "audiobook_library"))
+            .or_else(|| env_path("OPERALIBRE_LIBRARY"))
             .unwrap_or_else(|| current_dir.join("library"));
-        let data_dir = config_path_value(&values, &config_dir, "data_dir")
-            .or_else(|| env_path_value("OPERALIBRE_DATA_DIR"))
+        let data_dir = config_path_value(values, config_dir, "data_dir")
+            .or_else(|| env_path("OPERALIBRE_DATA_DIR"))
             .unwrap_or_else(|| current_dir.join("data"));
-        let progress_file = config_path_value(&values, &config_dir, "progress_file")
-            .or_else(|| env_path_value("OPERALIBRE_PROGRESS_FILE"))
+        let progress_file = config_path_value(values, config_dir, "progress_file")
+            .or_else(|| env_path("OPERALIBRE_PROGRESS_FILE"))
             .unwrap_or_else(|| data_dir.join("progress.json"));
-        let users_file = config_path_value(&values, &config_dir, "users_file")
-            .or_else(|| env_path_value("OPERALIBRE_USERS_FILE"))
+        let users_file = config_path_value(values, config_dir, "users_file")
+            .or_else(|| env_path("OPERALIBRE_USERS_FILE"))
             .unwrap_or_else(|| data_dir.join("users.json"));
         let sessions_file = data_dir.join("sessions.json");
-        let activity_file = config_path_value(&values, &config_dir, "activity_file")
-            .or_else(|| env_path_value("OPERALIBRE_ACTIVITY_FILE"))
+        let activity_file = config_path_value(values, config_dir, "activity_file")
+            .or_else(|| env_path("OPERALIBRE_ACTIVITY_FILE"))
             .unwrap_or_else(|| data_dir.join("activity.json"));
         let metadata_overrides_file =
-            config_path_value(&values, &config_dir, "metadata_overrides_file")
-                .or_else(|| env_path_value("OPERALIBRE_METADATA_OVERRIDES_FILE"))
+            config_path_value(values, config_dir, "metadata_overrides_file")
+                .or_else(|| env_path("OPERALIBRE_METADATA_OVERRIDES_FILE"))
                 .unwrap_or_else(|| data_dir.join("metadata-overrides.json"));
         let libation_requests_file = data_dir.join("libation-requests.json");
-        let libation_auto_refresh_hours = config_u64_value(&values, "libation_auto_refresh_hours")?
+        let libation_auto_refresh_hours = config_u64_value(values, "libation_auto_refresh_hours")?
             .unwrap_or(DEFAULT_LIBATION_AUTO_REFRESH_HOURS);
         let libation_reader_refreshes_per_hour =
-            config_u64_value(&values, "libation_reader_refreshes_per_hour")?
+            config_u64_value(values, "libation_reader_refreshes_per_hour")?
                 .unwrap_or(DEFAULT_LIBATION_READER_REFRESHES_PER_HOUR);
 
-        let configured_host =
-            config_string_value(&values, "host").or_else(|| env_string_value("HOST"));
-        let configured_mode = config_string_value(&values, "deployment_mode")
-            .or_else(|| env_string_value("OPERALIBRE_DEPLOYMENT_MODE"));
+        let configured_host = config_string_value(values, "host").or_else(|| env_string("HOST"));
+        let configured_mode = config_string_value(values, "deployment_mode")
+            .or_else(|| env_string("OPERALIBRE_DEPLOYMENT_MODE"));
         let (deployment_mode, host) =
             resolve_deployment_settings(configured_mode, configured_host)?;
-        let max_upload_bytes = config_gib_limit(&values, "max_upload_gib", DEFAULT_MAX_UPLOAD_GIB)?;
+        let max_upload_bytes = config_gib_limit(values, "max_upload_gib", DEFAULT_MAX_UPLOAD_GIB)?;
         let max_book_download_bytes = config_gib_limit(
-            &values,
+            values,
             "max_book_download_gib",
             DEFAULT_MAX_BOOK_DOWNLOAD_GIB,
         )?;
         let max_concurrent_book_downloads = config_bounded_usize(
-            &values,
+            values,
             "max_concurrent_book_downloads",
             DEFAULT_MAX_CONCURRENT_BOOK_DOWNLOADS,
             1,
             MAX_CONFIGURED_BOOK_DOWNLOAD_CONCURRENCY,
         )?;
-        let download_temp_dir = config_path_value(&values, &config_dir, "download_temp_dir")
-            .or_else(|| env_path_value("OPERALIBRE_DOWNLOAD_TEMP_DIR"))
+        let download_temp_dir = config_path_value(values, config_dir, "download_temp_dir")
+            .or_else(|| env_path("OPERALIBRE_DOWNLOAD_TEMP_DIR"))
             .unwrap_or_else(|| data_dir.join("download-temp"));
-        let min_download_free_gib = config_u64_value(&values, "min_download_free_gib")?
+        let min_download_free_gib = config_u64_value(values, "min_download_free_gib")?
             .unwrap_or(DEFAULT_MIN_DOWNLOAD_FREE_GIB);
         let min_download_free_bytes = min_download_free_gib
             .checked_mul(GIBIBYTE_BYTES)
@@ -228,9 +243,9 @@ impl ServerConfig {
         Ok(Self {
             deployment_mode,
             host,
-            port: match config_u16_value(&values, "port")? {
+            port: match config_u16_value(values, "port")? {
                 Some(port) => port,
-                None => env_u16_value("PORT")?.unwrap_or(4920),
+                None => env_u16("PORT")?.unwrap_or(4920),
             },
             max_upload_bytes,
             max_book_download_bytes,
@@ -245,26 +260,26 @@ impl ServerConfig {
             activity_file,
             metadata_overrides_file,
             libation_requests_file,
-            libation_cli_path: config_path_value(&values, &config_dir, "libation_cli_path")
-                .or_else(|| env_path_value("LIBATION_CLI_PATH")),
-            libation_files_dir: config_path_value(&values, &config_dir, "libation_files_dir")
-                .or_else(|| env_path_value("LIBATION_FILES_DIR")),
+            libation_cli_path: config_path_value(values, config_dir, "libation_cli_path")
+                .or_else(|| env_path("LIBATION_CLI_PATH")),
+            libation_files_dir: config_path_value(values, config_dir, "libation_files_dir")
+                .or_else(|| env_path("LIBATION_FILES_DIR")),
             libation_auto_refresh_hours,
             libation_reader_refreshes_per_hour,
-            alignment_cli_path: config_path_value(&values, &config_dir, "alignment_cli_path")
-                .or_else(|| env_path_value("OPERALIBRE_ALIGNMENT_CLI_PATH")),
-            ffmpeg_path: config_path_value(&values, &config_dir, "ffmpeg_path")
-                .or_else(|| env_path_value("OPERALIBRE_FFMPEG_PATH")),
-            ffprobe_path: config_path_value(&values, &config_dir, "ffprobe_path")
-                .or_else(|| env_path_value("OPERALIBRE_FFPROBE_PATH")),
+            alignment_cli_path: config_path_value(values, config_dir, "alignment_cli_path")
+                .or_else(|| env_path("OPERALIBRE_ALIGNMENT_CLI_PATH")),
+            ffmpeg_path: config_path_value(values, config_dir, "ffmpeg_path")
+                .or_else(|| env_path("OPERALIBRE_FFMPEG_PATH")),
+            ffprobe_path: config_path_value(values, config_dir, "ffprobe_path")
+                .or_else(|| env_path("OPERALIBRE_FFPROBE_PATH")),
             allowed_origins: normalize_allowed_origins(
-                config_string_value(&values, "allowed_origins")
-                    .or_else(|| env_string_value("OPERALIBRE_ALLOWED_ORIGINS"))
+                config_string_value(values, "allowed_origins")
+                    .or_else(|| env_string("OPERALIBRE_ALLOWED_ORIGINS"))
                     .map(parse_origin_list)
                     .unwrap_or_default(),
             )?,
-            web_dist_dir: config_path_value(&values, &config_dir, "web_dist_dir")
-                .or_else(|| env_path_value("OPERALIBRE_WEB_DIST_DIR")),
+            web_dist_dir: config_path_value(values, config_dir, "web_dist_dir")
+                .or_else(|| env_path("OPERALIBRE_WEB_DIST_DIR")),
         })
     }
 }
@@ -355,11 +370,32 @@ pub(crate) fn config_string_value(values: &HashMap<String, String>, key: &str) -
         .filter(|value| !value.is_empty())
 }
 
-pub(crate) fn env_string_value(key: &str) -> Option<String> {
-    env::var(key)
-        .ok()
+pub(crate) fn env_string_value_from(
+    env_var: &impl Fn(&str) -> Option<std::ffi::OsString>,
+    key: &str,
+) -> Option<String> {
+    env_var(key)
+        .and_then(|value| value.into_string().ok())
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
+}
+
+pub(crate) fn env_u16_value_from(
+    env_var: &impl Fn(&str) -> Option<std::ffi::OsString>,
+    key: &str,
+) -> anyhow::Result<Option<u16>> {
+    let Some(value) = env_string_value_from(env_var, key) else {
+        return Ok(None);
+    };
+    value
+        .parse::<u16>()
+        .map(Some)
+        .map_err(|error| anyhow::anyhow!("Invalid {key} environment value `{value}`: {error}"))
+}
+
+#[cfg(test)]
+pub(crate) fn env_u16_value(key: &str) -> anyhow::Result<Option<u16>> {
+    env_u16_value_from(&|k| env::var_os(k), key)
 }
 
 pub(crate) fn config_u16_value(
@@ -421,19 +457,6 @@ pub(crate) fn config_bounded_usize(
     Ok(value)
 }
 
-/// A malformed value is an error, as it is in the config file: silently
-/// falling back to the default would start the server on a port nobody asked
-/// for.
-pub(crate) fn env_u16_value(key: &str) -> anyhow::Result<Option<u16>> {
-    let Some(value) = env_string_value(key) else {
-        return Ok(None);
-    };
-    value
-        .parse::<u16>()
-        .map(Some)
-        .map_err(|error| anyhow::anyhow!("Invalid {key} environment value `{value}`: {error}"))
-}
-
 pub(crate) fn config_path_value(
     values: &HashMap<String, String>,
     config_dir: &FsPath,
@@ -444,12 +467,6 @@ pub(crate) fn config_path_value(
         .map(|value| value.trim())
         .filter(|value| !value.is_empty())
         .map(|value| resolve_config_path(config_dir, value))
-}
-
-pub(crate) fn env_path_value(key: &str) -> Option<PathBuf> {
-    env::var_os(key)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
 }
 
 pub(crate) fn parse_origin_list(value: String) -> Vec<String> {
@@ -494,5 +511,51 @@ pub(crate) fn resolve_config_path(config_dir: &FsPath, value: &str) -> PathBuf {
         path
     } else {
         config_dir.join(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_and_minimal_legacy_configs_produce_safe_defaults() {
+        let base = FsPath::new("/srv/operalibre");
+        for contents in [
+            "",
+            "library_root = /srv/books\n",
+            "audiobook_library = books\n",
+        ] {
+            let values = parse_server_config(contents).expect("legacy config must parse");
+            let config = ServerConfig::from_values(&values, base, base, |_| None)
+                .expect("missing optional keys must fall back to safe defaults");
+            assert_eq!(config.deployment_mode, DeploymentMode::Local);
+            assert_eq!(config.host, "127.0.0.1");
+            assert_eq!(config.port, 4920);
+            assert!(config.deployment_mode.secure_cookies());
+            assert!(config.max_upload_bytes.is_some());
+            assert!(config.max_book_download_bytes.is_some());
+            assert!(config.max_concurrent_book_downloads >= 1);
+            assert!(config.min_download_free_bytes > 0);
+        }
+    }
+
+    #[test]
+    fn checked_in_config_templates_parse_and_build_safely() {
+        let repo_root = FsPath::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(FsPath::parent)
+            .expect("repo root");
+        for relative in ["server.config.example", "release/combined.config"] {
+            let contents = std::fs::read_to_string(repo_root.join(relative))
+                .unwrap_or_else(|error| panic!("read {relative}: {error}"));
+            let values = parse_server_config(&contents)
+                .unwrap_or_else(|error| panic!("parse {relative}: {error}"));
+            let config = ServerConfig::from_values(&values, repo_root, repo_root, |_| None)
+                .unwrap_or_else(|error| panic!("build ServerConfig from {relative}: {error}"));
+            assert_eq!(config.deployment_mode, DeploymentMode::Local);
+            assert_eq!(config.host, "127.0.0.1");
+            assert_eq!(config.port, 4920);
+        }
     }
 }

@@ -1,0 +1,206 @@
+from pathlib import Path
+import tempfile
+import unittest
+
+from check_repo_invariants import (
+    REPO_ROOT,
+    check_api_routes_documented,
+    check_ffmpeg_protocol_whitelist,
+    check_mapping_revision_literal,
+    check_no_forbidden_tracked_files,
+    check_no_unannotated_test_sleeps,
+    check_playback_speed_parity,
+    check_server_config_parity,
+    check_verification_configs_exist,
+    check_web_no_import_cycles,
+    check_workflow_action_pinning,
+    run_all_checks,
+)
+
+
+def write(root: Path, rel: str, content: str) -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content)
+
+
+class RepoInvariantTests(unittest.TestCase):
+    def test_current_repository_passes_all_invariants(self):
+        self.assertEqual(run_all_checks(REPO_ROOT), [])
+
+    def test_workflow_action_pinning_rejects_tags_and_allows_shas_and_local_calls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(
+                root,
+                ".github/workflows/example.yml",
+                "steps:\n"
+                "  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n"
+                "  - uses: ./.github/workflows/select-checks.yml\n"
+                "  - uses: actions/setup-node@v4\n",
+            )
+            errors = check_workflow_action_pinning(root)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("actions/setup-node@v4", errors[0])
+
+    def test_forbidden_tracked_files(self):
+        errors = check_no_forbidden_tracked_files(
+            REPO_ROOT,
+            tracked_files=[
+                "server.config.example",
+                "server.config",
+                "data/operalibre.db",
+                "apps/web/dist/index.html",
+                "apps/server/src/main.rs",
+            ],
+        )
+        self.assertEqual(len(errors), 3)
+
+    def test_server_config_parity_catches_unknown_template_key_and_undocumented_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(
+                root,
+                "apps/server/src/config.rs",
+                'let allowed_keys = ["port", "undocumented_key"];\n',
+            )
+            write(root, "server.config.example", "port = 4920\n# bogus_key = 1\n")
+            write(root, "docs/configuration.md", "| `port` | Port |\n")
+            errors = check_server_config_parity(root)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(any("bogus_key" in e for e in errors))
+            self.assertTrue(any("undocumented_key" in e for e in errors))
+
+    def test_mapping_revision_must_be_positive_integer_literal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, "apps/server/src/alignment/mod.rs", "pub const MAPPING_REVISION: u32 = 0;\n")
+            self.assertEqual(len(check_mapping_revision_literal(root)), 1)
+            write(root, "apps/server/src/alignment/mod.rs", "pub const MAPPING_REVISION: u32 = 2;\n")
+            self.assertEqual(check_mapping_revision_literal(root), [])
+
+    def test_playback_speed_parity_catches_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, "apps/web/src/playbackSpeed.ts", "export const PLAYBACK_SPEED_PRESETS = [0.75, 1, 1.5] as const;\n")
+            write(root, "apps/web/ios/App/App/CarPlayCoordinator.swift", "static let playbackRates: [Double] = [1, 1.5, 2]\n")
+            self.assertEqual(len(check_playback_speed_parity(root)), 1)
+
+    def test_ffmpeg_whitelist_check_flags_missing_options(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(
+                root,
+                "apps/server/src/media.rs",
+                'fn run(ffmpeg: &str) { let _ = Command::new(ffmpeg).arg("-i").arg("a.mp3"); }\n',
+            )
+            self.assertEqual(len(check_ffmpeg_protocol_whitelist(root)), 1)
+            write(
+                root,
+                "apps/server/src/media.rs",
+                'fn run(ffmpeg: &str) { let _ = Command::new(ffmpeg).args(FFMPEG_TRACK_INPUT_OPTIONS).arg("a.mp3"); }\n',
+            )
+            self.assertEqual(check_ffmpeg_protocol_whitelist(root), [])
+
+    def test_ffmpeg_whitelist_check_scopes_cfg_test_to_marked_item(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(
+                root,
+                "apps/server/src/media.rs",
+                '#[cfg(test)]\n'
+                'fn test_helper(ffmpeg: &str) {\n'
+                '    let _ = Command::new(ffmpeg).arg("-version");\n'
+                '}\n'
+                '\n'
+                'fn prod_run(ffmpeg: &str) {\n'
+                '    let _ = Command::new(ffmpeg).arg("-i").arg("a.mp3");\n'
+                '}\n',
+            )
+            errors = check_ffmpeg_protocol_whitelist(root)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("media.rs:7:", errors[0])
+
+    def test_unannotated_playwright_sleep_fails_and_annotated_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, "apps/web/test/a.spec.ts", "await page.waitForTimeout(500);\n")
+            self.assertEqual(len(check_no_unannotated_test_sleeps(root)), 1)
+            write(
+                root,
+                "apps/web/test/a.spec.ts",
+                "// allow-sleep: gesture timing\nawait page.waitForTimeout(50);\n",
+            )
+            self.assertEqual(check_no_unannotated_test_sleeps(root), [])
+
+    def test_web_import_cycle_detection_flags_value_cycles_and_allows_type_imports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, "apps/web/src/a.ts", 'import { b } from "./b.ts";\nexport const a = () => b();\n')
+            write(root, "apps/web/src/b.ts", 'import { a } from "./a.ts";\nexport const b = () => a();\n')
+            errors = check_web_no_import_cycles(root)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("a -> b -> a", errors[0])
+            write(root, "apps/web/src/b.ts", 'import type { A } from "./a.ts";\nexport const b = 1;\n')
+            self.assertEqual(check_web_no_import_cycles(root), [])
+            write(
+                root,
+                "apps/web/src/b.ts",
+                'import { type A, type A2 as Alias } from "./a.ts";\n'
+                'export { type A } from "./a.ts";\n'
+                'export const b = 1;\n',
+            )
+            self.assertEqual(check_web_no_import_cycles(root), [])
+            write(
+                root,
+                "apps/web/src/b.ts",
+                'import { type A, a } from "./a.ts";\nexport const b = () => a();\n',
+            )
+            self.assertEqual(len(check_web_no_import_cycles(root)), 1)
+
+    def test_api_routes_documented_catches_undocumented_route_and_ignores_cfg_test(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(
+                root,
+                "apps/server/src/app.rs",
+                'Router::new()\n'
+                '  .route("/api/books/{book_id}/progress", get(get_progress))\n'
+                '  .route("/api/books/{book_id}/progress/reset", post(reset_progress))\n'
+                '  .route(\n'
+                '      "/api/update/channel",\n'
+                '      get(get_channel),\n'
+                '  );\n'
+                '#[cfg(test)]\n'
+                'let test_only = Router::new().route(\n'
+                '    "/api/test-only",\n'
+                '    get(ok),\n'
+                ');\n'
+                'let after_test = Router::new().route(\n'
+                '    "/api/library/migration",\n'
+                '    get(migration_status),\n'
+                ');\n',
+            )
+            write(
+                root,
+                "docs/api.md",
+                "| `GET` | `/api/books/{book_id}/progress` | Read |\n"
+                "| `GET` | `/api/library/migration` | Status |\n",
+            )
+            errors = check_api_routes_documented(root)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(any("/api/books/{book_id}/progress/reset" in e for e in errors))
+            self.assertTrue(any("/api/update/channel" in e for e in errors))
+
+    def test_verification_configs_exist_catches_missing_cfg(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, "verification/progress-replay/ProgressReplay.tla", "")
+            write(
+                root,
+                "verification/run.sh",
+                'checks=(\n  "progress-replay/ProgressReplay.tla|explicit-reset.cfg|pass"\n)\n',
+            )
+            errors = check_verification_configs_exist(root)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("explicit-reset.cfg", errors[0])

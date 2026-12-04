@@ -21,7 +21,7 @@ PROJECT="$WEB_DIR/ios/App/App.xcodeproj"
 DERIVED_DATA="$ROOT_DIR/dist/ios-derived"
 
 cd "$ROOT_DIR"
-npm run build -w @operalibre/web
+OPERALIBRE_PACKAGED_BUILD=1 npm run build -w @operalibre/web
 (
   cd "$WEB_DIR"
   npx cap sync ios
