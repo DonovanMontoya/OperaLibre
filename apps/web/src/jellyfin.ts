@@ -248,8 +248,12 @@ function readItemProgress(bookId: string, items: JellyfinItem[], tracks: Track[]
   // after a rewind to an earlier track the later one still carries its old
   // position. The listener is on whichever positioned track was played most
   // recently; only when no dates are known does the last positioned track win.
+  // An unfinished track played at 0:00 counts too, so a rewind to the start of
+  // a track still beats an older stale position further on.
   const positionedIndex = items.reduce((found, item, index) => {
-    if ((item.UserData?.PlaybackPositionTicks ?? 0) <= 0) return found;
+    const positioned = (item.UserData?.PlaybackPositionTicks ?? 0) > 0;
+    const rewoundToStart = !item.UserData?.Played && !!item.UserData?.LastPlayedDate;
+    if (!positioned && !rewoundToStart) return found;
     if (found < 0) return index;
     const foundDate = items[found].UserData?.LastPlayedDate ?? "";
     const date = item.UserData?.LastPlayedDate ?? "";
@@ -273,7 +277,9 @@ function readItemProgress(bookId: string, items: JellyfinItem[], tracks: Track[]
   const lastPlayedAt = playedDates[playedDates.length - 1] ?? new Date(0).toISOString();
   const effectivePosition = allPlayed && totalDuration > 0 ? totalDuration : bookPosition;
 
-  const progress: Progress | null = activeTrack && (effectivePosition > 0 || allPlayed)
+  // A dated active track at the very start is a real position, not missing data.
+  const playedActive = positionedIndex >= 0 && !!items[positionedIndex].UserData?.LastPlayedDate;
+  const progress: Progress | null = activeTrack && (effectivePosition > 0 || allPlayed || playedActive)
     ? {
         bookId,
         trackId: activeTrack.id,

@@ -140,6 +140,19 @@ test("a rewind to an earlier track is not undone by a later track's stale positi
   assert.equal(getCachedJellyfinProgress("https://jellyfin.example", "token", book.id)?.trackId, "t1");
 });
 
+test("a rewind to the start of an earlier track is not undone by a later track's stale position", async () => {
+  // Jellyfin clears the position at 0:00 but keeps the newer played date.
+  state[0] = { positionSeconds: 0, played: false, lastPlayedAt: "2026-08-27T10:00:00.000Z" };
+  state[1] = { positionSeconds: 1400, played: false, lastPlayedAt: "2026-08-27T09:23:20.000Z" };
+
+  const books = await getJellyfinBooks("https://jellyfin.example", "token");
+  const refreshed = await refreshJellyfinProgress("https://jellyfin.example", "token", books[0]);
+  assert.equal(refreshed?.trackId, "t1");
+  assert.equal(refreshed?.positionSeconds, 0);
+  assert.equal(refreshed?.bookPositionSeconds, 0);
+  assert.equal(refreshed?.updatedAt, "2026-08-27T10:00:00.000Z");
+});
+
 test("without played dates the last positioned track still wins", async () => {
   state[0] = { positionSeconds: 500, played: false, lastPlayedAt: null };
   state[1] = { positionSeconds: 1400, played: false, lastPlayedAt: null };
