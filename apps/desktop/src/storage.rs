@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 use rune::ColorScheme;
 use rune::credentials::Credentials;
@@ -23,6 +23,7 @@ pub struct DesktopPrefs {
     pub master_volume: f32,
     pub library_grid: bool,
     pub last_book_id: Option<String>,
+    pub reader_chapters: HashMap<String, usize>,
 }
 
 impl Default for DesktopPrefs {
@@ -34,6 +35,7 @@ impl Default for DesktopPrefs {
             master_volume: 0.9,
             library_grid: true,
             last_book_id: None,
+            reader_chapters: HashMap::new(),
         }
     }
 }

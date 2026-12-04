@@ -63,6 +63,31 @@ pub fn view(s: &AppState, p: &Palette, book_id: &str, width: f32) -> El {
         "Listen"
     };
 
+    let reading_actions = crate::reader::available(book, s.demo_mode).map(|(_, can_follow)| {
+        let mut reading_actions = row().gap(8.0).flex_wrap();
+        let id = book.id.clone();
+        reading_actions = reading_actions.child(secondary_button(
+            "folio-read",
+            "Read",
+            Some(&icons::BOOK_OPEN),
+            false,
+            p,
+            move |s: &mut AppState| s.open_reader(&id, false),
+        ));
+        if can_follow {
+            let id = book.id.clone();
+            reading_actions = reading_actions.child(secondary_button(
+                "folio-follow",
+                "Follow Along",
+                Some(&icons::HEADPHONES),
+                false,
+                p,
+                move |s: &mut AppState| s.open_reader(&id, true),
+            ));
+        }
+        reading_actions
+    });
+
     let hero = row()
         .key("folio-hero")
         .w_full()
@@ -180,7 +205,8 @@ pub fn view(s: &AppState, p: &Palette, book_id: &str, width: f32) -> El {
                                 s.toggle_book_finished(id_finish.clone(), next_finished)
                             },
                         )),
-                ),
+                )
+                .children(reading_actions),
         );
 
     let clips_count = s.clips_by_book.get(&book.id).map_or(0, |c| c.clips.len());

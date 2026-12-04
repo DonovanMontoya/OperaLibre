@@ -425,3 +425,30 @@ pub fn fetch_cover_bytes(session: &Session, cover_path: &str) -> Result<Vec<u8>,
         .read_to_vec()
         .map_err(|e| format!("Cover read failed: {e}"))
 }
+
+pub fn get_reader_file(session: &Session, book_id: &str, sync: bool) -> Result<Vec<u8>, String> {
+    let endpoint = if sync { "sync" } else { "readalong" };
+    let url = format!(
+        "{}/api/books/{}/{endpoint}",
+        session.normalized_base(),
+        urlencoding::encode(book_id)
+    );
+    let mut response = agent(60)
+        .get(&url)
+        .header("Authorization", &format!("Bearer {}", session.token))
+        .call()
+        .map_err(|_| "Could not connect to the server to open this book.".to_owned())?;
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(format!(
+            "The server could not open this book (HTTP {status})."
+        ));
+    }
+    let limit = if sync { 64 } else { 128 } * 1024 * 1024;
+    response
+        .body_mut()
+        .with_config()
+        .limit(limit)
+        .read_to_vec()
+        .map_err(|_| "The file could not be read or exceeded the size limit.".to_owned())
+}

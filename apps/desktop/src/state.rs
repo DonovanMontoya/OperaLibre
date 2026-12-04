@@ -21,6 +21,7 @@ pub enum Screen {
     Series,
     Stats,
     BookDetail(String),
+    Reader,
     Settings,
 }
 
@@ -82,6 +83,12 @@ pub struct ChapterNotes {
     pub status: NotesStatus,
 }
 
+pub struct DockScrubPreview {
+    pub book_id: String,
+    pub chapter_index: Option<usize>,
+    pub book_seconds: f64,
+}
+
 pub struct AppState {
     pub handle: Option<AppHandle<AppState>>,
     pub prefs: DesktopPrefs,
@@ -105,6 +112,7 @@ pub struct AppState {
     pub screen: Screen,
     pub prev_screen: Screen,
     pub detail_tab: DetailTab,
+    pub reader: Option<crate::reader::Reader>,
     pub sidebar_open: bool,
     pub inspector_open: bool,
     pub popover: OpenPopover,
@@ -133,7 +141,7 @@ pub struct AppState {
     // Playback & covers
     pub audio: AudioEngine,
     pub covers: CoverStore,
-    pub scrub_preview: Option<f64>,
+    pub scrub_preview: Option<DockScrubPreview>,
 
     // Transient feedback
     pub toast: Option<Toast>,
@@ -170,6 +178,7 @@ impl Default for AppState {
             screen: Screen::ListenNow,
             prev_screen: Screen::ListenNow,
             detail_tab: DetailTab::Chapters,
+            reader: None,
             sidebar_open: true,
             inspector_open: false,
             popover: OpenPopover::None,
@@ -253,7 +262,9 @@ impl AppState {
 
     pub fn navigate(&mut self, next: Screen) {
         if self.screen != next {
-            if !matches!(self.screen, Screen::BookDetail(_)) {
+            if self.screen == Screen::Reader {
+                self.reader = None;
+            } else if !matches!(self.screen, Screen::BookDetail(_)) {
                 self.prev_screen = self.screen.clone();
             }
             self.screen = next.clone();
@@ -272,6 +283,10 @@ impl AppState {
     }
 
     pub fn go_back(&mut self) {
+        if let Some(reader) = self.reader.take() {
+            self.screen = Screen::BookDetail(reader.book_id);
+            return;
+        }
         let target = if matches!(self.prev_screen, Screen::BookDetail(_)) {
             Screen::Library
         } else {
@@ -487,6 +502,7 @@ impl AppState {
     pub fn sign_out(&mut self) {
         self.sync_active_progress(false, false);
         self.audio.stop();
+        self.scrub_preview = None;
         self.covers.clear();
         let prev_session = self.session.take();
         self.user = None;
@@ -494,6 +510,7 @@ impl AppState {
         self.books.clear();
         self.clips_by_book.clear();
         self.notes_by_book.clear();
+        self.reader = None;
         self.stats = None;
         self.finish_feed = FinishFeed::default();
         self.screen = Screen::ListenNow;
@@ -727,6 +744,7 @@ impl AppState {
             }
         });
         let sess = self.session.clone();
+        self.scrub_preview = None;
         self.audio.load_book(&book, pos, true, sess.as_ref());
         self.apply_local_book_progress(book_id, pos, false);
         self.persist_prefs();
@@ -1135,6 +1153,6 @@ impl AppState {
             tx.wake_after(std::time::Duration::from_millis(500));
         }
 
-        changed
+        self.update_reader_position(tx) || changed
     }
 }

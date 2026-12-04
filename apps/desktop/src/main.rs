@@ -6,6 +6,7 @@ mod covers;
 mod demo;
 mod icons;
 mod models;
+mod reader;
 mod state;
 mod storage;
 mod theme;
@@ -53,6 +54,16 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Escape if s.popover != OpenPopover::None => {
             s.popover = OpenPopover::None;
+            return true;
+        }
+        Key::Escape if s.screen == Screen::Reader => {
+            if let Some(reader) = &mut s.reader
+                && reader.contents_open
+            {
+                reader.contents_open = false;
+            } else {
+                s.go_back();
+            }
             return true;
         }
         _ => {}
@@ -159,6 +170,18 @@ fn scene_folio_notes(s: &mut AppState) {
     s.detail_tab = DetailTab::Notes;
 }
 
+fn scene_reader(s: &mut AppState) {
+    setup_demo_scene(s);
+    s.appearance = ColorScheme::Light;
+    s.open_reader("piranesi", false);
+}
+
+fn scene_follow_along(s: &mut AppState) {
+    setup_demo_scene(s);
+    s.appearance = ColorScheme::Light;
+    s.open_reader("piranesi", true);
+}
+
 fn scene_stats(s: &mut AppState) {
     setup_demo_scene(s);
     s.appearance = ColorScheme::Dark;
@@ -180,6 +203,8 @@ const SCENES: &[SceneEntry] = &[
     ("library", scene_library),
     ("folio", scene_folio),
     ("folio-notes", scene_folio_notes),
+    ("reader", scene_reader),
+    ("follow-along", scene_follow_along),
     ("stats", scene_stats),
     ("auth", scene_auth),
 ];
@@ -517,6 +542,81 @@ mod tests {
         rt.update(|s, _| s.show_spoilers = true);
         rt.frame(0.1);
         assert!(summary(&rt));
+    }
+
+    #[test]
+    fn reader_browsing_does_not_seek_and_follow_uses_the_existing_audio_position() {
+        let mut state = AppState::default();
+        scene_folio(&mut state);
+        let mut rt = Runtime::new(
+            state,
+            views::root_view,
+            (1100.0, 820.0),
+            Env::new(false, 1.0),
+        );
+        rt.frame(0.0);
+
+        let press = |rt: &mut Runtime<AppState>, key, time| {
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(time);
+        };
+        let position = rt.state.audio.book_position;
+        press(&mut rt, "close-chapters", 0.02);
+        press(&mut rt, "folio-read", 0.05);
+        assert_eq!(rt.state.screen, Screen::Reader);
+        assert!(rt.state.reader.as_ref().unwrap().active.is_none());
+        press(&mut rt, "reader-contents-toggle", 0.1);
+        press(&mut rt, "reader-chapter-1", 0.15);
+        assert_eq!(rt.state.reader.as_ref().unwrap().chapter, 1);
+        assert_eq!(rt.state.audio.book_position, position);
+        press(&mut rt, "reader-follow", 0.2);
+        assert_eq!(rt.state.reader.as_ref().unwrap().chapter, 0);
+        assert!(rt.state.reader.as_ref().unwrap().active.is_some());
+
+        rt.update(|s, tx| {
+            s.seek_active(15_238.0);
+            assert!(s.update_reader_position(tx));
+        });
+        rt.frame(0.25);
+        assert_eq!(rt.state.reader.as_ref().unwrap().chapter, 1);
+        press(&mut rt, "back-button", 0.3);
+        assert_eq!(rt.state.screen, Screen::BookDetail("piranesi".into()));
+        assert!(rt.state.audio.has_book());
+    }
+
+    #[test]
+    fn reader_dock_uses_chapter_time_and_seeks_with_the_book_offset() {
+        let mut state = AppState::default();
+        scene_follow_along(&mut state);
+        let mut rt = Runtime::new(
+            state,
+            views::root_view,
+            (1280.0, 820.0),
+            Env::new(false, 1.0),
+        );
+        rt.frame(0.0);
+
+        let dock = rt.elements();
+        for clock in ["20:50", "-36:50"] {
+            assert!(
+                dock.iter().any(|element| {
+                    element.path.contains("floating-dock") && element.text.as_deref() == Some(clock)
+                }),
+                "missing chapter clock {clock}"
+            );
+        }
+        let slider = dock
+            .iter()
+            .find(|element| element.key.as_deref() == Some("dock-scrubber"))
+            .unwrap();
+        let [x, y, width, height] = slider.rect;
+        let (x, y) = (x + width * 0.5, y + height * 0.5);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.05);
+        assert!((rt.state.audio.book_position - 15_690.0).abs() <= 1.0);
     }
 
     #[test]
