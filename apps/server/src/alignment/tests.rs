@@ -2086,11 +2086,12 @@ fn source_fingerprint_covers_every_alignment_production_module() {
             (is_rust && !is_test).then_some(path)
         })
         .collect::<Vec<_>>();
+    production_files.push(dir.join("../../../shared/epub_text.rs"));
     production_files.sort();
     assert_eq!(
         SOURCE_FINGERPRINT_PARTS.len(),
         production_files.len(),
-        "every non-test file under src/alignment/ must be included in SOURCE_FINGERPRINT_PARTS: {production_files:?}"
+        "every alignment source file must be included in SOURCE_FINGERPRINT_PARTS: {production_files:?}"
     );
     for path in &production_files {
         let source = std::fs::read_to_string(path).unwrap();

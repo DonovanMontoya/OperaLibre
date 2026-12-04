@@ -3,26 +3,48 @@ use rune_kit::{ControlSize, Slider};
 
 use crate::covers::cover_art;
 use crate::icons;
-use crate::models::{Book, SPEED_PRESETS, format_clock, format_duration_human, format_speed};
-use crate::state::{AppState, OpenPopover};
+use crate::models::{SPEED_PRESETS, format_clock, format_duration_human, format_speed};
+use crate::state::{AppState, DockScrubPreview, OpenPopover, Screen};
 use crate::theme::{Palette, ty};
 use crate::views::secondary_button;
 
-/// Floating transport dock: quiet raised surface, 8% hairline, nested radii (16 outer, 12 pad ->
-/// 6 inner thumbnail), and signature chapter boundary tick marks beneath the scrubber rail.
 pub fn floating_dock(s: &AppState, p: &Palette, compact: bool) -> El {
     let Some(book) = s.active_book() else {
         return el();
     };
     let k = p.kit();
     let is_playing = s.audio.is_playing();
-    let pos = s.scrub_preview.unwrap_or(s.audio.book_position);
-    let total = book.total_duration().max(1.0);
-    let remaining = (total - pos).max(0.0);
-    let chapter = book
-        .chapter_at(pos)
-        .map(|c| c.title.clone())
-        .unwrap_or_else(|| book.display_author().to_owned());
+    let preview = s
+        .scrub_preview
+        .as_ref()
+        .filter(|preview| preview.book_id == book.id);
+    let position = preview.map_or(s.audio.book_position, |preview| preview.book_seconds);
+    let chapter_index = preview.map_or_else(
+        || book.chapter_index_at(position),
+        |preview| preview.chapter_index,
+    );
+    let chapter = chapter_index.and_then(|index| book.chapters.get(index));
+    let total = book.total_duration();
+    let chapter_range = chapter_index.zip(chapter).and_then(|(index, chapter)| {
+        let start = chapter.start_seconds;
+        let mut end = book.chapter_end(index);
+        if let Some(next) = book.chapters.get(index + 1) {
+            end = end.min(next.start_seconds);
+        }
+        if total > 0.0 {
+            end = end.min(total);
+        }
+        (start.is_finite() && start >= 0.0 && end.is_finite() && end > start)
+            .then_some((start, end))
+    });
+    let (start, end) = chapter_range.unwrap_or((0.0, total.max(1.0)));
+    let duration = end - start;
+    let elapsed = (position - start).clamp(0.0, duration);
+    let remaining = duration - elapsed;
+    let chapter = chapter.map_or_else(
+        || book.display_author().to_owned(),
+        |chapter| chapter.title.clone(),
+    );
 
     let open_id = book.id.clone();
 
@@ -117,43 +139,55 @@ pub fn floating_dock(s: &AppState, p: &Palette, compact: bool) -> El {
             |s: &mut AppState| s.jump_chapter_delta(1),
         ));
 
-    // Signature detail: chapter boundary ticks rendered directly beneath the scrubber rail.
-    let scrubber_with_ticks = col()
+    let scrub_book = book.id.clone();
+    let slider = Slider::new("dock-scrubber", elapsed as f32)
+        .range(0.0..=duration as f32)
+        .step(1.0)
+        .label(if chapter_range.is_some() {
+            "Chapter playback position"
+        } else {
+            "Book playback position"
+        })
+        .value_text(format!(
+            "{} of {}",
+            format_clock(elapsed),
+            format_clock(duration)
+        ))
+        .hide_label()
+        .control_size(ControlSize::Small)
+        .fill()
+        .on_change(move |s: &mut AppState, elapsed, done| {
+            if s.audio.active_book_id.as_deref() != Some(scrub_book.as_str()) {
+                return;
+            }
+            let book_seconds = start + f64::from(elapsed).clamp(0.0, duration);
+            if done {
+                s.scrub_preview = None;
+                s.seek_active(book_seconds);
+            } else {
+                s.scrub_preview = Some(DockScrubPreview {
+                    book_id: scrub_book.clone(),
+                    chapter_index,
+                    book_seconds,
+                });
+            }
+        })
+        .on_cancel(|s: &mut AppState| s.scrub_preview = None)
+        .build(&k)
         .grow(1.0)
-        .shrink()
-        .gap(2.0)
-        .child(
-            Slider::new("dock-scrubber", pos as f32)
-                .range(0.0..=(total as f32))
-                .step(1.0)
-                .label("Playback position")
-                .hide_label()
-                .control_size(ControlSize::Small)
-                .fill()
-                .on_change(|s: &mut AppState, val: f32, done: bool| {
-                    if done {
-                        s.scrub_preview = None;
-                        s.seek_active(f64::from(val));
-                    } else {
-                        s.scrub_preview = Some(f64::from(val));
-                    }
-                })
-                .build(&k)
-                .w_full(),
-        )
-        .child(chapter_tick_strip(book, p));
+        .shrink();
 
     let scrubber = row()
         .min_w(0.0)
         .gap(8.0)
         .center_y()
         .child(
-            text(format_clock(pos))
+            text(format_clock(elapsed))
                 .font(ty::mono())
                 .color(p.secondary)
                 .w(52.0),
         )
-        .child(scrubber_with_ticks)
+        .child(slider)
         .child(
             text(format!("-{}", format_clock(remaining)))
                 .font(ty::mono())
@@ -327,6 +361,8 @@ pub fn floating_dock(s: &AppState, p: &Palette, compact: bool) -> El {
     let shell = el().key("floating-dock-shell");
     let shell = if compact {
         shell.w_full().px(16.0).pt(6.0).pb(12.0)
+    } else if s.screen == Screen::Reader {
+        shell.w_full().px(24.0).pt(6.0).pb(16.0)
     } else {
         shell.pin(Some(24.0), None, Some(24.0), Some(16.0))
     };
@@ -342,27 +378,6 @@ pub fn floating_dock(s: &AppState, p: &Palette, compact: bool) -> El {
             .border(1.0, p.hairline_strong)
             .shadow(8.0, 24.0, p.shadow_float),
     )
-}
-
-/// Delicate 4px ruler beneath the scrubber marking every interior chapter start.
-fn chapter_tick_strip(book: &Book, p: &Palette) -> El {
-    let total = book.total_duration().max(1.0);
-    let mut strip = el().w_full().h(4.0).a11y_hidden();
-    if book.chapters.len() > 1 {
-        let step = if book.chapters.len() > 40 { 2 } else { 1 };
-        for ch in book.chapters.iter().skip(1).step_by(step) {
-            let pct = (ch.start_seconds / total) as f32;
-            if pct > 0.02 && pct < 0.98 {
-                strip = strip.child(
-                    el().pin(None, Some(0.0), None, Some(0.0))
-                        .w_frac(pct)
-                        .h_full()
-                        .border_sides([0.0, 1.0, 0.0, 0.0], p.muted.alpha(0.45)),
-                );
-            }
-        }
-    }
-    strip
 }
 
 fn dock_icon_btn(
