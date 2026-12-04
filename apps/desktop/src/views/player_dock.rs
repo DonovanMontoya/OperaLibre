@@ -1,0 +1,694 @@
+use rune::{Color, El, ScrollSpec, col, el, icon, row, text};
+use rune_kit::{ControlSize, Slider};
+
+use crate::covers::cover_art;
+use crate::icons;
+use crate::models::{Book, SPEED_PRESETS, format_clock, format_duration_human, format_speed};
+use crate::state::{AppState, OpenPopover};
+use crate::theme::{Palette, ty};
+use crate::views::secondary_button;
+
+/// Floating transport dock: quiet raised surface, 8% hairline, nested radii (16 outer, 12 pad ->
+/// 6 inner thumbnail), and signature chapter boundary tick marks beneath the scrubber rail.
+pub fn floating_dock(s: &AppState, p: &Palette, compact: bool) -> El {
+    let Some(book) = s.active_book() else {
+        return el();
+    };
+    let k = p.kit();
+    let is_playing = s.audio.is_playing();
+    let pos = s.scrub_preview.unwrap_or(s.audio.book_position);
+    let total = book.total_duration().max(1.0);
+    let remaining = (total - pos).max(0.0);
+    let chapter = book
+        .chapter_at(pos)
+        .map(|c| c.title.clone())
+        .unwrap_or_else(|| book.display_author().to_owned());
+
+    let open_id = book.id.clone();
+
+    let mut book_identity = row()
+        .key("dock-book-identity")
+        .role("button")
+        .label(format!("Open {}", book.title))
+        .gap(12.0)
+        .center_y()
+        .radius(8.0)
+        .hover(p.hover_bg)
+        .padding(4.0)
+        .focusable(true)
+        .on_press(move |s: &mut AppState| s.open_book(open_id.clone()))
+        .child(cover_art(book, &s.covers, 44.0, 6.0))
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .gap(2.0)
+                .child(
+                    text(book.title.clone())
+                        .font(ty::body_medium())
+                        .color(p.primary)
+                        .truncate(),
+                )
+                .child(text(chapter).font(ty::caption()).color(p.muted).truncate()),
+        );
+
+    book_identity = if compact {
+        book_identity.grow(1.0).shrink().min_w(0.0)
+    } else {
+        book_identity.w(224.0)
+    };
+
+    let transport = row()
+        .key("dock-transport")
+        .gap(4.0)
+        .center_y()
+        .child(dock_icon_btn(
+            "dock-prev-ch",
+            "Previous chapter",
+            &icons::PREV_CH,
+            p,
+            |s: &mut AppState| s.jump_chapter_delta(-1),
+        ))
+        .child(skip_btn(
+            "dock-back-15",
+            "Back 15 seconds",
+            "-15",
+            &icons::SKIP_BACK,
+            p,
+            |s: &mut AppState| s.skip_active(-15.0),
+        ))
+        .child(
+            el().key("dock-play-pause")
+                .role("button")
+                .label(if is_playing { "Pause" } else { "Play" })
+                .size(36.0, 36.0)
+                .radius(18.0)
+                .fill(p.accent)
+                .hover(p.accent.alpha(0.9))
+                .press(p.accent.alpha(0.82))
+                .center()
+                .focusable(true)
+                .on_press(|s: &mut AppState| s.toggle_playback())
+                .child(
+                    icon(
+                        if is_playing {
+                            &icons::PAUSE
+                        } else {
+                            &icons::PLAY
+                        },
+                        16.0,
+                    )
+                    .color(p.accent_ink),
+                ),
+        )
+        .child(skip_btn(
+            "dock-fwd-30",
+            "Forward 30 seconds",
+            "+30",
+            &icons::SKIP_FWD,
+            p,
+            |s: &mut AppState| s.skip_active(30.0),
+        ))
+        .child(dock_icon_btn(
+            "dock-next-ch",
+            "Next chapter",
+            &icons::NEXT_CH,
+            p,
+            |s: &mut AppState| s.jump_chapter_delta(1),
+        ));
+
+    // Signature detail: chapter boundary ticks rendered directly beneath the scrubber rail.
+    let scrubber_with_ticks = col()
+        .grow(1.0)
+        .shrink()
+        .gap(2.0)
+        .child(
+            Slider::new("dock-scrubber", pos as f32)
+                .range(0.0..=(total as f32))
+                .step(1.0)
+                .label("Playback position")
+                .hide_label()
+                .control_size(ControlSize::Small)
+                .fill()
+                .on_change(|s: &mut AppState, val: f32, done: bool| {
+                    if done {
+                        s.scrub_preview = None;
+                        s.seek_active(f64::from(val));
+                    } else {
+                        s.scrub_preview = Some(f64::from(val));
+                    }
+                })
+                .build(&k)
+                .w_full(),
+        )
+        .child(chapter_tick_strip(book, p));
+
+    let scrubber = row()
+        .min_w(0.0)
+        .gap(8.0)
+        .center_y()
+        .child(
+            text(format_clock(pos))
+                .font(ty::mono())
+                .color(p.secondary)
+                .w(52.0),
+        )
+        .child(scrubber_with_ticks)
+        .child(
+            text(format!("-{}", format_clock(remaining)))
+                .font(ty::mono())
+                .color(p.muted)
+                .w(56.0),
+        );
+
+    let speed_active = s.popover == OpenPopover::Speed || (s.audio.speed - 1.0).abs() > 0.01;
+    let sleep_active = s.popover == OpenPopover::Sleep || s.audio.sleep_timer.is_active();
+
+    let right_controls = row()
+        .key("dock-extra-controls")
+        .gap(4.0)
+        .center_y()
+        .child(
+            el().key("dock-speed-btn")
+                .role("button")
+                .label("Playback speed")
+                .h(28.0)
+                .px(8.0)
+                .center()
+                .radius(6.0)
+                .fill(if speed_active {
+                    p.active_bg
+                } else {
+                    Color::TRANSPARENT
+                })
+                .border(
+                    1.0,
+                    if speed_active {
+                        p.hairline_strong
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                )
+                .hover(p.hover_bg)
+                .focusable(true)
+                .on_press(|s: &mut AppState| {
+                    s.popover = if s.popover == OpenPopover::Speed {
+                        OpenPopover::None
+                    } else {
+                        OpenPopover::Speed
+                    };
+                })
+                .child(
+                    text(format_speed(s.audio.speed))
+                        .font(ty::mono())
+                        .color(if speed_active { p.accent } else { p.secondary }),
+                ),
+        )
+        .child(
+            row()
+                .key("dock-sleep-btn")
+                .role("button")
+                .label("Sleep timer")
+                .h(28.0)
+                .px(8.0)
+                .gap(4.0)
+                .center_y()
+                .radius(6.0)
+                .fill(if sleep_active {
+                    p.active_bg
+                } else {
+                    Color::TRANSPARENT
+                })
+                .border(
+                    1.0,
+                    if sleep_active {
+                        p.hairline_strong
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                )
+                .hover(p.hover_bg)
+                .focusable(true)
+                .on_press(|s: &mut AppState| {
+                    s.popover = if s.popover == OpenPopover::Sleep {
+                        OpenPopover::None
+                    } else {
+                        OpenPopover::Sleep
+                    };
+                })
+                .child(icon(&icons::MOON, 14.0).color(if sleep_active {
+                    p.accent
+                } else {
+                    p.muted
+                }))
+                .child(
+                    text(s.audio.sleep_timer.label())
+                        .font(ty::mono())
+                        .color(if sleep_active { p.accent } else { p.secondary }),
+                ),
+        )
+        .child(dock_icon_btn(
+            "dock-quick-clip",
+            "Save clip",
+            &icons::BOOKMARK,
+            p,
+            |s: &mut AppState| s.quick_save_clip(None, None),
+        ))
+        .child(
+            row()
+                .gap(4.0)
+                .center_y()
+                .child(dock_icon_btn(
+                    "dock-mute",
+                    if s.audio.muted { "Unmute" } else { "Mute" },
+                    if s.audio.muted || s.audio.master_volume < 0.01 {
+                        &icons::VOLUME_MUTE
+                    } else {
+                        &icons::VOLUME
+                    },
+                    p,
+                    |s: &mut AppState| s.audio.toggle_mute(),
+                ))
+                .child(
+                    Slider::new(
+                        "dock-volume",
+                        if s.audio.muted {
+                            0.0
+                        } else {
+                            s.audio.master_volume
+                        },
+                    )
+                    .range(0.0..=1.0)
+                    .step(0.02)
+                    .label("Volume")
+                    .hide_label()
+                    .control_size(ControlSize::Small)
+                    .width(64.0)
+                    .on_change(|s: &mut AppState, val: f32, _done: bool| s.set_master_volume(val))
+                    .build(&k),
+                ),
+        );
+
+    let contents = if compact {
+        col()
+            .gap(4.0)
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(book_identity)
+                    .child(right_controls),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(12.0)
+                    .center_y()
+                    .child(transport)
+                    .child(scrubber.grow(1.0).shrink()),
+            )
+    } else {
+        row()
+            .gap(16.0)
+            .center_y()
+            .child(book_identity)
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .items_center()
+                    .gap(4.0)
+                    .child(transport)
+                    .child(scrubber.w_full()),
+            )
+            .child(right_controls)
+    };
+    let shell = el().key("floating-dock-shell");
+    let shell = if compact {
+        shell.w_full().px(16.0).pt(6.0).pb(12.0)
+    } else {
+        shell.pin(Some(24.0), None, Some(24.0), Some(16.0))
+    };
+    shell.child(
+        contents
+            .key("floating-dock")
+            .w_full()
+            .px(16.0)
+            .py(if compact { 8.0 } else { 12.0 })
+            .radius(16.0)
+            .continuous_corners()
+            .fill(p.dock_bg)
+            .border(1.0, p.hairline_strong)
+            .shadow(8.0, 24.0, p.shadow_float),
+    )
+}
+
+/// Delicate 4px ruler beneath the scrubber marking every interior chapter start.
+fn chapter_tick_strip(book: &Book, p: &Palette) -> El {
+    let total = book.total_duration().max(1.0);
+    let mut strip = el().w_full().h(4.0).a11y_hidden();
+    if book.chapters.len() > 1 {
+        let step = if book.chapters.len() > 40 { 2 } else { 1 };
+        for ch in book.chapters.iter().skip(1).step_by(step) {
+            let pct = (ch.start_seconds / total) as f32;
+            if pct > 0.02 && pct < 0.98 {
+                strip = strip.child(
+                    el().pin(None, Some(0.0), None, Some(0.0))
+                        .w_frac(pct)
+                        .h_full()
+                        .border_sides([0.0, 1.0, 0.0, 0.0], p.muted.alpha(0.45)),
+                );
+            }
+        }
+    }
+    strip
+}
+
+fn dock_icon_btn(
+    key: &'static str,
+    label: &'static str,
+    ic: &'static rune::Icon,
+    p: &Palette,
+    on_press: fn(&mut AppState),
+) -> El {
+    el().key(key)
+        .role("button")
+        .label(label)
+        .size(32.0, 32.0)
+        .radius(8.0)
+        .center()
+        .hover(p.hover_bg)
+        .press(p.press_bg)
+        .focusable(true)
+        .on_press(on_press)
+        .child(icon(ic, 16.0).color(p.secondary))
+}
+
+fn skip_btn(
+    key: &'static str,
+    label: &'static str,
+    tag: &'static str,
+    ic: &'static rune::Icon,
+    p: &Palette,
+    on_press: fn(&mut AppState),
+) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .h(32.0)
+        .px(8.0)
+        .gap(4.0)
+        .center_y()
+        .radius(8.0)
+        .hover(p.hover_bg)
+        .press(p.press_bg)
+        .focusable(true)
+        .on_press(on_press)
+        .child(icon(ic, 16.0).color(p.secondary))
+        .child(text(tag).font(ty::mono()).color(p.muted))
+}
+
+pub fn active_popover(s: &AppState, p: &Palette, compact: bool, right_inset: f32) -> El {
+    let bottom = if compact { 128.0 } else { 108.0 };
+    match s.popover {
+        OpenPopover::None => el(),
+        OpenPopover::Speed => {
+            let mut presets = row().gap(4.0).flex_wrap();
+            for rate in SPEED_PRESETS {
+                let active = (s.audio.speed - rate).abs() < 0.01;
+                presets = presets.child(
+                    el().key(format!("speed-{rate}"))
+                        .role("button")
+                        .label(format_speed(rate))
+                        .h(32.0)
+                        .px(12.0)
+                        .center()
+                        .radius(8.0)
+                        .fill(if active { p.accent } else { p.raised_bg })
+                        .hover(if active { p.accent } else { p.hover_bg })
+                        .on_press(move |s: &mut AppState| s.set_speed(rate))
+                        .child(text(format_speed(rate)).font(ty::mono()).color(if active {
+                            p.accent_ink
+                        } else {
+                            p.primary
+                        })),
+                );
+            }
+
+            col()
+                .key("speed-popover")
+                .pin(None, None, Some(right_inset + 144.0), Some(bottom))
+                .w(240.0)
+                .padding(16.0)
+                .gap(12.0)
+                .radius(12.0)
+                .fill(p.card_bg)
+                .border(1.0, p.hairline_strong)
+                .shadow(8.0, 24.0, p.shadow_float)
+                .child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .center_y()
+                        .child(
+                            text("Playback speed")
+                                .font(ty::body_medium())
+                                .color(p.primary),
+                        )
+                        .child(
+                            text(format_speed(s.audio.speed))
+                                .font(ty::mono())
+                                .color(p.accent),
+                        ),
+                )
+                .child(presets)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .child(
+                            el().key("speed-slower")
+                                .role("button")
+                                .label("Slower")
+                                .grow(1.0)
+                                .h(32.0)
+                                .center()
+                                .radius(8.0)
+                                .fill(p.raised_bg)
+                                .border(1.0, p.hairline)
+                                .hover(p.hover_bg)
+                                .on_press(|s: &mut AppState| s.bump_speed(-1))
+                                .child(text("-0.05×").font(ty::mono()).color(p.secondary)),
+                        )
+                        .child(
+                            el().key("speed-faster")
+                                .role("button")
+                                .label("Faster")
+                                .grow(1.0)
+                                .h(32.0)
+                                .center()
+                                .radius(8.0)
+                                .fill(p.raised_bg)
+                                .border(1.0, p.hairline)
+                                .hover(p.hover_bg)
+                                .on_press(|s: &mut AppState| s.bump_speed(1))
+                                .child(text("+0.05×").font(ty::mono()).color(p.secondary)),
+                        ),
+                )
+        }
+        OpenPopover::Sleep => {
+            let mut opts = col().w_full().gap(4.0);
+            for (mins, label) in [
+                (0, "Off"),
+                (5, "5 minutes"),
+                (15, "15 minutes"),
+                (30, "30 minutes"),
+                (45, "45 minutes"),
+                (60, "60 minutes"),
+            ] {
+                opts = opts.child(
+                    row()
+                        .key(format!("sleep-{mins}"))
+                        .role("button")
+                        .label(label)
+                        .w_full()
+                        .h(32.0)
+                        .px(8.0)
+                        .center_y()
+                        .justify_between()
+                        .radius(8.0)
+                        .hover(p.hover_bg)
+                        .on_press(move |s: &mut AppState| {
+                            s.audio.set_sleep_minutes(mins);
+                            s.popover = OpenPopover::None;
+                        })
+                        .child(text(label).font(ty::body()).color(p.primary)),
+                );
+            }
+            opts = opts.child(
+                row()
+                    .key("sleep-eoc")
+                    .role("button")
+                    .label("End of current chapter")
+                    .w_full()
+                    .h(32.0)
+                    .px(8.0)
+                    .center_y()
+                    .radius(8.0)
+                    .fill(p.raised_bg)
+                    .border(1.0, p.hairline)
+                    .hover(p.hover_bg)
+                    .on_press(|s: &mut AppState| {
+                        if let Some(book) = s.active_book().cloned() {
+                            s.audio.set_sleep_end_of_chapter(&book);
+                        }
+                        s.popover = OpenPopover::None;
+                    })
+                    .child(
+                        text("End of chapter")
+                            .font(ty::body_medium())
+                            .color(p.primary),
+                    ),
+            );
+
+            col()
+                .key("sleep-popover")
+                .pin(None, None, Some(right_inset + 84.0), Some(bottom))
+                .w(216.0)
+                .padding(16.0)
+                .gap(8.0)
+                .radius(12.0)
+                .fill(p.card_bg)
+                .border(1.0, p.hairline_strong)
+                .shadow(8.0, 24.0, p.shadow_float)
+                .child(text("Sleep timer").font(ty::body_medium()).color(p.primary))
+                .child(opts)
+        }
+    }
+}
+
+pub fn chapters_inspector(
+    s: &AppState,
+    p: &Palette,
+    titlebar_inset: f32,
+    width: f32,
+    overlay: bool,
+) -> El {
+    let Some(book) = s.active_book() else {
+        return el();
+    };
+    let pos = s.audio.book_position;
+    let active_idx = book.chapter_index_at(pos);
+
+    let mut header = row()
+        .w_full()
+        .h(titlebar_inset.max(56.0))
+        .px(16.0)
+        .center_y()
+        .justify_between()
+        .border_sides([0.0, 0.0, 1.0, 0.0], p.hairline)
+        .window_drag()
+        .child(text("Chapters").font(ty::body_medium()).color(p.primary))
+        .child(
+            text(book.chapters.len().to_string())
+                .font(ty::mono())
+                .color(p.muted),
+        );
+
+    if overlay {
+        header = header.child(
+            secondary_button(
+                "close-chapters",
+                "Close",
+                None,
+                false,
+                p,
+                |s: &mut AppState| s.inspector_open = false,
+            )
+            .h(28.0)
+            .px(8.0),
+        );
+    }
+
+    let mut chapters = col().w_full().padding(12.0).gap(4.0);
+    for (i, ch) in book.chapters.iter().enumerate() {
+        let cur = active_idx == Some(i);
+        let dur = (book.chapter_end(i) - ch.start_seconds).max(0.0);
+        let start = ch.start_seconds;
+        chapters = chapters.child(
+            row()
+                .key(format!("insp-ch-{i}"))
+                .role("button")
+                .label(ch.title.clone())
+                .w_full()
+                .px(8.0)
+                .py(8.0)
+                .gap(8.0)
+                .center_y()
+                .radius(8.0)
+                .fill(if cur { p.active_bg } else { Color::TRANSPARENT })
+                .border(1.0, if cur { p.hairline } else { Color::TRANSPARENT })
+                .hover(p.hover_bg)
+                .on_press(move |s: &mut AppState| s.seek_active(start))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .gap(2.0)
+                        .child(
+                            text(ch.title.clone())
+                                .font(if cur {
+                                    ty::body_medium()
+                                } else {
+                                    ty::caption()
+                                })
+                                .color(if cur { p.primary } else { p.secondary })
+                                .truncate(),
+                        )
+                        .child(
+                            text(format!(
+                                "{} · {}",
+                                format_clock(ch.start_seconds),
+                                format_duration_human(dur)
+                            ))
+                            .font(ty::mono())
+                            .color(if cur {
+                                p.accent
+                            } else {
+                                p.muted
+                            }),
+                        ),
+                ),
+        );
+    }
+
+    let panel = col()
+        .key("chapters-inspector")
+        .w(width)
+        .h_full()
+        .min_h(0.0)
+        .fill(p.sidebar_bg)
+        .border_sides([0.0, 0.0, 0.0, 1.0], p.hairline)
+        .child(header)
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(chapters),
+        );
+    if overlay {
+        panel
+            .pin(None, Some(0.0), Some(0.0), Some(0.0))
+            .role("dialog")
+            .label("Chapters")
+            .modal(true, |s: &mut AppState| s.inspector_open = false)
+    } else {
+        panel
+    }
+}
