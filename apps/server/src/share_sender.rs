@@ -219,7 +219,10 @@ impl Drop for PeerCloseGuard {
 /// Retain the trusted archive and pinned authentication only for this process's
 /// invitation lifetime. Recipient rotation keeps the producer claim valid, but
 /// invalidates its old signaling generation. Never run two archive readers.
-#[allow(clippy::too_many_arguments)] // Mirrors the single-attempt peer adapter.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the single-attempt peer adapter: broker room, capability, archive, expiry, pinned auth and stop signal"
+)]
 pub(crate) async fn run_authenticated_sender(
     broker: crate::share_broker::BrokerClient,
     room: String,
@@ -246,7 +249,10 @@ pub(crate) async fn run_authenticated_sender(
 
 /// Explicit opt-in configuration path. The compatibility wrapper remains
 /// host-only; callers derive a fresh config for this exact invitation.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "same inputs as run_authenticated_sender plus the per-invitation connectivity config"
+)]
 pub(crate) async fn run_authenticated_sender_with_connectivity(
     broker: crate::share_broker::BrokerClient,
     room: String,
@@ -595,7 +601,10 @@ impl AuthSignaling {
 }
 
 /// Authenticated exchange over an already authorized signaling generation.
-#[allow(clippy::too_many_arguments)] // Explicit pinned protocol/session inputs at this peer boundary.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "explicit pinned protocol and session inputs at this peer boundary"
+)]
 pub(crate) async fn run_authenticated_peer(
     broker: crate::share_broker::BrokerClient,
     room: String,
@@ -622,7 +631,10 @@ pub(crate) async fn run_authenticated_peer(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "same inputs as run_authenticated_peer plus the per-invitation connectivity config"
+)]
 pub(crate) async fn run_authenticated_peer_with_connectivity(
     broker: crate::share_broker::BrokerClient,
     room: String,
@@ -849,7 +861,10 @@ impl PeerConnectionEventHandler for GatherHandler {
 
 /// Run one peer using an already active capability and signaling generation.
 #[cfg(test)]
-#[allow(clippy::too_many_arguments)] // Test-only signaling generation and bounded archive inputs.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "test-only peer runner taking the signaling generation and bounded archive inputs directly"
+)]
 pub(crate) async fn run_peer_generation(
     broker: crate::share_broker::BrokerClient,
     room: String,
@@ -980,7 +995,10 @@ pub(crate) async fn run_peer_generation(
 
 /// Monitor broker authorization while transferring. Poll failures fail closed.
 /// This is not started by production routes.
-#[allow(clippy::too_many_arguments)] // Explicit channel/archive/revocation inputs at this protocol boundary.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "explicit channel, archive and revocation-poll inputs at this protocol boundary"
+)]
 pub(crate) async fn send_with_broker_watch(
     broker: &crate::share_broker::BrokerClient,
     room: &str,
@@ -999,7 +1017,10 @@ pub(crate) async fn send_with_broker_watch(
     .await
 }
 
-#[allow(clippy::too_many_arguments)] // Authorized signaling generation and bounded file transfer inputs.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "authorized signaling generation plus bounded file transfer inputs"
+)]
 pub(crate) async fn send_with_broker_watch_generation(
     broker: &crate::share_broker::BrokerClient,
     room: &str,

@@ -413,7 +413,7 @@ async fn configured_local_stun_gathers_srflx_and_transfers_between_actual_rust_p
     let seen = requests.clone();
     // Minimal localhost RFC 5389 Binding responder. No external network,
     // provider, installation, service account or long-lived process is used.
-    let server = tokio::spawn(async move {
+    let server: tokio::task::JoinHandle<std::io::Result<()>> = tokio::spawn(async move {
         let mut buffer = [0u8; 2048];
         loop {
             let (length, from) = socket.recv_from(&mut buffer).await?;
@@ -434,8 +434,6 @@ async fn configured_local_stun_gathers_srflx_and_transfers_between_actual_rust_p
             }
             socket.send_to(&response, from).await?;
         }
-        #[allow(unreachable_code)]
-        Ok::<(), std::io::Error>(())
     });
     let owner =
         configured(serde_json::json!({"iceServers": [{"urls": [format!("stun:{address}")]}]}));
