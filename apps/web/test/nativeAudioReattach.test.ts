@@ -5,11 +5,16 @@ import { bridge, ControlElement, emit } from "./nativeAudioHarness.ts";
 const { attachNativeAudioPlayer, forgetDetachedNativeClock } = await import("../src/nativeAudio.ts");
 bridge.adoptable = undefined;
 
-function attach(audio: ControlElement, trackId: string, pending?: number) {
+function attach(audio: ControlElement, trackId: string, pending?: number, bufferingChanged?: (waiting: boolean) => void, callbacks?: {
+  adopted?: (session: unknown) => void;
+  trackChanged?: (trackId: string, position: number, bookPosition: number, wantsPlayback: boolean) => boolean;
+  error?: (message: string) => void;
+  fallback?: (position: number, resume: boolean) => void;
+}) {
   return attachNativeAudioPlayer(
     audio as unknown as HTMLAudioElement,
-    () => undefined,
-    () => undefined,
+    callbacks?.error ?? (() => undefined),
+    callbacks?.fallback ?? (() => undefined),
     {
       source: `file:///book/${trackId}.m4b`,
       settings: () => ({ rate: 1, volume: 1 }),
@@ -19,17 +24,39 @@ function attach(audio: ControlElement, trackId: string, pending?: number) {
       queue: () => [],
       pendingPosition: () => pending,
       wantsPlayback: () => false,
+      bufferingChanged,
       gain: () => 1,
       sleepTimerSeconds: () => 0,
       sleepAtChapterEnd: () => false,
-      adopted: () => undefined
+      adopted: callbacks?.adopted ?? (() => undefined)
     },
-    () => undefined,
+    callbacks?.trackChanged ?? (() => undefined),
     () => undefined,
     () => undefined,
     () => undefined
   );
 }
+
+test("the native clock distinguishes buffering from a listener pause", async () => {
+  const audio = new ControlElement();
+  const buffering: boolean[] = [];
+  const detach = attach(audio, "track-1", 30, waiting => buffering.push(waiting));
+  try {
+    await loaded();
+    const state = { trackId: "track-1", durationSeconds: 1800, readyToPlay: true, positionReady: true };
+    emit("state", { ...state, positionSeconds: 31, isPlaying: true });
+    emit("state", { ...state, positionSeconds: 32, isPlaying: false, isBuffering: true });
+    emit("state", { ...state, positionSeconds: 32, isPlaying: false, isBuffering: true });
+    assert.deepEqual(buffering, [true]);
+    assert.equal(audio.currentTime, 32);
+    emit("state", { ...state, positionSeconds: 32, isPlaying: false, isBuffering: false });
+    assert.deepEqual(buffering, [true, false]);
+    emit("state", { ...state, positionSeconds: 33, isPlaying: true });
+    assert.equal(audio.currentTime, 33);
+  } finally {
+    detach();
+  }
+});
 
 async function loaded() {
   const count = bridge.loads.length;
@@ -78,4 +105,82 @@ test("the carried clock yields to a pending seek, another track, and CarPlay", a
   detach = attach(audio, "track-2");
   assert.equal((await loaded()).positionSeconds, 0, "the car's checkpoint owns the resume");
   detach();
+});
+
+test("an accepted native transition keeps the live queue and sleep timer while the next file buffers", async () => {
+  let wantsPlayback: boolean | undefined;
+  const detach = attach(new ControlElement(), "track-1", 30, undefined, {
+    trackChanged: (_trackId, _position, _bookPosition, requested) => {
+      wantsPlayback = requested;
+      return true;
+    }
+  });
+  await loaded();
+  const callsBeforeTransition = bridge.calls.length;
+  emit("trackChanged", {
+    trackId: "track-2", positionSeconds: 1, bookPositionSeconds: 181,
+    isPlaying: false, isBuffering: true
+  });
+  detach();
+  bridge.adoptable = { positionSeconds: 2, sleepTimerSeconds: 45, sleepAtChapterEnd: false };
+  let adopted = false;
+  const next = attach(new ControlElement(), "track-2", 1, undefined, {
+    adopted: () => { adopted = true; }
+  });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(wantsPlayback, true, "buffering lost the native playback intent");
+    assert.equal(adopted, true, "the next web clock did not take over the live player");
+    assert.deepEqual(bridge.calls.slice(callsBeforeTransition), ["getAdoptableSession"]);
+  } finally {
+    next();
+    bridge.adoptable = undefined;
+  }
+});
+
+test("an error from another native track or book cannot stop the active stream", async () => {
+  const errors: string[] = [];
+  const audio = new ControlElement();
+  const detach = attach(audio, "track-1", 30, undefined, { error: message => errors.push(message) });
+  try {
+    await loaded();
+    emit("state", { trackId: "track-1", positionSeconds: 31, durationSeconds: 180, readyToPlay: true, isPlaying: true });
+    emit("error", { trackId: "track-2", message: "Future file unavailable" });
+    emit("error", { scopeKey: "reader:another-book", trackId: "track-1", message: "Old book failed" });
+    assert.deepEqual(errors, []);
+    assert.equal(audio.muted, true);
+  } finally {
+    detach();
+  }
+});
+
+test("a stalled native stream stays on the native player when Play can retry", async () => {
+  const errors: string[] = [];
+  const fallbacks: number[] = [];
+  const audio = new ControlElement();
+  const detach = attach(audio, "track-1", 30, undefined, {
+    error: message => errors.push(message),
+    fallback: position => fallbacks.push(position)
+  });
+  try {
+    await loaded();
+    emit("state", { trackId: "track-1", positionSeconds: 31, durationSeconds: 180, readyToPlay: true, isPlaying: true });
+    emit("error", { trackId: "track-1", message: "Tap Play to retry", retryInNative: true, positionSeconds: 34 });
+    assert.deepEqual(errors, ["Tap Play to retry"]);
+    assert.deepEqual(fallbacks, []);
+    assert.equal(audio.currentTime, 34);
+    assert.equal(audio.muted, true);
+  } finally {
+    detach();
+  }
+});
+
+
+test("a declined native advance leaves the original attachment in charge of cleanup", async () => {
+  const detach = attach(new ControlElement(), "track-1", 30, undefined, { trackChanged: () => false });
+  await loaded();
+  const firstStop = bridge.calls.length;
+  emit("trackChanged", { trackId: "track-2", positionSeconds: 1, bookPositionSeconds: 181, isPlaying: true });
+  detach();
+  assert.deepEqual(bridge.calls.slice(firstStop), ["stop"]);
 });

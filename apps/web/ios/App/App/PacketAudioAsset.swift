@@ -118,6 +118,7 @@ final class PacketAudioAsset: NSObject, AVAssetResourceLoaderDelegate {
             loadingBootstrap = true
             _ = get("bootstrap") { [weak self] result in
                 guard let self, !self.stopped else { return }
+                self.loadingBootstrap = false
                 do {
                     let data = try result.get()
                     guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
