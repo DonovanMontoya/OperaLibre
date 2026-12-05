@@ -10,11 +10,14 @@
   --wrapped-ink-soft: rgb(255 248 239 / 0.74);
   --wrapped-glass: rgb(10 6 16 / 0.42);
   --wrapped-line: rgb(255 248 239 / 0.22);
+  --wrapped-left: max(16px, calc(env(safe-area-inset-left, 0px) + 8px));
+  --wrapped-right: max(16px, calc(max(env(safe-area-inset-right, 0px), var(--rail-trailing-space, 0px)) + 8px));
   position: fixed;
   inset: 0;
   z-index: 1000;
   display: grid;
-  grid-template-rows: auto 1fr auto;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
   overflow: hidden;
   color: var(--wrapped-ink);
   background: var(--wrapped-deep);
@@ -49,7 +52,7 @@
 .wrapped-top {
   position: relative;
   z-index: 2;
-  padding: calc(env(safe-area-inset-top, 0px) + 12px) 16px 0;
+  padding: calc(env(safe-area-inset-top, 0px) + 12px) var(--wrapped-right) 0 var(--wrapped-left);
   display: grid;
   gap: 10px;
 }
@@ -95,6 +98,7 @@
 
 .wrapped-controls {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   align-items: center;
   gap: 8px;
@@ -102,12 +106,12 @@
 
 .wrapped-controls button,
 .wrapped-year {
-  min-width: 40px;
-  height: 40px;
+  min-width: 44px;
+  height: 44px;
   display: inline-grid;
   place-items: center;
   border: 1px solid var(--wrapped-line);
-  border-radius: 20px;
+  border-radius: 22px;
   color: var(--wrapped-ink);
   background: var(--wrapped-glass);
   backdrop-filter: blur(12px);
@@ -126,9 +130,10 @@
   position: relative;
   z-index: 1;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-items: center;
   min-height: 0;
-  padding: 0 clamp(16px, 7vw, 72px);
+  padding: 0 max(clamp(16px, 7vw, 72px), var(--wrapped-right)) 0 max(clamp(16px, 7vw, 72px), var(--wrapped-left));
   cursor: pointer;
   touch-action: manipulation;
 }
@@ -455,7 +460,15 @@
 }
 
 /* The closing card, sized like a phone story so a screenshot works too. */
+.wrapped-stage:has(.wrapped-summary) {
+  align-items: safe center;
+  overflow-y: auto;
+  padding-block: 8px;
+  touch-action: pan-y;
+}
+
 .wrapped-summary {
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
 }
 
@@ -463,6 +476,7 @@
   width: min(100%, 360px);
   padding: 22px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
   border: 1px solid var(--wrapped-line);
   border-radius: 22px;
@@ -482,6 +496,7 @@
 .wrapped-card header span {
   font: 500 13px "JetBrains Mono", ui-monospace, monospace;
   color: var(--wrapped-bright);
+  overflow-wrap: anywhere;
 }
 
 .wrapped-card header strong {
@@ -498,7 +513,7 @@
 .wrapped-card dl {
   margin: 0;
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -538,9 +553,10 @@
   position: relative;
   z-index: 2;
   display: flex;
+  flex-wrap: wrap;
   justify-content: center;
   gap: 10px;
-  padding: 0 16px calc(env(safe-area-inset-bottom, 0px) + 20px);
+  padding: 0 var(--wrapped-right) calc(env(safe-area-inset-bottom, 0px) + 20px) var(--wrapped-left);
 }
 
 .wrapped-actions button {
@@ -893,7 +909,7 @@
 .wrapped-invite {
   grid-template-rows: 1fr;
   place-items: center;
-  padding: calc(env(safe-area-inset-top, 0px) + 24px) 16px calc(env(safe-area-inset-bottom, 0px) + 24px);
+  padding: calc(env(safe-area-inset-top, 0px) + 24px) var(--wrapped-right) calc(env(safe-area-inset-bottom, 0px) + 24px) var(--wrapped-left);
 }
 
 .wrapped-invite-card {
@@ -964,7 +980,7 @@
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto auto auto auto;
   gap: 12px;
-  padding: calc(env(safe-area-inset-top, 0px) + 12px) 16px calc(env(safe-area-inset-bottom, 0px) + 16px);
+  padding: calc(env(safe-area-inset-top, 0px) + 12px) var(--wrapped-right) calc(env(safe-area-inset-bottom, 0px) + 16px) var(--wrapped-left);
   color: var(--wrapped-ink);
   background: rgb(6 4 12 / 0.95);
   backdrop-filter: blur(18px);
@@ -989,12 +1005,13 @@
 }
 
 .wrapped-share-head button {
-  width: 40px;
-  height: 40px;
+  flex: none;
+  width: 44px;
+  height: 44px;
   display: inline-grid;
   place-items: center;
   border: 1px solid var(--wrapped-line);
-  border-radius: 20px;
+  border-radius: 22px;
   color: var(--wrapped-ink);
   background: var(--wrapped-glass);
   cursor: pointer;

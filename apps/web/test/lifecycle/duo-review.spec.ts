@@ -2,6 +2,7 @@ import { test, expect, type Locator, type Page } from '@playwright/test';
 import { useViteServer } from './viteServer';
 import { library, wav } from '../performance/fixtures';
 import type { DeviceFoldState } from '../../src/deviceFold';
+import type { WrappedSummary } from '../../src/wrappedModel';
 
 const site = useViteServer();
 
@@ -56,6 +57,136 @@ async function serveFixtureAudio(page: Page) {
       headers: { 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${end}/${audio.length}` } });
   });
 }
+
+async function openWrappedLedger(page: Page) {
+  await page.clock.setFixedTime(new Date(2026, 11, 5, 12));
+  await openShell(page, true);
+  await page.route(url => url.pathname === '/api/profile/stats', route => route.fulfill({ json: {
+    totalHoursRead: 12, booksFinished: 2, totalTracksCompleted: 4, currentStreakDays: 1,
+    longestStreakDays: 2, avgDailyMinutes: 20, lastListenedAt: null, favoriteNarrator: 'Fixture Narrator',
+    favoriteGenre: 'Fiction', daysActive: 2, memberSince: '1700000000', streakCalendar: [],
+    recentBooks: [], measuringSince: null
+  } }));
+  await page.getByRole('button', { name: 'Ledger', exact: true }).click();
+  await expect(page.getByText('Fixture Narrator', { exact: true })).toBeVisible();
+  const banner = page.getByRole('button', { name: /Your 2026 Wrapped/ });
+  await expect(banner).toBeVisible();
+  return banner;
+}
+
+test('the iOS Ledger keeps the Wrapped banner text inside its button', async ({ page }) => {
+  await page.setViewportSize({ width: 669, height: 951 });
+  const banner = await openWrappedLedger(page);
+  for (const size of [{ width: 669, height: 951 }, { width: 390, height: 700 }]) {
+    await page.setViewportSize(size);
+    const bounds = await banner.evaluate(button => {
+      const buttonBounds = button.getBoundingClientRect();
+      const text = document.createRange();
+      text.selectNodeContents(button);
+      const textBounds = text.getBoundingClientRect();
+      return { top: textBounds.top - buttonBounds.top, bottom: buttonBounds.bottom - textBounds.bottom };
+    });
+    expect(bounds.top).toBeGreaterThan(0);
+    expect(bounds.bottom).toBeGreaterThan(0);
+  }
+});
+
+test('Wrapped controls clear the Duo cover screen’s system column', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 466, height: 678 });
+  const banner = await openWrappedLedger(page);
+  let canLoadWrapped = false;
+  await page.route(url => url.pathname === '/api/profile/wrapped', route => {
+    if (!canLoadWrapped) return route.fulfill({ status: 404, json: { error: 'Not found' } });
+    const summary: WrappedSummary = {
+      year: 2026, availableYears: [2025, 2026], totalSeconds: 3600, activeDays: 1, longestStreakDays: 1,
+      monthSeconds: [], weekdaySeconds: [], hourSeconds: [], sessionCount: 1, distinctBooks: 1,
+      distinctAuthors: 1, topBooks: [], topAuthors: [], topNarrators: [], topGenres: [], finished: [], rereads: 0
+    };
+    return route.fulfill({ json: summary });
+  });
+  const columnLeft = 382;
+  await page.locator('html').evaluate((root, left) => {
+    root.classList.add('side-rail');
+    root.dataset.foldPosture = 'closed';
+    root.style.setProperty('--rail-x', `${left}px`);
+    root.style.setProperty('--rail-width', '84px');
+    root.style.setProperty('--rail-top', '220px');
+    root.style.setProperty('--rail-bottom', '660px');
+  }, columnLeft);
+  const checkControls = async (controls: Locator) => {
+    for (const control of await controls.all()) {
+      const bounds = (await control.boundingBox())!;
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(columnLeft);
+      expect(bounds.height).toBeGreaterThanOrEqual(44);
+    }
+  };
+
+  await banner.click();
+  const story = page.getByRole('dialog', { name: /in audiobooks/ });
+  await expect(story.getByRole('alert')).toContainText('This server needs an update');
+  const close = story.getByRole('button', { name: 'Close', exact: true });
+  await checkControls(close);
+  await checkControls(story.getByRole('button'));
+  canLoadWrapped = true;
+  await story.getByRole('button', { name: 'Try again' }).click();
+  const share = story.getByRole('button', { name: 'Share', exact: true });
+  await expect(share).toBeVisible();
+  await checkControls(story.getByRole('button').or(story.getByRole('combobox', { name: 'Year' })));
+  await share.click();
+  const closeSharing = page.getByRole('button', { name: 'Close sharing' });
+  await expect(closeSharing).toBeVisible();
+  await checkControls(closeSharing);
+  await closeSharing.click();
+  await close.click();
+  await expect(story).toHaveCount(0);
+});
+
+test('the Wrapped closing card keeps long titles and controls within the phone viewport', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 402, height: 874 });
+  const banner = await openWrappedLedger(page);
+  const books = Array.from({ length: 5 }, (_, index) => ({
+    bookId: `book-${index}`, title: `Audiobook ${index + 1} ${'with a long title '.repeat(index + 2)}`,
+    seconds: 3600, sessions: 2, finished: true
+  }));
+  const summary: WrappedSummary = {
+    year: 2026, availableYears: [2026], totalSeconds: 18_000, activeDays: 4, longestStreakDays: 2,
+    monthSeconds: [], weekdaySeconds: [], hourSeconds: Array.from({ length: 24 }, (_, hour) => hour === 13 ? 18_000 : 0),
+    sessionCount: 10, distinctBooks: 5, distinctAuthors: 1, topBooks: books,
+    topAuthors: [{ name: 'Fixture Author', seconds: 18_000, books: 5 }], topNarrators: [],
+    topGenres: [{ name: 'Fantasy', seconds: 18_000, books: 5 }],
+    finished: books.map(({ bookId, title }) => ({ bookId, title, finishedOn: '2026-11-01' })), rereads: 0
+  };
+  await page.route(url => url.pathname === '/api/profile/wrapped', route => route.fulfill({ json: summary }));
+  await banner.click();
+  const story = page.getByRole('dialog', { name: /in audiobooks/ });
+  await expect(story).toHaveAccessibleName('Your 2026 in audiobooks');
+  await story.getByRole('button', { name: 'Pause' }).click();
+  const replay = story.getByRole('button', { name: 'Replay' });
+  for (let i = 0; i < 20 && !await replay.isVisible(); i++) await page.keyboard.press('ArrowRight');
+  await expect(replay).toBeVisible();
+
+  for (const size of [{ width: 402, height: 874 }, { width: 466, height: 678 }, { width: 320, height: 568 }]) {
+    await page.setViewportSize(size);
+    const card = (await story.locator('.wrapped-card').boundingBox())!;
+    const close = (await story.getByRole('button', { name: 'Close', exact: true }).boundingBox())!;
+    expect(card.x).toBeGreaterThanOrEqual(0);
+    expect(card.x + card.width).toBeLessThanOrEqual(size.width);
+    expect(close.x + close.width).toBeLessThanOrEqual(size.width);
+    const footer = (await replay.boundingBox())!;
+    expect(footer.y + footer.height).toBeLessThanOrEqual(size.height);
+    const stage = await story.locator('.wrapped-stage').boundingBox();
+    expect(stage!.y + stage!.height).toBeLessThanOrEqual(footer.y + 0.5);
+  }
+  const lastTitle = story.locator('.wrapped-card li').last();
+  await lastTitle.scrollIntoViewIfNeeded();
+  await expect(lastTitle).toBeInViewport();
+  await replay.click();
+  await expect(replay).toHaveCount(0);
+  await story.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(story).toHaveCount(0);
+});
 
 test('iOS owners can demote another owner from Administration', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });

@@ -3540,6 +3540,7 @@ button.upload-file-picker {
 .wrapped-entry {
   position: relative;
   display: grid;
+  flex-shrink: 0;
   gap: 4px;
   width: 100%;
   padding: 18px 20px;
