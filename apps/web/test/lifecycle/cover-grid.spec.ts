@@ -137,7 +137,7 @@ test('Cover Grid reaches readable covers beyond a batch of failed loads', async 
   const game = await openCoverGrid(page);
   await expect(game.getByText('No cover could be read', { exact: false })).toBeVisible();
   await game.getByRole('button', { name: 'New picture', exact: true }).click();
-  await expect(game.getByText('Which book is it?', { exact: false })).toBeVisible();
+  await expect(game.getByText('Slide the pieces into place to reveal the cover.')).toBeVisible();
 });
 
 test('Cover Grid recovers from a stalled cover request', async ({ page }) => {
