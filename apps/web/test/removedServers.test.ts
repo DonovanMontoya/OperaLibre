@@ -59,3 +59,13 @@ test("a fresh install has nothing to forget", () => {
   assert.equal(dropRemovedServerConnection(store, connectionKeys), false);
   assert.equal(store.values.size, 0);
 });
+
+test("iOS keeps a saved Jellyfin server, credential vault and device identity on upgrade", () => {
+  const saved = { ...savedConnection, ...preferences,
+    "operalibre.serverType": "jellyfin", "operalibre.jellyfinDeviceId": "device",
+    "operalibre.credentials.v2": JSON.stringify({ "https://media.example": { token: "reader" } })
+  };
+  const store = storage(saved);
+  assert.equal(dropRemovedServerConnection(store, connectionKeys, true), false);
+  assert.deepEqual(Object.fromEntries(store.values), saved);
+});

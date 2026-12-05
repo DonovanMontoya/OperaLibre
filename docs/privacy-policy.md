@@ -6,9 +6,9 @@ nav_order: 10
 # OperaLibre Privacy Policy
 
 **Effective date:** July 18, 2026  
-**Last updated:** November 16, 2026
+**Last updated:** December 3, 2026
 
-OperaLibre is an audiobook player that can use audio files stored on your device or connect to an OperaLibre server chosen by you. This Privacy Policy explains how the OperaLibre application (the **“App”**) handles information.
+OperaLibre is an audiobook player that can use audio files stored on your device or connect to an OperaLibre server chosen by you. On iPhone and iPad, you can also choose a Jellyfin server. This Privacy Policy explains how the OperaLibre application (the **“App”**) handles information.
 
 ## Summary
 
@@ -22,7 +22,7 @@ Depending on the features you use, the App may handle the following information.
 
 ### Server and account information
 
-When you connect to an OperaLibre server, the App handles:
+When you sign in to your server, the App handles:
 
 - the server address;
 - the username and password you enter during sign-in;
@@ -30,6 +30,8 @@ When you connect to an OperaLibre server, the App handles:
 - basic account information returned by the server, such as a user ID, username, and account privileges.
 
 Your sign-in information is sent directly to the server you select. The App stores the server address and authentication token on your device so that you can remain signed in. The App does not retain your password after the sign-in request is completed.
+
+On iPhone and iPad, the Jellyfin connection also sends an installation-specific device ID, the client name, and playback activity to the Jellyfin server you choose. The App uses the access token issued by that server to stream media and save permitted downloads.
 
 When an administrator adds an Audible account through the optional Libation integration, the Audible password and multi-factor authentication are entered on Amazon's website rather than in OperaLibre. The final browser response URL is sent once to the selected OperaLibre server so its local Libation installation can finish authentication. OperaLibre does not persist that URL; Libation stores the resulting account tokens in the server's private data directory.
 
@@ -73,7 +75,7 @@ If you choose the on-device library feature, the App lets you select supported a
 
 ### Local-network access
 
-The App may request permission to access your local network so it can connect to an OperaLibre server running on your home network. This access is used only to communicate with servers you select.
+The App may request permission to access your local network so it can connect to your audiobook server on your home network. This access is used only to communicate with servers you select.
 
 ### Technical network information
 

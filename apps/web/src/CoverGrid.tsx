@@ -6,7 +6,6 @@ import { haptic } from "./native";
 import type { Book } from "./types";
 
 const COVER_SAVE_KEY = "operalibre.games.cover-grid";
-const RECENT_LIMIT = 8;
 // How many covers to try before settling for a plate of our own: a library
 // can hold covers this device cannot read (a server that went away).
 const COVER_ATTEMPTS = 5;
@@ -18,7 +17,7 @@ type CoverSave = {
   moves: number;
   numbers: boolean;
   solved: number;
-  recent: string[];
+  triedCoverIds: string[];
 };
 
 function validPuzzle(value: unknown): value is CoverPicture {
@@ -40,15 +39,16 @@ function permittedPicture(puzzle: CoverPicture, books: Book[]): boolean {
 }
 
 function readCoverSave(storageKey: string, books: Book[]): CoverSave {
-  const empty: CoverSave = { puzzle: null, size: 3, tiles: shuffleSlide(3), moves: 0, numbers: false, solved: 0, recent: [] };
+  const empty: CoverSave = { puzzle: null, size: 3, tiles: shuffleSlide(3), moves: 0, numbers: false, solved: 0, triedCoverIds: [] };
   try {
     // Legacy artwork has no reliable account or server provenance.
     localStorage.removeItem(COVER_SAVE_KEY);
-    const stored = JSON.parse(localStorage.getItem(storageKey) ?? "null") as Partial<CoverSave> | null;
+    const stored = JSON.parse(localStorage.getItem(storageKey) ?? "null") as (Partial<CoverSave> & { recent?: unknown }) | null;
     if (!stored) return empty;
     const size = SLIDE_SIZES.includes(stored.size as SlideSize) ? stored.size as SlideSize : 3;
     const solved = Number.isInteger(stored.solved) && stored.solved! > 0 ? stored.solved! : 0;
-    const recent = Array.isArray(stored.recent) ? stored.recent.filter((id): id is string => typeof id === "string").slice(-RECENT_LIMIT) : [];
+    const history = stored.triedCoverIds ?? stored.recent;
+    const triedCoverIds = Array.isArray(history) ? history.filter((id): id is string => typeof id === "string") : [];
     // A save from the picture-logic version of this game has no tiles: keep
     // its count and recent covers, and deal a fresh puzzle.
     const playable = validPuzzle(stored.puzzle) && permittedPicture(stored.puzzle, books) && validTiles(stored.tiles, size);
@@ -59,7 +59,7 @@ function readCoverSave(storageKey: string, books: Book[]): CoverSave {
       moves: playable && Number.isInteger(stored.moves) && stored.moves! > 0 ? stored.moves! : 0,
       numbers: stored.numbers === true,
       solved,
-      recent
+      triedCoverIds
     };
   } catch { /* Start fresh if local storage was cleared or malformed. */ }
   return empty;
@@ -105,14 +105,20 @@ export function CoverGrid({ books, libraryKey }: { books: Book[]; libraryKey: st
     setPeek(false);
     setMessage("Finding a cover…");
     const current = readCoverSave(storageKey, booksRef.current);
-    const candidates = booksRef.current.filter(bookHasCover);
-    // Covers not seen lately come first; with a small library, repeats follow.
-    const fresh = shuffled(candidates.filter((book) => !current.recent.includes(book.id)));
-    const repeats = shuffled(candidates.filter((book) => current.recent.includes(book.id) && book.id !== current.puzzle?.bookId));
-    const previousCover = candidates.filter((book) => book.id === current.puzzle?.bookId);
+    const candidates = shuffled(booksRef.current.filter(bookHasCover));
+    const tried = new Set(current.triedCoverIds);
+    const previousId = current.puzzle?.bookId;
+    if (previousId) tried.add(previousId);
+    const fresh = candidates.filter((book) => !tried.has(book.id));
+    const repeats = candidates.filter((book) => tried.has(book.id) && book.id !== previousId);
+    const previousCover = candidates.filter((book) => book.id === previousId);
     const detailSize = document.documentElement.classList.contains("platform-ios") ? nextSize : undefined;
     let next: CoverPicture | null = null;
     for (const book of [...fresh, ...repeats, ...previousCover].slice(0, COVER_ATTEMPTS)) {
+      // Once the untried covers run out, start a fresh pass. Count failed
+      // loads too, so the next puzzle can reach covers beyond this batch.
+      if (tried.has(book.id)) tried.clear();
+      tried.add(book.id);
       try {
         const candidate = await makeCoverPicture(book, controller.signal, detailSize);
         if (controller.signal.aborted) return;
@@ -133,7 +139,7 @@ export function CoverGrid({ books, libraryKey }: { books: Book[]; libraryKey: st
       size: nextSize,
       tiles: shuffleSlide(nextSize),
       moves: 0,
-      recent: puzzle.bookId ? [...previous.recent.filter((id) => id !== puzzle.bookId), puzzle.bookId].slice(-RECENT_LIMIT) : previous.recent
+      triedCoverIds: [...tried]
     }));
     setLoading(false);
     setMessage(puzzle.bookId

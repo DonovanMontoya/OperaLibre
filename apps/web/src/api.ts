@@ -1,6 +1,10 @@
+import { createPlaybackReporter } from "./playbackReporting";
+import type { ServerBackend, ProgressWrite, ProgressWriteOptions } from "./serverBackend";
 import { Capacitor } from "@capacitor/core";
+import { dropRemovedServerConnection } from "./removedServers";
 import { ApiError, isMissingRoute } from "./apiError";
 import type { Clip } from "./clips";
+import type { WrappedSummary } from "./wrappedModel";
 import { fetchWithTimeout } from "./fetchWithTimeout";
 import { giftBrokerTransportSecure } from "./giftBrokerOrigin";
 import { parseCreatedGift, parseGiftInventory, type SelectedGiftRequest } from "./giftSelectionModel";
@@ -28,6 +32,7 @@ import type {
   LoginResponse,
   ProfileStats,
   Progress,
+  ServerType,
   SyncAddonStatus,
   SyncMap,
   SyncReport,
@@ -36,6 +41,20 @@ import type {
   UpdateStatus,
   UpdateChannel
 } from "./types";
+import {
+  getCachedJellyfinProgress,
+  getJellyfinBooks,
+  getJellyfinUser,
+  jellyfinMediaPath,
+  loginToJellyfin,
+  logoutFromJellyfin,
+  pingJellyfin,
+  refreshJellyfinProgress,
+  reportJellyfinPlaybackStart,
+  reportJellyfinPlaybackStop,
+  saveJellyfinProgress,
+  setJellyfinBookCompletion
+} from "./jellyfin";
 import { progressTimestamp, serverStorageKey, tzOffsetMinutes } from "./reliability";
 import {
   browserApiBase,
@@ -45,7 +64,6 @@ import {
 } from "./serverAddress";
 import { readServerId, refuseDifferentServer } from "./serverIdentity";
 import { addressKey, CredentialVault, reconnectCandidates } from "./addressCredentials";
-import { dropRemovedServerConnection } from "./removedServers";
 import {
   DEMO_USER,
   demoMediaUrl,
@@ -60,24 +78,11 @@ import {
 
 const configuredApiBase = import.meta.env.VITE_API_BASE?.trim();
 const SERVER_URL_STORAGE_KEY = "operalibre.serverUrl";
+const SERVER_TYPE_STORAGE_KEY = "operalibre.serverType";
 const SERVER_IDENTITY_URL_STORAGE_KEY = "operalibre.serverIdentityUrl";
 const SERVER_ID_STORAGE_KEY = "operalibre.serverId";
 const SERVER_ALIASES_STORAGE_KEY = "operalibre.serverAliases";
 const STARTUP_TIMEOUT_MS = 8_000;
-
-export type ProgressWrite = Pick<Progress, "trackId" | "positionSeconds" | "bookPositionSeconds" | "durationSeconds">
-  & Partial<Pick<Progress, "updatedAt" | "baseUpdatedAt" | "recording">>;
-export type ProgressWriteOptions = {
-  intentionalRegression?: boolean;
-  intentionalSeek?: boolean;
-  signal?: AbortSignal;
-  /**
-   * Let the save outlive a closing page. Browsers cap all outstanding
-   * keepalive bodies together at 64 KB and keep a timed-out one open, so only
-   * the save queued when the page hides or closes asks for it.
-   */
-  keepalive?: boolean;
-};
 
 /**
  * The docs-site page (built from docs/getting-started.md in the repo) that
@@ -217,7 +222,7 @@ export async function pinActiveServerId(replace = false): Promise<string | null>
     return pinned;
   }
   const url = getServerUrl();
-  const reported = await pingServer(url);
+  const reported = await pingServer(getServerType(), url);
   // The active address can change while the check is in flight.
   if (getServerUrl() !== url) {
     return pinned;
@@ -237,7 +242,7 @@ export async function activateServerAlias(alias: ServerAlias) {
   if (!hasSignInAt(alias.url)) {
     throw new Error("Sign in at that address before using it.");
   }
-  refuseDifferentServer(getPinnedServerId(), await pingServer(alias.url));
+  refuseDifferentServer(getPinnedServerId(), await pingServer(getServerType(), alias.url));
   setServerUrl(alias.url);
 }
 
@@ -247,12 +252,16 @@ export async function activateServerAlias(alias: ServerAlias) {
  * address alone; the active address and its sign-in are untouched.
  */
 export async function signInAtAddress(rawUrl: string, username: string, password: string) {
-  refuseDifferentServer(getPinnedServerId(), await pingServer(rawUrl));
-  const response = await requestAt<LoginResponse>(serverRequestBase(rawUrl), null, "/api/auth/login", {
-    method: "POST",
-    body: JSON.stringify({ username, password }),
-    ignoreUnauthorized: true
-  });
+  const serverType = getServerType();
+  refuseDifferentServer(getPinnedServerId(), await pingServer(serverType, rawUrl));
+  const base = serverRequestBase(serverType, rawUrl);
+  const response = serverType === "jellyfin"
+    ? await loginToJellyfin(base, username, password)
+    : await requestAt<LoginResponse>(base, null, "/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+      ignoreUnauthorized: true
+    });
   credentialVault().update(rawUrl, {
     token: response.token,
     // Servers released before the narrower media credential return no
@@ -306,7 +315,7 @@ function readStoredServerUrl(): string | null {
     SERVER_IDENTITY_URL_STORAGE_KEY,
     SERVER_ID_STORAGE_KEY,
     SERVER_ALIASES_STORAGE_KEY
-  ]);
+  ], supportsJellyfin());
   const stored = window.localStorage.getItem(SERVER_URL_STORAGE_KEY) ?? "";
   storedServerUrl = usesNativeCredentialStorage()
     ? upgradeStoredNativeServerAddress(stored)
@@ -344,9 +353,23 @@ export function getServerUrl(): string {
   return configuredServerUrl();
 }
 
+export function supportsJellyfin(): boolean {
+  return Capacitor.getPlatform() === "ios";
+}
+
+export function getServerType(): ServerType {
+  if (!supportsJellyfin() || isDemoMode() || isLocalMode()) return "operalibre";
+  if (typeof window === "undefined") {
+    return "operalibre";
+  }
+  return window.localStorage.getItem(SERVER_TYPE_STORAGE_KEY) === "jellyfin"
+    ? "jellyfin"
+    : "operalibre";
+}
+
 export function getServerStorageKey(): string {
   if (isLocalMode()) return "device-local";
-  return serverStorageKey(getServerIdentityUrl());
+  return serverStorageKey(getServerType(), getServerIdentityUrl());
 }
 
 export function isLocalMode(): boolean {
@@ -370,6 +393,12 @@ export function getServerIdentityUrl(): string {
     window.localStorage.setItem(SERVER_IDENTITY_URL_STORAGE_KEY, secured);
   }
   return secured;
+}
+
+function setServerType(serverType: ServerType) {
+  if (typeof window !== "undefined") {
+    window.localStorage.setItem(SERVER_TYPE_STORAGE_KEY, serverType);
+  }
 }
 
 export function hasUserConfiguredServer(): boolean {
@@ -396,11 +425,13 @@ function setServerUrl(rawValue: string) {
  * address that now reports a different server is a new connection: its
  * sign-ins and aliases belonged to the server that used to be there.
  */
-export function setServerConnection(rawValue: string, serverId: string | null) {
+export function setServerConnection(serverType: ServerType, rawValue: string, serverId: string | null) {
   const pinned = getPinnedServerId();
-  const changed = getServerUrl() !== normalizeServerAddress(rawValue)
+  const changed = getServerType() !== serverType
+    || getServerUrl() !== normalizeServerAddress(rawValue)
     || (pinned !== null && serverId !== null && pinned !== serverId);
   setServerUrl(rawValue);
+  setServerType(serverType);
   if (typeof window !== "undefined") {
     window.localStorage.setItem(SERVER_IDENTITY_URL_STORAGE_KEY, normalizeServerAddress(rawValue));
     if (changed) storeServerAliases([]);
@@ -419,7 +450,11 @@ export function clearServerUrl() {
 
 function currentApiBase(): string {
   const serverUrl = getServerUrl();
-  if (typeof window !== "undefined" && !Capacitor.isNativePlatform()) {
+  if (
+    typeof window !== "undefined"
+    && !Capacitor.isNativePlatform()
+    && getServerType() === "operalibre"
+  ) {
     return browserApiBase(serverUrl, window.location.origin);
   }
   return serverUrl;
@@ -427,7 +462,7 @@ function currentApiBase(): string {
 
 // Where unauthenticated requests to a candidate address are sent, after the
 // same checks a saved address must pass.
-function serverRequestBase(rawValue: string): string {
+function serverRequestBase(serverType: ServerType, rawValue: string): string {
   const base = usesNativeCredentialStorage()
     ? requireSecurePublicServerAddress(rawValue)
     : normalizeServerAddress(rawValue);
@@ -435,11 +470,12 @@ function serverRequestBase(rawValue: string): string {
     throw new Error("Server URL is required.");
   }
   if (Capacitor.isNativePlatform() && isLoopbackServerUrl(base)) {
+    const port = serverType === "jellyfin" ? 8096 : 4920;
     throw new Error(
-      "localhost points to this iPhone. Use the server computer's LAN address, for example http://My-Mac.local:4920."
+      `localhost points to this iPhone. Use the server computer's LAN address, for example http://My-Mac.local:${port}.`
     );
   }
-  return typeof window !== "undefined"
+  return serverType === "operalibre" && typeof window !== "undefined"
     ? browserApiBase(base, window.location.origin)
     : base;
 }
@@ -448,8 +484,11 @@ function serverRequestBase(rawValue: string): string {
  * Check that a server answers at an address. Resolves to the identity it
  * reports, or null from a server too old to report one.
  */
-export async function pingServer(rawValue: string): Promise<string | null> {
-  const requestBase = serverRequestBase(rawValue);
+export async function pingServer(serverType: ServerType, rawValue: string): Promise<string | null> {
+  const requestBase = serverRequestBase(serverType, rawValue);
+  if (serverType === "jellyfin") {
+    return pingJellyfin(requestBase);
+  }
   return fetchWithTimeout(`${requestBase}/api/health`, {
     method: "GET",
     // Cookies go along only to an address the user has signed in at, or to
@@ -492,8 +531,6 @@ function credentialVault(): CredentialVault {
   if (vault) return vault;
   vault = new CredentialVault(
     typeof window === "undefined" ? null : window.localStorage,
-    // Native shells have no cookie session, so the token must be kept; a
-    // browser tab relies on the server's session cookie.
     usesNativeCredentialStorage,
     originalServerUrl
   );
@@ -542,7 +579,8 @@ export function forgetAllSignIns() {
 export { ApiError };
 
 // fetch rejects with a TypeError when the server is unreachable; anything the
-// server actually answered comes back as ApiError. Callers use this to tell "offline" apart from "rejected".
+// server actually answered comes back as ApiError (from this module or the
+// Jellyfin client). Callers use this to tell "offline" apart from "rejected".
 //
 // Only the TypeErrors fetch itself raises count — every browser words them
 // with one of these ("Failed to fetch", "NetworkError when attempting to
@@ -584,7 +622,14 @@ type RequestOptions = RequestInit & {
   ignoreUnauthorized?: boolean;
 };
 
+function requireOperaLibreServer() {
+  if (getServerType() !== "operalibre") {
+    throw new ApiError("This feature requires an OperaLibre server.", 400);
+  }
+}
+
 async function request<T>(path: string, options?: RequestOptions, timeoutMs = 30_000): Promise<T> {
+  requireOperaLibreServer();
   // Read together: the token is the one issued by the address it is sent to.
   return requestAt<T>(currentApiBase(), getStoredToken(), path, options, timeoutMs);
 }
@@ -600,6 +645,7 @@ export async function getBookGiftInventory(bookId: string, signal?: AbortSignal)
 }
 
 export async function createSelectedBookGift(input: SelectedGiftRequest, signal?: AbortSignal) {
+  requireOperaLibreServer();
   // Bind both values before the POST. A later server switch must never send
   // this private management token or old authentication to the new server.
   const originalBase = currentApiBase(), originalToken = getStoredToken();
@@ -619,7 +665,7 @@ function requireGiftSetupTransport() {
 
 export function captureGiftOwnerSetupGuard(): () => boolean {
   const base = currentApiBase(), token = getStoredToken();
-  return () => currentApiBase() === base && getStoredToken() === token;
+  return () => getServerType() === "operalibre" && currentApiBase() === base && getStoredToken() === token;
 }
 
 export async function getGiftOwnerConfiguration(signal?: AbortSignal) {
@@ -692,6 +738,7 @@ function parseBookGiftsStatus(value: unknown): BookGiftsStatus {
 
 /** Asked once per server and sign-in; saving gift settings asks again. */
 export function getBookGiftsStatus(): Promise<BookGiftsStatus> {
+  if (getServerType() !== "operalibre") return Promise.resolve(BOOK_GIFTS_OFF);
   const key = `${currentApiBase()}\n${getStoredToken() ?? ""}`;
   if (bookGiftsStatus?.key === key) return bookGiftsStatus.value;
   const value = request<unknown>("/api/experimental-features/book-gifts", { redirect: "error", ignoreUnauthorized: true })
@@ -711,6 +758,7 @@ function forgetBookGiftsStatus() {
 }
 
 export async function setBookGiftsEnabled(enabled: boolean) {
+  requireOperaLibreServer();
   try {
     return parseBookGiftsStatus(await request<unknown>("/api/experimental-features/book-gifts/enabled", { method: "PUT", redirect: "error", body: JSON.stringify({ enabled }) }));
   } finally { forgetBookGiftsStatus(); }
@@ -729,6 +777,7 @@ const CHAPTER_NOTES_OFF: ChapterNotesStatus = { enabled: false, provider: null, 
 let chapterNotesStatus: { key: string; value: Promise<ChapterNotesStatus> } | null = null;
 
 export function getChapterNotesStatus(): Promise<ChapterNotesStatus> {
+  if (getServerType() !== "operalibre") return Promise.resolve(CHAPTER_NOTES_OFF);
   const key = `${currentApiBase()}\n${getStoredToken() ?? ""}`;
   if (chapterNotesStatus?.key === key) return chapterNotesStatus.value;
   const value = request<ChapterNotesStatus>("/api/experimental-features/chapter-notes", { ignoreUnauthorized: true })
@@ -740,18 +789,48 @@ export function getChapterNotesStatus(): Promise<ChapterNotesStatus> {
   return value;
 }
 
+export type ChapterNotesScheduleRule = {
+  enabled: boolean;
+  localTime: string;
+  timeZone: string;
+  booksPerRun: number;
+};
+
+export type ChapterNotesSchedule = ChapterNotesScheduleRule & {
+  nextRunAt: number | null;
+  lastQueued: number | null;
+  lastError: string | null;
+};
+
+const CHAPTER_NOTES_SCHEDULE = "/api/experimental-features/chapter-notes/schedule";
+
+export function getChapterNotesSchedule() {
+  return request<ChapterNotesSchedule>(CHAPTER_NOTES_SCHEDULE);
+}
+
+export function setChapterNotesSchedule(rule: ChapterNotesScheduleRule) {
+  const { enabled, localTime, timeZone, booksPerRun } = rule;
+  return request<ChapterNotesSchedule>(CHAPTER_NOTES_SCHEDULE, {
+    method: "PUT",
+    body: JSON.stringify({ enabled, localTime, timeZone, booksPerRun })
+  });
+}
+
 export async function setChapterNotesEnabled(enabled: boolean) {
+  requireOperaLibreServer();
   chapterNotesStatus = null;
   return request<ChapterNotesStatus>("/api/experimental-features/chapter-notes/enabled", { method: "PUT", body: JSON.stringify({ enabled }) });
 }
 
 /** Leave `apiKey` out to keep the saved key; an empty string removes it. */
 export async function setChapterNotesProvider(provider: { kind: ChapterNotesProviderKind; model?: string; baseUrl?: string; apiKey?: string }) {
+  requireOperaLibreServer();
   chapterNotesStatus = null;
   return request<ChapterNotesStatus>("/api/experimental-features/chapter-notes/provider", { method: "PUT", body: JSON.stringify(provider) });
 }
 
 export async function removeChapterNotesProvider() {
+  requireOperaLibreServer();
   chapterNotesStatus = null;
   return request<ChapterNotesStatus>("/api/experimental-features/chapter-notes/provider", { method: "DELETE" });
 }
@@ -845,6 +924,27 @@ async function requestAt<T>(
 
 export async function getAuthStatus() {
   if (isDemoMode()) return { setupRequired: false, user: DEMO_USER, mediaToken: null };
+  if (getServerType() === "jellyfin") {
+    const token = getStoredToken();
+    if (!token) {
+      return { setupRequired: false, user: null, mediaToken: null };
+    }
+    try {
+      return {
+        setupRequired: false,
+        user: await getJellyfinUser(currentApiBase(), token),
+        mediaToken: token
+      };
+    } catch (error) {
+      // Only a rejected credential means "not signed in". Anything else — the
+      // server unreachable, or answering with a 5xx — is rethrown so the caller
+      // keeps the token and falls back to the cached offline session.
+      if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+        return { setupRequired: false, user: null, mediaToken: null };
+      }
+      throw error;
+    }
+  }
   return request<AuthStatus>("/api/auth/status", undefined, STARTUP_TIMEOUT_MS);
 }
 
@@ -856,19 +956,17 @@ export async function setupAdmin(username: string, password: string, setupToken?
 }
 
 export async function login(username: string, password: string) {
-  return request<LoginResponse>("/api/auth/login", {
-    method: "POST", body: JSON.stringify({ username, password })
-  });
+  return currentBackend().login(username, password);
 }
 
 export async function logout() {
   if (isDemoMode()) return { ok: true };
-  return request("/api/auth/logout", { method: "POST" });
+  return currentBackend().logout();
 }
 
 export async function getMe() {
   if (isDemoMode()) return DEMO_USER;
-  return request<AuthUser>("/api/auth/me");
+  return currentBackend().user();
 }
 
 export async function getProfileStats() {
@@ -876,6 +974,13 @@ export async function getProfileStats() {
   // Streaks and the calendar are drawn against the reader's own days, so the
   // server needs to know which day "today" is here rather than in UTC.
   return request<ProfileStats>(`/api/profile/stats?tzOffsetMinutes=${tzOffsetMinutes()}`);
+}
+
+/** This reader's year in review. Older servers answer 404. */
+export async function getWrapped(year?: number) {
+  const query = new URLSearchParams({ tzOffsetMinutes: String(tzOffsetMinutes()) });
+  if (year) query.set("year", String(year));
+  return request<WrappedSummary>(`/api/profile/wrapped?${query}`);
 }
 
 export async function getUpdateStatus(timeoutMs = 30_000, refresh = false) {
@@ -1006,6 +1111,7 @@ function authenticatedHeaders(headers?: HeadersInit) {
 }
 
 export async function downloadServerBackup(): Promise<{ blob: Blob; filename: string }> {
+  requireOperaLibreServer();
   return fetchWithTimeout(`${currentApiBase()}/api/admin/backup`, {
     headers: authenticatedHeaders(),
     cache: "no-store",
@@ -1029,6 +1135,7 @@ export async function downloadServerBackup(): Promise<{ blob: Blob; filename: st
 }
 
 export async function restoreServerBackup(file: File): Promise<ServerRestoreResult> {
+  requireOperaLibreServer();
   return fetchWithTimeout(`${currentApiBase()}/api/admin/backup`, {
     method: "POST",
     headers: authenticatedHeaders({ "Content-Type": "application/json" }),
@@ -1175,12 +1282,12 @@ export async function updateAvatar(avatar: string | null) {
 /**
  * The shared "who finished what" feed.
  *
- * Libraries with no such notion — demo mode, a device-only library, a server
- * released before the feed — answer with an empty one rather than an error,
- * so the bell simply never appears.
+ * Backends with no such notion — Jellyfin, demo mode, a device-only library,
+ * an OperaLibre server released before the feed — answer with an empty one
+ * rather than an error, so the bell simply never appears.
  */
 export async function getFinishFeed(): Promise<FinishFeed> {
-  if (isDemoMode() || isLocalMode()) {
+  if (isDemoMode() || isLocalMode() || getServerType() === "jellyfin") {
     return EMPTY_FINISH_FEED;
   }
   try {
@@ -1192,7 +1299,7 @@ export async function getFinishFeed(): Promise<FinishFeed> {
 }
 
 export async function markFinishFeedSeen(eventId: string): Promise<FinishFeed> {
-  if (isDemoMode() || isLocalMode()) {
+  if (isDemoMode() || isLocalMode() || getServerType() === "jellyfin") {
     return EMPTY_FINISH_FEED;
   }
   try {
@@ -1237,8 +1344,7 @@ export async function changePassword(
 
 export async function getBooks() {
   if (isDemoMode()) return getDemoBooks();
-  // Startup falls back to cached books promptly when a server is unreachable.
-  return request<Book[]>("/api/books", undefined, STARTUP_TIMEOUT_MS);
+  return currentBackend().books();
 }
 
 export async function updateBookMetadata(bookId: string, metadata: BookMetadataUpdate) {
@@ -1256,25 +1362,17 @@ export async function setBookCompletion(
   if (isDemoMode()) {
     return setDemoBookCompletion(book, finished, finalProgress);
   }
-  return request<BookProgress>(`/api/books/${encodeURIComponent(book.id)}/completion`, {
-    method: "PUT",
-    // Only natural completion supplies progress and creates a dated reading event.
-    body: JSON.stringify({
-      finished,
-      ...finalProgress,
-      ...(finalProgress ? { tzOffsetMinutes: tzOffsetMinutes() } : {})
-    })
-  });
+  return currentBackend().completion(book, finished, finalProgress);
 }
 
 /**
  * Persist the listener's gain for one book so every device they sign in from
- * plays it at the corrected level. Libraries without the endpoint — demo mode,
- * device-only books, older servers — keep the setting in the caller's local
- * mirror instead of failing the adjustment.
+ * plays it at the corrected level. Backends without the endpoint — Jellyfin,
+ * demo mode, device-only books, older OperaLibre servers — keep the setting in
+ * the caller's local mirror instead of failing the adjustment.
  */
 export async function setBookVolume(bookId: string, volumeGain: number): Promise<boolean> {
-  if (isDemoMode() || isLocalMode()) {
+  if (isDemoMode() || isLocalMode() || getServerType() === "jellyfin") {
     return false;
   }
   try {
@@ -1364,7 +1462,7 @@ export async function downloadClipAudio(clip: Pick<Clip, "id" | "bookId">): Prom
  * or null on backends with no loudness analysis.
  */
 export async function setBookAutoVolume(bookId: string, enabled: boolean): Promise<Book | null> {
-  if (isDemoMode() || isLocalMode()) {
+  if (isDemoMode() || isLocalMode() || getServerType() === "jellyfin") {
     return null;
   }
   return request<Book>(`/api/books/${encodeURIComponent(bookId)}/auto-volume`, {
@@ -1374,6 +1472,9 @@ export async function setBookAutoVolume(bookId: string, enabled: boolean): Promi
 }
 
 export async function rescanLibrary() {
+  if (getServerType() === "jellyfin") {
+    return getBooks();
+  }
   return request<Book[]>("/api/library/rescan", { method: "POST" });
 }
 
@@ -1415,7 +1516,18 @@ export async function uploadEbook(bookId: string, file: File) {
  */
 export async function getProgress(bookId: string, timeoutMs?: number) {
   if (isDemoMode()) return getDemoProgress(bookId);
-  return request<Progress | null>(`/api/books/${encodeURIComponent(bookId)}/progress`, undefined, timeoutMs);
+  return currentBackend().progress(bookId, timeoutMs);
+}
+
+/** Foreground adoption must read the backend now, not its library cache. */
+export async function getFreshProgress(book: Book, timeoutMs?: number) {
+  if (isDemoMode()) return getDemoProgress(book.id);
+  return currentBackend().freshProgress(book, timeoutMs);
+}
+
+export async function saveProgress(bookId: string, progress: ProgressWrite, options?: ProgressWriteOptions) {
+  if (isDemoMode()) return saveDemoProgress(bookId, progress);
+  return currentBackend().saveProgress(bookId, progress, options);
 }
 
 // The native shells reach the server cross-origin, behind a CORS preflight,
@@ -1431,8 +1543,7 @@ function apiIsSameOrigin(): boolean {
   }
 }
 
-export async function saveProgress(bookId: string, progress: ProgressWrite, options?: ProgressWriteOptions) {
-  if (isDemoMode()) return saveDemoProgress(bookId, progress);
+async function saveOperaLibreProgress(bookId: string, progress: ProgressWrite, options?: ProgressWriteOptions) {
   // The server uses the observed revision to reject obsolete checkpoints;
   // legacy writes without a revision retain timestamp ordering.
   // intentionalRegression marks a deliberate restart or rewind, allowing
@@ -1462,6 +1573,19 @@ export async function saveProgress(bookId: string, progress: ProgressWrite, opti
 }
 
 export async function getLibationStatus() {
+  if (getServerType() === "jellyfin") {
+    return {
+      enabled: false,
+      cliPath: null,
+      libationFilesDir: null,
+      libraryRoot: "",
+      accounts: [],
+      authenticated: false,
+      message: "Libation is available only with an OperaLibre server.",
+      autoRefreshHours: null,
+      manualRefreshesPerHour: 0
+    } satisfies LibationStatus;
+  }
   return request<LibationStatus>("/api/libation/status");
 }
 
@@ -1672,11 +1796,14 @@ function appendMediaToken(path: string) {
 
 export function mediaUrl(path: string) {
   if (isDemoMode() && isDemoMediaPath(path)) return demoMediaUrl(path);
-  return `${currentApiBase()}${appendMediaToken(path)}`;
+  return `${currentApiBase()}${currentBackend().mediaPath(path)}`;
 }
 
 export function bookDownloadUrl(bookId: string) {
   if (isDemoMode()) return "#";
+  if (getServerType() !== "operalibre") {
+    throw new ApiError("This server supports individual track downloads, not book archives.", 400);
+  }
   return `${currentApiBase()}${appendMediaToken(`/api/books/${encodeURIComponent(bookId)}/download`)}`;
 }
 
@@ -1688,6 +1815,96 @@ export async function deleteDownloadedBook(bookId: string) {
 
 export function readalongUrl(path: string) {
   return mediaUrl(path);
+}
+
+let playbackReporterContext: {
+  base: string;
+  token: string;
+  reporter: ReturnType<typeof createPlaybackReporter>;
+} | null = null;
+
+/** Capture credentials now: cleanup must never report an old track to a new server. */
+export function playbackReportingSession(itemId: string) {
+  if (isDemoMode() || isLocalMode() || getServerType() !== "jellyfin") return null;
+  const base = currentApiBase();
+  const token = getStoredToken();
+  if (!token) return null;
+  const reporter = jellyfinPlaybackReporter(base, token);
+  return {
+    start: (position: number) => reporter.start(itemId, position).catch(() => undefined),
+    stop: (position: number) => reporter.stop(itemId, position).catch(() => undefined)
+  };
+}
+
+function jellyfinPlaybackReporter(base: string, token: string) {
+  if (playbackReporterContext?.base !== base || playbackReporterContext?.token !== token) {
+    playbackReporterContext = {
+      base, token,
+      reporter: createPlaybackReporter((event, id, position) => event === "start"
+        ? reportJellyfinPlaybackStart(base, token, id, position)
+        : reportJellyfinPlaybackStop(base, token, id, position))
+    };
+  }
+  return playbackReporterContext.reporter;
+}
+
+function jellyfinToken() {
+  const token = getStoredToken();
+  if (!token) throw new ApiError("Not signed in.", 401);
+  return token;
+}
+
+const serverBackends: Record<ServerType, ServerBackend> = {
+  operalibre: {
+    login: (username, password) => request<LoginResponse>("/api/auth/login", {
+      method: "POST", body: JSON.stringify({ username, password })
+    }),
+    logout: () => request("/api/auth/logout", { method: "POST" }),
+    user: () => request<AuthUser>("/api/auth/me"),
+    // Startup falls back to cached books promptly when a server is unreachable.
+    books: () => request<Book[]>("/api/books", undefined, STARTUP_TIMEOUT_MS),
+    progress: (id, timeout) => request<Progress | null>(`/api/books/${encodeURIComponent(id)}/progress`, undefined, timeout),
+    freshProgress: (book, timeout) => serverBackends.operalibre.progress(book.id, timeout),
+    saveProgress: saveOperaLibreProgress,
+    completion: (book, finished, progress) => request<BookProgress>(`/api/books/${encodeURIComponent(book.id)}/completion`, {
+      method: "PUT",
+      // Only natural completion supplies progress and creates a dated reading event.
+      body: JSON.stringify({ finished, ...progress, ...(progress ? { tzOffsetMinutes: tzOffsetMinutes() } : {}) })
+    }),
+    mediaPath: appendMediaToken
+  },
+  jellyfin: {
+    login: (username, password) => loginToJellyfin(currentApiBase(), username, password),
+    logout: async () => {
+      const token = getStoredToken();
+      if (token) await logoutFromJellyfin(currentApiBase(), token);
+      return { ok: true };
+    },
+    user: () => getJellyfinUser(currentApiBase(), jellyfinToken()),
+    books: () => getJellyfinBooks(currentApiBase(), jellyfinToken()),
+    progress: async (id) => getCachedJellyfinProgress(currentApiBase(), jellyfinToken(), id),
+    freshProgress: (book, timeout) => refreshJellyfinProgress(currentApiBase(), jellyfinToken(), book, timeout),
+    saveProgress: (id, progress, options) => {
+      const base = currentApiBase();
+      const token = jellyfinToken();
+      return jellyfinPlaybackReporter(base, token).write(() =>
+        saveJellyfinProgress(
+          base, token, id, progress, options?.isPaused, options?.signal,
+          !!(options?.intentionalSeek || options?.intentionalRegression)
+        ));
+    },
+    completion: (book, finished, progress) => {
+      const base = currentApiBase();
+      const token = jellyfinToken();
+      return jellyfinPlaybackReporter(base, token).write(() =>
+        setJellyfinBookCompletion(base, token, book, finished, progress));
+    },
+    mediaPath: (path) => jellyfinMediaPath(path, getStoredMediaToken())
+  }
+};
+
+function currentBackend(): ServerBackend {
+  return serverBackends[getServerType()];
 }
 
 export type SyncSchedule = {

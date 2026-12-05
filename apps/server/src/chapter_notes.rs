@@ -11,10 +11,12 @@
 //! up to the listener's position and write its own recap.
 //!
 //! The text leaves the server only for the model the owner chose, and only
-//! when an administrator generates notes for that book.
+//! when an administrator starts a run or the owner schedules one.
 
 use crate::*;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+pub(crate) mod schedule;
 
 const SETTINGS_DOCUMENT: &str = "chapter-notes-settings";
 const NOTES_DOCUMENT_PREFIX: &str = "chapter-notes:";
@@ -748,13 +750,11 @@ async fn run_generation(
     cancel: Arc<AtomicBool>,
     started: Arc<AtomicBool>,
     _running: tokio::sync::OwnedMutexGuard<()>,
+    scheduled: bool,
 ) {
     let _permit = RUN_PERMIT.acquire().await;
     started.store(true, Ordering::SeqCst);
-    if cancel.load(Ordering::SeqCst) {
-        return;
-    }
-    let outcome = generate(&state, &book_id, &cancel).await;
+    let outcome = generate(&state, &book_id, &cancel, scheduled).await;
     let mut generations = GENERATIONS.lock().await;
     // The entry may since belong to a newer run, after a removal.
     let Some(generation) = generations
@@ -789,6 +789,7 @@ async fn generate(
     state: &AppState,
     book_id: &str,
     cancel: &AtomicBool,
+    scheduled: bool,
 ) -> Result<(), GenerateError> {
     let stop_check = || {
         if cancel.load(Ordering::Relaxed) {
@@ -797,6 +798,12 @@ async fn generate(
             Ok(())
         }
     };
+    stop_check()?;
+    let settings = load_settings(state).await;
+    if !settings.enabled || (scheduled && settings.provider.is_none()) {
+        return Err(GenerateError::Stopped);
+    }
+    let provider = settings.provider;
     let (book, sync_path, tracks) = {
         let library = state.library.read().await;
         let book = library.book(book_id)?.clone();
@@ -819,8 +826,6 @@ async fn generate(
         None => None,
     };
     let plans = chapter_plans(&book, map.as_ref());
-    let settings = load_settings(state).await;
-    let provider = settings.provider;
     // One client for the whole run, so chapters reuse the connection.
     let client = http_client_builder()
         .timeout(Duration::from_secs(10 * 60))
@@ -1353,54 +1358,69 @@ pub(crate) async fn generate_book_chapter_notes(
 ) -> Result<Json<BookChapterNotes>, ApiError> {
     require_admin(&auth)?;
     ensure_book(&state, &auth, &book_id).await?;
+    let total = state
+        .library
+        .read()
+        .await
+        .book(&book_id)?
+        .chapters
+        .len()
+        .max(1);
     {
         let mut generations = GENERATIONS.lock().await;
-        if generations
-            .get(&book_id)
-            .is_some_and(|generation| generation.status.state != "failed")
-        {
+        if generation_active(&generations, &book_id) {
             return Err(ApiError::conflict(
                 "Notes for this book are already being made.",
             ));
         }
-        let total = state
-            .library
-            .read()
-            .await
-            .book(&book_id)
-            .map(|book| book.chapters.len().max(1))
-            .unwrap_or(1);
-        let cancel = Arc::new(AtomicBool::new(false));
-        let started = Arc::new(AtomicBool::new(false));
-        let running = Arc::new(tokio::sync::Mutex::new(()));
-        let guard = running
-            .clone()
-            .try_lock_owned()
-            .expect("a new lock is free");
-        generations.insert(
-            book_id.clone(),
-            Generation {
-                status: GenerationStatus {
-                    state: "running",
-                    step: "Waiting for other books to finish".into(),
-                    completed: 0,
-                    total,
-                    error: None,
-                },
-                cancel: cancel.clone(),
-                running,
-                started: started.clone(),
-            },
-        );
-        tokio::spawn(run_generation(
-            state.clone(),
-            book_id.clone(),
-            cancel,
-            started,
-            guard,
-        ));
+        queue_generation(&state, &mut generations, book_id.clone(), total, false);
     }
     Ok(Json(book_notes_response(&state.database, &book_id).await))
+}
+
+fn generation_active(generations: &HashMap<String, Generation>, book_id: &str) -> bool {
+    generations
+        .get(book_id)
+        .is_some_and(|generation| generation.status.state != "failed")
+}
+
+fn queue_generation(
+    state: &AppState,
+    generations: &mut HashMap<String, Generation>,
+    book_id: String,
+    total: usize,
+    scheduled: bool,
+) {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let started = Arc::new(AtomicBool::new(false));
+    let running = Arc::new(tokio::sync::Mutex::new(()));
+    let guard = running
+        .clone()
+        .try_lock_owned()
+        .expect("a new lock is free");
+    generations.insert(
+        book_id.clone(),
+        Generation {
+            status: GenerationStatus {
+                state: "running",
+                step: "Waiting for other books to finish".into(),
+                completed: 0,
+                total,
+                error: None,
+            },
+            cancel: cancel.clone(),
+            running,
+            started: started.clone(),
+        },
+    );
+    tokio::spawn(run_generation(
+        state.clone(),
+        book_id,
+        cancel,
+        started,
+        guard,
+        scheduled,
+    ));
 }
 
 /// Stops generation and forgets the book's notes and transcripts.

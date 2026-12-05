@@ -37,6 +37,7 @@ function fixture(saved: string | null = "playing", selected = "browsed") {
   } })({});
   const chrome = loadHook("useNativeChrome", {
     react, "./nativeTabs": nativeTabs, "./appearance": { currentThemeTurnMidpoint: () => null },
+    "./immersiveOverlay": { useImmersiveOverlayOpen: () => false },
     "./readerHandoff": { readerHandoff, useReaderPageShown: () => false },
     "./useNativeTabs": { useNativeTabs: (state: any) => {
       if (bridgeReady && state.visible) visible.push(state.selected);
@@ -44,11 +45,11 @@ function fixture(saved: string | null = "playing", selected = "browsed") {
     } }
   });
   const paint = () => chrome({ startupViewReady: ready, native: true, nativeTab: tab,
-    currentUser: {}, brokenLibationAccounts: [], shellRef: ref(null),
+    capabilities: {}, currentUser: {}, brokenLibationAccounts: [], shellRef: ref(null),
     miniPlayerRef: ref(null), readalongOpen: false, readerClosing: false });
   const options = {
     audioRef: ref(null), currentUser: { id: "fixture" }, initialLibraryHydrated: ref(false),
-    libraryRequestGenerationRef: ref(0), libraryRetryTimerRef: ref(null),
+    isOperaLibre: false, libraryRequestGenerationRef: ref(0), libraryRetryTimerRef: ref(null),
     loadBooksRef: ref(noop), localMode: false, native: true, nativeAudioRef: ref(true),
     nativePlaybackPlayingRef: ref(false), onServerReachable: noop, reconcileServerBookGains: noop,
     setBooks: noop, setError: noop, setIsLoading: (loading: boolean) => { if (!loading) cachedApplied.resolve(); },

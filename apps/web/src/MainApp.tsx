@@ -1,6 +1,7 @@
 import { readBookPreviewsEnabled, readContinueReadingAutoplay, readRemoveFinishedDownloads, writeBookPreviewsEnabled, writeContinueReadingAutoplay, writeRemoveFinishedDownloads } from "./playbackPreferences";
 import { useDeviceFold } from "./deviceFold";
 import { progressSeekOptions, progressSeekStorage, readProgressSeekIntent } from "./progressSeekIntent";
+import { createPlaybackTransitions, playbackReportPosition } from "./playbackReporting";
 import { serverCapabilities } from "./serverCapabilities";
 import { Capacitor } from "@capacitor/core";
 import { fullShelfMustYield, spreadTab, type StoreSettingsTarget } from "./nativeTabs";
@@ -36,6 +37,8 @@ import { buildChapterSegments, chapterAtBookPosition } from "./chapters";
 import {
   getMe,
   getServerStorageKey,
+  getServerType,
+  playbackReportingSession,
   getStoredMediaToken,
   isLocalMode,
   mediaUrl,
@@ -73,6 +76,8 @@ import {
 } from "./offlinePlayback";
 import { AdminPanel } from "./Admin";
 import { ProfilePage } from "./Profile";
+import { WrappedLaunchGate } from "./WrappedLaunchGate";
+import { useBookPauseHandler } from "./immersiveOverlay";
 import { GamesPage, type GameName } from "./GameRoom";
 import { readGamesEnabled } from "./gamePreferences";
 import type {
@@ -178,13 +183,15 @@ export function MainApp({
   onLogout: () => void | Promise<void>;
   onConnectServer: () => void;
 }) {
+  const isOperaLibre = getServerType() === "operalibre";
   const demoMode = isDemoMode();
   const localMode = isLocalMode();
-  const capabilities = serverCapabilities(currentUser, { local: localMode, demo: demoMode });
+  const capabilities = serverCapabilities(getServerType(), currentUser, { local: localMode, demo: demoMode });
   const native = Capacitor.isNativePlatform();
   const ios = native && document.documentElement.classList.contains("platform-ios");
   const ipad = ios && isIPadNavigator(window.navigator);
-  // Demo and device-only libraries have no other listeners to compare against.
+  // Shared reading is an OperaLibre-server feature: Jellyfin keeps its own user
+  // data, and demo/local libraries have no other listeners to compare against.
   const sharedProgressAvailable = capabilities.sharedActivity;
   const rotationLockAvailable = isRotationLockAvailable();
   const { nativeTab, setNativeTab, setStartupTab, startupNavigationOverridden } = useStartupNavigation();
@@ -731,6 +738,62 @@ export function MainApp({
   // identity would tear down the <audio> src mid-playback every few seconds.
   const playbackBookKey = playbackBook?.id ?? null;
   const currentTrackKey = currentTrack?.id ?? null;
+  const playbackReportRef = useRef<{ stop: () => Promise<unknown> } | null>(null);
+  const playbackTransitions = useMemo(createPlaybackTransitions, []);
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !currentTrackKey || playbackBook?.source === "device") return;
+    const session = playbackReportingSession(currentTrackKey);
+    if (!session) return;
+    let lastPosition = audio.currentTime;
+    let disposed = false;
+    let startScheduled = false;
+    const positionForReport = () => playbackReportPosition(currentTrackKey, pendingSeekRef.current, lastPosition);
+    const rememberPosition = () => {
+      if (Number.isFinite(audio.currentTime)) lastPosition = Math.max(0, audio.currentTime);
+    };
+    const startIfReady = () => {
+      rememberPosition();
+      if (startScheduled) return;
+      startScheduled = true;
+      void playbackTransitions.ready().then(async () => {
+        // Recheck after the old track drains: this element may have been
+        // replaced again, or the listener may have paused while waiting.
+        if (disposed || !playbackTouchedRef.current
+          || restoredProgressBookId.current !== playbackBookKey
+          || resumeReconciliationBookIdRef.current === playbackBookKey
+          || (pendingSeekRef.current && pendingSeekRef.current.trackId !== currentTrackKey)
+          || (nativeAudio ? !nativePlaybackPlayingRef.current : audio.paused)) return;
+        const reportPosition = positionForReport();
+        if (reportPosition !== null) await session.start(reportPosition);
+      }).finally(() => { startScheduled = false; });
+    };
+    const reporting = {
+      stop: () => {
+        const reportPosition = positionForReport();
+        return reportPosition === null ? Promise.resolve() : session.stop(reportPosition);
+      }
+    };
+    playbackReportRef.current = reporting;
+    audio.addEventListener("play", startIfReady);
+    audio.addEventListener("timeupdate", startIfReady);
+    audio.addEventListener("seeked", rememberPosition);
+    return () => {
+      disposed = true;
+      audio.removeEventListener("play", startIfReady);
+      audio.removeEventListener("timeupdate", startIfReady);
+      audio.removeEventListener("seeked", rememberPosition);
+      // The application queue can hold a newer checkpoint behind an in-flight
+      // request. Drain that queue before stop, and hold the next start behind it.
+      // The drain promise is read when the stop runs, deliberately the latest one.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      void playbackTransitions.stopAfterProgress(() => progressSaveDrainPromiseRef.current, reporting.stop);
+      if (playbackReportRef.current === reporting) playbackReportRef.current = null;
+    };
+    // Capture the element and credentials for this track. A timeupdate retries a
+    // start deferred by restore/reconciliation without reporting optimistic progress.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentTrackKey, playbackBookKey, currentUser.id, nativeAudio, playbackTransitions]);
   const bookIdsKey = useMemo(() => books.map((book) => book.id).join("|"), [books]);
   const booksRef = useRef<Book[]>(books);
   const carPlay = useCarPlay({
@@ -742,7 +805,7 @@ export function MainApp({
     booksRef,
     currentUser,
     downloadedBookIds,
-    syncLedger: !localMode && !demoMode,
+    syncLedger: capabilities.statistics && !localMode && !demoMode,
     flushProgressSaveQueue,
     progressMutationVersion,
     queuedProgressSaves,
@@ -952,6 +1015,7 @@ export function MainApp({
     pausePlayback: (audio) => later.pausePlayback(audio),
     playbackBookId,
     playbackBookIdRef,
+    playbackReportRef,
     playbackTouchedRef,
     progressMutationVersion,
     progressSaveAbortController,
@@ -1075,6 +1139,12 @@ export function MainApp({
     volume,
     wantsAutoplayRef
   });
+  // Wrapped's soundtrack pauses the audiobook rather than playing over it.
+  const pauseBookForOverlayRef = useRef(() => {});
+  pauseBookForOverlayRef.current = () => {
+    if (isPlaying) togglePlayback();
+  };
+  useBookPauseHandler(useCallback(() => pauseBookForOverlayRef.current(), []));
   const resumeWidgetBookRef = useRef(resumeSelectedBook);
   resumeWidgetBookRef.current = resumeSelectedBook;
   const widgetScope = `${getServerStorageKey()}:${currentUser.id}`;
@@ -1169,6 +1239,7 @@ export function MainApp({
     audioRef,
     currentUser,
     initialLibraryHydrated,
+    isOperaLibre,
     libraryRequestGenerationRef,
     onServerReachable,
     libraryProgressReplaysRef,
@@ -1201,6 +1272,7 @@ export function MainApp({
     currentUser,
     demoMode,
     followSyncEnabled,
+    isOperaLibre,
     isViewingPlayingBook,
     loadBooks,
     localMode,
@@ -1267,6 +1339,7 @@ export function MainApp({
     capabilities,
     currentUser,
     demoMode,
+    isOperaLibre,
     libationBooks,
     libationBooksLoaded,
     librarySource,
@@ -1834,6 +1907,7 @@ export function MainApp({
     canBrowseLibation,
     currentUser,
     flushProgressSaveQueue,
+    isOperaLibre,
     libationBooksLoaded,
     librarySource,
     libroAccounts,
@@ -1870,6 +1944,7 @@ export function MainApp({
     launchCoverLifted,
     appearanceMode,
     brokenLibationAccounts,
+    capabilities,
     currentTrack,
     currentUser,
     gamesEnabled,
@@ -1905,6 +1980,7 @@ export function MainApp({
     capabilities,
     currentUser,
     demoMode,
+    isOperaLibre,
     localMode,
     native,
     onCurrentUserChanged,
@@ -2030,7 +2106,7 @@ export function MainApp({
           const message = code === MediaError.MEDIA_ERR_DECODE
             ? "This audio file could not be decoded."
             : rejected
-              ? STREAM_LOAD_FAILED
+              ? isOperaLibre ? STREAM_LOAD_FAILED : "This device cannot play the original Jellyfin audio file. Try an MP3 or AAC version; automatic conversion is not available."
               : code === MediaError.MEDIA_ERR_NETWORK
                 ? "Playback lost its connection to the audiobook server."
                 : STREAM_LOAD_FAILED;
@@ -2041,7 +2117,7 @@ export function MainApp({
           // browser cannot play; ask the server which it was. The element is
           // keyed per track, so a reply for a track since left is dropped.
           const rejectedElement = audioRef.current;
-          if (rejected && !nativeAudio && streamUrl && rejectedElement) {
+          if (rejected && isOperaLibre && !nativeAudio && streamUrl && rejectedElement) {
             void streamFailureMessage(streamUrl).then((reason) => {
               if (audioRef.current === rejectedElement && rejectedElement.error) {
                 setPlaybackError(reason);
@@ -2144,6 +2220,7 @@ export function MainApp({
         playPending={playPending}
         togglePlayback={togglePlayback}
         isOffline={isOffline}
+        isOperaLibre={isOperaLibre}
         lastPurchaseSource={lastPurchaseSource}
         libraryOpen={libraryOpen}
         libraryBookOpen={nativePlayerView === "details"}
@@ -2216,6 +2293,7 @@ export function MainApp({
         handlePlayerPaneScroll={handlePlayerPaneScroll}
         hasNextChapter={hasNextChapter}
         hasPreviousChapter={hasPreviousChapter}
+        isOperaLibre={isOperaLibre}
         isPlaying={isPlaying}
         isViewingPlayingBook={isViewingPlayingBook}
         jumpToChapter={jumpToChapter}
@@ -2243,7 +2321,7 @@ export function MainApp({
           if (started) setPreviewBook(current => current?.id === book.id ? null : current);
           return started;
         }}
-        openBookPreview={bookPreviewsEnabled && !demoMode && !localMode && !isOffline ? (book) => {
+        openBookPreview={bookPreviewsEnabled && isOperaLibre && !demoMode && !localMode && !isOffline ? (book) => {
           cancelPendingPlayback(audioRef.current);
           pausePlayback(audioRef.current);
           setPreviewBook(book);
@@ -2501,7 +2579,7 @@ export function MainApp({
         <MetadataEditorDialog books={books} editor={metadataEditor} />
       ) : null}
 
-      {profileOpen ? (
+      {capabilities.statistics && profileOpen ? (
         <ProfilePage
           books={books}
           user={currentUser}
@@ -2519,6 +2597,13 @@ export function MainApp({
       ) : null}
 
       {!native && agentAccessOpen ? <AgentAccessDialog onClose={() => setAgentAccessOpen(false)} /> : null}
+
+      <WrappedLaunchGate
+        user={currentUser}
+        books={books}
+        ready={startupViewReady && launchCoverLifted}
+        enabled={!demoMode && !localMode}
+      />
 
       {capabilities.administration && !native && usersModalOpen ? (
         <AdminPanel
@@ -2607,6 +2692,7 @@ export function MainApp({
           downloadedBookIds={downloadedBookIds}
           gamesEnabled={gamesEnabled}
           ios={ios}
+          isOperaLibre={isOperaLibre}
           loadBooks={loadBooks}
           localMode={localMode}
           nativeTab={nativeTab}

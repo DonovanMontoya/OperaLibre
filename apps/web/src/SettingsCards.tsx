@@ -173,6 +173,7 @@ export function BookStoreSettings({
   brokenLibationAccounts,
   canBrowseLibation,
   currentUser,
+  isOperaLibre,
   libroAccounts,
   libroAvailable,
   libroOnDevice,
@@ -191,6 +192,7 @@ export function BookStoreSettings({
   brokenLibationAccounts: LibationAccount[];
   canBrowseLibation: boolean;
   currentUser: AuthUser;
+  isOperaLibre: boolean;
   libroAccounts: LibroAccountSummary[] | null;
   libroAvailable: boolean;
   libroOnDevice: boolean;
@@ -250,7 +252,7 @@ export function BookStoreSettings({
           <ChevronDown size={16} />
         </summary>
         <div className="store-settings-body">
-          {supportsLibroDevice() && !localMode ? <label className="store-destination" htmlFor="settings-libro-destination">
+          {supportsLibroDevice() && !localMode && isOperaLibre ? <label className="store-destination" htmlFor="settings-libro-destination">
             <span><strong>Download purchases to</strong><small>Choose where new Libro.fm imports are kept.</small></span>
             <span className="store-destination-picker"><select id="settings-libro-destination" value={libroOnDevice ? "device" : "server"} onChange={event => setLibroDestination(event.currentTarget.value === "device" ? "device" : "server")}>
               <option value="server">OperaLibre server</option>
@@ -526,6 +528,7 @@ export function ConnectionSettings({
   capabilities,
   currentUser,
   demoMode,
+  isOperaLibre,
   localMode,
   onConnectServer,
   onLogout,
@@ -547,6 +550,7 @@ export function ConnectionSettings({
   capabilities: ServerCapabilities;
   currentUser: AuthUser;
   demoMode: boolean;
+  isOperaLibre: boolean;
   localMode: boolean;
   onConnectServer: () => void;
   onLogout: () => void | Promise<void>;
@@ -560,7 +564,7 @@ export function ConnectionSettings({
         <span>Server</span>
         <span className="settings-value settings-server-value">
           {localMode ? "Not connected · on-device only" : demoMode ? "On-device demo · no network connection" : <>
-            <strong>OperaLibre</strong><span>{getServerUrl()}</span>
+            <strong>{isOperaLibre ? "OperaLibre" : "Jellyfin"}</strong><span>{getServerUrl()}</span>
           </>}
         </span>
       </div>
@@ -625,7 +629,7 @@ export function ConnectionSettings({
                   placeholder={`Password for ${currentUser.username}`}
                   aria-label={`Password for ${currentUser.username} at ${alias.name}`}
                   autoComplete="current-password"
-                  required
+                  required={isOperaLibre}
                 />
                 <button type="submit" className="download-btn" disabled={switchingAliasId !== null}>
                   <LogIn size={13} /> Sign in and use

@@ -444,7 +444,9 @@ Open **Administration → Overview** and choose **Check for updates** under **So
 
 ## Other servers and apps
 
-The OperaLibre apps connect to OperaLibre servers. Earlier versions could also connect to a Jellyfin server; after updating, that saved connection is removed and the app opens at the connection screen so you can enter an OperaLibre server address.
+On iPhone or iPad, open the server connection screen, choose **Use a Jellyfin server**, enter its address (including any path such as `/jellyfin`), and sign in with your Jellyfin account. If a previous app update removed your connection, enter it again. Audiobooks from your Jellyfin Books library appear on the shelf, and listening progress syncs to Jellyfin.
+
+To save a book for offline listening, open it and tap **Download**. This saves all its audio tracks on the device. If you see **Stream only**, ask the Jellyfin administrator to enable media downloads for your account.
 
 Other apps can still use your library. The server's Audiobookshelf-compatible API lets Audiobookshelf apps such as BookPlayer connect to an OperaLibre server, and its OPDS catalog serves OPDS readers. See [Client compatibility](client-compatibility.md).
 

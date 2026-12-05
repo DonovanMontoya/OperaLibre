@@ -581,6 +581,7 @@ const dependencies = {
   "./localLibrary": { getDeviceBooks: () => [], getDeviceProgress: () => null, saveDeviceProgress: noop,
     mergeDeviceAndServerBooks: (books: unknown) => books },
   "./api": { getServerStorageKey: () => "server", getProgress: () => world.getProgress(),
+    getFreshProgress: () => world.getProgress(),
     getBooks: () => world.getBooks(), getLibationBooks: async () => [],
     isNetworkError: () => false, isServerBusyError: () => false, isServerNotReadyError: () => false,
     saveProgress: (_book: string, progress: Progress, options: SaveOptions) => world.save(progress, options) },

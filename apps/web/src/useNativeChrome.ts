@@ -2,6 +2,8 @@ import { nativeShellColor, type NativeTab, nativeTabItems, nativeTabSelection, s
 import { type Dispatch, type RefObject, type SetStateAction, useEffect, useState } from "react";
 import { type AppearanceMode, currentThemeTurnMidpoint } from "./appearance";
 import { useNativeTabs } from "./useNativeTabs";
+import { useImmersiveOverlayOpen } from "./immersiveOverlay";
+import type { ServerCapabilities } from "./serverCapabilities";
 import { READER_RISE_MS, readerHandoff, useReaderPageShown } from "./readerHandoff";
 import type { AuthUser, Book, LibationAccount, Track } from "./types";
 import type { ShelfLayout } from "./shelfSort";
@@ -31,6 +33,7 @@ export function useNativeChrome({
   launchCoverLifted,
   appearanceMode,
   brokenLibationAccounts,
+  capabilities,
   currentTrack,
   currentUser,
   gamesEnabled,
@@ -54,6 +57,7 @@ export function useNativeChrome({
   launchCoverLifted: boolean;
   appearanceMode: AppearanceMode;
   brokenLibationAccounts: LibationAccount[];
+  capabilities: ServerCapabilities;
   currentTrack: Track | null;
   currentUser: AuthUser;
   gamesEnabled: boolean;
@@ -72,7 +76,7 @@ export function useNativeChrome({
   shelfSpread: boolean;
   shellRef: RefObject<HTMLElement | null>;
 }) {
-  const showLedgerTab = native;
+  const showLedgerTab = native && capabilities.statistics;
   const iosTabs = nativeTabItems(gamesEnabled, showLedgerTab,
     currentUser.isAdmin ? brokenLibationAccounts.length : 0);
   const [chrome, setChrome] = useState<string | undefined>(undefined);
@@ -93,6 +97,7 @@ export function useNativeChrome({
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-dark-theme", "data-light-theme", "data-color-vision"] });
     return () => observer.disconnect();
   }, [native, nativeTab, shelfLayout, shellRef]);
+  const immersive = useImmersiveOverlayOpen();
   const turnedAppearance = useHeldThroughThemeTurn(appearanceMode);
   const turnedChrome = useHeldThroughThemeTurn(chrome);
   const turnedBar = useHeldThroughThemeTurn(barTint);
@@ -125,7 +130,7 @@ export function useNativeChrome({
     // Showing the bar moves the page's safe area. Lay it out at the same
     // restoration boundary that readies the page, while the launch cover is
     // still up, so the page is in place before anyone sees it.
-    visible: startupViewReady && !deskView
+    visible: startupViewReady && !deskView && !immersive
       && (!readalongOpen || readerClosing || handoff.tabsVisible),
     appearance: turnedAppearance,
     // Behind the desk view's black, so turning into or out of it never shows

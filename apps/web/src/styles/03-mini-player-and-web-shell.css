@@ -3536,3 +3536,43 @@ button.upload-file-picker {
   }
 }
 
+/* The entry point on the Ledger page. */
+.wrapped-entry {
+  position: relative;
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  padding: 18px 20px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 14px;
+  text-align: left;
+  color: #fff8ef;
+  background:
+    radial-gradient(120% 140% at 0% 0%, #e2412e 0%, transparent 55%),
+    radial-gradient(120% 140% at 100% 100%, #3047ff 0%, transparent 60%),
+    #1a0610;
+  background-size: 160% 160%;
+  animation: wrapped-entry-drift 9s ease-in-out infinite alternate;
+  cursor: pointer;
+}
+
+@keyframes wrapped-entry-drift {
+  from { background-position: 0% 0%; }
+  to { background-position: 100% 100%; }
+}
+
+.wrapped-entry strong {
+  font: italic 800 24px/1.1 "Fraunces", serif;
+}
+
+.wrapped-entry span {
+  font: 400 13px/1.4 "JetBrains Mono", ui-monospace, monospace;
+  opacity: 0.8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wrapped-entry {
+    animation: none;
+  }
+}

@@ -56,6 +56,21 @@ func isApprovedBackgroundMediaPath(_ path: String, basePath: String = "") -> Boo
        components[3] == "companions" {
         return true
     }
+    if components.count == 3,
+       components[0].caseInsensitiveCompare("Audio") == .orderedSame,
+       components.last?.caseInsensitiveCompare("stream") == .orderedSame {
+        return true
+    }
+    if components.count == 3,
+       components[0].caseInsensitiveCompare("Items") == .orderedSame,
+       components.last?.caseInsensitiveCompare("Download") == .orderedSame {
+        return true
+    }
+    if components.count == 4,
+       components[0].caseInsensitiveCompare("Items") == .orderedSame,
+       components[2].caseInsensitiveCompare("Images") == .orderedSame {
+        return true
+    }
     return false
 }
 

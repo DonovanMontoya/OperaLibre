@@ -156,6 +156,7 @@ mod updates;
 mod upload;
 mod util;
 mod works;
+mod wrapped;
 
 use abs::*;
 use activity::*;
@@ -194,6 +195,7 @@ use update_trial::*;
 use upload::*;
 use util::*;
 use works::*;
+use wrapped::*;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -300,6 +302,7 @@ async fn main() -> anyhow::Result<()> {
         schedule_automatic_libation_refresh(deferred.clone());
         schedule_libro_imports(deferred.clone());
         schedule_reading_session_sweeper(deferred.clone());
+        chapter_notes::schedule::start(deferred.clone());
         sync_schedule::start(deferred);
     });
 
