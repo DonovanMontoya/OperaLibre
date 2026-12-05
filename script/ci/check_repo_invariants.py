@@ -541,8 +541,8 @@ def check_native_streaming_boundaries(root: Path) -> list[str]:
 
         require(
             player_file, function("handlePlaybackFailure"),
-            r"emitError\(message,\s*retryInNativeAt:",
-            "report the saved position for a retryable stream failure so Play stays on the native engine",
+            r"(?s)emitError\(message,\s*retryInNativeAt:.*if UIApplication\.shared\.applicationState == \.active \{ emitState\(\) \}",
+            "report stream failure before publishing paused state so fallback can read Play intent",
         )
         require(
             player_file, function("emitError"),

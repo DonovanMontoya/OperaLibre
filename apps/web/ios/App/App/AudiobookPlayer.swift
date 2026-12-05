@@ -1464,9 +1464,10 @@ public final class AudiobookPlayer {
         player.pause()
         persistCheckpoint(force: true, positionSeconds: position)
         updateNowPlayingInfo()
-        if UIApplication.shared.applicationState == .active { emitState() }
         let retryInNative = isRemoteTrack() && (positionEstablished || streamRetryPosition != nil)
+        // The bridge needs the pending Play request before a paused state clears it.
         emitError(message, retryInNativeAt: retryInNative ? position : nil)
+        if UIApplication.shared.applicationState == .active { emitState() }
     }
 
     private func handleMediaServicesReset() {
