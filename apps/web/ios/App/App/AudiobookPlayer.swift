@@ -1378,9 +1378,14 @@ public final class AudiobookPlayer {
 
     private func startPlayback(_ player: AVPlayer) {
         if isRemoteTrack() {
-            // Preserve AVPlayer's buffering policy for HTTP media.
             streamPlaybackRequested = true
-            player.rate = desiredRate
+            if packetAudio != nil, player.currentItem === queuedItems.first {
+                // Automatic waiting can keep requesting packet windows until
+                // the stall watchdog fires, even when AVPlayer can play.
+                player.playImmediately(atRate: desiredRate)
+            } else {
+                player.rate = desiredRate
+            }
             watchForStalledStream(player)
         } else {
             player.playImmediately(atRate: desiredRate)

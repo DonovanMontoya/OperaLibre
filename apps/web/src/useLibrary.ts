@@ -115,11 +115,16 @@ export function useLibrary({
       setIsLoading(true);
       setError(null);
     }
+    const liveLibraryRequest = localMode ? null : getBooks().then(
+      (serverBooks) => ({ ok: true as const, serverBooks }),
+      (requestError: unknown) => ({ ok: false as const, requestError })
+    );
     if (native) {
       await recoverNativeGiftImport().catch(() => undefined);
       await migrateDeviceLibraryFileExtensions();
       await backfillDeviceLibraryMetadata();
     }
+    if (!isCurrentRequest()) return;
     const deviceBooks = native ? getDeviceBooks() : [];
     const applyLoadedBooks = (nextBooks: Book[], definitive = false) => {
       if (!isCurrentRequest()) return;
@@ -166,7 +171,7 @@ export function useLibrary({
         return next;
       });
     };
-    if (localMode) {
+    if (!liveLibraryRequest) {
       applyLoadedBooks(deviceBooks, true);
       if (isCurrentRequest()) {
         setIsOffline(false);
@@ -175,10 +180,6 @@ export function useLibrary({
       return;
     }
 
-    const liveLibraryRequest = getBooks().then(
-      (serverBooks) => ({ ok: true as const, serverBooks }),
-      (requestError: unknown) => ({ ok: false as const, requestError })
-    );
     let hydratedServerBooks: Book[] = [];
     if (!initialLibraryHydrated.current) {
       initialLibraryHydrated.current = true;

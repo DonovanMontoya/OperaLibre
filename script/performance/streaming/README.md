@@ -117,6 +117,8 @@ the production native resource loader. It materializes a padded scratch file
 for repeatable pacing; the production server generates windows directly from
 the source without writing a derivative. Source construction and cache misses
 are outside the fixture timing and must be measured separately.
+Healthy packet samples must play through the packet endpoint without falling
+back to the direct HTTP stream.
 
 `--continuous` encodes the full noise duration rather than looping a short seed.
 `--source /path/book.m4b` copies real audio and derives its duration; protect the

@@ -29,6 +29,23 @@ test('failed, incomplete, duplicate and empty-work samples cannot pass', () => {
   }
 });
 
+test('packet results distinguish playback on the packet transport from fallback', () => {
+  const packet = 'api/books/fixture/tracks/fixture/packet-stream?op=range';
+  const direct = 'api/books/fixture/tracks/fixture/stream?compact=1';
+  const validate = (requests, failure) => validateResults(
+    [{ ...sample, kind: 'packet', network: { bytes: 1, requests } }],
+    { ...config, candidate: 'packet', packetFailure: failure },
+    false
+  );
+  const playedPackets = { relative: packet, status: 200 };
+  const playedDirect = { relative: direct, status: 206 };
+  validate([playedPackets]);
+  assert.throws(() => validate([playedPackets, playedDirect]), /did not stay/);
+  assert.throws(() => validate([playedDirect]), /did not stay/);
+  validate([{ relative: packet, status: 409 }, playedDirect], 'revision');
+  assert.throws(() => validate([playedDirect], 'revision'), /fallback was not exercised/);
+});
+
 test('fixture server restricts paths, serves ranges and bundles, preserves failure', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'stream-bench-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));

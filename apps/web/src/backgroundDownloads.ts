@@ -22,6 +22,7 @@ interface BackgroundDownloadsPlugin {
     files: BackgroundDownloadFile[];
   }): Promise<void>;
   getStatus(options: { jobId: string }): Promise<BackgroundDownloadStatus>;
+  getActiveJobIds(): Promise<{ jobIds: string[] }>;
   cancelBook(options: { jobId: string }): Promise<void>;
 }
 
@@ -66,6 +67,10 @@ function wait(milliseconds: number, signal?: AbortSignal) {
 
 export function getBackgroundBookDownloadStatus(jobId: string) {
   return BackgroundDownloads.getStatus({ jobId });
+}
+
+export async function getActiveBackgroundDownloadJobIds() {
+  return (await BackgroundDownloads.getActiveJobIds()).jobIds;
 }
 
 export function cancelBackgroundBookDownload(jobId: string) {

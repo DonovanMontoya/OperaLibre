@@ -1,4 +1,3 @@
-export const NATIVE_STARTUP_SETTLE_MS = 350;
 // The launch intro's run time (every native app but the iOS one) and the
 // cover's fade; styles.css times its keyframes against the same values.
 export const LAUNCH_INTRO_MS = 980;

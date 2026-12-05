@@ -15,7 +15,7 @@ const mocks: Record<string, string> = {
       .map((file, index) => ({ name: file.slice(path.length + 1), mtime: index })) })
   };`,
   "./api": "export const getServerStorageKey = () => 'server-a'; export const getServerUrl = () => '';",
-  "./backgroundDownloads": "export const cancelBackgroundBookDownload = null, getBackgroundBookDownloadStatus = null, runBackgroundBookDownload = null;",
+  "./backgroundDownloads": "export const cancelBackgroundBookDownload = null, getActiveBackgroundDownloadJobIds = null, getBackgroundBookDownloadStatus = null, runBackgroundBookDownload = null;",
   "./mediaFiles": "export const fileExtension = () => ''; export const storedMediaExtension = value => value;",
   "./companionCache": "export const revalidatedCompanion = null;",
   "./offlineDownload": "export const downloadWebBook = null;"

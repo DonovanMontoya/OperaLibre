@@ -49,7 +49,7 @@ import { readingQueueKey } from "./readingQueue";
 import { useReadingQueue } from "./useReadingQueue";
 import {
   cacheLibrary,
-  getBookBackgroundDownloadStatus
+  getActiveBookBackgroundDownloads
 } from "./offline";
 import { haptic } from "./native";
 import { useStartupNavigation } from "./useStartupNavigation";
@@ -1438,22 +1438,12 @@ export function MainApp({
   useEffect(() => {
     if (!Capacitor.isNativePlatform() || !books.length) return;
     let cancelled = false;
-    void Promise.all(books.map(async (book) => {
-      const [status, retryStatus] = await Promise.all([
-        getBookBackgroundDownloadStatus(book).catch(() => null),
-        getBookBackgroundDownloadStatus(book, true).catch(() => null)
-      ]);
-      return { book, status, retryStatus };
-    })).then((entries) => {
+    void getActiveBookBackgroundDownloads(books).then((entries) => {
       if (cancelled) return;
-      for (const { book, status, retryStatus } of entries) {
-        if (status?.state === "queued" || status?.state === "running") {
-          void downloadForOffline(book);
-        } else if (retryStatus?.state === "queued" || retryStatus?.state === "running") {
-          void downloadForOffline(book, true);
-        }
+      for (const { book, retryMissing } of entries) {
+        void downloadForOffline(book, retryMissing);
       }
-    });
+    }).catch(() => undefined);
     return () => { cancelled = true; };
     // Stable ids prevent progress saves from repeatedly reattaching the queue.
     // eslint-disable-next-line react-hooks/exhaustive-deps

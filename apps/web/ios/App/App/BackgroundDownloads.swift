@@ -193,6 +193,15 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         recoverAndStartNextJob()
     }
 
+    func activeJobIds() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        let jobs = StoredRecordMap<StoredBackgroundJob>(decoding: UserDefaults.standard.data(forKey: jobsKey))
+        return jobs.records.compactMap { id, job in
+            job.state == "queued" || job.state == "running" ? id : nil
+        }
+    }
+
     func status(jobId: String, completion: @escaping (Result<(String, Double, String?), Error>) -> Void) {
         session.getAllTasks { tasks in
             var shouldRecover = false
@@ -641,6 +650,7 @@ public class BackgroundDownloadsPlugin: CAPPlugin, CAPBridgedPlugin {
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "enqueueBook", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getStatus", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getActiveJobIds", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "cancelBook", returnType: CAPPluginReturnPromise)
     ]
 
@@ -704,6 +714,10 @@ public class BackgroundDownloadsPlugin: CAPPlugin, CAPBridgedPlugin {
                 call.reject(error.localizedDescription)
             }
         }
+    }
+
+    @objc func getActiveJobIds(_ call: CAPPluginCall) {
+        call.resolve(["jobIds": BackgroundDownloadManager.shared.activeJobIds()])
     }
 
     @objc func cancelBook(_ call: CAPPluginCall) {

@@ -15,6 +15,7 @@ const state = {
   listingFails: false,
   stores: { data: new Map<string, unknown>(), media: new Map<string, unknown>() },
   jobs: new Map<string, { state: string; fraction: number; files: BackgroundDownloadFile[] }>(),
+  activeJobReads: 0,
   attempts: [] as BackgroundDownloadFile[][],
   hold: false,
   fail: true,
@@ -61,6 +62,10 @@ const mocks: Record<string, string> = {
   };`,
   "./api": `export const getServerStorageKey = () => ${fixture}.scope; export const getServerUrl = () => '';`,
   "./backgroundDownloads": `
+    export const getActiveBackgroundDownloadJobIds = async () => {
+      ${fixture}.activeJobReads += 1;
+      return [...${fixture}.jobs].filter(([, job]) => job.state === 'queued' || job.state === 'running').map(([id]) => id);
+    };
     export const getBackgroundBookDownloadStatus = async id => { const job = ${fixture}.jobs.get(id); if (!job) throw Error('missing job'); return job; };
     export const cancelBackgroundBookDownload = async id => {
       const job = ${fixture}.jobs.get(id);
@@ -91,8 +96,24 @@ const progress = { bookId: book.id, trackId: book.tracks[0].id, positionSeconds:
 function reset(native: boolean) {
   state.scope = "server-a"; state.native = native; state.files.clear(); state.stores.data.clear(); state.stores.media.clear();
   state.attempts.length = 0; state.jobs.clear(); state.hold = false; state.fail = true;
+  state.activeJobReads = 0;
   state.directories.clear(); state.mkdirError = null; state.mkdirRace = false; state.listingFails = false;
 }
+
+test("one native lookup reattaches active downloads for the current shelf", async () => {
+  reset(true);
+  const books = Array.from({ length: 500 }, (_, index) => ({ ...book, id: `book-${index}` }));
+  state.jobs.set("server-a-book-2", { state: "running", fraction: 0, files: [] });
+  state.jobs.set("server-a-book-2-missing", { state: "queued", fraction: 0, files: [] });
+  state.jobs.set("server-a-book-3-missing", { state: "queued", fraction: 0, files: [] });
+  state.jobs.set("server-a-book-4", { state: "completed", fraction: 1, files: [] });
+  state.jobs.set("server-b-book-5", { state: "queued", fraction: 0, files: [] });
+  assert.deepEqual(await offline.getActiveBookBackgroundDownloads(books), [
+    { book: books[2], retryMissing: false },
+    { book: books[3], retryMissing: true }
+  ]);
+  assert.equal(state.activeJobReads, 1);
+});
 
 test("web partial downloads and retries survive offline reopening with listening progress intact", async (t) => {
   reset(false);
