@@ -48,19 +48,23 @@ struct ResumeWidgetView: View {
     private let image: UIImage?
     private let ink: Color
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    private let tint: LinearGradient
+    private let tint: Color
+    private let accent: Color
 
     private var background: some View {
         ZStack {
-            tint
+            LinearGradient(colors: [.white, tint], startPoint: .topTrailing, endPoint: .bottomLeading)
+            EllipticalGradient(colors: [accent, accent.opacity(0.8), accent.opacity(0)],
+                               center: UnitPoint(x: 1, y: 0.90), endRadiusFraction: 0.90)
             if !reduceTransparency {
-                RadialGradient(colors: [.white.opacity(0.66), .clear],
-                                   center: UnitPoint(x: 0.12, y: -0.16), startRadius: 0, endRadius: 160)
+                EllipticalGradient(colors: [.white.opacity(0.75), .clear],
+                                   center: UnitPoint(x: 0.34, y: 0.02), endRadiusFraction: 0.64)
                 LinearGradient(stops: [
-                    .init(color: .clear, location: 0.4),
-                    .init(color: .white.opacity(0.23), location: 0.57),
-                    .init(color: .clear, location: 0.68)
+                    .init(color: .clear, location: 0.33),
+                    .init(color: .white.opacity(0.34), location: 0.48),
+                    .init(color: .clear, location: 0.72)
                 ], startPoint: .topLeading, endPoint: .bottomTrailing)
+                grain
                 ContainerRelativeShape().strokeBorder(
                     LinearGradient(colors: [.white.opacity(0.95), .white.opacity(0.12), .white.opacity(0.78)],
                                    startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1.2)
@@ -68,43 +72,81 @@ struct ResumeWidgetView: View {
         }
     }
 
+    private var grain: some View {
+        Canvas { context, size in
+            let spacing: CGFloat = 1.25
+            let dotSize: CGFloat = 0.75
+            var light = Path()
+            var dark = Path()
+            // Keep the grain fixed between timeline snapshots.
+            var seed: UInt32 = 91
+            for y in stride(from: CGFloat.zero, to: size.height, by: spacing) {
+                for x in stride(from: CGFloat.zero, to: size.width, by: spacing) {
+                    seed = seed &* 1_664_525 &+ 1_013_904_223
+                    let dot = CGRect(x: x, y: y, width: dotSize, height: dotSize)
+                    switch seed >> 30 {
+                    case 0: light.addRect(dot)
+                    case 1: dark.addRect(dot)
+                    default: break
+                    }
+                }
+            }
+            context.fill(light, with: .color(.white.opacity(0.20)))
+            context.fill(dark, with: .color(.black.opacity(0.055)))
+        }
+        .accessibilityHidden(true)
+    }
+
     init(book: ResumeWidgetBook?) {
         self.book = book
         let image = book?.artwork.flatMap { UIImage(data: $0) }
         self.image = image
-        let color = Self.coverColor(image?.cgImage)
-        var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0
-        color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: nil)
-        ink = Color(hue: hue, saturation: saturation * 0.70, brightness: 0.16)
-        tint = LinearGradient(colors: [
-            Color(hue: hue, saturation: saturation * 0.19, brightness: 0.98),
-            Color(hue: hue, saturation: saturation * 0.53, brightness: 0.87)
-        ], startPoint: .bottomLeading, endPoint: .topTrailing)
+        let (primary, secondary) = Self.coverColors(image?.cgImage)
+        ink = Color(hue: primary.hue, saturation: primary.saturation * 0.70, brightness: 0.16)
+        tint = Color(hue: primary.hue, saturation: primary.saturation * 0.48, brightness: 0.96)
+        accent = Color(hue: secondary.hue, saturation: secondary.saturation * 0.46, brightness: 0.98)
     }
 
-    private static func coverColor(_ image: CGImage?) -> UIColor {
+    private typealias Swatch = (hue: CGFloat, saturation: CGFloat)
+
+    private static func coverColors(_ image: CGImage?) -> (Swatch, Swatch) {
+        let neutral: Swatch = (0, 0)
         let side = 24
         guard let image, let space = CGColorSpace(name: CGColorSpace.sRGB),
               let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
                                       bytesPerRow: side * 4, space: space,
                                       bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue),
-              let data = context.data else { return .gray }
+              let data = context.data else { return (neutral, neutral) }
         context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
         let pixels = data.assumingMemoryBound(to: UInt8.self)
-        // Group nearby shades so lettering and highlights don't muddy the cover's main hue.
-        var buckets = [Int: (count: Int, red: Int, green: Int, blue: Int)]()
+        // Prefer colorful areas over shadows and lettering, and cap the influence
+        // of highly saturated details such as stickers.
+        var buckets = [Int: (weight: Int, red: Int, green: Int, blue: Int)]()
         for offset in stride(from: 0, to: side * side * 4, by: 4) where pixels[offset + 3] >= 240 {
             let r = Int(pixels[offset]), g = Int(pixels[offset + 1]), b = Int(pixels[offset + 2])
+            let chroma = max(r, g, b) - min(r, g, b)
+            let weight = min(max(chroma - 6, 0), 48)
+            guard weight > 0 else { continue }
             let key = (r >> 5) * 64 + (g >> 5) * 8 + (b >> 5)
             let old = buckets[key] ?? (0, 0, 0, 0)
-            buckets[key] = (old.count + 1, old.red + r, old.green + g, old.blue + b)
+            buckets[key] = (old.weight + weight, old.red + r * weight, old.green + g * weight, old.blue + b * weight)
         }
-        guard let dominant = buckets.max(by: {
-            ($0.value.count, $0.key) < ($1.value.count, $1.key)
-        })?.value else { return .gray }
-        let scale = CGFloat(dominant.count * 255)
-        return UIColor(red: CGFloat(dominant.red) / scale, green: CGFloat(dominant.green) / scale,
-                       blue: CGFloat(dominant.blue) / scale, alpha: 1)
+        let swatches: [Swatch] = buckets.sorted {
+            ($0.value.weight, $0.key) > ($1.value.weight, $1.key)
+        }.map { _, bucket in
+            let scale = CGFloat(bucket.weight * 255)
+            let color = UIColor(red: CGFloat(bucket.red) / scale, green: CGFloat(bucket.green) / scale,
+                                blue: CGFloat(bucket.blue) / scale, alpha: 1)
+            var hue: CGFloat = 0, saturation: CGFloat = 0
+            color.getHue(&hue, saturation: &saturation, brightness: nil, alpha: nil)
+            return (hue, saturation)
+        }
+        guard let primary = swatches.first else { return (neutral, neutral) }
+        let secondary = swatches.dropFirst().first { swatch in
+            let distance = abs(swatch.hue - primary.hue)
+            return min(distance, 1 - distance) >= 0.12
+        }
+        return (primary, secondary ?? primary)
     }
 
     @ViewBuilder private var cover: some View {
