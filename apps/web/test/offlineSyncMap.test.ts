@@ -36,7 +36,7 @@ const mocks: Record<string, string> = {
     };`,
   "./api": `export const getServerStorageKey = () => ${fixture}.scope;
     export const getServerUrl = () => "";`,
-  "./backgroundDownloads": "export const cancelBackgroundBookDownload = null, getBackgroundBookDownloadStatus = null, runBackgroundBookDownload = null;",
+  "./backgroundDownloads": "export const cancelBackgroundBookDownload = null, getActiveBackgroundDownloadJobIds = null, getBackgroundBookDownloadStatus = null, runBackgroundBookDownload = null;",
   "./mediaFiles": `export const fileExtension = (name, fallback) => name.split(".").pop()?.toLowerCase() || fallback;
     export const storedMediaExtension = (extension) => extension === "m4b" ? "m4a" : extension;`,
   "./companionCache": "export const revalidatedCompanion = null;",

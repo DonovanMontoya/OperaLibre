@@ -515,11 +515,11 @@ def check_native_streaming_boundaries(root: Path) -> list[str]:
         start = function("startPlayback")
         require(
             player_file, start,
-            r"(?s)if isRemoteTrack\(\)\s*\{[^}]*\.rate\s*=.*?\}\s*else\s*\{\s*\w+\.playImmediately\(",
-            "startPlayback must let HTTP audio buffer through AVPlayer.rate and reserve playImmediately for local audio",
+            r"(?s)if isRemoteTrack\(\)\s*\{[^}]*if packetAudio != nil, player.currentItem === queuedItems\.first\s*\{[^}]*\.playImmediately\([^}]*\}\s*else\s*\{[^}]*\.rate\s*=[^}]*\}\s*watchForStalledStream\(",
+            "startPlayback must start packet audio immediately, let direct HTTP audio buffer, and watch both for stalls",
         )
         if re.search(r"\.playImmediately\s*\(", player.replace(start, "", 1) if start else player):
-            errors.append(f"{player_file}: call startPlayback instead of bypassing HTTP buffering with playImmediately")
+            errors.append(f"{player_file}: call startPlayback so the buffering policy matches the transport")
 
         require(
             player_file, function("load"),

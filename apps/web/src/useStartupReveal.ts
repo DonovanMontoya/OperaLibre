@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { NATIVE_STARTUP_SETTLE_MS } from "./startup";
 
 export function useStartupReveal({
   native
@@ -13,25 +12,21 @@ export function useStartupReveal({
   const [startupViewReady, setStartupViewReady] = useState(!native);
   const startupViewReadyRef = useRef(!native);
   const startupProgressAppliedRef = useRef(false);
-  const startupRevealTimerRef = useRef<number | null>(null);
+  const startupRevealFrameRef = useRef<number | null>(null);
   const scheduleStartupReveal = useCallback(() => {
-    if (!native || startupViewReadyRef.current) return;
-    if (startupRevealTimerRef.current !== null) {
-      window.clearTimeout(startupRevealTimerRef.current);
-    }
-    // Progress can arrive from the library summary, IndexedDB, AVPlayer, and
-    // the server within a few frames. Reveal only after that burst goes quiet.
-    startupRevealTimerRef.current = window.setTimeout(() => {
-      startupRevealTimerRef.current = null;
-      window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+    if (!native || startupViewReadyRef.current || startupRevealFrameRef.current !== null) return;
+    startupRevealFrameRef.current = window.requestAnimationFrame(() => {
+      startupRevealFrameRef.current = window.requestAnimationFrame(() => {
+        startupRevealFrameRef.current = null;
         startupViewReadyRef.current = true;
         setStartupViewReady(true);
-      }));
-    }, NATIVE_STARTUP_SETTLE_MS);
+      });
+    });
   }, [native]);
   useEffect(() => () => {
-    if (startupRevealTimerRef.current !== null) {
-      window.clearTimeout(startupRevealTimerRef.current);
+    if (startupRevealFrameRef.current !== null) {
+      window.cancelAnimationFrame(startupRevealFrameRef.current);
+      startupRevealFrameRef.current = null;
     }
   }, []);
 

@@ -49,6 +49,16 @@ export function validateResults(rows, config, complete = true) {
     const seek = row.target === 0 ? config.positions[1] : config.positions[1] / 2;
     if (!Number.isFinite(row.position) || row.position <= row.target + 0.15 || !row.pausePassed || !row.seekPlaybackPassed || !Number.isFinite(row.seekPosition) || Math.abs(row.seekPosition - seek) > 0.05 || !Number.isFinite(row.checkpointPosition) || Math.abs(row.checkpointPosition - seek) > 0.05) throw Error('Playback/checkpoint assertion failed');
     if (!row.network?.bytes || !row.network?.requests?.length) throw Error('No remote work recorded');
+    if (row.kind === 'packet') {
+      const directStream = row.network.requests.some(({ relative }) => relative.startsWith('api/books/fixture/tracks/fixture/stream'));
+      const packetRequests = row.network.requests.filter(({ relative }) => relative.startsWith('api/books/fixture/tracks/fixture/packet-stream?'));
+      if (config.packetFailure) {
+        const expectedStatus = config.packetFailure === 'unsupported' ? 404 : 409;
+        if (!directStream || !packetRequests.some(({ status }) => status === expectedStatus)) throw Error('Packet fallback was not exercised');
+      } else if (directStream || !packetRequests.some(({ status, relative }) => status === 200 && relative.includes('op=range'))) {
+        throw Error('Packet playback did not stay on the packet transport');
+      }
+    }
   }
   if (complete && rows.length !== config.pairs * config.speeds.length * config.positions.length * 2) throw Error('Incomplete run');
 }

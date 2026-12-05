@@ -94,6 +94,17 @@ public class BackgroundDownloadPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void getActiveJobIds(PluginCall call) {
+        JSArray ids = new JSArray();
+        for (BackgroundDownloadStore.PendingJob pending : BackgroundDownloadStore.pendingJobs(getContext())) {
+            ids.put(pending.jobId);
+        }
+        JSObject result = new JSObject();
+        result.put("jobIds", ids);
+        call.resolve(result);
+    }
+
+    @PluginMethod
     public void getStatus(PluginCall call) {
         String jobId = call.getString("jobId");
         if (jobId == null) {

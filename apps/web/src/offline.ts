@@ -5,6 +5,7 @@ import { demoMediaUrl, isDemoMediaPath, isDemoMode } from "./demo.ts";
 import { getServerStorageKey, getServerUrl } from "./api";
 import {
   cancelBackgroundBookDownload,
+  getActiveBackgroundDownloadJobIds,
   getBackgroundBookDownloadStatus,
   runBackgroundBookDownload,
   type BackgroundDownloadFile,
@@ -173,8 +174,15 @@ const SYNC_MAP_KIND = "sync";
 const backgroundDownloadJobId = (book: Pick<Book, "id">, retryMissing = false) =>
   `${sanitizeSegment(getServerStorageKey())}-${sanitizeSegment(book.id)}${retryMissing ? "-missing" : ""}`;
 
-export function getBookBackgroundDownloadStatus(book: Pick<Book, "id">, retryMissing = false) {
-  return getBackgroundBookDownloadStatus(backgroundDownloadJobId(book, retryMissing));
+export async function getActiveBookBackgroundDownloads(books: readonly Book[]) {
+  const scope = getServerStorageKey();
+  const jobIds = new Set(await getActiveBackgroundDownloadJobIds());
+  if (scope !== getServerStorageKey()) return [];
+  return books.flatMap((book) => {
+    if (jobIds.has(backgroundDownloadJobId(book))) return [{ book, retryMissing: false }];
+    if (jobIds.has(backgroundDownloadJobId(book, true))) return [{ book, retryMissing: true }];
+    return [];
+  });
 }
 
 export async function cancelBookOfflineDownload(book: Pick<Book, "id">, retryMissing = false) {

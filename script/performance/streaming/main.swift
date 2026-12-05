@@ -1,5 +1,11 @@
 import AVFoundation
 import UIKit
+
+// The disposable player has no signed-in account or widget history.
+final class ReadingStreakStore {
+  static let shared = ReadingStreakStore()
+  func record(seconds: Double, on date: Date, playbackScope: String) {}
+}
 import MediaPlayer
 
 @MainActor final class BenchController: UIViewController {
