@@ -789,6 +789,33 @@ export function getChapterNotesStatus(): Promise<ChapterNotesStatus> {
   return value;
 }
 
+export type ChapterNotesScheduleRule = {
+  enabled: boolean;
+  localTime: string;
+  timeZone: string;
+  booksPerRun: number;
+};
+
+export type ChapterNotesSchedule = ChapterNotesScheduleRule & {
+  nextRunAt: number | null;
+  lastQueued: number | null;
+  lastError: string | null;
+};
+
+const CHAPTER_NOTES_SCHEDULE = "/api/experimental-features/chapter-notes/schedule";
+
+export function getChapterNotesSchedule() {
+  return request<ChapterNotesSchedule>(CHAPTER_NOTES_SCHEDULE);
+}
+
+export function setChapterNotesSchedule(rule: ChapterNotesScheduleRule) {
+  const { enabled, localTime, timeZone, booksPerRun } = rule;
+  return request<ChapterNotesSchedule>(CHAPTER_NOTES_SCHEDULE, {
+    method: "PUT",
+    body: JSON.stringify({ enabled, localTime, timeZone, booksPerRun })
+  });
+}
+
 export async function setChapterNotesEnabled(enabled: boolean) {
   requireOperaLibreServer();
   chapterNotesStatus = null;
