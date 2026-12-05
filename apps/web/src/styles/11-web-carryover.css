@@ -4290,3 +4290,29 @@ html.native-app .library-pane .purchase-settings-link {
   letter-spacing: 0;
 }
 
+
+/* A wide player can put the jacket beside the chapter without crowding the controls. */
+@media (orientation: landscape) {
+  html.native-app.platform-ios:not([data-fold-active]) .native-shell.tab-reading:not(.device-ipad)
+    > .player-pane.has-native-player.native-player-view-now.fit-playback:not(.has-reader) {
+    @container playback (min-width: 520px) and (min-height: 345px) and (max-height: 560px) {
+      & .native-now-lead {
+        display: grid;
+        grid-template-columns: minmax(0, 0.75fr) minmax(0, 1.25fr);
+        grid-template-rows: minmax(0, 1fr);
+        gap: clamp(18px, 4cqw, 32px);
+      }
+      & .native-now-artwork {
+        width: 100%;
+        aspect-ratio: auto;
+        justify-content: center;
+      }
+      & .native-now-transport { gap: clamp(8px, 2cqw, 14px); }
+      & .native-now-transport > button:not(.native-now-play) { min-width: 52px; min-height: 52px; }
+      & .native-now-play { width: 76px; height: 76px; }
+      & .native-now-play svg { width: 35px; height: 35px; }
+      & .native-now-transport .native-now-seek { flex-basis: 52px; width: 52px; height: 54px; }
+      & .native-now-utility button { min-height: 50px; }
+    }
+  }
+}
