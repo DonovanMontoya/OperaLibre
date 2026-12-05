@@ -124,6 +124,36 @@ test('removing the selected offline download closes playback without a format er
   expect(remoteAudioRequests).toBe(0);
 });
 
+test('landscape iPhone playback separates the cover and chapter and enlarges the controls', async ({ page }) => {
+  await page.setViewportSize({ width: 678, height: 466 });
+  const books = library(2);
+  const book = books[0];
+  book.tracks.forEach(track => { track.streamUrl = `/fixture-${track.index}.wav`; });
+  await openShell(page, true, false, true, books);
+  await serveFixtureAudio(page);
+  await page.evaluate(async () => {
+    const path = '/src/deviceFold.ts';
+    const { applyDeviceFold } = await import(path);
+    applyDeviceFold(document.documentElement, { posture: 'closed', angle: 0 });
+    document.documentElement.classList.add('side-rail');
+  });
+  await page.getByRole('button', { name: `Continue reading ${book.title}` }).click();
+  const player = page.getByRole('region', { name: 'Now playing' });
+  await expect(player).toBeVisible();
+  await expect(async () => {
+    const artwork = await player.locator('.native-now-artwork').boundingBox();
+    const copy = await player.locator('.native-now-copy').boundingBox();
+    const play = await player.locator('.native-now-play').boundingBox();
+    const seek = await player.getByRole('button', { name: 'Rewind 15 seconds' }).boundingBox();
+    const tools = await player.locator('.native-now-utility').boundingBox();
+    expect(artwork!.x + artwork!.width).toBeLessThan(copy!.x);
+    expect(copy!.y).toBeLessThan(artwork!.y + artwork!.height);
+    expect(play!.height).toBeGreaterThanOrEqual(76);
+    expect(seek!.width).toBeGreaterThanOrEqual(52);
+    expect(tools!.y + tools!.height).toBeLessThanOrEqual(466);
+  }).toPass();
+});
+
 test('Duo paused playback survives folding, rotation, and window resizing without saving progress', async ({ page }, testInfo) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 951, height: 669 });
