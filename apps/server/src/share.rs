@@ -1,6 +1,12 @@
 //! Bounded, transport-neutral contracts for one-time book sharing.
 
-#![allow(dead_code)]
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the create, preview, download, revocation-retry and sender-start handlers are only called from tests until gift routes are wired in"
+    )
+)]
 
 use crate::*;
 
@@ -1857,7 +1863,10 @@ pub(crate) async fn start_invitation_sender_with_connectivity(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the route passes its feature flag, session, broker, owner secret, connectivity and retention choice explicitly"
+)]
 pub(crate) async fn start_invitation_sender_with_recovery(
     enabled: bool,
     state: &AppState,

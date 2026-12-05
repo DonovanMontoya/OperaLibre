@@ -5,7 +5,13 @@
 //! These checks establish structural compatibility with the currently served
 //! book; they do not certify narration accuracy or historical input identity.
 
-#![allow(dead_code)]
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "required_asset_ids and selected_audio are only called from tests"
+    )
+)]
 
 use crate::alignment;
 use crate::library::LibraryState;

@@ -217,7 +217,10 @@ pub(super) enum PrefetchPiece {
 }
 
 impl CloudPrefetch {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the prefetcher needs app state, recognizer, language, tool and temp paths, and the scope bounds"
+    )]
     pub(super) fn new(
         state: &AppState,
         cloud: Arc<cloud_recognition::CloudRecognizer>,
