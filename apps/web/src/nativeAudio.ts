@@ -12,11 +12,20 @@ type NativeAudioState = {
   positionSeconds: number;
   durationSeconds: number;
   isPlaying: boolean;
+  isBuffering?: boolean;
   readyToPlay: boolean;
   positionReady?: boolean;
   clipPreview?: boolean;
   /** The queue track the clock belongs to, once the native side reports it. */
   trackId?: string;
+};
+
+type NativeAudioError = {
+  message: string;
+  scopeKey?: string;
+  trackId?: string;
+  retryInNative?: boolean;
+  positionSeconds?: number;
 };
 
 type NativeAudioRecoveryState = {
@@ -63,6 +72,7 @@ type NativeAudioRecoveryIdentity = {
   pendingPosition: () => number | undefined;
   /** Whether a Play request is still waiting for this native load. */
   wantsPlayback: () => boolean;
+  bufferingChanged?: (waiting: boolean) => void;
   /**
    * Read at load time rather than captured: the attachment effect runs before
    * the effect that syncs the gain, so a value captured at attach would be the
@@ -143,6 +153,7 @@ interface NativeAudioPlugin {
       positionSeconds: number;
       bookPositionSeconds: number;
       isPlaying: boolean;
+      isBuffering?: boolean;
       clipPreview?: boolean;
     }) => void
   ): Promise<PluginListenerHandle>;
@@ -150,18 +161,18 @@ interface NativeAudioPlugin {
     eventName: "intentionalSeek",
     listener: (event: { positionSeconds: number }) => void
   ): Promise<PluginListenerHandle>;
-  addListener(eventName: "error", listener: (event: { message: string }) => void): Promise<PluginListenerHandle>;
+  addListener(eventName: "error", listener: (event: NativeAudioError) => void): Promise<PluginListenerHandle>;
 }
 
 const NativeAudio = registerPlugin<NativeAudioPlugin>("NativeAudio");
 
 /**
  * iOS may discard the WebView's content process during a long background
- * listen while AVPlayer plays on, and Capacitor then reloads the page. Only
- * the first attachment of a page can find a player it did not load, so only
- * it asks whether to take that player over rather than load the book again.
+ * listen while AVPlayer plays on, and Capacitor then reloads the page. Also
+ * keep the engine across a web clock remount caused by a native track advance.
  */
 let firstAttachmentOfPage = true;
+let pendingNativeTrackHandoff: { scopeKey: string; trackId: string } | null = null;
 
 async function adoptableNativeSession(
   scopeKey: string,
@@ -227,6 +238,7 @@ export function usesNativeAudioPlayer() {
  * the app calls this when a session ends with nothing to follow.
  */
 export function releaseNativeAudioSession() {
+  pendingNativeTrackHandoff = null;
   if (!usesNativeAudioPlayer()) return Promise.resolve();
   return stopNativeUnlessCarOwns({ releaseSession: true });
 }
@@ -299,7 +311,7 @@ export async function getNativeAudioRecovery(scopeKey: string): Promise<NativeAu
  */
 export function attachNativeAudioPlayer(
   audio: HTMLAudioElement,
-  onError: (message: string) => void,
+  onError: (message: string, retryInNative?: boolean) => void,
   onFallback: (position: number, resume: boolean) => void,
   recovery: NativeAudioRecoveryIdentity,
   /** Returns false when React declined the change and still owns this track. */
@@ -307,7 +319,7 @@ export function attachNativeAudioPlayer(
     trackId: string,
     positionSeconds: number,
     bookPositionSeconds: number,
-    isPlaying: boolean
+    wantsPlayback: boolean
   ) => boolean | void,
   onIntentionalSeek: () => void,
   onSleepTimerEnded: () => void,
@@ -337,7 +349,11 @@ export function attachNativeAudioPlayer(
   // tears down only a player it owns. One disposed while still deciding must
   // not stop the player the next attachment is about to take over.
   let engaged = false;
-  const askToAdopt = firstAttachmentOfPage && recovery.allowAdoption !== false;
+  let outgoingHandoff: typeof pendingNativeTrackHandoff = null;
+  const continuingQueue = pendingNativeTrackHandoff?.scopeKey === recovery.scopeKey
+    && pendingNativeTrackHandoff.trackId === recovery.trackId;
+  if (!continuingQueue) pendingNativeTrackHandoff = null;
+  const askToAdopt = (firstAttachmentOfPage || continuingQueue) && recovery.allowAdoption !== false;
   // Until the decision, AVPlayer's ticks belong to a player this page has not
   // claimed; applying one would announce metadata and let React's restored
   // pending seek drag the live player back.
@@ -356,9 +372,23 @@ export function attachNativeAudioPlayer(
   // trackChanged when startup becomes ready; the tick re-offers it instead.
   let declinedTrackChange: NativeAudioTrackChange | null = null;
   const listenerHandles: PluginListenerHandle[] = [];
-  const nativeStateSynchronizer = new NativeAudioStateSynchronizer(audio, onStateSynchronized);
+  let buffering = false;
+  const synchronizeBuffering = (waiting: boolean) => {
+    if (waiting === buffering) return;
+    buffering = waiting;
+    recovery.bufferingChanged?.(waiting);
+  };
+  const nativeStateSynchronizer = new NativeAudioStateSynchronizer(audio, (state) => {
+    synchronizeBuffering(state.isBuffering === true);
+    onStateSynchronized();
+  });
 
   const offerTrackChange = (change: NativeAudioTrackChange) => {
+    const handoff = { scopeKey: recovery.scopeKey, trackId: change.trackId };
+    const priorHandoff = pendingNativeTrackHandoff;
+    const priorOutgoingHandoff = outgoingHandoff;
+    pendingNativeTrackHandoff = handoff;
+    outgoingHandoff = handoff;
     const accepted = onTrackChanged(
       change.trackId,
       change.positionSeconds,
@@ -369,6 +399,8 @@ export function attachNativeAudioPlayer(
       activeNativeTrackId = change.trackId;
       declinedTrackChange = null;
     } else {
+      pendingNativeTrackHandoff = priorHandoff;
+      outgoingHandoff = priorOutgoingHandoff;
       declinedTrackChange = change;
     }
     return accepted;
@@ -377,6 +409,8 @@ export function attachNativeAudioPlayer(
   const failOverToWebAudio = (message: string) => {
     if (disposed || fellBack) return;
     fellBack = true;
+    engaged = false;
+    if (pendingNativeTrackHandoff === outgoingHandoff) pendingNativeTrackHandoff = null;
     nativeStateSynchronizer.clear();
     const shouldResume = nativeIsPlaying || recovery.wantsPlayback();
     const position = nativeStartupPosition(recovery.pendingPosition(), audio.currentTime);
@@ -385,7 +419,6 @@ export function attachNativeAudioPlayer(
     onError(message);
     onFallback(position, shouldResume);
     void stopNativeUnlessCarOwns();
-
   };
 
   const safely = (operation: Promise<void>) => {
@@ -477,7 +510,10 @@ export function attachNativeAudioPlayer(
         // this one to the new track's clock would let the synthetic
         // timeupdate persist the old track at the wrong position.
         if (declinedTrackChange?.trackId === state.trackId) {
-          offerTrackChange(refreshDeclinedTrackChange(declinedTrackChange, state));
+          offerTrackChange(refreshDeclinedTrackChange(declinedTrackChange, {
+            positionSeconds: state.positionSeconds,
+            isPlaying: state.isPlaying || state.isBuffering === true
+          }));
         }
         return;
       }
@@ -501,6 +537,7 @@ export function attachNativeAudioPlayer(
     // make React persist the stale pre-background HTML position.
     if (!state.readyToPlay) {
       controlClock.synchronizePosition(state.positionSeconds, state.positionReady === true);
+      synchronizeBuffering(state.isBuffering === true);
       return;
     }
     if (state.clipPreview === true || recovery.clipPreview?.() || recovery.awaitingReturn?.()) normalPositionReported = false;
@@ -542,7 +579,7 @@ export function attachNativeAudioPlayer(
       trackId: event.trackId,
       positionSeconds: event.positionSeconds,
       bookPositionSeconds: event.bookPositionSeconds,
-      isPlaying: event.isPlaying
+      isPlaying: event.isPlaying || event.isBuffering === true
     });
   }).then((handle) => {
     if (disposed) void handle.remove();
@@ -572,8 +609,20 @@ export function attachNativeAudioPlayer(
     else listenerHandles.push(handle);
   }));
 
-  listenerRegistrations.push(NativeAudio.addListener("error", ({ message }) => {
-    failOverToWebAudio(message || "Native audio playback failed.");
+  listenerRegistrations.push(NativeAudio.addListener("error", (event) => {
+    if (disposed || fellBack || deciding) return;
+    if (event.scopeKey !== undefined && event.scopeKey !== recovery.scopeKey) return;
+    if (event.trackId !== undefined && event.trackId !== recovery.trackId) return;
+    const message = event.message || "Native audio playback failed.";
+    if (event.retryInNative === true) {
+      nativeIsPlaying = nativeStateSynchronizer.receive({
+        positionSeconds: event.positionSeconds ?? audio.currentTime,
+        isPlaying: false
+      }, nativeIsPlaying);
+      onError(message, true);
+    } else {
+      failOverToWebAudio(message);
+    }
   }).then((handle) => {
     if (disposed) void handle.remove();
     else listenerHandles.push(handle);
@@ -582,6 +631,7 @@ export function attachNativeAudioPlayer(
   // AVPlayer is the only media loader; its ready event initializes the UI clock.
   startAfterListeners(listenerRegistrations, () => !disposed && !fellBack, () => {
     listening = true;
+    if (continuingQueue) pendingNativeTrackHandoff = null;
     if (!askToAdopt) {
       load();
       return;
@@ -617,9 +667,10 @@ export function attachNativeAudioPlayer(
     if (!fellBack) audio.pause();
     audio.muted = false;
     for (const handle of listenerHandles) void handle.remove();
-    // Keep the audio session: this cleanup runs on every track change, and
-    // the next attach is moments away. App.tsx releases it when the player
-    // closes with nothing to follow.
-    if (engaged) void stopNativeUnlessCarOwns({ releaseSession: false });
+    // The next UI attachment can adopt a track already playing in this queue.
+    // Closing the player still releases the session explicitly.
+    if (engaged && (outgoingHandoff === null || pendingNativeTrackHandoff !== outgoingHandoff)) {
+      void stopNativeUnlessCarOwns({ releaseSession: false });
+    }
   };
 }

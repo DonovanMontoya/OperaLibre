@@ -501,8 +501,12 @@ export function MainApp({
   const chaptersListRef = useRef<HTMLDivElement | null>(null);
   const trackListSectionRef = useRef<HTMLElement | null>(null);
   const wantsAutoplayRef = useRef(false);
-  const [nativeAudioFailed, setNativeAudioFailed] = useState(false);
-  const nativeAudio = usesNativeAudioPlayer() && !nativeAudioFailed;
+  const [nativeAudioFailedBook, setNativeAudioFailedBook] = useState<string | null>(null);
+  const nativeAudio = usesNativeAudioPlayer() && (playbackBookId === null || nativeAudioFailedBook !== playbackBookId);
+  const setNativeAudioFailed = (failed: boolean) => setNativeAudioFailedBook(failed ? playbackBookId : null);
+  useEffect(() => {
+    if (nativeAudioFailedBook !== null && nativeAudioFailedBook !== playbackBookId) setNativeAudioFailedBook(null);
+  }, [nativeAudioFailedBook, playbackBookId]);
   const sleepTimer = useSleepTimer({
     audioRef,
     isPlaying,
