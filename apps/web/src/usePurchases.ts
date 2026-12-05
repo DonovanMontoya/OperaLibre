@@ -35,6 +35,7 @@ export function usePurchases({
   capabilities,
   currentUser,
   demoMode,
+  isOperaLibre,
   libationBooks,
   libationBooksLoaded,
   librarySource,
@@ -51,6 +52,7 @@ export function usePurchases({
   capabilities: ServerCapabilities;
   currentUser: AuthUser;
   demoMode: boolean;
+  isOperaLibre: boolean;
   libationBooks: LibationBook[];
   libationBooksLoaded: boolean;
   librarySource: LibrarySource;
@@ -66,8 +68,8 @@ export function usePurchases({
 }) {
   const [libroRefreshKey, setLibroRefreshKey] = useState(0);
   const [libroDestination, setLibroDestination] = useState<"server" | "device">("server");
-  const libroOnDevice = localMode || libroDestination === "device";
-  const libroAvailable = !localMode || supportsLibroDevice();
+  const libroOnDevice = localMode || !isOperaLibre || libroDestination === "device";
+  const libroAvailable = (!localMode && isOperaLibre) || supportsLibroDevice();
   const [libationStatus, setLibationStatus] = useState<LibationStatus | null>(null);
   const [libationDownloadRequests, setLibationDownloadRequests] = useState<LibationDownloadRequest[]>([]);
   const libationDownloadRequestsRef = useRef<LibationDownloadRequest[]>([]);
@@ -173,7 +175,7 @@ export function usePurchases({
 
   const loadLibationStatus = useCallback(async () => {
     const generation = libationAccountGenerationRef.current;
-    if (!currentUser.isAdmin && !native) {
+    if (!isOperaLibre || (!currentUser.isAdmin && !native)) {
       setLibationStatus(null);
       setLibationStatusError(null);
       return false;
@@ -205,7 +207,7 @@ export function usePurchases({
       setLibationStatusError(errorMessage(error, "The Audible connection status could not be checked."));
       return false;
     }
-  }, [currentUser.isAdmin, native]);
+  }, [currentUser.isAdmin, isOperaLibre, native]);
 
   const loadLibationBooks = useCallback(async (clearError = true) => {
     const generation = ++libationCatalogGenerationRef.current;
@@ -270,17 +272,15 @@ export function usePurchases({
   }, [currentUser.isAdmin, loadLibationStatus, native]);
 
   useEffect(() => {
-    if (!currentUser.isAdmin) {
+    if (!currentUser.isAdmin || !isOperaLibre) {
       return;
     }
     const timer = window.setInterval(() => void loadLibationStatus(), 60_000);
     return () => window.clearInterval(timer);
-  }, [currentUser.isAdmin, loadLibationStatus]);
+  }, [currentUser.isAdmin, isOperaLibre, loadLibationStatus]);
 
   useEffect(() => {
-    if (!currentUser.isAdmin) {
-      return;
-    }
+    if (!capabilities.administration) return;
     let cancelled = false;
     const generation = libationJobsGenerationRef.current;
     void listJobs()
@@ -296,10 +296,10 @@ export function usePurchases({
     return () => {
       cancelled = true;
     };
-  }, [currentUser.isAdmin]);
+  }, [capabilities.administration]);
 
   useEffect(() => {
-    if (!currentUser.isAdmin || demoMode || localMode) return;
+    if (!currentUser.isAdmin || !isOperaLibre || demoMode || localMode) return;
     if (!libationStatus?.autoImportAccountIds?.length && librarySource !== "audible" && librarySource !== "all") return;
     let cancelled = false;
     const refreshJobs = async () => {
@@ -322,7 +322,7 @@ export function usePurchases({
     const timer = window.setInterval(() => void refreshJobs(), 15_000);
     document.addEventListener("visibilitychange", refreshJobs);
     return () => { cancelled = true; window.clearInterval(timer); document.removeEventListener("visibilitychange", refreshJobs); };
-  }, [currentUser.isAdmin, demoMode, localMode, librarySource, libationStatus?.autoImportAccountIds?.length, loadBooks, loadLibationBooks]);
+  }, [currentUser.isAdmin, demoMode, isOperaLibre, localMode, librarySource, libationStatus?.autoImportAccountIds?.length, loadBooks, loadLibationBooks]);
 
   useEffect(() => {
     if ((librarySource === "audible" || librarySource === "all") && libationStatus?.enabled && !libationBooksLoaded && !libationLoading) {
@@ -655,7 +655,7 @@ export function usePurchases({
     setLibationRequests((current) => new Set(current).add(book.catalogId));
     try {
       let actingUser = currentUser;
-      if (!demoMode && !localMode) {
+      if (isOperaLibre && !demoMode && !localMode) {
         try {
           actingUser = await getMe();
           onCurrentUserChanged(actingUser);

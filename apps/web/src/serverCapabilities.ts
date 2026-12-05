@@ -1,22 +1,28 @@
-import type { AuthUser } from "./types";
+import type { AuthUser, ServerType } from "./types";
 
-/** Server features and account permissions, independent of device/browser APIs. */
+/** Backend support and account permissions, independent of device/browser APIs. */
 export function serverCapabilities(
-  user: Pick<AuthUser, "isAdmin">,
+  server: ServerType,
+  user: Pick<AuthUser, "isAdmin" | "canDownload">,
   mode: { local?: boolean; demo?: boolean } = {}
 ) {
   const connected = !mode.local && !mode.demo;
+  const opera = server === "operalibre";
   return {
-    downloads: connected,
+    downloads: connected && (opera || user.canDownload === true),
+    bookArchive: connected && opera,
     progressSync: connected,
     completion: connected,
-    sentenceAlignment: connected || mode.demo === true,
-    sharedActivity: connected,
-    clips: connected,
-    imports: connected,
-    administration: connected && user.isAdmin,
-    metadataEditing: connected && user.isAdmin,
-    uploads: connected && user.isAdmin
+    readingFiles: opera,
+    sentenceAlignment: (connected || mode.demo === true) && opera,
+    // Includes the device-only ledger; detailed listening statistics still need the server.
+    statistics: opera,
+    sharedActivity: connected && opera,
+    clips: connected && opera,
+    imports: connected && opera,
+    administration: connected && opera && user.isAdmin,
+    metadataEditing: connected && opera && user.isAdmin,
+    uploads: connected && opera && user.isAdmin
   };
 }
 
