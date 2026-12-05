@@ -53,7 +53,7 @@ import { ContinueReading } from "./ContinueReading";
 import { AvatarFace } from "./Avatar";
 import { isPendingJob, jobDetailLines, jobStateLabel, jobSummary, jobTitle } from "./jobLabels";
 import { formatElapsed, formatMinutes } from "./formatting";
-import { LibroCatalog, StoreHeading } from "./LibroCatalog";
+import { type LibroPurchaseCounts, LibroCatalog, StoreHeading } from "./LibroCatalog";
 import { getDeviceBooks, mergeDeviceAndServerBooks } from "./localLibrary";
 import { getServerStorageKey, hasUserConfiguredServer, SERVER_SETUP_GUIDE_URL } from "./api";
 import { CONNECT_PROMPT_DISMISSED_KEY, writeStoredValue } from "./appStorage";
@@ -62,7 +62,8 @@ import { isLibationAdding } from "./libationState";
 import { LibationCoverArt } from "./CoverArt";
 import { StoreBookDetails } from "./StoreBookDetails";
 import { audibleBookFacts } from "./storeBookFacts";
-import type { AudibleBook } from "./audibleBooks";
+import { audiblePurchaseStatus, type AudibleBook } from "./audibleBooks";
+import { ShelfMenuLayer } from "./ShelfMenuLayer";
 import type { AuthUser, Book } from "./types";
 import type { NativeTab, StoreSettingsTarget } from "./nativeTabs";
 import type { Dispatch, ReactNode, RefObject, SetStateAction, TouchEvent } from "react";
@@ -92,6 +93,7 @@ export function LibraryPane({
   isOperaLibre,
   lastPurchaseSource,
   libraryOpen,
+  libraryBookOpen = false,
   libraryPaneRef,
   librarySource,
   localMode,
@@ -150,6 +152,7 @@ export function LibraryPane({
   isOperaLibre: boolean;
   lastPurchaseSource: RefObject<"audible" | "libro" | "all">;
   libraryOpen: boolean;
+  libraryBookOpen?: boolean;
   libraryPaneRef: RefObject<HTMLElement | null>;
   librarySource: LibrarySource;
   localMode: boolean;
@@ -208,6 +211,7 @@ export function LibraryPane({
     setShelfFilters,
     shelfFacets,
     shelfFilters,
+    shelfLandscape,
     shelfLayout,
     shelfSearchRef,
     showShelfFilters,
@@ -333,6 +337,20 @@ export function LibraryPane({
     : books, [isOffline, books, downloadedBookIds]);
 
   const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
+  const accountButtonRef = useRef<HTMLButtonElement>(null);
+  const feedButtonRef = useRef<HTMLButtonElement>(null);
+  const ios = native && document.documentElement.classList.contains("platform-ios");
+  const [libroPurchaseCounts, setLibroPurchaseCounts] = useState<LibroPurchaseCounts | null>(null);
+  const libroFilterEmail = purchaseAccountFilter.startsWith("libro:") ? purchaseAccountFilter.slice(6) : null;
+  const countLibro = libroAvailable && librarySource !== "audible" && !purchaseAccountFilter.startsWith("audible:");
+  const validLibroCounts = libroPurchaseCounts?.filterEmail === libroFilterEmail
+    && libroPurchaseCounts.search === searchQuery.trim().toLocaleLowerCase();
+  const purchaseCountsReady = (!countLibro || validLibroCounts) && (!showAudiblePurchases || libationBooksLoaded);
+  const shownPurchases = (countLibro && validLibroCounts ? libroPurchaseCounts.shown : 0)
+    + (showAudiblePurchases ? visibleLibationBooks.length : 0);
+  const totalPurchases = (countLibro && validLibroCounts ? libroPurchaseCounts.total : 0)
+    + (showAudiblePurchases ? audibleBookCount : 0);
   const [audibleDetailsId, setAudibleDetailsId] = useState<string | null>(null);
   const audibleDetailsBook = audibleDetailsId ? visibleLibationBooks.find(book => book.catalogId === audibleDetailsId) ?? null : null;
   // The list row and the details page share one action, so either shows the same download state.
@@ -452,6 +470,104 @@ export function LibraryPane({
     </button>
   ) : null;
 
+  const feedContent = finishFeedOpen ? (
+    <>
+      <header>
+        <strong>Shared reading</strong>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="Close shared reading"
+          onClick={() => setFinishFeedOpen(false)}
+        >
+          <X size={14} />
+        </button>
+      </header>
+      {finishFeed.entries.length === 0 ? (
+        <p className="finish-feed-empty">
+          Nobody has finished a book yet. When someone does, it shows up here.
+        </p>
+      ) : (
+        <ul>
+          {finishFeed.entries.map((entry) => (
+            <li key={entry.id} className={entry.unseen ? "unseen" : ""}>
+              <button
+                type="button"
+                onClick={() => {
+                  const book = books.find((candidate) => candidate.id === entry.bookId);
+                  if (book) {
+                    selectBook(book);
+                    setLibraryOpen(false);
+                  }
+                  setFinishFeedOpen(false);
+                }}
+              >
+                <span className="finish-feed-text">{finishAnnouncement(entry)}</span>
+                <span className="finish-feed-when">
+                  {finishedAgoLabel(entry.finishedAt)}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  ) : null;
+
+  const addMenuItems = addMenuOpen ? (
+    <div className="user-menu add-books-menu" role="menu" aria-label="Add books">
+      <button
+        type="button"
+        role="menuitem"
+        disabled={deviceImport !== null}
+        onClick={() => { setAddMenuOpen(false); void importFromDevice(); }}
+      >
+        <FolderOpen size={16} /> Add files to this device
+      </button>
+      {capabilities.uploads ? (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => { setAddMenuOpen(false); setUploadError(null); setUploadModalOpen(true); }}
+        >
+          <Upload size={16} /> Upload to the server
+        </button>
+      ) : null}
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => { setAddMenuOpen(false); void (librarySource !== "local" ? refreshShelf() : refreshLibrary()); }}
+      >
+        <RefreshCcw size={16} /> {librarySource !== "local" ? "Refresh purchases" : capabilities.administration ? "Rescan library" : "Refresh library"}
+      </button>
+    </div>
+  ) : null;
+
+  const purchaseAccountPicker = <>
+    {librarySource === "all" ? <label className="purchase-account-filter">
+      <span className="purchase-control-label">Account</span>
+      <select aria-label="Purchase account" value={purchaseAccountFilter} onChange={event => setPurchaseAccountFilter(event.target.value)}>
+        <option value="all">All accounts</option>
+        {canBrowseLibation && allAudibleAccounts.length > 0 ? <optgroup label="Audible">{allAudibleAccounts.map(account => <option key={account.id} value={`audible:${account.id}`}>Audible · {account.name}</option>)}</optgroup> : null}
+        {(libroAccounts?.length ?? 0) > 0 ? <optgroup label="Libro.fm">{libroAccounts!.map(account => <option key={account.email} value={`libro:${account.email}`}>Libro.fm · {account.nickname || account.email}</option>)}</optgroup> : null}
+      </select>
+    </label> : null}
+    {ios && librarySource === "libro" && libroAccounts && libroAccounts.length > 1 ? <label className="purchase-account-filter">
+      <span className="purchase-control-label">Account</span>
+      <select aria-label="Libro.fm account" value={purchaseAccountFilter} onChange={event => setPurchaseAccountFilter(event.currentTarget.value)}>
+        <option value="all">All accounts</option>
+        {libroAccounts.map(account => <option key={account.email} value={`libro:${account.email}`}>{account.nickname || account.email}</option>)}
+      </select>
+    </label> : null}
+    {librarySource === "audible" && allAudibleAccounts.length > 1 ? <label className="purchase-account-filter">
+      <span className="purchase-control-label">Account</span>
+      <select aria-label="Audible account" value={audibleAccountFilter} onChange={event => setAudibleAccountFilter(event.currentTarget.value)}>
+        <option value="all">{ios ? "All accounts" : "All Audible accounts"}</option>
+        {allAudibleAccounts.map(account => <option key={account.id} value={account.id}>{account.name}</option>)}
+      </select>
+    </label> : null}
+  </>;
+
   return (
     <aside ref={libraryPaneRef} className={`library-pane ${libraryOpen ? "open" : ""} ${librarySource !== "local" ? "purchase-browsing" : ""}${librarySource === "local" && !isLoading && books.length === 0 ? " shelf-is-empty" : ""}`} {...shelfPull.handlers}>
       {native ? (
@@ -497,8 +613,9 @@ export function LibraryPane({
           {native ? (
             <button
               type="button"
+              ref={addButtonRef}
               className="icon-button add-books-button"
-              aria-haspopup="menu"
+              aria-haspopup={ios ? "dialog" : "menu"}
               aria-expanded={addMenuOpen}
               onClick={() => setAddMenuOpen(true)}
             >
@@ -506,35 +623,14 @@ export function LibraryPane({
               <span>Add</span>
             </button>
           ) : null}
-          {native && addMenuOpen ? createPortal(
+          {native && ios ? (
+            <ShelfMenuLayer open={addMenuOpen} anchor={addButtonRef.current} label="Add books" onClose={() => setAddMenuOpen(false)}>
+              {addMenuItems}
+            </ShelfMenuLayer>
+          ) : native && addMenuOpen ? createPortal(
             <div className="user-menu-layer">
               <button type="button" className="user-menu-scrim" aria-label="Close menu" onClick={() => setAddMenuOpen(false)} />
-              <div className="user-menu add-books-menu" role="menu" aria-label="Add books">
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={deviceImport !== null}
-                  onClick={() => { setAddMenuOpen(false); void importFromDevice(); }}
-                >
-                  <FolderOpen size={16} /> Add files to this device
-                </button>
-                {capabilities.uploads ? (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => { setAddMenuOpen(false); setUploadError(null); setUploadModalOpen(true); }}
-                  >
-                    <Upload size={16} /> Upload to the server
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => { setAddMenuOpen(false); void (librarySource !== "local" ? refreshShelf() : refreshLibrary()); }}
-                >
-                  <RefreshCcw size={16} /> {librarySource !== "local" ? "Refresh purchases" : capabilities.administration ? "Rescan library" : "Refresh library"}
-                </button>
-              </div>
+              {addMenuItems}
             </div>,
             document.body
           ) : null}
@@ -553,6 +649,7 @@ export function LibraryPane({
           {finishFeedAvailable ? (
             <div className="finish-feed-wrap">
               <button
+                ref={feedButtonRef}
                 className="icon-button finish-feed-button"
                 aria-label={
                   finishFeed.unseenCount > 0
@@ -569,48 +666,12 @@ export function LibraryPane({
                   </span>
                 ) : null}
               </button>
-              {finishFeedOpen ? (
-                <div className="finish-feed-panel" role="dialog" aria-label="Shared reading">
-                  <header>
-                    <strong>Shared reading</strong>
-                    <button
-                      type="button"
-                      className="icon-button"
-                      aria-label="Close shared reading"
-                      onClick={() => setFinishFeedOpen(false)}
-                    >
-                      <X size={14} />
-                    </button>
-                  </header>
-                  {finishFeed.entries.length === 0 ? (
-                    <p className="finish-feed-empty">
-                      Nobody has finished a book yet. When someone does, it shows up here.
-                    </p>
-                  ) : (
-                    <ul>
-                      {finishFeed.entries.map((entry) => (
-                        <li key={entry.id} className={entry.unseen ? "unseen" : ""}>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const book = books.find((candidate) => candidate.id === entry.bookId);
-                              if (book) {
-                                selectBook(book);
-                                setLibraryOpen(false);
-                              }
-                              setFinishFeedOpen(false);
-                            }}
-                          >
-                            <span className="finish-feed-text">{finishAnnouncement(entry)}</span>
-                            <span className="finish-feed-when">
-                              {finishedAgoLabel(entry.finishedAt)}
-                            </span>
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
+              {ios ? (
+                <ShelfMenuLayer open={finishFeedOpen} anchor={feedButtonRef.current} label="Shared reading" onClose={() => setFinishFeedOpen(false)} popover>
+                  <div className="finish-feed-panel">{feedContent}</div>
+                </ShelfMenuLayer>
+              ) : finishFeedOpen ? (
+                <div className="finish-feed-panel" role="dialog" aria-label="Shared reading">{feedContent}</div>
               ) : null}
             </div>
           ) : null}
@@ -624,17 +685,21 @@ export function LibraryPane({
           </button>}
           <div className="user-menu-wrap" ref={userMenuWrapRef}>
             <button
+              ref={accountButtonRef}
               className="icon-button account-button"
               aria-label="Account menu"
-              aria-haspopup="menu"
+              aria-haspopup={ios ? "dialog" : "menu"}
               aria-expanded={userMenuOpen}
               onClick={() => setUserMenuOpen((open) => !open)}
             >
               <span className="user-avatar"><AvatarFace user={currentUser} /></span>
             </button>
-            {userMenuOpen
-              ? native
-                ? createPortal(
+            {ios
+              ? <ShelfMenuLayer open={userMenuOpen} anchor={accountButtonRef.current} label="Account menu" onClose={() => setUserMenuOpen(false)}>
+                  {userMenu}
+                </ShelfMenuLayer>
+              : userMenuOpen
+                ? native ? createPortal(
                     <div className="user-menu-layer">
                       <button
                         type="button"
@@ -715,7 +780,7 @@ export function LibraryPane({
             <input
               type="search"
               ref={shelfSearchRef}
-              placeholder={librarySource === "local" ? "Search books, authors, tags…" : librarySource === "libro" ? "Search Libro.fm purchases…" : librarySource === "all" ? "Search all purchases…" : "Search Audible titles…"}
+              placeholder={librarySource === "local" ? ios ? "Search library" : "Search books, authors, tags…" : ios ? "Search purchases" : librarySource === "libro" ? "Search Libro.fm purchases…" : librarySource === "all" ? "Search all purchases…" : "Search Audible titles…"}
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.currentTarget.value)}
               aria-label="Search library"
@@ -737,6 +802,7 @@ export function LibraryPane({
               ref={filterToggleRef}
               className={`library-filter-toggle ${filtersOpen ? "open" : ""} ${otherFilterCount > 0 ? "engaged" : ""} ${statusFiltered ? "status-engaged" : ""}`}
               onClick={() => setFiltersOpen(!filtersOpen)}
+              aria-label="Filters"
               aria-expanded={filtersOpen}
               aria-controls="library-filter-panel"
             >
@@ -747,6 +813,8 @@ export function LibraryPane({
             </button>
           ) : null}
         </div>
+
+        {ios ? purchaseAccountPicker : null}
 
         <div className="library-controls">
           <label className="library-sort">
@@ -776,7 +844,11 @@ export function LibraryPane({
           <div className="view-toggle" role="group" aria-label={librarySource === "local" ? "View mode" : "Purchase view mode"}>
             {SHELF_VIEW_MODE_OPTIONS.map((option) => {
               const Icon = option.value === "list" ? List : option.value === "compact" ? Rows3 : LayoutGrid;
-              const activeViewMode = librarySource === "local" ? viewMode : purchaseViewMode;
+              const chosenViewMode = librarySource === "local" ? viewMode : purchaseViewMode;
+              // The upright iPad's shelf column lays its grid out as rows
+              // (styles.css), so the toggle shows the rows it draws.
+              const activeViewMode = chosenViewMode === "grid" && native && ipad && !shelfLandscape
+                && shelfLayout !== "library" ? "list" : chosenViewMode;
               return (
                 <button
                   type="button"
@@ -905,7 +977,14 @@ export function LibraryPane({
           </div>
         ) : null}
 
-        {librarySource !== "libro" && librarySource !== "all" ? <div className={`library-results-summary${!searchQuery.trim() && !hasCollapsedShelfGroups && (librarySource === "local"
+        {ios && librarySource !== "local" ? <div className="library-results-summary purchase-results-summary">
+          <span role="status" aria-live="polite" aria-atomic="true">
+            {purchaseCountsReady ? `${shownPurchases} of ${totalPurchases} purchases` : null}
+          </span>
+          <span>{sortOrderLabel}</span>
+        </div> : null}
+
+        {librarySource !== "libro" && librarySource !== "all" && (!ios || librarySource === "local") ? <div className={`library-results-summary${!searchQuery.trim() && !hasCollapsedShelfGroups && (librarySource === "local"
           ? !isLoading && visibleBooks.length === books.length
           : !libationLoading && visibleLibationBooks.length === audibleBookCount) ? " is-unfiltered" : ""}`}>
           <span role="status" aria-live="polite" aria-atomic="true">
@@ -947,21 +1026,7 @@ export function LibraryPane({
       {!native && showAudiblePurchases && canBrowseLibation ? (
         audibleManagement
       ) : null}
-      {librarySource === "all" ? <label className="purchase-account-filter">
-        <span className="purchase-control-label">Account</span>
-        <select aria-label="Purchase account" value={purchaseAccountFilter} onChange={event => setPurchaseAccountFilter(event.target.value)}>
-          <option value="all">All accounts</option>
-          {canBrowseLibation && allAudibleAccounts.length > 0 ? <optgroup label="Audible">{allAudibleAccounts.map(account => <option key={account.id} value={`audible:${account.id}`}>Audible · {account.name}</option>)}</optgroup> : null}
-          {(libroAccounts?.length ?? 0) > 0 ? <optgroup label="Libro.fm">{libroAccounts!.map(account => <option key={account.email} value={`libro:${account.email}`}>Libro.fm · {account.nickname || account.email}</option>)}</optgroup> : null}
-        </select>
-      </label> : null}
-      {librarySource === "audible" && allAudibleAccounts.length > 1 ? <label className="purchase-account-filter">
-        <span className="purchase-control-label">Account</span>
-        <select aria-label="Audible account" value={audibleAccountFilter} onChange={event => setAudibleAccountFilter(event.currentTarget.value)}>
-          <option value="all">All Audible accounts</option>
-          {allAudibleAccounts.map(account => <option key={account.id} value={account.id}>{account.name}</option>)}
-        </select>
-      </label> : null}
+      {!ios ? purchaseAccountPicker : null}
       {showAudiblePurchases && (displayedLibationJobs.length > 0 || libationMessage || brokenLibationAccounts.length > 0) ? (
         <details className="purchase-console">
           <summary>
@@ -1025,7 +1090,7 @@ export function LibraryPane({
       <DeviceImportNotice notice={downloadStatus} busy={deviceImport !== null} onRetry={importFromDevice} />
 
       {librarySource === "libro" || librarySource === "all" ? (
-        <LibroCatalog key={`${currentUser.id}:${libroOnDevice ? "device" : "server"}`} mode={native ? "catalog" : "full"} polling={!native || nativeTab === "shelf"} onOpenSettings={native ? () => openStoreSettings("libro") : undefined} onAccountsChanged={setLibroAccounts} filterEmail={librarySource === "all" ? (purchaseAccountFilter.startsWith("libro:") ? purchaseAccountFilter.slice(6) : null) : undefined} hidden={librarySource === "all" && purchaseAccountFilter.startsWith("audible:")} device={libroOnDevice} refreshKey={libroRefreshKey} searchQuery={searchQuery} sortMode={sortMode} reversed={sortReversed} viewMode={purchaseViewMode} onBooksChanged={libroOnDevice ? () => setBooks(current => mergeDeviceAndServerBooks(current.filter(book => book.source !== "device"), getDeviceBooks())) : applyAdminLibraryChange} onOpenBook={(id) => { showYourLibrary(); openBookDetails(id); }} />
+        <LibroCatalog key={`${currentUser.id}:${libroOnDevice ? "device" : "server"}`} mode={native ? "catalog" : "full"} polling={!native || nativeTab === "shelf"} onOpenSettings={native ? () => openStoreSettings("libro") : undefined} onAccountsChanged={setLibroAccounts} filterEmail={librarySource === "all" || ios ? libroFilterEmail : undefined} iosShelf={ios} onPurchaseCountsChanged={ios ? setLibroPurchaseCounts : undefined} hidden={librarySource === "all" && purchaseAccountFilter.startsWith("audible:")} device={libroOnDevice} refreshKey={libroRefreshKey} searchQuery={searchQuery} sortMode={sortMode} reversed={sortReversed} viewMode={purchaseViewMode} onBooksChanged={libroOnDevice ? () => setBooks(current => mergeDeviceAndServerBooks(current.filter(book => book.source !== "device"), getDeviceBooks())) : applyAdminLibraryChange} onOpenBook={(id) => { showYourLibrary(); openBookDetails(id); }} />
       ) : null}
 
       {librarySource === "local" ? (
@@ -1127,7 +1192,7 @@ export function LibraryPane({
             lettered={letteredShelf}
             sortReversed={sortReversed}
             shelfTags={shelfFilters.tags}
-            selectedBookId={selectedBook?.id ?? null}
+            selectedBookId={ios && nativeTab === "shelf" && !libraryBookOpen ? null : selectedBook?.id ?? null}
             playbackBookId={playbackBook?.id ?? null}
             downloadedBookIds={downloadedBookIds}
             offlineReadiness={offlineDownloads.readiness}
@@ -1155,20 +1220,20 @@ export function LibraryPane({
             <div className="empty-state">No Libation books loaded yet.</div>
           ) : null}
 
-          <div className={`audible-list purchase-book-list purchase-book-list--${purchaseViewMode} audible-list--${purchaseViewMode}`}>
+          <div className={`audible-list purchase-book-list purchase-book-list--${purchaseViewMode} audible-list--${purchaseViewMode}${librarySource === "audible" ? " single-store" : ""}`}>
             {visibleLibationBooks.map((book) => {
               const isLocal = !!book.localBookId;
               const metaParts = [
                 book.authors,
                 formatMinutes(book.lengthMinutes),
-                isLocal ? "In library" : book.bookStatus
-              ].filter(Boolean);
+                audiblePurchaseStatus(book)
+              ].filter(part => part);
               return (
                 <div key={book.catalogId} className={`audible-row purchase-book-row ${isLocal ? "is-local" : ""}`}>
                   <LibationCoverArt book={book} />
                   <div className="audible-copy">
                     <strong><button type="button" className="purchase-book-open" aria-haspopup="dialog" onClick={() => setAudibleDetailsId(book.catalogId)}>{book.title}</button></strong>
-                    <span>{metaParts.join(" · ")}</span>
+                    {ios ? <span className="audible-row-meta">{metaParts.map((part, index) => <span key={index}>{part}{index < metaParts.length - 1 ? "\u00a0·" : ""}</span>)}</span> : <span>{metaParts.join(" · ")}</span>}
                     <div className="audible-account-tags"><span className="purchase-provider-tag">Audible</span>{book.accounts.map(account => (
                       <small className="audible-account-badge" key={account.profileId}><KeyRound size={10} /> {audibleAccountLabels.get(account.profileId) ?? account.profileName}</small>
                     ))}</div>

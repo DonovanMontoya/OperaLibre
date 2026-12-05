@@ -288,8 +288,10 @@ function ChapterMatch() {
       <div><span className="section-label">Endless play</span><h2>Chapter Match</h2></div>
       <button className="game-reset" type="button" onClick={reset} aria-label="Reset Chapter Match"><RotateCcw size={16} /></button>
     </div>
-    <div className="match-record"><span>Best cascade</span><strong>{bestCascade}</strong></div>
-    <div className="match-score"><span>{busy ? "Resolving" : "Score"}</span><strong className={scorePulse ? "score-bump" : ""} key={scorePulse}>{score.toLocaleString()}</strong></div>
+    <div className="game-tallies">
+      <div className="match-record"><span>Best cascade</span><strong>{bestCascade}</strong></div>
+      <div className="match-score"><span>{busy ? "Resolving" : "Score"}</span><strong className={scorePulse ? "score-bump" : ""} key={scorePulse}>{score.toLocaleString()}</strong></div>
+    </div>
     <div className="match-play-area">
     <div className="match-board-frame"><div className={`match-board ${busy ? "busy" : ""} ${arriving ? "arriving" : ""}`} role="grid" aria-label="Matching board" aria-busy={busy}>
       {board.map((row, rowIndex) => row.map((kind, colIndex) => {
@@ -409,11 +411,13 @@ export function GamesPage({ books, libraryKey, libraryReady, onGameChange }: {
   // supported iOS versions cannot ask the page with :has().
   useEffect(() => { onGameChange?.(game); }, [game, onGameChange]);
   return <section className={`games-shell games-${game}`} aria-label="Games">
-    <header className="games-head"><span className="eyebrow"><Sparkles size={13} /> The Parlour</span><h1>Games</h1><p>Small diversions for long listens.</p></header>
-    <div className="games-switcher" role="tablist" aria-label="Choose a game">
-      {GAMES.map(({ id, title }) => (
-        <button type="button" role="tab" aria-selected={game === id} className={game === id ? "active" : ""} onClick={() => setGame(id)} key={id}>{title}</button>
-      ))}
+    <div className="games-navigation">
+      <header className="games-head"><span className="eyebrow"><Sparkles size={13} /> The Parlour</span><h1>Games</h1><p>Small diversions for long listens.</p></header>
+      <div className="games-switcher" role="tablist" aria-label="Choose a game">
+        {GAMES.map(({ id, title }) => (
+          <button type="button" role="tab" aria-selected={game === id} className={game === id ? "active" : ""} onClick={() => setGame(id)} key={id}>{title}</button>
+        ))}
+      </div>
     </div>
     {game === "match" ? <ChapterMatch /> : game === "shelf" ? <ShelfSort /> : libraryReady
       ? <CoverGrid key={libraryKey} libraryKey={libraryKey} books={books} />

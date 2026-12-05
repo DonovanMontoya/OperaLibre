@@ -253,8 +253,10 @@ export function ShelfSort() {
         <button className="game-reset" type="button" onClick={restart} disabled={!moves || sorted} aria-label="Restart this shelf"><RotateCcw size={16} /></button>
       </span>
     </div>
-    <div className="match-record"><span>Shelf {save.level}</span><strong>{shelved} of {colors} shelved</strong></div>
-    <div className="match-score"><span>Moves</span><strong>{moves}</strong></div>
+    <div className="game-tallies">
+      <div className="match-record"><span>Shelf {save.level} · Shelved</span><strong>{shelved} of {colors}</strong></div>
+      <div className="match-score"><span>Moves</span><strong>{moves}</strong></div>
+    </div>
     <div className="match-play-area">
       <div className="match-board-frame">
         <div

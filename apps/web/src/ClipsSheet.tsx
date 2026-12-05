@@ -1,5 +1,5 @@
 import { Check, ChevronLeft, ChevronDown, ChevronRight, CornerDownRight, LoaderCircle, Minus, Play, Plus, Scissors, Share2, Square, Trash2, X } from "lucide-react";
-import { type CSSProperties, type KeyboardEvent, type PointerEvent, useEffect, useId, useRef, useState } from "react";
+import { type CSSProperties, Fragment, type KeyboardEvent, type PointerEvent, useEffect, useId, useRef, useState } from "react";
 import { type ChapterSegment, chapterAtBookPosition } from "./chapters";
 import {
   CLIP_LEAD_SECONDS,
@@ -7,6 +7,7 @@ import {
   CLIP_TAIL_SECONDS,
   type Clip,
   type ClipRange,
+  chapterRunStarts,
   clipLengthLabel,
   clipName,
   clipSpan,
@@ -192,7 +193,7 @@ function ClipDial({
         <output>{formatTime(Math.round(range.startSeconds))}</output>
         <output>{formatTime(Math.round(range.endSeconds))}</output>
       </div>
-      <p className="clip-dial-hint">Drag the ruler to move the clip. Let go to hear it.</p>
+      <p className="clip-dial-hint"><span>Drag the ruler to move the clip.</span> <span>Let go to hear it.</span></p>
     </div>
   );
 }
@@ -241,6 +242,8 @@ function ClipRow({
   // What the listener hears is the trim in front of them, saved or not.
   const shown = open ? range : clip;
   const span = clipSpan(shown);
+  const spanLabel = `${formatTime(span.start)} – ${formatTime(span.end)}`;
+  const name = clipName(clip, chapter?.title);
   const length = range.endSeconds - range.startSeconds;
   const seconds = Math.round(length);
   // One second either way, on whole seconds. A step the bounds swallow is not offered.
@@ -277,7 +280,7 @@ function ClipRow({
           className="clip-summary"
           aria-expanded={open}
           aria-controls={editorId}
-          aria-label={open ? `${clipName(clip, chapter?.title)}, back to all clips` : `Edit ${clipName(clip, chapter?.title)}`}
+          aria-label={open ? `${name}, back to all clips` : `Edit ${name}`}
           onClick={() => {
             haptic("light");
             toggleOpen();
@@ -285,10 +288,12 @@ function ClipRow({
           }}
         >
           <span className="clip-summary-text">
-            <strong>{clipName(clip, chapter?.title)}</strong>
+            {/* Unnamed clips share their chapter's name with their neighbours,
+                so the time range leads and the chapter follows. */}
+            {open || clip.title ? <strong>{name}</strong> : <strong className="clip-summary-range">{spanLabel}</strong>}
             {open ? (clip.pending ? <small>Waiting to sync</small> : null) : (
               <small>
-                {formatTime(span.start)} – {formatTime(span.end)} · {span.length}
+                {clip.title ? `${spanLabel} · ${span.length}` : <>{span.length}<span className="clip-summary-chapter"> · {name}</span></>}
                 {clip.pending ? " · Waiting to sync" : ""}
               </small>
             )}
@@ -448,6 +453,12 @@ export function ClipsSheet({
   const [openClipId, setOpenClipId] = useState(initialClipId ?? clips.lastSavedId);
   const selectedClip = clips.clips.find((clip) => clip.id === openClipId);
   const shownClips = selectedClip ? [selectedClip] : clips.clips;
+  // Shown only where the stylesheet groups the list (an iPhone), in place of
+  // the chapter on every row.
+  const chapterRuns = selectedClip ? null : chapterRunStarts(
+    shownClips,
+    (clip) => chapterAtBookPosition(chapterSegments, clip.startSeconds)?.title
+  );
   useEffect(() => {
     if (dialogRef.current) dialogRef.current.scrollTop = 0;
   }, [selectedClip?.id, dialogRef]);
@@ -457,7 +468,7 @@ export function ClipsSheet({
       <button type="button" className="sleep-sheet-scrim" aria-label="Close clips" onClick={close} />
       <section ref={dialogRef} tabIndex={-1} className="sleep-sheet clip-sheet" role="dialog" aria-modal="true" aria-labelledby="clip-sheet-title">
         <div className="sleep-sheet-grabber" aria-hidden="true" />
-        <header>
+        <header className={selectedClip ? "clip-sheet-back" : undefined}>
           {selectedClip ? <button type="button" className="icon-button" aria-label="All clips" onClick={() => setOpenClipId(null)}><ChevronLeft size={18} /></button> : null}
           <div>
             <span className="eyebrow"><Scissors size={13} /> {book.title}</span>
@@ -506,18 +517,20 @@ export function ClipsSheet({
         {count > 0 ? (
           <ul className="clip-list">
             {shownClips.map((clip) => (
-              <ClipRow
-                key={clip.id}
-                bookDuration={bookDuration}
-                bookPosition={bookPosition}
-                chapterSegments={chapterSegments}
-                clip={clip}
-                clips={clips}
-                continueFrom={continueFrom}
-                previewPending={previewPending}
-                open={clip.id === openClipId}
-                toggleOpen={() => setOpenClipId((current) => current === clip.id ? null : clip.id)}
-              />
+              <Fragment key={clip.id}>
+                {chapterRuns?.has(clip.id) ? <li className="clip-chapter-head">{chapterRuns.get(clip.id)}</li> : null}
+                <ClipRow
+                  bookDuration={bookDuration}
+                  bookPosition={bookPosition}
+                  chapterSegments={chapterSegments}
+                  clip={clip}
+                  clips={clips}
+                  continueFrom={continueFrom}
+                  previewPending={previewPending}
+                  open={clip.id === openClipId}
+                  toggleOpen={() => setOpenClipId((current) => current === clip.id ? null : clip.id)}
+                />
+              </Fragment>
             ))}
           </ul>
         ) : null}

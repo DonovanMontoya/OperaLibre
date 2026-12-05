@@ -50,18 +50,16 @@ for (const reset of ['Undo move', 'Restart this shelf'] as const) {
 }
 
 for (const width of [768, 1194]) {
-  test(`iPad Shelf closes between the arriving index and reading page at ${width}px`, async ({ page }) => {
+  test(`iPad Shelf's arriving index and reading page meet at the spine at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 834 });
     const stylesheet = readStylesheet(new URL('../../src/styles.css', import.meta.url));
     await page.route('http://localhost/shelf-transition-fixture', route => route.fulfill({ contentType: 'text/html', body: `<html class="native-app platform-ios"><head><style>${stylesheet}</style></head><body>
       <style>
-        .wall, .index, .page { position: absolute; height: 834px; animation-duration: 440ms;
+        .index, .page { position: absolute; height: 834px; animation-duration: 440ms;
           animation-timing-function: cubic-bezier(.32, .72, 0, 1); animation-fill-mode: both; }
-        .wall { width: 100vw; animation-name: shelf-wall-close; }
         .index { width: var(--verso-w); animation-name: shelf-slide-back; }
         .page { left: var(--verso-w); width: calc(100vw - var(--verso-w)); animation-name: shelf-page-on; }
       </style>
-      <div class="wall">Outgoing collection controls</div>
       <div class="index">Arriving index controls</div>
       <div class="page">Reading controls</div>
     </body></html>` }));
@@ -77,16 +75,10 @@ for (const width of [768, 1194]) {
       for (const time of [0, 110, 220, 330, 440]) {
         animations.forEach(animation => { animation.currentTime = time; });
         const index = style('.index');
-        const wall = style('.wall');
         const player = style('.page');
-        // Insets bound the old grid's visible pixels. They must meet the
-        // arriving snapshots, including when the old grid disappears.
-        const insets = wall.clipPath.match(/[\d.]+/g)!.map(Number);
-        const right = insets[1] ?? insets[0];
-        const left = insets[3] ?? right;
         result.push({
-          wallLeft: left,
-          wallRight: innerWidth - right,
+          viewportWidth: innerWidth,
+          versoWidth: parseFloat(index.width),
           indexRight: parseFloat(index.width) + new DOMMatrix(index.transform).m41,
           playerLeft: parseFloat(player.left) + new DOMMatrix(player.transform).m41
         });
@@ -94,17 +86,26 @@ for (const width of [768, 1194]) {
       return result;
     });
 
+    // The outgoing wall is not clipped between them (it is dropped, or
+    // on the iPad faded, at the start), so the strip they close is paper.
+    // They start at the screen's edges, travel the same share of their way
+    // on the same curve, never cross, and meet at the spine.
+    const start = samples[0];
+    expect(start.indexRight).toBeCloseTo(0, 1);
+    expect(start.playerLeft).toBeCloseTo(start.viewportWidth, 1);
     for (const sample of samples) {
-      expect(sample.wallLeft).toBeCloseTo(sample.indexRight, 1);
-      expect(sample.wallRight).toBeCloseTo(sample.playerLeft, 1);
+      expect(sample.indexRight).toBeLessThanOrEqual(sample.playerLeft + 0.1);
+      expect(sample.indexRight / sample.versoWidth)
+        .toBeCloseTo((sample.viewportWidth - sample.playerLeft) / (sample.viewportWidth - sample.versoWidth), 3);
     }
     const end = samples[samples.length - 1];
-    expect(end.wallLeft).toBeCloseTo(end.wallRight, 1);
+    expect(end.indexRight).toBeCloseTo(end.versoWidth, 1);
+    expect(end.playerLeft).toBeCloseTo(end.versoWidth, 1);
   });
 }
 
 for (const entry of ['Listening', 'book details'] as const) {
-  test(`iPad ${entry} keeps the full Shelf until its transition captures it`, async ({ page }) => {
+  test(entry === 'Listening' ? 'iPad Listening switches from the full Shelf immediately' : 'iPad book details keep the full Shelf until the transition captures it', async ({ page }) => {
     await page.setViewportSize({ width: 1194, height: 834 });
     await page.addInitScript(() => {
       Object.defineProperty(navigator, 'userAgent', { value: 'iPad' });
@@ -148,19 +149,19 @@ for (const entry of ['Listening', 'book details'] as const) {
       await page.getByRole('button', { name: 'Listening', exact: true }).click();
     } else {
       await page.locator('.book-row').first().click();
+      await expect(shell).toHaveClass(/tab-shelf/);
+      await expect(shell).toHaveClass(/shelf-library/);
+      await expect(shell).not.toHaveClass(/library-book-open/);
+      await expect(page.locator('.player-pane')).toBeHidden();
+      expect((await page.locator('.library-pane').boundingBox())!.width).toBeGreaterThan(1100);
+      await page.evaluate(async () => {
+        await (window as typeof window & { captureShelf: () => Promise<void> }).captureShelf();
+      });
     }
-    await expect(shell).toHaveClass(/tab-shelf/);
-    await expect(shell).toHaveClass(/shelf-library/);
-    await expect(shell).not.toHaveClass(/library-book-open/);
-    await expect(page.locator('.player-pane')).toBeHidden();
-    expect((await page.locator('.library-pane').boundingBox())!.width).toBeGreaterThan(1100);
-    expect(await page.evaluate(() => (window as typeof window & { captures: number }).captures)).toBe(1);
 
-    await page.evaluate(async () => {
-      await (window as typeof window & { captureShelf: () => Promise<void> }).captureShelf();
-    });
     await expect(shell).toHaveClass(/shelf-split/);
     await expect(page.locator('.player-pane')).toBeVisible();
+    expect(await page.evaluate(() => (window as typeof window & { captures: number }).captures)).toBe(entry === 'Listening' ? 0 : 1);
     await expect(shell).toHaveClass(entry === 'Listening' ? /tab-reading/ : /library-book-open/);
     if (entry === 'book details') await expect(page.locator('.book-heading')).toContainText(books[0].title);
   });
@@ -217,6 +218,9 @@ test('cover-screen transport stays inside its rail as Now Playing consumes space
         <button class="mini-seek" aria-label="Forward">30</button>
       </div>
     </aside></main></body></html>`);
+  // The capsule eases up into its slot; its bounds are the slot's once it rests.
+  await page.locator('.mini-player').evaluate(player => Promise.all(player.getAnimations().map(animation => animation.finished)));
+  const minTouchTarget = 44 - 0.01; // Allow for subpixel geometry in browser bounds.
   for (const [height, controls] of [[216, 'full'], [180, 'transport'], [164, 'transport'], [100, 'play'], [60, 'play'], [216, 'full']] as const) {
     await page.evaluate(({ height, controls }) => {
       const root = document.documentElement;
@@ -232,8 +236,8 @@ test('cover-screen transport stays inside its rail as Now Playing consumes space
     expect(player!.y + player!.height).toBeLessThanOrEqual(390);
     for (const button of await page.locator('.mini-player button:visible').all()) {
       const box = (await button.boundingBox())!;
-      expect(box.width).toBeGreaterThanOrEqual(44);
-      expect(box.height).toBeGreaterThanOrEqual(44);
+      expect(box.width).toBeGreaterThanOrEqual(minTouchTarget);
+      expect(box.height).toBeGreaterThanOrEqual(minTouchTarget);
       expect(box.y).toBeGreaterThanOrEqual(player!.y);
       expect(box.y + box.height).toBeLessThanOrEqual(player!.y + player!.height);
     }
@@ -384,6 +388,25 @@ test('wide Duo gives Shelf both leaves while Listening keeps the player spread',
   expect(Math.abs(long[6].x - viewport.x)).toBeLessThan(1);
   expect((await shown()).every(offHinge)).toBe(true);
   expect(await shown()).toHaveLength(2);
+
+  // An open book takes the right leaf, and the Shelf narrows to the left
+  // leaf as Listening lays it out, so every cover it shows is whole there.
+  const coverPlaces = () => page.locator('.book-row').evaluateAll(rows => rows.map(row => {
+    const box = row.getBoundingClientRect();
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    return { x, right: box.right, onScreen: x > 0 && x < innerWidth && y > 0 && y < innerHeight,
+      shown: row.contains(document.elementFromPoint(x, y)) };
+  }));
+  await page.locator('main').evaluate(main => main.classList.add('library-book-open'));
+  await expect(page.locator('.player-pane')).toBeVisible();
+  expect((await page.locator('.player-pane').boundingBox())!.x).toBeGreaterThanOrEqual(460);
+  const shelf = (await page.locator('.library-pane').boundingBox())!;
+  expect(shelf.x + shelf.width).toBeLessThanOrEqual(491);
+  const open = (await coverPlaces()).filter(cover => cover.onScreen && cover.shown);
+  expect(open.length).toBeGreaterThan(0);
+  expect(open.every(cover => cover.right <= 460)).toBe(true);
+  await page.locator('main').evaluate(main => main.classList.remove('library-book-open'));
 
   await page.locator('main').evaluate(main => {
     main.classList.remove('tab-shelf');
@@ -1044,4 +1067,60 @@ test('portrait fold bounds the shelf, settings and administration to independent
   expect((await page.locator('.library-pane').boundingBox())!.width).toBeGreaterThan(900);
   await page.getByRole('button', { name: 'Games', exact: true }).click();
   expect(await page.locator('.match-piece').first().evaluate(el => getComputedStyle(el).fontSize)).toBe('16px');
+});
+
+test('a long Now playing title is cut short instead of stretching the listening button', async ({ page }) => {
+  await page.setViewportSize({ width: 466, height: 678 });
+  await page.setContent(`<html class="native-app platform-ios"><head>
+    <link rel="stylesheet" href="${site.url}src/styles.css?direct">
+    </head><body><div id="column" style="width: 362px">
+      <div class="book-quick-start">
+        <button class="book-quick-play"><span>Play</span><span>Begin this reading</span></button>
+        <button class="book-quick-return book-quick-now-playing"><span>Now playing <em>A Title That Runs On Far Past The Width Of Any Cover Screen Column: Audio Collection</em></span></button>
+      </div>
+    </div></body></html>`);
+  const right = async (selector: string) => {
+    const box = (await page.locator(selector).boundingBox())!;
+    return box.x + box.width;
+  };
+  const edge = await right('#column');
+  expect(await right('.book-quick-play')).toBeLessThanOrEqual(edge + 0.5);
+  expect(await right('.book-quick-now-playing')).toBeLessThanOrEqual(edge + 0.5);
+});
+
+test('the upright Duo keeps the mini player one width on Shelf and Games', async ({ page }) => {
+  await page.setViewportSize({ width: 669, height: 951 });
+  await page.setContent(`<html class="native-app platform-ios"><head>
+    <link rel="stylesheet" href="${site.url}src/styles.css?direct">
+    </head><body><main class="native-shell tab-shelf has-mini-player">
+    <aside class="mini-player" aria-label="Mini player"><button class="mini-meta">Book title</button></aside>
+    </main></body></html>`);
+  const bounds = async () => {
+    const box = (await page.locator('.mini-player').boundingBox())!;
+    return { x: box.x, width: box.width };
+  };
+  const shelf = await bounds();
+  await page.locator('main').evaluate(main => main.classList.replace('tab-shelf', 'tab-games'));
+  expect(await bounds()).toEqual(shelf);
+});
+
+test('a cover-screen player sheet takes the whole width and stops below the clock', async ({ page }) => {
+  await page.setViewportSize({ width: 466, height: 678 });
+  await page.setContent(`<html class="native-app platform-ios side-rail" data-fold-posture="closed"
+    style="--rail-x: 382px; --rail-width: 84px; --rail-top: 170px; --rail-bottom: 392px"><head>
+    <link rel="stylesheet" href="${site.url}src/styles.css?direct">
+    </head><body><div class="sleep-sheet-layer">
+      <section class="sleep-sheet" role="dialog" style="animation: none"><div style="height: 900px"></div></section>
+    </div></body></html>`);
+  const sheet = (await page.locator('.sleep-sheet').boundingBox())!;
+  // The rail has faded out, so its column is the sheet's to use.
+  expect(sheet.x).toBe(0);
+  expect(sheet.x + sheet.width).toBe(466);
+  // It sits on the bottom edge like a phone's sheet, not as a card above it.
+  expect(sheet.y + sheet.height).toBe(678);
+  // The clock has not: the sheet's top edge, and its close button, stay under it.
+  expect(sheet.y).toBeGreaterThanOrEqual(170 - 8);
+  // With the rail on the leading edge no clock sits over the sheet's corner.
+  await page.locator('html').evaluate(root => root.style.setProperty('--rail-x', '0px'));
+  expect((await page.locator('.sleep-sheet').boundingBox())!.y).toBe(12);
 });

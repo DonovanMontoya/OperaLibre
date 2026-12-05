@@ -50,7 +50,7 @@ export function ProgressSharingCard({
   }
 
   return (
-    <section className="settings-card">
+    <section className="settings-card sharing-settings">
       <span className="section-label"><Users size={13} /> Shared reading</span>
       <SettingsToggle
         disabled={busy}

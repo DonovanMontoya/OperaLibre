@@ -102,6 +102,19 @@ test("a replacement never exposes the previous lookup's result", async () => {
   f.unmount();
 });
 
+test("a cover handed a book whose art was already found shows it without waiting", async () => {
+  const f = fixture();
+  const other = { ...book, id: "other", coverArtUrl: "/cover?v=two" };
+  f.render(other, "two");
+  f.requests[0].result.resolve("file://two.png");
+  await settle();
+  f.render(book, "one");
+  f.requests[1].result.resolve("file://one.png");
+  await settle();
+  assert.equal(f.render(other, "two").local.current, "file://two.png");
+  f.unmount();
+});
+
 test("web covers do not wait for native storage", () => {
   const f = fixture(false);
   assert.equal(f.render(book, "one").pending, false);

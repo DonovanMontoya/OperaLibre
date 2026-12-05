@@ -1,0 +1,7 @@
+dist/
+node_modules/
+output/
+.DS_Store
+.playwright-cli/
+test-results/
+playwright-report/

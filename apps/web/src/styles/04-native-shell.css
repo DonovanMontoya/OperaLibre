@@ -23,6 +23,10 @@ html.native-app {
   /* Unlike the visual viewport, this does not collapse behind the software
      keyboard. It is reserved for full-height, internally scrolling sheets. */
   --native-layout-height: 100vh;
+  /* Sheets cover the tab bar, so they clear the home indicator alone. The
+     bottom safe area also holds the bar's clearance under UIKit tabs; the iOS
+     shell reports the indicator's own inset as --native-home-inset. */
+  --sheet-safe-bottom: var(--native-home-inset, env(safe-area-inset-bottom));
 }
 
 /* Touch hygiene: no web text-selection, no long-press callout, no
@@ -68,8 +72,35 @@ html.native-app .native-shell > .player-pane {
   -webkit-overflow-scrolling: touch;
   z-index: 1;
   box-shadow: none;
-  transition: opacity 0.26s ease, transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1),
-    visibility 0.26s;
+  /* The page being left goes at once and only the arriving page fades
+     (below), so two pages are never legible over each other. Leaving a
+     book also swaps its page to Now Playing, which a fade would show. */
+  transition: none;
+}
+
+@media (prefers-reduced-motion: no-preference) and (max-width: 719.98px),
+  (prefers-reduced-motion: no-preference) and (max-height: 499.98px) {
+  html.native-app .native-shell.tab-shelf:not(.library-book-open) > .library-pane,
+  html.native-app .native-shell.tab-reading > .player-pane,
+  html.native-app .native-shell.tab-shelf.library-book-open > .player-pane {
+    transition: opacity 0.16s ease-out, transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  /* A book page is reached forward from the shelf, so it waits to the
+     right; the shelf it covers waits to the left (below). */
+  html.native-app .native-shell.tab-shelf:not(.library-book-open) > .player-pane {
+    transform: translateX(18px);
+  }
+}
+
+/* On the Duo's cover display the page arriving from the Shelf, or the Shelf
+   coming back, shows at full strength at once and only slides: fading it in
+   over the page it replaces, which is already hidden, dipped the screen dark. */
+@media (prefers-reduced-motion: no-preference) {
+  html.native-app[data-fold-posture="closed"] .native-shell.tab-shelf:not(.library-book-open) > .library-pane,
+  html.native-app[data-fold-posture="closed"] .native-shell.tab-shelf.library-book-open > .player-pane {
+    transition: transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -77,6 +108,337 @@ html.native-app .native-shell > .player-pane {
   html.native-app .native-shell > .player-pane {
     transition: none;
   }
+}
+
+/* On the iPhone the arriving page fading up from nothing read as a dip to
+   dark between two lit pages, and Settings, which has no fade, cut in
+   anyway. The page now arrives at full strength and keeps only its short
+   slide; the page being left still goes at once (above). */
+@media (prefers-reduced-motion: no-preference) and (max-width: 719.98px),
+  (prefers-reduced-motion: no-preference) and (max-height: 499.98px) {
+  html.native-app.platform-ios:not(.side-rail, [data-fold-active], [data-fold-posture]) .native-shell:not(.device-ipad) {
+    &.tab-shelf:not(.library-book-open) > .library-pane,
+    &.tab-reading > .player-pane,
+    &.tab-shelf.library-book-open > .player-pane {
+      transition: transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+  }
+}
+
+/* Opening a book from an iPhone's Shelf, and going back, the arriving page
+   waits at its starting offset until it has been drawn and then slides in,
+   so the slide is not spent while the page renders (revealPhoneBookPage).
+   The Shelf's contents slide rather than the Shelf, whose shaded ground
+   would leave a band of another tone at its edge. */
+@media (prefers-reduced-motion: no-preference) {
+  html.native-app.platform-ios[data-phone-step] .native-shell.tab-shelf:not(.device-ipad) {
+    & > :is(.library-pane, .player-pane) { transition: none; }
+
+    &.library-book-open > .player-pane { --phone-page-from: 20px; }
+    /* Short of the Shelf's side margin, so its wordmark and headings are
+       never cut at the screen's edge on the way in. */
+    &:not(.library-book-open) > .library-pane { --phone-page-from: -10px; }
+  }
+  html.native-app.platform-ios[data-phone-step="open-hold"] .native-shell.tab-shelf.library-book-open:not(.device-ipad) > .player-pane,
+  html.native-app.platform-ios[data-phone-step="back-hold"] .native-shell.tab-shelf:not(.library-book-open, .device-ipad) > .library-pane > :not(.pull-indicator) {
+    transform: translateX(var(--phone-page-from));
+    opacity: 0.6;
+  }
+  html.native-app.platform-ios[data-phone-step="open"] .native-shell.tab-shelf.library-book-open:not(.device-ipad) > .player-pane,
+  html.native-app.platform-ios[data-phone-step="back"] .native-shell.tab-shelf:not(.library-book-open, .device-ipad) > .library-pane > :not(.pull-indicator) {
+    animation: phone-page-ease-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+}
+
+/* The arriving page eases in over the ground it shares with the page it
+   replaces, so its first frame is not a cut. */
+@keyframes phone-page-ease-in {
+  from { transform: translateX(var(--phone-page-from)); opacity: 0.6; }
+  to { transform: none; opacity: 1; }
+}
+
+@keyframes phone-page-arrive {
+  from { transform: translateX(var(--phone-page-from)); }
+  to { transform: none; }
+}
+
+/* Opening a book from an iPhone's Shelf pushes its page over the Shelf, and
+   Back is the same motion reversed (slidePhoneBookPage): the page slides in
+   whole from the trailing edge, with a shadow on its leading edge, over the
+   Shelf as it was before the change, which dims and gives way a little
+   toward the leading edge. Nothing else of the new screen is drawn until the
+   page has landed. Going back, the Shelf is laid out under the page from the
+   first frame. The mini player, and the fade behind it and the tab bar, are
+   named apart so they stay above both, still, beside the tab bar. */
+html.native-app.platform-ios[data-phone-sheet] .native-shell:not(.device-ipad) {
+  & > :is(.library-pane, .player-pane) { transition: none; }
+  &.library-book-open > .player-pane { view-transition-name: phone-sheet-page; }
+  &::after { view-transition-name: phone-sheet-floor; }
+  & > .mini-player {
+    view-transition-name: phone-sheet-bar;
+    /* Its glass would blur the moving page under the bar's resting place
+       for the whole move. */
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+html.native-app.platform-ios[data-phone-sheet]::view-transition-group(root) {
+  background: #000;
+}
+html.native-app.platform-ios[data-phone-sheet]::view-transition-old(root),
+html.native-app.platform-ios[data-phone-sheet]::view-transition-new(root),
+html.native-app.platform-ios[data-phone-sheet]::view-transition-old(phone-sheet-page),
+html.native-app.platform-ios[data-phone-sheet]::view-transition-new(phone-sheet-page) {
+  animation: none;
+}
+html.native-app.platform-ios[data-phone-sheet="open"]::view-transition-new(root),
+html.native-app.platform-ios[data-phone-sheet="back"]::view-transition-old(root) {
+  display: none;
+}
+/* WebKit starts the clock a frame or two before it draws the first one,
+   which cost the slide's start; the screen holds that much longer instead,
+   both ways. */
+html.native-app.platform-ios[data-phone-sheet="open"]::view-transition-old(root) {
+  animation: phone-sheet-under 300ms cubic-bezier(0.35, 0.1, 0.2, 1) 50ms both;
+}
+html.native-app.platform-ios[data-phone-sheet="back"]::view-transition-new(root) {
+  animation: phone-sheet-return 300ms cubic-bezier(0.35, 0.1, 0.2, 1) 50ms both;
+}
+html.native-app.platform-ios[data-phone-sheet]::view-transition-group(phone-sheet-page) {
+  z-index: 1;
+}
+/* The group's own transform holds the page's place, so the pair moves. */
+html.native-app.platform-ios[data-phone-sheet]::view-transition-image-pair(phone-sheet-page) {
+  /* On its side the page's box stops above the mini player; the sheet
+     reaches the screen's foot, so the Shelf does not show beneath it. */
+  bottom: calc(-1 * var(--phone-sheet-reach, 0px));
+  animation:
+    phone-sheet-in 300ms cubic-bezier(0.35, 0.1, 0.2, 1) 50ms both,
+    phone-sheet-shadow 300ms linear 50ms both;
+  /* Where the page is see-through, the sheet carries the body's ground
+     (ipadSheetGround), so the Shelf beneath does not show through it. */
+  background-color: var(--phone-sheet-ground, transparent);
+  background-image: var(--phone-sheet-ground-image, none);
+  background-size: var(--phone-sheet-ground-size, auto);
+  background-position: var(--phone-sheet-ground-position, 0 0);
+}
+/* Back runs the same curve forward rather than reversed, so the page
+   leaves quickly and settles, as it arrived. */
+html.native-app.platform-ios[data-phone-sheet="back"]::view-transition-image-pair(phone-sheet-page) {
+  animation:
+    phone-sheet-away 300ms cubic-bezier(0.35, 0.1, 0.2, 1) 50ms both,
+    phone-sheet-shadow 300ms linear 50ms reverse both;
+}
+/* The fade is the Shelf's in both directions, at its place, until the page
+   has landed: the page's own is shorter, and a blend of the two let the
+   Shelf's rows show under the tab bar. */
+html.native-app.platform-ios[data-phone-sheet]::view-transition-group(phone-sheet-floor) {
+  z-index: 2;
+  animation-duration: 350ms;
+}
+html.native-app.platform-ios[data-phone-sheet="open"]::view-transition-group(phone-sheet-floor) {
+  animation-timing-function: step-end;
+}
+html.native-app.platform-ios[data-phone-sheet="back"]::view-transition-group(phone-sheet-floor) {
+  animation-timing-function: step-start;
+}
+html.native-app.platform-ios[data-phone-sheet]::view-transition-old(phone-sheet-floor),
+html.native-app.platform-ios[data-phone-sheet]::view-transition-new(phone-sheet-floor) {
+  animation: none;
+}
+html.native-app.platform-ios[data-phone-sheet="open"]::view-transition-new(phone-sheet-floor),
+html.native-app.platform-ios[data-phone-sheet="back"]::view-transition-old(phone-sheet-floor) {
+  display: none;
+}
+html.native-app.platform-ios[data-phone-sheet]::view-transition-group(phone-sheet-bar) {
+  z-index: 3;
+  animation-duration: 300ms;
+  animation-timing-function: cubic-bezier(0.35, 0.1, 0.2, 1);
+  animation-delay: 50ms;
+}
+
+/* Past the screen's edge by the shadow's reach, so it starts off screen. */
+@keyframes phone-sheet-in {
+  from { transform: translateX(calc(100% + 40px)); }
+}
+@keyframes phone-sheet-away {
+  to { transform: translateX(calc(100% + 40px)); }
+}
+@keyframes phone-sheet-shadow {
+  from, 80% { box-shadow: -10px 0 24px rgb(0 0 0 / 0.55), -1px 0 3px rgb(0 0 0 / 0.35); }
+  to { box-shadow: 0 0 0 rgb(0 0 0 / 0), 0 0 0 rgb(0 0 0 / 0); }
+}
+@keyframes phone-sheet-under {
+  to { transform: translateX(-18%); opacity: 0.72; }
+}
+@keyframes phone-sheet-return {
+  from { transform: translateX(-18%); opacity: 0.72; }
+}
+
+/* The iPad's book page, and the full Shelf it goes back to, take their
+   layout in one frame; then only the arriving contents slide their last few
+   points into place (revealIpadBookPage). The Shelf column beside a book
+   page stays still. */
+@media (prefers-reduced-motion: no-preference) {
+  html.native-app.platform-ios[data-ipad-step] .native-shell.device-ipad.tab-shelf {
+    &.library-book-open > .player-pane > * { --ipad-page-from: 20px; }
+    &:not(.library-book-open) > .library-pane > :not(.pull-indicator) { --ipad-page-from: -20px; }
+  }
+  html.native-app.platform-ios[data-ipad-step="open-hold"] .native-shell.device-ipad.tab-shelf.library-book-open > .player-pane > *,
+  html.native-app.platform-ios[data-ipad-step="back-hold"] .native-shell.device-ipad.tab-shelf:not(.library-book-open) > .library-pane > :not(.pull-indicator) {
+    transform: translateX(var(--ipad-page-from));
+    /* Layered while it waits, so the slide's first frame is not spent
+       building the layers. */
+    will-change: transform;
+  }
+  html.native-app.platform-ios[data-ipad-step="open"] .native-shell.device-ipad.tab-shelf.library-book-open > .player-pane > *,
+  html.native-app.platform-ios[data-ipad-step="back"] .native-shell.device-ipad.tab-shelf:not(.library-book-open) > .library-pane > :not(.pull-indicator) {
+    animation: phone-page-arrive 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+    --phone-page-from: var(--ipad-page-from);
+  }
+}
+
+/* A book page opening from the iPad's full Shelf arrives over it as two
+   sheets, and goes back the same way (slideIpadBookPage): the page, with its
+   Now Playing bar, slides in whole from the trailing edge while the Shelf's
+   column slides in from the leading edge, on one curve, until together they
+   cover the full Shelf. The full Shelf under them is the snapshot taken
+   before the change, its wide bar included, and nothing else of the new
+   screen is drawn until the sheets have landed, so the change of layout
+   under them is never seen. Going back, the full Shelf is laid out under the
+   sheets from the first frame, and they leave to their edges. Each sheet's
+   leading edge carries a shadow; the page's, which would fall on the column,
+   is gone as they meet, and the spine's gutter arrives on the page's edge.
+   What they cover recedes under them, so only the arriving sheets read as
+   content, and the full Shelf's own Now Playing bar is out of sight while
+   they move, so one bar shows at a time.
+   The panes give up the names the fold transitions use, or they would morph
+   between their two layouts on their own. */
+html.native-app.platform-ios[data-ipad-sheet] .native-shell.device-ipad > :is(.library-pane, .mini-player, .spine-tabs),
+html.native-app.platform-ios[data-ipad-sheet] .native-shell.device-ipad::after {
+  view-transition-name: none;
+}
+html.native-app.platform-ios[data-ipad-sheet] .native-shell.device-ipad:not(.shelf-library) > .library-pane {
+  view-transition-name: ipad-sheet-column;
+}
+html.native-app.platform-ios[data-ipad-sheet] .native-shell.device-ipad > .player-pane {
+  view-transition-name: ipad-sheet-page;
+}
+html.native-app.platform-ios[data-ipad-sheet] .native-shell.device-ipad:not(.shelf-library)::after {
+  view-transition-name: ipad-sheet-gutter;
+}
+html.native-app.platform-ios[data-ipad-sheet] .native-shell.device-ipad:not(.shelf-library) > .player-pane ~ .mini-player {
+  view-transition-name: ipad-sheet-bar;
+}
+html.native-app.platform-ios[data-ipad-sheet] .native-shell.device-ipad.shelf-library > .mini-player {
+  view-transition-name: ipad-sheet-shelf-bar;
+}
+html.native-app.platform-ios[data-ipad-sheet]::view-transition-old(root),
+html.native-app.platform-ios[data-ipad-sheet]::view-transition-new(root) {
+  animation: none;
+}
+html.native-app.platform-ios[data-ipad-sheet="open"]::view-transition-new(root),
+html.native-app.platform-ios[data-ipad-sheet="back"]::view-transition-old(root) {
+  display: none;
+}
+html.native-app.platform-ios[data-ipad-sheet]::view-transition-group(ipad-sheet-column) {
+  z-index: 1;
+}
+html.native-app.platform-ios[data-ipad-sheet]::view-transition-group(ipad-sheet-page) {
+  z-index: 2;
+}
+html.native-app.platform-ios[data-ipad-sheet]::view-transition-group(ipad-sheet-gutter) {
+  z-index: 3;
+}
+html.native-app.platform-ios[data-ipad-sheet]::view-transition-group(ipad-sheet-bar) {
+  z-index: 4;
+}
+/* The groups' own transforms hold their places, so the pairs move. */
+html.native-app.platform-ios[data-ipad-sheet]::view-transition-image-pair(ipad-sheet-column) {
+  box-shadow: 14px 0 30px rgb(0 0 0 / 0.7), 2px 0 4px rgb(0 0 0 / 0.5);
+  animation: ipad-sheet-column 280ms cubic-bezier(0.35, 0.1, 0.2, 1) both;
+}
+html.native-app.platform-ios[data-ipad-sheet]::view-transition-image-pair(ipad-sheet-page) {
+  animation:
+    ipad-sheet-page 280ms cubic-bezier(0.35, 0.1, 0.2, 1) both,
+    ipad-sheet-page-shadow 280ms linear both;
+  /* The page is see-through where it fades out under the floating bar (its
+     mask), and in light appearance throughout; the sheet carries the body's
+     ground there (ipadSheetGround), so the Shelf beneath does not show
+     through it. */
+  background-color: var(--ipad-sheet-ground, transparent);
+  background-image: var(--ipad-sheet-ground-image, none);
+  background-size: var(--ipad-sheet-ground-size, auto);
+  background-position: var(--ipad-sheet-ground-position, 0 0);
+}
+html.native-app.platform-ios[data-ipad-sheet]::view-transition-image-pair(ipad-sheet-gutter),
+html.native-app.platform-ios[data-ipad-sheet]::view-transition-image-pair(ipad-sheet-bar) {
+  animation: ipad-sheet-page 280ms cubic-bezier(0.35, 0.1, 0.2, 1) both;
+}
+html.native-app.platform-ios[data-ipad-sheet]::view-transition-old(*),
+html.native-app.platform-ios[data-ipad-sheet]::view-transition-new(*) {
+  animation: none;
+}
+html.native-app.platform-ios[data-ipad-sheet="back"]::view-transition-image-pair(ipad-sheet-column),
+html.native-app.platform-ios[data-ipad-sheet="back"]::view-transition-image-pair(ipad-sheet-page),
+html.native-app.platform-ios[data-ipad-sheet="back"]::view-transition-image-pair(ipad-sheet-gutter),
+html.native-app.platform-ios[data-ipad-sheet="back"]::view-transition-image-pair(ipad-sheet-bar) {
+  animation-direction: reverse;
+}
+/* The full Shelf dims toward black under the arriving sheets, and comes up
+   from there as they leave. */
+html.native-app.platform-ios[data-ipad-sheet]::view-transition-group(root) {
+  background: #000;
+}
+html.native-app.platform-ios[data-ipad-sheet="open"]::view-transition-old(root) {
+  animation: ipad-sheet-recede 280ms linear both;
+}
+html.native-app.platform-ios[data-ipad-sheet="back"]::view-transition-new(root) {
+  animation: ipad-sheet-return 280ms linear both;
+}
+/* The full Shelf's bar is never beside the page's: it is gone as the sheets
+   start, and going back it comes in once the page's has left. */
+html.native-app.platform-ios[data-ipad-sheet="open"]::view-transition-group(ipad-sheet-shelf-bar) {
+  display: none;
+}
+/* A bar's glass (light appearance) would blur what lies under the bar's
+   resting place for the whole move, so the bars are taken without it. */
+html.native-app.platform-ios[data-ipad-sheet] .native-shell.device-ipad > .mini-player {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+html.native-app.platform-ios[data-ipad-sheet="back"]::view-transition-group(ipad-sheet-shelf-bar) {
+  animation: ipad-sheet-shelf-bar-in 280ms linear both;
+}
+
+/* The travels are measured, so the bar moves with the page and each sheet
+   starts with its shadow off screen. */
+@keyframes ipad-sheet-column {
+  from { transform: translateX(calc(-1 * var(--ipad-sheet-column-travel, 100vw))); }
+}
+@keyframes ipad-sheet-page {
+  from { transform: translateX(var(--ipad-sheet-page-travel, 100vw)); }
+}
+@keyframes ipad-sheet-page-shadow {
+  from, 70% { box-shadow: -14px 0 30px rgb(0 0 0 / 0.7), -2px 0 4px rgb(0 0 0 / 0.5); }
+  to { box-shadow: 0 0 0 rgb(0 0 0 / 0), 0 0 0 rgb(0 0 0 / 0); }
+}
+@keyframes ipad-sheet-recede {
+  from { animation-timing-function: cubic-bezier(0.35, 0.1, 0.2, 1); }
+  33%, to { opacity: 0.3; }
+}
+@keyframes ipad-sheet-return {
+  from, 55% { opacity: 0.3; }
+  90%, to { opacity: 1; }
+}
+@keyframes ipad-sheet-shelf-bar-in {
+  from, 92% { opacity: 0; }
+}
+
+/* The clip ribbon waits with its cover (below), so it never hangs over an
+   empty frame for the moment the art takes to arrive. */
+html.native-app.platform-ios .native-now-artwork:has(.large-cover:is(.cover-art-pending, .cover-art-frame:not(.is-loaded))) > .native-cover-clip {
+  animation: cover-placeholder-wait 200ms step-end both;
 }
 
 /* Inactive panels are hidden and can't steal scroll or focus. */
@@ -263,6 +625,52 @@ html.native-app:not([data-fold-posture]) .native-shell:not(.device-ipad) .ios-st
   mask-image: linear-gradient(180deg, #000 70%, transparent);
 }
 
+/* Keep scrolling Shelf and Settings content out of the system text, including
+   the clearance the iPad reports for its floating bar. */
+html.native-app.platform-ios:not(.side-rail) .native-shell:is(.tab-shelf:not(.library-book-open), .tab-settings) > .ios-status-veil {
+  display: block;
+  position: fixed;
+  inset: 0 0 auto;
+  height: calc(var(--status-h) + 10px);
+  z-index: 90;
+  pointer-events: none;
+  background: linear-gradient(var(--shelf-veil, var(--paper)) var(--status-h), transparent);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  mask-image: none;
+}
+
+html.native-app.platform-ios.dark-mode .native-shell.tab-shelf:not(.library-book-open) > .ios-status-veil {
+  --shelf-veil: var(--shelf-top);
+}
+
+html.native-app.platform-ios.dark-mode .native-shell.tab-settings {
+  --shelf-veil: var(--dark-bg);
+}
+
+html.native-app.platform-ios.floating-tabs .device-ipad.tab-settings > .settings-shell {
+  padding-top: 20px;
+}
+
+html.native-app.platform-ios.floating-tabs .device-ipad.tab-settings .settings-head {
+  min-height: 0;
+}
+
+html.native-app.platform-ios.native-keyboard-open
+  .native-shell.tab-shelf:not(.library-book-open) > .library-pane {
+  max-height: var(--native-viewport-height);
+  padding-bottom: 16px;
+}
+
+html.native-app.platform-ios.native-keyboard-open
+  .native-shell.tab-shelf:not(.library-book-open) > .library-pane :is(.pane-title, .shelf-navigation, .purchase-source) {
+  display: none;
+}
+
+html.native-app.platform-ios.native-keyboard-open .native-shell.tab-shelf:not(.library-book-open) .mini-player {
+  visibility: hidden;
+}
+
 /* --- The spine tab bar --- */
 html.native-app .spine-tabs {
   position: fixed;
@@ -349,7 +757,8 @@ html.native-app .mini-player {
 /* Persist playback controls while browsing the shelf; the Reading
    screen already has the full transport, so hide it there. */
 html.native-app .native-shell.tab-shelf .mini-player,
-html.native-app .native-shell.tab-games .mini-player {
+html.native-app .native-shell.tab-games .mini-player,
+html.native-app.platform-ios .native-shell.tab-ledger > .mini-player {
   display: grid;
 }
 
@@ -376,6 +785,7 @@ html.native-app .native-shell.has-mini-player .games-shell {
 }
 
 html.native-app .games-head { flex: none; }
+html.native-app .games-navigation { display: contents; }
 html.native-app .games-head h1 { margin: 3px 0 1px; font-size: clamp(1.9rem, 8vw, 2.65rem); }
 html.native-app .games-head p { margin: 0; color: rgba(var(--on-spine-rgb), 0.55); }
 
@@ -419,15 +829,14 @@ html.native-app .game-card {
   background: rgba(255, 252, 244, 0.055);
   box-shadow: 0 24px 50px -36px #000;
 }
-html.native-app .match-game { flex: 1 1 auto; display: grid; grid-template-rows: auto auto auto minmax(0, 1fr) auto; }
+html.native-app .match-game { flex: 1 1 auto; display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; }
 html.native-app .game-title-row { display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; gap: 9px; }
 html.native-app .game-title-row h2 { margin: 1px 0 0; font-size: 1.22rem; }
 /* .section-label's ink color is meant for paper surfaces; on the dark card it
    falls below readable contrast. */
 html.native-app .game-card .section-label { color: rgba(var(--spine-gold-rgb), 0.78); }
 html.native-app .game-mark { display: grid; place-items: center; width: 39px; height: 39px; border-radius: 12px; color: var(--spine-gold); background: rgba(184, 137, 58, 0.12); }
-html.native-app .game-stat, html.native-app .game-reset { color: rgba(var(--on-spine-rgb), 0.72); font: 600 0.72rem "JetBrains Mono", monospace; }
-html.native-app .game-reset { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; background: rgba(255,255,255,.06); }
+html.native-app .game-reset { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; color: rgba(var(--on-spine-rgb), 0.72); background: rgba(255,255,255,.06); }
 
 /* On short screens the parlour dressing gives its space to the board: it
    sizes itself from its frame row's measured height, so every pixel of
@@ -482,7 +891,7 @@ html.native-app .match-play-area { display: contents; }
    on short screens, while spare height is shared above and below the pair. */
 @media (orientation: portrait) and (max-width: 599px) {
   html.native-app:not([data-fold-active]) .match-game {
-    grid-template-rows: auto auto auto minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
   }
   html.native-app:not([data-fold-active]) .match-play-area {
     display: flex;
@@ -609,7 +1018,7 @@ html.native-app .match-message { display: inline-block; animation: match-message
   html.native-app .match-message { animation: none; transition-duration: 0s; }
 }
 /* Shelf Sort and Cover Grid wear Chapter Match's layout classes (match-game,
-   match-record, match-score, match-board-frame, match-board), so every
+   game-tallies, match-board-frame, match-board), so every
    posture above and below places their boards exactly as it places the
    match board. Only what sits inside the square board is their own. */
 html.native-app .game-reset:disabled { opacity: .35; }
@@ -811,8 +1220,6 @@ html.native-app .slide-peek {
   animation: match-message-in .18s ease both;
 }
 html.native-app .slide-peek img { display: block; width: 100%; height: 100%; object-fit: cover; }
-/* Some layouts stack .match-score's label over its number; the tools stay a row. */
-html.native-app .games-shell .match-score.cover-tools { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 6px; }
 html.native-app .cover-tool-group { display: flex; gap: 2px; margin-right: auto; padding: 2px; border-radius: 999px; background: rgba(var(--on-spine-rgb), 0.06); }
 html.native-app .cover-tool-pair { display: flex; gap: 6px; }
 html.native-app .cover-tools button {
@@ -917,6 +1324,130 @@ html.native-app .games-privacy { flex: none; margin: 8px 4px 0; color: rgba(var(
     html.native-app .match-board,
     html.native-app .native-shell.has-mini-player .match-board { width: min(100%, 100cqh); }
   }
+}
+
+html.native-app .game-tallies {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px 24px;
+  margin: 8px 2px;
+}
+
+html.native-app .game-card .game-tallies :is(.match-record, .match-score) {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  margin: 0;
+  color: var(--on-spine);
+  font: 500 0.625rem/1.35 "JetBrains Mono", monospace;
+  letter-spacing: 0.06em;
+}
+html.native-app .game-card .game-tallies :is(.match-record, .match-score) strong {
+  color: var(--spine-gold);
+  font-size: 1rem;
+  transform-origin: left center;
+}
+
+html.native-app.platform-ios .game-card .game-reset {
+  width: 44px;
+  height: 44px;
+}
+html.native-app.platform-ios .game-card .game-reset:not(.armed) {
+  color: var(--on-spine);
+  background: rgba(var(--on-spine-rgb), 0.08);
+}
+
+html.native-app.platform-ios .game-card .game-tallies { column-gap: 28px; }
+html.native-app.platform-ios .game-card .game-tallies :is(.match-record, .match-score) {
+  font-size: 0.6875rem;
+  letter-spacing: 0.04em;
+}
+html.native-app.platform-ios .shelf-game .match-record strong { text-transform: none; }
+
+html.native-app.platform-ios .game-card .game-message {
+  color: var(--on-spine);
+  text-wrap: balance;
+  font-size: 0.875rem;
+  line-height: 1.35;
+}
+
+html.native-app.platform-ios .match-piece.selected:not(.swapping, .clearing, .falling, .invalid) {
+  transform: none;
+  animation: none;
+  box-shadow: inset 0 0 0 3px #f0d79c, inset 0 0 0 5px #422d17;
+}
+
+html.native-app.platform-ios .match-piece.neighbor {
+  box-shadow: inset 0 0 0 1.5px rgba(var(--on-spine-rgb), 0.6);
+  filter: none;
+}
+
+html.native-app.platform-ios .shelf-game .shelf-stack {
+  box-shadow: inset 0 0 0 1px rgba(var(--on-spine-rgb), 0.1);
+}
+
+html.native-app.platform-ios .shelf-game .shelf-slot.opening {
+  background: rgba(var(--spine-gold-rgb), 0.08);
+  outline-color: rgba(var(--spine-gold-rgb), 0.75);
+}
+
+html.native-app.platform-ios .shelf-game .shelf-book.lifting {
+  width: min(var(--book-w, 94%), 100%);
+  transform: translateY(-4px);
+  box-shadow: inset 0 0 0 1.5px #f0d79c, 0 5px 7px -4px rgba(0, 0, 0, 0.6);
+}
+
+html.native-app .games-shell .cover-tools {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+html.native-app.platform-ios .cover-tools button { min-width: 44px; min-height: 44px; }
+html.native-app.platform-ios .cover-tools .cover-action { width: 44px; }
+html.native-app.platform-ios .cover-tools .cover-action:not(.on):not(:disabled) { color: var(--on-spine); }
+html.native-app.platform-ios .cover-tools :is(.cover-tool-group, .cover-action:not(.on)) {
+  background: rgba(var(--on-spine-rgb), 0.08);
+}
+html.native-app .slide-tile.slide-gap { pointer-events: none; transition: none; }
+html.native-app .slide-gap::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border: 1px dashed rgba(var(--on-spine-rgb), 0.32);
+  border-radius: 5px;
+}
+
+html.native-app.platform-ios .slide-gap::after {
+  background: rgba(var(--on-spine-rgb), 0.07);
+  border: 1.5px dashed rgba(var(--on-spine-rgb), 0.62);
+}
+html.native-app.platform-ios .slide-board:not(.solved) .slide-face {
+  outline: 1px solid rgba(var(--on-spine-rgb), 0.22);
+  outline-offset: -1px;
+}
+html.native-app.platform-ios .match-board.slide-board { padding: 0; }
+html.native-app.platform-ios .slide-tile {
+  top: 0;
+  left: 0;
+  width: calc(100% / var(--slide-size));
+  height: calc(100% / var(--slide-size));
+}
+
+@media (orientation: portrait) and (max-width: 599px) {
+  html.native-app.platform-ios .games-head { display: block; }
+  html.native-app.platform-ios .games-head .eyebrow { display: flex; margin-bottom: 4px; }
+  html.native-app.platform-ios:not(.side-rail) .native-shell.tab-games .games-shell {
+    padding-inline: max(20px, env(safe-area-inset-left)) max(20px, env(safe-area-inset-right));
+  }
+}
+
+@media (orientation: landscape) and (min-width: 800px) and (min-height: 500px) {
+  html.native-app .game-tallies { grid-column: 1; grid-row: 4; }
+  html.native-app.platform-ios .game-card .game-title-row { border-top: 0; padding-top: 0; }
+  html.native-app.platform-ios .game-card .game-message { grid-row: 5; margin-top: 4px; }
 }
 
 /* --- Press feedback instead of sticky hover states --- */

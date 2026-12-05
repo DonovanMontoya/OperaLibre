@@ -10,6 +10,7 @@ import {
   ExternalLink,
   FlaskConical,
   Gauge,
+  Import,
   KeyRound,
   LoaderCircle,
   RefreshCcw,
@@ -104,6 +105,7 @@ export function AdminPanel({
 }) {
   const [section, setSection] = useState<AdminSection>("overview");
   const shellRef = useRef<HTMLElement>(null);
+  const navRef = useRef<HTMLElement>(null);
   const [folderImportsOpen, setFolderImportsOpen] = useState(false);
   const [users, setUsers] = useState<AuthUser[]>([]);
   const [libationRequests, setLibationRequests] = useState<LibationDownloadRequest[]>([]);
@@ -702,6 +704,28 @@ export function AdminPanel({
     }
   }
 
+  // Keep the selected section's tab centred in the strip when it scrolls. A rotation or
+  // a resize changes the strip's width without a click, and would otherwise leave the
+  // selected tab off the edge.
+  useEffect(() => {
+    const nav = navRef.current;
+    if (!nav) return;
+    const reveal = () => {
+      const button = nav.querySelector<HTMLElement>("button[aria-current='page']");
+      if (!button || nav.scrollWidth <= nav.clientWidth) return;
+      const left = button.getBoundingClientRect().left - nav.getBoundingClientRect().left + nav.scrollLeft;
+      nav.scrollLeft = left - (nav.clientWidth - button.offsetWidth) / 2;
+    };
+    // The observer also reports the strip's size once on observe, which reveals the tab.
+    if (typeof ResizeObserver === "undefined") {
+      reveal();
+      return;
+    }
+    const observer = new ResizeObserver(reveal);
+    observer.observe(nav);
+    return () => observer.disconnect();
+  }, [section]);
+
   return (
     <section ref={shellRef} className={`admin-shell ${onClose ? "admin-overlay" : ""}`} aria-label="Administration">
       {onBack ? <CompactNavBar scroller={shellRef} threshold={90} title="Administration" backLabel="Settings" onBack={onBack} /> : null}
@@ -724,19 +748,16 @@ export function AdminPanel({
         ) : null}
       </header>
 
-      <nav className="admin-nav" aria-label="Admin sections">
+      <nav ref={navRef} className="admin-nav" aria-label="Admin sections">
         {adminSections.map((item) => (
           <button
             key={item}
             type="button"
             className={section === item ? "selected" : ""}
             aria-current={section === item ? "page" : undefined}
-            onClick={(event) => {
-              setSection(item);
-              event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" });
-            }}
+            onClick={() => setSection(item)}
           >
-            {item === "overview" ? <Database size={15} /> : item === "users" ? <Users size={15} /> : item === "requests" ? <CloudDownload size={15} /> : item === "experiments" ? <FlaskConical size={15} /> : <BookOpen size={15} />}
+            {item === "overview" ? <Database size={15} /> : item === "users" ? <Users size={15} /> : item === "requests" ? <CloudDownload size={15} /> : item === "experiments" ? <FlaskConical size={15} /> : item === "imports" ? <Import size={15} /> : <BookOpen size={15} />}
             {item === "overview" ? "Overview" : item === "users" ? "Users & access" : item === "requests" ? `Requests${pendingRequests.length ? ` (${pendingRequests.length})` : ""}` : item === "experiments" ? "Experiments" : item === "imports" ? "Imports" : "Downloaded books"}
           </button>
         ))}
@@ -755,7 +776,7 @@ export function AdminPanel({
       {section === "overview" ? (
         <div className="admin-content">
           <div className="admin-metrics">
-            <article><span>Accounts</span><strong>{users.length}</strong><small>{countLabel(readers.length, "reader")} · {countLabel(users.filter((user) => user.isAdmin && !user.isOwner).length, "admin")} · {countLabel(users.filter((user) => user.isOwner).length, "owner")}</small></article>
+            <article><span>Accounts</span><strong>{users.length}</strong><small>{countLabel(readers.length, "reader")} · <span>{countLabel(users.filter((user) => user.isAdmin && !user.isOwner).length, "admin")}</span> · <span>{countLabel(users.filter((user) => user.isOwner).length, "owner")}</span></small></article>
             <article><span>Downloaded books</span><strong>{books.length}</strong><small>{countLabel(totalTracks, "audio track")} on the server</small></article>
             <article><span>Listening time</span><strong>{Math.round(totalHours).toLocaleString()}h</strong><small>available across the collection</small></article>
             <article><span>Pending requests</span><strong>{canApprove ? pendingRequests.length : "—"}</strong><small>{countLabel(users.filter((user) => !user.isOwner && user.libationAccess === "direct").length, "account")} can download directly</small></article>
@@ -793,8 +814,9 @@ export function AdminPanel({
                     Back up accounts, permissions, reading logs, listening progress, per-book settings,
                     metadata, work links, Libation records, and stable library IDs. Audiobook files and{" "}
                     <code>server.config</code> are not included; Libation accounts may need to be reconnected
-                    after moving to another server. Backup files contain sensitive account data.
+                    after moving to another server.
                   </p>
+                  <p className="admin-backup-warning">Backup files contain sensitive account data.</p>
                 </div>
                 <div className="admin-backup-actions">
                   <button
@@ -982,7 +1004,12 @@ export function AdminPanel({
       {section === "users" ? (
         <div className="admin-content admin-user-layout">
           <section className="admin-card">
-            <div className="admin-section-head"><div><h2>Accounts</h2><p>{currentUser.isOwner ? "Assign owners and administrators, then choose how each account can use Libation." : "Manage reader accounts, passwords, and library access."}</p></div><button type="button" className="quiet-button" onClick={() => void refreshUsers()}><RefreshCcw size={14} /> Refresh</button></div>
+            <div className="admin-section-head admin-accounts-head">
+              <div><h2>Accounts</h2><p>{currentUser.isOwner ? "Owners can manage administrators. Administrators can manage readers and the library." : "Manage reader accounts, passwords, and library access."}</p></div>
+              <button type="button" className="quiet-button admin-refresh-users" aria-label="Refresh" onClick={() => void refreshUsers()}>
+                <RefreshCcw size={14} /><span>Refresh</span>
+              </button>
+            </div>
             {loading ? <p className="admin-empty"><LoaderCircle size={16} className="spin-icon" /> Loading accounts…</p> : (
               <div className="admin-user-list">
                 {users.map((user) => {
@@ -996,19 +1023,25 @@ export function AdminPanel({
                         <div className="admin-avatar"><AvatarFace user={user} /></div>
                         <div><strong>{user.username}</strong><span>{user.isOwner ? "Owner" : user.isAdmin ? "Administrator" : allBooks ? "Reader · all books" : `Reader · ${user.allowedBookIds?.length ?? 0} of ${books.length} books`}{user.id === currentUser.id ? " · you" : ""}</span></div>
                         <div className="admin-row-actions">
-                          {user.id !== currentUser.id ? <button type="button" disabled={busyKey !== null || !canManageTarget || (!currentUser.isOwner && user.libationAccess === "direct")} onClick={() => void handleResetPassword(user)}><KeyRound size={13} /> Reset</button> : null}
-                          <button type="button" className="danger" disabled={user.id === currentUser.id || busyKey !== null || !canManageTarget} onClick={() => void handleDelete(user)}><Trash2 size={13} /> Delete</button>
+                          {user.id !== currentUser.id ? <>
+                            <button type="button" disabled={busyKey !== null || !canManageTarget || (!currentUser.isOwner && user.libationAccess === "direct")} onClick={() => void handleResetPassword(user)}><KeyRound size={13} /> Reset password</button>
+                            <button type="button" className="danger" disabled={busyKey !== null || !canManageTarget} onClick={() => void handleDelete(user)}><Trash2 size={13} /> Delete</button>
+                          </> : null}
                         </div>
                       </div>
                       <div className="admin-access">
                           {currentUser.isOwner ? (
                             <div className="admin-libation-access">
-                              <span><strong>Account role</strong><small>Owners can manage administrators; administrators can manage readers and the library.</small></span>
-                              <select aria-label={`Role for ${user.username}`} value={role} disabled={user.id === currentUser.id || busyKey === `role:${user.id}`} onChange={(event) => void saveRole(user, event.currentTarget.value as AccountRole)}>
-                                <option value="reader">Reader</option>
-                                <option value="admin">Administrator</option>
-                                <option value="owner">Owner</option>
-                              </select>
+                              <span><strong>Account role</strong></span>
+                              {user.id === currentUser.id && Capacitor.getPlatform() === "ios" ? (
+                                <strong className="admin-account-role-fixed">Owner</strong>
+                              ) : (
+                                <select aria-label={`Role for ${user.username}`} value={role} disabled={user.id === currentUser.id || busyKey === `role:${user.id}`} onChange={(event) => void saveRole(user, event.currentTarget.value as AccountRole)}>
+                                  <option value="reader">Reader</option>
+                                  <option value="admin">Administrator</option>
+                                  <option value="owner">Owner</option>
+                                </select>
+                              )}
                             </div>
                           ) : null}
                           {!user.isOwner ? (
@@ -1028,8 +1061,10 @@ export function AdminPanel({
                             </select>
                           </div>
                           ) : null}
-                          {user.isAdmin ? (
-                            <label className="admin-all-access"><input type="checkbox" checked={user.canApproveLibationRequests} disabled={!currentUser.isOwner || user.isOwner || busyKey === `approval:${user.id}`} onChange={(event) => void saveApprovalPermission(user, event.currentTarget.checked)} /><span><strong>Can approve requests</strong><small>May approve or decline per-book Libation download requests</small></span></label>
+                          {user.isOwner ? (
+                            <div className="admin-all-access"><span><strong>Can approve requests</strong><small>Always allowed for owners</small></span></div>
+                          ) : user.isAdmin ? (
+                            <label className="admin-all-access"><input type="checkbox" checked={user.canApproveLibationRequests} disabled={!currentUser.isOwner || busyKey === `approval:${user.id}`} onChange={(event) => void saveApprovalPermission(user, event.currentTarget.checked)} /><span><strong>Can approve requests</strong><small>May approve or decline per-book Libation download requests</small></span></label>
                           ) : null}
                           {!user.isAdmin ? (
                             <>
@@ -1058,7 +1093,7 @@ export function AdminPanel({
             {currentUser.isOwner ? (
               <label><span>Role</span><select value={newRole} onChange={(event) => setNewRole(event.currentTarget.value as AccountRole)}><option value="reader">Reader</option><option value="admin">Administrator</option><option value="owner">Owner</option></select></label>
             ) : <p className="admin-empty">New accounts are created as readers. An owner can promote them later.</p>}
-            <button type="submit" disabled={busyKey === "create"}>{busyKey === "create" ? <LoaderCircle size={15} className="spin-icon" /> : <UserPlus size={15} />} Create account</button>
+            <button type="submit" disabled={busyKey === "create" || !newUsername.trim() || newPassword.length < 12}>{busyKey === "create" ? <LoaderCircle size={15} className="spin-icon" /> : <UserPlus size={15} />} Create account</button>
           </form>
         </div>
       ) : null}
@@ -1070,7 +1105,7 @@ export function AdminPanel({
             <div className="admin-request-list">
               {libationRequests.map((request) => (
                 <article className={`admin-request ${request.status}`} key={request.id}>
-                  <div><strong>{request.title}</strong><span>{request.username} · {request.profileName ? `${request.profileName} · ` : ""}{request.asin}</span></div>
+                  <div><strong>{request.title}</strong><span>{request.username}{request.profileName ? ` · ${request.profileName}` : ""} <small className="admin-request-asin">{request.asin}</small></span></div>
                   <span className="admin-request-state">{request.status}</span>
                   {request.status === "pending" && request.userId !== currentUser.id ? (
                     <div className="admin-row-actions">
@@ -1093,7 +1128,7 @@ export function AdminPanel({
             <div className="admin-library-list">
               {sortedBooks.map((book) => {
                 const granted = users.filter((user) => user.isAdmin || user.allowedBookIds === null || user.allowedBookIds.includes(book.id)).length;
-                return <div className="admin-library-row" key={book.id}><button type="button" className="admin-book-open" onClick={() => onOpenBook?.(book.id)}><span className="admin-book-cover">{book.coverArtUrl ? <img src={mediaUrl(book.coverArtUrl)} alt="" /> : <BookOpen size={18} />}</span><span><strong>{book.title}</strong><small>{book.author ?? "Unknown author"} · {book.trackCount} track{book.trackCount === 1 ? "" : "s"}</small></span><span className="admin-grant-count"><Users size={13} /> {granted}</span></button><button type="button" className="admin-delete-book danger" disabled={busyKey !== null} onClick={() => void handleDeleteBook(book)} aria-label={`Delete downloaded copy of ${book.title}`}>{busyKey === `book:${book.id}` ? <LoaderCircle size={14} className="spin-icon" /> : <Trash2 size={14} />}<span>Delete copy</span></button></div>;
+                return <div className="admin-library-row" key={book.id}><button type="button" className="admin-book-open" onClick={() => onOpenBook?.(book.id)}><span className="admin-book-cover">{book.coverArtUrl ? <img src={mediaUrl(book.coverArtUrl)} alt="" /> : <BookOpen size={18} />}</span><span><strong>{book.title}</strong><small>{book.author ?? "Unknown author"} · {book.trackCount} track{book.trackCount === 1 ? "" : "s"}</small></span><span className="admin-grant-count" aria-label={countLabel(granted, "account with access", "accounts with access")}><Users size={13} aria-hidden="true" /> {granted}</span></button><button type="button" className="admin-delete-book danger" disabled={busyKey !== null} onClick={() => void handleDeleteBook(book)} aria-label={`Delete downloaded copy of ${book.title}`}>{busyKey === `book:${book.id}` ? <LoaderCircle size={14} className="spin-icon" /> : <Trash2 size={14} />}<span>Delete copy</span></button></div>;
               })}
               {books.length === 0 ? <p className="admin-empty">No downloaded books were found. Upload one or rescan the library.</p> : null}
             </div>

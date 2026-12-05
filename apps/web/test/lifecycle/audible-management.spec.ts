@@ -96,7 +96,7 @@ for (const [surface, query] of [["dark shelf", ""], ["light settings", "?native"
     if (!query) await openManagement(page);
     const connect = page.getByRole("button", { name: "Connect Audible", exact: true });
     await expect(connect).toBeEnabled();
-    expect(await buttonContrast(connect)).toBeGreaterThanOrEqual(4.5);
+    await expect.poll(() => buttonContrast(connect)).toBeGreaterThanOrEqual(4.5);
     const refresh = page.getByRole("button", { name: "Refresh purchases", exact: true });
     await refresh.focus();
     await expect(refresh).toBeVisible();

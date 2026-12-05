@@ -36,6 +36,24 @@ export function clipName(clip: Pick<Clip, "title">, chapterTitle: string | null 
 }
 
 /**
+ * The clips that begin a run of neighbours from one chapter, each with that
+ * chapter's title, so a list can name the chapter once above its run.
+ */
+export function chapterRunStarts<T extends Pick<Clip, "id">>(
+  clips: T[],
+  chapterOf: (clip: T) => string | null | undefined
+): Map<string, string> {
+  const starts = new Map<string, string>();
+  let previous: string | null = null;
+  for (const clip of clips) {
+    const chapter = chapterOf(clip) || null;
+    if (chapter && chapter !== previous) starts.set(clip.id, chapter);
+    previous = chapter;
+  }
+  return starts;
+}
+
+/**
  * A new clip reaches back further than it reaches forward: the moment worth
  * keeping has usually just been heard, and the few seconds after it are there
  * so a sentence is not cut off. Both ends can be trimmed afterwards.

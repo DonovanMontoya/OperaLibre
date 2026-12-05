@@ -1,14 +1,15 @@
 import { applyColorVision, applyStrongerVisualCues, readColorVision, readStrongerVisualCues, writeColorVision, writeStrongerVisualCues, type ColorVision } from "./colorVision";
 import { useState } from "react";
+import { flushSync } from "react-dom";
 import { disableRotationLock, enableRotationLock, readStoredRotationLock } from "./rotationLock";
 import {
   type AppearanceMode,
   type DarkTheme,
   type LightTheme,
-  applyAppearanceMode,
   readStoredAppearanceMode,
   readStoredDarkTheme,
   readStoredLightTheme,
+  switchAppearanceMode,
   switchDarkTheme,
   switchLightTheme,
   writeAppearanceMode,
@@ -36,9 +37,8 @@ export function useDisplaySettings({
 
   function updateAppearanceMode(mode: AppearanceMode) {
     if (mode === appearanceMode) return;
-    setAppearanceMode(mode);
     writeAppearanceMode(window.localStorage, mode);
-    applyAppearanceMode(mode);
+    switchAppearanceMode(mode, () => flushSync(() => setAppearanceMode(mode)));
     syncStatusBarStyle(mode);
     haptic("light");
   }

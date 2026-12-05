@@ -1,6 +1,7 @@
 import { memo, useMemo, useState } from "react";
 import { ArrowUp, ChevronDown, Pause, Play, X } from "lucide-react";
 import { CoverArt } from "./CoverArt";
+import { compactProgressLabel } from "./bookProgress";
 import { bookProgressLabel } from "./formatting";
 import { readStoredValue, writeStoredValue } from "./appStorage";
 import { progressTimestamp } from "./reliability";
@@ -76,7 +77,7 @@ export const ContinueReading = memo(function ContinueReading({
               {book.author ? <span className="continue-reading-author">{book.author}</span> : null}
               <span className="continue-reading-progress">
                 <span>{bookProgressLabel(book)}</span>
-                {progress !== null ? <span>{Math.round(progress)}%</span> : null}
+                {progress !== null ? <span>{compactProgressLabel(book)}</span> : null}
               </span>
               {progress !== null ? (
                 <span className="continue-reading-meter" aria-hidden="true">
@@ -146,7 +147,7 @@ export const ContinueReading = memo(function ContinueReading({
             rest scroll in a row beside it. */}
         {rows.length > 0 && !(queueOnly && collapsed) ? <ul className="continue-reading-list continue-reading-lead">{rows[0]}</ul> : null}
         {rows.length > 1 ? <div className="continue-reading-up-next">{queueOnly ? null : <h3>{upNextToggle(rows.length - 1)}</h3>}{collapsed ? null : <ul className="continue-reading-list continue-reading-rest">{rows.slice(1)}</ul>}</div> : null}
-        {rows.length === 1 && !(queueOnly && collapsed) ? <p className="queue-hint">Open a book and choose Add to Up Next to line it up here.</p> : null}
+        {rows.length === 1 && !(queueOnly && collapsed) ? <div className="queue-hint"><strong>Up next</strong><p>Open a book and choose Add to Up Next to line it up here.</p></div> : null}
         {unavailable > 0 ? <p className="queue-unavailable">{unavailable === 1 ? "1 planned book isn’t available right now." : `${unavailable} planned books aren’t available right now.`} {unavailable === 1 ? "It stays" : "They stay"} in your plan.</p> : null}
         {noticeLine}
       </section> : noticeLine}

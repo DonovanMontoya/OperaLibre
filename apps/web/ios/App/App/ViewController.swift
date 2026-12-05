@@ -1,5 +1,6 @@
 import Capacitor
 import UIKit
+import WebKit
 
 extension UIView {
     func frozenSnapshot() -> UIImageView {
@@ -38,10 +39,17 @@ class ViewController: CAPBridgeViewController {
         let show = { [weak webView] in
             guard !shown else { return }
             shown = true
-            UIView.animate(withDuration: 0.15, delay: 0, options: [.curveEaseOut, .beginFromCurrentState], animations: {
+            // The held frame leaves faster than the new layout arrives, so the
+            // two never show through each other at equal strength, and they
+            // overlap, so the screen never turns blank between them.
+            if let still {
+                UIView.animate(withDuration: 0.12, delay: 0, options: [.curveEaseIn, .beginFromCurrentState], animations: {
+                    still.alpha = 0
+                }, completion: { _ in still.removeFromSuperview() })
+            }
+            UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
                 webView?.alpha = 1
-                still?.alpha = 0
-            }, completion: { _ in still?.removeFromSuperview() })
+            }
         }
         coordinator.animate(alongsideTransition: { _ in
             if let still { still.center = CGPoint(x: host.bounds.midX, y: host.bounds.midY) }
@@ -71,6 +79,12 @@ class ViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(CarPlayBridgePlugin())
         bridge?.registerPluginInstance(NativeTabsPlugin())
         bridge?.registerPluginInstance(DeviceFoldPlugin())
+        if NativeTabsController.drawsLaunchRule {
+            // Read at the page's first render, before anything else runs.
+            webView?.configuration.userContentController.addUserScript(WKUserScript(
+                source: "document.documentElement.dataset.launchRuleStart = '\(Int(NativeTabsController.launchRuleStart))'",
+                injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         bridge?.registerPluginInstance(AppIconPlugin())
         webView?.scrollView.bounces = false
         #if compiler(>=6.2)

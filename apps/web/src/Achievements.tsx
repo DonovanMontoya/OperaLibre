@@ -29,16 +29,11 @@ export function Achievements({
     () => readingRivalries(books, user.id, sharing && rivalriesAvailable),
     [books, rivalriesAvailable, user.id, sharing]
   );
-  const earned = achievements.filter(
-    (item) => item.current >= item.target
-  ).length;
-  const visible = achievements.filter(
-    (item) =>
-      filter === "All" ||
-      (filter === "Earned"
-        ? item.current >= item.target
-        : item.current < item.target)
-  );
+  const earned = achievements.filter((item) => item.current >= item.target);
+  const inProgress = achievements.filter((item) => item.current < item.target);
+  const visible = filter === "Earned" ? earned
+    : filter === "In progress" ? inProgress
+    : [...earned, ...inProgress];
   return (
     <section
       className="ledger-achievements"
@@ -51,10 +46,10 @@ export function Achievements({
         </div>
         <div className="achievement-tally">
           <strong>
-            {earned}
+            {earned.length}
             <span> / {achievements.length}</span>
           </strong>
-          <span>achievements earned</span>
+          <span>Earned</span>
         </div>
       </header>
       <div className="achievement-filters" aria-label="Filter achievements">
@@ -94,27 +89,22 @@ export function Achievements({
                   <Icon size={23} strokeWidth={1.4} />
                 </span>
                 <span className="achievement-state">
-                  {unlocked ? (
-                    <>
-                      <Check size={12} /> Earned
-                    </>
-                  ) : (
-                    item.category
-                  )}
+                  {item.category}
                 </span>
               </div>
               <h3>{item.title}</h3>
               <p>{item.description}</p>
               <div className="achievement-progress">
-                <progress
-                  aria-label={item.title}
-                  max={item.target}
-                  value={Math.min(item.current, item.target)}
-                />
-                <span>
-                  {Math.floor(Math.min(item.current, item.target))} /{" "}
-                  {item.target} {item.unit}
-                </span>
+                {unlocked ? (
+                  <strong className="achievement-earned"><Check size={13} /> Earned</strong>
+                ) : (
+                  <>
+                    {item.current > 0 || document.documentElement.classList.contains("platform-ios") ? (
+                      <progress aria-label={item.title} max={item.target} value={item.current} />
+                    ) : null}
+                    <span>{Math.floor(item.current)} / {item.target} {item.target === 1 && item.unit === "books" ? "book" : item.unit}</span>
+                  </>
+                )}
               </div>
               {item.evidence ? (
                 <button
@@ -138,12 +128,8 @@ export function Achievements({
         <header>
           <Users size={19} />
           <h3 id="rivalries-heading">Reading together</h3>
-          <span>{rivalriesAvailable ? "Live standings" : "Online standings"}</span>
+          {rivalries.length > 0 ? <span>Live standings</span> : null}
         </header>
-        <p>
-          Compare progress with readers who share their activity. Series standings
-          count finished books in your library.
-        </p>
         {!rivalriesAvailable ? (
           <p className="achievement-note">
             Friendly standings return when the server reconnects.
@@ -179,6 +165,10 @@ export function Achievements({
             ))}
           </ul>
         )}
+        <p>
+          Compare progress with readers who share their activity. Series standings
+          count finished books in your library.
+        </p>
       </section>
     </section>
   );

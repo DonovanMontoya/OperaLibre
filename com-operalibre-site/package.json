@@ -1,0 +1,20 @@
+{
+  "name": "com-operalibre",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "node scripts/serve.mjs public",
+    "build": "node scripts/build.mjs",
+    "preview": "node scripts/serve.mjs dist",
+    "check": "node --check public/app.js && node --check demo-source/capture-desktop.mjs && node --check public/product-demo/demo-bootstrap.js && node --check scripts/build.mjs && node --check scripts/serve.mjs",
+    "test:build": "node --test tests/build.test.mjs",
+    "test:browser": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.63.0"
+  }
+}
