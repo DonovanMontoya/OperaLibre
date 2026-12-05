@@ -368,7 +368,8 @@ export function renderReadalongPanel({
   } = readalong;
   const {
     nativeTabsReady,
-    nativeTabsShown
+    nativeTabsShown,
+    readerUnderFloatingBar
   } = nativeChrome;
   const openUrl = (file: CompanionFile) =>
     companionOpenUrl(companionPreviewUrl(file), native, window.location.href);
@@ -405,7 +406,12 @@ export function renderReadalongPanel({
     readalongOpen && selectedBook && (activeCompanion || showGallery) ? immersiveEpub ? (
       // Mount once UIKit has removed the tab bar, so the book lays out a
       // single time at full screen instead of again as the web view grows.
-      nativeTabsReady && nativeTabsShown ? null : epubReaderElement
+      // The iPad's floating bar leaves the web view its size, so there the
+      // reader mounts at once: UIKit holds the frame it draws while the bar
+      // goes, and the book comes up from its own page and chrome rather than
+      // through the player or an empty ground.
+      nativeTabsReady && nativeTabsShown && !readerUnderFloatingBar
+        && !document.documentElement.classList.contains("floating-tabs") ? null : epubReaderElement
     ) : !native ? (
       // In the browser the reader is a room of its own over the shelf and the
       // player, with the mini player docked beneath it. The ebook lays out

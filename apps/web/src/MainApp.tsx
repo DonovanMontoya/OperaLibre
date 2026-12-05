@@ -139,6 +139,8 @@ import { useStartupReveal } from "./useStartupReveal";
 import { NativeLaunchCover } from "./LaunchCover";
 import { useNativeChrome } from "./useNativeChrome";
 import { renderUserMenu } from "./UserMenu";
+import { markDuoTabArrival } from "./shelfTransition";
+import { SheetPresence } from "./SheetPresence";
 import { describeSyncJob } from "./syncJobProgress";
 import { renderCompanionTabs, renderEpubReader, renderReadalongPanel, renderReaderSyncActions, renderReaderSyncMessages } from "./ReaderPanel";
 import { AudibleManagement } from "./AudibleManagement";
@@ -583,7 +585,8 @@ export function MainApp({
 
   const continueReadingBookRef = useRef<(book: Book, play?: boolean) => void>(() => undefined);
   continueReadingBookRef.current = (book, play = continueReadingAutoplay) => {
-    selectBook(book);
+    // A Shelf details transition could commit after the player opens.
+    setSelectedBookId(book.id);
     if (play) void playSelectedBook(book);
     else resumeSelectedBook(book, false);
     setLibraryOpen(false);
@@ -1786,6 +1789,7 @@ export function MainApp({
     openNativeTab,
     openPlaybackView,
     returnToLibrary,
+    bookPageFromListening,
     scrollToPlayer,
     selectBook,
     showYourLibrary,
@@ -1863,6 +1867,13 @@ export function MainApp({
     if (!shelfBookOpen || !pane) return;
     return containModalFocus(pane, () => closeShelfBookRef.current());
   }, [playerPaneRef, shelfBookOpen]);
+
+  const shownNativeTab = useRef(nativeTab);
+  useLayoutEffect(() => {
+    if (shownNativeTab.current === nativeTab) return;
+    shownNativeTab.current = nativeTab;
+    markDuoTabArrival();
+  }, [nativeTab]);
 
   // Starting a book from its popup fades the popup out as playback begins;
   // the mini player beneath the Shelf takes over from there.
@@ -1947,6 +1958,7 @@ export function MainApp({
     openNativeTab,
     playbackBook,
     readalongOpen,
+    immersiveReaderOpen: native && readalongOpen && readalong.activeCompanion?.extension === "epub" && !readalong.showGallery,
     readerClosing,
     setReadalongOpen,
     setReaderClosing,
@@ -2215,6 +2227,7 @@ export function MainApp({
         isOperaLibre={isOperaLibre}
         lastPurchaseSource={lastPurchaseSource}
         libraryOpen={libraryOpen}
+        libraryBookOpen={nativePlayerView === "details"}
         libraryPaneRef={libraryPaneRef}
         librarySource={librarySource}
         localMode={localMode}
@@ -2301,6 +2314,7 @@ export function MainApp({
         previewBookClip={(book, clip) => previewBookClip(clip, book)}
         clipPreviewPending={pendingClipPreview !== null}
         clipsRefreshKey={nativePlayerSheet}
+        clipList={clips.clips}
         userId={currentUser.id}
         openNativePlayerSheet={openNativePlayerSheet}
         openPlaybackView={openPlaybackView}
@@ -2331,6 +2345,7 @@ export function MainApp({
         closeShelfBook={shelfBookOpen ? closeShelfBook : null}
         restartOrPreviousChapter={restartOrPreviousChapter}
         returnToLibrary={returnToLibrary}
+        bookPageFromListening={bookPageFromListening}
         scrollToPlayer={shelfExpanded ? showPlayerFromShelf : scrollToPlayer}
         scrubbedElapsed={scrubbedElapsed}
         seekBookPosition={seekBookPosition}
@@ -2480,6 +2495,9 @@ export function MainApp({
         />
       ) : null}
 
+      {/* One presence for every player sheet, so moving from one sheet to
+          another swaps them rather than playing one sheet's exit. */}
+      <SheetPresence>
       {nativePlayerSheet === "details" && playbackBook ? (
         <BookDetailsSheet
           activeChapter={activeChapter}
@@ -2496,9 +2514,7 @@ export function MainApp({
           playbackDescription={playbackDescription}
           setNativePlayerSheet={setNativePlayerSheet}
         />
-      ) : null}
-
-      {nativePlayerSheet === "speed" ? (
+      ) : nativePlayerSheet === "speed" ? (
         <SpeedSheet
           closeNativePlayerSheet={closeNativePlayerSheet}
           playbackBook={playbackBook}
@@ -2510,20 +2526,17 @@ export function MainApp({
           updateBookGain={adjustBookGain}
           updateSpeed={updateSpeed}
         />
-      ) : null}
-
-      {nativePlayerSheet === "chapters" && playbackBook ? (
+      ) : nativePlayerSheet === "chapters" && playbackBook ? (
         <ChapterSheet
           activeChapter={activeChapter}
           chapterSegments={chapterSegments}
           closeNativePlayerSheet={closeNativePlayerSheet}
+          isPlaying={isPlaying}
           jumpToChapterFromSheet={jumpToChapterFromSheet}
           playbackBook={playbackBook}
           setNativePlayerSheet={setNativePlayerSheet}
         />
-      ) : null}
-
-      {nativePlayerSheet === "clips" && clipSheetBook && capabilities.clips && readerPreferences.clippingEnabled ? (
+      ) : nativePlayerSheet === "clips" && clipSheetBook && capabilities.clips && readerPreferences.clippingEnabled ? (
         <ClipsSheet
           key={`${clipSheetBook.id}:${clipSheetOpenId ?? "list"}`}
           initialClipId={clipSheetOpenId}
@@ -2546,9 +2559,7 @@ export function MainApp({
             setNativePlayerSheet(null);
           }}
         />
-      ) : null}
-
-      {nativePlayerSheet === "sleep" ? (
+      ) : nativePlayerSheet === "sleep" ? (
         <SleepTimerSheet
           canSleepAtChapterEnd={activeChapter !== null}
           closeNativePlayerSheet={closeNativePlayerSheet}
@@ -2566,6 +2577,7 @@ export function MainApp({
           startCustomSleepTimer={startCustomSleepTimer}
         />
       ) : null}
+      </SheetPresence>
 
       {metadataEditor.metadataEditOpen && metadataEditor.metadataForm && metadataEditor.metadataBook ? (
         <MetadataEditorDialog books={books} editor={metadataEditor} />

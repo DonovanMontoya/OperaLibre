@@ -253,6 +253,7 @@ export function SettingsPage({
           <span><ArrowDown size={12} /> Scroll this half</span>
         </div>
 
+        <div className="settings-device-cards">
         {sharedProgressAvailable ? (
           <ProgressSharingCard
             user={currentUser}
@@ -299,9 +300,10 @@ export function SettingsPage({
           pausePlayback={pausePlayback}
           setUploadModalOpen={setUploadModalOpen}
         />
-        <section className="settings-card" aria-label="Privacy">
+        </div>
+        <footer className="settings-privacy" aria-label="Privacy">
           <PrivacyPolicyLink />
-        </section>
+        </footer>
         </div>
       </div>
     </section>

@@ -1754,6 +1754,9 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
 .book-list.is-grid .book-row {
   display: grid;
   grid-template-columns: 1fr;
+  /* A tile shorter than its row's tallest keeps its lines level with its
+     neighbours' instead of spreading the difference above them. */
+  align-content: start;
   gap: 10px;
   padding: 0;
   border: 0;

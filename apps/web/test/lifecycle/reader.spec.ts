@@ -32,7 +32,7 @@ const annotations = (page: Page) => page.evaluate(() =>
   Object.values((window as unknown as ReaderWindow).__operalibreReader.rendition.annotations._annotations).map(value => value.cfiRange));
 
 const place = (page: Page) => page.evaluate(() =>
-  (window as unknown as ReaderWindow).__operalibreReader.rendition.currentLocation().start?.cfi);
+  (window as unknown as ReaderWindow).__operalibreReader?.rendition.currentLocation()?.start?.cfi);
 
 for (const nestedToc of [false, true]) {
   test(`the immersive contents sheet navigates to the selected chapter (nested contents: ${nestedToc})`, async ({ page }) => {

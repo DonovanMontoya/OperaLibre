@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadHook } from "./hookHarness.ts";
+import { readerHandoff } from "../src/readerHandoff.ts";
 import * as startup from "../src/startup.ts";
 import * as reliability from "../src/reliability.ts";
 import * as nativeTabs from "../src/nativeTabs.ts";
@@ -35,8 +36,9 @@ function fixture(saved: string | null = "playing", selected = "browsed") {
     }]
   } })({});
   const chrome = loadHook("useNativeChrome", {
-    react, "./nativeTabs": nativeTabs,
+    react, "./nativeTabs": nativeTabs, "./appearance": { currentThemeTurnMidpoint: () => null },
     "./immersiveOverlay": { useImmersiveOverlayOpen: () => false },
+    "./readerHandoff": { readerHandoff, useReaderPageShown: () => false },
     "./useNativeTabs": { useNativeTabs: (state: any) => {
       if (bridgeReady && state.visible) visible.push(state.selected);
       return { ready: bridgeReady, shown: bridgeReady && state.visible };

@@ -4,19 +4,18 @@ import { useViteServer } from "./viteServer";
 const site = useViteServer();
 
 for (const [target, other] of [["audible", "Libro.fm"], ["libro", "Audible"]] as const) {
-  test(`opening Settings for ${target} expands and centers only that book store`, async ({ page }) => {
+  test(`opening Settings for ${target} brings Book stores to the top and expands only that store`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${site.url}test/book-store-settings.html?target=${target}`);
     const wanted = page.locator("details.store-settings-group", { hasText: target === "audible" ? "Audible" : "Libro.fm" });
     const unwanted = page.locator("details.store-settings-group", { hasText: other });
     await expect(wanted).toHaveAttribute("open", "");
     await expect(unwanted).not.toHaveAttribute("open", "");
-    // The Libro.fm group grows once its connection loads, after the first scroll.
-    if (target === "libro") await expect(wanted.getByRole("button", { name: "Connect Libro.fm" })).toBeVisible();
+    await expect(wanted.locator("summary")).toBeInViewport({ ratio: 1 });
     await expect.poll(async () => {
-      const box = (await wanted.boundingBox())!;
-      return Math.abs(box.y + box.height / 2 - 422);
-    }).toBeLessThan(2);
+      const box = await page.locator(".purchase-provider-settings").boundingBox();
+      return box !== null && box.y >= 0 && box.y < 48;
+    }).toBe(true);
   });
 }
 

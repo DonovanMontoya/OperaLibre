@@ -400,7 +400,9 @@ export function useShelf({
   // The open Duo has room to set covers sorted by title out under their
   // letters, with an index to jump between them; a browser window giving the
   // Shelf the whole page does the same in every view, by author as well.
-  const letteredShelf = (splitShelfIntoLeaves && viewMode === "grid" && sortMode === "title")
+  const ios = native && document.documentElement.classList.contains("platform-ios");
+  const letteredShelf = (ios && ipad && !splitShelfIntoLeaves && shelfLayout === "library" && shownViewMode !== "grid" && sortMode === "title" && !searchQuery.trim())
+    || (splitShelfIntoLeaves && viewMode === "grid" && sortMode === "title")
     || (shelfExpanded && (sortMode === "title" || sortMode === "author"));
   const visibleBookRuns = useMemo(() => {
     const runs: Array<{
@@ -418,7 +420,7 @@ export function useShelf({
       if (label && previous?.label && compareShelfLabels(label, previous.label) === 0) {
         previous.items.push({ book, index });
       } else {
-        const collapsed = !!label && !searching && isShelfGroupCollapsed(collapsedGroups, sortMode, label);
+        const collapsed = !!label && !letteredShelf && !searching && isShelfGroupCollapsed(collapsedGroups, sortMode, label);
         runs.push({ label, collapsed, items: [{ book, index }] });
       }
     });
@@ -429,6 +431,20 @@ export function useShelf({
     // Covers read across the whole spread in order, so only rows are dealt
     // out between the two leaves.
     if (!splitShelfIntoLeaves || shownViewMode === "grid") return [visibleBookRuns];
+    if (ios) {
+      // Divide at a run boundary so the reader can finish the left leaf
+      // before continuing on the right, without repeating a group heading.
+      const weight = (run: (typeof visibleBookRuns)[number]) => (run.collapsed ? 0 : run.items.length) + 0.5;
+      const midpoint = visibleBookRuns.reduce((total, run) => total + weight(run), 0) / 2;
+      let leftWeight = 0;
+      let boundary = 0;
+      for (const run of visibleBookRuns) {
+        if (boundary > 0 && leftWeight + weight(run) / 2 >= midpoint) break;
+        leftWeight += weight(run);
+        boundary++;
+      }
+      return [visibleBookRuns.slice(0, boundary), visibleBookRuns.slice(boundary)];
+    }
     const columns: typeof visibleBookRuns[] = [[], []];
     const weights = [0, 0];
     for (const run of visibleBookRuns) {
@@ -437,7 +453,7 @@ export function useShelf({
       weights[column] += (run.collapsed ? 0 : run.items.length) + 0.5;
     }
     return columns;
-  }, [shownViewMode, splitShelfIntoLeaves, visibleBookRuns]);
+  }, [ios, shownViewMode, splitShelfIntoLeaves, visibleBookRuns]);
 
   return {
     activeShelfFilterChips,

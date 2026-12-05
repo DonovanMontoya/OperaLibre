@@ -76,12 +76,18 @@ private final class BarTouchTracker: UIGestureRecognizer {
     }
 }
 
+/// `#rrggbb`, or `#rrggbbaa` with an alpha byte.
 private func chromeColor(_ hex: String) -> UIColor? {
     var text = hex.trimmingCharacters(in: .whitespacesAndNewlines)
     if text.hasPrefix("#") { text.removeFirst() }
-    guard text.count == 6, let value = UInt32(text, radix: 16) else { return nil }
+    guard text.count == 6 || text.count == 8, var value = UInt32(text, radix: 16) else { return nil }
+    var alpha: CGFloat = 1
+    if text.count == 8 {
+        alpha = CGFloat(value & 0xff) / 255
+        value >>= 8
+    }
     return UIColor(red: CGFloat((value >> 16) & 0xff) / 255, green: CGFloat((value >> 8) & 0xff) / 255,
-                   blue: CGFloat(value & 0xff) / 255, alpha: 1)
+                   blue: CGFloat(value & 0xff) / 255, alpha: alpha)
 }
 
 private func isDarkChrome(_ color: UIColor) -> Bool {
@@ -114,8 +120,11 @@ final class NativeTabsController: UIViewController, UITabBarControllerDelegate {
     private var requestedSelection: String?
     private var selectionThisTurn: String?
     private var cover: UIView?
+    private var launchCover: UIView?
+    private var tabsRevealed = false
     private var sentTopClearance: CGFloat = -1
     private var sentFloatingTopBar: Bool?
+    private var sentHomeInset: CGFloat = -1
     private var sentRail: CGRect??
     private var platterInset: CGFloat = 0
     private var presentation = TabsPresentation.none
@@ -130,6 +139,10 @@ final class NativeTabsController: UIViewController, UITabBarControllerDelegate {
     private var chromeIsDark = true
     private static let chromeKey = "operalibre.nativeChrome"
     private static let barKey = "operalibre.nativeBarTint"
+    private static let launchGroundKey = "operalibre.launchGround"
+    // Renamed when the word became fully inked, so a saved translucent ink is not reused.
+    private static let launchInkKey = "operalibre.launchWordInk"
+    private static let appearanceKey = "operalibre.appearance"
     private let spine = UIColor(red: 26 / 255, green: 20 / 255, blue: 16 / 255, alpha: 1)
     private let brass = UIColor(red: 217 / 255, green: 181 / 255, blue: 116 / 255, alpha: 1)
     private let parchment = UIColor(red: 241 / 255, green: 231 / 255, blue: 208 / 255, alpha: 1)
@@ -145,7 +158,7 @@ final class NativeTabsController: UIViewController, UITabBarControllerDelegate {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = spine
+        view.backgroundColor = UIColor(named: "LaunchGround") ?? spine
         navigation.view.backgroundColor = .clear
         applyBarTint()
         applyChrome(UserDefaults.standard.string(forKey: Self.chromeKey),
@@ -171,6 +184,7 @@ final class NativeTabsController: UIViewController, UITabBarControllerDelegate {
             content.view.rightAnchor.constraint(equalTo: view.rightAnchor)
         ]
         NSLayoutConstraint.activate(contentConstraints)
+        holdLaunchScreen()
         tabsOverlay.frame = view.bounds
         tabsOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         tabsOverlay.backgroundColor = .clear
@@ -188,18 +202,23 @@ final class NativeTabsController: UIViewController, UITabBarControllerDelegate {
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { content.supportedInterfaceOrientations }
     override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation { content.preferredInterfaceOrientationForPresentation }
 
-    func configure(items: [JSObject], selected: String, visible: Bool, blocked: Bool, appearance: String,
-                   chrome: String?, bar: String?, accent: String? = nil, uncovered: Bool = false) {
+    func configure(items: [JSObject], selected: String, visible: Bool, blocked: Bool, dim: JSObject? = nil,
+                   appearance: String, chrome: String?, bar: String?, accent: String? = nil,
+                   uncovered: Bool = false) {
         loadViewIfNeeded()
         sentTopClearance = -1
         sentFloatingTopBar = nil
+        sentHomeInset = -1
         sentRail = .none
         let reselecting = requestedSelection != nil && selected != requestedSelection
         if !reselecting { applyChrome(chrome, bar: bar, accent: accent) }
+        // The shell's own launch cover lets go of the launch word once its
+        // font has loaded; dropping it here could show a frame without it.
         if visible != navigationVisible && navigation.parent != nil && !uncovered {
             coverContent()
         }
         overrideUserInterfaceStyle = appearance == "dark" ? .dark : appearance == "light" ? .light : .unspecified
+        UserDefaults.standard.set(appearance, forKey: Self.appearanceKey)
         configuring = true
         defer { configuring = false }
         let ids = items.compactMap { $0["id"] as? String }
@@ -252,11 +271,33 @@ final class NativeTabsController: UIViewController, UITabBarControllerDelegate {
             DispatchQueue.main.async { [weak self] in self?.applyChrome(chrome, bar: bar, accent: accent) }
         }
         requestedSelection = selected
-        if blocked {
-            tabsOverlay.alpha = 0
+        let barOnScreen = navigationVisible && navigation.parent != nil && !navigation.view.isHidden
+        if barOnScreen, let dim = menuDim(dim), !dim.closing || !blocked {
+            // A menu card beside the bar: the bar stays put and dims with the
+            // page's scrim, on its curve (scrim-fade, scrim-fade-out in
+            // styles.css), so nothing in the frame moves as the menu comes
+            // or goes.
+            fadeTabs(to: blocked ? 1 - dim.strength : 1, duration: blocked ? 0.24 : 0.2,
+                     curve: blocked ? CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1)
+                                    : CAMediaTimingFunction(name: .easeIn),
+                     startedAt: dim.startedAt)
+        } else if blocked {
+            // A sheet dims the page as it rises; a bar already on screen goes
+            // with it rather than in one frame. Before that, nothing has shown.
+            tabsOverlay.layer.removeAnimation(forKey: Self.dimKey)
+            UIView.animate(withDuration: barOnScreen ? 0.2 : 0, delay: 0, options: .curveEaseOut) {
+                self.tabsOverlay.alpha = 0
+            }
         } else if tabsOverlay.alpha != 1 {
-            UIView.animate(withDuration: 0.22, delay: 0, options: .curveEaseOut) { self.tabsOverlay.alpha = 1 }
+            tabsOverlay.layer.removeAnimation(forKey: Self.dimKey)
+            // The first reveal comes as the page's launch cover lifts: follow
+            // its hold and ease-in (launch-lift in styles.css) so the bar does
+            // not arrive ahead of the page.
+            let launch = !tabsRevealed
+            UIView.animate(withDuration: launch ? 0.18 : 0.22, delay: launch ? 0.08 : 0,
+                           options: launch ? .curveEaseIn : .curveEaseOut) { self.tabsOverlay.alpha = 1 }
         }
+        if !blocked { tabsRevealed = true }
         navigation.view.isUserInteractionEnabled = !blocked
         navigation.view.accessibilityElementsHidden = blocked
         if visible {
@@ -276,9 +317,59 @@ final class NativeTabsController: UIViewController, UITabBarControllerDelegate {
         }
     }
 
+    private struct MenuDim {
+        let strength: CGFloat
+        let startedAt: TimeInterval
+        let closing: Bool
+    }
+
+    private static let dimKey = "operalibre.menuDim"
+
+    /// The page's menu dim, if its card leaves the tabs uncovered. A card
+    /// over the bar (a phone's bottom sheet) sends the bar away as a sheet does.
+    private func menuDim(_ object: JSObject?) -> MenuDim? {
+        guard let object, let card = object["card"] as? JSObject,
+              let x = (card["x"] as? NSNumber)?.doubleValue, let y = (card["y"] as? NSNumber)?.doubleValue,
+              let width = (card["width"] as? NSNumber)?.doubleValue,
+              let height = (card["height"] as? NSNumber)?.doubleValue,
+              let strength = (object["strength"] as? NSNumber)?.doubleValue,
+              let at = (object["at"] as? NSNumber)?.doubleValue else { return nil }
+        let origin = content.view.frame.origin
+        let frame = CGRect(x: x, y: y, width: width, height: height).offsetBy(dx: origin.x, dy: origin.y)
+        if let region = tabControlRegion(), region.intersects(frame) { return nil }
+        return MenuDim(strength: CGFloat(min(max(strength, 0), 0.9)), startedAt: at / 1000,
+                       closing: object["closing"] as? Bool ?? false)
+    }
+
+    /// Fades the tabs to `alpha` on a CSS curve, joined as far into it as the
+    /// page's own fade has run since `startedAt` (epoch seconds), so the two
+    /// stay in step although the bridge delivers this a few frames late.
+    private func fadeTabs(to alpha: CGFloat, duration: CFTimeInterval, curve: CAMediaTimingFunction,
+                          startedAt: TimeInterval) {
+        let layer = tabsOverlay.layer
+        let from = layer.presentation()?.opacity ?? layer.opacity
+        layer.removeAnimation(forKey: Self.dimKey)
+        layer.opacity = Float(alpha)
+        guard abs(from - Float(alpha)) > 0.001 else { return }
+        let lag = min(max(Date().timeIntervalSince1970 - startedAt, 0), duration)
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = from
+        fade.toValue = Float(alpha)
+        fade.duration = duration
+        fade.timingFunction = curve
+        fade.fillMode = .backwards
+        fade.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) - lag
+        layer.add(fade, forKey: Self.dimKey)
+    }
+
     private func applyBarTint() {
-        let selected = chromeIsDark ? brass : (accent ?? oxblood)
-        let resting = (chromeIsDark ? parchment : spine).withAlphaComponent(0.75)
+        // Liquid Glass draws the selected tab again beneath its lens, and that
+        // copy keeps the color it was given until the next tap, so a rail
+        // turned light went on showing the dark one's brass. Colors that
+        // follow the bar's own style are right in that copy as well.
+        let (brass, parchment, spine, light) = (brass, parchment, spine, accent ?? oxblood)
+        let selected = UIColor { $0.userInterfaceStyle == .dark ? brass : light }
+        let resting = UIColor { ($0.userInterfaceStyle == .dark ? parchment : spine).withAlphaComponent(0.75) }
         navigation.overrideUserInterfaceStyle = chromeIsDark ? .dark : .light
         navigation.view.tintColor = selected
         let appearance = UITabBarAppearance()
@@ -326,6 +417,105 @@ final class NativeTabsController: UIViewController, UITabBarControllerDelegate {
         if first { paint() } else { UIView.animate(withDuration: 0.26, animations: paint) }
     }
 
+    /// A screen shown before the shell, such as sign-in, sets only the ground
+    /// and the clock; the bar keeps its saved tint for the shell.
+    func paintGround(_ hex: String?) {
+        dropLaunchScreen()
+        applyChrome(hex, bar: UserDefaults.standard.string(forKey: Self.barKey))
+    }
+
+    /// Keeps the launch screen's word in place while the page loads, until the
+    /// page's own launch cover has drawn it at the same spot. It follows the
+    /// appearance the app last chose, and the cover colors last reported for
+    /// that appearance, so a dark or light theme other than the default still
+    /// hands over exactly.
+    private func holdLaunchScreen() {
+        let defaults = UserDefaults.standard
+        let dark = launchIsDark()
+        let polarity = dark ? ".dark" : ".light"
+        let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
+        let hold = UIView(frame: view.bounds)
+        hold.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        hold.isUserInteractionEnabled = false
+        hold.backgroundColor = defaults.string(forKey: Self.launchGroundKey + polarity).flatMap(chromeColor)
+            ?? UIColor(named: "LaunchGround")?.resolvedColor(with: traits) ?? spine
+        let word = UIImageView(image: UIImage(named: "LaunchWordMask"))
+        word.tintColor = defaults.string(forKey: Self.launchInkKey + polarity).flatMap(chromeColor)
+            ?? UIColor(named: "LaunchInk")?.resolvedColor(with: traits)
+        word.center = CGPoint(x: hold.bounds.midX, y: hold.bounds.midY)
+        word.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin, .flexibleTopMargin, .flexibleBottomMargin]
+        hold.addSubview(word)
+        if let rule = Self.launchRule(under: word.frame, dark: dark) { hold.layer.addSublayer(rule) }
+        view.addSubview(hold)
+        launchCover = hold
+        // A page that never reports its cover must not stay hidden.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in self?.dropLaunchScreen() }
+    }
+
+    /// When the iPad's launch rule began to draw, in epoch milliseconds. The
+    /// page's cover draws the same rule from the same moment
+    /// (`data-launch-rule-start`, launch-rule-native in styles.css), so the
+    /// rule moves from the app's first frame and carries on across the
+    /// hand-off instead of starting only once the page has loaded.
+    static let launchRuleStart = (Date().timeIntervalSince1970 * 1000).rounded()
+    static let launchRuleDuration: CFTimeInterval = 0.6
+    private static let launchRuleKey = "operalibre.launchRule"
+
+    static var drawsLaunchRule: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad && !UIAccessibility.isReduceMotionEnabled
+    }
+
+    /// The gilt rule under the launch word, as `.native-launch-rule` draws it:
+    /// 10pt below the word, 72% of its width, 2pt, fading out at both ends.
+    private static func launchRule(under word: CGRect, dark: Bool) -> CALayer? {
+        guard drawsLaunchRule else { return nil }
+        let polarity = dark ? ".dark" : ".light"
+        let gold = UserDefaults.standard.string(forKey: launchRuleKey + polarity).flatMap(chromeColor)
+            ?? (dark ? UIColor(red: 201 / 255, green: 154 / 255, blue: 75 / 255, alpha: 1)
+                     : UIColor(red: 184 / 255, green: 137 / 255, blue: 58 / 255, alpha: 1))
+        let rule = CAGradientLayer()
+        rule.frame = CGRect(x: word.minX + word.width * 0.14, y: word.maxY + 10, width: word.width * 0.72, height: 2)
+        rule.startPoint = CGPoint(x: 0, y: 0.5)
+        rule.endPoint = CGPoint(x: 1, y: 0.5)
+        rule.colors = [gold.withAlphaComponent(0).cgColor, gold.cgColor, gold.cgColor, gold.withAlphaComponent(0).cgColor]
+        rule.locations = [0, 0.3, 0.7, 1]
+        let draw = CABasicAnimation(keyPath: "transform.scale.x")
+        draw.fromValue = 0.08
+        draw.toValue = 1
+        draw.duration = launchRuleDuration
+        draw.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.6, 0.2, 1)
+        draw.fillMode = .both
+        draw.isRemovedOnCompletion = false
+        let elapsed = max(0, Date().timeIntervalSince1970 - launchRuleStart / 1000)
+        draw.beginTime = CACurrentMediaTime() - elapsed
+        rule.add(draw, forKey: "draw")
+        return rule
+    }
+
+    private func launchIsDark() -> Bool {
+        switch UserDefaults.standard.string(forKey: Self.appearanceKey) {
+        case "dark": return true
+        case "light": return false
+        default:
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            return (scene?.traitCollection ?? UITraitCollection.current).userInterfaceStyle == .dark
+        }
+    }
+
+    func launchCoverShown(ground: String?, ink: String?, rule: String?) {
+        dropLaunchScreen()
+        guard let ground, let groundColor = chromeColor(ground), let ink, chromeColor(ink) != nil else { return }
+        let polarity = isDarkChrome(groundColor) ? ".dark" : ".light"
+        UserDefaults.standard.set(ground, forKey: Self.launchGroundKey + polarity)
+        UserDefaults.standard.set(ink, forKey: Self.launchInkKey + polarity)
+        if let rule, chromeColor(rule) != nil { UserDefaults.standard.set(rule, forKey: Self.launchRuleKey + polarity) }
+    }
+
+    private func dropLaunchScreen() {
+        launchCover?.removeFromSuperview()
+        launchCover = nil
+    }
+
     private func paintWebView() {
         guard let chrome, let webView = content.webView else { return }
         webView.backgroundColor = chrome
@@ -341,13 +531,29 @@ final class NativeTabsController: UIViewController, UITabBarControllerDelegate {
         setNeedsStatusBarAppearanceUpdate()
     }
 
+    /// The page under the cover can be another screen entirely, such as the
+    /// reader in place of the player. Faded straight over it, the held frame
+    /// shows through the new page at half strength; faded out before the new
+    /// page arrives, the screen goes blank between them. So the new page
+    /// comes up through a veil of the screen's ground while the frame leaves
+    /// a little faster, and one of the two is always mostly on screen.
     func reveal() {
         guard let cover else { return }
         self.cover = nil
-        UIView.animate(withDuration: 0.22, delay: 0, options: .curveEaseOut) {
+        let ground = UIView(frame: view.bounds)
+        ground.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        ground.isUserInteractionEnabled = false
+        ground.backgroundColor = view.backgroundColor
+        view.insertSubview(ground, belowSubview: cover)
+        UIView.animate(withDuration: 0.12, delay: 0, options: .curveEaseIn) {
             cover.alpha = 0
         } completion: { _ in
             cover.removeFromSuperview()
+        }
+        UIView.animate(withDuration: 0.18, delay: 0, options: .curveEaseOut) {
+            ground.alpha = 0
+        } completion: { _ in
+            ground.removeFromSuperview()
         }
     }
 
@@ -441,6 +647,15 @@ final class NativeTabsController: UIViewController, UITabBarControllerDelegate {
             sentTopClearance = topClearance
             webView.evaluateJavaScript(
                 "document.documentElement.style.setProperty('--native-tabs-top', '\(Int(topClearance))px')")
+        }
+        // The page's bottom safe area includes the bar's clearance, which stays
+        // while a sheet covers the dimmed bar. Sheets pad for the home
+        // indicator alone, so they do not end in an empty band.
+        let homeInset = view.safeAreaInsets.bottom.rounded()
+        if homeInset != sentHomeInset, let webView = content.webView {
+            sentHomeInset = homeInset
+            webView.evaluateJavaScript(
+                "document.documentElement.style.setProperty('--native-home-inset', '\(Int(homeInset))px')")
         }
         if usesFloatingTopBar != sentFloatingTopBar, let webView = content.webView {
             sentFloatingTopBar = usesFloatingTopBar
@@ -665,7 +880,16 @@ final class NativeTabsController: UIViewController, UITabBarControllerDelegate {
 
     @available(iOS 18.0, *)
     func tabBarController(_ tabBarController: UITabBarController, shouldSelectTab tab: UITab) -> Bool {
-        !barTouch.strayed
+        guard !barTouch.strayed else { return false }
+        // On the side rail the tab is selected at the touch rather than after
+        // UIKit's own press, so the selection lens reaches it as the page's
+        // new content arrives instead of still crossing the rail after it.
+        if case .side = presentation, tab.identifier != requestedSelection, !configuring {
+            UIView.performWithoutAnimation { tabBarController.selectedTab = tab }
+            selectContent(id: tab.identifier)
+            return false
+        }
+        return true
     }
 
     @available(iOS 18.0, *)
@@ -685,6 +909,8 @@ public final class NativeTabsPlugin: CAPPlugin, CAPBridgedPlugin {
     public let jsName = "NativeTabs"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "configure", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "ground", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "launchCoverShown", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "hide", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "reveal", returnType: CAPPluginReturnPromise)
     ]
@@ -710,10 +936,26 @@ public final class NativeTabsPlugin: CAPPlugin, CAPBridgedPlugin {
             controller.configure(items: items, selected: selected,
                                  visible: call.getBool("visible") ?? false,
                                  blocked: call.getBool("blocked") ?? false,
+                                 dim: call.getObject("dim"),
                                  appearance: call.getString("appearance") ?? "system",
                                  chrome: call.getString("chrome"), bar: call.getString("bar"),
                                  accent: call.getString("accent"),
                                  uncovered: call.getBool("uncovered") ?? false)
+            call.resolve()
+        }
+    }
+
+    @objc public func ground(_ call: CAPPluginCall) {
+        DispatchQueue.main.async { [weak self] in
+            self?.controller?.paintGround(call.getString("chrome"))
+            call.resolve()
+        }
+    }
+
+    @objc public func launchCoverShown(_ call: CAPPluginCall) {
+        DispatchQueue.main.async { [weak self] in
+            self?.controller?.launchCoverShown(ground: call.getString("ground"), ink: call.getString("ink"),
+                                               rule: call.getString("rule"))
             call.resolve()
         }
     }

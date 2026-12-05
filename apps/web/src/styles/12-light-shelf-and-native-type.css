@@ -1,936 +1,3 @@
-/* ===================== Light shelf =====================
-   In the light appearance the shelf, the games parlour, the mini player and
-   the player's sheets sit on paper like every other screen, so the app reads
-   as one book in either appearance. Their text and tints are drawn from the
-   --on-spine and --spine-gold tokens; here those become ink and a deeper gold
-   that holds its contrast on paper. Dark mode and the web shelf are untouched. */
-html.native-app.platform-ios:not(.dark-mode) .library-pane,
-html.native-app.platform-ios:not(.dark-mode) .mini-player,
-html.native-app.platform-ios:not(.dark-mode) .games-shell,
-html.native-app.platform-ios:not(.dark-mode) .sleep-sheet,
-html.native-app.platform-ios:not(.dark-mode) .ledger-dashboard .profile-headline {
-  --on-spine: var(--ink);
-  --on-spine-rgb: var(--ink-rgb);
-  --on-spine-bright-rgb: var(--ink-rgb);
-  --spine-gold: #5f4413;
-  --spine-gold-rgb: 95, 68, 19;
-  --spine-top: var(--paper);
-  --shelf-top: var(--paper);
-  --shelf-low: var(--paper);
-  --games-top: var(--paper);
-  --games-low: var(--paper-deep);
-  color-scheme: light;
-}
-
-html.native-app.platform-ios:not(.dark-mode) .native-shell > .library-pane,
-html.native-app.platform-ios:not(.dark-mode) .games-shell {
-  background: var(--paper);
-  background-image: var(--paper-wash);
-}
-
-/* The gold family is tuned for dark wood: --gold-soft is a pale straw that
-   glows on the shelf but turns to faint yellow on paper, both as fills (the
-   selected view, the active game, progress meters) and as the --spine-gold
-   text the player and book pages fall back to. On paper the whole family
-   steps down to ochre: fills stay unmistakably gold and keep ~7:1 for their
-   dark labels, and gold text holds ~5:1 or better on every light paper.
-   The web-style tab strip stays dark, so it keeps the straw gold. */
-html.native-app.platform-ios:not(.dark-mode) {
-  --gold: #9c7128;
-  --gold-soft: #c99c4f;
-  --spine-gold: #5f4413;
-  --spine-gold-rgb: 95, 68, 19;
-}
-
-/* Series names are Instrument Serif italic in gold: a hairline display cut
-   that reads as a flourish on the dark shelf but breaks up on paper at 16px.
-   On paper they take the book titles' Fraunces in ink at weight 500, so a
-   group heading still stands apart from the titles under it by weight and
-   the SERIES label beside it. */
-html.native-app.platform-ios:not(.dark-mode) .book-sort-group-toggle > strong {
-  color: var(--ink);
-  font-family: "Fraunces", serif;
-  font-style: normal;
-  font-weight: 500;
-  font-size: 0.95rem;
-}
-
-html.native-app.platform-ios:not(.dark-mode) :is(.game-card .section-label, .match-record strong) {
-  color: var(--spine-gold);
-}
-
-html.native-app.platform-ios:not(.dark-mode) :is(.spine-tabs, .details-sheet-hero, .cover-mark, .large-cover) {
-  --gold: #b8893a;
-  --gold-soft: #d9b574;
-  --spine-gold: #d9b574;
-  --spine-gold-rgb: 217, 181, 116;
-}
-
-/* The shelf's quiet text is paper at 40-65% over a dark wood. Retinted to ink
-   over paper, those alphas fall to about 4:1 in thin mono caps and read as
-   haze, so on paper they use the theme's solid text roles instead: --ink-soft
-   for lines a reader scans (authors, counts, the status tabs), --ink-faded for
-   labels. Selected, engaged and disabled states keep their own colours, and
-   the fold layouts' longer selectors get their own rules so the short lists
-   stay low enough not to outrank those states. */
-html.native-app.platform-ios:not(.dark-mode) :is(
-  .book-text > span:not([class]),
-  .book-text > .book-row-narrator,
-  .continue-reading-author,
-  .library-results-summary,
-  .library-filter-toggle:not(.engaged, .open, .status-engaged),
-  .shelf-status-row button:not(.selected, :disabled),
-  .games-switcher button:not(.active),
-  .match-score,
-  .active-filter-caption
-) {
-  color: var(--ink-soft);
-}
-
-html.native-app.platform-ios:not(.dark-mode) .native-shell.tab-shelf:not(.library-book-open) > .library-pane:not(.purchase-browsing) :is(
-  .library-status-inline button:not(.selected, :disabled),
-  .library-filter-toggle.status-engaged:not(.engaged, .open)
-) {
-  color: var(--ink-soft);
-}
-
-html.native-app.platform-ios:not(.dark-mode) :is(
-  .shelf-facet-title,
-  .shelf-facet-hint,
-  .facet-chip:not(.selected) em,
-  .shelf-facet-more,
-  .library-active-filters-caption,
-  .library-clear-filters,
-  .library-sort > span,
-  .view-toggle button:not(.selected),
-  .source-toggle button:not(.selected),
-  .purchase-source label,
-  .account-list-copy,
-  .audible-row span,
-  .continue-reading-chevron,
-  .continue-reading-library-heading,
-  .book-sort-group-chevron,
-  .book-sort-group-toggle > em,
-  .book-sort-group-toggle > span,
-  .book-availability,
-  .book-progress.notStarted em,
-  .queue-row .continue-reading-progress,
-  .queue-actions button:not(:disabled),
-  .queue-unavailable,
-  .empty-state,
-  .mini-meta > span,
-  .mini-progress span,
-  .sleep-sheet-hint,
-  .sleep-options .sleep-off span,
-  .speed-wheel-hint,
-  .games-head p,
-  .match-record
-) {
-  color: var(--ink-faded);
-}
-
-html.native-app.platform-ios:not(.dark-mode) .native-shell.tab-shelf:not(.library-book-open) :is(
-  .library-pane:not(.purchase-browsing) .continue-reading-heading h2,
-  .library-pane:not(.purchase-browsing) .continue-reading-up-next h3,
-  .library-pane:not(.purchase-browsing) .queue-hint,
-  .book-list.is-grid.is-lettered .book-letter > em
-) {
-  color: var(--ink-faded);
-}
-
-html.native-app.platform-ios:not(.dark-mode) .library-search input::placeholder {
-  color: var(--ink-faded);
-}
-
-/* The line under the game sits in its card's shadow. */
-html.native-app.platform-ios:not(.dark-mode) .games-shell .games-privacy {
-  color: var(--ink-soft);
-}
-
-/* The shelf's mono caps run 9-10.5px with wide tracking. Pale on dark wood
-   they hold up; dark on paper the hairline strokes thin out and the caps
-   blur together. On paper they step up to 11px at weight 500 and give back
-   most of the tracking, so a label keeps roughly its old width. The fold
-   layouts size some of these with longer selectors, hence the second list. */
-html.native-app.platform-ios:not(.dark-mode) :is(
-  .continue-reading-progress,
-  .library-sort > span,
-  .library-results-summary,
-  .library-filter-toggle,
-  .shelf-status-row button,
-  .library-status-inline button,
-  .book-sort-group-toggle > span,
-  .book-sort-group-toggle > em,
-  .book-runtime-tag,
-  .book-progress em,
-  .match-record,
-  .match-score
-),
-html.native-app.platform-ios:not(.dark-mode) .native-shell.tab-shelf:not(.library-book-open) > .library-pane:not(.purchase-browsing) :is(
-  .continue-reading-heading h2,
-  .continue-reading-up-next h3,
-  .library-status-inline button,
-  .library-filter-toggle
-) {
-  font-size: 0.6875rem;
-  font-weight: 500;
-  letter-spacing: 0.06em;
-}
-
-html.native-app.platform-ios:not(.dark-mode) :is(.book-runtime-tag, .book-shared-readers, .book-readalong-tag.extras) {
-  color: var(--ink-faded) !important;
-}
-
-/* The open book's row carries a gold wash, which the faded ink is too close to. */
-html.native-app.platform-ios:not(.dark-mode) .book-row.active :is(.book-runtime-tag, .book-shared-readers, .book-readalong-tag.extras) {
-  color: var(--ink-soft) !important;
-}
-
-/* The match board sat in a 22% black tray, a grey slab on paper. On paper it
-   is a shallow well instead, and each piece gets an edge so the six colours
-   stand on the sheet without a dark backing. The selected ring was paper,
-   invisible on a paper well, so it is ink here. */
-html.native-app.platform-ios:not(.dark-mode) .match-board {
-  background: rgba(var(--ink-rgb), 0.05);
-  box-shadow: inset 0 0 0 1px rgba(var(--ink-rgb), 0.08);
-}
-
-html.native-app.platform-ios:not(.dark-mode) .match-board.busy {
-  background: rgba(var(--ink-rgb), 0.08);
-}
-
-html.native-app.platform-ios:not(.dark-mode) .match-piece {
-  box-shadow: inset 0 -3px 0 rgba(0, 0, 0, 0.16), 0 1px 2px rgba(var(--ink-rgb), 0.22);
-}
-
-html.native-app.platform-ios:not(.dark-mode) .match-piece.selected {
-  box-shadow: 0 0 0 3px var(--paper), 0 0 0 5px var(--ink);
-}
-
-html.native-app.platform-ios:not(.dark-mode) .mini-player {
-  background: rgba(var(--sheet-rgb), 0.92);
-  -webkit-backdrop-filter: blur(20px) saturate(1.2);
-  backdrop-filter: blur(20px) saturate(1.2);
-  box-shadow: 0 18px 34px -20px rgba(var(--ink-rgb), 0.45);
-}
-
-html.native-app.platform-ios:not(.dark-mode) .sleep-sheet {
-  background:
-    radial-gradient(circle at 80% 0, rgba(var(--oxblood-rgb), 0.08), transparent 42%),
-    rgb(var(--sheet-rgb));
-  box-shadow: 0 -24px 60px -28px rgba(var(--ink-rgb), 0.45);
-}
-
-html.native-app.platform-ios:not(.dark-mode) .sleep-sheet .icon-button {
-  background: rgba(var(--ink-rgb), 0.05);
-}
-
-html.native-app.platform-ios:not(.dark-mode) .ledger-dashboard .profile-headline {
-  background: rgb(var(--lift-rgb));
-  border: 1px solid rgba(var(--ink-rgb), 0.1);
-}
-
-/* UIKit reads these for the clock and the native tab bar's glass. */
-html.native-app.platform-ios:not(.dark-mode) .native-shell.tab-shelf,
-html.native-app.platform-ios:not(.dark-mode) .native-shell.tab-games {
-  --native-chrome: var(--paper);
-  --native-bar: var(--paper-bar);
-}
-
-/* Shelf rows: the status pill and availability badge were dark glass. */
-html.native-app.platform-ios:not(.dark-mode) .library-pane .book-text .book-progress {
-  background: rgba(var(--ink-rgb), 0.05);
-}
-
-html.native-app.platform-ios:not(.dark-mode) .library-pane .book-progress.inProgress {
-  background: rgba(var(--ink-rgb), 0.07);
-}
-
-html.native-app.platform-ios:not(.dark-mode) .library-pane .book-progress.finished em {
-  color: var(--cv-success, #2f5a3c);
-}
-
-html.native-app.platform-ios:not(.dark-mode) .library-pane .book-availability {
-  color: var(--ink-soft);
-  background: rgba(var(--lift-rgb), 0.92);
-  box-shadow: 0 4px 10px -6px rgba(var(--ink-rgb), 0.5);
-}
-
-html.native-app.platform-ios:not(.dark-mode) .library-pane .book-availability.has-device-copy {
-  color: var(--cv-success, #2f5a3c);
-  background: var(--cv-available-bg, rgba(226, 238, 228, 0.95));
-}
-
-/* The badge's icon colors were picked for dark glass and vanish on the light pill. */
-html.native-app.platform-ios:not(.dark-mode) .library-pane .book-availability .device-availability-icon {
-  color: var(--cv-success, #2f5a3c);
-}
-
-html.native-app.platform-ios:not(.dark-mode) .library-pane .book-availability .offline-warning-icon {
-  color: var(--cv-warning, #8a5a00);
-}
-
-/* Get books: the account picker was a dark well on the light shelf. */
-html.native-app.platform-ios:not(.dark-mode) .library-pane .purchase-account-filter select {
-  background: rgba(var(--lift-rgb), 0.3);
-  color: var(--ink);
-  border-color: rgba(var(--spine-gold-rgb), 0.3);
-  color-scheme: light;
-}
-
-/* ===================== Phone shelf, compact =====================
-   A tighter title band so the collection starts higher on a phone. */
-@media (max-width: 700px) and (orientation: portrait) {
-  html.native-app:not([data-fold-active]) .native-shell > .library-pane .pane-title {
-    margin-bottom: 14px;
-    padding-bottom: 12px;
-  }
-
-  html.native-app:not([data-fold-active]) .native-shell > .library-pane .continue-reading-book {
-    grid-template-columns: 44px minmax(0, 1fr);
-    gap: 14px;
-    padding-block: 12px;
-  }
-
-  html.native-app:not([data-fold-active]) .native-shell > .library-pane .continue-reading-book .cover-mark {
-    width: 44px;
-    height: 44px;
-  }
-
-  html.native-app:not([data-fold-active]) .native-shell > .library-pane .continue-reading-copy {
-    gap: 5px;
-  }
-
-  /* The plan controls share the short status line rather than a row of
-     their own, so the card stays as tall as its text. */
-  html.native-app:not([data-fold-active]) .native-shell > .library-pane .queue-row .continue-reading-book {
-    padding-right: 54px;
-  }
-
-  html.native-app:not([data-fold-active]) .native-shell > .library-pane .queue-row .continue-reading-progress {
-    padding-right: 72px;
-  }
-
-  html.native-app:not([data-fold-active]) .native-shell > .library-pane .queue-actions {
-    top: auto;
-    right: 48px;
-    bottom: 0;
-  }
-
-  /* Headings of the reading plan and the collection sit closer, so the first
-     library row is on screen above the mini player when the shelf opens. */
-  html.native-app:not([data-fold-active]) .native-shell > .library-pane:not(.purchase-browsing) > .library-toolbar {
-    margin-bottom: 12px;
-  }
-
-  html.native-app:not([data-fold-active]) .native-shell > .library-pane .continue-reading {
-    margin-bottom: 14px;
-  }
-
-  html.native-app:not([data-fold-active]) .native-shell > .library-pane .continue-reading-heading {
-    margin-bottom: 8px;
-  }
-
-  html.native-app:not([data-fold-active]) .native-shell > .library-pane .continue-reading-heading h2 {
-    font-size: 1.5rem;
-  }
-
-  html.native-app:not([data-fold-active]) .native-shell > .library-pane .continue-reading-up-next h3 {
-    margin-top: 8px;
-    font-size: 1.2rem;
-  }
-
-  html.native-app:not([data-fold-active]) .native-shell > .library-pane .continue-reading-library-heading {
-    padding-top: 12px;
-    margin-bottom: 4px;
-  }
-
-  /* "50 of 50 books" says nothing the sort row does not; the count returns
-     once a search or filter narrows the shelf. */
-  html.native-app:not([data-fold-active]) .native-shell > .library-pane > .library-toolbar > .library-results-summary.is-unfiltered {
-    display: none;
-  }
-
-  html.native-app:not([data-fold-active]) .native-shell > .library-pane > .library-toolbar > .shelf-navigation button {
-    min-height: 44px;
-    padding-block: 4px;
-  }
-}
-
-/* ===================== Native switches =====================
-   On/off settings read as iOS switches, trailing their label, instead of
-   web checkboxes. Lists where several items are picked keep checkboxes. */
-html.native-app :is(.audible-auto-import, .admin-all-access, .admin-sync-sweep-nightly > label) {
-  display: flex;
-  flex-direction: row-reverse;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-}
-
-html.native-app :is(.audible-auto-import, .admin-all-access, .admin-sync-sweep-nightly > label) > span {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-html.native-app :is(.audible-auto-import, .admin-all-access, .admin-sync-sweep-nightly > label) input[type="checkbox"] {
-  -webkit-appearance: none;
-  appearance: none;
-  position: relative;
-  flex: none;
-  width: 51px;
-  height: 31px;
-  margin: 0;
-  border: 0;
-  border-radius: 999px;
-  background: rgba(var(--ink-rgb), 0.18);
-  cursor: pointer;
-  transition: background-color 0.2s ease;
-}
-
-html.native-app :is(.audible-auto-import, .admin-all-access, .admin-sync-sweep-nightly > label) input[type="checkbox"]::before {
-  content: "";
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 27px;
-  height: 27px;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.16), 0 1px 1px rgba(0, 0, 0, 0.12);
-  transition: transform 0.2s ease;
-}
-
-html.native-app :is(.audible-auto-import, .admin-all-access, .admin-sync-sweep-nightly > label) input[type="checkbox"]:checked {
-  background: var(--oxblood);
-}
-
-html.native-app :is(.audible-auto-import, .admin-all-access, .admin-sync-sweep-nightly > label) input[type="checkbox"]:checked::before {
-  transform: translateX(20px);
-}
-
-html.native-app :is(.audible-auto-import, .admin-all-access, .admin-sync-sweep-nightly > label) input[type="checkbox"]:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-html.native-app :is(.audible-auto-import, .admin-all-access, .admin-sync-sweep-nightly > label) input[type="checkbox"]:focus-visible {
-  outline: 2px solid var(--gold);
-  outline-offset: 2px;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  html.native-app :is(.audible-auto-import, .admin-all-access, .admin-sync-sweep-nightly > label) input[type="checkbox"],
-  html.native-app :is(.audible-auto-import, .admin-all-access, .admin-sync-sweep-nightly > label) input[type="checkbox"]::before {
-    transition: none;
-  }
-}
-
-/* The shelf's last rows clear the tab bar and the floating mini player. */
-html.native-app .native-shell.has-mini-player > .library-pane {
-  padding-bottom: calc(var(--tabs-h) + var(--mini-player-height) + 40px);
-}
-
-/* The cover picker is one button that opens the photo picker; the browser's
-   file input and its "Choose File" caption stay underneath it. */
-html.native-app .metadata-cover-controls label {
-  position: relative;
-  justify-self: start;
-  display: inline-flex;
-  flex-direction: row;
-  align-items: center;
-  min-height: 44px;
-  padding: 0 18px;
-  border: 1px solid rgba(var(--ink-rgb), 0.2);
-  border-radius: 999px;
-  background: rgba(var(--lift-rgb), 0.9);
-  color: var(--ink);
-  font-weight: 600;
-  overflow: hidden;
-}
-
-html.native-app .metadata-edit-form .metadata-cover-controls label > input[type="file"] {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  min-height: 0;
-  padding: 0;
-  opacity: 0;
-  cursor: pointer;
-}
-
-html.native-app .metadata-cover-controls label:focus-within {
-  outline: 2px solid var(--gold);
-  outline-offset: 2px;
-}
-
-/* ===================== Phone administration =====================
-   A child page of Settings: a plain back link where iOS puts one, a title
-   sized for a phone, and the sections as pills that wrap, so every section
-   is visible and the chosen one starts on the first screen. */
-@media (max-width: 700px) and (orientation: portrait) {
-  html.native-app:not([data-fold-active]) .admin-shell:not(.admin-overlay) .admin-back {
-    margin: -6px 0 10px -6px;
-  }
-
-  /* The same back pill as a book page, so every child page leaves one way. */
-  html.native-app:not([data-fold-active]) .admin-shell:not(.admin-overlay) .admin-back .download-btn {
-    width: auto;
-    min-height: 46px;
-    padding: 4px 15px 4px 5px;
-    gap: 10px;
-    border: 1px solid rgba(var(--oxblood-rgb), 0.2);
-    border-radius: 999px;
-    background: rgba(var(--lift-soft-rgb), 0.82);
-    box-shadow: 0 8px 20px -15px rgba(44, 24, 15, 0.72);
-    color: var(--oxblood-deep);
-    font: 560 0.95rem/1 "Fraunces", serif;
-    letter-spacing: 0;
-    text-transform: none;
-  }
-
-  html.native-app:not([data-fold-active]) .admin-shell:not(.admin-overlay) .admin-head h1 {
-    font-size: 2.1rem;
-  }
-
-  html.native-app:not([data-fold-active]) .admin-shell:not(.admin-overlay) .admin-head p {
-    font-size: 0.95rem;
-  }
-
-  /* One sideways-scrolling row instead of pills wrapping onto three lines. */
-  html.native-app:not([data-fold-active]) .admin-shell:not(.admin-overlay) .admin-nav {
-    display: flex;
-    flex-wrap: nowrap;
-    gap: 6px;
-    margin: 14px 0 12px;
-    padding: 2px 0 6px;
-    overflow-x: auto;
-    scroll-snap-type: x proximity;
-    /* The fade says the row continues past the edge. */
-    mask-image: linear-gradient(90deg, #000 calc(100% - 36px), transparent);
-    scrollbar-width: none;
-    border: 0;
-    border-radius: 0;
-    background: none;
-  }
-
-  html.native-app:not([data-fold-active]) .admin-shell:not(.admin-overlay) .admin-nav::-webkit-scrollbar {
-    display: none;
-  }
-
-  html.native-app:not([data-fold-active]) .admin-shell:not(.admin-overlay) .admin-nav > button {
-    flex: none;
-    scroll-snap-align: start;
-    min-height: 44px;
-    padding: 0 16px;
-    border: 1px solid rgba(var(--ink-rgb), 0.14);
-    border-radius: 999px;
-    background: rgba(var(--lift-rgb), 0.6);
-    color: var(--ink-soft);
-    font: 500 0.92rem/1 "Fraunces", serif;
-    letter-spacing: 0;
-    white-space: nowrap;
-  }
-
-  html.native-app:not([data-fold-active]) .admin-shell:not(.admin-overlay) .admin-nav > button.selected {
-    box-shadow: none;
-    border-color: var(--oxblood);
-    background: var(--oxblood);
-    color: var(--on-oxblood);
-  }
-
-  /* The title and the section pills say what this page is; the totals are a
-     glance, small enough that Library operations starts on the first screen. */
-  html.native-app:not([data-fold-active]) .admin-shell:not(.admin-overlay) .admin-head p {
-    display: none;
-  }
-
-  html.native-app:not([data-fold-active]) .admin-shell:not(.admin-overlay) .admin-metrics {
-    gap: 8px;
-  }
-
-  html.native-app:not([data-fold-active]) .admin-shell:not(.admin-overlay) .admin-metrics article {
-    gap: 2px;
-    padding: 10px 12px;
-  }
-
-  html.native-app:not([data-fold-active]) .admin-shell:not(.admin-overlay) .admin-metrics strong {
-    font-size: 1.7rem;
-    line-height: 1.1;
-  }
-
-  html.native-app:not([data-fold-active]) .admin-shell:not(.admin-overlay) .admin-metrics small {
-    font-size: 0.74rem;
-    line-height: 1.3;
-  }
-}
-
-/* Native pop-up buttons: a select reads as a tappable menu with a trailing
-   chevron rather than a bare text box. */
-html.native-app :is(.admin-libation-access, .admin-sync-sweep-nightly) select {
-  -webkit-appearance: none;
-  appearance: none;
-  min-height: 44px;
-  padding-right: 36px;
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'><path d='M1 1.5l5 5 5-5' fill='none' stroke='%238b2e1f' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/></svg>");
-  background-repeat: no-repeat;
-  background-position: right 14px center;
-  background-size: 12px 8px;
-  font-size: 1rem;
-}
-
-html.native-app.platform-ios.dark-mode :is(.admin-libation-access, .admin-sync-sweep-nightly) select {
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'><path d='M1 1.5l5 5 5-5' fill='none' stroke='%23d9b574' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/></svg>");
-}
-
-/* ===================== Native type =====================
-   Text buttons read as words, in the book face at a size a thumb can aim
-   at, instead of tiny tracked capitals. The mono capitals stay for the small
-   labels that name a section, a little larger and less spaced. The round
-   book actions keep their own captions. */
-html.native-app .download-btn:not(.heading-actions .download-btn) {
-  font-family: "Fraunces", serif;
-  font-size: 0.95rem;
-  font-weight: 560;
-  letter-spacing: 0;
-  text-transform: none;
-}
-
-html.native-app :is(.eyebrow, .section-label) {
-  font-size: 0.7rem;
-  letter-spacing: 0.16em;
-}
-
-html.native-app .metadata-edit-form .metadata-cover-controls label {
-  font: 560 0.95rem "Fraunces", serif;
-  letter-spacing: 0;
-  text-transform: none;
-}
-
-html.native-app .details-sheet-actions button {
-  font: 560 0.92rem "Fraunces", serif;
-  letter-spacing: 0;
-}
-
-html.native-app .native-player-return,
-html.native-app .native-shell.tab-shelf.library-book-open .native-player-return {
-  font-family: "Fraunces", serif;
-  font-size: 0.95rem;
-  font-weight: 560;
-  letter-spacing: 0;
-  text-transform: none;
-}
-
-/* Shelf row metadata is read at arm's length on a phone: a size up, less
-   tracking, and runtime at the same strength as the status chip. */
-html.native-app .book-text .book-progress {
-  height: 21px;
-}
-
-html.native-app .book-progress em {
-  font-size: 0.68rem;
-  letter-spacing: 0.08em;
-}
-
-html.native-app .book-runtime-tag {
-  font-size: 0.68rem !important;
-  letter-spacing: 0.04em;
-  text-transform: none;
-  color: rgba(var(--on-spine-rgb), 0.7) !important;
-}
-
-/* In the apps a row without a chip is unstarted, and the progress filter
-   finds those; only books being read or finished keep their chip. */
-html.native-app .library-pane .book-list.is-list .book-text .book-progress.notStarted {
-  display: none;
-}
-
-/* Player captions were 8px mono. The tool row names its buttons in the
-   reading face, and the skip captions gain a size. Short landscape keeps
-   its single compact row. */
-@media not ((orientation: landscape) and (max-height: 499px)) {
-  html.native-app .native-now-utility button,
-  html.native-app .native-shell > .player-pane.has-native-player.native-player-view-now.fit-playback:not(.has-reader) .native-now-utility button {
-    font: 500 0.74rem/1.1 "Fraunces", serif;
-    letter-spacing: 0;
-  }
-
-  html.native-app .native-now-transport > button:not(.native-now-play) span,
-  html.native-app .native-shell > .player-pane.has-native-player.native-player-view-now.fit-playback:not(.has-reader) .native-now-transport > button:not(.native-now-play) span {
-    font-size: 0.64rem;
-    letter-spacing: 0.06em;
-  }
-}
-
-/* Get books on a phone: the account picker labels itself. */
-@media (max-width: 700px) {
-  html.native-app .library-pane .purchase-account-filter .purchase-control-label {
-    display: none;
-  }
-}
-
-/* Chapter Match on a phone: the circle and square glyphs draw much smaller
-   than the others at one size, so each symbol is sized to read as the same
-   weight. The fold layouts keep their own tile sizing. */
-html.native-app:not([data-fold-active]) .match-piece { font-size: 21.6px; }
-html.native-app:not([data-fold-active]) .match-piece:is(.kind-1, .kind-3) { font-size: 28px; }
-
-/* A failed Libro.fm refresh offers the way back to its account settings. */
-.libro-catalog .libro-catalog-error:has(.libro-error-action) {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.libro-catalog .libro-error-action {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 44px;
-  padding: 0 14px;
-  border: 1px solid var(--catalog-border);
-  border-radius: 999px;
-  background: var(--catalog-surface);
-  color: var(--catalog-ink);
-  font: 560 0.9rem "Fraunces", serif;
-}
-
-/* The apps' one "Add" button in the shelf header carries its word, so the
-   only unlabeled buttons left there are the bell and the reader's avatar. */
-html.native-app .native-shell > .library-pane .pane-actions > .add-books-button.add-books-button.add-books-button {
-  width: auto;
-  min-width: 44px;
-  flex: none;
-  gap: 5px;
-  padding: 0 14px 0 11px;
-  /* The round icon buttons' 50% would draw this wider one as an oval. */
-  border-radius: 999px;
-  font: 560 0.92rem "Fraunces", serif;
-  letter-spacing: 0;
-  text-transform: none;
-}
-
-html.native-app .add-books-menu [role="menuitem"]:disabled {
-  opacity: 0.5;
-}
-
-/* Settings → Display: the theme catalog behind one row. */
-.settings-themes {
-  width: 100%;
-  padding-top: 14px;
-  border-top: 1px solid rgba(var(--ink-rgb), 0.1);
-}
-
-.settings-themes > summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 44px;
-  list-style: none;
-  cursor: pointer;
-}
-
-.settings-themes > summary::-webkit-details-marker {
-  display: none;
-}
-
-.settings-themes > summary > span {
-  display: grid;
-  gap: 4px;
-}
-
-.settings-themes > summary small {
-  color: var(--ink-faded);
-  font: italic 0.85rem/1.35 "Fraunces", serif;
-}
-
-.settings-themes > summary > svg {
-  flex: none;
-  color: var(--ink-faded);
-  transition: transform 0.2s ease;
-}
-
-.settings-themes[open] > summary > svg {
-  transform: rotate(180deg);
-}
-
-.settings-themes > .settings-theme-samples {
-  margin-top: 12px;
-}
-
-/* First run in the apps: with nothing on the shelf there is nothing to
-   search, sort or count, so the two ways to start (connect a server, add
-   files) lead the screen. */
-html.native-app .library-pane.shelf-is-empty :is(.library-search-row, .library-controls, .library-results-summary) {
-  display: none;
-}
-
-html.native-app .connect-server-dismiss {
-  min-height: 44px;
-  font: 500 0.95rem "Fraunces", serif;
-  letter-spacing: 0;
-  text-transform: none;
-}
-
-/* Paper cards and pages off the iPhone, where the pale gold washes out. */
-.auth-card > .eyebrow,
-html:not(.platform-ios) :is(.modal-card, .admin-head) .eyebrow {
-  color: var(--oxblood);
-}
-
-html:not(.platform-ios) .modal-card .icon-button {
-  color: var(--ink-soft);
-}
-
-html.native-app .library-pane.shelf-is-empty .continue-reading-library-heading {
-  display: none;
-}
-
-/* The condensed display face drew a capital O like a zero in the avatar. */
-html.native-app .user-avatar {
-  font-family: "Fraunces", serif;
-  font-weight: 500;
-}
-
-/* The speed slider (Settings and the player's speed sheet): the current
-   value is the thing to read, so it gets the reading face at size. */
-html.native-app :is(.speed-slider-heading, .book-volume-heading) output {
-  font: 500 1.5rem/1 "Fraunces", serif;
-}
-
-html.native-app :is(.speed-slider-heading span, .speed-range-labels) {
-  font-size: 0.72rem;
-}
-
-html.native-app .speed-control > input[type="range"] {
-  height: 44px;
-}
-
-/* An empty filter stays readable; a dashed outline marks it unavailable. */
-html.native-app .facet-chip:disabled {
-  opacity: 1;
-  border-style: dashed;
-  color: rgba(var(--on-spine-rgb), 0.62);
-}
-
-/* Edit Book Info's close button was a faint ring on the sheet. */
-html.native-app .metadata-editor-card .modal-head .icon-button {
-  border-color: rgba(var(--ink-rgb), 0.22);
-  background: rgba(var(--ink-rgb), 0.06);
-  color: var(--ink);
-}
-
-/* Get books on a phone: the account picker and the Activity summary share
-   one row (Activity takes the full width when opened), and purchase rows
-   carry their author and narrator in the reading face, wrapping instead of
-   cutting off. */
-@media (max-width: 700px) {
-  html.native-app .library-pane.purchase-browsing .purchase-settings-pane {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: stretch;
-    gap: 8px;
-    margin-bottom: 10px;
-  }
-
-  html.native-app .library-pane.purchase-browsing .purchase-settings-pane > :is(.purchase-account-filter, .purchase-console) {
-    flex: 1 1 140px;
-    min-width: 0;
-    margin: 0;
-  }
-
-  html.native-app .library-pane.purchase-browsing .purchase-settings-pane > .purchase-console[open] {
-    flex-basis: 100%;
-  }
-}
-
-html.native-app .purchase-book-list :is(.libro-purchase-copy p, .libro-purchase-copy small, .audible-copy > span) {
-  overflow: visible;
-  color: rgba(var(--on-spine-rgb), 0.74);
-  font: 400 0.8rem/1.35 "Fraunces", serif;
-  letter-spacing: 0;
-  text-transform: none;
-  white-space: normal;
-}
-
-html.native-app.platform-ios:not(.dark-mode) .library-pane .purchase-console {
-  background: rgba(var(--lift-rgb), 0.6);
-}
-
-/* Speed presets select in gold everywhere in the apps, as in the player's
-   speed sheet. */
-html.native-app .speed-presets button.selected {
-  color: var(--on-gold);
-  border-color: var(--gold-soft);
-  background: var(--gold-soft);
-}
-
-/* An empty status (Finished 0) stays readable; its count says why it is off. */
-html.native-app .shelf-status-row button:disabled {
-  opacity: 1;
-  color: rgba(var(--on-spine-rgb), 0.7);
-}
-
-/* Cover help leads with what to choose; the limits sit on their own quieter line. */
-#metadata-cover-help small {
-  display: block;
-  margin-top: 2px;
-  font-size: 0.86em;
-  opacity: 0.9;
-}
-
-/* Week-start dates over the habits grid, one per column. */
-.calendar-week-starts {
-  display: flex;
-  gap: 3px;
-  color: var(--ink-faded);
-  font: 0.62rem "Fraunces", serif;
-  white-space: nowrap;
-}
-
-.calendar-week-starts span {
-  flex: 0 0 18px;
-  overflow: visible;
-}
-
-.ledger-dashboard .calendar-week-starts {
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
-  gap: 5px;
-  font-size: 10px;
-}
-
-/* In the apps the Ledger speaks in the same serif as the shelf and player. */
-html.native-app .profile-page.ledger-dashboard {
-  font-family: "Fraunces", serif;
-}
-
-html.native-app .profile-page.ledger-dashboard :is(.profile-mono, .headline-value, .headline-secondary dd) {
-  font-family: "Fraunces", serif;
-  font-weight: 400;
-  letter-spacing: -0.01em;
-}
-
-html.native-app .profile-page.ledger-dashboard :is(.profile-calendar h2, .profile-recent h2, .achievements-heading h2) {
-  font-family: "Fraunces", serif;
-  font-weight: 500;
-  letter-spacing: -0.01em;
-}
-
-/* Store controls in the apps: the store tabs and the settings link share the
-   shelf's serif, and the account picker shows its chevron like Sort. */
-html.native-app .library-pane .purchase-tabs button,
-html.native-app .library-pane .purchase-settings-link {
-  font-family: "Fraunces", serif;
-  font-weight: 560;
-  letter-spacing: 0;
-}
-
 html.native-app .library-pane .purchase-account-filter select {
   -webkit-appearance: none;
   appearance: none;
@@ -1113,6 +180,18 @@ html.native-app .shelf-status-row button em {
     pointer-events: none;
   }
 
+  html.native-app.platform-ios.uikit-tabs:not([data-fold-active], .side-rail)
+    .native-shell.has-mini-player.tab-shelf:not(.library-book-open, :has(> .library-pane .library-filters))::after {
+    height: calc(var(--tabs-h) + var(--mini-player-height) + 32px);
+    background: linear-gradient(to bottom, transparent, var(--bottom-scrim, var(--paper)) 16px);
+  }
+
+  html.native-app.platform-ios.uikit-tabs:not(.dark-mode, [data-fold-active], .side-rail)
+    .native-shell.tab-shelf:not(.library-book-open)::after {
+    background: var(--paper) var(--paper-wash) fixed;
+    mask-image: linear-gradient(transparent, #000 18px);
+  }
+
   html.native-app.platform-ios.dark-mode .native-shell {
     --bottom-scrim: var(--dark-bg);
   }
@@ -1164,6 +243,38 @@ html.native-app .settings-shell .speed-presets {
 /* Phone store rows: tighter lines and a narrower action, so two purchases
    fit above the mini player even with a notice showing. */
 @media (max-width: 700px) and (orientation: portrait) {
+  /* The title and credits run the full width; the action shares the line
+     of the provider and account tags instead of narrowing every line. */
+  html.native-app.platform-ios:not([data-fold-active]) .library-pane .purchase-book-list--list .purchase-book-row {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    row-gap: 4px;
+  }
+
+  html.native-app.platform-ios:not([data-fold-active]) .library-pane .purchase-book-list--list .purchase-book-row > :first-child {
+    grid-row: 1 / span 3;
+    align-self: start;
+  }
+
+  html.native-app.platform-ios:not([data-fold-active]) .library-pane .purchase-book-list--list :is(.libro-purchase-copy, .audible-copy) {
+    display: contents;
+  }
+
+  html.native-app.platform-ios:not([data-fold-active]) .library-pane .purchase-book-list--list :is(.libro-purchase-copy, .audible-copy) > * {
+    grid-column: 2 / -1;
+    margin: 0;
+  }
+
+  html.native-app.platform-ios:not([data-fold-active]) .library-pane .purchase-book-list--list :is(.libro-purchase-account, .audible-account-tags) {
+    grid-row: 2;
+    grid-column: 2;
+  }
+
+  html.native-app.platform-ios:not([data-fold-active]) .library-pane .purchase-book-list--list .purchase-book-row > :is(button, .audible-download-status) {
+    grid-row: 2;
+    grid-column: 3;
+  }
+
   html.native-app:not([data-fold-active]) .library-pane.purchase-browsing .purchase-book-list--list .libro-purchase-copy :is(p, small) {
     margin-block: 0;
     line-height: 1.3;
@@ -1174,7 +285,7 @@ html.native-app .settings-shell .speed-presets {
     gap: 6px;
   }
 
-  html.native-app:not([data-fold-active]) .library-pane.purchase-browsing .purchase-book-list--list .libro-purchase-copy > small:last-of-type {
+  html.native-app:not(.platform-ios, [data-fold-active]) .library-pane.purchase-browsing .purchase-book-list--list .libro-purchase-copy > small:last-of-type {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1201,10 +312,10 @@ html.native-app .settings-shell .speed-presets {
   }
 }
 
-/* Small tracked labels clear 4.5:1: the darker gold on parchment, and
+/* Small tracked labels clear 4.5:1: softened ink on parchment, and
    stronger muted text for status words and subject strips. */
 html.native-app.platform-ios:not(.dark-mode) .eyebrow {
-  color: var(--spine-gold);
+  color: rgba(var(--ink-rgb), 0.72);
 }
 
 html.native-app .purchase-console > summary > strong {
@@ -1238,6 +349,17 @@ html.native-app .book-subjects span {
     transform: translateY(-8px);
     pointer-events: none;
     transition: opacity 0.18s ease, transform 0.18s ease;
+  }
+
+  /* On the Duo cover the bar stops at the tab rail, so its title centres
+     over the list it names. */
+  html.native-app.platform-ios.side-rail:not([data-fold-active]) .compact-navbar {
+    right: var(--rail-trailing-space, 0px);
+  }
+
+  /* Both side columns keep room for Back, so a long title stays centred. */
+  html.native-app.platform-ios.side-rail:not([data-fold-active]) .compact-navbar > strong {
+    max-width: calc(100vw - var(--rail-trailing-space, 0px) - 224px);
   }
 
   html.native-app:not([data-fold-active]) .compact-navbar[data-shown] {
@@ -1334,6 +456,947 @@ html.native-app[data-text-large] .add-books-button > span {
   overflow: hidden;
   clip: rect(0 0 0 0);
   white-space: nowrap;
+}
+
+/* The Settings and Administration pages stop at the native chrome. The
+   body paints behind it, so a scrolled card can never show through the bar. */
+html.native-app.platform-ios {
+  --settings-admin-top: var(--status-h);
+  --settings-admin-bottom: var(--tabs-h);
+  --settings-admin-ground: var(--paper);
+}
+
+html.native-app.platform-ios.dark-mode { --settings-admin-ground: var(--dark-bg); }
+
+html.native-app.platform-ios:is(.side-rail, .floating-tabs) { --settings-admin-bottom: 0px; }
+
+html.native-app.platform-ios.uikit-tabs:not(.side-rail, .floating-tabs) {
+  --settings-admin-bottom: max(var(--tabs-h), 86px);
+}
+
+@media (orientation: landscape) and (max-height: 499px) {
+  html.native-app.platform-ios.uikit-tabs:not(.side-rail, .floating-tabs) {
+    --settings-admin-bottom: max(var(--tabs-h), 76px);
+  }
+}
+
+html.native-app.platform-ios .settings-shell,
+html.native-app.platform-ios .admin-shell:not(.admin-overlay) {
+  top: var(--settings-admin-top);
+  bottom: var(--settings-admin-bottom);
+  scrollbar-width: none;
+  scroll-padding-block: 12px;
+}
+
+html.native-app.platform-ios:not([data-fold-active]) :is(.settings-shell, .admin-shell:not(.admin-overlay)),
+html.native-app.platform-ios[data-fold-active][data-fold-axis="vertical"][data-fold-posture="flat"] .settings-shell {
+  padding-block: 16px;
+}
+
+/* Keep the paper steady during a native tab change. */
+html.native-app.platform-ios:not([data-fold-active]) .settings-shell {
+  animation: none;
+}
+
+html.native-app.platform-ios .store-settings-group > summary {
+  scroll-margin-top: 0;
+}
+
+html.native-app.platform-ios .native-shell:is(.tab-settings, .tab-admin) {
+  background: var(--settings-admin-ground);
+}
+
+html.native-app.platform-ios:not([data-fold-active]) .native-shell:is(.tab-settings, .tab-admin)::before,
+html.native-app.platform-ios:not([data-fold-active]) .native-shell:is(.tab-settings, .tab-admin)::after,
+html.native-app.platform-ios[data-fold-axis="vertical"][data-fold-posture="flat"] .native-shell.tab-settings::after,
+html.native-app.platform-ios.uikit-tabs:not([data-fold-active], .side-rail) .native-shell:is(.tab-settings, .tab-admin)::after {
+  content: "";
+  position: fixed;
+  inset: var(--settings-admin-top) 0 auto;
+  z-index: 49;
+  height: 10px;
+  background: linear-gradient(var(--settings-admin-ground), transparent);
+  pointer-events: none;
+}
+
+html.native-app.platform-ios:not([data-fold-active]) .native-shell:is(.tab-settings, .tab-admin)::after,
+html.native-app.platform-ios[data-fold-axis="vertical"][data-fold-posture="flat"] .native-shell.tab-settings::after,
+html.native-app.platform-ios.uikit-tabs:not([data-fold-active], .side-rail) .native-shell:is(.tab-settings, .tab-admin)::after {
+  inset: auto 0 var(--settings-admin-bottom);
+  background: linear-gradient(transparent, var(--settings-admin-ground));
+}
+
+@media (orientation: landscape) and (max-height: 499px) {
+  html.native-app.platform-ios.uikit-tabs:not([data-fold-active], .side-rail)
+    .native-shell:is(.tab-settings, .tab-admin)::after {
+    height: 24px;
+  }
+
+  html.native-app.platform-ios:not([data-fold-active]) .settings-shell {
+    padding-bottom: 28px;
+  }
+}
+
+/* The cards sit in display: contents wrappers, so they are the shell's flex
+   items. Holding them at full height keeps a card from shrinking to a minimum
+   size WebKit measured before a rotation. */
+html.native-app.platform-ios .settings-shell :is(.settings-head, .settings-cards, .settings-card) { flex-shrink: 0; }
+
+@media (orientation: landscape) and (min-width: 700px) {
+  html.native-app.platform-ios:not([data-fold-active]) .admin-shell:not(.admin-overlay) {
+    padding-bottom: 0;
+  }
+
+  html.native-app.platform-ios:not([data-fold-active]) .admin-shell:not(.admin-overlay) > :is(.admin-navigation, .admin-content) {
+    min-height: 0;
+    padding-bottom: 24px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+  }
+
+  html.native-app.platform-ios:not([data-fold-active]) .admin-shell:not(.admin-overlay) > .admin-navigation {
+    display: block;
+    grid-column: 1;
+    grid-row: 1 / -1;
+  }
+
+  html.native-app.platform-ios:not([data-fold-active]) .admin-shell:not(.admin-overlay) .admin-nav {
+    max-height: none;
+    overflow: visible;
+  }
+
+  html.native-app.platform-ios:not([data-fold-active]) .admin-shell:not(.admin-overlay) > .admin-content::after {
+    display: none;
+  }
+}
+
+/* On the flat Duo the two groups grow independently within the same scroller.
+   Column fragmentation can move an expanded Settings card past the spread, and
+   in portrait, collapsing a tall card can leave one column holding every card
+   but Connection above a page of empty space.
+   Flat, the hinge's division is inactive, so the page has no data-fold-active. */
+html.native-app.platform-ios[data-fold-axis][data-fold-posture="flat"]:not([data-fold-active][data-fold-axis="horizontal"]) .settings-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-count: auto;
+}
+
+html.native-app.platform-ios[data-fold-axis][data-fold-posture="flat"]:not([data-fold-active][data-fold-axis="horizontal"]) :is(.settings-upper, .settings-device-cards) {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+
+/* Flat, the hinge still runs down the spread at --fold-x, so the columns
+   meet either side of it as they do half open. The right page is narrower
+   because the rail takes its far edge. */
+html.native-app.platform-ios[data-fold-axis="vertical"][data-fold-posture="flat"]:not([data-fold-active][data-fold-axis="horizontal"]) .settings-cards {
+  grid-template-columns: minmax(0, calc(var(--fold-x) - 20px - max(24px, env(safe-area-inset-left)))) minmax(0, 1fr);
+  column-gap: calc(var(--fold-width) + 40px);
+}
+
+/* The columns share one scroller. The shorter one scrolls with the page
+   until its last card reaches the bottom, then stays there while the taller
+   one finishes, instead of leaving its page empty. */
+html.native-app.platform-ios[data-fold-axis][data-fold-posture="flat"]:not([data-fold-active][data-fold-axis="horizontal"]) :is(.settings-upper, .settings-device-cards) {
+  align-self: end;
+  position: sticky;
+  bottom: 16px;
+}
+
+/* Held upright, the open Duo is one tall page. Two columns there wrapped
+   every description to three or four short lines and ended at different
+   heights, so the cards stack in one column as they do on a phone. */
+html.native-app.platform-ios[data-fold-axis="horizontal"][data-fold-posture="flat"]:not([data-fold-active][data-fold-axis="horizontal"]) {
+  & .settings-cards {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 18px;
+  }
+  & :is(.settings-upper, .settings-device-cards) {
+    align-self: start;
+    position: static;
+  }
+}
+
+/* A page of the spread is too narrow for the alias address beside Add. */
+html.native-app.platform-ios[data-fold-axis][data-fold-posture="flat"] .server-alias-add {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+html.native-app.platform-ios[data-fold-axis][data-fold-posture="flat"] .server-alias-add .download-btn {
+  justify-self: start;
+}
+
+/* Stacked, the alias form's Add ran straight into Upload and Sign out, which
+   then read as part of the form; a rule keeps them the card's own actions. */
+html.native-app.platform-ios[data-fold-axis][data-fold-posture="flat"] .server-aliases + .settings-actions {
+  justify-self: stretch;
+  margin-top: 4px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(var(--ink-rgb), 0.14);
+}
+
+/* On a page this narrow each value hugged the right edge from wherever its
+   own width put it, so Server and Signed in as began at different places.
+   One label column starts every value on the same line. */
+html.native-app.platform-ios[data-fold-axis="vertical"][data-fold-posture="flat"] .settings-shell .settings-kv {
+  display: grid;
+  grid-template-columns: 6.5rem minmax(0, 1fr);
+  & > .settings-value { text-align: left; }
+}
+
+html.native-app.platform-ios[data-fold-axis][data-fold-posture="flat"]:not([data-fold-active][data-fold-axis="horizontal"]) .settings-privacy {
+  grid-column: 1 / -1;
+  margin-top: 18px;
+}
+
+/* The page's footer: centred under the left column it read as part of that
+   column, and centred on the spread it would sit on the hinge, so it starts
+   at the page's edge, in line with the cards' text. */
+html.native-app.platform-ios[data-fold-axis="vertical"][data-fold-posture="flat"] .settings-privacy {
+  place-items: center start;
+  padding-inline-start: 19px;
+}
+
+html.native-app.platform-ios[data-fold-axis][data-fold-posture="flat"]:not([data-fold-active][data-fold-axis="horizontal"]) .settings-cards .settings-card {
+  margin-bottom: 0;
+}
+
+/* Fold panes have their own insets inside the page, including the horizontal
+   hinge position. Keep their existing geometry and soften the scroll edge. */
+html.native-app.platform-ios[data-fold-active][data-fold-posture="half-open"] .settings-shell,
+html.native-app.platform-ios[data-fold-active] .admin-shell:not(.admin-overlay) {
+  top: 0;
+}
+
+html.native-app.platform-ios[data-fold-active] .admin-shell:not(.admin-overlay) {
+  padding-block: 0;
+}
+
+/* Across a horizontal fold the rows are sized from the screen's own top and
+   bottom, and the lower pane pads itself clear of the tab bar. Stopping the
+   page at the bar as well would lift the lower pane onto the upper screen. */
+html.native-app.platform-ios[data-fold-active][data-fold-axis="horizontal"] :is(.settings-shell, .admin-shell:not(.admin-overlay)) {
+  bottom: 0;
+}
+
+html.native-app.platform-ios.side-rail[data-fold-active][data-fold-axis="vertical"][data-fold-posture="half-open"] .settings-shell {
+  padding-bottom: 0;
+}
+
+html.native-app.platform-ios.side-rail[data-fold-active][data-fold-axis="vertical"][data-fold-posture="half-open"]
+  :is(.settings-upper, .settings-lower) {
+  padding-bottom: 20px;
+}
+
+html.native-app.platform-ios[data-fold-active] .admin-shell:not(.admin-overlay) > :is(.admin-content, .admin-navigation),
+html.native-app.platform-ios[data-fold-active][data-fold-posture="half-open"] :is(.settings-upper, .settings-lower) {
+  mask-image: linear-gradient(transparent, #000 10px, #000 calc(100% - 10px), transparent);
+  scrollbar-width: none;
+}
+
+/* Switches across the study use the same track, thumb and travel. */
+html.native-app.platform-ios :is(.settings-shell, .admin-shell) {
+  --study-switch-track: rgba(var(--ink-rgb), 0.4);
+  --study-switch-thumb: #fff8eb;
+}
+
+html.native-app.platform-ios :is(.settings-shell, .admin-shell) :is(
+  .settings-switch, .experiment-switch,
+  :is(.audible-auto-import, .admin-all-access, .admin-sync-sweep-nightly > label) input[type="checkbox"]
+) {
+  width: 50px;
+  height: 30px;
+  border: 1px solid rgba(var(--ink-rgb), 0.24);
+  background: var(--study-switch-track);
+}
+
+html.native-app.platform-ios :is(.settings-shell, .admin-shell) :is(.settings-switch, .experiment-switch) {
+  padding: 2px;
+}
+
+html.native-app.platform-ios :is(.settings-shell, .admin-shell) :is(.settings-switch, .experiment-switch) > span,
+html.native-app.platform-ios :is(.settings-shell, .admin-shell)
+  :is(.audible-auto-import, .admin-all-access, .admin-sync-sweep-nightly > label) input[type="checkbox"]::before {
+  width: 24px;
+  height: 24px;
+  background: var(--study-switch-thumb);
+  box-shadow: 0 1px 3px rgba(26, 20, 16, 0.35);
+}
+
+html.native-app.platform-ios :is(.settings-shell, .admin-shell) :is(
+  .settings-switch[aria-checked="true"], .experiment-switch[aria-checked="true"],
+  :is(.audible-auto-import, .admin-all-access, .admin-sync-sweep-nightly > label) input[type="checkbox"]:checked
+) {
+  border-color: var(--oxblood);
+  background: var(--oxblood);
+}
+
+/* No min-height here: the label and description already make every row
+   taller than 44px, and in the iOS app a min-height on these card grid items
+   leaves the card keeping row heights from the wide intermediate layout of a
+   rotation, so descriptions overlap the next row. */
+html.native-app.platform-ios .settings-shell .settings-toggle-row:has(> .settings-switch) {
+  align-items: flex-start;
+  gap: 12px;
+}
+
+html.native-app.platform-ios .settings-shell :is(.display-settings, .sharing-settings)
+  .settings-toggle-row:has(> .settings-switch) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(30px, auto) auto;
+  align-items: center;
+  gap: 4px 12px;
+}
+
+html.native-app.platform-ios .settings-shell :is(.display-settings, .sharing-settings) .settings-toggle-row:has(> .settings-switch) > span {
+  display: contents;
+}
+
+html.native-app.platform-ios .settings-shell :is(.display-settings, .sharing-settings) .settings-toggle-row > span > small {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+
+html.native-app.platform-ios .settings-shell :is(.display-settings, .sharing-settings) .settings-toggle-row > .settings-switch {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+html.native-app.platform-ios .settings-shell .settings-toggle-row > .settings-switch { margin-top: 1px; }
+html.native-app.platform-ios .settings-shell .settings-toggle-row > .settings-switch::after { inset: 0; }
+html.native-app.platform-ios .settings-shell .settings-card { border-color: rgba(var(--ink-rgb), 0.13); }
+
+html.native-app.platform-ios .settings-shell .settings-mode-toggle button {
+  min-height: 44px;
+  font: 500 0.86rem "Fraunces", serif;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+html.native-app.platform-ios .settings-shell .settings-mode-toggle button.selected {
+  background: var(--ink);
+  color: var(--on-ink);
+}
+
+html.native-app.platform-ios .settings-shell .settings-theme-samples { max-width: none; }
+html.native-app.platform-ios .settings-shell .settings-theme-heading {
+  font: 600 0.68rem/1.2 "JetBrains Mono", monospace;
+}
+html.native-app.platform-ios .settings-shell .settings-theme-samples button {
+  min-height: 44px;
+  column-gap: 7px;
+  overflow-wrap: anywhere;
+}
+html.native-app.platform-ios .settings-shell .settings-theme-cloth { width: clamp(24px, 8vw, 36px); }
+.settings-theme-check { flex: none; margin-left: auto; color: var(--oxblood); }
+html.native-app.platform-ios .settings-shell .settings-theme-samples button.selected {
+  background: rgba(var(--spine-gold-rgb), 0.16);
+}
+html.native-app.platform-ios .settings-shell .settings-theme-check { color: var(--spine-gold); }
+
+html.native-app.platform-ios .settings-shell .settings-color-vision-row {
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(var(--ink-rgb), 0.12);
+}
+
+html.native-app.platform-ios .settings-shell .settings-color-vision-row label { margin: 0; }
+
+html.native-app.platform-ios :is(
+  .settings-shell .settings-color-vision-row, .settings-shell .store-destination,
+  .admin-shell .admin-create-user, .admin-shell .libro-account-filter, .admin-shell .admin-libation-access,
+  .admin-shell .admin-sync-sweep-nightly
+) select {
+  appearance: none;
+  min-height: 44px;
+  padding: 8px 32px 8px 11px;
+  border: 1px solid rgba(var(--ink-rgb), 0.18);
+  border-radius: 8px;
+  background: rgba(var(--lift-rgb), 0.9) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m1 1.5 5 5 5-5' fill='none' stroke='%23976b2b' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 12px center;
+  color: var(--ink);
+  font: 500 0.92rem "Fraunces", serif;
+}
+
+html.native-app.platform-ios .settings-shell .settings-color-vision-row select { background-color: transparent; }
+
+html.native-app.platform-ios .settings-shell .settings-card:has(.behavior-settings) { gap: 6px; }
+html.native-app.platform-ios .settings-shell .settings-toggle-nested { margin-top: 0; }
+html.native-app.platform-ios .settings-shell .store-settings-group:last-child { border-bottom: 0; }
+html.native-app.platform-ios .settings-shell .store-settings-group > summary { padding-inline: 0; }
+html.native-app.platform-ios .settings-shell .store-settings-group > summary small {
+  font: italic 0.85rem/1.35 "Fraunces", serif;
+}
+
+.settings-privacy {
+  display: grid;
+  place-items: center;
+  min-height: 44px;
+  margin-block: 4px 12px;
+  column-span: all;
+}
+html.native-app.platform-ios .settings-shell .settings-download-empty { color: var(--ink-soft); font-style: normal; }
+.settings-server-value { display: grid; gap: 4px; letter-spacing: 0; }
+.settings-server-value > strong { font: 500 0.95rem "Fraunces", serif; }
+
+.server-alias-active {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-soft);
+  font: 500 0.72rem "JetBrains Mono", monospace;
+}
+
+.server-alias-active::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--gold);
+}
+
+.server-alias-add {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+}
+
+.server-alias-add > label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  color: var(--ink-soft);
+  font: 500 0.68rem "JetBrains Mono", monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.server-alias-add > label:first-child { grid-column: 1 / -1; }
+.server-alias-add input {
+  min-height: 44px;
+  background: rgba(var(--lift-rgb), 0.8);
+  font: 1rem "Fraunces", serif;
+}
+.server-alias-add input::placeholder { color: var(--ink-faded); font-style: italic; }
+html.native-app.platform-ios .settings-shell .connection-sign-out { border-color: var(--oxblood); color: var(--oxblood); }
+
+@media (orientation: portrait) {
+  html.native-app.platform-ios:not([data-fold-active]) .admin-shell:not(.admin-overlay) .admin-nav {
+    display: flex;
+    overflow-x: auto;
+    margin-inline: auto;
+    padding-inline: 16px;
+    scroll-padding-inline: 16px;
+    gap: 8px;
+    scroll-snap-type: none;
+    scrollbar-width: none;
+    mask-image: linear-gradient(90deg, transparent, #000 14px, #000 calc(100% - 14px), transparent);
+  }
+
+  html.native-app.platform-ios:not([data-fold-active]) .admin-shell:not(.admin-overlay) .admin-nav > button {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  html.native-app.platform-ios:not([data-fold-active]) .admin-shell:not(.admin-overlay) .admin-back {
+    margin-left: 0;
+  }
+
+  html.native-app.platform-ios .device-ipad .admin-shell:not(.admin-overlay) .admin-nav {
+    gap: 12px;
+  }
+
+  html.native-app.platform-ios .device-ipad .admin-shell:not(.admin-overlay) .admin-nav > button {
+    padding-inline: 14px;
+  }
+}
+
+html.native-app.platform-ios .admin-shell:not(.admin-overlay) .admin-content {
+  align-content: start;
+  overflow-x: hidden;
+}
+
+html.native-app.platform-ios .admin-shell .admin-nav > button {
+  min-height: 44px;
+  font: 500 0.92rem "Fraunces", serif;
+  letter-spacing: 0;
+}
+
+html.native-app.platform-ios .admin-shell .admin-nav > button > svg { flex: none; }
+html.native-app.platform-ios .admin-shell:not(.admin-overlay) .admin-nav > button.selected {
+  border-color: var(--gold);
+  background: var(--gold-soft);
+  color: var(--on-gold);
+  box-shadow: none;
+}
+
+html.native-app.platform-ios .admin-shell .admin-back .native-player-return-icon {
+  background: rgba(var(--ink-rgb), 0.1);
+  color: var(--ink);
+}
+
+html.native-app.platform-ios .admin-shell .admin-metrics small { text-wrap: balance; }
+html.native-app.platform-ios .admin-shell .admin-metrics article { grid-template-rows: subgrid; grid-row: span 3; row-gap: 3px; }
+html.native-app.platform-ios .admin-shell .admin-metrics small > span { white-space: nowrap; }
+html.native-app.platform-ios .admin-shell .admin-quick-actions,
+html.native-app.platform-ios .admin-shell .admin-backup-card .admin-software-head {
+  display: grid;
+  justify-items: start;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+html.native-app.platform-ios .admin-shell .admin-quick-actions > div:last-child,
+html.native-app.platform-ios .admin-shell .admin-backup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  width: auto;
+}
+
+html.native-app.platform-ios .admin-shell .admin-backup-warning { margin-top: 8px; color: var(--ink-soft); }
+html.native-app.platform-ios .admin-shell .admin-card :is(.admin-section-head, .admin-software-copy) p,
+html.native-app.platform-ios .admin-shell .admin-quick-actions p {
+  font-size: 0.94rem;
+}
+
+html.native-app.platform-ios .admin-shell :is(
+  .admin-section-head > button, .admin-quick-actions button, .admin-backup-actions button,
+  .admin-software-actions button, .admin-row-actions button, .admin-create-user > button,
+  .experiment-back, .admin-update-actions > :is(button, a)
+) {
+  min-height: 44px;
+  font: 550 0.9rem/1.2 "Fraunces", serif;
+}
+
+html.native-app.platform-ios .admin-shell :is(.admin-section-head > button, .admin-quick-actions button, .admin-backup-actions button, .admin-row-actions button) {
+  white-space: nowrap;
+}
+
+html.native-app.platform-ios .admin-shell .admin-software-versions { margin-top: 10px; }
+html.native-app.platform-ios .admin-shell :is(.admin-all-access, .admin-libation-access) small {
+  font-size: 0.82rem;
+  color: var(--ink-soft);
+}
+
+html.native-app.platform-ios .admin-shell label.admin-all-access { min-height: 44px; }
+html.native-app.platform-ios .admin-shell .admin-account-role-fixed {
+  color: var(--ink-soft);
+  font: 500 0.92rem "Fraunces", serif;
+}
+
+html.native-app.platform-ios .admin-shell .admin-accounts-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+}
+
+html.native-app.platform-ios .admin-shell .admin-accounts-head .admin-refresh-users {
+  width: 44px;
+  padding: 0;
+}
+
+html.native-app.platform-ios .admin-shell .admin-refresh-users > span { display: none; }
+
+html.native-app.platform-ios .admin-shell .admin-create-user > button:disabled {
+  border-color: rgba(var(--ink-rgb), 0.18);
+  background: rgba(var(--ink-rgb), 0.05);
+  color: var(--ink-soft);
+  opacity: 1;
+}
+
+html.native-app.platform-ios .admin-shell .admin-user {
+  border: 0;
+  border-top: 1px solid rgba(var(--ink-rgb), 0.14);
+  border-radius: 0;
+}
+
+html.native-app.platform-ios .admin-shell .admin-access { border: 0; background: none; }
+@media (max-width: 520px) {
+  html.native-app.platform-ios .admin-shell .admin-user-head {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  html.native-app.platform-ios .admin-shell .admin-user-head > .admin-row-actions {
+    grid-column: 1 / -1;
+    padding-left: 0;
+  }
+}
+
+html.native-app.platform-ios .admin-shell .admin-row-actions:empty { display: none; }
+html.native-app.platform-ios .admin-shell .admin-request.pending .admin-request-state {
+  color: var(--ink-soft);
+  font-size: 0.72rem;
+}
+html.native-app.platform-ios .admin-shell .admin-request-asin { margin-left: 4px; font-family: "JetBrains Mono", monospace; }
+html.native-app.platform-ios .admin-shell .admin-library-row { border-top: 1px solid rgba(var(--ink-rgb), 0.12); }
+html.native-app.platform-ios .admin-shell .admin-library-list { gap: 0; }
+html.native-app.platform-ios .admin-shell .admin-library-row :is(.admin-book-open, .admin-delete-book) {
+  min-width: 0;
+  min-height: 44px;
+  border-color: transparent;
+  background: none;
+}
+
+html.native-app.platform-ios .admin-shell .admin-book-open strong {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  font: 550 1rem/1.25 "Fraunces", serif;
+}
+
+html.native-app.platform-ios .admin-shell .admin-book-open small { font-size: 0.82rem; }
+html.native-app.platform-ios .admin-shell .admin-book-cover { aspect-ratio: 1; height: auto; }
+html.native-app.platform-ios .admin-shell .admin-book-cover img { object-fit: contain; }
+html.native-app.platform-ios .admin-shell .admin-delete-book { color: var(--ink-soft); font: 500 0.82rem "Fraunces", serif; }
+
+html.native-app.platform-ios .admin-shell .libro-catalog {
+  width: 100%;
+  padding: clamp(12px, 2.4vw, 20px);
+  background: var(--catalog-surface);
+}
+
+html.native-app.platform-ios .admin-shell .libro-connection-row {
+  padding-top: 0;
+  border-top: 0;
+  font: 500 1rem/1.35 "Fraunces", serif;
+}
+html.native-app.platform-ios .admin-shell .libro-connection-copy small { font-size: 0.85rem; }
+html.native-app.platform-ios .admin-shell .libro-account-filter {
+  font: 500 0.72rem/1.35 "JetBrains Mono", monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+html.native-app.platform-ios .admin-shell .libro-purchase-account .purchase-provider-tag { display: none; }
+html.native-app.platform-ios .admin-shell .libro-purchase-copy :is(p, small) { color: var(--ink-soft); }
+/* The account label sits on the admin card, not on wood, so it takes ink. */
+html.native-app.platform-ios .admin-shell .libro-account-filter .purchase-control-label { color: var(--ink-soft); }
+html.native-app.platform-ios .admin-shell .libro-purchases--list .libro-purchase-cover {
+  width: 100%;
+  margin: 0;
+}
+html.native-app.platform-ios .admin-shell .libro-folder-optional { width: 100%; }
+html.native-app.platform-ios .admin-shell .libro-catalog-search {
+  position: relative;
+  min-width: 0;
+}
+
+html.native-app.platform-ios .admin-shell .libro-catalog-search > svg {
+  position: absolute;
+  left: 12px;
+  pointer-events: none;
+}
+
+html.native-app.platform-ios .admin-shell .libro-catalog-search > input { padding-left: 36px; }
+
+html.native-app.platform-ios .admin-shell .libro-view-toggle button[aria-pressed="true"] {
+  background: var(--gold-soft);
+  color: var(--on-gold);
+}
+
+@media (min-width: 1000px) {
+  html.native-app.platform-ios .device-ipad .admin-shell .libro-catalog:not(.libro-management-dialog) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 12px;
+    align-items: center;
+  }
+
+  html.native-app.platform-ios .device-ipad .admin-shell .libro-catalog > :not(.libro-catalog-search, .libro-view-toolbar) {
+    grid-column: 1 / -1;
+  }
+
+  html.native-app.platform-ios .device-ipad .admin-shell .libro-view-toolbar { margin-left: auto; }
+}
+
+
+html.native-app.platform-ios :is(.settings-shell, .admin-shell, .audible-management-dialog, .libro-management-dialog)
+  :is(.libro-account-identity, .libro-management, .audible-management, .audible-management-dialog h2, .audible-login-dialog) {
+  font-family: "Fraunces", serif;
+}
+
+html.native-app.platform-ios :is(.settings-shell, .admin-shell, .libro-management-dialog)
+  :is(.libro-sidebar-actions > button, .libro-catalog-actions > button),
+html.native-app.platform-ios :is(.settings-shell, .audible-management-dialog) .audible-management .account-list-actions :is(button, a) {
+  border-radius: 999px;
+  font: 550 0.86rem/1.2 "Fraunces", serif;
+}
+
+html.native-app.platform-ios .admin-shell .libro-purchases--list > li {
+  grid-template-columns: 48px minmax(0, 1fr) auto;
+  align-items: start;
+}
+
+html.native-app.platform-ios .admin-shell .libro-purchases--list > li > button {
+  width: auto;
+  min-height: 44px;
+  padding-inline: 10px;
+  border-radius: 999px;
+  font: 550 0.85rem "Fraunces", serif;
+}
+
+html.native-app.platform-ios .admin-shell .libro-purchases--list .libro-purchase-copy {
+  display: block;
+  align-self: center;
+}
+
+html.native-app.platform-ios .admin-shell .libro-purchases--list .libro-purchase-account {
+  display: inline-block;
+  max-width: 100%;
+  margin-block: 4px;
+  margin-inline-end: 6px;
+  padding: 1px 5px;
+  border: 1px solid rgba(var(--ink-rgb), 0.2);
+  border-radius: 5px;
+  font: 500 0.72rem/1.35 "JetBrains Mono", monospace;
+}
+
+html.native-app.platform-ios .admin-shell .libro-purchases--list .libro-purchase-copy > :is(p:not([role], .libro-catalog-error), small:not(.libro-purchase-account)) {
+  display: inline;
+  font: 0.83rem/1.4 "Fraunces", serif;
+}
+
+html.native-app.platform-ios .admin-shell .libro-purchases--list .libro-purchase-copy > p:not(:empty, [role], .libro-catalog-error)::after {
+  /* The no-break space keeps the dot on the author's line. */
+  content: "\a0· ";
+}
+
+@media (max-width: 520px) {
+  html.native-app.platform-ios .admin-shell .libro-purchases--list > li {
+    grid-template-columns: 42px minmax(0, 1fr) auto;
+    gap: 8px;
+    padding-block: 10px;
+  }
+}
+
+@media (max-width: 520px) {
+  html.native-app.platform-ios[data-text-large] .admin-shell .libro-purchases--list > li {
+    grid-template-columns: 42px minmax(0, 1fr);
+  }
+
+  html.native-app.platform-ios[data-text-large] .admin-shell .libro-purchases--list > li > button {
+    grid-column: 2;
+    justify-self: start;
+  }
+}
+
+html.native-app.platform-ios .admin-shell .experiment-state:not(.experiment-state-on, .experiment-state-attention)::before {
+  background: currentColor;
+}
+
+html.native-app.platform-ios .admin-shell .experiment-side .experiment-list button.selected {
+  background: rgba(var(--spine-gold-rgb), 0.16);
+  box-shadow: inset 2px 0 var(--gold);
+}
+
+html.native-app.platform-ios .admin-shell .experiment-tabs button {
+  font: 550 0.95rem "Fraunces", serif;
+}
+
+html.native-app.platform-ios .admin-shell .experiment-tabs button.selected { border-bottom-color: var(--gold); }
+
+html.native-app.platform-ios .admin-shell .follow-install-heading { display: none; }
+
+html.native-app.platform-ios .admin-shell .experiment-head { justify-content: flex-start; }
+html.native-app.platform-ios .admin-shell .experiment-head-control { margin-left: 0; }
+html.native-app.platform-ios .admin-shell .experiment-list-name { font: 500 1rem/1.3 "Fraunces", serif; }
+html.native-app.platform-ios .admin-shell .experiment-side .experiment-list button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+}
+
+html.native-app.platform-ios .admin-shell .experiment-facts {
+  display: flex;
+  flex-wrap: wrap;
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+html.native-app.platform-ios .admin-shell .experiment-facts > div { flex: 1 1 175px; }
+html.native-app.platform-ios .admin-shell .experiment-facts dt {
+  color: var(--ink-soft);
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+html.native-app.platform-ios .admin-shell .admin-sync-summary {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+html.native-app.platform-ios .admin-shell .admin-sync-stat {
+  flex-basis: calc(8ch + 28px);
+  min-width: 0;
+  padding: 10px 14px;
+}
+
+html.native-app.platform-ios .admin-shell .admin-sync-stat dt {
+  font-size: 0.7rem;
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+}
+
+html.native-app.platform-ios .admin-shell .admin-sync-sweep-controls {
+  display: grid;
+  justify-items: start;
+}
+
+html.native-app.platform-ios .admin-shell .admin-sync-sweep-nightly {
+  width: 100%;
+  margin: 0;
+}
+
+html.native-app.platform-ios .admin-shell .admin-sync-sweep-nightly > label { min-height: 44px; }
+html.native-app.platform-ios .admin-shell .admin-sync-time-zone { flex-basis: 100%; }
+
+html.native-app.platform-ios .admin-shell .admin-sync-notice:not(.admin-sync-notice-warn) {
+  border-inline-start: 3px solid var(--gold);
+  color: var(--ink-soft);
+  font: 0.95rem/1.45 "Fraunces", serif;
+}
+
+html.native-app.platform-ios .admin-shell button.admin-sync-addon-link { color: var(--spine-gold); }
+html.native-app.platform-ios .admin-shell .admin-sync-sweep-outcome { color: var(--ink-soft); }
+
+html.native-app.platform-ios .settings-shell .behavior-settings > summary .section-label {
+  display: inline-flex;
+  font: 600 0.72rem/1.3 "JetBrains Mono", monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* A section's summary says what it holds while it is closed. Opened on the
+   Duo, the rows beneath say it themselves, and the line sat between the
+   heading and the first of them. The heading stays where it was while
+   closed; its row keeps the full touch height, over the card's padding. */
+html.native-app.platform-ios[data-fold-posture] .settings-shell .behavior-settings[open] > summary {
+  margin-block: -7px;
+
+  & small { display: none; }
+}
+
+/* On the open Duo's narrow cards the closed summary ran a single word onto
+   its second line. */
+html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"]) .settings-shell .behavior-settings > summary small {
+  text-wrap: balance;
+}
+
+html.native-app.platform-ios .settings-shell .settings-server-value { text-align: left; }
+html.native-app.platform-ios .settings-shell .settings-server-value > span {
+  font: 0.82rem/1.35 "Fraunces", serif;
+  overflow-wrap: anywhere;
+}
+.admin-sync-monitor .admin-sync-sweep-outcome { display: flex; align-items: center; gap: 6px; }
+
+html.native-app.platform-ios .admin-shell .admin-sync-sweep-nightly > .admin-sync-nightly-toggle {
+  flex-basis: 100%;
+  justify-content: flex-end;
+}
+
+html.native-app.platform-ios .admin-shell .admin-sync-nightly-toggle > span { flex: 0 1 auto; }
+html.native-app.platform-ios .admin-shell .admin-sync-sweep-nightly > .admin-sync-nightly-field {
+  display: grid;
+  grid-template-columns: 1fr;
+  align-items: start;
+  font-size: 0.8rem;
+}
+
+html.native-app.platform-ios .admin-shell .admin-sync-nightly-field input[type="time"] {
+  min-height: 44px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  font: 500 0.92rem "Fraunces", serif;
+}
+
+html.native-app.platform-ios .admin-shell .admin-sync-nightly-toggle > input:disabled { opacity: 0.65; }
+
+@media (max-width: 520px) {
+  html.native-app.platform-ios .admin-shell #follow-panel-addon .admin-update-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.admin-sync-monitor button.admin-sync-addon-link {
+  display: inline;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.native-app.platform-ios .settings-shell .settings-switch,
+  html.native-app.platform-ios .settings-shell .settings-switch > span { transition: none; }
+}
+
+@media (orientation: landscape) and (min-width: 700px) and (max-height: 499px) {
+  html.native-app.platform-ios:not([data-fold-active]) .admin-shell:not(.admin-overlay) {
+    grid-template-columns: clamp(156px, 21vw, 190px) minmax(0, 1fr);
+    column-gap: 16px;
+  }
+
+  html.native-app.platform-ios:not([data-fold-active]) .admin-shell:not(.admin-overlay)
+    > :is(.admin-navigation, .admin-content) {
+    padding-bottom: 28px;
+  }
+
+  html.native-app.platform-ios:not([data-fold-active]) .admin-shell:not(.admin-overlay) .admin-metrics article {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    grid-row: auto;
+    align-items: baseline;
+  }
+
+  html.native-app.platform-ios:not([data-fold-active]) .admin-shell:not(.admin-overlay) .admin-metrics small {
+    grid-column: 1 / -1;
+  }
+
+  html.native-app.platform-ios:not([data-fold-active]) .admin-shell:not(.admin-overlay) .admin-head h1 {
+    font-size: 1.55rem;
+  }
+
+  html.native-app.platform-ios:not([data-fold-active]) .admin-shell:not(.admin-overlay) .admin-back .download-btn {
+    width: auto;
+    min-height: 44px;
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+    font: 500 0.86rem "Fraunces", serif;
+  }
+}
+
+html.native-app.platform-ios .admin-shell .admin-request {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+html.native-app.platform-ios .admin-shell .admin-request .admin-row-actions {
+  grid-column: 1 / -1;
+  padding-left: 0;
+  flex-wrap: wrap;
+}
+
+html.native-app.platform-ios .settings-shell .settings-card :is(.download-btn, .settings-themes > summary) {
+  min-height: 44px;
+}
+
+html.native-app.platform-ios .admin-shell .admin-user-layout > .admin-card { margin-top: 0; }
+html.native-app.platform-ios .admin-shell .admin-experiment-list .admin-experiment-detail {
+  font-size: 0.82rem;
+  color: var(--ink-soft);
+}
+
+html.native-app.platform-ios .admin-shell .libro-purchase-copy :is(p, small) {
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 html.native-app[data-text-large] :is(.settings-head, .achievements-heading) {
