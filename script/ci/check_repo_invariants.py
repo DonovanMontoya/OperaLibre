@@ -508,8 +508,8 @@ def check_native_streaming_boundaries(root: Path) -> list[str]:
     if (root / player_file).is_file():
         player = (root / player_file).read_text()
 
-        def function(name: str) -> str:
-            match = re.search(rf"(?ms)^    private func {name}\(.*?^    \}}", player)
+        def function(name: str, visibility: str = "private ") -> str:
+            match = re.search(rf"(?ms)^    {visibility}func {name}\(.*?^    \}}", player)
             return match.group(0) if match else ""
 
         start = function("startPlayback")
@@ -548,6 +548,18 @@ def check_native_streaming_boundaries(root: Path) -> list[str]:
             player_file, function("emitError"),
             r'(?s)data\["scopeKey"\]\s*=\s*recoveryScopeKey.*data\["trackId"\]\s*=\s*recoveryTrackId',
             "scope bridge errors to the failing playback session and track",
+        )
+
+        require(
+            player_file, function("play", visibility=""),
+            r"(?s)if let failedItem.*?let (\w+)\s*=\s*self\.stablePosition.*?"
+            r"reloadActiveItem\(failedItem,\s*streamRetryPosition:\s*\1\)",
+            "keep the saved position and native retry eligibility when Play retries a failed stream",
+        )
+        require(
+            player_file, function("emitState"),
+            r"guard let player, pendingErrorWhileInactive == nil",
+            "flush a background error before emitting the foreground playback clock",
         )
 
         observers = function("installObservers")

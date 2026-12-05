@@ -419,7 +419,8 @@ public final class AudiobookPlayer {
             self.shouldAutoplay = true
             self.playIntentAt = Date.timeIntervalSinceReferenceDate
             if let failedItem = self.failedPlaybackItem {
-                _ = self.reloadActiveItem(failedItem, streamRetryPosition: nil)
+                let retryPosition = self.stablePosition(failedItem.currentTime())
+                _ = self.reloadActiveItem(failedItem, streamRetryPosition: retryPosition)
                 return
             }
             self.watchForStalledStream(player)
@@ -1171,6 +1172,10 @@ public final class AudiobookPlayer {
             queue: .main
         ) { [weak self] _ in
             guard let self else { return }
+            if let pendingError = self.pendingErrorWhileInactive {
+                self.pendingErrorWhileInactive = nil
+                self.emit("error", data: pendingError)
+            }
             if self.sleepTimerFinishedWhileInactive {
                 self.sleepTimerFinishedWhileInactive = false
                 self.emit("sleepTimerEnded", data: [:])
@@ -1208,10 +1213,6 @@ public final class AudiobookPlayer {
             }
             if let player = self.player { self.watchForStalledStream(player) }
             self.updateNowPlayingInfo()
-            if let pendingError = self.pendingErrorWhileInactive {
-                self.pendingErrorWhileInactive = nil
-                self.emit("error", data: pendingError)
-            }
         }
         enteredBackgroundObserver = center.addObserver(
             forName: UIApplication.didEnterBackgroundNotification,
@@ -1791,7 +1792,7 @@ public final class AudiobookPlayer {
     }
 
     private func emitState() {
-        guard let player else { return }
+        guard let player, pendingErrorWhileInactive == nil else { return }
         if let item = player.currentItem, queuedItems.indices.contains(activeQueueIndex),
            queuedItems[activeQueueIndex] !== item { return }
         let position = stablePlayerPosition()
