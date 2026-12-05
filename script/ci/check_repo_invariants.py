@@ -14,6 +14,7 @@ FORBIDDEN_TRACKED_PREFIXES = (
     "dist/",
     "apps/web/dist/",
 )
+MODULE_EXTENSIONS = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"}
 
 
 def check_workflow_action_pinning(root: Path) -> list[str]:
@@ -38,18 +39,60 @@ def check_workflow_action_pinning(root: Path) -> list[str]:
     return errors
 
 
+def _git_tracked_files(root: Path) -> list[str]:
+    output = subprocess.check_output(["git", "ls-files", "-z"], cwd=root).decode()
+    return [path for path in output.split("\0") if path]
+
+
 def check_no_forbidden_tracked_files(root: Path, tracked_files: list[str] | None = None) -> list[str]:
     if tracked_files is None:
-        output = subprocess.check_output(
-            ["git", "ls-files", "-z"], cwd=root
-        ).decode()
-        tracked_files = [path for path in output.split("\0") if path]
+        tracked_files = _git_tracked_files(root)
     errors: list[str] = []
     for path in tracked_files:
         for prefix in FORBIDDEN_TRACKED_PREFIXES:
             if (prefix.endswith("/") and path.startswith(prefix)) or path == prefix:
                 errors.append(
                     f"{path}: local config, runtime data, or build output must not be tracked in git"
+                )
+    return errors
+
+
+def check_case_distinct_module_names(root: Path, tracked_files: list[str] | None = None) -> list[str]:
+    """Reject tracked paths, or extensionless import targets, that differ only by letter case."""
+    if tracked_files is None:
+        tracked_files = _git_tracked_files(root)
+    errors: list[str] = []
+    by_lower_path: dict[str, list[str]] = {}
+    for path in tracked_files:
+        by_lower_path.setdefault(path.lower(), []).append(path)
+    for paths in by_lower_path.values():
+        unique = sorted(set(paths))
+        for other in unique[1:]:
+            errors.append(
+                f"{unique[0]} and {other} differ only by case and cannot both be checked out "
+                "on case-insensitive filesystems (macOS); rename one so the names differ by more than case"
+            )
+
+    # Lowercased import specifier -> {(exact specifier, path)}; a directory counts via its index file.
+    modules: dict[str, set[tuple[str, str]]] = {}
+    for path in tracked_files:
+        rel = Path(path)
+        if rel.suffix not in MODULE_EXTENSIONS:
+            continue
+        specifier = rel.with_suffix("").as_posix()
+        modules.setdefault(specifier.lower(), set()).add((specifier, path))
+        if rel.stem == "index" and rel.parent != Path("."):
+            directory = rel.parent.as_posix()
+            modules.setdefault(directory.lower(), set()).add((directory, directory + "/"))
+    for entries in modules.values():
+        ordered = sorted(entries)
+        for i, (spec_a, path_a) in enumerate(ordered):
+            for spec_b, path_b in ordered[i + 1:]:
+                if spec_a == spec_b or (path_a.lower() == path_b.lower() and not path_a.endswith("/")):
+                    continue
+                errors.append(
+                    f"{path_a} and {path_b} resolve to the same module on case-insensitive filesystems "
+                    "(macOS); rename one so the names differ by more than case"
                 )
     return errors
 
@@ -513,6 +556,7 @@ def run_all_checks(root: Path = REPO_ROOT) -> list[str]:
     return [
         *check_workflow_action_pinning(root),
         *check_no_forbidden_tracked_files(root),
+        *check_case_distinct_module_names(root),
         *check_server_config_parity(root),
         *check_mapping_revision_literal(root),
         *check_playback_speed_parity(root),
