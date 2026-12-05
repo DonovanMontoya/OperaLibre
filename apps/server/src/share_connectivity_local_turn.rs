@@ -151,10 +151,10 @@ pub(super) async fn start(secret: &str) -> anyhow::Result<LocalTurn> {
     let forwarded = relayed.clone();
     let bad = bad_integrity.clone();
     let secret = secret.to_owned();
-    let task = tokio::spawn(async move {
+    let task: tokio::task::JoinHandle<anyhow::Result<()>> = tokio::spawn(async move {
         let mut sockets: HashMap<SocketAddr, Arc<UdpSocket>> = HashMap::new();
         let mut channels: HashMap<(SocketAddr, u16), SocketAddr> = HashMap::new();
-        let mut tasks = tokio::task::JoinSet::new();
+        let mut tasks = tokio::task::JoinSet::<anyhow::Result<()>>::new();
         let mut buffer = [0u8; 2048];
         loop {
             let (length, client) = tokio::select! {
@@ -248,8 +248,6 @@ pub(super) async fn start(secret: &str) -> anyhow::Result<LocalTurn> {
                             control.send_to(&message, client).await?;
                             forwarded.fetch_add(1, Ordering::SeqCst);
                         }
-                        #[allow(unreachable_code)]
-                        Ok::<(), anyhow::Error>(())
                     });
                 }
                 4 => attrs.push((
@@ -274,8 +272,6 @@ pub(super) async fn start(secret: &str) -> anyhow::Result<LocalTurn> {
             let response = packet(kind | 0x100, &raw[8..20], &attrs, Some(&key));
             control.send_to(&response, client).await?;
         }
-        #[allow(unreachable_code)]
-        Ok::<(), anyhow::Error>(())
     });
     Ok(LocalTurn {
         address,

@@ -245,10 +245,8 @@ async fn sender_reconnect_stops_before_start_when_cancelled_or_expired() -> anyh
             expires_in(90),
             stopped,
             || std::future::ready(Ok(0)),
-            |_, _, _| {
-                panic!("cancelled sender must not start");
-                #[allow(unreachable_code)]
-                std::future::ready(Ok(()))
+            |_, _, _| -> std::future::Ready<anyhow::Result<()>> {
+                panic!("cancelled sender must not start")
             },
         )
         .await;
@@ -260,10 +258,8 @@ async fn sender_reconnect_stops_before_start_when_cancelled_or_expired() -> anyh
         expires_in(0),
         stopped,
         || std::future::ready(Ok(0)),
-        |_, _, _| {
-            panic!("expired sender must not start");
-            #[allow(unreachable_code)]
-            std::future::ready(Ok(()))
+        |_, _, _| -> std::future::Ready<anyhow::Result<()>> {
+            panic!("expired sender must not start")
         },
     )
     .await;
