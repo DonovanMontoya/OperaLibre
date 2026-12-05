@@ -106,7 +106,7 @@ export function useAudioElement({
   scheduleStartupReveal: () => void;
   setCurrentTrackId: Dispatch<SetStateAction<string | null>>;
   setDuration: Dispatch<SetStateAction<number>>;
-  setNativeAudioFailed: Dispatch<SetStateAction<boolean>>;
+  setNativeAudioFailed: (failed: boolean) => void;
   setPendingSeek: (value: PendingSeek | null) => void;
   setPlayPending: (pending: boolean, bookId?: string | null) => void;
   setPlaybackError: Dispatch<SetStateAction<string | null>>;
@@ -158,8 +158,16 @@ export function useAudioElement({
     const previewStartedAt = interruptedClipPreviewStart(window.localStorage, serverKey, currentUser.id, playbackBook.id);
     return attachNativeAudioPlayer(
       audio,
-      (message) => {
+      (message, retryInNative) => {
         setPlaybackError(message);
+        if (retryInNative && playbackEventOwnsPendingPlay(
+          playPendingRef.current, playPendingBookIdRef.current, playbackBook.id
+        )) {
+          nativePlaybackPlayingRef.current = false;
+          wantsAutoplayRef.current = false;
+          playWhenTrackLoads.current = false;
+          setPlayPending(false, playbackBook.id);
+        }
       },
       (position, resume) => {
         const ownsIntent = playbackEventOwnsPendingPlay(
@@ -202,6 +210,13 @@ export function useAudioElement({
           playbackBook.id,
           wantsAutoplayRef.current || playWhenTrackLoads.current
         ),
+        bufferingChanged: (waiting) => {
+          if (waiting && !playPendingRef.current) {
+            setPlayPending(true, playbackBook.id);
+          } else if (!waiting && playPendingBookIdRef.current === playbackBook.id) {
+            setPlayPending(false, playbackBook.id);
+          }
+        },
         gain: () => playbackGainRef.current,
         sleepTimerSeconds: () => {
           const deadline = sleepDeadlineRef.current;

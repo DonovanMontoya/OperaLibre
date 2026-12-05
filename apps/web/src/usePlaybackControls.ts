@@ -179,7 +179,7 @@ export function usePlaybackControls({
   setCurrentTrackId: Dispatch<SetStateAction<string | null>>;
   setDuration: Dispatch<SetStateAction<number>>;
   setIsPlaying: Dispatch<SetStateAction<boolean>>;
-  setNativeAudioFailed: Dispatch<SetStateAction<boolean>>;
+  setNativeAudioFailed: (failed: boolean) => void;
   setNativePlayerSheet: Dispatch<SetStateAction<NativePlayerSheet>>;
   setNativePlayerView: Dispatch<SetStateAction<"details" | "now" | "chapters">>;
   setNativeTab: Dispatch<SetStateAction<NativeTab>>;
