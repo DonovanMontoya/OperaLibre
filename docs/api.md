@@ -37,6 +37,7 @@ The web app obtains a session token and a separate scoped media token via `POST 
 | `POST` | `/api/auth/logout` | Invalidate the current session. |
 | `GET` | `/api/auth/me` | Return the current user. |
 | `GET` | `/api/profile/stats` | Listening stats for the current user. |
+| `GET` | `/api/profile/wrapped` | The caller's year in review: listening time, active days and streak from the daily totals, plus top books (editions of one work counted together), authors, narrators, genres, genre themes (listening time split across science fiction, fantasy, horror, romance, mystery, history, comedy, adventure, literary fiction and nonfiction), hour-of-day listening, average speed, and books finished. Accepts `year` (default: the current year) and `tzOffsetMinutes`. |
 | `GET` | `/api/profile/sessions` | The caller's own reading sessions, newest first. Accepts `limit` (default 200, max 1000) and `since=YYYY-MM-DD`. |
 | `GET` | `/api/profile/completions` | The caller's own completion history, newest first, with a frozen snapshot of each book as it was when finished. Same query parameters. |
 | `GET` | `/api/metrics` | Operational counts — books, tracks, users, sessions, database size. Owner only. |

@@ -73,6 +73,8 @@ import {
 } from "./offlinePlayback";
 import { AdminPanel } from "./Admin";
 import { ProfilePage } from "./Profile";
+import { WrappedLaunchGate } from "./WrappedLaunchGate";
+import { useBookPauseHandler } from "./immersiveOverlay";
 import { GamesPage, type GameName } from "./GameRoom";
 import { readGamesEnabled } from "./gamePreferences";
 import type {
@@ -1072,6 +1074,12 @@ export function MainApp({
     volume,
     wantsAutoplayRef
   });
+  // Wrapped's soundtrack pauses the audiobook rather than playing over it.
+  const pauseBookForOverlayRef = useRef(() => {});
+  pauseBookForOverlayRef.current = () => {
+    if (isPlaying) togglePlayback();
+  };
+  useBookPauseHandler(useCallback(() => pauseBookForOverlayRef.current(), []));
   const resumeWidgetBookRef = useRef(resumeSelectedBook);
   resumeWidgetBookRef.current = resumeSelectedBook;
   const widgetScope = `${getServerStorageKey()}:${currentUser.id}`;
@@ -2507,6 +2515,13 @@ export function MainApp({
       ) : null}
 
       {!native && agentAccessOpen ? <AgentAccessDialog onClose={() => setAgentAccessOpen(false)} /> : null}
+
+      <WrappedLaunchGate
+        user={currentUser}
+        books={books}
+        ready={startupViewReady && launchCoverLifted}
+        enabled={!demoMode && !localMode}
+      />
 
       {capabilities.administration && !native && usersModalOpen ? (
         <AdminPanel

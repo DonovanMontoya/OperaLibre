@@ -7,7 +7,7 @@ const FINISH_FEED_PAGE: usize = 50;
 /// Days with less listening than this do not count as active. Streaks and the
 /// per-day average both use it, so a scattering of sub-minute days can neither
 /// extend a streak nor dilute every other day's average.
-const ACTIVE_DAY_MIN_SECONDS: f64 = 30.0;
+pub(crate) const ACTIVE_DAY_MIN_SECONDS: f64 = 30.0;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -26,7 +26,7 @@ async function coverSources(book: Book): Promise<string[]> {
   return sources;
 }
 
-function loadImage(source: string): Promise<HTMLImageElement> {
+export function loadImage(source: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const image = new Image();
     image.onload = () => resolve(image);

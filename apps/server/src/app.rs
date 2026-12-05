@@ -153,6 +153,7 @@ pub(crate) fn build_router(
         .route("/api/auth/logout", post(logout))
         .route("/api/auth/me", get(me))
         .route("/api/profile/stats", get(profile_stats))
+        .route("/api/profile/wrapped", get(profile_wrapped))
         .route(
             "/api/library/migration",
             get(library_migration::status).post(library_migration::start),

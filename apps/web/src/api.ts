@@ -1,6 +1,7 @@
 import { Capacitor } from "@capacitor/core";
 import { ApiError } from "./apiError";
 import type { Clip } from "./clips";
+import type { WrappedSummary } from "./wrappedModel";
 import { fetchWithTimeout } from "./fetchWithTimeout";
 import { giftBrokerTransportSecure } from "./giftBrokerOrigin";
 import { parseCreatedGift, parseGiftInventory, type SelectedGiftRequest } from "./giftSelectionModel";
@@ -876,6 +877,13 @@ export async function getProfileStats() {
   // Streaks and the calendar are drawn against the reader's own days, so the
   // server needs to know which day "today" is here rather than in UTC.
   return request<ProfileStats>(`/api/profile/stats?tzOffsetMinutes=${tzOffsetMinutes()}`);
+}
+
+/** This reader's year in review. Older servers answer 404. */
+export async function getWrapped(year?: number) {
+  const query = new URLSearchParams({ tzOffsetMinutes: String(tzOffsetMinutes()) });
+  if (year) query.set("year", String(year));
+  return request<WrappedSummary>(`/api/profile/wrapped?${query}`);
 }
 
 export async function getUpdateStatus(timeoutMs = 30_000, refresh = false) {

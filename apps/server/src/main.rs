@@ -156,6 +156,7 @@ mod updates;
 mod upload;
 mod util;
 mod works;
+mod wrapped;
 
 use abs::*;
 use activity::*;
@@ -194,6 +195,7 @@ use update_trial::*;
 use upload::*;
 use util::*;
 use works::*;
+use wrapped::*;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
