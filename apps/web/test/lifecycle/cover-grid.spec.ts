@@ -4,9 +4,9 @@ import { library } from '../performance/fixtures';
 
 const site = useViteServer();
 
-async function coverLibrary(page: Page) {
-  const books = library(1);
-  books[0].coverArtUrl = '/cover.svg';
+async function coverLibrary(page: Page, count = 1) {
+  const books = library(count);
+  books.forEach((book, index) => { book.coverArtUrl = `/cover.svg?index=${index}`; });
   const state: { userId: string; books: typeof books; color: string; stallCover: boolean;
     isAdmin: boolean; allowedBookIds: string[] | null } = {
     userId: 'cover-owner', books, color: '#822', stallCover: false, isAdmin: true, allowedBookIds: null
@@ -26,8 +26,10 @@ async function coverLibrary(page: Page) {
   });
   await page.route('**/cover.svg*', route => {
     if (state.stallCover && route.request().resourceType() === 'fetch') return;
+    const index = Number(new URL(route.request().url()).searchParams.get('index'));
+    const fill = index === 0 ? state.color : `hsl(${index * 30}, 80%, 50%)`;
     return route.fulfill({ contentType: 'image/svg+xml',
-      body: `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="480"><rect width="480" height="480" fill="${state.color}"/></svg>` });
+      body: `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="480"><rect width="480" height="480" fill="${fill}"/></svg>` });
   });
   return state;
 }
@@ -100,6 +102,42 @@ test('Cover Grid reuses the only readable cover for a new puzzle', async ({ page
   await expect(game.getByRole('button', { name: 'Peek at the cover', exact: true })).toBeEnabled();
   await game.getByRole('button', { name: 'Peek at the cover', exact: true }).click();
   await expect(game.locator('.slide-peek img')).toHaveAttribute('src', picture ?? '');
+});
+
+test('Cover Grid shows every cover before repeating, even across a reload', async ({ page }) => {
+  const count = 10;
+  await coverLibrary(page, count);
+  await page.addInitScript(() => { Math.random = () => 0; });
+  await page.goto(`${site.url}test/duo-shell.html`);
+  let game = await openCoverGrid(page);
+  const covers = new Set<string | null>();
+  let previous: string | null = null;
+  for (let round = 0; round <= count; round++) {
+    if (round === 5) {
+      await page.reload();
+      game = await openCoverGrid(page);
+    }
+    if (round > 0) await game.getByRole('button', { name: 'New picture', exact: true }).click();
+    await game.getByRole('button', { name: 'Peek at the cover', exact: true }).click();
+    const picture = await game.locator('.slide-peek img').getAttribute('src');
+    expect(picture).not.toEqual(previous);
+    if (round < count) expect(covers.has(picture), `cover repeated on puzzle ${round + 1}`).toBe(false);
+    else expect(covers.has(picture)).toBe(true);
+    covers.add(picture);
+    previous = picture;
+    await game.getByRole('button', { name: 'Hide the cover' }).click();
+  }
+});
+
+test('Cover Grid reaches readable covers beyond a batch of failed loads', async ({ page }) => {
+  await coverLibrary(page, 7);
+  await page.route(/\/cover\.svg\?index=[1-5]\b/, route => route.fulfill({ status: 404 }));
+  await page.addInitScript(() => { Math.random = () => 0; });
+  await page.goto(`${site.url}test/duo-shell.html`);
+  const game = await openCoverGrid(page);
+  await expect(game.getByText('No cover could be read', { exact: false })).toBeVisible();
+  await game.getByRole('button', { name: 'New picture', exact: true }).click();
+  await expect(game.getByText('Which book is it?', { exact: false })).toBeVisible();
 });
 
 test('Cover Grid recovers from a stalled cover request', async ({ page }) => {
