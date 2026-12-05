@@ -1,6 +1,7 @@
 type NativeAudioClockState = {
   positionSeconds: number;
   isPlaying: boolean;
+  isBuffering?: boolean;
 };
 
 type NativeAudioClock = Pick<HTMLAudioElement, "currentTime" | "seeking" | "dispatchEvent">;
@@ -67,9 +68,9 @@ export function refreshDeclinedTrackChange(
 export class NativeAudioStateSynchronizer {
   private pendingState: NativeAudioClockState | null = null;
   private readonly audio: NativeAudioClock;
-  private readonly onSynchronized: () => void;
+  private readonly onSynchronized: (state: NativeAudioClockState) => void;
 
-  constructor(audio: NativeAudioClock, onSynchronized: () => void = () => {}) {
+  constructor(audio: NativeAudioClock, onSynchronized: (state: NativeAudioClockState) => void = () => {}) {
     this.audio = audio;
     this.onSynchronized = onSynchronized;
   }
@@ -83,7 +84,7 @@ export class NativeAudioStateSynchronizer {
     }
     this.pendingState = null;
     const isPlaying = reflectNativeAudioState(this.audio, state, wasPlaying);
-    this.onSynchronized();
+    this.onSynchronized(state);
     return isPlaying;
   }
 
@@ -92,7 +93,7 @@ export class NativeAudioStateSynchronizer {
     const state = this.pendingState;
     this.pendingState = null;
     const isPlaying = reflectNativeAudioState(this.audio, state, wasPlaying);
-    this.onSynchronized();
+    this.onSynchronized(state);
     return isPlaying;
   }
 
