@@ -299,6 +299,7 @@ export function useCarPlay({
       queuedProgressSaves.current.set(book.id, {
         bookId: book.id,
         progress,
+        isPaused: true,
         seekIntentId: seekIntent?.id,
         intentionalSeekGeneration: newIntentionalSeek
           ? (acknowledgedSeekGenerationRef.current.get(book.id) ?? 0) + 1
