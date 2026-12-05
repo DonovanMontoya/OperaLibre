@@ -7,6 +7,7 @@ import { createWrappedRenderer, type WrappedRenderer } from "./wrappedGl";
 import { cssColour, PALETTES, prefersReducedMotion, type WrappedSummary } from "./wrappedModel";
 import type { WrappedMusic } from "./wrappedMusic";
 import { useModalFocus } from "./useModalFocus";
+import { pauseBookForOverlay } from "./immersiveOverlay";
 import {
   CARD_HEIGHT,
   CARD_WIDTH,
@@ -181,7 +182,11 @@ export default function WrappedShareSheet({ summary, username, covers, initialCa
     const type = videoRecordingType(Boolean(audio)) ?? videoRecordingType(false);
     if (!type) throw new Error("This browser cannot record video.");
     const wasMuted = music?.isMuted ?? true;
-    if (audio && music && wasMuted) music.setMuted(false);
+    if (audio && music && wasMuted) {
+      // The soundtrack becomes audible, so the book stops, as it does in the story.
+      pauseBookForOverlay();
+      music.setMuted(false);
+    }
     if (audio) music?.resume();
     const stream = canvas.captureStream(30);
     for (const track of audio?.getAudioTracks() ?? []) stream.addTrack(track);

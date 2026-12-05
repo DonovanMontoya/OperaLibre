@@ -557,6 +557,19 @@
   cursor: pointer;
 }
 
+.wrapped-retry {
+  justify-self: start;
+  margin-top: 18px;
+  height: 44px;
+  padding: 0 20px;
+  border: 1px solid var(--wrapped-line);
+  border-radius: 22px;
+  font: 700 15px "Fraunces", serif;
+  color: var(--wrapped-ink);
+  background: var(--wrapped-glass);
+  cursor: pointer;
+}
+
 .wrapped-actions button + button {
   color: var(--wrapped-ink);
   border: 1px solid var(--wrapped-line);
@@ -864,9 +877,10 @@
   .wrapped-letter,
   .wrapped-genre-title,
   .wrapped-genre-title::after {
-    animation-duration: 1ms;
-    animation-delay: 0ms;
-    animation-iteration-count: 1;
+    /* Wins over the genre themes' own letter animations, which are more specific. */
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
   }
 }
 

@@ -466,6 +466,7 @@ export default function Wrapped({ user, books, onClose, initialYear, initialSumm
   const [year, setYear] = useState<number | undefined>(initialSummary?.year ?? initialYear);
   const [summary, setSummary] = useState<WrappedSummary | null>(initialSummary ?? null);
   const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
   const [covers, setCovers] = useState<Record<string, string>>({});
@@ -533,7 +534,7 @@ export default function Wrapped({ user, books, onClose, initialYear, initialSumm
     return () => {
       cancelled = true;
     };
-  }, [demo, initialSummary, year]);
+  }, [attempt, demo, initialSummary, year]);
 
   // Covers become same-origin images the backdrop can sample.
   useEffect(() => {
@@ -702,7 +703,7 @@ export default function Wrapped({ user, books, onClose, initialYear, initialSumm
             <select
               className="wrapped-year"
               aria-label="Year"
-              value={summary?.year}
+              value={year ?? summary?.year}
               onChange={(event) => setYear(Number(event.target.value))}
             >
               {years.map((option) => <option key={option} value={option}>{option}</option>)}
@@ -735,6 +736,15 @@ export default function Wrapped({ user, books, onClose, initialYear, initialSumm
         {error ? (
           <div className="wrapped-slide">
             <p className="wrapped-lede" role="alert">{error}</p>
+            <button
+              type="button"
+              className="wrapped-retry"
+              onPointerDown={(event) => event.stopPropagation()}
+              onPointerUp={(event) => event.stopPropagation()}
+              onClick={() => setAttempt((value) => value + 1)}
+            >
+              Try again
+            </button>
           </div>
         ) : !summary || !slide ? (
           <div className="wrapped-slide">
