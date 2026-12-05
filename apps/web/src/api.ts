@@ -1853,7 +1853,10 @@ const serverBackends: Record<ServerType, ServerBackend> = {
       const base = currentApiBase();
       const token = jellyfinToken();
       return jellyfinPlaybackReporter(base, token).write(() =>
-        saveJellyfinProgress(base, token, id, progress, options?.isPaused, options?.signal));
+        saveJellyfinProgress(
+          base, token, id, progress, options?.isPaused, options?.signal,
+          !!(options?.intentionalSeek || options?.intentionalRegression)
+        ));
     },
     completion: (book, finished, progress) => {
       const base = currentApiBase();

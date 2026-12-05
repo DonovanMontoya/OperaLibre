@@ -242,7 +242,11 @@ function groupKey(item: JellyfinItem) {
  * user data.
  */
 function readItemProgress(bookId: string, items: JellyfinItem[], tracks: Track[]) {
-  const totalDuration = tracks.reduce((sum, track) => sum + (track.durationSeconds ?? 0), 0);
+  // A partial sum is not a book duration: with any track's length unknown,
+  // report the total as unknown (0) rather than finish the book early.
+  const totalDuration = tracks.every((track) => (track.durationSeconds ?? 0) > 0)
+    ? tracks.reduce((sum, track) => sum + track.durationSeconds!, 0)
+    : 0;
   const firstUnplayedIndex = items.findIndex((item) => !item.UserData?.Played);
   // Jellyfin keeps a position on every track that was ever stopped mid-way, so
   // after a rewind to an earlier track the later one still carries its old
@@ -555,15 +559,35 @@ export async function refreshJellyfinProgress(
   return progress;
 }
 
+/** Matches the server's PROGRESS_NEAR_ZERO_SECONDS. */
+const RESTART_NEAR_ZERO_SECONDS = 60;
+
 export async function saveJellyfinProgress(
   baseUrl: string,
   token: string,
   bookId: string,
   progress: Pick<Progress, "trackId" | "positionSeconds" | "bookPositionSeconds" | "durationSeconds">,
   isPaused = false,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  intentionalSeek = false
 ) {
   const progressByBook = sessionProgress(baseUrl, token);
+  const previousFinished = progressByBook.get(bookId)?.finishedOverride ?? null;
+  // Same rule as the OperaLibre server: a deliberate seek back to the start of
+  // a finished book is a new reading, so the old completion no longer applies.
+  const restarting = intentionalSeek
+    && previousFinished === true
+    && progress.bookPositionSeconds < RESTART_NEAR_ZERO_SECONDS;
+  if (restarting) {
+    // Jellyfin keeps "played" per track; unmark the one being restarted so the
+    // next library load doesn't read the whole book as finished again.
+    await jellyfinRequest<unknown>(
+      baseUrl,
+      `/UserPlayedItems/${encodeURIComponent(progress.trackId)}`,
+      token,
+      { method: "DELETE", signal }
+    );
+  }
   await jellyfinRequest<void>(baseUrl, "/Sessions/Playing/Progress", token, {
     signal,
     method: "POST",
@@ -579,7 +603,7 @@ export async function saveJellyfinProgress(
     bookId,
     ...progress,
     updatedAt: new Date().toISOString(),
-    finishedOverride: progressByBook.get(bookId)?.finishedOverride ?? null
+    finishedOverride: restarting ? null : previousFinished
   };
   progressByBook.set(bookId, saved);
   return saved;

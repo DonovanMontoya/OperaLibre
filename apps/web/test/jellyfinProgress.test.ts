@@ -22,7 +22,9 @@ const store = new Map<string, string>();
 const {
   getCachedJellyfinProgress,
   getJellyfinBooks,
-  refreshJellyfinProgress
+  refreshJellyfinProgress,
+  saveJellyfinProgress,
+  setJellyfinBookCompletion
 } = await import("../src/jellyfin.ts");
 
 type ItemState = { positionSeconds: number; played: boolean; lastPlayedAt: string | null };
@@ -41,7 +43,7 @@ function item(index: number) {
     AlbumId: "book-1",
     AlbumArtist: "A Writer",
     IndexNumber: index + 1,
-    RunTimeTicks: 3600 * TICKS_PER_SECOND,
+    RunTimeTicks: unknownDurations.has(index) ? undefined : 3600 * TICKS_PER_SECOND,
     UserData: {
       PlaybackPositionTicks: state[index].positionSeconds * TICKS_PER_SECOND,
       Played: state[index].played,
@@ -49,6 +51,9 @@ function item(index: number) {
     }
   };
 }
+
+/** Track indexes whose length Jellyfin doesn't know yet. */
+const unknownDurations = new Set<number>();
 
 const requested: string[] = [];
 
@@ -161,6 +166,44 @@ test("without played dates the last positioned track still wins", async () => {
   const refreshed = await refreshJellyfinProgress("https://jellyfin.example", "token", books[0]);
   assert.equal(refreshed?.trackId, "t2");
   assert.equal(refreshed?.bookPositionSeconds, 5000);
+});
+
+test("a book with a track of unknown length has no known duration", async () => {
+  state[0] = { positionSeconds: 0, played: true, lastPlayedAt: "2026-08-27T09:00:00.000Z" };
+  state[1] = { positionSeconds: 1400, played: false, lastPlayedAt: "2026-08-27T09:23:20.000Z" };
+  unknownDurations.add(1);
+  try {
+    const books = await getJellyfinBooks("https://jellyfin.example", "token");
+    assert.equal(books[0].durationSeconds, null, "a partial sum would finish the book at 3600s");
+    const refreshed = await refreshJellyfinProgress("https://jellyfin.example", "token", books[0]);
+    assert.equal(refreshed?.durationSeconds, null);
+    assert.equal(refreshed?.bookPositionSeconds, 5000);
+  } finally {
+    unknownDurations.clear();
+  }
+});
+
+test("restarting a finished book clears its completion", async () => {
+  state[0] = { positionSeconds: 0, played: true, lastPlayedAt: "2026-08-27T09:00:00.000Z" };
+  state[1] = { positionSeconds: 0, played: true, lastPlayedAt: "2026-08-27T10:00:00.000Z" };
+  const books = await getJellyfinBooks("https://jellyfin.example", "token");
+  const book = books[0];
+  await setJellyfinBookCompletion("https://jellyfin.example", "token", book, true);
+  const start = { trackId: "t1", positionSeconds: 0, bookPositionSeconds: 0, durationSeconds: 7200 };
+
+  // An ordinary save (no deliberate seek) keeps the book finished.
+  const kept = await saveJellyfinProgress("https://jellyfin.example", "token", book.id, start);
+  assert.equal(kept.finishedOverride, true);
+
+  requested.length = 0;
+  const restarted = await saveJellyfinProgress(
+    "https://jellyfin.example", "token", book.id, start, false, undefined, true
+  );
+  assert.equal(restarted.finishedOverride, null);
+  assert.ok(
+    requested.some((url) => url.includes("/UserPlayedItems/t1")),
+    "the restarted track is unmarked as played on the server"
+  );
 });
 
 test("a Jellyfin error carries its HTTP status", async () => {
