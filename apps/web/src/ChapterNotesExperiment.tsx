@@ -113,18 +113,38 @@ export function ChapterNotesSchedulePanel({ hasModel }: { hasModel: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const adopted = useRef(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
   useEffect(() => {
+    if (busy) return;
     let active = true;
-    getChapterNotesSchedule().then(next => {
-      if (!active) return;
-      setSchedule(next);
-      setLocalTime(next.localTime);
-      setBooksPerRun(String(next.booksPerRun));
-    }).catch(failure => {
-      if (active) setError(errorMessage(failure, "Could not load the schedule."));
-    });
-    return () => { active = false; };
-  }, []);
+    let timer: number | undefined;
+
+    async function refresh() {
+      try {
+        const next = await getChapterNotesSchedule();
+        if (!active) return;
+        setSchedule(next);
+        setLoadError(null);
+        if (!adopted.current) {
+          adopted.current = true;
+          setLocalTime(next.localTime);
+          setBooksPerRun(String(next.booksPerRun));
+        }
+      } catch (failure) {
+        if (active) setLoadError(errorMessage(failure, "Could not load the schedule."));
+      } finally {
+        if (active) timer = window.setTimeout(() => void refresh(), 15000);
+      }
+    }
+
+    void refresh();
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [busy]);
 
   async function save(rule: ChapterNotesScheduleRule) {
     setBusy(true);
@@ -172,7 +192,7 @@ export function ChapterNotesSchedulePanel({ hasModel }: { hasModel: boolean }) {
         ) : null}
       </div>
       <p className="admin-experiment-detail">
-        Queue books without written notes. Books need a follow-along map or the transcription add-on.
+        Queue books with missing chapter notes. Books need a follow-along map or the transcription add-on.
         They run one at a time and may finish after the scheduled start.
       </p>
       {!hasModel ? <p className="admin-experiment-detail">Save a model to run the schedule.</p> : null}
@@ -183,7 +203,7 @@ export function ChapterNotesSchedulePanel({ hasModel }: { hasModel: boolean }) {
         <p className="admin-experiment-detail">Last run queued {schedule.lastQueued} {schedule.lastQueued === 1 ? "book" : "books"}.</p>
       ) : null}
       {schedule?.lastError ? <p className="admin-experiment-detail">{schedule.lastError}</p> : null}
-      {error ? <p className="admin-experiment-detail" role="alert">{error}</p> : null}
+      {error || loadError ? <p className="admin-experiment-detail" role="alert">{error ?? loadError}</p> : null}
       {schedule ? (
         <form ref={form} className="chapter-notes-provider" onSubmit={submit}>
           <fieldset disabled={busy}>

@@ -96,23 +96,30 @@ pub(crate) async fn set(
     Ok(Json(schedule))
 }
 
-async fn books_with_written_notes(state: &AppState) -> Result<HashSet<String>, ApiError> {
+async fn written_chapter_indices(
+    state: &AppState,
+) -> Result<HashMap<String, HashSet<usize>>, ApiError> {
     state
         .database
         .call(|db| {
             let mut query = db.prepare(
-                "SELECT name FROM documents
-             WHERE name GLOB ?1 AND EXISTS (
-                 SELECT 1 FROM json_each(documents.payload, '$.chapters') AS chapter
-                 WHERE json_type(chapter.value, '$.summary') = 'text'
-             )",
+                "SELECT documents.name, json_extract(chapter.value, '$.index')
+                 FROM documents, json_each(documents.payload, '$.chapters') AS chapter
+                 WHERE documents.name GLOB ?1
+                   AND json_type(chapter.value, '$.summary') = 'text'
+                   AND json_type(chapter.value, '$.index') = 'integer'
+                   AND json_extract(chapter.value, '$.index') >= 0",
             )?;
-            query
-                .query_map([format!("{NOTES_DOCUMENT_PREFIX}*")], |row| {
-                    let name: String = row.get(0)?;
-                    Ok(name.trim_start_matches(NOTES_DOCUMENT_PREFIX).to_string())
-                })?
-                .collect()
+            let mut books = HashMap::<String, HashSet<usize>>::new();
+            let mut rows = query.query([format!("{NOTES_DOCUMENT_PREFIX}*")])?;
+            while let Some(row) = rows.next()? {
+                let name: String = row.get(0)?;
+                books
+                    .entry(name.trim_start_matches(NOTES_DOCUMENT_PREFIX).to_string())
+                    .or_default()
+                    .insert(row.get(1)?);
+            }
+            Ok(books)
         })
         .await
 }
@@ -174,10 +181,15 @@ pub(crate) async fn tick(state: &AppState, now: u64) -> Result<(), ApiError> {
     }
 
     let mut generations = GENERATIONS.lock().await;
-    let written = books_with_written_notes(state).await?;
+    let written = written_chapter_indices(state).await?;
     let selected: Vec<_> = candidates
         .into_iter()
-        .filter(|(id, _)| !written.contains(id) && !generation_active(&generations, id))
+        .filter(|(id, total)| {
+            !generation_active(&generations, id)
+                && !written
+                    .get(id)
+                    .is_some_and(|indices| (0..*total).all(|index| indices.contains(&index)))
+        })
         .take(schedule.rule.books_per_run)
         .collect();
     if let Some((last, _)) = selected.last() {

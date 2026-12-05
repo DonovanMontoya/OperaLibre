@@ -449,7 +449,7 @@ async fn a_book_without_an_ebook_is_transcribed_and_recapped_up_to_the_listener(
 }
 
 #[tokio::test]
-async fn daily_schedule_queues_only_books_without_written_notes() {
+async fn daily_schedule_resumes_missing_notes_and_skips_complete_books() {
     const SCHEDULE: &str = "/api/experimental-features/chapter-notes/schedule";
     let server = TestServer::start(4).await;
     let owner = server.setup_owner().await;
@@ -488,7 +488,10 @@ async fn daily_schedule_queues_only_books_without_written_notes() {
     write_json_atomic(&map, &serde_json::json!({
         "version": alignment::SYNC_MAP_VERSION,
         "precision": "sentence",
-        "fragments": [{ "startSeconds": 0.0, "endSeconds": 3.0, "href": "a.xhtml", "text": "Ana took off." }],
+        "fragments": [
+            { "startSeconds": 0.0, "endSeconds": 3.0, "href": "a.xhtml", "text": "Ana took off." },
+            { "startSeconds": 11.0, "endSeconds": 14.0, "href": "b.xhtml", "text": "Ana landed." },
+        ],
     })).await.unwrap();
     let ids = {
         let mut library = server.state.library.write().await;
@@ -500,10 +503,35 @@ async fn daily_schedule_queues_only_books_without_written_notes() {
         ids
     };
     generate_and_wait(&server, &owner, &ids[0]).await;
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+    let partial_map = server._root.path().join("partial.sync.json");
+    write_json_atomic(&partial_map, &serde_json::json!({
+        "version": alignment::SYNC_MAP_VERSION,
+        "precision": "sentence",
+        "fragments": [{ "startSeconds": 0.0, "endSeconds": 3.0, "href": "a.xhtml", "text": "Ana took off." }],
+    })).await.unwrap();
+    server
+        .state
+        .library
+        .write()
+        .await
+        .sync_paths
+        .insert(ids[1].clone(), partial_map);
+    let partial = generate_and_wait(&server, &owner, &ids[1]).await;
+    assert!(partial["chapters"][0]["summary"].is_string());
+    assert_eq!(partial["chapters"].as_array().unwrap().len(), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    server
+        .state
+        .library
+        .write()
+        .await
+        .sync_paths
+        .insert(ids[1].clone(), map);
 
     // A stored transcript entry without a written summary still needs notes.
-    let transcript_book = format!("chapter-notes:{}", ids[1]);
+    let transcript_book = format!("chapter-notes:{}", ids[2]);
     server.state.database.transaction(move |db| write_document(
         db,
         &transcript_book,
@@ -518,7 +546,7 @@ async fn daily_schedule_queues_only_books_without_written_notes() {
     chapter_notes::schedule::tick(&server.state, due - 1)
         .await
         .unwrap();
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
     chapter_notes::schedule::tick(&server.state, due)
         .await
         .unwrap();
@@ -530,7 +558,7 @@ async fn daily_schedule_queues_only_books_without_written_notes() {
         tokio::time::timeout(Duration::from_secs(5), async move {
             loop {
                 let notes = server.get(&route, owner).await.json();
-                if notes["chapters"][0]["summary"].is_string() && notes["generation"].is_null() {
+                if notes["chapters"][1]["summary"].is_string() && notes["generation"].is_null() {
                     return;
                 }
                 assert_ne!(notes["generation"]["state"], "failed", "{notes}");
@@ -548,19 +576,19 @@ async fn daily_schedule_queues_only_books_without_written_notes() {
         .await
         .unwrap();
     assert_eq!(server.get(SCHEDULE, &owner).await.json(), first);
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
 
     chapter_notes::schedule::tick(&server.state, next_due + 16 * 60 * 1000)
         .await
         .unwrap();
     let missed = server.get(SCHEDULE, &owner).await.json();
     assert!(missed["lastError"].as_str().unwrap().contains("missed"));
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
     chapter_notes::schedule::tick(&server.state, missed["nextRunAt"].as_u64().unwrap())
         .await
         .unwrap();
     wait_for_summary(&ids[2]).await.unwrap();
-    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(calls.load(Ordering::SeqCst), 6);
 
     let third = server.get(SCHEDULE, &owner).await.json();
     chapter_notes::schedule::tick(&server.state, third["nextRunAt"].as_u64().unwrap())
