@@ -36,6 +36,7 @@ function fixture(saved: string | null = "playing", selected = "browsed") {
   } })({});
   const chrome = loadHook("useNativeChrome", {
     react, "./nativeTabs": nativeTabs,
+    "./immersiveOverlay": { useImmersiveOverlayOpen: () => false },
     "./useNativeTabs": { useNativeTabs: (state: any) => {
       if (bridgeReady && state.visible) visible.push(state.selected);
       return { ready: bridgeReady, shown: bridgeReady && state.visible };

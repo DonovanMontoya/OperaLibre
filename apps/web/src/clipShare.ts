@@ -14,15 +14,20 @@ function wasDismissed(error: unknown) {
  * Resolves false when the listener closed the sheet without sending it.
  */
 export async function shareClipFile(audio: Blob, fileName: string, title: string): Promise<boolean> {
+  return shareFile(audio, fileName, title, "audio/mp4");
+}
+
+/** The same hand-off for any file: the share sheet, or a download. */
+export async function shareFile(data: Blob, fileName: string, title: string, type: string): Promise<boolean> {
   if (Capacitor.isNativePlatform()) {
-    // Only the newest clip is kept: the sheet reads the file after this
+    // Only the newest file is kept: the sheet reads the file after this
     // returns on Android, so it cannot be removed once the share is handed off.
     await Filesystem.rmdir({ path: SHARE_DIRECTORY, directory: Directory.Cache, recursive: true })
       .catch(() => undefined);
     const { uri } = await Filesystem.writeFile({
       path: `${SHARE_DIRECTORY}/${fileName}`,
       directory: Directory.Cache,
-      data: toBase64(await audio.arrayBuffer()),
+      data: toBase64(await data.arrayBuffer()),
       recursive: true
     });
     try {
@@ -34,7 +39,7 @@ export async function shareClipFile(audio: Blob, fileName: string, title: string
     }
   }
 
-  const file = new File([audio], fileName, { type: "audio/mp4" });
+  const file = new File([data], fileName, { type });
   if (typeof navigator.share === "function" && navigator.canShare?.({ files: [file] })) {
     try {
       await navigator.share({ title, files: [file] });

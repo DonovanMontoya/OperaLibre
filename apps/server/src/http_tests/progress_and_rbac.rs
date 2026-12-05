@@ -1002,3 +1002,78 @@ async fn unavailable_root_restarts_shrink_confirmation() {
         assert_eq!(server.state.library.read().await.books.len(), expected);
     }
 }
+
+#[tokio::test]
+async fn wrapped_shows_only_the_signed_in_readers_year() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let reader = server.add_reader(&owner, "wrapped-reader").await;
+    let books = server.get("/api/books", &owner).await.json();
+    let book_id = books[0]["id"].as_str().unwrap().to_string();
+    let owner_id = server
+        .state
+        .users
+        .read()
+        .await
+        .users
+        .iter()
+        .find(|user| user.username == "owner")
+        .unwrap()
+        .id
+        .clone();
+
+    server
+        .state
+        .activity
+        .add_seconds(&owner_id, "2026-03-02", 5_400.0)
+        .await
+        .unwrap();
+    let session = ReadingSession {
+        id: "owner-sitting".into(),
+        user_id: owner_id.clone(),
+        book_id: book_id.clone(),
+        work_id: None,
+        started_at_ms: 1_772_438_400_000,
+        ended_at_ms: 1_772_443_800_000,
+        listened_seconds: 5_400.0,
+        start_position_seconds: 0.0,
+        end_position_seconds: 5_400.0,
+        speed: Some(1.5),
+        client: None,
+        tz_offset_minutes: 0,
+        started_on: "2026-03-02".into(),
+    };
+    server
+        .state
+        .reading_history
+        .mutate(|history| {
+            // A re-flushed revision of the same sitting must not count twice.
+            let mut earlier = session.clone();
+            earlier.ended_at_ms -= 60_000;
+            earlier.listened_seconds = 5_000.0;
+            history.sessions.push(earlier);
+            history.sessions.push(session.clone());
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let mine = server
+        .get("/api/profile/wrapped?year=2026&tzOffsetMinutes=0", &owner)
+        .await;
+    assert_eq!(mine.status, StatusCode::OK, "{}", mine.text());
+    let mine = mine.json();
+    assert_eq!(mine["totalSeconds"], 5_400.0);
+    assert_eq!(mine["sessionCount"], 1);
+    assert_eq!(mine["topBooks"][0]["bookId"], book_id.as_str());
+    assert_eq!(mine["topBooks"][0]["seconds"], 5_400.0);
+
+    let theirs = server
+        .get("/api/profile/wrapped?year=2026&tzOffsetMinutes=0", &reader)
+        .await
+        .json();
+    assert_eq!(theirs["totalSeconds"], 0.0);
+    assert_eq!(theirs["sessionCount"], 0);
+    assert_eq!(theirs["topBooks"].as_array().unwrap().len(), 0);
+    assert_eq!(theirs["availableYears"].as_array().unwrap().len(), 0);
+}

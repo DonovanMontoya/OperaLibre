@@ -1,6 +1,7 @@
 import { nativeShellColor, type NativeTab, nativeTabItems, nativeTabSelection, spreadTab } from "./nativeTabs";
 import { type Dispatch, type RefObject, type SetStateAction, useEffect, useState } from "react";
 import { useNativeTabs } from "./useNativeTabs";
+import { useImmersiveOverlayOpen } from "./immersiveOverlay";
 import type { ServerCapabilities } from "./serverCapabilities";
 import type { AuthUser, Book, LibationAccount, Track } from "./types";
 import type { ShelfLayout } from "./shelfSort";
@@ -73,13 +74,14 @@ export function useNativeChrome({
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-dark-theme", "data-light-theme", "data-color-vision"] });
     return () => observer.disconnect();
   }, [native, nativeTab, shelfLayout, shellRef]);
+  const immersive = useImmersiveOverlayOpen();
   const { ready: nativeTabsReady, shown: nativeTabsShown, settled: nativeTabsSettled } = useNativeTabs({
     tabs: iosTabs,
     selected: nativeTabSelection(spreadTab(nativeTab, shelfSpread, shelfLayout), iosTabs),
     // Showing the bar moves the page's safe area. Lay it out at the same
     // restoration boundary that readies the page, while the launch cover is
     // still up, so the page is in place before anyone sees it.
-    visible: startupViewReady && !deskView && (!readalongOpen || readerClosing),
+    visible: startupViewReady && !deskView && !immersive && (!readalongOpen || readerClosing),
     appearance: appearanceMode,
     // Behind the desk view's black, so turning into or out of it never shows
     // another tone at the edges mid-rotation.

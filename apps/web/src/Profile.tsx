@@ -1,5 +1,6 @@
 import { ArrowLeft, Headphones } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { getProfileStats, getServerStorageKey, isNetworkError, mediaUrl } from "./api";
 import { errorMessage } from "./formatting";
 import { Achievements } from "./Achievements";
@@ -16,6 +17,11 @@ import {
 import { ProgressSharingCard } from "./ProgressSharing";
 import { progressTimestamp, splitRoundedHours } from "./reliability";
 import type { AuthUser, Book, ProfileRecentBook, ProfileStats, StreakDay } from "./types";
+import { wrappedSeasonYear } from "./wrappedModel";
+import { unlockWrappedAudio } from "./wrappedAudioUnlock";
+
+// The year in review carries its own shaders and styles; load them on demand.
+const Wrapped = lazy(() => import("./Wrapped"));
 
 type ProfilePageProps = {
   user: AuthUser;
@@ -102,6 +108,9 @@ export function ProfilePage({
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(!initialSnapshot);
   const [selectedDay, setSelectedDay] = useState<StreakDay | null>(null);
+  const [wrappedOpen, setWrappedOpen] = useState(false);
+  // Wrapped is offered only during its season, and gone once it ends.
+  const [wrappedYear] = useState(() => wrappedSeasonYear(new Date()));
 
   useEffect(() => {
     if (deviceOnly) return;
@@ -347,6 +356,20 @@ export function ProfilePage({
 
           </div>
           <div className="ledger-lower">
+          {wrappedYear !== null && !deviceOnly && offlineSource !== "device" ? (
+            <button
+              type="button"
+              className="wrapped-entry"
+              onClick={() => {
+                // The soundtrack may only start inside this tap.
+                unlockWrappedAudio();
+                setWrappedOpen(true);
+              }}
+            >
+              <strong>Your {wrappedYear} Wrapped</strong>
+              <span>Your year in listening, played back</span>
+            </button>
+          ) : null}
           {(displayedStats.favoriteNarrator || displayedStats.favoriteGenre) && (
             <section className="profile-favorites">
               {displayedStats.favoriteNarrator ? (
@@ -402,6 +425,23 @@ export function ProfilePage({
         </>
       ) : null}
       </article>
+      {wrappedOpen
+        ? createPortal(
+          // React events still bubble through a portal to the backdrop that
+          // closes the profile, so they stop here.
+          <div onClick={(event) => event.stopPropagation()}>
+            <Suspense fallback={null}>
+              <Wrapped
+                user={user}
+                books={books}
+                initialYear={wrappedYear ?? undefined}
+                onClose={() => setWrappedOpen(false)}
+              />
+            </Suspense>
+          </div>,
+          document.body
+        )
+        : null}
     </main>
   );
 }
