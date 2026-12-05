@@ -7,7 +7,7 @@ fn default_books_per_night() -> usize {
     2
 }
 
-const MAX_LATENESS_MS: u64 = 15 * 60 * 1000;
+pub(crate) const MAX_LATENESS_MS: u64 = 15 * 60 * 1000;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 const YEAR_MS: u64 = 366 * DAY_MS;
 
@@ -175,7 +175,7 @@ fn occurrence_on(date: NaiveDate, time: NaiveTime, zone: Tz) -> Option<DateTime<
 
 fn timestamp_millis(value: DateTime<Tz>) -> Result<u64, ApiError> {
     u64::try_from(value.timestamp_millis())
-        .map_err(|_| ApiError::bad_request("The nightly sync time is outside the supported range."))
+        .map_err(|_| ApiError::bad_request("The scheduled time is outside the supported range."))
 }
 
 fn utc_at(now: u64) -> Result<DateTime<Utc>, ApiError> {
@@ -185,7 +185,11 @@ fn utc_at(now: u64) -> Result<DateTime<Utc>, ApiError> {
         .ok_or_else(|| ApiError::bad_request("The current time is outside the supported range."))
 }
 
-fn next_occurrence(local_time: &str, time_zone: &str, now: u64) -> Result<u64, ApiError> {
+pub(crate) fn next_occurrence(
+    local_time: &str,
+    time_zone: &str,
+    now: u64,
+) -> Result<u64, ApiError> {
     let (time, zone) = parse_sweep_rule(local_time, time_zone)?;
     let local_now = utc_at(now)?.with_timezone(&zone);
     for offset in 0..=2 {
@@ -200,11 +204,11 @@ fn next_occurrence(local_time: &str, time_zone: &str, now: u64) -> Result<u64, A
         }
     }
     Err(ApiError::bad_request(
-        "Could not calculate the next nightly sync.",
+        "Could not calculate the next scheduled run.",
     ))
 }
 
-fn advance_occurrence(
+pub(crate) fn advance_occurrence(
     local_time: &str,
     time_zone: &str,
     scheduled: u64,
@@ -215,7 +219,7 @@ fn advance_occurrence(
         .with_timezone(&zone)
         .date_naive()
         .checked_add_days(Days::new(1))
-        .ok_or_else(|| ApiError::bad_request("Could not calculate the next nightly sync."))?;
+        .ok_or_else(|| ApiError::bad_request("Could not calculate the next scheduled run."))?;
     let today = utc_at(now)?.with_timezone(&zone).date_naive();
     let mut date = first_new_date.max(today);
     for _ in 0..=1 {
@@ -227,10 +231,10 @@ fn advance_occurrence(
         }
         date = date
             .checked_add_days(Days::new(1))
-            .ok_or_else(|| ApiError::bad_request("Could not calculate the next nightly sync."))?;
+            .ok_or_else(|| ApiError::bad_request("Could not calculate the next scheduled run."))?;
     }
     Err(ApiError::bad_request(
-        "Could not calculate the next nightly sync.",
+        "Could not calculate the next scheduled run.",
     ))
 }
 
