@@ -1,0 +1,1153 @@
+/* The year in review. Always drawn over the shader backdrop, which is dark in
+   every palette, so it keeps its own light ink in every appearance. */
+
+.wrapped {
+  /* The first palette, until a slide sets its own. */
+  --wrapped-deep: rgb(26 6 16);
+  --wrapped-mid: rgb(226 65 46);
+  --wrapped-bright: rgb(255 200 87);
+  --wrapped-ink: #fff8ef;
+  --wrapped-ink-soft: rgb(255 248 239 / 0.74);
+  --wrapped-glass: rgb(10 6 16 / 0.42);
+  --wrapped-line: rgb(255 248 239 / 0.22);
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  overflow: hidden;
+  color: var(--wrapped-ink);
+  background: var(--wrapped-deep);
+  font-family: "Fraunces", "Times New Roman", serif;
+  outline: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: background 900ms ease;
+}
+
+.wrapped-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* Without WebGL2 the palette still moves, as a slow gradient. */
+.wrapped-no-gl .wrapped-canvas {
+  display: none;
+}
+
+.wrapped-no-gl {
+  background:
+    radial-gradient(120% 80% at 20% 10%, var(--wrapped-mid), transparent 60%),
+    radial-gradient(90% 70% at 90% 90%, var(--wrapped-bright), transparent 55%),
+    var(--wrapped-deep);
+}
+
+.wrapped-top {
+  position: relative;
+  z-index: 2;
+  padding: calc(env(safe-area-inset-top, 0px) + 12px) 16px 0;
+  display: grid;
+  gap: 10px;
+}
+
+.wrapped-progress {
+  display: flex;
+  gap: 4px;
+}
+
+.wrapped-progress span {
+  flex: 1;
+  height: 3px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--wrapped-line);
+}
+
+.wrapped-progress i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--wrapped-ink);
+}
+
+.wrapped-progress .done i {
+  width: 100%;
+}
+
+.wrapped-progress .active i {
+  animation-name: wrapped-fill;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+.wrapped-paused .wrapped-progress .active i {
+  animation-play-state: paused;
+}
+
+@keyframes wrapped-fill {
+  from { width: 0; }
+  to { width: 100%; }
+}
+
+.wrapped-controls {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+}
+
+.wrapped-controls button,
+.wrapped-year {
+  min-width: 40px;
+  height: 40px;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid var(--wrapped-line);
+  border-radius: 20px;
+  color: var(--wrapped-ink);
+  background: var(--wrapped-glass);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  cursor: pointer;
+}
+
+.wrapped-year {
+  padding: 0 14px;
+  font: 500 14px/1 "JetBrains Mono", ui-monospace, monospace;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.wrapped-stage {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  align-items: center;
+  min-height: 0;
+  padding: 0 clamp(16px, 7vw, 72px);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+/* A soft shade behind the words, so bright shader edges never cut through them. */
+.wrapped-stage::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: radial-gradient(ellipse 80% 55% at 40% 50%, rgb(0 0 0 / 0.32), transparent 75%);
+}
+
+.wrapped-slide-frame {
+  width: min(100%, 620px);
+  margin: 0 auto;
+}
+
+.wrapped-slide {
+  display: grid;
+  gap: 10px;
+  text-shadow: 0 2px 24px rgb(0 0 0 / 0.35);
+}
+
+/* Each line arrives on its own beat, rising out of a blur. */
+.wrapped-line {
+  opacity: 0;
+  animation: wrapped-rise 900ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+  animation-delay: var(--delay, 0ms);
+}
+
+@keyframes wrapped-rise {
+  from {
+    opacity: 0;
+    transform: translateY(28px) scale(0.98);
+    filter: blur(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+}
+
+.wrapped-kicker {
+  font: 500 clamp(13px, 2.2vw, 16px)/1.3 "JetBrains Mono", ui-monospace, monospace;
+  color: var(--wrapped-bright);
+}
+
+.wrapped-giant {
+  font-size: clamp(88px, 26vw, 220px);
+  font-weight: 900;
+  font-style: italic;
+  line-height: 0.88;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+  font-variation-settings: "SOFT" 100, "WONK" 1;
+}
+
+.wrapped-display {
+  font-size: clamp(38px, 9vw, 72px);
+  font-weight: 800;
+  line-height: 0.98;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+
+.wrapped-display-sm {
+  font-size: clamp(26px, 6vw, 40px);
+  font-weight: 700;
+  font-style: italic;
+  line-height: 1.05;
+}
+
+.wrapped-name {
+  font-style: italic;
+  background: linear-gradient(100deg, var(--wrapped-ink) 20%, var(--wrapped-bright) 50%, var(--wrapped-ink) 80%);
+  background-size: 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation:
+    wrapped-rise 900ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards,
+    wrapped-sheen 4s ease-in-out 1s infinite;
+  animation-delay: var(--delay, 0ms), 1.2s;
+  text-shadow: none;
+}
+
+@keyframes wrapped-sheen {
+  from { background-position: 100% 0; }
+  to { background-position: -150% 0; }
+}
+
+.wrapped-lede {
+  max-width: 34ch;
+  font-size: clamp(18px, 4vw, 24px);
+  line-height: 1.35;
+  color: var(--wrapped-ink-soft);
+}
+
+.wrapped-hint,
+.wrapped-footnote {
+  font: 400 13px/1.4 "JetBrains Mono", ui-monospace, monospace;
+  color: var(--wrapped-ink-soft);
+}
+
+.wrapped-hint {
+  margin-top: 24px;
+}
+
+.wrapped-intro .wrapped-giant {
+  font-size: clamp(120px, 38vw, 300px);
+}
+
+.wrapped-stat-row,
+.wrapped-runners,
+.wrapped-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wrapped-stat-row span,
+.wrapped-runners span,
+.wrapped-facts span {
+  padding: 8px 14px;
+  border: 1px solid var(--wrapped-line);
+  border-radius: 999px;
+  background: var(--wrapped-glass);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  font-size: 15px;
+  text-shadow: none;
+}
+
+.wrapped-facts strong {
+  font-weight: 800;
+  color: var(--wrapped-bright);
+}
+
+.wrapped-cover {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 6px;
+  background: var(--wrapped-mid);
+}
+
+.wrapped-cover-blank {
+  display: grid;
+  place-items: center;
+  font-size: 36px;
+  font-weight: 900;
+  font-style: italic;
+  color: var(--wrapped-ink);
+  background: linear-gradient(135deg, var(--wrapped-mid), var(--wrapped-deep));
+}
+
+/* The book of the year floats and turns a little, like a record sleeve. */
+.wrapped-hero-cover {
+  width: min(62vw, 300px, 36vh);
+  margin: 8px 0 12px;
+  perspective: 900px;
+}
+
+.wrapped-hero-cover .wrapped-cover {
+  box-shadow: 0 30px 60px rgb(0 0 0 / 0.5), 0 0 0 1px rgb(255 255 255 / 0.12);
+  animation: wrapped-float 6s ease-in-out infinite;
+  transform-origin: 50% 60%;
+}
+
+@keyframes wrapped-float {
+  0%, 100% { transform: rotateY(-14deg) rotateX(6deg) translateY(0); }
+  50% { transform: rotateY(12deg) rotateX(-4deg) translateY(-10px); }
+}
+
+.wrapped-cover-sm {
+  width: 52px;
+  flex: none;
+  border-radius: 4px;
+  box-shadow: 0 8px 18px rgb(0 0 0 / 0.35);
+}
+
+.wrapped-ranking {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 12px;
+}
+
+.wrapped-ranking li {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.wrapped-rank {
+  width: 1.2em;
+  font-size: 40px;
+  font-weight: 900;
+  font-style: italic;
+  color: var(--wrapped-bright);
+}
+
+.wrapped-ranking-text {
+  display: grid;
+  min-width: 0;
+}
+
+.wrapped-ranking-text strong {
+  overflow: hidden;
+  font-size: 20px;
+  font-weight: 700;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.wrapped-ranking-text small {
+  overflow: hidden;
+  font: 400 13px/1.4 "JetBrains Mono", ui-monospace, monospace;
+  color: var(--wrapped-ink-soft);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.wrapped-genres {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 18px;
+  margin-top: 8px;
+}
+
+.wrapped-genre {
+  font-size: calc(var(--size, 1) * 22px);
+  font-weight: 800;
+  font-style: italic;
+  line-height: 1.05;
+}
+
+.wrapped-genre:first-child {
+  color: var(--wrapped-bright);
+}
+
+.wrapped-clock {
+  width: min(78vw, 340px, 42vh);
+  height: auto;
+  overflow: visible;
+}
+
+.wrapped-clock-face {
+  fill: var(--wrapped-glass);
+  stroke: var(--wrapped-line);
+}
+
+.wrapped-clock-bar {
+  stroke: var(--wrapped-bright);
+  stroke-width: 7;
+  stroke-linecap: round;
+  stroke-dasharray: 120;
+  stroke-dashoffset: 120;
+  animation: wrapped-draw 900ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+  animation-delay: var(--delay, 0ms);
+  filter: drop-shadow(0 0 6px var(--wrapped-bright));
+}
+
+@keyframes wrapped-draw {
+  to { stroke-dashoffset: 0; }
+}
+
+.wrapped-clock-label {
+  fill: var(--wrapped-ink-soft);
+  font: 500 8px "JetBrains Mono", ui-monospace, monospace;
+  text-anchor: middle;
+}
+
+.wrapped-months {
+  display: grid;
+  grid-template-columns: repeat(12, 1fr);
+  gap: 6px;
+  height: 96px;
+  margin: 10px 0;
+}
+
+.wrapped-month {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  gap: 4px;
+  text-align: center;
+}
+
+.wrapped-month span {
+  align-self: end;
+  height: var(--fill);
+  border-radius: 3px;
+  background: linear-gradient(to top, var(--wrapped-mid), var(--wrapped-bright));
+  transform: scaleY(0);
+  transform-origin: bottom;
+  animation: wrapped-grow 800ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+  animation-delay: var(--delay, 0ms);
+}
+
+@keyframes wrapped-grow {
+  to { transform: scaleY(1); }
+}
+
+.wrapped-month small {
+  font: 400 11px "JetBrains Mono", ui-monospace, monospace;
+  color: var(--wrapped-ink-soft);
+}
+
+.wrapped-wall {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(56px, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.wrapped-wall .wrapped-cover-sm {
+  width: 100%;
+}
+
+/* The closing card, sized like a phone story so a screenshot works too. */
+.wrapped-summary {
+  justify-items: center;
+}
+
+.wrapped-card {
+  width: min(100%, 360px);
+  padding: 22px;
+  display: grid;
+  gap: 16px;
+  border: 1px solid var(--wrapped-line);
+  border-radius: 22px;
+  background: var(--wrapped-glass);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  box-shadow: 0 40px 80px rgb(0 0 0 / 0.4);
+  text-shadow: none;
+}
+
+.wrapped-card header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.wrapped-card header span {
+  font: 500 13px "JetBrains Mono", ui-monospace, monospace;
+  color: var(--wrapped-bright);
+}
+
+.wrapped-card header strong {
+  font-size: 44px;
+  font-weight: 900;
+  font-style: italic;
+  line-height: 1;
+}
+
+.wrapped-card-hero {
+  width: 46%;
+}
+
+.wrapped-card dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.wrapped-card dt {
+  font: 500 11px "JetBrains Mono", ui-monospace, monospace;
+  color: var(--wrapped-ink-soft);
+}
+
+.wrapped-card dd {
+  margin: 2px 0 0;
+  overflow: hidden;
+  font-size: 24px;
+  font-weight: 800;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.wrapped-card-wide {
+  grid-column: 1 / -1;
+}
+
+.wrapped-card ol {
+  margin: 0;
+  padding-left: 1.3em;
+  font-size: 15px;
+  line-height: 1.45;
+  color: var(--wrapped-ink-soft);
+}
+
+.wrapped-card li {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.wrapped-actions {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  padding: 0 16px calc(env(safe-area-inset-bottom, 0px) + 20px);
+}
+
+.wrapped-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 48px;
+  padding: 0 22px;
+  border: 0;
+  border-radius: 24px;
+  font: 700 16px "Fraunces", serif;
+  color: var(--wrapped-deep);
+  background: var(--wrapped-ink);
+  cursor: pointer;
+}
+
+.wrapped-retry {
+  justify-self: start;
+  margin-top: 18px;
+  height: 44px;
+  padding: 0 20px;
+  border: 1px solid var(--wrapped-line);
+  border-radius: 22px;
+  font: 700 15px "Fraunces", serif;
+  color: var(--wrapped-ink);
+  background: var(--wrapped-glass);
+  cursor: pointer;
+}
+
+.wrapped-actions button + button {
+  color: var(--wrapped-ink);
+  border: 1px solid var(--wrapped-line);
+  background: var(--wrapped-glass);
+}
+
+.wrapped-actions button:disabled {
+  opacity: 0.6;
+}
+
+.wrapped-controls button:focus-visible,
+.wrapped-year:focus-visible,
+.wrapped-actions button:focus-visible {
+  outline: 2px solid var(--wrapped-bright);
+  outline-offset: 2px;
+}
+
+/* Genre of the year. The title is set letter by letter (--i counts them) so
+   each theme can bring it in its own way. */
+.wrapped-genre-title {
+  display: block;
+  font-size: clamp(50px, 14vw, 108px);
+  font-weight: 800;
+  line-height: 0.95;
+  letter-spacing: -0.02em;
+}
+
+.wrapped-genre-word {
+  display: inline-block;
+  white-space: nowrap;
+  margin-right: 0.24em;
+}
+
+.wrapped-genre-word:last-child {
+  margin-right: 0;
+}
+
+.wrapped-letter {
+  display: inline-block;
+  animation: wrapped-letter-rise 700ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation-delay: calc(var(--delay, 0ms) + var(--i) * 40ms);
+}
+
+@keyframes wrapped-letter-rise {
+  from { opacity: 0; transform: translateY(0.4em); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Science fiction: a mono readout that flickers on, letter by letter. */
+.wrapped-theme-scifi .wrapped-genre-title {
+  font: 700 clamp(40px, 11vw, 88px)/1 "JetBrains Mono", ui-monospace, monospace;
+  letter-spacing: 0.02em;
+  text-shadow: 0 0 18px var(--wrapped-bright), 0 0 2px var(--wrapped-bright);
+}
+
+.wrapped-theme-scifi .wrapped-letter {
+  animation: wrapped-letter-scan 600ms linear both;
+  animation-delay: calc(var(--delay, 0ms) + var(--i) * 55ms);
+}
+
+/* Linear with hard keyframes rather than steps(): a steps() animation can
+   finish a hair short of its end and hold the wrong frame. */
+@keyframes wrapped-letter-scan {
+  0% { opacity: 0; transform: skewX(-20deg) translateX(-0.3em); }
+  30% { opacity: 1; color: var(--wrapped-bright); }
+  45% { opacity: 0.2; }
+  60% { opacity: 1; }
+  75% { opacity: 0.5; transform: skewX(-6deg); }
+  100% { opacity: 1; transform: none; }
+}
+
+/* Fantasy: gilded italic that floats up and keeps drifting. */
+.wrapped-theme-fantasy .wrapped-genre-title {
+  font-style: italic;
+  font-weight: 600;
+  color: var(--wrapped-bright);
+  text-shadow: 0 0 28px rgb(245 215 110 / 0.45);
+}
+
+.wrapped-theme-fantasy .wrapped-letter {
+  animation:
+    wrapped-letter-conjure 1100ms cubic-bezier(0.2, 0.8, 0.2, 1) both,
+    wrapped-letter-bob 3.6s ease-in-out infinite;
+  animation-delay:
+    calc(var(--delay, 0ms) + var(--i) * 70ms),
+    calc(var(--delay, 0ms) + 1200ms + var(--i) * 140ms);
+}
+
+@keyframes wrapped-letter-conjure {
+  from { opacity: 0; transform: translateY(0.6em) scale(0.6); filter: blur(8px); }
+  to { opacity: 1; transform: none; filter: none; }
+}
+
+@keyframes wrapped-letter-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-0.06em); }
+}
+
+/* Horror: heavy and pale, a red glow, and letters that will not stay lit. */
+.wrapped-theme-horror .wrapped-genre-title {
+  font-weight: 900;
+  letter-spacing: 0.01em;
+  text-shadow: 0 0 22px var(--wrapped-mid), 0 2px 0 rgb(0 0 0 / 0.6);
+}
+
+.wrapped-theme-horror .wrapped-letter {
+  animation:
+    wrapped-letter-rise 1400ms ease-out both,
+    wrapped-letter-flicker 5.3s linear infinite;
+  animation-delay:
+    calc(var(--delay, 0ms) + var(--i) * 90ms),
+    calc(var(--delay, 0ms) + 1500ms + var(--i) * 613ms);
+}
+
+@keyframes wrapped-letter-flicker {
+  0%, 89%, 100% { opacity: 1; transform: none; }
+  90% { opacity: 0.15; transform: translate(1px, -1px); }
+  91% { opacity: 1; }
+  93% { opacity: 0.3; transform: translate(-1px, 1px); }
+  95% { opacity: 1; transform: none; }
+}
+
+/* Romance: light italic, set slowly, swaying a little. */
+.wrapped-theme-romance .wrapped-genre-title {
+  font-style: italic;
+  font-weight: 400;
+  font-size: clamp(58px, 17vw, 124px);
+  color: var(--wrapped-bright);
+}
+
+.wrapped-theme-romance .wrapped-letter {
+  animation:
+    wrapped-letter-swoon 1400ms cubic-bezier(0.3, 0.7, 0.2, 1) both,
+    wrapped-letter-sway 4.5s ease-in-out infinite;
+  animation-delay:
+    calc(var(--delay, 0ms) + var(--i) * 90ms),
+    calc(var(--delay, 0ms) + 1500ms + var(--i) * 200ms);
+}
+
+@keyframes wrapped-letter-swoon {
+  from { opacity: 0; transform: translateY(0.3em) rotate(-8deg); filter: blur(6px); }
+  to { opacity: 1; transform: none; filter: none; }
+}
+
+@keyframes wrapped-letter-sway {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(-3deg) translateY(-0.03em); }
+}
+
+/* Mystery: typed out under a redaction bar that is pulled away. */
+.wrapped-theme-mystery .wrapped-genre-title {
+  position: relative;
+  display: inline-block;
+  font: 700 clamp(34px, 9.5vw, 76px)/1.05 "JetBrains Mono", ui-monospace, monospace;
+  letter-spacing: -0.01em;
+}
+
+.wrapped-theme-mystery .wrapped-letter {
+  animation: wrapped-letter-type 40ms linear both;
+  animation-delay: calc(var(--delay, 0ms) + 300ms + var(--i) * 65ms);
+}
+
+@keyframes wrapped-letter-type {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.wrapped-theme-mystery .wrapped-genre-title::after {
+  content: "";
+  position: absolute;
+  inset: 0.08em -0.1em;
+  background: var(--wrapped-deep);
+  transform-origin: right center;
+  animation: wrapped-redaction 700ms cubic-bezier(0.7, 0, 0.3, 1) both;
+  animation-delay: calc(var(--delay, 0ms) + 1500ms);
+}
+
+@keyframes wrapped-redaction {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+
+/* History: engraved small capitals, inked in slowly. */
+.wrapped-theme-history .wrapped-genre-title {
+  font-size: clamp(42px, 12vw, 92px);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--wrapped-bright);
+  text-shadow: 0 2px 0 rgb(0 0 0 / 0.35);
+}
+
+.wrapped-theme-history .wrapped-letter {
+  animation: wrapped-letter-ink 1600ms ease-out both;
+  animation-delay: calc(var(--delay, 0ms) + var(--i) * 60ms);
+}
+
+@keyframes wrapped-letter-ink {
+  from { opacity: 0; filter: blur(10px); transform: scale(1.15); }
+  60% { opacity: 0.8; filter: blur(2px); }
+  to { opacity: 1; filter: none; transform: none; }
+}
+
+/* Comedy: round, chunky letters that bounce in and will not sit still. */
+.wrapped-theme-comedy .wrapped-genre-title {
+  font: 900 clamp(56px, 16vw, 120px)/1 ui-rounded, "SF Pro Rounded", "Arial Rounded MT Bold", system-ui, sans-serif;
+}
+
+.wrapped-theme-comedy .wrapped-letter:nth-child(odd) {
+  color: var(--wrapped-bright);
+}
+
+.wrapped-theme-comedy .wrapped-letter {
+  animation:
+    wrapped-letter-boing 800ms cubic-bezier(0.3, 1.8, 0.5, 1) both,
+    wrapped-letter-wobble 1.6s ease-in-out infinite;
+  animation-delay:
+    calc(var(--delay, 0ms) + var(--i) * 70ms),
+    calc(var(--delay, 0ms) + 900ms + var(--i) * 110ms);
+}
+
+@keyframes wrapped-letter-boing {
+  from { opacity: 0; transform: translateY(-1.2em) scale(0.4); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes wrapped-letter-wobble {
+  0%, 100% { transform: rotate(-4deg) translateY(0); }
+  50% { transform: rotate(4deg) translateY(-0.08em); }
+}
+
+/* Adventure: heavy italic that charges in from the left. */
+.wrapped-theme-adventure .wrapped-genre-title {
+  font-style: italic;
+  font-weight: 900;
+  letter-spacing: -0.03em;
+}
+
+.wrapped-theme-adventure .wrapped-letter {
+  animation: wrapped-letter-charge 650ms cubic-bezier(0.1, 0.9, 0.2, 1) both;
+  animation-delay: calc(var(--delay, 0ms) + var(--i) * 35ms);
+}
+
+@keyframes wrapped-letter-charge {
+  from { opacity: 0; transform: translateX(-1.5em) skewX(-25deg); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Literary fiction: a light italic that settles as its spacing closes. */
+.wrapped-theme-literary .wrapped-genre-title {
+  font-style: italic;
+  font-weight: 300;
+  animation: wrapped-title-settle 2400ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation-delay: var(--delay, 0ms);
+}
+
+.wrapped-theme-literary .wrapped-letter {
+  animation: wrapped-letter-fade 1800ms ease-out both;
+  animation-delay: calc(var(--delay, 0ms) + var(--i) * 50ms);
+}
+
+@keyframes wrapped-title-settle {
+  from { letter-spacing: 0.3em; }
+  to { letter-spacing: -0.01em; }
+}
+
+@keyframes wrapped-letter-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* Nonfiction: plain and exact, with a rule drawn underneath. */
+.wrapped-theme-nonfiction .wrapped-genre-title {
+  position: relative;
+  display: inline-block;
+  padding-bottom: 0.12em;
+  font: 750 clamp(46px, 13vw, 100px)/1 "Helvetica Neue", system-ui, sans-serif;
+  letter-spacing: -0.035em;
+}
+
+.wrapped-theme-nonfiction .wrapped-genre-title::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 4px;
+  background: var(--wrapped-bright);
+  transform-origin: left center;
+  animation: wrapped-rule 900ms cubic-bezier(0.6, 0, 0.2, 1) both;
+  animation-delay: calc(var(--delay, 0ms) + 700ms);
+}
+
+@keyframes wrapped-rule {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wrapped-line,
+  .wrapped-name,
+  .wrapped-clock-bar,
+  .wrapped-month span,
+  .wrapped-hero-cover .wrapped-cover,
+  .wrapped-letter,
+  .wrapped-genre-title,
+  .wrapped-genre-title::after {
+    /* Wins over the genre themes' own letter animations, which are more specific. */
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
+.wrapped-details-note {
+  margin: 18px 0 0;
+  opacity: 0.8;
+}
+
+/* The launch invitation: one card over the live backdrop. */
+.wrapped-invite {
+  grid-template-rows: 1fr;
+  place-items: center;
+  padding: calc(env(safe-area-inset-top, 0px) + 24px) 16px calc(env(safe-area-inset-bottom, 0px) + 24px);
+}
+
+.wrapped-invite-card {
+  position: relative;
+  z-index: 1;
+  width: min(100%, 420px);
+  padding: 30px 26px 24px;
+  display: grid;
+  gap: 12px;
+  border: 1px solid var(--wrapped-line);
+  border-radius: 26px;
+  background: var(--wrapped-glass);
+  backdrop-filter: blur(20px) saturate(1.4);
+  -webkit-backdrop-filter: blur(20px) saturate(1.4);
+  box-shadow: 0 40px 90px rgb(0 0 0 / 0.45);
+}
+
+.wrapped-invite-card h2 {
+  margin: 0;
+  font-size: clamp(40px, 11vw, 60px);
+  font-weight: 900;
+  font-style: italic;
+  line-height: 0.95;
+  letter-spacing: -0.03em;
+  font-variation-settings: "SOFT" 100, "WONK" 1;
+}
+
+.wrapped-invite-actions {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.wrapped-invite-actions button {
+  height: 52px;
+  border-radius: 26px;
+  font: 700 17px "Fraunces", serif;
+  cursor: pointer;
+}
+
+.wrapped-invite-play {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border: 0;
+  color: var(--wrapped-deep);
+  background: var(--wrapped-ink);
+}
+
+.wrapped-invite-later {
+  border: 1px solid var(--wrapped-line);
+  color: var(--wrapped-ink);
+  background: transparent;
+}
+
+.wrapped-invite-actions button:focus-visible {
+  outline: 2px solid var(--wrapped-bright);
+  outline-offset: 2px;
+}
+
+/* Sharing: a sheet over the paused story with a live preview of the card,
+   a row of cards, a row of looks and the format. */
+.wrapped-share {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto auto auto auto;
+  gap: 12px;
+  padding: calc(env(safe-area-inset-top, 0px) + 12px) 16px calc(env(safe-area-inset-bottom, 0px) + 16px);
+  color: var(--wrapped-ink);
+  background: rgb(6 4 12 / 0.95);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  animation: wrapped-share-in 260ms ease-out both;
+}
+
+@keyframes wrapped-share-in {
+  from { opacity: 0; transform: translateY(24px); }
+  to { opacity: 1; transform: none; }
+}
+
+.wrapped-share-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.wrapped-share-head h2 {
+  margin: 0;
+  font: italic 800 26px/1 "Fraunces", serif;
+}
+
+.wrapped-share-head button {
+  width: 40px;
+  height: 40px;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid var(--wrapped-line);
+  border-radius: 20px;
+  color: var(--wrapped-ink);
+  background: var(--wrapped-glass);
+  cursor: pointer;
+}
+
+.wrapped-share-preview {
+  position: relative;
+  min-height: 0;
+}
+
+/* Out of flow, so the canvas's own 1280 pixels never size the row. */
+.wrapped-share-preview canvas {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  height: 100%;
+  width: auto;
+  max-width: 100%;
+  aspect-ratio: 9 / 16;
+  border-radius: 18px;
+  box-shadow: 0 18px 50px rgb(0 0 0 / 0.5);
+}
+
+.wrapped-share-recording {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 12px;
+  border-radius: 999px;
+  font: 600 13px/1.2 "JetBrains Mono", ui-monospace, monospace;
+  color: var(--wrapped-ink);
+  background: rgb(200 20 40 / 0.85);
+}
+
+.wrapped-share-row {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 2px;
+  scrollbar-width: none;
+}
+
+.wrapped-share-row::-webkit-scrollbar {
+  display: none;
+}
+
+.wrapped-share-chip {
+  flex: none;
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--wrapped-line);
+  border-radius: 18px;
+  font: 600 14px "Fraunces", serif;
+  color: var(--wrapped-ink);
+  background: var(--wrapped-glass);
+  cursor: pointer;
+}
+
+.wrapped-share-chip[aria-pressed="true"] {
+  color: var(--wrapped-deep);
+  background: var(--wrapped-ink);
+}
+
+.wrapped-share-swatch {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.18);
+  cursor: pointer;
+}
+
+.wrapped-share-swatch[aria-pressed="true"] {
+  border-color: var(--wrapped-ink);
+}
+
+.wrapped-share-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.wrapped-share-format {
+  display: inline-flex;
+  padding: 3px;
+  border: 1px solid var(--wrapped-line);
+  border-radius: 22px;
+  background: var(--wrapped-glass);
+}
+
+.wrapped-share-format button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 17px;
+  font: 600 14px "Fraunces", serif;
+  color: var(--wrapped-ink);
+  background: transparent;
+  cursor: pointer;
+}
+
+.wrapped-share-format button[aria-pressed="true"] {
+  color: var(--wrapped-deep);
+  background: var(--wrapped-ink);
+}
+
+.wrapped-share-music {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 500 14px "JetBrains Mono", ui-monospace, monospace;
+}
+
+.wrapped-share-go {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 46px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 23px;
+  font: 700 16px "Fraunces", serif;
+  color: var(--wrapped-deep);
+  background: var(--wrapped-ink);
+  cursor: pointer;
+}
+
+.wrapped-share button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.wrapped-share button:focus-visible,
+.wrapped-share input:focus-visible {
+  outline: 2px solid var(--wrapped-bright);
+  outline-offset: 2px;
+}
+
+.wrapped-share-error {
+  margin: 0;
+  font: 500 14px/1.4 "JetBrains Mono", ui-monospace, monospace;
+  color: var(--wrapped-ink-soft);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wrapped-share {
+    animation: none;
+  }
+}

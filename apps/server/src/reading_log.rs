@@ -80,7 +80,8 @@ pub struct ReadingSession {
     /// where in the book it happened and not merely how long it ran.
     pub start_position_seconds: f64,
     pub end_position_seconds: f64,
-    /// Playback rate reported by the client, when it reports one.
+    /// Playback rate reported by the client, when it reports one. For a sitting
+    /// that changed speed, the average over the audio heard at each rate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<f64>,
     /// `web`, `android`, `ios`, or whatever else a client calls itself.
@@ -221,6 +222,10 @@ struct OpenSession {
     /// every flush, so a sitting that closes without further checkpoints is not
     /// appended a second time identical to the row already on disk.
     dirty: bool,
+    /// Audio heard at a reported rate, and the time it took at that rate, so the
+    /// sitting's speed is an average rather than whatever rate came last.
+    speed_audio_seconds: f64,
+    speed_wall_seconds: f64,
 }
 
 /// What the caller should do after folding a checkpoint in.
@@ -248,6 +253,25 @@ pub struct Checkpoint {
     /// The listener's calendar day, computed by the caller because the civil
     /// date helpers live beside the rest of the stats code.
     pub today: String,
+}
+
+impl OpenSession {
+    /// Folds one checkpoint's audio into the sitting's speed. The rate a
+    /// checkpoint reports is taken as the rate its audio played at.
+    fn add_speed_sample(&mut self, listened_seconds: f64, speed: Option<f64>) {
+        let Some(speed) = speed.filter(|speed| speed.is_finite() && *speed > 0.0) else {
+            return;
+        };
+        if listened_seconds > 0.0 && listened_seconds.is_finite() {
+            self.speed_audio_seconds += listened_seconds;
+            self.speed_wall_seconds += listened_seconds / speed;
+        }
+        self.session.speed = Some(if self.speed_wall_seconds > 0.0 {
+            self.speed_audio_seconds / self.speed_wall_seconds
+        } else {
+            speed
+        });
+    }
 }
 
 fn session_key(user_id: &str, book_id: &str) -> String {
@@ -294,9 +318,7 @@ impl OpenSessions {
                 open.session.ended_at_ms = checkpoint.at_ms;
                 open.session.listened_seconds += checkpoint.listened_seconds;
                 open.session.end_position_seconds = checkpoint.position_seconds;
-                if checkpoint.speed.is_some() {
-                    open.session.speed = checkpoint.speed;
-                }
+                open.add_speed_sample(checkpoint.listened_seconds, checkpoint.speed);
                 if checkpoint.client.is_some() {
                     open.session.client = checkpoint.client;
                 }
@@ -333,15 +355,16 @@ impl OpenSessions {
                     tz_offset_minutes: checkpoint.tz_offset_minutes,
                     started_on: checkpoint.today,
                 };
-                self.sessions.insert(
-                    key,
-                    OpenSession {
-                        session,
-                        flushed_at_ms: checkpoint.at_ms,
-                        flush_interval_ms: SESSION_FLUSH_SECONDS.saturating_mul(1_000),
-                        dirty: true,
-                    },
-                );
+                let mut open = OpenSession {
+                    session,
+                    flushed_at_ms: checkpoint.at_ms,
+                    flush_interval_ms: SESSION_FLUSH_SECONDS.saturating_mul(1_000),
+                    dirty: true,
+                    speed_audio_seconds: 0.0,
+                    speed_wall_seconds: 0.0,
+                };
+                open.add_speed_sample(checkpoint.listened_seconds, checkpoint.speed);
+                self.sessions.insert(key, open);
             }
         }
 
@@ -461,6 +484,26 @@ mod tests {
         assert_eq!(closed[0].listened_seconds, 20.0);
         assert_eq!(closed[0].start_position_seconds, 0.0);
         assert_eq!(closed[0].end_position_seconds, 20.0);
+    }
+
+    #[test]
+    fn a_sitting_that_changes_speed_keeps_its_average() {
+        let mut open = OpenSessions::default();
+        let mut next_id = ids();
+        // 30 minutes of audio at 1x, then 30 minutes at 2x: 45 minutes of
+        // listening for an hour of audio, so 1.33x and not the last rate.
+        let mut slow = checkpoint(1_000_000, 1_800.0, 1_800.0);
+        slow.speed = Some(1.0);
+        open.record(slow, &mut next_id);
+        let mut fast = checkpoint(1_010_000, 1_800.0, 3_600.0);
+        fast.speed = Some(2.0);
+        open.record(fast, &mut next_id);
+        let mut unknown = checkpoint(1_020_000, 0.0, 3_600.0);
+        unknown.speed = None;
+        open.record(unknown, &mut next_id);
+        let closed = open.drain();
+        let speed = closed[0].speed.expect("a reported speed");
+        assert!((speed - 4.0 / 3.0).abs() < 1e-9, "{speed}");
     }
 
     #[test]
