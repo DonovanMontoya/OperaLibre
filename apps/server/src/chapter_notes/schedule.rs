@@ -17,7 +17,7 @@ impl Default for ScheduleRule {
         Self {
             enabled: false,
             local_time: "02:00".into(),
-            time_zone: "UTC".into(),
+            time_zone: String::new(),
             books_per_run: 2,
         }
     }

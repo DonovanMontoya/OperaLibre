@@ -158,7 +158,7 @@ export function ChapterNotesSchedulePanel({ hasModel }: { hasModel: boolean }) {
     }
   }
 
-  const timeZone = schedule?.enabled ? schedule.timeZone : Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const timeZone = schedule?.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   const draft = { localTime, timeZone, booksPerRun: Number(booksPerRun) };
 
   function toggle() {

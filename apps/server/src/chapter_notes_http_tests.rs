@@ -455,6 +455,7 @@ async fn daily_schedule_resumes_missing_notes_and_skips_complete_books() {
     let owner = server.setup_owner().await;
     let reader = server.add_reader(&owner, "schedule-reader").await;
     enable(&server, &owner).await;
+    assert_eq!(server.get(SCHEDULE, &owner).await.json()["timeZone"], "");
     let rule = serde_json::json!({
         "enabled": true, "localTime": "02:00", "timeZone": "America/New_York", "booksPerRun": 1
     });
@@ -602,6 +603,7 @@ async fn daily_schedule_resumes_missing_notes_and_skips_complete_books() {
     let disabled = server.send_json("PUT", SCHEDULE, &owner, off).await;
     assert_eq!(disabled.status, StatusCode::OK, "{}", disabled.text());
     assert!(disabled.json()["nextRunAt"].is_null());
+    assert_eq!(disabled.json()["timeZone"], "America/New_York");
     chapter_notes::schedule::tick(&server.state, empty["nextRunAt"].as_u64().unwrap())
         .await
         .unwrap();
