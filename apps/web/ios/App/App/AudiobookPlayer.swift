@@ -194,6 +194,7 @@ public final class AudiobookPlayer {
     private var timeControlStatusObservation: NSKeyValueObservation?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
+    private var playbackFailureObserver: NSObjectProtocol?
     private var rateChangeObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
     private var routeChangeObserver: NSObjectProtocol?
@@ -206,6 +207,14 @@ public final class AudiobookPlayer {
     private var pendingPosition: Double = 0
     private var lastKnownPosition: Double = 0
     private var shouldAutoplay = false
+    private var streamStallRecovery: DispatchWorkItem?
+    private var streamPlaybackRequested = false
+    private var streamRecoveryTask: UIBackgroundTaskIdentifier = .invalid
+    private var streamRetryPosition: Double?
+    private var failedPlaybackItem: AVPlayerItem?
+    private static let streamStartupTimeout: TimeInterval = 20
+    private static let streamStallTimeout: TimeInterval = 8
+    private static let streamRetryResetDistance: Double = 30
     private var wasPlayingBeforeInterruption = false
     private var interruptionIsActive = false
     private var interruptionSerial = 0
@@ -249,7 +258,7 @@ public final class AudiobookPlayer {
     private var sleepChapterLastPosition: Double?
     private static let sleepChapterStepSeconds = 4.0
     private static let sleepChapterFileStartSeconds = 1.0
-    private var pendingErrorWhileInactive: String?
+    private var pendingErrorWhileInactive: [String: Any]?
     private static let interruptionResumeGraceSeconds = 30.0
     private var interruptionEndedWhileInactiveAt: TimeInterval?
     private static let interruptionResumeRetryDelays: [TimeInterval] = [0.5, 1, 2]
@@ -286,7 +295,13 @@ public final class AudiobookPlayer {
         load(request, allowsPacketAudio: true)
     }
 
-    private func load(_ request: AudiobookLoadRequest, allowsPacketAudio: Bool) {
+    private func load(
+        _ request: AudiobookLoadRequest,
+        allowsPacketAudio: Bool,
+        streamRetryPosition: Double? = nil,
+        recoveringStream: Bool = false,
+        announcesQueueAdvance: Bool = false
+    ) {
         let url = compactAudioSource(request.url)
         let position = max(0, request.positionSeconds)
         let rate = clampedRate(request.rate)
@@ -325,7 +340,7 @@ public final class AudiobookPlayer {
             let playIntentAge = Date.timeIntervalSinceReferenceDate - self.playIntentAt
             let retainedPlayIntent =
                 self.shouldAutoplay && playIntentAge <= Self.playIntentGraceSeconds
-            self.tearDownPlayer()
+            self.tearDownPlayer(keepingStreamRecoveryTask: recoveringStream)
             self.carSeek = request.carSeek ? .seeking : .none
             self.isClipPreview = request.clipPreview
             self.generation += 1
@@ -376,10 +391,15 @@ public final class AudiobookPlayer {
             player.volume = volume
             self.player = player
             self.activateQueuedTrack(at: 0)
+            self.streamRetryPosition = streamRetryPosition
             self.pendingPosition = position
             self.lastKnownPosition = position
             self.configureRemoteCommandsIfNeeded()
             self.installObservers(player: player, item: items[0], generation: loadGeneration)
+            self.watchForStalledStream(player)
+            if announcesQueueAdvance && UIApplication.shared.applicationState == .active {
+                self.emitTrackChanged()
+            }
         }
         if !allowsPacketAudio && Thread.isMainThread {
             install()
@@ -398,11 +418,17 @@ public final class AudiobookPlayer {
             }
             self.shouldAutoplay = true
             self.playIntentAt = Date.timeIntervalSinceReferenceDate
+            if let failedItem = self.failedPlaybackItem {
+                let retryPosition = self.stablePosition(failedItem.currentTime())
+                _ = self.reloadActiveItem(failedItem, streamRetryPosition: retryPosition)
+                return
+            }
+            self.watchForStalledStream(player)
             if player.currentItem?.status == .readyToPlay && self.initialSeekComplete {
                 self.activateAudioSession { [weak self] activated in
                     guard let self, player === self.player else { return }
                     if activated && self.shouldAutoplay {
-                        player.playImmediately(atRate: self.desiredRate)
+                        self.startPlayback(player)
                     }
                     self.persistCheckpoint(force: true)
                     self.updateNowPlayingInfo()
@@ -414,6 +440,7 @@ public final class AudiobookPlayer {
     func pause(completion: ((Error?) -> Void)? = nil) {
         let pause = {
             self.shouldAutoplay = false
+            self.cancelStreamStallRecovery()
             let position = self.stablePlayerPosition()
             self.player?.pause()
             let error = self.persistCheckpoint(force: true, positionSeconds: position)
@@ -454,6 +481,7 @@ public final class AudiobookPlayer {
     }
 
     private func performSeek(to position: Double, intentional: Bool, requiresExactPosition: Bool = false, carSeek requestedByCar: Bool = false) {
+        cancelStreamStallRecovery()
         carSeek = intentional || requestedByCar ? .seeking : .none
         listeningSample = nil
         let leavingPreview = requiresExactPosition || (intentional && isClipPreview)
@@ -489,11 +517,12 @@ public final class AudiobookPlayer {
                     guard let self, activated, self.shouldAutoplay,
                           player === self.player,
                           player.timeControlStatus != .playing else { return }
-                    player.playImmediately(atRate: self.desiredRate)
+                    self.startPlayback(player)
                 }
             }
             item.asset.loadValuesAsynchronously(forKeys: ["duration"]) {}
             self.prepareBoostForNextQueuedItem()
+            self.watchForStalledStream(player)
             self.updateNowPlayingInfo()
         }
     }
@@ -617,10 +646,10 @@ public final class AudiobookPlayer {
             guard
                 let self,
                 let player = self.player,
-                player.timeControlStatus != .paused,
                 !self.isClipPreview,
-                self.initialSeekComplete,
-                player.currentItem?.status == .readyToPlay,
+                player.timeControlStatus == .playing || self.isStalledStream(player) || self.isStartingStream(player),
+                let item = player.currentItem,
+                item.status != .failed,
                 self.recoveryScopeKey == scopeKey,
                 self.recoveryTrackId == trackId,
                 self.queuedTracks.indices.contains(self.activeQueueIndex),
@@ -732,6 +761,8 @@ public final class AudiobookPlayer {
                 }
                 self.syncSleepTimerWithPlaybackState(player.timeControlStatus)
                 self.updateNowPlayingInfo()
+                self.watchForStalledStream(player)
+                if UIApplication.shared.applicationState == .active { self.emitState() }
             }
         }
 
@@ -759,12 +790,13 @@ public final class AudiobookPlayer {
                               player === self.player, player.currentItem === item else { return }
                         guard reached else {
                             self.carSeek = .none
-                            self.failUnreachedResumeSeek()
+                            self.handlePlaybackFailure(item, message: "The audiobook could not resume at its saved position.")
                             return
                         }
                         if self.carSeek == .seeking { self.carSeek = .reached }
                         self.initialSeekComplete = true
                         self.positionEstablished = true
+                        self.watchForStalledStream(player)
                         if UIApplication.shared.applicationState == .active {
                             self.emitRemoteIntentionalSeek()
                         }
@@ -774,7 +806,7 @@ public final class AudiobookPlayer {
                             self.activateAudioSession { [weak self] activated in
                                 guard let self, activated, self.shouldAutoplay,
                                       player === self.player else { return }
-                                player.playImmediately(atRate: self.desiredRate)
+                                self.startPlayback(player)
                                 self.updateNowPlayingInfo()
                             }
                         }
@@ -788,8 +820,7 @@ public final class AudiobookPlayer {
                         self.seekCurrentItem(player, item: item, to: self.pendingPosition, completion: ready)
                     }
                 case .failed:
-                    if self.retryWithoutPacketAudio() { return }
-                    self.emitError(item.error?.localizedDescription ?? "The audio track could not be loaded.")
+                    self.handlePlaybackFailure(item, message: item.error?.localizedDescription ?? "The audio track could not be loaded.")
                 default:
                     break
                 }
@@ -804,10 +835,11 @@ public final class AudiobookPlayer {
                         generation == self.generation,
                         observedItem.status == .failed
                     else { return }
-                    self.emitError(
-                        observedItem.error?.localizedDescription
-                            ?? "The audio track could not be loaded."
-                    )
+                    if self.queuedItems[self.activeQueueIndex] === observedItem {
+                        self.handlePlaybackFailure(observedItem, message: observedItem.error?.localizedDescription ?? "The audio track could not be loaded.")
+                    } else {
+                        self.holdBeforeFailedSuccessor()
+                    }
                 }
             }
         }
@@ -836,10 +868,17 @@ public final class AudiobookPlayer {
                 if !self.initialSeekComplete, self.packetAudio != nil {
                     if self.retryWithoutPacketAudio() { return }
                 }
+                if index > self.activeQueueIndex,
+                   let failedIndex = ((self.activeQueueIndex + 1)...index).first(where: { self.queuedItems[$0].status == .failed }) {
+                    self.retryQueuedTrack(at: failedIndex)
+                    return
+                }
                 if self.carSeek == .seeking { self.carSeek = .none }
                 self.activateQueuedTrack(at: index)
+                self.holdBeforeFailedSuccessor()
                 self.initialSeekComplete = true
                 self.positionEstablished = true
+                self.watchForStalledStream(player)
                 self.prepareBoostForNextQueuedItem()
                 self.pendingRemoteIntentionalSeek = false
                 self.persistCheckpoint(force: true)
@@ -849,7 +888,7 @@ public final class AudiobookPlayer {
                         guard let self, activated, self.shouldAutoplay,
                               player === self.player,
                               player.timeControlStatus != .playing else { return }
-                        player.playImmediately(atRate: self.desiredRate)
+                        self.startPlayback(player)
                     }
                 }
                 if UIApplication.shared.applicationState == .active {
@@ -868,6 +907,10 @@ public final class AudiobookPlayer {
             self.updateChapterSleep()
             if self.initialSeekComplete, let position = self.validSeconds(time) {
                 self.lastKnownPosition = position
+                if let retryPosition = self.streamRetryPosition, player.timeControlStatus == .playing,
+                   position - retryPosition >= Self.streamRetryResetDistance {
+                    self.streamRetryPosition = nil
+                }
             }
             self.recordListeningTime(player: player, time: time)
             self.persistCheckpoint(force: false)
@@ -880,6 +923,20 @@ public final class AudiobookPlayer {
             if UIApplication.shared.applicationState == .active {
                 self.emitState()
             }
+        }
+
+        playbackFailureObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let self, generation == self.generation,
+                  let item = notification.object as? AVPlayerItem else { return }
+            let error = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
+            if let error, player.currentItem === item {
+                NSLog("Audiobook item failed during playback (%@ %ld)", error.domain, error.code)
+            }
+            self.handlePlaybackFailure(item, message: error?.localizedDescription ?? "The audio stream stopped before the end of the track.")
         }
 
         endObserver = NotificationCenter.default.addObserver(
@@ -900,12 +957,19 @@ public final class AudiobookPlayer {
                     self.finishSleepTimer()
                 }
             }
+            let nextIndex = endedIndex + 1
+            if self.activeQueueIndex == endedIndex, self.queuedItems.indices.contains(nextIndex),
+               self.queuedItems[nextIndex].status == .failed {
+                self.retryQueuedTrack(at: nextIndex)
+                return
+            }
             if endedIndex >= self.queuedItems.count - 1 {
                 let endedDuration = self.finiteSeconds(endedItem.duration)
                 let endedPosition = endedDuration > 0
                     ? endedDuration
                     : self.finiteSeconds(endedItem.currentTime())
                 self.shouldAutoplay = false
+                self.cancelStreamStallRecovery()
                 self.pendingPosition = endedPosition
                 self.finishedPositionSeconds = endedPosition
                 self.finishedDurationSeconds = endedDuration > 0 ? endedDuration : nil
@@ -931,8 +995,26 @@ public final class AudiobookPlayer {
         }
     }
 
+    private func holdBeforeFailedSuccessor() {
+        guard let player, player.currentItem === queuedItems[activeQueueIndex] else { return }
+        let next = activeQueueIndex + 1
+        player.actionAtItemEnd = queuedItems.indices.contains(next) && queuedItems[next].status == .failed ? .pause : .advance
+    }
+
+    private func retryQueuedTrack(at index: Int) {
+        let oldPosition = stablePosition(queuedItems[activeQueueIndex].currentTime())
+        pendingPosition = oldPosition
+        lastKnownPosition = oldPosition
+        initialSeekComplete = false
+        loadRemainingQueue(at: index, position: 0, streamRetryPosition: nil, recoveringStream: false, announcesQueueAdvance: true)
+    }
+
     private func activateQueuedTrack(at index: Int) {
         guard queuedTracks.indices.contains(index) else { return }
+        if index > 0 { cancelStreamStallRecovery() }
+        streamPlaybackRequested = index > 0 && shouldAutoplay
+        streamRetryPosition = nil
+        failedPlaybackItem = nil
         if index > 0 {
             packetAudio?.cancel()
             packetAudio = nil
@@ -978,7 +1060,8 @@ public final class AudiobookPlayer {
             "trackId": trackId,
             "positionSeconds": position,
             "bookPositionSeconds": recoveryBookOffset + position,
-            "isPlaying": player.timeControlStatus == .playing
+            "isPlaying": player.timeControlStatus == .playing,
+            "isBuffering": isStalledStream(player) || isStartingStream(player)
         ])
     }
 
@@ -1089,6 +1172,10 @@ public final class AudiobookPlayer {
             queue: .main
         ) { [weak self] _ in
             guard let self else { return }
+            if let pendingError = self.pendingErrorWhileInactive {
+                self.pendingErrorWhileInactive = nil
+                self.emit("error", data: pendingError)
+            }
             if self.sleepTimerFinishedWhileInactive {
                 self.sleepTimerFinishedWhileInactive = false
                 self.emit("sleepTimerEnded", data: [:])
@@ -1101,6 +1188,7 @@ public final class AudiobookPlayer {
                     self.resumeAfterInterruption()
                 } else {
                     self.wasPlayingBeforeInterruption = false
+                    self.shouldAutoplay = false
                     self.interruptionEndedWhileInactiveAt = nil
                 }
             }
@@ -1123,17 +1211,17 @@ public final class AudiobookPlayer {
                 self.emitTrackChanged()
                 self.emitState()
             }
-            if let pendingError = self.pendingErrorWhileInactive {
-                self.pendingErrorWhileInactive = nil
-                self.emit("error", data: ["message": pendingError])
-            }
+            if let player = self.player { self.watchForStalledStream(player) }
+            self.updateNowPlayingInfo()
         }
         enteredBackgroundObserver = center.addObserver(
             forName: UIApplication.didEnterBackgroundNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.persistCheckpoint(force: true)
+            guard let self else { return }
+            self.persistCheckpoint(force: true)
+            if let player = self.player { self.watchForStalledStream(player) }
         }
     }
 
@@ -1165,6 +1253,7 @@ public final class AudiobookPlayer {
                 return
             }
             interruptionIsActive = true
+            cancelStreamStallRecovery()
             interruptionSerial += 1
             interruptionEndedWhileInactiveAt = nil
             wasPlayingBeforeInterruption = shouldAutoplay
@@ -1188,6 +1277,7 @@ public final class AudiobookPlayer {
             } else {
                 if UIApplication.shared.applicationState == .active {
                     wasPlayingBeforeInterruption = false
+                    shouldAutoplay = false
                 } else {
                     interruptionEndedWhileInactiveAt = Date.timeIntervalSinceReferenceDate
                 }
@@ -1234,29 +1324,151 @@ public final class AudiobookPlayer {
     }
 
     @discardableResult private func retryWithoutPacketAudio() -> Bool {
-        guard packetAudio != nil, let item = queuedItems.first else { return false }
+        guard packetAudio != nil, activeQueueIndex == 0, let item = queuedItems.first else { return false }
+        if positionEstablished, shouldAutoplay {
+            beginStreamRecoveryTaskIfBackgrounded()
+            streamRetryPosition = stablePosition(item.currentTime())
+        }
         return retryInitialItem(item)
     }
 
     @discardableResult func retryInitialItem(_ item: AVPlayerItem) -> Bool {
         precondition(Thread.isMainThread)
-        guard let player, activeQueueIndex == 0, queuedItems.first === item,
-              let track = queuedTracks.first else { return false }
+        guard activeQueueIndex == 0, queuedItems.first === item else { return false }
+        return reloadActiveItem(item, streamRetryPosition: streamRetryPosition, recoveringStream: streamRecoveryTask != .invalid)
+    }
+
+    private func reloadActiveItem(_ item: AVPlayerItem, streamRetryPosition: Double?, recoveringStream: Bool = false) -> Bool {
+        guard player != nil, queuedTracks.indices.contains(activeQueueIndex) else { return false }
         let position = stablePosition(item.currentTime())
+        pendingPosition = position
+        lastKnownPosition = position
+        initialSeekComplete = false
+        loadRemainingQueue(at: activeQueueIndex, position: position, streamRetryPosition: streamRetryPosition,
+                           recoveringStream: recoveringStream, announcesQueueAdvance: false)
+        return true
+    }
+
+    private func loadRemainingQueue(
+        at index: Int,
+        position: Double,
+        streamRetryPosition: Double?,
+        recoveringStream: Bool,
+        announcesQueueAdvance: Bool
+    ) {
+        guard let player else { return }
+        let remaining = Array(queuedTracks[index...])
+        let track = remaining[0]
         let request = AudiobookLoadRequest(
             url: track.url, positionSeconds: position,
             rate: Double(desiredRate), volume: Double(player.volume), gain: Double(boostGain),
             autoplay: shouldAutoplay, recoveryScopeKey: recoveryScopeKey,
-            recoveryTrackId: recoveryTrackId, recoveryBookOffsetSeconds: recoveryBookOffset,
-            queue: queuedTracks, keepsPendingIntentionalSeek: true, clipPreview: isClipPreview, carSeek: carSeek != .none)
-        pendingPosition = position
-        lastKnownPosition = position
-        initialSeekComplete = false
-        packetAudio?.cancel()
-        self.packetAudio = nil
-        generation += 1
-        load(request, allowsPacketAudio: false)
-        return true
+            recoveryTrackId: track.trackId, recoveryBookOffsetSeconds: track.bookOffsetSeconds,
+            queue: remaining, keepsPendingIntentionalSeek: !announcesQueueAdvance, clipPreview: isClipPreview,
+            carSeek: !announcesQueueAdvance && carSeek != .none)
+        load(request, allowsPacketAudio: false, streamRetryPosition: streamRetryPosition,
+             recoveringStream: recoveringStream, announcesQueueAdvance: announcesQueueAdvance)
+    }
+
+    private func isRemoteTrack() -> Bool {
+        guard queuedTracks.indices.contains(activeQueueIndex) else { return false }
+        let scheme = queuedTracks[activeQueueIndex].url.scheme
+        return scheme == "http" || scheme == "https"
+    }
+
+    private func startPlayback(_ player: AVPlayer) {
+        if isRemoteTrack() {
+            // Preserve AVPlayer's buffering policy for HTTP media.
+            streamPlaybackRequested = true
+            player.rate = desiredRate
+            watchForStalledStream(player)
+        } else {
+            player.playImmediately(atRate: desiredRate)
+        }
+    }
+
+    private func isStalledStream(_ player: AVPlayer) -> Bool {
+        guard shouldAutoplay, initialSeekComplete, streamPlaybackRequested,
+              !interruptionIsActive, !wasPlayingBeforeInterruption, isRemoteTrack(),
+              queuedItems.indices.contains(activeQueueIndex) else { return false }
+        return player.currentItem === queuedItems[activeQueueIndex] && player.timeControlStatus != .playing
+    }
+
+    private func isStartingStream(_ player: AVPlayer) -> Bool {
+        shouldAutoplay && !initialSeekComplete && !positionEstablished && !interruptionIsActive
+            && !wasPlayingBeforeInterruption && isRemoteTrack()
+            && queuedItems.indices.contains(activeQueueIndex) && player.currentItem === queuedItems[activeQueueIndex]
+    }
+
+    private func watchForStalledStream(_ player: AVPlayer) {
+        let starting = isStartingStream(player)
+        guard starting || isStalledStream(player), let item = player.currentItem else {
+            cancelStreamStallRecovery(keepingBackgroundTask: shouldAutoplay && (!initialSeekComplete || !streamPlaybackRequested))
+            return
+        }
+        beginStreamRecoveryTaskIfBackgrounded()
+        guard streamStallRecovery == nil else { return }
+        let generation = generation
+        let recover = DispatchWorkItem { [weak self, weak player, weak item] in
+            guard let self, let player, let item, self.generation == generation else { return }
+            self.streamStallRecovery = nil
+            guard player.currentItem === item,
+                  starting ? self.isStartingStream(player) : self.isStalledStream(player) else {
+                self.endStreamRecoveryTask()
+                return
+            }
+            NSLog("Audiobook stream stalled (player state %ld, packet audio %@)",
+                  player.timeControlStatus.rawValue, self.packetAudio == nil ? "no" : "yes")
+            let message = starting ? "The audiobook stream took too long to load." : "The audiobook stream did not recover after buffering."
+            self.handlePlaybackFailure(item, message: message)
+        }
+        streamStallRecovery = recover
+        let timeout = starting ? Self.streamStartupTimeout : Self.streamStallTimeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: recover)
+    }
+
+    private func beginStreamRecoveryTaskIfBackgrounded() {
+        guard UIApplication.shared.applicationState == .background, streamRecoveryTask == .invalid else { return }
+        streamRecoveryTask = UIApplication.shared.beginBackgroundTask(withName: "Recover audiobook stream") { [weak self] in
+            self?.endStreamRecoveryTask()
+        }
+    }
+
+    private func endStreamRecoveryTask() {
+        guard streamRecoveryTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(streamRecoveryTask)
+        streamRecoveryTask = .invalid
+    }
+
+    private func cancelStreamStallRecovery(keepingBackgroundTask: Bool = false) {
+        streamStallRecovery?.cancel()
+        streamStallRecovery = nil
+        if !keepingBackgroundTask { endStreamRecoveryTask() }
+    }
+
+    private func handlePlaybackFailure(_ item: AVPlayerItem, message: String) {
+        guard let player, queuedItems.indices.contains(activeQueueIndex), queuedItems[activeQueueIndex] === item,
+              failedPlaybackItem !== item else { return }
+        if shouldAutoplay, !interruptionIsActive, !wasPlayingBeforeInterruption, isRemoteTrack() {
+            beginStreamRecoveryTaskIfBackgrounded()
+        }
+        if retryWithoutPacketAudio() { return }
+        if shouldAutoplay, !interruptionIsActive, !wasPlayingBeforeInterruption,
+           positionEstablished, streamRetryPosition == nil, isRemoteTrack() {
+            let position = stablePosition(item.currentTime())
+            if reloadActiveItem(item, streamRetryPosition: position, recoveringStream: true) { return }
+        }
+        cancelStreamStallRecovery()
+        failedPlaybackItem = item
+        shouldAutoplay = false
+        let position = stablePosition(item.currentTime())
+        player.pause()
+        persistCheckpoint(force: true, positionSeconds: position)
+        updateNowPlayingInfo()
+        let retryInNative = isRemoteTrack() && (positionEstablished || streamRetryPosition != nil)
+        // The bridge needs the pending Play request before a paused state clears it.
+        emitError(message, retryInNativeAt: retryInNative ? position : nil)
+        if UIApplication.shared.applicationState == .active { emitState() }
     }
 
     private func handleMediaServicesReset() {
@@ -1293,6 +1505,7 @@ public final class AudiobookPlayer {
     private func pauseForLostRoute() {
         guard let player else { return }
         shouldAutoplay = false
+        cancelStreamStallRecovery()
         wasPlayingBeforeInterruption = false
         interruptionIsActive = false
         pendingPosition = stablePlayerPosition()
@@ -1344,7 +1557,7 @@ public final class AudiobookPlayer {
             let expired = Date.timeIntervalSinceReferenceDate > deadline
             var givingUp = false
             if activated && wanted && !expired {
-                player.playImmediately(atRate: self.desiredRate)
+                self.startPlayback(player)
             } else if wanted && interruption == self.interruptionSerial {
                 if !expired && retry < Self.interruptionResumeRetryDelays.count {
                     let delay = Self.interruptionResumeRetryDelays[retry]
@@ -1579,8 +1792,10 @@ public final class AudiobookPlayer {
     }
 
     private func emitState() {
-        guard let player else { return }
-        let position = finiteSeconds(player.currentTime())
+        guard let player, pendingErrorWhileInactive == nil else { return }
+        if let item = player.currentItem, queuedItems.indices.contains(activeQueueIndex),
+           queuedItems[activeQueueIndex] !== item { return }
+        let position = stablePlayerPosition()
         let duration = finiteSeconds(player.currentItem?.duration ?? .invalid)
         emit("state", data: stateData(
             positionSeconds: position,
@@ -1594,6 +1809,7 @@ public final class AudiobookPlayer {
             "positionSeconds": positionSeconds,
             "durationSeconds": durationSeconds,
             "isPlaying": isPlaying,
+            "isBuffering": player.map { isStalledStream($0) || isStartingStream($0) } ?? false,
             "readyToPlay": initialSeekComplete && player?.currentItem?.status == .readyToPlay,
             "positionReady": initialSeekComplete,
             "clipPreview": isClipPreview
@@ -1604,12 +1820,19 @@ public final class AudiobookPlayer {
         return data
     }
 
-    private func emitError(_ message: String) {
+    private func emitError(_ message: String, retryInNativeAt position: Double? = nil) {
         monitor?.audiobookPlayer(self, didFail: message)
+        var data: [String: Any] = ["message": message]
+        data["scopeKey"] = recoveryScopeKey
+        data["trackId"] = recoveryTrackId
+        if let position {
+            data["retryInNative"] = true
+            data["positionSeconds"] = position
+        }
         if UIApplication.shared.applicationState == .background {
-            pendingErrorWhileInactive = message
+            pendingErrorWhileInactive = data
         } else {
-            emit("error", data: ["message": message])
+            emit("error", data: data)
         }
     }
 
@@ -1667,6 +1890,7 @@ public final class AudiobookPlayer {
         sleepAtChapterEnd = false
         sleepChapterLastPosition = nil
         shouldAutoplay = false
+        cancelStreamStallRecovery()
         player?.pause()
         persistCheckpoint(force: true)
         if UIApplication.shared.applicationState == .active {
@@ -1687,7 +1911,11 @@ public final class AudiobookPlayer {
             : nil
     }
 
-    private func tearDownPlayer() {
+    private func tearDownPlayer(keepingStreamRecoveryTask: Bool = false) {
+        cancelStreamStallRecovery(keepingBackgroundTask: keepingStreamRecoveryTask)
+        streamPlaybackRequested = false
+        streamRetryPosition = nil
+        failedPlaybackItem = nil
         packetAudio?.cancel()
         packetAudio = nil
         persistCheckpoint(
@@ -1715,6 +1943,10 @@ public final class AudiobookPlayer {
             NotificationCenter.default.removeObserver(endObserver)
         }
         endObserver = nil
+        if let playbackFailureObserver {
+            NotificationCenter.default.removeObserver(playbackFailureObserver)
+        }
+        playbackFailureObserver = nil
         if let rateChangeObserver {
             NotificationCenter.default.removeObserver(rateChangeObserver)
         }
