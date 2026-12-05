@@ -290,7 +290,7 @@ export function usePlaybackRestore({
           const saved = await saveProgress(
             playbackBook.id,
             freshestLocal,
-            seekOptions ?? undefined
+            { isPaused: true, ...seekOptions }
           ).catch(() => null);
           if (cancelled || playbackActionVersionRef.current !== restoreActionVersion) return;
           // Playback can start while the resend is in flight, and the save

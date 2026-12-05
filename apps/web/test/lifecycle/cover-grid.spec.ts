@@ -61,7 +61,7 @@ for (const change of ['another reader', 'another server', 'a removed book'] as c
     else await page.evaluate(async serverUrl => {
       const modulePath = '/src/api.ts';
       const { setServerConnection } = await import(modulePath);
-      setServerConnection(serverUrl, 'second-server');
+      setServerConnection('operalibre', serverUrl, 'second-server');
     }, new URL('second-server', site.url).href);
     state.color = '#228';
     await page.reload();
