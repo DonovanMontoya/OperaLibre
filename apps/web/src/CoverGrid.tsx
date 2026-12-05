@@ -115,24 +115,24 @@ export function CoverGrid({ books, libraryKey }: { books: Book[]; libraryKey: st
     const detailSize = document.documentElement.classList.contains("platform-ios") ? nextSize : undefined;
     let next: CoverPicture | null = null;
     for (const book of [...fresh, ...repeats, ...previousCover].slice(0, COVER_ATTEMPTS)) {
-      // Once the untried covers run out, start a fresh pass. Count failed
-      // loads too, so the next puzzle can reach covers beyond this batch.
+      // Use a readable cover from this pass before starting another one.
+      if (next && (tried.has(book.id) || book.id === previousId) && permittedPicture(next, booksRef.current)) break;
       if (tried.has(book.id)) tried.clear();
-      tried.add(book.id);
-      try {
-        const candidate = await makeCoverPicture(book, controller.signal, detailSize);
-        if (controller.signal.aborted) return;
-        if (!candidate || !permittedPicture(candidate.picture, booksRef.current)) continue;
-        if (candidate.detailed) {
-          next = candidate.picture;
-          break;
-        }
-        if (!next || !permittedPicture(next, booksRef.current)) next = candidate.picture;
-      } catch {
-        if (controller.signal.aborted) return;
+      const candidate = await makeCoverPicture(book, controller.signal, detailSize).catch(() => null);
+      if (controller.signal.aborted) return;
+      if (!candidate || !permittedPicture(candidate.picture, booksRef.current)) {
+        // Count failed loads so a later puzzle can reach beyond this batch.
+        tried.add(book.id);
+        continue;
       }
+      if (candidate.detailed) {
+        next = candidate.picture;
+        break;
+      }
+      if (!next || !permittedPicture(next, booksRef.current)) next = candidate.picture;
     }
     const puzzle = next && permittedPicture(next, booksRef.current) ? next : fallbackPicture();
+    if (puzzle.bookId) tried.add(puzzle.bookId);
     setSave((previous) => ({
       ...previous,
       puzzle,
