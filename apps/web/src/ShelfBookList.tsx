@@ -239,6 +239,7 @@ export const ShelfBookList = memo(function ShelfBookList({
   // there; the wording stays on the tooltip.
   const isGridView = viewMode === "grid";
   const glyphTags = isCompactView || isGridView;
+  const ios = native && document.documentElement.classList.contains("platform-ios");
   const letterHeadings = useMemo(() => lettered
     ? [...new Set(columns.flat().map(run => run.label ?? "#"))]
     : [], [columns, lettered]);
@@ -302,6 +303,20 @@ export const ShelfBookList = memo(function ShelfBookList({
         const readingLabel = followAlong ? "Follow along" : "Ebook";
         const readingTitle = followAlong ? "Synced ebook: text follows the audio" : "Ebook included: read beside the audio";
         const sortTag = tagForShelfSort(book, shelfTags);
+        const availability = (
+          <span
+            className={`book-availability ${availableOnDevice ? "has-device-copy" : "server-only"} ${
+              availableOnServer && availableOnDevice ? "server-and-device" : ""
+            }`}
+            role="img"
+            aria-label={availabilityTitle}
+            title={availabilityTitle}
+          >
+            {availableOnServer ? <Cloud className="server-availability-icon" size={13} strokeWidth={1.8} /> : null}
+            {availableOnDevice ? <Smartphone className="device-availability-icon" size={13} strokeWidth={1.8} /> : null}
+            {hasMissingOfflineFiles ? <TriangleAlert className="offline-warning-icon" size={13} strokeWidth={1.8} aria-hidden="true" /> : null}
+          </span>
+        );
         return (
             <button
               key={book.id}
@@ -314,18 +329,7 @@ export const ShelfBookList = memo(function ShelfBookList({
               ) : (
                 <span className="index">{String(index + 1).padStart(2, "0")}</span>
               )}
-              <span
-                className={`book-availability ${availableOnDevice ? "has-device-copy" : "server-only"} ${
-                  availableOnServer && availableOnDevice ? "server-and-device" : ""
-                }`}
-                role="img"
-                aria-label={availabilityTitle}
-                title={availabilityTitle}
-              >
-                {availableOnServer ? <Cloud className="server-availability-icon" size={13} strokeWidth={1.8} /> : null}
-                {availableOnDevice ? <Smartphone className="device-availability-icon" size={13} strokeWidth={1.8} /> : null}
-                {hasMissingOfflineFiles ? <TriangleAlert className="offline-warning-icon" size={13} strokeWidth={1.8} aria-hidden="true" /> : null}
-              </span>
+              {ios && isGridView ? null : availability}
               {/* Compact drops the badge row — runtime, shared readers,
                   series position — and keeps title, byline and progress.
                   Those tags are what a browsing row is for; a row you are
@@ -343,7 +347,7 @@ export const ShelfBookList = memo(function ShelfBookList({
                     <span className="book-row-narrator">Narrated by {book.narrator}</span>
                   </>
                 ) : (
-                  <span>{bookSubtitle(book) || countLabel(book.trackCount, "track")}</span>
+                  <span>{(ios && isGridView ? book.author || book.narrator : ios ? [book.author, book.narrator].filter(Boolean).join(" • ") : bookSubtitle(book)) || countLabel(book.trackCount, "track")}</span>
                 )}
                 {!isCompactView && sortMode === "series" && book.metadata.seriesPosition ? (
                   <span className="book-sort-context">Book {book.metadata.seriesPosition}{isGridView ? null : " in series"}</span>
@@ -378,6 +382,7 @@ export const ShelfBookList = memo(function ShelfBookList({
                     {glyphTags ? null : "Extras"}
                   </span>
                 ) : null}
+                {ios && isGridView ? availability : null}
                 {progressLabel ? (
                   <span
                     className={`book-progress ${book.progress?.status ?? "notStarted"}`}
@@ -408,7 +413,7 @@ export const ShelfBookList = memo(function ShelfBookList({
         ))}
         </div>
       ))}
-      {lettered && letterHeadings.length > 0 ? <ShelfLetterIndex headings={letterHeadings} reversed={sortReversed} /> : null}
+      {lettered && letterHeadings.length > 0 && !(ios && !isGridView) ? <ShelfLetterIndex headings={letterHeadings} reversed={sortReversed} /> : null}
     </div>
   );
 });

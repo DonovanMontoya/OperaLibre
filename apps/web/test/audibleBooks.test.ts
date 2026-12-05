@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { groupAudibleBooks } from "../src/audibleBooks.ts";
+import { audiblePurchaseStatus, groupAudibleBooks } from "../src/audibleBooks.ts";
 import type { LibationBook } from "../src/types.ts";
 
 const book = (profileId: string, asin = "B000SHAR00", localBookId: string | null = null): LibationBook => ({
@@ -24,4 +24,12 @@ test("shared Audible books have one row with all owners and local availability",
 test("different Audible editions remain separate even with identical titles", () => {
   assert.equal(groupAudibleBooks([book("Dad"), book("Marge", "B000OTHER0")]).length, 2);
   assert.deepEqual(groupAudibleBooks([]), []);
+});
+
+test("Audible rows describe the purchase state in reader-facing terms", () => {
+  const purchase = book("Personal");
+  assert.equal(audiblePurchaseStatus({ ...purchase, bookStatus: "NotLiberated" }), "Not downloaded");
+  assert.equal(audiblePurchaseStatus({ ...purchase, bookStatus: "Liberated" }), "Downloaded");
+  assert.equal(audiblePurchaseStatus({ ...purchase, bookStatus: "NotLiberated", localBookId: "on-server" }), "In library");
+  assert.equal(audiblePurchaseStatus({ ...purchase, bookStatus: "FutureLibationStatus" }), null);
 });

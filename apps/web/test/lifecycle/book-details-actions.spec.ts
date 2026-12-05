@@ -226,7 +226,7 @@ for (const platform of ['ios', 'android', 'web'] as const) {
       expect(writes).toEqual([`PUT /api/books/${books[index].id}/completion`]);
       if (platform === 'web' && !finished) {
         await actions.locator('button.book-action-edit').click();
-        const editor = page.getByRole('dialog', { name: 'Edit Book Info', exact: true });
+        const editor = page.getByRole('dialog', { name: 'Edit book info', exact: true });
         await expect(editor).toBeVisible();
         await editor.getByRole('button', { name: 'Close metadata editor' }).click();
         await expect(editor).toBeHidden();

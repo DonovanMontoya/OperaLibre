@@ -36,4 +36,9 @@ xcodebuild \
   CODE_SIGNING_ALLOWED=NO \
   build
 
-echo "Built $DERIVED_DATA/Build/Products/$CONFIGURATION-iphonesimulator/OperaLibre.app"
+APP="$DERIVED_DATA/Build/Products/$CONFIGURATION-iphonesimulator/OperaLibre.app"
+# An unsigned app has no sealed resources, so the simulator refuses to render
+# its launch storyboard and opens on black. An ad-hoc signature is enough.
+codesign --force --deep --sign - "$APP"
+
+echo "Built $APP"

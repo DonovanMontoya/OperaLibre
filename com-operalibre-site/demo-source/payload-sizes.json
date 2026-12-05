@@ -1,0 +1,89 @@
+{
+  "audioDurationSeconds": 127.2,
+  "audioBytes": 1018350,
+  "ebookBytes": 189249,
+  "mapBytes": 12654,
+  "scope": "Conservative cold demo page + frontend main and EPUB reader + complete audio/ebook/map/cover; excludes marketing landing page, unused icons/chunks, cache savings and response headers. Counts app.js/style.css even if visitor already loaded landing page.",
+  "rawBytes": 2896678,
+  "estimatedGzipBytes": 1722738,
+  "fullStaticSiteBytes": 5187351,
+  "files": [
+    {
+      "path": "demo.html",
+      "bytes": 1462,
+      "gzipBytes": 802
+    },
+    {
+      "path": "app.js",
+      "bytes": 2621,
+      "gzipBytes": 1029
+    },
+    {
+      "path": "styles.css",
+      "bytes": 16194,
+      "gzipBytes": 4097
+    },
+    {
+      "path": "assets/icon.png",
+      "bytes": 33423,
+      "gzipBytes": 33423
+    },
+    {
+      "path": "assets/fraunces.ttf",
+      "bytes": 71580,
+      "gzipBytes": 71580
+    },
+    {
+      "path": "product-demo/index.html",
+      "bytes": 1072,
+      "gzipBytes": 515
+    },
+    {
+      "path": "product-demo/demo-bootstrap.js",
+      "bytes": 922,
+      "gzipBytes": 521
+    },
+    {
+      "path": "product-demo/demo-font.css",
+      "bytes": 138,
+      "gzipBytes": 131
+    },
+    {
+      "path": "product-demo/assets/index-DJqV0ZyM.js",
+      "bytes": 764498,
+      "gzipBytes": 223497
+    },
+    {
+      "path": "product-demo/assets/index-CBZUsC8N.css",
+      "bytes": 412699,
+      "gzipBytes": 64453
+    },
+    {
+      "path": "product-demo/assets/src-atrU1sIz.js",
+      "bytes": 371000,
+      "gzipBytes": 109598
+    },
+    {
+      "path": "product-demo/demo/alice/alice-demo.mp3",
+      "bytes": 1018350,
+      "gzipBytes": 1018350
+    },
+    {
+      "path": "product-demo/demo/alice/alice.epub",
+      "bytes": 189249,
+      "gzipBytes": 189249
+    },
+    {
+      "path": "product-demo/demo/alice/alice.sync.json",
+      "bytes": 12654,
+      "gzipBytes": 5059
+    },
+    {
+      "path": "product-demo/demo/alice/cover.svg",
+      "bytes": 816,
+      "gzipBytes": 434
+    }
+  ],
+  "notes": "Decimal bytes. Gzip estimate for textual assets; MP3/EPUB/fonts/images left at their actual stored sizes. Full static site is the deployment artifact size, not bytes fetched per play. Marketing screenshots, cache savings, optional app controls and HTTP overhead affect actual monthly transfer.",
+  "release": "0.4.13"
+}

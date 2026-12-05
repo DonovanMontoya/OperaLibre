@@ -83,8 +83,13 @@ import { GIFT_ALIGNMENT_IMPORT_ENABLED } from "./giftMetadata";
 // borders/gaps overflow a phone screen; fall back to one continuous bar.
 const MAX_CHAPTER_SEGMENTS = 32;
 
-/** Height the notice above the cover needs: 44px pill, its gap, and the card's rounded corner. */
+/** Height the notice above the cover needs: 44px pill, its gap, and the card's rounded corner. A
+ * layout can set its own as `--clip-callout-room`. */
 const CLIP_CALLOUT_ROOM = 64;
+/** Cover width the ribbon is drawn for; a smaller landscape cover scales it down. */
+const CLIP_RIBBON_COVER = 180;
+/** The ribbon's width and its gap from the cover when it hangs beside it. */
+const CLIP_RIBBON_ROOM = 56;
 
 export function PlayerPane({
   activeChapter,
@@ -135,6 +140,7 @@ export function PlayerPane({
   previewBookClip,
   clipPreviewPending,
   clipsRefreshKey,
+  clipList,
   userId,
   openNativePlayerSheet,
   openPlaybackView,
@@ -158,6 +164,7 @@ export function PlayerPane({
   restartOrPreviousChapter,
   closeShelfBook,
   returnToLibrary,
+  bookPageFromListening,
   scrollToPlayer,
   scrubbedElapsed,
   seekBookPosition,
@@ -235,6 +242,8 @@ export function PlayerPane({
   previewBookClip: (book: Book, clip: Clip) => void;
   clipPreviewPending: boolean;
   clipsRefreshKey: string | null;
+  /** The player's own clip list, which changes once a save or removal reaches the server. */
+  clipList: readonly Clip[];
   userId: string;
   openNativePlayerSheet: (sheet: Exclude<NativePlayerSheet, null>) => void;
   openPlaybackView: (view: "now" | "details" | "chapters") => void;
@@ -260,6 +269,7 @@ export function PlayerPane({
   /** Set while this page is a popup over the whole-window Shelf. */
   closeShelfBook: (() => void) | null;
   returnToLibrary: () => void;
+  bookPageFromListening: boolean;
   scrollToPlayer: () => void;
   scrubbedElapsed: number;
   seekBookPosition: (value: number, autoPlay?: boolean) => void;
@@ -336,11 +346,16 @@ export function PlayerPane({
   } = uploads;
 
   const nowArtworkRef = useRef<HTMLDivElement>(null);
+  const hasTrack = Boolean(currentTrack);
   useLayoutEffect(() => {
     const artwork = nowArtworkRef.current;
-    const cover = artwork?.querySelector<HTMLElement>(".large-cover");
-    if (!artwork || !cover) return;
+    if (!artwork) return;
     const positionRibbon = () => {
+      // In the apps the cover first renders as a placeholder while its
+      // downloaded copy is looked up, then CoverArt swaps in the image. The
+      // ribbon measures whichever cover is mounted now, never a detached one.
+      const cover = artwork.querySelector<HTMLElement>(".large-cover");
+      if (!cover) return;
       const frame = artwork.getBoundingClientRect();
       const bounds = cover.getBoundingClientRect();
       // The clip notice sits above the cover so it never covers the
@@ -352,21 +367,59 @@ export function PlayerPane({
       const width = bounds.width / applied;
       const height = bounds.height / applied;
       const centre = bounds.left + bounds.width / 2;
-      const shortfall = Math.max(0, Math.ceil(CLIP_CALLOUT_ROOM - (bounds.bottom - height - card.top)));
-      const scale = clips.visible && height > 0 ? Math.max(0.6, (height - shortfall) / height) : 1;
+      // A phone in landscape has room beside the cover but none above it: its
+      // stylesheet allows the notice beside the cover, used while the title
+      // sits beside it; the cover keeps its size and the ribbon shrinks to it
+      // on its corner. The iPad's wide page has room to spare, so there the
+      // ribbon itself hangs beside the cover, while the title sits beside or
+      // below it and the ribbon fits. Upright, the cover fills its column,
+      // so it gives up the ribbon's width rather than have the ribbon hide
+      // its art.
+      const copy = artwork.parentElement?.querySelector(".native-now-copy")?.getBoundingClientRect();
+      const ipad = !!artwork.closest(".device-ipad");
+      const placedBeside = getComputedStyle(artwork).getPropertyValue("--clip-placement").trim() === "beside" && !!copy;
+      const copyBelow = !!copy && copy.top >= bounds.bottom;
+      const ribbonFit = ipad && placedBeside && copyBelow && clips.visible && width > 0
+        ? Math.min(1, (2 * (frame.right - CLIP_RIBBON_ROOM - centre)) / width)
+        : 1;
+      const coverRight = centre + (width * ribbonFit) / 2;
+      const beside = placedBeside
+        && (ipad
+          ? (copy.left >= coverRight || copyBelow) && ribbonFit >= 0.75 && frame.right - coverRight >= CLIP_RIBBON_ROOM - 0.5
+          : copy.left >= coverRight);
+      artwork.toggleAttribute("data-clip-beside", beside);
+      const ribbonScale = beside && !ipad ? Math.min(1, Math.max(0.6, width / CLIP_RIBBON_COVER)) : 1;
+      artwork.style.setProperty("--clip-ribbon-scale", String(ribbonScale));
+      const room = parseFloat(getComputedStyle(artwork).getPropertyValue("--clip-callout-room")) || CLIP_CALLOUT_ROOM;
+      const shortfall = Math.max(0, Math.ceil(room - (bounds.bottom - height - card.top)));
+      const scale = clips.visible && height > 0 && !beside
+        ? Math.max(0.6, (height - shortfall) / height)
+        : beside ? ribbonFit : 1;
       artwork.style.setProperty("--clip-cover-scale", String(scale));
       artwork.style.setProperty("--cover-left", `${centre - (width * scale) / 2 - frame.left}px`);
       artwork.style.setProperty("--cover-top", `${bounds.bottom - height * scale - frame.top}px`);
       artwork.style.setProperty("--cover-width", `${width * scale}px`);
       artwork.style.setProperty("--cover-height", `${height * scale}px`);
+      artwork.style.setProperty("--card-right", `${card.right - frame.left}px`);
     };
-    positionRibbon();
     const observer = new ResizeObserver(positionRibbon);
     observer.observe(artwork);
-    observer.observe(cover);
+    let observedCover: Element | null = null;
+    const followCover = () => {
+      const cover = artwork.querySelector(".large-cover");
+      if (cover !== observedCover) {
+        if (observedCover) observer.unobserve(observedCover);
+        if (cover) observer.observe(cover);
+        observedCover = cover;
+      }
+      positionRibbon();
+    };
+    followCover();
+    const swaps = new MutationObserver(followCover);
+    swaps.observe(artwork, { childList: true, subtree: true });
     window.addEventListener("resize", positionRibbon);
-    return () => { observer.disconnect(); window.removeEventListener("resize", positionRibbon); };
-  }, [playbackBook?.id, nativePlayerView, isViewingPlayingBook, clips.visible]);
+    return () => { observer.disconnect(); swaps.disconnect(); window.removeEventListener("resize", positionRibbon); };
+  }, [playbackBook?.id, nativePlayerView, isViewingPlayingBook, clips.visible, hasTrack]);
   const [contentsTab, setContentsTab] = useState<"chapters" | "clips">("chapters");
   const contentsId = useId();
   /** Chapters and clips share the book's contents area as two tabs. */
@@ -377,7 +430,7 @@ export function PlayerPane({
     if (tab === "chapters") setChaptersOpen(true);
   }
   useEffect(() => setContentsTab("chapters"), [selectedBook?.id]);
-  const bookClips = useBookClips(contentsTabbed ? selectedBook : null, userId, clipsRefreshKey);
+  const bookClips = useBookClips(contentsTabbed ? selectedBook : null, userId, clipsRefreshKey, clipList);
   const phoneWidth = usePhoneWidthWindow();
   // The books most recently in progress, offered when nothing is open.
   const resumeBooks = useMemo(() => books
@@ -410,8 +463,24 @@ export function PlayerPane({
       const menu = bookActionsMenuRef.current;
       const anchor = rail ?? bookActionsRef.current?.querySelector<HTMLElement>(".book-action-more");
       if (!anchor || !menu) return;
-      const { top, bottom, right } = anchor.getBoundingClientRect();
-      const spaceBelow = window.innerHeight - bottom;
+      const { top, bottom, left, right } = anchor.getBoundingClientRect();
+      // In the apps the mini player and the tab bar float over the page, so
+      // the room below ends at whichever of them starts higher. A mini player
+      // docked in a side rail does not share the menu's column.
+      let floor = window.innerHeight;
+      const shell = anchor.closest<HTMLElement>(".native-shell");
+      if (shell) {
+        const probe = document.createElement("div");
+        probe.style.cssText = "position:fixed;visibility:hidden;pointer-events:none;height:var(--tabs-h)";
+        shell.append(probe);
+        floor -= probe.offsetHeight;
+        probe.remove();
+        const miniPlayer = shell.querySelector<HTMLElement>(":scope > .mini-player")?.getBoundingClientRect();
+        if (miniPlayer?.height && miniPlayer.top > top && miniPlayer.left < right && miniPlayer.right > left) {
+          floor = Math.min(floor, miniPlayer.top);
+        }
+      }
+      const spaceBelow = floor - bottom;
       const above = menu.scrollHeight + 8 > spaceBelow && top > spaceBelow;
       setBookActionsAbove(above);
       menu.style.maxHeight = `${Math.max(48, (above ? top : spaceBelow) - 16)}px`;
@@ -655,6 +724,22 @@ export function PlayerPane({
     ) : null;
   }
 
+  const nativeSubjects = native && selectedBook ? (
+    <>
+      {selectedBook.metadata.series ? (
+        <span>{selectedBook.metadata.series}{selectedBook.metadata.seriesPosition ? ` · #${selectedBook.metadata.seriesPosition}` : ""}</span>
+      ) : null}
+      {tagsForBook(selectedBook).map((tag) => (
+        <span className="metadata-custom-tag" key={tag.name}>
+          {tag.name}{tag.position ? ` · #${tag.position}` : ""}
+        </span>
+      ))}
+      {selectedBook.publishedDate ? <span>{displayPublishedDate(selectedBook.publishedDate)}</span> : null}
+      {selectedBook.metadata.publisher ? <span>{selectedBook.metadata.publisher}</span> : null}
+      {selectedBook.genres.slice(0, 2).map((genre) => <span key={genre}>{genre}</span>)}
+    </>
+  ) : null;
+
   const bookPageMasthead = (
     <>
       {/* On the shelf tab the details page is a child page of the library
@@ -674,7 +759,7 @@ export function PlayerPane({
           }}
         >
           {native && nativeTab === "shelf" ? (
-            <><span className="native-player-return-icon"><ChevronLeft size={21} /></span><span>Back to Library</span></>
+            <><span className="native-player-return-icon"><ChevronLeft size={21} /></span><span>{bookPageFromListening ? "Back to Listening" : "Back to Library"}</span></>
           ) : (
             <><span className="native-player-return-icon"><ChevronLeft size={21} /></span><span>Back to Now Playing</span></>
           )}
@@ -708,7 +793,7 @@ export function PlayerPane({
       onTouchCancel={() => { bookDetailsSwipeStartRef.current = null; }}
     >
       {native && nativeTab === "shelf" && nativePlayerView === "details" && selectedBook ? (
-        <CompactNavBar scroller={playerPaneRef} threshold={90} title={selectedBook.title} backLabel="Library" onBack={returnToLibrary} />
+        <CompactNavBar scroller={playerPaneRef} threshold={90} title={selectedBook.title} backLabel={bookPageFromListening ? "Listening" : "Library"} onBack={returnToLibrary} />
       ) : null}
       <button
         type="button"
@@ -750,10 +835,10 @@ export function PlayerPane({
                 </div>
 
                 <div className="native-now-copy">
-                  {/* Many books name chapters only by number; the kicker then
-                      says nothing the title below does not. */}
+                  {/* Many books name chapters by number, alone or ahead of a
+                      name; the kicker then says nothing the title does not. */}
                   <span className="native-now-kicker">
-                    {activeChapter && activeChapter.title.trim().toLowerCase() !== `chapter ${activeChapter.chapterNumber}`
+                    {activeChapter && !new RegExp(`^chapter ${activeChapter.chapterNumber}(?!\\d)`).test(activeChapter.title.trim().toLowerCase())
                       ? `Chapter ${activeChapter.chapterNumber}`
                       : "Now playing"}
                   </span>
@@ -791,8 +876,10 @@ export function PlayerPane({
                       className="book-time-row"
                       aria-label={`${formatTime(displayBookRemainingSeconds)} remaining in the book, ${bookCompletionPercent}% complete`}
                     >
-                      <span>{formatTime(displayBookRemainingSeconds)} left in book</span>
-                      <span>{bookCompletionPercent}% complete</span>
+                      {/* Book time reads in hours and minutes, as on the shelf;
+                          the clock format stays with the chapter above. */}
+                      <span>{formatDurationLabel(displayBookRemainingSeconds)} left in book</span>
+                      <span>{bookCompletionPercent === 0 && position > 0 ? "<1" : bookCompletionPercent}% complete</span>
                     </div>
                   ) : null}
                 </div>
@@ -897,10 +984,12 @@ export function PlayerPane({
                   {readalongEnabled && playbackBook?.readingFile ? (
                     <button
                       type="button"
-                      className="native-now-read"
+                      className={`native-now-read ${readalongOpen ? "active" : ""}`}
+                      aria-pressed={readalongOpen}
                       onClick={() => {
                         haptic("light");
-                        openReadalong(playbackBook);
+                        if (readalongOpen) closeReadalong();
+                        else openReadalong(playbackBook);
                       }}
                     >
                       <BookOpen size={16} /> Read along
@@ -1012,6 +1101,9 @@ export function PlayerPane({
                   onStart={() => openBookPreview(selectedBook)} onStop={stopBookPreview}
                   onContinue={position => continueBookPreview(selectedBook, position)} />
               ) : null}
+              {/* The iPad shows the subjects here, where the cover column
+                  ended well above the title column (stylesheet). */}
+              {native ? <div className="metadata-strip book-cover-subjects">{nativeSubjects}</div> : null}
             </div>
             <div className="meta">
               <div className="heading-top">
@@ -1162,6 +1254,10 @@ export function PlayerPane({
                   </span>
                 </div>
               ) : null}
+              {/* The foldable shows these with the book's other facts, where the
+                  strip below the actions would stand on its own; the stylesheet
+                  shows one copy or the other. */}
+              {native ? <div className="metadata-strip book-heading-subjects">{nativeSubjects}</div> : null}
               {/* On the web every book gets the same four facts in the same
                   places, blank or not, and the subjects keep to a single
                   scrolling line, so the page holds its shape from one book to
@@ -1226,21 +1322,7 @@ export function PlayerPane({
             <span className="download-status book-download-status" role="status">{downloadStatus.message}</span>
           ) : null}
 
-          {native ? (
-            <div className="metadata-strip">
-              {selectedBook.metadata.series ? (
-                <span>{selectedBook.metadata.series}{selectedBook.metadata.seriesPosition ? ` · #${selectedBook.metadata.seriesPosition}` : ""}</span>
-              ) : null}
-              {tagsForBook(selectedBook).map((tag) => (
-                <span className="metadata-custom-tag" key={tag.name}>
-                  {tag.name}{tag.position ? ` · #${tag.position}` : ""}
-                </span>
-              ))}
-              {selectedBook.publishedDate ? <span>{displayPublishedDate(selectedBook.publishedDate)}</span> : null}
-              {selectedBook.metadata.publisher ? <span>{selectedBook.metadata.publisher}</span> : null}
-              {selectedBook.genres.slice(0, 2).map((genre) => <span key={genre}>{genre}</span>)}
-            </div>
-          ) : null}
+          {native ? <div className="metadata-strip">{nativeSubjects}</div> : null}
 
           {selectedSharedReaders.length > 0 ? (
             <section className="shared-readers" aria-label="Other listeners">

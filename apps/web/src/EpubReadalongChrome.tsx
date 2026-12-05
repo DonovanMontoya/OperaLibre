@@ -121,6 +121,8 @@ export function EpubCatchUpControls({
 }
 
 export function EpubReaderHeader({
+  iosReader,
+  chromeHidden,
   fullscreen,
   roomAside,
   title,
@@ -136,6 +138,8 @@ export function EpubReaderHeader({
   onCloseFullscreen,
   onClose
 }: {
+  iosReader: boolean;
+  chromeHidden: boolean;
   fullscreen: boolean;
   roomAside: boolean;
   title: string;
@@ -153,7 +157,7 @@ export function EpubReaderHeader({
 }) {
   if (fullscreen) {
     return (
-      <header className="epub-topbar">
+      <header className="epub-topbar" inert={iosReader && (chromeHidden || sheet !== null)}>
         <button
           type="button"
           className="epub-icon-button"
@@ -178,10 +182,10 @@ export function EpubReaderHeader({
               <LocateFixed size={19} />
             </button>
           ) : null}
-          <button type="button" className="epub-icon-button" onClick={() => onSetSheet("contents")} aria-label="Contents">
+          <button type="button" className="epub-icon-button" onClick={() => onSetSheet("contents")} aria-label="Contents" aria-expanded={iosReader ? sheet === "contents" : undefined}>
             <List size={20} />
           </button>
-          <button type="button" className="epub-icon-button" onClick={() => onSetSheet("appearance")} aria-label="Appearance and sync">
+          <button type="button" className="epub-icon-button" onClick={() => onSetSheet("appearance")} aria-label="Appearance and sync" aria-expanded={iosReader ? sheet === "appearance" : undefined}>
             <ALargeSmall size={22} />
           </button>
         </div>
@@ -235,6 +239,9 @@ export function EpubReaderHeader({
 }
 
 export function EpubReaderFooter({
+  chromeInert,
+  bookPercentLabel,
+  readerPageLabel,
   fullscreen,
   roomAside,
   percent,
@@ -252,6 +259,9 @@ export function EpubReaderFooter({
   onListen,
   onTurnPage
 }: {
+  chromeInert: boolean;
+  bookPercentLabel: string;
+  readerPageLabel: string;
   fullscreen: boolean;
   roomAside: boolean;
   percent: number | undefined;
@@ -271,7 +281,7 @@ export function EpubReaderFooter({
 }) {
   if (fullscreen) {
     return (
-      <footer className="epub-bottombar">
+      <footer className="epub-bottombar" inert={chromeInert}>
         <div className="epub-pagebar" aria-hidden="true">
           <i style={{ width: `${Math.max(0, Math.min(100, (percent ?? 0) * 100))}%` }} />
         </div>
@@ -283,9 +293,9 @@ export function EpubReaderFooter({
                   ? followLabel
                   : recoveringSync ? "Waiting for a reliable match" : "Waiting for narration"
                 : "Reading freely"
-              : locationLabel}
+              : bookPercentLabel}
           </span>
-          <span>{pageInfo ?? locationLabel}</span>
+          {readerPageLabel ? <span>{readerPageLabel}</span> : null}
         </div>
         {playback ? (
           <div className="epub-audiobar">
@@ -371,6 +381,7 @@ export function EpubReaderFooter({
 }
 
 export function EpubReaderSheet({
+  iosReader,
   sheet,
   sheetRootRef,
   fullscreen,
@@ -396,6 +407,7 @@ export function EpubReaderSheet({
   syncTools,
   onClose
 }: {
+  iosReader: boolean;
   sheet: Exclude<EpubSheetKind, null>;
   sheetRootRef: RefObject<HTMLElement | null>;
   fullscreen: boolean;
@@ -423,7 +435,7 @@ export function EpubReaderSheet({
 }) {
   return (
     <div className="epub-sheet-layer" role="presentation">
-      <button type="button" className="epub-sheet-scrim" aria-label="Close" onClick={onClose} />
+      <button type="button" className="epub-sheet-scrim" aria-label={iosReader ? "Dismiss reader sheet" : "Close"} tabIndex={iosReader ? -1 : undefined} onClick={onClose} />
       <section
         className="epub-sheet"
         ref={sheetRootRef}
@@ -432,9 +444,17 @@ export function EpubReaderSheet({
         aria-label={sheet === "contents" ? "Contents" : !fullscreen && roomAside ? "Appearance" : "Appearance and sync"}
       >
         <div className="epub-sheet-grabber" aria-hidden="true" />
+        {iosReader ? (
+          <header className="epub-sheet-heading">
+            <h2>{sheet === "contents" ? "Contents" : "Appearance"}</h2>
+            <button type="button" className="epub-icon-button" aria-label="Close reader sheet" onClick={onClose}>
+              <X size={18} />
+            </button>
+          </header>
+        ) : null}
         {sheet === "contents" ? (
           <>
-            <h3>Contents</h3>
+            {!iosReader ? <h3>Contents</h3> : null}
             {toc.length === 0 ? (
               <p className="epub-sheet-hint">This book has no table of contents.</p>
             ) : (
@@ -454,7 +474,7 @@ export function EpubReaderSheet({
           </>
         ) : (
           <>
-            <h3>Appearance</h3>
+            {!iosReader ? <h3>Appearance</h3> : null}
             <div className="epub-sheet-row">
               <div className="epub-theme-options" aria-label="Reading theme">
                 {READER_THEME_CHOICES.map((choice) => (
@@ -511,18 +531,22 @@ export function EpubReaderSheet({
             ) : null}
             {fullscreen || !roomAside ? (
               <>
-                <h3>Reading place</h3>
+                {!iosReader ? <h3>Reading place</h3> : null}
                 {catchUpControls}
               </>
             ) : null}
-            <h3>When opening</h3>
-            <label className="epub-sheet-row">Starting place
+            {!iosReader ? <h3>When opening</h3> : null}
+            <label className="epub-sheet-row epub-starting-place"><span>Starting place</span>
               <select value={openAtListening ? "listening" : "reading"} onChange={(event) => onChangeOpeningPreference(event.target.value === "listening")}>
                 <option value="reading">Resume reading</option>
                 <option value="listening">Open at listening chapter</option>
               </select>
             </label>
-            <p className="epub-sheet-hint">Opens at the beginning of your listening chapter when it is ahead. Your previous page stays available. Follow is controlled separately. Saved for this account on this device.</p>
+            <p className="epub-sheet-hint">
+              {iosReader && !openAtListening
+                ? "Opens where you last stopped reading. This setting is saved for your account on this device."
+                : "Opens at the beginning of your listening chapter when it is ahead. Your previous page stays available. Follow is controlled separately. Saved for this account on this device."}
+            </p>
             {(fullscreen || !roomAside) && (hasSync || syncTools) ? (
               <>
                 <h3>Narration</h3>

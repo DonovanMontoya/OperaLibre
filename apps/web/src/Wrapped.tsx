@@ -69,8 +69,8 @@ async function coverDataUrl(books: Book[], bookId: string, title: string, coverA
   const known = books.find((book) => book.id === bookId);
   if (!known && !coverArtUrl) return null;
   const book = known ?? ({ id: bookId, title, coverArtUrl } as Book);
-  const picture = await makeCoverPicture(book, signal).catch(() => null);
-  return picture?.image ?? null;
+  const cover = await makeCoverPicture(book, signal).catch(() => null);
+  return cover?.picture.image ?? null;
 }
 
 function CountUp({ value, format = wholeNumber, durationMs = 1600 }: { value: number; format?: (value: number) => string; durationMs?: number }) {

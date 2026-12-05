@@ -10,6 +10,16 @@ export type NativeTabsState = {
   selected: NativeTab;
   visible: boolean;
   blocked?: boolean;
+  /** A menu card that leaves the bar uncovered: the bar stays and dims with
+   *  the menu's scrim (`strength`, its alpha) instead of leaving. `at` is when
+   *  the scrim started (or, `closing`, began to clear), in epoch ms, so
+   *  UIKit can join its fade mid-way. */
+  dim?: {
+    card: { x: number; y: number; width: number; height: number };
+    strength: number;
+    at: number;
+    closing?: boolean;
+  };
   appearance: AppearanceMode;
   /** `#rrggbb` the selected screen shows where the page cannot reach, and
    *  which sets the status bar's polarity. */
@@ -39,6 +49,22 @@ export function longHexColor(value: string): string | undefined {
   if (/^#[0-9a-f]{6}$/i.test(text)) return text;
   const short = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(text);
   return short ? `#${short[1]}${short[1]}${short[2]}${short[2]}${short[3]}${short[3]}` : undefined;
+}
+
+/** A computed `rgb()` or `rgba()` color as `#rrggbb`, with `#rrggbbaa` when
+ *  it is translucent. */
+export function computedHexColor(value: string): string | undefined {
+  const match = /^rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)\s*(?:[,/]\s*([\d.]+)(%?)\s*)?\)$/i.exec(value.trim());
+  if (!match) return undefined;
+  const hex = (part: number) => Math.round(Math.min(255, Math.max(0, part))).toString(16).padStart(2, "0");
+  const alpha = match[4] === undefined ? 1 : Number(match[4]) / (match[5] ? 100 : 1);
+  return `#${match.slice(1, 4).map((part) => hex(Number(part))).join("")}${alpha < 1 ? hex(alpha * 255) : ""}`;
+}
+
+/** A computed color as `#rrggbb`, or undefined when it is not opaque. */
+export function opaqueRgbHex(value: string): string | undefined {
+  const color = computedHexColor(value);
+  return color?.length === 7 ? color : undefined;
 }
 
 // Administration is a destination within Settings, keeping UIKit at five tabs.

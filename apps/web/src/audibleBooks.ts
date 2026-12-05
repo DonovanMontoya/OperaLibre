@@ -21,3 +21,12 @@ export function groupAudibleBooks(books: LibationBook[]): AudibleBook[] {
   }
   return [...grouped.values()];
 }
+
+export function audiblePurchaseStatus(book: Pick<LibationBook, "localBookId" | "bookStatus">): string | null {
+  if (book.localBookId) return "In library";
+  switch (book.bookStatus?.toLowerCase()) {
+    case "notliberated": return "Not downloaded";
+    case "liberated": return "Downloaded";
+    default: return null;
+  }
+}

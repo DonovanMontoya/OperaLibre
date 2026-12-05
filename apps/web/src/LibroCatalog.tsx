@@ -59,7 +59,14 @@ export function StoreHeading({ store, connected, onOpenSettings }: { store: stri
   </>;
 }
 
-export function LibroCatalog({ filterEmail, hidden = false, mode = "full", polling = true, onAccountsChanged, onBooksChanged, onOpenBook, onOpenSettings, searchQuery, sortMode = "title", reversed = false, refreshKey = 0, device = false, viewMode }: {
+export type LibroPurchaseCounts = {
+  shown: number;
+  total: number;
+  filterEmail: string | null;
+  search: string;
+};
+
+export function LibroCatalog({ filterEmail, hidden = false, mode = "full", polling = true, onAccountsChanged, onBooksChanged, onOpenBook, onOpenSettings, searchQuery, sortMode = "title", reversed = false, refreshKey = 0, device = false, viewMode, iosShelf = false, onPurchaseCountsChanged }: {
   filterEmail?: string | null;
   hidden?: boolean;
   mode?: "full" | "catalog" | "management";
@@ -74,6 +81,8 @@ export function LibroCatalog({ filterEmail, hidden = false, mode = "full", polli
   sortMode?: string;
   reversed?: boolean;
   viewMode?: "grid" | "list" | "compact";
+  iosShelf?: boolean;
+  onPurchaseCountsChanged?: (counts: LibroPurchaseCounts) => void;
 }) {
   const backend = device ? libroDeviceBackend : serverBackend;
   const [account, setAccount] = useState<LibroAccountStatus | null>(null);
@@ -161,6 +170,13 @@ export function LibroCatalog({ filterEmail, hidden = false, mode = "full", polli
       : sortMode === "author" ? a.authors.join(", ").localeCompare(b.authors.join(", ")) : a.title.localeCompare(b.title);
     return reversed ? -comparison : comparison;
   });
+  const shownPurchaseCount = books.length;
+  const totalPurchaseCount = account?.books.length;
+  useEffect(() => {
+    if (totalPurchaseCount === undefined) return;
+    onPurchaseCountsChanged?.({ shown: shownPurchaseCount, total: totalPurchaseCount, filterEmail: selectedEmail, search: needle });
+  }, [onPurchaseCountsChanged, totalPurchaseCount, shownPurchaseCount, selectedEmail, needle]);
+
   const purchaseKey = (book: LibroPurchase) => `${book.accountEmail ?? ""}:${book.isbn}`;
   const accountLabel = (book: LibroPurchase) => { const email = book.accountEmail ?? account?.email ?? null; return accounts.find(item => item.email === email)?.nickname || email; };
   const detailsBook = detailsKey ? account?.books.find(book => purchaseKey(book) === detailsKey) ?? null : null;
@@ -168,9 +184,10 @@ export function LibroCatalog({ filterEmail, hidden = false, mode = "full", polli
   function purchaseState(book: LibroPurchase) {
     const job = account?.jobs.find(job => job.kind === "libro-download" && job.targetId?.endsWith(`:${book.isbn}`));
     const importing = !!job && active(job);
+    const addLabel = device ? "Download" : iosShelf ? "Add to server" : "Import";
     const action = book.localBookId ? <button type="button" aria-label={`Open ${book.title}`} onClick={() => { setDetailsKey(null); onOpenBook?.(book.localBookId!); }} disabled={!onOpenBook}><BookOpen size={15} /> Open</button>
       : device && importing ? <button type="button" aria-label={`Cancel download of ${book.title}`} disabled={!!busy} onClick={() => void act("cancel", () => cancelLibroDevice(book.isbn))}>Cancel</button>
-      : <button type="button" aria-label={`${device ? "Download" : "Import"} ${book.title}`} disabled={!!busy || importing} onClick={() => void act(book.isbn, () => backend.import(book.isbn, book.accountEmail))}>{importing || busy === book.isbn ? <LoaderCircle size={15} className="spin-icon" /> : <CloudDownload size={15} />} {importing ? "Adding…" : device ? "Download" : "Import"}</button>;
+      : <button type="button" aria-label={`${addLabel} ${book.title}`} disabled={!!busy || importing} onClick={() => void act(book.isbn, () => backend.import(book.isbn, book.accountEmail))}>{importing || busy === book.isbn ? <LoaderCircle size={15} className="spin-icon" /> : <CloudDownload size={15} />} {importing ? "Adding…" : addLabel}</button>;
     return { job, importing, action };
   }
   const refreshJob = account?.jobs.find(job => job.kind === "libro-refresh");
@@ -194,7 +211,7 @@ export function LibroCatalog({ filterEmail, hidden = false, mode = "full", polli
         {editing === item.email ? <LibroNickname account={item} busy={!!busy} onSave={nickname => void act("rename", () => backend.rename(item.email, nickname))} onCancel={() => setEditing(null)} /> : <div className="libro-catalog-actions">
           <button type="button" disabled={!!busy} onClick={() => { setEmail(item.email); setPassword(""); setReconnect(true); }}>Reconnect</button>
           <button type="button" aria-label={`Rename ${item.email}`} disabled={!!busy} onClick={() => setEditing(item.email)}>Rename</button>
-          <button type="button" aria-label={`Disconnect ${item.email}`} disabled={!!busy || account.jobs.some(active)} onClick={() => void act("disconnect", () => backend.disconnect(item.email))}>Disconnect</button>
+          <button type="button" className="danger" aria-label={`Disconnect ${item.email}`} disabled={!!busy || account.jobs.some(active)} onClick={() => void act("disconnect", () => backend.disconnect(item.email))}>Disconnect</button>
         </div>}
       </article>)}</div>
       <div className="libro-catalog-actions libro-management-actions">
@@ -226,7 +243,7 @@ export function LibroCatalog({ filterEmail, hidden = false, mode = "full", polli
     {!managing ? feedback : null}
     {managing ? <LibroManagementDialog onClose={() => { setManaging(false); setReconnect(false); setEditing(null); setPassword(""); }}>{managementContent}</LibroManagementDialog> : null}
     {account?.connected ? <>
-      {filterEmail === undefined && accounts.length > 1 ? <label className="libro-account-filter">Account<select aria-label="Libro.fm account" value={accountFilter} onChange={event => setAccountFilter(event.target.value)}><option value="all">All Libro.fm accounts</option>{accounts.map(item => <option key={item.email} value={item.email}>{item.nickname || item.email}</option>)}</select></label> : null}
+      {filterEmail === undefined && accounts.length > 1 ? <label className={mode === "catalog" ? "purchase-account-filter libro-account-filter" : "libro-account-filter"}><span className="purchase-control-label">Account</span><select aria-label="Libro.fm account" value={accountFilter} onChange={event => setAccountFilter(event.target.value)}><option value="all">All Libro.fm accounts</option>{accounts.map(item => <option key={item.email} value={item.email}>{item.nickname || item.email}</option>)}</select></label> : null}
       {searchQuery === undefined ? <label className="libro-catalog-search"><Search size={15} /><input type="search" aria-label="Search Libro.fm purchases" placeholder="Search your purchases…" value={query} onChange={event => setQuery(event.target.value)} /></label> : null}
       {mode !== "catalog" || loadingLibrary ? <div className="libro-view-toolbar">
         <p className="libro-catalog-summary" role="status">{loadingLibrary ? "Loading your Libro.fm library…" : `${books.length} of ${account.books.length} purchases`}</p>
@@ -238,9 +255,14 @@ export function LibroCatalog({ filterEmail, hidden = false, mode = "full", polli
       {!books.length && !loadingLibrary ? <p className="libro-catalog-empty">{needle ? "No purchases match your search." : account.syncedAt ? "No audiobooks found in this account." : "Refresh your library to load your purchases."}</p> : null}
       <ul className={`libro-purchases purchase-book-list purchase-book-list--${activeView} libro-purchases--${activeView}`}>{books.map(book => {
         const { job, importing, action } = purchaseState(book);
+        const authors = book.authors.join(", ");
+        const narrators = book.audiobook_info.narrators;
+        const credits = narrators.length ? `Narrated by ${narrators.join(", ")}` : book.isbn;
         return <li className="purchase-book-row" key={purchaseKey(book)}>
           <LibroCover book={book} device={device} />
-          <div className="libro-purchase-copy"><h3><button type="button" className="purchase-book-open" aria-haspopup="dialog" onClick={() => setDetailsKey(purchaseKey(book))}>{book.title}</button></h3><small className="libro-purchase-account"><span className="purchase-provider-tag">Libro.fm</span> {accountLabel(book)}</small><p>{book.authors.join(", ")}</p><small>{book.audiobook_info.narrators.length ? `Narrated by ${book.audiobook_info.narrators.join(", ")}` : book.isbn}</small>
+          <div className="libro-purchase-copy"><h3><button type="button" className="purchase-book-open" aria-haspopup="dialog" onClick={() => setDetailsKey(purchaseKey(book))}>{book.title}</button></h3>
+            <small className="libro-purchase-account"><span className="purchase-provider-tag">Libro.fm</span> <span className="libro-purchase-account-name">{accountLabel(book)}</span></small>
+            {iosShelf ? <p>{[authors, credits].filter(Boolean).join("\u00a0· ")}</p> : <><p>{authors}</p><small>{credits}</small></>}
             {book.localBookId ? <span className="libro-owned-status">In library</span> : null}
             {job && importing ? <p role="status">{job.progress?.step ?? "Queued for import…"}</p> : job?.status === "failed" ? <p className="libro-catalog-error">{job.error ?? "Import failed. Try again."}</p> : null}
           </div>

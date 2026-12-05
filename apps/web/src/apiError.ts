@@ -18,3 +18,12 @@ export class ApiError extends Error {
     this.retryAfterSeconds = retryAfterSeconds;
   }
 }
+
+/**
+ * Whether a 404 means the server lacks the route, as an older server does.
+ * The server answers "Book not found" for a book it has not listed yet, such
+ * as during a startup scan; that says nothing about which features it has.
+ */
+export function isMissingRoute(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404 && error.message !== "Book not found";
+}
