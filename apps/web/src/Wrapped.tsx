@@ -2,6 +2,7 @@ import { Pause, Play, RotateCcw, Share2, Volume2, VolumeX, X } from "lucide-reac
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -10,6 +11,7 @@ import {
   type ReactNode
 } from "react";
 import { getWrapped, mediaUrl } from "./api";
+import { containModalFocus } from "./modalFocus";
 import { pauseBookForOverlay, useImmersiveOverlay } from "./immersiveOverlay";
 import { ApiError } from "./apiError";
 import { makeCoverPicture } from "./coverPicture";
@@ -502,7 +504,13 @@ export default function Wrapped({ user, books, onClose, initialYear, initialSumm
   };
 
   useEffect(() => {
-    if (initialSummary && year === initialSummary.year) return;
+    if (initialSummary && year === initialSummary.year) {
+      // Coming back to the year the invitation already loaded.
+      setSummary(initialSummary);
+      setIndex(0);
+      setError(null);
+      return;
+    }
     let cancelled = false;
     setError(null);
     const load = demo
@@ -575,8 +583,18 @@ export default function Wrapped({ user, books, onClose, initialYear, initialSumm
     if (slide) musicRef.current?.setMood(moodForSlide(slide));
   }, [slide]);
 
-  useEffect(() => {
-    rootRef.current?.focus();
+  const closeRef = useRef(onClose);
+  useLayoutEffect(() => {
+    closeRef.current = onClose;
+  });
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    // Keeps Tab inside the story, closes on Escape, and returns focus to the opener.
+    const release = containModalFocus(root, () => closeRef.current());
+    // Arrow keys and Space drive the story, so the story itself takes focus.
+    root.focus();
+    return release;
   }, []);
 
   const advance = useCallback((step: number) => {
@@ -591,8 +609,7 @@ export default function Wrapped({ user, books, onClose, initialYear, initialSumm
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (shareOpen.current) return;
-      if (event.key === "Escape") onClose();
-      else if (event.key === "ArrowRight") advance(1);
+      if (event.key === "ArrowRight") advance(1);
       else if (event.key === "ArrowLeft") advance(-1);
       else if (event.key === " ") {
         event.preventDefault();
@@ -601,7 +618,7 @@ export default function Wrapped({ user, books, onClose, initialYear, initialSumm
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [advance, onClose]);
+  }, [advance]);
 
   const onPointerDown = () => {
     // A browser that held the soundtrack back lets it start on this tap.
@@ -642,7 +659,6 @@ export default function Wrapped({ user, books, onClose, initialYear, initialSumm
     rendererRef.current?.setPaused(false);
     // The sheet plays each card's own music; the story takes its slide's back.
     if (slide) musicRef.current?.setMood(moodForSlide(slide));
-    rootRef.current?.focus();
   };
 
   const palette = slide ? PALETTES[slide.palette] : PALETTES.ember;

@@ -6,6 +6,7 @@ import { errorMessage } from "./formatting";
 import { createWrappedRenderer, type WrappedRenderer } from "./wrappedGl";
 import { cssColour, PALETTES, prefersReducedMotion, type WrappedSummary } from "./wrappedModel";
 import type { WrappedMusic } from "./wrappedMusic";
+import { useModalFocus } from "./useModalFocus";
 import {
   CARD_HEIGHT,
   CARD_WIDTH,
@@ -193,6 +194,15 @@ export default function WrappedShareSheet({ summary, username, covers, initialCa
       recorder.onstop = () => resolve();
       recorder.onerror = () => reject(new Error("The recording stopped early."));
     });
+    // A hidden page stops the music and may stop drawing, so the clip would come out
+    // silent or frozen. Stop and ask for another try instead.
+    let interrupted = false;
+    const onVisibility = () => {
+      if (!document.hidden || recorder.state !== "recording") return;
+      interrupted = true;
+      recorder.stop();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     recordingRef.current = true;
     startRef.current = performance.now();
     recorder.start(250);
@@ -206,10 +216,12 @@ export default function WrappedShareSheet({ summary, username, covers, initialCa
       await finished;
     } finally {
       window.clearInterval(ticker);
+      document.removeEventListener("visibilitychange", onVisibility);
       recordingRef.current = false;
       for (const track of stream.getVideoTracks()) track.stop();
       if (audio && music && wasMuted) music.setMuted(true);
     }
+    if (interrupted) throw new Error("Recording stopped when the app went to the background. Try again.");
     const blob = new Blob(chunks, { type: type.split(";")[0] });
     if (blob.size === 0) throw new Error("The recording came out empty.");
     await shareFile(blob, `${fileBase}.${type.startsWith("video/mp4") ? "mp4" : "webm"}`, title, blob.type);
@@ -229,20 +241,15 @@ export default function WrappedShareSheet({ summary, username, covers, initialCa
     }
   };
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !recordingRef.current) {
-        event.stopImmediatePropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose]);
+  // Escape waits until a recording finishes.
+  const sheetRef = useModalFocus<HTMLDivElement>(() => {
+    if (!recordingRef.current) onClose();
+  });
 
   const recording = busy?.kind === "video";
   return (
     <div
+      ref={sheetRef}
       className="wrapped-share"
       role="dialog"
       aria-modal="true"

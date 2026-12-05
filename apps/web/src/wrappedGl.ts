@@ -555,6 +555,7 @@ type Programs = {
   particles: WebGLProgram;
   vao: WebGLVertexArrayObject;
   emptyVao: WebGLVertexArrayObject;
+  buffer: WebGLBuffer | null;
   blank: WebGLTexture;
   uniforms: Record<string, WebGLUniformLocation | null>;
   particleUniforms: Record<string, WebGLUniformLocation | null>;
@@ -572,10 +573,12 @@ function compile(gl: WebGL2RenderingContext, type: number, source: string) {
 
 function link(gl: WebGL2RenderingContext, vertex: string, fragment: string) {
   const program = gl.createProgram()!;
-  gl.attachShader(program, compile(gl, gl.VERTEX_SHADER, vertex));
-  gl.attachShader(program, compile(gl, gl.FRAGMENT_SHADER, fragment));
+  const shaders = [compile(gl, gl.VERTEX_SHADER, vertex), compile(gl, gl.FRAGMENT_SHADER, fragment)];
+  for (const shader of shaders) gl.attachShader(program, shader);
   gl.bindAttribLocation(program, 0, "aPos");
   gl.linkProgram(program);
+  // A linked program keeps what it needs; the shaders go when the program does.
+  for (const shader of shaders) gl.deleteShader(shader);
   if (!gl.getProgramParameter(program, gl.LINK_STATUS) && !gl.isContextLost()) {
     throw new Error(gl.getProgramInfoLog(program) ?? "program failed to link");
   }
@@ -584,6 +587,15 @@ function link(gl: WebGL2RenderingContext, vertex: string, fragment: string) {
 
 function locations(gl: WebGL2RenderingContext, program: WebGLProgram, names: string[]) {
   return Object.fromEntries(names.map((name) => [name, gl.getUniformLocation(program, name)]));
+}
+
+function release(gl: WebGL2RenderingContext, programs: Programs) {
+  gl.deleteProgram(programs.backdrop);
+  gl.deleteProgram(programs.particles);
+  gl.deleteVertexArray(programs.vao);
+  gl.deleteVertexArray(programs.emptyVao);
+  gl.deleteBuffer(programs.buffer);
+  gl.deleteTexture(programs.blank);
 }
 
 function build(gl: WebGL2RenderingContext): Programs {
@@ -606,6 +618,7 @@ function build(gl: WebGL2RenderingContext): Programs {
     particles,
     vao,
     emptyVao,
+    buffer,
     blank,
     uniforms: locations(gl, backdrop, [
       "uRes", "uTime", "uMix", "uPulse", "uBeat", "uPointer", "uSceneA", "uSceneB", "uPalA", "uPalB",
@@ -862,6 +875,11 @@ export function createWrappedRenderer(
       for (const texture of textures.values()) gl.deleteTexture(texture);
       textures.clear();
       images.clear();
+      if (programs) release(gl, programs);
+      programs = null;
+      // A canvas that left the page will not draw again, so hand its context back now.
+      // One still on the page (a remount in development) gets the same context next time.
+      if (!canvas.isConnected) gl.getExtension("WEBGL_lose_context")?.loseContext();
     }
   };
 }

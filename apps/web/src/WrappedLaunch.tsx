@@ -1,5 +1,6 @@
 import { Play } from "lucide-react";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { containModalFocus } from "./modalFocus";
 import { useImmersiveOverlay } from "./immersiveOverlay";
 import { unlockWrappedAudio } from "./wrappedAudioUnlock";
 import type { AuthUser, Book } from "./types";
@@ -28,7 +29,8 @@ export default function WrappedLaunch({
 }) {
   const [playing, setPlaying] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const playRef = useRef<HTMLButtonElement>(null);
+  const inviteRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
   useImmersiveOverlay(true);
 
   useEffect(() => {
@@ -37,24 +39,23 @@ export default function WrappedLaunch({
     if (!canvas) return;
     const renderer = createWrappedRenderer(canvas, { reducedMotion: prefersReducedMotion() });
     renderer?.show("nebula", "ember");
-    playRef.current?.focus();
     return () => renderer?.dispose();
   }, [playing]);
 
-  useEffect(() => {
-    if (playing) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, playing]);
+  useLayoutEffect(() => {
+    closeRef.current = onClose;
+  });
+  useLayoutEffect(() => {
+    const invite = inviteRef.current;
+    if (playing || !invite) return;
+    return containModalFocus(invite, () => closeRef.current());
+  }, [playing]);
 
   if (playing) {
     return <Wrapped user={user} books={books} initialSummary={summary} onClose={onClose} />;
   }
   return (
-    <div className="wrapped wrapped-invite" role="dialog" aria-modal="true" aria-labelledby="wrapped-invite-title">
+    <div ref={inviteRef} className="wrapped wrapped-invite" role="dialog" aria-modal="true" aria-labelledby="wrapped-invite-title">
       <canvas ref={canvasRef} className="wrapped-canvas" aria-hidden="true" />
       <div className="wrapped-invite-card">
         <p className="wrapped-kicker wrapped-line">OperaLibre Wrapped</p>
@@ -66,7 +67,7 @@ export default function WrappedLaunch({
         </p>
         <div className="wrapped-invite-actions wrapped-line" style={{ "--delay": "550ms" } as CSSProperties}>
           <button
-            ref={playRef}
+            data-modal-initial-focus
             type="button"
             className="wrapped-invite-play"
             onClick={() => {
