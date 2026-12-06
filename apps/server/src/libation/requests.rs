@@ -77,7 +77,7 @@ pub(crate) async fn create_libation_download_request(
 
     let user_id = auth.id.clone();
     let username = auth.username.clone();
-    let request = state
+    let (request, created) = state
         .libation_requests
         .mutate(move |requests| {
             // Deduplication, the quota check, and the insert all happen inside
@@ -93,7 +93,7 @@ pub(crate) async fn create_libation_download_request(
                     existing.status = "approved".to_string();
                     existing.job_id = None;
                 }
-                return Ok(existing.clone());
+                return Ok((existing.clone(), false));
             }
             if requests
                 .requests
@@ -145,10 +145,23 @@ pub(crate) async fn create_libation_download_request(
                 job_id: None,
             };
             requests.requests.push(request.clone());
-            Ok(request)
+            Ok((request, true))
         })
         .await?;
     drop(registration_guard);
+    // Only a new request is a new wish; a repeat returns the existing one.
+    if created {
+        note_listening_event(
+            &state,
+            &auth.id,
+            None,
+            ListeningEventDetail::BookRequested {
+                asin: request.asin.clone(),
+                title: request.title.clone(),
+            },
+        )
+        .await;
+    }
     if request.status == "approved" && request.job_id.is_none() {
         return attach_approved_libation_download(&state, request).await;
     }

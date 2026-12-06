@@ -163,6 +163,7 @@ import { useNowPlaying } from "./useNowPlaying";
 import { useAudioElement } from "./useAudioElement";
 import { usePlaybackRestore } from "./usePlaybackRestore";
 import { useAudioSource } from "./useAudioSource";
+import { listeningEvents, setListeningEventsEnabled } from "./listeningEvents";
 
 // How long a Play still waiting on the stream shows as loading.
 const PLAY_PENDING_LIMIT_MS = 45_000;
@@ -687,6 +688,7 @@ export function MainApp({
     updateBookProgress
   } = useProgressSync({
     playbackBaselineRef,
+    playbackSettingsRef,
     clipPreviewBookIdRef,
     acknowledgedSeekGenerationRef,
     acknowledgedServerPositionRef,
@@ -903,6 +905,19 @@ export function MainApp({
   const boundedBookPosition = bookDuration > 0
     ? Math.min(bookDuration, Math.max(0, bookPosition))
     : 0;
+  // Skips and stops go to the reading log only for books the server has.
+  const reportableBookId = playbackBook && playbackBook.source !== "device" ? playbackBook.id : null;
+  useEffect(() => {
+    setListeningEventsEnabled(capabilities.clips);
+  }, [capabilities.clips]);
+  useEffect(() => {
+    listeningEvents.update({ bookId: reportableBookId, playing: isPlaying, positionSeconds: bookPosition });
+  }, [reportableBookId, isPlaying, bookPosition]);
+  useEffect(() => {
+    const closing = () => listeningEvents.pageClosing();
+    window.addEventListener("pagehide", closing);
+    return () => window.removeEventListener("pagehide", closing);
+  }, []);
   // Keep every visible playback clock on the same whole-second boundary.
   // The media element reports fractional time at browser-dependent rates;
   // formatting each derived time independently made elapsed and remaining
@@ -1071,6 +1086,7 @@ export function MainApp({
     updateSpeed
   } = usePlaybackControls({
     playbackBaselineRef,
+    listeningEvents,
     clipPreviewBookIdRef,
     activeChapter,
     activeTrackIndex,
@@ -2032,7 +2048,11 @@ export function MainApp({
     readerPreferences,
     readerSyncActions,
     readerSyncMessages,
-    seekBookPositionInBook,
+    // A tap on a sentence in the read-along text is its own kind of jump.
+    seekBookPositionInBook: (book: Book, value: number, autoPlay?: boolean) => {
+      listeningEvents.skipTo(book.id, value, "readAlong");
+      seekBookPositionInBook(book, value, autoPlay);
+    },
     seekBy,
     selectedBook,
     selectedChapterSegments,

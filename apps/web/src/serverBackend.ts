@@ -13,6 +13,8 @@ export type ProgressWriteOptions = {
    * the save queued when the page hides or closes asks for it.
    */
   keepalive?: boolean;
+  /** The playback rate when this checkpoint was queued, not when it is sent. */
+  speed?: number;
 };
 
 /** The client contract. Server protocols and credential formats stay in adapters. */

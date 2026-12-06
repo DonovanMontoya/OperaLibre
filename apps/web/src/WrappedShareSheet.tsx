@@ -4,7 +4,7 @@ import { shareFile } from "./clipShare";
 import { loadImage } from "./coverPicture";
 import { errorMessage } from "./formatting";
 import { createWrappedRenderer, type WrappedRenderer } from "./wrappedGl";
-import { cssColour, PALETTES, prefersReducedMotion, type WrappedSummary } from "./wrappedModel";
+import { bookOfTheYear, cssColour, PALETTES, prefersReducedMotion, rankedBooks, type WrappedSummary } from "./wrappedModel";
 import type { WrappedMusic } from "./wrappedMusic";
 import { useModalFocus } from "./useModalFocus";
 import { pauseBookForOverlay } from "./immersiveOverlay";
@@ -70,7 +70,7 @@ export default function WrappedShareSheet({ summary, username, covers, initialCa
 
   const looks = useMemo(() => [storyLook(card, summary), ...SHARE_LOOKS], [card, summary]);
   const look = looks.find((entry) => entry.id === lookId) ?? looks[0];
-  const coverUrl = look.scene === "cover" ? covers[summary.topBooks[0]?.bookId ?? ""] ?? null : null;
+  const coverUrl = look.scene === "cover" ? covers[bookOfTheYear(summary)?.book.bookId ?? ""] ?? null : null;
 
   // The backdrop gets its own renderer at a fixed size, drawn only on demand.
   useEffect(() => {
@@ -89,7 +89,7 @@ export default function WrappedShareSheet({ summary, username, covers, initialCa
 
   useEffect(() => {
     let live = true;
-    for (const book of summary.topBooks.slice(0, 5)) {
+    for (const book of [...summary.topBooks.slice(0, 5), ...rankedBooks(summary).slice(0, 5)]) {
       const url = covers[book.bookId];
       if (!url || imagesRef.current.has(book.bookId)) continue;
       void loadImage(url).then((image) => {
@@ -99,7 +99,7 @@ export default function WrappedShareSheet({ summary, username, covers, initialCa
     return () => {
       live = false;
     };
-  }, [covers, summary.topBooks]);
+  }, [covers, summary]);
 
   // A new card or look starts its entrance again, with its own soundtrack.
   useEffect(() => {

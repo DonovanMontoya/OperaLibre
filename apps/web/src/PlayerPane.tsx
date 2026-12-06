@@ -1,5 +1,6 @@
 import { BookClips, useBookClips } from "./BookClips";
 import type { Clip } from "./clips";
+import type { SkipSource } from "./listeningEventsModel";
 import { createPortal } from "react-dom";
 import type { PopOutControl } from "./usePopOutPlayer";
 import { DemoMediaCredits } from "./DemoMediaCredits";
@@ -78,6 +79,7 @@ import type { ServerCapabilities } from "./serverCapabilities";
 import { usePhoneWidthWindow } from "./useOrientation";
 import { useReadingQueue } from "./useReadingQueue";
 import { GiftShareAction, GiftShareDialog, useBookGiftSending } from "./GiftShareDialog";
+import BookRatingRow from "./BookRatingRow";
 import { GIFT_ALIGNMENT_IMPORT_ENABLED } from "./giftMetadata";
 
 // Beyond this the segments are too thin to read or tap, and their fixed
@@ -273,7 +275,7 @@ export function PlayerPane({
   bookPageFromListening: boolean;
   scrollToPlayer: () => void;
   scrubbedElapsed: number;
-  seekBookPosition: (value: number, autoPlay?: boolean) => void;
+  seekBookPosition: (value: number, autoPlay?: boolean, temporary?: boolean, nativePreview?: boolean, source?: SkipSource) => void;
   seekBy: (delta: number) => void;
   seekTo: (value: number) => void;
   selectedBook: Book;
@@ -1233,6 +1235,9 @@ export function PlayerPane({
                 {queueSaveFailed ? (
                   <span className="download-status" role="alert">Up Next could not be saved. Check available device storage and try again.</span>
                 ) : null}
+                {selectedBook.progress?.status === "finished" && capabilities.clips && selectedBook.source !== "device" ? (
+                  <BookRatingRow bookId={selectedBook.id} title={selectedBook.title} />
+                ) : null}
                 {/* The web mini player already shows what is playing. */}
                 {native && playbackBook && playbackBook.id !== selectedBook.id ? (
                   <button type="button" className="book-quick-return book-quick-now-playing" onClick={scrollToPlayer}>
@@ -1512,7 +1517,7 @@ export function PlayerPane({
                               style={{ flexGrow: chapter.durationSeconds }}
                               title={`${chapter.title} · ${formatTime(chapter.startSeconds)}`}
                               aria-label={`Jump to ${chapter.title}`}
-                              onClick={() => seekBookPosition(chapter.startSeconds)}
+                              onClick={() => seekBookPosition(chapter.startSeconds, false, false, false, "chapter")}
                             >
                               <span style={{ width: `${fill}%` }} />
                             </button>
