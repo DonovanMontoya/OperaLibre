@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolveRelease, releasePlan } from "./resolve_release.mjs";
+import { changesNightly, resolveRelease, releasePlan } from "./resolve_release.mjs";
 
 test("nightlies preview the next stable patch with distinct build identities", () => {
   const options = { channel: "nightly", stableTag: "v0.4.9", date: "20260927", run: 12 };
@@ -38,6 +38,24 @@ test("scheduled builds skip unchanged source while manual nightlies can rebuild"
   }
   assert.throws(() => releasePlan({ ...scheduled, branch: "refs/heads/test" }, api, releases));
   assert.throws(() => releasePlan(scheduled, () => { throw new Error("GitHub unavailable"); }, releases));
+});
+
+test("scheduled builds skip changes that only touch native apps, docs or CI", () => {
+  const compare = (...names) => ({ status: "ahead", files: names.map((filename) => ({ filename })) });
+  const releases = paginate([publishedNightly, feed]);
+  const plan = (comparison) => releasePlan(scheduled,
+    (route) => route === "releases/latest" ? stable : comparison, releases);
+  assert.equal(plan(compare("apps/web/ios/App/App/AppDelegate.swift", "apps/web/android/app/build.gradle",
+    "apps/macos/Sources/OperaLibre/App.swift", "docs/api.md", ".github/workflows/ci.yml", "CHANGELOG.md")).publish, false);
+  for (const shipped of ["apps/web/src/main.tsx", "apps/server/src/main.rs", "apps/launcher/src/main.rs",
+    "crates/m4b-chapters/src/lib.rs", "release/update-policy.json", "script/package_release.mjs",
+    "addons/readalong-sync/package.json", ".github/workflows/build-release.yml", ".github/workflows/release.yml"]) {
+    assert.equal(plan(compare("apps/web/ios/App/App/AppDelegate.swift", shipped)).publish, true, shipped);
+  }
+  assert.equal(changesNightly({ status: "ahead", files: [{ filename: "docs/api.md", previous_filename: "apps/server/api.md" }] }), true);
+  const truncated = Array.from({ length: 300 }, (_, index) => ({ filename: `docs/page-${index}.md` }));
+  assert.equal(changesNightly({ status: "ahead", files: truncated }), true);
+  assert.equal(changesNightly({ status: "ahead" }), true);
 });
 
 test("schedules repair missing or stale feeds even without new commits", () => {
