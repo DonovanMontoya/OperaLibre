@@ -781,10 +781,13 @@ fn clips_panel(s: &AppState, book: &Book, p: &Palette) -> El {
                     "Save clip",
                     Some(&icons::PLUS),
                     p,
-                    |s: &mut AppState| {
-                        let t = Some(s.clip_title_input.text.clone());
-                        let n = Some(s.clip_note_input.text.clone());
-                        s.quick_save_clip(t, n);
+                    {
+                        let book_id = book.id.clone();
+                        move |s: &mut AppState| {
+                            let t = Some(s.clip_title_input.text.clone());
+                            let n = Some(s.clip_note_input.text.clone());
+                            s.save_clip_for_book(&book_id, t, n);
+                        }
                     },
                 )),
         );

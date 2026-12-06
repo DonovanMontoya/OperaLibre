@@ -550,10 +550,11 @@ impl AppState {
         self.screen = Screen::ListenNow;
         self.popover = OpenPopover::None;
         let _ = rune::task::spawn("operalibre logout", move || {
+            // Clear first: a slow logout request must not delete a newer login's saved session.
+            storage::clear_saved_session();
             if let Some(sess) = prev_session {
                 let _ = api::logout(&sess);
             }
-            storage::clear_saved_session();
         });
     }
 
@@ -573,6 +574,9 @@ impl AppState {
             let books = api::get_books(&sess);
             let feed = api::get_finish_feed(&sess).unwrap_or_default();
             handle.update(move |s, _| {
+                if s.session.as_ref() != Some(&sess) {
+                    return;
+                }
                 s.library_loading = false;
                 match books {
                     Ok(list) => {
@@ -607,6 +611,9 @@ impl AppState {
         let _ = rune::task::spawn("operalibre rescan", move || {
             let res = api::rescan_library(&sess);
             handle.update(move |s, _| {
+                if s.session.as_ref() != Some(&sess) {
+                    return;
+                }
                 s.rescanning = false;
                 match res {
                     Ok(list) => {
@@ -636,6 +643,9 @@ impl AppState {
         let _ = rune::task::spawn("operalibre stats", move || {
             let res = api::get_profile_stats(&sess);
             handle.update(move |s, _| {
+                if s.session.as_ref() != Some(&sess) {
+                    return;
+                }
                 if let Ok(stats) = res {
                     s.stats = Some(stats);
                 }
@@ -691,9 +701,14 @@ impl AppState {
             let handle = handle.clone();
             let _ = rune::task::spawn("operalibre cover", move || {
                 let res = api::fetch_cover_bytes(&sess, &cover_url);
-                handle.update(move |s, _| match res {
-                    Ok(bytes) => s.covers.store_bytes(book_id, bytes),
-                    Err(_) => s.covers.mark_failed(book_id),
+                handle.update(move |s, _| {
+                    if s.session.as_ref() != Some(&sess) {
+                        return;
+                    }
+                    match res {
+                        Ok(bytes) => s.covers.store_bytes(book_id, bytes),
+                        Err(_) => s.covers.mark_failed(book_id),
+                    }
                 });
             });
         }
@@ -777,10 +792,22 @@ impl AppState {
                 book.position_seconds()
             }
         });
+        let previous = book.position_seconds();
+        let restarting_finished = book.is_finished() && pos < RESTART_NEAR_ZERO_SECONDS;
         let sess = self.session.clone();
         self.scrub_preview = None;
         self.audio.load_book(&book, pos, true, sess.as_ref());
-        self.apply_local_book_progress(book_id, pos, false);
+        let finish = if restarting_finished {
+            LocalFinish::Set(None)
+        } else {
+            LocalFinish::Keep
+        };
+        self.apply_local_book_progress(book_id, pos, finish);
+        // An explicit start (replay, chapter, track or clip) is a user choice: save it as an
+        // intentional seek so the server accepts a backward jump and clears a finished override.
+        if start_seconds.is_some() || restarting_finished {
+            self.sync_active_progress(true, self.audio.book_position < previous);
+        }
         self.persist_prefs();
     }
 
@@ -812,7 +839,7 @@ impl AppState {
         self.audio
             .seek_book(&book, target_book_seconds, sess.as_ref());
         let pos = self.audio.book_position;
-        self.apply_local_book_progress(&book.id, pos, false);
+        self.apply_local_book_progress(&book.id, pos, LocalFinish::Keep);
         self.sync_active_progress(true, pos < prev - 5.0);
     }
 
@@ -824,7 +851,7 @@ impl AppState {
         let sess = self.session.clone();
         self.audio.skip_by(&book, delta, sess.as_ref());
         let pos = self.audio.book_position;
-        self.apply_local_book_progress(&book.id, pos, false);
+        self.apply_local_book_progress(&book.id, pos, LocalFinish::Keep);
         self.sync_active_progress(true, pos < prev);
     }
 
@@ -867,8 +894,13 @@ impl AppState {
         self.persist_prefs();
     }
 
-    fn apply_local_book_progress(&mut self, book_id: &str, position: f64, finished: bool) {
+    fn apply_local_book_progress(&mut self, book_id: &str, position: f64, finish: LocalFinish) {
         if let Some(book) = self.book_by_id_mut(book_id) {
+            let finished_override = match finish {
+                LocalFinish::Keep => book.progress.as_ref().and_then(|p| p.finished_override),
+                LocalFinish::Set(value) => value,
+            };
+            let finished = finished_override == Some(true);
             let total = book.total_duration();
             let remaining = (total - position).max(0.0);
             let pct = if finished {
@@ -887,7 +919,7 @@ impl AppState {
             };
             book.progress = Some(BookProgress {
                 status: status.to_owned(),
-                finished_override: if finished { Some(true) } else { None },
+                finished_override,
                 book_position_seconds: position,
                 duration_seconds: Some(total),
                 remaining_seconds: Some(remaining),
@@ -900,7 +932,7 @@ impl AppState {
     pub fn sync_active_progress(&mut self, intentional_seek: bool, intentional_regression: bool) {
         if self.demo_mode {
             if let Some(id) = self.audio.active_book_id.clone() {
-                self.apply_local_book_progress(&id, self.audio.book_position, false);
+                self.apply_local_book_progress(&id, self.audio.book_position, LocalFinish::Keep);
             }
             return;
         }
@@ -914,13 +946,14 @@ impl AppState {
             return;
         };
         let pos = self.audio.book_position;
-        self.apply_local_book_progress(&book_id, pos, false);
+        self.apply_local_book_progress(&book_id, pos, LocalFinish::Keep);
 
         let payload = ProgressWritePayload {
             track_id,
             position_seconds: self.audio.track_position,
             book_position_seconds: pos,
-            duration_seconds: (self.audio.book_duration > 0.0).then_some(self.audio.book_duration),
+            duration_seconds: (self.audio.track_duration > 0.0)
+                .then_some(self.audio.track_duration),
             sent_at_ms: api::now_unix_ms(),
             intentional_seek,
             intentional_regression,
@@ -934,6 +967,37 @@ impl AppState {
     }
 
     pub fn toggle_book_finished(&mut self, book_id: String, finished: bool) {
+        self.write_completion(book_id, finished, None);
+    }
+
+    /// Records the active book as finished at its final playback position, so the server
+    /// stores that position and logs a completion in reading history.
+    fn complete_active_book(&mut self, book_id: String) {
+        let final_position = self.audio.track_id.clone().map(|track_id| {
+            let track_position = if self.audio.track_duration > 0.0 {
+                self.audio.track_duration
+            } else {
+                self.audio.track_position
+            };
+            CompletionWritePayload {
+                finished: true,
+                track_id: Some(track_id),
+                position_seconds: Some(track_position),
+                book_position_seconds: Some(self.audio.book_position),
+                duration_seconds: (self.audio.track_duration > 0.0)
+                    .then_some(self.audio.track_duration),
+                tz_offset_minutes: Some(api::local_tz_offset_minutes()),
+            }
+        });
+        self.write_completion(book_id, true, final_position);
+    }
+
+    fn write_completion(
+        &mut self,
+        book_id: String,
+        finished: bool,
+        final_position: Option<CompletionWritePayload>,
+    ) {
         let total = self.book_by_id(&book_id).map_or(0.0, Book::total_duration);
         let pos = if finished {
             total
@@ -941,7 +1005,7 @@ impl AppState {
             self.book_by_id(&book_id)
                 .map_or(0.0, Book::position_seconds)
         };
-        self.apply_local_book_progress(&book_id, pos, finished);
+        self.apply_local_book_progress(&book_id, pos, LocalFinish::Set(Some(finished)));
         if self.demo_mode {
             self.show_toast(
                 if finished {
@@ -959,17 +1023,18 @@ impl AppState {
         let Some(handle) = self.handle.clone() else {
             return;
         };
-        let payload = CompletionWritePayload {
+        let payload = final_position.unwrap_or(CompletionWritePayload {
             finished,
             track_id: None,
             position_seconds: None,
             book_position_seconds: None,
             duration_seconds: None,
             tz_offset_minutes: None,
-        };
+        });
         let _ = rune::task::spawn("operalibre completion", move || {
             let res = api::set_completion(&sess, &book_id, &payload);
             handle.update(move |s, _| match res {
+                _ if s.session.as_ref() != Some(&sess) => {}
                 Ok(prog) => {
                     if let Some(book) = s.book_by_id_mut(&book_id) {
                         book.progress = Some(prog);
@@ -1039,6 +1104,9 @@ impl AppState {
         let _ = rune::task::spawn("operalibre auto volume", move || {
             let res = api::set_book_auto_volume(&sess, &book_id, next);
             handle.update(move |s, _| {
+                if s.session.as_ref() != Some(&sess) {
+                    return;
+                }
                 if let Ok(updated) = res
                     && let Some(slot) = s.book_by_id_mut(&book_id)
                 {
@@ -1046,6 +1114,20 @@ impl AppState {
                 }
             });
         });
+    }
+
+    /// Saves a clip from a book's detail page, only when that book is the one playing.
+    pub fn save_clip_for_book(
+        &mut self,
+        book_id: &str,
+        custom_title: Option<String>,
+        custom_note: Option<String>,
+    ) {
+        if self.audio.active_book_id.as_deref() != Some(book_id) {
+            self.show_toast("Play this book to save a clip", true);
+            return;
+        }
+        self.quick_save_clip(custom_title, custom_note);
     }
 
     pub fn quick_save_clip(&mut self, custom_title: Option<String>, custom_note: Option<String>) {
@@ -1101,6 +1183,7 @@ impl AppState {
         let _ = rune::task::spawn("operalibre create clip", move || {
             let res = api::create_clip(&sess, &book_id, start, end, title, note);
             handle.update(move |s, _| match res {
+                _ if s.session.as_ref() != Some(&sess) => {}
                 Ok(clip) => {
                     s.clips_by_book
                         .entry(book_id)
@@ -1149,7 +1232,7 @@ impl AppState {
         if audio_changed {
             changed = true;
             if let Some(b) = &active {
-                self.apply_local_book_progress(&b.id, self.audio.book_position, false);
+                self.apply_local_book_progress(&b.id, self.audio.book_position, LocalFinish::Keep);
             }
         }
 
@@ -1173,7 +1256,7 @@ impl AppState {
                         self.sync_active_progress(false, false);
                     } else {
                         // Finished final track of the book — advance to Up Next queue if populated.
-                        self.toggle_book_finished(book.id.clone(), true);
+                        self.complete_active_book(book.id.clone());
                         if !self.prefs.queue_book_ids.is_empty() {
                             let next_id = self.prefs.queue_book_ids.remove(0);
                             self.persist_prefs();
@@ -1198,5 +1281,59 @@ impl AppState {
         }
 
         self.update_reader_position(tx) || changed
+    }
+}
+
+/// Mirrors the server's restart rule: an intentional seek near zero clears a finished override.
+const RESTART_NEAR_ZERO_SECONDS: f64 = 60.0;
+
+/// How a local progress update treats the book's finished override.
+#[derive(Clone, Copy)]
+enum LocalFinish {
+    /// Keep whatever override the book already has.
+    Keep,
+    /// Replace the override (`Some(true)` finished, `Some(false)` unfinished, `None` cleared).
+    Set(Option<bool>),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn demo_state() -> (AppState, String) {
+        let mut state = AppState {
+            demo_mode: true,
+            books: demo::demo_books(),
+            ..AppState::default()
+        };
+        let id = state.books[0].id.clone();
+        state.book_by_id_mut(&id).unwrap().progress = None;
+        (state, id)
+    }
+
+    #[test]
+    fn position_updates_keep_a_finished_choice() {
+        let (mut state, id) = demo_state();
+        state.toggle_book_finished(id.clone(), true);
+        state.apply_local_book_progress(&id, 12.0, LocalFinish::Keep);
+        let progress = state.book_by_id(&id).unwrap().progress.clone().unwrap();
+        assert_eq!(progress.finished_override, Some(true));
+        assert_eq!(progress.status, "finished");
+    }
+
+    #[test]
+    fn marking_unfinished_and_restarting_replace_the_override() {
+        let (mut state, id) = demo_state();
+        state.toggle_book_finished(id.clone(), false);
+        state.apply_local_book_progress(&id, 120.0, LocalFinish::Keep);
+        let progress = state.book_by_id(&id).unwrap().progress.clone().unwrap();
+        assert_eq!(progress.finished_override, Some(false));
+        assert_eq!(progress.status, "inProgress");
+
+        state.toggle_book_finished(id.clone(), true);
+        state.apply_local_book_progress(&id, 0.0, LocalFinish::Set(None));
+        let progress = state.book_by_id(&id).unwrap().progress.clone().unwrap();
+        assert_eq!(progress.finished_override, None);
+        assert_eq!(progress.status, "notStarted");
     }
 }
