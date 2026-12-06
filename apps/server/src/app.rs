@@ -400,6 +400,11 @@ pub(crate) fn build_router(
         )
         .route("/api/books/{book_id}/volume", put(update_book_volume))
         .route(
+            "/api/books/{book_id}/rating",
+            get(get_book_rating).put(put_book_rating),
+        )
+        .route("/api/me/listening-events", post(post_listening_event))
+        .route(
             "/api/books/{book_id}/clips",
             get(list_clips).post(create_clip),
         )

@@ -9,7 +9,11 @@
 
 import type { MoodName } from "./wrappedMusic.ts";
 import {
+  bookOfTheYear,
+  bookOfTheYearKicker,
+  bookOfTheYearStats,
   durationLabel,
+  rankedBooks,
   GENRE_THEMES,
   hourLabel,
   listeningPersona,
@@ -32,7 +36,7 @@ export type ShareCardKind = "year" | "minutes" | "book" | "topBooks" | "genre" |
 export const SHARE_CARD_LABELS: Record<ShareCardKind, string> = {
   year: "My year",
   minutes: "Minutes",
-  book: "Book of the year",
+  book: "Top book",
   topBooks: "Top books",
   genre: "Genre",
   persona: "Listening type"
@@ -42,7 +46,7 @@ export const SHARE_CARD_LABELS: Record<ShareCardKind, string> = {
 export function shareCardsFor(summary: WrappedSummary): ShareCardKind[] {
   const cards: ShareCardKind[] = ["year"];
   if (summary.totalSeconds >= 60) cards.push("minutes");
-  if (summary.topBooks[0]) cards.push("book");
+  if (bookOfTheYear(summary)) cards.push("book");
   if (summary.topBooks.length >= 3) cards.push("topBooks");
   if (namedGenreThemes(summary)[0]) cards.push("genre");
   if (summary.sessionCount >= 3 && listeningPersona(summary.hourSeconds)) cards.push("persona");
@@ -423,8 +427,9 @@ export function drawShareCard(context: CanvasRenderingContext2D, scene: CardScen
       break;
     }
     case "book": {
-      const book = summary.topBooks[0];
-      if (!book) break;
+      const pick = bookOfTheYear(summary);
+      if (!pick) break;
+      const book = pick.book;
       const size = 720;
       const grow = easeOut((t - 0.15) / 1);
       if (grow > 0) {
@@ -438,7 +443,7 @@ export function drawShareCard(context: CanvasRenderingContext2D, scene: CardScen
         context.restore();
       }
       let y = 240 + size + 140;
-      enter(context, t, 0.9, () => kicker(context, "Book of the year", y, bright));
+      enter(context, t, 0.9, () => kicker(context, bookOfTheYearKicker(pick), y, bright));
       y += 30;
       const titleFont = (fontSize: number) => `italic 800 ${fontSize}px ${SERIF}`;
       const titleSize = fitSize(context, book.title, titleFont, 92, 52, 3);
@@ -462,7 +467,7 @@ export function drawShareCard(context: CanvasRenderingContext2D, scene: CardScen
       enter(context, t, 1.7, () => {
         context.font = `500 34px ${MONO}`;
         context.fillStyle = INK_SOFT;
-        context.fillText(fit(context, `${durationLabel(book.seconds)} listened · ${book.sessions} sittings`, WIDTH), LEFT, y + 50);
+        context.fillText(fit(context, bookOfTheYearStats(pick).join(" · "), WIDTH), LEFT, y + 50);
       });
       break;
     }
@@ -592,7 +597,8 @@ export function drawShareCard(context: CanvasRenderingContext2D, scene: CardScen
         });
         y += 150;
       });
-      if (summary.topBooks.length > 1 && y < CARD_HEIGHT - 400) {
+      const ranked = rankedBooks(summary);
+      if (ranked.length > 1 && y < CARD_HEIGHT - 400) {
         const at = y;
         enter(context, t, 1.6, () => {
           context.font = `500 30px ${MONO}`;
@@ -600,7 +606,7 @@ export function drawShareCard(context: CanvasRenderingContext2D, scene: CardScen
           context.fillText("TOP BOOKS", LEFT, at);
           context.font = `600 44px ${SERIF}`;
           context.fillStyle = INK;
-          summary.topBooks.slice(0, 5).forEach((book, index) => {
+          ranked.slice(0, 5).forEach((book, index) => {
             const line = at + 64 + index * 60;
             if (line < CARD_HEIGHT - 190) context.fillText(fit(context, `${index + 1}. ${book.title}`, WIDTH), LEFT, line);
           });

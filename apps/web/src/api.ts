@@ -1,3 +1,4 @@
+import type { ListeningEvent } from "./listeningEventsModel";
 import { createPlaybackReporter } from "./playbackReporting";
 import type { ServerBackend, ProgressWrite, ProgressWriteOptions } from "./serverBackend";
 import { Capacitor } from "@capacitor/core";
@@ -1543,6 +1544,36 @@ function apiIsSameOrigin(): boolean {
   }
 }
 
+/** What this app calls itself in the reading log: ios, android or web. */
+function listeningClientName(): string {
+  const platform = Capacitor.getPlatform();
+  return platform === "ios" || platform === "android" ? platform : "web";
+}
+
+export type BookRating = "loved" | "liked" | "fine";
+
+/** The listener's rating of a book. */
+export async function getBookRating(bookId: string, signal?: AbortSignal) {
+  const body = await request<{ rating: BookRating | null }>(`/api/books/${encodeURIComponent(bookId)}/rating`, { signal });
+  return body.rating ?? null;
+}
+
+export async function setBookRating(bookId: string, rating: BookRating | null) {
+  const body = await request<{ rating: BookRating | null }>(`/api/books/${encodeURIComponent(bookId)}/rating`, {
+    method: "PUT",
+    body: JSON.stringify({ rating })
+  });
+  return body.rating ?? null;
+}
+
+export async function postListeningEvent(bookId: string, event: ListeningEvent, keepalive = false) {
+  await request<void>("/api/me/listening-events", {
+    method: "POST",
+    keepalive: keepalive && apiIsSameOrigin(),
+    body: JSON.stringify({ bookId, tzOffsetMinutes: tzOffsetMinutes(), ...event })
+  }, 10_000);
+}
+
 async function saveOperaLibreProgress(bookId: string, progress: ProgressWrite, options?: ProgressWriteOptions) {
   // The server uses the observed revision to reject obsolete checkpoints;
   // legacy writes without a revision retain timestamp ordering.
@@ -1564,6 +1595,8 @@ async function saveOperaLibreProgress(bookId: string, progress: ProgressWrite, o
       sentAtMs: Date.now(),
       ...(options?.intentionalRegression ? { intentionalRegression: true } : {}),
       ...(options?.intentionalSeek ? { intentionalSeek: true } : {}),
+      ...(options?.speed !== undefined && Number.isFinite(options.speed) ? { speed: options.speed } : {}),
+      client: listeningClientName(),
       // Listening is filed under the reader's calendar day. Without this an
       // evening session west of UTC counts towards tomorrow and splits a
       // streak that was never actually broken.

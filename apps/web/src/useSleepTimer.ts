@@ -14,6 +14,7 @@ import { haptic } from "./native";
 import { errorMessage } from "./formatting";
 import { type ChapterSegment, playedPastChapterEnd } from "./chapters";
 import type { NativePlayerSheet } from "./PlayerSheets";
+import { listeningEvents } from "./listeningEvents";
 
 export function useSleepTimer({
   audioRef,
@@ -85,6 +86,7 @@ export function useSleepTimer({
       setSleepRemaining(next);
       if (next === 0) {
         sleepDeadlineRef.current = null;
+        listeningEvents.explainStop("sleepTimer");
         pausePlaybackRef.current(audioRef.current);
         setSleepMinutes(0);
       }
@@ -111,6 +113,9 @@ export function useSleepTimer({
 
   function configureSleepTimer(minutes: number, atChapterEnd = false) {
     haptic("light");
+    if (!atChapterEnd) {
+      listeningEvents.sleepTimerSet(minutes, sleepRemainingRef.current > 0 || sleepAtChapterEndRef.current);
+    }
     sleepDeadlineRef.current = isPlaying && minutes > 0
       ? Date.now() + minutes * 60 * 1000
       : null;
@@ -213,6 +218,7 @@ export function useChapterEndSleep({
     ) return;
     if (!playedPastChapterEnd(chapterSegments, previous.position, bookPosition)) return;
     setSleepAtChapterEnd(false);
+    listeningEvents.explainStop("sleepTimer");
     pausePlaybackRef.current(audioRef.current);
   }, [
     armed,

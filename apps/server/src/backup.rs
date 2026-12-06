@@ -46,6 +46,10 @@ struct BackupData {
     book_settings: Vec<BackupBookSettings>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     clips: Vec<BackupClip>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ratings: Vec<StoredRating>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    listening_events: Vec<StoredListeningEvent>,
     activity: ActivityStore,
     documents: BTreeMap<String, serde_json::Value>,
 }
@@ -416,6 +420,9 @@ fn read_database(path: &FsPath) -> anyhow::Result<BackupData> {
         clips.extend(rows.collect::<rusqlite::Result<Vec<_>>>()?);
     }
 
+    let ratings = read_ratings(&transaction, None)?;
+    let listening_events = read_events(&transaction, None)?;
+
     let mut documents = BTreeMap::new();
     {
         let mut statement =
@@ -436,6 +443,8 @@ fn read_database(path: &FsPath) -> anyhow::Result<BackupData> {
         progress_backups,
         book_settings,
         clips,
+        ratings,
+        listening_events,
         activity,
         documents,
     })
@@ -460,6 +469,8 @@ fn restore_database(
     transaction.execute("DELETE FROM progress_backups", [])?;
     transaction.execute("DELETE FROM book_settings", [])?;
     transaction.execute("DELETE FROM clips", [])?;
+    transaction.execute("DELETE FROM book_ratings", [])?;
+    transaction.execute("DELETE FROM listening_events", [])?;
     transaction.execute("DELETE FROM activity", [])?;
     transaction.execute("DELETE FROM users", [])?;
     transaction.execute("DELETE FROM documents", [])?;
@@ -545,6 +556,12 @@ fn restore_database(
                 row.clip.updated_at,
             ],
         )?;
+    }
+    for row in &data.ratings {
+        write_rating_row(&transaction, row)?;
+    }
+    for row in &data.listening_events {
+        write_event_row(&transaction, row)?;
     }
     for (name, value) in &data.documents {
         if name == AGENT_TOKENS_DOCUMENT && matches!(mode, RestoreMode::DeliberateRestore) {
