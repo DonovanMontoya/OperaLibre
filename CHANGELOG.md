@@ -7,15 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The iOS app has refined layouts and transitions for the shelf, the reader, and the tabs on iPhone, iPhone Duo, and iPad, plus new launch screens. ([#590](https://github.com/DonovanMontoya/OperaLibre/pull/590))
+- Audiobooks start streaming much sooner in the iOS app, and the library starts loading while the app is still recovering local state at launch. ([#624](https://github.com/DonovanMontoya/OperaLibre/pull/624))
+- The Continue listening widget is tinted with colors from the current book's cover. ([#623](https://github.com/DonovanMontoya/OperaLibre/pull/623))
+- On an iPhone Duo that is open upright, the Read Along header moves up beside the clock, giving the book more room. ([#628](https://github.com/DonovanMontoya/OperaLibre/pull/628))
+
+### Fixed
+
+- Remaining time in the player accounts for playback speed, so a book with 10 hours of audio left shows 5 hours at 2x. Elapsed time, chapter lengths, and the scrubber still show recording time. ([#625](https://github.com/DonovanMontoya/OperaLibre/pull/625))
+- In the iOS app, a stalled stream resumes from where it stopped, Play retries when the server comes back, and the play queue stays intact when it advances. ([#618](https://github.com/DonovanMontoya/OperaLibre/pull/618))
+- Wrapped keeps its controls clear of the iPhone Duo's system area, the closing card scrolls when it runs out of room, and the Ledger banner stays readable. ([#619](https://github.com/DonovanMontoya/OperaLibre/pull/619))
+- Read Along uses the whole iPhone Duo cover screen, hiding the status bar while the book is open. ([#626](https://github.com/DonovanMontoya/OperaLibre/pull/626))
+
+## [0.5.7] - 2026-12-05
+
 ### Added
 
 - OperaLibre runs in Docker. Download `compose.yaml` and run `docker compose up -d`. Each stable release publishes an image for x64 and ARM64 at `ghcr.io/donovanmontoya/operalibre`. See the new Docker guide. ([#606](https://github.com/DonovanMontoya/OperaLibre/pull/606))
 - iPhone and iPad have two Home Screen widgets. Continue listening comes in small, medium, and large sizes, and tapping it resumes the book it shows. The reading streak widget shows your current and longest streaks and recent activity. ([#535](https://github.com/DonovanMontoya/OperaLibre/pull/535))
-- On a phone or tablet, hold a planned book in Up Next and drag it to a new place. ([#520](https://github.com/DonovanMontoya/OperaLibre/pull/520))
-- Settings → Behavior in the iPhone and Android apps has Remove downloads when finished, which deletes a book's downloaded audio from the phone when you finish it. It is off by default, and books imported from the phone are never removed. ([#519](https://github.com/DonovanMontoya/OperaLibre/pull/519))
-- Games has two new games in place of Word Grid: Shelf Sort, where you move books between stacks until each stack holds one color, and Cover Grid, a sliding puzzle made from one of your own covers. ([#515](https://github.com/DonovanMontoya/OperaLibre/pull/515))
-- The web player can pop out into its own small window from Pop out in the player or the window button on the mini player. Chrome and Edge keep the window on top of other windows. ([#513](https://github.com/DonovanMontoya/OperaLibre/pull/513))
-- Listeners can save private audio clips. The Clip ribbon on the cover in Now Playing saves the last 30 seconds and the next 10, and a clip can be named, trimmed, shared as an audio file, or used to continue listening from that point. Clips are off by default. Turn on Audio clips under Beta Features in Settings or the account menu. Only the listener who saved a clip can see it. ([#305](https://github.com/DonovanMontoya/OperaLibre/pull/305))
 - Settings → Display offers eight Home Screen icons on iOS and Android. The choice applies to the device, and Classic restores the original icon. ([#570](https://github.com/DonovanMontoya/OperaLibre/pull/570))
 - Administration → Experiments lists the experiments with their state and opens one at a time. Where Administration has a navigation column, the list sits beside the open experiment. ([#565](https://github.com/DonovanMontoya/OperaLibre/pull/565))
 - Nightly builds now offer new sync add-on releases that match the add-on version in their source. ([#563](https://github.com/DonovanMontoya/OperaLibre/pull/563))
@@ -23,29 +34,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Library scans and uploads import named chapters from UTF-8 CUE sheets, including a sheet that covers several audio files. Chapters embedded in the audio take precedence. When a sheet names a missing file, the upload reports it, and a library scan records it in the server log. ([#607](https://github.com/DonovanMontoya/OperaLibre/pull/607))
 - The server owner can move the library to another drive from Administration → Overview. OperaLibre checks the destination, then copies and verifies the files in the background while people keep listening, and keeps the original files so you can check the new library first. A stopped server can make the same copy with `--migrate-library`. ([#608](https://github.com/DonovanMontoya/OperaLibre/pull/608))
 - Owners who turn on book gifts can add a Cloudflare relay key in the gift setup, so a gift can reach a recipient whose network blocks a direct connection, such as a phone on cellular. Updated apps can also reach the relay over TLS on port 443. ([#574](https://github.com/DonovanMontoya/OperaLibre/pull/574))
+- Wrapped is a yearly listening recap for each listener: total time, top books, authors and genres, streaks, and the busiest day and hour, shown as a full-screen story whose look and music follow your top genre. Share a card or a video of it. ([#615](https://github.com/DonovanMontoya/OperaLibre/pull/615))
+- Owners who use chapter notes can schedule them. Set a daily start time and how many books to handle per run, and the server writes notes for books that have none, one book at a time. ([#613](https://github.com/DonovanMontoya/OperaLibre/pull/613))
+- The iPhone and Android apps can sign in to a Jellyfin server again to browse, play, and report progress. Features that need an OperaLibre server stay hidden there. ([#614](https://github.com/DonovanMontoya/OperaLibre/pull/614))
 
 ### Changed
 
 - The game picker in the apps is a row of tabs, and game names stay inside their tabs at large text sizes. ([#531](https://github.com/DonovanMontoya/OperaLibre/pull/531))
-- Book previews start sooner, and in the apps a downloaded book previews from the copy on the device. ([#530](https://github.com/DonovanMontoya/OperaLibre/pull/530))
-- The one-line installer now requires a verified release signature before it installs, and explains how to set up OpenSSL 3 when it cannot check one. It no longer installs releases older than 0.4.6. ([#522](https://github.com/DonovanMontoya/OperaLibre/pull/522)), ([#551](https://github.com/DonovanMontoya/OperaLibre/pull/551))
+- The one-line installer now requires a verified release signature before it installs, explains how to set up OpenSSL 3 when it cannot check one, and no longer installs releases older than 0.4.6. ([#551](https://github.com/DonovanMontoya/OperaLibre/pull/551))
 - Chapter notes start collapsed behind a toggle that shows the chapter count and the current chapter, and fold back up when you are done. ([#561](https://github.com/DonovanMontoya/OperaLibre/pull/561))
 - English follow-along sync recognizes speech with NVIDIA Parakeet models, sized to the server. ([#562](https://github.com/DonovanMontoya/OperaLibre/pull/562))
 - The book gifts setup screen opens with a list of what is done and what is left, warns when no relay key is saved, and gives step-by-step directions for creating each Cloudflare token. Once setup is finished, the forms move behind Update setup. ([#587](https://github.com/DonovanMontoya/OperaLibre/pull/587))
 - Library rescans are faster on large libraries and on folders that hold many loose audiobooks. ([#598](https://github.com/DonovanMontoya/OperaLibre/pull/598))
+- Cover Grid goes through every cover in your library before it reuses one, remembers its place between sessions, and skips covers that fail to load. ([#616](https://github.com/DonovanMontoya/OperaLibre/pull/616))
 
 ### Fixed
 
-- Full-screen tabs in the iOS app, such as Listening and Games, no longer show a scrollbar or shift when dragged. ([#534](https://github.com/DonovanMontoya/OperaLibre/pull/534), [#518](https://github.com/DonovanMontoya/OperaLibre/pull/518))
-- A PDF companion built to expand to a huge size can no longer use up the server's memory during a library scan. ([#528](https://github.com/DonovanMontoya/OperaLibre/pull/528))
-- Loudness analysis, clip export, follow-along, and faststart conversion only read library tracks as local audio files, so a file disguised as audio cannot make the server fetch something else. A track whose contents are in another format still streams but can no longer be analyzed, clipped, or synced. ([#527](https://github.com/DonovanMontoya/OperaLibre/pull/527))
-- Changing the chapter notes endpoint to a different address asks for the API key again instead of sending the saved key to the new address. ([#526](https://github.com/DonovanMontoya/OperaLibre/pull/526))
-- Faststart conversion checks that each file is still inside the library before converting it, and stops ffmpeg if it hangs instead of blocking later conversions. ([#525](https://github.com/DonovanMontoya/OperaLibre/pull/525))
-- A cancelled or dropped audiobook upload no longer leaves partial files in the library folder until the server restarts. ([#524](https://github.com/DonovanMontoya/OperaLibre/pull/524))
-- Another program on the same computer can no longer use a signed-in browser session by posing as one of the OperaLibre apps. The apps themselves are not affected. ([#523](https://github.com/DonovanMontoya/OperaLibre/pull/523))
-- The apps no longer offer an Open link for companion files downloaded to the device, which on Android could let an HTML companion run as part of the app. ([#521](https://github.com/DonovanMontoya/OperaLibre/pull/521))
-- Books with a large, full-resolution embedded cover keep their cover, title, author, and chapters. ([#510](https://github.com/DonovanMontoya/OperaLibre/pull/510))
-- New follow-along maps keep their timing where narration resumes after a stretch of noise. ([#502](https://github.com/DonovanMontoya/OperaLibre/pull/502))
+- Full-screen tabs in the iOS app, such as Listening and Games, no longer show a scrollbar or shift when dragged. ([#534](https://github.com/DonovanMontoya/OperaLibre/pull/534))
 - The Reading Streak widget on iOS now counts listening done offline, because the app records daily listening time on the device. ([#566](https://github.com/DonovanMontoya/OperaLibre/pull/566))
 - The medium and large Continue listening widgets show the Resume button, and the corner icon is now the open book from the app icon. ([#568](https://github.com/DonovanMontoya/OperaLibre/pull/568))
 - Text and icons that were hard to read are legible in every appearance. The worst case was the Saved clips sheet in the light themes. ([#569](https://github.com/DonovanMontoya/OperaLibre/pull/569))
@@ -63,7 +68,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Listening position holds through small clock drift, lost replies, two browser tabs playing the same book, and CarPlay acknowledgements, and a stale tab can no longer undo a deliberate seek. ([#593](https://github.com/DonovanMontoya/OperaLibre/pull/593))
 - Progress keeps saving when the browser's storage is full, instead of the server ignoring every save after the first. When a reopened book's unsent position is refused because another device listened since, the player moves to the newer position. ([#594](https://github.com/DonovanMontoya/OperaLibre/pull/594), [#595](https://github.com/DonovanMontoya/OperaLibre/pull/595))
 - An M4B book imported from a phone gets the same chapter list as the same file added to the server. ([#601](https://github.com/DonovanMontoya/OperaLibre/pull/601))
-- The server and the follow-along add-on use dependency versions that fix security advisories in curve25519-dalek, ws, and tar. ([#585](https://github.com/DonovanMontoya/OperaLibre/pull/585), [#604](https://github.com/DonovanMontoya/OperaLibre/pull/604), [#609](https://github.com/DonovanMontoya/OperaLibre/pull/609))
+- The server, the web app's build tools, and the follow-along add-on use dependency versions that fix security advisories in curve25519-dalek, cross-spawn, glob, ws, and tar. ([#585](https://github.com/DonovanMontoya/OperaLibre/pull/585), [#597](https://github.com/DonovanMontoya/OperaLibre/pull/597), [#604](https://github.com/DonovanMontoya/OperaLibre/pull/604), [#609](https://github.com/DonovanMontoya/OperaLibre/pull/609), [#617](https://github.com/DonovanMontoya/OperaLibre/pull/617))
+
+## [0.5.6] - 2026-11-18
+
+### Added
+
+- On a phone or tablet, hold a planned book in Up Next and drag it to a new place. ([#520](https://github.com/DonovanMontoya/OperaLibre/pull/520))
+- Settings → Behavior in the iPhone and Android apps has Remove downloads when finished, which deletes a book's downloaded audio from the phone when you finish it. It is off by default, and books imported from the phone are never removed. ([#519](https://github.com/DonovanMontoya/OperaLibre/pull/519))
+- Games has two new games in place of Word Grid: Shelf Sort, where you move books between stacks until each stack holds one color, and Cover Grid, a sliding puzzle made from one of your own covers. ([#515](https://github.com/DonovanMontoya/OperaLibre/pull/515))
+- The web player can pop out into its own small window from Pop out in the player or the window button on the mini player. Chrome and Edge keep the window on top of other windows. ([#513](https://github.com/DonovanMontoya/OperaLibre/pull/513))
+- Listeners can save private audio clips. The Clip ribbon on the cover in Now Playing saves the last 30 seconds and the next 10, and a clip can be named, trimmed, shared as an audio file, or used to continue listening from that point. Clips are off by default. Turn on Audio clips under Beta Features in Settings or the account menu. Only the listener who saved a clip can see it. ([#305](https://github.com/DonovanMontoya/OperaLibre/pull/305))
+
+### Changed
+
+- The one-line installer checks the signed release manifest before it trusts the download checksums. ([#522](https://github.com/DonovanMontoya/OperaLibre/pull/522))
+- Book previews start sooner, and in the apps a downloaded book previews from the copy on the device. ([#530](https://github.com/DonovanMontoya/OperaLibre/pull/530))
+- Follow-along sync with OpenAI recognition turned on finishes sooner, because the server requests recognition for the next stretches of audio, including the next chapter, while it aligns the current one. Existing maps are unchanged. ([#501](https://github.com/DonovanMontoya/OperaLibre/pull/501), [#507](https://github.com/DonovanMontoya/OperaLibre/pull/507))
+- Android release downloads are named with the app's own version and build, such as `operalibre-app-1.3.2-build.6-android-unsigned.apk`, instead of the server version. ([#511](https://github.com/DonovanMontoya/OperaLibre/pull/511))
+
+### Fixed
+
+- The Listening screen in the iOS app no longer shows a scrollbar. ([#518](https://github.com/DonovanMontoya/OperaLibre/pull/518))
+- A PDF companion built to expand to a huge size can no longer use up the server's memory during a library scan. ([#528](https://github.com/DonovanMontoya/OperaLibre/pull/528))
+- Loudness analysis, clip export, follow-along, and faststart conversion only read library tracks as local audio files, so a file disguised as audio cannot make the server fetch something else. A track whose contents are in another format still streams but can no longer be analyzed, clipped, or synced. ([#527](https://github.com/DonovanMontoya/OperaLibre/pull/527))
+- Changing the chapter notes endpoint to a different address asks for the API key again instead of sending the saved key to the new address. ([#526](https://github.com/DonovanMontoya/OperaLibre/pull/526))
+- Faststart conversion checks that each file is still inside the library before converting it, and stops ffmpeg if it hangs instead of blocking later conversions. ([#525](https://github.com/DonovanMontoya/OperaLibre/pull/525))
+- A cancelled or dropped audiobook upload no longer leaves partial files in the library folder until the server restarts. ([#524](https://github.com/DonovanMontoya/OperaLibre/pull/524))
+- Another program on the same computer can no longer use a signed-in browser session by posing as one of the OperaLibre apps. The apps themselves are not affected. ([#523](https://github.com/DonovanMontoya/OperaLibre/pull/523))
+- The apps no longer offer an Open link for companion files downloaded to the device, which on Android could let an HTML companion run as part of the app. ([#521](https://github.com/DonovanMontoya/OperaLibre/pull/521))
+- Books with a large, full-resolution embedded cover keep their cover, title, author, and chapters. ([#510](https://github.com/DonovanMontoya/OperaLibre/pull/510))
+- New follow-along maps keep their timing where narration resumes after a stretch of noise. ([#502](https://github.com/DonovanMontoya/OperaLibre/pull/502))
+- Dragging outside a scrolling area in the iOS app no longer bounces the whole app. ([#509](https://github.com/DonovanMontoya/OperaLibre/pull/509))
 
 ## [0.5.5] - 2026-11-15
 
@@ -928,7 +964,9 @@ First tagged release: a private audiobook server with a web app, an iPhone app, 
 - Playback speed, a sleep timer, chapters, cover art, and metadata editing.
 - Packaged builds for Windows, Linux, and macOS, with a launcher that starts the server without a terminal window.
 
-[Unreleased]: https://github.com/DonovanMontoya/OperaLibre/compare/0.5.5...HEAD
+[Unreleased]: https://github.com/DonovanMontoya/OperaLibre/compare/0.5.7...HEAD
+[0.5.7]: https://github.com/DonovanMontoya/OperaLibre/compare/0.5.6...0.5.7
+[0.5.6]: https://github.com/DonovanMontoya/OperaLibre/compare/0.5.5...0.5.6
 [0.5.5]: https://github.com/DonovanMontoya/OperaLibre/compare/0.5.4...0.5.5
 [0.5.4]: https://github.com/DonovanMontoya/OperaLibre/compare/0.5.3...0.5.4
 [0.5.3]: https://github.com/DonovanMontoya/OperaLibre/compare/0.5.2...0.5.3
