@@ -25,6 +25,7 @@ import { progressSeekStorage, recordProgressSeekIntent } from "./progressSeekInt
 import { normalizePlaybackSpeed } from "./playbackSpeed";
 import { writeStoredBookGains, writeStoredSpeed } from "./appStorage";
 import type { PreviewPosition } from "./BookPreviewBar";
+import type { ListeningEventReporter, SkipSource } from "./listeningEventsModel";
 import type { PendingSeek } from "./playbackTypes";
 import type { NativeTab } from "./nativeTabs";
 import type { NativePlayerSheet } from "./PlayerSheets";
@@ -52,6 +53,7 @@ const START_OVER_PROGRESS_CHECK_MS = 2_500;
  */
 export function usePlaybackControls({
   playbackBaselineRef,
+  listeningEvents,
   clipPreviewBookIdRef,
   activeChapter,
   activeTrackIndex,
@@ -126,6 +128,8 @@ export function usePlaybackControls({
   wantsAutoplayRef
 }: {
   playbackBaselineRef: RefObject<Progress | null>;
+  /** Told about skips and stops, for the reading log. */
+  listeningEvents?: ListeningEventReporter;
   clipPreviewBookIdRef: ClipPreviewFlag;
   activeChapter: ChapterSegment | null;
   activeTrackIndex: number;
@@ -493,14 +497,16 @@ export function usePlaybackControls({
     const base = pending && pending.trackId === currentTrack?.id
       ? pending.positionSeconds
       : audio.currentTime;
-    seekTo(base + delta);
+    seekTo(base + delta, "button");
   }
 
-  function seekTo(value: number) {
+  function seekTo(value: number, source: SkipSource = "scrub") {
     const audio = audioRef.current;
     if (!audio) {
       return;
     }
+    const target = seekTargetInPlaybackBook(Math.max(0, value));
+    if (playbackBook && target !== undefined) listeningEvents?.skipTo(playbackBook.id, target, source);
     const pending = pendingSeekRef.current;
     if (pending && currentTrack && pending.trackId === currentTrack.id) {
       const nextPosition = Math.max(
@@ -548,10 +554,11 @@ export function usePlaybackControls({
     wantsAutoplayRef.current = autoPlay;
   }
 
-  function seekBookPosition(value: number, autoPlay = false, temporary = false, nativePreview = temporary) {
+  function seekBookPosition(value: number, autoPlay = false, temporary = false, nativePreview = temporary, source: SkipSource = "scrub") {
     if (!playbackBook) {
       return;
     }
+    if (!temporary) listeningEvents?.skipTo(playbackBook.id, value, source);
 
     seekBookPositionInBook(playbackBook, value, autoPlay, undefined, !temporary, nativePreview);
   }
@@ -589,6 +596,7 @@ export function usePlaybackControls({
     if (nativeAudio ? !nativePlaybackPlayingRef.current : audio.paused) {
       startPlayback(audio);
     } else {
+      listeningEvents?.explainStop("paused");
       pausePlayback(audio);
     }
   }
@@ -803,6 +811,7 @@ export function usePlaybackControls({
 
     haptic("light");
     void persistProgress();
+    listeningEvents?.skipTo(selectedBook.id, chapter.startSeconds, "chapter");
     seekBookPositionInBook(selectedBook, chapter.startSeconds, true);
     if (native) {
       setNativeTab("reading");
@@ -818,6 +827,7 @@ export function usePlaybackControls({
     haptic("light");
     void persistProgress();
     setSelectedBookId(playbackBook.id);
+    listeningEvents?.skipTo(playbackBook.id, chapter.startSeconds, "chapter");
     seekBookPositionInBook(playbackBook, chapter.startSeconds, true);
     setNativePlayerSheet(null);
   }
@@ -844,6 +854,7 @@ export function usePlaybackControls({
     const target = chapterSegments[index + 1];
     if (target) {
       haptic("light");
+      listeningEvents?.skipTo(playbackBook.id, target.startSeconds, "chapter");
       seekBookPositionInBook(playbackBook, target.startSeconds, true);
     }
   }
@@ -869,6 +880,7 @@ export function usePlaybackControls({
       return;
     }
     if (!playbackBook || activeTrackIndex >= playbackBook.tracks.length - 1) {
+      listeningEvents?.explainStop("bookEnd");
       playWhenTrackLoads.current = false;
       setPlayPending(false);
       setIsPlaying(false);

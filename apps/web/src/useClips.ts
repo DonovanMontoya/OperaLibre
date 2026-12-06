@@ -27,6 +27,7 @@ import { shareClipFile } from "./clipShare";
 import { errorMessage } from "./formatting";
 import { haptic } from "./native";
 import type { Book } from "./types";
+import type { SkipSource } from "./listeningEventsModel";
 
 /** How long the player says a clip was just saved. */
 const SAVED_NOTICE_MS = 2_000;
@@ -98,7 +99,7 @@ export function useClips({
   nativeAudio: boolean;
   pausePlayback: (audio: HTMLAudioElement | null | undefined) => void;
   persistProgress: () => Promise<void>;
-  seekBookPosition: (value: number, autoPlay?: boolean, temporary?: boolean, nativePreview?: boolean) => void;
+  seekBookPosition: (value: number, autoPlay?: boolean, temporary?: boolean, nativePreview?: boolean, source?: SkipSource) => void;
   userId: string;
 }) {
   const bookId = book?.id ?? null;
@@ -400,7 +401,7 @@ export function useClips({
     clipPreviewBookIdRef.current = null;
     setAudition(null);
     setReturningTo(null);
-    seekBookPosition(clip.startSeconds, true);
+    seekBookPosition(clip.startSeconds, true, false, false, "other");
   }
 
   useEffect(() => {

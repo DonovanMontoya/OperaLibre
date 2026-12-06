@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  bookOfTheYear,
+  bookOfTheYearKicker,
+  bookOfTheYearStats,
   demoWrapped,
+  pullLine,
   detailsNote,
   WRAPPED_SEASON,
   wrappedSeasonYear,
@@ -65,9 +69,53 @@ test("a full year plays every slide in order", () => {
   );
   const kinds = wrappedSlides(summary).map((slide) => slide.kind);
   assert.deepEqual(kinds, [
-    "intro", "minutes", "topBook", "topBooks", "author", "narrator", "genres",
+    "intro", "minutes", "topBook", "pullBooks", "topBooks", "fastest", "author", "narrator", "genres",
     "clock", "rhythm", "speed", "finished", "summary"
   ]);
+});
+
+const pulled = (id: string, days: number, activeDays: number, heardSeconds: number, finishedOn?: string) => ({
+  ...book(id), days, activeDays, heardSeconds, finishedOn
+});
+
+test("the book of the year is the one with the most pull, not the most hours", () => {
+  const summary: WrappedSummary = {
+    ...empty(),
+    totalSeconds: 90_000,
+    topBooks: [{ ...book("long"), seconds: 144_000 }, book("short")],
+    pullBooks: [pulled("short", 2, 2, 28_800, "2026-03-04"), pulled("long", 118, 40, 144_000)]
+  };
+  const pick = bookOfTheYear(summary)!;
+  assert.equal(pick.book.bookId, "short");
+  assert.equal(bookOfTheYearKicker(pick), "The one you couldn't put down");
+  assert.deepEqual(bookOfTheYearStats(pick), ["8 hr over 2 days", "played 2 of 2 days", "Finished"]);
+});
+
+test("a rating, clips and a sequel show beside the book that earned them", () => {
+  const pick = { book: book("a"), pull: { ...pulled("a", 5, 4, 30_000, "2026-03-04"), rating: "loved" as const, clips: 2, sequel: true } };
+  assert.deepEqual(bookOfTheYearStats(pick), [
+    "Loved it", "2 clips", "Went on to the next", "8 hr 20 min over 5 days", "played 4 of 5 days", "Finished"
+  ]);
+  assert.equal(pullLine({ ...pulled("b", 1, 1, 7200), rating: "fine" }), "2 hr in one day");
+});
+
+test("without a pull ranking the hours leader is not called a favorite", () => {
+  const summary: WrappedSummary = { ...empty(), totalSeconds: 7200, topBooks: [book("a")], pullBooks: [] };
+  const pick = bookOfTheYear(summary)!;
+  assert.equal(pick.book.bookId, "a");
+  assert.equal(bookOfTheYearKicker(pick), "Your most-played book");
+  assert.deepEqual(bookOfTheYearStats(pick), ["1 hr", "2 sittings"]);
+});
+
+test("a fastest finish gets its own slide only when it is quick and not already the pick", () => {
+  const fastest = { bookId: "b", title: "b", durationSeconds: 36_000, days: 2, finishedOn: "2026-05-02" };
+  const base: WrappedSummary = {
+    ...empty(), totalSeconds: 90_000, topBooks: [book("a"), book("b")], pullBooks: [pulled("a", 3, 3, 9000)]
+  };
+  const kinds = (summary: WrappedSummary) => wrappedSlides(summary).map((slide) => slide.kind);
+  assert.ok(kinds({ ...base, fastestFinish: fastest }).includes("fastest"));
+  assert.ok(!kinds({ ...base, fastestFinish: { ...fastest, days: 12 } }).includes("fastest"));
+  assert.ok(!kinds({ ...base, fastestFinish: { ...fastest, bookId: "a" } }).includes("fastest"));
 });
 
 test("the narrator slide is skipped when the author read their own book", () => {
