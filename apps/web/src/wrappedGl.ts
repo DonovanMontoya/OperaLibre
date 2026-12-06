@@ -65,6 +65,15 @@ float fbm(vec2 p) {
   }
   return value;
 }
+
+// Noise around the centre, for a pattern drawn by angle. The angle jumps by a
+// whole turn where atan wraps, left of centre, and noise read straight from it
+// tears there into a faint line. Two readings a turn apart, blended, agree at
+// the wrap. turns is the angle in turns; perTurn sets the detail.
+float fbmAround(float turns, float perTurn, float y) {
+  float u = fract(turns);
+  return mix(fbm(vec2(u * perTurn, y)), fbm(vec2((u - 1.0) * perTurn, y)), u);
+}
 vec3 ramp(vec3 c0, vec3 c1, vec3 c2, float t) {
   t = clamp(t, 0.0, 1.0);
   return t < 0.5 ? mix(c0, c1, t * 2.0) : mix(c1, c2, t * 2.0 - 1.0);
@@ -95,7 +104,7 @@ vec3 tunnel(vec2 p, float t, vec3 c0, vec3 c1, vec3 c2) {
   float z = 0.32 / r + t * 0.85;
   float rings = 0.5 + 0.5 * sin(z * 9.0 - uPulse * 6.0);
   float spokes = 0.5 + 0.5 * sin(a * 7.0 + z * 1.7 + sin(z) * 1.5);
-  float grain = fbm(vec2(a * 3.0, z * 1.5));
+  float grain = fbmAround(a / TAU, 3.0 * TAU, z * 1.5);
   float depth = ss(0.0, 0.6, r);
   vec3 col = ramp(c0, c1, c2, rings * 0.55 + spokes * grain * 0.6) * depth;
   col += c2 * 0.05 / (r + 0.03);
@@ -156,12 +165,7 @@ vec3 rays(vec2 p, float t, vec3 c0, vec3 c1, vec3 c2) {
   float r = length(p);
   float a = atan(p.y, p.x) / TAU + 0.5 + t * 0.01;
   float beams = pow(abs(sin(a * 3.14159265 * 24.0)), 10.0);
-  // The angle jumps by a whole turn where atan wraps, left of centre. Noise
-  // read straight from it would tear there, so blend two readings a turn
-  // apart, which agree at the wrap.
-  float turn = fract(a);
-  float y = r * 3.0 - t * 0.7;
-  float burst = mix(fbm(vec2(turn * 24.0, y)), fbm(vec2((turn - 1.0) * 24.0, y)), turn);
+  float burst = fbmAround(a, 24.0, r * 3.0 - t * 0.7);
   vec3 col = ramp(c0, c1, c2, burst * 0.7 + 0.15) * (0.35 + 0.9 * beams * ss(1.4, 0.05, r));
   col += c2 * 0.08 / (r + 0.05);
   float ring = ss(0.012, 0.0, abs(r - 0.42 - 0.01 * sin(a * TAU * 8.0 + t)));
@@ -227,7 +231,7 @@ vec3 warp(vec2 p, float t, vec3 c0, vec3 c1, vec3 c2) {
   float r = max(length(p), 1e-3);
   float a = atan(p.y, p.x) / TAU + 0.5;
   vec3 col = mix(c1 * 0.3, c0, ss(0.0, 1.1, r));
-  col += c1 * 0.22 * fbm(vec2(a * 9.0, r * 2.0 - t * 0.4)) * ss(0.05, 0.9, r);
+  col += c1 * 0.22 * fbmAround(a, 9.0, r * 2.0 - t * 0.4) * ss(0.05, 0.9, r);
   for (int layer = 0; layer < 3; layer++) {
     float fl = float(layer);
     float lanes = 80.0 + fl * 70.0;
