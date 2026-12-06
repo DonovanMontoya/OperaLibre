@@ -20,10 +20,15 @@ import { countLabel, errorMessage } from "./formatting";
 import type { AuthUser, Book } from "./types";
 import {
   biggestMonth,
+  bookOfTheYear,
+  bookOfTheYearKicker,
+  bookOfTheYearStats,
   demoWrapped,
   DETAIL_SLIDES,
   detailsNote,
   durationLabel,
+  fastestFinishLine,
+  fastestFinishWorthASlide,
   favoriteWeekday,
   GENRE_THEMES,
   hasYear,
@@ -34,6 +39,8 @@ import {
   minutesOf,
   cssColour,
   prefersReducedMotion,
+  pullLine,
+  rankedBooks,
   MONTH_INITIALS,
   namedGenreThemes,
   PALETTES,
@@ -215,7 +222,7 @@ function GenreOfTheYear({ theme, summary }: { theme: GenreThemeName; summary: Wr
 }
 
 function SlideBody({ slide, summary, user, covers }: { slide: WrappedSlide; summary: WrappedSummary; user: AuthUser; covers: Record<string, string> }) {
-  const top = summary.topBooks[0];
+  const pick = bookOfTheYear(summary);
   const persona = listeningPersona(summary.hourSeconds);
   switch (slide.kind) {
     case "intro":
@@ -247,11 +254,12 @@ function SlideBody({ slide, summary, user, covers }: { slide: WrappedSlide; summ
         </div>
       );
     }
-    case "topBook":
-      if (!top) return null;
+    case "topBook": {
+      if (!pick) return null;
+      const top = pick.book;
       return (
         <div className="wrapped-slide wrapped-top-book">
-          <Line className="wrapped-kicker">Your book of the year</Line>
+          <Line className="wrapped-kicker">{bookOfTheYearKicker(pick)}</Line>
           <Line delay={200}>
             <div className="wrapped-hero-cover">
               <Cover url={covers[top.bookId] ?? top.coverArtUrl} title={top.title} />
@@ -260,16 +268,35 @@ function SlideBody({ slide, summary, user, covers }: { slide: WrappedSlide; summ
           <Line delay={700} className="wrapped-display">{top.title}</Line>
           {top.author ? <Line delay={850} className="wrapped-lede">{top.author}</Line> : null}
           <Line delay={1200} className="wrapped-stat-row">
-            <span>{durationLabel(top.seconds)}</span>
-            <span>{countLabel(top.sessions, "sitting")}</span>
-            {top.finished ? <span>Finished</span> : null}
+            {bookOfTheYearStats(pick).map((stat) => <span key={stat}>{stat}</span>)}
           </Line>
         </div>
       );
+    }
+    case "pullBooks": {
+      const pulled = summary.pullBooks ?? [];
+      return (
+        <div className="wrapped-slide">
+          <Line className="wrapped-kicker">The ones you couldn't put down</Line>
+          <ol className={`wrapped-ranking ${pulled.length > 5 ? "is-long" : ""}`}>
+            {pulled.map((book, index) => (
+              <li key={book.bookId} className="wrapped-line" style={{ "--delay": `${250 + index * 140}ms` } as CSSProperties}>
+                <span className="wrapped-rank">{index + 1}</span>
+                <Cover url={covers[book.bookId] ?? book.coverArtUrl} title={book.title} className="wrapped-cover-sm" />
+                <span className="wrapped-ranking-text">
+                  <strong>{book.title}</strong>
+                  <small>{pullLine(book)}</small>
+                </span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      );
+    }
     case "topBooks":
       return (
         <div className="wrapped-slide">
-          <Line className="wrapped-kicker">Your top books</Line>
+          <Line className="wrapped-kicker">Where your hours went</Line>
           <ol className="wrapped-ranking">
             {summary.topBooks.map((book, index) => (
               <li key={book.bookId} className="wrapped-line" style={{ "--delay": `${250 + index * 180}ms` } as CSSProperties}>
@@ -284,6 +311,23 @@ function SlideBody({ slide, summary, user, covers }: { slide: WrappedSlide; summ
           </ol>
         </div>
       );
+    case "fastest": {
+      const fastest = fastestFinishWorthASlide(summary);
+      if (!fastest) return null;
+      return (
+        <div className="wrapped-slide wrapped-top-book">
+          <Line className="wrapped-kicker">Your fastest finish</Line>
+          <Line delay={200}>
+            <div className="wrapped-hero-cover">
+              <Cover url={covers[fastest.bookId] ?? fastest.coverArtUrl} title={fastest.title} />
+            </div>
+          </Line>
+          <Line delay={700} className="wrapped-display">{fastest.title}</Line>
+          {fastest.author ? <Line delay={850} className="wrapped-lede">{fastest.author}</Line> : null}
+          <Line delay={1200} className="wrapped-lede">{fastestFinishLine(fastest)}</Line>
+        </div>
+      );
+    }
     case "author": {
       const author = summary.topAuthors[0];
       return (
@@ -409,7 +453,8 @@ function SlideBody({ slide, summary, user, covers }: { slide: WrappedSlide; summ
 }
 
 function SummaryCard({ summary, user, covers }: { summary: WrappedSummary; user: AuthUser; covers: Record<string, string> }) {
-  const top = summary.topBooks[0];
+  const top = bookOfTheYear(summary)?.book;
+  const ranked = rankedBooks(summary);
   const persona = listeningPersona(summary.hourSeconds);
   return (
     <div className="wrapped-slide wrapped-summary">
@@ -451,9 +496,9 @@ function SummaryCard({ summary, user, covers }: { summary: WrappedSummary; user:
             </div>
           ) : null}
         </dl>
-        {summary.topBooks.length > 1 ? (
+        {ranked.length > 1 ? (
           <ol>
-            {summary.topBooks.slice(0, 5).map((book) => <li key={book.bookId}>{book.title}</li>)}
+            {ranked.slice(0, 5).map((book) => <li key={book.bookId}>{book.title}</li>)}
           </ol>
         ) : null}
       </Line>
@@ -543,6 +588,8 @@ export default function Wrapped({ user, books, onClose, initialYear, initialSumm
     const wanted = new Map<string, { title: string; coverArtUrl?: string }>();
     // The first five feed the top books share card; the first, the backdrop.
     for (const book of summary.topBooks.slice(0, 5)) wanted.set(book.bookId, book);
+    for (const book of summary.pullBooks ?? []) wanted.set(book.bookId, book);
+    if (summary.fastestFinish) wanted.set(summary.fastestFinish.bookId, summary.fastestFinish);
     for (const book of summary.finished.slice(-1)) wanted.set(book.bookId, book);
     for (const [bookId, book] of wanted) {
       void coverDataUrl(books, bookId, book.title, book.coverArtUrl, controller.signal).then((url) => {
@@ -569,7 +616,8 @@ export default function Wrapped({ user, books, onClose, initialYear, initialSumm
 
   const slideCover = useMemo(() => {
     if (!summary || !slide) return null;
-    if (slide.kind === "topBook" || slide.kind === "summary") return covers[summary.topBooks[0]?.bookId ?? ""] ?? null;
+    if (slide.kind === "topBook" || slide.kind === "summary") return covers[bookOfTheYear(summary)?.book.bookId ?? ""] ?? null;
+    if (slide.kind === "fastest") return covers[summary.fastestFinish?.bookId ?? ""] ?? null;
     if (slide.kind === "finished") return covers[summary.finished[summary.finished.length - 1]?.bookId ?? ""] ?? null;
     return null;
   }, [covers, slide, summary]);

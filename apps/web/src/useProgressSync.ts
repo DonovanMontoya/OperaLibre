@@ -30,6 +30,7 @@ import { acknowledgeProgressSeekIntent, progressSeekStorage, progressSeekOptions
 
 export function useProgressSync({
   playbackBaselineRef,
+  playbackSettingsRef,
   clipPreviewBookIdRef,
   acknowledgedSeekGenerationRef,
   acknowledgedServerPositionRef,
@@ -77,6 +78,8 @@ export function useProgressSync({
   wantsAutoplayRef
 }: {
   playbackBaselineRef: RefObject<Progress | null>;
+  /** The playback rate, read when a save is queued. */
+  playbackSettingsRef?: RefObject<{ rate: number }>;
   clipPreviewBookIdRef: RefObject<string | null>;
   acknowledgedSeekGenerationRef: RefObject<Map<string, number>>;
   acknowledgedServerPositionRef: RefObject<Map<string, number>>;
@@ -281,6 +284,7 @@ export function useProgressSync({
       seekIntentId: persistedIntent.intentionalSeek ? seekIntent?.id : undefined,
       intentionalRegression,
       keepalive: (existingQueued?.keepalive ?? false) || options?.keepalive === true,
+      speed: playbackSettingsRef?.current.rate,
       onServerResponse: existingQueued?.onServerResponse
     });
     return flushProgressSaveQueue();
@@ -321,7 +325,8 @@ export function useProgressSync({
                 persistedSeekPending || entry.intentionalSeekGeneration
                 > (acknowledgedSeekGenerationRef.current.get(entry.bookId) ?? 0),
               signal: abortController.signal,
-              keepalive: entry.keepalive === true
+              keepalive: entry.keepalive === true,
+              speed: entry.speed
             }
           );
           updatePlaybackBaseline(entry.progress, saved);

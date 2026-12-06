@@ -333,6 +333,31 @@
   gap: 14px;
 }
 
+/* Ten rows fit where five did: smaller covers, numbers and gaps. */
+.wrapped-ranking.is-long {
+  gap: 6px;
+}
+
+.wrapped-ranking.is-long li {
+  gap: 10px;
+}
+
+.wrapped-ranking.is-long .wrapped-rank {
+  font-size: 24px;
+}
+
+.wrapped-ranking.is-long .wrapped-cover-sm {
+  width: 34px;
+}
+
+.wrapped-ranking.is-long .wrapped-ranking-text strong {
+  font-size: 15px;
+}
+
+.wrapped-ranking.is-long .wrapped-ranking-text small {
+  font-size: 11px;
+}
+
 .wrapped-rank {
   width: 1.2em;
   font-size: 40px;

@@ -118,6 +118,34 @@ CREATE TABLE IF NOT EXISTS clips (
     PRIMARY KEY (user_id, id)
 );
 CREATE INDEX IF NOT EXISTS clips_book ON clips (user_id, book_id);
+
+-- Also added without a schema bump. A listener's rating of a finished book:
+-- loved, liked or fine.
+CREATE TABLE IF NOT EXISTS book_ratings (
+    user_id  TEXT NOT NULL,
+    book_id  TEXT NOT NULL,
+    -- The work the book belonged to when rated, so another edition carries it.
+    work_id  TEXT,
+    rating   TEXT NOT NULL,
+    -- Unix milliseconds.
+    rated_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, book_id)
+);
+
+-- Small facts around listening: a sleep timer set again, a jump forward, why
+-- playback stopped, a gift sent, a book requested. `detail` is the event as
+-- JSON, tagged by `kind`, so a new kind needs no new columns.
+CREATE TABLE IF NOT EXISTS listening_events (
+    user_id           TEXT NOT NULL,
+    id                TEXT NOT NULL,
+    kind              TEXT NOT NULL,
+    book_id           TEXT,
+    at_ms             INTEGER NOT NULL,
+    tz_offset_minutes INTEGER NOT NULL,
+    detail            TEXT NOT NULL,
+    PRIMARY KEY (user_id, id)
+);
+CREATE INDEX IF NOT EXISTS listening_events_time ON listening_events (user_id, at_ms);
 -- Loudness measurements per book, derived from the audio and never written
 -- back to it. Rebuilt whenever the book's fingerprint changes, so it is not
 -- part of a backup.

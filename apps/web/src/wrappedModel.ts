@@ -1,6 +1,8 @@
 // The year in review: the server's summary, which slides it can support, and
 // the words each slide uses. Kept free of React and WebGL so it can be tested.
 
+import type { BookRating } from "./api";
+
 export type WrappedBook = {
   bookId: string;
   title: string;
@@ -10,6 +12,32 @@ export type WrappedBook = {
   seconds: number;
   sessions: number;
   finished: boolean;
+};
+
+/** A book ranked by pull, with the figures behind the rank. */
+export type WrappedPullBook = WrappedBook & {
+  /** Calendar days from the first sitting of this read to its finish or latest sitting. */
+  days: number;
+  /** Days in that stretch with any listening to it. */
+  activeDays: number;
+  heardSeconds: number;
+  finishedOn?: string;
+  /** The listener's own rating. Missing on older servers and unrated books. */
+  rating?: BookRating;
+  /** Clips saved from it. */
+  clips?: number;
+  /** Went straight on to the next book in its series. */
+  sequel?: boolean;
+};
+
+export type WrappedFastFinish = {
+  bookId: string;
+  title: string;
+  author?: string;
+  coverArtUrl?: string;
+  durationSeconds: number;
+  days: number;
+  finishedOn: string;
 };
 
 export type WrappedName = { name: string; seconds: number; books: number };
@@ -42,7 +70,11 @@ export type WrappedSummary = {
   firstListen?: WrappedSession;
   distinctBooks: number;
   distinctAuthors: number;
+  /** Most hours first, which long books lead by length alone. */
   topBooks: WrappedBook[];
+  /** Most pull first. Missing on older servers, empty when too few books qualify. */
+  pullBooks?: WrappedPullBook[];
+  fastestFinish?: WrappedFastFinish;
   topAuthors: WrappedName[];
   topNarrators: WrappedName[];
   topGenres: WrappedName[];
@@ -118,7 +150,9 @@ export type WrappedSlideKind =
   | "empty"
   | "minutes"
   | "topBook"
+  | "pullBooks"
   | "topBooks"
+  | "fastest"
   | "author"
   | "narrator"
   | "genres"
@@ -192,9 +226,10 @@ export function wrappedSlides(summary: WrappedSummary): WrappedSlide[] {
   if (!hasYear(summary)) return [slide("intro", "nebula", "ink", 4500), slide("empty", "blobs", "dusk", 9000)];
   const slides: WrappedSlide[] = [slide("intro", "nebula", "ember", 5000)];
   if (summary.totalSeconds >= 60) slides.push(slide("minutes", "tunnel", "citrus"));
-  const top = summary.topBooks[0];
-  if (top) slides.push(slide("topBook", "cover", "orchid", 8000));
+  if (bookOfTheYear(summary)) slides.push(slide("topBook", "cover", "orchid", 8000));
+  if ((summary.pullBooks?.length ?? 0) >= 3) slides.push(slide("pullBooks", "rays", "orchid", 9000));
   if (summary.topBooks.length >= 3) slides.push(slide("topBooks", "cells", "lagoon", 8000));
+  if (fastestFinishWorthASlide(summary)) slides.push(slide("fastest", "warp", "citrus"));
   if (summary.topAuthors[0]) slides.push(slide("author", "blobs", "dusk"));
   if (summary.topNarrators[0] && summary.topNarrators[0].name !== summary.topAuthors[0]?.name) {
     slides.push(slide("narrator", "nebula", "moss"));
@@ -212,6 +247,72 @@ export function wrappedSlides(summary: WrappedSummary): WrappedSlide[] {
   if (summary.finished.length > 0) slides.push(slide("finished", "cover", "citrus", 9000));
   slides.push(slide("summary", "nebula", "dusk", 15000));
   return slides;
+}
+
+export type BookOfTheYear = { book: WrappedBook; pull: WrappedPullBook | null };
+
+/**
+ * The book the year is told around: the one with the most pull, or, when the
+ * server has no pull ranking, the one with the most hours, which is then
+ * called what it is.
+ */
+export function bookOfTheYear(summary: WrappedSummary): BookOfTheYear | null {
+  const pull = summary.pullBooks?.[0];
+  if (pull) return { book: pull, pull };
+  const top = summary.topBooks[0];
+  return top ? { book: top, pull: null } : null;
+}
+
+export function bookOfTheYearKicker(pick: BookOfTheYear): string {
+  return pick.pull ? "The one you couldn't put down" : "Your most-played book";
+}
+
+/** The ranked books the summary lists: by pull when there is a ranking, else by hours. */
+export function rankedBooks(summary: WrappedSummary): WrappedBook[] {
+  return summary.pullBooks?.length ? summary.pullBooks : summary.topBooks;
+}
+
+const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+/** What backs up the pick: "8 hr over 2 days", "played 2 of 2 days", "Finished". */
+export function bookOfTheYearStats(pick: BookOfTheYear): string[] {
+  const { book, pull } = pick;
+  if (!pull) return [durationLabel(book.seconds), plural(book.sessions, "sitting"), ...(book.finished ? ["Finished"] : [])];
+  const stats = pull.days <= 1
+    ? [`${durationLabel(pull.heardSeconds)} in one day`]
+    : [`${durationLabel(pull.heardSeconds)} over ${plural(pull.days, "day")}`, `played ${pull.activeDays} of ${pull.days} days`];
+  if (pull.finishedOn) stats.push("Finished");
+  return [...pullTags(pull), ...stats];
+}
+
+export const RATING_LABELS: Record<BookRating, string> = { loved: "Loved it", liked: "Liked it", fine: "It was fine" };
+
+/** What the listener did that says more than hours: "Loved it", "3 clips", "Then the sequel". */
+export function pullTags(pull: WrappedPullBook): string[] {
+  const tags: string[] = [];
+  if (pull.rating && pull.rating !== "fine") tags.push(RATING_LABELS[pull.rating]);
+  if (pull.clips) tags.push(plural(pull.clips, "clip"));
+  if (pull.sequel) tags.push("Then the sequel");
+  return tags;
+}
+
+/** One line under a book in the pull list. */
+export function pullLine(pull: WrappedPullBook): string {
+  const pace = pull.days <= 1 ? "in one day" : `over ${plural(pull.days, "day")}`;
+  return [`${durationLabel(pull.heardSeconds)} ${pace}`, ...pullTags(pull)].join(" · ");
+}
+
+/** A quick finish gets a slide of its own when it is not the book of the year already. */
+export function fastestFinishWorthASlide(summary: WrappedSummary): WrappedFastFinish | null {
+  const fastest = summary.fastestFinish;
+  if (!fastest || fastest.days > 7) return null;
+  return bookOfTheYear(summary)?.book.bookId === fastest.bookId ? null : fastest;
+}
+
+export function fastestFinishLine(fastest: WrappedFastFinish): string {
+  return fastest.days <= 1
+    ? `${durationLabel(fastest.durationSeconds)} of book in a single day.`
+    : `${durationLabel(fastest.durationSeconds)} of book in ${plural(fastest.days, "day")}.`;
 }
 
 export function sum(values: number[]): number {
@@ -312,7 +413,7 @@ export function measuredSinceLabel(summary: WrappedSummary): string | null {
 
 /** Slides built from the session and completion log rather than day totals. */
 export const DETAIL_SLIDES = new Set<WrappedSlideKind>([
-  "topBook", "topBooks", "author", "narrator", "genres", "clock", "speed", "finished", "summary"
+  "topBook", "pullBooks", "topBooks", "fastest", "author", "narrator", "genres", "clock", "speed", "finished", "summary"
 ]);
 
 /**
@@ -332,6 +433,36 @@ export function shortDate(ymd: string): string {
   const date = new Date(`${ymd}T00:00:00`);
   if (Number.isNaN(date.getTime())) return ymd;
   return `${MONTHS[date.getMonth()]} ${date.getDate()}`;
+}
+
+/** Up to ten books ranked by pull, led by a short binge rather than the longest listen. */
+function demoPullBooks(
+  books: { id: string; title: string; author: string | null; narrator: string | null; coverArtUrl: string | null }[],
+  topBooks: WrappedBook[],
+  year: number
+): WrappedPullBook[] {
+  const order = [2, 0, 3, 1, 4, 5, 6, 7, 8, 9].filter((index) => books[index]);
+  return order.map((index, rank) => {
+    const book = books[index];
+    const heardSeconds = topBooks[index]?.seconds ?? (10 - rank) * 3600;
+    return {
+      bookId: book.id,
+      title: book.title,
+      author: book.author ?? undefined,
+      narrator: book.narrator ?? undefined,
+      coverArtUrl: book.coverArtUrl ?? undefined,
+      seconds: heardSeconds,
+      sessions: 12 - rank,
+      finished: true,
+      days: 3 + rank * 2,
+      activeDays: 3 + rank,
+      heardSeconds,
+      finishedOn: `${year}-${String(rank + 2).padStart(2, "0")}-14`,
+      rating: rank === 0 ? "loved" : rank === 4 ? "liked" : undefined,
+      clips: rank === 1 ? 2 : 0,
+      sequel: rank === 2
+    };
+  });
 }
 
 /** A plausible year for the demo library, built from its own titles. */
@@ -383,6 +514,17 @@ export function demoWrapped(
     distinctBooks: Math.max(picks.length, 14),
     distinctAuthors: Math.max(picks.length, 9),
     topBooks,
+    // The book with the most hours is not the one that pulled hardest.
+    pullBooks: demoPullBooks(books, topBooks, year),
+    fastestFinish: picks[1] ? {
+      bookId: picks[1].id,
+      title: picks[1].title,
+      author: picks[1].author ?? undefined,
+      coverArtUrl: picks[1].coverArtUrl ?? undefined,
+      durationSeconds: 11 * 3600 + 20 * 60,
+      days: 2,
+      finishedOn: `${year}-05-14`
+    } : undefined,
     topAuthors: tally((book) => (book.author ? [book.author] : [])),
     topNarrators: tally((book) => (book.narrator ? [book.narrator] : [])),
     topGenres: tally((book) => book.genres),
