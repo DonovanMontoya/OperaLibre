@@ -156,7 +156,12 @@ vec3 rays(vec2 p, float t, vec3 c0, vec3 c1, vec3 c2) {
   float r = length(p);
   float a = atan(p.y, p.x) / TAU + 0.5 + t * 0.01;
   float beams = pow(abs(sin(a * 3.14159265 * 24.0)), 10.0);
-  float burst = fbm(vec2(a * 24.0, r * 3.0 - t * 0.7));
+  // The angle jumps by a whole turn where atan wraps, left of centre. Noise
+  // read straight from it would tear there, so blend two readings a turn
+  // apart, which agree at the wrap.
+  float turn = fract(a);
+  float y = r * 3.0 - t * 0.7;
+  float burst = mix(fbm(vec2(turn * 24.0, y)), fbm(vec2((turn - 1.0) * 24.0, y)), turn);
   vec3 col = ramp(c0, c1, c2, burst * 0.7 + 0.15) * (0.35 + 0.9 * beams * ss(1.4, 0.05, r));
   col += c2 * 0.08 / (r + 0.05);
   float ring = ss(0.012, 0.0, abs(r - 0.42 - 0.01 * sin(a * TAU * 8.0 + t)));
