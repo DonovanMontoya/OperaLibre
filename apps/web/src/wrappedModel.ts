@@ -287,12 +287,12 @@ export function bookOfTheYearStats(pick: BookOfTheYear): string[] {
 
 export const RATING_LABELS: Record<BookRating, string> = { loved: "Loved it", liked: "Liked it", fine: "It was fine" };
 
-/** What the listener did that says more than hours: "Loved it", "3 clips", "Went on to the next". */
+/** What the listener did that says more than hours: "Loved it", "3 clips", "Then the sequel". */
 export function pullTags(pull: WrappedPullBook): string[] {
   const tags: string[] = [];
   if (pull.rating && pull.rating !== "fine") tags.push(RATING_LABELS[pull.rating]);
   if (pull.clips) tags.push(plural(pull.clips, "clip"));
-  if (pull.sequel) tags.push("Went on to the next");
+  if (pull.sequel) tags.push("Then the sequel");
   return tags;
 }
 
@@ -444,7 +444,7 @@ function demoPullBooks(
   const order = [2, 0, 3, 1, 4, 5, 6, 7, 8, 9].filter((index) => books[index]);
   return order.map((index, rank) => {
     const book = books[index];
-    const heardSeconds = topBooks[index]?.seconds ?? (9 - rank) * 3600;
+    const heardSeconds = topBooks[index]?.seconds ?? (10 - rank) * 3600;
     return {
       bookId: book.id,
       title: book.title,

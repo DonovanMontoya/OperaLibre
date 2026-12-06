@@ -94,7 +94,7 @@ test("the book of the year is the one with the most pull, not the most hours", (
 test("a rating, clips and a sequel show beside the book that earned them", () => {
   const pick = { book: book("a"), pull: { ...pulled("a", 5, 4, 30_000, "2026-03-04"), rating: "loved" as const, clips: 2, sequel: true } };
   assert.deepEqual(bookOfTheYearStats(pick), [
-    "Loved it", "2 clips", "Went on to the next", "8 hr 20 min over 5 days", "played 4 of 5 days", "Finished"
+    "Loved it", "2 clips", "Then the sequel", "8 hr 20 min over 5 days", "played 4 of 5 days", "Finished"
   ]);
   assert.equal(pullLine({ ...pulled("b", 1, 1, 7200), rating: "fine" }), "2 hr in one day");
 });

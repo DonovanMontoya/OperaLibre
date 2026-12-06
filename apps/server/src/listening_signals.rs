@@ -528,6 +528,62 @@ pub(crate) async fn remove_user_signals(
 mod tests {
     use super::*;
 
+    /// The bodies the web app sends, as `listeningEventsModel.ts` builds them.
+    #[test]
+    fn the_web_apps_event_bodies_are_understood() {
+        let parse = |json: &str| serde_json::from_str::<ListeningEventBody>(json).unwrap();
+        let body = parse(
+            r#"{"bookId":"b","tzOffsetMinutes":-300,"kind":"sleepTimerExtended","minutes":15}"#,
+        );
+        assert_eq!(body.book_id, "b");
+        assert_eq!(body.tz_offset_minutes, Some(-300));
+        assert!(matches!(
+            body.event,
+            ClientListeningEvent::SleepTimerExtended { minutes } if minutes == 15.0
+        ));
+        let body = parse(
+            r#"{"bookId":"b","tzOffsetMinutes":0,"kind":"skipForward","fromSeconds":10.5,"toSeconds":95,"source":"readAlong"}"#,
+        );
+        assert!(matches!(
+            body.event,
+            ClientListeningEvent::SkipForward {
+                source: SkipSource::ReadAlong,
+                ..
+            }
+        ));
+        let body = parse(r#"{"bookId":"b","kind":"sessionEnded","reason":"sleepTimer"}"#);
+        assert!(matches!(
+            body.event,
+            ClientListeningEvent::SessionEnded {
+                reason: SessionEndReason::SleepTimer
+            }
+        ));
+        // Gifts and requests are the server's to record.
+        assert!(
+            serde_json::from_str::<ListeningEventBody>(r#"{"bookId":"b","kind":"giftSent"}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn ratings_travel_as_the_web_app_spells_them() {
+        let body: RatingBody = serde_json::from_str(r#"{"rating":"loved"}"#).unwrap();
+        assert_eq!(body.rating, Some(BookRating::Loved));
+        let body: RatingBody = serde_json::from_str(r#"{"rating":null}"#).unwrap();
+        assert_eq!(body.rating, None);
+        assert_eq!(
+            serde_json::to_string(&RatingBody {
+                rating: Some(BookRating::Fine)
+            })
+            .unwrap(),
+            r#"{"rating":"fine"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&RatingBody { rating: None }).unwrap(),
+            r#"{"rating":null}"#
+        );
+    }
+
     #[test]
     fn client_events_that_cannot_be_right_are_refused() {
         let skip = |from: f64, to: f64| ClientListeningEvent::SkipForward {
