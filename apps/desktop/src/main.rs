@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod admin_actions;
 mod admin_api;
@@ -6,6 +6,12 @@ mod admin_models;
 mod admin_state;
 mod api;
 mod audio;
+#[cfg(target_os = "macos")]
+#[expect(
+    unsafe_code,
+    reason = "AVFoundation calls; rune::Player can't play louder than the recording"
+)]
+mod boost_player;
 mod covers;
 mod demo;
 mod icons;

@@ -18,6 +18,13 @@ urlencoding = "2.1"
 anyhow = "1.0"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
+# Book volume boost above 1 (src/boost_player.rs). Same versions rune already uses.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSString", "NSURL"] }
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVAsset", "AVAssetTrack", "AVAudioMix", "AVMediaFormat", "AVPlayer", "AVPlayerItem", "AVPlayerItemTrack", "objc2-core-media"] }
+objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMTime"] }
+
 [profile.dev]
 debug = "line-tables-only"
 
