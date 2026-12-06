@@ -250,6 +250,112 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
         );
     }
 
+    // Reading milestones / achievements derived from real listening history
+    let hours_total = stats.total_hours_read;
+    let readalong_count = s
+        .books
+        .iter()
+        .filter(|b| b.sync_file.is_some() || b.reading_file.is_some())
+        .count();
+    let offline_count = s.offline.downloaded_ids.len();
+    let milestones = [
+        (
+            "First finish",
+            "Complete your first audiobook",
+            stats.books_finished >= 1,
+            (stats.books_finished as f32).min(1.0),
+            format!("{} / 1 book", stats.books_finished.min(1)),
+        ),
+        (
+            "Ten-hour listener",
+            "Log 10 hours of listening",
+            hours_total >= 10.0,
+            (hours_total as f32 / 10.0).clamp(0.0, 1.0),
+            format!("{hours_total:.1} / 10h"),
+        ),
+        (
+            "Seven-day cadence",
+            "Maintain a 7-day listening streak",
+            stats.longest_streak_days >= 7,
+            (stats.longest_streak_days as f32 / 7.0).clamp(0.0, 1.0),
+            format!("{} / 7 days", stats.longest_streak_days.min(7)),
+        ),
+        (
+            "Deep catalog",
+            "Finish 5 books in your library",
+            stats.books_finished >= 5,
+            (stats.books_finished as f32 / 5.0).clamp(0.0, 1.0),
+            format!("{} / 5 books", stats.books_finished.min(5)),
+        ),
+        (
+            "Read-along shelf",
+            "Keep synced editions ready to follow",
+            readalong_count >= 2,
+            (readalong_count as f32 / 2.0).clamp(0.0, 1.0),
+            format!("{readalong_count} synced"),
+        ),
+        (
+            "Ready offline",
+            "Save a book locally for offline listening",
+            offline_count >= 1,
+            (offline_count as f32).min(1.0),
+            format!("{offline_count} downloaded"),
+        ),
+    ];
+
+    let mut mile_grid = row().w_full().gap(12.0).flex_wrap();
+    for (title, desc, earned, frac, readout) in milestones {
+        mile_grid = mile_grid.child(
+            col()
+                .grow(1.0)
+                .min_w(220.0)
+                .padding(16.0)
+                .gap(8.0)
+                .radius(12.0)
+                .fill(p.card_bg)
+                .border(
+                    1.0,
+                    if earned {
+                        p.accent.alpha(0.35)
+                    } else {
+                        p.hairline
+                    },
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .center_y()
+                        .child(text(title).font(ty::body_medium()).color(p.primary))
+                        .child(text(readout).font(ty::mono()).color(if earned {
+                            p.accent
+                        } else {
+                            p.muted
+                        })),
+                )
+                .child(text(desc).font(ty::meta()).color(p.secondary))
+                .child(el().w_full().h(3.0).radius(2.0).fill(p.rail_bg).child(
+                    el().w_frac(frac).h_full().radius(2.0).fill(if earned {
+                        p.accent
+                    } else {
+                        p.muted
+                    }),
+                )),
+        );
+    }
+
+    page = page.child(
+        col()
+            .w_full()
+            .gap(12.0)
+            .child(
+                text("Reading milestones")
+                    .font(ty::section_title())
+                    .color(p.primary),
+            )
+            .child(mile_grid),
+    );
+
     page
 }
 

@@ -192,7 +192,30 @@ impl AudioEngine {
         self.track_id = Some(track.id.clone());
         self.track_duration = track.duration_seconds.unwrap_or(self.book_duration);
 
-        if let Some(sess) = session
+        let local_url = crate::offline::local_track_file_url(&book.id, track_idx);
+        if let Some(file_url) = local_url {
+            let player = Player::request(file_url).audio();
+            if let Some(waker) = &self.waker {
+                player.set_waker(waker.clone());
+            }
+            player.set_rate(self.speed);
+            player.set_volume(self.effective_volume());
+            player.set_muted(self.muted);
+            if track_pos > 0.5 {
+                player.seek(track_pos);
+                self.pending_seek = Some(track_pos);
+            } else {
+                self.pending_seek = None;
+            }
+            if autoplay {
+                player.play();
+            } else {
+                player.preload();
+            }
+            self.player = Some(player);
+            self.demo_playing = false;
+            self.buffering = false;
+        } else if let Some(sess) = session
             && !track.stream_url.is_empty()
         {
             let url = sess.resolve_media_url(&track.stream_url);

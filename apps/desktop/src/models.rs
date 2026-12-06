@@ -455,6 +455,10 @@ pub struct AuthUser {
     #[serde(default)]
     pub share_progress: Option<bool>,
     #[serde(default)]
+    pub announce_finishes: Option<bool>,
+    #[serde(default)]
+    pub notify_finishes: Option<bool>,
+    #[serde(default)]
     pub avatar: Option<String>,
     #[serde(default)]
     pub created_at: String,
@@ -558,7 +562,7 @@ pub struct Clip {
     pub updated_at: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipList {
     #[serde(default)]

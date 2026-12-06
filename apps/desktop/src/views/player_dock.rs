@@ -238,6 +238,52 @@ pub fn floating_dock(s: &AppState, p: &Palette, compact: bool) -> El {
                         .color(if speed_active { p.accent } else { p.secondary }),
                 ),
         )
+        .children(
+            crate::reader::available(book, s.demo_mode).map(|(_, can_follow)| {
+                let bid = book.id.clone();
+                let in_reader = s.screen == crate::state::Screen::Reader;
+                row()
+                    .key("dock-readalong-btn")
+                    .role("button")
+                    .label(if can_follow {
+                        "Open Read-Along"
+                    } else {
+                        "Open Ebook"
+                    })
+                    .h(28.0)
+                    .px(8.0)
+                    .gap(4.0)
+                    .center_y()
+                    .radius(6.0)
+                    .fill(if in_reader {
+                        p.active_bg
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .border(
+                        1.0,
+                        if in_reader {
+                            p.hairline_strong
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                    )
+                    .hover(p.hover_bg)
+                    .focusable(true)
+                    .on_press(move |s: &mut AppState| {
+                        if s.screen == crate::state::Screen::Reader {
+                            s.go_back();
+                        } else {
+                            s.open_reader(&bid, can_follow);
+                        }
+                    })
+                    .child(icon(&icons::BOOK_OPEN, 14.0).color(if in_reader {
+                        p.accent
+                    } else {
+                        p.muted
+                    }))
+            }),
+        )
         .child(
             row()
                 .key("dock-sleep-btn")
@@ -596,20 +642,58 @@ pub fn chapters_inspector(
     };
     let pos = s.audio.book_position;
     let active_idx = book.chapter_index_at(pos);
+    let tab = s.inspector_tab;
+    let q_count = s.prefs.queue_book_ids.len();
+
+    let tab_btn = |key: &'static str, label: String, target: crate::state::InspectorTab| {
+        let active = tab == target;
+        el().key(key)
+            .role("tab")
+            .label(label.clone())
+            .grow(1.0)
+            .h(26.0)
+            .center()
+            .radius(6.0)
+            .fill(if active {
+                p.card_bg
+            } else {
+                Color::TRANSPARENT
+            })
+            .on_press(move |s: &mut AppState| s.inspector_tab = target)
+            .child(
+                text(label)
+                    .font(ty::meta())
+                    .color(if active { p.primary } else { p.secondary }),
+            )
+    };
 
     let mut header = row()
         .w_full()
         .h(titlebar_inset.max(56.0))
-        .px(16.0)
+        .px(12.0)
+        .gap(8.0)
         .center_y()
         .justify_between()
         .border_sides([0.0, 0.0, 1.0, 0.0], p.hairline)
         .window_drag()
-        .child(text("Chapters").font(ty::body_medium()).color(p.primary))
         .child(
-            text(book.chapters.len().to_string())
-                .font(ty::mono())
-                .color(p.muted),
+            row()
+                .grow(1.0)
+                .padding(3.0)
+                .gap(3.0)
+                .radius(8.0)
+                .fill(p.raised_bg)
+                .border(1.0, p.hairline)
+                .child(tab_btn(
+                    "insp-tab-chapters",
+                    format!("Chapters ({})", book.chapters.len()),
+                    crate::state::InspectorTab::Chapters,
+                ))
+                .child(tab_btn(
+                    "insp-tab-queue",
+                    format!("Up next ({q_count})"),
+                    crate::state::InspectorTab::Queue,
+                )),
         );
 
     if overlay {
@@ -627,57 +711,175 @@ pub fn chapters_inspector(
         );
     }
 
-    let mut chapters = col().w_full().padding(12.0).gap(4.0);
-    for (i, ch) in book.chapters.iter().enumerate() {
-        let cur = active_idx == Some(i);
-        let dur = (book.chapter_end(i) - ch.start_seconds).max(0.0);
-        let start = ch.start_seconds;
-        chapters = chapters.child(
-            row()
-                .key(format!("insp-ch-{i}"))
-                .role("button")
-                .label(ch.title.clone())
-                .w_full()
-                .px(8.0)
-                .py(8.0)
-                .gap(8.0)
-                .center_y()
-                .radius(8.0)
-                .fill(if cur { p.active_bg } else { Color::TRANSPARENT })
-                .border(1.0, if cur { p.hairline } else { Color::TRANSPARENT })
-                .hover(p.hover_bg)
-                .on_press(move |s: &mut AppState| s.seek_active(start))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .shrink()
-                        .gap(2.0)
+    let body = match tab {
+        crate::state::InspectorTab::Chapters => {
+            let mut chapters = col().w_full().padding(12.0).gap(4.0);
+            for (i, ch) in book.chapters.iter().enumerate() {
+                let cur = active_idx == Some(i);
+                let dur = (book.chapter_end(i) - ch.start_seconds).max(0.0);
+                let start = ch.start_seconds;
+                chapters = chapters.child(
+                    row()
+                        .key(format!("insp-ch-{i}"))
+                        .role("button")
+                        .label(ch.title.clone())
+                        .w_full()
+                        .px(8.0)
+                        .py(8.0)
+                        .gap(8.0)
+                        .center_y()
+                        .radius(8.0)
+                        .fill(if cur { p.active_bg } else { Color::TRANSPARENT })
+                        .border(1.0, if cur { p.hairline } else { Color::TRANSPARENT })
+                        .hover(p.hover_bg)
+                        .on_press(move |s: &mut AppState| s.seek_active(start))
                         .child(
-                            text(ch.title.clone())
-                                .font(if cur {
-                                    ty::body_medium()
-                                } else {
-                                    ty::caption()
-                                })
-                                .color(if cur { p.primary } else { p.secondary })
-                                .truncate(),
+                            col()
+                                .grow(1.0)
+                                .shrink()
+                                .gap(2.0)
+                                .child(
+                                    text(ch.title.clone())
+                                        .font(if cur {
+                                            ty::body_medium()
+                                        } else {
+                                            ty::caption()
+                                        })
+                                        .color(if cur { p.primary } else { p.secondary })
+                                        .truncate(),
+                                )
+                                .child(
+                                    text(format!(
+                                        "{} · {}",
+                                        format_clock(ch.start_seconds),
+                                        format_duration_human(dur)
+                                    ))
+                                    .font(ty::mono())
+                                    .color(if cur {
+                                        p.accent
+                                    } else {
+                                        p.muted
+                                    }),
+                                ),
+                        ),
+                );
+            }
+            chapters
+        }
+        crate::state::InspectorTab::Queue => {
+            let mut list = col().w_full().padding(12.0).gap(8.0);
+            if s.prefs.queue_book_ids.is_empty() {
+                list = list.child(
+                    col()
+                        .w_full()
+                        .padding(16.0)
+                        .gap(6.0)
+                        .radius(10.0)
+                        .fill(p.card_bg)
+                        .border(1.0, p.hairline)
+                        .child(
+                            text("Your queue is empty")
+                                .font(ty::body_medium())
+                                .color(p.primary),
                         )
                         .child(
-                            text(format!(
-                                "{} · {}",
-                                format_clock(ch.start_seconds),
-                                format_duration_human(dur)
-                            ))
-                            .font(ty::mono())
-                            .color(if cur {
-                                p.accent
-                            } else {
-                                p.muted
-                            }),
+                            text("Use Up next on any book folio to line up your next listen")
+                                .font(ty::caption())
+                                .color(p.muted)
+                                .wrap_anywhere(),
                         ),
-                ),
-        );
-    }
+                );
+            } else {
+                let total_q = s.prefs.queue_book_ids.len();
+                for (idx, qid) in s.prefs.queue_book_ids.iter().enumerate() {
+                    let Some(qbook) = s.book_by_id(qid) else {
+                        continue;
+                    };
+                    let id_play = qbook.id.clone();
+                    let id_rem = qbook.id.clone();
+                    list = list.child(
+                        row()
+                            .key(format!("queue-item-{}", qbook.id))
+                            .w_full()
+                            .padding(8.0)
+                            .gap(8.0)
+                            .center_y()
+                            .radius(8.0)
+                            .fill(p.card_bg)
+                            .border(1.0, p.hairline)
+                            .child(cover_art(qbook, &s.covers, 34.0, 5.0))
+                            .child(
+                                col()
+                                    .key(format!("queue-play-{}", qbook.id))
+                                    .role("button")
+                                    .label(qbook.title.clone())
+                                    .grow(1.0)
+                                    .shrink()
+                                    .gap(2.0)
+                                    .focusable(true)
+                                    .on_press(move |s: &mut AppState| s.play_book(&id_play, None))
+                                    .child(
+                                        text(&qbook.title)
+                                            .font(ty::caption())
+                                            .color(p.primary)
+                                            .truncate(),
+                                    )
+                                    .child(
+                                        text(qbook.author.as_deref().unwrap_or("Unknown author"))
+                                            .font(ty::meta())
+                                            .color(p.muted)
+                                            .truncate(),
+                                    ),
+                            )
+                            .child(
+                                row()
+                                    .gap(2.0)
+                                    .child(if idx > 0 {
+                                        el().key(format!("q-up-{idx}"))
+                                            .role("button")
+                                            .label("Move up")
+                                            .size(22.0, 22.0)
+                                            .center()
+                                            .radius(5.0)
+                                            .hover(p.hover_bg)
+                                            .on_press(move |s: &mut AppState| s.queue_move(idx, -1))
+                                            .child(icon(&icons::ARROW_UP, 12.0).color(p.muted))
+                                    } else {
+                                        el()
+                                    })
+                                    .child(if idx + 1 < total_q {
+                                        el().key(format!("q-dn-{idx}"))
+                                            .role("button")
+                                            .label("Move down")
+                                            .size(22.0, 22.0)
+                                            .center()
+                                            .radius(5.0)
+                                            .hover(p.hover_bg)
+                                            .on_press(move |s: &mut AppState| s.queue_move(idx, 1))
+                                            .child(icon(&icons::ARROW_DOWN, 12.0).color(p.muted))
+                                    } else {
+                                        el()
+                                    })
+                                    .child(
+                                        el().key(format!("q-rem-{}", qbook.id))
+                                            .role("button")
+                                            .label("Remove from queue")
+                                            .size(22.0, 22.0)
+                                            .center()
+                                            .radius(5.0)
+                                            .hover(p.hover_bg)
+                                            .on_press(move |s: &mut AppState| {
+                                                s.queue_remove(&id_rem)
+                                            })
+                                            .child(icon(&icons::CLOSE, 12.0).color(p.muted)),
+                                    ),
+                            ),
+                    );
+                }
+            }
+            list
+        }
+    };
 
     let panel = col()
         .key("chapters-inspector")
@@ -695,7 +897,7 @@ pub fn chapters_inspector(
                 .scroll(ScrollSpec {
                     stick_bottom: false,
                 })
-                .child(chapters),
+                .child(body),
         );
     if overlay {
         panel

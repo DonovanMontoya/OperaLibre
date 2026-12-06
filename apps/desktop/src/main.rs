@@ -1,11 +1,16 @@
 #![forbid(unsafe_code)]
 
+mod admin_actions;
+mod admin_api;
+mod admin_models;
+mod admin_state;
 mod api;
 mod audio;
 mod covers;
 mod demo;
 mod icons;
 mod models;
+mod offline;
 mod reader;
 mod state;
 mod storage;
@@ -18,6 +23,14 @@ use rune::{App, AppSpec, Chrome, ColorScheme, Key, KeyEvent, MediaKey, MenuItem,
 use crate::state::{AppState, DetailTab, OpenPopover, Screen};
 
 fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.admin.gift_modal_book_id.is_some() && ev.key == Key::Escape {
+        s.admin.gift_modal_book_id = None;
+        return true;
+    }
+    if s.admin.metadata_editor_open && ev.key == Key::Escape {
+        s.admin.metadata_editor_open = false;
+        return true;
+    }
     if s.show_updates && ev.key == Key::Escape {
         s.show_updates = false;
         return true;
@@ -57,10 +70,16 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         Key::Escape if s.screen == Screen::Reader => {
-            if let Some(reader) = &mut s.reader
-                && reader.contents_open
-            {
-                reader.contents_open = false;
+            if let Some(reader) = &mut s.reader {
+                if reader.typography_open {
+                    reader.typography_open = false;
+                } else if reader.contents_open {
+                    reader.contents_open = false;
+                } else if reader.notes_open {
+                    reader.notes_open = false;
+                } else {
+                    s.go_back();
+                }
             } else {
                 s.go_back();
             }
@@ -86,6 +105,16 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             Key::Text(t) if t == "4" => {
                 s.navigate(Screen::Stats);
+                return true;
+            }
+            Key::Text(t) if t == "5" => {
+                if s.user.as_ref().is_some_and(|u| u.is_admin || u.is_owner) {
+                    s.navigate(Screen::Admin);
+                }
+                return true;
+            }
+            Key::Text(t) if t == "6" => {
+                s.navigate(Screen::GetBooks);
                 return true;
             }
             Key::Text(t) if t == "," => {
@@ -178,8 +207,88 @@ fn scene_reader(s: &mut AppState) {
 
 fn scene_follow_along(s: &mut AppState) {
     setup_demo_scene(s);
+    s.appearance = ColorScheme::Dark;
+    s.open_reader("piranesi", true);
+}
+
+fn scene_follow_along_light(s: &mut AppState) {
+    setup_demo_scene(s);
     s.appearance = ColorScheme::Light;
     s.open_reader("piranesi", true);
+    if let Some(r) = &mut s.reader {
+        r.contents_open = true;
+        r.notes_open = true;
+    }
+}
+
+fn scene_admin_overview(s: &mut AppState) {
+    setup_demo_scene(s);
+    s.appearance = ColorScheme::Dark;
+    s.screen = Screen::Admin;
+    s.admin.tab = crate::admin_state::AdminTab::Overview;
+}
+
+fn scene_admin_users(s: &mut AppState) {
+    setup_demo_scene(s);
+    s.appearance = ColorScheme::Dark;
+    s.screen = Screen::Admin;
+    s.admin.tab = crate::admin_state::AdminTab::Users;
+}
+
+fn scene_admin_books(s: &mut AppState) {
+    setup_demo_scene(s);
+    s.appearance = ColorScheme::Dark;
+    s.screen = Screen::Admin;
+    s.admin.tab = crate::admin_state::AdminTab::Books;
+}
+
+fn scene_admin_experiments(s: &mut AppState) {
+    setup_demo_scene(s);
+    s.appearance = ColorScheme::Dark;
+    s.screen = Screen::Admin;
+    s.admin.tab = crate::admin_state::AdminTab::Experiments;
+}
+
+fn scene_admin_imports(s: &mut AppState) {
+    setup_demo_scene(s);
+    s.appearance = ColorScheme::Light;
+    s.screen = Screen::Admin;
+    s.admin.tab = crate::admin_state::AdminTab::Imports;
+}
+
+fn scene_metadata_editor(s: &mut AppState) {
+    setup_demo_scene(s);
+    s.appearance = ColorScheme::Dark;
+    s.screen = Screen::BookDetail("piranesi".into());
+    s.open_metadata_editor("piranesi");
+}
+
+fn scene_get_books(s: &mut AppState) {
+    setup_demo_scene(s);
+    s.appearance = ColorScheme::Dark;
+    s.screen = Screen::GetBooks;
+}
+
+fn scene_gift_modal(s: &mut AppState) {
+    setup_demo_scene(s);
+    s.appearance = ColorScheme::Dark;
+    s.screen = Screen::BookDetail("piranesi".into());
+    s.open_gift_modal("piranesi");
+    s.create_gift_link();
+}
+
+fn scene_admin_users_access(s: &mut AppState) {
+    setup_demo_scene(s);
+    s.appearance = ColorScheme::Dark;
+    s.screen = Screen::Admin;
+    s.admin.tab = crate::admin_state::AdminTab::Users;
+    s.open_book_access_editor("u-theo");
+}
+
+fn scene_settings(s: &mut AppState) {
+    setup_demo_scene(s);
+    s.appearance = ColorScheme::Dark;
+    s.screen = Screen::Settings;
 }
 
 fn scene_stats(s: &mut AppState) {
@@ -205,6 +314,17 @@ const SCENES: &[SceneEntry] = &[
     ("folio-notes", scene_folio_notes),
     ("reader", scene_reader),
     ("follow-along", scene_follow_along),
+    ("follow-along-light", scene_follow_along_light),
+    ("admin-overview", scene_admin_overview),
+    ("admin-users", scene_admin_users),
+    ("admin-books", scene_admin_books),
+    ("admin-experiments", scene_admin_experiments),
+    ("admin-imports", scene_admin_imports),
+    ("admin-users-access", scene_admin_users_access),
+    ("get-books", scene_get_books),
+    ("gift-modal", scene_gift_modal),
+    ("metadata-editor", scene_metadata_editor),
+    ("settings", scene_settings),
     ("stats", scene_stats),
     ("auth", scene_auth),
 ];
@@ -640,5 +760,126 @@ mod tests {
             .get("piranesi")
             .map_or(0, |c| c.clips.len());
         assert_eq!(after, before + 1);
+    }
+
+    #[test]
+    fn readalong_click_paragraph_seeks_and_word_highlight_tracks() {
+        let mut st = AppState::default();
+        scene_follow_along(&mut st);
+        let mut rt = Runtime::new(st, views::root_view, (1280.0, 820.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+
+        // Active passage at 15210s should be in paragraph 1 with an active spoken word.
+        let active = rt
+            .state
+            .reader
+            .as_ref()
+            .and_then(|r| r.active.as_ref())
+            .expect("active follow-along passage");
+        assert_eq!(active.first_paragraph, 1);
+        assert!(active.active_word.is_some());
+
+        // Clicking paragraph 0 seeks back to 0s and keeps following.
+        let (px, py) = rt.find("reader-paragraph-0").expect("paragraph 0");
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(0.05);
+        assert!(rt.state.audio.book_position < 5.0);
+        assert!(rt.state.reader.as_ref().unwrap().following);
+    }
+
+    #[test]
+    fn admin_tabs_metadata_editor_and_queue_work_headlessly() {
+        let mut st = AppState::default();
+        st.enter_demo_mode();
+        let mut rt = Runtime::new(st, views::root_view, (1280.0, 820.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+
+        let press = |rt: &mut Runtime<AppState>, key, t| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing key {key}"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(t);
+        };
+
+        // Navigate to Administration and switch across tabs
+        press(&mut rt, "nav-admin", 0.05);
+        assert_eq!(rt.state.screen, Screen::Admin);
+        press(&mut rt, "admin-tab-Users", 0.1);
+        assert_eq!(rt.state.admin.tab, crate::admin_state::AdminTab::Users);
+        press(&mut rt, "admin-tab-Books & sync", 0.15);
+        assert_eq!(rt.state.admin.tab, crate::admin_state::AdminTab::Books);
+
+        // Open Metadata Editor from Admin Books tab
+        press(&mut rt, "admin-meta-piranesi", 0.2);
+        assert!(rt.state.admin.metadata_editor_open);
+        assert!(rt.find("meta-title").is_some());
+        press(&mut rt, "meta-save", 0.25);
+        assert!(!rt.state.admin.metadata_editor_open);
+
+        // Verify Up Next queue tab in right inspector
+        rt.update(|s, _| {
+            s.inspector_open = true;
+            s.inspector_tab = crate::state::InspectorTab::Queue;
+        });
+        rt.frame(0.3);
+        assert!(rt.find("queue-play-left-hand").is_some());
+    }
+
+    #[test]
+    fn get_books_offline_book_access_gift_and_color_vision_work_headlessly() {
+        let mut st = AppState::default();
+        st.enter_demo_mode();
+        let mut rt = Runtime::new(st, views::root_view, (1280.0, 820.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+
+        let press = |rt: &mut Runtime<AppState>, key, t| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing key {key}"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(t);
+        };
+
+        // Navigate to Get Books and switch Audible -> Libro.fm
+        press(&mut rt, "nav-get-books", 0.05);
+        assert_eq!(rt.state.screen, Screen::GetBooks);
+        assert!(rt.find("gb-dl-B07V48829S").is_some());
+        press(&mut rt, "gb-tab-libro", 0.1);
+        assert_eq!(
+            rt.state.admin.get_books_tab,
+            crate::admin_state::GetBooksTab::Libro
+        );
+        assert!(rt.find("gb-libro-imp-9781250868121").is_some());
+
+        // Color vision & avatar in Settings
+        press(&mut rt, "nav-settings", 0.15);
+        press(&mut rt, "vision-red-green", 0.2);
+        assert_eq!(rt.state.prefs.color_vision, "red-green");
+
+        // Offline toggle & Gift modal on Book Folio
+        rt.update(|s, _| s.open_book("left-hand".into()));
+        rt.frame(0.25);
+        assert!(!rt.state.offline.is_downloaded("left-hand"));
+        press(&mut rt, "folio-offline", 0.3);
+        assert!(rt.state.offline.is_downloaded("left-hand"));
+        press(&mut rt, "folio-gift", 0.35);
+        assert_eq!(
+            rt.state.admin.gift_modal_book_id.as_deref(),
+            Some("left-hand")
+        );
+        press(&mut rt, "gift-create-btn", 0.4);
+        assert!(rt.state.admin.gift_generated_link.is_some());
+
+        // Per-user book access checklist in Admin -> Users
+        rt.update(|s, _| {
+            s.admin.gift_modal_book_id = None;
+            s.navigate(Screen::Admin);
+            s.set_admin_tab(crate::admin_state::AdminTab::Users);
+        });
+        rt.frame(0.45);
+        press(&mut rt, "user-access-u-theo", 0.5);
+        assert!(rt.find("admin-save-book-access").is_some());
+        press(&mut rt, "admin-save-book-access", 0.55);
+        assert!(rt.state.admin.book_access_user_id.is_none());
     }
 }

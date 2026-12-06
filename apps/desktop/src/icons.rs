@@ -168,3 +168,81 @@ pub static PLUS: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M8 3.2V12.8M3.2 8H12.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
 };
+
+pub static SHIELD: Icon = Icon {
+    name: "ol-shield",
+    view: 16.0,
+    body: r#"<path d="M8 2.2L13 4.2V7.8C13 10.9 10.9 13 8 14C5.1 13 3 10.9 3 7.8V4.2L8 2.2Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static USERS: Icon = Icon {
+    name: "ol-users",
+    view: 16.0,
+    body: r#"<circle cx="6.2" cy="5.4" r="2.2" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M2.2 13C2.5 10.6 4.1 9.4 6.2 9.4C8.3 9.4 9.9 10.6 10.2 13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"/><circle cx="11.4" cy="6.2" r="1.6" stroke="currentColor" stroke-width="1.4" fill="none"/><path d="M11.6 9.8C12.9 10 13.8 11 14 12.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none"/>"#,
+};
+
+pub static BEAKER: Icon = Icon {
+    name: "ol-beaker",
+    view: 16.0,
+    body: r#"<path d="M5.6 2.5H10.4M6.6 2.5V6.2L3.3 12.1C2.9 12.8 3.4 13.6 4.2 13.6H11.8C12.6 13.6 13.1 12.8 12.7 12.1L9.4 6.2V2.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M4.8 10.2H11.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+};
+
+pub static DOWNLOAD: Icon = Icon {
+    name: "ol-download",
+    view: 16.0,
+    body: r#"<path d="M8 2.8V10.2M5.2 7.6L8 10.4L10.8 7.6M3 12.8H13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static EDIT: Icon = Icon {
+    name: "ol-edit",
+    view: 16.0,
+    body: r#"<path d="M10.8 2.8L13.2 5.2L5.6 12.8L2.8 13.2L3.2 10.4L10.8 2.8Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static QUEUE: Icon = Icon {
+    name: "ol-queue",
+    view: 16.0,
+    body: r#"<path d="M2.6 4H13.4M2.6 7.5H10.4M2.6 11H8.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M10.8 9.2L13.8 11L10.8 12.8V9.2Z" fill="currentColor"/>"#,
+};
+
+pub static TYPE_AA: Icon = Icon {
+    name: "ol-type-aa",
+    view: 16.0,
+    body: r#"<path d="M2.4 12.4L5.2 4.2L8 12.4M3.3 9.9H7.1M9.8 7.8C10.3 7.2 11 7 11.8 7C12.9 7 13.6 7.6 13.6 8.6V12.4M13.6 9.8H11.3C10.3 9.8 9.6 10.3 9.6 11.1C9.6 11.9 10.2 12.5 11.2 12.5C12.2 12.5 13 12 13.6 11.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static NOTES: Icon = Icon {
+    name: "ol-notes",
+    view: 16.0,
+    body: r#"<rect x="3" y="2.4" width="10" height="11.2" rx="1.6" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M5.4 5.8H10.6M5.4 8.4H10.6M5.4 11H8.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+};
+
+pub static FOCUS: Icon = Icon {
+    name: "ol-focus",
+    view: 16.0,
+    body: r#"<path d="M2.8 6V3.6C2.8 3.1 3.1 2.8 3.6 2.8H6M10 2.8H12.4C12.9 2.8 13.2 3.1 13.2 3.6V6M13.2 10V12.4C13.2 12.9 12.9 13.2 12.4 13.2H10M6 13.2H3.6C3.1 13.2 2.8 12.9 2.8 12.4V10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"/>"#,
+};
+
+pub static CLOSE: Icon = Icon {
+    name: "ol-close",
+    view: 16.0,
+    body: r#"<path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+};
+
+pub static KEY: Icon = Icon {
+    name: "ol-key",
+    view: 16.0,
+    body: r#"<circle cx="5.4" cy="8" r="2.8" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M8.2 8H13.6M11.6 8V10.2M13.4 8V9.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+};
+
+pub static ARROW_UP: Icon = Icon {
+    name: "ol-arrow-up",
+    view: 16.0,
+    body: r#"<path d="M8 12.6V3.6M4.6 6.8L8 3.4L11.4 6.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static ARROW_DOWN: Icon = Icon {
+    name: "ol-arrow-down",
+    view: 16.0,
+    body: r#"<path d="M8 3.4V12.4M4.6 9.2L8 12.6L11.4 9.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};

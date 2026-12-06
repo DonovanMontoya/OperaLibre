@@ -13,6 +13,8 @@ pub fn demo_user() -> AuthUser {
         is_admin: true,
         is_owner: true,
         share_progress: Some(true),
+        announce_finishes: Some(true),
+        notify_finishes: Some(true),
         avatar: Some("owl".into()),
         created_at: "2025-09-14T18:00:00Z".into(),
     }
