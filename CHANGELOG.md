@@ -7,8 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A finished book's page has a one-tap rating: Loved it, Liked it, or It was fine. Tap the chosen answer again to clear it. ([#629](https://github.com/DonovanMontoya/OperaLibre/pull/629))
+
 ### Changed
 
+- Wrapped ranks your books by how hard they were to put down, measured against your usual pace, instead of by hours. Finishes, rereads, saved clips, starting the sequel and your ratings all count. Wrapped adds two slides, the books you couldn't put down and your fastest finish. ([#629](https://github.com/DonovanMontoya/OperaLibre/pull/629))
 - The iOS app has refined layouts and transitions for the shelf, the reader, and the tabs on iPhone, iPhone Duo, and iPad, plus new launch screens. ([#590](https://github.com/DonovanMontoya/OperaLibre/pull/590))
 - Audiobooks start streaming much sooner in the iOS app, and the library starts loading while the app is still recovering local state at launch. ([#624](https://github.com/DonovanMontoya/OperaLibre/pull/624))
 - The Continue listening widget is tinted with colors from the current book's cover. ([#623](https://github.com/DonovanMontoya/OperaLibre/pull/623))
