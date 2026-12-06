@@ -582,7 +582,6 @@ impl AppState {
                     Ok(list) => {
                         s.books = list;
                         s.finish_feed = feed;
-                        s.queue_missing_covers();
                         if !s.audio.has_book() {
                             s.restore_initial_player_book();
                         }
@@ -619,8 +618,11 @@ impl AppState {
                     Ok(list) => {
                         let count = list.len();
                         s.books = list;
-                        s.covers.clear();
-                        s.queue_missing_covers();
+                        // Refetch covers that were loaded (and may be on screen); the rest
+                        // load when they next come on screen.
+                        for book_id in s.covers.take_loaded() {
+                            s.cover_shown(&book_id);
+                        }
                         s.show_toast(format!("Library rescanned ({count} titles)"), false);
                     }
                     Err(err) => s.show_toast(err, true),
@@ -679,39 +681,38 @@ impl AppState {
         }
     }
 
-    pub fn queue_missing_covers(&mut self) {
+    /// Called when a book's cover comes on screen: fetches it if it isn't loaded yet.
+    pub fn cover_shown(&mut self, book_id: &str) {
+        self.covers.note_shown(book_id);
         if self.demo_mode {
             return;
         }
-        let Some(sess) = self.session.clone() else {
+        let Some(url) = self
+            .book_by_id(book_id)
+            .and_then(|b| self.covers.needs_fetch(b))
+        else {
             return;
         };
-        let Some(handle) = self.handle.clone() else {
+        let (Some(sess), Some(handle)) = (self.session.clone(), self.handle.clone()) else {
             return;
         };
-        let mut to_fetch = Vec::new();
-        for book in &self.books {
-            if let Some(url) = self.covers.needs_fetch(book) {
-                to_fetch.push((book.id.clone(), url));
-            }
-        }
-        for (book_id, cover_url) in to_fetch {
-            self.covers.mark_in_flight(book_id.clone());
-            let sess = sess.clone();
-            let handle = handle.clone();
-            let _ = rune::task::spawn("operalibre cover", move || {
-                let res = api::fetch_cover_bytes(&sess, &cover_url);
-                handle.update(move |s, _| {
-                    if s.session.as_ref() != Some(&sess) {
-                        return;
+        let book_id = book_id.to_owned();
+        self.covers.mark_in_flight(book_id.clone());
+        let _ = rune::task::spawn("operalibre cover", move || {
+            let res = api::fetch_cover_bytes(&sess, &url);
+            handle.update(move |s, _| {
+                if s.session.as_ref() != Some(&sess) {
+                    return;
+                }
+                match res {
+                    Ok(bytes) => {
+                        let playing = s.audio.active_book_id.clone();
+                        s.covers.store_bytes(book_id, bytes, playing.as_deref());
                     }
-                    match res {
-                        Ok(bytes) => s.covers.store_bytes(book_id, bytes),
-                        Err(_) => s.covers.mark_failed(book_id),
-                    }
-                });
+                    Err(_) => s.covers.mark_failed(book_id),
+                }
             });
-        }
+        });
     }
 
     pub fn fetch_book_extras(&mut self, book_id: String) {
@@ -1309,6 +1310,40 @@ mod tests {
         let id = state.books[0].id.clone();
         state.book_by_id_mut(&id).unwrap().progress = None;
         (state, id)
+    }
+
+    #[test]
+    fn library_requests_covers_only_for_rows_on_screen() {
+        let mut state = AppState::default();
+        state.enter_demo_mode();
+        let template = state.books[0].clone();
+        state.books = (0..200)
+            .map(|i| {
+                let mut book = template.clone();
+                book.id = format!("book-{i:03}");
+                book.title = format!("Book {i:03}");
+                book.cover_art_url = Some(format!("/covers/{i}.jpg"));
+                book
+            })
+            .collect();
+        state.screen = Screen::Library;
+        state.grid_view = false;
+
+        let mut rt = rune::Runtime::new(
+            state,
+            crate::views::root_view,
+            (1280.0, 820.0),
+            rune::Env::new(true, 1.0),
+        );
+        for _ in 0..3 {
+            rt.frame(0.0);
+        }
+        let shown = rt.state.covers.shown_count();
+        assert!(shown > 0, "rows on screen should request their covers");
+        assert!(
+            shown < 100,
+            "{shown} of 200 covers requested before scrolling"
+        );
     }
 
     #[test]
