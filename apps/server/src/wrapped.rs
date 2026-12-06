@@ -889,22 +889,22 @@ fn pull_books<F: Fn(&str) -> String>(
         let heard_seconds = run
             .iter()
             .fold(0.0, |total, row| total + row.listened_seconds);
-        let day_set: BTreeSet<&str> = run.iter().map(|row| row.started_on.as_str()).collect();
-        let (Some(first_day), Some(last_sitting_day)) = (day_set.first(), day_set.last()) else {
-            continue;
-        };
-        let last_day = closing.map_or(*last_sitting_day, |row| row.finished_on.as_str());
-        let (first_index, last_index) = match (ymd_to_days(first_day), ymd_to_days(last_day)) {
-            (Some(first), Some(last)) => (first, last.max(first)),
-            _ => continue,
-        };
-        let span = last_index - first_index + 1;
+        // Seconds heard on each local day, a sitting past midnight counting
+        // toward both days.
         let mut day_seconds: BTreeMap<i64, f64> = BTreeMap::new();
         for row in run.iter() {
-            if let Some(day) = ymd_to_days(&row.started_on) {
-                *day_seconds.entry(day).or_default() += row.listened_seconds;
-            }
+            spread_over_days(&mut day_seconds, row);
         }
+        let (Some((&first_index, _)), Some((&last_sitting_index, _))) =
+            (day_seconds.first_key_value(), day_seconds.last_key_value())
+        else {
+            continue;
+        };
+        let last_index = closing
+            .and_then(|row| ymd_to_days(&row.finished_on))
+            .unwrap_or(last_sitting_index)
+            .max(last_sitting_index);
+        let span = last_index - first_index + 1;
         // The furthest point reached in any edition, against that edition's
         // length. Positions, not seconds heard, so a rewind adds nothing.
         let mut furthest: HashMap<&str, f64> = HashMap::new();
@@ -932,7 +932,7 @@ fn pull_books<F: Fn(&str) -> String>(
         reads.push(Read {
             key: key.as_str(),
             days: span as u32,
-            active_days: day_set.len() as u32,
+            active_days: day_seconds.len() as u32,
             heard_seconds,
             finish,
             revisited,
@@ -974,7 +974,9 @@ fn pull_books<F: Fn(&str) -> String>(
         .iter()
         .filter(|read| read.finish.is_none())
         .filter(|read| {
-            let (mut won, mut lost) = (0u32, 0u32);
+            // The strongest other book on each shared day, so a day counts
+            // once however many books were going alongside.
+            let mut theirs_by_day: BTreeMap<i64, f64> = BTreeMap::new();
             for other in reads.iter().filter(|other| other.key != read.key) {
                 let (from, to) = (
                     read.first_day.max(other.first_day),
@@ -983,22 +985,21 @@ fn pull_books<F: Fn(&str) -> String>(
                 if from > to {
                     continue;
                 }
-                let overlap = from..=to;
-                // Only days either book was heard on can be won or lost.
-                let heard: BTreeSet<i64> = read
-                    .day_seconds
-                    .range(overlap.clone())
-                    .chain(other.day_seconds.range(overlap))
-                    .map(|(day, _)| *day)
-                    .collect();
-                for day in heard {
-                    let mine = read.day_seconds.get(&day).copied().unwrap_or(0.0);
-                    let theirs = other.day_seconds.get(&day).copied().unwrap_or(0.0);
-                    if mine > theirs {
-                        won += 1;
-                    } else if theirs > mine {
-                        lost += 1;
-                    }
+                for (day, seconds) in other.day_seconds.range(from..=to) {
+                    let best = theirs_by_day.entry(*day).or_default();
+                    *best = best.max(*seconds);
+                }
+                for (day, _) in read.day_seconds.range(from..=to) {
+                    theirs_by_day.entry(*day).or_default();
+                }
+            }
+            let (mut won, mut lost) = (0u32, 0u32);
+            for (day, theirs) in theirs_by_day {
+                let mine = read.day_seconds.get(&day).copied().unwrap_or(0.0);
+                if mine > theirs {
+                    won += 1;
+                } else if theirs > mine {
+                    lost += 1;
                 }
             }
             won + lost >= SET_ASIDE_MIN_DAYS && lost > won
@@ -1164,6 +1165,32 @@ fn ranked(tallies: HashMap<String, Tally>) -> Vec<WrappedName> {
     });
     names.truncate(TOP_LIMIT);
     names
+}
+
+/// Spread a sitting's audio across the local days its wall-clock span
+/// touched, by days since the epoch, anchored on the day it was recorded as
+/// starting.
+fn spread_over_days(days: &mut BTreeMap<i64, f64>, session: &ReadingSession) {
+    let Some(first) = ymd_to_days(&session.started_on) else {
+        return;
+    };
+    let offset = session.tz_offset_minutes * 60;
+    let start = (session.started_at_ms / 1_000) as i64 + offset;
+    let end = (session.ended_at_ms / 1_000) as i64 + offset;
+    let span = end - start;
+    let start_day = start.div_euclid(86_400);
+    if span <= 0 || span > MAX_SPREAD_SECONDS || end.div_euclid(86_400) == start_day {
+        *days.entry(first).or_default() += session.listened_seconds;
+        return;
+    }
+    let mut cursor = start;
+    while cursor < end {
+        let day = cursor.div_euclid(86_400);
+        let slice_end = ((day + 1) * 86_400).min(end);
+        *days.entry(first + day - start_day).or_default() +=
+            session.listened_seconds * (slice_end - cursor) as f64 / span as f64;
+        cursor = slice_end;
+    }
 }
 
 /// Spread a sitting's audio across the local hours its wall-clock span
@@ -2251,6 +2278,42 @@ mod tests {
         let ids = pull_ids(&summary);
         assert!(ids.contains(&"a") && ids.contains(&"b") && ids.contains(&"c"));
         assert!(!ids.contains(&"aside"));
+    }
+
+    #[test]
+    fn one_day_lost_to_several_books_counts_once() {
+        let books = pull_library(&[("a", 2.0), ("b", 2.0), ("c", 2.0), ("x", 2.0)]);
+        // "x" had its own day, then lost one evening to three books at once.
+        let mut sessions = vec![sitting("x", 5, 60.0, 60.0), sitting("x", 10, 10.0, 70.0)];
+        let mut completions = Vec::new();
+        for book in ["a", "b", "c"] {
+            let (rows, done) = read_through(book, 10, 2.0, 120.0, 1);
+            sessions.extend(rows);
+            completions.push(done);
+        }
+        let summary = build(
+            &BTreeMap::new(),
+            &sessions,
+            &completions,
+            &books,
+            &HashMap::new(),
+        );
+        assert!(pull_ids(&summary).contains(&"x"));
+    }
+
+    #[test]
+    fn a_sitting_past_midnight_counts_toward_both_days() {
+        // 11 pm to 1 am local, five hours behind UTC.
+        let mut row = session("late", "a", MARCH_2_MS + 4 * HOUR_MS, 120.0, None);
+        row.tz_offset_minutes = -300;
+        row.started_on = "2026-03-01".into();
+        let mut days = BTreeMap::new();
+        spread_over_days(&mut days, &row);
+        let first = ymd_to_days("2026-03-01").unwrap();
+        assert_eq!(
+            days,
+            BTreeMap::from([(first, 3_600.0), (first + 1, 3_600.0)])
+        );
     }
 
     #[test]
