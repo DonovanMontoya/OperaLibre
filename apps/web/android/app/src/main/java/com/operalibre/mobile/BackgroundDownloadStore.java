@@ -6,6 +6,8 @@ import android.content.SharedPreferences;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 final class BackgroundDownloadStore {
@@ -59,9 +61,8 @@ final class BackgroundDownloadStore {
         preferences(context).edit().remove(PREFIX + jobId).apply();
     }
 
-    static synchronized PendingJob nextPending(Context context) {
-        PendingJob oldest = null;
-        long oldestQueuedAt = Long.MAX_VALUE;
+    static synchronized List<PendingJob> pendingJobs(Context context) {
+        List<PendingJob> pending = new ArrayList<>();
         for (Map.Entry<String, ?> entry : preferences(context).getAll().entrySet()) {
             if (!entry.getKey().startsWith(PREFIX) || !(entry.getValue() instanceof String)) continue;
             JSONObject job;
@@ -72,12 +73,20 @@ final class BackgroundDownloadStore {
             }
             String state = job.optString("state", "");
             if (!"queued".equals(state) && !"running".equals(state)) continue;
-            long queuedAt = job.optLong("queuedAt", 0);
-            String jobId = entry.getKey().substring(PREFIX.length());
+            pending.add(new PendingJob(entry.getKey().substring(PREFIX.length()), job));
+        }
+        return pending;
+    }
+
+    static synchronized PendingJob nextPending(Context context) {
+        PendingJob oldest = null;
+        long oldestQueuedAt = Long.MAX_VALUE;
+        for (PendingJob candidate : pendingJobs(context)) {
+            long queuedAt = candidate.job.optLong("queuedAt", 0);
             if (oldest == null
                 || queuedAt < oldestQueuedAt
-                || (queuedAt == oldestQueuedAt && jobId.compareTo(oldest.jobId) < 0)) {
-                oldest = new PendingJob(jobId, job);
+                || (queuedAt == oldestQueuedAt && candidate.jobId.compareTo(oldest.jobId) < 0)) {
+                oldest = candidate;
                 oldestQueuedAt = queuedAt;
             }
         }

@@ -8,6 +8,7 @@ import { BehaviorSection, BookPreviewSetting, ContinueReadingSetting } from "./B
 import { GiftReceivingSetting } from "./GiftReceivingSetting";
 import { DeviceImportNotice } from "./DeviceImportNotice";
 import {
+  Check,
   ChevronDown,
   CloudDownload,
   Download,
@@ -79,7 +80,8 @@ function ThemeColumn<Id extends string>({
           onClick={() => select(theme.id)}
         >
           <span className="settings-theme-cloth" aria-hidden="true" />
-          {theme.label}
+          <span>{theme.label}</span>
+          {selected === theme.id ? <Check size={14} className="settings-theme-check" aria-hidden="true" /> : null}
         </button>
       ))}
     </div>
@@ -108,7 +110,7 @@ export function DisplaySettings({
   rotationLockAvailable: boolean;
 }) {
   return (
-    <section className="settings-card">
+    <section className="settings-card display-settings">
       <span className="section-label"><Smartphone size={13} /> Display</span>
       {ios ? <div className="settings-toggle-row settings-appearance-row">
         <span>
@@ -171,6 +173,7 @@ export function BookStoreSettings({
   brokenLibationAccounts,
   canBrowseLibation,
   currentUser,
+  isOperaLibre,
   libroAccounts,
   libroAvailable,
   libroOnDevice,
@@ -189,6 +192,7 @@ export function BookStoreSettings({
   brokenLibationAccounts: LibationAccount[];
   canBrowseLibation: boolean;
   currentUser: AuthUser;
+  isOperaLibre: boolean;
   libroAccounts: LibroAccountSummary[] | null;
   libroAvailable: boolean;
   libroOnDevice: boolean;
@@ -213,6 +217,12 @@ export function BookStoreSettings({
     // A group taller than the screen cannot be centered without losing its
     // heading, so the heading is brought back when centering pushed it off.
     const center = () => {
+      const stores = group.closest(".purchase-provider-settings");
+      if (document.documentElement.matches(".native-app.platform-ios") && stores) {
+        const earlierGroupIsOpen = group.previousElementSibling?.matches(".store-settings-group[open]");
+        (earlierGroupIsOpen ? group : stores).scrollIntoView({ block: "start" });
+        return;
+      }
       group.scrollIntoView({ block: "center" });
       group.querySelector("summary")?.scrollIntoView({ block: "nearest" });
     };
@@ -234,7 +244,7 @@ export function BookStoreSettings({
   return (
     <section className="settings-card purchase-provider-settings">
       <span className="section-label"><CloudDownload size={13} /> Book stores</span>
-      <p className="settings-hint">Connections and download behavior live here. Get Books stays focused on finding titles.</p>
+      <p className="settings-hint">Connections and download behavior live here. Get books stays focused on finding titles.</p>
 
       {libroAvailable ? <details className="store-settings-group" ref={libroGroup}>
         <summary>
@@ -242,12 +252,12 @@ export function BookStoreSettings({
           <ChevronDown size={16} />
         </summary>
         <div className="store-settings-body">
-          {supportsLibroDevice() && !localMode ? <label className="store-destination" htmlFor="settings-libro-destination">
+          {supportsLibroDevice() && !localMode && isOperaLibre ? <label className="store-destination" htmlFor="settings-libro-destination">
             <span><strong>Download purchases to</strong><small>Choose where new Libro.fm imports are kept.</small></span>
-            <select id="settings-libro-destination" value={libroOnDevice ? "device" : "server"} onChange={event => setLibroDestination(event.currentTarget.value === "device" ? "device" : "server")}>
+            <span className="store-destination-picker"><select id="settings-libro-destination" value={libroOnDevice ? "device" : "server"} onChange={event => setLibroDestination(event.currentTarget.value === "device" ? "device" : "server")}>
               <option value="server">OperaLibre server</option>
               <option value="device">This device</option>
-            </select>
+            </select><ChevronDown size={14} aria-hidden="true" /></span>
           </label> : null}
           <LibroCatalog
             key={`settings:${currentUser.id}:${libroOnDevice ? "device" : "server"}`}
@@ -325,14 +335,14 @@ export function BehaviorSettings({
           enabled={gamesEnabled}
           onToggle={toggleGamesEnabled}
         >
-          Shows optional, on-device games in the bottom navigation.
+          Shows optional, on-device games in the app navigation.
         </SettingsToggle>
         <SettingsToggle
           label="Page turn animation"
           enabled={pageTurnAnimation}
           onToggle={togglePageTurnAnimation}
         >
-          Curls the page over like paper when you turn it in the ebook reader. Remembered on this device.
+          Curls the page over like paper when you turn it in the ebook reader.
         </SettingsToggle>
         {sentenceFollowAvailable ? (
           <div className="settings-follow-group">
@@ -501,7 +511,7 @@ export function ServerDownloadSettings({
                 ))}
             </div>
           ) : deviceDownloadQueue.length === 0 ? (
-            <p className="settings-hint">No books are downloaded for offline listening yet.</p>
+            <p className="settings-hint settings-download-empty">No books are downloaded for offline listening yet.</p>
           ) : null}
         </>
       )}
@@ -518,6 +528,7 @@ export function ConnectionSettings({
   capabilities,
   currentUser,
   demoMode,
+  isOperaLibre,
   localMode,
   onConnectServer,
   onLogout,
@@ -539,6 +550,7 @@ export function ConnectionSettings({
   capabilities: ServerCapabilities;
   currentUser: AuthUser;
   demoMode: boolean;
+  isOperaLibre: boolean;
   localMode: boolean;
   onConnectServer: () => void;
   onLogout: () => void | Promise<void>;
@@ -550,8 +562,10 @@ export function ConnectionSettings({
       <span className="section-label"><Network size={13} /> Connection</span>
       <div className="settings-kv">
         <span>Server</span>
-        <span className="settings-value">
-          {localMode ? "Not connected · on-device only" : demoMode ? "On-device demo · no network connection" : `OperaLibre · ${getServerUrl()}`}
+        <span className="settings-value settings-server-value">
+          {localMode ? "Not connected · on-device only" : demoMode ? "On-device demo · no network connection" : <>
+            <strong>{isOperaLibre ? "OperaLibre" : "Jellyfin"}</strong><span>{getServerUrl()}</span>
+          </>}
         </span>
       </div>
       <div className="settings-kv">
@@ -580,14 +594,14 @@ export function ConnectionSettings({
                 <small>{alias.url}</small>
               </span>
               <div>
-                <button
+                {active ? <span className="server-alias-active">Active</span> : <button
                   type="button"
                   className="download-btn"
-                  disabled={active || switchingAliasId !== null}
+                  disabled={switchingAliasId !== null}
                   onClick={() => void switchToAlias(alias)}
                 >
-                  {active ? "Active" : switchingAliasId === alias.id ? "Testing…" : signedIn ? "Use" : "Sign in"}
-                </button>
+                  {switchingAliasId === alias.id ? "Testing…" : signedIn ? "Use" : "Sign in"}
+                </button>}
                 {alias.id !== "primary" ? (
                   <button
                     type="button"
@@ -615,7 +629,7 @@ export function ConnectionSettings({
                   placeholder={`Password for ${currentUser.username}`}
                   aria-label={`Password for ${currentUser.username} at ${alias.name}`}
                   autoComplete="current-password"
-                  required
+                  required={isOperaLibre}
                 />
                 <button type="submit" className="download-btn" disabled={switchingAliasId !== null}>
                   <LogIn size={13} /> Sign in and use
@@ -628,24 +642,28 @@ export function ConnectionSettings({
             </Fragment>
           );
         })}
-        <form className="server-alias-form" onSubmit={saveAlias}>
-          <input
-            value={aliasName}
-            onChange={(event) => setAliasName(event.currentTarget.value)}
-            placeholder="Name (Tailscale)"
-            aria-label="Alias name"
-            required
-          />
-          <input
-            value={aliasUrl}
-            onChange={(event) => setAliasUrl(event.currentTarget.value)}
-            placeholder="http://100.x.x.x:4920"
-            aria-label="Alias server address"
-            inputMode="url"
-            autoCapitalize="off"
-            autoCorrect="off"
-            required
-          />
+        <form className="server-alias-form server-alias-add" onSubmit={saveAlias}>
+          <label>
+            <span>Name</span>
+            <input
+              value={aliasName}
+              onChange={(event) => setAliasName(event.currentTarget.value)}
+              placeholder="Tailscale"
+              required
+            />
+          </label>
+          <label>
+            <span>Address</span>
+            <input
+              value={aliasUrl}
+              onChange={(event) => setAliasUrl(event.currentTarget.value)}
+              placeholder="http://100.x.x.x:4920"
+              inputMode="url"
+              autoCapitalize="off"
+              autoCorrect="off"
+              required
+            />
+          </label>
           <button type="submit" className="download-btn"><Plus size={13} /> Add</button>
         </form>
         {aliasError ? <p className="auth-error">{aliasError}</p> : null}
@@ -668,7 +686,7 @@ export function ConnectionSettings({
             </button>
           </>
         ) : null}
-        <button type="button" className="download-btn" onClick={() => {
+        <button type="button" className="download-btn connection-sign-out" onClick={() => {
           pausePlayback(audioRef.current);
           void onLogout();
         }}>

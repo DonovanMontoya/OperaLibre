@@ -1,5 +1,6 @@
 import { ArrowLeft, Headphones } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { getProfileStats, getServerStorageKey, isNetworkError, mediaUrl } from "./api";
 import { errorMessage } from "./formatting";
 import { Achievements } from "./Achievements";
@@ -16,6 +17,11 @@ import {
 import { ProgressSharingCard } from "./ProgressSharing";
 import { progressTimestamp, splitRoundedHours } from "./reliability";
 import type { AuthUser, Book, ProfileRecentBook, ProfileStats, StreakDay } from "./types";
+import { wrappedSeasonYear } from "./wrappedModel";
+import { unlockWrappedAudio } from "./wrappedAudioUnlock";
+
+// The year in review carries its own shaders and styles; load them on demand.
+const Wrapped = lazy(() => import("./Wrapped"));
 
 type ProfilePageProps = {
   user: AuthUser;
@@ -70,13 +76,16 @@ function measuringSinceLabel(value: string | null) {
 
 // Each column of the habits grid is a week; its first day anchors it in time.
 // The month is named on the first column and wherever a new month begins.
-function weekStartLabel(week: StreakDay[], previous: StreakDay[] | undefined) {
+function weekStartLabel(week: StreakDay[], previous: StreakDay[] | undefined, split: boolean) {
   const start = week[0] ? new Date(`${week[0].date}T00:00:00`) : null;
   if (!start || Number.isNaN(start.getTime())) return "";
   const prior = previous?.[0] ? new Date(`${previous[0].date}T00:00:00`) : null;
-  return prior && prior.getMonth() === start.getMonth()
-    ? String(start.getDate())
-    : start.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const newMonth = !prior || prior.getMonth() !== start.getMonth();
+  if (split) return <>
+    <span>{newMonth ? start.toLocaleDateString(undefined, { month: "short" }) : ""}</span>
+    <span>{start.getDate()}</span>
+  </>;
+  return newMonth ? start.toLocaleDateString(undefined, { month: "short", day: "numeric" }) : String(start.getDate());
 }
 
 export function ProfilePage({
@@ -102,6 +111,14 @@ export function ProfilePage({
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(!initialSnapshot);
   const [selectedDay, setSelectedDay] = useState<StreakDay | null>(null);
+  const [wrappedOpen, setWrappedOpen] = useState(false);
+  // Wrapped is offered only during its season, and gone once it ends.
+  const [wrappedYear] = useState(() => wrappedSeasonYear(new Date()));
+  const selectedDayLabel = selectedDay
+    ? new Date(`${selectedDay.date}T00:00:00`).toLocaleDateString(undefined, {
+        weekday: "long", month: "long", day: "numeric"
+      })
+    : null;
 
   useEffect(() => {
     if (deviceOnly) return;
@@ -182,6 +199,7 @@ export function ProfilePage({
     ? measuringSinceLabel(displayedStats.measuringSince)
     : null;
   const deviceInProgress = books.filter((book) => readingStatus(book) === "inProgress").length;
+  const iosLedger = document.documentElement.classList.contains("platform-ios");
 
   return (
     <main className="profile-shell" onClick={onClose}>
@@ -302,7 +320,7 @@ export function ProfilePage({
             <div className="calendar-grid">
               <span aria-hidden="true" />
               <div className="calendar-week-starts" aria-hidden="true">
-                {weeks.map((week, index) => <span key={index}>{weekStartLabel(week, weeks[index - 1])}</span>)}
+                {weeks.map((week, index) => <span key={index}>{weekStartLabel(week, weeks[index - 1], iosLedger)}</span>)}
               </div>
               <div className="calendar-weekdays" aria-hidden="true">
                 <span>M</span>
@@ -337,7 +355,7 @@ export function ProfilePage({
             </div>
             <div className="calendar-footer">
               <p aria-live="polite">{selectedDay
-                ? `${selectedDay.date} · ${Math.round(selectedDay.minutes)} minutes listened`
+                ? `${selectedDayLabel} · ${Math.round(selectedDay.minutes)} minutes listened`
                 : "Select a day to see your listening time."}</p>
               <div className="calendar-legend" aria-label="Listening time from less to more">
                 <span>Less</span>{[0, 1, 2, 3, 4].map(tier => <i key={tier} className={`calendar-cell tier-${tier}`} />)}<span>More</span>
@@ -347,6 +365,20 @@ export function ProfilePage({
 
           </div>
           <div className="ledger-lower">
+          {wrappedYear !== null && !deviceOnly && offlineSource !== "device" ? (
+            <button
+              type="button"
+              className="wrapped-entry"
+              onClick={() => {
+                // The soundtrack may only start inside this tap.
+                unlockWrappedAudio();
+                setWrappedOpen(true);
+              }}
+            >
+              <strong>Your {wrappedYear} Wrapped</strong>
+              <span>Your year in listening, played back</span>
+            </button>
+          ) : null}
           {(displayedStats.favoriteNarrator || displayedStats.favoriteGenre) && (
             <section className="profile-favorites">
               {displayedStats.favoriteNarrator ? (
@@ -402,6 +434,23 @@ export function ProfilePage({
         </>
       ) : null}
       </article>
+      {wrappedOpen
+        ? createPortal(
+          // React events still bubble through a portal to the backdrop that
+          // closes the profile, so they stop here.
+          <div onClick={(event) => event.stopPropagation()}>
+            <Suspense fallback={null}>
+              <Wrapped
+                user={user}
+                books={books}
+                initialYear={wrappedYear ?? undefined}
+                onClose={() => setWrappedOpen(false)}
+              />
+            </Suspense>
+          </div>,
+          document.body
+        )
+        : null}
     </main>
   );
 }
@@ -439,6 +488,7 @@ function RecentRow({
   // headphones — a scrub forward moves it without any listening. Word it as a
   // position so it cannot be read as a second, contradictory listening total.
   const hours = book.hoursRead;
+  const time = relativeTime(book.updatedAt);
   const tail =
     hours < 0.05
       ? "Just started"
@@ -462,9 +512,8 @@ function RecentRow({
         )}
         <span className="recent-text">
           <strong>{book.title}</strong>
-          <span>{tail}{book.finished ? " · finished" : ""}</span>
+          <span>{tail}{book.finished ? " · finished" : ""}{time ? ` · ${time}` : ""}</span>
         </span>
-        <span className="recent-time">{relativeTime(book.updatedAt) ?? ""}</span>
       </button>
     </li>
   );

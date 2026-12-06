@@ -345,6 +345,91 @@ final class PerformanceTests: XCTestCase {
     }
 
     @MainActor
+    func testPreloadedFailureLetsCurrentTrackFinishAndRetriesTheMissingTrackInOrder() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let audio = directory.appendingPathComponent("healthy.wav")
+        let missing = directory.appendingPathComponent("next.wav")
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 8_000, channels: 1))
+        let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 64_000))
+        pcm.frameLength = 64_000
+        pcm.floatChannelData?[0].initialize(repeating: 0, count: Int(pcm.frameLength))
+        try AVAudioFile(forWriting: audio, settings: format.settings).write(from: pcm)
+
+        var firstQueue: [AVPlayerItem] = []
+        let engine = AudiobookPlayer(checkpointStore: NativeAudioCheckpointStore(directory: directory)) { items in
+            if firstQueue.isEmpty { firstQueue = items }
+            return AVQueuePlayer(items: items)
+        }
+        let observer = StartupStateObserver()
+        engine.observer = observer
+        defer {
+            engine.stopOnMainThread(releaseSession: true)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let tracks = [audio, missing, audio].enumerated().map { index, url in
+            NativeAudioQueuedTrack(url: url, trackId: "track-\(index)", bookOffsetSeconds: Double(index * 8),
+                                   title: "Track \(index)", artist: "Fixture", album: "Queue", chapters: [])
+        }
+        engine.load(AudiobookLoadRequest(url: audio, positionSeconds: 0, rate: 2, volume: 0, gain: 1,
+            autoplay: true, recoveryScopeKey: "future-failure", recoveryTrackId: tracks[0].trackId,
+            recoveryBookOffsetSeconds: 0, queue: tracks))
+        let preloadedFailure = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            firstQueue.count == 3 && firstQueue[1].status == .failed && engine.status.isPlaying
+                && engine.status.trackId == tracks[0].trackId
+        }, object: nil)
+        wait(for: [preloadedFailure], timeout: 3)
+        XCTAssertTrue(observer.errors.isEmpty, "A failed preload interrupted the healthy current track")
+
+        try FileManager.default.copyItem(at: audio, to: missing)
+        let retriedTrack = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            engine.status.trackId == tracks[1].trackId && engine.status.isPlaying && engine.status.positionSeconds > 0.1
+        }, object: nil)
+        wait(for: [retriedTrack], timeout: 6)
+        XCTAssertTrue(observer.errors.isEmpty)
+    }
+
+    @MainActor
+    func testMidstreamFailureStopsTheNativeAndLockScreenClocksAtTheSamePosition() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let audio = directory.appendingPathComponent("silence.wav")
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 8_000, channels: 1))
+        let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 80_000))
+        pcm.frameLength = 80_000
+        pcm.floatChannelData?[0].initialize(repeating: 0, count: Int(pcm.frameLength))
+        try AVAudioFile(forWriting: audio, settings: format.settings).write(from: pcm)
+        let player = AVQueuePlayer()
+        let engine = AudiobookPlayer(checkpointStore: NativeAudioCheckpointStore(directory: directory)) { items in
+            items.forEach { player.insert($0, after: nil) }
+            return player
+        }
+        let observer = StartupStateObserver()
+        engine.observer = observer
+        defer {
+            engine.stopOnMainThread(releaseSession: true)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        engine.load(AudiobookLoadRequest(url: audio, positionSeconds: 3, rate: 1, volume: 0, gain: 1,
+            autoplay: true, recoveryScopeKey: "midstream-failure", recoveryTrackId: "track",
+            recoveryBookOffsetSeconds: 10, queue: []))
+        let playing = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            engine.status.isPlaying && engine.status.positionSeconds > 3.1
+        }, object: nil)
+        wait(for: [playing], timeout: 5)
+        let item = try XCTUnwrap(player.currentItem)
+        let position = engine.status.positionSeconds
+        NotificationCenter.default.post(name: .AVPlayerItemFailedToPlayToEndTime, object: item,
+            userInfo: [AVPlayerItemFailedToPlayToEndTimeErrorKey: URLError(.networkConnectionLost)])
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertFalse(engine.status.isPlaying)
+        XCTAssertEqual(MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0)
+        XCTAssertEqual(observer.errors.count, 1)
+        let checkpoint = try XCTUnwrap(engine.recoveryState(forScope: "midstream-failure"))
+        XCTAssertEqual(checkpoint.bookPositionSeconds, 10 + position, accuracy: 0.1)
+    }
+
+    @MainActor
     func testInitialItemRetryKeepsItsPositionAfterQueueAdvances() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
         var wav = Data()

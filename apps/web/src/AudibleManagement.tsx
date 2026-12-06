@@ -23,7 +23,7 @@ export function LibationError({ detail }: { detail: string; }) {
 
 function lastChecked(value: number | string | null | undefined) {
   const seconds = Number(value);
-  return seconds > 0 ? new Date(seconds * 1000).toLocaleString() : "Never";
+  return seconds > 0 ? new Date(seconds * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "Never";
 }
 
 export function AudibleManagement({ currentUser, native, purchases }: ManagementProps) {
@@ -108,9 +108,9 @@ export function AudibleManagement({ currentUser, native, purchases }: Management
     {currentUser.isAdmin ? <div className="audible-setup">
       <div className="audible-section-head"><strong>{hasAccounts ? "Audible accounts" : "Connect your account"}</strong>{setupButton}</div>
       <p className="audible-intro">{hasAccounts ? "Manage your connections and add purchases to this server." : enabled ? "Sign in through Amazon to browse your purchases and add books to this server." : "Install Libation on this server to connect Audible. Use the OperaLibre installer's --libation option, then restart."}</p>
-      {connectActions}
       {!pending && signingIn ? <p className="settings-hint">Another administrator is signing in to Audible. Try again when they finish.</p> : null}
-      {!signingIn && setup && !setup.canSignIn ? <p className="settings-hint">{setup.busy ? "Finish the current Libation operation, then check setup again to sign in." : "Check the server setup below to enable browser sign-in. Accounts connected in Libation remain available."}</p> : null}
+      {!signingIn && setup && !setup.canSignIn ? <p className="settings-hint audible-connect-hint">{setup.busy ? "Finish the current Libation operation, then check setup again to sign in." : "Check the server setup below to enable browser sign-in. Accounts connected in Libation remain available."}</p> : null}
+      {connectActions}
     </div> : null}
     {libationStatus?.accounts.length ? <div className="account-list audible-accounts">
       {libationStatus.accounts.map(account => <article key={account.id} className={account.authenticated ? "ok" : "warn"}>
@@ -122,7 +122,7 @@ export function AudibleManagement({ currentUser, native, purchases }: Management
             <small>Last refreshed: {lastChecked(account.lastSuccessfulRefresh ?? libationStatus.lastSuccessfulRefresh)}</small>
             {account.lastError ? <LibationError detail={account.lastError} /> : null}
             <div className="account-list-actions">
-              {account.id !== "legacy" ? <button type="button" disabled={!setup?.canSignIn || !!busy || signingIn} onClick={() => setLogin({ account })}>Reconnect</button> : null}
+              {account.id !== "legacy" && (!native || account.managed || setup?.canSignIn) ? <button type="button" disabled={!setup?.canSignIn || !!busy || signingIn} onClick={() => setLogin({ account })}>Reconnect</button> : null}
               {account.managed ? <button type="button" disabled={!!busy || signingIn} onClick={() => { setEditing(editing === account.id ? null : account.id); setLabel(account.name ?? ""); }}>Rename</button> : <a href={SETUP_DOCS} target="_blank" rel="noreferrer">Managed in Libation <ExternalLink size={12} /></a>}
               {account.managed && currentUser.isOwner ? <button type="button" disabled={!!busy || signingIn} onClick={() => setRemoving(account.id)} className="danger">Disconnect</button> : null}
             </div>

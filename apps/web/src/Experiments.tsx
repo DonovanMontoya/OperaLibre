@@ -13,8 +13,9 @@ import {
   type BookGiftsStatus,
   type ChapterNotesStatus
 } from "./api";
-import { ChapterNotesProviderForm } from "./ChapterNotesExperiment";
+import { ChapterNotesProviderForm, ChapterNotesSchedulePanel } from "./ChapterNotesExperiment";
 import { CloudRecognition } from "./CloudRecognition";
+import { ExperimentSwitch } from "./ExperimentSwitch";
 import { isDemoMode } from "./demo";
 import { countLabel, errorMessage, formatFileSize } from "./formatting";
 import { GiftOwnerConfiguration } from "./GiftOwnerConfiguration";
@@ -154,7 +155,7 @@ export function Experiments({ isOwner, books, onOpenBook, follow, listSlot }: {
       <ExperimentSwitch
         label={NAMES[id]}
         checked={experiment.status?.enabled === true}
-        busy={experiment.status === null || experiment.busy}
+        disabled={experiment.status === null || experiment.busy}
         onChange={() => {
           if (confirmOff && experiment.status?.enabled && !window.confirm(confirmOff)) return;
           void experiment.toggle();
@@ -236,18 +237,21 @@ export function Experiments({ isOwner, books, onOpenBook, follow, listSlot }: {
           facts={[
             ["Who sees them", "Listeners on the book's page, and connected AI assistants, only as far as the listener has got."],
             ["Where the text comes from", `Books with a follow-along map use their own text. Other books are transcribed on this server, which needs the follow-along add-on${notes.status?.enabled ? (notes.status.transcriptionAvailable ? ". It is ready." : ". It is not installed or is off.") : "."}`],
-            ["What leaves your server", "A chapter's text goes to the model you choose, only when an administrator makes notes for that book. Without a model, books are transcribed and assistants write their own recaps."]
+            ["What leaves your server", "A chapter's text goes to the model you choose, when an administrator starts a run or the owner's schedule runs. Without a model, books are transcribed and assistants write their own recaps."]
           ]}
           error={notes.error}
         >
           {notes.status?.enabled ? (
-            <div className="experiment-block">
-              <div className="experiment-block-head">
-                <h3>Model that writes the notes</h3>
-                <span>{notes.status.provider ? notes.status.provider.model : "Transcripts only"}</span>
+            <>
+              <div className="experiment-block">
+                <div className="experiment-block-head">
+                  <h3>Model that writes the notes</h3>
+                  <span>{notes.status.provider ? notes.status.provider.model : "Transcripts only"}</span>
+                </div>
+                {isOwner ? <ChapterNotesProviderForm status={notes.status} onSaved={notes.setStatus} /> : null}
               </div>
-              {isOwner ? <ChapterNotesProviderForm status={notes.status} onSaved={notes.setStatus} /> : null}
-            </div>
+              {isOwner ? <ChapterNotesSchedulePanel hasModel={Boolean(notes.status.provider)} /> : null}
+            </>
           ) : null}
         </ExperimentPanel>
       ) : null}
@@ -259,16 +263,8 @@ function ExperimentState({ state }: { state: State }) {
   return <span className={`experiment-state experiment-state-${state.tone}`}>{state.label}</span>;
 }
 
-function ExperimentSwitch({ label, checked, busy, onChange }: { label: string; checked: boolean; busy: boolean; onChange: () => void }) {
-  return (
-    <button type="button" className="experiment-switch" role="switch" aria-checked={checked} aria-label={label} disabled={busy} onClick={onChange}>
-      <span aria-hidden="true" />
-    </button>
-  );
-}
-
 /** The open experiment: what it is, its switch, what an owner weighs before turning it on, then its own settings. */
-function ExperimentPanel({ back, name, state, control, isOwner, summary, facts, error, children }: {
+function ExperimentPanel({ back, name, state, control, isOwner, summary, facts, error, children, settingsFirst = false }: {
   back: ReactNode;
   name: string;
   state: State;
@@ -278,25 +274,27 @@ function ExperimentPanel({ back, name, state, control, isOwner, summary, facts, 
   facts: Fact[];
   error?: string | null;
   children?: ReactNode;
+  settingsFirst?: boolean;
 }) {
+  const body = children ? <div className="admin-experiment-list experiment-body">{children}</div> : null;
   return (
     <section className="admin-card experiment-panel" aria-label={name} tabIndex={-1}>
       {back}
       <header className="experiment-head">
         <h2>{name}</h2>
         <div className="experiment-head-control">
-          <ExperimentState state={state} />
+          {!control || (state.label !== "On" && state.label !== "Off") ? <ExperimentState state={state} /> : null}
           {control}
         </div>
       </header>
       <p className="experiment-summary">{summary}</p>
       {isOwner ? null : <p className="admin-experiment-detail">Only an owner can change experiments.</p>}
       {error ? <p className="admin-experiment-detail" role="alert">{error}</p> : null}
+      {settingsFirst ? body : null}
       <dl className="experiment-facts">
         {facts.map(([label, detail]) => <div key={label}><dt>{label}</dt><dd>{detail}</dd></div>)}
       </dl>
-      {/* The settings inside were styled as children of the old experiment list. */}
-      <div className="admin-experiment-list experiment-body">{children}</div>
+      {settingsFirst ? null : body}
     </section>
   );
 }
@@ -332,7 +330,7 @@ function FollowAlong({ back, state, isOwner, follow, books, onOpenBook, cloudRec
   };
 
   const control = !isOwner ? null : installed && (addon.canToggle ?? addon.managed) ? (
-    <ExperimentSwitch label={NAMES.follow} checked={addon.enabled} busy={follow.busy !== null} onChange={follow.onToggle} />
+    <ExperimentSwitch label={NAMES.follow} checked={addon.enabled} disabled={follow.busy !== null} onChange={follow.onToggle} />
   ) : canInstall ? (
     <button type="button" className="experiment-primary" disabled={follow.busy !== null} onClick={follow.onInstall}>
       {follow.busy === "install" ? <LoaderCircle size={15} className="spin-icon" /> : <Download size={15} />}
@@ -347,6 +345,7 @@ function FollowAlong({ back, state, isOwner, follow, books, onOpenBook, cloudRec
       state={state}
       control={control}
       isOwner={isOwner}
+      settingsFirst
       summary="Highlights each sentence in the EPUB reader as it is read, plays from a sentence you tap, and turns the pages."
       facts={[
         ["Where it runs", cloudRecognition
@@ -375,14 +374,24 @@ function FollowAlong({ back, state, isOwner, follow, books, onOpenBook, cloudRec
       {/* The monitor polls the server, so it exists only while its tab shows. */}
       {tab === "sync" ? (
         <div role="tabpanel" id="follow-panel-sync" aria-labelledby="follow-tab-sync">
-          <SyncJobMonitor books={books} onOpenBook={onOpenBook} syncEnabled={addon?.enabled === true} />
+          <SyncJobMonitor
+            books={books}
+            onOpenBook={onOpenBook}
+            syncEnabled={addon?.enabled === true}
+            syncUnavailable={installed
+              ? "Turn on Follow along to start or schedule a sync."
+              : <span>Install Follow along from the <button type="button" className="admin-sync-addon-link" onClick={() => {
+                setChosen("addon");
+                document.getElementById("follow-tab-addon")?.focus();
+              }}>Add-on tab</button> to start or schedule a sync.</span>}
+          />
         </div>
       ) : null}
 
       {tab === "addon" ? (
         <div role="tabpanel" id="follow-panel-addon" aria-labelledby="follow-tab-addon" className="experiment-block">
-          <div className="experiment-block-head">
-            <h3>{version}</h3>
+          <div className={installed ? "experiment-block-head" : "experiment-block-head follow-install-heading"}>
+            <h3>{installed ? version : "Install Follow along"}</h3>
             {canUpdate && addon.latestVersion ? <span>Version {addon.latestVersion} is available</span> : null}
           </div>
           <p className="admin-experiment-detail">

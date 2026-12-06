@@ -1088,6 +1088,10 @@ html.native-app .control-section select {
 }
 
 /* Chapter list rows */
+/* Every row keeps the same inset so numbers and titles stay in columns; the
+   current row's marker sits inside that inset. Only the tinted current row
+   is rounded, so the dotted dividers stay straight to their ends. Titles get
+   a second line, since adjacent chapters often differ only at the end. */
 html.native-app .track-row {
   border-radius: var(--m-radius-sm);
   border-top: 0;
@@ -1097,6 +1101,34 @@ html.native-app .track-row.active {
   background: rgba(var(--oxblood-rgb), 0.08);
 }
 
+html.native-app.platform-ios .track-row {
+  grid-template-columns: 30px minmax(0, 1fr) auto;
+  column-gap: 14px;
+  padding-inline: 12px;
+  border-radius: 0;
+}
+
+html.native-app.platform-ios .track-row strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  white-space: normal;
+  line-height: 1.25;
+}
+
+html.native-app.platform-ios .track-row.active {
+  padding-left: 12px;
+  border-radius: var(--m-radius-sm);
+  border-bottom-color: transparent;
+}
+
+html.native-app.platform-ios .track-row.active::before {
+  top: 15px;
+  left: 2px;
+  line-height: 1;
+}
+
 /* ===================== Shelf screen ===================== */
 html.native-app .continue-reading-book {
   border-radius: var(--m-radius-sm);
@@ -1104,6 +1136,14 @@ html.native-app .continue-reading-book {
 
 html.native-app .continue-reading-book:active {
   background: rgba(var(--spine-gold-rgb), 0.12);
+}
+
+/* Opening a book from an iPhone's Shelf holds the Shelf on screen while the
+   page is drawn. The tapped card keeps its highlight through that hold, so it
+   leaves with the Shelf instead of a frame before it. */
+html.native-app.platform-ios:not(.side-rail, [data-fold-active], [data-fold-posture]) .native-shell:not(.device-ipad) .continue-reading-book {
+  transition: background 0.12s ease-out 0.2s;
+  &:active { transition: none; }
 }
 
 html.native-app .continue-reading-play:active {
@@ -1151,6 +1191,12 @@ html.native-app .book-list.is-list .book-row.active {
 
 html.native-app .book-list.is-list .book-row:active {
   background: rgba(var(--spine-gold-rgb), 0.07);
+}
+
+/* An iPhone covers the list with the open book's page, so the open book's
+   row was never seen marked, only fading out for a moment after Back. */
+html.native-app.platform-ios:not(.side-rail, [data-fold-active], [data-fold-posture]) .native-shell:not(.device-ipad) .book-list.is-list .book-row.active:not(:active) {
+  background: transparent;
 }
 
 html.native-app .book-row .index {

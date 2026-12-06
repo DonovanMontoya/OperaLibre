@@ -5,6 +5,7 @@ import unittest
 from check_repo_invariants import (
     REPO_ROOT,
     check_api_routes_documented,
+    check_case_distinct_module_names,
     check_ffmpeg_protocol_whitelist,
     check_mapping_revision_literal,
     check_no_forbidden_tracked_files,
@@ -55,6 +56,54 @@ class RepoInvariantTests(unittest.TestCase):
             ],
         )
         self.assertEqual(len(errors), 3)
+
+    def test_case_distinct_module_names_flags_import_stems_that_differ_only_by_case(self):
+        errors = check_case_distinct_module_names(
+            REPO_ROOT,
+            tracked_files=[
+                "apps/web/src/PopOutPlayer.tsx",
+                "apps/web/src/popOutPlayer.ts",
+                "apps/web/src/popOutPlayer.css",
+                "apps/web/src/Settings/index.tsx",
+                "apps/web/src/settings.ts",
+                "apps/web/src/other/popOutPlayer.ts",
+                "apps/web/src/Gifts/index.ts",
+                "apps/web/src/gifts/index.tsx",
+            ],
+        )
+        self.assertEqual(len(errors), 4)
+        self.assertIn(
+            "apps/web/src/PopOutPlayer.tsx and apps/web/src/popOutPlayer.ts resolve to the same module "
+            "on case-insensitive filesystems (macOS); rename one so the names differ by more than case",
+            errors,
+        )
+        self.assertTrue(any("apps/web/src/Settings/ and apps/web/src/settings.ts" in e for e in errors))
+        self.assertTrue(any("apps/web/src/Gifts/ and apps/web/src/gifts/" in e for e in errors))
+        self.assertTrue(any("apps/web/src/Gifts/index.ts and apps/web/src/gifts/index.tsx" in e for e in errors))
+
+    def test_case_distinct_module_names_allows_assets_and_same_stem_modules(self):
+        errors = check_case_distinct_module_names(
+            REPO_ROOT,
+            tracked_files=[
+                "apps/web/src/GiftScreen.tsx",
+                "apps/web/src/giftScreen.css",
+                "apps/web/src/Wrapped.tsx",
+                "apps/web/src/wrapped.css",
+                "apps/web/src/player.ts",
+                "apps/web/src/player.test.ts",
+                "apps/web/src/player.tsx",
+            ],
+        )
+        self.assertEqual(errors, [])
+
+    def test_case_distinct_module_names_flags_paths_equal_ignoring_case(self):
+        errors = check_case_distinct_module_names(
+            REPO_ROOT,
+            tracked_files=["docs/README.md", "docs/readme.md", "apps/web/src/a.ts", "apps/web/src/A.ts"],
+        )
+        self.assertEqual(len(errors), 2)
+        self.assertTrue(all("differ only by case" in e for e in errors))
+        self.assertTrue(any("apps/web/src/A.ts and apps/web/src/a.ts" in e for e in errors))
 
     def test_server_config_parity_catches_unknown_template_key_and_undocumented_key(self):
         with tempfile.TemporaryDirectory() as tmp:

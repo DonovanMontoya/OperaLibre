@@ -15,7 +15,9 @@ export function containModalFocus(dialog: HTMLElement, onDismiss: () => void) {
   const isTopmost = () => openModals[openModals.length - 1] === dialog;
   const focusFirst = () => {
     const elements = focusableElements(dialog);
-    (elements.find(element => element.hasAttribute('data-modal-initial-focus')) ?? elements[0] ?? dialog).focus();
+    // A dialog that opens scrolled to a place of its own asks to stay there.
+    (elements.find(element => element.hasAttribute('data-modal-initial-focus')) ?? elements[0] ?? dialog)
+      .focus({ preventScroll: dialog.hasAttribute('data-modal-keep-scroll') });
   };
   const onFocus = (event: FocusEvent) => {
     if (isTopmost() && !dialog.contains(event.target as Node)) focusFirst();

@@ -48,6 +48,7 @@ export function SettingsPage({
   downloadedBookIds,
   gamesEnabled,
   ios,
+  isOperaLibre,
   loadBooks,
   localMode,
   nativeTab,
@@ -91,6 +92,7 @@ export function SettingsPage({
   downloadedBookIds: Set<string>;
   gamesEnabled: boolean;
   ios: boolean;
+  isOperaLibre: boolean;
   loadBooks: () => Promise<void>;
   localMode: boolean;
   nativeTab: "settings";
@@ -202,7 +204,7 @@ export function SettingsPage({
         </section> : null}
 
         <BehaviorSettings
-          bookPreviewsAvailable={!demoMode && !localMode}
+          bookPreviewsAvailable={isOperaLibre && !demoMode && !localMode}
           bookPreviewsEnabled={bookPreviewsEnabled}
           toggleBookPreviewsEnabled={toggleBookPreviewsEnabled}
           continueReadingAutoplay={continueReadingAutoplay}
@@ -226,6 +228,7 @@ export function SettingsPage({
           brokenLibationAccounts={brokenLibationAccounts}
           canBrowseLibation={canBrowseLibation}
           currentUser={currentUser}
+          isOperaLibre={isOperaLibre}
           libroAccounts={libroAccounts}
           libroAvailable={libroAvailable}
           libroOnDevice={libroOnDevice}
@@ -250,6 +253,7 @@ export function SettingsPage({
           <span><ArrowDown size={12} /> Scroll this half</span>
         </div>
 
+        <div className="settings-device-cards">
         {sharedProgressAvailable ? (
           <ProgressSharingCard
             user={currentUser}
@@ -289,15 +293,17 @@ export function SettingsPage({
           capabilities={capabilities}
           currentUser={currentUser}
           demoMode={demoMode}
+          isOperaLibre={isOperaLibre}
           localMode={localMode}
           onConnectServer={onConnectServer}
           onLogout={onLogout}
           pausePlayback={pausePlayback}
           setUploadModalOpen={setUploadModalOpen}
         />
-        <section className="settings-card" aria-label="Privacy">
+        </div>
+        <footer className="settings-privacy" aria-label="Privacy">
           <PrivacyPolicyLink />
-        </section>
+        </footer>
         </div>
       </div>
     </section>

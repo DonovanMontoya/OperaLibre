@@ -153,6 +153,7 @@ pub(crate) fn build_router(
         .route("/api/auth/logout", post(logout))
         .route("/api/auth/me", get(me))
         .route("/api/profile/stats", get(profile_stats))
+        .route("/api/profile/wrapped", get(profile_wrapped))
         .route(
             "/api/library/migration",
             get(library_migration::status).post(library_migration::start),
@@ -597,6 +598,10 @@ pub(crate) fn build_router(
             "/api/experimental-features/chapter-notes/provider",
             put(crate::chapter_notes::set_chapter_notes_provider)
                 .delete(crate::chapter_notes::remove_chapter_notes_provider),
+        )
+        .route(
+            "/api/experimental-features/chapter-notes/schedule",
+            get(chapter_notes::schedule::get).put(chapter_notes::schedule::set),
         )
         .layer(middleware::from_fn_with_state(
             state.clone(),

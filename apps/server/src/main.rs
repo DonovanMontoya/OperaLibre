@@ -7,7 +7,7 @@
 //! `progress` for playback positions, and `libation` for Audible imports.
 #![cfg_attr(
     test,
-    allow(
+    expect(
         clippy::disallowed_methods,
         reason = "tests build their fixtures with plain writes"
     )
@@ -112,30 +112,54 @@ mod reading_log;
 mod scan_input;
 mod share;
 mod share_alignment;
-#[allow(dead_code)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "some BrokerClient methods are only called from tests until gift routes are wired in"
+    )
+)]
 mod share_broker;
 mod share_cloudflare;
-#[allow(dead_code)]
 mod share_connectivity;
-#[allow(dead_code)]
 mod share_cover_preview;
-#[allow(dead_code)]
 mod share_metadata;
-#[allow(dead_code)]
 mod share_peer_proof;
 #[cfg(test)]
 mod share_peer_tests;
-#[allow(dead_code)]
 mod share_preview_crypto;
-#[allow(dead_code)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the non-recovering sender entry points and archive send helpers are only called from tests"
+    )
+)]
 mod share_sender;
-#[allow(dead_code)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "RecoveryStore prepare and restore are only called from tests"
+    )
+)]
 mod share_sender_recovery;
-#[allow(dead_code)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the gift service start and stop path is only driven from tests"
+    )
+)]
 mod share_service;
-#[allow(dead_code)]
 mod share_setup;
-#[allow(dead_code)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the resumable receiver and its resume checks are only used by tests until gift downloads ship"
+    )
+)]
 mod share_transfer;
 mod storage;
 mod sync;
@@ -156,6 +180,7 @@ mod updates;
 mod upload;
 mod util;
 mod works;
+mod wrapped;
 
 use abs::*;
 use activity::*;
@@ -194,6 +219,7 @@ use update_trial::*;
 use upload::*;
 use util::*;
 use works::*;
+use wrapped::*;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -300,6 +326,7 @@ async fn main() -> anyhow::Result<()> {
         schedule_automatic_libation_refresh(deferred.clone());
         schedule_libro_imports(deferred.clone());
         schedule_reading_session_sweeper(deferred.clone());
+        chapter_notes::schedule::start(deferred.clone());
         sync_schedule::start(deferred);
     });
 

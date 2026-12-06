@@ -32,7 +32,6 @@ pub(crate) use runtime::{
     run_alignment_cli,
 };
 
-#[allow(unused_imports)]
 use self::{aligner::*, api::*, generation::*, planning::*, queue::*, runtime::*};
 
 /// Source files hashed into sync checkpoints so any sync-pipeline change

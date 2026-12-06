@@ -5,6 +5,7 @@ import {
   canResolveStartupNavigation,
   canRestoreCachedNativeSession,
   LAUNCH_SETTLE_LIMIT_MS,
+  launchCoverHoldMs,
   launchIntroRemainingMs,
   startupWithoutServer,
   libraryOfflineConfirmed,
@@ -92,6 +93,12 @@ test("the launch cover waits out its intro once and never holds a later reveal",
   assert.equal(launchIntroRemainingMs(LAUNCH_INTRO_MS + 5000, false, false), LAUNCH_SETTLE_LIMIT_MS);
   assert.equal(launchIntroRemainingMs(0, false, false), LAUNCH_INTRO_MS);
   assert.equal(launchIntroRemainingMs(0, true, false), LAUNCH_SETTLE_LIMIT_MS);
+});
+
+test("the iOS launch cover lifts once ready and holds only for a moving bar", () => {
+  assert.equal(launchCoverHoldMs(), 0);
+  // The native bar is still moving the page: hold, but never indefinitely.
+  assert.equal(launchCoverHoldMs(false), LAUNCH_SETTLE_LIMIT_MS);
 });
 
 test("a launch that misses the server retries before calling itself offline", () => {

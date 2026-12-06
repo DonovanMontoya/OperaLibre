@@ -14,6 +14,7 @@ FORBIDDEN_TRACKED_PREFIXES = (
     "dist/",
     "apps/web/dist/",
 )
+MODULE_EXTENSIONS = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"}
 
 
 def check_workflow_action_pinning(root: Path) -> list[str]:
@@ -38,18 +39,60 @@ def check_workflow_action_pinning(root: Path) -> list[str]:
     return errors
 
 
+def _git_tracked_files(root: Path) -> list[str]:
+    output = subprocess.check_output(["git", "ls-files", "-z"], cwd=root).decode()
+    return [path for path in output.split("\0") if path]
+
+
 def check_no_forbidden_tracked_files(root: Path, tracked_files: list[str] | None = None) -> list[str]:
     if tracked_files is None:
-        output = subprocess.check_output(
-            ["git", "ls-files", "-z"], cwd=root
-        ).decode()
-        tracked_files = [path for path in output.split("\0") if path]
+        tracked_files = _git_tracked_files(root)
     errors: list[str] = []
     for path in tracked_files:
         for prefix in FORBIDDEN_TRACKED_PREFIXES:
             if (prefix.endswith("/") and path.startswith(prefix)) or path == prefix:
                 errors.append(
                     f"{path}: local config, runtime data, or build output must not be tracked in git"
+                )
+    return errors
+
+
+def check_case_distinct_module_names(root: Path, tracked_files: list[str] | None = None) -> list[str]:
+    """Reject tracked paths, or extensionless import targets, that differ only by letter case."""
+    if tracked_files is None:
+        tracked_files = _git_tracked_files(root)
+    errors: list[str] = []
+    by_lower_path: dict[str, list[str]] = {}
+    for path in tracked_files:
+        by_lower_path.setdefault(path.lower(), []).append(path)
+    for paths in by_lower_path.values():
+        unique = sorted(set(paths))
+        for other in unique[1:]:
+            errors.append(
+                f"{unique[0]} and {other} differ only by case and cannot both be checked out "
+                "on case-insensitive filesystems (macOS); rename one so the names differ by more than case"
+            )
+
+    # Lowercased import specifier -> {(exact specifier, path)}; a directory counts via its index file.
+    modules: dict[str, set[tuple[str, str]]] = {}
+    for path in tracked_files:
+        rel = Path(path)
+        if rel.suffix not in MODULE_EXTENSIONS:
+            continue
+        specifier = rel.with_suffix("").as_posix()
+        modules.setdefault(specifier.lower(), set()).add((specifier, path))
+        if rel.stem == "index" and rel.parent != Path("."):
+            directory = rel.parent.as_posix()
+            modules.setdefault(directory.lower(), set()).add((directory, directory + "/"))
+    for entries in modules.values():
+        ordered = sorted(entries)
+        for i, (spec_a, path_a) in enumerate(ordered):
+            for spec_b, path_b in ordered[i + 1:]:
+                if spec_a == spec_b or (path_a.lower() == path_b.lower() and not path_a.endswith("/")):
+                    continue
+                errors.append(
+                    f"{path_a} and {path_b} resolve to the same module on case-insensitive filesystems "
+                    "(macOS); rename one so the names differ by more than case"
                 )
     return errors
 
@@ -494,6 +537,105 @@ def check_api_routes_documented(root: Path) -> list[str]:
     return errors
 
 
+def check_native_streaming_boundaries(root: Path) -> list[str]:
+    """Keep stream failures and restarts with the native engine that owns them."""
+    app = Path("apps/web/ios/App/App")
+    player_file = app / "AudiobookPlayer.swift"
+    packet_file = app / "PacketAudioAsset.swift"
+    errors: list[str] = []
+
+    def require(file: Path, source: str, pattern: str, message: str) -> None:
+        if not re.search(pattern, source):
+            errors.append(f"{file}: {message}")
+
+    if (root / player_file).is_file():
+        player = (root / player_file).read_text()
+
+        def function(name: str, visibility: str = "private ") -> str:
+            match = re.search(rf"(?ms)^    {visibility}func {name}\(.*?^    \}}", player)
+            return match.group(0) if match else ""
+
+        start = function("startPlayback")
+        require(
+            player_file, start,
+            r"(?s)if isRemoteTrack\(\)\s*\{[^}]*if packetAudio != nil, player.currentItem === queuedItems\.first\s*\{[^}]*\.playImmediately\([^}]*\}\s*else\s*\{[^}]*\.rate\s*=[^}]*\}\s*watchForStalledStream\(",
+            "startPlayback must start packet audio immediately, let direct HTTP audio buffer, and watch both for stalls",
+        )
+        if re.search(r"\.playImmediately\s*\(", player.replace(start, "", 1) if start else player):
+            errors.append(f"{player_file}: call startPlayback so the buffering policy matches the transport")
+
+        require(
+            player_file, function("load"),
+            r"(?s)installObservers\([^\n]+\)\s*self\.watchForStalledStream\(player\)",
+            "arm watchForStalledStream when installing a load, before AVPlayer is ready",
+        )
+        watchdog = function("watchForStalledStream")
+        require(
+            player_file, watchdog,
+            r"(?s)guard\s+starting\s*\|\|\s*isStalledStream\(player\).*"
+            r"starting\s*\?\s*Self\.streamStartupTimeout\s*:\s*Self\.streamStallTimeout.*asyncAfter",
+            "watchForStalledStream must bound both initial loading and playback stalls",
+        )
+        require(
+            player_file, function("isStalledStream"),
+            r"shouldAutoplay[\s\S]*timeControlStatus\s*!=\s*\.playing",
+            "detect an unexpected .paused as well as buffering while playback is requested",
+        )
+
+        require(
+            player_file, function("handlePlaybackFailure"),
+            r"(?s)emitError\(message,\s*retryInNativeAt:.*if UIApplication\.shared\.applicationState == \.active \{ emitState\(\) \}",
+            "report stream failure before publishing paused state so fallback can read Play intent",
+        )
+        require(
+            player_file, function("emitError"),
+            r'(?s)data\["scopeKey"\]\s*=\s*recoveryScopeKey.*data\["trackId"\]\s*=\s*recoveryTrackId',
+            "scope bridge errors to the failing playback session and track",
+        )
+
+        require(
+            player_file, function("play", visibility=""),
+            r"(?s)if let failedItem.*?let (\w+)\s*=\s*self\.stablePosition.*?"
+            r"reloadActiveItem\(failedItem,\s*streamRetryPosition:\s*\1\)",
+            "keep the saved position and native retry eligibility when Play retries a failed stream",
+        )
+        require(
+            player_file, function("emitState"),
+            r"guard let player, pendingErrorWhileInactive == nil",
+            "flush a background error before emitting the foreground playback clock",
+        )
+
+        observers = function("installObservers")
+        preload = re.search(r"(?ms)^        failureObservations\s*=.*?(?=^        currentItemObservation\s*=)", observers)
+        if not preload or re.search(r"\.emitError\(", preload.group(0)):
+            errors.append(f"{player_file}: route a failed preload through the queue boundary, never emit an error for the live track")
+        for pattern, message in [
+            (r"(?s)if self\.queuedItems\[self\.activeQueueIndex\] === observedItem.*?else \{\s*self\.holdBeforeFailedSuccessor\(",
+             "only fail the active item and hold the queue before a failed successor"),
+            (r"(?s)endObserver\s*=.*?status\s*==\s*\.failed\s*\{\s*self\.retryQueuedTrack\(",
+             "retry a failed successor at the track boundary instead of silently advancing past it"),
+        ]:
+            require(player_file, observers, pattern, message)
+
+    if (root / packet_file).is_file():
+        packet = (root / packet_file).read_text()
+        require(
+            packet_file, packet,
+            r'(?s)get\("bootstrap"\)\s*\{[^}]*guard[^}]+\}\s+self\.loadingBootstrap\s*=\s*false\s+do\s*\{',
+            "clear loadingBootstrap before handling either result, even if AVFoundation cancelled every request",
+        )
+
+    web_file = Path("apps/web/src/MainApp.tsx")
+    if (root / web_file).is_file():
+        require(
+            web_file, (root / web_file).read_text(),
+            r"const nativeAudio\s*=.*nativeAudioFailedBook\s*!==\s*playbackBookId",
+            "limit HTML fallback to the failed book instead of disabling native playback for the page",
+        )
+
+    return errors
+
+
 def check_verification_configs_exist(root: Path) -> list[str]:
     run_sh = root / "verification/run.sh"
     if not run_sh.is_file():
@@ -513,9 +655,11 @@ def run_all_checks(root: Path = REPO_ROOT) -> list[str]:
     return [
         *check_workflow_action_pinning(root),
         *check_no_forbidden_tracked_files(root),
+        *check_case_distinct_module_names(root),
         *check_server_config_parity(root),
         *check_mapping_revision_literal(root),
         *check_playback_speed_parity(root),
+        *check_native_streaming_boundaries(root),
         *check_ffmpeg_protocol_whitelist(root),
         *check_no_unannotated_test_sleeps(root),
         *check_web_no_import_cycles(root),

@@ -4,9 +4,9 @@ import { library } from '../performance/fixtures';
 
 const site = useViteServer();
 
-async function coverLibrary(page: Page) {
-  const books = library(1);
-  books[0].coverArtUrl = '/cover.svg';
+async function coverLibrary(page: Page, count = 1) {
+  const books = library(count);
+  books.forEach((book, index) => { book.coverArtUrl = `/cover.svg?index=${index}`; });
   const state: { userId: string; books: typeof books; color: string; stallCover: boolean;
     isAdmin: boolean; allowedBookIds: string[] | null } = {
     userId: 'cover-owner', books, color: '#822', stallCover: false, isAdmin: true, allowedBookIds: null
@@ -26,8 +26,10 @@ async function coverLibrary(page: Page) {
   });
   await page.route('**/cover.svg*', route => {
     if (state.stallCover && route.request().resourceType() === 'fetch') return;
+    const index = Number(new URL(route.request().url()).searchParams.get('index'));
+    const fill = index === 0 ? state.color : `hsl(${index * 30}, 80%, 50%)`;
     return route.fulfill({ contentType: 'image/svg+xml',
-      body: `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="480"><rect width="480" height="480" fill="${state.color}"/></svg>` });
+      body: `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="480"><rect width="480" height="480" fill="${fill}"/></svg>` });
   });
   return state;
 }
@@ -50,23 +52,23 @@ for (const change of ['another reader', 'another server', 'a removed book'] as c
     const originalPicture = await game.locator('.slide-peek img').getAttribute('src');
     await game.getByRole('button', { name: 'Hide the cover' }).click();
     await game.getByRole('button', { name: /can slide/ }).first().click();
-    await expect(game.locator('.game-stat')).toHaveText('1 move');
+    await expect(game.locator('.match-score strong')).toHaveText('1');
 
     await page.reload();
     game = await openCoverGrid(page);
-    await expect(game.locator('.game-stat')).toHaveText('1 move');
+    await expect(game.locator('.match-score strong')).toHaveText('1');
 
     if (change === 'another reader') state.userId = 'cover-reader';
     else if (change === 'a removed book') state.books = [];
     else await page.evaluate(async serverUrl => {
       const modulePath = '/src/api.ts';
       const { setServerConnection } = await import(modulePath);
-      setServerConnection(serverUrl, 'second-server');
+      setServerConnection('operalibre', serverUrl, 'second-server');
     }, new URL('second-server', site.url).href);
     state.color = '#228';
     await page.reload();
     game = await openCoverGrid(page);
-    await expect(game.locator('.game-stat')).toHaveText('0 moves');
+    await expect(game.locator('.match-score strong')).toHaveText('0');
     if (change !== 'another reader') {
       await game.getByRole('button', { name: 'Peek at the cover', exact: true }).click();
       await expect(game.locator('.slide-peek img')).not.toHaveAttribute('src', originalPicture ?? '');
@@ -85,7 +87,7 @@ test('Cover Grid discards unscoped legacy artwork', async ({ page }) => {
   });
   await page.goto(`${site.url}test/duo-shell.html`);
   const game = await openCoverGrid(page);
-  await expect(game.locator('.game-stat')).toHaveText('0 moves');
+  await expect(game.locator('.match-score strong')).toHaveText('0');
   expect(await page.evaluate(() => localStorage.getItem('operalibre.games.cover-grid'))).toBeNull();
 });
 
@@ -100,6 +102,42 @@ test('Cover Grid reuses the only readable cover for a new puzzle', async ({ page
   await expect(game.getByRole('button', { name: 'Peek at the cover', exact: true })).toBeEnabled();
   await game.getByRole('button', { name: 'Peek at the cover', exact: true }).click();
   await expect(game.locator('.slide-peek img')).toHaveAttribute('src', picture ?? '');
+});
+
+test('Cover Grid shows every cover before repeating, even across a reload', async ({ page }) => {
+  const count = 10;
+  await coverLibrary(page, count);
+  await page.addInitScript(() => { Math.random = () => 0; });
+  await page.goto(`${site.url}test/duo-shell.html`);
+  let game = await openCoverGrid(page);
+  const covers = new Set<string | null>();
+  let previous: string | null = null;
+  for (let round = 0; round <= count; round++) {
+    if (round === 5) {
+      await page.reload();
+      game = await openCoverGrid(page);
+    }
+    if (round > 0) await game.getByRole('button', { name: 'New picture', exact: true }).click();
+    await game.getByRole('button', { name: 'Peek at the cover', exact: true }).click();
+    const picture = await game.locator('.slide-peek img').getAttribute('src');
+    expect(picture).not.toEqual(previous);
+    if (round < count) expect(covers.has(picture), `cover repeated on puzzle ${round + 1}`).toBe(false);
+    else expect(covers.has(picture)).toBe(true);
+    covers.add(picture);
+    previous = picture;
+    await game.getByRole('button', { name: 'Hide the cover' }).click();
+  }
+});
+
+test('Cover Grid reaches readable covers beyond a batch of failed loads', async ({ page }) => {
+  await coverLibrary(page, 7);
+  await page.route(/\/cover\.svg\?index=[1-5]\b/, route => route.fulfill({ status: 404 }));
+  await page.addInitScript(() => { Math.random = () => 0; });
+  await page.goto(`${site.url}test/duo-shell.html`);
+  const game = await openCoverGrid(page);
+  await expect(game.getByText('No cover could be read', { exact: false })).toBeVisible();
+  await game.getByRole('button', { name: 'New picture', exact: true }).click();
+  await expect(game.getByText('Slide the pieces into place to reveal the cover.')).toBeVisible();
 });
 
 test('Cover Grid recovers from a stalled cover request', async ({ page }) => {
@@ -134,7 +172,7 @@ test('Cover Grid drops an in-flight cover when the account changes', async ({ pa
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   const game = page.getByRole('region', { name: 'Cover Grid game' });
   await expect(game.getByRole('button', { name: 'Peek at the cover', exact: true })).toBeEnabled();
-  await expect(game.locator('.game-stat')).toHaveText('0 moves');
+  await expect(game.locator('.match-score strong')).toHaveText('0');
 });
 
 test('Cover Grid hides a displayed cover when its book leaves the permitted library', async ({ page }) => {

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { deviceStagedGifts, ExperimentalGiftRoute, type GiftTransport } from "./ExperimentalGiftRoute";
 import { parseExperimentalGiftFragment, parseGiftAssociatedOrigins, watchNativeGiftLinks, type NativeGiftApp, type NativeGiftLaunch } from "./giftAppLinks";
 import type { GiftReceivingPreference } from "./giftReceiving";
+import { NativeLaunchCover } from "./LaunchCover";
 import "./giftScreen.css";
 
 // A Capacitor plugin answers every property, `then` included, so resolving a
@@ -66,7 +67,9 @@ export function GiftAppBoundary({ enabled, native, transport, children, loadApp 
         <p className="gift-fineprint">You can turn this off again in Settings.</p>
       </section></main>;
   } else if (enabled && native && launchPending) {
-    return <main><p role="status">Opening OperaLibre…</p></main>;
+    // The same cover the app shows while it signs in, so the launch screen
+    // hands over to one surface whichever check is still pending.
+    return <NativeLaunchCover ready={false} />;
   }
   // A gift that opens the app is shown before anything else loads. One that
   // arrives later covers the running app, so playback and its state carry on.

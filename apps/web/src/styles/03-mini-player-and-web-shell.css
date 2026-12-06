@@ -1414,13 +1414,10 @@ html:not(.native-app) .web-shell.shelf-expanded > .library-pane.purchase-browsin
   padding: 2rem 1rem;
 }
 
-/* Continues the native iOS launch screen while IndexedDB restores the saved
+/* Continues the native launch screen while IndexedDB restores the saved
    book, first tab, track, and position, so incomplete startup state never
-   appears on the way to a reopened Reading session. The launch screen shows
-   the wordmark unread; a playhead then crosses it once, inking the letters
-   behind it the way follow-along marks a sentence. Every animation runs once
-   and is offset by --launch-elapsed, so a remounted cover resumes the intro
-   instead of replaying it. Timings match LAUNCH_INTRO_MS and LAUNCH_LIFT_MS. */
+   appears on the way to a reopened Reading session. Timings match
+   LAUNCH_INTRO_MS and LAUNCH_LIFT_MS. */
 .native-launch-cover {
   position: fixed;
   z-index: 10000;
@@ -1433,10 +1430,141 @@ html:not(.native-app) .web-shell.shelf-expanded > .library-pane.purchase-browsin
 
 .native-launch-cover.lifting {
   pointer-events: none;
+}
+
+/* iOS: the wordmark is fully inked from the launch screen on, so the wait
+   never reads as a dim stall, and the cover lifts as soon as the page is
+   ready. */
+html.platform-ios .native-launch-cover.lifting {
   animation: launch-lift 260ms ease-in both;
 }
 
-.native-launch-word {
+/* On the iPad's wide spread a 260ms fade reads as the page arriving late;
+   the cover is still removed at LAUNCH_LIFT_MS, already transparent. With
+   the word gone first, the bare ground stood between the word and the page
+   for a few frames, a dip to black, so there the ground thins from the
+   first frame, straight onto the page already drawn beneath it, and the
+   word leaves in the first half of that, so it does not linger over the page. */
+html.platform-ios.floating-tabs .native-launch-cover.lifting {
+  animation: pane-leave 240ms ease-out both;
+}
+html.platform-ios.floating-tabs .native-launch-cover.lifting .native-launch-word {
+  animation: launch-cover-word-fade 240ms ease-out both;
+}
+
+@keyframes launch-cover-word-fade {
+  50%, to { opacity: 0; }
+}
+
+/* The shelf's wordmark face, so the brand does not change type at hand-over.
+   The iOS launch screen and the shell draw the same word as images
+   (LaunchWordMask in the asset catalog, rendered from this rule in WebKit,
+   and LaunchWord, the mask filled with each appearance's ink): change them
+   together. */
+html.platform-ios .native-launch-word {
+  position: relative;
+  font-family: "Fraunces", serif;
+  font-size: 36px;
+  font-style: italic;
+  font-weight: 300;
+  line-height: 44px;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+html.platform-ios .native-launch-cover.lifting .native-launch-word {
+  animation: launch-word-lift 260ms ease-in both;
+}
+
+/* A gilt rule draws once under the word while a cold start restores the
+   saved place, so a long wait still shows life. It starts only after the
+   native launch screen (which has no rule) has handed over, runs once and
+   stays drawn; it lifts with the word. */
+html.platform-ios .native-launch-rule {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 14%;
+  left: 14%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--gold) 30%, var(--gold) 70%, transparent);
+  opacity: 0;
+  transform: scaleX(0);
+}
+
+html.platform-ios[data-launch-handoff] .native-launch-rule {
+  animation: launch-rule-draw 700ms cubic-bezier(0.2, 0.6, 0.2, 1) var(--launch-elapsed, 0ms) both;
+}
+
+@keyframes launch-rule-draw {
+  12% { opacity: 0.75; }
+  to { opacity: 0.75; transform: scaleX(1); }
+}
+
+/* The iPad starts the rule natively on the app's first frame, while the
+   page is still loading behind it (NativeTabs.swift, launchRule), and says
+   when in `data-launch-rule-start`. The cover draws the same stroke on the
+   same clock (--launch-elapsed, LaunchCover.tsx), so it carries on across the
+   hand-off rather than waiting for it. Drawn over the whole wait it moved
+   too slowly to read as progress, so it draws quickly and stays.
+   Duration and curve match launchRuleDuration and its timing.
+   A hairline was lost on the larger screen. */
+html.platform-ios:is(.floating-tabs, [data-launch-rule-start]) .native-launch-rule {
+  height: 2px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  html.platform-ios[data-launch-rule-start] .native-launch-rule {
+    animation: launch-rule-draw-now 600ms cubic-bezier(0.2, 0.6, 0.2, 1) var(--launch-elapsed, 0ms) both;
+  }
+}
+
+@keyframes launch-rule-draw-now {
+  from { opacity: 1; transform: scaleX(0.08); }
+  to { opacity: 1; transform: scaleX(1); }
+}
+
+@keyframes launch-rule-fade {
+  from { opacity: 0; transform: none; }
+  to { opacity: 0.75; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.platform-ios[data-launch-handoff] .native-launch-rule {
+    animation: launch-rule-fade 400ms linear var(--launch-elapsed, 0ms) both;
+  }
+}
+
+/* The word is gone before the ground thins, so it never sits over the page. */
+@keyframes launch-lift {
+  0%, 30% { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes launch-word-lift {
+  35% { opacity: 0; transform: scale(1.04); }
+  to { opacity: 0; transform: scale(1.06); }
+}
+
+@keyframes launch-word-fade {
+  35%, to { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.platform-ios .native-launch-cover.lifting .native-launch-word {
+    animation: launch-word-fade 260ms linear both;
+  }
+}
+
+/* Every other native app: the cover shows the wordmark unread; a playhead
+   then crosses it once, inking the letters behind it the way follow-along
+   marks a sentence. Every animation runs once and is offset by
+   --launch-elapsed, so a remounted cover resumes the intro instead of
+   replaying it. */
+html:not(.platform-ios) .native-launch-cover.lifting {
+  animation: launch-intro-lift 260ms ease-in both;
+}
+
+html:not(.platform-ios) .native-launch-word {
   position: relative;
   font-family: -apple-system, BlinkMacSystemFont, sans-serif;
   font-size: 29px;
@@ -1446,8 +1574,8 @@ html:not(.native-app) .web-shell.shelf-expanded > .library-pane.purchase-browsin
   color: rgba(var(--ink-rgb), 0.3);
 }
 
-.native-launch-cover.lifting .native-launch-word {
-  animation: launch-word-lift 260ms ease-in both;
+html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
+  animation: launch-intro-word-lift 260ms ease-in both;
 }
 
 .native-launch-ink {
@@ -1496,11 +1624,11 @@ html:not(.native-app) .web-shell.shelf-expanded > .library-pane.purchase-browsin
   100% { transform: scaleY(0); }
 }
 
-@keyframes launch-lift {
+@keyframes launch-intro-lift {
   to { opacity: 0; }
 }
 
-@keyframes launch-word-lift {
+@keyframes launch-intro-word-lift {
   to { transform: scale(1.06); }
 }
 
@@ -1508,7 +1636,7 @@ html:not(.native-app) .web-shell.shelf-expanded > .library-pane.purchase-browsin
   .native-launch-ink,
   .native-launch-playhead,
   .native-launch-playhead i,
-  .native-launch-cover.lifting .native-launch-word {
+  html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
     animation: none;
   }
 
@@ -1812,6 +1940,12 @@ html:not(.native-app) .web-shell.shelf-expanded > .library-pane.purchase-browsin
   display: flex;
   flex-direction: column;
   gap: 1rem;
+}
+
+/* Each screen's two halves lay out as one column, except across an open
+   foldable's hinge. */
+:is(.connect-intro, .connect-ways, .auth-intro, .auth-fields) {
+  display: contents;
 }
 
 .connect-brand {
@@ -3237,7 +3371,7 @@ button.upload-file-picker {
 
 .recent-row {
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) auto;
+  grid-template-columns: 44px minmax(0, 1fr);
   align-items: center;
   gap: 14px;
   width: 100%;
@@ -3285,13 +3419,6 @@ button.upload-file-picker {
   font-family: "Fraunces", serif;
   font-size: 0.85rem;
   color: var(--ink-faded);
-}
-
-.recent-time {
-  font-family: "Fraunces", serif;
-  font-size: 0.82rem;
-  color: var(--ink-faded);
-  white-space: nowrap;
 }
 
 @media (max-width: 720px) {
@@ -3409,3 +3536,44 @@ button.upload-file-picker {
   }
 }
 
+/* The entry point on the Ledger page. */
+.wrapped-entry {
+  position: relative;
+  display: grid;
+  flex-shrink: 0;
+  gap: 4px;
+  width: 100%;
+  padding: 18px 20px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 14px;
+  text-align: left;
+  color: #fff8ef;
+  background:
+    radial-gradient(120% 140% at 0% 0%, #e2412e 0%, transparent 55%),
+    radial-gradient(120% 140% at 100% 100%, #3047ff 0%, transparent 60%),
+    #1a0610;
+  background-size: 160% 160%;
+  animation: wrapped-entry-drift 9s ease-in-out infinite alternate;
+  cursor: pointer;
+}
+
+@keyframes wrapped-entry-drift {
+  from { background-position: 0% 0%; }
+  to { background-position: 100% 100%; }
+}
+
+.wrapped-entry strong {
+  font: italic 800 24px/1.1 "Fraunces", serif;
+}
+
+.wrapped-entry span {
+  font: 400 13px/1.4 "JetBrains Mono", ui-monospace, monospace;
+  opacity: 0.8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wrapped-entry {
+    animation: none;
+  }
+}

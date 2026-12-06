@@ -55,7 +55,6 @@ pub(crate) fn assess_scan(
         return ScanVerdict::Commit;
     }
 
-    #[allow(clippy::cast_precision_loss)]
     let ratio = scanned_books as f64 / known as f64;
     if scanned_books > 0 && ratio >= SCAN_SHRINK_FLOOR {
         return ScanVerdict::Commit;

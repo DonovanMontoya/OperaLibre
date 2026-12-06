@@ -103,7 +103,10 @@ async fn align_fake_book_with_outages(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each test toggles a different fake-book setting through this one helper"
+)]
 async fn align_fake_book_with_settings(
     count: usize,
     garbled: &[std::ops::Range<usize>],

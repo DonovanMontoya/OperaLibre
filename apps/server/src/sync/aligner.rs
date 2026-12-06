@@ -211,7 +211,10 @@ impl<'a> Aligner<'a> {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "scope, track, transcript, ffmpeg path, scope bounds and progress are independent per-scope inputs"
+    )]
     pub(super) async fn align_windowed(
         &self,
         scope: &SyncAlignmentScope,
@@ -658,7 +661,10 @@ impl<'a> Aligner<'a> {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "ffmpeg, source, time range and the scope/window/kind parts of the temp file name are all distinct"
+    )]
     pub(super) async fn slice(
         &self,
         ffmpeg: &FsPath,
@@ -676,7 +682,10 @@ impl<'a> Aligner<'a> {
         Ok(path)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "prefetch and heard-ahead state plus the window range, numbering and text are all needed per window"
+    )]
     pub(super) async fn window_words(
         &self,
         prefetch: Option<&mut BookPrefetch>,
@@ -1184,7 +1193,10 @@ impl<'a> Aligner<'a> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one window alignment needs the audio, transcript, offset, numbering, label, recognized words and duration"
+    )]
     pub(super) async fn align(
         &self,
         audio_path: &FsPath,
@@ -1398,7 +1410,10 @@ impl<'a> Aligner<'a> {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one alignment pass needs the audio, transcript, offset, numbering, label and recognized words"
+    )]
     pub(super) async fn align_pass(
         &self,
         audio_path: &FsPath,

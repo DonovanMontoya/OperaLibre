@@ -1,6 +1,8 @@
 import {
   Bookmark,
+  Check,
   ChevronRight,
+  ChevronUp,
   CircleCheck,
   Gauge,
   ListMusic,
@@ -11,7 +13,7 @@ import {
   X,
   Scissors
 } from "lucide-react";
-import { useLayoutEffect, type Dispatch, type FormEvent, type SetStateAction } from "react";
+import { useEffect, useLayoutEffect, type Dispatch, type FormEvent, type SetStateAction } from "react";
 import { useModalFocus } from "./useModalFocus";
 import type { ChapterSegment } from "./chapters";
 import { displayPublishedDate } from "./bookMetadata";
@@ -115,10 +117,12 @@ export function BookDetailsSheet({
             <span>Runtime</span>
             <strong>{formatDurationLabel(playbackBook.durationSeconds ?? durationFromTracks(playbackBook)) ?? "—"}</strong>
           </div>
-          <div>
-            <span>Published</span>
-            <strong>{displayPublishedDate(playbackBook.publishedDate) ?? "—"}</strong>
-          </div>
+          {displayPublishedDate(playbackBook.publishedDate) ? (
+            <div>
+              <span>Published</span>
+              <strong>{displayPublishedDate(playbackBook.publishedDate)}</strong>
+            </div>
+          ) : null}
           <div>
             <span>Tracks</span>
             <strong>{playbackBook.trackCount}</strong>
@@ -271,6 +275,7 @@ export function ChapterSheet({
   activeChapter,
   chapterSegments,
   closeNativePlayerSheet,
+  isPlaying,
   jumpToChapterFromSheet,
   playbackBook,
   setNativePlayerSheet
@@ -278,6 +283,7 @@ export function ChapterSheet({
   activeChapter: ChapterSegment | null;
   chapterSegments: ChapterSegment[];
   closeNativePlayerSheet: () => void;
+  isPlaying: boolean;
   jumpToChapterFromSheet: (chapter: Chapter) => void;
   playbackBook: Book;
   setNativePlayerSheet: Dispatch<SetStateAction<NativePlayerSheet>>;
@@ -285,6 +291,8 @@ export function ChapterSheet({
   const dialogRef = useModalFocus<HTMLElement>(closeNativePlayerSheet);
   // Open on the playing chapter, centred in the sheet. Only on open: following
   // playback afterwards would yank the list away from someone browsing it.
+  // The sheet keeps its scroll when Close takes the focus (data-modal-keep-scroll);
+  // WebKit would otherwise scroll back up to it and undo the centring.
   useLayoutEffect(() => {
     const sheet = dialogRef.current;
     const row = sheet?.querySelector<HTMLElement>(".chapter-sheet-options button.selected");
@@ -300,7 +308,7 @@ export function ChapterSheet({
         aria-label="Close chapters"
         onClick={() => setNativePlayerSheet(null)}
       />
-      <section ref={dialogRef} tabIndex={-1} className="sleep-sheet chapter-sheet" role="dialog" aria-modal="true" aria-labelledby="chapter-sheet-title">
+      <section ref={dialogRef} tabIndex={-1} className="sleep-sheet chapter-sheet" data-modal-keep-scroll role="dialog" aria-modal="true" aria-labelledby="chapter-sheet-title">
         <div className="sleep-sheet-grabber" aria-hidden="true" />
         <header>
           <div>
@@ -318,13 +326,19 @@ export function ChapterSheet({
               type="button"
               key={chapter.id}
               className={activeChapter?.id === chapter.id ? "selected" : ""}
+              aria-current={activeChapter?.id === chapter.id ? "true" : undefined}
               onClick={() => jumpToChapterFromSheet(chapter)}
             >
               <span className="chapter-sheet-label">
                 <small>{String(index + 1).padStart(2, "0")}</small>
                 <strong>{chapter.title}</strong>
               </span>
-              {activeChapter?.id === chapter.id ? <em>Playing</em> : <span className="chapter-sheet-time">{formatTime(chapter.durationSeconds)}</span>}
+              {/* The current chapter keeps its length; the tag only says
+                  whether it is sounding now. */}
+              <span className="chapter-sheet-meta">
+                {activeChapter?.id === chapter.id ? <em>{isPlaying ? "Playing" : "Current"}</em> : null}
+                <span className="chapter-sheet-time">{formatTime(chapter.durationSeconds)}</span>
+              </span>
             </button>
           ))}
         </div>
@@ -365,6 +379,25 @@ export function SleepTimerSheet({
   startCustomSleepTimer: (event: FormEvent) => void;
 }) {
   const dialogRef = useModalFocus<HTMLElement>(closeNativePlayerSheet);
+  // A short sheet can open with the timer's current choice below the fold.
+  // Off is last and means no timer, so then the list opens at its start.
+  useLayoutEffect(() => {
+    dialogRef.current?.querySelector<HTMLElement>(".sleep-options button.selected:not(.sleep-off)")?.scrollIntoView({ block: "nearest" });
+  }, [dialogRef]);
+  // The keyboard can shrink the sheet below the custom editor (the Duo's cover
+  // held sideways leaves about 200pt). Keep the field and Start timer in view.
+  useEffect(() => {
+    const sheet = dialogRef.current;
+    const editor = sheet?.querySelector<HTMLElement>(".sleep-custom-editor");
+    if (!sheet || !editor || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      const contentBottom = sheet.getBoundingClientRect().bottom - parseFloat(getComputedStyle(sheet).paddingBottom);
+      const hidden = editor.getBoundingClientRect().bottom - contentBottom;
+      if (hidden > 0) sheet.scrollTop += hidden;
+    });
+    observer.observe(sheet);
+    return () => observer.disconnect();
+  }, [dialogRef, sleepCustomOpen]);
   return (
     <div className="sleep-sheet-layer" role="presentation">
       <button
@@ -378,8 +411,13 @@ export function SleepTimerSheet({
         <header>
           <div>
             <span className="eyebrow"><Timer size={13} /> Nightfall</span>
-            <h2 id="sleep-sheet-title">Sleep Timer</h2>
+            <h2 id="sleep-sheet-title">Sleep timer</h2>
           </div>
+          {/* The list opens at its start, so the current setting, Off
+              included, is named here where it is always in view. */}
+          <span className="sleep-sheet-state">
+            {sleepAtChapterEnd ? "End of chapter" : sleepRemaining > 0 ? `${formatTime(sleepRemaining)} left` : "Off"}
+          </span>
           <button type="button" className="icon-button" aria-label="Close" onClick={closeNativePlayerSheet}>
             <X size={18} />
           </button>
@@ -394,11 +432,11 @@ export function SleepTimerSheet({
               onClick={() => configureSleepTimer(minutes)}
             >
               <span>{formatSleepTimerMinutes(minutes)}</span>
+              {/* Presets start at once; only Custom opens more, so only it
+                  carries a chevron. */}
               {sleepMinutes === minutes && sleepRemaining > 0 ? (
-                <em>{formatTime(sleepRemaining)} left</em>
-              ) : (
-                <ChevronRight size={17} />
-              )}
+                <em><Check size={14} /> {formatTime(sleepRemaining)} left</em>
+              ) : null}
             </button>
           ))}
           {!sleepCustomOpen && canSleepAtChapterEnd ? (
@@ -408,7 +446,7 @@ export function SleepTimerSheet({
               onClick={() => configureSleepTimer(0, true)}
             >
               <span>End of chapter</span>
-              {sleepAtChapterEnd ? <em>Selected</em> : <ChevronRight size={17} />}
+              {sleepAtChapterEnd ? <em><Check size={14} /><span className="sr-only">Selected</span></em> : null}
             </button>
           ) : null}
           <button
@@ -421,7 +459,9 @@ export function SleepTimerSheet({
             }}
           >
             <span>Custom duration</span>
-            {sleepCustomOpen ? <X size={17} /> : <ChevronRight size={17} />}
+            {/* Open, the row folds the editor back into the presets; the
+                sheet's own X is the only close. */}
+            {sleepCustomOpen ? <ChevronUp size={17} /> : <ChevronRight size={17} />}
           </button>
           {!sleepCustomOpen && <button
             type="button"
@@ -429,12 +469,12 @@ export function SleepTimerSheet({
             onClick={() => configureSleepTimer(0)}
           >
             <span>Off</span>
-            {sleepRemaining === 0 && !sleepAtChapterEnd ? <em>Selected</em> : <X size={17} />}
+            {sleepRemaining === 0 && !sleepAtChapterEnd ? <em><Check size={14} /><span className="sr-only">Selected</span></em> : null}
           </button>}
         </div>
         {sleepCustomOpen ? (
           <form id="sleep-custom-editor" className="sleep-custom-editor" onSubmit={startCustomSleepTimer}>
-            <label className="eyebrow" htmlFor="sleep-custom-minutes">Duration in minutes</label>
+            <label className="eyebrow" htmlFor="sleep-custom-minutes">Duration</label>
             <div className="sleep-custom sleep-custom-row">
               <input
                 id="sleep-custom-minutes"
@@ -446,7 +486,7 @@ export function SleepTimerSheet({
                 min={SLEEP_TIMER_MIN_MINUTES}
                 max={SLEEP_TIMER_MAX_MINUTES}
                 step={1}
-                placeholder="Minutes"
+                placeholder="e.g. 20"
                 value={sleepCustomDraft}
                 onChange={(event) => setSleepCustomDraft(event.currentTarget.value)}
               />
