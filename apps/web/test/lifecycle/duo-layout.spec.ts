@@ -1124,3 +1124,42 @@ test('a cover-screen player sheet takes the whole width and stops below the cloc
   await page.locator('html').evaluate(root => root.style.setProperty('--rail-x', '0px'));
   expect((await page.locator('.sleep-sheet').boundingBox())!.y).toBe(12);
 });
+
+test('cover-screen reader without audiobar aligns beside the camera upright and clears safe-area edges sideways', async ({ page }) => {
+  await page.setViewportSize({ width: 466, height: 678 });
+  await page.setContent(`<html class="native-app platform-ios side-rail" data-fold-posture="closed"
+    style="--rail-x: 382px; --rail-width: 84px; --rail-top: 82px; --rail-bottom: 656px"><head>
+    <link rel="stylesheet" href="${site.url}src/styles.css?direct">
+    </head><body><div class="epub-reader theme-night fullscreen immersive">
+      <header class="epub-topbar">
+        <button class="epub-icon-button">X</button>
+        <div class="epub-topbar-title"><strong>Taipei Story</strong><span>Author's Note</span></div>
+        <div class="epub-topbar-actions"><button class="epub-icon-button">C</button><button class="epub-icon-button">AA</button></div>
+      </header>
+      <div class="epub-stage-wrap"><div class="epub-stage"></div></div>
+      <footer class="epub-bottombar"><button class="epub-audiobar-listen">Listen while you read</button></footer>
+    </div></body></html>`);
+
+  const topbar = (await page.locator('.epub-topbar').boundingBox())!;
+  const stageWrap = (await page.locator('.epub-stage-wrap').boundingBox())!;
+  const close = (await page.locator('.epub-topbar > .epub-icon-button').boundingBox())!;
+  expect(topbar.height).toBeCloseTo(82, 0);
+  // The close button sits beside the camera cutout (center ~48pt) rather than below a hidden clock.
+  expect(close.y + close.height / 2).toBeGreaterThanOrEqual(44);
+  expect(close.y + close.height / 2).toBeLessThanOrEqual(52);
+  // Stage runs full width right below the topbar.
+  expect(stageWrap.x).toBe(0);
+  expect(stageWrap.width).toBe(466);
+  expect(stageWrap.y).toBeCloseTo(82, 0);
+
+  // Turned sideways on the cover screen, the topbar and stage respect the camera's safe-area edge.
+  await page.setViewportSize({ width: 678, height: 466 });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { left: 66, right: 0, top: 0, bottom: 20 } });
+  await page.locator('html').evaluate(root => root.classList.remove('side-rail'));
+  const sideClose = (await page.locator('.epub-topbar > .epub-icon-button').boundingBox())!;
+  const sideStage = (await page.locator('.epub-stage').boundingBox())!;
+  expect(sideClose.x).toBeGreaterThanOrEqual(66);
+  expect(sideStage.x).toBeGreaterThanOrEqual(66);
+  await cdp.detach();
+});

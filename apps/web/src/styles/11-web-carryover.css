@@ -67,35 +67,52 @@ html.native-app.platform-ios.side-rail .epub-reader.immersive.chrome-hidden .epu
   right: max(16px, calc(var(--rail-trailing-space) + 8px));
 }
 
-/* Without the listening controls, the reader on the cover screen kept the
-   strip they would take, the rail's column upright and the transport's
-   turned, empty beside the book. The book runs edge to edge instead, with
-   the same margin on both sides; the stage's new size re-paginates the
-   chapter at the same reading place. */
-html.native-app.platform-ios[data-fold-posture="closed"] .epub-reader.immersive:not(:has(.epub-audiobar)) {
-  & .epub-stage-wrap,
-  & .epub-sheet-layer { padding-inline: 0; }
-  & .epub-bottombar { padding-inline: 16px; }
-  & .epub-tapzones { left: 0; right: 0; }
-  &.chrome-hidden .epub-pagebar { right: 16px; }
-
-  @media (orientation: landscape) {
-    & .epub-topbar { padding-inline: 16px; }
-  }
-}
-
-/* Upright, the clock and Wi-Fi mark stay in the rail's column, so the
-   header moves into the band beside them, keeping its clearance, and the
-   text and any tall sheet start below them. */
+/* Without the listening controls, the reader on the cover screen keeps the
+   full width instead of holding an empty column for the rail (upright) or
+   the docked transport (turned). Upright, hiding the status bar leaves only
+   the camera cutout in the top-right corner, so the header sits beside it
+   and the page runs edge to edge below it. Turned, the stage and bars still
+   clear the camera's own safe-area edge. */
 @media (orientation: portrait) {
+  html.native-app.platform-ios[data-fold-posture="closed"] .epub-reader.immersive:not(:has(.epub-audiobar)) {
+    & .epub-stage-wrap,
+    & .epub-sheet-layer { padding-inline: 0; }
+    & .epub-bottombar { padding-inline: 16px; }
+    & .epub-tapzones { left: 0; right: 0; }
+    &.chrome-hidden .epub-pagebar { right: 16px; }
+  }
+
   html.native-app.platform-ios.side-rail[data-fold-posture="closed"] .epub-reader.immersive:not(:has(.epub-audiobar)) {
     & .epub-topbar {
       box-sizing: border-box;
-      min-height: calc(var(--rail-top) - 12px);
+      min-height: var(--rail-top);
       align-content: end;
-      padding-bottom: 14px;
+      padding-bottom: 12px;
     }
-    & .epub-sheet { max-height: min(84dvh, 640px, calc(100dvh - var(--rail-top) + 12px)); }
+    & .epub-sheet { max-height: min(84dvh, 640px, calc(100dvh - var(--rail-top))); }
+  }
+}
+
+@media (orientation: landscape) {
+  html.native-app.platform-ios[data-fold-posture="closed"] .epub-reader.immersive:not(:has(.epub-audiobar)) {
+    & .epub-topbar {
+      padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right));
+    }
+    & .epub-stage-wrap {
+      padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+    }
+    & .epub-sheet-layer { padding-inline: 0; }
+    & .epub-bottombar {
+      padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right));
+    }
+    & .epub-tapzones {
+      left: env(safe-area-inset-left);
+      right: env(safe-area-inset-right);
+    }
+    &.chrome-hidden .epub-pagebar {
+      left: max(16px, env(safe-area-inset-left));
+      right: max(16px, env(safe-area-inset-right));
+    }
   }
 }
 

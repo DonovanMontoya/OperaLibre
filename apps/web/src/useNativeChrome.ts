@@ -3,6 +3,7 @@ import { type Dispatch, type RefObject, type SetStateAction, useEffect, useState
 import { type AppearanceMode, currentThemeTurnMidpoint } from "./appearance";
 import { useNativeTabs } from "./useNativeTabs";
 import { useImmersiveOverlayOpen } from "./immersiveOverlay";
+import { useDeviceFold } from "./deviceFold";
 import type { ServerCapabilities } from "./serverCapabilities";
 import { READER_RISE_MS, readerHandoff, useReaderPageShown } from "./readerHandoff";
 import type { AuthUser, Book, LibationAccount, Track } from "./types";
@@ -98,6 +99,7 @@ export function useNativeChrome({
     return () => observer.disconnect();
   }, [native, nativeTab, shelfLayout, shellRef]);
   const immersive = useImmersiveOverlayOpen();
+  const fold = useDeviceFold();
   const turnedAppearance = useHeldThroughThemeTurn(appearanceMode);
   const turnedChrome = useHeldThroughThemeTurn(chrome);
   const turnedBar = useHeldThroughThemeTurn(barTint);
@@ -141,7 +143,13 @@ export function useNativeChrome({
     // The desk view covers the screen as it hides the bar. A held frame would
     // be whatever the page last drew, which after the hinge opens can be the
     // inner screen's layout.
-    uncovered: deskView || handingOff
+    uncovered: deskView || handingOff,
+    // On a folded Duo's cover display the clock and Wi-Fi mark sit in the top
+    // of the trailing column, forcing a full-width reader down by ~170pt. Hide
+    // the status bar while reading on the cover display so only the camera
+    // cutout remains and the book uses the full screen.
+    statusBarHidden: startupViewReady && immersiveReaderOpen && !readerClosing
+      && fold.posture === "closed"
     // UIKit sits above the web launch cover; draw the bar only once it lifts.
     // Blocked, a bar on screen fades out, which carries it out with the reader.
   }, openNativeTab, !launchCoverLifted || handoff.tabsLeaving);

@@ -137,6 +137,7 @@ final class NativeTabsController: UIViewController, UITabBarControllerDelegate {
     private var barTint: UIColor?
     private var accent: UIColor?
     private var chromeIsDark = true
+    private var statusBarHidden = false
     private static let chromeKey = "operalibre.nativeChrome"
     private static let barKey = "operalibre.nativeBarTint"
     private static let launchGroundKey = "operalibre.launchGround"
@@ -198,18 +199,21 @@ final class NativeTabsController: UIViewController, UITabBarControllerDelegate {
 
     override var childForStatusBarStyle: UIViewController? { navigationVisible ? nil : content }
     override var preferredStatusBarStyle: UIStatusBarStyle { chromeIsDark ? .lightContent : .darkContent }
-    override var childForStatusBarHidden: UIViewController? { content }
+    override var childForStatusBarHidden: UIViewController? { statusBarHidden ? nil : content }
+    override var prefersStatusBarHidden: Bool { statusBarHidden }
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { content.supportedInterfaceOrientations }
     override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation { content.preferredInterfaceOrientationForPresentation }
 
     func configure(items: [JSObject], selected: String, visible: Bool, blocked: Bool, dim: JSObject? = nil,
                    appearance: String, chrome: String?, bar: String?, accent: String? = nil,
-                   uncovered: Bool = false) {
+                   uncovered: Bool = false, statusBarHidden: Bool = false) {
         loadViewIfNeeded()
         sentTopClearance = -1
         sentFloatingTopBar = nil
         sentHomeInset = -1
         sentRail = .none
+        let statusBarChanged = statusBarHidden != self.statusBarHidden
+        self.statusBarHidden = statusBarHidden
         let reselecting = requestedSelection != nil && selected != requestedSelection
         if !reselecting { applyChrome(chrome, bar: bar, accent: accent) }
         // The shell's own launch cover lets go of the launch word once its
@@ -313,7 +317,15 @@ final class NativeTabsController: UIViewController, UITabBarControllerDelegate {
             navigation.view.isHidden = false
             showSelectedContent()
         } else {
-            hide()
+            applyHiddenLayout()
+        }
+        if statusBarChanged {
+            // Hiding or showing the status bar changes UIKit's occlusion
+            // regions without necessarily changing safeAreaInsets, so refresh
+            // the rail coordinates once UIKit updates its layout.
+            setNeedsStatusBarAppearanceUpdate()
+            view.setNeedsLayout()
+            DispatchQueue.main.async { [weak self] in self?.updateContentInsets() }
         }
     }
 
@@ -523,6 +535,11 @@ final class NativeTabsController: UIViewController, UITabBarControllerDelegate {
     }
 
     func hide() {
+        statusBarHidden = false
+        applyHiddenLayout()
+    }
+
+    private func applyHiddenLayout() {
         loadViewIfNeeded()
         navigationVisible = false
         navigation.view.isHidden = true
@@ -940,7 +957,8 @@ public final class NativeTabsPlugin: CAPPlugin, CAPBridgedPlugin {
                                  appearance: call.getString("appearance") ?? "system",
                                  chrome: call.getString("chrome"), bar: call.getString("bar"),
                                  accent: call.getString("accent"),
-                                 uncovered: call.getBool("uncovered") ?? false)
+                                 uncovered: call.getBool("uncovered") ?? false,
+                                 statusBarHidden: call.getBool("statusBarHidden") ?? false)
             call.resolve()
         }
     }
