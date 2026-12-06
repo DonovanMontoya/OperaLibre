@@ -4,6 +4,22 @@ import { fileURLToPath } from "node:url";
 
 const STABLE = /^v?(\d+)\.(\d+)\.(\d+)$/;
 const NIGHTLY = /^v?(\d+\.\d+\.\d+)-nightly\.\d{8}\.\d+$/;
+// Paths that never reach a nightly's server, launcher or web packages. A
+// scheduled nightly is skipped when every change since the last one is here.
+const NOT_IN_NIGHTLY = [
+  /^apps\/web\/(ios|android)\//,
+  /^apps\/macos\//,
+  /^Package\.swift$/,
+  /^share-broker\//,
+  /^com-operalibre-site\//,
+  /^docs\//,
+  /^verification\//,
+  // The release workflows hold packaging steps, so they still count.
+  /^\.github\/(?!workflows\/(build-release|release)\.yml$)/,
+  /^(AGENTS|CHANGELOG|CONTRIBUTING|README)\.md$/
+];
+// GitHub's compare API lists at most 300 files.
+const COMPARE_FILE_LIMIT = 300;
 
 export function resolveRelease({ channel, tag = "", stableTag, date, run, sourceNightly = "" }) {
   if (!["stable", "nightly"].includes(channel)) throw new Error("Unknown release channel.");
@@ -63,12 +79,20 @@ export function releasePlan(options, api, paginate) {
       .filter((release) => !release.draft && release.prerelease && NIGHTLY.test(release.tag_name))
       .sort((a, b) => Date.parse(b.published_at) - Date.parse(a.published_at))[0];
     if (previous && nightlyFeedMatches(releases.find((release) => release.tag_name === "nightly"), previous)) {
-      publish = api(`compare/${previous.tag_name}...${ref}`).status !== "identical";
+      publish = changesNightly(api(`compare/${previous.tag_name}...${ref}`));
     }
   }
   // Historical rebuilds must not move the nightly feed back to older code.
   const nightlyNeeded = channel === "stable" && (!highestStable || compareStableTags(tag, highestStable.tag_name) >= 0);
   return { tag, ref, channel, publish, tag_exists: exists, stable_tag: stable?.tag_name ?? "", nightly_needed: nightlyNeeded };
+}
+
+export function changesNightly(comparison) {
+  if (comparison.status === "identical") return false;
+  const files = comparison.files;
+  if (!Array.isArray(files) || files.length === 0 || files.length >= COMPARE_FILE_LIMIT) return true;
+  return files.some((file) => [file.filename, file.previous_filename]
+    .some((name) => name && !NOT_IN_NIGHTLY.some((pattern) => pattern.test(name))));
 }
 
 export function nightlyFeedMatches(feed, release) {
