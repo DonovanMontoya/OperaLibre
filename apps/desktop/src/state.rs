@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use rune::{AppHandle, ColorScheme, TextEdit, Tx, Waker};
 
+use crate::account_cache::{self, Account};
 use crate::api::{self, Session};
 use crate::audio::{AudioEngine, AudioTickEvent};
 use crate::covers::CoverStore;
@@ -412,11 +413,86 @@ impl AppState {
                     }
                     Err(_) => {
                         s.server_reachable = Some(false);
-                        s.username_input = TextEdit::new(secret.username);
+                        if !s.open_offline_library(&secret) {
+                            s.username_input = TextEdit::new(secret.username);
+                        }
                     }
                 }
             });
         });
+    }
+
+    /// With the server unreachable at startup, opens the saved account on its downloaded books
+    /// so they still play. Returns `false` when nothing was downloaded for that account.
+    fn open_offline_library(&mut self, secret: &SavedSessionSecret) -> bool {
+        let account = Account {
+            server_url: secret.server_url.clone(),
+            username: secret.username.clone(),
+        };
+        let Some(catalog) = account_cache::load_catalog(&account) else {
+            return false;
+        };
+        let books: Vec<Book> = catalog
+            .books
+            .into_iter()
+            .filter(|b| self.offline.is_downloaded(&b.id))
+            .collect();
+        let Some(user) = catalog.user.filter(|_| !books.is_empty()) else {
+            return false;
+        };
+        self.demo_mode = false;
+        self.session = Some(Session {
+            server_url: secret.server_url.clone(),
+            token: secret.token.clone(),
+            media_token: secret.media_token.clone(),
+        });
+        self.user = Some(user);
+        self.books = books;
+        self.apply_pending_progress(&account);
+        if !self.audio.has_book() {
+            self.restore_initial_player_book();
+        }
+        self.show_toast(
+            "Can't reach the server. Showing your downloaded books.",
+            false,
+        );
+        true
+    }
+
+    /// The signed-in account, for its on-disk cache.
+    fn account(&self) -> Option<Account> {
+        Some(Account {
+            server_url: self.session.as_ref()?.server_url.clone(),
+            username: self.user.as_ref()?.username.clone(),
+        })
+    }
+
+    /// Shows checkpoints the server hasn't taken yet over the progress it last reported.
+    fn apply_pending_progress(&mut self, account: &Account) {
+        for (book_id, checkpoint) in account_cache::pending_progress(account) {
+            self.apply_local_book_progress(
+                &book_id,
+                checkpoint.book_position_seconds,
+                LocalFinish::Keep,
+            );
+        }
+    }
+
+    /// Saves the user and the downloaded books' catalogue entries for offline startup.
+    pub fn save_offline_catalog(&self) {
+        let Some(account) = self.account() else {
+            return;
+        };
+        let catalog = account_cache::Catalog {
+            user: self.user.clone(),
+            books: self
+                .books
+                .iter()
+                .filter(|b| self.offline.is_downloaded(&b.id))
+                .cloned()
+                .collect(),
+        };
+        account_cache::save_catalog(&account, &catalog);
     }
 
     pub fn probe_server(&mut self) {
@@ -535,6 +611,18 @@ impl AppState {
 
     pub fn sign_out(&mut self) {
         self.sync_active_progress(false, false);
+        let prev_session = self.clear_account_state();
+        let _ = rune::task::spawn("operalibre logout", move || {
+            // Clear first: a slow logout request must not delete a newer login's saved session.
+            storage::clear_saved_session();
+            if let Some(sess) = prev_session {
+                let _ = api::logout(&sess);
+            }
+        });
+    }
+
+    /// Drops everything that belongs to the signed-in account and returns its session.
+    fn clear_account_state(&mut self) -> Option<Session> {
         self.audio.stop();
         self.scrub_preview = None;
         self.covers.clear();
@@ -547,15 +635,11 @@ impl AppState {
         self.reader = None;
         self.stats = None;
         self.finish_feed = FinishFeed::default();
+        // Admin data is per account and can hold a just-created assistant token in plain text.
+        self.admin = crate::admin_state::AdminState::default();
         self.screen = Screen::ListenNow;
         self.popover = OpenPopover::None;
-        let _ = rune::task::spawn("operalibre logout", move || {
-            // Clear first: a slow logout request must not delete a newer login's saved session.
-            storage::clear_saved_session();
-            if let Some(sess) = prev_session {
-                let _ = api::logout(&sess);
-            }
-        });
+        prev_session
     }
 
     pub fn refresh_library(&mut self) {
@@ -570,7 +654,12 @@ impl AppState {
             return;
         };
         self.library_loading = true;
+        let account = self.account();
         let _ = rune::task::spawn("operalibre books", move || {
+            // Send unsaved listening first, so the fetched library already includes it.
+            if let Some(account) = &account {
+                send_pending_progress(&sess, account);
+            }
             let books = api::get_books(&sess);
             let feed = api::get_finish_feed(&sess).unwrap_or_default();
             handle.update(move |s, _| {
@@ -582,6 +671,11 @@ impl AppState {
                     Ok(list) => {
                         s.books = list;
                         s.finish_feed = feed;
+                        s.server_reachable = Some(true);
+                        if let Some(account) = &account {
+                            s.apply_pending_progress(account);
+                        }
+                        s.save_offline_catalog();
                         if !s.audio.has_book() {
                             s.restore_initial_player_book();
                         }
@@ -962,8 +1056,34 @@ impl AppState {
             speed: f64::from(self.audio.speed),
             client: "operalibre-desktop-rune".into(),
         };
+        let account = self.account();
+        let handle = self.handle.clone();
         let _ = rune::task::spawn("operalibre sync progress", move || {
-            let _ = api::save_progress(&sess, &book_id, &payload);
+            let result = api::save_progress(&sess, &book_id, &payload);
+            let Some(account) = account else {
+                return;
+            };
+            match result {
+                Ok(_) => {
+                    account_cache::settle_progress(&account, &book_id, payload.sent_at_ms);
+                    // Reachable again: send what was kept while offline, then reload the
+                    // library if startup had to open it from downloads.
+                    send_pending_progress(&sess, &account);
+                    if let Some(handle) = handle {
+                        update_for_session(&handle, sess, |s, _| {
+                            if s.server_reachable == Some(false) {
+                                s.refresh_library();
+                            }
+                        });
+                    }
+                }
+                Err(api::ProgressSaveError::Retry) => {
+                    account_cache::queue_progress(&account, &book_id, &payload);
+                }
+                Err(api::ProgressSaveError::Refused) => {
+                    account_cache::settle_progress(&account, &book_id, payload.sent_at_ms);
+                }
+            }
         });
     }
 
@@ -1314,6 +1434,37 @@ enum LocalFinish {
     Set(Option<bool>),
 }
 
+/// Sends the checkpoints kept while the server was unreachable, oldest first, stopping at the first
+/// one it still can't take. Blocking; call from a background task.
+fn send_pending_progress(session: &Session, account: &Account) {
+    let mut pending: Vec<_> = account_cache::pending_progress(account)
+        .into_iter()
+        .collect();
+    pending.sort_by_key(|(_, checkpoint)| checkpoint.sent_at_ms);
+    for (book_id, checkpoint) in pending {
+        match api::save_progress(session, &book_id, &checkpoint) {
+            Ok(_) | Err(api::ProgressSaveError::Refused) => {
+                account_cache::settle_progress(account, &book_id, checkpoint.sent_at_ms);
+            }
+            Err(api::ProgressSaveError::Retry) => return,
+        }
+    }
+}
+
+/// Applies a background request's result only if `session` is still the signed-in session, so a
+/// response that arrives after sign-out (or after signing in to another account) is dropped.
+pub(crate) fn update_for_session(
+    handle: &AppHandle<AppState>,
+    session: Session,
+    f: impl FnOnce(&mut AppState, &mut Tx) + Send + 'static,
+) {
+    handle.update(move |s, tx| {
+        if s.session.as_ref() == Some(&session) {
+            f(s, tx);
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1361,6 +1512,202 @@ mod tests {
             shown < 100,
             "{shown} of 200 covers requested before scrolling"
         );
+    }
+
+    /// Points the offline store at a fresh scratch folder for this test thread.
+    fn scratch_offline_root(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("operalibre-desktop-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::offline::TEST_ROOT.with(|root| *root.borrow_mut() = Some(dir.clone()));
+        dir
+    }
+
+    /// A one-request-per-connection HTTP server answering with `statuses` in order, recording
+    /// each request line.
+    fn mock_server(statuses: Vec<u16>) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for status in statuses {
+                let Ok((stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut reader = BufReader::new(stream);
+                let mut request_line = String::new();
+                let _ = reader.read_line(&mut request_line);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0; length];
+                let _ = reader.read_exact(&mut body);
+                let _ = tx.send(format!(
+                    "{} {}",
+                    request_line.trim(),
+                    String::from_utf8_lossy(&body)
+                ));
+                let reply = if status == 200 {
+                    r#"{"bookId":"b","trackId":"t1","positionSeconds":1,"bookPositionSeconds":1}"#
+                } else {
+                    r#"{"error":"no"}"#
+                };
+                let _ = reader.get_mut().write_all(
+                    format!(
+                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        (url, rx)
+    }
+
+    fn checkpoint(position: f64, sent_at_ms: u64) -> ProgressWritePayload {
+        ProgressWritePayload {
+            track_id: "t1".into(),
+            position_seconds: position,
+            book_position_seconds: position,
+            duration_seconds: None,
+            sent_at_ms,
+            intentional_seek: false,
+            intentional_regression: false,
+            tz_offset_minutes: 0,
+            speed: 1.0,
+            client: "test".into(),
+        }
+    }
+
+    fn session_for(url: &str) -> Session {
+        Session {
+            server_url: url.into(),
+            token: "tok".into(),
+            media_token: None,
+        }
+    }
+
+    #[test]
+    fn progress_writes_say_whether_to_retry() {
+        let (url, _requests) = mock_server(vec![200, 503, 401, 429, 404, 400]);
+        let session = session_for(&url);
+        let send = || api::save_progress(&session, "b", &checkpoint(5.0, 1));
+        assert!(send().is_ok());
+        for _ in 0..3 {
+            assert!(matches!(send(), Err(api::ProgressSaveError::Retry)));
+        }
+        for _ in 0..2 {
+            assert!(matches!(send(), Err(api::ProgressSaveError::Refused)));
+        }
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let unreachable = session_for(&format!("http://{}", closed.local_addr().unwrap()));
+        drop(closed);
+        assert!(matches!(
+            api::save_progress(&unreachable, "b", &checkpoint(5.0, 1)),
+            Err(api::ProgressSaveError::Retry)
+        ));
+    }
+
+    #[test]
+    fn kept_checkpoints_are_sent_oldest_first_until_the_server_stops_taking_them() {
+        let root = scratch_offline_root("pending-send");
+        // Takes the first, refuses the second for good, then is unreachable again.
+        let (url, requests) = mock_server(vec![200, 404, 503]);
+        let account = Account {
+            server_url: url.clone(),
+            username: "ada".into(),
+        };
+        account_cache::queue_progress(&account, "first", &checkpoint(10.0, 100));
+        account_cache::queue_progress(&account, "second", &checkpoint(20.0, 200));
+        account_cache::queue_progress(&account, "third", &checkpoint(30.0, 300));
+        send_pending_progress(&session_for(&url), &account);
+        let sent: Vec<String> = requests.try_iter().collect();
+        assert_eq!(sent.len(), 3);
+        assert!(sent[0].starts_with("PUT /api/books/first/progress"));
+        assert!(sent[2].starts_with("PUT /api/books/third/progress"));
+        let left = account_cache::pending_progress(&account);
+        assert_eq!(
+            left.keys().collect::<Vec<_>>(),
+            ["third"],
+            "only the retryable one stays"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unreachable_server_at_startup_opens_downloaded_books_with_unsent_progress() {
+        let root = scratch_offline_root("offline-start");
+        let mut books = demo::demo_books();
+        for book in &mut books {
+            book.tracks.clear();
+        }
+        let (kept, other) = (books[0].id.clone(), books[1].id.clone());
+        let secret = SavedSessionSecret {
+            server_url: "https://books.example".into(),
+            token: "tok".into(),
+            media_token: None,
+            username: "ada".into(),
+        };
+        let mut user = demo::demo_user();
+        user.username = "ada".into();
+
+        let mut online = AppState {
+            session: Some(session_for(&secret.server_url)),
+            user: Some(user),
+            books: books.clone(),
+            ..AppState::default()
+        };
+        online.offline.downloaded_ids.insert(kept.clone());
+        online.save_offline_catalog();
+        let account = online.account().unwrap();
+        account_cache::queue_progress(&account, &kept, &checkpoint(1234.0, 1));
+
+        let mut restarted = AppState::default();
+        restarted.offline.downloaded_ids.insert(kept.clone());
+        assert!(restarted.open_offline_library(&secret));
+        assert!(restarted.is_authenticated());
+        assert_eq!(restarted.books.len(), 1, "only downloaded books");
+        assert!(restarted.book_by_id(&other).is_none());
+        let position = restarted.book_by_id(&kept).unwrap().position_seconds();
+        assert!(
+            (position - 1234.0).abs() < 1e-6,
+            "unsent progress shows: {position}"
+        );
+
+        let mut other_account = AppState::default();
+        other_account.offline.downloaded_ids.insert(kept);
+        let stranger = SavedSessionSecret {
+            username: "bo".into(),
+            ..secret
+        };
+        assert!(!other_account.open_offline_library(&stranger));
+        assert!(!other_account.is_authenticated());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn signing_out_forgets_the_accounts_admin_secrets() {
+        let mut state = AppState {
+            session: Some(Session {
+                server_url: "https://a.example".into(),
+                token: "account-a".into(),
+                media_token: None,
+            }),
+            ..AppState::default()
+        };
+        state.admin.revealed_agent_token = Some("olagent_secret_for_a".into());
+        let previous = state.clear_account_state();
+        assert_eq!(previous.map(|s| s.token), Some("account-a".into()));
+        assert!(state.admin.revealed_agent_token.is_none());
+        assert!(state.session.is_none());
     }
 
     #[test]

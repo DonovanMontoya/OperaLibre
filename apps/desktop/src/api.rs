@@ -222,19 +222,40 @@ pub fn rescan_library(session: &Session) -> Result<Vec<Book>, String> {
     read_json(resp)
 }
 
+/// Why a progress write didn't land.
+pub enum ProgressSaveError {
+    /// The server couldn't be reached or asked to try later; keep the checkpoint and resend it.
+    Retry,
+    /// The server refused this write for good; resending won't change that.
+    Refused,
+}
+
 pub fn save_progress(
     session: &Session,
     book_id: &str,
     payload: &ProgressWritePayload,
-) -> Result<Progress, String> {
+) -> Result<Progress, ProgressSaveError> {
     let base = session.normalized_base();
     let url = format!("{base}/api/books/{}/progress", urlencoding::encode(book_id));
     let resp = agent(12)
         .put(&url)
         .header("Authorization", &format!("Bearer {}", session.token))
         .send_json(payload)
-        .map_err(|e| format!("Could not save progress: {e}"))?;
-    read_json(resp)
+        .map_err(|_| ProgressSaveError::Retry)?;
+    let status = resp.status().as_u16();
+    read_json(resp).map_err(|_| {
+        if progress_status_is_retryable(status) {
+            ProgressSaveError::Retry
+        } else {
+            ProgressSaveError::Refused
+        }
+    })
+}
+
+/// Server errors, timeouts, rate limits and an expired sign-in (the checkpoint is resent after
+/// signing in again) are worth retrying; other refusals are final.
+fn progress_status_is_retryable(status: u16) -> bool {
+    status >= 500 || matches!(status, 401 | 408 | 429)
 }
 
 pub fn set_completion(

@@ -1,5 +1,6 @@
 #![deny(unsafe_code)]
 
+mod account_cache;
 mod admin_actions;
 mod admin_api;
 mod admin_models;
