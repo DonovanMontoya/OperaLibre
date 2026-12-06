@@ -58,7 +58,58 @@ pub struct Palette {
 }
 
 impl Palette {
-    pub fn for_appearance(dark: bool) -> Self {
+    pub fn for_appearance_with_vision(dark: bool, vision: &str) -> Self {
+        let mut p = Self::base_appearance(dark);
+        match vision {
+            "red-green" => {
+                // High-luminance blue/amber separation for deuteranopia & protanopia
+                if dark {
+                    p.accent = srgb(106, 178, 242, 1.0);
+                    p.positive = srgb(96, 188, 240, 1.0);
+                    p.negative = srgb(235, 162, 64, 1.0);
+                    p.rail_fill = p.accent;
+                } else {
+                    p.accent = srgb(24, 92, 168, 1.0);
+                    p.positive = srgb(22, 102, 176, 1.0);
+                    p.negative = srgb(184, 96, 18, 1.0);
+                    p.rail_fill = p.accent;
+                }
+            }
+            "blue-yellow" => {
+                // Crimson / teal separation for tritanopia
+                if dark {
+                    p.accent = srgb(236, 118, 128, 1.0);
+                    p.positive = srgb(76, 204, 198, 1.0);
+                    p.negative = srgb(238, 92, 116, 1.0);
+                    p.rail_fill = p.accent;
+                } else {
+                    p.accent = srgb(168, 42, 64, 1.0);
+                    p.positive = srgb(18, 134, 132, 1.0);
+                    p.negative = srgb(188, 36, 68, 1.0);
+                    p.rail_fill = p.accent;
+                }
+            }
+            "monochrome" => {
+                if dark {
+                    p.accent = srgb(228, 224, 218, 1.0);
+                    p.accent_ink = srgb(20, 18, 16, 1.0);
+                    p.positive = srgb(210, 206, 200, 1.0);
+                    p.negative = srgb(176, 170, 162, 1.0);
+                    p.rail_fill = p.accent;
+                } else {
+                    p.accent = srgb(42, 38, 34, 1.0);
+                    p.accent_ink = srgb(250, 248, 244, 1.0);
+                    p.positive = srgb(64, 60, 56, 1.0);
+                    p.negative = srgb(98, 92, 86, 1.0);
+                    p.rail_fill = p.accent;
+                }
+            }
+            _ => {}
+        }
+        p
+    }
+
+    fn base_appearance(dark: bool) -> Self {
         if dark {
             let primary = srgb(242, 234, 220, 1.0); // #F2EADC warm parchment ink
             Self {

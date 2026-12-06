@@ -1,10 +1,11 @@
-use rune::{Color, ColorScheme, El, col, el, row, text};
+use rune::{Color, ColorScheme, El, col, el, row, text, text_input};
+use rune_kit::Switch;
 
 use crate::icons;
 use crate::models::{SPEED_PRESETS, format_speed};
 use crate::state::AppState;
 use crate::theme::{Palette, ty};
-use crate::views::secondary_button;
+use crate::views::{primary_button, secondary_button};
 
 pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
     let server_label = if s.demo_mode {
@@ -87,6 +88,67 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
                             p,
                         )),
                 ),
+        )
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .gap(16.0)
+                .flex_wrap()
+                .pt(12.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], p.hairline)
+                .child(
+                    col()
+                        .gap(4.0)
+                        .child(
+                            text("Color vision palette")
+                                .font(ty::body_medium())
+                                .color(p.primary),
+                        )
+                        .child(
+                            text("Adjust accent and status hues for color-vision accessibility")
+                                .font(ty::caption())
+                                .color(p.muted),
+                        ),
+                )
+                .child({
+                    let mut segs = row()
+                        .padding(4.0)
+                        .gap(4.0)
+                        .radius(8.0)
+                        .fill(p.raised_bg)
+                        .border(1.0, p.hairline);
+                    for (id, label) in [
+                        ("standard", "Standard"),
+                        ("red-green", "Red-green"),
+                        ("blue-yellow", "Blue-yellow"),
+                        ("monochrome", "Mono"),
+                    ] {
+                        let active = s.prefs.color_vision == id;
+                        segs = segs.child(
+                            el().key(format!("vision-{id}"))
+                                .role("button")
+                                .label(label)
+                                .h(26.0)
+                                .px(10.0)
+                                .center()
+                                .radius(6.0)
+                                .fill(if active {
+                                    p.card_bg
+                                } else {
+                                    Color::TRANSPARENT
+                                })
+                                .on_press(move |s: &mut AppState| s.set_color_vision(id))
+                                .child(text(label).font(ty::meta()).color(if active {
+                                    p.primary
+                                } else {
+                                    p.secondary
+                                })),
+                        );
+                    }
+                    segs
+                }),
         );
 
     let mut speed_row = row().gap(4.0).flex_wrap();
@@ -247,7 +309,319 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
                         ),
                 ),
         )
+        .child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .pt(8.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], p.hairline)
+                .child(text("Reader emblem").font(ty::meta()).color(p.muted))
+                .child({
+                    let cur = s.user.as_ref().and_then(|u| u.avatar.as_deref());
+                    let mut row_av = row().gap(6.0).flex_wrap();
+                    for (id, label) in [
+                        ("owl", "Owl"),
+                        ("fox", "Fox"),
+                        ("lantern", "Lantern"),
+                        ("compass", "Compass"),
+                        ("quill", "Quill"),
+                        ("whale", "Whale"),
+                        ("moth", "Moth"),
+                        ("pine", "Pine"),
+                    ] {
+                        let active = cur == Some(id);
+                        row_av = row_av.child(
+                            el().key(format!("avatar-{id}"))
+                                .role("button")
+                                .label(label)
+                                .px(10.0)
+                                .py(5.0)
+                                .radius(6.0)
+                                .fill(if active {
+                                    p.accent.alpha(0.16)
+                                } else {
+                                    p.raised_bg
+                                })
+                                .border(1.0, if active { p.accent } else { p.hairline })
+                                .on_press(move |s: &mut AppState| s.set_avatar(Some(id)))
+                                .child(text(label).font(ty::meta()).color(if active {
+                                    p.primary
+                                } else {
+                                    p.secondary
+                                })),
+                        );
+                    }
+                    row_av
+                }),
+        )
         .child(server_actions);
+
+    let kit = p.kit();
+    let share_prog = s
+        .user
+        .as_ref()
+        .and_then(|u| u.share_progress)
+        .unwrap_or(false);
+    let announce_fin = s
+        .user
+        .as_ref()
+        .and_then(|u| u.announce_finishes)
+        .unwrap_or(false);
+    let notify_fin = s
+        .user
+        .as_ref()
+        .and_then(|u| u.notify_finishes)
+        .unwrap_or(false);
+
+    let sharing_card = col()
+        .w_full()
+        .padding(20.0)
+        .gap(14.0)
+        .radius(12.0)
+        .fill(p.card_bg)
+        .border(1.0, p.hairline)
+        .child(
+            text("Household & sharing")
+                .font(ty::section_title())
+                .color(p.primary),
+        )
+        .child(
+            Switch::new(share_prog)
+                .label("Share reading progress with household readers")
+                .on_toggle(move |s: &mut AppState| {
+                    s.update_progress_sharing(!share_prog, announce_fin, notify_fin)
+                })
+                .build(&kit),
+        )
+        .child(
+            Switch::new(announce_fin)
+                .label("Announce when I finish a book")
+                .on_toggle(move |s: &mut AppState| {
+                    s.update_progress_sharing(share_prog, !announce_fin, notify_fin)
+                })
+                .build(&kit),
+        )
+        .child(
+            Switch::new(notify_fin)
+                .label("Show when others finish books in Listen Now")
+                .on_toggle(move |s: &mut AppState| {
+                    s.update_progress_sharing(share_prog, announce_fin, !notify_fin)
+                })
+                .build(&kit),
+        );
+
+    let mut scope_chips = row().gap(6.0).flex_wrap();
+    for (scope_id, label) in [
+        ("library", "Library"),
+        ("progress", "Progress"),
+        ("history", "History"),
+        ("text", "Book text"),
+        ("getBooks", "Get books"),
+    ] {
+        let on = s.admin.new_token_scopes.iter().any(|x| x == scope_id);
+        let sid = scope_id.to_owned();
+        scope_chips = scope_chips.child(
+            el().key(format!("scope-{scope_id}"))
+                .role("button")
+                .label(label)
+                .px(10.0)
+                .py(5.0)
+                .radius(6.0)
+                .fill(if on {
+                    p.accent.alpha(0.16)
+                } else {
+                    p.raised_bg
+                })
+                .border(1.0, if on { p.accent } else { p.hairline })
+                .on_press(move |s: &mut AppState| s.toggle_new_token_scope(&sid))
+                .child(text(label).font(ty::meta()).color(if on {
+                    p.primary
+                } else {
+                    p.secondary
+                })),
+        );
+    }
+
+    let mut ai_card = col()
+        .w_full()
+        .padding(20.0)
+        .gap(14.0)
+        .radius(12.0)
+        .fill(p.card_bg)
+        .border(1.0, p.hairline)
+        .child(
+            text("Connected AI assistants")
+                .font(ty::section_title())
+                .color(p.primary),
+        )
+        .child(
+            text("Read-only MCP tokens for spoiler-safe recaps and library lookup")
+                .font(ty::caption())
+                .color(p.muted),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .flex_wrap()
+                .child(
+                    text_input(&s.admin.new_token_name, ty::caption())
+                        .key("settings-token-name")
+                        .label("Assistant name")
+                        .placeholder("Assistant name (e.g. Claude)", p.muted)
+                        .color(p.primary)
+                        .w(220.0)
+                        .h(34.0)
+                        .px(12.0)
+                        .py(7.0)
+                        .radius(8.0)
+                        .fill(p.input_bg)
+                        .border(1.0, p.hairline_strong)
+                        .on_edit(|s: &mut AppState| &mut s.admin.new_token_name),
+                )
+                .child(primary_button(
+                    "settings-create-token",
+                    "Create token",
+                    Some(&icons::KEY),
+                    p,
+                    |s: &mut AppState| s.create_agent_token(),
+                )),
+        )
+        .child(scope_chips);
+
+    if let Some(secret) = &s.admin.revealed_agent_token {
+        ai_card = ai_card.child(
+            row()
+                .w_full()
+                .padding(12.0)
+                .justify_between()
+                .center_y()
+                .gap(12.0)
+                .radius(8.0)
+                .fill(p.raised_bg)
+                .border(1.0, p.accent.alpha(0.45))
+                .child(
+                    col()
+                        .gap(2.0)
+                        .grow(1.0)
+                        .child(
+                            text("Copy this token now — it is shown only once")
+                                .font(ty::meta())
+                                .color(p.accent),
+                        )
+                        .child(
+                            text(secret)
+                                .font(ty::mono())
+                                .color(p.primary)
+                                .selectable(true),
+                        ),
+                )
+                .child(secondary_button(
+                    "settings-dismiss-secret",
+                    "Done",
+                    None,
+                    false,
+                    p,
+                    |s: &mut AppState| s.admin.revealed_agent_token = None,
+                )),
+        );
+    }
+
+    for tok in &s.admin.agent_tokens {
+        let tid = tok.id.clone();
+        ai_card = ai_card.child(
+            row()
+                .w_full()
+                .py(10.0)
+                .justify_between()
+                .center_y()
+                .gap(12.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], p.hairline)
+                .child(
+                    col()
+                        .gap(2.0)
+                        .child(text(&tok.name).font(ty::body_medium()).color(p.primary))
+                        .child(
+                            text(format!(
+                                "{} · created {}",
+                                tok.scopes.join(", "),
+                                tok.created_at
+                            ))
+                            .font(ty::meta())
+                            .color(p.muted),
+                        ),
+                )
+                .child(secondary_button(
+                    format!("revoke-tok-{}", tok.id),
+                    "Revoke",
+                    None,
+                    false,
+                    p,
+                    move |s: &mut AppState| s.delete_agent_token(&tid),
+                )),
+        );
+    }
+
+    let password_card = col()
+        .w_full()
+        .padding(20.0)
+        .gap(14.0)
+        .radius(12.0)
+        .fill(p.card_bg)
+        .border(1.0, p.hairline)
+        .child(
+            text("Change password")
+                .font(ty::section_title())
+                .color(p.primary),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .flex_wrap()
+                .center_y()
+                .child(
+                    text_input(&s.admin.current_pw_input, ty::caption())
+                        .key("settings-cur-pw")
+                        .label("Current password")
+                        .placeholder("Current password", p.muted)
+                        .color(p.primary)
+                        .w(200.0)
+                        .h(34.0)
+                        .px(12.0)
+                        .py(7.0)
+                        .radius(8.0)
+                        .fill(p.input_bg)
+                        .border(1.0, p.hairline_strong)
+                        .secure()
+                        .on_edit(|s: &mut AppState| &mut s.admin.current_pw_input),
+                )
+                .child(
+                    text_input(&s.admin.new_own_pw_input, ty::caption())
+                        .key("settings-new-pw")
+                        .label("New password")
+                        .placeholder("New password", p.muted)
+                        .color(p.primary)
+                        .w(200.0)
+                        .h(34.0)
+                        .px(12.0)
+                        .py(7.0)
+                        .radius(8.0)
+                        .fill(p.input_bg)
+                        .border(1.0, p.hairline_strong)
+                        .secure()
+                        .on_edit(|s: &mut AppState| &mut s.admin.new_own_pw_input),
+                )
+                .child(secondary_button(
+                    "settings-save-pw",
+                    "Update password",
+                    Some(&icons::CHECK),
+                    false,
+                    p,
+                    |s: &mut AppState| s.change_own_password(),
+                )),
+        );
 
     let shortcuts_card = col()
         .w_full()
@@ -273,9 +647,13 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
             "Previous or next chapter",
             p,
         ))
-        .child(shortcut_row(&["⌘", "1–4"], "Switch primary views", p))
+        .child(shortcut_row(&["⌘", "1–5"], "Switch primary views", p))
         .child(shortcut_row(&["⌘", "\\"], "Toggle sidebar", p))
-        .child(shortcut_row(&["⌥", "⌘", "I"], "Toggle chapters drawer", p))
+        .child(shortcut_row(
+            &["⌥", "⌘", "I"],
+            "Toggle chapters & queue drawer",
+            p,
+        ))
         .child(shortcut_row(&["⌘", "R"], "Refresh library", p))
         .child(shortcut_row(&["⌘", ","], "Open settings", p));
 
@@ -304,7 +682,10 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
         )
         .child(appearance_card)
         .child(playback_card)
+        .child(sharing_card)
+        .child(ai_card)
         .child(server_card)
+        .child(password_card)
         .child(shortcuts_card)
 }
 

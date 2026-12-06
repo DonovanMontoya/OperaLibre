@@ -21,6 +21,7 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
                 LibraryFilter::Unstarted => !b.is_in_progress() && !b.is_finished(),
                 LibraryFilter::Finished => b.is_finished(),
                 LibraryFilter::ReadAlong => b.sync_file.is_some() || b.reading_file.is_some(),
+                LibraryFilter::Downloaded => s.offline.is_downloaded(&b.id),
             };
             if !filter_ok {
                 return false;
@@ -162,6 +163,13 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
             "f-readalong",
             "Read-along",
             LibraryFilter::ReadAlong,
+            s.filter,
+            p,
+        ))
+        .child(filter_tab(
+            "f-downloaded",
+            "Downloaded",
+            LibraryFilter::Downloaded,
             s.filter,
             p,
         ));

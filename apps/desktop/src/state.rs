@@ -20,9 +20,17 @@ pub enum Screen {
     Library,
     Series,
     Stats,
+    GetBooks,
     BookDetail(String),
     Reader,
+    Admin,
     Settings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InspectorTab {
+    Chapters,
+    Queue,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +49,7 @@ pub enum LibraryFilter {
     Unstarted,
     Finished,
     ReadAlong,
+    Downloaded,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,7 +124,10 @@ pub struct AppState {
     pub reader: Option<crate::reader::Reader>,
     pub sidebar_open: bool,
     pub inspector_open: bool,
+    pub inspector_tab: InspectorTab,
     pub popover: OpenPopover,
+    pub admin: crate::admin_state::AdminState,
+    pub offline: crate::offline::OfflineStore,
 
     // Library & filtering
     pub books: Vec<Book>,
@@ -181,7 +193,10 @@ impl Default for AppState {
             reader: None,
             sidebar_open: true,
             inspector_open: false,
+            inspector_tab: InspectorTab::Chapters,
             popover: OpenPopover::None,
+            admin: crate::admin_state::AdminState::default(),
+            offline: crate::offline::OfflineStore::scan_disk(),
             books: Vec::new(),
             library_loading: false,
             rescanning: false,
@@ -274,6 +289,12 @@ impl AppState {
                 self.fetch_book_extras(book_id.clone());
             } else if matches!(next, Screen::Stats) && self.stats.is_none() {
                 self.refresh_stats();
+            } else if matches!(next, Screen::Admin) {
+                self.load_admin_data(false);
+            } else if matches!(next, Screen::GetBooks) {
+                self.load_get_books();
+            } else if matches!(next, Screen::Settings) {
+                self.load_agent_tokens();
             }
         }
     }
@@ -318,6 +339,19 @@ impl AppState {
             .collect();
         self.stats = Some(demo::demo_stats());
         self.finish_feed = demo::demo_finish_feed();
+        self.admin = crate::admin_state::AdminState::demo();
+        self.offline.downloaded_ids.insert("piranesi".into());
+        self.offline
+            .total_bytes_by_book
+            .insert("piranesi".into(), 182_400_000);
+        if !self
+            .prefs
+            .queue_book_ids
+            .iter()
+            .any(|id| self.books.iter().any(|b| b.id == *id))
+        {
+            self.prefs.queue_book_ids = vec!["left-hand".into(), "invisible-cities".into()];
+        }
         self.screen = Screen::ListenNow;
         self.popover = OpenPopover::None;
         if let Some(first) = self.books.first().cloned() {
@@ -665,7 +699,7 @@ impl AppState {
         }
     }
 
-    fn fetch_book_extras(&mut self, book_id: String) {
+    pub fn fetch_book_extras(&mut self, book_id: String) {
         self.fetch_chapter_notes(&book_id);
         let (Some(session), Some(handle)) = (self.session.clone(), self.handle.clone()) else {
             return;
@@ -1138,9 +1172,19 @@ impl AppState {
                             .load_track_internal(&book, next_track, 0.0, true, sess.as_ref());
                         self.sync_active_progress(false, false);
                     } else {
-                        // Finished final track of the book!
+                        // Finished final track of the book — advance to Up Next queue if populated.
                         self.toggle_book_finished(book.id.clone(), true);
-                        self.show_toast(format!("Finished “{}”", book.title), false);
+                        if !self.prefs.queue_book_ids.is_empty() {
+                            let next_id = self.prefs.queue_book_ids.remove(0);
+                            self.persist_prefs();
+                            self.play_book(&next_id, None);
+                            self.show_toast(
+                                format!("Finished “{}” · playing next in queue", book.title),
+                                false,
+                            );
+                        } else {
+                            self.show_toast(format!("Finished “{}”", book.title), false);
+                        }
                     }
                     changed = true;
                 }

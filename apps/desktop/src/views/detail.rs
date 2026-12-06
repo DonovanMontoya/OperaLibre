@@ -204,7 +204,123 @@ pub fn view(s: &AppState, p: &Palette, book_id: &str, width: f32) -> El {
                             move |s: &mut AppState| {
                                 s.toggle_book_finished(id_finish.clone(), next_finished)
                             },
-                        )),
+                        ))
+                        .child({
+                            let id_q = book.id.clone();
+                            let in_q = s.prefs.queue_book_ids.contains(&book.id);
+                            secondary_button(
+                                "folio-queue",
+                                if in_q { "In queue" } else { "Up next" },
+                                Some(&icons::QUEUE),
+                                in_q,
+                                p,
+                                move |s: &mut AppState| {
+                                    if s.prefs.queue_book_ids.contains(&id_q) {
+                                        s.queue_remove(&id_q);
+                                    } else {
+                                        s.queue_add(id_q.clone());
+                                    }
+                                },
+                            )
+                        })
+                        .child({
+                            let id_off = book.id.clone();
+                            let downloaded = s.offline.is_downloaded(&book.id);
+                            let dl_prog = s.offline.progress(&book.id);
+                            let label = if let Some(frac) = dl_prog {
+                                format!("Downloading {}%", (frac * 100.0).round() as u32)
+                            } else if downloaded {
+                                "Offline ready".to_owned()
+                            } else {
+                                "Download offline".to_owned()
+                            };
+                            secondary_button(
+                                "folio-offline",
+                                label,
+                                Some(if downloaded {
+                                    &icons::CHECK
+                                } else {
+                                    &icons::DOWNLOAD
+                                }),
+                                downloaded,
+                                p,
+                                move |s: &mut AppState| {
+                                    if s.offline.is_downloaded(&id_off) {
+                                        s.remove_offline_book(&id_off);
+                                    } else {
+                                        s.download_book_offline(&id_off);
+                                    }
+                                },
+                            )
+                        })
+                        .children(
+                            (s.demo_mode
+                                || s.admin
+                                    .book_gifts
+                                    .as_ref()
+                                    .is_some_and(|g| g.enabled && g.can_send))
+                            .then(|| {
+                                let id_gift = book.id.clone();
+                                secondary_button(
+                                    "folio-gift",
+                                    "Gift book",
+                                    None,
+                                    false,
+                                    p,
+                                    move |s: &mut AppState| s.open_gift_modal(&id_gift),
+                                )
+                            }),
+                        )
+                        .children(book.sync_file.is_some().then(|| {
+                            let id_kobo = book.id.clone();
+                            secondary_button(
+                                "folio-kobo",
+                                "Export for Kobo",
+                                Some(&icons::DOWNLOAD),
+                                false,
+                                p,
+                                |_| {},
+                            )
+                            .on_press_tx(
+                                move |s: &mut AppState, tx| s.export_kobo_epub(id_kobo.clone(), tx),
+                            )
+                        }))
+                        .children(
+                            s.user
+                                .as_ref()
+                                .is_some_and(|u| u.is_admin || u.is_owner)
+                                .then(|| {
+                                    let id_edit = book.id.clone();
+                                    secondary_button(
+                                        "folio-edit-metadata",
+                                        "Edit metadata",
+                                        Some(&icons::EDIT),
+                                        false,
+                                        p,
+                                        move |s: &mut AppState| s.open_metadata_editor(&id_edit),
+                                    )
+                                }),
+                        )
+                        .children(
+                            (book.reading_file.is_none()
+                                && s.user.as_ref().is_some_and(|u| u.is_admin || u.is_owner))
+                            .then(|| {
+                                let id_epub = book.id.clone();
+                                secondary_button(
+                                    "folio-pair-epub",
+                                    "Pair EPUB",
+                                    Some(&icons::BOOK_OPEN),
+                                    false,
+                                    p,
+                                    |_| {},
+                                )
+                                .on_press_tx(
+                                    move |s: &mut AppState, tx| {
+                                        s.pick_and_upload_ebook(id_epub.clone(), tx)
+                                    },
+                                )
+                            }),
+                        ),
                 )
                 .children(reading_actions),
         );
