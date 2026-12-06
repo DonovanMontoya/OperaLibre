@@ -4,7 +4,12 @@ use std::sync::Arc;
 use rune::{El, Image, ImageCache, SurfaceFit, Waker, col, el, text};
 
 use crate::models::Book;
+use crate::state::AppState;
 use crate::theme::{jacket_palette_for, srgb, ty};
+
+/// Most decoded covers kept at once. A full-size cover can take over a megabyte decoded, so a
+/// large library keeps only the covers shown most recently.
+pub const MAX_DECODED_COVERS: usize = 120;
 
 #[derive(Default)]
 pub struct CoverStore {
@@ -12,6 +17,9 @@ pub struct CoverStore {
     images: HashMap<String, Image>,
     in_flight: HashSet<String>,
     failed: HashSet<String>,
+    /// When each book's cover last came on screen, for least-recently-shown eviction.
+    last_shown: HashMap<String, u64>,
+    clock: u64,
 }
 
 impl CoverStore {
@@ -23,6 +31,26 @@ impl CoverStore {
         self.images.clear();
         self.in_flight.clear();
         self.failed.clear();
+        self.last_shown.clear();
+    }
+
+    /// Clears every cover and returns the books whose covers were loaded, so a rescan can fetch
+    /// fresh copies of covers that may still be on screen.
+    pub fn take_loaded(&mut self) -> Vec<String> {
+        let loaded = self.images.keys().cloned().collect();
+        self.clear();
+        loaded
+    }
+
+    #[cfg(test)]
+    pub fn shown_count(&self) -> usize {
+        self.last_shown.len()
+    }
+
+    /// Records that a book's cover came on screen.
+    pub fn note_shown(&mut self, book_id: &str) {
+        self.clock += 1;
+        self.last_shown.insert(book_id.to_owned(), self.clock);
     }
 
     pub fn get(&self, book_id: &str) -> Option<&Image> {
@@ -49,13 +77,29 @@ impl CoverStore {
         self.in_flight.insert(book_id);
     }
 
-    pub fn store_bytes(&mut self, book_id: String, bytes: Vec<u8>) {
+    /// Stores a fetched cover, then evicts the least recently shown covers above
+    /// [`MAX_DECODED_COVERS`]. `keep` (the playing book) is never evicted.
+    pub fn store_bytes(&mut self, book_id: String, bytes: Vec<u8>, keep: Option<&str>) {
         self.in_flight.remove(&book_id);
         let Some(cache) = &self.cache else {
             return;
         };
         let img = cache.load(Arc::<[u8]>::from(bytes));
-        self.images.insert(book_id, img);
+        self.insert_image(book_id, img, keep);
+    }
+
+    fn insert_image(&mut self, book_id: String, img: Image, keep: Option<&str>) {
+        self.images.insert(book_id.clone(), img);
+        while self.images.len() > MAX_DECODED_COVERS {
+            let protected = [Some(book_id.as_str()), keep];
+            let Some(oldest) =
+                least_recently_shown(self.images.keys(), &self.last_shown, &protected)
+            else {
+                break;
+            };
+            self.images.remove(&oldest);
+            self.last_shown.remove(&oldest);
+        }
     }
 
     pub fn mark_failed(&mut self, book_id: String) {
@@ -64,14 +108,40 @@ impl CoverStore {
     }
 }
 
+/// The loaded cover shown longest ago, skipping `protected` ids. Covers never shown count as
+/// oldest.
+fn least_recently_shown<'a>(
+    loaded: impl Iterator<Item = &'a String>,
+    last_shown: &HashMap<String, u64>,
+    protected: &[Option<&str>],
+) -> Option<String> {
+    loaded
+        .filter(|id| !protected.contains(&Some(id.as_str())))
+        .min_by_key(|id| last_shown.get(*id).copied().unwrap_or(0))
+        .cloned()
+}
+
 /// Renders either the decoded server cover artwork or a cloth-bound hardcover book jacket
 /// with spine crease, foil rule, and serif typography.
 pub fn cover_art(book: &Book, covers: &CoverStore, size: f32, radius: f32) -> El {
-    let base = el()
+    let mut base = el()
         .size(size, size)
         .radius(radius)
         .continuous_corners()
         .clip_rounded(radius);
+    if book
+        .cover_art_url
+        .as_deref()
+        .is_some_and(|url| !url.trim().is_empty())
+    {
+        // Covers load when they first come on screen, not for the whole library at once.
+        let book_id = book.id.clone();
+        base = base.on_visible(move |s: &mut AppState, on, _| {
+            if on {
+                s.cover_shown(&book_id);
+            }
+        });
+    }
 
     if let Some(img) = covers.get(&book.id) {
         return base
@@ -176,4 +246,48 @@ pub fn cover_art(book: &Book, covers: &CoverStore, size: f32, radius: f32) -> El
         .child(spine_glint)
         .child(spine_crease)
         .child(content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shown(ids: &[&str]) -> (Vec<String>, HashMap<String, u64>) {
+        let loaded = ids.iter().map(|id| (*id).to_owned()).collect();
+        let last_shown = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| ((*id).to_owned(), i as u64 + 1))
+            .collect();
+        (loaded, last_shown)
+    }
+
+    #[test]
+    fn evicts_the_cover_shown_longest_ago() {
+        let (loaded, mut last_shown) = shown(&["a", "b", "c"]);
+        last_shown.insert("a".into(), 10);
+        assert_eq!(
+            least_recently_shown(loaded.iter(), &last_shown, &[Some("c")]),
+            Some("b".into())
+        );
+    }
+
+    #[test]
+    fn never_evicts_the_new_or_playing_cover() {
+        let (loaded, last_shown) = shown(&["playing", "new"]);
+        assert_eq!(
+            least_recently_shown(loaded.iter(), &last_shown, &[Some("new"), Some("playing")]),
+            None
+        );
+    }
+
+    #[test]
+    fn evicts_covers_that_were_never_shown_first() {
+        let (mut loaded, last_shown) = shown(&["a", "b"]);
+        loaded.push("rescanned".into());
+        assert_eq!(
+            least_recently_shown(loaded.iter(), &last_shown, &[]),
+            Some("rescanned".into())
+        );
+    }
 }
