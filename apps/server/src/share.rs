@@ -1125,9 +1125,16 @@ pub(crate) async fn create_selected_share(
     Json(input): Json<CreateSelectedShareRequest>,
 ) -> Result<Json<ShareLinkResponse>, ApiError> {
     let state = state.0;
-    Ok(Json(
-        create_selected_share_for_user(&state, &auth, input).await?,
-    ))
+    let book_id = input.book_id.clone();
+    let link = create_selected_share_for_user(&state, &auth, input).await?;
+    note_listening_event(
+        &state,
+        &auth.id,
+        Some(book_id),
+        ListeningEventDetail::GiftSent,
+    )
+    .await;
+    Ok(Json(link))
 }
 
 pub(crate) async fn ensure_no_pending_broker_rooms(state: &AppState) -> Result<(), ApiError> {
@@ -1517,7 +1524,7 @@ pub(crate) async fn create_share(
     let invitation = ShareInvitation {
         token_digest: share_digest_string(&token),
         manifest: input.manifest.clone(),
-        sender_user_id: auth.id,
+        sender_user_id: auth.id.clone(),
         created_at: now,
         expires_at,
         revoked: false,
@@ -1533,6 +1540,13 @@ pub(crate) async fn create_share(
     };
     invitations.push(invitation);
     write_invitations(&state.database, invitations).await?;
+    note_listening_event(
+        &state,
+        &auth.id,
+        Some(input.manifest.book_id.clone()),
+        ListeningEventDetail::GiftSent,
+    )
+    .await;
     Ok(Json(ShareLinkResponse {
         token,
         preview: input.manifest,

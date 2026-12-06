@@ -14,6 +14,11 @@
 //! * Reading sessions say which book, at what hour and at what speed, so the
 //!   top books, authors, narrators, genres, the listening clock and the speed
 //!   savings come from them.
+//!
+//! Hours alone crown the longest book, since a finished book scores about its
+//! own length. The book of the year is instead the one with the most pull:
+//! how much of each listening day it took and how often the listener came back
+//! to it while it was going. See [`pull_books`].
 
 use crate::*;
 use std::collections::BTreeSet;
@@ -29,6 +34,48 @@ const MIN_SPEED_SAMPLE_SECONDS: f64 = 60.0;
 
 /// A sitting longer than a day is a clock problem; its hours are not spread.
 const MAX_SPREAD_SECONDS: i64 = 24 * 3600;
+
+/// A book needs this much listening before its pull is worth measuring.
+const MIN_PULL_SECONDS: f64 = 3600.0;
+
+/// An unfinished book needs to be at least this far through to be ranked.
+const MIN_PULL_PROGRESS: f64 = 0.5;
+
+/// A typical pace needs a few books to be typical of anything.
+const MIN_PULL_BOOKS: usize = 3;
+
+/// Typical days added to every read before its pace is taken. A book
+/// finished in one evening is one day of evidence, which this outweighs; a
+/// week or more of listening mostly keeps its own figure.
+const PULL_PRIOR_DAYS: f64 = 3.0;
+
+/// Finishing a book, and coming back to one already finished, each count
+/// for this much extra.
+const PULL_BONUS: f64 = 1.1;
+
+/// How long the pull list runs.
+const PULL_LIMIT: usize = 10;
+
+/// A rating is the listener's own word, so it outranks behavior: every loved
+/// book comes before the rest and every merely fine one after. A liked book
+/// stays among the unrated ones, with this much extra pull.
+const RATING_LIKED: f64 = 1.2;
+
+/// Each clip saved from a book counts for this much, up to [`CLIPS_COUNTED`].
+const CLIP_BONUS: f64 = 1.15;
+const CLIPS_COUNTED: i32 = 3;
+
+/// Starting or asking for the next book in the series within this long of a
+/// finish says the finish left the listener wanting more.
+const SEQUEL_WINDOW_MS: u64 = 7 * 24 * 3_600_000;
+const SEQUEL_BONUS: f64 = 1.15;
+
+/// An unfinished book that lost at least this many days to other books it
+/// was going alongside was set aside, not pulled. Fewer days say nothing.
+const SET_ASIDE_MIN_DAYS: u32 = 3;
+
+/// The fastest finish has to be a book of at least this length.
+const MIN_FAST_FINISH_SECONDS: f64 = 2.0 * 3600.0;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -47,6 +94,32 @@ pub(crate) struct WrappedBookMeta {
     pub(crate) genres: Vec<String>,
     pub(crate) cover_art_url: Option<String>,
     pub(crate) duration_seconds: Option<f64>,
+    pub(crate) series: Option<String>,
+    pub(crate) series_position: Option<String>,
+}
+
+/// One entry of a series in the library, for spotting a listener moving
+/// straight on to the next book.
+#[derive(Debug, Clone)]
+pub(crate) struct SeriesEntry {
+    pub(crate) book_id: String,
+    pub(crate) series: String,
+    pub(crate) position: f64,
+    pub(crate) asin: Option<String>,
+}
+
+/// What the listener said and did beyond listening: ratings, clips, and books
+/// asked for. Empty on a server that has none, which leaves pull unchanged.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct WrappedSignals {
+    /// By edition: the rating and when it was given.
+    pub(crate) ratings: HashMap<String, (BookRating, u64)>,
+    /// Clips saved, by edition.
+    pub(crate) clips: HashMap<String, u32>,
+    /// Every series entry in the library this listener can open.
+    pub(crate) series: Vec<SeriesEntry>,
+    /// Books requested: Audible id and when.
+    pub(crate) requests: Vec<(String, u64)>,
 }
 
 pub(crate) struct WrappedInput<'a> {
@@ -58,6 +131,7 @@ pub(crate) struct WrappedInput<'a> {
     pub(crate) completions: &'a [CompletionEvent],
     pub(crate) books: &'a HashMap<String, WrappedBookMeta>,
     pub(crate) work_ids: &'a HashMap<String, String>,
+    pub(crate) signals: &'a WrappedSignals,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -75,6 +149,44 @@ pub(crate) struct WrappedBook {
     pub(crate) sessions: u32,
     /// Finished at least once during the year.
     pub(crate) finished: bool,
+}
+
+/// A book ranked by pull, with the figures behind the ranking.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WrappedPullBook {
+    #[serde(flatten)]
+    pub(crate) book: WrappedBook,
+    /// Calendar days from the first sitting of this read to its finish, or to
+    /// the latest sitting when it is not finished.
+    pub(crate) days: u32,
+    /// Days in that stretch with any listening to this book.
+    pub(crate) active_days: u32,
+    /// Audio heard over the stretch, which can start the year before.
+    pub(crate) heard_seconds: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) finished_on: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) rating: Option<BookRating>,
+    /// Clips saved from this book.
+    pub(crate) clips: u32,
+    /// Went straight on to the next book in its series.
+    pub(crate) sequel: bool,
+}
+
+/// The finished book that went by quickest for its length.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WrappedFastFinish {
+    pub(crate) book_id: String,
+    pub(crate) title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cover_art_url: Option<String>,
+    pub(crate) duration_seconds: f64,
+    pub(crate) days: u32,
+    pub(crate) finished_on: String,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -169,7 +281,13 @@ pub(crate) struct WrappedSummary {
     pub(crate) first_listen: Option<WrappedSession>,
     pub(crate) distinct_books: u32,
     pub(crate) distinct_authors: u32,
+    /// Most hours first. Long books lead here by their length alone.
     pub(crate) top_books: Vec<WrappedBook>,
+    /// Most pull first: the books the listener could not leave alone. Empty
+    /// when fewer than three books qualify.
+    pub(crate) pull_books: Vec<WrappedPullBook>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) fastest_finish: Option<WrappedFastFinish>,
     pub(crate) top_authors: Vec<WrappedName>,
     pub(crate) top_narrators: Vec<WrappedName>,
     pub(crate) top_genres: Vec<WrappedName>,
@@ -242,6 +360,8 @@ pub(crate) async fn profile_wrapped(
                         genres: book.genres.clone(),
                         cover_art_url: book.cover_art_url.clone(),
                         duration_seconds: book.duration_seconds,
+                        series: book.metadata.series.clone(),
+                        series_position: book.metadata.series_position.clone(),
                     },
                 );
             }
@@ -261,9 +381,12 @@ pub(crate) async fn profile_wrapped(
                 genres: completion.snapshot.genres.clone(),
                 cover_art_url: None,
                 duration_seconds: completion.snapshot.duration_seconds,
+                series: completion.snapshot.series.clone(),
+                series_position: completion.snapshot.series_position.clone(),
             });
     }
 
+    let signals = wrapped_signals(&state, &auth).await?;
     let available_years = history_years(&days, &sessions, &completions);
     let year = pick_year(requested, current_year, &available_years);
     Ok(Json(build_wrapped(WrappedInput {
@@ -274,7 +397,86 @@ pub(crate) async fn profile_wrapped(
         completions: &completions,
         books: &books,
         work_ids: &work_ids,
+        signals: &signals,
     })))
+}
+
+/// This listener's ratings, clip counts and requests, and the library's
+/// series, for scoring pull.
+async fn wrapped_signals(state: &AppState, auth: &AuthUser) -> Result<WrappedSignals, ApiError> {
+    let user_id = auth.id.clone();
+    let (ratings, requests, clips) = state
+        .database
+        .call(move |connection| {
+            let ratings = read_ratings(connection, Some(&user_id))?;
+            let requests = read_events(connection, Some((&user_id, "bookRequested")))?;
+            let mut statement = connection.prepare(
+                "SELECT book_id, COUNT(*) FROM clips WHERE user_id = ?1 GROUP BY book_id",
+            )?;
+            let rows = statement.query_map(rusqlite::params![user_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?;
+            let clips = rows
+                .map(|row| row.map(|(book, count)| (book, count.max(0) as u32)))
+                .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+            Ok((ratings, requests, clips))
+        })
+        .await?;
+    let series = {
+        let library = state.library.read().await;
+        library
+            .books
+            .iter()
+            .filter(|book| can_access_book(auth, &book.id))
+            .filter_map(|book| {
+                Some(SeriesEntry {
+                    book_id: book.id.clone(),
+                    series: series_key(book.metadata.series.as_deref()?)?,
+                    position: series_number(book.metadata.series_position.as_deref()?)?,
+                    asin: book.asin.clone(),
+                })
+            })
+            .collect()
+    };
+    Ok(WrappedSignals {
+        ratings: ratings
+            .into_iter()
+            .map(|row| (row.book_id, (row.rating, row.rated_at_ms)))
+            .collect(),
+        clips,
+        series,
+        requests: requests
+            .into_iter()
+            .filter_map(|event| match event.detail {
+                ListeningEventDetail::BookRequested { asin, .. } => Some((asin, event.at_ms)),
+                _ => None,
+            })
+            .collect(),
+    })
+}
+
+/// A series name as a key: case and spacing do not make a different series.
+fn series_key(name: &str) -> Option<String> {
+    let key = name
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    (!key.is_empty()).then_some(key)
+}
+
+/// The number in a series position such as "4", "3.5" or "Book 2".
+fn series_number(position: &str) -> Option<f64> {
+    let start = position.find(|c: char| c.is_ascii_digit())?;
+    let digits: String = position[start..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    digits
+        .trim_end_matches('.')
+        .parse()
+        .ok()
+        .filter(|n: &f64| n.is_finite())
 }
 
 /// Every year this reader has any history in, newest first.
@@ -577,6 +779,374 @@ fn ranked_themes(tallies: HashMap<&'static str, Tally>) -> Vec<WrappedGenreTheme
     themes
 }
 
+struct PullInput<'a, F: Fn(&str) -> String> {
+    year: i32,
+    /// Every work listened to this year, keyed by work.
+    work_books: &'a HashMap<String, WrappedBook>,
+    sessions: &'a [ReadingSession],
+    completions: &'a [CompletionEvent],
+    books: &'a HashMap<String, WrappedBookMeta>,
+    work_key: &'a F,
+    signals: &'a WrappedSignals,
+}
+
+/// One read of one work: the sittings since it was last finished, up to the
+/// finish this year or, when there is none, the latest sitting.
+struct Read<'a> {
+    key: &'a str,
+    days: u32,
+    active_days: u32,
+    heard_seconds: f64,
+    /// The finish that closes this read, when it is a real one.
+    finish: Option<&'a CompletionEvent>,
+    /// Finished before, or finished again later in the year.
+    revisited: bool,
+    /// How far through the book the read got, 0..1, when the length is known.
+    progress: Option<f64>,
+    /// The book's length, or else what was heard.
+    length_seconds: f64,
+    /// Seconds heard on each day of the read, by days since the epoch.
+    day_seconds: BTreeMap<i64, f64>,
+    first_day: i64,
+    last_day: i64,
+}
+
+/// Rank the year's books by pull, and find the quickest finish.
+///
+/// Pull is the pace of a read: hours heard per calendar day from its first
+/// sitting to its finish, so a book binged over a week beats one played an
+/// hour every third day, whatever their lengths. Short books are not
+/// favored either: each read gets [`PULL_PRIOR_DAYS`] days at the
+/// listener's typical pace added before dividing, so one big evening with a
+/// short book does not outrank a long book that held them for a week.
+/// Finishing, coming back to a finished book, saved clips and going straight
+/// on to the sequel add a little. Ratings sort first: loved, then the rest,
+/// then fine.
+fn pull_books<F: Fn(&str) -> String>(
+    input: PullInput<'_, F>,
+) -> (Vec<WrappedPullBook>, Option<WrappedFastFinish>) {
+    let PullInput {
+        year,
+        work_books,
+        sessions,
+        completions,
+        books,
+        work_key,
+        signals,
+    } = input;
+    let mut sittings: HashMap<String, Vec<&ReadingSession>> = HashMap::new();
+    for session in sessions.iter().filter(|row| {
+        row.listened_seconds > 0.0 && year_of(&row.started_on).is_some_and(|y| y <= year)
+    }) {
+        let key = work_key(&session.book_id);
+        if work_books.contains_key(&key) {
+            sittings.entry(key).or_default().push(session);
+        }
+    }
+    let mut finishes: HashMap<String, Vec<&CompletionEvent>> = HashMap::new();
+    for completion in completions.iter() {
+        let key = work_key(&completion.book_id);
+        if work_books.contains_key(&key) {
+            finishes.entry(key).or_default().push(completion);
+        }
+    }
+    for rows in finishes.values_mut() {
+        rows.sort_by_key(|row| row.finished_at_ms);
+    }
+
+    let mut reads: Vec<Read<'_>> = Vec::new();
+    for (key, rows) in sittings.iter_mut() {
+        rows.sort_by_key(|row| row.started_at_ms);
+        let finished = finishes.get(key).map(Vec::as_slice).unwrap_or_default();
+        let closing = finished.iter().find(|row| in_year(&row.finished_on, year));
+        let end_ms = match closing {
+            Some(row) => row.finished_at_ms,
+            None => rows.last().map_or(0, |row| row.started_at_ms),
+        };
+        let since_ms = finished
+            .iter()
+            .filter(|row| row.finished_at_ms < end_ms)
+            .map(|row| row.finished_at_ms)
+            .max();
+        let revisited = since_ms.is_some()
+            || closing.is_some_and(|first| {
+                finished.iter().any(|row| {
+                    in_year(&row.finished_on, year) && row.finished_on != first.finished_on
+                })
+            });
+        let run: Vec<&ReadingSession> = rows
+            .iter()
+            .copied()
+            .filter(|row| {
+                row.started_at_ms <= end_ms
+                    && since_ms.is_none_or(|since| row.started_at_ms > since)
+            })
+            .collect();
+        // A read with no sitting this year belongs to another year's story.
+        if !run.iter().any(|row| in_year(&row.started_on, year)) {
+            continue;
+        }
+        let heard_seconds = run
+            .iter()
+            .fold(0.0, |total, row| total + row.listened_seconds);
+        let day_set: BTreeSet<&str> = run.iter().map(|row| row.started_on.as_str()).collect();
+        let (Some(first_day), Some(last_sitting_day)) = (day_set.first(), day_set.last()) else {
+            continue;
+        };
+        let last_day = closing.map_or(*last_sitting_day, |row| row.finished_on.as_str());
+        let (first_index, last_index) = match (ymd_to_days(first_day), ymd_to_days(last_day)) {
+            (Some(first), Some(last)) => (first, last.max(first)),
+            _ => continue,
+        };
+        let span = last_index - first_index + 1;
+        let mut day_seconds: BTreeMap<i64, f64> = BTreeMap::new();
+        for row in run.iter() {
+            if let Some(day) = ymd_to_days(&row.started_on) {
+                *day_seconds.entry(day).or_default() += row.listened_seconds;
+            }
+        }
+        // The furthest point reached in any edition, against that edition's
+        // length. Positions, not seconds heard, so a rewind adds nothing.
+        let mut furthest: HashMap<&str, f64> = HashMap::new();
+        for row in run.iter() {
+            let reached = furthest.entry(row.book_id.as_str()).or_default();
+            *reached = reached.max(row.end_position_seconds);
+        }
+        let progress = furthest
+            .iter()
+            .filter_map(|(book_id, reached)| {
+                let length = books.get(*book_id)?.duration_seconds.filter(|d| *d > 0.0)?;
+                Some((reached / length).min(1.0))
+            })
+            .max_by(f64::total_cmp);
+        let length_seconds = work_books
+            .get(key)
+            .and_then(|book| books.get(&book.book_id))
+            .and_then(|meta| meta.duration_seconds)
+            .filter(|d| *d > 0.0)
+            .unwrap_or(heard_seconds);
+        // A finish marked by hand after a few chapters is not a finish.
+        let finish = closing.copied().filter(|row| {
+            matches!(row.source, CompletionSource::Reached) || progress.is_some_and(|p| p >= 0.9)
+        });
+        reads.push(Read {
+            key: key.as_str(),
+            days: span as u32,
+            active_days: day_set.len() as u32,
+            heard_seconds,
+            finish,
+            revisited,
+            progress,
+            length_seconds,
+            day_seconds,
+            first_day: first_index,
+            last_day: last_index,
+        });
+    }
+
+    let fastest_finish = reads
+        .iter()
+        .filter(|read| read.finish.is_some() && read.length_seconds >= MIN_FAST_FINISH_SECONDS)
+        .max_by(|a, b| {
+            let rate = |read: &Read<'_>| read.length_seconds / read.days as f64;
+            rate(a)
+                .total_cmp(&rate(b))
+                .then_with(|| b.days.cmp(&a.days))
+                .then_with(|| b.key.cmp(a.key))
+        })
+        .and_then(|read| {
+            let book = work_books.get(read.key)?;
+            let finish = read.finish?;
+            Some(WrappedFastFinish {
+                book_id: book.book_id.clone(),
+                title: book.title.clone(),
+                author: book.author.clone(),
+                cover_art_url: book.cover_art_url.clone(),
+                duration_seconds: read.length_seconds,
+                days: read.days,
+                finished_on: finish.finished_on.clone(),
+            })
+        });
+
+    // Set aside: an unfinished book that lost most of the days it was going
+    // alongside another book. Two finished books read side by side both stay.
+    let set_aside: HashSet<&str> = reads
+        .iter()
+        .filter(|read| read.finish.is_none())
+        .filter(|read| {
+            let (mut won, mut lost) = (0u32, 0u32);
+            for other in reads.iter().filter(|other| other.key != read.key) {
+                let (from, to) = (
+                    read.first_day.max(other.first_day),
+                    read.last_day.min(other.last_day),
+                );
+                if from > to {
+                    continue;
+                }
+                let overlap = from..=to;
+                // Only days either book was heard on can be won or lost.
+                let heard: BTreeSet<i64> = read
+                    .day_seconds
+                    .range(overlap.clone())
+                    .chain(other.day_seconds.range(overlap))
+                    .map(|(day, _)| *day)
+                    .collect();
+                for day in heard {
+                    let mine = read.day_seconds.get(&day).copied().unwrap_or(0.0);
+                    let theirs = other.day_seconds.get(&day).copied().unwrap_or(0.0);
+                    if mine > theirs {
+                        won += 1;
+                    } else if theirs > mine {
+                        lost += 1;
+                    }
+                }
+            }
+            won + lost >= SET_ASIDE_MIN_DAYS && lost > won
+        })
+        .map(|read| read.key)
+        .collect();
+    reads.retain(|read| {
+        read.heard_seconds >= MIN_PULL_SECONDS
+            && !set_aside.contains(read.key)
+            && (read.finish.is_some() || read.progress.is_some_and(|p| p >= MIN_PULL_PROGRESS))
+    });
+    if reads.len() < MIN_PULL_BOOKS {
+        return (Vec::new(), fastest_finish);
+    }
+
+    // Ratings and clips belong to the work, whichever edition they were
+    // given in; the newest rating wins.
+    let mut ratings: HashMap<String, (BookRating, u64)> = HashMap::new();
+    for (book_id, (rating, at)) in signals.ratings.iter() {
+        let entry = ratings.entry(work_key(book_id)).or_insert((*rating, *at));
+        if *at > entry.1 {
+            *entry = (*rating, *at);
+        }
+    }
+    let mut clips: HashMap<String, u32> = HashMap::new();
+    for (book_id, count) in signals.clips.iter() {
+        *clips.entry(work_key(book_id)).or_default() += count;
+    }
+    let went_on = |read: &Read<'_>| -> bool {
+        let Some(finish) = read.finish else {
+            return false;
+        };
+        let Some((series, position)) = work_books
+            .get(read.key)
+            .and_then(|book| books.get(&book.book_id))
+            .and_then(|meta| {
+                Some((
+                    series_key(meta.series.as_deref()?)?,
+                    series_number(meta.series_position.as_deref()?)?,
+                ))
+            })
+        else {
+            return false;
+        };
+        let window = finish.finished_at_ms..=finish.finished_at_ms + SEQUEL_WINDOW_MS;
+        let next: Vec<&SeriesEntry> = signals
+            .series
+            .iter()
+            .filter(|entry| {
+                entry.series == series
+                    && entry.position > position
+                    && entry.position <= position + 1.0
+            })
+            .collect();
+        if next.is_empty() {
+            return false;
+        }
+        let started = sessions.iter().any(|row| {
+            window.contains(&row.started_at_ms)
+                && next.iter().any(|entry| entry.book_id == row.book_id)
+        });
+        let requested = signals.requests.iter().any(|(asin, at)| {
+            window.contains(at)
+                && next.iter().any(|entry| {
+                    entry
+                        .asin
+                        .as_deref()
+                        .is_some_and(|known| known.eq_ignore_ascii_case(asin))
+                })
+        });
+        started || requested
+    };
+
+    // The listener's typical pace across these reads, the prior every read
+    // is pulled toward.
+    let (all_heard, all_days) = reads.iter().fold((0.0, 0.0), |(heard, days), read| {
+        (heard + read.heard_seconds, days + read.days as f64)
+    });
+    let typical_pace = all_heard / all_days.max(1.0);
+    struct Scored<'r, 'a> {
+        score: f64,
+        read: &'r Read<'a>,
+        rating: Option<BookRating>,
+        clips: u32,
+        sequel: bool,
+    }
+    let mut scored: Vec<Scored<'_, '_>> = reads
+        .iter()
+        .map(|read| {
+            let pace = (read.heard_seconds + PULL_PRIOR_DAYS * typical_pace)
+                / (read.days as f64 + PULL_PRIOR_DAYS);
+            let rating = ratings.get(read.key).map(|(rating, _)| *rating);
+            let clip_count = clips.get(read.key).copied().unwrap_or(0);
+            let sequel = went_on(read);
+            let mut score = pace;
+            if read.finish.is_some() {
+                score *= PULL_BONUS;
+            }
+            if read.revisited {
+                score *= PULL_BONUS;
+            }
+            if rating == Some(BookRating::Liked) {
+                score *= RATING_LIKED;
+            }
+            score *= CLIP_BONUS.powi((clip_count as i32).min(CLIPS_COUNTED));
+            if sequel {
+                score *= SEQUEL_BONUS;
+            }
+            Scored {
+                score,
+                read,
+                rating,
+                clips: clip_count,
+                sequel,
+            }
+        })
+        .collect();
+    let tier = |rating: Option<BookRating>| match rating {
+        Some(BookRating::Loved) => 2,
+        Some(BookRating::Fine) => 0,
+        _ => 1,
+    };
+    scored.sort_by(|a, b| {
+        tier(b.rating)
+            .cmp(&tier(a.rating))
+            .then_with(|| b.score.total_cmp(&a.score))
+            .then_with(|| a.read.key.cmp(b.read.key))
+    });
+    let ranked = scored
+        .into_iter()
+        .take(PULL_LIMIT)
+        .filter_map(|entry| {
+            let read = entry.read;
+            Some(WrappedPullBook {
+                book: work_books.get(read.key)?.clone(),
+                days: read.days,
+                active_days: read.active_days,
+                heard_seconds: read.heard_seconds,
+                finished_on: read.finish.map(|row| row.finished_on.clone()),
+                rating: entry.rating,
+                clips: entry.clips,
+                sequel: entry.sequel,
+            })
+        })
+        .collect();
+    (ranked, fastest_finish)
+}
+
 fn ranked(tallies: HashMap<String, Tally>) -> Vec<WrappedName> {
     let mut names: Vec<WrappedName> = tallies
         .into_iter()
@@ -628,6 +1198,7 @@ pub(crate) fn build_wrapped(input: WrappedInput<'_>) -> WrappedSummary {
         completions,
         books,
         work_ids,
+        signals,
     } = input;
     let work_key = |book_id: &str| -> String {
         work_ids
@@ -787,7 +1358,7 @@ pub(crate) fn build_wrapped(input: WrappedInput<'_>) -> WrappedSummary {
 
     let distinct_books = by_work.len() as u32;
     let distinct_authors = authors.len() as u32;
-    let mut top_books: Vec<WrappedBook> = by_work
+    let work_books: HashMap<String, WrappedBook> = by_work
         .into_iter()
         .filter_map(|(key, (seconds, session_count, editions))| {
             // The edition this reader spent the most time in speaks for the work.
@@ -805,8 +1376,19 @@ pub(crate) fn build_wrapped(input: WrappedInput<'_>) -> WrappedSummary {
                 finished: finished_works.contains(&key),
                 book_id,
             })
+            .map(|book| (key, book))
         })
         .collect();
+    let (pull_books, fastest_finish) = pull_books(PullInput {
+        year,
+        work_books: &work_books,
+        sessions,
+        completions,
+        books,
+        work_key: &work_key,
+        signals,
+    });
+    let mut top_books: Vec<WrappedBook> = work_books.into_values().collect();
     top_books.sort_by(|a, b| {
         b.seconds
             .total_cmp(&a.seconds)
@@ -839,6 +1421,8 @@ pub(crate) fn build_wrapped(input: WrappedInput<'_>) -> WrappedSummary {
         distinct_books,
         distinct_authors,
         top_books,
+        pull_books,
+        fastest_finish,
         top_authors: ranked(authors),
         top_narrators: ranked(narrators),
         top_genres: ranked(genres),
@@ -908,6 +1492,8 @@ mod tests {
             genres: genres.iter().map(|genre| genre.to_string()).collect(),
             cover_art_url: Some(format!("/covers/{title}")),
             duration_seconds: Some(36_000.0),
+            series: None,
+            series_position: None,
         }
     }
 
@@ -932,6 +1518,24 @@ mod tests {
         books: &HashMap<String, WrappedBookMeta>,
         work_ids: &HashMap<String, String>,
     ) -> WrappedSummary {
+        build_with(
+            days,
+            sessions,
+            completions,
+            books,
+            work_ids,
+            &WrappedSignals::default(),
+        )
+    }
+
+    fn build_with(
+        days: &BTreeMap<String, f64>,
+        sessions: &[ReadingSession],
+        completions: &[CompletionEvent],
+        books: &HashMap<String, WrappedBookMeta>,
+        work_ids: &HashMap<String, String>,
+        signals: &WrappedSignals,
+    ) -> WrappedSummary {
         build_wrapped(WrappedInput {
             year: 2026,
             available_years: history_years(days, sessions, completions),
@@ -940,6 +1544,7 @@ mod tests {
             completions,
             books,
             work_ids,
+            signals,
         })
     }
 
@@ -1164,6 +1769,445 @@ mod tests {
         assert_eq!(summary.session_count, 1);
         assert!(summary.top_books.is_empty());
         assert!(summary.hour_seconds[9] > 0.0);
+    }
+
+    const DAY_MS: u64 = 86_400_000;
+
+    /// A sitting that reaches `to_minutes` into the book.
+    fn sitting(book: &str, day: u64, minutes: f64, to_minutes: f64) -> ReadingSession {
+        let mut row = session(
+            &format!("{book}-{day}-{to_minutes}"),
+            book,
+            MARCH_2_MS + day * DAY_MS + 20 * HOUR_MS,
+            minutes,
+            None,
+        );
+        row.start_position_seconds = (to_minutes - minutes) * 60.0;
+        row.end_position_seconds = to_minutes * 60.0;
+        row
+    }
+
+    /// `days_apart` days between sittings of `minutes`, from `first_day`,
+    /// straight through a book of `hours`, finished on the last sitting's day.
+    fn read_through(
+        book: &str,
+        first_day: u64,
+        hours: f64,
+        minutes: f64,
+        days_apart: u64,
+    ) -> (Vec<ReadingSession>, CompletionEvent) {
+        let count = ((hours * 60.0) / minutes).ceil() as u64;
+        let rows: Vec<ReadingSession> = (0..count)
+            .map(|index| {
+                let to = ((index + 1) as f64 * minutes).min(hours * 60.0);
+                sitting(book, first_day + index * days_apart, minutes, to)
+            })
+            .collect();
+        let last_day = first_day + (count - 1) * days_apart;
+        let at_ms = MARCH_2_MS + last_day * DAY_MS + 23 * HOUR_MS;
+        let done = completion(
+            &format!("done-{book}"),
+            book,
+            &days_to_ymd((at_ms / DAY_MS) as i64),
+            at_ms,
+            book,
+        );
+        (rows, done)
+    }
+
+    fn pull_library(lengths: &[(&str, f64)]) -> HashMap<String, WrappedBookMeta> {
+        lengths
+            .iter()
+            .map(|(id, hours)| {
+                let mut row = meta(id, "Ann", "Nora", &["Fantasy"]);
+                row.duration_seconds = Some(hours * 3600.0);
+                (id.to_string(), row)
+            })
+            .collect()
+    }
+
+    fn pull_order(
+        reads: Vec<(Vec<ReadingSession>, CompletionEvent)>,
+        books: &HashMap<String, WrappedBookMeta>,
+    ) -> WrappedSummary {
+        let mut sessions = Vec::new();
+        let mut completions = Vec::new();
+        for (rows, done) in reads {
+            sessions.extend(rows);
+            completions.push(done);
+        }
+        build(
+            &BTreeMap::new(),
+            &sessions,
+            &completions,
+            books,
+            &HashMap::new(),
+        )
+    }
+
+    fn pull_order_with(
+        reads: Vec<(Vec<ReadingSession>, CompletionEvent)>,
+        books: &HashMap<String, WrappedBookMeta>,
+        signals: &WrappedSignals,
+    ) -> WrappedSummary {
+        let mut sessions = Vec::new();
+        let mut completions = Vec::new();
+        for (rows, done) in reads {
+            sessions.extend(rows);
+            completions.push(done);
+        }
+        build_with(
+            &BTreeMap::new(),
+            &sessions,
+            &completions,
+            books,
+            &HashMap::new(),
+            signals,
+        )
+    }
+
+    /// The sittings of one read and the finish that closes it.
+    type Reading = (Vec<ReadingSession>, CompletionEvent);
+
+    /// Three finished books with clearly different pace: "fast" binged,
+    /// "mid" steady, "slow" an hour every third day.
+    fn three_paces() -> (Vec<Reading>, HashMap<String, WrappedBookMeta>) {
+        let books = pull_library(&[("fast", 8.0), ("mid", 8.0), ("slow", 8.0)]);
+        let reads = vec![
+            read_through("fast", 0, 8.0, 240.0, 1),
+            read_through("mid", 10, 8.0, 120.0, 1),
+            read_through("slow", 20, 8.0, 60.0, 3),
+        ];
+        (reads, books)
+    }
+
+    fn pull_ids(summary: &WrappedSummary) -> Vec<&str> {
+        summary
+            .pull_books
+            .iter()
+            .map(|row| row.book.book_id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_long_book_does_not_win_on_length_alone() {
+        let books = pull_library(&[("long", 40.0), ("short", 8.0), ("mid", 12.0)]);
+        // The long book takes the most hours but is played an hour every
+        // third day; the short one is binged in two evenings.
+        let summary = pull_order(
+            vec![
+                read_through("long", 0, 40.0, 60.0, 3),
+                read_through("short", 10, 8.0, 240.0, 1),
+                read_through("mid", 20, 12.0, 90.0, 2),
+            ],
+            &books,
+        );
+        assert_eq!(summary.top_books[0].book_id, "long");
+        assert_eq!(pull_ids(&summary), vec!["short", "mid", "long"]);
+        let short = &summary.pull_books[0];
+        assert_eq!(short.days, 2);
+        assert_eq!(short.active_days, 2);
+        assert_eq!(short.heard_seconds, 8.0 * 3600.0);
+        assert!(short.finished_on.is_some());
+    }
+
+    #[test]
+    fn a_short_book_does_not_win_on_length_alone() {
+        let books = pull_library(&[("long", 40.0), ("short", 3.0), ("mid", 12.0)]);
+        // The long book is binged four hours a night; the short one is a
+        // half hour now and then.
+        let summary = pull_order(
+            vec![
+                read_through("long", 0, 40.0, 240.0, 1),
+                read_through("short", 20, 3.0, 30.0, 4),
+                read_through("mid", 50, 12.0, 90.0, 2),
+            ],
+            &books,
+        );
+        assert_eq!(pull_ids(&summary), vec!["long", "mid", "short"]);
+        let fastest = summary.fastest_finish.expect("a finish");
+        assert_eq!(fastest.book_id, "long");
+        assert_eq!(fastest.days, 10);
+        assert_eq!(fastest.duration_seconds, 40.0 * 3600.0);
+    }
+
+    #[test]
+    fn fewer_than_three_qualifying_books_rank_nothing() {
+        let books = pull_library(&[("a", 8.0), ("b", 8.0), ("c", 8.0)]);
+        let (mut started, _) = read_through("c", 30, 8.0, 60.0, 1);
+        // Two chapters of the third book: neither finished nor halfway.
+        started.truncate(2);
+        let mut sessions = started;
+        let mut completions = Vec::new();
+        for (rows, done) in [
+            read_through("a", 0, 8.0, 120.0, 1),
+            read_through("b", 10, 8.0, 120.0, 1),
+        ] {
+            sessions.extend(rows);
+            completions.push(done);
+        }
+        let summary = build(
+            &BTreeMap::new(),
+            &sessions,
+            &completions,
+            &books,
+            &HashMap::new(),
+        );
+        assert!(summary.pull_books.is_empty());
+        assert_eq!(summary.top_books.len(), 3);
+    }
+
+    #[test]
+    fn a_read_started_last_year_counts_its_december_days() {
+        let books = pull_library(&[("a", 8.0), ("b", 8.0), ("c", 8.0)]);
+        // 2025-12-01 to 2026-01-02: an hour on six days over a month.
+        let december_ms = MARCH_2_MS - 91 * DAY_MS;
+        let mut early: Vec<ReadingSession> = (0..6u64)
+            .map(|index| {
+                let mut row = sitting("a", 0, 60.0, (index + 1) as f64 * 60.0);
+                let start = december_ms + index * 6 * DAY_MS + 20 * HOUR_MS;
+                row.started_at_ms = start;
+                row.ended_at_ms = start + HOUR_MS;
+                row.started_on = days_to_ymd((start / DAY_MS) as i64);
+                row
+            })
+            .collect();
+        let mut last = sitting("a", 0, 120.0, 480.0);
+        let start = december_ms + 32 * DAY_MS + 20 * HOUR_MS;
+        last.started_at_ms = start;
+        last.ended_at_ms = start + 2 * HOUR_MS;
+        last.started_on = days_to_ymd((start / DAY_MS) as i64);
+        early.push(last);
+        let done = completion("done-a", "a", "2026-01-02", start + 3 * HOUR_MS, "a");
+        assert_eq!(early[0].started_on, "2025-12-01");
+        let summary = pull_order(
+            vec![
+                (early, done),
+                read_through("b", 10, 8.0, 120.0, 1),
+                read_through("c", 20, 8.0, 240.0, 1),
+            ],
+            &books,
+        );
+        let a = summary
+            .pull_books
+            .iter()
+            .find(|row| row.book.book_id == "a")
+            .expect("ranked");
+        assert_eq!(a.days, 33);
+        assert_eq!(a.active_days, 7);
+        assert_eq!(a.heard_seconds, 8.0 * 3600.0);
+        assert_eq!(pull_ids(&summary).last(), Some(&"a"));
+    }
+
+    #[test]
+    fn a_finish_marked_after_a_few_chapters_is_not_a_finish() {
+        let books = pull_library(&[("a", 10.0), ("b", 8.0), ("c", 8.0)]);
+        let (mut rows, mut done) = read_through("a", 0, 10.0, 60.0, 1);
+        rows.truncate(2);
+        done.source = CompletionSource::Marked;
+        done.finished_on = "2026-03-03".into();
+        done.finished_at_ms = MARCH_2_MS + DAY_MS + 23 * HOUR_MS;
+        let summary = pull_order(
+            vec![
+                (rows, done),
+                read_through("b", 10, 8.0, 120.0, 1),
+                read_through("c", 20, 8.0, 240.0, 1),
+            ],
+            &books,
+        );
+        // Two hours of a ten-hour book, marked finished: not ranked.
+        assert!(summary.pull_books.is_empty());
+        assert_ne!(
+            summary.fastest_finish.map(|row| row.book_id),
+            Some("a".into())
+        );
+    }
+
+    #[test]
+    fn a_book_without_a_length_needs_a_finish_to_rank() {
+        let mut books = pull_library(&[("a", 8.0), ("b", 8.0), ("c", 8.0)]);
+        books.get_mut("c").unwrap().duration_seconds = None;
+        let (rows, _) = read_through("c", 30, 8.0, 120.0, 1);
+        let mut sessions = rows;
+        let mut completions = Vec::new();
+        for (rows, done) in [
+            read_through("a", 0, 8.0, 120.0, 1),
+            read_through("b", 10, 8.0, 120.0, 1),
+        ] {
+            sessions.extend(rows);
+            completions.push(done);
+        }
+        let summary = build(
+            &BTreeMap::new(),
+            &sessions,
+            &completions,
+            &books,
+            &HashMap::new(),
+        );
+        assert!(summary.pull_books.is_empty());
+    }
+
+    #[test]
+    fn one_big_evening_with_a_short_book_does_not_beat_a_week_long_binge() {
+        let books = pull_library(&[("evening", 4.0), ("week", 18.0), ("c", 12.0), ("d", 10.0)]);
+        let summary = pull_order(
+            vec![
+                read_through("evening", 0, 4.0, 240.0, 1),
+                read_through("week", 10, 18.0, 135.0, 1),
+                read_through("c", 30, 12.0, 60.0, 2),
+                read_through("d", 60, 10.0, 90.0, 1),
+            ],
+            &books,
+        );
+        assert_eq!(pull_ids(&summary), vec!["week", "evening", "d", "c"]);
+        // The evening still has its own moment: the quickest finish.
+        let fastest = summary.fastest_finish.expect("a finish");
+        assert_eq!(fastest.book_id, "evening");
+        assert_eq!(fastest.days, 1);
+    }
+
+    #[test]
+    fn with_no_ratings_clips_or_requests_the_order_is_pace_alone() {
+        let (reads, books) = three_paces();
+        let summary = pull_order_with(reads, &books, &WrappedSignals::default());
+        assert_eq!(pull_ids(&summary), vec!["fast", "mid", "slow"]);
+        assert!(
+            summary
+                .pull_books
+                .iter()
+                .all(|row| row.rating.is_none() && row.clips == 0 && !row.sequel)
+        );
+    }
+
+    #[test]
+    fn a_loved_book_rises_and_a_fine_one_sinks() {
+        let (reads, books) = three_paces();
+        let signals = WrappedSignals {
+            ratings: HashMap::from([
+                ("slow".to_string(), (BookRating::Loved, 1)),
+                ("fast".to_string(), (BookRating::Fine, 1)),
+            ]),
+            ..WrappedSignals::default()
+        };
+        let summary = pull_order_with(reads, &books, &signals);
+        assert_eq!(pull_ids(&summary), vec!["slow", "mid", "fast"]);
+        assert_eq!(summary.pull_books[0].rating, Some(BookRating::Loved));
+    }
+
+    #[test]
+    fn saved_clips_lift_a_book() {
+        let (reads, books) = three_paces();
+        let signals = WrappedSignals {
+            clips: HashMap::from([("mid".to_string(), 3)]),
+            ..WrappedSignals::default()
+        };
+        let summary = pull_order_with(reads, &books, &signals);
+        assert_eq!(pull_ids(&summary), vec!["mid", "fast", "slow"]);
+        assert_eq!(summary.pull_books[0].clips, 3);
+    }
+
+    #[test]
+    fn going_straight_on_to_the_next_book_in_the_series_lifts_the_first() {
+        let mut books = pull_library(&[("one", 8.0), ("two", 8.0), ("c", 8.0), ("d", 8.0)]);
+        for (id, position) in [("one", "1"), ("two", "Book 2")] {
+            let row = books.get_mut(id).unwrap();
+            row.series = Some("The  Saga".into());
+            row.series_position = Some(position.into());
+        }
+        // "one" and "c" have the same pace; "one" is followed by "two" the
+        // next day, which is itself still going.
+        let (mut two, _) = read_through("two", 2, 8.0, 60.0, 1);
+        two.truncate(5);
+        let mut reads = vec![
+            read_through("one", 0, 8.0, 240.0, 1),
+            read_through("c", 30, 8.0, 240.0, 1),
+            read_through("d", 60, 8.0, 120.0, 1),
+        ];
+        reads[0].0.extend(two.into_iter().map(|mut row| {
+            row.book_id = "two".into();
+            row
+        }));
+        let series = vec![
+            SeriesEntry {
+                book_id: "one".into(),
+                series: "the saga".into(),
+                position: 1.0,
+                asin: None,
+            },
+            SeriesEntry {
+                book_id: "two".into(),
+                series: "the saga".into(),
+                position: 2.0,
+                asin: Some("B2".into()),
+            },
+        ];
+        let signals = WrappedSignals {
+            series: series.clone(),
+            ..WrappedSignals::default()
+        };
+        let summary = pull_order_with(reads.clone(), &books, &signals);
+        let one = summary
+            .pull_books
+            .iter()
+            .find(|row| row.book.book_id == "one")
+            .unwrap();
+        assert!(one.sequel);
+        assert_eq!(pull_ids(&summary)[0], "one");
+
+        // Asking for the next book counts the same as starting it.
+        reads[0].0.retain(|row| row.book_id == "one");
+        let finished_ms = reads[0].1.finished_at_ms;
+        let signals = WrappedSignals {
+            series,
+            requests: vec![("b2".into(), finished_ms + 3_600_000)],
+            ..WrappedSignals::default()
+        };
+        let summary = pull_order_with(reads, &books, &signals);
+        assert!(
+            summary
+                .pull_books
+                .iter()
+                .any(|row| row.book.book_id == "one" && row.sequel)
+        );
+    }
+
+    #[test]
+    fn an_unfinished_book_pushed_aside_by_others_is_left_out_but_side_by_side_finishes_stay() {
+        let books = pull_library(&[("a", 8.0), ("b", 8.0), ("c", 8.0), ("aside", 8.0)]);
+        // "a" and "b" finished together, alternating days; "aside" got ten
+        // minutes on the days "c" got hours, until it was dropped halfway.
+        let mut a = read_through("a", 0, 8.0, 120.0, 2);
+        let b = read_through("b", 1, 8.0, 120.0, 2);
+        a.0.extend(b.0.clone());
+        let c = read_through("c", 20, 8.0, 120.0, 1);
+        let aside: Vec<ReadingSession> = (0..4u64)
+            .map(|index| sitting("aside", 20 + index, 60.0, 60.0 * (index + 1) as f64))
+            .collect();
+        let mut sessions = a.0;
+        sessions.extend(c.0);
+        sessions.extend(aside);
+        let completions = vec![a.1, b.1, c.1];
+        let summary = build(
+            &BTreeMap::new(),
+            &sessions,
+            &completions,
+            &books,
+            &HashMap::new(),
+        );
+        let ids = pull_ids(&summary);
+        assert!(ids.contains(&"a") && ids.contains(&"b") && ids.contains(&"c"));
+        assert!(!ids.contains(&"aside"));
+    }
+
+    #[test]
+    fn series_positions_read_as_numbers() {
+        assert_eq!(series_number("4"), Some(4.0));
+        assert_eq!(series_number("3.5"), Some(3.5));
+        assert_eq!(series_number("Book 2"), Some(2.0));
+        assert_eq!(series_number("2."), Some(2.0));
+        assert_eq!(series_number("Prequel"), None);
+        assert_eq!(series_key("  The   Saga "), Some("the saga".into()));
+        assert_eq!(series_key("  "), None);
     }
 
     fn top_theme(tags: &[&str]) -> Option<&'static str> {
