@@ -38,6 +38,7 @@ function fixture(saved: string | null = "playing", selected = "browsed") {
   const chrome = loadHook("useNativeChrome", {
     react, "./nativeTabs": nativeTabs, "./appearance": { currentThemeTurnMidpoint: () => null },
     "./immersiveOverlay": { useImmersiveOverlayOpen: () => false },
+    "./deviceFold": { useDeviceFold: () => ({ posture: "unknown" }) },
     "./readerHandoff": { readerHandoff, useReaderPageShown: () => false },
     "./useNativeTabs": { useNativeTabs: (state: any) => {
       if (bridgeReady && state.visible) visible.push(state.selected);
@@ -163,4 +164,47 @@ test("active native playback survives a finished library summary and resume", as
   f.connect();
   assert.equal(f.state().playback, "playing");
   assert.deepEqual(f.visible, ["settings"]);
+});
+
+test("cover-screen immersive reader hides the status bar until closed or unfolded", () => {
+  let posture = "closed";
+  let lastState: any = null;
+  const chrome = loadHook("useNativeChrome", {
+    react, "./nativeTabs": nativeTabs, "./appearance": { currentThemeTurnMidpoint: () => null },
+    "./immersiveOverlay": { useImmersiveOverlayOpen: () => false },
+    "./deviceFold": { useDeviceFold: () => ({ posture }) },
+    "./readerHandoff": { readerHandoff, useReaderPageShown: () => false },
+    "./useNativeTabs": { useNativeTabs: (state: any) => {
+      lastState = state;
+      return { ready: true, shown: state.visible, settled: true };
+    } }
+  });
+  const base = {
+    startupViewReady: true, launchCoverLifted: true, native: true, nativeTab: "shelf",
+    capabilities: {}, currentUser: {}, brokenLibationAccounts: [], shellRef: ref(null),
+    miniPlayerRef: ref(null), readalongOpen: true, immersiveReaderOpen: true, readerClosing: false
+  };
+  const previousDocument = globalThis.document;
+  (globalThis as any).document = { documentElement: { classList: { contains: () => false } } };
+  try {
+    chrome(base);
+    assert.equal(lastState.statusBarHidden, true);
+
+    chrome({ ...base, readerClosing: true });
+    assert.equal(lastState.statusBarHidden, false);
+
+    chrome({ ...base, immersiveReaderOpen: false });
+    assert.equal(lastState.statusBarHidden, false);
+
+    posture = "flat";
+    chrome(base);
+    assert.equal(lastState.statusBarHidden, false);
+
+    posture = "unknown";
+    chrome(base);
+    assert.equal(lastState.statusBarHidden, false);
+  } finally {
+    if (previousDocument === undefined) delete (globalThis as any).document;
+    else (globalThis as any).document = previousDocument;
+  }
 });

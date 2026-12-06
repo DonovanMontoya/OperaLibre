@@ -474,4 +474,32 @@ final class NativeTabsTests: XCTestCase {
         await flushSelection()
         XCTAssertTrue(selected.isEmpty)
     }
+
+    func testStatusBarHiddenFollowsConfigurationAndResetsOnHide() {
+        let content = ViewController()
+        let controller = NativeTabsController(content: content)
+        controller.loadViewIfNeeded()
+        XCTAssertFalse(controller.prefersStatusBarHidden)
+        XCTAssertTrue(controller.childForStatusBarHidden === content)
+
+        controller.configure(items: items, selected: "shelf", visible: false,
+                             blocked: false, appearance: "system", chrome: nil, bar: nil,
+                             statusBarHidden: true)
+        XCTAssertTrue(controller.prefersStatusBarHidden)
+        XCTAssertNil(controller.childForStatusBarHidden)
+
+        controller.configure(items: items, selected: "shelf", visible: true,
+                             blocked: false, appearance: "system", chrome: nil, bar: nil,
+                             statusBarHidden: false)
+        XCTAssertFalse(controller.prefersStatusBarHidden)
+        XCTAssertTrue(controller.childForStatusBarHidden === content)
+
+        controller.configure(items: items, selected: "shelf", visible: false,
+                             blocked: false, appearance: "system", chrome: nil, bar: nil,
+                             statusBarHidden: true)
+        XCTAssertTrue(controller.prefersStatusBarHidden)
+        controller.hide()
+        XCTAssertFalse(controller.prefersStatusBarHidden)
+        XCTAssertTrue(controller.childForStatusBarHidden === content)
+    }
 }
