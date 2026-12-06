@@ -52,7 +52,9 @@ pub struct AudioEngine {
     pub buffering: bool,
 
     /// Real platform player when streaming from a server.
-    player: Option<Player>,
+    player: Option<Backend>,
+    /// File name of the loaded track, to tell whether the boost player can play it.
+    track_file_name: String,
     /// Virtual demo playback clock when playing a demo book without audio files.
     demo_playing: bool,
     last_tick_instant: Option<Instant>,
@@ -84,6 +86,7 @@ impl Default for AudioEngine {
             last_error: None,
             buffering: false,
             player: None,
+            track_file_name: String::new(),
             demo_playing: false,
             last_tick_instant: None,
             pending_seek: None,
@@ -92,6 +95,143 @@ impl Default for AudioEngine {
             last_sync_instant: None,
             waker: None,
         }
+    }
+}
+
+/// The player behind the engine. Books with a gain above 1 play through [`BoostPlayer`] on
+/// macOS, because `rune::Player` can't play louder than the recording.
+enum Backend {
+    Rune(Player),
+    #[cfg(target_os = "macos")]
+    Boost(crate::boost_player::BoostPlayer),
+}
+
+impl Backend {
+    fn is_boost(&self) -> bool {
+        match self {
+            Self::Rune(_) => false,
+            #[cfg(target_os = "macos")]
+            Self::Boost(_) => true,
+        }
+    }
+
+    fn play(&mut self) {
+        match self {
+            Self::Rune(p) => p.play(),
+            #[cfg(target_os = "macos")]
+            Self::Boost(p) => p.play(),
+        }
+    }
+
+    fn preload(&self) {
+        match self {
+            Self::Rune(p) => p.preload(),
+            // AVPlayer starts loading its item as soon as it is created.
+            #[cfg(target_os = "macos")]
+            Self::Boost(_) => {}
+        }
+    }
+
+    fn pause(&mut self) {
+        match self {
+            Self::Rune(p) => p.pause(),
+            #[cfg(target_os = "macos")]
+            Self::Boost(p) => p.pause(),
+        }
+    }
+
+    fn seek(&mut self, seconds: f64) {
+        match self {
+            Self::Rune(p) => p.seek(seconds),
+            #[cfg(target_os = "macos")]
+            Self::Boost(p) => p.seek(seconds),
+        }
+    }
+
+    /// Applies rate, master volume, book gain and mute.
+    fn apply(&mut self, speed: f32, master: f32, gain: f32, muted: bool) {
+        match self {
+            Self::Rune(p) => {
+                p.set_rate(speed);
+                p.set_volume(rune_volume(master, gain));
+                p.set_muted(muted);
+            }
+            #[cfg(target_os = "macos")]
+            Self::Boost(p) => {
+                p.set_rate(speed);
+                p.set_volume(master);
+                p.set_gain(gain);
+                p.set_muted(muted);
+            }
+        }
+    }
+
+    fn set_waker(&self, waker: Waker) {
+        match self {
+            Self::Rune(p) => p.set_waker(waker),
+            // Polled every frame while playing, loading or seeking instead.
+            #[cfg(target_os = "macos")]
+            Self::Boost(_) => {}
+        }
+    }
+
+    fn is_playing(&self) -> bool {
+        match self {
+            Self::Rune(p) => p.is_playing(),
+            #[cfg(target_os = "macos")]
+            Self::Boost(p) => p.is_playing(),
+        }
+    }
+
+    fn is_seeking(&self) -> bool {
+        match self {
+            Self::Rune(p) => p.is_seeking(),
+            #[cfg(target_os = "macos")]
+            Self::Boost(_) => false,
+        }
+    }
+
+    fn state(&mut self) -> PlayerState {
+        match self {
+            Self::Rune(p) => p.state(),
+            #[cfg(target_os = "macos")]
+            Self::Boost(p) => p.state(),
+        }
+    }
+
+    fn time(&self) -> f64 {
+        match self {
+            Self::Rune(p) => p.time(),
+            #[cfg(target_os = "macos")]
+            Self::Boost(p) => p.time(),
+        }
+    }
+
+    fn duration(&self) -> Option<f64> {
+        match self {
+            Self::Rune(p) => p.duration(),
+            #[cfg(target_os = "macos")]
+            Self::Boost(p) => p.duration(),
+        }
+    }
+}
+
+/// The single volume `rune::Player` takes: master times gain, capped at the recording's level.
+fn rune_volume(master: f32, gain: f32) -> f32 {
+    (master * gain).clamp(0.0, 1.0)
+}
+
+/// Whether a track should play through the boost player: macOS, a gain above 1, and a format
+/// AVFoundation reads itself.
+fn wants_boost(gain: f32, file_name: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        gain > 1.0 && crate::boost_player::can_play(file_name)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (gain, file_name);
+        false
     }
 }
 
@@ -122,27 +262,73 @@ impl AudioEngine {
     }
 
     pub fn is_seeking(&self) -> bool {
-        self.player.as_ref().is_some_and(Player::is_seeking)
+        self.player.as_ref().is_some_and(Backend::is_seeking)
     }
 
     pub fn has_book(&self) -> bool {
         self.active_book_id.is_some()
     }
 
-    pub fn effective_volume(&self) -> f32 {
-        if self.muted {
-            0.0
-        } else {
-            (self.master_volume * self.book_gain).clamp(0.0, 1.0)
+    fn apply_player_settings(&mut self) {
+        let (speed, master, gain, muted) =
+            (self.speed, self.master_volume, self.book_gain, self.muted);
+        if let Some(p) = &mut self.player {
+            p.apply(speed, master, gain, muted);
         }
     }
 
-    fn apply_player_settings(&self) {
-        if let Some(p) = &self.player {
-            p.set_rate(self.speed);
-            p.set_volume(self.effective_volume());
-            p.set_muted(self.muted);
+    /// Whether the loaded track must reopen on the other player after a gain change, because
+    /// it crossed 1 (only the boost player can play louder than the recording).
+    pub fn needs_reload_for_gain(&self) -> bool {
+        self.player
+            .as_ref()
+            .is_some_and(|p| p.is_boost() != wants_boost(self.book_gain, &self.track_file_name))
+    }
+
+    fn open_backend(&self, url: &str, session: Option<&Session>) -> Backend {
+        let headers: Vec<(&str, String)> = session
+            .map(|s| vec![("Authorization", format!("Bearer {}", s.token))])
+            .unwrap_or_default();
+        #[cfg(target_os = "macos")]
+        if wants_boost(self.book_gain, &self.track_file_name) {
+            use crate::boost_player::{BoostPlayer, Source};
+            let source = match url.strip_prefix("file://") {
+                Some(path) => Source::File(path),
+                None => Source::Remote {
+                    url,
+                    headers: &headers,
+                },
+            };
+            if let Some(player) = BoostPlayer::open(source, self.book_gain) {
+                return Backend::Boost(player);
+            }
         }
+        let mut request = Player::request(url.to_owned());
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        let player = request.audio();
+        if let Some(waker) = &self.waker {
+            player.set_waker(waker.clone());
+        }
+        Backend::Rune(player)
+    }
+
+    fn start_backend(&mut self, mut player: Backend, track_pos: f64, autoplay: bool) {
+        player.apply(self.speed, self.master_volume, self.book_gain, self.muted);
+        if track_pos > 0.5 {
+            player.seek(track_pos);
+            self.pending_seek = Some(track_pos);
+        } else {
+            self.pending_seek = None;
+        }
+        if autoplay {
+            player.play();
+        } else {
+            player.preload();
+        }
+        self.player = Some(player);
+        self.demo_playing = false;
     }
 
     /// Load a book at `start_book_seconds` (whole-book timestamp) and optionally start playback.
@@ -192,55 +378,18 @@ impl AudioEngine {
         self.track_id = Some(track.id.clone());
         self.track_duration = track.duration_seconds.unwrap_or(self.book_duration);
 
+        self.track_file_name = track.file_name.clone();
         let local_url = crate::offline::local_track_file_url(&book.id, track_idx);
         if let Some(file_url) = local_url {
-            let player = Player::request(file_url).audio();
-            if let Some(waker) = &self.waker {
-                player.set_waker(waker.clone());
-            }
-            player.set_rate(self.speed);
-            player.set_volume(self.effective_volume());
-            player.set_muted(self.muted);
-            if track_pos > 0.5 {
-                player.seek(track_pos);
-                self.pending_seek = Some(track_pos);
-            } else {
-                self.pending_seek = None;
-            }
-            if autoplay {
-                player.play();
-            } else {
-                player.preload();
-            }
-            self.player = Some(player);
-            self.demo_playing = false;
+            let player = self.open_backend(&file_url, None);
+            self.start_backend(player, track_pos, autoplay);
             self.buffering = false;
         } else if let Some(sess) = session
             && !track.stream_url.is_empty()
         {
             let url = sess.resolve_media_url(&track.stream_url);
-            let player = Player::request(url)
-                .header("Authorization", format!("Bearer {}", sess.token))
-                .audio();
-            if let Some(waker) = &self.waker {
-                player.set_waker(waker.clone());
-            }
-            player.set_rate(self.speed);
-            player.set_volume(self.effective_volume());
-            player.set_muted(self.muted);
-            if track_pos > 0.5 {
-                player.seek(track_pos);
-                self.pending_seek = Some(track_pos);
-            } else {
-                self.pending_seek = None;
-            }
-            if autoplay {
-                player.play();
-            } else {
-                player.preload();
-            }
-            self.player = Some(player);
-            self.demo_playing = false;
+            let player = self.open_backend(&url, Some(sess));
+            self.start_backend(player, track_pos, autoplay);
             self.buffering = autoplay;
         } else {
             // Demo mode / offline preview clock.
@@ -260,10 +409,10 @@ impl AudioEngine {
         }
         self.handled_end = false;
         self.last_tick_instant = Some(Instant::now());
-        if let Some(p) = &self.player {
-            p.set_rate(self.speed);
-            p.set_volume(self.effective_volume());
-            p.set_muted(self.muted);
+        let (speed, master, gain, muted) =
+            (self.speed, self.master_volume, self.book_gain, self.muted);
+        if let Some(p) = &mut self.player {
+            p.apply(speed, master, gain, muted);
             p.play();
         } else {
             self.demo_playing = true;
@@ -271,7 +420,7 @@ impl AudioEngine {
     }
 
     pub fn pause(&mut self) {
-        if let Some(p) = &self.player {
+        if let Some(p) = &mut self.player {
             p.pause();
         }
         self.demo_playing = false;
@@ -287,7 +436,7 @@ impl AudioEngine {
     }
 
     pub fn stop(&mut self) {
-        if let Some(p) = &self.player {
+        if let Some(p) = &mut self.player {
             p.pause();
         }
         self.player = None;
@@ -342,7 +491,7 @@ impl AudioEngine {
             self.book_position = clamped;
             self.handled_end = false;
             self.pending_seek = None;
-            if let Some(p) = &self.player {
+            if let Some(p) = &mut self.player {
                 p.seek(target_offset);
             }
         }
@@ -383,7 +532,7 @@ impl AudioEngine {
         let mut changed = false;
         let prev_book_pos = self.book_position;
 
-        if let Some(player) = &self.player {
+        if let Some(player) = &mut self.player {
             let state = player.state();
             let new_buffering = matches!(state, PlayerState::Loading);
             if new_buffering != self.buffering {
@@ -483,5 +632,37 @@ impl AudioEngine {
         }
 
         (changed, AudioTickEvent::None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rune_player_volume_is_capped_at_the_recording() {
+        assert!((rune_volume(0.8, 1.0) - 0.8).abs() < f32::EPSILON);
+        assert!((rune_volume(0.5, 0.5) - 0.25).abs() < f32::EPSILON);
+        assert!((rune_volume(0.9, 2.5) - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn only_boosted_avfoundation_tracks_use_the_boost_player() {
+        let boosts = cfg!(target_os = "macos");
+        assert_eq!(wants_boost(2.5, "01.m4b"), boosts);
+        assert_eq!(wants_boost(1.05, "track.mp3"), boosts);
+        assert!(
+            !wants_boost(1.0, "01.m4b"),
+            "unity gain stays on rune::Player"
+        );
+        assert!(!wants_boost(0.7, "01.m4b"), "cuts need no amplification");
+        assert!(!wants_boost(2.5, "01.opus"), "AVFoundation can't read Opus");
+    }
+
+    #[test]
+    fn nothing_to_reload_without_a_loaded_track() {
+        let mut engine = AudioEngine::default();
+        engine.set_book_gain(3.0);
+        assert!(!engine.needs_reload_for_gain());
     }
 }

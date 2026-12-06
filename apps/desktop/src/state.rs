@@ -1062,7 +1062,7 @@ impl AppState {
             book.auto_volume = Some(false);
         }
         if self.audio.active_book_id.as_deref() == Some(book_id.as_str()) {
-            self.audio.set_book_gain(clamped as f32);
+            self.set_active_book_gain(clamped as f32);
         }
         if self.demo_mode {
             return;
@@ -1073,6 +1073,23 @@ impl AppState {
         let _ = rune::task::spawn("operalibre book volume", move || {
             let _ = api::set_book_volume(&sess, &book_id, clamped);
         });
+    }
+
+    /// Applies a new gain to the playing book. Crossing 1 reopens the track at the same
+    /// position and play state on the player that can apply it (see `boost_player`).
+    fn set_active_book_gain(&mut self, gain: f32) {
+        self.audio.set_book_gain(gain);
+        if !self.audio.needs_reload_for_gain() {
+            return;
+        }
+        let Some(book) = self.active_book().cloned() else {
+            return;
+        };
+        let was_playing = self.audio.is_playing();
+        let (track, position) = (self.audio.track_index, self.audio.track_position);
+        let sess = self.session.clone();
+        self.audio
+            .load_track_internal(&book, track, position, was_playing, sess.as_ref());
     }
 
     pub fn toggle_book_auto_volume(&mut self, book_id: String) {
@@ -1090,7 +1107,7 @@ impl AppState {
             }
             let gain = book.effective_gain();
             if self.audio.active_book_id.as_deref() == Some(book_id.as_str()) {
-                self.audio.set_book_gain(gain);
+                self.set_active_book_gain(gain);
             }
         }
         if self.demo_mode {
