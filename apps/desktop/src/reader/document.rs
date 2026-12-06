@@ -5,6 +5,10 @@ use std::ops::Range;
 use serde::Deserialize;
 
 #[path = "../../../shared/epub_text.rs"]
+#[expect(
+    dead_code,
+    reason = "the server reads EpubDocument::language; the desktop reader does not"
+)]
 mod epub;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
