@@ -10,6 +10,18 @@ html.native-app.platform-ios.side-rail .epub-reader.immersive .epub-topbar {
   padding-right: max(16px, calc(var(--rail-trailing-space) + 8px));
 }
 
+/* Open upright (hinge across), the Duo's clock and Wi-Fi mark sit around the
+   camera in the top-right corner, yet the safe area reserves the whole band
+   above them. The header moves up into that band, level with the clock, and
+   stops short of it; the page starts right below. The clearance fits a
+   two-digit hour. */
+html.native-app.platform-ios[data-fold-axis="horizontal"] .epub-reader.immersive .epub-topbar {
+  --status-cluster-rise: 56px;
+  --status-cluster-clearance: 144px;
+  padding-top: max(12px, calc(env(safe-area-inset-top) - var(--status-cluster-rise)));
+  padding-right: max(16px, env(safe-area-inset-right), var(--status-cluster-clearance));
+}
+
 html.native-app.platform-ios.side-rail .epub-reader.immersive.book-spread .epub-stage-wrap {
   padding-inline: max(env(safe-area-inset-left), env(safe-area-inset-right), var(--rail-trailing-space));
 }

@@ -1163,3 +1163,31 @@ test('cover-screen reader without audiobar aligns beside the camera upright and 
   expect(sideStage.x).toBeGreaterThanOrEqual(66);
   await cdp.detach();
 });
+
+test('open upright Duo reader lifts its header beside the clock and clears the status cluster', async ({ page }) => {
+  await page.setViewportSize({ width: 669, height: 951 });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { left: 0, right: 0, top: 82, bottom: 34 } });
+  await page.setContent(`<html class="native-app platform-ios" data-fold-posture="flat" data-fold-axis="horizontal"
+    style="--fold-y: 455.5px; --fold-height: 40px"><head>
+    <link rel="stylesheet" href="${site.url}src/styles.css?direct">
+    </head><body><div class="epub-reader theme-paper fullscreen immersive">
+      <header class="epub-topbar">
+        <button class="epub-icon-button">X</button>
+        <div class="epub-topbar-title"><strong>Alice's Adventures in Wonderland</strong><span>Down the Rabbit-Hole</span></div>
+        <div class="epub-topbar-actions"><button class="epub-icon-button">F</button><button class="epub-icon-button">C</button><button class="epub-icon-button">AA</button></div>
+      </header>
+      <div class="epub-stage-wrap"><div class="epub-stage"></div></div>
+      <footer class="epub-bottombar"><div class="epub-audiobar"></div></footer>
+    </div></body></html>`);
+
+  const close = (await page.locator('.epub-topbar > .epub-icon-button').boundingBox())!;
+  const actions = (await page.locator('.epub-topbar-actions').boundingBox())!;
+  const stageWrap = (await page.locator('.epub-stage-wrap').boundingBox())!;
+  // The clock and Wi-Fi mark are centered about 48pt down, from x ~550 to the edge.
+  expect(close.y + close.height / 2).toBeGreaterThanOrEqual(44);
+  expect(close.y + close.height / 2).toBeLessThanOrEqual(52);
+  expect(actions.x + actions.width).toBeLessThanOrEqual(669 - 144);
+  expect(stageWrap.y).toBeLessThanOrEqual(82);
+  await cdp.detach();
+});
