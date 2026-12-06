@@ -20,7 +20,6 @@ pub struct EpubDocument {
     pub sections: Vec<SpineSection>,
     pub toc: Vec<TocEntry>,
     pub image_count: usize,
-    #[allow(dead_code)]
     pub language: Option<String>,
 }
 
