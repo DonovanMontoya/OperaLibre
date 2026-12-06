@@ -1,7 +1,7 @@
 use crate::admin_api;
 use crate::admin_models::{AdminUser, AgentTokenSummary, ChapterSyncReport, JobStatus, SyncReport};
 use crate::admin_state::{AdminTab, MetadataEditorState};
-use crate::state::AppState;
+use crate::state::{AppState, update_for_session};
 
 impl AppState {
     pub fn set_admin_tab(&mut self, tab: AdminTab) {
@@ -62,7 +62,7 @@ impl AppState {
                 (None, None, None, None, None, None, None, None, None)
             };
 
-            handle.update(move |s, _| {
+            update_for_session(&handle, session.clone(), move |s, _| {
                 s.admin.loading = false;
                 s.admin.loaded_once = true;
                 if metrics.is_some() {
@@ -142,7 +142,7 @@ impl AppState {
         };
         let _ = rune::task::spawn("operalibre update check", move || {
             let res = admin_api::get_update_status(&session, true);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(info) => {
                     let msg = if info.update_available {
                         format!("Server v{} is available", info.latest_version)
@@ -172,7 +172,7 @@ impl AppState {
         let _ = rune::task::spawn("operalibre update channel", move || {
             let res = admin_api::set_update_channel(&session, &ch)
                 .and_then(|_| admin_api::get_update_status(&session, true));
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(info) => {
                     s.admin.update_info = Some(info);
                     s.show_toast(format!("Update channel set to {ch}"), false);
@@ -197,7 +197,7 @@ impl AppState {
         let channel = self.admin.update_info.as_ref().map(|u| u.channel.clone());
         let _ = rune::task::spawn("operalibre install update", move || {
             let res = admin_api::install_server_update(&session, channel.as_deref());
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(()) => s.show_toast("Server update started — restarting shortly", false),
                 Err(e) => s.show_toast(e, true),
             });
@@ -221,7 +221,7 @@ impl AppState {
         let _ = rune::task::spawn("operalibre faststart", move || {
             let res = admin_api::start_faststart(&session)
                 .and_then(|_| admin_api::get_faststart_status(&session));
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(fs) => {
                     s.admin.faststart = Some(fs);
                     s.show_toast("Faststart optimization started", false);
@@ -251,7 +251,7 @@ impl AppState {
                 std::fs::write(&path, &bytes).map_err(|e| format!("Could not save backup: {e}"))?;
                 Ok(path.display().to_string())
             });
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(path) => s.show_toast(format!("Backup saved to {path}"), false),
                 Err(e) => s.show_toast(e, true),
             });
@@ -297,7 +297,7 @@ impl AppState {
         };
         let _ = rune::task::spawn("operalibre create user", move || {
             let res = admin_api::create_user(&session, &username, &password, is_admin);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(user) => {
                     let name = user.username.clone();
                     s.admin.users.push(user);
@@ -325,7 +325,7 @@ impl AppState {
         let uid = user_id.to_owned();
         let _ = rune::task::spawn("operalibre user role", move || {
             let res = admin_api::set_user_role(&session, &uid, is_admin);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(updated) => {
                     if let Some(slot) = s.admin.users.iter_mut().find(|u| u.id == updated.id) {
                         *slot = updated;
@@ -352,7 +352,7 @@ impl AppState {
         let uid = user_id.to_owned();
         let _ = rune::task::spawn("operalibre user libation", move || {
             let res = admin_api::set_user_libation_access(&session, &uid, &acc);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(updated) => {
                     if let Some(slot) = s.admin.users.iter_mut().find(|u| u.id == updated.id) {
                         *slot = updated;
@@ -382,7 +382,7 @@ impl AppState {
         let uid = user_id.to_owned();
         let _ = rune::task::spawn("operalibre reset pw", move || {
             let res = admin_api::reset_user_password(&session, &uid, &pw);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(()) => {
                     s.admin.reset_pw_user_id = None;
                     s.admin.reset_pw_input = rune::TextEdit::new("");
@@ -406,7 +406,7 @@ impl AppState {
         let uid = user_id.to_owned();
         let _ = rune::task::spawn("operalibre delete user", move || {
             let res = admin_api::delete_user(&session, &uid);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(()) => {
                     s.admin.users.retain(|u| u.id != uid);
                     s.admin.confirm_delete_user_id = None;
@@ -461,7 +461,7 @@ impl AppState {
         };
         let _ = rune::task::spawn("operalibre save metadata", move || {
             let res = admin_api::update_book_metadata(&session, &book_id, &patch);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(updated) => {
                     if let Some(slot) = s.books.iter_mut().find(|b| b.id == updated.id) {
                         *slot = updated;
@@ -523,7 +523,7 @@ impl AppState {
         let bid = book_id.to_owned();
         let _ = rune::task::spawn("operalibre sync report", move || {
             let res = admin_api::get_sync_report(&session, &bid);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(report) => s.admin.active_sync_report = Some((bid, report)),
                 Err(e) => s.show_toast(e, true),
             });
@@ -552,7 +552,7 @@ impl AppState {
         let bid = book_id.to_owned();
         let _ = rune::task::spawn("operalibre gen sync", move || {
             let res = admin_api::generate_book_sync(&session, &bid);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(job) => {
                     s.admin.jobs.insert(0, job);
                     s.show_toast("Queued follow-along sync job", false);
@@ -579,7 +579,7 @@ impl AppState {
         let _ = rune::task::spawn("operalibre link work", move || {
             let res = admin_api::link_work(&session, &bid, &wid)
                 .and_then(|_| admin_api::list_works(&session));
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(works) => {
                     s.admin.works = works;
                     s.show_toast("Linked editions together", false);
@@ -606,7 +606,7 @@ impl AppState {
         let _ = rune::task::spawn("operalibre reject work", move || {
             let res = admin_api::reject_work_suggestion(&session, &bid, &wid)
                 .and_then(|_| admin_api::list_works(&session));
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(works) => {
                     s.admin.works = works;
                     s.show_toast("Dismissed edition suggestion", false);
@@ -638,7 +638,7 @@ impl AppState {
         };
         let _ = rune::task::spawn("operalibre sync toggle", move || {
             let res = admin_api::set_sync_addon_enabled(&session, enabled);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(status) => {
                     s.admin.sync_addon = Some(status);
                     s.show_toast("Updated follow-along setting", false);
@@ -660,7 +660,7 @@ impl AppState {
         };
         let _ = rune::task::spawn("operalibre gpu toggle", move || {
             let res = admin_api::set_recognition_gpu(&session, enabled);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(status) => s.admin.recognition_gpu = Some(status),
                 Err(e) => s.show_toast(e, true),
             });
@@ -699,7 +699,7 @@ impl AppState {
             .unwrap_or((2, "02:00".into(), "UTC".into()));
         let _ = rune::task::spawn("operalibre sweep toggle", move || {
             let res = admin_api::set_sync_sweep(&session, enabled, bpn, &lt, &tz);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(status) => s.admin.sync_sweep = Some(status),
                 Err(e) => s.show_toast(e, true),
             });
@@ -716,7 +716,7 @@ impl AppState {
         };
         let _ = rune::task::spawn("operalibre sweep run", move || {
             let res = admin_api::run_sync_sweep_now(&session);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(()) => {
                     s.show_toast("Started sync sweep", false);
                     s.load_admin_data(true);
@@ -741,7 +741,7 @@ impl AppState {
         let _ = rune::task::spawn("operalibre job ctrl", move || {
             let res = admin_api::control_sync_job(&session, &jid, &act)
                 .and_then(|_| admin_api::list_jobs(&session));
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(jobs) => s.admin.jobs = jobs,
                 Err(e) => s.show_toast(e, true),
             });
@@ -760,7 +760,7 @@ impl AppState {
         let _ = rune::task::spawn("operalibre job dismiss", move || {
             let res = admin_api::dismiss_sync_job(&session, &jid)
                 .and_then(|_| admin_api::list_jobs(&session));
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(jobs) => s.admin.jobs = jobs,
                 Err(e) => s.show_toast(e, true),
             });
@@ -779,7 +779,7 @@ impl AppState {
         };
         let _ = rune::task::spawn("operalibre agent access", move || {
             let res = admin_api::set_agent_access_enabled(&session, enabled);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(status) => s.admin.agent_access = Some(status),
                 Err(e) => s.show_toast(e, true),
             });
@@ -798,7 +798,7 @@ impl AppState {
         };
         let _ = rune::task::spawn("operalibre book gifts", move || {
             let res = admin_api::set_book_gifts_enabled(&session, enabled);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(status) => s.admin.book_gifts = Some(status),
                 Err(e) => s.show_toast(e, true),
             });
@@ -817,7 +817,7 @@ impl AppState {
         };
         let _ = rune::task::spawn("operalibre notes toggle", move || {
             let res = admin_api::set_chapter_notes_enabled(&session, enabled);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(status) => s.admin.chapter_notes = Some(status),
                 Err(e) => s.show_toast(e, true),
             });
@@ -855,7 +855,7 @@ impl AppState {
                 base_url.as_deref(),
                 api_key.as_deref(),
             );
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(status) => {
                     s.admin.chapter_notes = Some(status);
                     s.admin.notes_api_key_input = rune::TextEdit::new("");
@@ -878,7 +878,7 @@ impl AppState {
         };
         let _ = rune::task::spawn("operalibre libation sync", move || {
             let res = admin_api::trigger_libation_sync(&session);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(()) => s.show_toast("Started Audible catalogue refresh", false),
                 Err(e) => s.show_toast(e, true),
             });
@@ -912,7 +912,7 @@ impl AppState {
         let _ = rune::task::spawn("operalibre libation decide", move || {
             let res = admin_api::decide_libation_request(&session, &rid, approved)
                 .and_then(|_| admin_api::list_libation_requests(&session));
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(reqs) => {
                     s.admin.libation_requests = reqs;
                     s.show_toast(
@@ -946,7 +946,7 @@ impl AppState {
         };
         let _ = rune::task::spawn("operalibre libro folder", move || {
             let res = admin_api::set_libro_folder(&session, folder.as_deref());
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(lb) => {
                     s.admin.libro = Some(lb);
                     s.show_toast("Saved Libro.fm folder", false);
@@ -966,7 +966,7 @@ impl AppState {
         };
         let _ = rune::task::spawn("operalibre libro scan", move || {
             let res = admin_api::scan_libro_folder(&session);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(lb) => {
                     s.admin.libro = Some(lb);
                     s.show_toast("Scanned Libro.fm folder", false);
@@ -1028,7 +1028,7 @@ impl AppState {
                 announce_finishes,
                 notify_finishes,
             );
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(user) => s.user = Some(user),
                 Err(e) => s.show_toast(e, true),
             });
@@ -1056,7 +1056,7 @@ impl AppState {
         };
         let _ = rune::task::spawn("operalibre change pw", move || {
             let res = admin_api::change_own_password(&session, &current, &new_pw);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(()) => {
                     s.admin.current_pw_input = rune::TextEdit::new("");
                     s.admin.new_own_pw_input = rune::TextEdit::new("");
@@ -1076,7 +1076,7 @@ impl AppState {
         };
         let _ = rune::task::spawn("operalibre agent tokens", move || {
             if let Ok(tokens) = admin_api::list_agent_tokens(&session) {
-                handle.update(move |s, _| {
+                update_for_session(&handle, session.clone(), move |s, _| {
                     s.admin.agent_tokens = tokens;
                 });
             }
@@ -1121,7 +1121,7 @@ impl AppState {
         };
         let _ = rune::task::spawn("operalibre create token", move || {
             let res = admin_api::create_agent_token(&session, &name, &scopes);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(created) => {
                     s.admin.agent_tokens.push(created.agent_token);
                     s.admin.revealed_agent_token = Some(created.token);
@@ -1145,7 +1145,7 @@ impl AppState {
         let tid = token_id.to_owned();
         let _ = rune::task::spawn("operalibre delete token", move || {
             let res = admin_api::delete_agent_token(&session, &tid);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(()) => {
                     s.admin.agent_tokens.retain(|t| t.id != tid);
                     s.show_toast("Revoked assistant token", false);
@@ -1212,7 +1212,7 @@ impl AppState {
         };
         let _ = rune::task::spawn("operalibre book access", move || {
             let res = admin_api::update_user_book_access(&session, &uid, allowed.as_deref());
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(updated) => {
                     if let Some(slot) = s.admin.users.iter_mut().find(|u| u.id == updated.id) {
                         *slot = updated;
@@ -1259,7 +1259,7 @@ impl AppState {
             s.show_toast(format!("Uploading “{book_name}”…"), false);
             let _ = rune::task::spawn("operalibre upload book", move || {
                 let res = admin_api::upload_audiobook(&session, &book_name, &paths);
-                handle.update(move |s, _| {
+                update_for_session(&handle, session.clone(), move |s, _| {
                     s.admin.uploading = false;
                     match res {
                         Ok(books) => {
@@ -1294,7 +1294,7 @@ impl AppState {
             s.show_toast("Uploading EPUB companion…", false);
             let _ = rune::task::spawn("operalibre upload epub", move || {
                 let res = admin_api::upload_ebook(&session, &bid, &path);
-                handle.update(move |s, _| match res {
+                update_for_session(&handle, session.clone(), move |s, _| match res {
                     Ok(books) => {
                         s.books = books;
                         s.show_toast("Paired EPUB companion", false);
@@ -1325,7 +1325,7 @@ impl AppState {
             let bid = book_id.clone();
             let _ = rune::task::spawn("operalibre upload cover", move || {
                 let res = admin_api::upload_book_cover(&session, &bid, &path);
-                handle.update(move |s, _| match res {
+                update_for_session(&handle, session.clone(), move |s, _| match res {
                     Ok(updated) => {
                         if let Some(slot) = s.books.iter_mut().find(|b| b.id == updated.id) {
                             *slot = updated;
@@ -1349,7 +1349,7 @@ impl AppState {
         let bid = book_id.to_owned();
         let _ = rune::task::spawn("operalibre reset cover", move || {
             let res = admin_api::remove_book_cover(&session, &bid);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(updated) => {
                     if let Some(slot) = s.books.iter_mut().find(|b| b.id == updated.id) {
                         *slot = updated;
@@ -1402,7 +1402,7 @@ impl AppState {
                 let res = admin_api::download_kobo_epub(&session, &bid).and_then(|bytes| {
                     std::fs::write(&dest, bytes).map_err(|e| format!("Save failed: {e}"))
                 });
-                handle.update(move |s, _| match res {
+                update_for_session(&handle, session.clone(), move |s, _| match res {
                     Ok(()) => s.show_toast("Exported Kobo read-along EPUB", false),
                     Err(e) => s.show_toast(e, true),
                 });
@@ -1423,7 +1423,7 @@ impl AppState {
         let _ = rune::task::spawn("operalibre get books", move || {
             let libation_books = admin_api::list_libation_books(&session).unwrap_or_default();
             let libro_account = admin_api::get_libro_account(&session).ok();
-            handle.update(move |s, _| {
+            update_for_session(&handle, session.clone(), move |s, _| {
                 s.admin.get_books_loading = false;
                 s.admin.libation_books = libation_books;
                 if libro_account.is_some() {
@@ -1454,7 +1454,7 @@ impl AppState {
         let t = title.to_owned();
         let _ = rune::task::spawn("operalibre liberate", move || {
             let res = admin_api::liberate_libation_book(&session, &pid, &a);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(()) => s.show_toast(format!("Queued download for “{t}”"), false),
                 Err(e) => s.show_toast(e, true),
             });
@@ -1473,7 +1473,7 @@ impl AppState {
         let t = title.to_owned();
         let _ = rune::task::spawn("operalibre request book", move || {
             let res = admin_api::request_libation_book(&session, &a);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(()) => s.show_toast(format!("Requested “{t}”"), false),
                 Err(e) => s.show_toast(e, true),
             });
@@ -1497,7 +1497,7 @@ impl AppState {
         };
         let _ = rune::task::spawn("operalibre libro connect", move || {
             let res = admin_api::connect_libro_account(&session, &email, &password);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(status) => {
                     s.admin.libro_account = Some(status);
                     s.admin.libro_password_input = rune::TextEdit::new("");
@@ -1518,7 +1518,7 @@ impl AppState {
         };
         let _ = rune::task::spawn("operalibre libro refresh", move || {
             let res = admin_api::refresh_libro_account(&session);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(status) => {
                     s.admin.libro_account = Some(status);
                     s.show_toast("Refreshed Libro.fm catalogue", false);
@@ -1541,7 +1541,7 @@ impl AppState {
         let t = title.to_owned();
         let _ = rune::task::spawn("operalibre libro import", move || {
             let res = admin_api::import_libro_book(&session, &i, em.as_deref());
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(()) => s.show_toast(format!("Importing “{t}” to server"), false),
                 Err(e) => s.show_toast(e, true),
             });
@@ -1603,14 +1603,14 @@ impl AppState {
                         done += 1;
                         let frac = (done as f32 / total_steps.max(1) as f32).clamp(0.05, 0.98);
                         let bid_p = bid.clone();
-                        handle.update(move |s, _| {
+                        update_for_session(&handle, session.clone(), move |s, _| {
                             s.offline.downloading.insert(bid_p, frac);
                         });
                     }
                     Err(e) => {
                         let _ = crate::offline::remove_offline_book(&bid);
                         let bid_e = bid.clone();
-                        handle.update(move |s, _| {
+                        update_for_session(&handle, session.clone(), move |s, _| {
                             s.offline.downloading.remove(&bid_e);
                             s.show_toast(e, true);
                         });
@@ -1649,9 +1649,10 @@ impl AppState {
                 let _ = std::fs::write(dir.join("manifest.json"), json);
             }
             let title = book.title.clone();
-            handle.update(move |s, _| {
+            update_for_session(&handle, session.clone(), move |s, _| {
                 s.offline.downloading.remove(&bid);
                 s.offline.downloaded_ids.insert(bid.clone());
+                s.save_offline_catalog();
                 s.offline.total_bytes_by_book.insert(bid, total_bytes);
                 s.show_toast(format!("Downloaded “{title}” for offline playback"), false);
             });
@@ -1666,6 +1667,7 @@ impl AppState {
             return;
         }
         self.offline.downloaded_ids.remove(book_id);
+        self.save_offline_catalog();
         self.offline.total_bytes_by_book.remove(book_id);
         self.show_toast("Removed offline copy", false);
     }
@@ -1694,7 +1696,7 @@ impl AppState {
         };
         let _ = rune::task::spawn("operalibre cloud rec", move || {
             let res = admin_api::set_cloud_recognition(&session, &key, true);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(status) => {
                     s.admin.cloud_recognition = Some(status);
                     s.admin.cloud_api_key_input = rune::TextEdit::new("");
@@ -1717,7 +1719,7 @@ impl AppState {
         };
         let _ = rune::task::spawn("operalibre cloud clear", move || {
             let res = admin_api::clear_cloud_recognition(&session);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(()) => {
                     s.admin.cloud_recognition =
                         Some(crate::admin_models::CloudRecognitionStatus { enabled: false });
@@ -1744,7 +1746,7 @@ impl AppState {
         };
         let _ = rune::task::spawn("operalibre validate move", move || {
             let res = admin_api::validate_library_migration(&session, &dest);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(validated) => {
                     s.admin.migration_validated = Some(validated.clone());
                     s.show_toast(format!("Destination verified: {validated}"), false);
@@ -1781,7 +1783,7 @@ impl AppState {
         let _ = rune::task::spawn("operalibre start move", move || {
             let res = admin_api::start_library_migration(&session, &dest)
                 .and_then(|_| admin_api::get_library_migration(&session));
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(info) => {
                     s.admin.library_migration = Some(info);
                     s.admin.migration_validated = None;
@@ -1822,7 +1824,7 @@ impl AppState {
         let _ = rune::task::spawn("operalibre gift config", move || {
             let res =
                 admin_api::save_gift_config(&session, &origin, secret.as_deref(), allow_readers);
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(cfg) => {
                     s.admin.gift_config = Some(cfg);
                     s.admin.gift_secret_input = rune::TextEdit::new("");
@@ -1883,7 +1885,7 @@ impl AppState {
         };
         let _ = rune::task::spawn("operalibre avatar", move || {
             let res = admin_api::update_avatar(&session, av.as_deref());
-            handle.update(move |s, _| match res {
+            update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(user) => {
                     s.user = Some(user);
                     s.show_toast("Updated reader emblem", false);

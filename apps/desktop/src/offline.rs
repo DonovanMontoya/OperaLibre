@@ -53,8 +53,24 @@ impl OfflineStore {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A scratch folder a test can point the offline store at; tests otherwise get none.
+    pub static TEST_ROOT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 pub fn offline_root() -> Option<PathBuf> {
-    if cfg!(test) || rune::is_headless() {
+    #[cfg(test)]
+    {
+        TEST_ROOT.with(|root| root.borrow().clone())
+    }
+    #[cfg(not(test))]
+    offline_root_on_disk()
+}
+
+#[cfg(not(test))]
+fn offline_root_on_disk() -> Option<PathBuf> {
+    if rune::is_headless() {
         return None;
     }
     #[cfg(target_os = "macos")]

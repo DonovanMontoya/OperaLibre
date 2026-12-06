@@ -256,7 +256,7 @@ impl AppState {
         let id = book_id.clone();
         let _ = rune::task::spawn("operalibre reader clip", move || {
             let res = api::create_clip(&session, &id, position, position + 20.0, Some(title), note);
-            handle.update(move |s, _| match res {
+            crate::state::update_for_session(&handle, session, move |s, _| match res {
                 Ok(clip) => {
                     s.clips_by_book.entry(id).or_default().clips.insert(0, clip);
                     s.show_toast("Passage saved to clips", false);
