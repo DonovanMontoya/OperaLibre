@@ -105,6 +105,7 @@ import {
   durationFromTracks,
   trackOffsetSeconds
 } from "./formatting";
+import { listeningSeconds } from "./playbackSpeed";
 import { usePullToRefresh } from "./usePullToRefresh";
 import {
   BookDetailsSheet,
@@ -913,7 +914,7 @@ export function MainApp({
       ? trackOffsetSeconds(playbackBook, activeTrackIndex) + displayTrackPosition
       : 0;
   const displayBookRemainingSeconds = bookDuration > 0
-    ? Math.max(0, bookDuration - displayBookPosition)
+    ? listeningSeconds(bookDuration - displayBookPosition, speed)
     : null;
   const bookCompletionPercent = bookDuration > 0
     ? Math.min(100, Math.floor((boundedBookPosition / bookDuration) * 100))
