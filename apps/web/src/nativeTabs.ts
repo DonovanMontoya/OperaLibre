@@ -33,6 +33,8 @@ export type NativeTabsState = {
   /** Change the bar's visibility without holding the last frame over the
    *  page, for a page that fills the screen and does not reflow with it. */
   uncovered?: boolean;
+  /** Hide the system status bar while a full-screen surface takes the cover display. */
+  statusBarHidden?: boolean;
 };
 
 /** The shell publishes each screen's tones as custom properties. Reading them
