@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   formatPlaybackSpeed,
+  listeningSeconds,
   normalizePlaybackSpeed,
   PLAYBACK_SPEED_STORAGE_KEY,
   readPlaybackSpeed,
@@ -38,4 +39,15 @@ test("playback speed labels omit unnecessary trailing zeroes", () => {
   assert.equal(formatPlaybackSpeed(1), "1");
   assert.equal(formatPlaybackSpeed(1.1), "1.1");
   assert.equal(formatPlaybackSpeed(1.15), "1.15");
+});
+
+test("remaining time scales with playback speed", () => {
+  assert.equal(listeningSeconds(3600, 1), 3600);
+  assert.equal(listeningSeconds(3600, 2), 1800);
+  assert.equal(listeningSeconds(3600, 1.5), 2400);
+  assert.equal(listeningSeconds(3600, 0.75), 4800);
+  assert.equal(listeningSeconds(1, 2), 1);
+  assert.equal(listeningSeconds(-5, 2), 0);
+  assert.equal(listeningSeconds(3600, 0), 3600);
+  assert.equal(listeningSeconds(3600, Number.NaN), 3600);
 });

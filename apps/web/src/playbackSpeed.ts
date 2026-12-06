@@ -40,3 +40,14 @@ export function writePlaybackSpeed(
 ) {
   storage.setItem(PLAYBACK_SPEED_STORAGE_KEY, String(normalizePlaybackSpeed(value)));
 }
+
+/**
+ * Wall-clock seconds it takes to hear `contentSeconds` of audio at `speed`.
+ * Remaining-time labels use this so "2h left" means two real hours at the
+ * listener's current speed, not two hours of recording.
+ */
+export function listeningSeconds(contentSeconds: number, speed: number) {
+  if (!Number.isFinite(contentSeconds)) return contentSeconds;
+  const rate = Number.isFinite(speed) && speed > 0 ? speed : PLAYBACK_SPEED_DEFAULT;
+  return Math.ceil(Math.max(0, contentSeconds) / rate);
+}

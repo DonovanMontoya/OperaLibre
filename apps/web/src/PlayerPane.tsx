@@ -54,6 +54,7 @@ import {
 import { CoverArt, DownloadRing } from "./CoverArt";
 import { PlaybackSpeedControl, ScrubSlider } from "./PlaybackControls";
 import { durationFromTracks, formatDurationLabel, formatTime } from "./formatting";
+import { listeningSeconds } from "./playbackSpeed";
 import { haptic } from "./native";
 import { Capacitor } from "@capacitor/core";
 import { KoboExportDialog } from "./KoboExportDialog";
@@ -867,8 +868,8 @@ export function PlayerPane({
                     <span>{formatTime(scrubbedElapsed)}</span>
                     <span>
                       {activeChapter
-                        ? `−${formatTime(Math.max(0, chapterDuration - scrubbedElapsed))}`
-                        : `−${formatTime(Math.max(0, sliderMax - scrubbedElapsed))}`}
+                        ? `−${formatTime(listeningSeconds(chapterDuration - scrubbedElapsed, speed))}`
+                        : `−${formatTime(listeningSeconds(sliderMax - scrubbedElapsed, speed))}`}
                     </span>
                   </div>
                   {displayBookRemainingSeconds !== null && bookCompletionPercent !== null ? (
