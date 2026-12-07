@@ -22,9 +22,15 @@ impl Session {
         normalize_server_url(&self.server_url)
     }
 
-    pub fn resolve_media_url(&self, path: &str) -> String {
+    /// The full URL for a media path from the server, with the media token added. Returns `None`
+    /// for an absolute URL on another host, because requests to it would carry this session's
+    /// token.
+    pub fn resolve_media_url(&self, path: &str) -> Option<String> {
         let base = self.normalized_base();
         let full = if path.starts_with("http://") || path.starts_with("https://") {
+            if !is_under_base(path, &base) {
+                return None;
+            }
             path.to_owned()
         } else if path.starts_with('/') {
             format!("{base}{path}")
@@ -32,16 +38,16 @@ impl Session {
             format!("{base}/{path}")
         };
         let Some(mt) = self.media_token.as_deref().filter(|t| !t.is_empty()) else {
-            return full;
+            return Some(full);
         };
         if full.contains("token=") {
-            return full;
+            return Some(full);
         }
         let sep = if full.contains('?') { '&' } else { '?' };
-        format!("{full}{sep}token={}", urlencoding::encode(mt))
+        Some(format!("{full}{sep}token={}", urlencoding::encode(mt)))
     }
 
-    pub fn cover_display_url(&self, cover_path: &str) -> String {
+    pub fn cover_display_url(&self, cover_path: &str) -> Option<String> {
         let with_size = if cover_path.contains("size=") {
             cover_path.to_owned()
         } else {
@@ -50,6 +56,15 @@ impl Session {
         };
         self.resolve_media_url(&with_size)
     }
+}
+
+/// Whether `url` is `base` itself or a path or query under it. A bare prefix check would let
+/// `https://books.example.evil` pass for `https://books.example`.
+fn is_under_base(url: &str, base: &str) -> bool {
+    !base.is_empty()
+        && url
+            .strip_prefix(base)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || rest.starts_with('?'))
 }
 
 pub fn normalize_server_url(raw: &str) -> String {
@@ -416,7 +431,9 @@ pub fn get_finish_feed(session: &Session) -> Result<FinishFeed, String> {
 }
 
 pub fn fetch_cover_bytes(session: &Session, cover_path: &str) -> Result<Vec<u8>, String> {
-    let url = session.cover_display_url(cover_path);
+    let url = session
+        .cover_display_url(cover_path)
+        .ok_or_else(|| "Cover is not on the signed-in server".to_owned())?;
     let mut resp = agent(15)
         .get(&url)
         .header("Authorization", &format!("Bearer {}", session.token))
@@ -431,4 +448,39 @@ pub fn fetch_cover_bytes(session: &Session, cover_path: &str) -> Result<Vec<u8>,
         .limit(12 * 1024 * 1024)
         .read_to_vec()
         .map_err(|e| format!("Cover read failed: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session() -> Session {
+        Session {
+            server_url: "https://books.example/".into(),
+            token: "tok".into(),
+            media_token: Some("media".into()),
+        }
+    }
+
+    #[test]
+    fn media_urls_stay_on_the_signed_in_server() {
+        let s = session();
+        assert_eq!(
+            s.resolve_media_url("/api/books/b/cover").as_deref(),
+            Some("https://books.example/api/books/b/cover?token=media")
+        );
+        assert_eq!(
+            s.resolve_media_url("https://books.example/api/t?x=1")
+                .as_deref(),
+            Some("https://books.example/api/t?x=1&token=media")
+        );
+        for other in [
+            "https://attacker.example/c.jpg",
+            "https://books.example.evil/c.jpg",
+            "http://books.example/c.jpg",
+        ] {
+            assert_eq!(s.resolve_media_url(other), None, "{other}");
+        }
+        assert!(fetch_cover_bytes(&s, "https://attacker.example/c.jpg").is_err());
+    }
 }

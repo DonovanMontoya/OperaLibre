@@ -135,8 +135,13 @@ impl AppState {
                     .and_then(|e| e.to_str())
                     .unwrap_or("m4b");
                 let fname = format!("track_{i:03}.{ext}");
-                let url = session.resolve_media_url(&track.stream_url);
-                match account_api::download_stream_to_file(&session, &url, &dir.join(&fname)) {
+                let result = session
+                    .resolve_media_url(&track.stream_url)
+                    .ok_or_else(|| "This track is not on the signed-in server".to_owned())
+                    .and_then(|url| {
+                        account_api::download_stream_to_file(&session, &url, &dir.join(&fname))
+                    });
+                match result {
                     Ok(bytes) => {
                         total_bytes += bytes;
                         track_files.push(fname);

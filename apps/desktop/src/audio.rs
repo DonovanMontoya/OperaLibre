@@ -387,7 +387,15 @@ impl AudioEngine {
         } else if let Some(sess) = session
             && !track.stream_url.is_empty()
         {
-            let url = sess.resolve_media_url(&track.stream_url);
+            let Some(url) = sess.resolve_media_url(&track.stream_url) else {
+                // An absolute stream URL on another host would get this session's token.
+                self.player = None;
+                self.pending_seek = None;
+                self.demo_playing = false;
+                self.buffering = false;
+                self.last_error = Some("This track is not on the signed-in server".into());
+                return;
+            };
             let player = self.open_backend(&url, Some(sess));
             self.start_backend(player, track_pos, autoplay);
             self.buffering = autoplay;
