@@ -32,7 +32,7 @@ Windows and manual installs are covered in [Install a Release](installing-a-rele
 - **Streams almost anything** — `.mp3`, `.m4b`, `.m4a`, `.mp4`, `.aac`, `.flac`, `.ogg`, `.opus`, `.wav`, `.aiff`
 - **Real seeking** — HTTP range requests, so scrubbing works on huge `.m4b` files
 - **Rich metadata** — title/subtitle, author, narrator, publisher, dates, genres, custom ordered tags, language, description, and covers administrators can replace without changing audio
-- **Chapters** — M4A/M4B/MP4 chapter tracks, MP3 ID3 `CHAP` frames, and multi-file track boundaries
+- **Chapters** — M4A/M4B/MP4 chapter tracks, MP3 ID3 `CHAP` frames, CUE sheets, and multi-file track boundaries
 - **Readalong** — full-window reader for `.epub`, `.pdf`, `.txt`, `.html`, `.htm` companion files, with contents and playback controls
 - **Readalong sync** — read the EPUB beside the audio, with sentence seeking and highlighting when the book has an aligned map and the follow-along experiment is enabled; the optional generator installs separately from Administration
 - **Multi-reader** — accounts, per-reader progress, Argon2-hashed passwords
@@ -62,6 +62,8 @@ Windows and manual installs are covered in [Install a Release](installing-a-rele
 12. [Update Manifest](update-manifest.md) — how installations find and verify updates
 13. [Libro.fm Import](libro.md) — server imports, watched folders, and device downloads
 14. [Client compatibility](client-compatibility.md) — third-party client coverage and limitations
+15. [Docker](docker.md)
+16. [Book gifts](book-gifts.md)
 
 ## Support and feedback
 

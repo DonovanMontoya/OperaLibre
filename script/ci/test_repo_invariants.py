@@ -12,6 +12,7 @@ from check_repo_invariants import (
     check_no_forbidden_tracked_files,
     check_no_unannotated_test_sleeps,
     check_playback_speed_parity,
+    check_rust_crates_deny_allow_attributes,
     check_server_config_parity,
     check_verification_configs_exist,
     check_web_no_import_cycles,
@@ -175,6 +176,42 @@ class RepoInvariantTests(unittest.TestCase):
         self.assertEqual(len(errors), 2)
         self.assertTrue(all("differ only by case" in e for e in errors))
         self.assertTrue(any("apps/web/src/A.ts and apps/web/src/a.ts" in e for e in errors))
+
+    def test_rust_crates_deny_allow_attributes(self):
+        policy = '[lints.clippy]\nallow_attributes = "deny"\nallow_attributes_without_reason = { level = "deny", priority = 1 }\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, "crates/ok/Cargo.toml", '[package]\nname = "ok"\n\n' + policy)
+            write(root, "crates/bare/Cargo.toml", '[package]\nname = "bare"\n')
+            write(
+                root,
+                "crates/half/Cargo.toml",
+                '[package]\nname = "half"\n\n[lints.clippy]\nallow_attributes = "deny"\n',
+            )
+            write(
+                root,
+                "crates/warn/Cargo.toml",
+                '[package]\nname = "warn"\n\n[lints.clippy]\nallow_attributes = "warn"\n'
+                'allow_attributes_without_reason = "deny"\n',
+            )
+            write(root, "Cargo.toml", '[workspace]\nmembers = []\n')
+            errors = check_rust_crates_deny_allow_attributes(
+                root,
+                tracked_files=[
+                    "Cargo.toml",
+                    "crates/ok/Cargo.toml",
+                    "crates/bare/Cargo.toml",
+                    "crates/half/Cargo.toml",
+                    "crates/warn/Cargo.toml",
+                ],
+            )
+        self.assertEqual(len(errors), 3)
+        self.assertTrue(errors[0].startswith("crates/bare/Cargo.toml: add [lints.clippy]"))
+        self.assertIn("missing: allow_attributes, allow_attributes_without_reason", errors[0])
+        self.assertTrue(errors[1].startswith("crates/half/Cargo.toml: add [lints.clippy]"))
+        self.assertIn("missing: allow_attributes_without_reason)", errors[1])
+        self.assertIn('#[expect(lint, reason = "...")]', errors[1])
+        self.assertTrue(errors[2].endswith("(missing: allow_attributes)"))
 
     def test_server_config_parity_catches_unknown_template_key_and_undocumented_key(self):
         with tempfile.TemporaryDirectory() as tmp:

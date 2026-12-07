@@ -1,0 +1,119 @@
+{
+  "entries": [
+    {
+      "file": "src/BookPreviewBar.tsx",
+      "anchor": "}, [streamPath, trackId, active]);",
+      "reason": "keyed on ids so a refreshed book object or a download finishing mid-sample does not restart the sample"
+    },
+    {
+      "file": "src/CloudRecognition.tsx",
+      "anchor": "}, []);",
+      "reason": "loads once on mount; onChange is the setCloudRecognition state setter at its only call site"
+    },
+    {
+      "file": "src/CoverArt.tsx",
+      "anchor": "}, [source]);",
+      "reason": "checks for an already-loaded image once per source; markLoaded and ready are left out to run it only when the source changes"
+    },
+    {
+      "file": "src/Experiments.tsx",
+      "anchor": "}, [wanted]);",
+      "reason": "load and failure are module functions and literals at every call site, so this runs once per wanted"
+    },
+    {
+      "file": "src/MainApp.tsx",
+      "anchor": "}, [currentTrackId, playbackBook]);",
+      "reason": "unknown, needs review: lastKnownProgressFor is left out, so the fallback track does not follow later progress changes"
+    },
+    {
+      "file": "src/MainApp.tsx",
+      "anchor": "void playbackTransitions.stopAfterProgress(() => progressSaveDrainPromiseRef.current, reporting.stop);",
+      "reason": "the cleanup reads the drain promise when the stop runs, deliberately the latest one"
+    },
+    {
+      "file": "src/MainApp.tsx",
+      "anchor": "}, [currentTrackKey, playbackBookKey, currentUser.id, nativeAudio, playbackTransitions]);",
+      "reason": "captures the element and credentials once per track; playbackBook.source is left out with no stated reason, needs review"
+    },
+    {
+      "file": "src/MainApp.tsx",
+      "anchor": "}, [playbackBookKey, playbackTrackIdsKey, currentTrackId]);",
+      "reason": "unknown, needs review: commits the fallback once per track-list change and reads isPlaying, nativeAudio and saved progress at that moment"
+    },
+    {
+      "file": "src/MainApp.tsx",
+      "anchor": "}, [bookIdsKey]);",
+      "reason": "keyed on stable book ids so progress saves do not reattach the native download queue"
+    },
+    {
+      "file": "src/useAudioElement.ts",
+      "anchor": "}, [carPlaybackBookId, currentTrackKey, currentUser.id, nativeAudio, nativeAudioQueueReady, playbackBookKey, requiredNativeAudioQueueKey, nativeAttachmentSource, scheduleStartupReveal]);",
+      "reason": "attaching rebuilds the AVPlayer queue, so it is keyed on ids and reads render state through refs"
+    },
+    {
+      "file": "src/useAudioElement.ts",
+      "anchor": "}, [currentTrackKey, pendingSeek, streamUrl, nativeAudio]);",
+      "reason": "the seek runs from the committing render; listing its helpers would re-run it every render"
+    },
+    {
+      "file": "src/useAudioElement.ts",
+      "anchor": "}, [volume, playbackGain, nativeAudio, currentTrackKey]);",
+      "reason": "applyPlaybackVolume reads only volume, playbackGain and nativeAudio, all listed; audioRef and gainChain are stable"
+    },
+    {
+      "file": "src/useAudioSource.ts",
+      "anchor": "}, [currentTrackKey, playbackBookKey, playbackBookDownloaded]);",
+      "reason": "keyed on ids: resetting the offline source on identity churn blanked the native audio src mid-playback"
+    },
+    {
+      "file": "src/useAudioSource.ts",
+      "anchor": "}, [activeTrackIndex, currentTrackKey, nativeAudio, playbackBookKey, playbackBookDownloaded, requiredNativeAudioQueueKey]);",
+      "reason": "stable ids keep native queue construction off progress-object churn while still rebuilding it for a real track change"
+    },
+    {
+      "file": "src/useCarPlay.ts",
+      "anchor": "}, [carLibrarySignature, currentUser.id, speed]);",
+      "reason": "rebuilt from the library signature, not the book objects that every progress save replaces"
+    },
+    {
+      "file": "src/useLibrary.ts",
+      "anchor": "}, [currentUser.id, isOperaLibre, localMode, native, onServerReachable]);",
+      "reason": "the helpers it leaves out read only currentUser.id (listed), refs and state setters"
+    },
+    {
+      "file": "src/useNowPlaying.ts",
+      "anchor": "}, [native, playbackBookKey, playbackBook?.coverArtUrl, playbackBook?.localCoverPath]);",
+      "reason": "keyed on the cover fields; a progress save replaces playbackBook without changing its cover"
+    },
+    {
+      "file": "src/useNowPlaying.ts",
+      "anchor": "}, [activeChapter?.id, currentTrackChapterKey, currentTrackKey, mediaArtworkUrl, nativeAudio, playbackBookKey, playbackBook?.title, playbackBook?.author]);",
+      "reason": "keyed on the fields shown; a progress save replaces playbackBook every few seconds without changing them"
+    },
+    {
+      "file": "src/usePlaybackRestore.ts",
+      "anchor": "}, [currentUser.id, playbackBookKey]);",
+      "reason": "keyed on the book id so a progress save does not re-apply the server copy and move playback back"
+    },
+    {
+      "file": "src/usePurchases.ts",
+      "anchor": "}, [currentUser.isAdmin, libationFinalizationFailures, libationFinalizingAsins, libationJobs, loadBooks]);",
+      "reason": "libationBooks is read once when the check starts; listing it would restart the check after every fetch it makes"
+    },
+    {
+      "file": "src/useReadalong.ts",
+      "anchor": "}, [native, readalongOpen, companionScope, companionFilesKey]);",
+      "reason": "stable file identities keep filesystem work off playback progress updates"
+    },
+    {
+      "file": "src/useReadalong.ts",
+      "anchor": "}, [syncMapBookId, syncMapRevision]);",
+      "reason": "updating the visible map must not cancel its own background refresh"
+    },
+    {
+      "file": "src/useSleepTimer.ts",
+      "anchor": "}, [isPlaying, nativeAudio, sleepTimerArmed]);",
+      "reason": "sleepRemaining seeds the deadline once when the timer arms; re-arming on every tick would reset it"
+    }
+  ]
+}

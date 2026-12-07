@@ -100,7 +100,7 @@ function CoverImage({ source, className, small, onLoad, onError }: {
   useLayoutEffect(() => {
     const element = image.current;
     if (!ready && element?.complete && element.naturalWidth > 0) markLoaded(element);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- checks for an already-loaded image once per source; markLoaded and ready are left out to run it only when the source changes
   }, [source]);
   const style: CSSProperties & { "--cover-art-ratio": number } = { "--cover-art-ratio": ready ? loaded.ratio : 1 };
   return (
