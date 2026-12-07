@@ -76,11 +76,15 @@ impl AppState {
             self.show_toast("Password updated", false);
             return;
         }
-        let (Some(session), Some(handle)) = (self.session.clone(), self.handle.clone()) else {
+        let (Some(session), Some(handle), Some(user_id)) = (
+            self.session.clone(),
+            self.handle.clone(),
+            self.user.as_ref().map(|u| u.id.clone()),
+        ) else {
             return;
         };
         let _ = rune::task::spawn("operalibre change pw", move || {
-            let res = account_api::change_own_password(&session, &current, &new_pw);
+            let res = account_api::change_own_password(&session, &user_id, &current, &new_pw);
             update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(()) => {
                     s.current_pw_input = rune::TextEdit::new("");

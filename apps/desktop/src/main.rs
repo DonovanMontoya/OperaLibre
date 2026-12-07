@@ -318,7 +318,7 @@ fn main() {
         });
     })
     .on_quit(|s: &mut AppState, _| {
-        s.sync_active_progress(false, false);
+        s.save_progress_for_quit();
         s.persist_prefs();
     })
     .run();

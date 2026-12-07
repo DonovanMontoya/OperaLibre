@@ -170,7 +170,19 @@ impl BoostPlayer {
         self.wants_play
     }
 
+    /// Whether a seek is still on its way. `state` clears it once the clock lands.
+    pub fn is_seeking(&self) -> bool {
+        self.seeking.is_some()
+    }
+
+    /// The playback time, or the seek target while a seek is in flight, so the old clock never
+    /// replaces the position the listener picked.
     pub fn time(&self) -> f64 {
+        self.seeking
+            .map_or_else(|| self.clock(), |(target, _)| target)
+    }
+
+    fn clock(&self) -> f64 {
         // SAFETY: reading the current time of a live player.
         seconds(unsafe { self.player.currentTime() })
     }
@@ -202,7 +214,7 @@ impl BoostPlayer {
         }
         // SAFETY: reading the time control status and rate of a live player.
         let (control, rate) = unsafe { (self.player.timeControlStatus(), self.player.rate()) };
-        let time = self.time();
+        let time = self.clock();
         if let Some((target, since)) = self.seeking
             && ((time - target).abs() < SEEK_LANDED_SECONDS || since.elapsed() > SEEK_GIVE_UP)
         {

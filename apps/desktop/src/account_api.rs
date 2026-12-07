@@ -3,7 +3,6 @@
 
 use std::time::Duration;
 
-use serde::Deserialize;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use ureq::Agent;
@@ -78,11 +77,8 @@ pub fn update_progress_sharing(
     announce_finishes: bool,
     notify_finishes: bool,
 ) -> Result<AuthUser, String> {
-    #[derive(Deserialize)]
-    struct Wrap {
-        user: AuthUser,
-    }
-    let w: Wrap = auth_put_json(
+    // The server answers with the updated user itself, not wrapped.
+    auth_put_json(
         session,
         "/api/me/progress-sharing",
         &serde_json::json!({
@@ -91,16 +87,20 @@ pub fn update_progress_sharing(
             "notifyFinishes": notify_finishes,
         }),
         12,
-    )?;
-    Ok(w.user)
+    )
 }
 
 pub fn change_own_password(
     session: &Session,
+    user_id: &str,
     current_password: &str,
     new_password: &str,
 ) -> Result<(), String> {
-    let url = format!("{}/api/auth/password", session.normalized_base());
+    let url = format!(
+        "{}/api/users/{}/password",
+        session.normalized_base(),
+        urlencoding::encode(user_id)
+    );
     let resp = agent(15)
         .post(&url)
         .header("Authorization", &format!("Bearer {}", session.token))

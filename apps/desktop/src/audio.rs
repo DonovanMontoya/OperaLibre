@@ -187,7 +187,7 @@ impl Backend {
         match self {
             Self::Rune(p) => p.is_seeking(),
             #[cfg(target_os = "macos")]
-            Self::Boost(_) => false,
+            Self::Boost(p) => p.is_seeking(),
         }
     }
 

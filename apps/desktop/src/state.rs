@@ -618,6 +618,8 @@ impl AppState {
     /// Drops everything that belongs to the signed-in account and returns its session.
     fn clear_account_state(&mut self) -> Option<Session> {
         self.audio.stop();
+        // Their callbacks are dropped once the session changes, so nothing else would clear them.
+        self.offline.downloading.clear();
         self.scrub_preview = None;
         self.covers.clear();
         let prev_session = self.session.take();
@@ -633,6 +635,25 @@ impl AppState {
         self.screen = Screen::ListenNow;
         self.popover = OpenPopover::None;
         prev_session
+    }
+
+    /// Removes and returns the first queued book this account can play, dropping entries for
+    /// books it no longer has (the queue outlives account changes and removed books).
+    fn take_next_queued_book(&mut self) -> Option<String> {
+        let before = self.prefs.queue_book_ids.len();
+        let next = loop {
+            if self.prefs.queue_book_ids.is_empty() {
+                break None;
+            }
+            let id = self.prefs.queue_book_ids.remove(0);
+            if self.book_by_id(&id).is_some() {
+                break Some(id);
+            }
+        };
+        if self.prefs.queue_book_ids.len() != before {
+            self.persist_prefs();
+        }
+        next
     }
 
     pub fn refresh_library(&mut self) {
@@ -995,6 +1016,22 @@ impl AppState {
     }
 
     pub fn sync_active_progress(&mut self, intentional_seek: bool, intentional_regression: bool) {
+        self.send_progress(intentional_seek, intentional_regression, false);
+    }
+
+    /// Saves the current position before the app exits. The checkpoint is written to disk first,
+    /// because the send runs on a background thread that quitting doesn't wait for; the next
+    /// launch sends it if the server never took it.
+    pub fn save_progress_for_quit(&mut self) {
+        self.send_progress(false, false, true);
+    }
+
+    fn send_progress(
+        &mut self,
+        intentional_seek: bool,
+        intentional_regression: bool,
+        keep_on_disk_first: bool,
+    ) {
         if self.demo_mode {
             if let Some(id) = self.audio.active_book_id.clone() {
                 self.apply_local_book_progress(&id, self.audio.book_position, LocalFinish::Keep);
@@ -1027,6 +1064,9 @@ impl AppState {
             client: "operalibre-desktop-rune".into(),
         };
         let account = self.account();
+        if keep_on_disk_first && let Some(account) = &account {
+            account_cache::queue_progress(account, &book_id, &payload);
+        }
         let handle = self.handle.clone();
         // Queued behind earlier writes, so an older checkpoint can't land after a later seek.
         crate::progress_queue::submit(move || {
@@ -1372,9 +1412,7 @@ impl AppState {
                     } else {
                         // Finished final track of the book — advance to Up Next queue if populated.
                         self.complete_active_book(book.id.clone());
-                        if !self.prefs.queue_book_ids.is_empty() {
-                            let next_id = self.prefs.queue_book_ids.remove(0);
-                            self.persist_prefs();
+                        if let Some(next_id) = self.take_next_queued_book() {
                             self.play_book(&next_id, None);
                             self.show_toast(
                                 format!("Finished “{}” · playing next in queue", book.title),
@@ -1671,6 +1709,35 @@ mod tests {
     }
 
     #[test]
+    fn quitting_keeps_the_last_position_on_disk_before_sending_it() {
+        let root = scratch_offline_root("quit-checkpoint");
+        let mut state = AppState::default();
+        state.enter_demo_mode();
+        state.demo_mode = false;
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        state.session = Some(session_for(&url));
+        let book_id = state.audio.active_book_id.clone().expect("a loaded book");
+        state.audio.book_position = 321.0;
+        state.save_progress_for_quit();
+        let account = state.account().unwrap();
+        let kept = account_cache::pending_progress(&account);
+        assert_eq!(kept[&book_id].book_position_seconds, 321.0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_queue_skips_books_this_account_no_longer_has() {
+        let (mut state, id) = demo_state();
+        state.prefs.queue_book_ids = vec!["gone".into(), id.clone(), "also-gone".into()];
+        assert_eq!(state.take_next_queued_book(), Some(id));
+        assert_eq!(state.prefs.queue_book_ids, ["also-gone"]);
+        assert_eq!(state.take_next_queued_book(), None);
+        assert!(state.prefs.queue_book_ids.is_empty());
+    }
+
+    #[test]
     fn signing_out_forgets_typed_passwords() {
         let mut state = AppState {
             session: Some(Session {
@@ -1681,7 +1748,12 @@ mod tests {
             ..AppState::default()
         };
         state.current_pw_input = TextEdit::new("account-a-password");
+        state.offline.downloading.insert("book".into(), 0.4);
         let previous = state.clear_account_state();
+        assert!(
+            state.offline.downloading.is_empty(),
+            "a download cut off by sign-out can be started again"
+        );
         assert_eq!(previous.map(|s| s.token), Some("account-a".into()));
         assert!(state.current_pw_input.text.is_empty());
         assert!(state.session.is_none());
