@@ -117,6 +117,9 @@ pub struct AppState {
     pub auth_error: Option<String>,
     pub server_reachable: Option<bool>,
     pub restoring_session: bool,
+    /// Bumped by every sign-in, sign-out, demo entry and saved-session restore, so a slow
+    /// response from an earlier one can't replace the account chosen after it.
+    pub auth_epoch: u64,
 
     // Navigation & layout
     pub screen: Screen,
@@ -188,6 +191,7 @@ impl Default for AppState {
             auth_error: None,
             server_reachable: None,
             restoring_session: false,
+            auth_epoch: 0,
             screen: Screen::ListenNow,
             prev_screen: Screen::ListenNow,
             detail_tab: DetailTab::Chapters,
@@ -319,6 +323,8 @@ impl AppState {
 
     /// Enter built-in Demo Library immediately without requiring a server.
     pub fn enter_demo_mode(&mut self) {
+        self.auth_epoch += 1;
+        self.restoring_session = false;
         self.demo_mode = true;
         self.session = None;
         self.user = Some(demo::demo_user());
@@ -370,10 +376,15 @@ impl AppState {
             return;
         };
         self.restoring_session = true;
+        self.auth_epoch += 1;
+        let epoch = self.auth_epoch;
         let _ = rune::task::spawn("operalibre restore session", move || {
             let saved = storage::load_saved_session();
             let Some(secret) = saved else {
-                handle.update(|s, tx| {
+                handle.update(move |s, tx| {
+                    if s.auth_epoch != epoch {
+                        return;
+                    }
                     s.restoring_session = false;
                     tx.instant();
                     s.probe_server();
@@ -382,6 +393,10 @@ impl AppState {
             };
             let result = api::auth_status(&secret.server_url, Some(&secret.token));
             handle.update(move |s, tx| {
+                // Signed in, entered the demo or signed out while this was in flight.
+                if s.auth_epoch != epoch {
+                    return;
+                }
                 s.restoring_session = false;
                 s.server_input = TextEdit::new(secret.server_url.clone());
                 match result {
@@ -564,6 +579,9 @@ impl AppState {
         };
         self.auth_busy = true;
         self.auth_error = None;
+        self.restoring_session = false;
+        self.auth_epoch += 1;
+        let epoch = self.auth_epoch;
         let is_setup = matches!(self.auth_mode, AuthMode::SetupOwner { .. });
 
         let _ = rune::task::spawn("operalibre auth", move || {
@@ -581,6 +599,9 @@ impl AppState {
                 });
             }
             handle.update(move |s, _| {
+                if s.auth_epoch != epoch {
+                    return;
+                }
                 s.auth_busy = false;
                 match result {
                     Ok(resp) => {
@@ -611,6 +632,9 @@ impl AppState {
 
     pub fn sign_out(&mut self) {
         self.sync_active_progress(false, false);
+        self.auth_epoch += 1;
+        self.restoring_session = false;
+        self.auth_busy = false;
         let prev_session = self.clear_account_state();
         let _ = rune::task::spawn("operalibre logout", move || {
             // Clear first: a slow logout request must not delete a newer login's saved session.
@@ -657,8 +681,9 @@ impl AppState {
         let account = self.account();
         let _ = rune::task::spawn("operalibre books", move || {
             // Send unsaved listening first, so the fetched library already includes it.
-            if let Some(account) = &account {
-                send_pending_progress(&sess, account);
+            if let Some(account) = account.clone() {
+                let sess = sess.clone();
+                crate::progress_queue::run(move || send_pending_progress(&sess, &account));
             }
             let books = api::get_books(&sess);
             let feed = api::get_finish_feed(&sess).unwrap_or_default();
@@ -1058,7 +1083,14 @@ impl AppState {
         };
         let account = self.account();
         let handle = self.handle.clone();
-        let _ = rune::task::spawn("operalibre sync progress", move || {
+        // Queued behind earlier writes, so an older checkpoint can't land after a later seek.
+        crate::progress_queue::submit(move || {
+            let payload = match &account {
+                Some(account) => {
+                    account_cache::with_pending_seek_intent(account, &book_id, &payload)
+                }
+                None => payload,
+            };
             let result = api::save_progress(&sess, &book_id, &payload);
             let Some(account) = account else {
                 return;

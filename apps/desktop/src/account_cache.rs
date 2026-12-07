@@ -121,14 +121,39 @@ fn queue_progress_in(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let path = account_dir(root, account).join(PENDING_FILE);
     let mut pending: PendingProgress = read_json(&path);
-    if pending
-        .get(book_id)
-        .is_some_and(|kept| kept.sent_at_ms > payload.sent_at_ms)
-    {
-        return;
+    let mut payload = payload.clone();
+    if let Some(kept) = pending.get(book_id) {
+        if kept.sent_at_ms > payload.sent_at_ms {
+            return;
+        }
+        carry_seek_intent(kept, &mut payload);
     }
-    pending.insert(book_id.to_owned(), payload.clone());
+    pending.insert(book_id.to_owned(), payload);
     write_json(&path, &pending);
+}
+
+/// Copies the seek flags of a kept checkpoint the server hasn't taken onto a newer one for the
+/// same book. The newer position follows the user's rewind, so without the flags the server would
+/// refuse it as a regression and the rewind would be lost.
+fn carry_seek_intent(kept: &ProgressWritePayload, payload: &mut ProgressWritePayload) {
+    if kept.sent_at_ms <= payload.sent_at_ms {
+        payload.intentional_seek |= kept.intentional_seek;
+        payload.intentional_regression |= kept.intentional_regression;
+    }
+}
+
+/// Adds the seek flags of an older kept checkpoint for `book_id` to `payload` before it is sent,
+/// since sending it settles (drops) the kept one.
+pub fn with_pending_seek_intent(
+    account: &Account,
+    book_id: &str,
+    payload: &ProgressWritePayload,
+) -> ProgressWritePayload {
+    let mut payload = payload.clone();
+    if let Some(kept) = pending_progress(account).get(book_id) {
+        carry_seek_intent(kept, &mut payload);
+    }
+    payload
 }
 
 fn pending_in(root: &Path, account: &Account) -> PendingProgress {
@@ -203,6 +228,23 @@ mod tests {
         let pending = pending_in(&root, &a);
         assert_eq!(pending["book"].book_position_seconds, 40.0);
         assert!(pending_in(&root, &b).is_empty(), "other accounts see none");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_offline_rewind_survives_later_checkpoints() {
+        let root = scratch("rewind");
+        let a = account("ada");
+        let rewind = ProgressWritePayload {
+            intentional_seek: true,
+            intentional_regression: true,
+            ..checkpoint(120.0, 100)
+        };
+        queue_progress_in(&root, &a, "book", &rewind);
+        queue_progress_in(&root, &a, "book", &checkpoint(140.0, 200));
+        let kept = &pending_in(&root, &a)["book"];
+        assert_eq!(kept.book_position_seconds, 140.0);
+        assert!(kept.intentional_seek && kept.intentional_regression);
         let _ = std::fs::remove_dir_all(root);
     }
 

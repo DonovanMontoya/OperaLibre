@@ -18,6 +18,7 @@ mod demo;
 mod icons;
 mod models;
 mod offline;
+mod progress_queue;
 mod reader;
 mod state;
 mod storage;
