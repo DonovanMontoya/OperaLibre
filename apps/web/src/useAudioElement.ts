@@ -289,7 +289,7 @@ export function useAudioElement({
     // playbackBook, currentTrack and activeTrackIndex through their ids, and
     // functions with render state go through refs above. setPlayPending
     // touches only refs and setters.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- attaching rebuilds the AVPlayer queue, so it is keyed on ids and reads render state through refs
   }, [
     carPlaybackBookId,
     currentTrackKey,
@@ -329,7 +329,7 @@ export function useAudioElement({
     }
     // setPlaybackPosition and startPlayback run synchronously here, from the
     // render being committed; listing them would re-run the seek every render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the seek runs from the committing render; listing its helpers would re-run it every render
   }, [currentTrackKey, pendingSeek, streamUrl, nativeAudio]);
 
   useEffect(() => {
@@ -342,7 +342,7 @@ export function useAudioElement({
     if (nativeAudio) void setNativeAudioGain(playbackGain).catch(() => undefined);
     // applyPlaybackVolume reads only volume, playbackGain and nativeAudio,
     // all listed.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- applyPlaybackVolume reads only volume, playbackGain and nativeAudio, all listed; audioRef and gainChain are stable
   }, [volume, playbackGain, nativeAudio, currentTrackKey]);
 
   playbackGainRef.current = playbackGain;

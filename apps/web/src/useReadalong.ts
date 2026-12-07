@@ -137,7 +137,7 @@ export function useReadalong({
       resolved.forEach(releaseOfflineMediaUrl);
     };
     // Stable file identities avoid filesystem work on playback progress updates.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- stable file identities keep filesystem work off playback progress updates
   }, [native, readalongOpen, companionScope, companionFilesKey]);
   const companionPreviewUrl = (file: CompanionFile) => {
     if (native && localCompanions?.scope !== companionScope) return undefined;
@@ -332,7 +332,7 @@ export function useReadalong({
       if (syncMapBook?.source === "device") dispatchSyncMap({ type: "forget", bookId: syncMapBookId });
     };
     // Updating the visible map must not cancel its own background refresh.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- updating the visible map must not cancel its own background refresh
   }, [syncMapBookId, syncMapRevision]);
 
   // Keyed on the job id and whether it is still pending, not the job object:

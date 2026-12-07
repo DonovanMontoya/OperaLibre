@@ -385,7 +385,7 @@ export function useLibrary({
     // storeCanonicalServerProgress and reconcileServerBookGains read only
     // currentUser.id (listed), refs and state setters, so the render that
     // created this callback cannot hand them anything stale.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the helpers it leaves out read only currentUser.id (listed), refs and state setters
   }, [currentUser.id, isOperaLibre, localMode, native, onServerReachable]);
 
   return {

@@ -43,7 +43,7 @@ export function CloudRecognition({ isOwner, onChange }: { isOwner: boolean; onCh
       .catch(() => undefined);
     return () => { cancelled = true; };
     // `onChange` is a state setter, so this runs once.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- loads once on mount; onChange is the setCloudRecognition state setter at its only call site
   }, []);
 
   async function run(change: () => Promise<void>, fallback: string) {

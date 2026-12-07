@@ -65,7 +65,7 @@ function useExperimentSwitch<T extends { enabled: boolean }>(load: () => Promise
     );
     return () => { cancelled = true; };
     // The loaders are module functions, so this runs once.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- load and failure are module functions and literals at every call site, so this runs once per wanted
   }, [wanted]);
 
   async function toggle() {
