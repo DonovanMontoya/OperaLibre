@@ -619,7 +619,9 @@ impl AppState {
     fn clear_account_state(&mut self) -> Option<Session> {
         self.audio.stop();
         // Their callbacks are dropped once the session changes, so nothing else would clear them.
+        // The workers stop after their current file; a retry waits until they have.
         self.offline.downloading.clear();
+        crate::offline::cancel_all_downloads();
         self.scrub_preview = None;
         self.covers.clear();
         let prev_session = self.session.take();

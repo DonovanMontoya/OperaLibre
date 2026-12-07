@@ -121,6 +121,16 @@ impl AppState {
         ) else {
             return;
         };
+        let Some(slot) = crate::offline::claim_download(&book.id) else {
+            self.show_toast(
+                format!(
+                    "Still stopping the earlier download of “{}”. Try again in a moment.",
+                    book.title
+                ),
+                true,
+            );
+            return;
+        };
         let bid = book.id.clone();
         self.offline.downloading.insert(bid.clone(), 0.02);
         self.show_toast(
@@ -134,6 +144,11 @@ impl AppState {
             let mut track_files = Vec::new();
 
             for (i, track) in book.tracks.iter().enumerate() {
+                if slot.cancelled() {
+                    // Signed out: the account's state is gone, so just drop the partial copy.
+                    let _ = crate::offline::remove_offline_book(&bid);
+                    return;
+                }
                 let ext = std::path::Path::new(&track.file_name)
                     .extension()
                     .and_then(|e| e.to_str())
@@ -168,6 +183,10 @@ impl AppState {
                 }
             }
 
+            if slot.cancelled() {
+                let _ = crate::offline::remove_offline_book(&bid);
+                return;
+            }
             let manifest = crate::offline::OfflineManifest {
                 book_id: bid.clone(),
                 track_files,

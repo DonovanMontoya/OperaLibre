@@ -132,6 +132,66 @@ pub fn local_track_file_url(book_id: &str, track_index: usize) -> Option<String>
     path.is_file().then(|| format!("file://{}", path.display()))
 }
 
+type CancelFlag = std::sync::Arc<std::sync::atomic::AtomicBool>;
+
+/// Download workers still running, by book, with the flag that asks each one to stop.
+static ACTIVE_DOWNLOADS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, CancelFlag>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn active_downloads() -> std::sync::MutexGuard<'static, HashMap<String, CancelFlag>> {
+    ACTIVE_DOWNLOADS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A book's claim on its offline folder while one worker downloads into it. Dropping it frees
+/// the book for the next download.
+pub struct DownloadSlot {
+    book_id: String,
+    cancel: CancelFlag,
+}
+
+impl DownloadSlot {
+    /// Whether sign-out asked this download to stop.
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl Drop for DownloadSlot {
+    fn drop(&mut self) {
+        let mut active = active_downloads();
+        if active
+            .get(&self.book_id)
+            .is_some_and(|flag| std::sync::Arc::ptr_eq(flag, &self.cancel))
+        {
+            active.remove(&self.book_id);
+        }
+    }
+}
+
+/// Claims `book_id`'s folder for a new download. `None` while an earlier worker for that book is
+/// still running, since two workers share the folder and its `.part` files.
+pub fn claim_download(book_id: &str) -> Option<DownloadSlot> {
+    let mut active = active_downloads();
+    if active.contains_key(book_id) {
+        return None;
+    }
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    active.insert(book_id.to_owned(), cancel.clone());
+    Some(DownloadSlot {
+        book_id: book_id.to_owned(),
+        cancel,
+    })
+}
+
+/// Asks every running download to stop after its current file.
+pub fn cancel_all_downloads() {
+    for flag in active_downloads().values() {
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 pub fn remove_offline_book(book_id: &str) -> Result<(), String> {
     let Some(dir) = book_dir(book_id) else {
         return Ok(());
@@ -140,4 +200,24 @@ pub fn remove_offline_book(book_id: &str) -> Result<(), String> {
         std::fs::remove_dir_all(&dir).map_err(|e| format!("Could not remove offline copy: {e}"))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_book_has_one_download_until_the_earlier_worker_stops() {
+        let first = claim_download("slot-test-book").expect("free book");
+        assert!(
+            claim_download("slot-test-book").is_none(),
+            "a retry must wait for the running worker"
+        );
+        assert!(!first.cancelled());
+        cancel_all_downloads();
+        assert!(first.cancelled());
+        drop(first);
+        let again = claim_download("slot-test-book").expect("freed when the worker stops");
+        assert!(!again.cancelled());
+    }
 }
