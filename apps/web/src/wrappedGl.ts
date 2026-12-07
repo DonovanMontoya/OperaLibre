@@ -126,6 +126,12 @@ vec3 cover(vec2 p, float t, vec3 c0, vec3 c1, vec3 c2, sampler2D tex, float hasC
   vec3 img = vec3(texture(tex, uv + vec2(split, 0.0)).r, texture(tex, uv).g, texture(tex, uv - vec2(split, 0.0)).b);
   float luma = dot(img, vec3(0.299, 0.587, 0.114));
   vec3 col = mix(img, ramp(c0, c1, c2, luma), 0.3);
+  // Keep the light ink readable over light covers: the brightest areas are
+  // pulled down to a mid-dark level like every other scene and toward the
+  // palette, so a white cover turns into a warm shade instead of flat grey.
+  float lit = dot(col, vec3(0.299, 0.587, 0.114));
+  col *= min(1.0, 0.32 / max(lit, 0.001));
+  col = mix(col, (c0 + c1) * 0.5, 0.45 * ss(0.32, 0.85, lit));
   col *= 0.55 + 0.45 * ss(1.2, 0.2, r);
   return col;
 }

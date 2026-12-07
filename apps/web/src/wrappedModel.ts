@@ -429,6 +429,20 @@ export function detailsNote(summary: WrappedSummary): string | null {
   return `Book-by-book details are recorded ${since}.`;
 }
 
+/** The most covers the finished-books wall shows: four rows on a phone. */
+export const FINISHED_WALL_LIMIT = 20;
+
+/**
+ * The covers for the finished-books wall, most recent last. Every finished book
+ * gets a cover while they fit; past the limit the last tile counts the rest, so
+ * the wall always adds up to the number above it.
+ */
+export function finishedWall(finished: WrappedFinish[], limit = FINISHED_WALL_LIMIT): { books: WrappedFinish[]; more: number } {
+  if (finished.length <= limit) return { books: finished, more: 0 };
+  const shown = limit - 1;
+  return { books: finished.slice(-shown), more: finished.length - shown };
+}
+
 export function shortDate(ymd: string): string {
   const date = new Date(`${ymd}T00:00:00`);
   if (Number.isNaN(date.getTime())) return ymd;

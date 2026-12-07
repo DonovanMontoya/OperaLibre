@@ -241,6 +241,14 @@
   color: var(--wrapped-ink-soft);
 }
 
+/* Thin mono lines need a tight shade of their own; the slide's wide glow is
+   too faint behind 13px strokes when a cover lights up the backdrop. */
+.wrapped-kicker,
+.wrapped-hint,
+.wrapped-footnote {
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.75), 0 0 10px rgb(0 0 0 / 0.55);
+}
+
 .wrapped-hint {
   margin-top: 24px;
 }
@@ -482,6 +490,16 @@
 
 .wrapped-wall .wrapped-cover-sm {
   width: 100%;
+}
+
+.wrapped-wall-more {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  border: 1px solid var(--wrapped-line);
+  border-radius: 4px;
+  background: var(--wrapped-glass);
+  font: 600 18px/1 "JetBrains Mono", ui-monospace, monospace;
 }
 
 /* The closing card, sized like a phone story so a screenshot works too. */
