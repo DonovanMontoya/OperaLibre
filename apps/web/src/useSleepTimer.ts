@@ -108,7 +108,7 @@ export function useSleepTimer({
     // sleepRemaining seeds the deadline once when the timer arms; after that
     // the deadline ref drives the countdown, and re-arming on every tick
     // would reset it each second.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- sleepRemaining seeds the deadline once when the timer arms; re-arming on every tick would reset it
   }, [isPlaying, nativeAudio, sleepTimerArmed]);
 
   function configureSleepTimer(minutes: number, atChapterEnd = false) {

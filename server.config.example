@@ -55,5 +55,10 @@ libation_reader_refreshes_per_hour = 3
 # simply disabled and user-provided .sync.json sidecars still work.
 alignment_cli_path =
 
+# Optional ffmpeg and ffprobe, used for MP4 faststart conversion, loudness
+# analysis, sharing clips as audio, converting audio for Kobo read-along
+# exports, and cutting audio for follow-along sync and chapter-note
+# transcripts. Leave blank to search PATH. A blank ffprobe is looked for
+# beside ffmpeg first.
 ffmpeg_path =
 ffprobe_path =

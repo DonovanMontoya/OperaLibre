@@ -129,7 +129,7 @@ export function BookPreviewBar({ book, active, downloaded, onStart, onStop, onCo
     };
     // Keyed on ids so a refreshed book object, or a download finishing
     // mid-sample, does not restart it; the next track picks up the file.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on ids so a refreshed book object or a download finishing mid-sample does not restart the sample
   }, [streamPath, trackId, active]);
 
   // timeupdate can be infrequent; only run a clock while the sample is playing.

@@ -168,7 +168,7 @@ export function useCarPlay({
     };
     // Rebuilt from the signature rather than the book objects, which are
     // replaced on every progress save.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- rebuilt from the library signature, not the book objects that every progress save replaces
   }, [carLibrarySignature, currentUser.id, speed]);
 
   const carEventHandlersRef = useRef({
