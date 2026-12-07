@@ -21,10 +21,8 @@ pub enum Screen {
     Library,
     Series,
     Stats,
-    GetBooks,
     BookDetail(String),
     Reader,
-    Admin,
     Settings,
 }
 
@@ -130,7 +128,9 @@ pub struct AppState {
     pub inspector_open: bool,
     pub inspector_tab: InspectorTab,
     pub popover: OpenPopover,
-    pub admin: crate::admin_state::AdminState,
+    /// Settings' change-password fields.
+    pub current_pw_input: TextEdit,
+    pub new_own_pw_input: TextEdit,
     pub offline: crate::offline::OfflineStore,
 
     // Library & filtering
@@ -200,7 +200,8 @@ impl Default for AppState {
             inspector_open: false,
             inspector_tab: InspectorTab::Chapters,
             popover: OpenPopover::None,
-            admin: crate::admin_state::AdminState::default(),
+            current_pw_input: TextEdit::new(""),
+            new_own_pw_input: TextEdit::new(""),
             offline: crate::offline::OfflineStore::scan_disk(),
             books: Vec::new(),
             library_loading: false,
@@ -294,12 +295,6 @@ impl AppState {
                 self.fetch_book_extras(book_id.clone());
             } else if matches!(next, Screen::Stats) && self.stats.is_none() {
                 self.refresh_stats();
-            } else if matches!(next, Screen::Admin) {
-                self.load_admin_data(false);
-            } else if matches!(next, Screen::GetBooks) {
-                self.load_get_books();
-            } else if matches!(next, Screen::Settings) {
-                self.load_agent_tokens();
             }
         }
     }
@@ -346,7 +341,6 @@ impl AppState {
             .collect();
         self.stats = Some(demo::demo_stats());
         self.finish_feed = demo::demo_finish_feed();
-        self.admin = crate::admin_state::AdminState::demo();
         self.offline.downloaded_ids.insert("piranesi".into());
         self.offline
             .total_bytes_by_book
@@ -659,8 +653,9 @@ impl AppState {
         self.reader = None;
         self.stats = None;
         self.finish_feed = FinishFeed::default();
-        // Admin data is per account and can hold a just-created assistant token in plain text.
-        self.admin = crate::admin_state::AdminState::default();
+        // Typed passwords belong to this account.
+        self.current_pw_input = TextEdit::new("");
+        self.new_own_pw_input = TextEdit::new("");
         self.screen = Screen::ListenNow;
         self.popover = OpenPopover::None;
         prev_session
@@ -1726,7 +1721,7 @@ mod tests {
     }
 
     #[test]
-    fn signing_out_forgets_the_accounts_admin_secrets() {
+    fn signing_out_forgets_typed_passwords() {
         let mut state = AppState {
             session: Some(Session {
                 server_url: "https://a.example".into(),
@@ -1735,10 +1730,10 @@ mod tests {
             }),
             ..AppState::default()
         };
-        state.admin.revealed_agent_token = Some("olagent_secret_for_a".into());
+        state.current_pw_input = TextEdit::new("account-a-password");
         let previous = state.clear_account_state();
         assert_eq!(previous.map(|s| s.token), Some("account-a".into()));
-        assert!(state.admin.revealed_agent_token.is_none());
+        assert!(state.current_pw_input.text.is_empty());
         assert!(state.session.is_none());
     }
 

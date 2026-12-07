@@ -1,10 +1,7 @@
-pub mod admin;
 pub mod auth;
 pub mod detail;
-pub mod get_books;
 pub mod library;
 pub mod listen_now;
-pub mod metadata_editor;
 pub mod player_dock;
 mod reader;
 pub mod series;
@@ -71,9 +68,7 @@ pub fn root_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         Screen::Library => library::view(s, &p, stage_width),
         Screen::Series => series::view(s, &p, stage_width),
         Screen::Stats => stats::view(s, &p, stage_width),
-        Screen::GetBooks => get_books::view(s, &p, stage_width),
         Screen::BookDetail(id) => detail::view(s, &p, id, stage_width),
-        Screen::Admin => admin::view(s, &p, stage_width),
         Screen::Settings => settings::view(s, &p, stage_width),
         Screen::Reader => reader::view(s, &p, stage_width),
     };
@@ -216,14 +211,6 @@ pub fn root_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             .child(reader::typography_popover(s, &p));
     }
 
-    if s.admin.metadata_editor_open {
-        root = root.child(metadata_editor::overlay(s, &p));
-    }
-
-    if s.admin.gift_modal_book_id.is_some() {
-        root = root.child(get_books::gift_modal(s, &p));
-    }
-
     if s.show_updates {
         root = root.child(updates::overlay(s, &p));
     }
@@ -290,15 +277,6 @@ fn sidebar(s: &AppState, p: &Palette, titlebar_inset: f32, width: f32) -> El {
             None,
             p,
             |s: &mut AppState| s.navigate(Screen::Stats),
-        ))
-        .child(nav_item(
-            "nav-get-books",
-            "Get books",
-            &icons::DOWNLOAD,
-            matches!(s.screen, Screen::GetBooks),
-            None,
-            p,
-            |s: &mut AppState| s.navigate(Screen::GetBooks),
         ));
 
     // Section label: 24px above, 8px below, sentence case.
@@ -396,7 +374,6 @@ fn sidebar(s: &AppState, p: &Palette, titlebar_inset: f32, width: f32) -> El {
             .unwrap_or_default()
     };
 
-    let is_admin = s.user.as_ref().is_some_and(|u| u.is_admin || u.is_owner);
     let mut footer = col()
         .key("sidebar-footer")
         .w_full()
@@ -404,17 +381,6 @@ fn sidebar(s: &AppState, p: &Palette, titlebar_inset: f32, width: f32) -> El {
         .py(12.0)
         .gap(4.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], p.hairline);
-    if is_admin {
-        footer = footer.child(nav_item(
-            "nav-admin",
-            "Administration",
-            &icons::SHIELD,
-            matches!(s.screen, Screen::Admin),
-            None,
-            p,
-            |s: &mut AppState| s.navigate(Screen::Admin),
-        ));
-    }
     footer = footer
         .child(nav_item(
             "nav-settings",
@@ -539,8 +505,6 @@ fn main_top_bar(s: &AppState, p: &Palette, titlebar_inset: f32) -> El {
         Screen::Library => "Library".to_owned(),
         Screen::Series => "Series & genres".to_owned(),
         Screen::Stats => "Listening log".to_owned(),
-        Screen::GetBooks => "Get books".to_owned(),
-        Screen::Admin => "Administration".to_owned(),
         Screen::Settings => "Settings".to_owned(),
         Screen::Reader => s
             .reader

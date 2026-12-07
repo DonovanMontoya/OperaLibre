@@ -169,34 +169,10 @@ pub static PLUS: Icon = Icon {
     body: r#"<path d="M8 3.2V12.8M3.2 8H12.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
 };
 
-pub static SHIELD: Icon = Icon {
-    name: "ol-shield",
-    view: 16.0,
-    body: r#"<path d="M8 2.2L13 4.2V7.8C13 10.9 10.9 13 8 14C5.1 13 3 10.9 3 7.8V4.2L8 2.2Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" fill="none"/>"#,
-};
-
-pub static USERS: Icon = Icon {
-    name: "ol-users",
-    view: 16.0,
-    body: r#"<circle cx="6.2" cy="5.4" r="2.2" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M2.2 13C2.5 10.6 4.1 9.4 6.2 9.4C8.3 9.4 9.9 10.6 10.2 13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"/><circle cx="11.4" cy="6.2" r="1.6" stroke="currentColor" stroke-width="1.4" fill="none"/><path d="M11.6 9.8C12.9 10 13.8 11 14 12.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none"/>"#,
-};
-
-pub static BEAKER: Icon = Icon {
-    name: "ol-beaker",
-    view: 16.0,
-    body: r#"<path d="M5.6 2.5H10.4M6.6 2.5V6.2L3.3 12.1C2.9 12.8 3.4 13.6 4.2 13.6H11.8C12.6 13.6 13.1 12.8 12.7 12.1L9.4 6.2V2.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M4.8 10.2H11.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
-};
-
 pub static DOWNLOAD: Icon = Icon {
     name: "ol-download",
     view: 16.0,
     body: r#"<path d="M8 2.8V10.2M5.2 7.6L8 10.4L10.8 7.6M3 12.8H13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
-};
-
-pub static EDIT: Icon = Icon {
-    name: "ol-edit",
-    view: 16.0,
-    body: r#"<path d="M10.8 2.8L13.2 5.2L5.6 12.8L2.8 13.2L3.2 10.4L10.8 2.8Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" fill="none"/>"#,
 };
 
 pub static QUEUE: Icon = Icon {
@@ -227,12 +203,6 @@ pub static CLOSE: Icon = Icon {
     name: "ol-close",
     view: 16.0,
     body: r#"<path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
-};
-
-pub static KEY: Icon = Icon {
-    name: "ol-key",
-    view: 16.0,
-    body: r#"<circle cx="5.4" cy="8" r="2.8" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M8.2 8H13.6M11.6 8V10.2M13.4 8V9.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
 };
 
 pub static ARROW_UP: Icon = Icon {

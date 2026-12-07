@@ -252,75 +252,7 @@ pub fn view(s: &AppState, p: &Palette, book_id: &str, width: f32) -> El {
                                     }
                                 },
                             )
-                        })
-                        .children(
-                            (s.demo_mode
-                                || s.admin
-                                    .book_gifts
-                                    .as_ref()
-                                    .is_some_and(|g| g.enabled && g.can_send))
-                            .then(|| {
-                                let id_gift = book.id.clone();
-                                secondary_button(
-                                    "folio-gift",
-                                    "Gift book",
-                                    None,
-                                    false,
-                                    p,
-                                    move |s: &mut AppState| s.open_gift_modal(&id_gift),
-                                )
-                            }),
-                        )
-                        .children(book.sync_file.is_some().then(|| {
-                            let id_kobo = book.id.clone();
-                            secondary_button(
-                                "folio-kobo",
-                                "Export for Kobo",
-                                Some(&icons::DOWNLOAD),
-                                false,
-                                p,
-                                |_| {},
-                            )
-                            .on_press_tx(
-                                move |s: &mut AppState, tx| s.export_kobo_epub(id_kobo.clone(), tx),
-                            )
-                        }))
-                        .children(
-                            s.user
-                                .as_ref()
-                                .is_some_and(|u| u.is_admin || u.is_owner)
-                                .then(|| {
-                                    let id_edit = book.id.clone();
-                                    secondary_button(
-                                        "folio-edit-metadata",
-                                        "Edit metadata",
-                                        Some(&icons::EDIT),
-                                        false,
-                                        p,
-                                        move |s: &mut AppState| s.open_metadata_editor(&id_edit),
-                                    )
-                                }),
-                        )
-                        .children(
-                            (book.reading_file.is_none()
-                                && s.user.as_ref().is_some_and(|u| u.is_admin || u.is_owner))
-                            .then(|| {
-                                let id_epub = book.id.clone();
-                                secondary_button(
-                                    "folio-pair-epub",
-                                    "Pair EPUB",
-                                    Some(&icons::BOOK_OPEN),
-                                    false,
-                                    p,
-                                    |_| {},
-                                )
-                                .on_press_tx(
-                                    move |s: &mut AppState, tx| {
-                                        s.pick_and_upload_ebook(id_epub.clone(), tx)
-                                    },
-                                )
-                            }),
-                        ),
+                        }),
                 )
                 .children(reading_actions),
         );
