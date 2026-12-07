@@ -116,7 +116,7 @@ Audible import runs in [Libation](libation.md), a separate program with its own 
 
 ## Where are the logs?
 
-Release installations started with the Open launcher or the installer's helper scripts write to `data/server.log` inside the installation folder. When you run the binary yourself, the server logs to stdout/stderr. With `systemd`:
+Release installations started with the Open launcher or the installer's helper scripts write to `data/server.log` inside the installation folder. When you run the binary yourself, the server logs to stdout/stderr. In [Docker](docker.md), run `docker compose logs operalibre` from the folder holding `compose.yaml`. With `systemd`:
 
 ```bash
 journalctl -u operalibre -f

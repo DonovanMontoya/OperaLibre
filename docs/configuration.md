@@ -77,7 +77,8 @@ libation_reader_refreshes_per_hour = 3
 # Optional EPUB narration alignment.
 alignment_cli_path =
 
-# Optional MP4 faststart conversion.
+# Optional ffmpeg and ffprobe (faststart, loudness, clips, Kobo exports,
+# follow-along and chapter-note audio). Blank searches PATH.
 ffmpeg_path =
 ffprobe_path =
 ```
@@ -142,7 +143,7 @@ If the copy fails, the original library stays active. You can retry with the sam
 
 ### Data directory
 
-The server keeps its state — accounts, sessions, listening progress, the reading log, completions, the work index, metadata overrides, and Libation requests — in one SQLite database, `operalibre.db`, inside `data_dir`. The directory also holds generated sync maps (`sync/`), the durable sync queue and schedules (`sync-jobs.json`, `sync-schedules.json`, and `sync-sweep.json`; a queue the server cannot read at startup is renamed to `sync-jobs.json.unreadable` (or `.unreadable.1`, `.unreadable.2`, and so on if that name is taken) and the server starts with an empty one), cached cover art (`covers/`), optional import-account credentials, the server log and PID file written by the launcher, and `update-backups/` from in-app updates. The release launchers and the installer read `data_dir` from `server.config` too, so moving it relocates all of those files together. On Unix, everything in it is kept readable only by the account running the server.
+The server keeps its state — accounts, sessions, listening progress, the reading log, completions, the work index, metadata overrides, and Libation requests — in one SQLite database, `operalibre.db`, inside `data_dir`. The directory also holds generated sync maps (`sync/`), the durable sync queue and schedules (`sync-jobs.json`, `sync-schedules.json`, and `sync-sweep.json`; a queue the server cannot read at startup is renamed to `sync-jobs.json.unreadable` (or `.unreadable.1`, `.unreadable.2`, and so on if that name is taken) and the server starts with an empty one), cached cover art (`covers/`), chapter-note transcripts (`chapter-transcripts/`) and the chapter-notes schedule (`chapter-notes-schedule.json`), optional import-account credentials, the server log and PID file written by the launcher, and `update-backups/` from in-app updates. The release launchers and the installer read `data_dir` from `server.config` too, so moving it relocates all of those files together. On Unix, everything in it is kept readable only by the account running the server.
 
 | Key | Default | Description |
 | --- | --- | --- |
@@ -189,8 +190,8 @@ The same ffmpeg measures each book's loudness in the background after a scan, so
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `ffmpeg_path` | *(empty)* | Path to the ffmpeg binary used for faststart conversion, loudness analysis, and sharing clips as audio. |
-| `ffprobe_path` | *(empty)* | Path to the ffprobe binary used to verify converted files. |
+| `ffmpeg_path` | *(empty)* | Path to the ffmpeg binary used for faststart conversion, loudness analysis, sharing clips as audio, converting audio formats other than MP3 and MPEG-4 for Kobo read-along exports, and cutting audio for follow-along sync and chapter-note transcripts. If blank, the server searches `PATH`. |
+| `ffprobe_path` | *(empty)* | Path to the ffprobe binary used to verify converted files. If blank, the server looks beside ffmpeg, then on `PATH`. |
 
 ## Environment variables
 

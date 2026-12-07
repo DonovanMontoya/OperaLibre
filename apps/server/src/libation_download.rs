@@ -574,7 +574,9 @@ layout = [b'ftyp', b'moov', b'mdat'] if faststart else [b'ftyp', b'mdat', b'moov
             "(books / 'large').write_bytes(b'x' * 2048)",
             "(books / 'link').symlink_to('/tmp')",
             "os.mkfifo(temporary / 'pipe')",
-            "import socket\nsock = socket.socket(socket.AF_UNIX)\nsock.bind(str(temporary / 'socket'))",
+            // A relative bind keeps the socket address short: the absolute
+            // staging path can exceed macOS's 104-byte AF_UNIX limit.
+            "import socket\nos.chdir(temporary)\nsock = socket.socket(socket.AF_UNIX)\nsock.bind('socket')",
         ] {
             let (_root, config) = fixture(script);
             assert!(run(&config, budget()).await.is_err());
