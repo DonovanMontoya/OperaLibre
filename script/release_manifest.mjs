@@ -27,7 +27,6 @@ function escape(text) {
 export async function releasePackages({ assets, version, tag, repository }) {
   const base = `https://github.com/${repository}/releases/download/${encodeURIComponent(tag)}/`;
   const server = new RegExp(`^operalibre-${escape(version)}-combined-${PLATFORM}\\.(tar\\.gz|zip)$`);
-  const desktop = new RegExp(`^operalibre-${escape(version)}-desktop-(macos-(?:arm64|x64))\\.zip$`);
   const frontend = `operalibre-${version}-frontend.zip`;
   const packages = [];
   for (const name of (await readdir(assets)).sort()) {
@@ -46,14 +45,6 @@ export async function releasePackages({ assets, version, tag, repository }) {
         ...(await common()),
         format: match[2],
         root: name.slice(0, -(match[2].length + 1))
-      });
-    } else if (!version.includes("-") && desktop.test(name)) {
-      packages.push({
-        component: "desktop",
-        platform: name.match(desktop)[1],
-        ...(await common()),
-        format: "zip",
-        root: "OperaLibre Desktop.app"
       });
     } else if (name === frontend) {
       packages.push({

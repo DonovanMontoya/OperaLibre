@@ -605,59 +605,6 @@ pub struct BookChapterNotes {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct StreakDay {
-    pub date: String,
-    pub minutes: f64,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProfileRecentBook {
-    pub id: String,
-    pub title: String,
-    #[serde(default)]
-    pub cover_art_url: Option<String>,
-    pub hours_read: f64,
-    pub finished: bool,
-    #[serde(default)]
-    pub updated_at: String,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProfileStats {
-    #[serde(default)]
-    pub total_hours_read: f64,
-    #[serde(default)]
-    pub books_finished: u64,
-    #[serde(default)]
-    pub total_tracks_completed: u64,
-    #[serde(default)]
-    pub current_streak_days: u64,
-    #[serde(default)]
-    pub longest_streak_days: u64,
-    #[serde(default)]
-    pub avg_daily_minutes: f64,
-    #[serde(default)]
-    pub last_listened_at: Option<String>,
-    #[serde(default)]
-    pub favorite_narrator: Option<String>,
-    #[serde(default)]
-    pub favorite_genre: Option<String>,
-    #[serde(default)]
-    pub days_active: u64,
-    #[serde(default)]
-    pub member_since: String,
-    #[serde(default)]
-    pub streak_calendar: Vec<StreakDay>,
-    #[serde(default)]
-    pub recent_books: Vec<ProfileRecentBook>,
-    #[serde(default)]
-    pub measuring_since: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct FinishEvent {
     pub id: String,
     pub user_id: String,

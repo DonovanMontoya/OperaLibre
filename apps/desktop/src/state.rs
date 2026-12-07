@@ -11,7 +11,7 @@ use crate::covers::CoverStore;
 use crate::demo;
 use crate::models::{
     AuthUser, Book, BookChapterNotes, BookProgress, Clip, ClipList, CompletionWritePayload,
-    FinishFeed, ProfileStats, ProgressWritePayload, SPEED_STEP, normalize_speed,
+    FinishFeed, ProgressWritePayload, SPEED_STEP, normalize_speed,
 };
 use crate::storage::{self, DesktopPrefs, SavedSessionSecret};
 
@@ -19,8 +19,6 @@ use crate::storage::{self, DesktopPrefs, SavedSessionSecret};
 pub enum Screen {
     ListenNow,
     Library,
-    Series,
-    Stats,
     BookDetail(String),
     Settings,
 }
@@ -139,7 +137,6 @@ pub struct AppState {
     pub filter: LibraryFilter,
     pub sort: LibrarySort,
     pub grid_view: bool,
-    pub selected_series: Option<String>,
 
     // Book details auxiliary data
     pub clips_by_book: HashMap<String, ClipList>,
@@ -149,7 +146,6 @@ pub struct AppState {
     pub clip_note_input: TextEdit,
 
     // Profile & activity
-    pub stats: Option<ProfileStats>,
     pub finish_feed: FinishFeed,
 
     // Playback & covers
@@ -159,8 +155,6 @@ pub struct AppState {
 
     // Transient feedback
     pub toast: Option<Toast>,
-    pub show_updates: bool,
-    pub update_status: crate::updates::UpdateStatus,
 }
 
 impl Default for AppState {
@@ -207,20 +201,16 @@ impl Default for AppState {
             filter: LibraryFilter::All,
             sort: LibrarySort::Recent,
             grid_view,
-            selected_series: None,
             clips_by_book: HashMap::new(),
             notes_by_book: HashMap::new(),
             show_spoilers: false,
             clip_title_input: TextEdit::new(""),
             clip_note_input: TextEdit::new(""),
-            stats: None,
             finish_feed: FinishFeed::default(),
             audio,
             covers: CoverStore::default(),
             scrub_preview: None,
             toast: None,
-            show_updates: false,
-            update_status: crate::updates::UpdateStatus::default(),
         }
     }
 }
@@ -288,8 +278,6 @@ impl AppState {
             if let Screen::BookDetail(ref book_id) = next {
                 self.detail_tab = DetailTab::Chapters;
                 self.fetch_book_extras(book_id.clone());
-            } else if matches!(next, Screen::Stats) && self.stats.is_none() {
-                self.refresh_stats();
             }
         }
     }
@@ -330,7 +318,6 @@ impl AppState {
                 )
             })
             .collect();
-        self.stats = Some(demo::demo_stats());
         self.finish_feed = demo::demo_finish_feed();
         self.offline.downloaded_ids.insert("piranesi".into());
         self.offline
@@ -398,7 +385,6 @@ impl AppState {
                         s.server_reachable = Some(true);
                         tx.instant();
                         s.refresh_library();
-                        s.refresh_stats();
                     }
                     Ok(status) => {
                         s.server_reachable = Some(true);
@@ -605,7 +591,6 @@ impl AppState {
                         s.screen = Screen::ListenNow;
                         s.persist_prefs();
                         s.refresh_library();
-                        s.refresh_stats();
                     }
                     Err(err) => {
                         s.auth_error = Some(err);
@@ -641,7 +626,6 @@ impl AppState {
         self.books.clear();
         self.clips_by_book.clear();
         self.notes_by_book.clear();
-        self.stats = None;
         self.finish_feed = FinishFeed::default();
         // Typed passwords belong to this account.
         self.current_pw_input = TextEdit::new("");
@@ -730,30 +714,6 @@ impl AppState {
                         s.show_toast(format!("Library rescanned ({count} titles)"), false);
                     }
                     Err(err) => s.show_toast(err, true),
-                }
-            });
-        });
-    }
-
-    pub fn refresh_stats(&mut self) {
-        if self.demo_mode {
-            self.stats = Some(demo::demo_stats());
-            return;
-        }
-        let Some(sess) = self.session.clone() else {
-            return;
-        };
-        let Some(handle) = self.handle.clone() else {
-            return;
-        };
-        let _ = rune::task::spawn("operalibre stats", move || {
-            let res = api::get_profile_stats(&sess);
-            handle.update(move |s, _| {
-                if s.session.as_ref() != Some(&sess) {
-                    return;
-                }
-                if let Ok(stats) = res {
-                    s.stats = Some(stats);
                 }
             });
         });

@@ -245,15 +245,12 @@ test("the release verifier accepts exactly what the updaters accept", async () =
   await assert.rejects(verifyManifestEnvelope(fixture.direct, [fixture.otherKey]));
 });
 
-test("a release manifest lists server, desktop, frontend and sync add-on packages", async () => {
+test("a release manifest lists each platform package, the frontend and the sync add-on", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "operalibre-manifest-test-"));
   try {
     for (const name of [
       "operalibre-1.2.3-combined-linux-x64.tar.gz",
       "operalibre-1.2.3-combined-windows-x64.zip",
-      "operalibre-1.2.3-desktop-macos-arm64.zip",
-      "operalibre-1.2.3-desktop-macos-x64.zip",
-      "operalibre-1.2.3-desktop-windows-x64.zip",
       "operalibre-1.2.3-frontend.zip",
       "operalibre-1.2.3-update-linux-x64.zip",
       "operalibre-1.2.3-android-unsigned.apk"
@@ -274,8 +271,6 @@ test("a release manifest lists server, desktop, frontend and sync add-on package
     assert.deepEqual(packages.map(({ component, platform, format, root }) => [component, platform, format, root]), [
       ["server", "linux-x64", "tar.gz", "operalibre-1.2.3-combined-linux-x64"],
       ["server", "windows-x64", "zip", "operalibre-1.2.3-combined-windows-x64"],
-      ["desktop", "macos-arm64", "zip", "OperaLibre Desktop.app"],
-      ["desktop", "macos-x64", "zip", "OperaLibre Desktop.app"],
       ["frontend", "any", "zip", "operalibre-1.2.3-frontend"],
       ["readalong-sync", "linux-x64", "zip", "operalibre-readalong-sync-1.0.0-linux-x64"]
     ]);
@@ -291,7 +286,7 @@ test("a release manifest lists server, desktop, frontend and sync add-on package
     const key = privateKeyFromSeed(TEST_SEED);
     const envelope = { payload, signatures: [signEnvelope(key, "manifest", payload)] };
     const manifest = await verifyManifestEnvelope(envelope, [TEST_PUBLIC_KEY]);
-    assert.equal(manifest.packages.length, 6);
+    assert.equal(manifest.packages.length, 4);
     assert.deepEqual(manifest.bridges, []);
   } finally {
     await rm(directory, { recursive: true, force: true });

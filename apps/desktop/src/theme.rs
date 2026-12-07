@@ -249,20 +249,6 @@ pub mod ty {
         }
     }
 
-    pub const fn stat_number() -> TextStyle {
-        TextStyle {
-            size: 28.0,
-            weight: 500.0,
-            family: SERIF,
-            line_height: 32.0,
-            tracking: -0.3,
-            variations: "",
-            features: "'tnum' 1",
-            optical_size: OpticalSize::Auto,
-            italic: false,
-        }
-    }
-
     pub const fn wordmark() -> TextStyle {
         TextStyle {
             size: 16.0,

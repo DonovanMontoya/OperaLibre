@@ -7,7 +7,7 @@ use ureq::Agent;
 
 use crate::models::{
     AuthStatus, Book, BookChapterNotes, BookProgress, Clip, ClipList, CompletionWritePayload,
-    FinishFeed, HealthResponse, LoginResponse, ProfileStats, Progress, ProgressWritePayload,
+    FinishFeed, HealthResponse, LoginResponse, Progress, ProgressWritePayload,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -400,20 +400,6 @@ pub fn get_chapter_notes(
         return Ok(None);
     }
     read_json(resp).map(Some)
-}
-
-pub fn get_profile_stats(session: &Session) -> Result<ProfileStats, String> {
-    let base = session.normalized_base();
-    let url = format!(
-        "{base}/api/profile/stats?tzOffsetMinutes={}",
-        local_tz_offset_minutes()
-    );
-    let resp = agent(15)
-        .get(&url)
-        .header("Authorization", &format!("Bearer {}", session.token))
-        .call()
-        .map_err(|e| format!("Could not fetch stats: {e}"))?;
-    read_json(resp)
 }
 
 pub fn get_finish_feed(session: &Session) -> Result<FinishFeed, String> {

@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use crate::models::{
     AudioAnalysis, AuthUser, Book, BookChapterNotes, BookProgress, BookTag, Chapter, ChapterNote,
-    Clip, ClipList, CompanionFile, FinishEvent, FinishFeed, MetadataSummary, ProfileRecentBook,
-    ProfileStats, ReadingFile, SharedProgress, StreakDay, SyncFile, SyncQuality, Track,
+    Clip, ClipList, CompanionFile, FinishEvent, FinishFeed, MetadataSummary, ReadingFile,
+    SharedProgress, SyncFile, SyncQuality, Track,
 };
 
 pub fn demo_user() -> AuthUser {
@@ -700,71 +700,6 @@ pub fn demo_chapter_notes() -> HashMap<String, BookChapterNotes> {
         },
     );
     map
-}
-
-pub fn demo_stats() -> ProfileStats {
-    let mut calendar = Vec::with_capacity(140);
-    let pattern = [
-        0.0, 22.0, 48.0, 35.0, 0.0, 64.0, 82.0, 18.0, 42.0, 55.0, 0.0, 28.0, 91.0, 44.0, 36.0,
-        15.0, 0.0, 52.0, 74.0,
-    ];
-    for i in 0..140 {
-        let day_offset = 139 - i;
-        let mins: f64 = pattern[(i * 5 + 3) % pattern.len()];
-        calendar.push(StreakDay {
-            date: format!("Day -{day_offset}"),
-            minutes: if i >= 130 { mins.max(24.0) } else { mins },
-        });
-    }
-    ProfileStats {
-        total_hours_read: 142.6,
-        books_finished: 14,
-        total_tracks_completed: 68,
-        current_streak_days: 10,
-        longest_streak_days: 23,
-        avg_daily_minutes: 46.0,
-        last_listened_at: Some("Today, 11:42 AM".into()),
-        favorite_narrator: Some("Chiwetel Ejiofor".into()),
-        favorite_genre: Some("Science Fiction".into()),
-        days_active: 98,
-        member_since: "September 2025".into(),
-        streak_calendar: calendar,
-        recent_books: vec![
-            ProfileRecentBook {
-                id: "piranesi".into(),
-                title: "Piranesi".into(),
-                cover_art_url: None,
-                hours_read: 4.2,
-                finished: false,
-                updated_at: "Today".into(),
-            },
-            ProfileRecentBook {
-                id: "left-hand".into(),
-                title: "The Left Hand of Darkness".into(),
-                cover_art_url: None,
-                hours_read: 3.3,
-                finished: false,
-                updated_at: "Yesterday".into(),
-            },
-            ProfileRecentBook {
-                id: "earthsea".into(),
-                title: "A Wizard of Earthsea".into(),
-                cover_art_url: None,
-                hours_read: 7.3,
-                finished: true,
-                updated_at: "Nov 5".into(),
-            },
-            ProfileRecentBook {
-                id: "invisible-cities".into(),
-                title: "Invisible Cities".into(),
-                cover_art_url: None,
-                hours_read: 5.2,
-                finished: true,
-                updated_at: "Oct 21".into(),
-            },
-        ],
-        measuring_since: Some("2025-09-14".into()),
-    }
 }
 
 pub fn demo_finish_feed() -> FinishFeed {

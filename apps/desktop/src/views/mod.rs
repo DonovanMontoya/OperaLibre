@@ -3,10 +3,7 @@ pub mod detail;
 pub mod library;
 pub mod listen_now;
 pub mod player_dock;
-pub mod series;
 pub mod settings;
-pub mod stats;
-mod updates;
 
 use rune::{Color, Cx, El, Icon, ScrollSpec, col, el, icon, row, text};
 
@@ -31,11 +28,7 @@ pub fn root_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
     if !s.is_authenticated() {
         let auth = auth::view(s, &p, height);
-        return if s.show_updates {
-            auth.child(updates::overlay(s, &p))
-        } else {
-            auth
-        };
+        return auth;
     }
 
     let mut body = row().key("app-shell").w_full().h_full().fill(p.stage_bg);
@@ -65,8 +58,6 @@ pub fn root_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let main_content = match &s.screen {
         Screen::ListenNow => listen_now::view(s, &p, stage_width),
         Screen::Library => library::view(s, &p, stage_width),
-        Screen::Series => series::view(s, &p, stage_width),
-        Screen::Stats => stats::view(s, &p, stage_width),
         Screen::BookDetail(id) => detail::view(s, &p, id, stage_width),
         Screen::Settings => settings::view(s, &p, stage_width),
     };
@@ -185,10 +176,6 @@ pub fn root_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         );
     }
 
-    if s.show_updates {
-        root = root.child(updates::overlay(s, &p));
-    }
-
     root
 }
 
@@ -233,24 +220,6 @@ fn sidebar(s: &AppState, p: &Palette, titlebar_inset: f32, width: f32) -> El {
             (total_count > 0).then(|| total_count.to_string()),
             p,
             |s: &mut AppState| s.navigate(Screen::Library),
-        ))
-        .child(nav_item(
-            "nav-series",
-            "Series & genres",
-            &icons::LAYERS,
-            matches!(s.screen, Screen::Series),
-            None,
-            p,
-            |s: &mut AppState| s.navigate(Screen::Series),
-        ))
-        .child(nav_item(
-            "nav-stats",
-            "Listening log",
-            &icons::STATS,
-            matches!(s.screen, Screen::Stats),
-            None,
-            p,
-            |s: &mut AppState| s.navigate(Screen::Stats),
         ));
 
     // Section label: 24px above, 8px below, sentence case.
@@ -477,8 +446,6 @@ fn main_top_bar(s: &AppState, p: &Palette, titlebar_inset: f32) -> El {
     let heading = match &s.screen {
         Screen::ListenNow => "Listen Now".to_owned(),
         Screen::Library => "Library".to_owned(),
-        Screen::Series => "Series & genres".to_owned(),
-        Screen::Stats => "Listening log".to_owned(),
         Screen::Settings => "Settings".to_owned(),
         Screen::BookDetail(id) => s
             .book_by_id(id)

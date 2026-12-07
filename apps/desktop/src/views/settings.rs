@@ -494,7 +494,7 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
             "Previous or next chapter",
             p,
         ))
-        .child(shortcut_row(&["⌘", "1–5"], "Switch primary views", p))
+        .child(shortcut_row(&["⌘", "1–2"], "Switch primary views", p))
         .child(shortcut_row(&["⌘", "\\"], "Toggle sidebar", p))
         .child(shortcut_row(
             &["⌥", "⌘", "I"],
@@ -511,22 +511,7 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
         .px(super::page_gutter(width))
         .pt(24.0)
         .gap(16.0)
-        .child(
-            row()
-                .w_full()
-                .gap(12.0)
-                .center_y()
-                .justify_between()
-                .child(text("Settings").font(ty::page_title()).color(p.primary))
-                .child(secondary_button(
-                    "settings-check-update",
-                    "Check for updates",
-                    None,
-                    false,
-                    p,
-                    AppState::check_for_updates,
-                )),
-        )
+        .child(text("Settings").font(ty::page_title()).color(p.primary))
         .child(appearance_card)
         .child(playback_card)
         .child(sharing_card)

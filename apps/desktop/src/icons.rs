@@ -19,18 +19,6 @@ pub static LIBRARY: Icon = Icon {
     body: r#"<path d="M2.8 3V13M6 3V13M9.2 3.5L11.6 12.8M13.4 4V13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
 };
 
-pub static LAYERS: Icon = Icon {
-    name: "ol-layers",
-    view: 16.0,
-    body: r#"<path d="M8 2.5L13.5 5.5L8 8.5L2.5 5.5L8 2.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" fill="none"/><path d="M2.5 8.5L8 11.5L13.5 8.5M2.5 11.2L8 14L13.5 11.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
-};
-
-pub static STATS: Icon = Icon {
-    name: "ol-stats",
-    view: 16.0,
-    body: r#"<path d="M2.5 13H13.5M4.2 13V8.6M8 13V4.4M11.8 13V6.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
-};
-
 pub static SLIDERS: Icon = Icon {
     name: "ol-sliders",
     view: 16.0,

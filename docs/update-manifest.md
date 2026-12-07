@@ -5,7 +5,7 @@ nav_order: 13
 
 # Update Manifest
 
-Every OperaLibre updater (the server's **Update server**, **Update frontend** and sync add-on install, the macOS host's frontend updater, and the Rune desktop app) reads one signed file to learn about releases:
+Every OperaLibre updater (the server's **Update server**, **Update frontend** and sync add-on install, and the macOS app's frontend updater) reads one signed file to learn about releases:
 
 ```text
 https://github.com/DonovanMontoya/OperaLibre/releases/latest/download/operalibre-manifest-v1.json
@@ -59,18 +59,9 @@ A signature covers the bytes `operalibre-signed-v1\n<type>\n<payload>`, where th
 | --- | --- | --- |
 | `server` | `linux-x64`, `linux-arm64`, `macos-x64`, `macos-arm64`, `windows-x64` | The combined package. It carries `operalibre-updater` and `UPDATE.json`, so it is also the update. A server-only installation applies everything except `web/`. |
 | `frontend` | `any` | The standalone web app. |
-| `desktop` | `macos-arm64`, `macos-x64` | The native Rune desktop app. |
 | `readalong-sync` | the five above | The optional sync add-on, from its own `readalong-sync-v<version>` release. `protocol` is its ADDON.json `protocolVersion`. |
 
 `root` is the single folder the archive extracts to. `format` is `zip` or `tar.gz`.
-
-## Rune desktop updates
-
-**Check for Updates** in the macOS app menu and **Check for updates** in Settings read the stable manifest. The app offers **Install and restart** for a newer desktop package for its architecture. It checks the release signature and rotation chain, the archive size and SHA-256, and the replacement app’s bundle ID, version, and code signature before replacing the current app.
-
-To prepare a stable desktop package, build each architecture with `./script/run_desktop.sh --build-only` from the release source. The bundle version comes from the server version in that source. Sign the app and its bundled updater with the distribution identity, notarize and staple the bundle, then archive it using `ditto -c -k --keepParent`. Name the archive `operalibre-<version>-desktop-macos-<arch>.zip` and add it to the stable release assets before building the signed manifest. The outer archive must contain `OperaLibre Desktop.app`.
-
-Before adding the desktop app to stable release automation, install a prior build and verify a check, download, replacement, and relaunch against a signed candidate on each distributed Mac architecture.
 
 ## Rules that keep old installs working
 

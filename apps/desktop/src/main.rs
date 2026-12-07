@@ -20,7 +20,6 @@ mod progress_queue;
 mod state;
 mod storage;
 mod theme;
-mod updates;
 mod views;
 
 use rune::{App, AppSpec, Chrome, ColorScheme, Key, KeyEvent, MediaKey, MenuItem, Tx};
@@ -28,10 +27,6 @@ use rune::{App, AppSpec, Chrome, ColorScheme, Key, KeyEvent, MediaKey, MenuItem,
 use crate::state::{AppState, DetailTab, OpenPopover, Screen};
 
 fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.show_updates && ev.key == Key::Escape {
-        s.show_updates = false;
-        return true;
-    }
     if !s.is_authenticated() {
         return false;
     }
@@ -78,14 +73,6 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             Key::Text(t) if t == "2" => {
                 s.navigate(Screen::Library);
-                return true;
-            }
-            Key::Text(t) if t == "3" => {
-                s.navigate(Screen::Series);
-                return true;
-            }
-            Key::Text(t) if t == "4" => {
-                s.navigate(Screen::Stats);
                 return true;
             }
             Key::Text(t) if t == "," => {
@@ -176,12 +163,6 @@ fn scene_settings(s: &mut AppState) {
     s.screen = Screen::Settings;
 }
 
-fn scene_stats(s: &mut AppState) {
-    setup_demo_scene(s);
-    s.appearance = ColorScheme::Dark;
-    s.screen = Screen::Stats;
-}
-
 fn scene_auth(s: &mut AppState) {
     s.demo_mode = false;
     s.session = None;
@@ -198,7 +179,6 @@ const SCENES: &[SceneEntry] = &[
     ("folio", scene_folio),
     ("folio-notes", scene_folio_notes),
     ("settings", scene_settings),
-    ("stats", scene_stats),
     ("auth", scene_auth),
 ];
 
@@ -236,12 +216,6 @@ fn main() {
         traffic_lights: Some((18.0, 18.0)),
         drag_regions: true,
     })
-    .menu_item(
-        MenuItem::new("Check for Updates…", |s: &mut AppState, _| {
-            s.check_for_updates()
-        })
-        .id("app-updates"),
-    )
     .menu_item(
         MenuItem::new("Settings…", |s: &mut AppState, _| {
             if s.is_authenticated() {
@@ -301,24 +275,6 @@ fn main() {
             }
         })
         .id("view-library")
-        .menu("View"),
-    )
-    .menu_item(
-        MenuItem::new("Series & Genres", |s: &mut AppState, _| {
-            if s.is_authenticated() {
-                s.navigate(Screen::Series);
-            }
-        })
-        .id("view-series")
-        .menu("View"),
-    )
-    .menu_item(
-        MenuItem::new("Listening Log", |s: &mut AppState, _| {
-            if s.is_authenticated() {
-                s.navigate(Screen::Stats);
-            }
-        })
-        .id("view-stats")
         .menu("View"),
     )
     .menu_item(MenuItem::separator().menu("View"))

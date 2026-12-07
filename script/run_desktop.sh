@@ -44,9 +44,6 @@ rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_MACOS" "$APP_RESOURCES"
 cp "$ROOT_DIR/apps/desktop/target/release/operalibre-desktop" "$APP_BINARY"
 chmod +x "$APP_BINARY"
-swiftc -O -target "$(uname -m)-apple-macos13" \
-  apps/desktop/macos/Update.swift apps/macos/Sources/OperaLibre/ReleaseSignature.swift \
-  -o "$APP_MACOS/operalibre-desktop-updater"
 
 ICON_ENTRY=""
 if [[ -f "$ROOT_DIR/apps/macos/Resources/OperaLibre.icns" ]]; then
