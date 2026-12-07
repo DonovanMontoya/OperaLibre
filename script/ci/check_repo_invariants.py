@@ -107,8 +107,8 @@ _RUST_STR_LIT_RE = re.compile(_RUST_STR_LIT, re.S)
 RUST_PATH_ATTR_NAME_RE = re.compile(r'(?:path|cfg_attr)(?!\w)')
 # A `path = ...` argument, matched in the attribute's text with comments blanked out.
 RUST_PATH_ATTR_ARG_RE = re.compile(r'[\[(,]\s*path\s*=\s*' + _RUST_STR_LIT, re.S)
-# `include!` with any delimiter. `include_str!`/`include_bytes!` do not match.
-RUST_INCLUDE_OPEN_RE = re.compile(r'(?<![\w!])include\s*!\s*[(\[{]')
+# The `include` macro name; `include_str!`/`include_bytes!` do not match.
+RUST_INCLUDE_NAME_RE = re.compile(r'(?<![\w!])include(?!\w)')
 # `include!` arguments (comments blanked): a literal relative to the file, or
 # `concat!(env!("CARGO_MANIFEST_DIR"), literals...)` relative to the crate.
 RUST_INCLUDE_LIT_ARG_RE = re.compile(r'\s*' + _RUST_STR_LIT + r'\s*,?\s*', re.S)
@@ -117,9 +117,10 @@ RUST_INCLUDE_MANIFEST_ARG_RE = re.compile(
     r'(?P<parts>(?:\s*,\s*' + _RUST_STR_LIT + r')*)\s*,?\s*\)\s*,?\s*',
     re.S,
 )
-# Cheap prefilter: every form above has `path = "` (or a raw string) or `include!`, split by
-# whitespace at most.
-RUST_INCLUDE_CANDIDATE_RE = re.compile(r'(?<!\w)path\s*=\s*r?#*"|(?<![\w!])include\s*!')
+# Prefilter: every form above contains the word `path` or `include`, whatever comments surround it.
+RUST_INCLUDE_CANDIDATE_RE = re.compile(r'(?<!\w)(?:path|include)(?!\w)')
+# Where a comment, string, char literal, attribute or `include` can start; the scan skips the rest.
+_RUST_INCLUDE_SCAN_STOP_RE = re.compile(r'[/"\'#]|(?<!\w)[rbi]')
 # (including file, resolved target) -> reason. Each entry predates the check; add none without review.
 CROSS_CRATE_PATH_INCLUDE_ALLOWLIST = {
     ("apps/server/src/main.rs", "apps/shared/update_backups.rs"):
@@ -178,7 +179,8 @@ def _rust_source_includes(source: str) -> list[tuple[int, str, str, bool]]:
     if not RUST_INCLUDE_CANDIDATE_RE.search(source):
         return found
     i, n = 0, len(source)
-    while i < n:
+    while stop := _RUST_INCLUDE_SCAN_STOP_RE.search(source, i):
+        i = stop.start()
         nxt = _advance_rust_comment_or_string(source, i)
         if nxt != i:
             i = nxt
@@ -193,14 +195,16 @@ def _rust_source_includes(source: str) -> list[tuple[int, str, str, bool]]:
                     found.append((source.count("\n", 0, i) + 1, "#[path]", _rust_str_lit_value(m), False))
                 i = end
                 continue
-        m = RUST_INCLUDE_OPEN_RE.match(source, i)
-        if m:
-            end = _rust_delimited_end(source, m.end() - 1)
-            target = _rust_include_target(_blank_rust_comments(source, m.end(), end - 1))
-            if target and target[0].endswith(".rs"):
-                found.append((source.count("\n", 0, i) + 1, "include!", *target))
-            i = end
-            continue
+        if RUST_INCLUDE_NAME_RE.match(source, i):
+            bang = _skip_rust_ws_and_comments(source, i + len("include"))
+            open_idx = _skip_rust_ws_and_comments(source, bang + 1) if source[bang:bang + 1] == "!" else n
+            if open_idx < n and source[open_idx] in "([{":
+                end = _rust_delimited_end(source, open_idx)
+                target = _rust_include_target(_blank_rust_comments(source, open_idx + 1, end - 1))
+                if target and target[0].endswith(".rs"):
+                    found.append((source.count("\n", 0, i) + 1, "include!", *target))
+                i = end
+                continue
         i += 1
     return found
 

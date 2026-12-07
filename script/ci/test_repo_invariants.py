@@ -202,6 +202,9 @@ class RepoInvariantTests(unittest.TestCase):
                     'include!(/* note */ "../../shared/inner.rs" // trailing\n'
                     ");\n"
                 ),
+                # Each file holds one include, so nothing else gets it past the prefilter.
+                "apps/server/src/attr.rs": '#[path /* why */ = "../../shared/between.rs"]\nmod between;\n',
+                "apps/server/src/macro.rs": 'include /* a */ ! /* b */ ("../../shared/split.rs");\n',
             }
             for rel, content in files.items():
                 write(root, rel, content)
@@ -212,6 +215,8 @@ class RepoInvariantTests(unittest.TestCase):
                 "apps/server/src/main.rs:1: `include!` includes apps/shared/manifest.rs",
                 "apps/server/src/main.rs:4: `#[path]` includes apps/shared/commented.rs",
                 "apps/server/src/main.rs:6: `include!` includes apps/shared/inner.rs",
+                "apps/server/src/attr.rs:1: `#[path]` includes apps/shared/between.rs",
+                "apps/server/src/macro.rs:1: `include!` includes apps/shared/split.rs",
             ])
 
     def test_cross_crate_includes_ignore_comments_and_strings(self):
