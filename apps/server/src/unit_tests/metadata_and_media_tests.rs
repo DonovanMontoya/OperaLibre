@@ -448,8 +448,13 @@ fn shared_progress_skips_untouched_books_and_leads_with_finishers() {
         ("opened".to_string(), "Opened".to_string()),
         ("done".to_string(), "Done".to_string()),
     ];
-    let shared =
-        super::collect_shared_progress(&book, &saved, &sharers, &super::FinishedWorks::default());
+    let shared = super::collect_shared_progress(
+        &book,
+        &saved,
+        &sharers,
+        &super::FinishedWorks::default(),
+        &super::SharedRatings::default(),
+    );
 
     let names: Vec<&str> = shared.iter().map(|entry| entry.username.as_str()).collect();
     assert_eq!(names, vec!["Done", "Halfway"]);
@@ -503,6 +508,7 @@ fn a_new_edition_inherits_the_finished_label_without_inheriting_a_position() {
             &saved,
             &[("reader".to_string(), "Reader".to_string())],
             &finished,
+            &super::SharedRatings::default(),
         )[0]
         .status,
         super::BookProgressStatus::Finished

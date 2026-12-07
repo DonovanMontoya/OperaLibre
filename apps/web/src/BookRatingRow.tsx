@@ -1,9 +1,8 @@
 import { useEffect, useState } from "react";
 import { getBookRating, setBookRating, type BookRating } from "./api";
+import { announceBookRating, BOOK_RATING_EVENT, type BookRatingChange } from "./bookRating";
 import { haptic } from "./native";
-import { RATING_LABELS } from "./wrappedModel";
-
-const CHOICES = (Object.keys(RATING_LABELS) as BookRating[]).map((value) => ({ value, label: RATING_LABELS[value] }));
+import { RatingButtons } from "./RatingButtons";
 
 /**
  * How a finished book was, in one tap. The year in review puts loved books
@@ -27,7 +26,16 @@ export default function BookRatingRow({ bookId, title }: { bookId: string; title
         setAvailable(true);
       })
       .catch(() => undefined);
-    return () => controller.abort();
+    // The finished-book prompt can answer while this row is on screen.
+    const follow = (event: Event) => {
+      const change = (event as CustomEvent<BookRatingChange>).detail;
+      if (change.bookId === bookId) setRating(change.rating);
+    };
+    window.addEventListener(BOOK_RATING_EVENT, follow);
+    return () => {
+      controller.abort();
+      window.removeEventListener(BOOK_RATING_EVENT, follow);
+    };
   }, [bookId]);
 
   if (!available) return null;
@@ -39,27 +47,19 @@ export default function BookRatingRow({ bookId, title }: { bookId: string; title
     const next = previous === value ? null : value;
     setRating(next);
     setFailed(false);
-    setBookRating(bookId, next).catch(() => {
-      setRating(previous);
-      setFailed(true);
-    });
+    setBookRating(bookId, next)
+      .then(() => announceBookRating({ bookId, rating: next }))
+      .catch(() => {
+        setRating(previous);
+        setFailed(true);
+      });
   }
 
   return (
-    <div className="book-rating" role="group" aria-label={`How was ${title}?`}>
-      <span className="book-rating-prompt">How was it?</span>
-      {CHOICES.map((choice) => (
-        <button
-          key={choice.value}
-          type="button"
-          className="book-quick-return book-rating-choice"
-          aria-pressed={rating === choice.value}
-          onClick={() => choose(choice.value)}
-        >
-          {choice.label}
-        </button>
-      ))}
+    <section className="book-rating" aria-label={`How was ${title}?`}>
+      <span className="section-label book-rating-prompt">How was it?</span>
+      <RatingButtons value={rating} onChoose={choose} size={17} />
       {failed ? <span className="download-status" role="alert">The rating could not be saved.</span> : null}
-    </div>
+    </section>
   );
 }

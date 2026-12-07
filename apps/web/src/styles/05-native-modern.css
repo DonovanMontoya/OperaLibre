@@ -235,34 +235,51 @@ html.native-app .book-heading .heading-actions {
   background: rgba(var(--ink-rgb), 0.06);
 }
 
-.book-quick-queue[aria-pressed="true"],
-.book-rating-choice[aria-pressed="true"] {
+.book-quick-queue[aria-pressed="true"] {
   border-color: rgba(var(--oxblood-rgb), 0.28);
   background: rgba(var(--oxblood-rgb), 0.07);
 }
 
-/* How a finished book was: three small toggles under its play button. */
+/* How a finished book was: on desktop/iPad a label over its icon capsule
+   beside "Also read by"; on phones a centered inline capsule continuing the
+   hero's vertical axis. */
 .book-rating {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+}
+
+html.native-app .book-reactions {
+  display: grid;
+  gap: 16px;
+  width: 100%;
+}
+
+html.native-app .book-rating {
+  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  gap: 6px;
+  justify-self: center;
+  gap: 10px;
+  padding: 4px 5px 4px 15px;
+  border: 1px solid rgba(var(--ink-rgb), 0.14);
+  border-radius: 999px;
+  background: rgba(var(--lift-soft-rgb), 0.6);
 }
 
-.book-rating-prompt {
-  color: var(--ink-soft);
-  font: 500 0.62rem/1.2 "JetBrains Mono", monospace;
+html.native-app .book-rating .rating-buttons {
+  padding: 0;
+  border: 0;
+  background: transparent;
 }
 
-.book-rating .book-rating-choice {
-  justify-self: auto;
-  min-height: 32px;
-  padding: 0 12px;
+html.native-app .shared-readers {
+  text-align: left;
 }
 
-.book-rating-choice[aria-pressed="true"] {
-  font-weight: 700;
+html.native-app .shared-readers li {
+  min-height: 36px;
+  padding: 5px 13px;
+  border-radius: 999px;
 }
 
 .book-quick-queue-remove {

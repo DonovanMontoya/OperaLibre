@@ -58,8 +58,9 @@ export function ProgressSharingCard({
         enabled={enabled}
         onToggle={() => void save(!enabled, { announceFinishes: announcing, notifyFinishes: notified })}
       >
-        Other listeners on this server see which books you have finished and how far
-        you are through the rest. Turning this off also hides theirs from you.
+        Other listeners on this server see which books you have finished, how you
+        rated them, and how far you are through the rest. Turning this off also
+        hides theirs from you.
       </SettingsToggle>
 
       {/* Both of these live inside sharing, so they are offered only once it is

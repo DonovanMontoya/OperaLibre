@@ -1,3 +1,10 @@
+/**
+ * A listener's rating of a finished book: a heart, a thumbs up, or a thumbs
+ * down. The thumbs down is spelled "fine", the word 0.5.8 used for its lowest
+ * answer, so older apps and servers keep reading it.
+ */
+export type BookRating = "loved" | "liked" | "fine";
+
 export type Track = {
   id: string;
   title: string;
@@ -108,6 +115,8 @@ export type SharedProgress = {
   status: "notStarted" | "inProgress" | "finished";
   percentComplete: number | null;
   updatedAt: string;
+  /** Their heart, thumbs up ("liked") or thumbs down ("fine"). Older servers omit it. */
+  rating?: BookRating;
 };
 
 export type BookMetadataUpdate = {

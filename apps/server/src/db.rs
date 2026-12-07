@@ -120,7 +120,7 @@ CREATE TABLE IF NOT EXISTS clips (
 CREATE INDEX IF NOT EXISTS clips_book ON clips (user_id, book_id);
 
 -- Also added without a schema bump. A listener's rating of a finished book:
--- loved, liked or fine.
+-- loved, liked or "fine" (thumbs down; the word is kept from 0.5.8).
 CREATE TABLE IF NOT EXISTS book_ratings (
     user_id  TEXT NOT NULL,
     book_id  TEXT NOT NULL,
