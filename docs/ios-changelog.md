@@ -11,6 +11,35 @@ Entries use **version (build)** and appear newest first. iOS versions are tracke
 independently of the server releases. From 1.3.2, the build number counts
 uploads of each app version from 1, and Android uses the same build number.
 
+## 2.0.0 (6)
+
+Uploaded to App Store Connect for TestFlight on December 6, 2026, from [`b70817f3`](https://github.com/DonovanMontoya/OperaLibre/commit/b70817f3ab49bba090cd5af354997c19e2e883f0).
+
+- Audiobooks start streaming sooner, and a stalled stream resumes from where it stopped.
+  ([#624](https://github.com/DonovanMontoya/OperaLibre/pull/624), [#618](https://github.com/DonovanMontoya/OperaLibre/pull/618))
+- Remaining time follows playback speed.
+  ([#625](https://github.com/DonovanMontoya/OperaLibre/pull/625))
+- Rate a finished book with one tap, and Wrapped ranks books by how hard they were to put down.
+  ([#629](https://github.com/DonovanMontoya/OperaLibre/pull/629))
+- Refined iPhone, iPhone Duo and iPad layouts, a cover-tinted Continue listening widget, and Read Along
+  that uses the whole iPhone Duo screen.
+  ([#590](https://github.com/DonovanMontoya/OperaLibre/pull/590), [#623](https://github.com/DonovanMontoya/OperaLibre/pull/623), [#626](https://github.com/DonovanMontoya/OperaLibre/pull/626), [#628](https://github.com/DonovanMontoya/OperaLibre/pull/628), [#619](https://github.com/DonovanMontoya/OperaLibre/pull/619))
+
+## 1.3.3 (2)
+
+Uploaded to App Store Connect on December 6, 2026, from [`b70817f3`](https://github.com/DonovanMontoya/OperaLibre/commit/b70817f3ab49bba090cd5af354997c19e2e883f0), replacing 1.3.3 (1)
+in the App Store submission. Includes the Jellyfin changes from 1.3.3 (1) and:
+
+- Audiobooks start streaming sooner, and a stalled stream resumes from where it stopped.
+  ([#624](https://github.com/DonovanMontoya/OperaLibre/pull/624), [#618](https://github.com/DonovanMontoya/OperaLibre/pull/618))
+- Remaining time follows playback speed.
+  ([#625](https://github.com/DonovanMontoya/OperaLibre/pull/625))
+- Rate a finished book with one tap, and Wrapped ranks books by how hard they were to put down.
+  ([#629](https://github.com/DonovanMontoya/OperaLibre/pull/629))
+- Refined iPhone, iPhone Duo and iPad layouts, a cover-tinted Continue listening widget, and Read Along
+  that uses the whole iPhone Duo screen.
+  ([#590](https://github.com/DonovanMontoya/OperaLibre/pull/590), [#623](https://github.com/DonovanMontoya/OperaLibre/pull/623), [#626](https://github.com/DonovanMontoya/OperaLibre/pull/626), [#628](https://github.com/DonovanMontoya/OperaLibre/pull/628), [#619](https://github.com/DonovanMontoya/OperaLibre/pull/619))
+
 ## 1.3.3 (1)
 
 Uploaded to App Store Connect on December 3, 2026.
