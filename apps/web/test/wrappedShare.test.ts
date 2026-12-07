@@ -14,7 +14,7 @@ const full = (): WrappedSummary => demoWrapped(
 test("a full year offers every card, and a thin one only what it can back up", () => {
   assert.deepEqual(shareCardsFor(full()), ["year", "minutes", "book", "topBooks", "genre", "persona"]);
   const thin: WrappedSummary = {
-    ...full(), topBooks: [], genreThemes: [], sessionCount: 1, hourSeconds: Array(24).fill(0)
+    ...full(), topBooks: [], pullBooks: [], genreThemes: [], sessionCount: 1, hourSeconds: Array(24).fill(0)
   };
   assert.deepEqual(shareCardsFor(thin), ["year", "minutes"]);
 });

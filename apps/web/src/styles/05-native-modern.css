@@ -235,9 +235,34 @@ html.native-app .book-heading .heading-actions {
   background: rgba(var(--ink-rgb), 0.06);
 }
 
-.book-quick-queue[aria-pressed="true"] {
+.book-quick-queue[aria-pressed="true"],
+.book-rating-choice[aria-pressed="true"] {
   border-color: rgba(var(--oxblood-rgb), 0.28);
   background: rgba(var(--oxblood-rgb), 0.07);
+}
+
+/* How a finished book was: three small toggles under its play button. */
+.book-rating {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.book-rating-prompt {
+  color: var(--ink-soft);
+  font: 500 0.62rem/1.2 "JetBrains Mono", monospace;
+}
+
+.book-rating .book-rating-choice {
+  justify-self: auto;
+  min-height: 32px;
+  padding: 0 12px;
+}
+
+.book-rating-choice[aria-pressed="true"] {
+  font-weight: 700;
 }
 
 .book-quick-queue-remove {

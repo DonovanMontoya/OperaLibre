@@ -9,6 +9,7 @@ import {
 } from "./nativeAudio";
 import { playbackEventOwnsPendingPlay, playbackIntentBelongsToBook } from "./playbackPending";
 import { getServerStorageKey } from "./api";
+import { listeningEvents } from "./listeningEvents";
 import { forgetInterruptedClipPreview, interruptedClipPreviewStart, type ClipPreviewFlag } from "./clips";
 import { nativeAudioRecoveryScope } from "./appStorage";
 import { trackOffsetSeconds } from "./formatting";
@@ -274,6 +275,7 @@ export function useAudioElement({
         void persistProgressRef.current();
       },
       () => {
+        listeningEvents.explainStop("sleepTimer");
         sleepDeadlineRef.current = null;
         setSleepMinutes(0);
         setSleepRemaining(0);

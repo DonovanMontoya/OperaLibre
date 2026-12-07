@@ -10,6 +10,18 @@ curl -fsSL https://raw.githubusercontent.com/DonovanMontoya/OperaLibre/main/scri
 
 Add `| sh -s -- --help` to see its options, including `--server-only` for headless machines.
 
+### Docker
+
+Each stable release is also published as a container image for x64 and ARM64 Linux at `ghcr.io/donovanmontoya/operalibre`, tagged with its version number and `latest`. Nightly builds have no image. To run it with Docker Compose:
+
+```
+mkdir operalibre && cd operalibre
+curl -fsSLO https://raw.githubusercontent.com/DonovanMontoya/OperaLibre/main/compose.yaml
+docker compose up -d
+```
+
+Then open `http://<server-address>:4920` and create the owner account right away. To update, run `docker compose pull && docker compose up -d`; the in-app updater is turned off inside the container. The [Docker guide](https://donovanmontoya.github.io/OperaLibre/docker.html) covers using existing folders, pinning a version, and moving an existing installation into Docker.
+
 ### Which file should I download?
 
 - **Most people:** download the `combined` package for your computer. It includes the server and web app, starts in the background, and opens in your browser without leaving a Terminal window open.

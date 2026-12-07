@@ -17,6 +17,8 @@ export type QueuedProgressSave = {
   intentionalRegression: boolean;
   /** Queued by a page hide or close, which may be the last chance to send it. */
   keepalive?: boolean;
+  /** The playback rate when this save was queued. */
+  speed?: number;
   /** Runs when the server answers this save or one that replaced it. */
   onServerResponse?: (saved: Progress) => void;
 };

@@ -4,7 +4,7 @@ import { chordTones, keyOffsetFor, moodForSlide, MOODS } from "../src/wrappedMus
 import { GENRE_THEMES, type GenreThemeName, type WrappedSlideKind } from "../src/wrappedModel.ts";
 
 const SLIDE_KINDS: WrappedSlideKind[] = [
-  "intro", "empty", "minutes", "topBook", "topBooks", "author", "narrator",
+  "intro", "empty", "minutes", "topBook", "pullBooks", "topBooks", "fastest", "author", "narrator",
   "genres", "clock", "rhythm", "speed", "finished", "summary"
 ];
 

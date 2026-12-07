@@ -92,7 +92,7 @@ Frontend installation is available when the server directly serves a versioned w
 | `GET` | `/api/admin/backup` | Export a portable JSON backup of database state and stable library identities. |
 | `POST` | `/api/admin/backup` | Restore the exported JSON body, up to 256 MiB. Replaces server-owned state after validating the format and creating a safety backup. |
 
-The archive includes accounts, permissions, progress, per-book settings, saved clips, reading history, metadata, work links, and Libation records. `data.clips` is omitted when no clips exist, so such archives still restore on servers from before clips. It excludes audio, companion and cover files, generated sync maps, sync queue/schedule files, import credentials, and `server.config`; back up those separately. Restoring does not revive sessions from the archive. The requesting owner's live session is retained only when its user ID exists in the restored accounts; other clients must sign in again. The response reports `safetyBackup`, counts, `sessionRetained`, and any warning. See [Backups](deployment.md#backups) for the complete workflow.
+The archive includes accounts, permissions, progress, per-book settings, saved clips, book ratings, listening events, reading history, metadata, work links, and Libation records. `data.clips`, `data.ratings` and `data.listeningEvents` are omitted when empty, so such archives still restore on servers from before clips. It excludes audio, companion and cover files, generated sync maps, sync queue/schedule files, import credentials, and `server.config`; back up those separately. Restoring does not revive sessions from the archive. The requesting owner's live session is retained only when its user ID exists in the restored accounts; other clients must sign in again. The response reports `safetyBackup`, counts, `sessionRetained`, and any warning. See [Backups](deployment.md#backups) for the complete workflow.
 
 #### Account settings
 
@@ -105,6 +105,7 @@ The archive includes accounts, permissions, progress, per-book settings, saved c
 | `GET` | `/api/me/agent-tokens` | The current user's connected AI agents, newest first: `[{ id, name, scopes, createdAt, lastUsedAt }]`. Secrets are never returned. |
 | `POST` | `/api/me/agent-tokens` | Connect an agent with `{ "name": string, "scopes": [...] }`, where scopes are any of `library`, `progress`, `history`, `text`, and `getBooks`. Returns `{ token, agentToken }`; `token` is the secret, returned this once. At most 10 per user. |
 | `DELETE` | `/api/me/agent-tokens/{token_id}` | Disconnect one of the current user's agents. Returns 204. |
+| `POST` | `/api/me/listening-events` | Report a small fact about listening, kept for the year in review: `{ "bookId", "tzOffsetMinutes", "kind", ... }` where `kind` is `sleepTimerExtended` (`minutes`, 1 to 1440), `skipForward` (`fromSeconds`, `toSeconds`, `source`: `button`, `scrub`, `chapter`, `readAlong` or `other`), or `sessionEnded` (`reason`: `paused`, `sleepTimer`, `bookEnd`, `closed` or `unknown`). Returns 204. The server also records gifts sent and books requested itself. Each user keeps at most about 100,000 events, oldest dropped first. |
 
 #### Library
 
@@ -165,6 +166,8 @@ The archive includes accounts, permissions, progress, per-book settings, saved c
 | `PUT` | `/api/books/{book_id}/clips/{clip_id}` | Replace a clip's range, title, and note. Same body as saving, without `id`. Returns the clip. |
 | `DELETE` | `/api/books/{book_id}/clips/{clip_id}` | Remove a clip. Returns 204, including when it is already gone. |
 | `GET` | `/api/books/{book_id}/clips/{clip_id}/audio` | The clip as an AAC `.m4a` attachment, encoded on request and joined across tracks when it spans them. Requires ffmpeg; 404 otherwise. One export runs at a time. |
+| `GET` | `/api/books/{book_id}/rating` | The current user's rating of the book: `{ "rating": "loved" \| "liked" \| "fine" \| null }`. |
+| `PUT` | `/api/books/{book_id}/rating` | Rate the book with `{ "rating": "loved" }` (or `liked`, `fine`), or `{ "rating": null }` to clear it. Returns the stored rating. The year in review lists loved books first and books rated `fine` last. |
 | `PUT` | `/api/books/{book_id}/auto-volume` | Turn the suggested gain on or off for the current user's copy of the book. Body `{ "enabled": boolean }`. Turning it on also clears the user's own level for the book. Returns the updated book. |
 | `POST` | `/api/library/rescan` | Re-scan `library_root` for changes. Admin only. |
 | `POST` | `/api/library/upload` | Upload audio as a new library folder. Administrators send `bookName` and repeated multipart `files` fields with at least one audio file and optional matching UTF-8 `.cue` sheets (up to 1 MiB each). Subject to `max_upload_gib`. |

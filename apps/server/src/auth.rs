@@ -1714,6 +1714,7 @@ pub(crate) async fn delete_user(
     state.progress.remove_user(&user_id).await?;
     state.book_settings.remove_user(&user_id).await?;
     remove_user_clips(&state.database, &user_id).await?;
+    remove_user_signals(&state.database, &user_id).await?;
     state
         .activity
         .mutate(|activity| {
