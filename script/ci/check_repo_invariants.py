@@ -1,5 +1,6 @@
 """Fast static checks for repository invariants previously kept only in prose."""
 from pathlib import Path
+import posixpath
 import re
 import subprocess
 import sys
@@ -94,6 +95,55 @@ def check_case_distinct_module_names(root: Path, tracked_files: list[str] | None
                     f"{path_a} and {path_b} resolve to the same module on case-insensitive filesystems "
                     "(macOS); rename one so the names differ by more than case"
                 )
+    return errors
+
+
+RUST_PATH_ATTR_RE = re.compile(r'^\s*#\[path\s*=\s*"([^"]+)"\s*\]')
+# (including file, resolved target) -> reason. Each entry predates the check; add none without review.
+CROSS_CRATE_PATH_INCLUDE_ALLOWLIST = {
+    ("apps/server/src/main.rs", "apps/shared/update_backups.rs"):
+        "predates this check; the server and launcher share one backup format",
+    ("apps/launcher/src/main.rs", "apps/shared/update_backups.rs"):
+        "predates this check; the launcher restores backups the server writes",
+}
+
+
+def check_no_cross_crate_path_includes(root: Path, tracked_files: list[str] | None = None) -> list[str]:
+    """Reject `#[path = "..."]` module includes that reach outside the including file's crate.
+
+    The target is resolved against the including file's directory, which is how rustc resolves a
+    `#[path]` on a top-level `mod x;` (and on any `mod x;` in a mod-rs file). A `#[path]` inside an
+    inline `mod a { ... }` of a non-mod-rs file resolves one level deeper; the repo has none.
+    The owning crate is the nearest ancestor directory with a tracked Cargo.toml.
+    """
+    if tracked_files is None:
+        tracked_files = _git_tracked_files(root)
+    crate_dirs = {
+        posixpath.dirname(path) for path in tracked_files if posixpath.basename(path) == "Cargo.toml"
+    }
+    errors: list[str] = []
+    for path in tracked_files:
+        if not path.endswith(".rs"):
+            continue
+        crate_dir = posixpath.dirname(path)
+        while crate_dir not in crate_dirs and crate_dir:
+            crate_dir = posixpath.dirname(crate_dir)
+        if crate_dir not in crate_dirs:
+            continue
+        source = (root / path).read_text(encoding="utf-8", errors="replace")
+        for line_no, line in enumerate(source.splitlines(), 1):
+            match = RUST_PATH_ATTR_RE.match(line)
+            if not match:
+                continue
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(path), match.group(1)))
+            inside = crate_dir == "" or target.startswith(crate_dir + "/")
+            if inside or (path, target) in CROSS_CRATE_PATH_INCLUDE_ALLOWLIST:
+                continue
+            errors.append(
+                f"{path}:{line_no}: `#[path]` includes {target}, which is outside the crate at "
+                f"{crate_dir}/; move {target} into a crate under crates/ and add it as a path "
+                "dependency (see crates/m4b-chapters)"
+            )
     return errors
 
 
@@ -656,6 +706,7 @@ def run_all_checks(root: Path = REPO_ROOT) -> list[str]:
         *check_workflow_action_pinning(root),
         *check_no_forbidden_tracked_files(root),
         *check_case_distinct_module_names(root),
+        *check_no_cross_crate_path_includes(root),
         *check_server_config_parity(root),
         *check_mapping_revision_literal(root),
         *check_playback_speed_parity(root),

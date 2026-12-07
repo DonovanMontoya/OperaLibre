@@ -8,6 +8,7 @@ from check_repo_invariants import (
     check_case_distinct_module_names,
     check_ffmpeg_protocol_whitelist,
     check_mapping_revision_literal,
+    check_no_cross_crate_path_includes,
     check_no_forbidden_tracked_files,
     check_no_unannotated_test_sleeps,
     check_playback_speed_parity,
@@ -56,6 +57,49 @@ class RepoInvariantTests(unittest.TestCase):
             ],
         )
         self.assertEqual(len(errors), 3)
+
+    def test_cross_crate_path_includes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {
+                "apps/server/Cargo.toml": "",
+                "apps/server/src/main.rs": '#[path = "../../shared/update_backups.rs"]\nmod update_backups;\n',
+                "apps/server/src/share.rs": '#[path = "share_recovery.rs"]\nmod recovery;\n',
+                "apps/server/src/http_tests/mod.rs": '#[path = "../performance_tests.rs"]\nmod performance;\n',
+                "apps/desktop/Cargo.toml": "",
+                "apps/desktop/src/reader/document.rs": (
+                    "use std::io::Cursor;\n"
+                    '#[path = "../../../shared/epub_text.rs"]\n'
+                    "#[expect(dead_code)]\n"
+                    "mod epub;\n"
+                ),
+                "apps/desktop/src/main.rs": '// #[path = "../../shared/x.rs"] is only a comment\n',
+            }
+            for rel, content in files.items():
+                write(root, rel, content)
+            tracked = [*files, "apps/shared/update_backups.rs", "apps/shared/epub_text.rs"]
+
+            errors = check_no_cross_crate_path_includes(root, tracked_files=tracked)
+
+            self.assertEqual(
+                errors,
+                [
+                    "apps/desktop/src/reader/document.rs:2: `#[path]` includes apps/shared/epub_text.rs, "
+                    "which is outside the crate at apps/desktop/; move apps/shared/epub_text.rs into a "
+                    "crate under crates/ and add it as a path dependency (see crates/m4b-chapters)"
+                ],
+            )
+
+    def test_cross_crate_path_include_allowlist_is_keyed_by_including_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, "apps/desktop/Cargo.toml", "")
+            write(root, "apps/desktop/src/main.rs", '#[path = "../../shared/update_backups.rs"]\nmod b;\n')
+            errors = check_no_cross_crate_path_includes(
+                root, tracked_files=["apps/desktop/Cargo.toml", "apps/desktop/src/main.rs"]
+            )
+            self.assertEqual(len(errors), 1)
+            self.assertIn("apps/desktop/src/main.rs:1:", errors[0])
 
     def test_case_distinct_module_names_flags_import_stems_that_differ_only_by_case(self):
         errors = check_case_distinct_module_names(
