@@ -49,7 +49,6 @@ pub use transcript::{Transcript, build_transcript, skip_whitespace_utf16, utf16_
 pub(crate) const SOURCE_FINGERPRINT_PARTS: &[&str] = &[
     include_str!("mod.rs"),
     include_str!("epub.rs"),
-    include_str!("../../../shared/epub_text.rs"),
     include_str!("transcript.rs"),
     include_str!("timeline.rs"),
     include_str!("recognition.rs"),

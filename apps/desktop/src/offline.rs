@@ -132,16 +132,6 @@ pub fn local_track_file_url(book_id: &str, track_index: usize) -> Option<String>
     path.is_file().then(|| format!("file://{}", path.display()))
 }
 
-pub fn local_reading_bytes(book_id: &str, sync_map: bool) -> Option<Vec<u8>> {
-    let dir = book_dir(book_id)?;
-    let path = if sync_map {
-        dir.join("sync.json")
-    } else {
-        dir.join("reading.bin")
-    };
-    std::fs::read(path).ok()
-}
-
 pub fn remove_offline_book(book_id: &str) -> Result<(), String> {
     let Some(dir) = book_dir(book_id) else {
         return Ok(());

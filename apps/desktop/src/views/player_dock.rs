@@ -4,7 +4,7 @@ use rune_kit::{ControlSize, Slider};
 use crate::covers::cover_art;
 use crate::icons;
 use crate::models::{SPEED_PRESETS, format_clock, format_duration_human, format_speed};
-use crate::state::{AppState, DockScrubPreview, OpenPopover, Screen};
+use crate::state::{AppState, DockScrubPreview, OpenPopover};
 use crate::theme::{Palette, ty};
 use crate::views::secondary_button;
 
@@ -238,52 +238,6 @@ pub fn floating_dock(s: &AppState, p: &Palette, compact: bool) -> El {
                         .color(if speed_active { p.accent } else { p.secondary }),
                 ),
         )
-        .children(
-            crate::reader::available(book, s.demo_mode).map(|(_, can_follow)| {
-                let bid = book.id.clone();
-                let in_reader = s.screen == crate::state::Screen::Reader;
-                row()
-                    .key("dock-readalong-btn")
-                    .role("button")
-                    .label(if can_follow {
-                        "Open Read-Along"
-                    } else {
-                        "Open Ebook"
-                    })
-                    .h(28.0)
-                    .px(8.0)
-                    .gap(4.0)
-                    .center_y()
-                    .radius(6.0)
-                    .fill(if in_reader {
-                        p.active_bg
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .border(
-                        1.0,
-                        if in_reader {
-                            p.hairline_strong
-                        } else {
-                            Color::TRANSPARENT
-                        },
-                    )
-                    .hover(p.hover_bg)
-                    .focusable(true)
-                    .on_press(move |s: &mut AppState| {
-                        if s.screen == crate::state::Screen::Reader {
-                            s.go_back();
-                        } else {
-                            s.open_reader(&bid, can_follow);
-                        }
-                    })
-                    .child(icon(&icons::BOOK_OPEN, 14.0).color(if in_reader {
-                        p.accent
-                    } else {
-                        p.muted
-                    }))
-            }),
-        )
         .child(
             row()
                 .key("dock-sleep-btn")
@@ -407,8 +361,6 @@ pub fn floating_dock(s: &AppState, p: &Palette, compact: bool) -> El {
     let shell = el().key("floating-dock-shell");
     let shell = if compact {
         shell.w_full().px(16.0).pt(6.0).pb(12.0)
-    } else if s.screen == Screen::Reader {
-        shell.w_full().px(24.0).pt(6.0).pb(16.0)
     } else {
         shell.pin(Some(24.0), None, Some(24.0), Some(16.0))
     };

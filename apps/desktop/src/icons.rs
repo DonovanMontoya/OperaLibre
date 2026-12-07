@@ -181,24 +181,6 @@ pub static QUEUE: Icon = Icon {
     body: r#"<path d="M2.6 4H13.4M2.6 7.5H10.4M2.6 11H8.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M10.8 9.2L13.8 11L10.8 12.8V9.2Z" fill="currentColor"/>"#,
 };
 
-pub static TYPE_AA: Icon = Icon {
-    name: "ol-type-aa",
-    view: 16.0,
-    body: r#"<path d="M2.4 12.4L5.2 4.2L8 12.4M3.3 9.9H7.1M9.8 7.8C10.3 7.2 11 7 11.8 7C12.9 7 13.6 7.6 13.6 8.6V12.4M13.6 9.8H11.3C10.3 9.8 9.6 10.3 9.6 11.1C9.6 11.9 10.2 12.5 11.2 12.5C12.2 12.5 13 12 13.6 11.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
-};
-
-pub static NOTES: Icon = Icon {
-    name: "ol-notes",
-    view: 16.0,
-    body: r#"<rect x="3" y="2.4" width="10" height="11.2" rx="1.6" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M5.4 5.8H10.6M5.4 8.4H10.6M5.4 11H8.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
-};
-
-pub static FOCUS: Icon = Icon {
-    name: "ol-focus",
-    view: 16.0,
-    body: r#"<path d="M2.8 6V3.6C2.8 3.1 3.1 2.8 3.6 2.8H6M10 2.8H12.4C12.9 2.8 13.2 3.1 13.2 3.6V6M13.2 10V12.4C13.2 12.9 12.9 13.2 12.4 13.2H10M6 13.2H3.6C3.1 13.2 2.8 12.9 2.8 12.4V10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"/>"#,
-};
-
 pub static CLOSE: Icon = Icon {
     name: "ol-close",
     view: 16.0,

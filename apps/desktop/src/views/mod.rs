@@ -3,7 +3,6 @@ pub mod detail;
 pub mod library;
 pub mod listen_now;
 pub mod player_dock;
-mod reader;
 pub mod series;
 pub mod settings;
 pub mod stats;
@@ -47,7 +46,7 @@ pub fn root_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         0.0
     };
     let inspector_width = (width * 0.23).clamp(248.0, 320.0);
-    let has_inspector = s.screen != Screen::Reader && s.inspector_open && s.audio.has_book();
+    let has_inspector = s.inspector_open && s.audio.has_book();
     let inspector_overlay = has_inspector && width - sidebar_width - inspector_width < 740.0;
     let stage_width = width
         - sidebar_width
@@ -70,21 +69,16 @@ pub fn root_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         Screen::Stats => stats::view(s, &p, stage_width),
         Screen::BookDetail(id) => detail::view(s, &p, id, stage_width),
         Screen::Settings => settings::view(s, &p, stage_width),
-        Screen::Reader => reader::view(s, &p, stage_width),
     };
 
-    let dock_reserve = if s.audio.has_book() && !compact_dock && s.screen != Screen::Reader {
+    let dock_reserve = if s.audio.has_book() && !compact_dock {
         112.0
     } else {
         24.0
     };
 
     let scrollable_stage = col()
-        .key(if s.screen == Screen::Reader {
-            "reader-scroll"
-        } else {
-            "stage-scroll"
-        })
+        .key("stage-scroll")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -102,9 +96,6 @@ pub fn root_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .min_h(0.0)
         .fill(p.stage_bg)
         .child(top_bar);
-    if s.screen == Screen::Reader {
-        center_canvas = center_canvas.child(reader::toolbar(s, &p, stage_width));
-    }
     center_canvas = center_canvas.child(scrollable_stage);
 
     if s.audio.has_book() {
@@ -192,23 +183,6 @@ pub fn root_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                         .color(p.primary),
                 ),
         );
-    }
-
-    if s.screen == Screen::Reader && s.reader.as_ref().is_some_and(|r| r.typography_open) {
-        root = root
-            .child(
-                el().key("reader-type-scrim")
-                    .absolute(0.0, 0.0)
-                    .w_full()
-                    .h_full()
-                    .on_press(|s: &mut AppState| {
-                        if let Some(r) = &mut s.reader {
-                            r.typography_open = false;
-                        }
-                    })
-                    .a11y_hidden(),
-            )
-            .child(reader::typography_popover(s, &p));
     }
 
     if s.show_updates {
@@ -506,11 +480,6 @@ fn main_top_bar(s: &AppState, p: &Palette, titlebar_inset: f32) -> El {
         Screen::Series => "Series & genres".to_owned(),
         Screen::Stats => "Listening log".to_owned(),
         Screen::Settings => "Settings".to_owned(),
-        Screen::Reader => s
-            .reader
-            .as_ref()
-            .and_then(|reader| s.book_by_id(&reader.book_id))
-            .map_or_else(|| "Reader".into(), |book| book.title.clone()),
         Screen::BookDetail(id) => s
             .book_by_id(id)
             .map_or_else(|| "Book".to_owned(), |b| b.title.clone()),
@@ -530,7 +499,7 @@ fn main_top_bar(s: &AppState, p: &Palette, titlebar_inset: f32) -> El {
             .child(icon(&icons::SIDEBAR, 16.0).color(p.muted)),
     );
 
-    if matches!(s.screen, Screen::BookDetail(_) | Screen::Reader) {
+    if matches!(s.screen, Screen::BookDetail(_)) {
         leading = leading.child(
             row()
                 .key("back-button")
@@ -564,7 +533,7 @@ fn main_top_bar(s: &AppState, p: &Palette, titlebar_inset: f32) -> El {
             .child(icon(&icons::REFRESH, 16.0).color(p.muted)),
     );
 
-    if s.screen != Screen::Reader && s.audio.has_book() {
+    if s.audio.has_book() {
         trailing = trailing.child(
             el().key("toggle-inspector")
                 .role("button")

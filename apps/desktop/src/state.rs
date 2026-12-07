@@ -22,7 +22,6 @@ pub enum Screen {
     Series,
     Stats,
     BookDetail(String),
-    Reader,
     Settings,
 }
 
@@ -123,7 +122,6 @@ pub struct AppState {
     pub screen: Screen,
     pub prev_screen: Screen,
     pub detail_tab: DetailTab,
-    pub reader: Option<crate::reader::Reader>,
     pub sidebar_open: bool,
     pub inspector_open: bool,
     pub inspector_tab: InspectorTab,
@@ -195,7 +193,6 @@ impl Default for AppState {
             screen: Screen::ListenNow,
             prev_screen: Screen::ListenNow,
             detail_tab: DetailTab::Chapters,
-            reader: None,
             sidebar_open: true,
             inspector_open: false,
             inspector_tab: InspectorTab::Chapters,
@@ -283,9 +280,7 @@ impl AppState {
 
     pub fn navigate(&mut self, next: Screen) {
         if self.screen != next {
-            if self.screen == Screen::Reader {
-                self.reader = None;
-            } else if !matches!(self.screen, Screen::BookDetail(_)) {
+            if !matches!(self.screen, Screen::BookDetail(_)) {
                 self.prev_screen = self.screen.clone();
             }
             self.screen = next.clone();
@@ -304,10 +299,6 @@ impl AppState {
     }
 
     pub fn go_back(&mut self) {
-        if let Some(reader) = self.reader.take() {
-            self.screen = Screen::BookDetail(reader.book_id);
-            return;
-        }
         let target = if matches!(self.prev_screen, Screen::BookDetail(_)) {
             Screen::Library
         } else {
@@ -650,7 +641,6 @@ impl AppState {
         self.books.clear();
         self.clips_by_book.clear();
         self.notes_by_book.clear();
-        self.reader = None;
         self.stats = None;
         self.finish_feed = FinishFeed::default();
         // Typed passwords belong to this account.
@@ -1445,7 +1435,7 @@ impl AppState {
             tx.wake_after(std::time::Duration::from_millis(500));
         }
 
-        self.update_reader_position(tx) || changed
+        changed
     }
 }
 

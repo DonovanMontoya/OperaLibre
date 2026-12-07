@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::PathBuf};
+use std::path::PathBuf;
 
 use rune::ColorScheme;
 use rune::credentials::Credentials;
@@ -23,13 +23,6 @@ pub struct DesktopPrefs {
     pub master_volume: f32,
     pub library_grid: bool,
     pub last_book_id: Option<String>,
-    pub reader_chapters: HashMap<String, usize>,
-    pub reader_font_size: f32,
-    pub reader_serif: bool,
-    pub reader_measure: String, // "narrow" | "standard" | "wide"
-    pub reader_paper: String,   // "match" | "parchment" | "sepia" | "walnut"
-    pub reader_word_highlight: bool,
-    pub reader_paged: bool,
     pub color_vision: String, // "standard" | "red-green" | "blue-yellow" | "monochrome"
     pub queue_book_ids: Vec<String>,
 }
@@ -43,13 +36,6 @@ impl Default for DesktopPrefs {
             master_volume: 0.9,
             library_grid: true,
             last_book_id: None,
-            reader_chapters: HashMap::new(),
-            reader_font_size: 19.0,
-            reader_serif: true,
-            reader_measure: "standard".to_owned(),
-            reader_paper: "match".to_owned(),
-            reader_word_highlight: true,
-            reader_paged: false,
             color_vision: "standard".to_owned(),
             queue_book_ids: Vec::new(),
         }

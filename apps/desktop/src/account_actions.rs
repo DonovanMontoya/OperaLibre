@@ -124,9 +124,7 @@ impl AppState {
             false,
         );
         let _ = rune::task::spawn("operalibre offline download", move || {
-            let total_steps = book.tracks.len()
-                + usize::from(book.reading_file.is_some())
-                + usize::from(book.sync_file.is_some());
+            let total_steps = book.tracks.len();
             let mut done = 0usize;
             let mut total_bytes = 0u64;
             let mut track_files = Vec::new();
@@ -161,30 +159,12 @@ impl AppState {
                 }
             }
 
-            let mut has_reading = false;
-            if book.reading_file.is_some()
-                && let Ok(bytes) = crate::api::get_reader_file(&session, &bid, false)
-            {
-                total_bytes += bytes.len() as u64;
-                if std::fs::write(dir.join("reading.bin"), &bytes).is_ok() {
-                    has_reading = true;
-                }
-            }
-            let mut has_sync = false;
-            if book.sync_file.is_some()
-                && let Ok(bytes) = crate::api::get_reader_file(&session, &bid, true)
-            {
-                total_bytes += bytes.len() as u64;
-                if std::fs::write(dir.join("sync.json"), &bytes).is_ok() {
-                    has_sync = true;
-                }
-            }
-
             let manifest = crate::offline::OfflineManifest {
                 book_id: bid.clone(),
                 track_files,
-                has_reading_file: has_reading,
-                has_sync_file: has_sync,
+                // Kept so manifests stay readable by builds that also save the ebook.
+                has_reading_file: false,
+                has_sync_file: false,
                 total_bytes,
             };
             if let Ok(json) = serde_json::to_string_pretty(&manifest) {
@@ -216,11 +196,6 @@ impl AppState {
 
     pub fn set_color_vision(&mut self, mode: &str) {
         self.prefs.color_vision = mode.to_owned();
-        self.persist_prefs();
-    }
-
-    pub fn set_reader_paged(&mut self, paged: bool) {
-        self.prefs.reader_paged = paged;
         self.persist_prefs();
     }
 

@@ -6,7 +6,6 @@ on:
       - '.github/workflows/select-checks.yml'
       - 'script/ci/**'
       - 'apps/server/**'
-      - 'apps/shared/epub_text.rs'
       - 'apps/web/**'
       - 'script/follow-along/**'
       - 'addons/readalong-sync/**'
