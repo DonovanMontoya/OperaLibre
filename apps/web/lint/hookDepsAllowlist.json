@@ -11,11 +11,6 @@
       "reason": "loads once on mount; onChange is the setCloudRecognition state setter at its only call site"
     },
     {
-      "file": "src/CoverArt.tsx",
-      "anchor": "}, [source]);",
-      "reason": "checks for an already-loaded image once per source; markLoaded and ready are left out to run it only when the source changes"
-    },
-    {
       "file": "src/Experiments.tsx",
       "anchor": "}, [wanted]);",
       "reason": "load and failure are module functions and literals at every call site, so this runs once per wanted"
