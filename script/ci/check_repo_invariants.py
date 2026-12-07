@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tomllib
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FULL_SHA_RE = re.compile(r"@[0-9a-f]{40}$")
@@ -14,6 +15,7 @@ FORBIDDEN_TRACKED_PREFIXES = (
     "dist/",
     "apps/web/dist/",
 )
+REQUIRED_CLIPPY_DENY_LINTS = ("allow_attributes", "allow_attributes_without_reason")
 MODULE_EXTENSIONS = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"}
 
 
@@ -94,6 +96,39 @@ def check_case_distinct_module_names(root: Path, tracked_files: list[str] | None
                     f"{path_a} and {path_b} resolve to the same module on case-insensitive filesystems "
                     "(macOS); rename one so the names differ by more than case"
                 )
+    return errors
+
+
+def check_rust_crates_deny_allow_attributes(root: Path, tracked_files: list[str] | None = None) -> list[str]:
+    """Require every tracked Rust package to deny bare #[allow] so suppressions use reasoned #[expect]."""
+    if tracked_files is None:
+        tracked_files = _git_tracked_files(root)
+    errors: list[str] = []
+    for path in sorted(tracked_files):
+        if Path(path).name != "Cargo.toml":
+            continue
+        try:
+            manifest = tomllib.loads((root / path).read_text())
+        except (OSError, tomllib.TOMLDecodeError) as exc:
+            errors.append(f"{path}: cannot parse Cargo manifest: {exc}")
+            continue
+        if "package" not in manifest:
+            continue
+        clippy = manifest.get("lints", {}).get("clippy", {})
+        missing = []
+        for lint in REQUIRED_CLIPPY_DENY_LINTS:
+            level = clippy.get(lint)
+            if isinstance(level, dict):
+                level = level.get("level")
+            if level not in ("deny", "forbid"):
+                missing.append(lint)
+        if missing:
+            errors.append(
+                f"{path}: add [lints.clippy] allow_attributes = \"deny\" and "
+                "allow_attributes_without_reason = \"deny\" (see apps/server/Cargo.toml); "
+                "use #[expect(lint, reason = \"...\")] instead of #[allow] "
+                f"(missing: {', '.join(missing)})"
+            )
     return errors
 
 
@@ -656,6 +691,7 @@ def run_all_checks(root: Path = REPO_ROOT) -> list[str]:
         *check_workflow_action_pinning(root),
         *check_no_forbidden_tracked_files(root),
         *check_case_distinct_module_names(root),
+        *check_rust_crates_deny_allow_attributes(root),
         *check_server_config_parity(root),
         *check_mapping_revision_literal(root),
         *check_playback_speed_parity(root),
