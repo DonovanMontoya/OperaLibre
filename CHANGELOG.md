@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.8] - 2026-12-06
+
 ### Added
 
 - A finished book's page has a one-tap rating: Loved it, Liked it, or It was fine. Tap the chosen answer again to clear it. ([#629](https://github.com/DonovanMontoya/OperaLibre/pull/629))
@@ -18,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Audiobooks start streaming much sooner in the iOS app, and the library starts loading while the app is still recovering local state at launch. ([#624](https://github.com/DonovanMontoya/OperaLibre/pull/624))
 - The Continue listening widget is tinted with colors from the current book's cover. ([#623](https://github.com/DonovanMontoya/OperaLibre/pull/623))
 - On an iPhone Duo that is open upright, the Read Along header moves up beside the clock, giving the book more room. ([#628](https://github.com/DonovanMontoya/OperaLibre/pull/628))
+- The server's outbound HTTPS connections, such as update checks and metadata lookups, use the hybrid post-quantum key exchange X25519MLKEM768 when the other side supports it, and fall back to X25519 otherwise. ([#632](https://github.com/DonovanMontoya/OperaLibre/pull/632))
 
 ### Fixed
 
@@ -969,7 +972,8 @@ First tagged release: a private audiobook server with a web app, an iPhone app, 
 - Playback speed, a sleep timer, chapters, cover art, and metadata editing.
 - Packaged builds for Windows, Linux, and macOS, with a launcher that starts the server without a terminal window.
 
-[Unreleased]: https://github.com/DonovanMontoya/OperaLibre/compare/0.5.7...HEAD
+[Unreleased]: https://github.com/DonovanMontoya/OperaLibre/compare/0.5.8...HEAD
+[0.5.8]: https://github.com/DonovanMontoya/OperaLibre/compare/0.5.7...0.5.8
 [0.5.7]: https://github.com/DonovanMontoya/OperaLibre/compare/0.5.6...0.5.7
 [0.5.6]: https://github.com/DonovanMontoya/OperaLibre/compare/0.5.5...0.5.6
 [0.5.5]: https://github.com/DonovanMontoya/OperaLibre/compare/0.5.4...0.5.5
