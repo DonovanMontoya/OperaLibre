@@ -30,7 +30,7 @@ These are experimental and off by default. Only the server owner can turn them o
 
 - **AI assistants (experimental, owner-only setup).** Once the owner turns it on, each listener can connect an assistant they already use from Settings in the phone and Mac apps, or the account menu in a browser, and choose what it may read. The assistant can only read, never sees other listeners' activity, and what it reads goes to the company that runs it. See [Connect an AI assistant](docs/using-operalibre.md#connect-an-ai-assistant).
 - **Book gifts (experimental, owner-only setup).** Send one book from your server to someone's phone as a private link that can be claimed once. The book goes straight from the server to the phone, and a broker in the owner's own Cloudflare account introduces the two. Only the owner can send unless they let readers send too. See [Book gifts](docs/book-gifts.md).
-- **Chapter notes (experimental, owner-only setup).** A spoiler-free synopsis, a summary, and a list of people and terms for each chapter, written by a language model the owner picks: Anthropic, or any OpenAI-compatible endpoint, including one on your own network. Administrators start it per book, and summaries of chapters a listener hasn't finished stay hidden until they choose Show spoilers.
+- **Chapter notes (experimental, owner-only setup).** A spoiler-free synopsis, a summary, and a list of people and terms for each chapter, written by a language model the owner picks: Anthropic, or any OpenAI-compatible endpoint, including one on your own network. Administrators start it per book, or the owner schedules a daily run that works through books still missing notes. Summaries of chapters a listener hasn't finished stay hidden until they choose Show spoilers.
 - **OpenAI speech recognition (experimental, owner-only).** The follow-along experiment can send narration clips to OpenAI's `whisper-1` with the owner's own API key instead of recognizing speech on the server. Recognition on the server stays the default.
 
 ## Install
@@ -54,7 +54,7 @@ Windows and manual installs use the release packages below. To run it in Docker 
 Grab a release from the [GitHub releases page](https://github.com/DonovanMontoya/OperaLibre/releases). Builds are provided for Windows x64, Linux x64/ARM64, and Intel and Apple Silicon Macs:
 
 - **Combined packages** — the easiest option: a background launcher starts the server and opens the web app.
-- **Server packages** — native binaries for headless or separate deployments.
+- **Server only:** use a combined package with `web_dist_dir` left blank in its `server.config`, or the installer's `--server-only` option.
 - **Frontend package** — static web files for an existing OperaLibre server.
 
 Combined installations notify administrators about new versions, and owners can install verified updates from the app. For step-by-step setup, see [Install a Release](docs/installing-a-release.md), then [Using OperaLibre](docs/using-operalibre.md) for phones, reader accounts, uploads, readalong, and Audible imports.
@@ -101,6 +101,8 @@ The server owns scanning, authentication, metadata, cover art, readalong files, 
 - [Deployment](docs/deployment.md) — running it long-term
 - [API Reference](docs/api.md) — for building custom clients
 - [Client compatibility](docs/client-compatibility.md) — third-party client coverage and limitations
+- [Docker](docs/docker.md)
+- [Book gifts](docs/book-gifts.md)
 - [Troubleshooting](docs/troubleshooting.md)
 
 ## Support and feedback
