@@ -222,7 +222,25 @@ def _rust_include_target(args: str) -> tuple[str, bool] | None:
 
 
 def _rust_str_lit_value(m: re.Match[str]) -> str:
-    return m.group("s") if m.group("s") is not None else m.group("r")
+    """The value rustc sees: plain strings have their escapes decoded, raw strings are as written."""
+    if m.group("s") is None:
+        return m.group("r")
+    return _RUST_STR_ESCAPE_RE.sub(_decode_rust_escape, m.group("s"))
+
+
+_RUST_STR_ESCAPE_RE = re.compile(r'\\(?:x([0-9a-fA-F]{2})|u\{([0-9a-fA-F_]{1,8})\}|\r?\n\s*|(.))', re.S)
+_RUST_SIMPLE_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", "0": "\0", "'": "'", '"': '"'}
+
+
+def _decode_rust_escape(m: re.Match[str]) -> str:
+    byte, code_point, simple = m.groups()
+    if byte:
+        return chr(int(byte, 16))
+    if code_point:
+        return chr(int(code_point.replace("_", ""), 16))
+    if simple is not None:
+        return _RUST_SIMPLE_ESCAPES.get(simple, m.group(0))
+    return ""  # backslash-newline continuation drops the newline and leading whitespace
 
 
 def _rust_delimited_end(source: str, open_idx: int) -> int:

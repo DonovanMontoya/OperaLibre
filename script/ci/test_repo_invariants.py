@@ -219,6 +219,30 @@ class RepoInvariantTests(unittest.TestCase):
                 "apps/server/src/macro.rs:1: `include!` includes apps/shared/split.rs",
             ])
 
+    def test_cross_crate_includes_decode_string_escapes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {
+                "apps/server/Cargo.toml": "",
+                "apps/server/src/main.rs": (
+                    '#[path = "\\x2e\\x2e/\\x2e\\x2e/shared/hex.rs"]\n'
+                    "mod hex;\n"
+                    'include!("\\u{2e}\\u{2E}/../shared/\\\n'
+                    '    unicode.rs");\n'
+                    '#[path = r"\\x2e\\x2e/raw.rs"]\n'
+                    "mod raw;\n"
+                ),
+            }
+            for rel, content in files.items():
+                write(root, rel, content)
+
+            errors = check_no_cross_crate_path_includes(root, tracked_files=list(files))
+
+            self.assertEqual([error.split(", which")[0] for error in errors], [
+                "apps/server/src/main.rs:1: `#[path]` includes apps/shared/hex.rs",
+                "apps/server/src/main.rs:3: `include!` includes apps/shared/unicode.rs",
+            ])
+
     def test_cross_crate_includes_ignore_comments_and_strings(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
