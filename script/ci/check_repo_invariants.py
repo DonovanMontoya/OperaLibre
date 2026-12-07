@@ -102,17 +102,24 @@ def check_case_distinct_module_names(root: Path, tracked_files: list[str] | None
 
 # A Rust string literal, plain or raw (`r"..."`, `r#"..."#`); see _rust_str_lit_value.
 _RUST_STR_LIT = r'(?:"(?P<s>(?:[^"\\]|\\.)*)"|r(?P<h>#*)"(?P<r>.*?)"(?P=h))'
-# These patterns run on the whole file at code positions, so `\s` also spans newlines.
-# An attribute that can set a module path: `#[path = ...]` or `#[cfg_attr(cond, path = ...)]`.
-RUST_PATH_ATTR_START_RE = re.compile(r'#\s*\[\s*(?:path|cfg_attr)\b')
-# A `path = ...` argument inside such an attribute, found between its brackets.
+_RUST_STR_LIT_RE = re.compile(_RUST_STR_LIT, re.S)
+# Attributes that can set a module path: `#[path = ...]` and `#[cfg_attr(cond, path = ...)]`.
+RUST_PATH_ATTR_NAME_RE = re.compile(r'(?:path|cfg_attr)(?!\w)')
+# A `path = ...` argument, matched in the attribute's text with comments blanked out.
 RUST_PATH_ATTR_ARG_RE = re.compile(r'[\[(,]\s*path\s*=\s*' + _RUST_STR_LIT, re.S)
-# `include!` with any delimiter; only `.rs` targets count. `include_str!`/`include_bytes!` do not match.
-RUST_INCLUDE_RE = re.compile(
-    r'(?<![\w!])include\s*!\s*[(\[{]\s*' + _RUST_STR_LIT + r'\s*,?\s*[)\]}]', re.S
+# `include!` with any delimiter. `include_str!`/`include_bytes!` do not match.
+RUST_INCLUDE_OPEN_RE = re.compile(r'(?<![\w!])include\s*!\s*[(\[{]')
+# `include!` arguments (comments blanked): a literal relative to the file, or
+# `concat!(env!("CARGO_MANIFEST_DIR"), literals...)` relative to the crate.
+RUST_INCLUDE_LIT_ARG_RE = re.compile(r'\s*' + _RUST_STR_LIT + r'\s*,?\s*', re.S)
+RUST_INCLUDE_MANIFEST_ARG_RE = re.compile(
+    r'\s*concat\s*!\s*\(\s*env\s*!\s*\(\s*"CARGO_MANIFEST_DIR"\s*,?\s*\)'
+    r'(?P<parts>(?:\s*,\s*' + _RUST_STR_LIT + r')*)\s*,?\s*\)\s*,?\s*',
+    re.S,
 )
-# Cheap prefilter; must stay at least as broad as the patterns above.
-RUST_INCLUDE_CANDIDATE_RE = re.compile(r'#\s*\[\s*(?:path|cfg_attr)|(?<![\w!])include\s*!')
+# Cheap prefilter: every form above has `path = "` (or a raw string) or `include!`, split by
+# whitespace at most.
+RUST_INCLUDE_CANDIDATE_RE = re.compile(r'(?<!\w)path\s*=\s*r?#*"|(?<![\w!])include\s*!')
 # (including file, resolved target) -> reason. Each entry predates the check; add none without review.
 CROSS_CRATE_PATH_INCLUDE_ALLOWLIST = {
     ("apps/server/src/main.rs", "apps/shared/update_backups.rs"):
@@ -126,7 +133,8 @@ def check_no_cross_crate_path_includes(root: Path, tracked_files: list[str] | No
     """Reject `#[path = "..."]` modules and `include!("....rs")` that reach outside the file's crate.
 
     Targets are resolved against the including file's directory. That is how rustc resolves
-    `include!`, and a `#[path]` on a top-level `mod x;` (or any `mod x;` in a mod-rs file). A
+    `include!`, and a `#[path]` on a top-level `mod x;` (or any `mod x;` in a mod-rs file).
+    `include!(concat!(env!("CARGO_MANIFEST_DIR"), "..."))` resolves against the crate directory. A
     `#[path]` inside an inline `mod a { ... }` of a non-mod-rs file resolves one level deeper; the
     repo has none.
     The owning crate is the nearest ancestor directory with a tracked Cargo.toml.
@@ -146,8 +154,9 @@ def check_no_cross_crate_path_includes(root: Path, tracked_files: list[str] | No
         if crate_dir not in crate_dirs:
             continue
         source = (root / path).read_text(encoding="utf-8", errors="replace")
-        for line_no, kind, raw in _rust_source_includes(source):
-            target = posixpath.normpath(posixpath.join(posixpath.dirname(path), raw))
+        for line_no, kind, raw, from_crate_dir in _rust_source_includes(source):
+            base = crate_dir if from_crate_dir else posixpath.dirname(path)
+            target = posixpath.normpath(posixpath.join(base, raw))
             inside = crate_dir == "" or target.startswith(crate_dir + "/")
             if inside or (path, target) in CROSS_CRATE_PATH_INCLUDE_ALLOWLIST:
                 continue
@@ -159,12 +168,13 @@ def check_no_cross_crate_path_includes(root: Path, tracked_files: list[str] | No
     return errors
 
 
-def _rust_source_includes(source: str) -> list[tuple[int, str, str]]:
-    """Return (line, kind, raw path) for `#[path]` attributes and `include!("*.rs")` in Rust code.
+def _rust_source_includes(source: str) -> list[tuple[int, str, str, bool]]:
+    """Return (line, kind, raw path, relative to crate dir) for `#[path]` and `include!("*.rs")`.
 
-    Comments and string literals are skipped, and a match may span lines; the line is where it starts.
+    Only code counts: comments and string literals are skipped. A match may span lines and contain
+    comments; the line is where it starts.
     """
-    found: list[tuple[int, str, str]] = []
+    found: list[tuple[int, str, str, bool]] = []
     if not RUST_INCLUDE_CANDIDATE_RE.search(source):
         return found
     i, n = 0, len(source)
@@ -173,42 +183,77 @@ def _rust_source_includes(source: str) -> list[tuple[int, str, str]]:
         if nxt != i:
             i = nxt
             continue
-        if RUST_PATH_ATTR_START_RE.match(source, i):
-            open_idx = source.index("[", i)
-            end = _rust_bracket_end(source, open_idx)
-            for m in RUST_PATH_ATTR_ARG_RE.finditer(source, open_idx, end):
-                found.append((source.count("\n", 0, i) + 1, "#[path]", _rust_str_lit_value(m)))
+        if source[i] == "#":
+            open_idx = _skip_rust_ws_and_comments(source, i + 1)
+            if open_idx < n and source[open_idx] == "[" and RUST_PATH_ATTR_NAME_RE.match(
+                source, _skip_rust_ws_and_comments(source, open_idx + 1)
+            ):
+                end = _rust_delimited_end(source, open_idx)
+                for m in RUST_PATH_ATTR_ARG_RE.finditer(_blank_rust_comments(source, open_idx, end)):
+                    found.append((source.count("\n", 0, i) + 1, "#[path]", _rust_str_lit_value(m), False))
+                i = end
+                continue
+        m = RUST_INCLUDE_OPEN_RE.match(source, i)
+        if m:
+            end = _rust_delimited_end(source, m.end() - 1)
+            target = _rust_include_target(_blank_rust_comments(source, m.end(), end - 1))
+            if target and target[0].endswith(".rs"):
+                found.append((source.count("\n", 0, i) + 1, "include!", *target))
             i = end
-            continue
-        m = RUST_INCLUDE_RE.match(source, i)
-        if m and (raw := _rust_str_lit_value(m)).endswith(".rs"):
-            found.append((source.count("\n", 0, i) + 1, "include!", raw))
-            i = m.end()
             continue
         i += 1
     return found
+
+
+def _rust_include_target(args: str) -> tuple[str, bool] | None:
+    """(raw path, relative to crate dir) for an `include!` argument list, or None if not static."""
+    m = RUST_INCLUDE_LIT_ARG_RE.fullmatch(args)
+    if m:
+        return _rust_str_lit_value(m), False
+    m = RUST_INCLUDE_MANIFEST_ARG_RE.fullmatch(args)
+    if m:
+        parts = _RUST_STR_LIT_RE.finditer(m.group("parts"))
+        return "".join(_rust_str_lit_value(part) for part in parts).lstrip("/"), True
+    return None
 
 
 def _rust_str_lit_value(m: re.Match[str]) -> str:
     return m.group("s") if m.group("s") is not None else m.group("r")
 
 
-def _rust_bracket_end(source: str, open_idx: int) -> int:
-    """Index just past the `]` matching the `[` at open_idx, skipping comments and strings."""
+def _rust_delimited_end(source: str, open_idx: int) -> int:
+    """Index just past the delimiter matching the (, [ or { at open_idx, skipping comments and strings."""
+    opener = source[open_idx]
+    closer = {"(": ")", "[": "]", "{": "}"}[opener]
     depth, j, n = 0, open_idx, len(source)
     while j < n:
         nxt = _advance_rust_comment_or_string(source, j)
         if nxt != j:
             j = nxt
             continue
-        if source[j] == "[":
+        if source[j] == opener:
             depth += 1
-        elif source[j] == "]":
+        elif source[j] == closer:
             depth -= 1
             if depth == 0:
                 return j + 1
         j += 1
     return n
+
+
+def _blank_rust_comments(source: str, start: int, end: int) -> str:
+    """source[start:end] with each comment replaced by a space; strings are kept."""
+    out: list[str] = []
+    j = start
+    while j < end:
+        nxt = _advance_rust_comment_or_string(source, j)
+        if nxt == j:
+            out.append(source[j])
+            j += 1
+        else:
+            out.append(" " if source[j] == "/" else source[j:nxt])
+            j = nxt
+    return "".join(out)
 
 
 def check_rust_crates_deny_allow_attributes(root: Path, tracked_files: list[str] | None = None) -> list[str]:

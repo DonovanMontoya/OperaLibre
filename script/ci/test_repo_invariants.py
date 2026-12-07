@@ -188,6 +188,32 @@ class RepoInvariantTests(unittest.TestCase):
                 "apps/server/src/main.rs:7: `include!` includes apps/shared/bracket.rs",
             ])
 
+    def test_cross_crate_includes_via_manifest_dir_and_with_inner_comments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {
+                "apps/server/Cargo.toml": "",
+                "apps/server/src/main.rs": (
+                    'include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../shared/", "manifest.rs"));\n'
+                    'include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/generated.rs"));\n'
+                    'include!(concat!(env!("OUT_DIR"), "/bindings.rs"));\n'
+                    '#[/* note */ path = "../../shared/commented.rs"]\n'
+                    "mod commented;\n"
+                    'include!(/* note */ "../../shared/inner.rs" // trailing\n'
+                    ");\n"
+                ),
+            }
+            for rel, content in files.items():
+                write(root, rel, content)
+
+            errors = check_no_cross_crate_path_includes(root, tracked_files=list(files))
+
+            self.assertEqual([error.split(", which")[0] for error in errors], [
+                "apps/server/src/main.rs:1: `include!` includes apps/shared/manifest.rs",
+                "apps/server/src/main.rs:4: `#[path]` includes apps/shared/commented.rs",
+                "apps/server/src/main.rs:6: `include!` includes apps/shared/inner.rs",
+            ])
+
     def test_cross_crate_includes_ignore_comments_and_strings(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
