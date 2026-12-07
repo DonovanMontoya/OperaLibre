@@ -782,7 +782,9 @@ mod tests {
         // A failed decode of a present file is cacheable. The same exit for
         // a missing file must leave its fingerprint eligible for another pass.
         state.faststart_tools = Some(crate::faststart::Tools {
-            ffmpeg: "/bin/false".into(),
+            // From PATH: macOS has no /bin/false, and a binary that cannot
+            // start stops the pass instead of failing the decode.
+            ffmpeg: "false".into(),
             ffprobe: None,
         });
         async fn rows(state: &AppState) -> i64 {
