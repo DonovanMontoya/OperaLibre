@@ -105,6 +105,9 @@ cargo test --locked --manifest-path apps/server/Cargo.toml
 npm run lint -w @operalibre/web
 npm test -w @operalibre/web
 npm run build -w @operalibre/web
+
+# Repository invariants (every PR)
+python3 script/ci/check_repo_invariants.py
 ```
 
 Native, packaging, lifecycle, and performance changes have their own scripts; see
