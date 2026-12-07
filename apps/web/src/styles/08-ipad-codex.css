@@ -461,6 +461,31 @@
     justify-content: flex-start;
   }
 
+  /* On iPad the hero left-aligns, so your rating and "Also read by" sit
+     side-by-side under matching section labels just like desktop. */
+  html.native-app .book-reactions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 18px 32px;
+  }
+
+  html.native-app .book-rating {
+    display: grid;
+    justify-self: start;
+    gap: 10px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+
+  html.native-app .book-rating .rating-buttons {
+    padding: 3px;
+    border: 1px solid rgba(var(--ink-rgb), 0.14);
+    background: rgba(var(--lift-soft-rgb), 0.58);
+  }
+
   /* The phone shrinks this hero to clear its mini-player. The recto
      has neither the mini-player nor the width problem, and these
      selectors are the more specific ones, so they are restated

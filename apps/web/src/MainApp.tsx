@@ -142,6 +142,7 @@ import { useNativeChrome } from "./useNativeChrome";
 import { renderUserMenu } from "./UserMenu";
 import { markDuoTabArrival } from "./shelfTransition";
 import { SheetPresence } from "./SheetPresence";
+import { FinishedBookPrompt } from "./FinishedBookPrompt";
 import { describeSyncJob } from "./syncJobProgress";
 import { renderCompanionTabs, renderEpubReader, renderReadalongPanel, renderReaderSyncActions, renderReaderSyncMessages } from "./ReaderPanel";
 import { AudibleManagement } from "./AudibleManagement";
@@ -2612,6 +2613,17 @@ export function MainApp({
       ) : null}
 
       {!native && agentAccessOpen ? <AgentAccessDialog onClose={() => setAgentAccessOpen(false)} /> : null}
+
+      <FinishedBookPrompt
+        books={books}
+        userId={currentUser.id}
+        enabled={capabilities.clips && !demoMode && !localMode}
+        quiet={startupViewReady && launchCoverLifted && !isPlaying && !playPending && !readerShown && !nativePlayerSheet
+          && !(native && nativeTab === "reading")}
+        playing={isPlaying || playPending}
+        playbackBookId={playbackBookId}
+        hasMiniPlayer={hasMiniPlayer && (!native || nativeTab === "shelf" || nativeTab === "games")}
+      />
 
       <WrappedLaunchGate
         user={currentUser}

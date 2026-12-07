@@ -1,9 +1,10 @@
 //! What a listener thought of a book, and the moments around their listening
 //! that the reading log cannot see.
 //!
-//! * A rating is the listener saying how a finished book was: loved it, liked
-//!   it, or it was fine. It is the only signal here that is an opinion rather
-//!   than behavior, so the year in review trusts it above the rest.
+//! * A rating is the listener saying how a finished book was: a heart, a
+//!   thumbs up or a thumbs down. It is the only signal here that is an opinion
+//!   rather than behavior, so the year in review trusts it above the rest.
+//!   Listeners who share their reading see each other's ratings too.
 //! * Listening events are small facts the player reports as they happen: a
 //!   sleep timer set again to keep going, a jump forward past part of the
 //!   book, why playback stopped. The server adds its own: a book sent as a
@@ -31,7 +32,10 @@ const SLEEP_TIMER_MAX_MINUTES: f64 = 24.0 * 60.0;
 pub(crate) enum BookRating {
     Loved,
     Liked,
-    Fine,
+    /// Thumbs down. Stored and sent as "fine", the word 0.5.8 used for its
+    /// lowest answer, so older apps and servers keep reading and writing it.
+    #[serde(rename = "fine")]
+    Disliked,
 }
 
 impl BookRating {
@@ -39,7 +43,7 @@ impl BookRating {
         match self {
             Self::Loved => "loved",
             Self::Liked => "liked",
-            Self::Fine => "fine",
+            Self::Disliked => "fine",
         }
     }
 
@@ -47,7 +51,7 @@ impl BookRating {
         match value {
             "loved" => Some(Self::Loved),
             "liked" => Some(Self::Liked),
-            "fine" => Some(Self::Fine),
+            "fine" => Some(Self::Disliked),
             _ => None,
         }
     }
@@ -414,6 +418,81 @@ pub(crate) fn read_ratings(
     Ok(ratings)
 }
 
+/// Other listeners' ratings, for the "Also read by" list on a book. Only the
+/// listeners the viewer already shares reading with are loaded, so turning
+/// sharing off hides ratings along with progress.
+#[derive(Debug, Default)]
+pub(crate) struct SharedRatings {
+    by_book: HashMap<(String, String), BookRating>,
+    /// By (listener, work): the newest rating of any edition.
+    by_work: HashMap<(String, String), (BookRating, u64)>,
+    work_by_book: HashMap<String, String>,
+}
+
+impl SharedRatings {
+    /// `work_by_book` maps books to their works, so a rating given to another
+    /// edition carries over, as it does in the year in review.
+    pub(crate) fn new(rows: Vec<StoredRating>, work_by_book: HashMap<String, String>) -> Self {
+        let mut ratings = Self {
+            work_by_book,
+            ..Self::default()
+        };
+        for row in rows {
+            // The book's work now, else the one it belonged to when rated.
+            let work_id = ratings
+                .work_by_book
+                .get(&row.book_id)
+                .cloned()
+                .or_else(|| row.work_id.clone());
+            if let Some(work_id) = work_id {
+                let entry = ratings
+                    .by_work
+                    .entry((row.user_id.clone(), work_id))
+                    .or_insert((row.rating, row.rated_at_ms));
+                if row.rated_at_ms > entry.1 {
+                    *entry = (row.rating, row.rated_at_ms);
+                }
+            }
+            ratings
+                .by_book
+                .insert((row.user_id, row.book_id), row.rating);
+        }
+        ratings
+    }
+
+    pub(crate) fn for_reader(&self, user_id: &str, book_id: &str) -> Option<BookRating> {
+        if let Some(rating) = self
+            .by_book
+            .get(&(user_id.to_string(), book_id.to_string()))
+        {
+            return Some(*rating);
+        }
+        let work_id = self.work_by_book.get(book_id)?;
+        self.by_work
+            .get(&(user_id.to_string(), work_id.clone()))
+            .map(|(rating, _)| *rating)
+    }
+}
+
+/// The ratings these listeners have given, for [`SharedRatings`].
+pub(crate) async fn load_shared_ratings(
+    state: &AppState,
+    user_ids: HashSet<String>,
+    work_by_book: HashMap<String, String>,
+) -> Result<SharedRatings, ApiError> {
+    if user_ids.is_empty() {
+        return Ok(SharedRatings::default());
+    }
+    let rows = state
+        .database
+        .call(move |connection| read_ratings(connection, None))
+        .await?
+        .into_iter()
+        .filter(|row| user_ids.contains(&row.user_id))
+        .collect();
+    Ok(SharedRatings::new(rows, work_by_book))
+}
+
 /// Every event, or one user's events of one kind. Reading by user uses the
 /// `(user_id, at_ms)` index; the kind filter keeps the year in review from
 /// parsing a year of skips to find a few requests.
@@ -566,6 +645,40 @@ mod tests {
     }
 
     #[test]
+    fn shared_ratings_prefer_the_edition_then_the_newest_on_the_work() {
+        let rating = |user: &str, book: &str, work: Option<&str>, rating, at| StoredRating {
+            user_id: user.to_string(),
+            book_id: book.to_string(),
+            work_id: work.map(str::to_string),
+            rating,
+            rated_at_ms: at,
+        };
+        let ratings = SharedRatings::new(
+            vec![
+                rating("ana", "old", Some("work"), BookRating::Liked, 1),
+                rating("ana", "older", None, BookRating::Disliked, 3),
+                rating("ana", "new", Some("work"), BookRating::Loved, 2),
+                rating("sam", "older", None, BookRating::Liked, 1),
+            ],
+            HashMap::from([
+                ("old".to_string(), "work".to_string()),
+                ("older".to_string(), "work".to_string()),
+                ("new".to_string(), "work".to_string()),
+                ("unrated".to_string(), "work".to_string()),
+            ]),
+        );
+        assert_eq!(ratings.for_reader("ana", "new"), Some(BookRating::Loved));
+        // An edition linked after it was rated still counts, and the newest wins.
+        assert_eq!(
+            ratings.for_reader("ana", "unrated"),
+            Some(BookRating::Disliked)
+        );
+        assert_eq!(ratings.for_reader("sam", "new"), Some(BookRating::Liked));
+        assert_eq!(ratings.for_reader("lee", "new"), None);
+        assert_eq!(ratings.for_reader("ana", "elsewhere"), None);
+    }
+
+    #[test]
     fn ratings_travel_as_the_web_app_spells_them() {
         let body: RatingBody = serde_json::from_str(r#"{"rating":"loved"}"#).unwrap();
         assert_eq!(body.rating, Some(BookRating::Loved));
@@ -573,7 +686,7 @@ mod tests {
         assert_eq!(body.rating, None);
         assert_eq!(
             serde_json::to_string(&RatingBody {
-                rating: Some(BookRating::Fine)
+                rating: Some(BookRating::Disliked)
             })
             .unwrap(),
             r#"{"rating":"fine"}"#
