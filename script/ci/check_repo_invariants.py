@@ -99,6 +99,8 @@ def check_case_distinct_module_names(root: Path, tracked_files: list[str] | None
 
 
 RUST_PATH_ATTR_RE = re.compile(r'^\s*#\[path\s*=\s*"([^"]+)"\s*\]')
+# `include!` of Rust source; `include_str!`/`include_bytes!` data reads do not match.
+RUST_INCLUDE_SOURCE_RE = re.compile(r'(?<![\w!])include!\s*\(\s*"([^"]+\.rs)"\s*\)')
 # (including file, resolved target) -> reason. Each entry predates the check; add none without review.
 CROSS_CRATE_PATH_INCLUDE_ALLOWLIST = {
     ("apps/server/src/main.rs", "apps/shared/update_backups.rs"):
@@ -109,11 +111,12 @@ CROSS_CRATE_PATH_INCLUDE_ALLOWLIST = {
 
 
 def check_no_cross_crate_path_includes(root: Path, tracked_files: list[str] | None = None) -> list[str]:
-    """Reject `#[path = "..."]` module includes that reach outside the including file's crate.
+    """Reject `#[path = "..."]` modules and `include!("....rs")` that reach outside the file's crate.
 
-    The target is resolved against the including file's directory, which is how rustc resolves a
-    `#[path]` on a top-level `mod x;` (and on any `mod x;` in a mod-rs file). A `#[path]` inside an
-    inline `mod a { ... }` of a non-mod-rs file resolves one level deeper; the repo has none.
+    Targets are resolved against the including file's directory. That is how rustc resolves
+    `include!`, and a `#[path]` on a top-level `mod x;` (or any `mod x;` in a mod-rs file). A
+    `#[path]` inside an inline `mod a { ... }` of a non-mod-rs file resolves one level deeper; the
+    repo has none.
     The owning crate is the nearest ancestor directory with a tracked Cargo.toml.
     """
     if tracked_files is None:
@@ -132,18 +135,20 @@ def check_no_cross_crate_path_includes(root: Path, tracked_files: list[str] | No
             continue
         source = (root / path).read_text(encoding="utf-8", errors="replace")
         for line_no, line in enumerate(source.splitlines(), 1):
-            match = RUST_PATH_ATTR_RE.match(line)
-            if not match:
+            if line.lstrip().startswith("//"):
                 continue
-            target = posixpath.normpath(posixpath.join(posixpath.dirname(path), match.group(1)))
-            inside = crate_dir == "" or target.startswith(crate_dir + "/")
-            if inside or (path, target) in CROSS_CRATE_PATH_INCLUDE_ALLOWLIST:
-                continue
-            errors.append(
-                f"{path}:{line_no}: `#[path]` includes {target}, which is outside the crate at "
-                f"{crate_dir}/; move {target} into a crate under crates/ and add it as a path "
-                "dependency (see crates/m4b-chapters)"
-            )
+            found = [("#[path]", m.group(1)) for m in [RUST_PATH_ATTR_RE.match(line)] if m]
+            found += [("include!", m.group(1)) for m in RUST_INCLUDE_SOURCE_RE.finditer(line)]
+            for kind, raw in found:
+                target = posixpath.normpath(posixpath.join(posixpath.dirname(path), raw))
+                inside = crate_dir == "" or target.startswith(crate_dir + "/")
+                if inside or (path, target) in CROSS_CRATE_PATH_INCLUDE_ALLOWLIST:
+                    continue
+                errors.append(
+                    f"{path}:{line_no}: `{kind}` includes {target}, which is outside the crate at "
+                    f"{crate_dir}/; move {target} into a crate under crates/ and add it as a path "
+                    "dependency (see crates/m4b-chapters)"
+                )
     return errors
 
 

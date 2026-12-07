@@ -90,6 +90,33 @@ class RepoInvariantTests(unittest.TestCase):
                 ],
             )
 
+    def test_cross_crate_include_macro_of_rust_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {
+                "apps/server/Cargo.toml": "",
+                "apps/server/src/alignment/epub.rs": 'include!("../../../shared/epub_text.rs");\n',
+                "apps/server/src/local.rs": 'include!("generated.rs");\n',
+                "apps/server/src/data.rs": (
+                    'const A: &str = include_str!("../../../shared/epub_text.rs");\n'
+                    'const B: &[u8] = include_bytes!("../../../release/x.rs");\n'
+                    '// include!("../../shared/commented.rs");\n'
+                ),
+            }
+            for rel, content in files.items():
+                write(root, rel, content)
+
+            errors = check_no_cross_crate_path_includes(root, tracked_files=list(files))
+
+            self.assertEqual(
+                errors,
+                [
+                    "apps/server/src/alignment/epub.rs:1: `include!` includes apps/shared/epub_text.rs, "
+                    "which is outside the crate at apps/server/; move apps/shared/epub_text.rs into a "
+                    "crate under crates/ and add it as a path dependency (see crates/m4b-chapters)"
+                ],
+            )
+
     def test_cross_crate_path_include_allowlist_is_keyed_by_including_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
