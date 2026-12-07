@@ -80,17 +80,3 @@ export function rememberRatingPromptSeen(key: string, bookId: string) {
     // Without storage the prompt is still shown at most once per session.
   }
 }
-
-/**
- * Whether a change in the library is a reason to ask: the book that was
- * playing has just become finished. Marking other books finished by hand,
- * or the first load of the library, is not.
- */
-export function finishedWhilePlaying(
-  previousFinished: ReadonlySet<string> | null,
-  books: readonly Book[],
-  playbackBookId: string | null
-): boolean {
-  if (!previousFinished || !playbackBookId || previousFinished.has(playbackBookId)) return false;
-  return books.some((book) => book.id === playbackBookId && book.progress?.status === "finished");
-}

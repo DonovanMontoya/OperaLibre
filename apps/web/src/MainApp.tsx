@@ -1024,13 +1024,15 @@ export function MainApp({
     }
   }
 
+  const [completedPlaybackBook, setCompletedPlaybackBook] = useState<Book | null>(null);
   const bookCompletion = useBookCompletion({
     audioRef,
     clearPlaybackSession,
     completionPendingBookId,
     currentUser,
     nativePlaybackPlayingRef,
-    onBookFinished: (book) => {
+    onBookFinished: (book, fromPlayback) => {
+      if (fromPlayback && book.source !== "device") setCompletedPlaybackBook(book);
       if (native && removeFinishedDownloadsRef.current) void finishedDownloadRemovalRef.current?.(book).catch(() => undefined);
     },
     pausePlayback: (audio) => later.pausePlayback(audio),
@@ -2618,10 +2620,11 @@ export function MainApp({
         books={books}
         userId={currentUser.id}
         enabled={capabilities.clips && !demoMode && !localMode}
-        quiet={startupViewReady && launchCoverLifted && !isPlaying && !playPending && !readerShown && !nativePlayerSheet
+        quiet={startupViewReady && launchCoverLifted && !isPlaying && !playPending && !completionPendingBookId
+          && !readerShown && !nativePlayerSheet
           && !(native && nativeTab === "reading")}
         playing={isPlaying || playPending}
-        playbackBookId={playbackBookId}
+        completedPlaybackBook={completedPlaybackBook}
         hasMiniPlayer={hasMiniPlayer && (!native || nativeTab === "shelf" || nativeTab === "games")}
       />
 

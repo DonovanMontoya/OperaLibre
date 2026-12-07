@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { getBookRating, getServerStorageKey, setBookRating, type BookRating } from "./api";
 import {
   announceBookRating,
-  finishedWhilePlaying,
+  BOOK_RATING_EVENT,
   pickRatingPromptBook,
   ratingPromptSeenKey,
   readRatingPromptSeen,
@@ -39,7 +39,7 @@ export function FinishedBookPrompt({
   enabled,
   quiet,
   playing,
-  playbackBookId,
+  completedPlaybackBook,
   hasMiniPlayer
 }: {
   books: Book[];
@@ -49,8 +49,8 @@ export function FinishedBookPrompt({
   /** Nothing playing or starting, and no reader or sheet open. */
   quiet: boolean;
   playing: boolean;
-  /** The book in the player, whose finish is a reason to ask. */
-  playbackBookId: string | null;
+  /** The result of saving natural playback completion. */
+  completedPlaybackBook: Book | null;
   hasMiniPlayer: boolean;
 }) {
   const [book, setBook] = useState<Book | null>(null);
@@ -59,10 +59,9 @@ export function FinishedBookPrompt({
   const [failed, setFailed] = useState(false);
   const [dragY, setDragY] = useState(0);
   const dragStartY = useRef<number | null>(null);
-  // Set when there is reason to ask: launch, coming back to the app, or a
-  // finish while it was open. A pause in the middle of a book is not one.
   const [armed, setArmed] = useState(true);
-  const finishedIds = useRef<Set<string> | null>(null);
+  const consumedCompletion = useRef<Book | null>(null);
+  const savedElsewhere = useRef(new Set<string>());
   const askedThisSession = useRef(new Set<string>());
   // Read when the server answers, which can be after the effect below has
   // moved on: disarming must not cancel the question already being asked.
@@ -85,10 +84,26 @@ export function FinishedBookPrompt({
   }, []);
 
   useEffect(() => {
-    if (books.length === 0) return;
-    if (finishedWhilePlaying(finishedIds.current, books, playbackBookId)) setArmed(true);
-    finishedIds.current = new Set(books.filter((entry) => entry.progress?.status === "finished").map((entry) => entry.id));
-  }, [books, playbackBookId]);
+    const follow = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return;
+      const change: unknown = event.detail;
+      if (typeof change !== "object" || change === null
+        || !("bookId" in change) || typeof change.bookId !== "string"
+        || !("rating" in change)) return;
+      if (change.rating === null) {
+        savedElsewhere.current.delete(change.bookId);
+        return;
+      }
+      savedElsewhere.current.add(change.bookId);
+      if (book?.id === change.bookId && rating === null) {
+        setDragY(0);
+        dragStartY.current = null;
+        setBook(null);
+      }
+    };
+    window.addEventListener(BOOK_RATING_EVENT, follow);
+    return () => window.removeEventListener(BOOK_RATING_EVENT, follow);
+  }, [book, rating]);
 
   // Opening the app into playback, or the next book in Up Next starting, uses
   // up the reason to ask: a later pause in the middle of a book is not one.
@@ -99,13 +114,15 @@ export function FinishedBookPrompt({
   }, [armed, playing]);
 
   useEffect(() => {
-    if (!armed || !enabled || !quiet || book || books.length === 0) return;
+    const completion = completedPlaybackBook === consumedCompletion.current ? null : completedPlaybackBook;
+    if ((!armed && !completion) || !enabled || !quiet || book || books.length === 0) return;
     const timer = window.setTimeout(() => {
       setArmed(false);
+      if (completion) consumedCompletion.current = completion;
       const seenKey = ratingPromptSeenKey(getServerStorageKey(), userId);
       const seen = readRatingPromptSeen(seenKey);
       askedThisSession.current.forEach((id) => seen.add(id));
-      const candidate = pickRatingPromptBook(books, { nowMs: Date.now(), seen });
+      const candidate = pickRatingPromptBook(completion ? [completion] : books, { nowMs: Date.now(), seen });
       if (!candidate) return;
       askedThisSession.current.add(candidate.id);
       const signal = unmounted.current.signal;
@@ -113,7 +130,7 @@ export function FinishedBookPrompt({
       getBookRating(candidate.id, signal)
         .then((existing) => {
           if (signal.aborted) return;
-          if (existing !== null) {
+          if (existing !== null || savedElsewhere.current.has(candidate.id)) {
             rememberRatingPromptSeen(seenKey, candidate.id);
             return;
           }
@@ -128,7 +145,7 @@ export function FinishedBookPrompt({
         .catch(() => undefined);
     }, SETTLE_MS);
     return () => window.clearTimeout(timer);
-  }, [armed, enabled, quiet, book, books, userId]);
+  }, [armed, enabled, quiet, book, books, userId, completedPlaybackBook]);
 
   // Starting a book puts the question away; it was already asked once.
   useEffect(() => {

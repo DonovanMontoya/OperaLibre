@@ -485,11 +485,14 @@ pub(crate) async fn load_shared_ratings(
     }
     let rows = state
         .database
-        .call(move |connection| read_ratings(connection, None))
-        .await?
-        .into_iter()
-        .filter(|row| user_ids.contains(&row.user_id))
-        .collect();
+        .call(move |connection| {
+            let mut rows = Vec::new();
+            for user_id in user_ids {
+                rows.extend(read_ratings(connection, Some(&user_id))?);
+            }
+            Ok(rows)
+        })
+        .await?;
     Ok(SharedRatings::new(rows, work_by_book))
 }
 

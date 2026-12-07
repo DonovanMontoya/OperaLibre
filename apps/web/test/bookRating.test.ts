@@ -49,16 +49,3 @@ test("the thumbs down keeps the word older servers know", () => {
   assert.deepEqual(Object.keys(RATING_LABELS), ["loved", "liked", "fine"]);
   assert.equal(RATING_LABELS.fine, "Not for me");
 });
-
-test("only the playing book becoming finished is a reason to ask", async () => {
-  const { finishedWhilePlaying } = await import("../src/bookRating.ts");
-  const playing = book("playing", "finished", NOW);
-  const other = book("other", "finished", NOW);
-  assert.equal(finishedWhilePlaying(new Set(), [playing, other], "playing"), true);
-  // The first load of the library is not a finish.
-  assert.equal(finishedWhilePlaying(null, [playing], "playing"), false);
-  // Marking some other book finished is not one either.
-  assert.equal(finishedWhilePlaying(new Set(), [book("playing", "inProgress", NOW), other], "playing"), false);
-  assert.equal(finishedWhilePlaying(new Set(["playing"]), [playing], "playing"), false);
-  assert.equal(finishedWhilePlaying(new Set(), [other], null), false);
-});
