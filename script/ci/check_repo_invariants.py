@@ -100,12 +100,19 @@ def check_case_distinct_module_names(root: Path, tracked_files: list[str] | None
     return errors
 
 
-# Both patterns are matched at code positions of the whole file, so `\s` also spans newlines.
-RUST_PATH_ATTR_RE = re.compile(r'#\s*\[\s*path\s*=\s*"([^"]+)"\s*\]')
-# `include!` of Rust source; `include_str!`/`include_bytes!` data reads do not match.
-RUST_INCLUDE_SOURCE_RE = re.compile(r'(?<![\w!])include!\s*\(\s*"([^"]+\.rs)"\s*,?\s*\)')
-# Cheap prefilter; must stay at least as broad as the two patterns above.
-RUST_INCLUDE_CANDIDATE_RE = re.compile(r'#\s*\[\s*path|(?<![\w!])include!')
+# A Rust string literal, plain or raw (`r"..."`, `r#"..."#`); see _rust_str_lit_value.
+_RUST_STR_LIT = r'(?:"(?P<s>(?:[^"\\]|\\.)*)"|r(?P<h>#*)"(?P<r>.*?)"(?P=h))'
+# These patterns run on the whole file at code positions, so `\s` also spans newlines.
+# An attribute that can set a module path: `#[path = ...]` or `#[cfg_attr(cond, path = ...)]`.
+RUST_PATH_ATTR_START_RE = re.compile(r'#\s*\[\s*(?:path|cfg_attr)\b')
+# A `path = ...` argument inside such an attribute, found between its brackets.
+RUST_PATH_ATTR_ARG_RE = re.compile(r'[\[(,]\s*path\s*=\s*' + _RUST_STR_LIT, re.S)
+# `include!` with any delimiter; only `.rs` targets count. `include_str!`/`include_bytes!` do not match.
+RUST_INCLUDE_RE = re.compile(
+    r'(?<![\w!])include\s*!\s*[(\[{]\s*' + _RUST_STR_LIT + r'\s*,?\s*[)\]}]', re.S
+)
+# Cheap prefilter; must stay at least as broad as the patterns above.
+RUST_INCLUDE_CANDIDATE_RE = re.compile(r'#\s*\[\s*(?:path|cfg_attr)|(?<![\w!])include\s*!')
 # (including file, resolved target) -> reason. Each entry predates the check; add none without review.
 CROSS_CRATE_PATH_INCLUDE_ALLOWLIST = {
     ("apps/server/src/main.rs", "apps/shared/update_backups.rs"):
@@ -160,22 +167,48 @@ def _rust_source_includes(source: str) -> list[tuple[int, str, str]]:
     found: list[tuple[int, str, str]] = []
     if not RUST_INCLUDE_CANDIDATE_RE.search(source):
         return found
-    patterns = (("#[path]", RUST_PATH_ATTR_RE), ("include!", RUST_INCLUDE_SOURCE_RE))
     i, n = 0, len(source)
     while i < n:
         nxt = _advance_rust_comment_or_string(source, i)
         if nxt != i:
             i = nxt
             continue
-        for kind, pattern in patterns:
-            m = pattern.match(source, i)
-            if m:
-                found.append((source.count("\n", 0, i) + 1, kind, m.group(1)))
-                i = m.end()
-                break
-        else:
-            i += 1
+        if RUST_PATH_ATTR_START_RE.match(source, i):
+            open_idx = source.index("[", i)
+            end = _rust_bracket_end(source, open_idx)
+            for m in RUST_PATH_ATTR_ARG_RE.finditer(source, open_idx, end):
+                found.append((source.count("\n", 0, i) + 1, "#[path]", _rust_str_lit_value(m)))
+            i = end
+            continue
+        m = RUST_INCLUDE_RE.match(source, i)
+        if m and (raw := _rust_str_lit_value(m)).endswith(".rs"):
+            found.append((source.count("\n", 0, i) + 1, "include!", raw))
+            i = m.end()
+            continue
+        i += 1
     return found
+
+
+def _rust_str_lit_value(m: re.Match[str]) -> str:
+    return m.group("s") if m.group("s") is not None else m.group("r")
+
+
+def _rust_bracket_end(source: str, open_idx: int) -> int:
+    """Index just past the `]` matching the `[` at open_idx, skipping comments and strings."""
+    depth, j, n = 0, open_idx, len(source)
+    while j < n:
+        nxt = _advance_rust_comment_or_string(source, j)
+        if nxt != j:
+            j = nxt
+            continue
+        if source[j] == "[":
+            depth += 1
+        elif source[j] == "]":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+        j += 1
+    return n
 
 
 def check_rust_crates_deny_allow_attributes(root: Path, tracked_files: list[str] | None = None) -> list[str]:

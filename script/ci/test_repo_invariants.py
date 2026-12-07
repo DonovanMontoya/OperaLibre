@@ -156,6 +156,38 @@ class RepoInvariantTests(unittest.TestCase):
                 "apps/server/src/main.rs:6: `#[path]`",
             ])
 
+    def test_cross_crate_includes_in_raw_strings_cfg_attr_and_other_delimiters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {
+                "apps/server/Cargo.toml": "",
+                "apps/server/src/main.rs": (
+                    '#[path = r"../../shared/raw.rs"]\n'
+                    "mod raw;\n"
+                    'include!(r#"../../shared/hashed.rs"#);\n'
+                    '#[cfg_attr(all(unix, test), path = "../../shared/cfg.rs")]\n'
+                    "mod cfg;\n"
+                    'include! { "../../shared/brace.rs" }\n'
+                    'std::include!["../../shared/bracket.rs"];\n'
+                    "#[cfg_attr(test, derive(Debug))]\n"
+                    '#[cfg_attr(test, path = "local.rs")]\n'
+                    "mod local;\n"
+                    'const T: &str = include!("../../shared/data.txt");\n'
+                ),
+            }
+            for rel, content in files.items():
+                write(root, rel, content)
+
+            errors = check_no_cross_crate_path_includes(root, tracked_files=list(files))
+
+            self.assertEqual([error.split(", which")[0] for error in errors], [
+                "apps/server/src/main.rs:1: `#[path]` includes apps/shared/raw.rs",
+                "apps/server/src/main.rs:3: `include!` includes apps/shared/hashed.rs",
+                "apps/server/src/main.rs:4: `#[path]` includes apps/shared/cfg.rs",
+                "apps/server/src/main.rs:6: `include!` includes apps/shared/brace.rs",
+                "apps/server/src/main.rs:7: `include!` includes apps/shared/bracket.rs",
+            ])
+
     def test_cross_crate_includes_ignore_comments_and_strings(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
