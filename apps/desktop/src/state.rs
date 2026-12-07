@@ -561,21 +561,21 @@ impl AppState {
             } else {
                 api::login(&url, &username, &password)
             };
-            if let Ok(ref resp) = result {
-                storage::save_session(&SavedSessionSecret {
-                    server_url: url.clone(),
-                    token: resp.token.clone(),
-                    media_token: resp.media_token.clone(),
-                    username: resp.user.username.clone(),
-                });
-            }
             handle.update(move |s, _| {
+                // Signed out, entered the demo or signed in again while this was in flight. The
+                // Keychain write happens below, so a superseded sign-in never saves its token.
                 if s.auth_epoch != epoch {
                     return;
                 }
                 s.auth_busy = false;
                 match result {
                     Ok(resp) => {
+                        storage::save_session(&SavedSessionSecret {
+                            server_url: url.clone(),
+                            token: resp.token.clone(),
+                            media_token: resp.media_token.clone(),
+                            username: resp.user.username.clone(),
+                        });
                         s.demo_mode = false;
                         s.server_input = TextEdit::new(url.clone());
                         s.password_input = TextEdit::new("");
