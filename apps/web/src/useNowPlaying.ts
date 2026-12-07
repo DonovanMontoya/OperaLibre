@@ -54,7 +54,7 @@ export function useNowPlaying({
     };
     // Keyed on the fields the artwork comes from; a progress save replaces
     // playbackBook without changing its cover.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the cover fields; a progress save replaces playbackBook without changing its cover
   }, [native, playbackBookKey, playbackBook?.coverArtUrl, playbackBook?.localCoverPath]);
 
   useEffect(() => {
@@ -100,7 +100,7 @@ export function useNowPlaying({
     });
     // Keyed on the fields shown, not on playbackBook: a progress save
     // replaces the book every few seconds without changing them.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the fields shown; a progress save replaces playbackBook every few seconds without changing them
   }, [
     activeChapter?.id,
     currentTrackChapterKey,

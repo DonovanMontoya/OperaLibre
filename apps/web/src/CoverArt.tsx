@@ -76,7 +76,7 @@ function useFailedCovers(resetKey: string) {
   return { failed: state.scope === scope ? state.sources : [], markFailed, reset };
 }
 
-function CoverImage({ source, className, small, onLoad, onError }: {
+export function CoverImage({ source, className, small, onLoad, onError }: {
   source: string; className: string; small: boolean; onLoad?: () => void; onError: () => void;
 }) {
   const [loaded, setLoaded] = useState<{ source: string; ratio: number; instant: boolean } | null>(null);
@@ -94,14 +94,17 @@ function CoverImage({ source, className, small, onLoad, onError }: {
       instant: performance.now() - shown.current.at < 200 });
     onLoad?.();
   };
+  // A new function each render; the effect below reads this render's copy.
+  const markLoadedRef = useRef(markLoaded);
+  markLoadedRef.current = markLoaded;
   // An image the page already holds (the shelf's copy of the cover this page
   // shows) is complete before its load event; showing it now keeps the cover
-  // in the first frame instead of an empty frame or two.
+  // in the first frame instead of an empty frame or two. `ready` only turns
+  // true by marking this source loaded, and the run that follows is a no-op.
   useLayoutEffect(() => {
     const element = image.current;
-    if (!ready && element?.complete && element.naturalWidth > 0) markLoaded(element);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source]);
+    if (!ready && element?.complete && element.naturalWidth > 0) markLoadedRef.current(element);
+  }, [source, ready]);
   const style: CSSProperties & { "--cover-art-ratio": number } = { "--cover-art-ratio": ready ? loaded.ratio : 1 };
   return (
     <span className={`${className} cover-art-frame${ready ? " is-loaded" : ""}${ready && loaded.instant ? " is-instant" : ""}`}

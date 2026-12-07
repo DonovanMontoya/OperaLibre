@@ -368,6 +368,6 @@ export function usePlaybackRestore({
     // different book. Re-running on object identity meant every successful
     // progress save re-applied the server's copy, yanking playback back to
     // the previous track/position around track boundaries.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the book id so a progress save does not re-apply the server copy and move playback back
   }, [currentUser.id, playbackBookKey]);
 }

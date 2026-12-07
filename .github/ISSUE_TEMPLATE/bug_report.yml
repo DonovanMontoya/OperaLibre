@@ -88,7 +88,7 @@ body:
     attributes:
       label: OperaLibre version
       description: Shown under Administration → Software versions, or the release or commit you installed.
-      placeholder: 1.4.2, or main @ abc1234
+      placeholder: 0.5.8, or main @ abc1234
     validations:
       required: true
 

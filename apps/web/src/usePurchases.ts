@@ -593,7 +593,7 @@ export function usePurchases({
     // libationBooks is read once, when the check starts; the check then fetches
     // and stores fresh books itself, so listing it would restart the check
     // after every fetch it makes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- libationBooks is read once when the check starts; listing it would restart the check after every fetch it makes
   }, [currentUser.isAdmin, libationFinalizationFailures, libationFinalizingAsins, libationJobs, loadBooks]);
 
   function trackLibationJob(job: JobStatus) {
