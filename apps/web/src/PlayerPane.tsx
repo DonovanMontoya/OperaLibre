@@ -80,6 +80,8 @@ import { usePhoneWidthWindow } from "./useOrientation";
 import { useReadingQueue } from "./useReadingQueue";
 import { GiftShareAction, GiftShareDialog, useBookGiftSending } from "./GiftShareDialog";
 import BookRatingRow from "./BookRatingRow";
+import { RATING_LABELS } from "./bookRating";
+import { RatingIcon } from "./RatingButtons";
 import { GIFT_ALIGNMENT_IMPORT_ENABLED } from "./giftMetadata";
 
 // Beyond this the segments are too thin to read or tap, and their fixed
@@ -1235,9 +1237,6 @@ export function PlayerPane({
                 {queueSaveFailed ? (
                   <span className="download-status" role="alert">Up Next could not be saved. Check available device storage and try again.</span>
                 ) : null}
-                {selectedBook.progress?.status === "finished" && capabilities.clips && selectedBook.source !== "device" ? (
-                  <BookRatingRow bookId={selectedBook.id} title={selectedBook.title} />
-                ) : null}
                 {/* The web mini player already shows what is playing. */}
                 {native && playbackBook && playbackBook.id !== selectedBook.id ? (
                   <button type="button" className="book-quick-return book-quick-now-playing" onClick={scrollToPlayer}>
@@ -1330,18 +1329,33 @@ export function PlayerPane({
 
           {native ? <div className="metadata-strip">{nativeSubjects}</div> : null}
 
-          {selectedSharedReaders.length > 0 ? (
-            <section className="shared-readers" aria-label="Other listeners">
-              <span className="section-label"><Users size={13} /> Also read by</span>
-              <ul>
-                {selectedSharedReaders.map((reader) => (
-                  <li key={reader.userId} className={reader.status}>
-                    <span className="shared-reader-name">{reader.username}</span>
-                    <span className="shared-reader-status">{readerStatusLabel(reader)}</span>
-                  </li>
-                ))}
-              </ul>
-            </section>
+          {/* Your own reaction sits alongside everyone else's. */}
+          {(selectedBook.progress?.status === "finished" && capabilities.clips && selectedBook.source !== "device") || selectedSharedReaders.length > 0 ? (
+            <div className="book-reactions">
+              {selectedBook.progress?.status === "finished" && capabilities.clips && selectedBook.source !== "device" ? (
+                <BookRatingRow bookId={selectedBook.id} title={selectedBook.title} />
+              ) : null}
+
+              {selectedSharedReaders.length > 0 ? (
+                <section className="shared-readers" aria-label="Other listeners">
+                  <span className="section-label"><Users size={13} /> Also read by</span>
+                  <ul>
+                    {selectedSharedReaders.map((reader) => (
+                      <li key={reader.userId} className={reader.status}>
+                        <span className="shared-reader-name">{reader.username}</span>
+                        <span className="shared-reader-status">{readerStatusLabel(reader)}</span>
+                        {reader.rating ? (
+                          <span className={`shared-reader-rating rating-${reader.rating}`} title={RATING_LABELS[reader.rating]}>
+                            <RatingIcon rating={reader.rating} size={13} />
+                            <span className="sr-only">{RATING_LABELS[reader.rating]}</span>
+                          </span>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ) : null}
+            </div>
           ) : null}
 
           {selectedDescription ? (

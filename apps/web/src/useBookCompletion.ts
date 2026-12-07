@@ -38,7 +38,7 @@ export function useBookCompletion({
   completionPendingBookId: string | null;
   currentUser: AuthUser;
   nativePlaybackPlayingRef: RefObject<boolean>;
-  onBookFinished: (book: Book) => void;
+  onBookFinished: (book: Book, fromPlayback: boolean) => void;
   pausePlayback: (audio: HTMLAudioElement | null | undefined) => void;
   playbackBookId: string | null;
   playbackBookIdRef: RefObject<string | null>;
@@ -174,7 +174,7 @@ export function useBookCompletion({
       if (playbackBookIdRef.current === book.id && (finished || resetToUnplayed)) {
         clearPlaybackSession();
       }
-      if (finished) onBookFinished(book);
+      if (finished) onBookFinished({ ...book, progress: summary }, finalProgress !== undefined);
       return true;
     } catch (completionFailure) {
       setCompletionError({

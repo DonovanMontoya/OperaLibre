@@ -40,7 +40,8 @@ import type {
   UpdateInstallStarted,
   FrontendUpdateStatus,
   UpdateStatus,
-  UpdateChannel
+  UpdateChannel,
+  BookRating
 } from "./types";
 import {
   getCachedJellyfinProgress,
@@ -1550,7 +1551,7 @@ function listeningClientName(): string {
   return platform === "ios" || platform === "android" ? platform : "web";
 }
 
-export type BookRating = "loved" | "liked" | "fine";
+export type { BookRating };
 
 /** The listener's rating of a book. */
 export async function getBookRating(bookId: string, signal?: AbortSignal) {
