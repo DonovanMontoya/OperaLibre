@@ -74,16 +74,37 @@ pub fn normalize_server_url(raw: &str) -> String {
     }
     if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
         trimmed.to_owned()
-    } else if trimmed.starts_with("localhost")
-        || trimmed.starts_with("127.")
-        || trimmed.starts_with("[::1]")
-        || trimmed.starts_with("10.")
-        || trimmed.starts_with("192.168.")
-        || trimmed.starts_with("100.")
-    {
+    } else if is_local_host(trimmed) {
         format!("http://{trimmed}")
     } else {
         format!("https://{trimmed}")
+    }
+}
+
+/// Whether a server typed without a scheme is on this machine or the local network, where plain
+/// HTTP is the norm. Only the exact host counts: `localhost.books.example` or `100.books.example`
+/// are public names and get HTTPS.
+fn is_local_host(address: &str) -> bool {
+    let authority = address.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        // Bracketed IPv6, with an optional port after the bracket.
+        rest.split(']').next().unwrap_or_default()
+    } else {
+        authority
+            .rsplit_once(':')
+            .map_or(authority, |(host, _port)| host)
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => {
+            let [a, b, ..] = ip.octets();
+            // 100.64.0.0/10 is the shared range Tailscale addresses come from.
+            ip.is_loopback() || ip.is_private() || (a == 100 && (64..128).contains(&b))
+        }
+        Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback(),
+        Err(_) => false,
     }
 }
 
@@ -459,6 +480,27 @@ mod tests {
             server_url: "https://books.example/".into(),
             token: "tok".into(),
             media_token: Some("media".into()),
+        }
+    }
+
+    #[test]
+    fn only_local_addresses_default_to_http() {
+        for (typed, expected) in [
+            ("localhost:4920", "http://localhost:4920"),
+            ("127.0.0.1:4920/", "http://127.0.0.1:4920"),
+            ("[::1]:4920", "http://[::1]:4920"),
+            ("10.0.0.5", "http://10.0.0.5"),
+            ("172.20.1.2:4920", "http://172.20.1.2:4920"),
+            ("192.168.1.20:4920", "http://192.168.1.20:4920"),
+            ("100.101.102.103:4920", "http://100.101.102.103:4920"),
+            ("localhost.books.example", "https://localhost.books.example"),
+            ("100.books.example", "https://100.books.example"),
+            ("10.books.example:443", "https://10.books.example:443"),
+            ("100.200.1.1", "https://100.200.1.1"),
+            ("books.example", "https://books.example"),
+            ("http://books.example", "http://books.example"),
+        ] {
+            assert_eq!(normalize_server_url(typed), expected, "{typed}");
         }
     }
 
