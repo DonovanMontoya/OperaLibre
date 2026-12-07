@@ -129,6 +129,65 @@ class RepoInvariantTests(unittest.TestCase):
             self.assertEqual(len(errors), 1)
             self.assertIn("apps/desktop/src/main.rs:1:", errors[0])
 
+    def test_cross_crate_includes_split_across_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {
+                "apps/server/Cargo.toml": "",
+                "apps/server/src/main.rs": (
+                    "/* a block comment\n"
+                    "   spanning two lines */\n"
+                    "include!(\n"
+                    '    "../../shared/example.rs"\n'
+                    ");\n"
+                    "#[\n"
+                    '    path = "../../shared/other.rs"\n'
+                    "]\n"
+                    "mod other;\n"
+                ),
+            }
+            for rel, content in files.items():
+                write(root, rel, content)
+
+            errors = check_no_cross_crate_path_includes(root, tracked_files=list(files))
+
+            self.assertEqual([error.split(" includes ")[0] for error in errors], [
+                "apps/server/src/main.rs:3: `include!`",
+                "apps/server/src/main.rs:6: `#[path]`",
+            ])
+
+    def test_cross_crate_includes_ignore_comments_and_strings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {
+                "apps/server/Cargo.toml": "",
+                "apps/server/src/main.rs": (
+                    "/*\n"
+                    '#[path = "../../shared/block.rs"]\n'
+                    "/* nested */\n"
+                    'include!("../../shared/block.rs");\n'
+                    "*/\n"
+                    "const RAW: &str = r#\"\n"
+                    '#[path = "../../shared/raw.rs"]\n'
+                    'include!("../../shared/raw.rs");\n'
+                    '"#;\n'
+                    'const PLAIN: &str = "#[path = \\"../../shared/plain.rs\\"] include!(\\"../../x.rs\\")";\n'
+                    '// #[path = "../../shared/line.rs"]\n'
+                    '#[path = "../../shared/real.rs"]\n'
+                    "mod real;\n"
+                ),
+            }
+            for rel, content in files.items():
+                write(root, rel, content)
+
+            errors = check_no_cross_crate_path_includes(root, tracked_files=list(files))
+
+            self.assertEqual(len(errors), 1)
+            self.assertTrue(
+                errors[0].startswith("apps/server/src/main.rs:12: `#[path]` includes apps/shared/real.rs,"),
+                errors[0],
+            )
+
     def test_case_distinct_module_names_flags_import_stems_that_differ_only_by_case(self):
         errors = check_case_distinct_module_names(
             REPO_ROOT,

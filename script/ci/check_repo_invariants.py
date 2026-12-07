@@ -100,9 +100,12 @@ def check_case_distinct_module_names(root: Path, tracked_files: list[str] | None
     return errors
 
 
-RUST_PATH_ATTR_RE = re.compile(r'^\s*#\[path\s*=\s*"([^"]+)"\s*\]')
+# Both patterns are matched at code positions of the whole file, so `\s` also spans newlines.
+RUST_PATH_ATTR_RE = re.compile(r'#\s*\[\s*path\s*=\s*"([^"]+)"\s*\]')
 # `include!` of Rust source; `include_str!`/`include_bytes!` data reads do not match.
-RUST_INCLUDE_SOURCE_RE = re.compile(r'(?<![\w!])include!\s*\(\s*"([^"]+\.rs)"\s*\)')
+RUST_INCLUDE_SOURCE_RE = re.compile(r'(?<![\w!])include!\s*\(\s*"([^"]+\.rs)"\s*,?\s*\)')
+# Cheap prefilter; must stay at least as broad as the two patterns above.
+RUST_INCLUDE_CANDIDATE_RE = re.compile(r'#\s*\[\s*path|(?<![\w!])include!')
 # (including file, resolved target) -> reason. Each entry predates the check; add none without review.
 CROSS_CRATE_PATH_INCLUDE_ALLOWLIST = {
     ("apps/server/src/main.rs", "apps/shared/update_backups.rs"):
@@ -136,22 +139,43 @@ def check_no_cross_crate_path_includes(root: Path, tracked_files: list[str] | No
         if crate_dir not in crate_dirs:
             continue
         source = (root / path).read_text(encoding="utf-8", errors="replace")
-        for line_no, line in enumerate(source.splitlines(), 1):
-            if line.lstrip().startswith("//"):
+        for line_no, kind, raw in _rust_source_includes(source):
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(path), raw))
+            inside = crate_dir == "" or target.startswith(crate_dir + "/")
+            if inside or (path, target) in CROSS_CRATE_PATH_INCLUDE_ALLOWLIST:
                 continue
-            found = [("#[path]", m.group(1)) for m in [RUST_PATH_ATTR_RE.match(line)] if m]
-            found += [("include!", m.group(1)) for m in RUST_INCLUDE_SOURCE_RE.finditer(line)]
-            for kind, raw in found:
-                target = posixpath.normpath(posixpath.join(posixpath.dirname(path), raw))
-                inside = crate_dir == "" or target.startswith(crate_dir + "/")
-                if inside or (path, target) in CROSS_CRATE_PATH_INCLUDE_ALLOWLIST:
-                    continue
-                errors.append(
-                    f"{path}:{line_no}: `{kind}` includes {target}, which is outside the crate at "
-                    f"{crate_dir}/; move {target} into a crate under crates/ and add it as a path "
-                    "dependency (see crates/m4b-chapters)"
-                )
+            errors.append(
+                f"{path}:{line_no}: `{kind}` includes {target}, which is outside the crate at "
+                f"{crate_dir}/; move {target} into a crate under crates/ and add it as a path "
+                "dependency (see crates/m4b-chapters)"
+            )
     return errors
+
+
+def _rust_source_includes(source: str) -> list[tuple[int, str, str]]:
+    """Return (line, kind, raw path) for `#[path]` attributes and `include!("*.rs")` in Rust code.
+
+    Comments and string literals are skipped, and a match may span lines; the line is where it starts.
+    """
+    found: list[tuple[int, str, str]] = []
+    if not RUST_INCLUDE_CANDIDATE_RE.search(source):
+        return found
+    patterns = (("#[path]", RUST_PATH_ATTR_RE), ("include!", RUST_INCLUDE_SOURCE_RE))
+    i, n = 0, len(source)
+    while i < n:
+        nxt = _advance_rust_comment_or_string(source, i)
+        if nxt != i:
+            i = nxt
+            continue
+        for kind, pattern in patterns:
+            m = pattern.match(source, i)
+            if m:
+                found.append((source.count("\n", 0, i) + 1, kind, m.group(1)))
+                i = m.end()
+                break
+        else:
+            i += 1
+    return found
 
 
 def check_rust_crates_deny_allow_attributes(root: Path, tracked_files: list[str] | None = None) -> list[str]:
