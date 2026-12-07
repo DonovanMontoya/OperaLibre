@@ -11,6 +11,8 @@ import {
   wrappedSeasonYear,
   durationLabel,
   favoriteWeekday,
+  FINISHED_WALL_LIMIT,
+  finishedWall,
   GENRE_THEMES,
   hourLabel,
   listeningPersona,
@@ -210,4 +212,22 @@ test("every genre theme has a scene and palette the renderer knows", () => {
     assert.ok(look.palette in PALETTES, name);
     assert.ok(look.label && look.line, name);
   }
+});
+
+const finish = (n: number) => Array.from({ length: n }, (_, i) => ({ bookId: `f${i}`, title: `f${i}`, finishedOn: "2026-06-01" }));
+
+test("the finished wall shows a cover for every finished book that fits", () => {
+  const fifteen = finish(15);
+  assert.deepEqual(finishedWall(fifteen), { books: fifteen, more: 0 });
+  const full = finish(FINISHED_WALL_LIMIT);
+  assert.equal(finishedWall(full).books.length, FINISHED_WALL_LIMIT);
+  assert.equal(finishedWall(full).more, 0);
+});
+
+test("past the limit the finished wall counts the rest so it adds up", () => {
+  const many = finish(FINISHED_WALL_LIMIT + 7);
+  const { books, more } = finishedWall(many);
+  assert.equal(books.length + more, many.length);
+  assert.equal(books.length, FINISHED_WALL_LIMIT - 1);
+  assert.equal(books.at(-1)?.bookId, many.at(-1)?.bookId);
 });

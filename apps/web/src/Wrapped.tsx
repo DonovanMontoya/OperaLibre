@@ -30,6 +30,7 @@ import {
   fastestFinishLine,
   fastestFinishWorthASlide,
   favoriteWeekday,
+  finishedWall,
   GENRE_THEMES,
   hasYear,
   hourLabel,
@@ -49,6 +50,7 @@ import {
   wholeNumber,
   wrappedSlides,
   type GenreThemeName,
+  type WrappedFinish,
   type WrappedSlide,
   type WrappedSummary
 } from "./wrappedModel";
@@ -435,13 +437,7 @@ function SlideBody({ slide, summary, user, covers }: { slide: WrappedSlide; summ
           <Line className="wrapped-kicker">You reached the last chapter of</Line>
           <Line delay={200} className="wrapped-giant"><CountUp value={summary.finished.length} durationMs={1000} /></Line>
           <Line delay={350} className="wrapped-display-sm">book{summary.finished.length === 1 ? "" : "s"}</Line>
-          <div className="wrapped-wall">
-            {summary.finished.slice(-12).map((book, index) => (
-              <span key={book.bookId} className="wrapped-line" style={{ "--delay": `${700 + index * 90}ms` } as CSSProperties} title={book.title}>
-                <Cover url={covers[book.bookId] ?? book.coverArtUrl} title={book.title} className="wrapped-cover-sm" />
-              </span>
-            ))}
-          </div>
+          <FinishedWall finished={summary.finished} covers={covers} />
           {summary.rereads > 0 ? (
             <Line delay={1800} className="wrapped-footnote">Plus {countLabel(summary.rereads, "re-read")}.</Line>
           ) : null}
@@ -450,6 +446,23 @@ function SlideBody({ slide, summary, user, covers }: { slide: WrappedSlide; summ
     case "summary":
       return <SummaryCard summary={summary} user={user} covers={covers} />;
   }
+}
+
+function FinishedWall({ finished, covers }: { finished: WrappedFinish[]; covers: Record<string, string> }) {
+  const { books, more } = finishedWall(finished);
+  const delay = (index: number) => ({ "--delay": `${700 + index * 70}ms` } as CSSProperties);
+  return (
+    <div className="wrapped-wall">
+      {books.map((book, index) => (
+        <span key={book.bookId} className="wrapped-line" style={delay(index)} title={book.title}>
+          <Cover url={covers[book.bookId] ?? book.coverArtUrl} title={book.title} className="wrapped-cover-sm" />
+        </span>
+      ))}
+      {more > 0 ? (
+        <span className="wrapped-line wrapped-wall-more" style={delay(books.length)}>+{more}</span>
+      ) : null}
+    </div>
+  );
 }
 
 function SummaryCard({ summary, user, covers }: { summary: WrappedSummary; user: AuthUser; covers: Record<string, string> }) {
