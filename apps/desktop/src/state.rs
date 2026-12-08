@@ -1099,6 +1099,10 @@ impl AppState {
             client: "operalibre-desktop-rune".into(),
         };
         let account = self.account();
+        // A seek is also kept first: if the app quits before it is sent, the quit checkpoint
+        // inherits its flags from the kept copy, and without them the server would refuse the
+        // backward position as an automatic regression.
+        let keep_on_disk_first = keep_on_disk_first || intentional_seek || intentional_regression;
         if keep_on_disk_first && let Some(account) = &account {
             account_cache::queue_progress(account, &book_id, &payload);
         }
@@ -2260,6 +2264,28 @@ mod tests {
         // While it plays, the same button pauses as before.
         state.play_book(&id, None);
         assert!(!state.audio.is_playing());
+    }
+
+    #[test]
+    fn a_rewind_keeps_its_intent_when_the_app_quits_before_sending_it() {
+        let root = scratch_offline_root("rewind-then-quit");
+        let mut state = AppState::default();
+        state.enter_demo_mode();
+        state.demo_mode = false;
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        state.session = Some(session_for(&url));
+        let book_id = state.audio.active_book_id.clone().expect("a loaded book");
+        state.audio.book_position = 100.0;
+        state.sync_active_progress(true, true);
+        state.audio.book_position = 110.0;
+        state.save_progress_for_quit();
+        let account = state.account().unwrap();
+        let kept = &account_cache::pending_progress(&account)[&book_id];
+        assert_eq!(kept.book_position_seconds, 110.0);
+        assert!(kept.intentional_seek && kept.intentional_regression);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
