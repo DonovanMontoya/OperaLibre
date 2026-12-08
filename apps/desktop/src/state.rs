@@ -713,7 +713,8 @@ impl AppState {
             // Send unsaved listening first, so the fetched library already includes it.
             if let Some(account) = account.clone() {
                 let sess = sess.clone();
-                crate::progress_queue::run(move || send_pending_writes(&sess, &account));
+                let before_ms = api::next_write_ms();
+                crate::progress_queue::run(move || send_pending_writes(&sess, &account, before_ms));
             }
             let books = api::get_books(&sess);
             let feed = api::get_finish_feed(&sess).unwrap_or_default();
@@ -1098,7 +1099,7 @@ impl AppState {
         crate::progress_queue::submit(move || {
             let saved = deliver_progress(&sess, account.as_ref(), &book_id, &payload).is_ok();
             if saved && let Some(account) = &account {
-                resume_after_reconnect(&sess, account, handle.as_ref());
+                resume_after_reconnect(&sess, account, handle.as_ref(), payload.sent_at_ms);
             }
         });
     }
@@ -1181,7 +1182,7 @@ impl AppState {
             if matches!(sent, CompletionSent::Saved(_))
                 && let Some(account) = &account
             {
-                resume_after_reconnect(&sess, account, handle.as_ref());
+                resume_after_reconnect(&sess, account, handle.as_ref(), pending.made_at_ms);
             }
             let Some(handle) = handle else {
                 return;
@@ -1619,14 +1620,16 @@ fn deliver_completion(
     }
 }
 
-/// After a write gets through: send what was kept while offline, then reload the library if
-/// startup had to open it from downloads.
+/// After the write made at `sent_ms` gets through: send what was kept from before it while
+/// offline, then reload the library if startup had to open it from downloads. Later kept writes
+/// are left to their own queued jobs, so they aren't sent ahead of writes queued before them.
 fn resume_after_reconnect(
     session: &Session,
     account: &Account,
     handle: Option<&AppHandle<AppState>>,
+    sent_ms: u64,
 ) {
-    send_pending_writes(session, account);
+    send_pending_writes(session, account, sent_ms);
     if let Some(handle) = handle {
         update_for_session(handle, session.clone(), |s, _| {
             if s.server_reachable == Some(false) {
@@ -1660,10 +1663,14 @@ fn send_kept_write(session: &Session, account: &Account, write: &PendingWrite) -
     true
 }
 
-/// Sends the writes kept while the server was unreachable, oldest first, stopping at the first
-/// one it still can't take. Blocking; call from a background task.
-fn send_pending_writes(session: &Session, account: &Account) {
+/// Sends the writes kept while the server was unreachable that were made before `before_ms`,
+/// oldest first, stopping at the first one it still can't take. Blocking; call from a background
+/// task.
+fn send_pending_writes(session: &Session, account: &Account, before_ms: u64) {
     for write in account_cache::pending_writes(account) {
+        if write.made_at_ms() >= before_ms {
+            return;
+        }
         if !send_kept_write(session, account, &write) {
             return;
         }
@@ -1692,21 +1699,21 @@ fn record_saved_progress(
     checkpoint: &ProgressWritePayload,
     saved: &Progress,
 ) {
+    // A refused write leaves the server's older position, which must not move the catalogue
+    // back from what this app saved itself.
+    if saved.accepted == Some(false) {
+        return;
+    }
     let updated_at_ms = match timestamp_millis(&saved.updated_at) {
         0 => checkpoint.sent_at_ms,
         ms => ms,
     };
-    // A refused regression leaves the server's position, and its finished choice, unchanged.
-    let took_seek = checkpoint.intentional_seek && saved.accepted != Some(false);
+    let position = checkpoint.book_position_seconds;
     account_cache::update_catalog_book(account, book_id, |book| {
         let previous = book.progress.as_ref().and_then(|p| p.finished_override);
         let finished_override =
-            carried_finished_override(previous, saved.book_position_seconds, took_seek);
-        book.progress = Some(book.local_progress(
-            saved.book_position_seconds,
-            finished_override,
-            updated_at_ms,
-        ));
+            carried_finished_override(previous, position, checkpoint.intentional_seek);
+        book.progress = Some(book.local_progress(position, finished_override, updated_at_ms));
     });
 }
 
@@ -1908,7 +1915,7 @@ mod tests {
         account_cache::queue_progress(&account, "first", &checkpoint(10.0, 100));
         account_cache::queue_progress(&account, "second", &checkpoint(20.0, 200));
         account_cache::queue_progress(&account, "third", &checkpoint(30.0, 300));
-        send_pending_writes(&session_for(&url), &account);
+        send_pending_writes(&session_for(&url), &account, u64::MAX);
         let sent: Vec<String> = requests.try_iter().collect();
         assert_eq!(sent.len(), 3);
         assert!(sent[0].starts_with("PUT /api/books/first/progress"));
@@ -2065,7 +2072,7 @@ mod tests {
         let moved = test_account(&url);
         account_cache::queue_completion(&moved, "b", &kept_completion(true, 100));
         account_cache::queue_progress(&moved, "b", &restart(200));
-        send_pending_writes(&session_for(&url), &moved);
+        send_pending_writes(&session_for(&url), &moved, u64::MAX);
         let sent: Vec<String> = requests.try_iter().collect();
         assert!(
             sent[0].starts_with("PUT /api/books/b/completion"),
@@ -2142,7 +2149,10 @@ mod tests {
         let root = scratch_offline_root("catalogue-after-save");
         let reply =
             r#"{"bookId":"b","trackId":"t1","positionSeconds":777,"bookPositionSeconds":777}"#;
-        let (url, _requests) = mock_server_replying(vec![(200, reply.into())]);
+        // A refused late checkpoint: the server answers with the position it kept.
+        let refused = r#"{"bookId":"b","trackId":"t1","positionSeconds":777,"bookPositionSeconds":777,"accepted":false}"#;
+        let (url, _requests) =
+            mock_server_replying(vec![(200, reply.into()), (200, refused.into())]);
         let account = test_account(&url);
         let mut book = demo::demo_books().remove(0);
         book.id = "b".into();
@@ -2165,6 +2175,15 @@ mod tests {
         assert!(account_cache::pending_writes(&account).is_empty());
         let catalog = account_cache::load_catalog(&account).unwrap();
         assert_eq!(catalog.books[0].position_seconds(), 777.0);
+
+        let late = checkpoint(5.0, 60);
+        assert!(deliver_progress(&session_for(&url), Some(&account), "b", &late).is_ok());
+        let catalog = account_cache::load_catalog(&account).unwrap();
+        assert_eq!(
+            catalog.books[0].position_seconds(),
+            777.0,
+            "a refused write doesn't move the catalogue"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -277,7 +277,16 @@ fn queue_completion_in(root: &Path, account: &Account, book_id: &str, pending: &
         if older.made_at_ms > pending.made_at_ms {
             return;
         }
-        carry_final_position(&older.payload, &mut pending.payload);
+        // A checkpoint kept from after the older choice (a restart, say) is newer than the
+        // position that choice ended at, so that position is not carried past it.
+        let checkpoints: PendingProgress =
+            read_json(&account_dir(root, account).join(PENDING_FILE));
+        let moved_since = checkpoints
+            .get(book_id)
+            .is_some_and(|checkpoint| checkpoint.sent_at_ms > older.made_at_ms);
+        if !moved_since {
+            carry_final_position(&older.payload, &mut pending.payload);
+        }
     }
     kept.insert(book_id.to_owned(), pending);
     write_json(&path, &kept);
@@ -449,6 +458,16 @@ mod tests {
         assert!(!kept.payload.finished, "the newer choice wins");
         assert_eq!(kept.payload.position_seconds, Some(3600.0));
         assert_eq!(kept.payload.track_id.as_deref(), Some("t9"));
+
+        // Not carried past a checkpoint kept after it.
+        let b = account("bo");
+        queue_completion_in(&root, &b, "book", &completion(true, Some(3600.0), 100));
+        queue_progress_in(&root, &b, "book", &checkpoint(5.0, 150));
+        queue_completion_in(&root, &b, "book", &completion(true, None, 200));
+        assert_eq!(
+            completions_in(&root, &b)["book"].payload.position_seconds,
+            None
+        );
 
         settle_completion_in(&root, &a, "book", 150);
         assert_eq!(
