@@ -107,6 +107,8 @@ The server owns scanning, authentication, metadata, cover art, readalong files, 
 
 ## Support and feedback
 
+Join the [OperaLibre Discord](https://operalibre.com/discord) for setup help, feedback, and beta testing.
+
 Use [GitHub Issues](https://github.com/DonovanMontoya/OperaLibre/issues) for
 public bug reports and feature discussions. For private support questions or
 beta feedback, email [operalibre@agentmail.to](mailto:operalibre@agentmail.to).

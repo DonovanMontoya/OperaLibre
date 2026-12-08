@@ -1077,3 +1077,55 @@ async fn wrapped_shows_only_the_signed_in_readers_year() {
     assert_eq!(theirs["topBooks"].as_array().unwrap().len(), 0);
     assert_eq!(theirs["availableYears"].as_array().unwrap().len(), 0);
 }
+
+#[tokio::test]
+async fn other_listeners_see_a_rating_only_while_reading_is_shared() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let reader = server.add_reader(&owner, "other-reader").await;
+    let book = server.get("/api/books", &owner).await.json()[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for (path, body) in [
+        ("completion", serde_json::json!({"finished": true})),
+        ("rating", serde_json::json!({"rating": "fine"})),
+    ] {
+        let response = server
+            .send_json("PUT", &format!("/api/books/{book}/{path}"), &owner, body)
+            .await;
+        assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    }
+
+    let shared = server
+        .get(&format!("/api/books/{book}"), &reader)
+        .await
+        .json();
+    assert_eq!(shared["sharedProgress"][0]["status"], "finished");
+    assert_eq!(shared["sharedProgress"][0]["rating"], "fine");
+    // The rater's own view of the book carries no list of themselves.
+    let own = server
+        .get(&format!("/api/books/{book}"), &owner)
+        .await
+        .json();
+    assert!(own["sharedProgress"].as_array().is_none_or(Vec::is_empty));
+
+    let off = server
+        .send_json(
+            "PUT",
+            "/api/me/progress-sharing",
+            &owner,
+            serde_json::json!({"shareProgress": false}),
+        )
+        .await;
+    assert_eq!(off.status, StatusCode::OK, "{}", off.text());
+    let hidden = server
+        .get(&format!("/api/books/{book}"), &reader)
+        .await
+        .json();
+    assert!(
+        hidden["sharedProgress"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
+}

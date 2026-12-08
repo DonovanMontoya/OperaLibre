@@ -142,6 +142,7 @@ import { useNativeChrome } from "./useNativeChrome";
 import { renderUserMenu } from "./UserMenu";
 import { markDuoTabArrival } from "./shelfTransition";
 import { SheetPresence } from "./SheetPresence";
+import { FinishedBookPrompt } from "./FinishedBookPrompt";
 import { describeSyncJob } from "./syncJobProgress";
 import { renderCompanionTabs, renderEpubReader, renderReadalongPanel, renderReaderSyncActions, renderReaderSyncMessages } from "./ReaderPanel";
 import { AudibleManagement } from "./AudibleManagement";
@@ -674,7 +675,7 @@ export function MainApp({
       if (resolved) return resolved;
     }
     return playbackBook.tracks[0] ?? null;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- unknown, needs review: lastKnownProgressFor is left out, so the fallback track does not follow later progress changes
   }, [currentTrackId, playbackBook]);
 
   const activeTrackIndex = currentTrackIndex(playbackBook, currentTrack);
@@ -793,13 +794,13 @@ export function MainApp({
       // The application queue can hold a newer checkpoint behind an in-flight
       // request. Drain that queue before stop, and hold the next start behind it.
       // The drain promise is read when the stop runs, deliberately the latest one.
-      // eslint-disable-next-line react-hooks/exhaustive-deps
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- the cleanup reads the drain promise when the stop runs, deliberately the latest one
       void playbackTransitions.stopAfterProgress(() => progressSaveDrainPromiseRef.current, reporting.stop);
       if (playbackReportRef.current === reporting) playbackReportRef.current = null;
     };
     // Capture the element and credentials for this track. A timeupdate retries a
     // start deferred by restore/reconciliation without reporting optimistic progress.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- captures the element and credentials once per track; playbackBook.source is left out with no stated reason, needs review
   }, [currentTrackKey, playbackBookKey, currentUser.id, nativeAudio, playbackTransitions]);
   const bookIdsKey = useMemo(() => books.map((book) => book.id).join("|"), [books]);
   const booksRef = useRef<Book[]>(books);
@@ -859,7 +860,7 @@ export function MainApp({
       playbackBook.tracks.find((track) => track.id === location.trackId)?.durationSeconds ?? 0
     );
     playWhenTrackLoads.current = wasPlaying;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- unknown, needs review: commits the fallback once per track-list change and reads isPlaying, nativeAudio and saved progress at that moment
   }, [playbackBookKey, playbackTrackIdsKey, currentTrackId]);
   const administrableBooks = useMemo(
     () => books.filter((book) => book.source !== "device"),
@@ -1023,13 +1024,15 @@ export function MainApp({
     }
   }
 
+  const [completedPlaybackBook, setCompletedPlaybackBook] = useState<Book | null>(null);
   const bookCompletion = useBookCompletion({
     audioRef,
     clearPlaybackSession,
     completionPendingBookId,
     currentUser,
     nativePlaybackPlayingRef,
-    onBookFinished: (book) => {
+    onBookFinished: (book, fromPlayback) => {
+      if (fromPlayback && book.source !== "device") setCompletedPlaybackBook(book);
       if (native && removeFinishedDownloadsRef.current) void finishedDownloadRemovalRef.current?.(book).catch(() => undefined);
     },
     pausePlayback: (audio) => later.pausePlayback(audio),
@@ -1463,7 +1466,7 @@ export function MainApp({
     }).catch(() => undefined);
     return () => { cancelled = true; };
     // Stable ids prevent progress saves from repeatedly reattaching the queue.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on stable book ids so progress saves do not reattach the native download queue
   }, [bookIdsKey]);
   useAudioSource({
     activeTrackIndex,
@@ -2612,6 +2615,18 @@ export function MainApp({
       ) : null}
 
       {!native && agentAccessOpen ? <AgentAccessDialog onClose={() => setAgentAccessOpen(false)} /> : null}
+
+      <FinishedBookPrompt
+        books={books}
+        userId={currentUser.id}
+        enabled={capabilities.clips && !demoMode && !localMode}
+        quiet={startupViewReady && launchCoverLifted && !isPlaying && !playPending && !completionPendingBookId
+          && !readerShown && !nativePlayerSheet
+          && !(native && nativeTab === "reading")}
+        playing={isPlaying || playPending}
+        completedPlaybackBook={completedPlaybackBook}
+        hasMiniPlayer={hasMiniPlayer && (!native || nativeTab === "shelf" || nativeTab === "games")}
+      />
 
       <WrappedLaunchGate
         user={currentUser}

@@ -2,6 +2,7 @@
 // the words each slide uses. Kept free of React and WebGL so it can be tested.
 
 import type { BookRating } from "./api";
+import { RATING_LABELS } from "./bookRating.ts";
 
 export type WrappedBook = {
   bookId: string;
@@ -285,11 +286,11 @@ export function bookOfTheYearStats(pick: BookOfTheYear): string[] {
   return [...pullTags(pull), ...stats];
 }
 
-export const RATING_LABELS: Record<BookRating, string> = { loved: "Loved it", liked: "Liked it", fine: "It was fine" };
 
 /** What the listener did that says more than hours: "Loved it", "3 clips", "Then the sequel". */
 export function pullTags(pull: WrappedPullBook): string[] {
   const tags: string[] = [];
+  // A thumbs down is not something to celebrate in the year in review.
   if (pull.rating && pull.rating !== "fine") tags.push(RATING_LABELS[pull.rating]);
   if (pull.clips) tags.push(plural(pull.clips, "clip"));
   if (pull.sequel) tags.push("Then the sequel");

@@ -1119,7 +1119,7 @@ fn pull_books<F: Fn(&str) -> String>(
         .collect();
     let tier = |rating: Option<BookRating>| match rating {
         Some(BookRating::Loved) => 2,
-        Some(BookRating::Fine) => 0,
+        Some(BookRating::Disliked) => 0,
         _ => 1,
     };
     scored.sort_by(|a, b| {
@@ -2166,7 +2166,7 @@ mod tests {
         let signals = WrappedSignals {
             ratings: HashMap::from([
                 ("slow".to_string(), (BookRating::Loved, 1)),
-                ("fast".to_string(), (BookRating::Fine, 1)),
+                ("fast".to_string(), (BookRating::Disliked, 1)),
             ]),
             ..WrappedSignals::default()
         };

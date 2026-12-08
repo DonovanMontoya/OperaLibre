@@ -10,3 +10,7 @@ crate-type = ["rlib", "cdylib"]
 [profile.release]
 opt-level = "s"
 strip = true
+
+[lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"

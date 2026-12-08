@@ -21,6 +21,9 @@ pub(crate) struct SharedProgress {
     pub(crate) status: BookProgressStatus,
     pub(crate) percent_complete: Option<f64>,
     pub(crate) updated_at: String,
+    /// How they rated the book: a heart, thumbs up or thumbs down.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) rating: Option<BookRating>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -841,6 +844,7 @@ pub(crate) struct ProgressEnrichment {
     sharers: Vec<(String, String)>,
     saved_progress: HashMap<String, Progress>,
     finished_works: FinishedWorks,
+    shared_ratings: SharedRatings,
 }
 impl ProgressEnrichment {
     pub(crate) async fn load(
@@ -856,6 +860,7 @@ impl ProgressEnrichment {
                 sharers: Vec::new(),
                 saved_progress: HashMap::new(),
                 finished_works: FinishedWorks::default(),
+                shared_ratings: SharedRatings::default(),
             });
         }
         let own_gains = if let [book] = books {
@@ -881,6 +886,13 @@ impl ProgressEnrichment {
             .chain(std::iter::once(auth.id.clone()))
             .collect();
         let saved_progress = state.progress.list_for_users(&user_ids).await?;
+        let shared_ratings = if sharers.is_empty() {
+            SharedRatings::default()
+        } else {
+            let work_by_book = state.works.read().await.book_to_work();
+            let sharer_ids = sharers.iter().map(|(id, _)| id.clone()).collect();
+            load_shared_ratings(state, sharer_ids, work_by_book).await?
+        };
         let works = state.works.read().await;
         let history = state.reading_history.read().await;
         let requested = books.iter().map(|book| book.id.as_str()).collect();
@@ -898,6 +910,7 @@ impl ProgressEnrichment {
             sharers,
             saved_progress,
             finished_works,
+            shared_ratings,
         })
     }
     pub(crate) fn apply(&self, mut book: Book) -> Book {
@@ -912,6 +925,7 @@ impl ProgressEnrichment {
             &self.saved_progress,
             &self.sharers,
             &self.finished_works,
+            &self.shared_ratings,
         );
         let setting = self.own_gains.get(&book.id).copied().unwrap_or_default();
         book.audio_analysis = self.analyses.get(&book.id).cloned();
@@ -1096,6 +1110,7 @@ pub(crate) fn collect_shared_progress(
     saved_progress: &HashMap<String, Progress>,
     sharers: &[(String, String)],
     finished_works: &FinishedWorks,
+    ratings: &SharedRatings,
 ) -> Vec<SharedProgress> {
     let mut entries: Vec<SharedProgress> = sharers
         .iter()
@@ -1110,6 +1125,7 @@ pub(crate) fn collect_shared_progress(
                 status: summary.status,
                 percent_complete: summary.percent_complete,
                 updated_at: summary.updated_at,
+                rating: ratings.for_reader(user_id, &book.id),
             })
         })
         .collect();
@@ -1398,6 +1414,7 @@ mod catalogue_preparation_tests {
             sharers: Vec::new(),
             saved_progress: HashMap::new(),
             finished_works: FinishedWorks::default(),
+            shared_ratings: SharedRatings::default(),
         };
         let track = Track {
             id: "track".into(),

@@ -8,9 +8,11 @@ from check_repo_invariants import (
     check_case_distinct_module_names,
     check_ffmpeg_protocol_whitelist,
     check_mapping_revision_literal,
+    check_no_cross_crate_path_includes,
     check_no_forbidden_tracked_files,
     check_no_unannotated_test_sleeps,
     check_playback_speed_parity,
+    check_rust_crates_deny_allow_attributes,
     check_server_config_parity,
     check_verification_configs_exist,
     check_web_no_import_cycles,
@@ -56,6 +58,222 @@ class RepoInvariantTests(unittest.TestCase):
             ],
         )
         self.assertEqual(len(errors), 3)
+
+    def test_cross_crate_path_includes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {
+                "apps/server/Cargo.toml": "",
+                "apps/server/src/main.rs": '#[path = "../../shared/update_backups.rs"]\nmod update_backups;\n',
+                "apps/server/src/share.rs": '#[path = "share_recovery.rs"]\nmod recovery;\n',
+                "apps/server/src/http_tests/mod.rs": '#[path = "../performance_tests.rs"]\nmod performance;\n',
+                "apps/desktop/Cargo.toml": "",
+                "apps/desktop/src/reader/document.rs": (
+                    "use std::io::Cursor;\n"
+                    '#[path = "../../../shared/epub_text.rs"]\n'
+                    "#[expect(dead_code)]\n"
+                    "mod epub;\n"
+                ),
+                "apps/desktop/src/main.rs": '// #[path = "../../shared/x.rs"] is only a comment\n',
+            }
+            for rel, content in files.items():
+                write(root, rel, content)
+            tracked = [*files, "apps/shared/update_backups.rs", "apps/shared/epub_text.rs"]
+
+            errors = check_no_cross_crate_path_includes(root, tracked_files=tracked)
+
+            self.assertEqual(
+                errors,
+                [
+                    "apps/desktop/src/reader/document.rs:2: `#[path]` includes apps/shared/epub_text.rs, "
+                    "which is outside the crate at apps/desktop/; move apps/shared/epub_text.rs into a "
+                    "crate under crates/ and add it as a path dependency (see crates/m4b-chapters)"
+                ],
+            )
+
+    def test_cross_crate_include_macro_of_rust_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {
+                "apps/server/Cargo.toml": "",
+                "apps/server/src/alignment/epub.rs": 'include!("../../../shared/epub_text.rs");\n',
+                "apps/server/src/local.rs": 'include!("generated.rs");\n',
+                "apps/server/src/data.rs": (
+                    'const A: &str = include_str!("../../../shared/epub_text.rs");\n'
+                    'const B: &[u8] = include_bytes!("../../../release/x.rs");\n'
+                    '// include!("../../shared/commented.rs");\n'
+                ),
+            }
+            for rel, content in files.items():
+                write(root, rel, content)
+
+            errors = check_no_cross_crate_path_includes(root, tracked_files=list(files))
+
+            self.assertEqual(
+                errors,
+                [
+                    "apps/server/src/alignment/epub.rs:1: `include!` includes apps/shared/epub_text.rs, "
+                    "which is outside the crate at apps/server/; move apps/shared/epub_text.rs into a "
+                    "crate under crates/ and add it as a path dependency (see crates/m4b-chapters)"
+                ],
+            )
+
+    def test_cross_crate_path_include_allowlist_is_keyed_by_including_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, "apps/desktop/Cargo.toml", "")
+            write(root, "apps/desktop/src/main.rs", '#[path = "../../shared/update_backups.rs"]\nmod b;\n')
+            errors = check_no_cross_crate_path_includes(
+                root, tracked_files=["apps/desktop/Cargo.toml", "apps/desktop/src/main.rs"]
+            )
+            self.assertEqual(len(errors), 1)
+            self.assertIn("apps/desktop/src/main.rs:1:", errors[0])
+
+    def test_cross_crate_includes_split_across_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {
+                "apps/server/Cargo.toml": "",
+                "apps/server/src/main.rs": (
+                    "/* a block comment\n"
+                    "   spanning two lines */\n"
+                    "include!(\n"
+                    '    "../../shared/example.rs"\n'
+                    ");\n"
+                    "#[\n"
+                    '    path = "../../shared/other.rs"\n'
+                    "]\n"
+                    "mod other;\n"
+                ),
+            }
+            for rel, content in files.items():
+                write(root, rel, content)
+
+            errors = check_no_cross_crate_path_includes(root, tracked_files=list(files))
+
+            self.assertEqual([error.split(" includes ")[0] for error in errors], [
+                "apps/server/src/main.rs:3: `include!`",
+                "apps/server/src/main.rs:6: `#[path]`",
+            ])
+
+    def test_cross_crate_includes_in_raw_strings_cfg_attr_and_other_delimiters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {
+                "apps/server/Cargo.toml": "",
+                "apps/server/src/main.rs": (
+                    '#[path = r"../../shared/raw.rs"]\n'
+                    "mod raw;\n"
+                    'include!(r#"../../shared/hashed.rs"#);\n'
+                    '#[cfg_attr(all(unix, test), path = "../../shared/cfg.rs")]\n'
+                    "mod cfg;\n"
+                    'include! { "../../shared/brace.rs" }\n'
+                    'std::include!["../../shared/bracket.rs"];\n'
+                    "#[cfg_attr(test, derive(Debug))]\n"
+                    '#[cfg_attr(test, path = "local.rs")]\n'
+                    "mod local;\n"
+                    'const T: &str = include!("../../shared/data.txt");\n'
+                ),
+            }
+            for rel, content in files.items():
+                write(root, rel, content)
+
+            errors = check_no_cross_crate_path_includes(root, tracked_files=list(files))
+
+            self.assertEqual([error.split(", which")[0] for error in errors], [
+                "apps/server/src/main.rs:1: `#[path]` includes apps/shared/raw.rs",
+                "apps/server/src/main.rs:3: `include!` includes apps/shared/hashed.rs",
+                "apps/server/src/main.rs:4: `#[path]` includes apps/shared/cfg.rs",
+                "apps/server/src/main.rs:6: `include!` includes apps/shared/brace.rs",
+                "apps/server/src/main.rs:7: `include!` includes apps/shared/bracket.rs",
+            ])
+
+    def test_cross_crate_includes_via_manifest_dir_and_with_inner_comments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {
+                "apps/server/Cargo.toml": "",
+                "apps/server/src/main.rs": (
+                    'include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../shared/", "manifest.rs"));\n'
+                    'include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/generated.rs"));\n'
+                    'include!(concat!(env!("OUT_DIR"), "/bindings.rs"));\n'
+                    '#[/* note */ path = "../../shared/commented.rs"]\n'
+                    "mod commented;\n"
+                    'include!(/* note */ "../../shared/inner.rs" // trailing\n'
+                    ");\n"
+                ),
+                # Each file holds one include, so nothing else gets it past the prefilter.
+                "apps/server/src/attr.rs": '#[path /* why */ = "../../shared/between.rs"]\nmod between;\n',
+                "apps/server/src/macro.rs": 'include /* a */ ! /* b */ ("../../shared/split.rs");\n',
+            }
+            for rel, content in files.items():
+                write(root, rel, content)
+
+            errors = check_no_cross_crate_path_includes(root, tracked_files=list(files))
+
+            self.assertEqual([error.split(", which")[0] for error in errors], [
+                "apps/server/src/main.rs:1: `include!` includes apps/shared/manifest.rs",
+                "apps/server/src/main.rs:4: `#[path]` includes apps/shared/commented.rs",
+                "apps/server/src/main.rs:6: `include!` includes apps/shared/inner.rs",
+                "apps/server/src/attr.rs:1: `#[path]` includes apps/shared/between.rs",
+                "apps/server/src/macro.rs:1: `include!` includes apps/shared/split.rs",
+            ])
+
+    def test_cross_crate_includes_decode_string_escapes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {
+                "apps/server/Cargo.toml": "",
+                "apps/server/src/main.rs": (
+                    '#[path = "\\x2e\\x2e/\\x2e\\x2e/shared/hex.rs"]\n'
+                    "mod hex;\n"
+                    'include!("\\u{2e}\\u{2E}/../shared/\\\n'
+                    '    unicode.rs");\n'
+                    '#[path = r"\\x2e\\x2e/raw.rs"]\n'
+                    "mod raw;\n"
+                ),
+            }
+            for rel, content in files.items():
+                write(root, rel, content)
+
+            errors = check_no_cross_crate_path_includes(root, tracked_files=list(files))
+
+            self.assertEqual([error.split(", which")[0] for error in errors], [
+                "apps/server/src/main.rs:1: `#[path]` includes apps/shared/hex.rs",
+                "apps/server/src/main.rs:3: `include!` includes apps/shared/unicode.rs",
+            ])
+
+    def test_cross_crate_includes_ignore_comments_and_strings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {
+                "apps/server/Cargo.toml": "",
+                "apps/server/src/main.rs": (
+                    "/*\n"
+                    '#[path = "../../shared/block.rs"]\n'
+                    "/* nested */\n"
+                    'include!("../../shared/block.rs");\n'
+                    "*/\n"
+                    "const RAW: &str = r#\"\n"
+                    '#[path = "../../shared/raw.rs"]\n'
+                    'include!("../../shared/raw.rs");\n'
+                    '"#;\n'
+                    'const PLAIN: &str = "#[path = \\"../../shared/plain.rs\\"] include!(\\"../../x.rs\\")";\n'
+                    '// #[path = "../../shared/line.rs"]\n'
+                    '#[path = "../../shared/real.rs"]\n'
+                    "mod real;\n"
+                ),
+            }
+            for rel, content in files.items():
+                write(root, rel, content)
+
+            errors = check_no_cross_crate_path_includes(root, tracked_files=list(files))
+
+            self.assertEqual(len(errors), 1)
+            self.assertTrue(
+                errors[0].startswith("apps/server/src/main.rs:12: `#[path]` includes apps/shared/real.rs,"),
+                errors[0],
+            )
 
     def test_case_distinct_module_names_flags_import_stems_that_differ_only_by_case(self):
         errors = check_case_distinct_module_names(
@@ -104,6 +322,42 @@ class RepoInvariantTests(unittest.TestCase):
         self.assertEqual(len(errors), 2)
         self.assertTrue(all("differ only by case" in e for e in errors))
         self.assertTrue(any("apps/web/src/A.ts and apps/web/src/a.ts" in e for e in errors))
+
+    def test_rust_crates_deny_allow_attributes(self):
+        policy = '[lints.clippy]\nallow_attributes = "deny"\nallow_attributes_without_reason = { level = "deny", priority = 1 }\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, "crates/ok/Cargo.toml", '[package]\nname = "ok"\n\n' + policy)
+            write(root, "crates/bare/Cargo.toml", '[package]\nname = "bare"\n')
+            write(
+                root,
+                "crates/half/Cargo.toml",
+                '[package]\nname = "half"\n\n[lints.clippy]\nallow_attributes = "deny"\n',
+            )
+            write(
+                root,
+                "crates/warn/Cargo.toml",
+                '[package]\nname = "warn"\n\n[lints.clippy]\nallow_attributes = "warn"\n'
+                'allow_attributes_without_reason = "deny"\n',
+            )
+            write(root, "Cargo.toml", '[workspace]\nmembers = []\n')
+            errors = check_rust_crates_deny_allow_attributes(
+                root,
+                tracked_files=[
+                    "Cargo.toml",
+                    "crates/ok/Cargo.toml",
+                    "crates/bare/Cargo.toml",
+                    "crates/half/Cargo.toml",
+                    "crates/warn/Cargo.toml",
+                ],
+            )
+        self.assertEqual(len(errors), 3)
+        self.assertTrue(errors[0].startswith("crates/bare/Cargo.toml: add [lints.clippy]"))
+        self.assertIn("missing: allow_attributes, allow_attributes_without_reason", errors[0])
+        self.assertTrue(errors[1].startswith("crates/half/Cargo.toml: add [lints.clippy]"))
+        self.assertIn("missing: allow_attributes_without_reason)", errors[1])
+        self.assertIn('#[expect(lint, reason = "...")]', errors[1])
+        self.assertTrue(errors[2].endswith("(missing: allow_attributes)"))
 
     def test_server_config_parity_catches_unknown_template_key_and_undocumented_key(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -378,11 +378,12 @@ async fn a_book_without_an_ebook_is_transcribed_and_recapped_up_to_the_listener(
     let tools = server.library_root.parent().unwrap().join("fake-tools");
     std::fs::create_dir_all(&tools).unwrap();
     // The fake ffmpeg writes where the cut starts in place of audio, and the
-    // fake recognizer hears that back as two sentences.
+    // fake recognizer hears that back as two sentences. Like ffmpeg, it
+    // treats an output of `-` (the loudness pass) as stdout, not a file.
     let ffmpeg = tools.join("ffmpeg");
     std::fs::write(
         &ffmpeg,
-        "#!/bin/sh\nstart=''\nprevious=''\nfor argument in \"$@\"; do\n  [ \"$previous\" = -ss ] && start=\"$argument\"\n  previous=\"$argument\"\n  last=\"$argument\"\ndone\nprintf '%s' \"$start\" > \"$last\"\n",
+        "#!/bin/sh\nstart=''\nprevious=''\nfor argument in \"$@\"; do\n  [ \"$previous\" = -ss ] && start=\"$argument\"\n  previous=\"$argument\"\n  last=\"$argument\"\ndone\nif [ \"$last\" = - ]; then printf '%s' \"$start\"; else printf '%s' \"$start\" > \"$last\"; fi\n",
     )
     .unwrap();
     let echogarden = tools.join("echogarden");

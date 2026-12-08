@@ -67,6 +67,30 @@ async function expectResume(page: Page, saved: number) {
   await expect.poll(() => page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.paused)).toBe(true);
 }
 
+test('natural completion asks for a rating after the audio ends', async ({ page, server }) => {
+  const book = await setup(page, server);
+  await play(page);
+  await page.getByRole('button', { name: 'Next chapter', exact: true }).click();
+  const seek = page.getByRole('slider', { name: 'Playback position in 02 Track' });
+  await expect(seek).toBeVisible();
+  await expect.poll(() => position(page)).toBeGreaterThan(1);
+  await seek.fill('162');
+  await seek.press('Tab');
+  await expect.poll(async () => (await server.books()).find(entry => entry.id === book.id)?.progress?.status)
+    .toBe('finished');
+  await expect.poll(() => position(page)).toBeGreaterThan(167);
+
+  const prompt = page.getByRole('complementary', { name: 'Rate First Book' });
+  await expect(prompt).toHaveCount(0);
+  await expect(prompt).toBeVisible({ timeout: 20_000 });
+
+  await page.locator('.book-row').filter({ hasText: 'First Book' }).click();
+  const reactions = page.getByRole('region', { name: 'How was First Book?' });
+  await reactions.getByRole('button', { name: 'Loved it' }).click({ timeout: 10_000 });
+  await expect(prompt).toHaveCount(0);
+  expect(await server.json(`/api/books/${book.id}/rating`)).toEqual({ rating: 'loved' });
+});
+
 test('uploading a CUE sheet makes a chapter seekable inside a single recording', async ({ page, server }) => {
   await setup(page, server);
   await page.getByRole('button', { name: 'Upload audiobook', exact: true }).click();
