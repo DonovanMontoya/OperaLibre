@@ -299,28 +299,22 @@ impl Book {
         finished_override: Option<bool>,
         updated_at_ms: u64,
     ) -> BookProgress {
-        let finished = finished_override == Some(true);
         let total = self.total_duration();
-        let percent = if finished {
+        let remaining = (total - position).max(0.0);
+        let status = progress_status(total, remaining, position, finished_override);
+        let percent = if status == "finished" {
             100.0
         } else if total > 0.0 {
             (position / total * 100.0).clamp(0.0, 100.0)
         } else {
             0.0
         };
-        let status = if finished {
-            "finished"
-        } else if position > 1.0 {
-            "inProgress"
-        } else {
-            "notStarted"
-        };
         BookProgress {
             status: status.to_owned(),
             finished_override,
             book_position_seconds: position,
             duration_seconds: Some(total),
-            remaining_seconds: Some((total - position).max(0.0)),
+            remaining_seconds: Some(remaining),
             percent_complete: Some(percent),
             updated_at: updated_at_ms.to_string(),
         }
@@ -698,6 +692,24 @@ pub fn format_duration_human(seconds: f64) -> String {
     }
 }
 
+/// The server's progress status rule (`book_progress_status` in `apps/server/src/progress.rs`): an
+/// explicit choice wins, otherwise a book is finished with 30 seconds or less left or 99.5% played.
+fn progress_status(
+    total: f64,
+    remaining: f64,
+    position: f64,
+    finished_override: Option<bool>,
+) -> &'static str {
+    match finished_override {
+        Some(true) => "finished",
+        Some(false) if position > 0.0 => "inProgress",
+        Some(false) => "notStarted",
+        None if total > 0.0 && (remaining <= 30.0 || position / total >= 0.995) => "finished",
+        None if position > 0.0 => "inProgress",
+        None => "notStarted",
+    }
+}
+
 /// Unix milliseconds for a timestamp as the server sends it (decimal milliseconds, or seconds from
 /// older servers and activity events) or as an RFC 3339 date. Unreadable values give 0, so they
 /// sort as oldest. Compare these instead of the raw strings, which mix formats.
@@ -768,6 +780,32 @@ pub fn format_speed(speed: f32) -> String {
     let formatted = format!("{s:.2}");
     let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
     format!("{trimmed}×")
+}
+
+#[cfg(test)]
+mod local_progress_tests {
+    #[test]
+    fn local_progress_follows_the_server_finished_rule() {
+        let book = crate::demo::demo_books().remove(0);
+        let total = book.total_duration();
+        let status =
+            |position: f64, choice: Option<bool>| book.local_progress(position, choice, 1).status;
+        assert_eq!(
+            status(total - 20.0, None),
+            "finished",
+            "30 seconds or less left"
+        );
+        assert_eq!(status(total * 0.996, None), "finished", "99.5% played");
+        assert_eq!(status(total - 600.0, None), "inProgress");
+        assert_eq!(status(0.0, None), "notStarted");
+        assert_eq!(
+            status(total - 20.0, Some(false)),
+            "inProgress",
+            "an unfinished choice wins"
+        );
+        assert_eq!(status(0.0, Some(false)), "notStarted");
+        assert_eq!(status(10.0, Some(true)), "finished");
+    }
 }
 
 #[cfg(test)]
