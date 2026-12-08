@@ -1065,6 +1065,25 @@ impl AppState {
         self.save_offline_catalog();
     }
 
+    /// What a checkpoint does to the book's finished choice, by the server's rule: a seek into the
+    /// first minute of a finished book restarts it and clears the choice; anything else keeps it.
+    fn checkpoint_finish(
+        &self,
+        book_id: &str,
+        position: f64,
+        intentional_seek: bool,
+    ) -> LocalFinish {
+        let previous = self
+            .book_by_id(book_id)
+            .and_then(|b| b.progress.as_ref())
+            .and_then(|p| p.finished_override);
+        LocalFinish::Set(carried_finished_override(
+            previous,
+            position,
+            intentional_seek,
+        ))
+    }
+
     fn send_progress(
         &mut self,
         intentional_seek: bool,
@@ -1073,7 +1092,9 @@ impl AppState {
     ) {
         if self.demo_mode {
             if let Some(id) = self.audio.active_book_id.clone() {
-                self.apply_local_book_progress(&id, self.audio.book_position, LocalFinish::Keep);
+                let finish =
+                    self.checkpoint_finish(&id, self.audio.book_position, intentional_seek);
+                self.apply_local_book_progress(&id, self.audio.book_position, finish);
             }
             return;
         }
@@ -1089,7 +1110,8 @@ impl AppState {
         let pos = self.audio.book_position;
         let sent_at_ms = api::next_write_ms();
         self.latest_write_ms.insert(book_id.clone(), sent_at_ms);
-        self.apply_local_book_progress_at(&book_id, pos, LocalFinish::Keep, sent_at_ms);
+        let finish = self.checkpoint_finish(&book_id, pos, intentional_seek);
+        self.apply_local_book_progress_at(&book_id, pos, finish, sent_at_ms);
 
         let payload = ProgressWritePayload {
             track_id,
@@ -2298,6 +2320,23 @@ mod tests {
         assert_eq!(kept.book_position_seconds, 110.0);
         assert!(kept.intentional_seek && kept.intentional_regression);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn seeking_to_the_start_of_a_finished_book_clears_finished_locally() {
+        let mut state = AppState::default();
+        state.enter_demo_mode();
+        let id = state.audio.active_book_id.clone().expect("a loaded book");
+        state.toggle_book_finished(id.clone(), true);
+        state.seek_active(1_800.0);
+        assert!(
+            state.book_by_id(&id).unwrap().is_finished(),
+            "a seek elsewhere keeps the choice"
+        );
+        state.seek_active(10.0);
+        let progress = state.book_by_id(&id).unwrap().progress.clone().unwrap();
+        assert_eq!(progress.finished_override, None);
+        assert_eq!(progress.status, "inProgress");
     }
 
     #[test]
