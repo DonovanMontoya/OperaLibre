@@ -162,6 +162,9 @@ pub struct AppState {
     pub latest_write_ms: HashMap<String, u64>,
     /// Counts progress-sharing writes, so only the newest one's reply is applied.
     pub sharing_write_seq: u64,
+    /// The newest volume change (hand-set gain or auto volume) made for each book, so a reply to
+    /// an older one doesn't replace it.
+    pub latest_volume_write: HashMap<String, u64>,
 }
 
 impl Default for AppState {
@@ -220,6 +223,7 @@ impl Default for AppState {
             toast: None,
             latest_write_ms: HashMap::new(),
             sharing_write_seq: 0,
+            latest_volume_write: HashMap::new(),
         }
     }
 }
@@ -1243,6 +1247,8 @@ impl AppState {
 
     pub fn set_book_volume_gain(&mut self, book_id: String, gain: f64) {
         let clamped = gain.clamp(0.5, 4.0);
+        self.latest_volume_write
+            .insert(book_id.clone(), api::next_write_ms());
         if let Some(book) = self.book_by_id_mut(&book_id) {
             book.volume_gain = Some(clamped);
             book.volume_gain_source = Some("manual".into());
@@ -1257,7 +1263,8 @@ impl AppState {
         let Some(sess) = self.session.clone() else {
             return;
         };
-        let _ = rune::task::spawn("operalibre book volume", move || {
+        // In order with auto-volume changes too, since a hand-set gain turns auto volume off.
+        crate::progress_queue::SETTINGS.submit(move || {
             let _ = api::set_book_volume(&sess, &book_id, clamped);
         });
     }
@@ -1284,6 +1291,8 @@ impl AppState {
             .book_by_id(&book_id)
             .and_then(|b| b.auto_volume)
             .unwrap_or(false);
+        let made_at_ms = api::next_write_ms();
+        self.latest_volume_write.insert(book_id.clone(), made_at_ms);
         if let Some(book) = self.book_by_id_mut(&book_id) {
             book.auto_volume = Some(next);
             if next {
@@ -1308,11 +1317,11 @@ impl AppState {
         let Some(handle) = self.handle.clone() else {
             return;
         };
-        let _ = rune::task::spawn("operalibre auto volume", move || {
+        crate::progress_queue::SETTINGS.submit(move || {
             let res = api::set_book_auto_volume(&sess, &book_id, next);
             update_for_session(&handle, sess, move |s, _| {
                 if let Ok(updated) = res {
-                    s.apply_volume_reply(&book_id, next, &updated);
+                    s.apply_volume_reply(&book_id, made_at_ms, &updated);
                 }
             });
         });
@@ -1320,14 +1329,15 @@ impl AppState {
 
     /// Takes the volume settings the server resolved after an auto-volume change and plays the
     /// active book at that gain. Only the volume fields are copied, so the reply can't replace
-    /// newer local progress, and a reply to a toggle the listener has since flipped is skipped.
-    fn apply_volume_reply(&mut self, book_id: &str, auto_volume: bool, updated: &Book) {
+    /// newer local progress, and it is skipped if a newer volume change was made since (another
+    /// toggle, or a hand-set gain).
+    fn apply_volume_reply(&mut self, book_id: &str, made_at_ms: u64, updated: &Book) {
+        if self.latest_volume_write.get(book_id) != Some(&made_at_ms) {
+            return;
+        }
         let Some(book) = self.book_by_id_mut(book_id) else {
             return;
         };
-        if book.auto_volume != Some(auto_volume) {
-            return;
-        }
         book.volume_gain = updated.volume_gain;
         book.volume_gain_source
             .clone_from(&updated.volume_gain_source);
@@ -2231,17 +2241,20 @@ mod tests {
         assert!((state.audio.book_gain - 1.0).abs() < 1e-6);
 
         // The server's reply sets what is heard.
+        let toggled_at = state.latest_volume_write[&id];
         let mut reply = state.book_by_id(&id).unwrap().clone();
         reply.volume_gain = Some(0.8);
         reply.volume_gain_source = Some("manual".into());
-        state.apply_volume_reply(&id, false, &reply);
+        state.apply_volume_reply(&id, toggled_at, &reply);
         assert!((state.audio.book_gain - 0.8).abs() < 1e-6);
 
-        // A reply to a toggle the listener has since flipped back is skipped.
-        reply.volume_gain = Some(0.5);
-        reply.auto_volume = Some(true);
-        state.apply_volume_reply(&id, true, &reply);
-        assert!((state.audio.book_gain - 0.8).abs() < 1e-6);
+        // A gain set by hand after the toggle isn't undone by the toggle's reply.
+        state.set_book_volume_gain(id.clone(), 0.7);
+        reply.volume_gain = Some(1.0);
+        reply.volume_gain_source = Some("default".into());
+        state.apply_volume_reply(&id, toggled_at, &reply);
+        assert!((state.audio.book_gain - 0.7).abs() < 1e-6);
+        assert_eq!(state.book_by_id(&id).unwrap().volume_gain, Some(0.7));
     }
 
     #[test]

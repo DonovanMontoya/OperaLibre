@@ -17,6 +17,12 @@ pub struct SerialQueue {
 
 static PROGRESS: SerialQueue = SerialQueue::new("operalibre progress writes");
 
+/// Preference writes that replace a stored value (sharing switches, emblem, a book's volume and
+/// auto volume), sent one at a time in the order they were made so the last choice is the one
+/// the server keeps. Separate from progress writes, so a slow settings request doesn't hold up
+/// checkpoints.
+pub static SETTINGS: SerialQueue = SerialQueue::new("operalibre settings writes");
+
 impl SerialQueue {
     pub const fn new(name: &'static str) -> Self {
         Self {
