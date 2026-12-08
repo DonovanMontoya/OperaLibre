@@ -895,7 +895,15 @@ impl AppState {
     // --- Playback Actions ---
 
     pub fn play_book(&mut self, book_id: &str, start_seconds: Option<f64>) {
-        if self.audio.active_book_id.as_deref() == Some(book_id) && start_seconds.is_none() {
+        // A finished book that is loaded but not playing (it just ended, or startup restored it)
+        // restarts from the beginning like any other finished book, rather than resuming at the
+        // end.
+        let restarts_loaded_finished_book =
+            !self.audio.is_playing() && self.book_by_id(book_id).is_some_and(Book::is_finished);
+        if self.audio.active_book_id.as_deref() == Some(book_id)
+            && start_seconds.is_none()
+            && !restarts_loaded_finished_book
+        {
             self.audio.toggle();
             if !self.audio.is_playing() {
                 self.sync_active_progress(false, false);
@@ -2230,6 +2238,28 @@ mod tests {
         reply.auto_volume = Some(true);
         state.apply_volume_reply(&id, true, &reply);
         assert!((state.audio.book_gain - 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn listening_to_the_loaded_finished_book_restarts_it() {
+        let mut state = AppState::default();
+        state.enter_demo_mode();
+        let id = state.audio.active_book_id.clone().expect("a loaded book");
+        state.audio.pause();
+        state.toggle_book_finished(id.clone(), true);
+        assert!(state.book_by_id(&id).unwrap().is_finished());
+        state.play_book(&id, None);
+        assert!(state.audio.is_playing());
+        assert!(
+            state.audio.book_position < 1.0,
+            "{}",
+            state.audio.book_position
+        );
+        assert!(!state.book_by_id(&id).unwrap().is_finished());
+
+        // While it plays, the same button pauses as before.
+        state.play_book(&id, None);
+        assert!(!state.audio.is_playing());
     }
 
     #[test]

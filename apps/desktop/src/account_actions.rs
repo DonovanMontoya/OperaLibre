@@ -68,11 +68,21 @@ impl AppState {
                     return;
                 }
                 match res {
-                    Ok(user) => s.user = Some(user),
+                    Ok(user) => s.apply_sharing_reply(&user),
                     Err(e) => s.show_toast(e, true),
                 }
             });
         });
+    }
+
+    /// Takes the sharing switches from the server's reply. Only those: the rest of the account
+    /// snapshot can be older than an emblem change made while the request was in flight.
+    fn apply_sharing_reply(&mut self, reply: &crate::models::AuthUser) {
+        if let Some(user) = &mut self.user {
+            user.share_progress = reply.share_progress;
+            user.announce_finishes = reply.announce_finishes;
+            user.notify_finishes = reply.notify_finishes;
+        }
     }
 
     pub fn change_own_password(&mut self) {
@@ -267,7 +277,14 @@ impl AppState {
             let res = account_api::update_avatar(&session, av.as_deref());
             update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(user) => {
-                    s.user = Some(user);
+                    // Only the emblem: the rest of this snapshot can be older than a sharing
+                    // switch flipped while it was in flight. A reply to an emblem choice
+                    // replaced since is skipped.
+                    if let Some(current) = &mut s.user
+                        && current.avatar == av
+                    {
+                        current.avatar = user.avatar;
+                    }
                     s.show_toast("Updated reader emblem", false);
                 }
                 Err(e) => s.show_toast(e, true),
@@ -299,6 +316,23 @@ fn check_new_password(password: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::check_new_password;
+    use crate::state::AppState;
+
+    #[test]
+    fn a_sharing_reply_changes_only_the_sharing_switches() {
+        let mut state = AppState::default();
+        state.enter_demo_mode();
+        let user = state.user.as_mut().unwrap();
+        user.avatar = Some("newer-emblem".into());
+        user.share_progress = Some(true);
+        let mut reply = user.clone();
+        reply.avatar = Some("older-emblem".into());
+        reply.share_progress = Some(false);
+        state.apply_sharing_reply(&reply);
+        let user = state.user.as_ref().unwrap();
+        assert_eq!(user.share_progress, Some(false));
+        assert_eq!(user.avatar.as_deref(), Some("newer-emblem"));
+    }
 
     #[test]
     fn new_passwords_follow_the_server_length_rule() {
