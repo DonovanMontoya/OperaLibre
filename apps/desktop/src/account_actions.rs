@@ -5,9 +5,10 @@ use crate::account_api;
 use crate::progress_queue::SerialQueue;
 use crate::state::{AppState, update_for_session};
 
-/// Progress-sharing switch writes, sent one at a time in the order they were made. Separate from
-/// progress writes, so a slow settings request doesn't hold up checkpoints.
-static SHARING_WRITES: SerialQueue = SerialQueue::new("operalibre sharing writes");
+/// Account preference writes (sharing switches, emblem), sent one at a time in the order they
+/// were made so the last choice is the one the server keeps. Separate from progress writes, so a
+/// slow settings request doesn't hold up checkpoints.
+static ACCOUNT_WRITES: SerialQueue = SerialQueue::new("operalibre account writes");
 
 impl AppState {
     pub fn queue_add(&mut self, book_id: String) {
@@ -55,7 +56,7 @@ impl AppState {
         let seq = self.sharing_write_seq;
         // Each write sends all three switches, so sending them in order leaves the server with
         // the newest choice.
-        SHARING_WRITES.submit(move || {
+        ACCOUNT_WRITES.submit(move || {
             let res = account_api::update_progress_sharing(
                 &session,
                 share_progress,
@@ -273,7 +274,7 @@ impl AppState {
         let (Some(session), Some(handle)) = (self.session.clone(), self.handle.clone()) else {
             return;
         };
-        let _ = rune::task::spawn("operalibre avatar", move || {
+        ACCOUNT_WRITES.submit(move || {
             let res = account_api::update_avatar(&session, av.as_deref());
             update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(user) => {
