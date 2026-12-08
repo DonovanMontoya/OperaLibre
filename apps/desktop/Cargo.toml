@@ -16,6 +16,10 @@ ureq = { version = "3.0", default-features = false, features = ["rustls", "json"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 urlencoding = "2.1"
 
+[lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+
 # Book volume boost above 1 (src/boost_player.rs). Same versions rune already uses.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
