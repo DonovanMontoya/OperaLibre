@@ -4,7 +4,9 @@ use std::time::Instant;
 
 use rune::{AppHandle, ColorScheme, TextEdit, Tx, Waker};
 
-use crate::account_cache::{self, Account, PendingCompletion, PendingWrite};
+use crate::account_cache::{
+    self, Account, PendingCompletion, PendingWrite, RESTART_NEAR_ZERO_SECONDS,
+};
 use crate::api::{self, Session};
 use crate::audio::{AudioEngine, AudioTickEvent};
 use crate::covers::CoverStore;
@@ -1526,9 +1528,6 @@ impl AppState {
         changed
     }
 }
-
-/// Mirrors the server's restart rule: an intentional seek near zero clears a finished override.
-const RESTART_NEAR_ZERO_SECONDS: f64 = 60.0;
 
 /// How a local progress update treats the book's finished override.
 #[derive(Clone, Copy)]

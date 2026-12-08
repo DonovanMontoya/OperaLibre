@@ -74,6 +74,17 @@ const CATALOG_FILE: &str = "catalog.json";
 // Separate files, so a build that only knows checkpoints still reads its file.
 const PENDING_FILE: &str = "pending-progress.json";
 const COMPLETIONS_FILE: &str = "pending-completions.json";
+/// Near-zero restarts a newer checkpoint would otherwise have replaced (see `queue_progress_in`).
+const RESTARTS_FILE: &str = "pending-restarts.json";
+
+/// The server's restart rule: an intentional seek below this many seconds clears a finished
+/// choice (`PROGRESS_NEAR_ZERO_SECONDS` in `apps/server/src/progress.rs`).
+pub const RESTART_NEAR_ZERO_SECONDS: f64 = 60.0;
+
+/// Whether a checkpoint is a restart the server would treat as clearing "finished".
+fn is_restart(checkpoint: &ProgressWritePayload) -> bool {
+    checkpoint.intentional_seek && checkpoint.book_position_seconds < RESTART_NEAR_ZERO_SECONDS
+}
 
 fn lock(mutex: &'static Mutex<()>) -> std::sync::MutexGuard<'static, ()> {
     mutex
@@ -211,11 +222,20 @@ pub fn settle_completion(account: &Account, book_id: &str, made_at_ms: u64) {
 
 /// Every kept write, oldest first.
 pub fn pending_writes(account: &Account) -> Vec<PendingWrite> {
-    let mut writes: Vec<PendingWrite> = pending_progress(account)
+    root().map_or_else(Vec::new, |root| pending_writes_in(&root, account))
+}
+
+fn pending_writes_in(root: &Path, account: &Account) -> Vec<PendingWrite> {
+    let restarts: PendingProgress = {
+        let _guard = lock(&PENDING_LOCK);
+        read_json(&account_dir(root, account).join(RESTARTS_FILE))
+    };
+    let mut writes: Vec<PendingWrite> = pending_in(root, account)
         .into_iter()
+        .chain(restarts)
         .map(|(book_id, payload)| PendingWrite::Progress(book_id, payload))
         .chain(
-            pending_completions(account)
+            completions_in(root, account)
                 .into_iter()
                 .map(|(book_id, pending)| PendingWrite::Completion(book_id, pending)),
         )
@@ -237,6 +257,19 @@ fn queue_progress_in(
     if let Some(kept) = pending.get(book_id) {
         if kept.sent_at_ms > payload.sent_at_ms {
             return;
+        }
+        // Only a seek near the start clears "finished" on the server, so a kept restart can't
+        // be folded into a later position: it is kept on its own and sent first.
+        if is_restart(kept) && !is_restart(&payload) {
+            let restarts_path = account_dir(root, account).join(RESTARTS_FILE);
+            let mut restarts: PendingProgress = read_json(&restarts_path);
+            if restarts
+                .get(book_id)
+                .is_none_or(|older| older.sent_at_ms < kept.sent_at_ms)
+            {
+                restarts.insert(book_id.to_owned(), kept.clone());
+                write_json(&restarts_path, &restarts);
+            }
         }
         carry_seek_intent(kept, &mut payload);
     }
@@ -335,8 +368,15 @@ fn pending_in(root: &Path, account: &Account) -> PendingProgress {
 
 fn settle_progress_in(root: &Path, account: &Account, book_id: &str, sent_at_ms: u64) {
     let _guard = lock(&PENDING_LOCK);
-    let path = account_dir(root, account).join(PENDING_FILE);
-    let mut pending: PendingProgress = read_json(&path);
+    let dir = account_dir(root, account);
+    drop_kept_checkpoint(&dir.join(PENDING_FILE), book_id, sent_at_ms);
+    drop_kept_checkpoint(&dir.join(RESTARTS_FILE), book_id, sent_at_ms);
+}
+
+/// Removes `book_id`'s checkpoint from one pending file if it was sent no later than
+/// `sent_at_ms`. Call with `PENDING_LOCK` held.
+fn drop_kept_checkpoint(path: &Path, book_id: &str, sent_at_ms: u64) {
+    let mut pending: PendingProgress = read_json(path);
     if !pending
         .get(book_id)
         .is_some_and(|kept| kept.sent_at_ms <= sent_at_ms)
@@ -347,7 +387,7 @@ fn settle_progress_in(root: &Path, account: &Account, book_id: &str, sent_at_ms:
     if pending.is_empty() {
         let _ = std::fs::remove_file(path);
     } else {
-        write_json(&path, &pending);
+        write_json(path, &pending);
     }
 }
 
@@ -413,6 +453,39 @@ mod tests {
         let kept = &pending_in(&root, &a)["book"];
         assert_eq!(kept.book_position_seconds, 140.0);
         assert!(kept.intentional_seek && kept.intentional_regression);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_kept_restart_survives_listening_past_the_restart_window() {
+        let root = scratch("restart");
+        let a = account("ada");
+        let restart = ProgressWritePayload {
+            intentional_seek: true,
+            intentional_regression: true,
+            ..checkpoint(0.0, 100)
+        };
+        queue_progress_in(&root, &a, "book", &restart);
+        queue_progress_in(&root, &a, "book", &checkpoint(300.0, 200));
+        queue_progress_in(&root, &a, "book", &checkpoint(400.0, 300));
+        let writes: Vec<(u64, f64)> = pending_writes_in(&root, &a)
+            .iter()
+            .map(|w| match w {
+                PendingWrite::Progress(_, c) => (c.sent_at_ms, c.book_position_seconds),
+                PendingWrite::Completion(..) => unreachable!(),
+            })
+            .collect();
+        assert_eq!(
+            writes,
+            [(100, 0.0), (300, 400.0)],
+            "restart first, then the newest"
+        );
+
+        // Sending the restart settles only it; the later checkpoint stays.
+        settle_progress_in(&root, &a, "book", 100);
+        assert_eq!(pending_writes_in(&root, &a).len(), 1);
+        settle_progress_in(&root, &a, "book", 300);
+        assert!(pending_writes_in(&root, &a).is_empty());
         let _ = std::fs::remove_dir_all(root);
     }
 
