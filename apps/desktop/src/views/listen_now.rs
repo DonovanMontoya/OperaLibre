@@ -2,7 +2,7 @@ use rune::{El, col, el, icon, row, text};
 
 use crate::covers::cover_art;
 use crate::icons;
-use crate::models::{Book, format_duration_human};
+use crate::models::{Book, format_duration_human, format_finished_at};
 use crate::state::{AppState, Screen};
 use crate::theme::{Palette, srgb, ty};
 use crate::views::{chapter_progress_rail, primary_button, secondary_button};
@@ -11,11 +11,7 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
     let gutter = super::page_gutter(width);
     let shelf = shelf_card_width(width - 2.0 * gutter);
     let mut in_progress: Vec<&Book> = s.books.iter().filter(|b| b.is_in_progress()).collect();
-    in_progress.sort_by(|a, b| {
-        let ta = a.progress.as_ref().map_or("", |pr| pr.updated_at.as_str());
-        let tb = b.progress.as_ref().map_or("", |pr| pr.updated_at.as_str());
-        tb.cmp(ta)
-    });
+    in_progress.sort_by_key(|b| std::cmp::Reverse(b.progress_updated_ms()));
 
     let hero_book = s
         .active_book()
@@ -87,6 +83,7 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
     }
 
     if !s.finish_feed.entries.is_empty() {
+        let now_ms = crate::api::now_unix_ms();
         let mut feed_cards = row().w_full().gap(12.0).flex_wrap();
         for ev in s.finish_feed.entries.iter().take(4) {
             let book_id = ev.book_id.clone();
@@ -130,7 +127,11 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
                                     .font(ty::caption())
                                     .color(p.primary),
                             )
-                            .child(text(ev.finished_at.clone()).font(ty::meta()).color(p.muted)),
+                            .child(
+                                text(format_finished_at(&ev.finished_at, now_ms))
+                                    .font(ty::meta())
+                                    .color(p.muted),
+                            ),
                     ),
             );
         }

@@ -232,11 +232,7 @@ fn sidebar(s: &AppState, p: &Palette, titlebar_inset: f32, width: f32) -> El {
     );
 
     let mut active_books: Vec<_> = s.books.iter().filter(|b| b.is_in_progress()).collect();
-    active_books.sort_by(|a, b| {
-        let ta = a.progress.as_ref().map_or("", |pr| pr.updated_at.as_str());
-        let tb = b.progress.as_ref().map_or("", |pr| pr.updated_at.as_str());
-        tb.cmp(ta)
-    });
+    active_books.sort_by_key(|b| std::cmp::Reverse(b.progress_updated_ms()));
 
     if active_books.is_empty() {
         reading_list = reading_list.child(

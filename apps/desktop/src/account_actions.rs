@@ -2,7 +2,12 @@
 //! offline downloads.
 
 use crate::account_api;
+use crate::progress_queue::SerialQueue;
 use crate::state::{AppState, update_for_session};
+
+/// Progress-sharing switch writes, sent one at a time in the order they were made. Separate from
+/// progress writes, so a slow settings request doesn't hold up checkpoints.
+static SHARING_WRITES: SerialQueue = SerialQueue::new("operalibre sharing writes");
 
 impl AppState {
     pub fn queue_add(&mut self, book_id: String) {
@@ -46,16 +51,26 @@ impl AppState {
         let (Some(session), Some(handle)) = (self.session.clone(), self.handle.clone()) else {
             return;
         };
-        let _ = rune::task::spawn("operalibre sharing prefs", move || {
+        self.sharing_write_seq += 1;
+        let seq = self.sharing_write_seq;
+        // Each write sends all three switches, so sending them in order leaves the server with
+        // the newest choice.
+        SHARING_WRITES.submit(move || {
             let res = account_api::update_progress_sharing(
                 &session,
                 share_progress,
                 announce_finishes,
                 notify_finishes,
             );
-            update_for_session(&handle, session.clone(), move |s, _| match res {
-                Ok(user) => s.user = Some(user),
-                Err(e) => s.show_toast(e, true),
+            update_for_session(&handle, session.clone(), move |s, _| {
+                // A reply to an older write would put back switches changed since.
+                if seq != s.sharing_write_seq {
+                    return;
+                }
+                match res {
+                    Ok(user) => s.user = Some(user),
+                    Err(e) => s.show_toast(e, true),
+                }
             });
         });
     }
@@ -63,11 +78,12 @@ impl AppState {
     pub fn change_own_password(&mut self) {
         let current = self.current_pw_input.text.clone();
         let new_pw = self.new_own_pw_input.text.clone();
-        if current.is_empty() || new_pw.len() < 4 {
-            self.show_toast(
-                "Enter your current password and a new password (4+ chars)",
-                true,
-            );
+        if current.is_empty() {
+            self.show_toast("Enter your current password", true);
+            return;
+        }
+        if let Err(problem) = check_new_password(&new_pw) {
+            self.show_toast(problem, true);
             return;
         }
         if self.demo_mode {
@@ -195,8 +211,16 @@ impl AppState {
                 has_sync_file: false,
                 total_bytes,
             };
-            if let Ok(json) = serde_json::to_string_pretty(&manifest) {
-                let _ = std::fs::write(dir.join("manifest.json"), json);
+            // Offline playback reads the tracks through the manifest, so the book is only ready
+            // once it is on disk.
+            if let Err(e) = crate::offline::write_manifest(&dir, &manifest) {
+                let _ = crate::offline::remove_offline_book(&bid);
+                let message = format!("Couldn't finish downloading “{}”: {e}", book.title);
+                update_for_session(&handle, session.clone(), move |s, _| {
+                    s.offline.downloading.remove(&bid);
+                    s.show_toast(message, true);
+                });
+                return;
             }
             let title = book.title.clone();
             update_for_session(&handle, session.clone(), move |s, _| {
@@ -249,5 +273,40 @@ impl AppState {
                 Err(e) => s.show_toast(e, true),
             });
         });
+    }
+}
+
+/// The server's password length rule (`MIN_PASSWORD_CHARS`/`MAX_PASSWORD_CHARS` in
+/// `apps/server/src/auth.rs`), counted in characters as the server counts them.
+const MIN_PASSWORD_CHARS: usize = 12;
+const MAX_PASSWORD_CHARS: usize = 1_024;
+
+fn check_new_password(password: &str) -> Result<(), String> {
+    let length = password.chars().count();
+    if length < MIN_PASSWORD_CHARS {
+        Err(format!(
+            "Choose a new password of at least {MIN_PASSWORD_CHARS} characters"
+        ))
+    } else if length > MAX_PASSWORD_CHARS {
+        Err(format!(
+            "Choose a new password of at most {MAX_PASSWORD_CHARS} characters"
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_new_password;
+
+    #[test]
+    fn new_passwords_follow_the_server_length_rule() {
+        assert!(check_new_password("short-pass1").is_err(), "11 characters");
+        assert!(check_new_password("long-enough1").is_ok(), "12 characters");
+        // Counted in characters, not bytes: 11 two-byte letters are still too short.
+        assert!(check_new_password(&"é".repeat(11)).is_err());
+        assert!(check_new_password(&"a".repeat(1_024)).is_ok());
+        assert!(check_new_password(&"a".repeat(1_025)).is_err());
     }
 }

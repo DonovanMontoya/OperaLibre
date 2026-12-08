@@ -291,6 +291,48 @@ impl Book {
         }
     }
 
+    /// Progress at `position` as this app shows it before the server confirms it, stamped with
+    /// `updated_at_ms` in the server's format (decimal Unix milliseconds).
+    pub fn local_progress(
+        &self,
+        position: f64,
+        finished_override: Option<bool>,
+        updated_at_ms: u64,
+    ) -> BookProgress {
+        let finished = finished_override == Some(true);
+        let total = self.total_duration();
+        let percent = if finished {
+            100.0
+        } else if total > 0.0 {
+            (position / total * 100.0).clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        let status = if finished {
+            "finished"
+        } else if position > 1.0 {
+            "inProgress"
+        } else {
+            "notStarted"
+        };
+        BookProgress {
+            status: status.to_owned(),
+            finished_override,
+            book_position_seconds: position,
+            duration_seconds: Some(total),
+            remaining_seconds: Some((total - position).max(0.0)),
+            percent_complete: Some(percent),
+            updated_at: updated_at_ms.to_string(),
+        }
+    }
+
+    /// When this book's progress last changed, in Unix milliseconds, for "recent" ordering.
+    pub fn progress_updated_ms(&self) -> u64 {
+        self.progress
+            .as_ref()
+            .map_or(0, |p| timestamp_millis(&p.updated_at))
+    }
+
     pub fn is_finished(&self) -> bool {
         self.progress
             .as_ref()
@@ -529,7 +571,7 @@ pub struct ProgressWritePayload {
     pub client: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompletionWritePayload {
     pub finished: bool,
@@ -656,6 +698,56 @@ pub fn format_duration_human(seconds: f64) -> String {
     }
 }
 
+/// Unix milliseconds for a timestamp as the server sends it (decimal milliseconds, or seconds from
+/// older servers and activity events) or as an RFC 3339 date. Unreadable values give 0, so they
+/// sort as oldest. Compare these instead of the raw strings, which mix formats.
+pub fn timestamp_millis(value: &str) -> u64 {
+    let value = value.trim();
+    if let Ok(number) = value.parse::<f64>() {
+        if !number.is_finite() || number <= 0.0 {
+            return 0;
+        }
+        // Mirrors the server: values below 10^12 are seconds.
+        return if number >= 1e12 {
+            number as u64
+        } else {
+            (number * 1000.0) as u64
+        };
+    }
+    chrono::DateTime::parse_from_rfc3339(value)
+        .map_or(0, |at| u64::try_from(at.timestamp_millis()).unwrap_or(0))
+}
+
+/// A finish time for the activity feed: relative while recent, then a date. Text that isn't a
+/// timestamp (demo data says "2 days ago") is shown as given.
+pub fn format_finished_at(value: &str, now_ms: u64) -> String {
+    let at_ms = timestamp_millis(value);
+    if at_ms == 0 {
+        return value.trim().to_owned();
+    }
+    let minutes = now_ms.saturating_sub(at_ms) / 60_000;
+    match minutes {
+        0 => "Just now".to_owned(),
+        1 => "1 minute ago".to_owned(),
+        2..=59 => format!("{minutes} minutes ago"),
+        60..=119 => "1 hour ago".to_owned(),
+        120..=1_439 => format!("{} hours ago", minutes / 60),
+        1_440..=2_879 => "Yesterday".to_owned(),
+        2_880..=10_079 => format!("{} days ago", minutes / 1_440),
+        _ => i64::try_from(at_ms)
+            .ok()
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .map_or_else(
+                || value.trim().to_owned(),
+                |at| {
+                    at.with_timezone(&chrono::Local)
+                        .format("%b %-d, %Y")
+                        .to_string()
+                },
+            ),
+    }
+}
+
 /// OperaLibre canonical playback speed presets (kept in parity with web & iOS CarPlay).
 pub const SPEED_PRESETS: [f32; 6] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 pub const SPEED_MIN: f32 = 0.75;
@@ -676,6 +768,38 @@ pub fn format_speed(speed: f32) -> String {
     let formatted = format!("{s:.2}");
     let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
     format!("{trimmed}×")
+}
+
+#[cfg(test)]
+mod timestamp_tests {
+    use super::{format_finished_at, timestamp_millis};
+
+    #[test]
+    fn server_and_local_timestamps_compare_by_time() {
+        let server_ms = timestamp_millis("1796500800123");
+        assert_eq!(server_ms, 1_796_500_800_123);
+        assert_eq!(timestamp_millis("1796500800"), 1_796_500_800_000);
+        assert_eq!(timestamp_millis("2026-12-04T11:42:00Z"), 1_796_384_520_000);
+        // As strings, "2026-…" sorts after "1796…" even though it is earlier.
+        assert!(timestamp_millis("2026-12-04T11:42:00Z") < server_ms);
+        assert_eq!(timestamp_millis(""), 0);
+        assert_eq!(timestamp_millis("Just now"), 0);
+        assert_eq!(timestamp_millis("NaN"), 0);
+    }
+
+    #[test]
+    fn finish_times_read_as_times() {
+        let now = 1_796_500_800_000;
+        let secs_ago = |s: u64| ((now - s * 1000) / 1000).to_string();
+        assert_eq!(format_finished_at(&secs_ago(20), now), "Just now");
+        assert_eq!(format_finished_at(&secs_ago(5 * 60), now), "5 minutes ago");
+        assert_eq!(format_finished_at(&secs_ago(3 * 3600), now), "3 hours ago");
+        assert_eq!(format_finished_at(&secs_ago(30 * 3600), now), "Yesterday");
+        assert_eq!(format_finished_at(&secs_ago(4 * 86_400), now), "4 days ago");
+        let older = format_finished_at(&secs_ago(40 * 86_400), now);
+        assert!(older.ends_with(", 2026"), "{older}");
+        assert_eq!(format_finished_at("2 days ago", now), "2 days ago");
+    }
 }
 
 #[cfg(test)]

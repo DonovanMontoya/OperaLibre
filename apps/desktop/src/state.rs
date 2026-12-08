@@ -4,14 +4,14 @@ use std::time::Instant;
 
 use rune::{AppHandle, ColorScheme, TextEdit, Tx, Waker};
 
-use crate::account_cache::{self, Account};
+use crate::account_cache::{self, Account, PendingCompletion, PendingWrite};
 use crate::api::{self, Session};
 use crate::audio::{AudioEngine, AudioTickEvent};
 use crate::covers::CoverStore;
 use crate::demo;
 use crate::models::{
     AuthUser, Book, BookChapterNotes, BookProgress, Clip, ClipList, CompletionWritePayload,
-    FinishFeed, ProgressWritePayload, SPEED_STEP, normalize_speed,
+    FinishFeed, Progress, ProgressWritePayload, SPEED_STEP, normalize_speed, timestamp_millis,
 };
 use crate::storage::{self, DesktopPrefs, SavedSessionSecret};
 
@@ -155,6 +155,13 @@ pub struct AppState {
 
     // Transient feedback
     pub toast: Option<Toast>,
+
+    /// The newest progress or completion write made for each book, by its write timestamp. A
+    /// reply to an older write is not applied over a newer local change (a late "finished"
+    /// reply must not re-finish a book the listener has since restarted).
+    pub latest_write_ms: HashMap<String, u64>,
+    /// Counts progress-sharing writes, so only the newest one's reply is applied.
+    pub sharing_write_seq: u64,
 }
 
 impl Default for AppState {
@@ -211,6 +218,8 @@ impl Default for AppState {
             covers: CoverStore::default(),
             scrub_preview: None,
             toast: None,
+            latest_write_ms: HashMap::new(),
+            sharing_write_seq: 0,
         }
     }
 }
@@ -434,7 +443,7 @@ impl AppState {
         });
         self.user = Some(user);
         self.books = books;
-        self.apply_pending_progress(&account);
+        self.apply_pending_writes(&account);
         if !self.audio.has_book() {
             self.restore_initial_player_book();
         }
@@ -453,14 +462,43 @@ impl AppState {
         })
     }
 
-    /// Shows checkpoints the server hasn't taken yet over the progress it last reported.
-    fn apply_pending_progress(&mut self, account: &Account) {
-        for (book_id, checkpoint) in account_cache::pending_progress(account) {
-            self.apply_local_book_progress(
-                &book_id,
-                checkpoint.book_position_seconds,
-                LocalFinish::Keep,
-            );
+    /// Shows checkpoints and finished/unfinished choices the server hasn't taken yet over the
+    /// progress it last reported, in the order they were made.
+    fn apply_pending_writes(&mut self, account: &Account) {
+        for write in account_cache::pending_writes(account) {
+            match write {
+                PendingWrite::Progress(book_id, checkpoint) => {
+                    let previous = self
+                        .book_by_id(&book_id)
+                        .and_then(|b| b.progress.as_ref())
+                        .and_then(|p| p.finished_override);
+                    let finished_override = carried_finished_override(
+                        previous,
+                        checkpoint.book_position_seconds,
+                        checkpoint.intentional_seek,
+                    );
+                    self.apply_local_book_progress_at(
+                        &book_id,
+                        checkpoint.book_position_seconds,
+                        LocalFinish::Set(finished_override),
+                        checkpoint.sent_at_ms,
+                    );
+                }
+                PendingWrite::Completion(book_id, pending) => {
+                    let finished = pending.payload.finished;
+                    let position = self.completion_position(
+                        &book_id,
+                        finished,
+                        pending.payload.book_position_seconds,
+                    );
+                    self.apply_local_book_progress_at(
+                        &book_id,
+                        position,
+                        LocalFinish::Set(Some(finished)),
+                        pending.made_at_ms,
+                    );
+                }
+            }
         }
     }
 
@@ -675,7 +713,7 @@ impl AppState {
             // Send unsaved listening first, so the fetched library already includes it.
             if let Some(account) = account.clone() {
                 let sess = sess.clone();
-                crate::progress_queue::run(move || send_pending_progress(&sess, &account));
+                crate::progress_queue::run(move || send_pending_writes(&sess, &account));
             }
             let books = api::get_books(&sess);
             let feed = api::get_finish_feed(&sess).unwrap_or_default();
@@ -690,7 +728,7 @@ impl AppState {
                         s.finish_feed = feed;
                         s.server_reachable = Some(true);
                         if let Some(account) = &account {
-                            s.apply_pending_progress(account);
+                            s.apply_pending_writes(account);
                         }
                         s.save_offline_catalog();
                         if !s.audio.has_book() {
@@ -754,11 +792,7 @@ impl AppState {
                 self.books
                     .iter()
                     .filter(|b| b.is_in_progress())
-                    .max_by(|a, b| {
-                        let ta = a.progress.as_ref().map_or("", |p| p.updated_at.as_str());
-                        let tb = b.progress.as_ref().map_or("", |p| p.updated_at.as_str());
-                        ta.cmp(tb)
-                    })
+                    .max_by_key(|b| b.progress_updated_ms())
                     .cloned()
             });
         if let Some(book) = candidate {
@@ -983,37 +1017,22 @@ impl AppState {
     }
 
     fn apply_local_book_progress(&mut self, book_id: &str, position: f64, finish: LocalFinish) {
+        self.apply_local_book_progress_at(book_id, position, finish, api::now_unix_ms());
+    }
+
+    fn apply_local_book_progress_at(
+        &mut self,
+        book_id: &str,
+        position: f64,
+        finish: LocalFinish,
+        updated_at_ms: u64,
+    ) {
         if let Some(book) = self.book_by_id_mut(book_id) {
             let finished_override = match finish {
                 LocalFinish::Keep => book.progress.as_ref().and_then(|p| p.finished_override),
                 LocalFinish::Set(value) => value,
             };
-            let finished = finished_override == Some(true);
-            let total = book.total_duration();
-            let remaining = (total - position).max(0.0);
-            let pct = if finished {
-                100.0
-            } else if total > 0.0 {
-                (position / total * 100.0).clamp(0.0, 100.0)
-            } else {
-                0.0
-            };
-            let status = if finished {
-                "finished"
-            } else if position > 1.0 {
-                "inProgress"
-            } else {
-                "notStarted"
-            };
-            book.progress = Some(BookProgress {
-                status: status.to_owned(),
-                finished_override,
-                book_position_seconds: position,
-                duration_seconds: Some(total),
-                remaining_seconds: Some(remaining),
-                percent_complete: Some(pct),
-                updated_at: chrono::Utc::now().to_rfc3339(),
-            });
+            book.progress = Some(book.local_progress(position, finished_override, updated_at_ms));
         }
     }
 
@@ -1026,6 +1045,9 @@ impl AppState {
     /// launch sends it if the server never took it.
     pub fn save_progress_for_quit(&mut self) {
         self.send_progress(false, false, true);
+        // Also the offline catalogue, so starting offline resumes here even if the kept
+        // checkpoint is sent and dropped before the app closes.
+        self.save_offline_catalog();
     }
 
     fn send_progress(
@@ -1050,7 +1072,9 @@ impl AppState {
             return;
         };
         let pos = self.audio.book_position;
-        self.apply_local_book_progress(&book_id, pos, LocalFinish::Keep);
+        let sent_at_ms = api::next_write_ms();
+        self.latest_write_ms.insert(book_id.clone(), sent_at_ms);
+        self.apply_local_book_progress_at(&book_id, pos, LocalFinish::Keep, sent_at_ms);
 
         let payload = ProgressWritePayload {
             track_id,
@@ -1058,7 +1082,7 @@ impl AppState {
             book_position_seconds: pos,
             duration_seconds: (self.audio.track_duration > 0.0)
                 .then_some(self.audio.track_duration),
-            sent_at_ms: api::now_unix_ms(),
+            sent_at_ms,
             intentional_seek,
             intentional_regression,
             tz_offset_minutes: api::local_tz_offset_minutes(),
@@ -1072,36 +1096,9 @@ impl AppState {
         let handle = self.handle.clone();
         // Queued behind earlier writes, so an older checkpoint can't land after a later seek.
         crate::progress_queue::submit(move || {
-            let payload = match &account {
-                Some(account) => {
-                    account_cache::with_pending_seek_intent(account, &book_id, &payload)
-                }
-                None => payload,
-            };
-            let result = api::save_progress(&sess, &book_id, &payload);
-            let Some(account) = account else {
-                return;
-            };
-            match result {
-                Ok(_) => {
-                    account_cache::settle_progress(&account, &book_id, payload.sent_at_ms);
-                    // Reachable again: send what was kept while offline, then reload the
-                    // library if startup had to open it from downloads.
-                    send_pending_progress(&sess, &account);
-                    if let Some(handle) = handle {
-                        update_for_session(&handle, sess, |s, _| {
-                            if s.server_reachable == Some(false) {
-                                s.refresh_library();
-                            }
-                        });
-                    }
-                }
-                Err(api::ProgressSaveError::Retry) => {
-                    account_cache::queue_progress(&account, &book_id, &payload);
-                }
-                Err(api::ProgressSaveError::Refused) => {
-                    account_cache::settle_progress(&account, &book_id, payload.sent_at_ms);
-                }
+            let saved = deliver_progress(&sess, account.as_ref(), &book_id, &payload).is_ok();
+            if saved && let Some(account) = &account {
+                resume_after_reconnect(&sess, account, handle.as_ref());
             }
         });
     }
@@ -1138,59 +1135,97 @@ impl AppState {
         finished: bool,
         final_position: Option<CompletionWritePayload>,
     ) {
-        let total = self.book_by_id(&book_id).map_or(0.0, Book::total_duration);
-        let pos = if finished {
-            total
+        let pos = self.completion_position(&book_id, finished, None);
+        let made_at_ms = api::next_write_ms();
+        self.latest_write_ms.insert(book_id.clone(), made_at_ms);
+        self.apply_local_book_progress_at(
+            &book_id,
+            pos,
+            LocalFinish::Set(Some(finished)),
+            made_at_ms,
+        );
+        let done_message = if finished {
+            "Marked as finished"
         } else {
-            self.book_by_id(&book_id)
-                .map_or(0.0, Book::position_seconds)
+            "Marked as unfinished"
         };
-        self.apply_local_book_progress(&book_id, pos, LocalFinish::Set(Some(finished)));
         if self.demo_mode {
-            self.show_toast(
-                if finished {
-                    "Marked as finished"
-                } else {
-                    "Marked as unfinished"
-                },
-                false,
-            );
+            self.show_toast(done_message, false);
             return;
         }
         let Some(sess) = self.session.clone() else {
             return;
         };
-        let Some(handle) = self.handle.clone() else {
-            return;
+        let pending = PendingCompletion {
+            made_at_ms,
+            payload: final_position.unwrap_or(CompletionWritePayload {
+                finished,
+                track_id: None,
+                position_seconds: None,
+                book_position_seconds: None,
+                duration_seconds: None,
+                tz_offset_minutes: None,
+            }),
         };
-        let payload = final_position.unwrap_or(CompletionWritePayload {
-            finished,
-            track_id: None,
-            position_seconds: None,
-            book_position_seconds: None,
-            duration_seconds: None,
-            tz_offset_minutes: None,
-        });
-        let _ = rune::task::spawn("operalibre completion", move || {
-            let res = api::set_completion(&sess, &book_id, &payload);
-            handle.update(move |s, _| match res {
-                _ if s.session.as_ref() != Some(&sess) => {}
-                Ok(prog) => {
-                    if let Some(book) = s.book_by_id_mut(&book_id) {
-                        book.progress = Some(prog);
-                    }
-                    s.show_toast(
-                        if finished {
-                            "Marked as finished"
-                        } else {
-                            "Marked as unfinished"
-                        },
-                        false,
-                    );
+        // On disk before it is sent, so a choice made offline (or a send cut off by quitting)
+        // is sent again later instead of lost.
+        let account = self.account();
+        if let Some(account) = &account {
+            account_cache::queue_completion(account, &book_id, &pending);
+        }
+        let handle = self.handle.clone();
+        // Through the same queue as checkpoints, so a slow "finished" can't land after a
+        // restart made later.
+        crate::progress_queue::submit(move || {
+            let sent = deliver_completion(&sess, account.as_ref(), &book_id, &pending);
+            if matches!(sent, CompletionSent::Saved(_))
+                && let Some(account) = &account
+            {
+                resume_after_reconnect(&sess, account, handle.as_ref());
+            }
+            let Some(handle) = handle else {
+                return;
+            };
+            update_for_session(&handle, sess, move |s, _| match sent {
+                CompletionSent::Saved(progress) => {
+                    s.apply_saved_completion(&book_id, made_at_ms, progress);
+                    s.show_toast(done_message, false);
                 }
-                Err(err) => s.show_toast(err, true),
+                CompletionSent::Kept => s.show_toast(
+                    format!("{done_message}. It will sync when the server is reachable."),
+                    false,
+                ),
+                CompletionSent::Refused(err) => s.show_toast(err, true),
+                CompletionSent::Superseded => {}
             });
         });
+    }
+
+    /// Where a finished/unfinished choice leaves the book locally: the end when finished,
+    /// otherwise `kept_position` (the position a kept choice carries) or where the book is now.
+    fn completion_position(
+        &self,
+        book_id: &str,
+        finished: bool,
+        kept_position: Option<f64>,
+    ) -> f64 {
+        let book = self.book_by_id(book_id);
+        if finished {
+            book.map_or(0.0, Book::total_duration)
+        } else {
+            kept_position.unwrap_or_else(|| book.map_or(0.0, Book::position_seconds))
+        }
+    }
+
+    /// Shows the progress the server reports for a completion, unless a newer write for the book
+    /// was made since (a restart after "finished" must not be re-finished by the late reply).
+    fn apply_saved_completion(&mut self, book_id: &str, made_at_ms: u64, progress: BookProgress) {
+        if self.latest_write_ms.get(book_id) != Some(&made_at_ms) {
+            return;
+        }
+        if let Some(book) = self.book_by_id_mut(book_id) {
+            book.progress = Some(progress);
+        }
     }
 
     pub fn set_book_volume_gain(&mut self, book_id: String, gain: f64) {
@@ -1241,7 +1276,9 @@ impl AppState {
             if next {
                 book.volume_gain = None;
                 book.volume_gain_source = Some("auto".into());
-            } else {
+            } else if book.volume_gain_source.as_deref() != Some("manual") {
+                // The gain the server resolved from auto volume goes with it; a hand-set one stays.
+                book.volume_gain = None;
                 book.volume_gain_source = Some("default".into());
             }
             let gain = book.effective_gain();
@@ -1260,17 +1297,33 @@ impl AppState {
         };
         let _ = rune::task::spawn("operalibre auto volume", move || {
             let res = api::set_book_auto_volume(&sess, &book_id, next);
-            handle.update(move |s, _| {
-                if s.session.as_ref() != Some(&sess) {
-                    return;
-                }
-                if let Ok(updated) = res
-                    && let Some(slot) = s.book_by_id_mut(&book_id)
-                {
-                    *slot = updated;
+            update_for_session(&handle, sess, move |s, _| {
+                if let Ok(updated) = res {
+                    s.apply_volume_reply(&book_id, next, &updated);
                 }
             });
         });
+    }
+
+    /// Takes the volume settings the server resolved after an auto-volume change and plays the
+    /// active book at that gain. Only the volume fields are copied, so the reply can't replace
+    /// newer local progress, and a reply to a toggle the listener has since flipped is skipped.
+    fn apply_volume_reply(&mut self, book_id: &str, auto_volume: bool, updated: &Book) {
+        let Some(book) = self.book_by_id_mut(book_id) else {
+            return;
+        };
+        if book.auto_volume != Some(auto_volume) {
+            return;
+        }
+        book.volume_gain = updated.volume_gain;
+        book.volume_gain_source
+            .clone_from(&updated.volume_gain_source);
+        book.auto_volume = updated.auto_volume;
+        book.audio_analysis.clone_from(&updated.audio_analysis);
+        let gain = book.effective_gain();
+        if self.audio.active_book_id.as_deref() == Some(book_id) {
+            self.set_active_book_gain(gain);
+        }
     }
 
     /// Saves a clip from a book's detail page, only when that book is the one playing.
@@ -1405,16 +1458,28 @@ impl AppState {
             }
             AudioTickEvent::TrackEnded => {
                 if let Some(book) = active {
+                    // An end-of-chapter sleep timer whose chapter ended with this track stops
+                    // here, before the next track or queued book starts.
+                    let sleep_stop = self.audio.take_sleep_stop_at_track_end(&book);
                     let next_track = self.audio.track_index + 1;
                     if next_track < book.tracks.len() {
                         let sess = self.session.clone();
-                        self.audio
-                            .load_track_internal(&book, next_track, 0.0, true, sess.as_ref());
+                        // Loaded paused on a sleep stop, so pressing play carries on from here.
+                        self.audio.load_track_internal(
+                            &book,
+                            next_track,
+                            0.0,
+                            !sleep_stop,
+                            sess.as_ref(),
+                        );
                         self.sync_active_progress(false, false);
+                        if sleep_stop {
+                            self.show_toast("Sleep timer finished, playback paused", false);
+                        }
                     } else {
                         // Finished final track of the book — advance to Up Next queue if populated.
                         self.complete_active_book(book.id.clone());
-                        if let Some(next_id) = self.take_next_queued_book() {
+                        if !sleep_stop && let Some(next_id) = self.take_next_queued_book() {
                             self.play_book(&next_id, None);
                             self.show_toast(
                                 format!("Finished “{}” · playing next in queue", book.title),
@@ -1451,21 +1516,204 @@ enum LocalFinish {
     Set(Option<bool>),
 }
 
-/// Sends the checkpoints kept while the server was unreachable, oldest first, stopping at the first
-/// one it still can't take. Blocking; call from a background task.
-fn send_pending_progress(session: &Session, account: &Account) {
-    let mut pending: Vec<_> = account_cache::pending_progress(account)
-        .into_iter()
-        .collect();
-    pending.sort_by_key(|(_, checkpoint)| checkpoint.sent_at_ms);
-    for (book_id, checkpoint) in pending {
-        match api::save_progress(session, &book_id, &checkpoint) {
-            Ok(_) | Err(api::ProgressSaveError::Refused) => {
-                account_cache::settle_progress(account, &book_id, checkpoint.sent_at_ms);
-            }
-            Err(api::ProgressSaveError::Retry) => return,
+/// The server's rule for a checkpoint's effect on a finished/unfinished choice: an intentional seek
+/// near the start of a finished book is a restart and clears it; anything else keeps it.
+fn carried_finished_override(
+    previous: Option<bool>,
+    book_position: f64,
+    intentional_seek: bool,
+) -> Option<bool> {
+    let restarting =
+        intentional_seek && previous == Some(true) && book_position < RESTART_NEAR_ZERO_SECONDS;
+    if restarting { None } else { previous }
+}
+
+/// What became of a finished/unfinished choice after trying to send it.
+enum CompletionSent {
+    /// The server took it and reports this progress.
+    Saved(BookProgress),
+    /// The server can't take it now; it stays on disk and is sent again later.
+    Kept,
+    /// The server refused it for good, with its reason.
+    Refused(String),
+    /// A newer choice for the book replaced it before it went out; that one is sent instead.
+    Superseded,
+}
+
+/// Sends a checkpoint, after any older kept write for its book, so the server sees one book's
+/// writes in the order they were made. A checkpoint that can't go is kept on disk. Blocking; runs
+/// on the progress queue.
+fn deliver_progress(
+    session: &Session,
+    account: Option<&Account>,
+    book_id: &str,
+    payload: &ProgressWritePayload,
+) -> Result<Progress, api::ProgressSaveError> {
+    let Some(account) = account else {
+        return api::save_progress(session, book_id, payload);
+    };
+    if !send_pending_for_book(session, account, book_id, payload.sent_at_ms) {
+        account_cache::queue_progress(account, book_id, payload);
+        return Err(api::ProgressSaveError::Retry);
+    }
+    let payload = account_cache::with_pending_seek_intent(account, book_id, payload);
+    let result = api::save_progress(session, book_id, &payload);
+    match &result {
+        Ok(saved) => {
+            record_saved_progress(account, book_id, &payload, saved);
+            account_cache::settle_progress(account, book_id, payload.sent_at_ms);
+        }
+        Err(api::ProgressSaveError::Retry) => {
+            account_cache::queue_progress(account, book_id, &payload);
+        }
+        Err(api::ProgressSaveError::Refused) => {
+            account_cache::settle_progress(account, book_id, payload.sent_at_ms);
         }
     }
+    result
+}
+
+/// Sends a finished/unfinished choice, after any older kept write for its book. It was kept on
+/// disk before it was queued and stays there until the server takes or refuses it. Blocking; runs
+/// on the progress queue.
+fn deliver_completion(
+    session: &Session,
+    account: Option<&Account>,
+    book_id: &str,
+    pending: &PendingCompletion,
+) -> CompletionSent {
+    let Some(account) = account else {
+        return match api::set_completion(session, book_id, &pending.payload) {
+            Ok(saved) => CompletionSent::Saved(saved),
+            Err(api::CompletionSaveError::Retry) => {
+                CompletionSent::Refused("Could not reach the server to save this.".into())
+            }
+            Err(api::CompletionSaveError::Refused(err)) => CompletionSent::Refused(err),
+        };
+    };
+    if !send_pending_for_book(session, account, book_id, pending.made_at_ms) {
+        account_cache::queue_completion(account, book_id, pending);
+        return CompletionSent::Kept;
+    }
+    // The kept copy can carry the position an earlier choice ended at (see
+    // `account_cache::queue_completion`), so send that one.
+    let pending = match account_cache::pending_completions(account).remove(book_id) {
+        Some(kept) if kept.made_at_ms > pending.made_at_ms => return CompletionSent::Superseded,
+        Some(kept) if kept.made_at_ms == pending.made_at_ms => kept,
+        _ => pending.clone(),
+    };
+    match api::set_completion(session, book_id, &pending.payload) {
+        Ok(saved) => {
+            record_saved_completion(account, book_id, &saved);
+            account_cache::settle_completion(account, book_id, pending.made_at_ms);
+            CompletionSent::Saved(saved)
+        }
+        Err(api::CompletionSaveError::Retry) => {
+            account_cache::queue_completion(account, book_id, &pending);
+            CompletionSent::Kept
+        }
+        Err(api::CompletionSaveError::Refused(err)) => {
+            account_cache::settle_completion(account, book_id, pending.made_at_ms);
+            CompletionSent::Refused(err)
+        }
+    }
+}
+
+/// After a write gets through: send what was kept while offline, then reload the library if
+/// startup had to open it from downloads.
+fn resume_after_reconnect(
+    session: &Session,
+    account: &Account,
+    handle: Option<&AppHandle<AppState>>,
+) {
+    send_pending_writes(session, account);
+    if let Some(handle) = handle {
+        update_for_session(handle, session.clone(), |s, _| {
+            if s.server_reachable == Some(false) {
+                s.refresh_library();
+            }
+        });
+    }
+}
+
+/// Sends one kept write and drops it once the server has taken or refused it. Returns `false`
+/// when the server can't take it now (it stays kept).
+fn send_kept_write(session: &Session, account: &Account, write: &PendingWrite) -> bool {
+    match write {
+        PendingWrite::Progress(book_id, checkpoint) => {
+            match api::save_progress(session, book_id, checkpoint) {
+                Ok(saved) => record_saved_progress(account, book_id, checkpoint, &saved),
+                Err(api::ProgressSaveError::Refused) => {}
+                Err(api::ProgressSaveError::Retry) => return false,
+            }
+            account_cache::settle_progress(account, book_id, checkpoint.sent_at_ms);
+        }
+        PendingWrite::Completion(book_id, pending) => {
+            match api::set_completion(session, book_id, &pending.payload) {
+                Ok(saved) => record_saved_completion(account, book_id, &saved),
+                Err(api::CompletionSaveError::Refused(_)) => {}
+                Err(api::CompletionSaveError::Retry) => return false,
+            }
+            account_cache::settle_completion(account, book_id, pending.made_at_ms);
+        }
+    }
+    true
+}
+
+/// Sends the writes kept while the server was unreachable, oldest first, stopping at the first
+/// one it still can't take. Blocking; call from a background task.
+fn send_pending_writes(session: &Session, account: &Account) {
+    for write in account_cache::pending_writes(account) {
+        if !send_kept_write(session, account, &write) {
+            return;
+        }
+    }
+}
+
+/// Sends the kept writes for `book_id` made before `before_ms`, oldest first. Returns `false` if
+/// one of them still can't go, in which case a newer write for the book must wait behind it.
+fn send_pending_for_book(
+    session: &Session,
+    account: &Account,
+    book_id: &str,
+    before_ms: u64,
+) -> bool {
+    account_cache::pending_writes(account)
+        .iter()
+        .filter(|write| write.book_id() == book_id && write.made_at_ms() < before_ms)
+        .all(|write| send_kept_write(session, account, write))
+}
+
+/// Copies progress the server took into the saved offline catalogue before the kept copy is
+/// dropped, so starting offline later resumes from it, not from when the catalogue was saved.
+fn record_saved_progress(
+    account: &Account,
+    book_id: &str,
+    checkpoint: &ProgressWritePayload,
+    saved: &Progress,
+) {
+    let updated_at_ms = match timestamp_millis(&saved.updated_at) {
+        0 => checkpoint.sent_at_ms,
+        ms => ms,
+    };
+    // A refused regression leaves the server's position, and its finished choice, unchanged.
+    let took_seek = checkpoint.intentional_seek && saved.accepted != Some(false);
+    account_cache::update_catalog_book(account, book_id, |book| {
+        let previous = book.progress.as_ref().and_then(|p| p.finished_override);
+        let finished_override =
+            carried_finished_override(previous, saved.book_position_seconds, took_seek);
+        book.progress = Some(book.local_progress(
+            saved.book_position_seconds,
+            finished_override,
+            updated_at_ms,
+        ));
+    });
+}
+
+fn record_saved_completion(account: &Account, book_id: &str, saved: &BookProgress) {
+    account_cache::update_catalog_book(account, book_id, |book| {
+        book.progress = Some(saved.clone());
+    });
 }
 
 /// Applies a background request's result only if `session` is still the signed-in session, so a
@@ -1540,15 +1788,30 @@ mod tests {
         dir
     }
 
+    /// Read back by both progress and completion writes.
+    const SAVED_REPLY: &str = r#"{"bookId":"b","trackId":"t1","positionSeconds":1,"bookPositionSeconds":1,"status":"inProgress"}"#;
+
     /// A one-request-per-connection HTTP server answering with `statuses` in order, recording
     /// each request line.
     fn mock_server(statuses: Vec<u16>) -> (String, std::sync::mpsc::Receiver<String>) {
+        mock_server_replying(
+            statuses
+                .into_iter()
+                .map(|status| (status, SAVED_REPLY.to_owned()))
+                .collect(),
+        )
+    }
+
+    /// Like `mock_server`, with the body of each successful reply.
+    fn mock_server_replying(
+        replies: Vec<(u16, String)>,
+    ) -> (String, std::sync::mpsc::Receiver<String>) {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            for status in statuses {
+            for (status, reply_body) in replies {
                 let Ok((stream, _)) = listener.accept() else {
                     return;
                 };
@@ -1573,7 +1836,7 @@ mod tests {
                     String::from_utf8_lossy(&body)
                 ));
                 let reply = if status == 200 {
-                    r#"{"bookId":"b","trackId":"t1","positionSeconds":1,"bookPositionSeconds":1}"#
+                    reply_body.as_str()
                 } else {
                     r#"{"error":"no"}"#
                 };
@@ -1645,7 +1908,7 @@ mod tests {
         account_cache::queue_progress(&account, "first", &checkpoint(10.0, 100));
         account_cache::queue_progress(&account, "second", &checkpoint(20.0, 200));
         account_cache::queue_progress(&account, "third", &checkpoint(30.0, 300));
-        send_pending_progress(&session_for(&url), &account);
+        send_pending_writes(&session_for(&url), &account);
         let sent: Vec<String> = requests.try_iter().collect();
         assert_eq!(sent.len(), 3);
         assert!(sent[0].starts_with("PUT /api/books/first/progress"));
@@ -1727,6 +1990,227 @@ mod tests {
         let kept = account_cache::pending_progress(&account);
         assert_eq!(kept[&book_id].book_position_seconds, 321.0);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn kept_completion(finished: bool, made_at_ms: u64) -> PendingCompletion {
+        PendingCompletion {
+            made_at_ms,
+            payload: CompletionWritePayload {
+                finished,
+                track_id: Some("t1".into()),
+                position_seconds: Some(3600.0),
+                book_position_seconds: Some(3600.0),
+                duration_seconds: None,
+                tz_offset_minutes: Some(0),
+            },
+        }
+    }
+
+    fn restart(sent_at_ms: u64) -> ProgressWritePayload {
+        ProgressWritePayload {
+            intentional_seek: true,
+            intentional_regression: true,
+            ..checkpoint(0.0, sent_at_ms)
+        }
+    }
+
+    fn test_account(url: &str) -> Account {
+        Account {
+            server_url: url.into(),
+            username: "ada".into(),
+        }
+    }
+
+    #[test]
+    fn a_kept_completion_reaches_the_server_before_a_later_restart() {
+        let root = scratch_offline_root("completion-then-restart");
+        let (url, requests) = mock_server(vec![200, 200]);
+        let account = test_account(&url);
+        account_cache::queue_completion(&account, "b", &kept_completion(true, 100));
+        let sent = deliver_progress(&session_for(&url), Some(&account), "b", &restart(200));
+        assert!(sent.is_ok());
+        let sent: Vec<String> = requests.try_iter().collect();
+        assert_eq!(sent.len(), 2);
+        assert!(
+            sent[0].starts_with("PUT /api/books/b/completion"),
+            "{sent:?}"
+        );
+        assert!(sent[1].starts_with("PUT /api/books/b/progress"), "{sent:?}");
+        assert!(account_cache::pending_writes(&account).is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_restart_waits_behind_a_completion_the_server_cannot_take_yet() {
+        let root = scratch_offline_root("restart-waits");
+        // Down while the restart is made, back up later.
+        let (url, requests) = mock_server(vec![503]);
+        let account = test_account(&url);
+        account_cache::queue_completion(&account, "b", &kept_completion(true, 100));
+        let sent = deliver_progress(&session_for(&url), Some(&account), "b", &restart(200));
+        assert!(matches!(sent, Err(api::ProgressSaveError::Retry)));
+        let sent: Vec<String> = requests.try_iter().collect();
+        assert_eq!(
+            sent.len(),
+            1,
+            "the restart is not sent ahead of the completion"
+        );
+        let kept: Vec<u64> = account_cache::pending_writes(&account)
+            .iter()
+            .map(PendingWrite::made_at_ms)
+            .collect();
+        assert_eq!(kept, [100, 200], "both kept, in order");
+
+        let (url, requests) = mock_server(vec![200, 200]);
+        let moved = test_account(&url);
+        account_cache::queue_completion(&moved, "b", &kept_completion(true, 100));
+        account_cache::queue_progress(&moved, "b", &restart(200));
+        send_pending_writes(&session_for(&url), &moved);
+        let sent: Vec<String> = requests.try_iter().collect();
+        assert!(
+            sent[0].starts_with("PUT /api/books/b/completion"),
+            "{sent:?}"
+        );
+        assert!(
+            sent[1].starts_with("PUT /api/books/b/progress") && sent[1].contains("intentionalSeek"),
+            "{sent:?}"
+        );
+        assert!(account_cache::pending_writes(&moved).is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_completion_replaced_by_a_newer_choice_is_not_sent() {
+        let root = scratch_offline_root("completion-superseded");
+        let (url, requests) = mock_server(vec![200]);
+        let account = test_account(&url);
+        account_cache::queue_completion(&account, "b", &kept_completion(false, 300));
+        let sent = deliver_completion(
+            &session_for(&url),
+            Some(&account),
+            "b",
+            &kept_completion(true, 100),
+        );
+        assert!(matches!(sent, CompletionSent::Superseded));
+        assert_eq!(requests.try_iter().count(), 0);
+        assert_eq!(
+            account_cache::pending_completions(&account)["b"].made_at_ms,
+            300
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn finishing_a_book_offline_is_kept_until_the_server_takes_it() {
+        let root = scratch_offline_root("offline-completion");
+        let mut state = AppState::default();
+        state.enter_demo_mode();
+        state.demo_mode = false;
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        state.session = Some(session_for(&url));
+        let book_id = state.audio.active_book_id.clone().expect("a loaded book");
+        state.offline.downloaded_ids.insert(book_id.clone());
+        state.save_offline_catalog();
+        state.complete_active_book(book_id.clone());
+
+        let account = state.account().unwrap();
+        let kept = &account_cache::pending_completions(&account)[&book_id];
+        assert!(kept.payload.finished);
+        assert!(
+            kept.payload.track_id.is_some(),
+            "with the position it ended at"
+        );
+
+        // Starting again without the server shows the book finished.
+        let secret = SavedSessionSecret {
+            server_url: url,
+            token: "tok".into(),
+            media_token: None,
+            username: account.username.clone(),
+        };
+        let mut restarted = AppState::default();
+        restarted.offline.downloaded_ids.insert(book_id.clone());
+        assert!(restarted.open_offline_library(&secret));
+        assert!(restarted.book_by_id(&book_id).unwrap().is_finished());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn saved_progress_reaches_the_offline_catalogue_before_the_kept_copy_is_dropped() {
+        let root = scratch_offline_root("catalogue-after-save");
+        let reply =
+            r#"{"bookId":"b","trackId":"t1","positionSeconds":777,"bookPositionSeconds":777}"#;
+        let (url, _requests) = mock_server_replying(vec![(200, reply.into())]);
+        let account = test_account(&url);
+        let mut book = demo::demo_books().remove(0);
+        book.id = "b".into();
+        book.progress = Some(book.local_progress(10.0, None, 1));
+        account_cache::save_catalog(
+            &account,
+            &account_cache::Catalog {
+                user: None,
+                books: vec![book],
+            },
+        );
+        account_cache::queue_progress(&account, "b", &checkpoint(777.0, 50));
+        let sent = deliver_progress(
+            &session_for(&url),
+            Some(&account),
+            "b",
+            &checkpoint(777.0, 50),
+        );
+        assert!(sent.is_ok());
+        assert!(account_cache::pending_writes(&account).is_empty());
+        let catalog = account_cache::load_catalog(&account).unwrap();
+        assert_eq!(catalog.books[0].position_seconds(), 777.0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_late_completion_reply_does_not_refinish_a_restarted_book() {
+        let (mut state, id) = demo_state();
+        state.toggle_book_finished(id.clone(), true);
+        let finished_at = state.latest_write_ms[&id];
+        let finished = state.book_by_id(&id).unwrap().progress.clone().unwrap();
+        // The listener restarts the book before the server's reply arrives.
+        state.latest_write_ms.insert(id.clone(), finished_at + 1);
+        state.apply_local_book_progress(&id, 0.0, LocalFinish::Set(None));
+        state.apply_saved_completion(&id, finished_at, finished.clone());
+        assert!(!state.book_by_id(&id).unwrap().is_finished());
+
+        state.latest_write_ms.insert(id.clone(), finished_at);
+        state.apply_saved_completion(&id, finished_at, finished);
+        assert!(state.book_by_id(&id).unwrap().is_finished());
+    }
+
+    #[test]
+    fn turning_auto_volume_off_drops_its_gain_from_the_playing_book() {
+        let mut state = AppState::default();
+        state.enter_demo_mode();
+        let id = state.audio.active_book_id.clone().expect("a loaded book");
+        let book = state.book_by_id_mut(&id).unwrap();
+        book.auto_volume = Some(true);
+        book.volume_gain = Some(0.6);
+        book.volume_gain_source = Some("auto".into());
+        state.set_active_book_gain(0.6);
+
+        state.toggle_book_auto_volume(id.clone());
+        assert!((state.audio.book_gain - 1.0).abs() < 1e-6);
+
+        // The server's reply sets what is heard.
+        let mut reply = state.book_by_id(&id).unwrap().clone();
+        reply.volume_gain = Some(0.8);
+        reply.volume_gain_source = Some("manual".into());
+        state.apply_volume_reply(&id, false, &reply);
+        assert!((state.audio.book_gain - 0.8).abs() < 1e-6);
+
+        // A reply to a toggle the listener has since flipped back is skipped.
+        reply.volume_gain = Some(0.5);
+        reply.auto_volume = Some(true);
+        state.apply_volume_reply(&id, true, &reply);
+        assert!((state.audio.book_gain - 0.8).abs() < 1e-6);
     }
 
     #[test]

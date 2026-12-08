@@ -448,7 +448,7 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
                     text_input(&s.new_own_pw_input, ty::caption())
                         .key("settings-new-pw")
                         .label("New password")
-                        .placeholder("New password", p.muted)
+                        .placeholder("At least 12 characters", p.muted)
                         .color(p.primary)
                         .w(200.0)
                         .h(34.0)

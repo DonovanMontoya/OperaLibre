@@ -44,9 +44,9 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
 
     match s.sort {
         LibrarySort::Recent => filtered.sort_by(|a, b| {
-            let ta = a.progress.as_ref().map_or("", |pr| pr.updated_at.as_str());
-            let tb = b.progress.as_ref().map_or("", |pr| pr.updated_at.as_str());
-            tb.cmp(ta).then_with(|| a.title.cmp(&b.title))
+            b.progress_updated_ms()
+                .cmp(&a.progress_updated_ms())
+                .then_with(|| a.title.cmp(&b.title))
         }),
         LibrarySort::Title => filtered.sort_by_key(|a| a.title.to_lowercase()),
         LibrarySort::Author => filtered.sort_by(|a, b| {

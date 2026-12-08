@@ -526,6 +526,24 @@ impl AudioEngine {
         };
     }
 
+    /// Whether an end-of-chapter sleep timer is due now that the current track has ended, so the
+    /// next track isn't started. It is due when its chapter ends no later than this track; the
+    /// pre-end check in `poll` can miss that window when a chapter ends with its track. Turns
+    /// the timer off when it is due.
+    pub fn take_sleep_stop_at_track_end(&mut self, book: &Book) -> bool {
+        let SleepTimer::EndOfChapter { target_chapter_idx } = self.sleep_timer else {
+            return false;
+        };
+        let track_end = (book.track_start_offset(self.track_index) + self.track_duration.max(0.0))
+            .max(self.book_position);
+        let chapter_end = book.chapter_end(target_chapter_idx);
+        let due = chapter_end > 0.0 && chapter_end <= track_end + 0.35;
+        if due {
+            self.sleep_timer = SleepTimer::Off;
+        }
+        due
+    }
+
     /// Polled on every active frame; returns `(ui_changed, event)`.
     pub fn poll(&mut self, active_book: Option<&Book>) -> (bool, AudioTickEvent) {
         let now = Instant::now();
@@ -665,6 +683,66 @@ mod tests {
         );
         assert!(!wants_boost(0.7, "01.m4b"), "cuts need no amplification");
         assert!(!wants_boost(2.5, "01.opus"), "AVFoundation can't read Opus");
+    }
+
+    fn two_track_book() -> Book {
+        serde_json::from_value(serde_json::json!({
+            "id": "b",
+            "title": "Two tracks",
+            "tracks": [
+                {"id": "t0", "title": "One", "fileName": "1.mp3", "index": 0, "durationSeconds": 600.0, "streamUrl": "/a/1"},
+                {"id": "t1", "title": "Two", "fileName": "2.mp3", "index": 1, "durationSeconds": 600.0, "streamUrl": "/a/2"}
+            ],
+            "chapters": [
+                {"id": "c0", "title": "Ch 1", "trackId": "t0", "trackIndex": 0, "startSeconds": 0.0, "endSeconds": 600.0},
+                {"id": "c1", "title": "Ch 2", "trackId": "t1", "trackIndex": 1, "startSeconds": 600.0, "endSeconds": 900.0},
+                {"id": "c2", "title": "Ch 3", "trackId": "t1", "trackIndex": 1, "startSeconds": 900.0, "endSeconds": 1200.0}
+            ]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_chapter_that_ends_with_its_track_stops_the_sleep_timer_there() {
+        let book = two_track_book();
+        let mut engine = AudioEngine {
+            track_index: 0,
+            track_duration: 600.0,
+            book_position: 599.9,
+            sleep_timer: SleepTimer::EndOfChapter {
+                target_chapter_idx: 0,
+            },
+            ..AudioEngine::default()
+        };
+        assert!(engine.take_sleep_stop_at_track_end(&book));
+        assert!(matches!(engine.sleep_timer, SleepTimer::Off));
+        assert!(!engine.take_sleep_stop_at_track_end(&book), "only once");
+    }
+
+    #[test]
+    fn a_sleep_chapter_in_a_later_track_lets_playback_continue() {
+        let book = two_track_book();
+        let mut engine = AudioEngine {
+            track_index: 0,
+            track_duration: 600.0,
+            book_position: 600.0,
+            sleep_timer: SleepTimer::EndOfChapter {
+                target_chapter_idx: 1,
+            },
+            ..AudioEngine::default()
+        };
+        assert!(!engine.take_sleep_stop_at_track_end(&book));
+        assert!(matches!(
+            engine.sleep_timer,
+            SleepTimer::EndOfChapter { .. }
+        ));
+        engine.sleep_timer = SleepTimer::Minutes {
+            remaining_secs: 60.0,
+        };
+        assert!(
+            !engine.take_sleep_stop_at_track_end(&book),
+            "minutes run on"
+        );
     }
 
     #[test]

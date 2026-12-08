@@ -132,6 +132,19 @@ pub fn local_track_file_url(book_id: &str, track_index: usize) -> Option<String>
     path.is_file().then(|| format!("file://{}", path.display()))
 }
 
+/// Writes a book's manifest through a temporary file, so a failed write (a full disk) leaves no
+/// half-written manifest that looks like a finished download.
+pub fn write_manifest(dir: &std::path::Path, manifest: &OfflineManifest) -> Result<(), String> {
+    let json = serde_json::to_vec_pretty(manifest).map_err(|e| e.to_string())?;
+    let tmp = dir.join("manifest.json.tmp");
+    std::fs::write(&tmp, json)
+        .and_then(|()| std::fs::rename(&tmp, dir.join("manifest.json")))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            e.to_string()
+        })
+}
+
 type CancelFlag = std::sync::Arc<std::sync::atomic::AtomicBool>;
 
 /// Download workers still running, by book, with the flag that asks each one to stop.
@@ -205,6 +218,28 @@ pub fn remove_offline_book(book_id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_manifest_that_cannot_be_written_is_reported() {
+        let dir = std::env::temp_dir().join(format!("operalibre-manifest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let manifest = OfflineManifest {
+            book_id: "b".into(),
+            track_files: vec!["track_000.mp3".into()],
+            has_reading_file: false,
+            has_sync_file: false,
+            total_bytes: 1,
+        };
+        assert!(
+            write_manifest(&dir, &manifest).is_err(),
+            "no folder to write into"
+        );
+        std::fs::create_dir_all(&dir).unwrap();
+        write_manifest(&dir, &manifest).unwrap();
+        assert!(dir.join("manifest.json").is_file());
+        assert!(!dir.join("manifest.json.tmp").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn a_book_has_one_download_until_the_earlier_worker_stops() {

@@ -118,6 +118,18 @@ pub fn now_unix_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+/// A timestamp for a progress or completion write: the current time, but always later than the
+/// previous one, so two writes made in the same millisecond (finishing a book and then moving on)
+/// keep their order when they're kept on disk and replayed.
+pub fn next_write_ms() -> u64 {
+    static LAST: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+    let mut last = LAST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *last = now_unix_ms().max(*last + 1);
+    *last
+}
+
 fn agent(timeout_secs: u64) -> Agent {
     Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(timeout_secs)))
@@ -294,11 +306,18 @@ fn progress_status_is_retryable(status: u16) -> bool {
     status >= 500 || matches!(status, 401 | 408 | 429)
 }
 
+pub enum CompletionSaveError {
+    /// The server couldn't be reached or asked to try later; keep the choice and resend it.
+    Retry,
+    /// The server refused this write for good, with its reason.
+    Refused(String),
+}
+
 pub fn set_completion(
     session: &Session,
     book_id: &str,
     payload: &CompletionWritePayload,
-) -> Result<BookProgress, String> {
+) -> Result<BookProgress, CompletionSaveError> {
     let base = session.normalized_base();
     let url = format!(
         "{base}/api/books/{}/completion",
@@ -308,8 +327,15 @@ pub fn set_completion(
         .put(&url)
         .header("Authorization", &format!("Bearer {}", session.token))
         .send_json(payload)
-        .map_err(|e| format!("Could not update completion: {e}"))?;
-    read_json(resp)
+        .map_err(|_| CompletionSaveError::Retry)?;
+    let status = resp.status().as_u16();
+    read_json(resp).map_err(|message| {
+        if progress_status_is_retryable(status) {
+            CompletionSaveError::Retry
+        } else {
+            CompletionSaveError::Refused(message)
+        }
+    })
 }
 
 pub fn set_book_volume(session: &Session, book_id: &str, volume_gain: f64) -> Result<Book, String> {

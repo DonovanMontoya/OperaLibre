@@ -1,7 +1,8 @@
 //! Per-account data kept on disk so downloaded books keep working without the server:
 //! the signed-in user and the catalogue entries of downloaded books (to open the library when
-//! the server is unreachable at startup), and progress checkpoints the server hasn't accepted
-//! yet (sent again once it is reachable).
+//! the server is unreachable at startup), and progress checkpoints and finished/unfinished
+//! choices the server hasn't accepted yet (sent again, in the order they were made, once it is
+//! reachable).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -9,7 +10,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-use crate::models::{AuthUser, Book, ProgressWritePayload};
+use crate::models::{AuthUser, Book, CompletionWritePayload, ProgressWritePayload};
 
 /// The account a cache belongs to: the server and the username on it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,11 +30,56 @@ pub struct Catalog {
 /// The newest unsent checkpoint per book.
 pub type PendingProgress = BTreeMap<String, ProgressWritePayload>;
 
-/// Serializes read-modify-write of the pending file between the UI thread and sync tasks.
+/// A finished or unfinished choice the server hasn't taken yet.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingCompletion {
+    /// When the choice was made, on the same clock as checkpoints' `sent_at_ms`, so the two
+    /// kinds of write can be replayed in the order they happened.
+    pub made_at_ms: u64,
+    pub payload: CompletionWritePayload,
+}
+
+/// The newest unsent completion per book.
+pub type PendingCompletions = BTreeMap<String, PendingCompletion>;
+
+/// A kept write of either kind, for replaying them in order.
+#[derive(Clone, Debug)]
+pub enum PendingWrite {
+    Progress(String, ProgressWritePayload),
+    Completion(String, PendingCompletion),
+}
+
+impl PendingWrite {
+    pub fn book_id(&self) -> &str {
+        match self {
+            Self::Progress(book_id, _) | Self::Completion(book_id, _) => book_id,
+        }
+    }
+
+    pub fn made_at_ms(&self) -> u64 {
+        match self {
+            Self::Progress(_, payload) => payload.sent_at_ms,
+            Self::Completion(_, pending) => pending.made_at_ms,
+        }
+    }
+}
+
+/// Serializes read-modify-write of the pending files between the UI thread and sync tasks.
 static PENDING_LOCK: Mutex<()> = Mutex::new(());
+/// Serializes catalogue writes: the UI thread saves it and sync tasks patch saved progress in.
+static CATALOG_LOCK: Mutex<()> = Mutex::new(());
 
 const CATALOG_FILE: &str = "catalog.json";
+// Separate files, so a build that only knows checkpoints still reads its file.
 const PENDING_FILE: &str = "pending-progress.json";
+const COMPLETIONS_FILE: &str = "pending-completions.json";
+
+fn lock(mutex: &'static Mutex<()>) -> std::sync::MutexGuard<'static, ()> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 fn account_dir(root: &Path, account: &Account) -> PathBuf {
     // FNV-1a: a stable, dependency-free folder name that doesn't put the URL or name on disk.
@@ -83,12 +129,44 @@ pub fn load_catalog(account: &Account) -> Option<Catalog> {
     root().map(|root| load_catalog_in(&root, account))
 }
 
+/// Changes a downloaded book's saved catalogue entry in place, so offline startup sees progress
+/// the server took after the catalogue was last saved. Books not in the catalogue are skipped.
+pub fn update_catalog_book(account: &Account, book_id: &str, update: impl FnOnce(&mut Book)) {
+    if let Some(root) = root() {
+        update_catalog_book_in(&root, account, book_id, update);
+    }
+}
+
 fn save_catalog_in(root: &Path, account: &Account, catalog: &Catalog) {
+    let _guard = lock(&CATALOG_LOCK);
     write_json(&account_dir(root, account).join(CATALOG_FILE), catalog);
 }
 
 fn load_catalog_in(root: &Path, account: &Account) -> Catalog {
+    let _guard = lock(&CATALOG_LOCK);
     read_json(&account_dir(root, account).join(CATALOG_FILE))
+}
+
+fn update_catalog_book_in(
+    root: &Path,
+    account: &Account,
+    book_id: &str,
+    update: impl FnOnce(&mut Book),
+) {
+    let _guard = lock(&CATALOG_LOCK);
+    let path = account_dir(root, account).join(CATALOG_FILE);
+    // Only an existing, readable catalogue is patched; a missing one stays missing.
+    let Some(mut catalog) = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Catalog>(&raw).ok())
+    else {
+        return;
+    };
+    let Some(book) = catalog.books.iter_mut().find(|b| b.id == book_id) else {
+        return;
+    };
+    update(book);
+    write_json(&path, &catalog);
 }
 
 /// Keeps a checkpoint the server didn't take, unless a newer one for that book is already kept.
@@ -110,15 +188,49 @@ pub fn settle_progress(account: &Account, book_id: &str, sent_at_ms: u64) {
     }
 }
 
+/// Keeps a finished/unfinished choice until the server takes it, unless a newer one for that
+/// book is already kept.
+pub fn queue_completion(account: &Account, book_id: &str, pending: &PendingCompletion) {
+    if let Some(root) = root() {
+        queue_completion_in(&root, account, book_id, pending);
+    }
+}
+
+pub fn pending_completions(account: &Account) -> PendingCompletions {
+    root().map_or_else(PendingCompletions::new, |root| {
+        completions_in(&root, account)
+    })
+}
+
+/// Drops the kept completion for `book_id` if it was made no later than `made_at_ms`.
+pub fn settle_completion(account: &Account, book_id: &str, made_at_ms: u64) {
+    if let Some(root) = root() {
+        settle_completion_in(&root, account, book_id, made_at_ms);
+    }
+}
+
+/// Every kept write, oldest first.
+pub fn pending_writes(account: &Account) -> Vec<PendingWrite> {
+    let mut writes: Vec<PendingWrite> = pending_progress(account)
+        .into_iter()
+        .map(|(book_id, payload)| PendingWrite::Progress(book_id, payload))
+        .chain(
+            pending_completions(account)
+                .into_iter()
+                .map(|(book_id, pending)| PendingWrite::Completion(book_id, pending)),
+        )
+        .collect();
+    writes.sort_by_key(PendingWrite::made_at_ms);
+    writes
+}
+
 fn queue_progress_in(
     root: &Path,
     account: &Account,
     book_id: &str,
     payload: &ProgressWritePayload,
 ) {
-    let _guard = PENDING_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = lock(&PENDING_LOCK);
     let path = account_dir(root, account).join(PENDING_FILE);
     let mut pending: PendingProgress = read_json(&path);
     let mut payload = payload.clone();
@@ -156,17 +268,64 @@ pub fn with_pending_seek_intent(
     payload
 }
 
+fn queue_completion_in(root: &Path, account: &Account, book_id: &str, pending: &PendingCompletion) {
+    let _guard = lock(&PENDING_LOCK);
+    let path = account_dir(root, account).join(COMPLETIONS_FILE);
+    let mut kept: PendingCompletions = read_json(&path);
+    let mut pending = pending.clone();
+    if let Some(older) = kept.get(book_id) {
+        if older.made_at_ms > pending.made_at_ms {
+            return;
+        }
+        carry_final_position(&older.payload, &mut pending.payload);
+    }
+    kept.insert(book_id.to_owned(), pending);
+    write_json(&path, &kept);
+}
+
+/// A newer choice replaces an unsent older one for the same book. If the older one carried the
+/// position where the book ended and the newer one carries none (a later "mark as unfinished"),
+/// keep that position so the server still gets it.
+fn carry_final_position(older: &CompletionWritePayload, newer: &mut CompletionWritePayload) {
+    if newer.track_id.is_none() && newer.position_seconds.is_none() {
+        newer.track_id.clone_from(&older.track_id);
+        newer.position_seconds = older.position_seconds;
+        newer.book_position_seconds = older.book_position_seconds;
+        newer.duration_seconds = older.duration_seconds;
+        newer.tz_offset_minutes = newer.tz_offset_minutes.or(older.tz_offset_minutes);
+    }
+}
+
+fn completions_in(root: &Path, account: &Account) -> PendingCompletions {
+    let _guard = lock(&PENDING_LOCK);
+    read_json(&account_dir(root, account).join(COMPLETIONS_FILE))
+}
+
+fn settle_completion_in(root: &Path, account: &Account, book_id: &str, made_at_ms: u64) {
+    let _guard = lock(&PENDING_LOCK);
+    let path = account_dir(root, account).join(COMPLETIONS_FILE);
+    let mut kept: PendingCompletions = read_json(&path);
+    if !kept
+        .get(book_id)
+        .is_some_and(|older| older.made_at_ms <= made_at_ms)
+    {
+        return;
+    }
+    kept.remove(book_id);
+    if kept.is_empty() {
+        let _ = std::fs::remove_file(path);
+    } else {
+        write_json(&path, &kept);
+    }
+}
+
 fn pending_in(root: &Path, account: &Account) -> PendingProgress {
-    let _guard = PENDING_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = lock(&PENDING_LOCK);
     read_json(&account_dir(root, account).join(PENDING_FILE))
 }
 
 fn settle_progress_in(root: &Path, account: &Account, book_id: &str, sent_at_ms: u64) {
-    let _guard = PENDING_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = lock(&PENDING_LOCK);
     let path = account_dir(root, account).join(PENDING_FILE);
     let mut pending: PendingProgress = read_json(&path);
     if !pending
@@ -261,6 +420,67 @@ mod tests {
         );
         settle_progress_in(&root, &a, "book", 300);
         assert!(pending_in(&root, &a).is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn completion(finished: bool, position: Option<f64>, made_at_ms: u64) -> PendingCompletion {
+        PendingCompletion {
+            made_at_ms,
+            payload: CompletionWritePayload {
+                finished,
+                track_id: position.map(|_| "t9".to_owned()),
+                position_seconds: position,
+                book_position_seconds: position,
+                duration_seconds: None,
+                tz_offset_minutes: Some(0),
+            },
+        }
+    }
+
+    #[test]
+    fn keeps_the_newest_completion_and_the_position_the_book_ended_at() {
+        let root = scratch("completion");
+        let a = account("ada");
+        queue_completion_in(&root, &a, "book", &completion(true, Some(3600.0), 100));
+        queue_completion_in(&root, &a, "book", &completion(false, None, 200));
+        queue_completion_in(&root, &a, "book", &completion(true, None, 150));
+        let kept = &completions_in(&root, &a)["book"];
+        assert_eq!(kept.made_at_ms, 200);
+        assert!(!kept.payload.finished, "the newer choice wins");
+        assert_eq!(kept.payload.position_seconds, Some(3600.0));
+        assert_eq!(kept.payload.track_id.as_deref(), Some("t9"));
+
+        settle_completion_in(&root, &a, "book", 150);
+        assert_eq!(
+            completions_in(&root, &a).len(),
+            1,
+            "an older send settles nothing"
+        );
+        settle_completion_in(&root, &a, "book", 200);
+        assert!(completions_in(&root, &a).is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn saved_progress_patches_only_downloaded_catalogue_books() {
+        let root = scratch("catalog-patch");
+        let a = account("ada");
+        let books: Vec<Book> = crate::demo::demo_books().into_iter().take(2).collect();
+        let (kept, absent) = (books[0].id.clone(), books[1].id.clone());
+        update_catalog_book_in(&root, &a, &kept, |_| panic!("no catalogue yet"));
+        save_catalog_in(
+            &root,
+            &a,
+            &Catalog {
+                user: None,
+                books: books[..1].to_vec(),
+            },
+        );
+        update_catalog_book_in(&root, &a, &kept, |book| book.title = "patched".into());
+        update_catalog_book_in(&root, &a, &absent, |_| panic!("not downloaded"));
+        let loaded = load_catalog_in(&root, &a);
+        assert_eq!(loaded.books.len(), 1);
+        assert_eq!(loaded.books[0].title, "patched");
         let _ = std::fs::remove_dir_all(root);
     }
 
