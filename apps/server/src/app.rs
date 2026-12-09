@@ -358,15 +358,12 @@ pub(crate) fn build_router(
         )
         .route(
             "/api/books/{book_id}/companions/{companion_id}/entries/{*entry}",
-            get(get_epub_entry).layer(CompressionLayer::new()),
+            get(get_epub_entry),
         )
         // A sync map names every sentence of the book, so a long title runs
-        // to several megabytes of JSON that gzips five-to-one. Audio and
-        // documents retain their original encoding and range behavior.
-        .route(
-            "/api/books/{book_id}/sync",
-            get(get_sync_map).layer(CompressionLayer::new()),
-        )
+        // to several megabytes of JSON that compresses five-to-one under the
+        // outer compression layer while preserving range behavior on media.
+        .route("/api/books/{book_id}/sync", get(get_sync_map))
         .route(
             "/api/books/{book_id}/sync/generate",
             post(generate_sync_map),
@@ -645,9 +642,14 @@ pub(crate) fn build_router(
     if let Some(dist_dir) = web_dist_dir {
         if dist_dir.join("index.html").is_file() {
             tracing::info!("serving web app from {}", dist_dir.display());
-            app = app.fallback_service(
-                ServeDir::new(dist_dir).fallback(ServeFile::new(dist_dir.join("index.html"))),
-            );
+            let static_service = ServeDir::new(dist_dir)
+                .precompressed_br()
+                .precompressed_gzip()
+                .fallback(ServeFile::new(dist_dir.join("index.html")));
+            let static_router = Router::new()
+                .fallback_service(static_service)
+                .layer(middleware::from_fn(static_cache_headers));
+            app = app.fallback_service(static_router);
         } else {
             tracing::warn!(
                 "web_dist_dir {} has no index.html; static file serving disabled",
@@ -655,11 +657,11 @@ pub(crate) fn build_router(
             );
         }
     }
-    // JSON bodies such as the library listing and a readalong sync map (a
-    // 55-hour book produces about 9 MB of sentence timings) shrink four to
-    // five times under gzip. Media is left alone: audio and archives are
-    // already compressed, and the track stream relies on byte ranges and an
-    // exact `Content-Length`, which an encoding layer would strip.
+    // Compress JSON APIs, sync maps, OPDS XML feeds, EPUB/text companions, and
+    // static web assets (JS/CSS/HTML/SVG) with Brotli, Zstd, or gzip. Media is
+    // left alone: audio, raster images, fonts, and archives are already
+    // compressed, and range responses rely on an exact `Content-Length`, which
+    // an encoding layer would strip.
     let compression_predicate = DefaultPredicate::new().and(
         |status: StatusCode,
          _: axum::http::Version,
@@ -669,7 +671,7 @@ pub(crate) fn build_router(
                 && headers
                     .get(axum::http::header::CONTENT_TYPE)
                     .and_then(|value| value.to_str().ok())
-                    .is_some_and(|value| value.split(';').next() == Some("application/json"))
+                    .is_some_and(is_compressible_content_type)
         },
     );
 
@@ -705,6 +707,58 @@ pub(crate) fn build_router(
             security_headers,
         ))
         .with_state(state))
+}
+
+pub(crate) fn is_compressible_content_type(content_type: &str) -> bool {
+    let mime = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        mime.as_str(),
+        "application/json"
+            | "application/javascript"
+            | "application/xml"
+            | "application/xhtml+xml"
+            | "application/atom+xml"
+            | "application/manifest+json"
+            | "application/wasm"
+            | "image/svg+xml"
+    ) || mime.starts_with("text/")
+        || mime.ends_with("+json")
+        || mime.ends_with("+xml")
+}
+
+async fn static_cache_headers(request: Request, next: Next) -> Response {
+    let path = request.uri().path().to_owned();
+    let mut response = next.run(request).await;
+    if response.status() != StatusCode::OK || response.headers().contains_key(CACHE_CONTROL) {
+        return response;
+    }
+    let is_immutable_asset = path.starts_with("/assets/") || path.starts_with("/fonts/");
+    let is_html = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(';')
+                .next()
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/html"))
+        });
+    if is_immutable_asset && !is_html {
+        response.headers_mut().insert(
+            CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=31536000, immutable"),
+        );
+    } else if is_html {
+        response
+            .headers_mut()
+            .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    }
+    response
 }
 
 pub(crate) async fn api_not_found() -> ApiError {
