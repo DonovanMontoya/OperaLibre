@@ -357,7 +357,7 @@ fn write_verified_archive_roots(
     roots: &[&FsPath],
     max_bytes: u64,
 ) -> anyhow::Result<VerifiedArchive> {
-    use std::io::{Seek, SeekFrom};
+    use std::io::Seek;
     anyhow::ensure!(
         !files.is_empty() && files.len() + generated.len() <= SHARE_MAX_ASSETS,
         "invalid asset count"

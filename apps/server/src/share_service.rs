@@ -1,9 +1,6 @@
 //! Experimental lifecycle; no configuration or production route enables it.
 use crate::share_broker::{BrokerClient, Capability};
-use std::{
-    future::Future,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(crate) struct ShareSession {
     stop: tokio::sync::watch::Sender<bool>,

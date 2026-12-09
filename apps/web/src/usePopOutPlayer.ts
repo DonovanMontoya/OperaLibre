@@ -9,7 +9,7 @@ import { PLAYBACK_SPEED_PRESETS } from "./playbackSpeed.ts";
  * desktop browsers, and plain-HTTP addresses where that API is withheld, get
  * an ordinary popup.
  */
-export type PopOutMode = "pip" | "window";
+type PopOutMode = "pip" | "window";
 
 type DocumentPictureInPicture = {
   requestWindow(options?: { width?: number; height?: number }): Promise<Window>;
@@ -25,7 +25,7 @@ function pictureInPicture(): DocumentPictureInPicture | null {
     .documentPictureInPicture ?? null;
 }
 
-export function popOutMode(native: boolean): PopOutMode | null {
+function popOutMode(native: boolean): PopOutMode | null {
   if (native || typeof window === "undefined") return null;
   if (pictureInPicture()) return "pip";
   // On a phone or tablet a popup is only another tab.

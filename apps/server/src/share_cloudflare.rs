@@ -3,7 +3,6 @@
 //! token; it is used for this one installation and never stored or logged.
 //! Nothing here runs unless the owner asks for it.
 use crate::*;
-use sha2::{Digest, Sha256};
 
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 

@@ -897,7 +897,6 @@ mod tests {
     /// lopdf's writer drops object streams it did not build itself.
     fn pdf_with_object_stream(inflated_bytes: usize) -> (Vec<u8>, lopdf::ObjectId) {
         use flate2::{Compression, write::ZlibEncoder};
-        use std::io::Write;
         let inner_id = (7, 0);
         let header = format!("{} 0 ", inner_id.0);
         let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
