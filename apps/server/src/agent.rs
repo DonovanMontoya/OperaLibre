@@ -1738,7 +1738,6 @@ const MAX_RECAP_MAP_BYTES: u64 = 16 * 1024 * 1024;
 static RECAP_SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
 
 fn read_recap_map(path: &FsPath) -> anyhow::Result<alignment::SyncMap> {
-    use std::io::Read;
     let file = std::fs::File::open(path)?;
     anyhow::ensure!(
         file.metadata()?.len() <= MAX_RECAP_MAP_BYTES,

@@ -71,7 +71,6 @@ export function useEpubOverlayGestures({
       }
       if (gesture === "tap") {
         handleOverlayTap(clientX - stage.left, clientX, clientY);
-        return;
       }
     },
     [handleOverlayTap, turnPage, viewerRef]

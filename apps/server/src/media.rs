@@ -1191,7 +1191,6 @@ pub(crate) async fn packet_stream_track(
     };
     let root = state.library_root.clone();
     let (body, content_type) = tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
-        use std::io::Write;
         let (mut file, _) = open_contained_file(&path, &[root])
             .map_err(|_| ApiError::not_found("Media file not found"))?;
         let plan = packet_audio::cached(&mut file).ok_or(ApiError::not_found(

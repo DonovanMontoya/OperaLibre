@@ -74,7 +74,7 @@ export function prefersDarkQuery(): MediaQueryList | null {
     : null;
 }
 
-export function applyAppearanceMode(mode: AppearanceMode): void {
+function applyAppearanceMode(mode: AppearanceMode): void {
   applyDarkMode(document.documentElement, resolveDarkMode(mode, prefersDarkQuery()?.matches ?? false));
 }
 
