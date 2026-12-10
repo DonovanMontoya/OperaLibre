@@ -360,8 +360,9 @@ final class NativeTabsTests: XCTestCase {
     }
 
     #if compiler(>=6.4)
-    @available(iOS 27.1, *)
-    func testHiddenReaderRailFollowsPhysicalEdgeAndLayoutDirection() {
+    func testHiddenReaderRailFollowsPhysicalEdgeAndLayoutDirection() throws {
+        // XCTest still calls an @available test on older systems, so skip explicitly.
+        guard #available(iOS 27.1, *) else { throw XCTSkip("Vertical bar edges need iOS 27.1") }
         let bounds = CGRect(x: 0, y: 0, width: 1000, height: 600)
         let insets = UIEdgeInsets(top: 24, left: 90, bottom: 20, right: 110)
         for direction in [UIUserInterfaceLayoutDirection.leftToRight, .rightToLeft] {
@@ -376,8 +377,8 @@ final class NativeTabsTests: XCTestCase {
         }
     }
 
-    @available(iOS 27.1, *)
-    func testHiddenReaderRailDoesNotMistakeNotchOrUnresolvedGeometryForBar() {
+    func testHiddenReaderRailDoesNotMistakeNotchOrUnresolvedGeometryForBar() throws {
+        guard #available(iOS 27.1, *) else { throw XCTSkip("Vertical bar edges need iOS 27.1") }
         let bounds = CGRect(x: 0, y: 0, width: 1000, height: 600)
         XCTAssertNil(NativeTabsController.hiddenRailColumn(in: bounds,
             insets: UIEdgeInsets(top: 0, left: 80, bottom: 20, right: 80),
