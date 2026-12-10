@@ -251,3 +251,83 @@ async fn persisted_window_rejects_extra_ack_before_final_marker() -> anyhow::Res
     assert!(fixture.frames.try_recv().is_err());
     Ok(())
 }
+
+struct FakeReceiptChannel {
+    events: tokio::sync::Mutex<mpsc::UnboundedReceiver<ReceiptEvent>>,
+    confirmations: mpsc::UnboundedSender<String>,
+}
+
+#[async_trait::async_trait]
+impl ReceiptChannel for FakeReceiptChannel {
+    async fn next_event(&self) -> ReceiptEvent {
+        self.events
+            .lock()
+            .await
+            .recv()
+            .await
+            .unwrap_or(ReceiptEvent::Closed)
+    }
+
+    async fn send_confirmation(&self, text: &str) -> anyhow::Result<()> {
+        self.confirmations.send(text.to_string())?;
+        Ok(())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn verification_receipt_can_arrive_after_thirty_seconds_and_times_out_at_expiry()
+-> anyhow::Result<()> {
+    let sha = "a".repeat(64);
+    let (events_tx, events_rx) = mpsc::unbounded_channel();
+    let (confirm_tx, mut confirm_rx) = mpsc::unbounded_channel();
+    let (_stop, stopped) = watch::channel(false);
+    let channel = FakeReceiptChannel {
+        events: tokio::sync::Mutex::new(events_rx),
+        confirmations: confirm_tx,
+    };
+    let sha_clone = sha.clone();
+    let task = tokio::spawn(async move {
+        wait_for_verified_receipt_on(&channel, 128, &sha_clone, expires(), stopped).await
+    });
+
+    tokio::time::advance(std::time::Duration::from_secs(31)).await;
+    assert!(!task.is_finished(), "receipt wait must allow >30s hashing");
+    events_tx.send(ReceiptEvent::Message {
+        is_string: true,
+        data: serde_json::json!({"type": "verified", "size": 128, "sha256": sha})
+            .to_string()
+            .into_bytes(),
+    })?;
+    let confirmation = confirm_rx
+        .recv()
+        .await
+        .ok_or_else(|| anyhow::anyhow!("missing confirmation"))?;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&confirmation)?["type"],
+        "receipt-confirmed"
+    );
+    events_tx.send(ReceiptEvent::Closed)?;
+    task.await??;
+
+    // A receipt that never arrives before the invitation expires times out.
+    let (_events_tx2, events_rx2) = mpsc::unbounded_channel();
+    let (confirm_tx2, _confirm_rx2) = mpsc::unbounded_channel();
+    let (_stop2, stopped2) = watch::channel(false);
+    let channel2 = FakeReceiptChannel {
+        events: tokio::sync::Mutex::new(events_rx2),
+        confirmations: confirm_tx2,
+    };
+    let sha_clone2 = sha.clone();
+    let expiring = tokio::spawn(async move {
+        wait_for_verified_receipt_on(&channel2, 128, &sha_clone2, expires(), stopped2).await
+    });
+    tokio::time::advance(std::time::Duration::from_secs(91)).await;
+    assert!(
+        expiring
+            .await?
+            .unwrap_err()
+            .to_string()
+            .contains("timed out")
+    );
+    Ok(())
+}

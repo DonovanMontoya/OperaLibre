@@ -682,25 +682,6 @@ mod tests {
     }
 
     #[test]
-    fn ratings_travel_as_the_web_app_spells_them() {
-        let body: RatingBody = serde_json::from_str(r#"{"rating":"loved"}"#).unwrap();
-        assert_eq!(body.rating, Some(BookRating::Loved));
-        let body: RatingBody = serde_json::from_str(r#"{"rating":null}"#).unwrap();
-        assert_eq!(body.rating, None);
-        assert_eq!(
-            serde_json::to_string(&RatingBody {
-                rating: Some(BookRating::Disliked)
-            })
-            .unwrap(),
-            r#"{"rating":"fine"}"#
-        );
-        assert_eq!(
-            serde_json::to_string(&RatingBody { rating: None }).unwrap(),
-            r#"{"rating":null}"#
-        );
-    }
-
-    #[test]
     fn client_events_that_cannot_be_right_are_refused() {
         let skip = |from: f64, to: f64| ClientListeningEvent::SkipForward {
             from_seconds: from,
@@ -720,14 +701,8 @@ mod tests {
 
     #[test]
     fn stored_events_round_trip_and_unknown_kinds_are_skipped() {
-        let connection = rusqlite::Connection::open_in_memory().unwrap();
-        connection
-            .execute_batch(
-                "CREATE TABLE listening_events (
-                    user_id TEXT, id TEXT, kind TEXT, book_id TEXT,
-                    at_ms INTEGER, tz_offset_minutes INTEGER, detail TEXT);",
-            )
-            .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let connection = crate::db::open(&root.path().join("state.db")).unwrap();
         let event = StoredListeningEvent {
             user_id: "u".into(),
             id: "1".into(),

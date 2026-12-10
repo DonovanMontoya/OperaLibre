@@ -1,6 +1,6 @@
-import { test } from "node:test";
-import { strict as assert } from "node:assert";
-import { giftBrokerOrigin, giftBrokerTransportSecure } from "./giftBrokerOrigin.ts";
+import assert from "node:assert/strict";
+import test from "node:test";
+import { giftBrokerOrigin, giftBrokerTransportSecure } from "../src/giftBrokerOrigin.ts";
 
 test("accepts only HTTPS broker origins without credentials or URL components", () => {
   assert.equal(giftBrokerOrigin(" https://Broker.Example:443/ "), "https://broker.example");

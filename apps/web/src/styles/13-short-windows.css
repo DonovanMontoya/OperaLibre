@@ -362,8 +362,18 @@ html:not(.native-app) .book-heading .heading-actions:not(.is-compact) .download-
     flex-shrink: 0;
   }
 
-  /* A sideways phone's drawer is wide enough to put search and sorting on
-     one row, so the first books show under the header. */
+  html:not(.native-app) .library-pane .continue-reading h2,
+  html:not(.native-app) .library-pane :is(.continue-reading-heading, .listening-queue-heading) {
+    margin-block: 4px;
+    font-size: 1.2rem;
+  }
+}
+
+/* A sideways phone's drawer is wide enough to put search and sorting on
+   one row, so the first books show under the header. Wider windows give the
+   library its own grid column (see --library-column), and a wider pane
+   there would spill over the player. */
+@media (max-height: 520px) and (max-width: 960px) {
   html:not(.native-app) .library-pane {
     width: min(640px, 86vw);
   }
@@ -379,12 +389,6 @@ html:not(.native-app) .book-heading .heading-actions:not(.is-compact) .download-
 
   html:not(.native-app) .library-pane .library-controls {
     flex-wrap: nowrap;
-  }
-
-  html:not(.native-app) .library-pane .continue-reading h2,
-  html:not(.native-app) .library-pane :is(.continue-reading-heading, .listening-queue-heading) {
-    margin-block: 4px;
-    font-size: 1.2rem;
   }
 }
 

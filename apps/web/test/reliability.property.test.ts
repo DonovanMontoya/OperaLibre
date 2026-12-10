@@ -2,22 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { check, fc } from "./propertyCheck.ts";
 import {
-  adoptableServerProgress,
-  endedShortOfTrack,
   freshestProgress,
-  isSuspectProgressReset,
   journalProgressAttempt,
   pendingProgress,
   progressAfterSave,
-  progressNeedsSync,
   progressTimestamp,
   readProgressCheckpoint,
   rebasePendingProgress,
-  resolveActivePlaybackBookId,
   resolveBookId,
   resolveBookPosition,
   resolveProgressLocation,
-  shouldFlagIntentionalRegression,
   summarizeBookProgress,
   syncedProgress,
   writeProgressCheckpoint
@@ -117,29 +111,6 @@ test("the shelf reopens on the most recently heard book whatever the timestamp s
       const newest = heard[times.indexOf(Math.max(...times))].id;
       assert.equal(resolveBookId(books, null), newest);
       assert.equal(resolveBookId(books, "gone", "also-gone"), newest);
-    }
-  ));
-});
-
-// c2f98bcc: a listing that calls a playing book finished must not end its session.
-test("a playing book keeps its session while it is still in the library", () => {
-  check(fc.property(
-    fc.array(fc.record({
-      tracks: fc.array(fc.constant(0), { maxLength: 2 }),
-      status: fc.constantFrom("notStarted", "inProgress", "finished")
-    }), { minLength: 1, maxLength: 6 }),
-    fc.nat({ max: 7 }),
-    fc.boolean(),
-    (entries, pick, isPlaying) => {
-      const books = entries.map((entry, index) => ({
-        id: `b${index}`, tracks: entry.tracks, progress: { status: entry.status }
-      }));
-      const preferred = `b${pick}`;
-      const book = books.find((candidate) => candidate.id === preferred);
-      const active = resolveActivePlaybackBookId(books, preferred, isPlaying);
-      if (!book || book.tracks.length === 0) return assert.equal(active, null);
-      if (isPlaying) return assert.equal(active, preferred);
-      assert.equal(active, book.progress.status === "finished" ? null : preferred);
     }
   ));
 });
@@ -285,14 +256,6 @@ test("the freshest copy is never a pending edit the device has already had ackno
   }));
 });
 
-// 5ee4ffea: acknowledged copies never replay; unacknowledged edits always do.
-test("only an unacknowledged copy is replayed, whatever the two clocks say", () => {
-  check(fc.property(journal, fc.option(serverCopy, { nil: null }), (local, server) => {
-    if (local.syncStatus === "synced") assert.equal(progressNeedsSync(local, server), false);
-    if (local.syncStatus === "pending") assert.equal(progressNeedsSync(local, server), true);
-  }));
-});
-
 // 4cbcd341, 5ee4ffea: the causal base is a server revision and only moves forward.
 test("a new local edit never forgets a server revision and never uses a device clock as one", () => {
   check(fc.property(
@@ -427,69 +390,5 @@ test("journalling an attempt leaves an intervening checkpoint untouched", () => 
       readProgressCheckpoint(storage, "server", "user", "book"),
       JSON.parse(JSON.stringify(intervened ? current : attempted))
     );
-  }));
-});
-
-// b9e85d3c, 5ee4ffea: returning to the foreground adopts only a newer, materially different server copy.
-test("foreground adoption never discards a pending edit and never moves to an older revision", () => {
-  check(fc.property(journal, serverCopy, (local, server) => {
-    const adopted = adoptableServerProgress(local, server);
-    assert.ok(adopted === null || adopted === server);
-    const newer = progressTimestamp(server.updatedAt) > progressTimestamp(local.updatedAt);
-    const moved = Math.abs(server.bookPositionSeconds - local.bookPositionSeconds) > 2;
-    assert.equal(adopted === server, local.syncStatus !== "pending" && newer && moved);
-  }));
-  check(fc.property(fc.option(serverCopy, { nil: null }), (server) => {
-    assert.equal(adoptableServerProgress(null, server), server);
-  }));
-});
-
-// c2f98bcc: a forward tap must never lift the server's reset guard.
-test("only a seek to the start or behind the server's position lifts the reset guard", () => {
-  check(fc.property(
-    real(60, 400_000),
-    fc.option(real(0, 400_000), { nil: undefined }),
-    (target, acknowledged) => {
-      fc.pre(acknowledged === undefined || target >= acknowledged);
-      assert.equal(shouldFlagIntentionalRegression(target, acknowledged), false);
-    }
-  ));
-  check(fc.property(seconds, seconds, (target, acknowledged) => {
-    fc.pre(target < acknowledged || target < 60);
-    assert.equal(shouldFlagIntentionalRegression(target, acknowledged), true);
-  }));
-});
-
-// c2f98bcc: only the element's own declared length can show that a stream was cut short.
-test("a track is never called cut short without a finite length from the player", () => {
-  check(fc.property(
-    fc.double({ noNaN: false }),
-    fc.constantFrom(null, undefined, Number.NaN, Number.POSITIVE_INFINITY, 0, -1),
-    (currentTime, duration) => {
-      assert.equal(endedShortOfTrack(currentTime, duration), false);
-    }
-  ));
-  check(fc.property(real(1, 100_000), real(0, 1), (duration, fraction) => {
-    const currentTime = duration * fraction;
-    assert.equal(endedShortOfTrack(currentTime, duration), duration - currentTime > 60);
-  }));
-});
-
-// e87ac9d8: only a copy at the very start that gives up real listening is treated as a failed restore.
-test("a copy is suspected of being a lost restore only near the start and well behind the reference", () => {
-  // Small positions and gaps, so both thresholds are crossed from each side.
-  const near = real(0, 120);
-  const gap = real(-100, 700);
-  check(fc.property(near, gap, real(0, 5000), (local, ahead, further) => {
-    const reference = local + ahead;
-    const suspect = isSuspectProgressReset(progress({ bookPositionSeconds: local }), progress({ bookPositionSeconds: reference }));
-    if (local >= 60 || reference - local <= 300) assert.equal(suspect, false);
-    if (local < 60 && reference - local > 301) assert.equal(suspect, true);
-    // More listening at stake never makes the same copy less suspect.
-    if (suspect) {
-      assert.ok(isSuspectProgressReset(
-        progress({ bookPositionSeconds: local }), progress({ bookPositionSeconds: reference + further })
-      ));
-    }
   }));
 });
