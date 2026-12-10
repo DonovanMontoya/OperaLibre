@@ -93,6 +93,24 @@ async fn polled_endpoints_return_etags_and_304_and_abs_list_omits_chapters() {
         assert!(cached.body.is_empty(), "{uri}");
     }
 
+    // A tag that outlived a status change would hide the job finishing.
+    let job_uri = format!("/api/jobs/{job_id}");
+    let running_etag = server.get(&job_uri, &token).await.header(header::ETAG);
+    update_job_finished(&server.state, &job_id, "completed", Some(0), None).await;
+    let finished = server
+        .send(
+            Request::builder()
+                .uri(&job_uri)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::IF_NONE_MATCH, &running_etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(finished.status, StatusCode::OK);
+    assert_ne!(finished.header(header::ETAG), running_etag);
+    assert_eq!(finished.json()["status"], "completed");
+
     let abs_list = server
         .get(
             &format!("/abs/api/libraries/{ABS_LIBRARY_ID}/items"),

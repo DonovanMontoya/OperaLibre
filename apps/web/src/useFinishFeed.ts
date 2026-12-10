@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Capacitor } from "@capacitor/core";
 import type { AuthUser, FinishFeed } from "./types";
 import type { ServerCapabilities } from "./serverCapabilities";
 import { arrivedSince, EMPTY_FINISH_FEED, finishBannerText } from "./finishFeed";
@@ -46,7 +47,10 @@ export function useFinishFeed({
     let cancelled = false;
     let lastPollAt = 0;
     const poll = (minGapMs = 0) => {
-      if (document.hidden) return;
+      // A hidden browser tab can skip the poll, but the native app keeps
+      // polling in the background: that is when finish banners are worth
+      // posting.
+      if (document.hidden && !Capacitor.isNativePlatform()) return;
       const now = Date.now();
       if (minGapMs > 0 && now - lastPollAt < minGapMs) return;
       lastPollAt = now;
