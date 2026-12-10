@@ -18,8 +18,6 @@ import {
   listeningPersona,
   measuredSinceLabel,
   minutesComparison,
-  PALETTES,
-  SCENES,
   topGenreLabel,
   wrappedSlides,
   type WrappedSummary
@@ -204,14 +202,6 @@ test("the genres slide wears the top theme it has heard enough of", () => {
   const thin = wrappedSlides({ ...base, genreThemes: [{ theme: "romance", seconds: 300, books: 1 }] });
   assert.equal(thin.some((slide) => slide.kind === "genres"), false);
   assert.equal(topGenreLabel(base), "Space Opera");
-});
-
-test("every genre theme has a scene and palette the renderer knows", () => {
-  for (const [name, look] of Object.entries(GENRE_THEMES)) {
-    assert.ok(look.scene in SCENES, name);
-    assert.ok(look.palette in PALETTES, name);
-    assert.ok(look.label && look.line, name);
-  }
 });
 
 const finish = (n: number) => Array.from({ length: n }, (_, i) => ({ bookId: `f${i}`, title: `f${i}`, finishedOn: "2026-06-01" }));

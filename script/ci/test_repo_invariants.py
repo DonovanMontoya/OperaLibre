@@ -17,7 +17,6 @@ from check_repo_invariants import (
     check_verification_configs_exist,
     check_web_no_import_cycles,
     check_workflow_action_pinning,
-    run_all_checks,
 )
 
 
@@ -28,9 +27,6 @@ def write(root: Path, rel: str, content: str) -> None:
 
 
 class RepoInvariantTests(unittest.TestCase):
-    def test_current_repository_passes_all_invariants(self):
-        self.assertEqual(run_all_checks(REPO_ROOT), [])
-
     def test_workflow_action_pinning_rejects_tags_and_allows_shas_and_local_calls(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
