@@ -300,16 +300,26 @@ async fn companions_and_sync_maps_are_revalidated_rather_than_refetched() {
         assert_eq!(again.header(header::ETAG), etag);
     }
 
-    // A track stream stays uncacheable: its URL carries the media token.
+    // A track stream stays uncacheable: its URL carries the media token. Its
+    // ETag only lets a download resume with If-Range; it never earns a 304.
     let (_, track_id) = server.first_book_and_track(&token).await;
-    let track = server
-        .get(
-            &format!("/api/books/{book_id}/tracks/{track_id}/stream"),
-            &token,
+    let track_path = format!("/api/books/{book_id}/tracks/{track_id}/stream");
+    let track = server.get(&track_path, &token).await;
+    assert_eq!(track.header(header::CACHE_CONTROL), "private");
+    let track_etag = track.header(header::ETAG);
+    assert!(!track_etag.is_empty());
+    let again = server
+        .send(
+            Request::builder()
+                .uri(&track_path)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::IF_NONE_MATCH, &track_etag)
+                .body(Body::empty())
+                .unwrap(),
         )
         .await;
-    assert_eq!(track.header(header::CACHE_CONTROL), "private");
-    assert_eq!(track.header(header::ETAG), "");
+    assert_eq!(again.status, StatusCode::OK);
+    assert_eq!(again.body.len(), track.body.len());
 }
 
 /// A finished regeneration replaces the map atomically. Clients offering
