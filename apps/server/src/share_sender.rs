@@ -84,6 +84,57 @@ async fn gathered_offer(
     }
 }
 
+/// Which kinds of route this server finds with the configured servers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CandidateProbe {
+    /// A STUN server told this server its public address.
+    pub(crate) reflexive: bool,
+    /// A TURN relay gave this server a relayed address.
+    pub(crate) relay: bool,
+}
+
+/// Gathers candidates the way a gift would and reports what was found. Reads
+/// the full local description rather than `gathered_offer`, whose size limit
+/// drops relay and reflexive candidates first.
+pub(crate) async fn probe_candidates(
+    connectivity: &ConnectivityConfig,
+    limit: std::time::Duration,
+) -> anyhow::Result<CandidateProbe> {
+    let (gathered, mut complete) = tokio::sync::mpsc::channel(1);
+    let peer = create_configured_peer(connectivity, Arc::new(GatherHandler(gathered))).await?;
+    let mut peer_close = PeerCloseGuard::new(peer.clone());
+    let probe = async {
+        peer.create_data_channel("operalibre-check", None).await?;
+        peer.set_local_description(peer.create_offer(None).await?)
+            .await?;
+        let expected = connectivity.expected_candidates();
+        let started = tokio::time::Instant::now();
+        loop {
+            let finished = tokio::select! {
+                biased;
+                _ = complete.recv() => true,
+                _ = tokio::time::sleep(GATHER_POLL) => false,
+            };
+            let sdp = peer
+                .local_description()
+                .await
+                .map(|description| description.sdp)
+                .unwrap_or_default();
+            let found = |kind: &str| sdp.lines().any(|line| candidate_kind(line) == Some(kind));
+            let probe = CandidateProbe {
+                reflexive: found("srflx"),
+                relay: found("relay"),
+            };
+            if finished || expected.iter().all(|kind| found(kind)) || started.elapsed() >= limit {
+                return anyhow::Ok(probe);
+            }
+        }
+    }
+    .await;
+    let _ = peer_close.close().await;
+    probe
+}
+
 fn candidate_kind(line: &str) -> Option<&str> {
     let mut fields = line.strip_prefix("a=candidate:")?.split_ascii_whitespace();
     fields.find(|field| *field == "typ")?;
