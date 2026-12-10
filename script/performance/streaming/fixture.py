@@ -154,7 +154,10 @@ def build(args):
         shutil.copyfile(root / 'cover.jpg', app / 'cover.jpg')
     run('xcrun', 'swiftc', '-O', '-swift-version', '5', '-target', 'arm64-apple-ios17.0-simulator',
         '-sdk', run('xcrun', '--sdk', 'iphonesimulator', '--show-sdk-path'),
-        HERE / 'main.swift', HERE / 'Bootstrap.swift', PLAYER, PLAYER.with_name('PacketAudioAsset.swift'), '-o', app / 'StreamingBench')
+        HERE / 'main.swift', HERE / 'Bootstrap.swift', PLAYER, PLAYER.with_name('PacketAudioAsset.swift'),
+        # The player keys Now Playing artwork with CarLibraryStore's cache identity.
+        *(PLAYER.with_name(name) for name in ['CarLibrary.swift', 'CarLibraryStore.swift', 'StoredRecords.swift']),
+        '-o', app / 'StreamingBench')
     run('codesign', '--force', '--sign', '-', app)
     (root / 'build.json').write_text(json.dumps(dict(
         playerSHA256=hashlib.sha256(PLAYER.read_bytes()).hexdigest(),

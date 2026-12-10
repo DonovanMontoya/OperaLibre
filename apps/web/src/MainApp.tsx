@@ -252,19 +252,27 @@ export function MainApp({
       return;
     }
     let cancelled = false;
-    const refreshCurrentUser = () => {
+    let lastRefreshAt = 0;
+    const refreshCurrentUser = (minGapMs = 0) => {
+      if (document.hidden) return;
+      const now = Date.now();
+      if (minGapMs > 0 && now - lastRefreshAt < minGapMs) return;
+      lastRefreshAt = now;
       void getMe()
         .then((user) => {
           if (!cancelled) onCurrentUserChanged(user);
         })
         .catch(() => undefined);
     };
-    const timer = window.setInterval(refreshCurrentUser, 30_000);
-    window.addEventListener("focus", refreshCurrentUser);
+    const onForeground = () => refreshCurrentUser(10_000);
+    const timer = window.setInterval(() => refreshCurrentUser(), 60_000);
+    window.addEventListener("focus", onForeground);
+    document.addEventListener("visibilitychange", onForeground);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
-      window.removeEventListener("focus", refreshCurrentUser);
+      window.removeEventListener("focus", onForeground);
+      document.removeEventListener("visibilitychange", onForeground);
     };
   }, [demoMode, localMode, onCurrentUserChanged]);
   const finishFeedState = useFinishFeed({
@@ -1263,11 +1271,18 @@ export function MainApp({
   // library response, and usePurchases itself needs loadBooks.
   const [libationBooks, setLibationBooks] = useState<LibationBook[]>([]);
   const [libationBooksLoaded, setLibationBooksLoaded] = useState(false);
+  const libationBooksRef = useRef(libationBooks);
+  libationBooksRef.current = libationBooks;
+  const enrichWithLibation = useCallback(
+    (loaded: Book[]) => enrichBooksFromLibation(loaded, libationBooksRef.current),
+    []
+  );
   const {
     loadBooks
   } = useLibrary({
     audioRef,
     currentUser,
+    enrichWithLibation,
     initialLibraryHydrated,
     isOperaLibre,
     libraryRequestGenerationRef,

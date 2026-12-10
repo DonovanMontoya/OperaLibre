@@ -275,7 +275,9 @@ export function usePurchases({
     if (!currentUser.isAdmin || !isOperaLibre) {
       return;
     }
-    const timer = window.setInterval(() => void loadLibationStatus(), 60_000);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void loadLibationStatus();
+    }, 60_000);
     return () => window.clearInterval(timer);
   }, [currentUser.isAdmin, isOperaLibre, loadLibationStatus]);
 
@@ -418,7 +420,7 @@ export function usePurchases({
     let cancelled = false;
     let requestInFlight = false;
     const timer = window.setInterval(() => {
-      if (requestInFlight) {
+      if (document.hidden || requestInFlight) {
         return;
       }
       requestInFlight = true;
@@ -511,8 +513,15 @@ export function usePurchases({
     let cancelled = false;
     let checking = false;
     let timer: number | null = null;
+    const pollStartedAt = Date.now();
+    const scheduleNext = () => {
+      if (cancelled || remainingAsins.size === 0 || document.hidden) return;
+      const elapsed = Date.now() - pollStartedAt;
+      const delay = elapsed < 30_000 ? 4_000 : 10_000;
+      timer = window.setTimeout(() => void confirmDownloads(), delay);
+    };
     const confirmDownloads = async () => {
-      if (checking || remainingAsins.size === 0) {
+      if (cancelled || document.hidden || checking || remainingAsins.size === 0) {
         return;
       }
       checking = true;
@@ -570,24 +579,31 @@ export function usePurchases({
             `${failedTitle ?? "The title"} never appeared in your library. Decryption or import may have failed.`
           );
         }
-        if (remainingAsins.size === 0 && timer !== null) {
-          window.clearInterval(timer);
-          timer = null;
-        }
       } catch {
         // Keep the title in Adding while the server is temporarily unreachable;
         // a connection failure is not evidence that decryption failed.
       } finally {
         checking = false;
+        scheduleNext();
+      }
+    };
+    const onVisibilityChange = () => {
+      if (!document.hidden && remainingAsins.size > 0) {
+        if (timer !== null) {
+          window.clearTimeout(timer);
+          timer = null;
+        }
+        void confirmDownloads();
       }
     };
 
     void confirmDownloads();
-    timer = window.setInterval(() => void confirmDownloads(), 1500);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       cancelled = true;
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       if (timer !== null) {
-        window.clearInterval(timer);
+        window.clearTimeout(timer);
       }
     };
     // libationBooks is read once, when the check starts; the check then fetches

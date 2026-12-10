@@ -56,7 +56,7 @@ pub(crate) enum FileCaching {
 /// separate archives that share one. They are not a validator for a whole
 /// file — a same-sized rewrite can land in the timestamp tick the file
 /// already has — so those responses use [`content_etag`].
-fn file_etag(metadata: &std::fs::Metadata) -> Option<String> {
+pub(crate) fn file_etag(metadata: &std::fs::Metadata) -> Option<String> {
     let modified = metadata
         .modified()
         .ok()?
@@ -157,14 +157,13 @@ pub(crate) async fn get_cover_art(
     };
     let mut cover = cover.clone();
     drop(library);
-    if query
-        .as_deref()
-        .is_some_and(|query| query.split('&').any(|pair| pair == "size=display"))
-    {
+    if let Some(variant) = requested_cover_variant(query.as_deref()) {
         // Unsupported originals remain available rather than breaking artwork
         // that the browser can display but our bounded raster decoder cannot.
-        if let Ok(display) = covers::display_cover(&state.covers_dir, &book_id, &cover).await {
-            cover = display;
+        if let Ok(resized) =
+            covers::resized_cover(&state.covers_dir, &book_id, &cover, variant).await
+        {
+            cover = resized;
         }
     }
 
@@ -188,7 +187,33 @@ pub(crate) async fn get_cover_art(
         .header(CONTENT_LENGTH, cover.len.to_string())
         .header(ETAG, cover.etag)
         .header(CACHE_CONTROL, cache_control)
-        .body(Body::from_stream(ReaderStream::new(file)))?)
+        .body(Body::from_stream(ReaderStream::with_capacity(
+            file,
+            64 * 1024,
+        )))?)
+}
+
+fn requested_cover_variant(query: Option<&str>) -> Option<covers::CoverVariant> {
+    let query = query?;
+    for pair in query.split('&') {
+        if pair == "size=thumb" {
+            return Some(covers::CoverVariant::Thumb);
+        }
+        if pair == "size=display" {
+            return Some(covers::CoverVariant::Display);
+        }
+        if let Some(raw_width) = pair.strip_prefix("width=")
+            && let Ok(width) = raw_width.parse::<u32>()
+            && width > 0
+        {
+            return Some(if width <= 400 {
+                covers::CoverVariant::Thumb
+            } else {
+                covers::CoverVariant::Display
+            });
+        }
+    }
+    None
 }
 
 pub(crate) fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {

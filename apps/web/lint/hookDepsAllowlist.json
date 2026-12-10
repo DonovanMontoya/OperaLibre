@@ -72,7 +72,7 @@
     },
     {
       "file": "src/useLibrary.ts",
-      "anchor": "}, [currentUser.id, isOperaLibre, localMode, native, onServerReachable]);",
+      "anchor": "}, [currentUser.id, enrichWithLibation, isOperaLibre, localMode, native, onServerReachable]);",
       "reason": "the helpers it leaves out read only currentUser.id (listed), refs and state setters"
     },
     {

@@ -246,7 +246,7 @@ for (const scenario of ["target", "other book", "stop failure"] as const) {
     let syncFinished = false;
     const car = loadHook("useCarPlay", {
       ...f.dependencies, react,
-      "./carLibrary.ts": carLibrary, "./bookVolume": { BOOK_GAIN_DEFAULT: 1 },
+      "./carLibrary.ts": carLibrary, "./bookCover": { thumbCoverPath: (path: string) => path }, "./bookVolume": { BOOK_GAIN_DEFAULT: 1 },
       "./carPlay": { supportsCarPlay: () => true, setCarPlaybackOwner: (id: string | null) => { owner = id; },
         stopCarPlayback: async (id: string) => {
           assert.equal(id, "book");
@@ -1107,7 +1107,7 @@ for (const scenario of ["automatic", "replayed seek", "new seek"] as const) {
     const car = loadHook("useCarPlay", {
       ...f.dependencies,
       react: { ...f.dependencies.react, useMemo: (fn: () => unknown) => fn(), useState: (value: unknown) => [value, () => {}] },
-      "./carLibrary.ts": carLibrary, "./bookVolume": { BOOK_GAIN_DEFAULT: 1 },
+      "./carLibrary.ts": carLibrary, "./bookCover": { thumbCoverPath: (path: string) => path }, "./bookVolume": { BOOK_GAIN_DEFAULT: 1 },
       "./carPlay": { supportsCarPlay: () => true, setCarPlaybackOwner: () => {},
         getCarPlayState: async () => ({ sessions: [session] }), acknowledgeCarSessions: async () => {} }
     })({ ...f.options, booksRef: { current: [f.book] }, downloadedBookIds: new Set(), bookGains: {},
@@ -1151,7 +1151,7 @@ for (const [action, target, resetBypass] of [
     const car = loadHook("useCarPlay", {
       ...f.dependencies,
       react: { ...f.dependencies.react, useMemo: (fn: () => unknown) => fn(), useState: (value: unknown) => [value, () => {}] },
-      "./carLibrary.ts": carLibrary, "./bookVolume": { BOOK_GAIN_DEFAULT: 1 },
+      "./carLibrary.ts": carLibrary, "./bookCover": { thumbCoverPath: (path: string) => path }, "./bookVolume": { BOOK_GAIN_DEFAULT: 1 },
       "./carPlay": { supportsCarPlay: () => true, setCarPlaybackOwner: () => {},
         getCarPlayState: async () => ({ carOwnedBookId: "book", sessions: [session] }), acknowledgeCarSessions: async () => {} }
     })({ ...f.options, booksRef: { current: [f.book] }, downloadedBookIds: new Set(), bookGains: {},
@@ -2055,7 +2055,7 @@ function carCheckpointFixture(session: { bookPositionSeconds: number; updatedAt:
     const car = loadHook("useCarPlay", {
       ...f.dependencies,
       react: { ...f.dependencies.react, useMemo: (fn: () => unknown) => fn(), useState: (value: unknown) => [value, () => {}] },
-      "./carLibrary.ts": carLibrary, "./bookVolume": { BOOK_GAIN_DEFAULT: 1 }, "./carPlay": carPlay
+      "./carLibrary.ts": carLibrary, "./bookCover": { thumbCoverPath: (path: string) => path }, "./bookVolume": { BOOK_GAIN_DEFAULT: 1 }, "./carPlay": carPlay
     })({ ...f.options, booksRef, downloadedBookIds: new Set(), bookGains: {},
       flushProgressSaveQueue: sync.flushProgressSaveQueue,
       updateBookProgress: (_id: string, progress: Progress) => {

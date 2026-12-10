@@ -944,6 +944,169 @@ impl ProgressEnrichment {
         check_catalogue_book(book)?;
         Ok(self.apply(book.clone()))
     }
+
+    /// Borrowing catalogue projection for `GET /api/books`: avoids cloning the
+    /// book or double-serializing via `check_catalogue_book` (the spool bounds
+    /// each serialized item directly), and drops per-track/raw metadata that
+    /// is duplicated or unused in library listings.
+    pub(crate) fn catalogue_view<'a>(&'a self, book: &'a Book) -> CatalogueBook<'a> {
+        let progress = progress_for_reader(
+            book,
+            &self.user_id,
+            &self.saved_progress,
+            &self.finished_works,
+        );
+        let shared_progress = collect_shared_progress(
+            book,
+            &self.saved_progress,
+            &self.sharers,
+            &self.finished_works,
+            &self.shared_ratings,
+        );
+        let setting = self.own_gains.get(&book.id).copied().unwrap_or_default();
+        let audio_analysis = self.analyses.get(&book.id);
+        let (volume_gain, volume_gain_source) = resolve_volume_gain(
+            setting.manual_gain,
+            setting.auto_volume,
+            audio_analysis.map(|analysis| analysis.suggested_gain),
+        );
+        CatalogueBook {
+            id: &book.id,
+            title: &book.title,
+            author: book.author.as_deref(),
+            narrator: book.narrator.as_deref(),
+            duration_seconds: book.duration_seconds,
+            track_count: book.track_count,
+            cover_art_url: book.cover_art_url.as_deref(),
+            has_cover_override: book.has_cover_override,
+            cover_art_content_type: book.cover_art_content_type.as_deref(),
+            description: book.description.as_deref(),
+            genres: &book.genres,
+            tags: &book.tags,
+            published_date: book.published_date.as_deref(),
+            asin: book.asin.as_deref(),
+            added_at: &book.added_at,
+            reading_file: book.reading_file.as_ref(),
+            companions: &book.companions,
+            sync_file: book.sync_file.as_ref(),
+            chapters: &book.chapters,
+            metadata: CatalogueMetadataSummary::from(&book.metadata),
+            tracks: CatalogueTracks(&book.tracks),
+            progress,
+            shared_progress,
+            volume_gain,
+            volume_gain_source,
+            auto_volume: setting.auto_volume,
+            audio_analysis,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CatalogueBook<'a> {
+    id: &'a str,
+    title: &'a str,
+    author: Option<&'a str>,
+    narrator: Option<&'a str>,
+    duration_seconds: Option<f64>,
+    track_count: usize,
+    cover_art_url: Option<&'a str>,
+    has_cover_override: bool,
+    cover_art_content_type: Option<&'a str>,
+    description: Option<&'a str>,
+    genres: &'a [String],
+    tags: &'a [BookTag],
+    published_date: Option<&'a str>,
+    asin: Option<&'a str>,
+    added_at: &'a str,
+    reading_file: Option<&'a ReadingFile>,
+    companions: &'a [CompanionFile],
+    sync_file: Option<&'a SyncFile>,
+    chapters: &'a [Chapter],
+    metadata: CatalogueMetadataSummary<'a>,
+    tracks: CatalogueTracks<'a>,
+    progress: Option<BookProgress>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    shared_progress: Vec<SharedProgress>,
+    volume_gain: f64,
+    volume_gain_source: VolumeGainSource,
+    auto_volume: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio_analysis: Option<&'a AudioAnalysis>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogueMetadataSummary<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    album: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subtitle: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    publisher: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    language: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    series: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    series_position: Option<&'a str>,
+}
+
+impl<'a> From<&'a MetadataSummary> for CatalogueMetadataSummary<'a> {
+    fn from(summary: &'a MetadataSummary) -> Self {
+        Self {
+            album: summary.album.as_deref(),
+            subtitle: summary.subtitle.as_deref(),
+            publisher: summary.publisher.as_deref(),
+            language: summary.language.as_deref(),
+            series: summary.series.as_deref(),
+            series_position: summary.series_position.as_deref(),
+        }
+    }
+}
+
+struct CatalogueTracks<'a>(&'a [Track]);
+
+impl Serialize for CatalogueTracks<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(CatalogueTrack::from))
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogueTrack<'a> {
+    id: &'a str,
+    title: &'a str,
+    file_name: &'a str,
+    index: usize,
+    duration_seconds: Option<f64>,
+    stream_url: &'a str,
+    // The real per-track metadata and chapters stay on the single-book detail.
+    // Older app builds bundle web code that reads `track.metadata.album` and
+    // `track.chapters` without a guard, so the listing keeps empty stand-ins
+    // rather than dropping the keys and crashing those clients.
+    metadata: EmptyObject,
+    chapters: [(); 0],
+}
+
+#[derive(Serialize)]
+struct EmptyObject {}
+
+impl<'a> From<&'a Track> for CatalogueTrack<'a> {
+    fn from(track: &'a Track) -> Self {
+        Self {
+            id: &track.id,
+            title: &track.title,
+            file_name: &track.file_name,
+            index: track.index,
+            duration_seconds: track.duration_seconds,
+            stream_url: &track.stream_url,
+            metadata: EmptyObject {},
+            chapters: [],
+        }
+    }
 }
 
 pub(crate) async fn book_with_progress(

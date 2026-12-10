@@ -2,6 +2,7 @@ import { ArrowLeft, Headphones } from "lucide-react";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { getProfileStats, getServerStorageKey, isNetworkError, mediaUrl } from "./api";
+import { thumbCoverPath } from "./bookCover";
 import { errorMessage } from "./formatting";
 import { Achievements } from "./Achievements";
 import { AvatarFace } from "./Avatar";
@@ -472,7 +473,7 @@ function RecentRow({
     setCoverFailed(false);
     setOfflineCoverUrl(null);
     if (cachedBook) {
-      void getOfflineCoverUrl(cachedBook).then((url) => {
+      void getOfflineCoverUrl(cachedBook, undefined, "thumb").then((url) => {
         resolvedUrl = url;
         if (active) setOfflineCoverUrl(url);
         else releaseOfflineMediaUrl(url);
@@ -501,8 +502,10 @@ function RecentRow({
         {(offlineCoverUrl || book.coverArtUrl) && !coverFailed ? (
           <img
             className="recent-cover"
-            src={offlineCoverUrl ?? mediaUrl(book.coverArtUrl!)}
+            src={offlineCoverUrl ?? mediaUrl(thumbCoverPath(book.coverArtUrl!))}
             alt=""
+            loading="lazy"
+            decoding="async"
             onError={() => setCoverFailed(true)}
           />
         ) : (

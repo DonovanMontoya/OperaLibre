@@ -126,10 +126,14 @@ test('short books end naturally and missing duration metadata still crosses trac
   await audio.evaluate((a: HTMLAudioElement) => { a.currentTime = 9.8; });
   await expect(preview.getByRole('status')).toHaveText('Preview finished');
   await page.route('**/api/books', async route => {
-    const response = await route.fetch();
+    const headers = { ...route.request().headers() };
+    delete headers['if-none-match'];
+    const response = await route.fetch({ headers });
     const books = await response.json();
     for (const book of books) for (const track of book.tracks) track.durationSeconds = null;
-    await route.fulfill({ response, json: books });
+    const responseHeaders = { ...response.headers() };
+    delete responseHeaders['etag'];
+    await route.fulfill({ response, headers: responseHeaders, json: books });
   });
   await page.reload();
   const unknown = await openPreview(page);
@@ -205,10 +209,14 @@ test(`continuing a finished preview starts at the sample endpoint${unknownDurati
   const book = books.find(b => b.title === 'Second Book')!;
   if (unknownDurations) {
     await page.route('**/api/books', async route => {
-      const response = await route.fetch();
+      const headers = { ...route.request().headers() };
+      delete headers['if-none-match'];
+      const response = await route.fetch({ headers });
       const books = await response.json();
       for (const book of books) for (const track of book.tracks) track.durationSeconds = null;
-      await route.fulfill({ response, json: books });
+      const responseHeaders = { ...response.headers() };
+      delete responseHeaders['etag'];
+      await route.fulfill({ response, headers: responseHeaders, json: books });
     });
     await page.reload();
   }

@@ -165,13 +165,13 @@ export function setDemoBookCompletion(
 export function getDemoBooks(): Book[] {
   return DEMO_BOOKS.map((book) => ({
     ...book,
-    metadata: { ...book.metadata, genres: [...book.metadata.genres], rawFields: [] },
+    metadata: { ...book.metadata, genres: [...(book.metadata.genres ?? [])], rawFields: [] },
     genres: [...book.genres],
     chapters: book.chapters.map((chapter) => ({ ...chapter })),
     tracks: book.tracks.map((track) => ({
       ...track,
-      chapters: track.chapters.map((chapter) => ({ ...chapter })),
-      metadata: { ...track.metadata, genres: [...track.metadata.genres], rawFields: [] }
+      chapters: (track.chapters ?? []).map((chapter) => ({ ...chapter })),
+      metadata: { ...track.metadata, genres: [...(track.metadata?.genres ?? [])], rawFields: [] }
     })),
     progress: summarizeBookProgress(book, getDemoProgress(book.id))
   }));

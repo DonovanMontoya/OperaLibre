@@ -35,6 +35,15 @@ pub(crate) struct MarkFinishFeedSeenRequest {
     event_id: String,
 }
 
+pub(crate) async fn finish_feed_response(
+    state: State<AppState>,
+    auth: Extension<AuthUser>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let Json(feed) = finish_feed(state, auth).await?;
+    json_with_etag(&headers, &feed)
+}
+
 pub(crate) async fn finish_feed(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthUser>,

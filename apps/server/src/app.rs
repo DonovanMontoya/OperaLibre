@@ -269,7 +269,7 @@ pub(crate) fn build_router(
             "/api/me/agent-tokens/{token_id}",
             delete(revoke_agent_token),
         )
-        .route("/api/activity/finishes", get(finish_feed))
+        .route("/api/activity/finishes", get(finish_feed_response))
         .route("/api/activity/finishes/seen", post(mark_finish_feed_seen))
         .route("/api/books", get(list_books))
         .route(
@@ -318,7 +318,7 @@ pub(crate) fn build_router(
             "/api/libation/requests/{request_id}/decision",
             put(decide_libation_download_request),
         )
-        .route("/api/libation/books", get(list_libation_books))
+        .route("/api/libation/books", get(list_libation_books_response))
         .route(
             "/api/libation/covers/{picture_id}",
             get(get_libation_cover_art),
@@ -336,8 +336,8 @@ pub(crate) fn build_router(
             "/api/libation/accounts/{profile_id}/books/{asin}/liberate",
             post(liberate_profile_libation_book),
         )
-        .route("/api/jobs", get(list_jobs))
-        .route("/api/jobs/{job_id}", get(get_job))
+        .route("/api/jobs", get(list_jobs_response))
+        .route("/api/jobs/{job_id}", get(get_job_response))
         .route(
             "/api/sync-jobs/{job_id}",
             delete(remove_sync_job).patch(control_sync_job),

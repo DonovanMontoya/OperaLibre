@@ -8,7 +8,8 @@ import {
   getStoredMediaToken,
   getSyncMap,
   listJobs,
-  readalongUrl
+  readalongUrl,
+  usesSameOriginMediaCookie
 } from "./api";
 import { createAlignmentStatusUpdater, readAlignmentPreference, writeAlignmentPreference } from "./alignmentPreference";
 import { syncMapCacheReducer } from "./syncMapCache";
@@ -110,10 +111,11 @@ export function useReadalong({
         ?? selectedCompanionList[0]
         ?? null;
   const showGallery = activeCompanionId === GALLERY_COMPANION_ID || (!activeCompanion && galleryAvailable);
-  // The companion URL carries the media token. Until the token is known the
-  // URL would change a moment later and the reader would open the EPUB
-  // twice, so the reader waits for it.
-  const companionUrlReady = demoMode || native || !isOperaLibre || !!getStoredMediaToken();
+  // Cross-origin and native companion URLs carry the media token. Until the
+  // token is known the URL would change a moment later and the reader would
+  // open the EPUB twice, so the reader waits for it. Same-origin browser
+  // sessions authenticate via the HttpOnly cookie and need no token in the URL.
+  const companionUrlReady = demoMode || native || !isOperaLibre || usesSameOriginMediaCookie() || !!getStoredMediaToken();
   const companionFilesKey = JSON.stringify([...selectedCompanionList, ...selectedCompanionGroups.images].map((file) => [file.id, file.extension]));
   const companionScope = `${getServerStorageKey()}:${currentUser.id}:${selectedBook?.id ?? ""}:${companionFilesKey}`;
   const [localCompanions, setLocalCompanions] = useState<{ scope: string; urls: Record<string, string | null> } | null>(null);
@@ -273,19 +275,24 @@ export function useReadalong({
 
   useEffect(() => {
     if (!isOperaLibre || localMode || demoMode) return;
-    const refresh = () => {
+    let lastRefreshAt = 0;
+    const refresh = (minGapMs = 0) => {
       if (document.visibilityState === "hidden") return;
+      const now = Date.now();
+      if (minGapMs > 0 && now - lastRefreshAt < minGapMs) return;
+      lastRefreshAt = now;
       void alignmentStatusUpdater.refresh(getAlignmentStatus);
     };
+    const onForeground = () => refresh(5_000);
     refresh();
-    const timer = window.setInterval(refresh, 30_000);
-    window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", refresh);
+    const timer = window.setInterval(() => refresh(), 120_000);
+    window.addEventListener("focus", onForeground);
+    document.addEventListener("visibilitychange", onForeground);
     return () => {
       alignmentStatusUpdater.invalidate();
       window.clearInterval(timer);
-      window.removeEventListener("focus", refresh);
-      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", onForeground);
+      document.removeEventListener("visibilitychange", onForeground);
     };
   }, [currentUser.id, isOperaLibre, localMode, demoMode, alignmentStatusUpdater]);
 
@@ -350,7 +357,7 @@ export function useReadalong({
     // see the completion and reload the library twice.
     let requestInFlight = false;
     const timer = window.setInterval(() => {
-      if (requestInFlight) return;
+      if (document.hidden || requestInFlight) return;
       requestInFlight = true;
       void getJob(syncJobId)
         .then((job) => {
@@ -394,7 +401,7 @@ export function useReadalong({
       return;
     }
     let cancelled = false;
-    void listJobs()
+    void listJobs("sync-generate")
       .then((jobs) => {
         const running = jobs.find(
           (job) =>
