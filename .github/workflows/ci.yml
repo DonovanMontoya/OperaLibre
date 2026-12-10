@@ -382,15 +382,8 @@ jobs:
       - name: Build
         run: swift build
 
-      - name: Test release signature verification
-        run: |
-          swiftc apps/macos/Sources/OperaLibre/ReleaseSignature.swift apps/macos/Tests/ReleaseSignatureTests.swift -o "$RUNNER_TEMP/release-signature-tests"
-          "$RUNNER_TEMP/release-signature-tests"
-
-      - name: Test macOS frontend rollback
-        run: |
-          swiftc apps/macos/Sources/OperaLibre/FrontendUpdater.swift apps/macos/Sources/OperaLibre/ReleaseSignature.swift apps/macos/Tests/FrontendRollbackTests.swift -o "$RUNNER_TEMP/frontend-rollback-tests"
-          "$RUNNER_TEMP/frontend-rollback-tests"
+      - name: Test macOS release signatures and frontend rollback
+        run: swift test
 
       - name: Test iOS export compliance declaration
         run: |
@@ -449,7 +442,7 @@ jobs:
   carplay:
     needs: changes
     if: needs.changes.outputs.carplay == 'true'
-    name: CarPlay artwork
+    name: iOS simulator tests
     runs-on: macos-15
     steps:
       - name: Checkout
@@ -465,6 +458,19 @@ jobs:
         with:
           name: operalibre-carplay-cover-test-results
           path: output/car-artwork-tests/*.xcresult
+          if-no-files-found: warn
+
+      - name: Test iOS playback, CarPlay hand-off, native tabs and fold geometry
+        id: native
+        if: ${{ !cancelled() }}
+        run: python3 script/test_ios_native.py
+
+      - name: Upload failed native iOS test results
+        if: failure() && steps.native.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: operalibre-ios-native-test-results
+          path: output/ios-native-tests/*.xcresult
           if-no-files-found: warn
 
   bookplayer:

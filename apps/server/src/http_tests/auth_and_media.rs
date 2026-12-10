@@ -430,3 +430,137 @@ async fn compact_audio_stream_ranges_use_the_compact_representation() {
         fixture_wav()
     );
 }
+
+#[tokio::test]
+async fn json_responses_support_brotli_and_zstd_when_accepted() {
+    let server = TestServer::start(3).await;
+    let token = server.setup_owner().await;
+    let plain = server.get("/api/books", &token).await;
+
+    for encoding in ["br", "zstd"] {
+        let response = server
+            .send(
+                Request::builder()
+                    .uri("/api/books")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::ACCEPT_ENCODING, encoding)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+
+        assert_eq!(response.status, StatusCode::OK);
+        assert_eq!(response.header(header::CONTENT_ENCODING), encoding);
+        assert!(
+            response.body.len() < plain.body.len(),
+            "{encoding} body ({}) should be smaller than uncompressed ({})",
+            response.body.len(),
+            plain.body.len()
+        );
+    }
+}
+
+#[tokio::test]
+async fn static_web_assets_and_opds_are_compressed_and_hashed_assets_are_immutable() {
+    let mut server = TestServer::start(3).await;
+    let token = server.setup_owner().await;
+    let web = server._root.path().join("web-static-test");
+    std::fs::create_dir_all(web.join("assets")).unwrap();
+    std::fs::create_dir_all(web.join("fonts")).unwrap();
+    let html = format!(
+        "<!doctype html><html><body>{}</body></html>",
+        "operalibre-shell ".repeat(64)
+    );
+    let js = format!(
+        "export const x = \"{}\";\n",
+        "audiobook-bundle ".repeat(128)
+    );
+    let css = format!(".shelf {{ content: \"{}\"; }}\n", "warm-linen ".repeat(128));
+    let font_bytes = vec![0x77, 0x4f, 0x46, 0x32, 0, 1, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8];
+    std::fs::write(web.join("index.html"), &html).unwrap();
+    std::fs::write(web.join("assets/app-abc123.js"), &js).unwrap();
+    std::fs::write(web.join("assets/app-abc123.css"), &css).unwrap();
+    std::fs::write(web.join("fonts/fraunces.woff2"), &font_bytes).unwrap();
+    server.router = build_router(server.state.clone(), Some(&web), &[]).unwrap();
+
+    let js_response = server
+        .send(
+            Request::builder()
+                .uri("/assets/app-abc123.js")
+                .header(header::ACCEPT_ENCODING, "br, gzip")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(js_response.status, StatusCode::OK);
+    assert_eq!(js_response.header(header::CONTENT_ENCODING), "br");
+    assert!(js_response.body.len() < js.len());
+    assert_eq!(
+        js_response.header(header::CACHE_CONTROL),
+        "public, max-age=31536000, immutable"
+    );
+
+    let css_response = server
+        .send(
+            Request::builder()
+                .uri("/assets/app-abc123.css")
+                .header(header::ACCEPT_ENCODING, "gzip")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(css_response.status, StatusCode::OK);
+    assert_eq!(css_response.header(header::CONTENT_ENCODING), "gzip");
+    assert!(css_response.body.len() < css.len());
+    assert_eq!(
+        css_response.header(header::CACHE_CONTROL),
+        "public, max-age=31536000, immutable"
+    );
+
+    let font_response = server
+        .send(
+            Request::builder()
+                .uri("/fonts/fraunces.woff2")
+                .header(header::ACCEPT_ENCODING, "br, gzip")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(font_response.status, StatusCode::OK);
+    assert_eq!(font_response.header(header::CONTENT_ENCODING), "");
+    // Font files keep fixed names, so they must not be cached as immutable.
+    assert_eq!(
+        font_response.header(header::CACHE_CONTROL),
+        "public, max-age=604800"
+    );
+
+    // SPA fallback for an unknown asset path returns HTML and must never be cached as immutable.
+    let fallback_response = server
+        .send(
+            Request::builder()
+                .uri("/assets/does-not-exist.js")
+                .header(header::ACCEPT_ENCODING, "gzip")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(fallback_response.status, StatusCode::OK);
+    assert_eq!(fallback_response.header(header::CONTENT_ENCODING), "gzip");
+    assert_eq!(fallback_response.header(header::CACHE_CONTROL), "no-cache");
+
+    // OPDS XML feeds are compressible text/XML and should now be compressed.
+    let opds_plain = server.get("/api/opds/books", &token).await;
+    let opds_br = server
+        .send(
+            Request::builder()
+                .uri("/api/opds/books")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::ACCEPT_ENCODING, "br")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(opds_br.status, StatusCode::OK);
+    assert_eq!(opds_br.header(header::CONTENT_ENCODING), "br");
+    assert!(opds_br.body.len() < opds_plain.body.len());
+}

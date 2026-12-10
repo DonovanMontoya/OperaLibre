@@ -32,10 +32,12 @@ Results are under `output/performance/runs/<label>/` (gitignored):
 - `ios/summary.json` and `ios/metrics.json`: native results exported for scripting.
 
 Browser preview binds only to `127.0.0.1:4179` and refuses to reuse an existing server.
-The iOS runner creates and deletes its own simulator and test-only Xcode project, compiling
-`NativeAudio.swift`, `BackgroundDownloads.swift`, and `BackgroundDownloadPolicy.swift` directly.
-It does not edit or install the shipping app. It selects an available iOS runtime; use
-`PERF_IOS_DEVICE_TYPE` with a compatible simctl device type identifier to choose a model.
+The iOS runner runs only the two benchmarks in `apps/web/ios/Tests/PerformanceTests.swift`;
+the playback and CarPlay regression tests run in CI through `script/test_ios_native.py`.
+It builds a test-only Xcode project around the app's own Swift sources and does not edit or
+install the shipping app. It creates and deletes a simulator whose iOS runtime matches the
+selected Xcode SDK; use `PERF_IOS_DEVICE_TYPE` with a compatible simctl device type identifier
+to choose a model, or pass a booted simulator's UDID to `python3 script/performance/ios.py`.
 Generated projects and DerivedData stay with that run for investigation.
 The first native build needs network access for the same pinned Capacitor Swift package as the app.
 
