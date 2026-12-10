@@ -514,6 +514,85 @@ pub(crate) async fn recover_configured_senders(
     ))
 }
 
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum RouteCheck {
+    /// The server found this route.
+    Working,
+    /// No server for this route is saved.
+    NotConfigured,
+    /// The relay provider would not issue credentials.
+    Refused,
+    /// The server is saved but did not answer in time.
+    NoAnswer,
+    /// Something else is in the way, so this route was not tried.
+    NotChecked,
+}
+
+/// What the owner's connection check found. States only: no addresses,
+/// credentials or provider messages.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GiftConnectionCheck {
+    broker: crate::share_broker::BrokerCheck,
+    relay: RouteCheck,
+    public_address: RouteCheck,
+    checked_at: u64,
+}
+
+const CHECK_GATHER_LIMIT: Duration = Duration::from_secs(10);
+
+/// Runs only when the owner asks. Talks to the broker and the connection
+/// servers the way a gift would, without creating a gift or a broker room.
+pub(crate) async fn check_configuration(
+    state: State<AppState>,
+    Extension(auth): Extension<AuthUser>,
+) -> Result<Json<GiftConnectionCheck>, ApiError> {
+    let state = state.0;
+    require_owner(&auth)?;
+    // Gift creation waits on this gate, so hold it only to read the setup.
+    let config = {
+        let _gate = SETUP_GATE.lock().await;
+        ensure_experiment(&state).await?;
+        load(&state)
+            .await?
+            .ok_or_else(|| ApiError::conflict("No gift broker is configured."))?
+    };
+    let broker = configured_broker(&config.broker_origin)
+        .map_err(|_| ApiError::service_unavailable("Gift broker configuration is invalid."))?;
+    let routes = async {
+        let now = unix_now_seconds();
+        let servers = match config.connectivity.check_configuration(now).await {
+            Ok(servers) => servers,
+            Err(error) if error.is::<crate::share_cloudflare::RelayKeyRejected>() => {
+                return (RouteCheck::Refused, RouteCheck::NotChecked);
+            }
+            Err(_) => return (RouteCheck::NoAnswer, RouteCheck::NotChecked),
+        };
+        let expected = servers.expected_candidates();
+        let probe = crate::share_sender::probe_candidates(&servers, CHECK_GATHER_LIMIT).await;
+        let route =
+            |kind: &str, found: fn(&crate::share_sender::CandidateProbe) -> bool| match &probe {
+                _ if !expected.contains(&kind) => RouteCheck::NotConfigured,
+                Ok(probe) if found(probe) => RouteCheck::Working,
+                Ok(_) => RouteCheck::NoAnswer,
+                Err(_) => RouteCheck::NotChecked,
+            };
+        (
+            route("relay", |probe| probe.relay),
+            route("srflx", |probe| probe.reflexive),
+        )
+    };
+    let (broker, (relay, public_address)) =
+        tokio::join!(broker.check_owner(&config.owner_secret), routes);
+    Ok(Json(GiftConnectionCheck {
+        broker,
+        relay,
+        public_address,
+        checked_at: unix_now_seconds(),
+    }))
+}
+
 fn configured_broker(origin: &str) -> anyhow::Result<crate::share_broker::BrokerClient> {
     // A local HTTP adapter is available only in the test executable. Released
     // server binaries still require the exact owner-configured HTTPS origin.

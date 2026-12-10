@@ -74,10 +74,30 @@
 .gift-owner-configuration :is(button, input, summary):focus-visible { outline: 3px solid var(--oxblood, #8b2e1f); outline-offset: 3px; }
 .gift-owner-configuration__steps { display: grid; gap: 8px; margin: 0; padding-left: 1.3em; line-height: 1.45; }
 .gift-owner-configuration__steps a { color: inherit; font-weight: 600; }
-.gift-owner-configuration__status { display: grid; gap: 12px; margin: 0; padding: 16px; list-style: none; border-radius: 12px; background: rgba(var(--ink-rgb, 48, 39, 29), 0.045); }
-.gift-owner-configuration__status li { display: flex; align-items: flex-start; gap: 12px; }
-.gift-owner-configuration__status svg { flex: 0 0 auto; margin-top: 3px; }
-.gift-owner-configuration__status li[data-done] svg { opacity: 0.7; }
-.gift-owner-configuration__status span { display: grid; gap: 2px; min-width: 0; }
-.gift-owner-configuration form a { color: inherit; font-weight: 600; }
-.gift-owner-configuration__update { display: grid; gap: 8px; }
+/* The status panel answers "will a gift arrive?": the verdict leads in the
+   display face, and each row keeps what is saved apart from what the last
+   check found. Oxblood marks only problems. */
+.gift-owner-configuration__status { display: grid; gap: 0; border-radius: 12px; background: rgba(var(--ink-rgb, 48, 39, 29), 0.045); }
+.gift-owner-configuration__status > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; padding: 18px 16px 16px; border-bottom: 1px solid rgba(var(--ink-rgb, 48, 39, 29), 0.12); }
+.gift-owner-configuration__status > header > div { display: grid; gap: 4px; flex: 1 1 22rem; min-width: 0; }
+.gift-owner-configuration__status > header p { color: var(--ink-faded, #5f5044); font-size: 0.85rem; line-height: 1.45; max-width: 60ch; }
+.gift-owner-configuration__status > header p:empty { display: none; }
+.gift-owner-configuration__status > header p.gift-owner-configuration__verdict { color: var(--ink, #1a1410); font: 400 1.5rem/1.15 "Instrument Serif", serif; max-width: none; }
+.gift-owner-configuration__status ul { display: grid; gap: 14px; margin: 0; padding: 16px; list-style: none; }
+.gift-owner-configuration__status li { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 12px; }
+.gift-owner-configuration__status li svg { margin-top: 2px; }
+.gift-owner-configuration__status li[data-state="done"] svg,
+.gift-owner-configuration__status li[data-state="unchecked"] svg { opacity: 0.6; }
+.gift-owner-configuration__status li[data-state="problem"] svg { color: var(--oxblood, #8b2e1f); }
+.gift-owner-configuration__status li > div { display: grid; gap: 2px; min-width: 0; }
+.gift-owner-configuration__status h5 { margin: 0; font: 600 0.92rem/1.35 inherit; font-family: inherit; }
+.gift-owner-configuration__status li p { color: var(--ink-faded, #5f5044); font-size: 0.85rem; line-height: 1.45; max-width: 68ch; }
+.gift-owner-configuration__status li p.gift-owner-configuration__result { color: var(--oxblood, #8b2e1f); }
+.gift-owner-configuration__status li p.gift-owner-configuration__result[data-ok] { color: var(--ink-soft, #3a2e26); }
+/* Administration sets every <strong> in this panel in its display face; names
+   of buttons and fields to look for stay in the body face. */
+.gift-owner-configuration :is(.gift-owner-configuration__steps, form > fieldset > p) :is(strong, b) { font: inherit; font-weight: 600; }
+.gift-owner-configuration form > fieldset > p { color: inherit; font-size: 0.92rem; line-height: 1.5; max-width: 68ch; }
+.gift-owner-configuration form > fieldset > p.gift-owner-configuration__quiet { font-size: 0.85rem; }
+.gift-owner-configuration__steps { font-size: 0.92rem; max-width: 68ch; }
+.gift-owner-configuration form > fieldset > p a { color: inherit; font-weight: 600; }

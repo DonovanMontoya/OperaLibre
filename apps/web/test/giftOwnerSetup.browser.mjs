@@ -214,9 +214,18 @@ test("a fresh server is set up by pasting one Cloudflare token, which is never k
     assert.equal(await page.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]).includes("CLOUDFLARE_TOKEN")), false);
     await page.getByLabel("Cloudflare relay setup token").fill("CLOUDFLARE_TOKEN_FOR_TEST_ONLY_1234");
     await page.getByRole("button", { name: "Enable Cloudflare relay" }).click();
-    await page.getByRole("status").filter({ hasText: "The relay is on. Create a new gift" }).waitFor();
+    await page.getByRole("status").filter({ hasText: "The relay is on. Choose Check connection" }).waitFor();
     assert.equal((await page.evaluate(() => window.ownerSetupCalls)).at(-1).install.relayOnly, true);
     assert.equal(await page.getByRole("button", { name: "Enable Cloudflare relay" }).count(), 0);
+    // Saved keys are reported before any check; the check runs only on request.
+    await page.getByText("Saved, not checked yet.", { exact: true }).waitFor();
+    await page.getByText(/A Cloudflare relay key is saved here/).waitFor();
+    assert.equal((await page.evaluate(() => window.ownerSetupCalls)).some(call => call.kind === "check"), false);
+    await page.getByRole("button", { name: "Check connection" }).click();
+    await page.getByText("Gifts should reach phones on any network.").waitFor();
+    await page.getByText(/This server reached it/).waitFor();
+    await page.getByText("Direct connection", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Check again" }).waitFor();
     await page.getByText("Update or reinstall the broker", { exact: true }).first().click();
     await page.getByRole("button", { name: "Reinstall broker" }).waitFor();
   } finally { await browser.close(); }

@@ -77,3 +77,10 @@ test("new setup and secret replacement require explicit owner trust and exact pr
   for (const brokerInput of ["http://broker.example", "https://broker.example\n", "https://broker.example/path", "https://broker.example/?secret=x"]) assert.throws(() => giftOwnerConfigurationRequest({ ...base, brokerInput }));
   assert.throws(() => giftOwnerConfigurationRequest({ ...base, ownerSecret: "", existing: { ...existing, configured: false, brokerOrigin: null, ownerSecretConfigured: false } }));
 });
+
+test("the connection check result keeps only known states", async () => {
+  const { parseGiftConnectionCheck } = await import("../src/giftOwnerSetupModel.ts");
+  const valid = { broker: "ready", relay: "working", publicAddress: "notConfigured", checkedAt: 1_800_000_000 };
+  assert.deepEqual(parseGiftConnectionCheck({ ...valid, address: "203.0.113.9" }), valid);
+  for (const broken of [null, { ...valid, broker: "ok" }, { ...valid, relay: "yes" }, { ...valid, publicAddress: undefined }, { ...valid, checkedAt: 0 }, { ...valid, checkedAt: "1" }]) assert.throws(() => parseGiftConnectionCheck(broken));
+});

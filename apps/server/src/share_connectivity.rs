@@ -277,6 +277,19 @@ impl Connectivity {
         Ok((config, recipient))
     }
 
+    /// Short-lived sender servers for the owner's connection check. Gathers
+    /// from every configured server even when gifts always use the relay, so
+    /// the check can report each one. Fails when a relay provider refuses
+    /// credentials.
+    pub(crate) async fn check_configuration(&self, now: u64) -> anyhow::Result<ConnectivityConfig> {
+        let gift_id = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 18]>());
+        let (mut config, _) = self
+            .prepare_invitation(&gift_id, now + 60, now, false)
+            .await?;
+        config.require_relay = false;
+        Ok(config)
+    }
+
     /// Requires an explicitly configured coturn-compatible TURN REST shared
     /// secret for TURN invites. Static owner credentials have no bounded expiry
     /// and must never be copied into a recipient's signed preview.

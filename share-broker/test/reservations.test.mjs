@@ -64,6 +64,20 @@ test("public endpoints require owner authorization and clean only their room", a
   assert.equal((await broker.fetch(new Request(`https://broker/reserve/${room}`, { method: "POST" }), {})).status, 503);
 });
 
+// The server's connection check relies on this: an empty cleanup for an unused
+// room answers 400 only once the owner secret passes, 401 otherwise, and
+// writes nothing either way.
+test("an empty cleanup tells a wrong owner secret apart without touching storage", async () => {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("secret")));
+  const objects = new Map();
+  const env = { EXPERIMENTAL_ENABLED: "true", OWNER_SECRET_DIGEST_HEX: Array.from(digest, b => b.toString(16).padStart(2, "0")).join(""), SIGNING_SECRET: "s".repeat(32) };
+  env.ROOMS = { idFromName: name => name, get(name) { if (!objects.has(name)) objects.set(name, new SecureRoom({ storage: storage() }, env)); return objects.get(name); } };
+  const check = owner => broker.fetch(new Request("https://broker/cleanup/check_room_0123456789", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${owner}` }, body: "{}" }), env);
+  assert.equal((await check("secret")).status, 400);
+  assert.equal((await check("wrong")).status, 401);
+  for (const room of objects.values()) assert.equal(room.state.storage.values.size, 0);
+});
+
 test("a full-day room is reserved while a longer room is rejected", async () => {
   const room = { reservationId: "A".repeat(43), expiresAt: 100 + 86400 };
   assert.equal(await reserveRoom(storage(), room, () => 100), true);
