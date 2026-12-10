@@ -13,7 +13,7 @@ import {
 } from "./carPlay";
 import { BOOK_GAIN_DEFAULT } from "./bookVolume";
 import { getProfileStats, getServerStorageKey, mediaUrl } from "./api";
-import { thumbCoverPath } from "./bookCover";
+import { displayCoverPath, thumbCoverPath } from "./bookCover";
 import { buildCarLibrarySnapshot, type CarPlaybackSession, carSessionIsWorthSaving } from "./carLibrary.ts";
 import { cacheProgress, getCachedProgress, getOfflineCoverUrl, getOfflineTrackUrl, warnCacheFailure } from "./offline";
 import type { PluginListenerHandle } from "@capacitor/core";
@@ -148,6 +148,15 @@ export function useCarPlay({
         coverUrl: async (book) => {
           const local = await getOfflineCoverUrl(book, undefined, "thumb").catch(() => null);
           return local ?? (book.coverArtUrl ? mediaUrl(thumbCoverPath(book.coverArtUrl)) : null);
+        },
+        // The lock screen and the car's Now Playing need more than the list
+        // thumbnail. Only downloaded books are looked up on disk, so a large
+        // library does not probe every book's folder twice.
+        nowPlayingCoverUrl: async (book) => {
+          const local = book.source === "device" || book.deviceBookId || downloadedBookIds.has(book.id)
+            ? await getOfflineCoverUrl(book).catch(() => null)
+            : null;
+          return local ?? (book.coverArtUrl ? mediaUrl(displayCoverPath(book.coverArtUrl)) : null);
         },
         resolveTrackUrl: async (book, track) => {
           const local = book.source === "device"

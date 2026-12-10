@@ -173,6 +173,21 @@ test("the snapshot matches the shape the native car library decodes", async () =
   assert.deepEqual(JSON.parse(JSON.stringify(snapshot)), fixture);
 });
 
+test("Now Playing gets full-size art while the car list keeps the thumbnail", async () => {
+  const snapshot = await buildCarLibrarySnapshot({
+    ...defaults,
+    books: [book(), book({ id: "book-2" })],
+    coverUrl: async (candidate) => `https://server/api/books/${candidate.id}/cover?size=thumb`,
+    nowPlayingCoverUrl: async (candidate) => candidate.id === "book-2"
+      ? `https://server/api/books/${candidate.id}/cover?size=thumb`
+      : `https://server/api/books/${candidate.id}/cover?size=display`
+  });
+  assert.equal(snapshot.books[0].artworkUrl, "https://server/api/books/book-1/cover?size=thumb");
+  assert.equal(snapshot.books[0].nowPlayingArtworkUrl, "https://server/api/books/book-1/cover?size=display");
+  // The same address twice is left out; native falls back to artworkUrl.
+  assert.equal("nowPlayingArtworkUrl" in snapshot.books[1], false);
+});
+
 test("a resolver failure is a missing file, not a failed sync", async () => {
   const snapshot = await buildCarLibrarySnapshot({
     ...defaults,
