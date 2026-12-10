@@ -7,6 +7,8 @@ import { Capacitor } from "@capacitor/core";
 import { fullShelfMustYield, spreadTab, type StoreSettingsTarget } from "./nativeTabs";
 import { PanelLeftOpen } from "lucide-react";
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -74,11 +76,9 @@ import {
   nativeQueueIdentityAfterRestore,
   nativeQueueIsReady
 } from "./offlinePlayback";
-import { AdminPanel } from "./Admin";
-import { ProfilePage } from "./Profile";
 import { WrappedLaunchGate } from "./WrappedLaunchGate";
 import { useBookPauseHandler } from "./immersiveOverlay";
-import { GamesPage, type GameName } from "./GameRoom";
+import type { GameName } from "./GameRoom";
 import { readGamesEnabled } from "./gamePreferences";
 import type {
   AuthUser,
@@ -116,8 +116,6 @@ import {
 } from "./PlayerSheets";
 import { ClipsSheet } from "./ClipsSheet";
 import { clipPreviewFlag, type Clip } from "./clips";
-import { AudiobookUploadDialog, EbookUploadDialog } from "./UploadDialogs";
-import { MetadataEditorDialog } from "./MetadataEditorDialog";
 import { CompletionConfirmationDialog, SyncConfirmationDialog, UnplayedConfirmationDialog, type DeviceNotice } from "./ConfirmDialogs";
 import { type DeviceDownloadActivity } from "./SettingsCards";
 import { useServerAliases } from "./useServerAliases";
@@ -146,7 +144,6 @@ import { FinishedBookPrompt } from "./FinishedBookPrompt";
 import { describeSyncJob } from "./syncJobProgress";
 import { renderCompanionTabs, renderEpubReader, renderReadalongPanel, renderReaderSyncActions, renderReaderSyncMessages } from "./ReaderPanel";
 import { AudibleManagement } from "./AudibleManagement";
-import { SettingsPage } from "./SettingsPage";
 import { AgentAccessDialog } from "./AgentAccess";
 import { MiniPlayer } from "./MiniPlayer";
 import { PopOutPlayer } from "./PopOutPlayer";
@@ -158,6 +155,14 @@ import { SpineTabBar } from "./SpineTabBar";
 import { usePlayerNavigation } from "./usePlayerNavigation";
 import { useProgressSync } from "./useProgressSync";
 import { type PlaybackControls, usePlaybackControls } from "./usePlaybackControls";
+
+const AdminPanel = lazy(() => import("./Admin").then((m) => ({ default: m.AdminPanel })));
+const ProfilePage = lazy(() => import("./Profile").then((m) => ({ default: m.ProfilePage })));
+const GamesPage = lazy(() => import("./GameRoom").then((m) => ({ default: m.GamesPage })));
+const SettingsPage = lazy(() => import("./SettingsPage").then((m) => ({ default: m.SettingsPage })));
+const AudiobookUploadDialog = lazy(() => import("./UploadDialogs").then((m) => ({ default: m.AudiobookUploadDialog })));
+const EbookUploadDialog = lazy(() => import("./UploadDialogs").then((m) => ({ default: m.EbookUploadDialog })));
+const MetadataEditorDialog = lazy(() => import("./MetadataEditorDialog").then((m) => ({ default: m.MetadataEditorDialog })));
 import { useLibrary } from "./useLibrary";
 import { useLibraryRefresh } from "./useLibraryRefresh";
 import { useNowPlaying } from "./useNowPlaying";
@@ -2593,28 +2598,30 @@ export function MainApp({
       ) : null}
       </SheetPresence>
 
-      {metadataEditor.metadataEditOpen && metadataEditor.metadataForm && metadataEditor.metadataBook ? (
-        <MetadataEditorDialog books={books} editor={metadataEditor} />
-      ) : null}
+      <Suspense fallback={null}>
+        {metadataEditor.metadataEditOpen && metadataEditor.metadataForm && metadataEditor.metadataBook ? (
+          <MetadataEditorDialog books={books} editor={metadataEditor} />
+        ) : null}
 
-      {capabilities.statistics && profileOpen ? (
-        <ProfilePage
-          books={books}
-          user={currentUser}
-          onClose={() => setProfileOpen(false)}
-          onOpenBook={(bookId) => {
-            openBookDetails(bookId);
-            setProfileOpen(false);
-            setLibraryOpen(false);
-          }}
-          onUserChanged={onCurrentUserChanged}
-          onSharingChanged={() => void loadBooks()}
-          sharingAvailable={sharedProgressAvailable && !native}
-          deviceOnly={localMode}
-        />
-      ) : null}
+        {capabilities.statistics && profileOpen ? (
+          <ProfilePage
+            books={books}
+            user={currentUser}
+            onClose={() => setProfileOpen(false)}
+            onOpenBook={(bookId) => {
+              openBookDetails(bookId);
+              setProfileOpen(false);
+              setLibraryOpen(false);
+            }}
+            onUserChanged={onCurrentUserChanged}
+            onSharingChanged={() => void loadBooks()}
+            sharingAvailable={sharedProgressAvailable && !native}
+            deviceOnly={localMode}
+          />
+        ) : null}
 
-      {!native && agentAccessOpen ? <AgentAccessDialog onClose={() => setAgentAccessOpen(false)} /> : null}
+        {!native && agentAccessOpen ? <AgentAccessDialog onClose={() => setAgentAccessOpen(false)} /> : null}
+      </Suspense>
 
       <FinishedBookPrompt
         books={books}
@@ -2635,137 +2642,139 @@ export function MainApp({
         enabled={!demoMode && !localMode}
       />
 
-      {capabilities.administration && !native && usersModalOpen ? (
-        <AdminPanel
-          currentUser={currentUser}
-          books={administrableBooks}
-          onClose={() => setUsersModalOpen(false)}
-          onUpload={() => {
-            setUsersModalOpen(false);
-            setUploadModalOpen(true);
-          }}
-          onRescan={refreshLibrary}
-          onBeforeLibraryMutation={prepareForAdminLibraryMutation}
-          onBooksChanged={applyAdminLibraryChange}
-          onAlignmentChanged={updateAlignmentStatus}
-          onOpenBook={(bookId) => {
-            openBookDetails(bookId);
-            setUsersModalOpen(false);
-          }}
-        />
-      ) : null}
+      <Suspense fallback={null}>
+        {capabilities.administration && !native && usersModalOpen ? (
+          <AdminPanel
+            currentUser={currentUser}
+            books={administrableBooks}
+            onClose={() => setUsersModalOpen(false)}
+            onUpload={() => {
+              setUsersModalOpen(false);
+              setUploadModalOpen(true);
+            }}
+            onRescan={refreshLibrary}
+            onBeforeLibraryMutation={prepareForAdminLibraryMutation}
+            onBooksChanged={applyAdminLibraryChange}
+            onAlignmentChanged={updateAlignmentStatus}
+            onOpenBook={(bookId) => {
+              openBookDetails(bookId);
+              setUsersModalOpen(false);
+            }}
+          />
+        ) : null}
 
-      {capabilities.uploads && uploadModalOpen ? (
-        <AudiobookUploadDialog
-          chooseUploadFiles={chooseUploadFiles}
-          native={native}
-          setUploadBookName={setUploadBookName}
-          setUploadModalOpen={setUploadModalOpen}
-          submitAudiobookUpload={submitAudiobookUpload}
-          uploadBookName={uploadBookName}
-          uploadBusy={uploadBusy}
-          uploadError={uploadError}
-          uploadFiles={uploadFiles}
-        />
-      ) : null}
+        {capabilities.uploads && uploadModalOpen ? (
+          <AudiobookUploadDialog
+            chooseUploadFiles={chooseUploadFiles}
+            native={native}
+            setUploadBookName={setUploadBookName}
+            setUploadModalOpen={setUploadModalOpen}
+            submitAudiobookUpload={submitAudiobookUpload}
+            uploadBookName={uploadBookName}
+            uploadBusy={uploadBusy}
+            uploadError={uploadError}
+            uploadFiles={uploadFiles}
+          />
+        ) : null}
 
-      {ebookUploadBook && (capabilities.uploads || (native && ebookUploadBook.source === "device")) ? (
-        <EbookUploadDialog
-          chooseDeviceEbookUpload={chooseDeviceEbookUpload}
-          chooseEbookUpload={chooseEbookUpload}
-          ebookUploadBook={ebookUploadBook}
-          ebookUploadBusy={ebookUploadBusy}
-          ebookUploadError={ebookUploadError}
-          ebookUploadFile={ebookUploadFile}
-          native={native}
-          setEbookUploadBook={setEbookUploadBook}
-          submitEbookUpload={submitEbookUpload}
-        />
-      ) : null}
+        {ebookUploadBook && (capabilities.uploads || (native && ebookUploadBook.source === "device")) ? (
+          <EbookUploadDialog
+            chooseDeviceEbookUpload={chooseDeviceEbookUpload}
+            chooseEbookUpload={chooseEbookUpload}
+            ebookUploadBook={ebookUploadBook}
+            ebookUploadBusy={ebookUploadBusy}
+            ebookUploadError={ebookUploadError}
+            ebookUploadFile={ebookUploadFile}
+            native={native}
+            setEbookUploadBook={setEbookUploadBook}
+            submitEbookUpload={submitEbookUpload}
+          />
+        ) : null}
 
-      {showLedgerTab && nativeTab === "ledger" ? (
-        <ProfilePage
-          books={books}
-          user={currentUser}
-          onClose={() => openNativeTab("reading")}
-          onOpenBook={(bookId) => {
-            openBookDetails(bookId);
-          }}
-          onUserChanged={onCurrentUserChanged}
-          onSharingChanged={() => void loadBooks()}
-          sharingAvailable={sharedProgressAvailable && !native}
-          deviceOnly={localMode}
-        />
-      ) : null}
+        {showLedgerTab && nativeTab === "ledger" ? (
+          <ProfilePage
+            books={books}
+            user={currentUser}
+            onClose={() => openNativeTab("reading")}
+            onOpenBook={(bookId) => {
+              openBookDetails(bookId);
+            }}
+            onUserChanged={onCurrentUserChanged}
+            onSharingChanged={() => void loadBooks()}
+            sharingAvailable={sharedProgressAvailable && !native}
+            deviceOnly={localMode}
+          />
+        ) : null}
 
-      {native && gamesEnabled && nativeTab === "games" ? <GamesPage books={gameBooks} libraryKey={JSON.stringify([demoMode ? "demo" : getServerStorageKey(), currentUser.id])} libraryReady={!isLoading} onGameChange={setActiveGame} /> : null}
+        {native && gamesEnabled && nativeTab === "games" ? <GamesPage books={gameBooks} libraryKey={JSON.stringify([demoMode ? "demo" : getServerStorageKey(), currentUser.id])} libraryReady={!isLoading} onGameChange={setActiveGame} /> : null}
 
-      {native && nativeTab === "settings" ? (
-        <SettingsPage
-          continueReadingAutoplay={continueReadingAutoplay}
-          toggleContinueReadingAutoplay={toggleContinueReadingAutoplay}
-          removeFinishedDownloads={removeFinishedDownloads}
-          toggleRemoveFinishedDownloads={toggleRemoveFinishedDownloads}
-          bookPreviewsEnabled={bookPreviewsEnabled}
-          toggleBookPreviewsEnabled={toggleBookPreviewsEnabled}
-          applyAdminLibraryChange={applyAdminLibraryChange}
-          audibleManagement={audibleManagement}
-          audioRef={audioRef}
-          books={books}
-          capabilities={capabilities}
-          currentUser={currentUser}
-          demoMode={demoMode}
-          deviceDownloadQueue={deviceDownloadQueue}
-          deviceImport={deviceImport}
-          displaySettings={displaySettings}
-          downloadStatus={downloadStatus}
-          downloadedBookIds={downloadedBookIds}
-          gamesEnabled={gamesEnabled}
-          ios={ios}
-          isOperaLibre={isOperaLibre}
-          loadBooks={loadBooks}
-          localMode={localMode}
-          nativeTab={nativeTab}
-          offlineDownloads={offlineDownloads}
-          onConnectServer={onConnectServer}
-          onCurrentUserChanged={onCurrentUserChanged}
-          onLogout={onLogout}
-          onStoreSettingsShown={() => setStoreSettingsTarget(null)}
-          openNativeTab={openNativeTab}
-          pausePlayback={pausePlayback}
-          purchases={purchases}
-          readalong={readalong}
-          readerPreferences={readerPreferences}
-          rotationLockAvailable={rotationLockAvailable}
-          serverAliasesState={serverAliasesState}
-          storeSettingsTarget={storeSettingsTarget}
-          setBooks={setBooks}
-          sharedProgressAvailable={sharedProgressAvailable}
-          speed={speed}
-          toggleGamesEnabled={toggleGamesEnabled}
-          updateSpeed={updateSpeed}
-          uploads={uploads}
-        />
-      ) : null}
+        {native && nativeTab === "settings" ? (
+          <SettingsPage
+            continueReadingAutoplay={continueReadingAutoplay}
+            toggleContinueReadingAutoplay={toggleContinueReadingAutoplay}
+            removeFinishedDownloads={removeFinishedDownloads}
+            toggleRemoveFinishedDownloads={toggleRemoveFinishedDownloads}
+            bookPreviewsEnabled={bookPreviewsEnabled}
+            toggleBookPreviewsEnabled={toggleBookPreviewsEnabled}
+            applyAdminLibraryChange={applyAdminLibraryChange}
+            audibleManagement={audibleManagement}
+            audioRef={audioRef}
+            books={books}
+            capabilities={capabilities}
+            currentUser={currentUser}
+            demoMode={demoMode}
+            deviceDownloadQueue={deviceDownloadQueue}
+            deviceImport={deviceImport}
+            displaySettings={displaySettings}
+            downloadStatus={downloadStatus}
+            downloadedBookIds={downloadedBookIds}
+            gamesEnabled={gamesEnabled}
+            ios={ios}
+            isOperaLibre={isOperaLibre}
+            loadBooks={loadBooks}
+            localMode={localMode}
+            nativeTab={nativeTab}
+            offlineDownloads={offlineDownloads}
+            onConnectServer={onConnectServer}
+            onCurrentUserChanged={onCurrentUserChanged}
+            onLogout={onLogout}
+            onStoreSettingsShown={() => setStoreSettingsTarget(null)}
+            openNativeTab={openNativeTab}
+            pausePlayback={pausePlayback}
+            purchases={purchases}
+            readalong={readalong}
+            readerPreferences={readerPreferences}
+            rotationLockAvailable={rotationLockAvailable}
+            serverAliasesState={serverAliasesState}
+            storeSettingsTarget={storeSettingsTarget}
+            setBooks={setBooks}
+            sharedProgressAvailable={sharedProgressAvailable}
+            speed={speed}
+            toggleGamesEnabled={toggleGamesEnabled}
+            updateSpeed={updateSpeed}
+            uploads={uploads}
+          />
+        ) : null}
 
-      {native && capabilities.administration && nativeTab === "admin" ? (
-        <AdminPanel
-          onBack={() => openNativeTab("settings")}
-          currentUser={currentUser}
-          books={administrableBooks}
-          onUpload={() => setUploadModalOpen(true)}
-          onRescan={refreshLibrary}
-          onBeforeLibraryMutation={prepareForAdminLibraryMutation}
-          onBooksChanged={applyAdminLibraryChange}
-          onAlignmentChanged={updateAlignmentStatus}
-          onOpenBook={(bookId) => {
-            openBookDetails(bookId);
-            // On the iPad spread the book opens beside the collection; its
-            // Shelf tab would put the page away again.
-            if (!shelfSpread) openNativeTab("shelf");
-          }}
-        />
-      ) : null}
+        {native && capabilities.administration && nativeTab === "admin" ? (
+          <AdminPanel
+            onBack={() => openNativeTab("settings")}
+            currentUser={currentUser}
+            books={administrableBooks}
+            onUpload={() => setUploadModalOpen(true)}
+            onRescan={refreshLibrary}
+            onBeforeLibraryMutation={prepareForAdminLibraryMutation}
+            onBooksChanged={applyAdminLibraryChange}
+            onAlignmentChanged={updateAlignmentStatus}
+            onOpenBook={(bookId) => {
+              openBookDetails(bookId);
+              // On the iPad spread the book opens beside the collection; its
+              // Shelf tab would put the page away again.
+              if (!shelfSpread) openNativeTab("shelf");
+            }}
+          />
+        ) : null}
+      </Suspense>
 
       {native && startupViewReady && launchCoverLifted && !nativeTabsReady ? (
         <SpineTabBar

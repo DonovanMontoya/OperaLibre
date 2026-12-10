@@ -80,6 +80,44 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         return URLSession(configuration: configuration, delegate: self, delegateQueue: delegateQueue)
     }()
 
+    private var resumeDataDirectory: URL? {
+        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let dir = caches.appendingPathComponent("BackgroundDownloadResume", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        return dir
+    }
+
+    private func resumeDataURL(for destination: String, source: String) -> URL? {
+        guard let dir = resumeDataDirectory else { return nil }
+        let key = "\(destination)\n\(source)"
+        let hash = key.unicodeScalars.reduce(UInt64(14695981039346656037)) { hash, scalar in
+            (hash ^ UInt64(scalar.value)) &* 1099511628211
+        }
+        return dir.appendingPathComponent("\(String(hash, radix: 16)).resume")
+    }
+
+    private func clearResumeData(for info: StoredBackgroundTask) {
+        guard let source = info.source, let url = resumeDataURL(for: info.destination, source: source) else {
+            return
+        }
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    private func makeDownloadTask(source: URL, destination: String) -> URLSessionDownloadTask {
+        if let resumeURL = resumeDataURL(for: destination, source: source.absoluteString),
+           let resumeData = try? Data(contentsOf: resumeURL),
+           !resumeData.isEmpty
+        {
+            try? FileManager.default.removeItem(at: resumeURL)
+            return session.downloadTask(withResumeData: resumeData)
+        }
+        return session.downloadTask(with: source)
+    }
+
     func prepare() {
         _ = session
         recoverAndStartNextJob()
@@ -183,7 +221,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
                 at: destination.deletingLastPathComponent(),
                 withIntermediateDirectories: true
             )
-            let task = session.downloadTask(with: file.source)
+            let task = makeDownloadTask(source: file.source, destination: description.destination)
             task.taskDescription = String(data: try JSONEncoder().encode(description), encoding: .utf8)
             task.priority = file.required ? URLSessionTask.highPriority : URLSessionTask.lowPriority
             if enqueueResult.shouldStart {
@@ -263,6 +301,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
             }
             for task in jobTasks { task.cancel() }
             for file in files {
+                self.clearResumeData(for: file)
                 guard
                     let value = URL(string: file.destination),
                     let destination = try? validatedBackgroundMediaDestination(value)
@@ -289,6 +328,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         didFinishDownloadingTo location: URL
     ) {
         guard let info = taskInfo(downloadTask) else { return }
+        clearResumeData(for: info)
         guard let response = downloadTask.response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {
             record(downloadTask, info: info, succeeded: false)
             return
@@ -311,7 +351,16 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let info = taskInfo(task), error != nil else { return }
+        guard let info = taskInfo(task), let error else { return }
+        let nsError = error as NSError
+        if nsError.code != NSURLErrorCancelled,
+           let resumeData = nsError.userInfo[NSURLSessionDownloadTaskResumeData] as? Data,
+           !resumeData.isEmpty,
+           let source = info.source,
+           let resumeURL = resumeDataURL(for: info.destination, source: source)
+        {
+            try? resumeData.write(to: resumeURL, options: .atomic)
+        }
         record(task, info: info, succeeded: false)
     }
 
@@ -499,6 +548,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         job.state = "failed"
         job.errors = ["The book exceeds the 25 GiB download limit."]
         for file in job.files ?? [] {
+            clearResumeData(for: file)
             guard let value = URL(string: file.destination),
                   let path = try? validatedBackgroundMediaDestination(value) else { continue }
             try? FileManager.default.removeItem(at: path)
@@ -610,7 +660,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
                             if info.required { job.errors.append("Could not restart \(info.label).") }
                             continue
                         }
-                        let task = self.session.downloadTask(with: source)
+                        let task = self.makeDownloadTask(source: source, destination: info.destination)
                         task.taskDescription = String(data: (try? JSONEncoder().encode(info)) ?? Data(), encoding: .utf8)
                         task.priority = info.required ? URLSessionTask.highPriority : URLSessionTask.lowPriority
                         queuedTasks.append(task)

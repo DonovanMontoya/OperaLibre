@@ -961,3 +961,88 @@ async fn catalogue_listings_are_unavailable_until_the_startup_scan_finishes() {
     assert!(books.headers.get(header::RETRY_AFTER).is_none());
     assert_eq!(books.json().as_array().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn sync_map_supports_chapter_slicing_word_stripping_and_lightweight_index() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let (book_id, _) = server.first_book_and_track(&token).await;
+    let sync_path = server
+        .state
+        .sync_dir
+        .join(format!("{book_id}{SYNC_SIDECAR_SUFFIX}"));
+    let fixture = serde_json::json!({
+        "version": 2,
+        "precision": "sentence",
+        "generatedAt": "2026-01-01T00:00:00Z",
+        "fragments": [
+            {
+                "startSeconds": 0.5,
+                "endSeconds": 3.25,
+                "href": "Text/ch01.xhtml",
+                "text": "First chapter sentence.",
+                "words": [[0.5, 1.0, 0, 5], [1.1, 2.0, 6, 7]]
+            },
+            {
+                "startSeconds": 10.0,
+                "endSeconds": 14.5,
+                "href": "Text/ch02.xhtml",
+                "text": "Second chapter sentence.",
+                "words": [[10.0, 11.0, 0, 6]]
+            }
+        ],
+        "recoveryGaps": [
+            { "startSeconds": 1.0, "endSeconds": 2.0 },
+            { "startSeconds": 11.0, "endSeconds": 12.0 }
+        ]
+    });
+    fs::create_dir_all(&server.state.sync_dir).await.unwrap();
+    fs::write(&sync_path, serde_json::to_vec(&fixture).unwrap())
+        .await
+        .unwrap();
+    server
+        .state
+        .library
+        .write()
+        .await
+        .sync_paths
+        .insert(book_id.clone(), sync_path);
+
+    // Lightweight chapter index returns both chapters and supports 304.
+    let index_uri = format!("/api/books/{book_id}/sync/index");
+    let index_resp = server.get(&index_uri, &token).await;
+    assert_eq!(index_resp.status, StatusCode::OK, "{}", index_resp.text());
+    let index_etag = index_resp.header(header::ETAG);
+    assert!(!index_etag.is_empty());
+    let index = index_resp.json();
+    assert_eq!(index["totalFragments"], 2);
+    assert_eq!(index["chapters"].as_array().unwrap().len(), 2);
+    assert_eq!(index["chapters"][0]["href"], "Text/ch01.xhtml");
+    assert_eq!(index["chapters"][1]["href"], "Text/ch02.xhtml");
+
+    let index_304 = server
+        .send(
+            Request::builder()
+                .uri(&index_uri)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::IF_NONE_MATCH, &index_etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(index_304.status, StatusCode::NOT_MODIFIED);
+    assert!(index_304.body.is_empty());
+
+    // Per-chapter slice with words=0 returns only chapter 2 without words and only its gap.
+    let slice_uri = format!("/api/books/{book_id}/sync?href=Text/ch02.xhtml&words=0");
+    let slice_resp = server.get(&slice_uri, &token).await;
+    assert_eq!(slice_resp.status, StatusCode::OK, "{}", slice_resp.text());
+    let slice = slice_resp.json();
+    let fragments = slice["fragments"].as_array().unwrap();
+    assert_eq!(fragments.len(), 1);
+    assert_eq!(fragments[0]["href"], "Text/ch02.xhtml");
+    assert!(fragments[0].get("words").is_none());
+    let gaps = slice["recoveryGaps"].as_array().unwrap();
+    assert_eq!(gaps.len(), 1);
+    assert_eq!(gaps[0]["startSeconds"], 11.0);
+}

@@ -175,8 +175,9 @@ public class OfflineDownloadWorker extends Worker {
             if (partial != null && partial.exists()) partial.delete();
             return null;
         } catch (Exception error) {
-            if (partial != null && partial.exists()) partial.delete();
-            if (error instanceof BookDownloadBudget.Exceeded) {
+            boolean budgetExceeded = error instanceof BookDownloadBudget.Exceeded;
+            if (budgetExceeded) {
+                if (partial != null && partial.exists()) partial.delete();
                 synchronized (BackgroundDownloadStore.class) {
                     if (BackgroundDownloadStore.isCurrent(getApplicationContext(), jobId, job) && files != null) {
                         for (int i = 0; i < files.length(); i++) {
@@ -186,7 +187,13 @@ public class OfflineDownloadWorker extends Worker {
                     }
                 }
             }
-            return recordFailure(jobId, job, error);
+            Result outcome = recordFailure(jobId, job, error);
+            // Keep partial bytes across WorkManager retries/preemptions so the
+            // next attempt resumes via Range instead of redownloading from 0.
+            if (!budgetExceeded && outcome == null && partial != null && partial.exists()) {
+                partial.delete();
+            }
+            return outcome;
         }
     }
 
@@ -240,16 +247,33 @@ public class OfflineDownloadWorker extends Worker {
         long retained = libro ? retainedLibroBytes(job) : 0;
         URL url = new URL(source);
         DownloadSourcePolicy server = libro ? null : serverPolicy(job, url);
-        HttpURLConnection connection = openWithAllowedRedirects(url, server);
+        long existingBytes = destination.isFile() ? Math.max(0L, destination.length()) : 0L;
+        boolean compressible = isCompressibleCompanion(destination.getName(), url.getPath());
+        HttpURLConnection connection = openWithAllowedRedirects(
+            url, server, existingBytes, existingBytes == 0 && compressible
+        );
         try {
-            long expected = connection.getContentLengthLong();
+            int status = connection.getResponseCode();
+            if (status == 416 && existingBytes > 0) {
+                connection.disconnect();
+                destination.delete();
+                existingBytes = 0;
+                connection = openWithAllowedRedirects(url, server, 0L, compressible);
+                status = connection.getResponseCode();
+            }
+            boolean resuming = existingBytes > 0 && status == 206
+                && contentRangeStartsAt(connection.getHeaderField("Content-Range"), existingBytes);
+            long contentLength = connection.getContentLengthLong();
+            long expected = contentLength >= 0
+                ? (resuming ? existingBytes + contentLength : contentLength)
+                : -1L;
             if (libro && expected >= 0) BookDownloadBudget.check(retained, expected, BookDownloadBudget.LIMIT);
-            long received = 0;
+            long received = resuming ? existingBytes : 0L;
             long lastUpdate = 0;
             byte[] buffer = new byte[64 * 1024];
             try (
                 BufferedInputStream input = new BufferedInputStream(connection.getInputStream());
-                BufferedOutputStream output = new BufferedOutputStream(new FileOutputStream(destination, false))
+                BufferedOutputStream output = new BufferedOutputStream(new FileOutputStream(destination, resuming))
             ) {
                 int count;
                 while ((count = input.read(buffer)) != -1) {
@@ -284,6 +308,21 @@ public class OfflineDownloadWorker extends Worker {
         }
     }
 
+    private static boolean contentRangeStartsAt(@Nullable String header, long expectedStart) {
+        if (header == null) return false;
+        String trimmed = header.trim().toLowerCase(Locale.ROOT);
+        return trimmed.startsWith("bytes " + expectedStart + "-");
+    }
+
+    private static boolean isCompressibleCompanion(String fileName, @Nullable String path) {
+        String lower = fileName.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".json") || lower.endsWith(".txt") || lower.endsWith(".html")
+            || lower.endsWith(".htm") || lower.endsWith(".xml") || lower.endsWith(".svg")) {
+            return true;
+        }
+        return path != null && path.toLowerCase(Locale.ROOT).endsWith("/sync");
+    }
+
     private static DownloadSourcePolicy serverPolicy(JSONObject job, URL source) {
         String address = job.optString("serverOrigin", "");
         DownloadSourcePolicy policy = address.isEmpty()
@@ -294,6 +333,15 @@ public class OfflineDownloadWorker extends Worker {
     }
 
     static HttpURLConnection openWithAllowedRedirects(URL source, @Nullable DownloadSourcePolicy server) throws Exception {
+        return openWithAllowedRedirects(source, server, 0L, false);
+    }
+
+    static HttpURLConnection openWithAllowedRedirects(
+        URL source,
+        @Nullable DownloadSourcePolicy server,
+        long rangeStartBytes,
+        boolean allowCompression
+    ) throws Exception {
         URL url = source;
         for (int hop = 0; ; hop++) {
             if (!allowedHop(url, server)) {
@@ -305,7 +353,12 @@ public class OfflineDownloadWorker extends Worker {
             connection.setConnectTimeout(60_000);
             connection.setReadTimeout(600_000);
             connection.setInstanceFollowRedirects(false);
-            connection.setRequestProperty("Accept-Encoding", "identity");
+            if (rangeStartBytes > 0) {
+                connection.setRequestProperty("Range", "bytes=" + rangeStartBytes + "-");
+                connection.setRequestProperty("Accept-Encoding", "identity");
+            } else if (!allowCompression) {
+                connection.setRequestProperty("Accept-Encoding", "identity");
+            }
             int response;
             try {
                 response = connection.getResponseCode();
@@ -313,7 +366,9 @@ public class OfflineDownloadWorker extends Worker {
                 connection.disconnect();
                 throw error;
             }
-            if (response >= 200 && response < 300) return connection;
+            if ((response >= 200 && response < 300) || (response == 416 && rangeStartBytes > 0)) {
+                return connection;
+            }
             String location = connection.getHeaderField("Location");
             connection.disconnect();
             if (!isRedirect(response)) {

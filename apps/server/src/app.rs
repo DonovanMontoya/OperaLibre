@@ -368,6 +368,10 @@ pub(crate) fn build_router(
             get(get_sync_map).layer(CompressionLayer::new()),
         )
         .route(
+            "/api/books/{book_id}/sync/index",
+            get(get_sync_index).layer(CompressionLayer::new()),
+        )
+        .route(
             "/api/books/{book_id}/sync/generate",
             post(generate_sync_map),
         )

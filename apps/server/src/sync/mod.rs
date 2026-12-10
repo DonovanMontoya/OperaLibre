@@ -13,7 +13,8 @@ mod tests;
 #[cfg(test)]
 pub(crate) use api::sync_file_book_id;
 pub(crate) use api::{
-    alignment_status, enqueue_sync_batch, enqueue_sync_map, generate_sync_map, get_sync_map,
+    alignment_status, enqueue_sync_batch, enqueue_sync_map, generate_sync_map, get_sync_index,
+    get_sync_map,
 };
 #[cfg(test)]
 pub(crate) use generation::SyncChapterInput;
