@@ -9,7 +9,7 @@ import type { WrappedSummary } from "./wrappedModel";
 import { fetchWithTimeout } from "./fetchWithTimeout";
 import { giftBrokerTransportSecure } from "./giftBrokerOrigin";
 import { parseCreatedGift, parseGiftInventory, type SelectedGiftRequest } from "./giftSelectionModel";
-import { giftOwnerConfigurationPayload, parseGiftOwnerConfiguration, type GiftOwnerConfigurationRequest } from "./giftOwnerSetupModel";
+import { giftOwnerConfigurationPayload, parseGiftConnectionCheck, parseGiftOwnerConfiguration, type GiftOwnerConfigurationRequest } from "./giftOwnerSetupModel";
 import type {
   AlignmentStatus,
   AuthStatus,
@@ -733,6 +733,13 @@ export async function deleteGiftOwnerConfiguration(signal?: AbortSignal) {
   try {
     await request<void>("/api/admin/shares/config", { method: "DELETE", signal, redirect: "error", ignoreUnauthorized: true });
   } finally { forgetBookGiftsStatus(); }
+}
+
+/** Asks the server to try its broker and relay now. Sends no secret from this
+ * browser and creates no gift. */
+export async function checkGiftConnection(signal?: AbortSignal) {
+  requireGiftSetupTransport();
+  return parseGiftConnectionCheck(await request<unknown>("/api/admin/shares/config/check", { method: "POST", signal, redirect: "error", ignoreUnauthorized: true }, 60_000));
 }
 
 export async function cleanupConfiguredGiftBroker(signal?: AbortSignal) {

@@ -175,30 +175,20 @@ async fn marking_finished_changes_status_without_inventing_a_read_date() {
 }
 
 #[tokio::test]
-async fn a_forward_position_is_saved_and_read_back() {
+async fn progress_route_enforces_forward_stale_regression_seek_and_clock_skew_rules() {
     let server = TestServer::start(1).await;
     let token = server.setup_owner().await;
     let (book, track) = server.first_book_and_track(&token).await;
 
+    // Forward progress is saved and reflected in the listing.
     save_position(&server, &token, &book, &track, 2.0, serde_json::json!({})).await;
     let saved = save_position(&server, &token, &book, &track, 6.0, serde_json::json!({})).await;
-
     assert!((saved["bookPositionSeconds"].as_f64().unwrap() - 6.0).abs() < 0.001);
-
     let books = server.get("/api/books", &token).await.json();
     let progress = &books.as_array().unwrap()[0]["progress"];
     assert!((progress["bookPositionSeconds"].as_f64().unwrap() - 6.0).abs() < 0.001);
-}
 
-#[tokio::test]
-async fn a_replayed_offline_checkpoint_cannot_roll_the_position_back() {
-    let server = TestServer::start(1).await;
-    let token = server.setup_owner().await;
-    let (book, track) = server.first_book_and_track(&token).await;
-
-    save_position(&server, &token, &book, &track, 7.0, serde_json::json!({})).await;
-
-    // An offline queue flushing an hour-old checkpoint.
+    // An offline queue flushing an hour-old checkpoint cannot roll back.
     let stale = save_position(
         &server,
         &token,
@@ -208,27 +198,17 @@ async fn a_replayed_offline_checkpoint_cannot_roll_the_position_back() {
         serde_json::json!({ "updatedAtMs": unix_now_millis() - 3_600_000 }),
     )
     .await;
-
     assert!(
-        (stale["bookPositionSeconds"].as_f64().unwrap() - 7.0).abs() < 0.001,
+        (stale["bookPositionSeconds"].as_f64().unwrap() - 6.0).abs() < 0.001,
         "a stale checkpoint overwrote a newer position"
     );
-}
 
-#[tokio::test]
-async fn an_unintentional_regression_is_refused_but_a_deliberate_seek_is_honored() {
-    let server = TestServer::start(1).await;
-    let token = server.setup_owner().await;
-    let (book, track) = server.first_book_and_track(&token).await;
-
-    save_position(&server, &token, &book, &track, 7.5, serde_json::json!({})).await;
-
+    // An unflagged backwards jump is refused, while a deliberate seek is honored.
     let drifted = save_position(&server, &token, &book, &track, 0.5, serde_json::json!({})).await;
     assert!(
-        (drifted["bookPositionSeconds"].as_f64().unwrap() - 7.5).abs() < 0.001,
+        (drifted["bookPositionSeconds"].as_f64().unwrap() - 6.0).abs() < 0.001,
         "an unflagged backwards jump was accepted"
     );
-
     let sought = save_position(
         &server,
         &token,
@@ -242,15 +222,8 @@ async fn an_unintentional_regression_is_refused_but_a_deliberate_seek_is_honored
         (sought["bookPositionSeconds"].as_f64().unwrap() - 0.5).abs() < 0.001,
         "a deliberate seek backwards was refused"
     );
-}
 
-#[tokio::test]
-async fn a_future_skewed_client_clock_cannot_lock_out_other_devices() {
-    let server = TestServer::start(1).await;
-    let token = server.setup_owner().await;
-    let (book, track) = server.first_book_and_track(&token).await;
-
-    // A device a year in the future writes first.
+    // A device a year in the future cannot lock out a healthy device.
     save_position(
         &server,
         &token,
@@ -260,8 +233,6 @@ async fn a_future_skewed_client_clock_cannot_lock_out_other_devices() {
         serde_json::json!({ "updatedAtMs": unix_now_millis() + 31_536_000_000 }),
     )
     .await;
-
-    // A correctly-clocked device must still be able to move forward.
     let later = save_position(&server, &token, &book, &track, 6.5, serde_json::json!({})).await;
     assert!(
         (later["bookPositionSeconds"].as_f64().unwrap() - 6.5).abs() < 0.001,

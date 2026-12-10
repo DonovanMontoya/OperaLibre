@@ -872,13 +872,13 @@ mod tests {
         std::fs::write(&book, b"pretend audiobook").unwrap();
 
         let started = Instant::now();
-        let error = convert_in_place_within(&tools, &book, 0, |_| Duration::from_millis(200))
+        let error = convert_in_place_within(&tools, &book, 0, |_| Duration::from_millis(25))
             .expect_err("a hung ffmpeg should fail the conversion");
         assert!(
             matches!(&error, ConversionError::Io(error) if error.kind() == io::ErrorKind::TimedOut),
             "unexpected error: {error}"
         );
-        assert!(started.elapsed() < Duration::from_secs(60));
+        assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(std::fs::read(&book).unwrap(), b"pretend audiobook");
         assert_eq!(work_files_in(root.path()), 0);
     }
@@ -931,9 +931,9 @@ mod tests {
 
     #[test]
     fn a_full_volume_is_refused_before_anything_is_written() {
-        let Some(tools) = discover_tools(None, None) else {
-            eprintln!("skipping: ffmpeg is not installed");
-            return;
+        let tools = Tools {
+            ffmpeg: PathBuf::from("nonexistent-ffmpeg-must-not-be-spawned"),
+            ffprobe: None,
         };
         let root = tempfile::tempdir().unwrap();
         let book = root.path().join("book.m4b");

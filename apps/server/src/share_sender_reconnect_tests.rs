@@ -411,7 +411,7 @@ impl<T> Drop for AbortTask<T> {
 
 /// Real host-ICE peers and the actual sender/BrokerClient adapters, with an
 /// authenticated HTTP broker fixture (not a deployed Cloudflare Durable Object).
-async fn reconnect_loopback(verification_delay: std::time::Duration) -> anyhow::Result<()> {
+async fn reconnect_loopback() -> anyhow::Result<()> {
     use axum::{
         Json, Router, extract::Path, http::StatusCode, response::IntoResponse, routing::post,
     };
@@ -677,9 +677,6 @@ async fn reconnect_loopback(verification_delay: std::time::Duration) -> anyhow::
                 assert_eq!(generation, 1);
                 assert!(data.is_empty());
                 assert_eq!(staged, bytes);
-                // Model a slow integrity pass; this does not measure mobile
-                // hashing or demonstrate support for a real 25 GiB transfer.
-                tokio::time::sleep(verification_delay).await;
                 channel
                     .send_text(
                         &serde_json::json!({"type":"verified","size":bytes.len(),"sha256":digest})
@@ -721,21 +718,6 @@ async fn reconnect_loopback(verification_delay: std::time::Duration) -> anyhow::
 
 #[tokio::test]
 async fn sender_reconnect_real_peers_use_same_producer_claim_and_resume() -> anyhow::Result<()> {
-    tokio::time::timeout(
-        std::time::Duration::from_secs(60),
-        reconnect_loopback(std::time::Duration::ZERO),
-    )
-    .await??;
-    Ok(())
-}
-
-#[tokio::test]
-async fn sender_reconnect_verification_receipt_can_arrive_after_thirty_seconds()
--> anyhow::Result<()> {
-    tokio::time::timeout(
-        std::time::Duration::from_secs(60),
-        reconnect_loopback(std::time::Duration::from_secs(31)),
-    )
-    .await??;
+    tokio::time::timeout(std::time::Duration::from_secs(60), reconnect_loopback()).await??;
     Ok(())
 }

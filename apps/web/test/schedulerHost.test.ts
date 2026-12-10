@@ -53,6 +53,7 @@ test("an existing setImmediate is left alone", () => {
 });
 
 test("the host is installed before React loads", () => {
-  const firstImport = readFileSync(new URL("../src/main.tsx", import.meta.url), "utf8").split("\n")[0];
+  const source = readFileSync(new URL("../src/main.tsx", import.meta.url), "utf8");
+  const firstImport = source.match(/^\s*import\s+[^;]+;/m)?.[0].trim();
   assert.equal(firstImport, 'import "./schedulerHost";');
 });

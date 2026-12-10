@@ -406,7 +406,25 @@ pub(crate) static DUMMY_PASSWORD_HASH: LazyLock<String> =
     // serves no purpose and can be mistaken for one by security tooling.
     LazyLock::new(|| hash_password(&generate_session_token()).unwrap_or_default());
 
+#[cfg(not(test))]
 pub(crate) fn hash_password(password: &str) -> Result<String, ApiError> {
+    Argon2::default()
+        .hash_password(password.as_bytes())
+        .map(|hash| hash.to_string())
+        .map_err(|error| ApiError::internal(format!("Password hashing failed: {error}")))
+}
+
+#[cfg(test)]
+pub(crate) fn hash_password(password: &str) -> Result<String, ApiError> {
+    let params = argon2::Params::new(8, 1, 1, None).expect("valid test Argon2 params");
+    Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
+        .hash_password(password.as_bytes())
+        .map(|hash| hash.to_string())
+        .map_err(|error| ApiError::internal(format!("Password hashing failed: {error}")))
+}
+
+#[cfg(test)]
+pub(crate) fn hash_password_production(password: &str) -> Result<String, ApiError> {
     Argon2::default()
         .hash_password(password.as_bytes())
         .map(|hash| hash.to_string())

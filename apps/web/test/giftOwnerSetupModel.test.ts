@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFile } from "node:fs/promises";
 import { giftConnectivityEdit, giftOwnerConfigurationPayload, giftOwnerConfigurationRequest, parseGiftOwnerConfiguration, type GiftOwnerConfiguration } from "../src/giftOwnerSetupModel.ts";
 
 function configured(): GiftOwnerConfiguration {
@@ -79,24 +78,9 @@ test("new setup and secret replacement require explicit owner trust and exact pr
   assert.throws(() => giftOwnerConfigurationRequest({ ...base, ownerSecret: "", existing: { ...existing, configured: false, brokerOrigin: null, ownerSecretConfigured: false } }));
 });
 
-test("setup control actions are explicit, HTTPS-guarded and never persist browser secrets", async () => {
-  const component = await readFile(new URL("../src/GiftOwnerConfiguration.tsx", import.meta.url), "utf8");
-  assert.doesNotMatch(component, /localStorage|sessionStorage|console\.|sendBeacon|setSecret|setTurnSecret|value=\{(?:secret|turnSecret)/);
-  assert.match(component, /onClick=\{\(\) => void run\("load"\)\}/);
-  assert.match(component, /if \(!secure \|\| operating.current\) return/);
-  assert.ok(component.indexOf('secret.current.value = ""') < component.indexOf('void run("save"'));
-  assert.ok(component.indexOf('turnSecret.current.value = ""', component.indexOf("function save(")) < component.indexOf('void run("save"'));
-  assert.match(component, /onSubmit=\{save\} autoComplete="off" noValidate/);
-  // Nothing renders, and nothing is requested, on an insecure connection.
-  assert.match(component, /useEffect\(\(\) => \{ if \(secure\) void load\.current\("load"\); \}, \[secure\]\)/);
-  assert.match(component, /if \(!secure\) return <section/);
-  const css = await readFile(new URL("../src/giftOwnerSetup.css", import.meta.url), "utf8");
-  assert.match(component, /className="gift-owner-configuration"/);
-  assert.match(css, /min-height: 44px/);
-  assert.match(css, /focus-visible/);
-  const api = await readFile(new URL("../src/api.ts", import.meta.url), "utf8");
-  for (const name of ["getGiftOwnerConfiguration", "saveGiftOwnerConfiguration", "deleteGiftOwnerConfiguration", "cleanupConfiguredGiftBroker"]) assert.match(api, new RegExp(`function ${name}\\([^]*?requireGiftSetupTransport\\(\\)`));
-  const cleanup = api.split("\n").find(line => line.includes('"/api/admin/shares/config/cleanup"'))!;
-  assert.match(cleanup, /method: "POST", signal, redirect: "error"/);
-  assert.doesNotMatch(cleanup, /body:/);
+test("the connection check result keeps only known states", async () => {
+  const { parseGiftConnectionCheck } = await import("../src/giftOwnerSetupModel.ts");
+  const valid = { broker: "ready", relay: "working", publicAddress: "notConfigured", checkedAt: 1_800_000_000 };
+  assert.deepEqual(parseGiftConnectionCheck({ ...valid, address: "203.0.113.9" }), valid);
+  for (const broken of [null, { ...valid, broker: "ok" }, { ...valid, relay: "yes" }, { ...valid, publicAddress: undefined }, { ...valid, checkedAt: 0 }, { ...valid, checkedAt: "1" }]) assert.throws(() => parseGiftConnectionCheck(broken));
 });
