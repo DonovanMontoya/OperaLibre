@@ -1,10 +1,20 @@
 import AVFoundation
+import UIKit
 import XCTest
 
 /// CarPlayCoordinator with a real AudiobookPlayer: what a CarPlay session hands
 /// back to the app after seeks and after playback stops at a missing track.
 @MainActor
 final class CarPlayCoordinatorTests: XCTestCase {
+    /// The first UIScreen use in a hostless test process waits for SpringBoard
+    /// to register it, which a launched app has done before playback starts.
+    /// The car's placeholder artwork is that first use here, so without this
+    /// the wait lands mid-playback and a busy simulator held it for 100 s.
+    nonisolated override class func setUp() {
+        super.setUp()
+        _ = UIGraphicsImageRendererFormat.default()
+    }
+
     private func carTestAudio() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
         try writeSilentWAV(to: url, seconds: 6)
