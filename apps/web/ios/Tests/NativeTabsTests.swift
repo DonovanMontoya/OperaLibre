@@ -123,7 +123,7 @@ final class NativeTabsTests: XCTestCase {
             controller.view.layoutIfNeeded()
             navigation.view.layoutIfNeeded()
             let host = try XCTUnwrap(navigation.selectedViewController)
-            // The hostless bundle does not render iPad's floating platter.
+            // The test's own window does not render iPad's floating platter.
             // Supply its content clearance through UIKit's real safe area.
             host.additionalSafeAreaInsets.top = sizeClass == .regular ? 68 : 0
             host.view.setNeedsLayout()
@@ -295,7 +295,7 @@ final class NativeTabsTests: XCTestCase {
         configure(controller)
         let navigation = try XCTUnwrap(controller.children.compactMap { $0 as? UITabBarController }.first)
         let host = try XCTUnwrap(navigation.selectedViewController)
-        // The hostless bundle cannot show the cover-screen bar. Recreate its
+        // The test's own window cannot show the cover-screen bar. Recreate its
         // shape: a side column, the empty UITabBar, and a separate platter.
         host.additionalSafeAreaInsets.left = 84
         window.layoutIfNeeded()
