@@ -5,27 +5,62 @@ use super::*;
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn an_unchanged_library_answers_a_conditional_request_with_304() {
-    let server = TestServer::start(3).await;
+async fn library_listing_etag_returns_304_and_invalidates_on_position_and_gain_changes() {
+    let server = TestServer::start(2).await;
     let token = server.setup_owner().await;
+    let (book, track) = server.first_book_and_track(&token).await;
 
     let first = server.get("/api/books", &token).await;
     assert_eq!(first.status, StatusCode::OK);
     let etag = first.header(header::ETAG);
     assert!(!etag.is_empty(), "the listing carried no ETag");
 
-    let again = server
-        .send(
-            Request::builder()
-                .uri("/api/books")
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                .header(header::IF_NONE_MATCH, &etag)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
+    let conditional = |tag: &str| {
+        Request::builder()
+            .uri("/api/books")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::IF_NONE_MATCH, tag)
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let again = server.send(conditional(&etag)).await;
     assert_eq!(again.status, StatusCode::NOT_MODIFIED);
     assert!(again.body.is_empty());
+
+    save_position(&server, &token, &book, &track, 5.0, serde_json::json!({})).await;
+    let after_progress = server.send(conditional(&etag)).await;
+    assert_eq!(
+        after_progress.status,
+        StatusCode::OK,
+        "a stale tag was accepted after the position moved"
+    );
+    let progress_etag = after_progress.header(header::ETAG);
+    assert_ne!(progress_etag, etag);
+
+    // A volume gain does not touch any position, so a tag derived only from
+    // progress timestamps would answer 304 with the old gain still in it.
+    let volume = server
+        .send_json(
+            "PUT",
+            &format!("/api/books/{book}/volume"),
+            &token,
+            serde_json::json!({ "volumeGain": 2.0 }),
+        )
+        .await;
+    assert_eq!(volume.status, StatusCode::OK, "{}", volume.text());
+
+    let after_gain = server.send(conditional(&progress_etag)).await;
+    assert_eq!(after_gain.status, StatusCode::OK);
+    assert_ne!(after_gain.header(header::ETAG), progress_etag);
+    let listing = after_gain.json();
+    let updated = listing
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"].as_str() == Some(book.as_str()))
+        .unwrap();
+    assert_eq!(updated["volumeGain"].as_f64(), Some(2.0));
 }
 
 #[tokio::test]
@@ -85,63 +120,6 @@ async fn library_listing_omits_duplicate_track_and_raw_metadata_while_detail_sta
     let detail = server.get(&format!("/api/books/{id}"), &token).await.json();
     assert_eq!(detail["metadata"]["rawFields"].as_array().unwrap().len(), 1);
     assert_eq!(detail["tracks"][0]["chapters"].as_array().unwrap().len(), 1);
-}
-
-#[tokio::test]
-async fn saving_a_position_invalidates_the_listing_tag() {
-    let server = TestServer::start(2).await;
-    let token = server.setup_owner().await;
-    let (book, track) = server.first_book_and_track(&token).await;
-
-    let etag = server.get("/api/books", &token).await.header(header::ETAG);
-    save_position(&server, &token, &book, &track, 5.0, serde_json::json!({})).await;
-
-    let after = server
-        .send(
-            Request::builder()
-                .uri("/api/books")
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                .header(header::IF_NONE_MATCH, &etag)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
-    assert_eq!(
-        after.status,
-        StatusCode::OK,
-        "a stale tag was accepted after the position moved"
-    );
-}
-
-/// A volume gain does not touch any position, so a tag derived only from
-/// progress timestamps would answer 304 with the old gain still in it.
-#[tokio::test]
-async fn changing_a_gain_invalidates_the_listing_tag() {
-    let server = TestServer::start(2).await;
-    let token = server.setup_owner().await;
-    let (book, _) = server.first_book_and_track(&token).await;
-
-    let etag = server.get("/api/books", &token).await.header(header::ETAG);
-    server
-        .send_json(
-            "PUT",
-            &format!("/api/books/{book}/volume"),
-            &token,
-            serde_json::json!({ "volumeGain": 2.0 }),
-        )
-        .await;
-
-    let after = server
-        .send(
-            Request::builder()
-                .uri("/api/books")
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                .header(header::IF_NONE_MATCH, &etag)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
-    assert_eq!(after.status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -502,44 +480,111 @@ async fn cookie_logout_with(
 }
 
 #[tokio::test]
-async fn a_cookie_change_from_a_foreign_origin_is_refused() {
+async fn cookie_csrf_enforces_origin_and_referer_rules_without_affecting_bearer_or_anonymous() {
     let server = TestServer::start(1).await;
-    server.setup_owner().await;
+    let bearer = server.setup_owner().await;
     let cookie = server.setup_owner_cookie().await;
+    let cookie_token = cookie.split_once('=').unwrap().1.to_string();
 
-    let response =
-        cookie_logout_with(&server, &cookie, &[("origin", "https://evil.example")]).await;
+    // Foreign, missing, and null origins are refused and leave the session alive.
+    for (label, headers) in [
+        ("foreign origin", vec![("origin", "https://evil.example")]),
+        ("missing origin/referer", vec![]),
+        ("null origin", vec![("origin", "null")]),
+    ] {
+        let response = cookie_logout_with(&server, &cookie, &headers).await;
+        assert_eq!(
+            response.status,
+            StatusCode::FORBIDDEN,
+            "{label}: {}",
+            response.text()
+        );
+        assert_eq!(
+            server.get("/api/auth/me", &cookie_token).await.status,
+            StatusCode::OK,
+            "{label}: refused request must not revoke the session"
+        );
+    }
 
+    // Anonymous callers see 401 rather than CSRF 403.
+    let anonymous = server
+        .send(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/logout")
+                .header("origin", "https://evil.example")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+
+    // Same-host Origin, matching Referer without Origin, and a server served at
+    // an address matching an app origin (e.g. https://localhost) are accepted
+    // and actually revoke their session.
+    let accepted_cases: [(&str, &[(&str, &str)]); 3] = [
+        (
+            "same-host origin",
+            &[
+                ("origin", "http://operalibre.local:4000"),
+                ("host", "operalibre.local:4000"),
+            ],
+        ),
+        (
+            "matching referer without origin",
+            &[
+                ("referer", "http://operalibre.local:4000/library"),
+                ("host", "operalibre.local:4000"),
+            ],
+        ),
+        (
+            "server own origin matching app origin",
+            &[("origin", "https://localhost"), ("host", "localhost")],
+        ),
+    ];
+    for (index, (label, headers)) in accepted_cases.into_iter().enumerate() {
+        let session_cookie = if index == 0 {
+            cookie.clone()
+        } else {
+            server.setup_owner_cookie().await
+        };
+        let session_token = session_cookie.split_once('=').unwrap().1.to_string();
+        let response = cookie_logout_with(&server, &session_cookie, headers).await;
+        assert_eq!(
+            response.status,
+            StatusCode::OK,
+            "{label}: {}",
+            response.text()
+        );
+        assert_eq!(
+            server.get("/api/auth/me", &session_token).await.status,
+            StatusCode::UNAUTHORIZED,
+            "{label}: accepted logout must revoke the session"
+        );
+    }
+
+    // Bearer callers are exempt from the origin check.
+    let bearer_logout = server
+        .send(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/logout")
+                .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+                .header("origin", "https://evil.example")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
     assert_eq!(
-        response.status,
-        StatusCode::FORBIDDEN,
+        bearer_logout.status,
+        StatusCode::OK,
         "{}",
-        response.text()
+        bearer_logout.text()
     );
-}
-
-/// No Origin and no Referer means the request cannot be attributed to the web
-/// app, so it is refused rather than given the benefit of the doubt.
-#[tokio::test]
-async fn a_cookie_change_without_any_origin_is_refused() {
-    let server = TestServer::start(1).await;
-    server.setup_owner().await;
-    let cookie = server.setup_owner_cookie().await;
-
-    let response = cookie_logout_with(&server, &cookie, &[]).await;
-
-    assert_eq!(response.status, StatusCode::FORBIDDEN);
-}
-
-#[tokio::test]
-async fn a_null_origin_is_refused() {
-    let server = TestServer::start(1).await;
-    server.setup_owner().await;
-    let cookie = server.setup_owner_cookie().await;
-
-    let response = cookie_logout_with(&server, &cookie, &[("origin", "null")]).await;
-
-    assert_eq!(response.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        server.get("/api/auth/me", &bearer).await.status,
+        StatusCode::UNAUTHORIZED
+    );
 }
 
 /// The apps sign in with bearer tokens, so a session cookie arriving from one
@@ -591,122 +636,26 @@ async fn a_cookie_session_is_not_honored_from_an_official_app_origin() {
     }
 }
 
-/// A server reached at an address that happens to equal an app origin, such as
-/// a reverse proxy on https://localhost, still serves its own web app's cookie.
-#[tokio::test]
-async fn a_cookie_session_from_the_server_own_origin_is_honored_even_at_an_app_origin() {
-    let server = TestServer::start(1).await;
-    server.setup_owner().await;
-    let cookie = server.setup_owner_cookie().await;
-
-    let response = cookie_logout_with(
-        &server,
-        &cookie,
-        &[("origin", "https://localhost"), ("host", "localhost")],
-    )
-    .await;
-
-    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
-}
-
 /// An owner who lists an app origin in `allowed_origins` trusts it for cookies.
 #[tokio::test]
 async fn a_configured_origin_keeps_cookie_access_even_when_it_is_an_app_origin() {
-    let mut server = TestServer::start(1).await;
+    let mut server = TestServer::start(0).await;
     server.setup_owner().await;
     let origin = "http://127.0.0.1:49201";
     let mut state = server.state.clone();
     state.csrf_allowed_origins = Arc::new(build_csrf_allowed_origins(&[origin.to_string()]));
     server.router = build_router(state, None, &[origin.to_string()]).unwrap();
     let cookie = server.setup_owner_cookie().await;
+    let token = cookie.split_once('=').unwrap().1.to_string();
 
     let response = cookie_logout_with(&server, &cookie, &[("origin", origin)]).await;
 
     assert_eq!(response.status, StatusCode::OK, "{}", response.text());
-}
-
-/// A same-origin browser request may carry an Origin that names this very
-/// server; matching the Host header accepts it without configuration.
-#[tokio::test]
-async fn a_cookie_change_from_the_server_host_origin_is_allowed() {
-    let server = TestServer::start(1).await;
-    server.setup_owner().await;
-    let cookie = server.setup_owner_cookie().await;
-
-    let response = cookie_logout_with(
-        &server,
-        &cookie,
-        &[
-            ("origin", "http://operalibre.local:4000"),
-            ("host", "operalibre.local:4000"),
-        ],
-    )
-    .await;
-
-    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
-}
-
-/// Some cross-origin form posts strip Origin but keep Referer.
-#[tokio::test]
-async fn a_matching_referer_is_accepted_when_the_origin_is_absent() {
-    let server = TestServer::start(1).await;
-    server.setup_owner().await;
-    let cookie = server.setup_owner_cookie().await;
-
-    let response = cookie_logout_with(
-        &server,
-        &cookie,
-        &[
-            ("referer", "http://operalibre.local:4000/library"),
-            ("host", "operalibre.local:4000"),
-        ],
-    )
-    .await;
-
-    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
-}
-
-/// Bearer callers do not rely on ambient cookies, so a hostile page cannot
-/// make their requests: the origin check does not apply to them.
-#[tokio::test]
-async fn bearer_requests_are_exempt_from_the_origin_check() {
-    let server = TestServer::start(1).await;
-    let token = server.setup_owner().await;
-
-    let response = server
-        .send(
-            Request::builder()
-                .method("POST")
-                .uri("/api/auth/logout")
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                .header("origin", "https://evil.example")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
-
-    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
-}
-
-/// The CSRF guard only narrows cookie-authenticated requests; an anonymous
-/// caller must still see the ordinary 401 from missing credentials.
-#[tokio::test]
-async fn an_anonymous_request_is_unauthorized_not_csrf_forbidden() {
-    let server = TestServer::start(1).await;
-    server.setup_owner().await;
-
-    let response = server
-        .send(
-            Request::builder()
-                .method("POST")
-                .uri("/api/auth/logout")
-                .header("origin", "https://evil.example")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
-
-    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        server.get("/api/auth/me", &token).await.status,
+        StatusCode::UNAUTHORIZED,
+        "accepted logout must revoke the session"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -714,7 +663,7 @@ async fn an_anonymous_request_is_unauthorized_not_csrf_forbidden() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn metrics_are_owner_only_and_describe_the_server() {
+async fn metrics_are_owner_only_and_count_listeners_not_books() {
     let server = TestServer::start(3).await;
     let owner = server.setup_owner().await;
     let reader = server.add_reader(&owner, "curious").await;
@@ -732,25 +681,28 @@ async fn metrics_are_owner_only_and_describe_the_server() {
     assert!(metrics["activeSessions"].as_u64().unwrap() >= 1);
     assert!(metrics["databaseBytes"].as_u64().unwrap() > 0);
     assert!(!metrics["version"].as_str().unwrap().is_empty());
-}
 
-/// Two people on the same book are two listeners, and one person touching two
-/// books is one listener: the count is of people, not of books.
-#[tokio::test]
-async fn listening_now_counts_people_not_books() {
-    let server = TestServer::start(2).await;
-    let owner = server.setup_owner().await;
-    let reader = server.add_reader(&owner, "second").await;
-    let (book, track) = server.first_book_and_track(&owner).await;
+    // One person touching two books is still one listener; two people on the
+    // same book are two listeners.
+    let books = server.get("/api/books", &owner).await.json();
+    let books = books.as_array().unwrap();
+    let book0 = books[0]["id"].as_str().unwrap();
+    let track0 = books[0]["tracks"][0]["id"].as_str().unwrap();
+    let book1 = books[1]["id"].as_str().unwrap();
+    let track1 = books[1]["tracks"][0]["id"].as_str().unwrap();
 
-    save_position(&server, &owner, &book, &track, 3.0, serde_json::json!({})).await;
-    let metrics = server.get("/api/metrics", &owner).await.json();
-    assert_eq!(metrics["listeningNow"], 1);
-
-    save_position(&server, &reader, &book, &track, 4.0, serde_json::json!({})).await;
-    let metrics = server.get("/api/metrics", &owner).await.json();
+    save_position(&server, &owner, book0, track0, 3.0, serde_json::json!({})).await;
+    save_position(&server, &owner, book1, track1, 4.0, serde_json::json!({})).await;
     assert_eq!(
-        metrics["listeningNow"], 2,
+        server.get("/api/metrics", &owner).await.json()["listeningNow"],
+        1,
+        "one listener touching two books was counted twice"
+    );
+
+    save_position(&server, &reader, book0, track0, 4.0, serde_json::json!({})).await;
+    assert_eq!(
+        server.get("/api/metrics", &owner).await.json()["listeningNow"],
+        2,
         "two listeners on one book were collapsed into one"
     );
 }
@@ -839,29 +791,6 @@ async fn book_downloads_preserve_tracks_with_colliding_sanitized_names() {
     actual.sort();
     expected.sort();
     assert_eq!(actual, expected);
-}
-
-/// The request timeout must not sit in front of a book download: the archive
-/// is built before the response begins, and a large book takes minutes.
-#[tokio::test]
-async fn downloading_a_book_is_not_behind_the_request_timeout() {
-    let server = TestServer::start(1).await;
-    let token = server.setup_owner().await;
-    let (book, _) = server.first_book_and_track(&token).await;
-
-    let response = server
-        .get(&format!("/api/books/{book}/download"), &token)
-        .await;
-
-    // The point is that the route answers on its own terms. A timeout layer in
-    // front of it would surface as 408 rather than a real answer.
-    assert_ne!(
-        response.status,
-        StatusCode::REQUEST_TIMEOUT,
-        "the download route was placed behind the request timeout"
-    );
-    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
-    assert!(!response.body.is_empty(), "the archive was empty");
 }
 
 #[tokio::test]

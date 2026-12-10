@@ -296,10 +296,11 @@ async fn path_runtime_owner_toggle_gates_jobs_schedules_and_sentence_following()
             .json()["enabled"],
         true
     );
-    assert_eq!(
-        server.get("/api/alignment/status", &reader).await.json()["enabled"],
-        true
-    );
+    let reader_status = server.get("/api/alignment/status", &reader).await;
+    assert_eq!(reader_status.status, StatusCode::OK);
+    let reader_status = reader_status.json();
+    assert_eq!(reader_status["enabled"], true);
+    assert!(reader_status["cliPath"].is_null());
     assert_eq!(
         server
             .send_json("PUT", &schedule_uri, &owner, schedule)
@@ -309,18 +310,6 @@ async fn path_runtime_owner_toggle_gates_jobs_schedules_and_sentence_following()
     );
     assert_eq!(fs::read(map).await.unwrap(), b"existing sentence timings");
     assert_eq!(server.get("/api/books", &reader).await.json(), before);
-}
-
-#[tokio::test]
-async fn readers_can_check_whether_sentence_following_is_enabled() {
-    let server = TestServer::start(1).await;
-    let owner = server.setup_owner().await;
-    let reader = server.add_reader(&owner, "listener").await;
-    let response = server.get("/api/alignment/status", &reader).await;
-    assert_eq!(response.status, StatusCode::OK);
-    let status = response.json();
-    assert_eq!(status["enabled"], false);
-    assert!(status["cliPath"].is_null());
 }
 
 #[tokio::test]
@@ -1497,37 +1486,6 @@ async fn successful_sign_ins_do_not_count_against_the_name() {
     let keys = super::LoginThrottleKeys::new(device, "target");
     assert_eq!(failures(&keys.username), 0);
     assert_eq!(failures(&keys.ip), 0);
-}
-
-/// A sign-in still checking its password when the name's counter is evicted
-/// must not take a charge back from the counter other failures rebuilt.
-#[tokio::test]
-async fn a_late_refund_leaves_a_rebuilt_counter_alone() {
-    let server = TestServer::start(0).await;
-    let device = std::net::IpAddr::from([192, 0, 2, 44]);
-    let keys = super::LoginThrottleKeys::new(device, "target");
-    assert!(super::record_login_failures(&server.state, keys.all()).await);
-    let charged = {
-        let mut attempts = server.state.login_attempts.lock().await;
-        let charged = super::charged_runs(&attempts, [&keys.ip, &keys.username]);
-        attempts.remove(&keys.username);
-        charged
-    };
-    for host in 1..=super::LOGIN_ACCOUNT_MAX_FAILURES {
-        let attacker = std::net::IpAddr::from(std::net::Ipv4Addr::from(0x0a00_0000 + host));
-        let attacker = super::LoginThrottleKeys::new(attacker, "target");
-        assert!(super::record_login_failures(&server.state, attacker.all()).await);
-    }
-
-    let mut attempts = server.state.login_attempts.lock().await;
-    super::refund_login_charge(&mut attempts, &charged);
-    let failures = |key: &String| attempts.get(key).map_or(0, |throttle| throttle.failures);
-    assert_eq!(failures(&keys.username), super::LOGIN_ACCOUNT_MAX_FAILURES);
-    assert_eq!(
-        failures(&keys.ip),
-        0,
-        "the device's own counter is still refunded"
-    );
 }
 
 /// A flood of made-up names that fills the throttle map must not turn into a

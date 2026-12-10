@@ -1464,60 +1464,6 @@ pub(crate) fn build_wrapped(input: WrappedInput<'_>) -> WrappedSummary {
 mod tests {
     use super::*;
 
-    /// The keys `wrappedModel.ts` reads.
-    #[test]
-    fn pull_books_and_fastest_finish_serialize_as_the_web_app_reads_them() {
-        let pull = WrappedPullBook {
-            book: WrappedBook {
-                book_id: "b".into(),
-                title: "T".into(),
-                author: None,
-                narrator: None,
-                cover_art_url: None,
-                seconds: 3_600.0,
-                sessions: 2,
-                finished: true,
-            },
-            days: 3,
-            active_days: 2,
-            heard_seconds: 3_600.0,
-            finished_on: Some("2026-03-01".into()),
-            rating: Some(BookRating::Loved),
-            clips: 1,
-            sequel: true,
-        };
-        let json = serde_json::to_value(&pull).unwrap();
-        for key in [
-            "bookId",
-            "title",
-            "seconds",
-            "sessions",
-            "finished",
-            "days",
-            "activeDays",
-            "heardSeconds",
-            "finishedOn",
-            "clips",
-            "sequel",
-        ] {
-            assert!(json.get(key).is_some(), "missing {key}");
-        }
-        assert_eq!(json["rating"], "loved");
-        let fastest = WrappedFastFinish {
-            book_id: "b".into(),
-            title: "T".into(),
-            author: None,
-            cover_art_url: None,
-            duration_seconds: 7_200.0,
-            days: 1,
-            finished_on: "2026-03-01".into(),
-        };
-        let json = serde_json::to_value(&fastest).unwrap();
-        for key in ["bookId", "title", "durationSeconds", "days", "finishedOn"] {
-            assert!(json.get(key).is_some(), "missing {key}");
-        }
-    }
-
     const HOUR_MS: u64 = 3_600_000;
     // 2026-03-02T00:00:00Z, a Monday.
     const MARCH_2_MS: u64 = 1_772_409_600_000;

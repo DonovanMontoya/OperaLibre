@@ -31,6 +31,7 @@ const api: GiftOwnerSetupApi = {
   async cleanup() { calls.push({ kind: "cleanup" }); return { completed: 1, pending: 0 }; },
   async recover() { calls.push({ kind: "recover" }); return { recovered: 1, alreadyActive: 0, pending: 0 }; },
   async abandon() { calls.push({ kind: "abandon" }); return { abandoned: 1, completed: 1, pending: 0 }; },
+  async check() { calls.push({ kind: "check" }); return { broker: "ready", relay: snapshot.connectivity.relayAllowed ? "working" : "notConfigured", publicAddress: "working", checkedAt: 1_800_000_000 }; },
 };
 declare global { interface Window { ownerSetupCalls: typeof calls; testInsecureSetupCalls(): Promise<string[]>; ownerSetupChangeContext(): void } }
 window.ownerSetupCalls = calls;
@@ -43,4 +44,8 @@ window.testInsecureSetupCalls = async () => {
   return results;
 };
 // Only this isolated test fixture injects a local adapter/transport result.
-createRoot(document.getElementById("root")!).render(<GiftOwnerConfiguration secure={new URLSearchParams(location.search).get("secure") === "1"} api={api} />);
+// Rendered inside the same wrappers as Administration > Experiments, whose
+// type rules (for <strong> and <p>) apply to the setup.
+createRoot(document.getElementById("root")!).render(<div className="admin-shell"><section className="admin-card experiment-panel"><div className="admin-experiment-list experiment-body">
+  <GiftOwnerConfiguration secure={new URLSearchParams(location.search).get("secure") === "1"} api={api} />
+</div></section></div>);

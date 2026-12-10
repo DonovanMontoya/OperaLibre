@@ -42,6 +42,11 @@ class SelectionTests(unittest.TestCase):
     def test_changelog_does_not_hide_code_changes(self):
         self.assertEqual(select(['CHANGELOG.md', 'apps/web/src/App.tsx']), {'web', 'playback', 'android'})
 
+    def test_independent_subprojects_do_not_trigger_unrelated_jobs(self):
+        self.assertEqual(select(['com-operalibre-site/public/app.js']), set())
+        self.assertEqual(select(['addons/readalong-sync/recognize.mjs']), set())
+        self.assertEqual(select(['share-broker/src/index.ts']), {'web', 'server'})
+
 
 class PackageVersionTests(unittest.TestCase):
     def fixture(self, path, name):

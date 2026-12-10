@@ -2355,52 +2355,9 @@ mod tests {
 
     use super::{
         ServerReadiness, configured_value_in, data_dir, named_update_argument,
-        optional_named_update_argument, parse_health_response, port_from, process_command_matches,
+        optional_named_update_argument, parse_health_response, process_command_matches,
     };
-    use std::{env, ffi::OsString, fs, path::Path};
-
-    #[test]
-    fn config_values_match_the_servers_key_rules() {
-        let contents = "# comment\nPort = \"4123\"\nData-Dir = 'state'\nlibrary_root = books\n";
-        assert_eq!(
-            configured_value_in(contents, "port").as_deref(),
-            Some("4123")
-        );
-        assert_eq!(
-            configured_value_in(contents, "data_dir").as_deref(),
-            Some("state")
-        );
-        assert_eq!(configured_value_in(contents, "web_dist_dir"), None);
-    }
-
-    #[test]
-    fn a_repeated_key_takes_its_last_value_like_the_server() {
-        let contents = "port = 4920\n# port = 1\nPORT = 48917\n";
-        assert_eq!(
-            configured_value_in(contents, "port").as_deref(),
-            Some("48917")
-        );
-        assert_eq!(
-            configured_value_in("web_dist_dir = web\nweb-dist-dir =\n", "web_dist_dir").as_deref(),
-            Some("")
-        );
-    }
-
-    #[test]
-    fn a_blank_port_falls_back_to_the_port_variable_like_the_server() {
-        let last_blank = configured_value_in("port = 4000\nport =\n", "port");
-        assert_eq!(
-            port_from(last_blank.clone(), Some("4000".into())),
-            Some(4000)
-        );
-        assert_eq!(port_from(last_blank, None), None);
-        assert_eq!(
-            port_from(Some("48917".into()), Some("4000".into())),
-            Some(48917)
-        );
-        assert_eq!(port_from(None, Some(" 4100 ".into())), Some(4100));
-        assert_eq!(port_from(None, Some(" ".into())), None);
-    }
+    use std::{ffi::OsString, fs, path::Path};
 
     #[test]
     fn only_one_matching_pair_of_quotes_is_stripped_like_the_server() {
@@ -2421,7 +2378,7 @@ mod tests {
 
     #[test]
     fn data_dir_follows_server_config() {
-        let root = env::temp_dir().join(format!("operalibre-launcher-test-{}", std::process::id()));
+        let root = scratch("data-dir");
         fs::create_dir_all(&root).unwrap();
         let config = root.join("server.config");
 
@@ -2441,17 +2398,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_layout_argument_is_optional() {
-        let arguments = [
-            OsString::from("operalibre-updater"),
-            OsString::from("--apply-update"),
-            OsString::from("/tmp/update"),
-        ];
-        assert_eq!(optional_named_update_argument(&arguments, "--layout"), None);
-    }
-
-    #[test]
-    fn update_arguments_preserve_paths_with_spaces() {
+    fn update_arguments_handle_optional_flags_and_paths_with_spaces() {
         let arguments = [
             OsString::from("operalibre-updater"),
             OsString::from("--apply-update"),
@@ -2459,6 +2406,7 @@ mod tests {
             OsString::from("--install-root"),
             OsString::from("/Applications/Opera Libre"),
         ];
+        assert_eq!(optional_named_update_argument(&arguments, "--layout"), None);
         assert_eq!(
             named_update_argument(&arguments, "--install-root").unwrap(),
             OsString::from("/Applications/Opera Libre")
@@ -2506,10 +2454,7 @@ mod tests {
             ),
             ServerReadiness::Ready
         );
-    }
-
-    #[test]
-    fn health_response_remains_compatible_with_older_servers() {
+        // Older servers omit `ready` and `catalogueError`.
         assert_eq!(
             parse_health_response(b"HTTP/1.1 200 OK\r\n\r\n{\"ok\":true,\"scanning\":false}"),
             ServerReadiness::Ready

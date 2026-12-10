@@ -5,36 +5,19 @@ use super::*;
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn protected_routes_reject_an_anonymous_caller() {
+async fn protected_routes_reject_anonymous_and_invalid_tokens_and_setup_is_one_shot() {
     let server = TestServer::start(1).await;
     server.setup_owner().await;
 
-    let response = server
-        .send(
-            Request::builder()
-                .uri("/api/books")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
+    for uri in ["/api/books", "/api/auth/me", "/api/users"] {
+        let anonymous = server
+            .send(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await;
+        assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED, "anon {uri}");
 
-    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
-async fn an_invalid_token_is_rejected() {
-    let server = TestServer::start(1).await;
-    server.setup_owner().await;
-
-    let response = server.get("/api/books", "not-a-real-token").await;
-
-    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
-async fn setup_cannot_run_twice() {
-    let server = TestServer::start(1).await;
-    server.setup_owner().await;
+        let invalid = server.get(uri, "not-a-real-token").await;
+        assert_eq!(invalid.status, StatusCode::UNAUTHORIZED, "invalid {uri}");
+    }
 
     let second = server
         .send(
@@ -52,8 +35,25 @@ async fn setup_cannot_run_twice() {
                 .unwrap(),
         )
         .await;
-
     assert_eq!(second.status, StatusCode::BAD_REQUEST, "{}", second.text());
+
+    let usurper_login = server
+        .send(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "username": "usurper",
+                        "password": "usurper-password-1234"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(usurper_login.status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -217,90 +217,87 @@ async fn book_access_grants_are_enforced_on_every_book_route() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_full_track_request_returns_the_whole_file() {
-    let server = TestServer::start(1).await;
-    let token = server.setup_owner().await;
-    let (book, track) = server.first_book_and_track(&token).await;
-
-    let response = server
-        .get(&format!("/api/books/{book}/tracks/{track}/stream"), &token)
-        .await;
-
-    assert_eq!(response.status, StatusCode::OK);
-    assert_eq!(response.header(header::ACCEPT_RANGES), "bytes");
-    assert_eq!(response.body.len(), fixture_wav().len());
-}
-
-#[tokio::test]
-async fn a_mid_file_range_returns_exactly_that_slice() {
+async fn track_streaming_serves_full_partial_open_unsatisfiable_unsupported_private_uncompressed() {
     let server = TestServer::start(1).await;
     let token = server.setup_owner().await;
     let (book, track) = server.first_book_and_track(&token).await;
     let whole = fixture_wav();
+    let uri = format!("/api/books/{book}/tracks/{track}/stream");
 
-    let response = server
+    let full = server.get(&uri, &token).await;
+    assert_eq!(full.status, StatusCode::OK);
+    assert_eq!(full.header(header::ACCEPT_RANGES), "bytes");
+    assert_eq!(full.header(header::CACHE_CONTROL), "private");
+    assert_eq!(full.body.len(), whole.len());
+
+    let slice = server
         .send(
             Request::builder()
-                .uri(format!("/api/books/{book}/tracks/{track}/stream"))
+                .uri(&uri)
                 .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::ACCEPT_ENCODING, "gzip, br")
                 .header(header::RANGE, "bytes=100-199")
                 .body(Body::empty())
                 .unwrap(),
         )
         .await;
-
-    assert_eq!(response.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(slice.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(slice.header(header::CONTENT_ENCODING), "");
+    assert_eq!(slice.header(header::CONTENT_LENGTH), "100");
+    assert_eq!(slice.header(header::CACHE_CONTROL), "private");
     assert_eq!(
-        response.header(header::CONTENT_RANGE),
+        slice.header(header::CONTENT_RANGE),
         format!("bytes 100-199/{}", whole.len())
     );
-    assert_eq!(response.body, whole[100..200]);
-}
+    assert_eq!(slice.body, whole[100..200]);
 
-#[tokio::test]
-async fn an_open_ended_range_runs_to_the_end_of_the_file() {
-    let server = TestServer::start(1).await;
-    let token = server.setup_owner().await;
-    let (book, track) = server.first_book_and_track(&token).await;
-    let whole = fixture_wav();
-
-    let response = server
+    let open = server
         .send(
             Request::builder()
-                .uri(format!("/api/books/{book}/tracks/{track}/stream"))
+                .uri(&uri)
                 .header(header::AUTHORIZATION, format!("Bearer {token}"))
                 .header(header::RANGE, "bytes=200-")
                 .body(Body::empty())
                 .unwrap(),
         )
         .await;
+    assert_eq!(open.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(open.body, whole[200..]);
 
-    assert_eq!(response.status, StatusCode::PARTIAL_CONTENT);
-    assert_eq!(response.body, whole[200..]);
-}
-
-#[tokio::test]
-async fn an_unsatisfiable_range_is_refused_with_the_file_size() {
-    let server = TestServer::start(1).await;
-    let token = server.setup_owner().await;
-    let (book, track) = server.first_book_and_track(&token).await;
-
-    let response = server
+    let unsatisfiable = server
         .send(
             Request::builder()
-                .uri(format!("/api/books/{book}/tracks/{track}/stream"))
+                .uri(&uri)
                 .header(header::AUTHORIZATION, format!("Bearer {token}"))
                 .header(header::RANGE, "bytes=999999999-")
                 .body(Body::empty())
                 .unwrap(),
         )
         .await;
-
-    assert_eq!(response.status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(unsatisfiable.status, StatusCode::RANGE_NOT_SATISFIABLE);
     assert_eq!(
-        response.header(header::CONTENT_RANGE),
-        format!("bytes */{}", fixture_wav().len())
+        unsatisfiable.header(header::CONTENT_RANGE),
+        format!("bytes */{}", whole.len())
     );
+
+    for range in ["bytes=0-1,5-6", "items=0-99"] {
+        let unsupported = server
+            .send(
+                Request::builder()
+                    .uri(&uri)
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::RANGE, range)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(unsupported.status, StatusCode::OK, "{range}");
+        assert_eq!(unsupported.body.len(), whole.len(), "{range}");
+        assert!(
+            !unsupported.headers.contains_key(header::CONTENT_RANGE),
+            "{range}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -334,31 +331,6 @@ async fn json_responses_are_gzipped_for_a_client_that_accepts_it() {
     )
     .unwrap();
     assert_eq!(inflated, plain.body);
-}
-
-#[tokio::test]
-async fn an_audio_stream_is_never_compressed_even_when_the_client_accepts_it() {
-    let server = TestServer::start(1).await;
-    let token = server.setup_owner().await;
-    let (book, track) = server.first_book_and_track(&token).await;
-    let whole = fixture_wav();
-
-    let response = server
-        .send(
-            Request::builder()
-                .uri(format!("/api/books/{book}/tracks/{track}/stream"))
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                .header(header::ACCEPT_ENCODING, "gzip, br")
-                .header(header::RANGE, "bytes=100-199")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
-
-    assert_eq!(response.status, StatusCode::PARTIAL_CONTENT);
-    assert_eq!(response.header(header::CONTENT_ENCODING), "");
-    assert_eq!(response.header(header::CONTENT_LENGTH), "100");
-    assert_eq!(response.body, whole[100..200]);
 }
 
 #[tokio::test]

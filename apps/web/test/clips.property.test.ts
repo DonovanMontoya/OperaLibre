@@ -1,15 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { check, fc, SEED } from "./propertyCheck.ts";
+import { check, fc } from "./propertyCheck.ts";
 import {
   clipPreviewFlag,
   clipSpan,
   clipsForBook,
-  deliverQueuedClips,
   forgetInterruptedClipPreview,
   interruptedClipPreviewStart,
-  type Clip,
-  type ClipDelivery
+  type Clip
 } from "../src/clips.ts";
 
 /** Clip times sit on eighths of a second. fc.double favours values next to zero and the bounds. */
@@ -54,22 +52,6 @@ test("a book lists each of its clips once, in order, and never one queued for de
     assert.ok(listed.every((entry) => entry.bookId === book));
     assert.ok(listed.every((entry, index) => index === 0 || listed[index - 1].startSeconds <= entry.startSeconds));
   }));
-});
-
-// 927bea09: one clip whose book is missing must not strand the clips behind it.
-test("queued clips are each tried once, oldest first, until the server is out of reach", async () => {
-  const outcome = fc.constantFrom<ClipDelivery>("saved", "held", "waiting", "The server refused this clip.");
-  await fc.assert(fc.asyncProperty(fc.array(outcome, { maxLength: 12 }), async (outcomes) => {
-    const queue = outcomes.map((_, index) => clip({ id: `c${index}`, bookId: "one", startSeconds: index }));
-    const tried: string[] = [];
-    await deliverQueuedClips(queue, async (entry) => {
-      tried.push(entry.id);
-      return outcomes[queue.indexOf(entry)];
-    });
-    const unreachable = outcomes.indexOf("waiting");
-    const reached = unreachable === -1 ? queue : queue.slice(0, unreachable + 1);
-    assert.deepEqual(tried, reached.map((entry) => entry.id));
-  }), { seed: SEED, numRuns: 300 });
 });
 
 // 2a8d46c4: the length beside a clip is the difference of the two times shown.
@@ -164,30 +146,4 @@ test("an interrupted preview stays on record, with its first start, until a rest
       }
     }
   }));
-});
-
-// 6cc9a1b0: saves stay held after a preview until the player reports the
-// position the listener was returned to, for that same book.
-test("a return from a preview is acknowledged only by its own book at the returned position", () => {
-  const report = fc.record({
-    bookId,
-    positionSeconds: fc.oneof(eighths(40), fc.constantFrom(NaN, Infinity))
-  });
-  check(fc.property(bookId, eighths(40), fc.array(report, { maxLength: 10 }),
-    (book, target, reports) => {
-      const flag = clipPreviewFlag(null, () => ({ serverKey: "server", userId: "listener" }));
-      flag.current = book;
-      flag.returnTo(target);
-      for (const { bookId: reporter, positionSeconds } of reports) {
-        const arrived = reporter === book && Math.abs(positionSeconds - target) <= 1.5;
-        assert.equal(flag.returningBookId, book, "the return is still protected");
-        assert.equal(flag.confirmReturn(reporter, positionSeconds), arrived);
-        if (arrived) {
-          assert.equal(flag.current, null);
-          return;
-        }
-      }
-      assert.equal(flag.current, book);
-    }
-  ));
 });

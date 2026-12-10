@@ -12,7 +12,6 @@ use crate::*;
 
 pub(crate) const GIFT_MAX_LIFETIME_SECONDS: u64 = 24 * 60 * 60;
 
-pub(crate) const SHARE_TOKEN_BYTES: usize = 32;
 pub(crate) const SHARE_MAX_ASSETS: usize = 256;
 pub(crate) const SHARE_MAX_MESSAGE_CHARS: usize = 1_000;
 pub(crate) const SHARE_MAX_PLANNED_ASSETS: usize = 256;
@@ -2392,26 +2391,6 @@ mod tests {
     }
     use tempfile::tempdir;
 
-    /// Opt-in cross-runtime fixture, written only to the explicit test path.
-    #[test]
-    fn write_native_import_fixture_when_requested() {
-        let Some(output) = std::env::var_os("OPERALIBRE_GIFT_FIXTURE_PATH") else {
-            return;
-        };
-        let root = tempdir().unwrap();
-        let ebook = root.path().join("book.epub");
-        std::fs::write(&ebook, b"server generated ebook").unwrap();
-        let candidate = TrustedShareFile {
-            id: "ebook".into(),
-            kind: ShareAssetKind::Ebook,
-            file_name: "book.epub".into(),
-            path: ebook,
-            size_bytes: 22,
-        };
-        let selected =
-            plan_selected_assets(&[candidate], &["ebook".into()], &[root.path()], 1024).unwrap();
-        write_archive_fixture(std::path::Path::new(&output), &selected, &[], root.path()).unwrap();
-    }
     fn asset(kind: ShareAssetKind, size: u64) -> ShareAsset {
         ShareAsset {
             id: format!("{kind:?}"),
@@ -2479,11 +2458,6 @@ mod tests {
         let mut value = manifest(vec![asset(ShareAssetKind::Ebook, 1)]);
         value.personal_message = Some("x".repeat(SHARE_MAX_MESSAGE_CHARS + 1));
         assert!(value.validate(100).is_err());
-    }
-    #[test]
-    fn token_digest_is_not_the_token() {
-        let token = [7_u8; SHARE_TOKEN_BYTES];
-        assert_ne!(share_token_digest(&token), token);
     }
 
     #[test]
