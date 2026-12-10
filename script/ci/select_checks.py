@@ -41,6 +41,10 @@ def select(paths):
             selected.update({'web', 'playback', 'android'})
         elif path.startswith('apps/macos/') or path in {'Package.swift', 'Package.resolved'}:
             selected.add('apple')
+        elif path.startswith(('com-operalibre-site/', 'addons/readalong-sync/')):
+            continue
+        elif path.startswith('share-broker/'):
+            selected.update({'web', 'server'})
         else:
             # Scripts, manifests, release assets and new areas can affect multiple
             # consumers. Opt out only after their dependencies are understood.

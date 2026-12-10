@@ -231,15 +231,45 @@ mod tests {
         }
     }
     #[test]
-    fn optional_cross_runtime_fixture() {
-        let Some(path) = std::env::var_os("OPERALIBRE_PREVIEW_FIXTURE_PATH") else {
-            return;
-        };
+    fn signed_preview_envelope_encrypts_and_signs_with_aad() {
+        use ed25519_dalek::{Signature, Verifier};
+
         let signing = SigningKey::from_bytes(&[1; 32]);
         let encryption = [2_u8; 32];
         let preview = serde_json::json!({"version":1,"giftId":"gift____________","room":"room____________","expiresAt":200,"archiveSize":22,"archiveSha256":"a".repeat(64),"sender":"Alex","title":"A book","author":"A writer","summary":"A summary","message":"Private note","assets":[{"name":"book.epub","kind":"ebook","size":12,"sha256":"b".repeat(64)}]});
         let envelope = encrypt_signed_preview(&preview, &signing, &encryption).unwrap();
-        let fixture = serde_json::json!({"envelope":envelope,"key":URL_SAFE_NO_PAD.encode(encryption),"publicKey":URL_SAFE_NO_PAD.encode(signing.verifying_key().to_bytes())});
-        std::fs::write(path, serde_json::to_vec(&fixture).unwrap()).unwrap();
+        let nonce_bytes: [u8; 12] = URL_SAFE_NO_PAD
+            .decode(&envelope.nonce)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let mut ciphertext = URL_SAFE_NO_PAD.decode(&envelope.ciphertext).unwrap();
+        let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &encryption).unwrap());
+        let decrypted = key
+            .open_in_place(
+                Nonce::assume_unique_for_key(nonce_bytes),
+                Aad::from(CONTEXT),
+                &mut ciphertext,
+            )
+            .unwrap();
+        let signed: serde_json::Value = serde_json::from_slice(decrypted).unwrap();
+        let payload = URL_SAFE_NO_PAD
+            .decode(signed["payload"].as_str().unwrap())
+            .unwrap();
+        let signature = Signature::from_slice(
+            &URL_SAFE_NO_PAD
+                .decode(signed["signature"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(signing.verifying_key().verify(&payload, &signature).is_ok());
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&payload).unwrap(),
+            preview
+        );
+        if let Some(path) = std::env::var_os("OPERALIBRE_PREVIEW_FIXTURE_PATH") {
+            let fixture = serde_json::json!({"envelope":envelope,"key":URL_SAFE_NO_PAD.encode(encryption),"publicKey":URL_SAFE_NO_PAD.encode(signing.verifying_key().to_bytes())});
+            std::fs::write(path, serde_json::to_vec(&fixture).unwrap()).unwrap();
+        }
     }
 }

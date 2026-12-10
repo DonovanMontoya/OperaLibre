@@ -45,3 +45,14 @@ test("a server EPUB and its sync map remain primary when present", () => {
 
   assert.deepEqual(mergeDeviceReadingFiles(serverBook, deviceBook), serverBook);
 });
+
+test("merging a locally paired EPUB works when the server book omits companions", () => {
+  const serverBook: Pick<Book, "readingFile" | "companions" | "syncFile"> = {
+    readingFile: null,
+    companions: undefined,
+    syncFile: null
+  };
+  const merged = mergeDeviceReadingFiles(serverBook, deviceBook);
+  assert.equal(merged.readingFile?.id, deviceReadingFile.id);
+  assert.deepEqual(merged.companions, [deviceCompanion]);
+});

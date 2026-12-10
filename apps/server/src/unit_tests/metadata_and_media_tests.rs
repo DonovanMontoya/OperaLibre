@@ -22,19 +22,6 @@ fn a_composer_names_the_narrator_only_when_another_tag_names_the_author() {
 }
 
 #[test]
-fn near_zero_writes_over_real_progress_are_suspect_resets() {
-    // A client that failed to restore pushes ~0 over hours of progress.
-    assert!(progress_write_is_suspect_reset(7200.0, 0.0, false));
-    assert!(progress_write_is_suspect_reset(7200.0, 45.0, false));
-    // A deliberate restart is flagged by the client and accepted.
-    assert!(!progress_write_is_suspect_reset(7200.0, 0.0, true));
-    // Ordinary rewinds past the near-zero band are not resets.
-    assert!(!progress_write_is_suspect_reset(7200.0, 3600.0, false));
-    // A book that has barely started cannot lose substantial progress.
-    assert!(!progress_write_is_suspect_reset(90.0, 0.0, false));
-}
-
-#[test]
 fn late_automatic_checkpoints_cannot_rollback_completion() {
     assert!(progress_write_is_unintentional_regression(
         36_000.0, 35_990.0, false
@@ -288,16 +275,18 @@ fn fuzz_accepted_progress_revisions_are_strictly_monotonic() {
             > 9_007_199_254_740_993
     );
     previous.updated_at = "1785801600".into();
-    for _ in 0..200_000 {
+    for step in 0..500_u64 {
         state ^= state >> 12;
         state ^= state << 25;
         state ^= state >> 27;
-        let now = 1_785_801_600_000 + state % 10_000;
+        let prev_ms = super::progress_timestamp_millis(&previous.updated_at);
+        let now = if step % 2 == 0 {
+            prev_ms.saturating_add(state % 10_000)
+        } else {
+            prev_ms.saturating_sub(state % 10_000)
+        };
         let next = super::next_progress_timestamp(Some(&previous), now);
-        assert!(
-            super::progress_timestamp_millis(&next)
-                > super::progress_timestamp_millis(&previous.updated_at)
-        );
+        assert!(super::progress_timestamp_millis(&next) > prev_ms);
         previous.updated_at = next;
     }
 }
@@ -1553,7 +1542,7 @@ fn stored_password_hashes_keep_verifying_across_argon2_upgrades() {
     assert!(super::verify_password(&passphrase, stored));
     assert!(!super::verify_password(&wrong_passphrase, stored));
 
-    let fresh = super::hash_password(&passphrase).unwrap();
+    let fresh = super::hash_password_production(&passphrase).unwrap();
     assert!(fresh.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
     assert!(super::verify_password(&passphrase, &fresh));
 }

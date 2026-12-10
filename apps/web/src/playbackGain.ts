@@ -129,6 +129,7 @@ export class PlaybackGainChain {
       limiter.release.value = 0.25;
 
       source.connect(gain);
+      gain.connect(context.destination);
       limiter.connect(context.destination);
 
       this.chain?.source.disconnect();

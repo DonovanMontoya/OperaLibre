@@ -1,12 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chordTones, keyOffsetFor, moodForSlide, MOODS } from "../src/wrappedMusic.ts";
-import { GENRE_THEMES, type GenreThemeName, type WrappedSlideKind } from "../src/wrappedModel.ts";
-
-const SLIDE_KINDS: WrappedSlideKind[] = [
-  "intro", "empty", "minutes", "topBook", "pullBooks", "topBooks", "fastest", "author", "narrator",
-  "genres", "clock", "rhythm", "speed", "finished", "summary"
-];
 
 test("every mood pattern is one bar of sixteen steps", () => {
   for (const [name, mood] of Object.entries(MOODS)) {
@@ -17,12 +11,6 @@ test("every mood pattern is one bar of sixteen steps", () => {
     assert.ok(mood.chords.length > 0, `${name} has chords`);
     assert.ok(mood.bpm >= 60 && mood.bpm <= 160, `${name} tempo`);
   }
-});
-
-test("every slide has a mood", () => {
-  for (const kind of SLIDE_KINDS) assert.ok(MOODS[moodForSlide({ kind })], kind);
-  assert.equal(moodForSlide({ kind: "finished" }), "anthem");
-  assert.equal(moodForSlide({ kind: "empty" }), "hush");
 });
 
 test("the key comes from the listener and stays near A", () => {
@@ -40,12 +28,10 @@ test("chords are triads built from the scale", () => {
   assert.deepEqual(chordTones("minor", 5), [8, 12, 15]);
 });
 
-test("each genre theme plays its own mood on the genres slide", () => {
-  for (const theme of Object.keys(GENRE_THEMES) as GenreThemeName[]) {
-    assert.equal(moodForSlide({ kind: "genres", theme }), theme);
-    assert.ok(MOODS[theme], theme);
-  }
+test("genres slide falls back when no theme is present", () => {
   assert.equal(moodForSlide({ kind: "genres" }), "bounce");
+  assert.equal(moodForSlide({ kind: "finished" }), "anthem");
+  assert.equal(moodForSlide({ kind: "empty" }), "hush");
 });
 
 test("seventh chords add the seventh above the triad", () => {

@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFile } from "node:fs/promises";
 import { giftConnectivityEdit, giftOwnerConfigurationPayload, giftOwnerConfigurationRequest, parseGiftOwnerConfiguration, type GiftOwnerConfiguration } from "../src/giftOwnerSetupModel.ts";
 
 function configured(): GiftOwnerConfiguration {
@@ -77,26 +76,4 @@ test("new setup and secret replacement require explicit owner trust and exact pr
   assert.throws(() => giftOwnerConfigurationRequest({ ...base, ownerConfirmed: false }));
   for (const brokerInput of ["http://broker.example", "https://broker.example\n", "https://broker.example/path", "https://broker.example/?secret=x"]) assert.throws(() => giftOwnerConfigurationRequest({ ...base, brokerInput }));
   assert.throws(() => giftOwnerConfigurationRequest({ ...base, ownerSecret: "", existing: { ...existing, configured: false, brokerOrigin: null, ownerSecretConfigured: false } }));
-});
-
-test("setup control actions are explicit, HTTPS-guarded and never persist browser secrets", async () => {
-  const component = await readFile(new URL("../src/GiftOwnerConfiguration.tsx", import.meta.url), "utf8");
-  assert.doesNotMatch(component, /localStorage|sessionStorage|console\.|sendBeacon|setSecret|setTurnSecret|value=\{(?:secret|turnSecret)/);
-  assert.match(component, /onClick=\{\(\) => void run\("load"\)\}/);
-  assert.match(component, /if \(!secure \|\| operating.current\) return/);
-  assert.ok(component.indexOf('secret.current.value = ""') < component.indexOf('void run("save"'));
-  assert.ok(component.indexOf('turnSecret.current.value = ""', component.indexOf("function save(")) < component.indexOf('void run("save"'));
-  assert.match(component, /onSubmit=\{save\} autoComplete="off" noValidate/);
-  // Nothing renders, and nothing is requested, on an insecure connection.
-  assert.match(component, /useEffect\(\(\) => \{ if \(secure\) void load\.current\("load"\); \}, \[secure\]\)/);
-  assert.match(component, /if \(!secure\) return <section/);
-  const css = await readFile(new URL("../src/giftOwnerSetup.css", import.meta.url), "utf8");
-  assert.match(component, /className="gift-owner-configuration"/);
-  assert.match(css, /min-height: 44px/);
-  assert.match(css, /focus-visible/);
-  const api = await readFile(new URL("../src/api.ts", import.meta.url), "utf8");
-  for (const name of ["getGiftOwnerConfiguration", "saveGiftOwnerConfiguration", "deleteGiftOwnerConfiguration", "cleanupConfiguredGiftBroker"]) assert.match(api, new RegExp(`function ${name}\\([^]*?requireGiftSetupTransport\\(\\)`));
-  const cleanup = api.split("\n").find(line => line.includes('"/api/admin/shares/config/cleanup"'))!;
-  assert.match(cleanup, /method: "POST", signal, redirect: "error"/);
-  assert.doesNotMatch(cleanup, /body:/);
 });

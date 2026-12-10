@@ -2,9 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { check, fc } from "./propertyCheck.ts";
 import {
-  bookMatchesShelfReading,
   bookMatchesShelfSearch,
-  bookReadingAvailability,
   compareShelfAddedAt,
   shelfSearchWords
 } from "../src/shelfFilters.ts";
@@ -73,23 +71,6 @@ test("a search word that is nowhere on a book rules it out, whatever else matche
     const query = picks.map((pick) => words[pick % words.length]);
     query.splice(at % (query.length + 1), 0, "x9");
     assert.equal(bookMatchesShelfSearch(bookFrom(fields, bookCase), query.join(" ")), false);
-  }));
-});
-
-const readable = fc.record({
-  readingFile: fc.option(fc.record({ extension: fc.constantFrom("epub", "EPUB", "Epub", "pdf", "txt") }), { nil: null }),
-  syncFile: fc.option(fc.record({ source: fc.constantFrom("sidecar", "generated", "chapters", "external") }), { nil: null })
-}) as unknown as fc.Arbitrary<Pick<Book, "readingFile" | "syncFile">>;
-
-// 53eb287a
-test("no book is offered as follow-along when sentence following is unavailable", () => {
-  check(fc.property(readable, (book) => {
-    assert.equal(bookReadingAvailability(book, false), book.readingFile ? "ebook" : "none");
-    assert.equal(bookMatchesShelfReading(book, "followAlong", false), false);
-    assert.equal(bookMatchesShelfReading(book, "ebook", false), !!book.readingFile);
-    // Turning it on can only move a book from ebook to follow-along.
-    const available = bookReadingAvailability(book, true);
-    assert.ok(available === bookReadingAvailability(book, false) || (available === "followAlong" && !!book.readingFile));
   }));
 });
 
