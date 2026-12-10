@@ -761,6 +761,16 @@ async fn only_current_cover_revisions_are_cacheable_without_revalidation() {
         .await;
     assert_eq!(thumb_revalidated.status, StatusCode::NOT_MODIFIED);
     assert_eq!(thumb_revalidated.header(header::CACHE_CONTROL), immutable);
+    // The app asks for `size=thumb&size=display` so older servers, which only
+    // know `size=display`, still resize; this server takes the first size.
+    let thumb_with_fallback = server
+        .get(&format!("{url}&size=thumb&size=display"), &owner)
+        .await;
+    assert_eq!(thumb_with_fallback.status, StatusCode::OK);
+    assert_eq!(
+        thumb_with_fallback.header(header::ETAG),
+        thumb.header(header::ETAG)
+    );
 
     // ABS-style width queries map small widths to the thumbnail variant and
     // larger widths to the display variant.
@@ -858,6 +868,15 @@ async fn libation_cover_art_prefers_thumbnail_when_requested_and_revalidates() {
         .await;
     assert_eq!(revalidated.status, StatusCode::NOT_MODIFIED);
     assert!(revalidated.body.is_empty());
+
+    let thumb_with_fallback = server
+        .get(
+            "/api/libation/covers/pic123?size=thumb&size=display",
+            &owner,
+        )
+        .await;
+    assert_eq!(thumb_with_fallback.status, StatusCode::OK);
+    assert_eq!(thumb_with_fallback.body, thumb_bytes);
 }
 
 #[tokio::test]

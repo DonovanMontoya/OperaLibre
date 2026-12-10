@@ -16,6 +16,9 @@ export function thumbCoverPath(path: string): string {
   if (!/^\/api\/(?:books\/[^/?#]+\/cover|libation\/covers\/[^/?#]+)(?:\?|$)/.test(path)) return path;
   const url = new URL(path, "http://cover.invalid");
   url.searchParams.set("size", "thumb");
+  // Servers before thumbnails only know `size=display` and would otherwise send
+  // the full original for every tile. Newer servers take the first size given.
+  url.searchParams.append("size", "display");
   return `${url.pathname}${url.search}${url.hash}`;
 }
 

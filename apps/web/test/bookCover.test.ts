@@ -6,10 +6,13 @@ import { library } from "./performance/fixtures.ts";
 test("display and thumbnail artwork preserve revisions and leave other image providers alone", () => {
   assert.equal(displayCoverPath("/api/books/one/cover?v=abc"), "/api/books/one/cover?v=abc&size=display");
   assert.equal(displayCoverPath("/api/books/one/cover?v=abc&size=display"), "/api/books/one/cover?v=abc&size=display");
-  assert.equal(thumbCoverPath("/api/books/one/cover?v=abc"), "/api/books/one/cover?v=abc&size=thumb");
-  assert.equal(thumbCoverPath("/api/books/one/cover?v=abc&size=display"), "/api/books/one/cover?v=abc&size=thumb");
-  assert.equal(thumbCoverPath("/api/libation/covers/pic123"), "/api/libation/covers/pic123?size=thumb");
-  assert.equal(thumbCoverPath("/api/libation/covers/pic123?size=thumb"), "/api/libation/covers/pic123?size=thumb");
+  assert.equal(thumbCoverPath("/api/books/one/cover?v=abc"), "/api/books/one/cover?v=abc&size=thumb&size=display");
+  assert.equal(thumbCoverPath("/api/books/one/cover?v=abc&size=display"), "/api/books/one/cover?v=abc&size=thumb&size=display");
+  assert.equal(thumbCoverPath("/api/libation/covers/pic123"), "/api/libation/covers/pic123?size=thumb&size=display");
+  assert.equal(thumbCoverPath("/api/libation/covers/pic123?size=thumb"), "/api/libation/covers/pic123?size=thumb&size=display");
+  // A thumbnail asked of the display path again (or the reverse) stays one size.
+  assert.equal(thumbCoverPath(thumbCoverPath("/api/books/one/cover?v=abc")), "/api/books/one/cover?v=abc&size=thumb&size=display");
+  assert.equal(displayCoverPath(thumbCoverPath("/api/books/one/cover?v=abc")), "/api/books/one/cover?v=abc&size=display");
   for (const path of ["https://example.com/cover.jpg", "/Items/one/Images/Primary", "blob:cover", "/demo/alice/cover.svg"]) {
     assert.equal(displayCoverPath(path), path);
     assert.equal(thumbCoverPath(path), path);
