@@ -14,6 +14,9 @@ private final class ViewportPageLoad: NSObject, WKNavigationDelegate {
 /// plain ViewController with an optional webView; no app plugins are needed here.
 @MainActor
 final class NativeTabsTests: XCTestCase {
+    // A cold CI simulator can take well over 10 seconds to start its first web process.
+    static let pageLoadTimeout: TimeInterval = 45
+
     private let items: [JSObject] = [
         ["id": "shelf", "title": "Shelf"],
         ["id": "settings", "title": "Settings"]
@@ -45,7 +48,7 @@ final class NativeTabsTests: XCTestCase {
             });
             </script>
             """, baseURL: nil)
-        await fulfillment(of: [loaded], timeout: 10)
+        await fulfillment(of: [loaded], timeout: Self.pageLoadTimeout)
         let content = ViewController()
         content.view = webView
         content.webView = webView
@@ -97,7 +100,7 @@ final class NativeTabsTests: XCTestCase {
         let observer = ViewportPageLoad(loaded)
         webView.navigationDelegate = observer
         webView.loadHTMLString("<meta name='viewport' content='width=device-width,initial-scale=1'>", baseURL: nil)
-        await fulfillment(of: [loaded], timeout: 10)
+        await fulfillment(of: [loaded], timeout: Self.pageLoadTimeout)
         let content = ViewController()
         content.view = webView
         content.webView = webView
@@ -279,7 +282,7 @@ final class NativeTabsTests: XCTestCase {
         let observer = ViewportPageLoad(loaded)
         webView.navigationDelegate = observer
         webView.loadHTMLString("<meta name='viewport' content='width=device-width,initial-scale=1'>", baseURL: nil)
-        await fulfillment(of: [loaded], timeout: 10)
+        await fulfillment(of: [loaded], timeout: Self.pageLoadTimeout)
         let content = ViewController()
         content.view = webView
         content.webView = webView
