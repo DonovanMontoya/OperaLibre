@@ -150,6 +150,17 @@ test("a shelf cover is kept on the device and replaced when its revision changes
     await offline.cacheShelfCover(replaced, "https://server/cover?v=two&token=b");
     assert.match(await offline.getOfflineCoverUrl(replaced, false) ?? "", /-two\.png$/);
     assert.equal(await offline.getOfflineCoverUrl(book, false), null, "the earlier revision is removed");
+
+    // Thumbnail and display variants coexist for the same revision, and a
+    // revision bump evicts both variants of the previous revision.
+    await offline.cacheShelfCover(replaced, "https://server/cover?v=two&size=thumb&token=b", "thumb");
+    assert.match(await offline.getOfflineCoverUrl(replaced, false, "thumb") ?? "", /-two-thumb\.jpg$/);
+    assert.match(await offline.getOfflineCoverUrl(replaced, false, "display") ?? "", /-two\.png$/);
+    const third = { ...book, coverArtUrl: "/api/books/b/cover?v=three" };
+    await offline.cacheShelfCover(third, "https://server/cover?v=three&size=thumb&token=b", "thumb");
+    assert.match(await offline.getOfflineCoverUrl(third, false, "thumb") ?? "", /-three-thumb\.jpg$/);
+    assert.equal(await offline.getOfflineCoverUrl(replaced, false, "thumb"), null);
+    assert.equal(await offline.getOfflineCoverUrl(replaced, false, "display"), null);
   } finally {
     globalThis.fetch = realFetch;
   }

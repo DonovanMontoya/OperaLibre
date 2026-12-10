@@ -8,7 +8,8 @@ import {
   getStoredMediaToken,
   getSyncMap,
   listJobs,
-  readalongUrl
+  readalongUrl,
+  usesSameOriginMediaCookie
 } from "./api";
 import { createAlignmentStatusUpdater, readAlignmentPreference, writeAlignmentPreference } from "./alignmentPreference";
 import { syncMapCacheReducer } from "./syncMapCache";
@@ -110,10 +111,11 @@ export function useReadalong({
         ?? selectedCompanionList[0]
         ?? null;
   const showGallery = activeCompanionId === GALLERY_COMPANION_ID || (!activeCompanion && galleryAvailable);
-  // The companion URL carries the media token. Until the token is known the
-  // URL would change a moment later and the reader would open the EPUB
-  // twice, so the reader waits for it.
-  const companionUrlReady = demoMode || native || !isOperaLibre || !!getStoredMediaToken();
+  // Cross-origin and native companion URLs carry the media token. Until the
+  // token is known the URL would change a moment later and the reader would
+  // open the EPUB twice, so the reader waits for it. Same-origin browser
+  // sessions authenticate via the HttpOnly cookie and need no token in the URL.
+  const companionUrlReady = demoMode || native || !isOperaLibre || usesSameOriginMediaCookie() || !!getStoredMediaToken();
   const companionFilesKey = JSON.stringify([...selectedCompanionList, ...selectedCompanionGroups.images].map((file) => [file.id, file.extension]));
   const companionScope = `${getServerStorageKey()}:${currentUser.id}:${selectedBook?.id ?? ""}:${companionFilesKey}`;
   const [localCompanions, setLocalCompanions] = useState<{ scope: string; urls: Record<string, string | null> } | null>(null);

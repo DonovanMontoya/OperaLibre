@@ -13,6 +13,7 @@ import {
 } from "./carPlay";
 import { BOOK_GAIN_DEFAULT } from "./bookVolume";
 import { getProfileStats, getServerStorageKey, mediaUrl } from "./api";
+import { thumbCoverPath } from "./bookCover";
 import { buildCarLibrarySnapshot, type CarPlaybackSession, carSessionIsWorthSaving } from "./carLibrary.ts";
 import { cacheProgress, getCachedProgress, getOfflineCoverUrl, getOfflineTrackUrl, warnCacheFailure } from "./offline";
 import type { PluginListenerHandle } from "@capacitor/core";
@@ -145,8 +146,8 @@ export function useCarPlay({
         downloadedBookIds,
         bookGains,
         coverUrl: async (book) => {
-          const local = await getOfflineCoverUrl(book).catch(() => null);
-          return local ?? (book.coverArtUrl ? mediaUrl(book.coverArtUrl) : null);
+          const local = await getOfflineCoverUrl(book, undefined, "thumb").catch(() => null);
+          return local ?? (book.coverArtUrl ? mediaUrl(thumbCoverPath(book.coverArtUrl)) : null);
         },
         resolveTrackUrl: async (book, track) => {
           const local = book.source === "device"

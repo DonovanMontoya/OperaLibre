@@ -1,6 +1,6 @@
 import { Capacitor } from "@capacitor/core";
 import { useEffect, useRef, useState } from "react";
-import { getOfflineCoverUrl, releaseOfflineMediaUrl } from "./offline";
+import { getOfflineCoverUrl, releaseOfflineMediaUrl, type ShelfCoverVariant } from "./offline";
 import type { Book } from "./types";
 
 type CoverLookup = { current: string | null; fallback: string | null };
@@ -20,7 +20,7 @@ function remember(key: string, lookup: CoverLookup) {
 }
 
 /** Finish the disk lookup before starting a network image in the native app. */
-export function useOfflineCover(book: Book, key: string) {
+export function useOfflineCover(book: Book, key: string, variant: ShelfCoverVariant = "display") {
   const native = Capacitor.isNativePlatform();
   const latestBook = useRef(book);
   latestBook.current = book;
@@ -39,14 +39,14 @@ export function useOfflineCover(book: Book, key: string) {
       }
       return url;
     };
-    void getOfflineCoverUrl(snapshot, false).catch(() => null).then(async result => {
+    void getOfflineCoverUrl(snapshot, false, variant).catch(() => null).then(async result => {
       const current = keep(result);
       if (current) remember(key, { current, fallback: null });
       if (!active) return;
       setResolved({ key, current, fallback: null });
       if (current) return;
       // An older downloaded cover must not delay the current server artwork.
-      const fallback = keep(await getOfflineCoverUrl(snapshot, true).catch(() => null));
+      const fallback = keep(await getOfflineCoverUrl(snapshot, true, variant).catch(() => null));
       remember(key, { current, fallback });
       if (active) setResolved({ key, current, fallback });
     });
@@ -54,7 +54,7 @@ export function useOfflineCover(book: Book, key: string) {
       active = false;
       urls.forEach(releaseOfflineMediaUrl);
     };
-  }, [key, native]);
+  }, [key, native, variant]);
   // Read on every key, not only at mount: a book's page handed another title
   // keeps its cover mounted, and must not wait on a lookup the shelf has done.
   const known = resolved?.key === key ? null : lastLookup.get(key);

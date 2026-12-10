@@ -263,11 +263,21 @@ pub(crate) async fn get_libation_cover_art(
     State(state): State<AppState>,
     Extension(_): Extension<AuthUser>,
     Path(picture_id): Path<String>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     if !valid_libation_picture_id(&picture_id) {
         return Err(ApiError::not_found("Libation cover art not found"));
     }
+
+    let prefer_thumb = query
+        .as_deref()
+        .is_some_and(|query| query.split('&').any(|pair| pair == "size=thumb"));
+    let suffixes: [&str; 4] = if prefer_thumb {
+        ["_300x300", "_500x500", "Native", "_80x80"]
+    } else {
+        ["Native", "_500x500", "_300x300", "_80x80"]
+    };
 
     let mut files_dirs = state
         .libation_config
@@ -286,8 +296,36 @@ pub(crate) async fn get_libation_cover_art(
     );
     for files_dir in files_dirs {
         let images_dir = files_dir.join("Images");
-        for suffix in ["Native", "_500x500", "_300x300", "_80x80"] {
+        for suffix in suffixes {
             let path = images_dir.join(format!("{picture_id}{suffix}.jpg"));
+            let Ok(metadata) = fs::metadata(&path).await else {
+                continue;
+            };
+            if !metadata.is_file() || metadata.len() == 0 {
+                continue;
+            }
+            if let Some(etag) = file_etag(&metadata) {
+                if if_none_match_matches(&headers, &etag) {
+                    return Ok(Response::builder()
+                        .status(StatusCode::NOT_MODIFIED)
+                        .header(ETAG, etag)
+                        .header(CACHE_CONTROL, COVER_CACHE_CONTROL)
+                        .body(Body::empty())?);
+                }
+                let Ok(file) = fs::File::open(&path).await else {
+                    continue;
+                };
+                return Ok(Response::builder()
+                    .status(StatusCode::OK)
+                    .header(CONTENT_TYPE, "image/jpeg")
+                    .header(CONTENT_LENGTH, metadata.len().to_string())
+                    .header(ETAG, etag)
+                    .header(CACHE_CONTROL, COVER_CACHE_CONTROL)
+                    .body(Body::from_stream(ReaderStream::with_capacity(
+                        file,
+                        64 * 1024,
+                    )))?);
+            }
             match fs::read(&path).await {
                 Ok(data) if !data.is_empty() => {
                     let etag = bytes_etag(&data);
@@ -314,7 +352,11 @@ pub(crate) async fn get_libation_cover_art(
 
     let cdn_url =
         format!("https://images-na.ssl-images-amazon.com/images/I/{picture_id}._SL300_.jpg");
-    Ok(Redirect::temporary(&cdn_url).into_response())
+    let mut response = Redirect::temporary(&cdn_url).into_response();
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static(COVER_CACHE_CONTROL));
+    Ok(response)
 }
 
 /// A catalogue book's matching keys, normalized once per listing rather than

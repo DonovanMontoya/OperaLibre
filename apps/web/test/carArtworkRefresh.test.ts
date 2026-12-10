@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { loadHook } from "./hookHarness.ts";
 import { library } from "./performance/fixtures.ts";
+import * as bookCover from "../src/bookCover.ts";
 import * as carLibrary from "../src/carLibrary.ts";
 import type { Book } from "../src/types.ts";
 
@@ -36,6 +37,7 @@ test("paused artwork replacement and removal publish new CarPlay snapshots witho
       addCarPlayListener: async () => null, getCarPlayState: async () => null,
       syncCarLibrary: async (snapshot: carLibrary.CarLibrarySnapshot) => { snapshots.push(snapshot); received(); }},
     "./api": {getServerStorageKey: () => "server", mediaUrl: (url: string) => url},
+    "./bookCover": bookCover,
     "./bookVolume": {BOOK_GAIN_DEFAULT:1}, "./carLibrary.ts": carLibrary,
     "./offline": {getOfflineCoverUrl: async () => null, getOfflineTrackUrl: async () => null},
     "./reliability": {}, "./progressSeekIntent": {}

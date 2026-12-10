@@ -62,7 +62,8 @@ import {
   browserApiBase,
   normalizeServerAddress,
   requireSecurePublicServerAddress,
-  upgradeStoredNativeServerAddress
+  upgradeStoredNativeServerAddress,
+  usesSameOriginMediaCookieFor
 } from "./serverAddress";
 import { readServerId, refuseDifferentServer } from "./serverIdentity";
 import { addressKey, CredentialVault, reconnectCandidates } from "./addressCredentials";
@@ -1819,7 +1820,27 @@ export async function listJobs(kind?: string) {
   return request<JobStatus[]>(`/api/jobs${query}`);
 }
 
+/**
+ * Same-origin browser sessions send the HttpOnly session cookie on every image,
+ * audio, and download request automatically. Leaving `?token=` off keeps media
+ * URLs stable across sign-ins so browser HTTP caches survive session rotation.
+ */
+export function usesSameOriginMediaCookie(): boolean {
+  if (typeof window === "undefined") {
+    return false;
+  }
+  return usesSameOriginMediaCookieFor(
+    currentApiBase(),
+    window.location?.origin,
+    usesNativeCredentialStorage(),
+    getServerType()
+  );
+}
+
 function appendMediaToken(path: string) {
+  if (usesSameOriginMediaCookie()) {
+    return path;
+  }
   const token = getStoredMediaToken();
   if (!token) {
     return path;

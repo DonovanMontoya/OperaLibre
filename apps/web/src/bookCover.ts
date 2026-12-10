@@ -11,6 +11,14 @@ export function displayCoverPath(path: string): string {
   return `${url.pathname}${url.search}${url.hash}`;
 }
 
+/** Compact JPEG thumbnail for shelves, car lists, and catalog grids. */
+export function thumbCoverPath(path: string): string {
+  if (!/^\/api\/(?:books\/[^/?#]+\/cover|libation\/covers\/[^/?#]+)(?:\?|$)/.test(path)) return path;
+  const url = new URL(path, "http://cover.invalid");
+  url.searchParams.set("size", "thumb");
+  return `${url.pathname}${url.search}${url.hash}`;
+}
+
 export function coverFileError(file: Pick<File, "name" | "size" | "type">): string | null {
   if (file.size === 0) return "Choose an image that is not empty.";
   if (file.size > MAX_COVER_BYTES) return "The cover must be 8 MiB or smaller.";
