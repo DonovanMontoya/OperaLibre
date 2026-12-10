@@ -247,6 +247,8 @@ public final class AudiobookPlayer {
     private var packetAudio: PacketAudioAsset?
     private var initialSeekComplete = false
     private var positionEstablished = false
+    /// The item whose ready-to-play resume has started, so it starts only once.
+    private weak var resumingItem: AVPlayerItem?
     private(set) var isClipPreview = false
     private var seekSerial = 0
     private var finishedWhileInactive = false
@@ -786,6 +788,11 @@ public final class AudiobookPlayer {
                 guard let self, let item, generation == self.generation else { return }
                 switch item.status {
                 case .readyToPlay:
+                    // The initial and the ready callbacks can both find the item ready
+                    // by the time they run. A second resume seek would supersede the
+                    // first and spend its retries, so resume each item once.
+                    guard self.resumingItem !== item else { return }
+                    self.resumingItem = item
                     let ready: (Bool) -> Void = { [weak self] reached in
                         guard let self, generation == self.generation,
                               player === self.player, player.currentItem === item else { return }
