@@ -353,7 +353,11 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let info = taskInfo(task), let error else { return }
         let nsError = error as NSError
-        if nsError.code != NSURLErrorCancelled,
+        // A user cancel drops the resume data; a task the system cancelled in
+        // the background (app quit, low storage) reports the same code with a
+        // reason key and should resume later.
+        let systemCancelled = nsError.userInfo[NSURLErrorBackgroundTaskCancelledReasonKey] != nil
+        if nsError.code != NSURLErrorCancelled || systemCancelled,
            let resumeData = nsError.userInfo[NSURLSessionDownloadTaskResumeData] as? Data,
            !resumeData.isEmpty,
            let source = info.source,
