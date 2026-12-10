@@ -163,6 +163,7 @@ const SettingsPage = lazy(() => import("./SettingsPage").then((m) => ({ default:
 const AudiobookUploadDialog = lazy(() => import("./UploadDialogs").then((m) => ({ default: m.AudiobookUploadDialog })));
 const EbookUploadDialog = lazy(() => import("./UploadDialogs").then((m) => ({ default: m.EbookUploadDialog })));
 const MetadataEditorDialog = lazy(() => import("./MetadataEditorDialog").then((m) => ({ default: m.MetadataEditorDialog })));
+import { LazyViewBoundary } from "./LazyViewBoundary";
 import { useLibrary } from "./useLibrary";
 import { useLibraryRefresh } from "./useLibraryRefresh";
 import { useNowPlaying } from "./useNowPlaying";
@@ -2598,6 +2599,7 @@ export function MainApp({
       ) : null}
       </SheetPresence>
 
+      <LazyViewBoundary>
       <Suspense fallback={null}>
         {metadataEditor.metadataEditOpen && metadataEditor.metadataForm && metadataEditor.metadataBook ? (
           <MetadataEditorDialog books={books} editor={metadataEditor} />
@@ -2622,6 +2624,7 @@ export function MainApp({
 
         {!native && agentAccessOpen ? <AgentAccessDialog onClose={() => setAgentAccessOpen(false)} /> : null}
       </Suspense>
+      </LazyViewBoundary>
 
       <FinishedBookPrompt
         books={books}
@@ -2642,6 +2645,7 @@ export function MainApp({
         enabled={!demoMode && !localMode}
       />
 
+      <LazyViewBoundary>
       <Suspense fallback={null}>
         {capabilities.administration && !native && usersModalOpen ? (
           <AdminPanel
@@ -2775,6 +2779,7 @@ export function MainApp({
           />
         ) : null}
       </Suspense>
+      </LazyViewBoundary>
 
       {native && startupViewReady && launchCoverLifted && !nativeTabsReady ? (
         <SpineTabBar

@@ -15,6 +15,7 @@ import { jobProblem } from "./syncQuality";
 import { SyncProblem } from "./SyncProblem";
 import type { NativePlayerSheet } from "./PlayerSheets";
 import { lazy, Suspense, type ReactNode } from "react";
+import { LazyViewBoundary } from "./LazyViewBoundary";
 
 const EpubReadalong = lazy(() => import("./EpubReadalong").then((m) => ({ default: m.EpubReadalong })));
 
@@ -264,6 +265,7 @@ export function renderEpubReader({
 
   return (
     selectedBook && activeCompanion && activeCompanionUrl && activeCompanion.extension === "epub" && !showGallery ? (
+      <LazyViewBoundary>
       <Suspense fallback={null}>
         <EpubReadalong
           key={`${readerScope}:${selectedBook.id}:${activeCompanion.id}`}
@@ -326,6 +328,7 @@ export function renderEpubReader({
           fileUrl={native ? undefined : activeCompanionUrl}
         />
       </Suspense>
+      </LazyViewBoundary>
     ) : null
   );
 }
