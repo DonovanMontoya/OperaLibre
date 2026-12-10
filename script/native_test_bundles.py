@@ -17,10 +17,10 @@ PLAYBACK = TestBundle(
 
 # The real UIKit controller, without booting Capacitor's web app and unrelated
 # plugins: a plain ViewController with an optional web view stands in for the app's.
-# Hosted in a running app. RunningBoard does not see a bare xctest process as
-# running, and on CI's iOS 18.5 simulator the first page load from it sometimes
-# never finished: WebKit's web content process went unresponsive until the wait
-# timed out.
+# Hosted in a running app. WebKit cannot take foreground assertions for a bare
+# xctest process, so the web process for an off-screen page drops to the
+# background role, and on CI's iOS 18.5 simulator a page load there sometimes
+# did not finish within 45 seconds.
 NATIVE_TABS = TestBundle(
     'NativeTabsTests',
     app_sources('NativeTabs.swift', 'DeviceFold.swift')
