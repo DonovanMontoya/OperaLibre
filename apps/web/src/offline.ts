@@ -785,6 +785,12 @@ export async function getOfflineCoverUrl(
     }
     const path = await nativeCoverPath(book, allowLegacy);
     if (path) return nativeFileUrl(path);
+    // A book only ever seen on the shelf has just the thumbnail. Offline, a
+    // soft cover beats a placeholder; online the larger image is fetched instead.
+    if (variant === "display" && allowLegacy) {
+      const thumbPath = shelfCoverPath(book, "thumb");
+      if (thumbPath) return nativeFileUrl(thumbPath);
+    }
     return null;
   }
   const record = await webCoverRecord(book, allowLegacy);

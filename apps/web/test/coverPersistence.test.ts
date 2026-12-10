@@ -161,6 +161,11 @@ test("a shelf cover is kept on the device and replaced when its revision changes
     assert.match(await offline.getOfflineCoverUrl(third, false, "thumb") ?? "", /-three-thumb\.jpg$/);
     assert.equal(await offline.getOfflineCoverUrl(replaced, false, "thumb"), null);
     assert.equal(await offline.getOfflineCoverUrl(replaced, false, "display"), null);
+
+    // A book only seen on the shelf has just the thumbnail. Its page keeps
+    // loading the large cover first, and falls back to the thumbnail offline.
+    assert.equal(await offline.getOfflineCoverUrl(third, false, "display"), null);
+    assert.match(await offline.getOfflineCoverUrl(third, true, "display") ?? "", /-three-thumb\.jpg$/);
   } finally {
     globalThis.fetch = realFetch;
   }
