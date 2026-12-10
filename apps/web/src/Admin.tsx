@@ -323,7 +323,10 @@ export function AdminPanel({
     if (!faststartJobId || !faststartJobRunning) return;
     const jobId = faststartJobId;
     let cancelled = false;
+    let inFlight = false;
     const timer = window.setInterval(() => {
+      if (document.hidden || inFlight) return;
+      inFlight = true;
       void getJob(jobId)
         .then((next) => {
           if (cancelled) return;
@@ -335,6 +338,9 @@ export function AdminPanel({
         })
         .catch(() => {
           // A dropped poll is not a failed conversion; try again next tick.
+        })
+        .finally(() => {
+          inFlight = false;
         });
     }, 2_500);
     return () => {

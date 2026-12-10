@@ -158,11 +158,14 @@ function SyncSweepPanel({ syncEnabled, revision, onQueued }: {
   useEffect(() => {
     let cancelled = false;
     let timer: number | undefined;
+    let inFlight = false;
     // The pending count falls as the queue drains, so it is polled rather than
     // read once; the editable time is only adopted from the server on arrival,
     // never mid-edit.
     let adopted = false;
     async function refresh() {
+      if (document.hidden || inFlight) return;
+      inFlight = true;
       try {
         const next = await getSyncSweep();
         if (cancelled) return;
@@ -172,11 +175,23 @@ function SyncSweepPanel({ syncEnabled, revision, onQueued }: {
       } catch (err) {
         if (!cancelled) setError(errorMessage(err, "Could not load the nightly sync."));
       } finally {
-        if (!cancelled) timer = window.setTimeout(() => void refresh(), 15000);
+        inFlight = false;
+        if (!cancelled && !document.hidden) timer = window.setTimeout(() => void refresh(), 30_000);
       }
     }
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        window.clearTimeout(timer);
+        void refresh();
+      }
+    };
     void refresh();
-    return () => { cancelled = true; window.clearTimeout(timer); };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, [revision]);
 
   async function saveRule(enabled: boolean, atTime: string, limit = booksPerNight) {
@@ -406,24 +421,49 @@ export function SyncJobMonitor({ books, onOpenBook, syncEnabled, syncUnavailable
   useEffect(() => {
     let cancelled = false;
     let timer: number | undefined;
-    async function refresh() {
+    let inFlight = false;
+    let lastBooksFetchAt = 0;
+    async function refresh(forceBooks = false) {
+      if (document.hidden || inFlight) return;
+      inFlight = true;
       try {
-        const next = await listSyncSchedules();
-        if (!cancelled) { setSchedules(next); setScheduleError(null); }
-      } catch (err) {
-        if (!cancelled) setScheduleError(errorMessage(err, "Could not load schedules."));
-      }
-      try {
-        const freshBooks = await getBooks();
-        if (!cancelled) { setLibraryBooks(freshBooks); setLibraryError(null); }
-      } catch {
-        if (!cancelled) setLibraryError("Could not refresh book sync status. Showing the last received library; retrying automatically…");
+        try {
+          const next = await listSyncSchedules();
+          if (!cancelled) { setSchedules(next); setScheduleError(null); }
+        } catch (err) {
+          if (!cancelled) setScheduleError(errorMessage(err, "Could not load schedules."));
+        }
+        const now = Date.now();
+        if (forceBooks || now - lastBooksFetchAt >= 60_000) {
+          try {
+            const freshBooks = await getBooks();
+            if (!cancelled) {
+              lastBooksFetchAt = Date.now();
+              setLibraryBooks(freshBooks);
+              setLibraryError(null);
+            }
+          } catch {
+            if (!cancelled) setLibraryError("Could not refresh book sync status. Showing the last received library; retrying automatically…");
+          }
+        }
       } finally {
-        if (!cancelled) timer = window.setTimeout(() => void refresh(), 15000);
+        inFlight = false;
+        if (!cancelled && !document.hidden) timer = window.setTimeout(() => void refresh(), 30_000);
       }
     }
-    void refresh();
-    return () => { cancelled = true; window.clearTimeout(timer); };
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        window.clearTimeout(timer);
+        void refresh();
+      }
+    };
+    void refresh(true);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, [revision]);
 
   useEffect(() => setLibraryBooks(books), [books]);

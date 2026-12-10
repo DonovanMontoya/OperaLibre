@@ -273,19 +273,24 @@ export function useReadalong({
 
   useEffect(() => {
     if (!isOperaLibre || localMode || demoMode) return;
-    const refresh = () => {
+    let lastRefreshAt = 0;
+    const refresh = (minGapMs = 0) => {
       if (document.visibilityState === "hidden") return;
+      const now = Date.now();
+      if (minGapMs > 0 && now - lastRefreshAt < minGapMs) return;
+      lastRefreshAt = now;
       void alignmentStatusUpdater.refresh(getAlignmentStatus);
     };
+    const onForeground = () => refresh(5_000);
     refresh();
-    const timer = window.setInterval(refresh, 30_000);
-    window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", refresh);
+    const timer = window.setInterval(() => refresh(), 120_000);
+    window.addEventListener("focus", onForeground);
+    document.addEventListener("visibilitychange", onForeground);
     return () => {
       alignmentStatusUpdater.invalidate();
       window.clearInterval(timer);
-      window.removeEventListener("focus", refresh);
-      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", onForeground);
+      document.removeEventListener("visibilitychange", onForeground);
     };
   }, [currentUser.id, isOperaLibre, localMode, demoMode, alignmentStatusUpdater]);
 
@@ -350,7 +355,7 @@ export function useReadalong({
     // see the completion and reload the library twice.
     let requestInFlight = false;
     const timer = window.setInterval(() => {
-      if (requestInFlight) return;
+      if (document.hidden || requestInFlight) return;
       requestInFlight = true;
       void getJob(syncJobId)
         .then((job) => {
@@ -394,7 +399,7 @@ export function useReadalong({
       return;
     }
     let cancelled = false;
-    void listJobs()
+    void listJobs("sync-generate")
       .then((jobs) => {
         const running = jobs.find(
           (job) =>

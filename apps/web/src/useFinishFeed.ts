@@ -44,7 +44,12 @@ export function useFinishFeed({
       return;
     }
     let cancelled = false;
-    const poll = () => {
+    let lastPollAt = 0;
+    const poll = (minGapMs = 0) => {
+      if (document.hidden) return;
+      const now = Date.now();
+      if (minGapMs > 0 && now - lastPollAt < minGapMs) return;
+      lastPollAt = now;
       const request = (finishRequestRef.current += 1);
       void getFinishFeed()
         .then(async (next) => {
@@ -61,13 +66,16 @@ export function useFinishFeed({
         })
         .catch(() => undefined);
     };
+    const onForeground = () => poll(5_000);
     poll();
-    const timer = window.setInterval(poll, 30_000);
-    window.addEventListener("focus", poll);
+    const timer = window.setInterval(() => poll(), 60_000);
+    window.addEventListener("focus", onForeground);
+    document.addEventListener("visibilitychange", onForeground);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
-      window.removeEventListener("focus", poll);
+      window.removeEventListener("focus", onForeground);
+      document.removeEventListener("visibilitychange", onForeground);
     };
   }, [finishFeedAvailable]);
 

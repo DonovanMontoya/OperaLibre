@@ -25,8 +25,12 @@ export function LibroImports({ isOwner, onUpload, onBooksChanged }: {
 
   useEffect(() => {
     let stopped = false;
+    let inFlight = false;
     let timer: ReturnType<typeof setTimeout>;
     async function refresh() {
+      if (document.hidden || inFlight) return;
+      inFlight = true;
+      let delay = 30_000;
       try {
         const next = await getLibroImports();
         if (stopped) return;
@@ -36,6 +40,8 @@ export function LibroImports({ isOwner, onUpload, onBooksChanged }: {
           setFolder(next.folder ?? "");
           initialized.current = true;
         }
+        const jobActive = next.job?.status === "running" || next.job?.status === "queued";
+        delay = jobActive ? 3_000 : next.folder ? 30_000 : 60_000;
         if (next.job?.status === "completed") {
           const revision = JSON.stringify(next.items.filter((item) => item.status === "imported"));
           if (revision !== importRevision.current) {
@@ -47,12 +53,25 @@ export function LibroImports({ isOwner, onUpload, onBooksChanged }: {
         }
       } catch (err) {
         if (!stopped) setLoadError(errorMessage(err, "Could not load imports."));
+        delay = 15_000;
       } finally {
-        if (!stopped) timer = setTimeout(() => void refresh(), 3000);
+        inFlight = false;
+        if (!stopped && !document.hidden) timer = setTimeout(() => void refresh(), delay);
       }
     }
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        clearTimeout(timer);
+        void refresh();
+      }
+    };
     void refresh();
-    return () => { stopped = true; clearTimeout(timer); };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, []);
 
   async function save(nextFolder: string | null) {

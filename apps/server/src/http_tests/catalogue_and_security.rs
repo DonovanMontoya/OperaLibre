@@ -29,6 +29,65 @@ async fn an_unchanged_library_answers_a_conditional_request_with_304() {
 }
 
 #[tokio::test]
+async fn polled_endpoints_return_etags_and_304_and_abs_list_omits_chapters() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let job_id = create_job(&server.state, "sync-generate").await;
+
+    for uri in [
+        "/api/activity/finishes".to_string(),
+        "/api/jobs".to_string(),
+        "/api/jobs?kind=sync-generate".to_string(),
+        format!("/api/jobs/{job_id}"),
+    ] {
+        let first = server.get(&uri, &token).await;
+        assert_eq!(first.status, StatusCode::OK, "{uri}");
+        let etag = first.header(header::ETAG);
+        assert!(!etag.is_empty(), "{uri} missing ETag");
+        let cached = server
+            .send(
+                Request::builder()
+                    .uri(&uri)
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::IF_NONE_MATCH, &etag)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(cached.status, StatusCode::NOT_MODIFIED, "{uri}");
+        assert!(cached.body.is_empty(), "{uri}");
+    }
+
+    let abs_list = server
+        .get(
+            &format!("/abs/api/libraries/{ABS_LIBRARY_ID}/items"),
+            &token,
+        )
+        .await
+        .json();
+    let item = &abs_list["results"].as_array().unwrap()[0];
+    let id = item["id"].as_str().unwrap();
+    assert!(
+        item["media"]
+            .get("chapters")
+            .and_then(|value| value.as_array())
+            .is_none_or(Vec::is_empty),
+        "ABS library list should omit per-item chapters"
+    );
+    let abs_detail = server
+        .get(&format!("/abs/api/items/{id}"), &token)
+        .await
+        .json();
+    assert!(
+        !abs_detail["media"]["chapters"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "ABS item detail should retain chapters"
+    );
+}
+
+#[tokio::test]
 async fn saving_a_position_invalidates_the_listing_tag() {
     let server = TestServer::start(2).await;
     let token = server.setup_owner().await;
