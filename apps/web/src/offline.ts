@@ -24,6 +24,7 @@ import type { AuthUser, Book, CompanionFile, Progress, SyncMap, Track } from "./
 const DB_NAME = "operalibre-offline";
 const DB_VERSION = 1;
 const USER_KEY = "operalibre.offlineUser";
+const LIBRARY_ETAG_KEY = "operalibre.libraryEtag";
 
 // Native downloads live on disk (survives WebView storage eviction, no
 // in-memory blobs); IndexedDB keeps only small JSON (library, progress) plus
@@ -32,7 +33,7 @@ const MEDIA_ROOT = "offline-media";
 const MEDIA_DIRECTORY = Directory.Data;
 
 type StoredMedia = { key: string; blob: Blob };
-type LibrarySnapshot = { cachedAt: number; books: Book[] };
+type LibrarySnapshot = { cachedAt: number; books: Book[]; etag?: string | null };
 
 let databasePromise: Promise<IDBDatabase> | null = null;
 
@@ -394,10 +395,36 @@ async function readNativeLibrary(userId: string): Promise<LibrarySnapshot | null
   }
 }
 
-export async function cacheLibrary(userId: string, books: Book[]) {
-  const snapshot: LibrarySnapshot = { cachedAt: Date.now(), books };
+function libraryEtagKey(userId: string) {
+  return scopedKey(`${LIBRARY_ETAG_KEY}:${userId}`);
+}
+
+export function hasCachedLibraryEtag(userId: string): boolean {
+  try {
+    return !!localStorage.getItem(libraryEtagKey(userId));
+  } catch {
+    return false;
+  }
+}
+
+function recordCachedLibraryEtag(userId: string, etag: string | null | undefined) {
+  try {
+    if (etag) localStorage.setItem(libraryEtagKey(userId), etag);
+    else localStorage.removeItem(libraryEtagKey(userId));
+  } catch {
+    // Storage can be unavailable in private browsing.
+  }
+}
+
+export async function cacheLibrary(userId: string, books: Book[], etag?: string | null) {
+  const snapshot: LibrarySnapshot = {
+    cachedAt: Date.now(),
+    books,
+    ...(etag ? { etag } : {})
+  };
   if (!Capacitor.isNativePlatform()) {
     await write("data", snapshot, libraryKey(userId));
+    recordCachedLibraryEtag(userId, etag);
     return;
   }
   // WebView storage and native app data have different eviction/failure
@@ -410,9 +437,10 @@ export async function cacheLibrary(userId: string, books: Book[]) {
   if (results.every((result) => result.status === "rejected")) {
     throw (results[0] as PromiseRejectedResult).reason;
   }
+  recordCachedLibraryEtag(userId, etag);
 }
 
-export async function getCachedLibrary(userId: string) {
+export async function getCachedLibrarySnapshot(userId: string): Promise<{ books: Book[]; etag: string | null }> {
   let indexedSnapshot: LibrarySnapshot | null = null;
   let legacySnapshot: LibrarySnapshot | null = null;
   try {
@@ -435,7 +463,14 @@ export async function getCachedLibrary(userId: string) {
       console.warn("Could not migrate the cached library", error);
     }
   }
-  return selected?.books ?? [];
+  return {
+    books: selected?.books ?? [],
+    etag: typeof selected?.etag === "string" && selected.etag.trim() ? selected.etag.trim() : null
+  };
+}
+
+export async function getCachedLibrary(userId: string) {
+  return (await getCachedLibrarySnapshot(userId)).books;
 }
 
 /**

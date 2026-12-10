@@ -23,8 +23,18 @@ import {
 } from "./reliability";
 import { readStoredBookId, withoutCachedBookGains } from "./appStorage";
 import { libraryOfflineConfirmed, libraryReconnectDelayMs, startupDestinationAfterLoad } from "./startup";
-import { getBooks, getLibationBooks, getServerStorageKey, isNetworkError, isServerBusyError, isServerNotReadyError, saveProgress } from "./api";
-import { cacheLibrary, getCachedLibrary, getCachedProgress } from "./offline";
+import {
+  getBooks,
+  getCachedBooksEtag,
+  getLibationBooks,
+  getServerStorageKey,
+  isNetworkError,
+  isServerBusyError,
+  isServerNotReadyError,
+  saveProgress,
+  seedBooksEtagCache
+} from "./api";
+import { cacheLibrary, getCachedLibrary, getCachedLibrarySnapshot, getCachedProgress, hasCachedLibraryEtag } from "./offline";
 import type { LibraryProgressReplay } from "./playbackTypes";
 import type { NativeTab } from "./nativeTabs";
 import { recoverNativeGiftImport } from "./giftDeviceImport";
@@ -37,6 +47,7 @@ import { acknowledgeProgressSeekIntent, progressSeekStorage, progressSeekOptions
 export function useLibrary({
   audioRef,
   currentUser,
+  enrichWithLibation,
   initialLibraryHydrated,
   isOperaLibre,
   libraryProgressReplaysRef,
@@ -67,6 +78,8 @@ export function useLibrary({
 }: {
   audioRef: RefObject<HTMLAudioElement | null>;
   currentUser: AuthUser;
+  /** Fills missing descriptions from the Libation list already in memory. */
+  enrichWithLibation?: (books: Book[]) => Book[];
   initialLibraryHydrated: RefObject<boolean>;
   isOperaLibre: boolean;
   libraryProgressReplaysRef: RefObject<Map<string, Promise<LibraryProgressReplay>>>;
@@ -99,6 +112,7 @@ export function useLibrary({
   // of them was sent.
   const unreachableFailuresRef = useRef(0);
   const unreachableSinceRef = useRef(0);
+  const libationEnrichScopeRef = useRef<string | null>(null);
   const loadBooks = useCallback(async () => {
     const requestGeneration = ++libraryRequestGenerationRef.current;
     const isCurrentRequest = () => requestGeneration === libraryRequestGenerationRef.current;
@@ -115,10 +129,16 @@ export function useLibrary({
       setIsLoading(true);
       setError(null);
     }
-    const liveLibraryRequest = localMode ? null : getBooks().then(
+    const deferLiveForColdEtag = !localMode
+      && isOperaLibre
+      && !initialLibraryHydrated.current
+      && !!hasCachedLibraryEtag?.(currentUser.id)
+      && !!getCachedLibrarySnapshot;
+    const startLiveLibraryRequest = () => getBooks().then(
       (serverBooks) => ({ ok: true as const, serverBooks }),
       (requestError: unknown) => ({ ok: false as const, requestError })
     );
+    let liveLibraryRequest = localMode || deferLiveForColdEtag ? null : startLiveLibraryRequest();
     if (native) {
       await recoverNativeGiftImport().catch(() => undefined);
       await migrateDeviceLibraryFileExtensions();
@@ -126,8 +146,11 @@ export function useLibrary({
     }
     if (!isCurrentRequest()) return;
     const deviceBooks = native ? getDeviceBooks() : [];
-    const applyLoadedBooks = (nextBooks: Book[], definitive = false) => {
+    const applyLoadedBooks = (loadedBooks: Book[], definitive = false) => {
       if (!isCurrentRequest()) return;
+      // The Libation list is fetched once per session, so its descriptions
+      // are re-applied to every load instead of only when that list changes.
+      const nextBooks = enrichWithLibation?.(loadedBooks) ?? loadedBooks;
       setBooks(nextBooks);
       setSelectedBookId((existing) =>
         resolveBookId(nextBooks, existing ?? readStoredBookId(currentUser.id, "selectedBookId"))
@@ -171,7 +194,7 @@ export function useLibrary({
         return next;
       });
     };
-    if (!liveLibraryRequest) {
+    if (localMode) {
       applyLoadedBooks(deviceBooks, true);
       if (isCurrentRequest()) {
         setIsOffline(false);
@@ -181,6 +204,7 @@ export function useLibrary({
     }
 
     let hydratedServerBooks: Book[] = [];
+    let hydratedEtag: string | null = null;
     if (!initialLibraryHydrated.current) {
       initialLibraryHydrated.current = true;
 
@@ -191,10 +215,18 @@ export function useLibrary({
         applyLoadedBooks(deviceBooks);
         setIsLoading(false);
       }
-      hydratedServerBooks = withoutCachedBookGains(
-        await getCachedLibrary(currentUser.id).catch(() => [])
-      );
+      const cachedSnapshot = getCachedLibrarySnapshot
+        ? await getCachedLibrarySnapshot(currentUser.id).catch(() => ({ books: [] as Book[], etag: null }))
+        : { books: await getCachedLibrary(currentUser.id).catch(() => []), etag: null };
       if (!isCurrentRequest()) return;
+      if (cachedSnapshot.etag && cachedSnapshot.books.length) {
+        hydratedEtag = cachedSnapshot.etag;
+        seedBooksEtagCache?.(cachedSnapshot.books, cachedSnapshot.etag);
+      }
+      if (!liveLibraryRequest) {
+        liveLibraryRequest = startLiveLibraryRequest();
+      }
+      hydratedServerBooks = withoutCachedBookGains(cachedSnapshot.books);
       const hydratedBooks = mergeDeviceAndServerBooks(hydratedServerBooks, deviceBooks);
       if (hydratedBooks.length) {
         applyLoadedBooks(hydratedBooks);
@@ -202,12 +234,15 @@ export function useLibrary({
         setIsLoading(false);
       }
     }
+    if (!liveLibraryRequest) {
+      liveLibraryRequest = startLiveLibraryRequest();
+    }
 
     try {
       const liveLibrary = await liveLibraryRequest;
       if (!isCurrentRequest()) return;
       if (!liveLibrary.ok) throw liveLibrary.requestError;
-      const serverBooks = liveLibrary.serverBooks;
+      const serverBooks = enrichWithLibation?.(liveLibrary.serverBooks) ?? liveLibrary.serverBooks;
       const nextBooks = mergeDeviceAndServerBooks(serverBooks, deviceBooks);
       // Reconcile every durable local copy, not only imported device media.
       // This brings progress recorded while offline back to the server even if
@@ -315,14 +350,26 @@ export function useLibrary({
       if (reconnecting) setError(null);
       unreachableFailuresRef.current = 0;
       onServerReachable();
-      if (isCurrentRequest()) void cacheLibrary(currentUser.id, serverBooks);
-      if (isOperaLibre) {
+      const liveEtag = getCachedBooksEtag?.() ?? null;
+      if (isCurrentRequest() && (!liveEtag || liveEtag !== hydratedEtag)) {
+        void cacheLibrary(currentUser.id, serverBooks, liveEtag);
+      }
+      const enrichScope = `${getServerStorageKey?.() ?? ""}:${currentUser.id}`;
+      const missingDescriptions = serverBooks.some((book) => !book.description?.trim());
+      if (
+        isOperaLibre
+        && missingDescriptions
+        && libationEnrichScopeRef.current !== enrichScope
+      ) {
         // Audio tags commonly omit the publisher blurb. Libation already has
         // the correct Audible description and returns its matched local book
-        // id, so enrich in the background without delaying the shelf.
+        // id, so enrich once per session when any book lacks a description.
+        // The scope is marked only once a current fetch lands, so a failed or
+        // superseded one is tried again on the next load.
         void getLibationBooks()
           .then((catalog) => {
             if (!isCurrentRequest()) return;
+            libationEnrichScopeRef.current = enrichScope;
             setLibationBooks(catalog);
             setLibationBooksLoaded(true);
           })
@@ -386,7 +433,7 @@ export function useLibrary({
     // currentUser.id (listed), refs and state setters, so the render that
     // created this callback cannot hand them anything stale.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the helpers it leaves out read only currentUser.id (listed), refs and state setters
-  }, [currentUser.id, isOperaLibre, localMode, native, onServerReachable]);
+  }, [currentUser.id, enrichWithLibation, isOperaLibre, localMode, native, onServerReachable]);
 
   return {
     loadBooks

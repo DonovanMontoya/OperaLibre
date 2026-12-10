@@ -13,8 +13,8 @@ export type Track = {
   durationSeconds: number | null;
   streamUrl: string;
   downloadUrl?: string;
-  chapters: Chapter[];
-  metadata: MetadataSummary;
+  chapters?: Chapter[];
+  metadata?: MetadataSummary;
   /** App-private file copied from the iOS/Android document picker. */
   localFilePath?: string;
 };
@@ -322,16 +322,16 @@ export type Chapter = {
 };
 
 export type MetadataSummary = {
-  album: string | null;
-  subtitle: string | null;
-  publisher: string | null;
-  publishedDate: string | null;
-  description: string | null;
-  language: string | null;
-  series: string | null;
-  seriesPosition: string | null;
-  genres: string[];
-  rawFields: MetadataField[];
+  album?: string | null;
+  subtitle?: string | null;
+  publisher?: string | null;
+  publishedDate?: string | null;
+  description?: string | null;
+  language?: string | null;
+  series?: string | null;
+  seriesPosition?: string | null;
+  genres?: string[];
+  rawFields?: MetadataField[];
 };
 
 export type MetadataField = {

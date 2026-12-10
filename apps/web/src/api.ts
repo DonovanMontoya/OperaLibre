@@ -4,6 +4,7 @@ import type { ServerBackend, ProgressWrite, ProgressWriteOptions } from "./serve
 import { Capacitor } from "@capacitor/core";
 import { dropRemovedServerConnection } from "./removedServers";
 import { ApiError, isMissingRoute } from "./apiError";
+import { ConditionalCaches } from "./etagCache";
 import type { Clip } from "./clips";
 import type { WrappedSummary } from "./wrappedModel";
 import { fetchWithTimeout } from "./fetchWithTimeout";
@@ -477,7 +478,7 @@ export function setServerConnection(serverType: ServerType, rawValue: string, se
 }
 
 export function clearServerUrl() {
-  polledEtagCache.clear();
+  clearConditionalCache();
   setServerUrl("");
 }
 
@@ -590,7 +591,7 @@ export function setStoredToken(token: string | null) {
   }
   if (token !== previous) {
     forgetBookGiftsStatus();
-    polledEtagCache.clear();
+    clearConditionalCache();
   }
 }
 
@@ -610,7 +611,7 @@ export function hasSignInAt(url: string): boolean {
 export function forgetAllSignIns() {
   credentialVault().forgetAll();
   forgetBookGiftsStatus();
-  polledEtagCache.clear();
+  clearConditionalCache();
 }
 
 export { ApiError };
@@ -914,10 +915,35 @@ export async function deleteBookChapterNotes(bookId: string) {
   await request<void>(chapterNotesRoute(bookId), { method: "DELETE" });
 }
 
-const polledEtagCache = new Map<string, { etag: string; value: unknown }>();
-const MAX_POLLED_ETAGS = 32;
+const conditionalCaches = new ConditionalCaches();
 
-async function requestPolled<T>(
+function conditionalScope(base: string, token: string | null): string {
+  return `${base}\n${token ?? ""}`;
+}
+
+export function clearConditionalCache() {
+  conditionalCaches.clear();
+}
+
+export function getCachedBooksEtag(): string | null {
+  if (getServerType() !== "operalibre") return null;
+  return conditionalCaches.for("/api/books").get<Book[]>(
+    conditionalScope(currentApiBase(), getStoredToken()),
+    "/api/books"
+  )?.etag ?? null;
+}
+
+export function seedBooksEtagCache(books: Book[], etag: string | null) {
+  if (getServerType() !== "operalibre" || !etag || !books.length) return;
+  conditionalCaches.for("/api/books").seed(
+    conditionalScope(currentApiBase(), getStoredToken()),
+    "/api/books",
+    etag,
+    books
+  );
+}
+
+async function requestConditional<T>(
   path: string,
   options?: RequestOptions,
   timeoutMs = 30_000
@@ -925,8 +951,9 @@ async function requestPolled<T>(
   requireOperaLibreServer();
   const base = currentApiBase();
   const token = getStoredToken();
-  const cacheKey = `${base}\n${token ?? ""}\n${path}`;
-  const cached = polledEtagCache.get(cacheKey);
+  const scope = conditionalScope(base, token);
+  const conditionalCache = conditionalCaches.for(path);
+  const cached = conditionalCache.get<T>(scope, path);
   const { ignoreUnauthorized = false, ...init } = options ?? {};
   const headers = new Headers(init?.headers);
   if (token) {
@@ -943,14 +970,14 @@ async function requestPolled<T>(
     credentials: usesNativeCredentialStorage() ? "omit" : "include"
   }, async (response) => {
     if (response.status === 401) {
-      polledEtagCache.clear();
+      clearConditionalCache();
       if (unauthorizedHandler && !ignoreUnauthorized) {
         unauthorizedHandler();
       }
     }
 
     if (response.status === 304 && cached) {
-      return cached.value as T;
+      return cached.value;
     }
 
     if (!response.ok) {
@@ -967,17 +994,11 @@ async function requestPolled<T>(
     }
 
     const data = await response.json() as T;
-    const etag = response.headers.get("ETag")?.trim();
+    const etag = response.headers.get("ETag");
     if (etag) {
-      polledEtagCache.delete(cacheKey);
-      polledEtagCache.set(cacheKey, { etag, value: data });
-      while (polledEtagCache.size > MAX_POLLED_ETAGS) {
-        const oldest = polledEtagCache.keys().next().value;
-        if (oldest === undefined) break;
-        polledEtagCache.delete(oldest);
-      }
+      conditionalCache.set(scope, path, etag, data);
     } else {
-      polledEtagCache.delete(cacheKey);
+      conditionalCache.delete(scope, path);
     }
     return data;
   }, timeoutMs);
@@ -1069,12 +1090,12 @@ export async function setupAdmin(username: string, password: string, setupToken?
 }
 
 export async function login(username: string, password: string) {
-  polledEtagCache.clear();
+  clearConditionalCache();
   return currentBackend().login(username, password);
 }
 
 export async function logout() {
-  polledEtagCache.clear();
+  clearConditionalCache();
   if (isDemoMode()) return { ok: true };
   return currentBackend().logout();
 }
@@ -1406,7 +1427,7 @@ export async function getFinishFeed(): Promise<FinishFeed> {
     return EMPTY_FINISH_FEED;
   }
   try {
-    return await requestPolled<FinishFeed>("/api/activity/finishes");
+    return await requestConditional<FinishFeed>("/api/activity/finishes");
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) return EMPTY_FINISH_FEED;
     throw error;
@@ -1737,7 +1758,7 @@ export async function getLibationStatus() {
 }
 
 export async function getLibationBooks() {
-  return requestPolled<LibationBook[]>("/api/libation/books");
+  return requestConditional<LibationBook[]>("/api/libation/books");
 }
 
 export function getLibroImports() {
@@ -1846,7 +1867,7 @@ export async function getSyncMap(bookId: string, signal?: AbortSignal) {
     if (!response.ok) throw new Error("The demo timing map could not be loaded.");
     return await response.json() as SyncMap;
   }
-  return request<SyncMap>(`/api/books/${encodeURIComponent(bookId)}/sync`, { signal });
+  return requestConditional<SyncMap>(`/api/books/${encodeURIComponent(bookId)}/sync`, { signal });
 }
 
 /** Syncs the whole book, or with `chapters` (report indices), re-runs just those. */
@@ -1924,12 +1945,12 @@ export async function controlSyncJob(jobId: string, action: "up" | "down" | "pau
 }
 
 export async function getJob(jobId: string) {
-  return requestPolled<JobStatus>(`/api/jobs/${encodeURIComponent(jobId)}`);
+  return requestConditional<JobStatus>(`/api/jobs/${encodeURIComponent(jobId)}`);
 }
 
 export async function listJobs(kind?: string) {
   const query = kind ? `?kind=${encodeURIComponent(kind)}` : "";
-  return requestPolled<JobStatus[]>(`/api/jobs${query}`);
+  return requestConditional<JobStatus[]>(`/api/jobs${query}`);
 }
 
 function appendMediaToken(path: string) {
@@ -2009,7 +2030,7 @@ const serverBackends: Record<ServerType, ServerBackend> = {
     logout: () => request("/api/auth/logout", { method: "POST" }),
     user: () => request<AuthUser>("/api/auth/me"),
     // Startup falls back to cached books promptly when a server is unreachable.
-    books: () => request<Book[]>("/api/books", undefined, STARTUP_TIMEOUT_MS),
+    books: () => requestConditional<Book[]>("/api/books", undefined, STARTUP_TIMEOUT_MS),
     progress: (id, timeout) => request<Progress | null>(`/api/books/${encodeURIComponent(id)}/progress`, undefined, timeout),
     freshProgress: (book, timeout) => serverBackends.operalibre.progress(book.id, timeout),
     saveProgress: saveOperaLibreProgress,

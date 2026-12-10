@@ -64,7 +64,7 @@ pub(super) async fn catalogue_books_response(
             if index > 0 {
                 spool.bytes(b",")?;
             }
-            spool.json(&enrichment.apply_catalogue(book)?)?;
+            spool.json(&enrichment.catalogue_view(book))?;
             spool.finish_item()?;
         }
         spool.bytes(b"]")?;

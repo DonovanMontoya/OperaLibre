@@ -64,6 +64,66 @@ async fn library_listing_etag_returns_304_and_invalidates_on_position_and_gain_c
 }
 
 #[tokio::test]
+async fn library_listing_omits_duplicate_track_and_raw_metadata_while_detail_stays_full() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    {
+        let mut library = server.state.library.write().await;
+        let book = &mut library.books[0];
+        book.description = Some("A long publisher blurb.".into());
+        book.genres = vec!["Sci-Fi".into()];
+        book.published_date = Some("2025-01-01".into());
+        book.metadata.description = book.description.clone();
+        book.metadata.genres = book.genres.clone();
+        book.metadata.published_date = book.published_date.clone();
+        book.metadata.publisher = Some("Orbit".into());
+        book.metadata.series = Some("Culture".into());
+        book.metadata.series_position = Some("1".into());
+        book.metadata.raw_fields.push(MetadataField {
+            key: "TXXX:AUDIBLE".into(),
+            value: "x".repeat(2048),
+            description: None,
+        });
+        for track in &mut book.tracks {
+            track.metadata = book.metadata.clone();
+            track.chapters.push(Chapter {
+                id: "t-ch".into(),
+                title: "Opening".into(),
+                track_id: track.id.clone(),
+                track_index: track.index,
+                start_seconds: 0.0,
+                end_seconds: Some(10.0),
+                source: "embedded".into(),
+            });
+        }
+    }
+
+    let list_response = server.get("/api/books", &token).await;
+    assert_eq!(list_response.status, StatusCode::OK);
+    let listed_json = list_response.json();
+    let listed = &listed_json.as_array().unwrap()[0];
+    let id = listed["id"].as_str().unwrap();
+    assert_eq!(listed["description"], "A long publisher blurb.");
+    assert_eq!(listed["genres"][0], "Sci-Fi");
+    assert_eq!(listed["publishedDate"], "2025-01-01");
+    assert_eq!(listed["metadata"]["publisher"], "Orbit");
+    assert_eq!(listed["metadata"]["series"], "Culture");
+    assert_eq!(listed["metadata"]["seriesPosition"], "1");
+    assert!(listed["metadata"].get("rawFields").is_none());
+    assert!(listed["metadata"].get("description").is_none());
+    assert!(listed["metadata"].get("genres").is_none());
+    assert!(listed["metadata"].get("publishedDate").is_none());
+    // Older bundled clients read these unguarded, so empty stand-ins stay.
+    assert_eq!(listed["tracks"][0]["metadata"], serde_json::json!({}));
+    assert_eq!(listed["tracks"][0]["chapters"], serde_json::json!([]));
+
+    // Single-book detail retains the full Track chapters and raw metadata.
+    let detail = server.get(&format!("/api/books/{id}"), &token).await.json();
+    assert_eq!(detail["metadata"]["rawFields"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["tracks"][0]["chapters"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn polled_endpoints_return_etags_and_304_and_abs_list_omits_chapters() {
     let server = TestServer::start(1).await;
     let token = server.setup_owner().await;

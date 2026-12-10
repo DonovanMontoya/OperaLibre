@@ -59,7 +59,7 @@ export function buildGiftDeviceBook(giftId: string, assets: NativeGiftAsset[], m
   const knownDuration = tracks.length > 0 && tracks.every(track => track.durationSeconds !== null);
   let offset = 0;
   const chapters = knownDuration ? tracks.flatMap(track => {
-    const result = track.chapters.map(chapter => ({ ...chapter, startSeconds: offset + chapter.startSeconds, endSeconds: chapter.endSeconds === null ? null : offset + chapter.endSeconds }));
+    const result = (track.chapters ?? []).map(chapter => ({ ...chapter, startSeconds: offset + chapter.startSeconds, endSeconds: chapter.endSeconds === null ? null : offset + chapter.endSeconds }));
     offset += track.durationSeconds!; return result;
   }) : [];
   const ebook = ebooks[0];
