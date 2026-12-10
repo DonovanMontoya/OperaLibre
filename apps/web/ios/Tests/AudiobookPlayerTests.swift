@@ -310,8 +310,12 @@ final class AudiobookPlayerTests: XCTestCase {
         XCTAssertFalse(engine.status.isPlaying)
         XCTAssertEqual(MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0)
         XCTAssertEqual(observer.errors.count, 1)
+        // Playback keeps running between reading `position` and the failure, so a
+        // slow simulator stops a little later. Compare with where the player stopped.
+        let stopped = player.currentTime().seconds
+        XCTAssertGreaterThanOrEqual(stopped, position - 0.05)
         let checkpoint = try XCTUnwrap(engine.recoveryState(forScope: "midstream-failure"))
-        XCTAssertEqual(checkpoint.bookPositionSeconds, 10 + position, accuracy: 0.1)
+        XCTAssertEqual(checkpoint.bookPositionSeconds, 10 + stopped, accuracy: 0.1)
     }
 
     @MainActor
