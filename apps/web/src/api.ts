@@ -4,6 +4,7 @@ import type { ServerBackend, ProgressWrite, ProgressWriteOptions } from "./serve
 import { Capacitor } from "@capacitor/core";
 import { dropRemovedServerConnection } from "./removedServers";
 import { ApiError, isMissingRoute } from "./apiError";
+import { EtagCache } from "./etagCache";
 import type { Clip } from "./clips";
 import type { WrappedSummary } from "./wrappedModel";
 import { fetchWithTimeout } from "./fetchWithTimeout";
@@ -447,6 +448,7 @@ export function setServerConnection(serverType: ServerType, rawValue: string, se
 }
 
 export function clearServerUrl() {
+  clearConditionalCache();
   setServerUrl("");
 }
 
@@ -557,7 +559,10 @@ export function setStoredToken(token: string | null) {
   } else {
     credentialVault().forget(getServerUrl());
   }
-  if (token !== previous) forgetBookGiftsStatus();
+  if (token !== previous) {
+    forgetBookGiftsStatus();
+    clearConditionalCache();
+  }
 }
 
 export function getStoredMediaToken(): string | null {
@@ -576,6 +581,7 @@ export function hasSignInAt(url: string): boolean {
 export function forgetAllSignIns() {
   credentialVault().forgetAll();
   forgetBookGiftsStatus();
+  clearConditionalCache();
 }
 
 export { ApiError };
@@ -872,6 +878,94 @@ export async function deleteBookChapterNotes(bookId: string) {
   await request<void>(chapterNotesRoute(bookId), { method: "DELETE" });
 }
 
+const conditionalCache = new EtagCache();
+
+function conditionalScope(base: string, token: string | null): string {
+  return `${base}\n${token ?? ""}`;
+}
+
+export function clearConditionalCache() {
+  conditionalCache.clear();
+}
+
+export function getCachedBooksEtag(): string | null {
+  if (getServerType() !== "operalibre") return null;
+  return conditionalCache.get<Book[]>(
+    conditionalScope(currentApiBase(), getStoredToken()),
+    "/api/books"
+  )?.etag ?? null;
+}
+
+export function seedBooksEtagCache(books: Book[], etag: string | null) {
+  if (getServerType() !== "operalibre" || !etag || !books.length) return;
+  conditionalCache.seed(
+    conditionalScope(currentApiBase(), getStoredToken()),
+    "/api/books",
+    etag,
+    books
+  );
+}
+
+async function requestConditional<T>(
+  path: string,
+  options?: RequestOptions,
+  timeoutMs = 30_000
+): Promise<T> {
+  requireOperaLibreServer();
+  const base = currentApiBase();
+  const token = getStoredToken();
+  const scope = conditionalScope(base, token);
+  const cached = conditionalCache.get<T>(scope, path);
+  const { ignoreUnauthorized = false, ...init } = options ?? {};
+  const headers = new Headers(init?.headers);
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  if (cached) {
+    headers.set("If-None-Match", cached.etag);
+  }
+
+  return fetchWithTimeout(`${base}${path}`, {
+    ...init,
+    headers,
+    cache: init?.cache ?? "no-store",
+    credentials: usesNativeCredentialStorage() ? "omit" : "include"
+  }, async (response) => {
+    if (response.status === 401) {
+      clearConditionalCache();
+      if (unauthorizedHandler && !ignoreUnauthorized) {
+        unauthorizedHandler();
+      }
+    }
+
+    if (response.status === 304 && cached) {
+      return cached.value;
+    }
+
+    if (!response.ok) {
+      let message = `Request failed: ${response.status}`;
+      try {
+        const body = await response.json();
+        if (body && typeof body.message === "string") {
+          message = body.message;
+        }
+      } catch {
+        // ignore
+      }
+      throw new ApiError(message, response.status, retryAfterSeconds(response));
+    }
+
+    const data = await response.json() as T;
+    const etag = response.headers.get("ETag");
+    if (etag) {
+      conditionalCache.set(scope, path, etag, data);
+    } else {
+      conditionalCache.delete(scope, path);
+    }
+    return data;
+  }, timeoutMs);
+}
+
 async function requestAt<T>(
   base: string,
   token: string | null,
@@ -958,10 +1052,12 @@ export async function setupAdmin(username: string, password: string, setupToken?
 }
 
 export async function login(username: string, password: string) {
+  clearConditionalCache();
   return currentBackend().login(username, password);
 }
 
 export async function logout() {
+  clearConditionalCache();
   if (isDemoMode()) return { ok: true };
   return currentBackend().logout();
 }
@@ -1733,7 +1829,7 @@ export async function getSyncMap(bookId: string, signal?: AbortSignal) {
     if (!response.ok) throw new Error("The demo timing map could not be loaded.");
     return await response.json() as SyncMap;
   }
-  return request<SyncMap>(`/api/books/${encodeURIComponent(bookId)}/sync`, { signal });
+  return requestConditional<SyncMap>(`/api/books/${encodeURIComponent(bookId)}/sync`, { signal });
 }
 
 /** Syncs the whole book, or with `chapters` (report indices), re-runs just those. */
@@ -1896,7 +1992,7 @@ const serverBackends: Record<ServerType, ServerBackend> = {
     logout: () => request("/api/auth/logout", { method: "POST" }),
     user: () => request<AuthUser>("/api/auth/me"),
     // Startup falls back to cached books promptly when a server is unreachable.
-    books: () => request<Book[]>("/api/books", undefined, STARTUP_TIMEOUT_MS),
+    books: () => requestConditional<Book[]>("/api/books", undefined, STARTUP_TIMEOUT_MS),
     progress: (id, timeout) => request<Progress | null>(`/api/books/${encodeURIComponent(id)}/progress`, undefined, timeout),
     freshProgress: (book, timeout) => serverBackends.operalibre.progress(book.id, timeout),
     saveProgress: saveOperaLibreProgress,

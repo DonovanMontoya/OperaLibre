@@ -1,0 +1,68 @@
+/**
+ * App-level `If-None-Match` / `304 Not Modified` cache for JSON API responses.
+ *
+ * API fetches keep `cache: "no-store"` so WebKit never serves an unvalidated
+ * stale GET while a background write is settling; pairing `cache: "no-store"`
+ * with an explicit `If-None-Match` header lets the server validate and answer
+ * with a zero-byte `304 Not Modified` whenever the representation is unchanged.
+ */
+
+export type EtagEntry<T = unknown> = {
+  etag: string;
+  value: T;
+};
+
+const DEFAULT_MAX_ENTRIES = 32;
+
+export class EtagCache {
+  private readonly entries = new Map<string, EtagEntry>();
+  private readonly maxEntries: number;
+
+  constructor(maxEntries = DEFAULT_MAX_ENTRIES) {
+    this.maxEntries = Math.max(1, maxEntries);
+  }
+
+  private key(scope: string, path: string): string {
+    return `${scope}\n${path}`;
+  }
+
+  get<T>(scope: string, path: string): EtagEntry<T> | undefined {
+    const k = this.key(scope, path);
+    const entry = this.entries.get(k);
+    if (!entry) return undefined;
+    // Refresh recency for LRU eviction.
+    this.entries.delete(k);
+    this.entries.set(k, entry);
+    return entry as EtagEntry<T>;
+  }
+
+  set<T>(scope: string, path: string, etag: string, value: T): void {
+    const trimmed = etag.trim();
+    if (!trimmed) return;
+    const k = this.key(scope, path);
+    this.entries.delete(k);
+    this.entries.set(k, { etag: trimmed, value });
+    while (this.entries.size > this.maxEntries) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.entries.delete(oldest);
+    }
+  }
+
+  /** Populate from a persisted snapshot only when memory has no fresher entry. */
+  seed<T>(scope: string, path: string, etag: string, value: T): void {
+    const trimmed = etag.trim();
+    if (!trimmed) return;
+    const k = this.key(scope, path);
+    if (this.entries.has(k)) return;
+    this.set(scope, path, trimmed, value);
+  }
+
+  delete(scope: string, path: string): void {
+    this.entries.delete(this.key(scope, path));
+  }
+
+  clear(): void {
+    this.entries.clear();
+  }
+}

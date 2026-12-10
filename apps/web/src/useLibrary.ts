@@ -23,8 +23,18 @@ import {
 } from "./reliability";
 import { readStoredBookId, withoutCachedBookGains } from "./appStorage";
 import { libraryOfflineConfirmed, libraryReconnectDelayMs, startupDestinationAfterLoad } from "./startup";
-import { getBooks, getLibationBooks, getServerStorageKey, isNetworkError, isServerBusyError, isServerNotReadyError, saveProgress } from "./api";
-import { cacheLibrary, getCachedLibrary, getCachedProgress } from "./offline";
+import {
+  getBooks,
+  getCachedBooksEtag,
+  getLibationBooks,
+  getServerStorageKey,
+  isNetworkError,
+  isServerBusyError,
+  isServerNotReadyError,
+  saveProgress,
+  seedBooksEtagCache
+} from "./api";
+import { cacheLibrary, getCachedLibrary, getCachedLibrarySnapshot, getCachedProgress, hasCachedLibraryEtag } from "./offline";
 import type { LibraryProgressReplay } from "./playbackTypes";
 import type { NativeTab } from "./nativeTabs";
 import { recoverNativeGiftImport } from "./giftDeviceImport";
@@ -99,6 +109,7 @@ export function useLibrary({
   // of them was sent.
   const unreachableFailuresRef = useRef(0);
   const unreachableSinceRef = useRef(0);
+  const libationEnrichScopeRef = useRef<string | null>(null);
   const loadBooks = useCallback(async () => {
     const requestGeneration = ++libraryRequestGenerationRef.current;
     const isCurrentRequest = () => requestGeneration === libraryRequestGenerationRef.current;
@@ -115,10 +126,16 @@ export function useLibrary({
       setIsLoading(true);
       setError(null);
     }
-    const liveLibraryRequest = localMode ? null : getBooks().then(
+    const deferLiveForColdEtag = !localMode
+      && isOperaLibre
+      && !initialLibraryHydrated.current
+      && !!hasCachedLibraryEtag?.(currentUser.id)
+      && !!getCachedLibrarySnapshot;
+    const startLiveLibraryRequest = () => getBooks().then(
       (serverBooks) => ({ ok: true as const, serverBooks }),
       (requestError: unknown) => ({ ok: false as const, requestError })
     );
+    let liveLibraryRequest = localMode || deferLiveForColdEtag ? null : startLiveLibraryRequest();
     if (native) {
       await recoverNativeGiftImport().catch(() => undefined);
       await migrateDeviceLibraryFileExtensions();
@@ -171,7 +188,7 @@ export function useLibrary({
         return next;
       });
     };
-    if (!liveLibraryRequest) {
+    if (localMode) {
       applyLoadedBooks(deviceBooks, true);
       if (isCurrentRequest()) {
         setIsOffline(false);
@@ -181,6 +198,7 @@ export function useLibrary({
     }
 
     let hydratedServerBooks: Book[] = [];
+    let hydratedEtag: string | null = null;
     if (!initialLibraryHydrated.current) {
       initialLibraryHydrated.current = true;
 
@@ -191,16 +209,27 @@ export function useLibrary({
         applyLoadedBooks(deviceBooks);
         setIsLoading(false);
       }
-      hydratedServerBooks = withoutCachedBookGains(
-        await getCachedLibrary(currentUser.id).catch(() => [])
-      );
+      const cachedSnapshot = getCachedLibrarySnapshot
+        ? await getCachedLibrarySnapshot(currentUser.id).catch(() => ({ books: [] as Book[], etag: null }))
+        : { books: await getCachedLibrary(currentUser.id).catch(() => []), etag: null };
       if (!isCurrentRequest()) return;
+      if (cachedSnapshot.etag && cachedSnapshot.books.length) {
+        hydratedEtag = cachedSnapshot.etag;
+        seedBooksEtagCache?.(cachedSnapshot.books, cachedSnapshot.etag);
+      }
+      if (!liveLibraryRequest) {
+        liveLibraryRequest = startLiveLibraryRequest();
+      }
+      hydratedServerBooks = withoutCachedBookGains(cachedSnapshot.books);
       const hydratedBooks = mergeDeviceAndServerBooks(hydratedServerBooks, deviceBooks);
       if (hydratedBooks.length) {
         applyLoadedBooks(hydratedBooks);
         setIsOffline(false);
         setIsLoading(false);
       }
+    }
+    if (!liveLibraryRequest) {
+      liveLibraryRequest = startLiveLibraryRequest();
     }
 
     try {
@@ -315,11 +344,21 @@ export function useLibrary({
       if (reconnecting) setError(null);
       unreachableFailuresRef.current = 0;
       onServerReachable();
-      if (isCurrentRequest()) void cacheLibrary(currentUser.id, serverBooks);
-      if (isOperaLibre) {
+      const liveEtag = getCachedBooksEtag?.() ?? null;
+      if (isCurrentRequest() && (!liveEtag || liveEtag !== hydratedEtag)) {
+        void cacheLibrary(currentUser.id, serverBooks, liveEtag);
+      }
+      const enrichScope = `${getServerStorageKey?.() ?? ""}:${currentUser.id}`;
+      const missingDescriptions = serverBooks.some((book) => !book.description?.trim());
+      if (
+        isOperaLibre
+        && missingDescriptions
+        && libationEnrichScopeRef.current !== enrichScope
+      ) {
+        libationEnrichScopeRef.current = enrichScope;
         // Audio tags commonly omit the publisher blurb. Libation already has
         // the correct Audible description and returns its matched local book
-        // id, so enrich in the background without delaying the shelf.
+        // id, so enrich once per session when any book lacks a description.
         void getLibationBooks()
           .then((catalog) => {
             if (!isCurrentRequest()) return;
