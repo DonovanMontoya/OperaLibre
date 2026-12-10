@@ -222,16 +222,73 @@ pub(crate) fn normalize_cover(bytes: &[u8]) -> Result<Vec<u8>, ApiError> {
 // at once. Hold admission inside the blocking task even after disconnection.
 static DISPLAY_COVER_WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CoverVariant {
+    /// Player / hero cover: 960px max side, JPEG quality 82.
+    Display,
+    /// Shelf / mini-player / CarPlay thumbnail: 360px max side, JPEG quality 78.
+    Thumb,
+}
+
+impl CoverVariant {
+    fn directory(self) -> &'static str {
+        match self {
+            Self::Display => "display",
+            Self::Thumb => "thumb",
+        }
+    }
+
+    fn version_prefix(self) -> &'static str {
+        match self {
+            Self::Display => "display-v1",
+            Self::Thumb => "thumb-v1",
+        }
+    }
+
+    fn max_side(self) -> u32 {
+        match self {
+            Self::Display => 960,
+            Self::Thumb => 360,
+        }
+    }
+
+    fn jpeg_quality(self) -> u8 {
+        match self {
+            Self::Display => 82,
+            Self::Thumb => 78,
+        }
+    }
+}
+
+#[cfg(test)]
 pub(crate) async fn display_cover(
     covers_dir: &FsPath,
     book_id: &str,
     original: &CachedCover,
 ) -> Result<CachedCover, ApiError> {
+    resized_cover(covers_dir, book_id, original, CoverVariant::Display).await
+}
+
+#[cfg(test)]
+pub(crate) async fn thumb_cover(
+    covers_dir: &FsPath,
+    book_id: &str,
+    original: &CachedCover,
+) -> Result<CachedCover, ApiError> {
+    resized_cover(covers_dir, book_id, original, CoverVariant::Thumb).await
+}
+
+pub(crate) async fn resized_cover(
+    covers_dir: &FsPath,
+    book_id: &str,
+    original: &CachedCover,
+    variant: CoverVariant,
+) -> Result<CachedCover, ApiError> {
     let directory = covers_dir
-        .join("display")
+        .join(variant.directory())
         .join(hex_digest(Sha256::digest(book_id.as_bytes())));
     let revision = hex_digest(Sha256::digest(
-        format!("display-v1:{}", original.etag).as_bytes(),
+        format!("{}:{}", variant.version_prefix(), original.etag).as_bytes(),
     ));
     let path = directory.join(format!("{revision}.jpg"));
     let etag = format!("\"{revision}\"");
@@ -270,14 +327,14 @@ pub(crate) async fn display_cover(
                 "Cover changed while making its display copy.",
             ));
         }
-        Ok((encode_display_cover(&bytes)?, permit))
+        Ok((encode_resized_cover(&bytes, variant)?, permit))
     })
     .await
     .map_err(|error| ApiError::internal(error.to_string()))??;
     let _permit = permit;
     create_private_directory(&directory)?;
     write_bytes_atomic(&path, &bytes).await?;
-    // Retain only the current display revision for this book.
+    // Retain only the current variant revision for this book.
     let mut entries = fs::read_dir(&directory).await?;
     while let Some(entry) = entries.next_entry().await? {
         if entry
@@ -297,10 +354,11 @@ pub(crate) async fn display_cover(
     })
 }
 
-fn encode_display_cover(bytes: &[u8]) -> Result<Vec<u8>, ApiError> {
+fn encode_resized_cover(bytes: &[u8], variant: CoverVariant) -> Result<Vec<u8>, ApiError> {
     let (decoded, orientation) = decode_cover(bytes)?;
-    let mut small = if decoded.width() > 960 || decoded.height() > 960 {
-        let small = decoded.thumbnail(960, 960);
+    let max_side = variant.max_side();
+    let mut small = if decoded.width() > max_side || decoded.height() > max_side {
+        let small = decoded.thumbnail(max_side, max_side);
         drop(decoded);
         small
     } else {
@@ -317,7 +375,7 @@ fn encode_display_cover(bytes: &[u8]) -> Result<Vec<u8>, ApiError> {
         }))
     });
     let mut output = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, 82)
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, variant.jpeg_quality())
         .encode_image(&image::DynamicImage::ImageRgb8(rgb))
         .map_err(|error| ApiError::internal(error.to_string()))?;
     Ok(output)
@@ -530,9 +588,11 @@ mod tests {
         let transparent = image::DynamicImage::ImageRgba8(image::RgbaImage::new(23, 17));
         let mut bytes = io::Cursor::new(Vec::new());
         transparent.write_to(&mut bytes, ImageFormat::Png).unwrap();
-        let display = image::load_from_memory(&encode_display_cover(bytes.get_ref()).unwrap())
-            .unwrap()
-            .to_rgb8();
+        let display = image::load_from_memory(
+            &encode_resized_cover(bytes.get_ref(), CoverVariant::Display).unwrap(),
+        )
+        .unwrap()
+        .to_rgb8();
         assert_eq!(display.dimensions(), (23, 17));
         assert!(
             display
@@ -664,5 +724,30 @@ mod tests {
         ] {
             assert!(!valid_cover_name("book", name));
         }
+    }
+
+    #[tokio::test]
+    async fn thumb_copy_is_bounded_smaller_than_display_and_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = encoded(ImageFormat::Png, 1200, 900);
+        let path = dir.path().join("orig.png");
+        std::fs::write(&path, &raw).unwrap();
+        let original = CachedCover {
+            mime_type: "image/png".into(),
+            etag: bytes_etag(&raw),
+            path,
+            len: raw.len() as u64,
+        };
+        let display = display_cover(dir.path(), "book-1", &original)
+            .await
+            .unwrap();
+        let thumb = thumb_cover(dir.path(), "book-1", &original).await.unwrap();
+        assert_ne!(thumb.etag, display.etag);
+        assert!(thumb.len <= display.len);
+        let decoded = image::open(&thumb.path).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (360, 270));
+        let cached_again = thumb_cover(dir.path(), "book-1", &original).await.unwrap();
+        assert_eq!(cached_again.path, thumb.path);
+        assert_eq!(cached_again.etag, thumb.etag);
     }
 }

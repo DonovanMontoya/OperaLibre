@@ -1,4 +1,5 @@
 import { mediaUrl } from "./api";
+import { orderCoverSources } from "./bookCover";
 import { fetchWithTimeout } from "./fetchWithTimeout";
 import { getOfflineCoverUrl, releaseOfflineMediaUrl } from "./offline";
 import type { Book } from "./types";
@@ -21,9 +22,7 @@ export function bookHasCover(book: Book): boolean {
 async function coverSources(book: Book, preferOriginal: boolean): Promise<string[]> {
   const local = await getOfflineCoverUrl(book, true).catch(() => null);
   const original = book.coverArtUrl ? mediaUrl(book.coverArtUrl) : null;
-  // The local cover can be the smaller copy stored by the shelf.
-  return (preferOriginal ? [original, local] : [local, original])
-    .filter((source): source is string => !!source);
+  return orderCoverSources(local, original, preferOriginal, navigator.onLine !== false);
 }
 
 export function loadImage(source: string): Promise<HTMLImageElement> {

@@ -232,6 +232,7 @@ public final class AudiobookPlayer {
     private var suppliedNowPlayingChapter: NativeNowPlayingChapter?
     private var activeNowPlayingChapterIndex: Int?
     private var nowPlayingArtwork: MPMediaItemArtwork?
+    private var loadedArtworkIdentity: String?
     private var artworkGeneration = 0
     private var recoveryScopeKey: String?
     private var recoveryTrackId: String?
@@ -1778,8 +1779,13 @@ public final class AudiobookPlayer {
     }
 
     private func loadArtwork(from source: String?) {
+        let identity = source.map { CarLibraryStore.artworkCacheIdentity(for: $0) }
+        if let identity, identity == loadedArtworkIdentity, nowPlayingArtwork != nil {
+            return
+        }
         artworkGeneration += 1
         let requestedGeneration = artworkGeneration
+        loadedArtworkIdentity = nil
         nowPlayingArtwork = nil
         guard let source, let url = resolveNativeAudioSourceURL(source) else { return }
         DispatchQueue.global(qos: .utility).async { [weak self] in
@@ -1790,6 +1796,7 @@ public final class AudiobookPlayer {
             let image = downscaledArtwork(original, maximumSide: 1024)
             DispatchQueue.main.async {
                 guard let self, requestedGeneration == self.artworkGeneration else { return }
+                self.loadedArtworkIdentity = identity
                 self.nowPlayingArtwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
                 self.updateNowPlayingInfo()
             }

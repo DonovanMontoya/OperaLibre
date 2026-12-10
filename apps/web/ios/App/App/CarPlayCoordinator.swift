@@ -133,7 +133,7 @@ final class CarPlayCoordinator: AudiobookPlayerMonitor {
             title: first.title,
             artist: book.author ?? "Audiobook",
             album: book.title,
-            artworkSource: book.artworkUrl,
+            artworkSource: book.nowPlayingArtworkUrl ?? book.artworkUrl,
             chapterStartSeconds: nil,
             chapterDurationSeconds: nil,
             chapters: first.chapters

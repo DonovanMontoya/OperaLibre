@@ -114,4 +114,22 @@ final class CarArtworkTests: XCTestCase {
         XCTAssertEqual(store.artwork(for: missing.books[0]).size.width, 108, "the late old image cannot remain in memory")
         store.clear()
     }
+
+    func testArtworkCacheIdentityIgnoresTokenAndHostRotationForHttpUrls() {
+        let lan = "http://mac.local:4920/api/books/b1/cover?v=rev1&size=thumb&token=first"
+        let wan = "https://books.example.com/api/books/b1/cover?v=rev1&size=thumb&token=second"
+        let next = "https://books.example.com/api/books/b1/cover?v=rev2&size=thumb&token=second"
+        XCTAssertEqual(
+            CarLibraryStore.artworkCacheIdentity(for: lan),
+            CarLibraryStore.artworkCacheIdentity(for: wan)
+        )
+        XCTAssertNotEqual(
+            CarLibraryStore.artworkCacheIdentity(for: wan),
+            CarLibraryStore.artworkCacheIdentity(for: next)
+        )
+        XCTAssertEqual(
+            CarLibraryStore.artworkCacheIdentity(for: "file:///tmp/a.png"),
+            "file:///tmp/a.png"
+        )
+    }
 }

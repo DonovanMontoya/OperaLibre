@@ -729,25 +729,28 @@ async function webCoverRecord(book: Book, allowLegacy: boolean) {
   return null;
 }
 
+export type ShelfCoverVariant = "display" | "thumb";
+
 // Shelf covers for books that are not downloaded. The web view's HTTP cache
 // keys a cover by server address and session token and iOS empties it at
 // will, so the shelf keeps its own copy, named by the cover's revision.
 const COVER_CACHE_ROOT = "cover-cache";
 const coverCacheDirectory = () => `${COVER_CACHE_ROOT}/${sanitizeSegment(getServerStorageKey())}`;
-function shelfCoverPath(book: Book) {
+function shelfCoverPath(book: Book, variant: ShelfCoverVariant = "display") {
   const revision = coverRevision(book);
-  return revision
-    ? `${coverCacheDirectory()}/${sanitizeSegment(book.id)}-${sanitizeSegment(revision)}.${coverExtension(book)}`
-    : null;
+  if (!revision) return null;
+  const stem = `${coverCacheDirectory()}/${sanitizeSegment(book.id)}-${sanitizeSegment(revision)}`;
+  return variant === "thumb" ? `${stem}-thumb.jpg` : `${stem}.${coverExtension(book)}`;
 }
 
 const queueShelfCover = createShelfCoverQueue();
 
 /** Keeps a cover the shelf just showed, so it appears at once next time. */
-export async function cacheShelfCover(book: Book, url: string) {
+export async function cacheShelfCover(book: Book, url: string, variant: ShelfCoverVariant = "display") {
   if (!Capacitor.isNativePlatform() || isDemoMode()) return;
-  const path = shelfCoverPath(book);
+  const path = shelfCoverPath(book, variant);
   if (!path) return;
+  const revision = coverRevision(book);
   return queueShelfCover(path, async () => {
     try {
       if (await nonemptyNativeFile(path)) return;
@@ -777,12 +780,20 @@ export async function cacheShelfCover(book: Book, url: string) {
         await Filesystem.deleteFile({ path: oldPath, directory: MEDIA_DIRECTORY });
       }
       await Filesystem.writeFile({ path, directory: MEDIA_DIRECTORY, data: toBase64(data.buffer as ArrayBuffer) });
-      // A replaced cover leaves its earlier revision behind; keep only the newest.
+      // A replaced cover leaves its earlier revision behind; keep only the newest
+      // revision's variants (display and thumb may coexist for the same revision).
       const prefix = `${sanitizeSegment(book.id)}-`;
+      const currentRevisionStem = revision ? `${prefix}${sanitizeSegment(revision)}` : null;
       const name = path.slice(directory.length + 1);
       const files = await Filesystem.readdir({ path: directory, directory: MEDIA_DIRECTORY }).catch(() => null);
       await Promise.all((files?.files ?? [])
-        .filter(file => file.name.startsWith(prefix) && file.name !== name)
+        .filter((file) => {
+          if (!file.name.startsWith(prefix) || file.name === name) return false;
+          if (currentRevisionStem && (file.name.startsWith(`${currentRevisionStem}.`) || file.name.startsWith(`${currentRevisionStem}-`))) {
+            return false;
+          }
+          return true;
+        })
         .map(file => Filesystem.deleteFile({ path: `${directory}/${file.name}`, directory: MEDIA_DIRECTORY }).catch(() => undefined)));
     } catch {
       // A cover that cannot be kept is fetched again next time.
@@ -790,17 +801,31 @@ export async function cacheShelfCover(book: Book, url: string) {
   });
 }
 
-export async function getOfflineCoverUrl(book: Book, allowLegacy = navigator.onLine === false): Promise<string | null> {
+export async function getOfflineCoverUrl(
+  book: Book,
+  allowLegacy = navigator.onLine === false,
+  variant: ShelfCoverVariant = "display"
+): Promise<string | null> {
   // Restoring a book that has no embedded art must not resurrect a cached override.
   if (!book.coverArtUrl && book.hasCoverOverride !== undefined && book.source !== "device") return null;
   if (Capacitor.isNativePlatform()) {
     // Most shelf books are not downloaded. Check their saved artwork before
     // migrating/probing audio directories or enumerating older cover files.
-    const shelfPath = shelfCoverPath(book);
-    const shelfUrl = shelfPath ? await nativeFileUrl(shelfPath) : null;
-    if (shelfUrl) return shelfUrl;
+    const candidates = variant === "thumb"
+      ? [shelfCoverPath(book, "thumb"), shelfCoverPath(book, "display")]
+      : [shelfCoverPath(book, "display")];
+    for (const shelfPath of candidates) {
+      const shelfUrl = shelfPath ? await nativeFileUrl(shelfPath) : null;
+      if (shelfUrl) return shelfUrl;
+    }
     const path = await nativeCoverPath(book, allowLegacy);
     if (path) return nativeFileUrl(path);
+    // A book only ever seen on the shelf has just the thumbnail. Offline, a
+    // soft cover beats a placeholder; online the larger image is fetched instead.
+    if (variant === "display" && allowLegacy) {
+      const thumbPath = shelfCoverPath(book, "thumb");
+      if (thumbPath) return nativeFileUrl(thumbPath);
+    }
     return null;
   }
   const record = await webCoverRecord(book, allowLegacy);

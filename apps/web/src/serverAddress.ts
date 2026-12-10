@@ -114,6 +114,26 @@ export function browserApiBase(
   }
 }
 
+/**
+ * Whether same-origin browser media requests carry the HttpOnly session cookie
+ * automatically and therefore do not need a rotating `?token=` query parameter
+ * that busts browser HTTP caches across sign-ins.
+ */
+export function usesSameOriginMediaCookieFor(
+  apiBase: string,
+  browserOrigin: string | undefined,
+  usesNativeCredentials: boolean,
+  serverType: string
+): boolean {
+  if (usesNativeCredentials || serverType !== "operalibre") {
+    return false;
+  }
+  if (!browserOrigin || browserOrigin === "null") {
+    return false;
+  }
+  return apiBase === "" || apiBase === browserOrigin;
+}
+
 export function requireSecurePublicServerAddress(rawValue: string): string {
   const normalized = normalizeServerAddress(rawValue);
   if (!normalized) return normalized;

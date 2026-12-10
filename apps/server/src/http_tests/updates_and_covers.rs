@@ -739,6 +739,48 @@ async fn only_current_cover_revisions_are_cacheable_without_revalidation() {
         )
         .await;
     assert_eq!(display_revalidated.status, StatusCode::NOT_MODIFIED);
+
+    let thumb_url = format!("{url}&size=thumb");
+    let thumb = server.get(&thumb_url, &owner).await;
+    assert_eq!(thumb.status, StatusCode::OK);
+    assert_eq!(thumb.header(header::CONTENT_TYPE), "image/jpeg");
+    assert_eq!(thumb.header(header::CACHE_CONTROL), immutable);
+    assert_ne!(thumb.header(header::ETAG), display.header(header::ETAG));
+    assert_ne!(thumb.header(header::ETAG), versioned.header(header::ETAG));
+    let thumb_decoded = image::load_from_memory(&thumb.body).unwrap();
+    assert!(thumb_decoded.width() <= 360 && thumb_decoded.height() <= 360);
+    let thumb_revalidated = server
+        .send(
+            Request::builder()
+                .uri(&thumb_url)
+                .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+                .header(header::IF_NONE_MATCH, thumb.header(header::ETAG))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(thumb_revalidated.status, StatusCode::NOT_MODIFIED);
+    assert_eq!(thumb_revalidated.header(header::CACHE_CONTROL), immutable);
+    // The app asks for `size=thumb&size=display` so older servers, which only
+    // know `size=display`, still resize; this server takes the first size.
+    let thumb_with_fallback = server
+        .get(&format!("{url}&size=thumb&size=display"), &owner)
+        .await;
+    assert_eq!(thumb_with_fallback.status, StatusCode::OK);
+    assert_eq!(
+        thumb_with_fallback.header(header::ETAG),
+        thumb.header(header::ETAG)
+    );
+
+    // ABS-style width queries map small widths to the thumbnail variant and
+    // larger widths to the display variant.
+    let abs_small = server.get(&format!("{url}&width=300"), &owner).await;
+    assert_eq!(abs_small.status, StatusCode::OK);
+    assert_eq!(abs_small.header(header::ETAG), thumb.header(header::ETAG));
+    let abs_large = server.get(&format!("{url}&width=800"), &owner).await;
+    assert_eq!(abs_large.status, StatusCode::OK);
+    assert_eq!(abs_large.header(header::ETAG), display.header(header::ETAG));
+
     assert_eq!(server.get(&url, &owner).await.body, versioned.body);
 
     let unversioned = format!("/api/books/{id}/cover");
@@ -781,6 +823,60 @@ async fn only_current_cover_revisions_are_cacheable_without_revalidation() {
             .header(header::CACHE_CONTROL),
         immutable
     );
+}
+
+#[tokio::test]
+async fn libation_cover_art_prefers_thumbnail_when_requested_and_revalidates() {
+    let mut server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let libation_dir = server._root.path().join("libation-files");
+    let images_dir = libation_dir.join("Images");
+    fs::create_dir_all(&images_dir).await.unwrap();
+    let native_bytes = vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    let thumb_bytes = vec![0xFF, 0xD8, 0xFF, 0xE0, 42, 43];
+    fs::write(images_dir.join("pic123Native.jpg"), &native_bytes)
+        .await
+        .unwrap();
+    fs::write(images_dir.join("pic123_300x300.jpg"), &thumb_bytes)
+        .await
+        .unwrap();
+    server.state.libation_config.libation_files_dir = Some(libation_dir);
+    server.router = build_router(server.state.clone(), None, &[]).unwrap();
+
+    let default_cover = server.get("/api/libation/covers/pic123", &owner).await;
+    assert_eq!(default_cover.status, StatusCode::OK);
+    assert_eq!(default_cover.body, native_bytes);
+
+    let thumb_cover = server
+        .get("/api/libation/covers/pic123?size=thumb", &owner)
+        .await;
+    assert_eq!(thumb_cover.status, StatusCode::OK);
+    assert_eq!(thumb_cover.header(header::CONTENT_TYPE), "image/jpeg");
+    assert_eq!(thumb_cover.body, thumb_bytes);
+    let etag = thumb_cover.header(header::ETAG).to_string();
+    assert!(!etag.is_empty());
+
+    let revalidated = server
+        .send(
+            Request::builder()
+                .uri("/api/libation/covers/pic123?size=thumb")
+                .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+                .header(header::IF_NONE_MATCH, &etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(revalidated.status, StatusCode::NOT_MODIFIED);
+    assert!(revalidated.body.is_empty());
+
+    let thumb_with_fallback = server
+        .get(
+            "/api/libation/covers/pic123?size=thumb&size=display",
+            &owner,
+        )
+        .await;
+    assert_eq!(thumb_with_fallback.status, StatusCode::OK);
+    assert_eq!(thumb_with_fallback.body, thumb_bytes);
 }
 
 #[tokio::test]
