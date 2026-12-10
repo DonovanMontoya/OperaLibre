@@ -528,9 +528,10 @@ async fn static_web_assets_and_opds_are_compressed_and_hashed_assets_are_immutab
         .await;
     assert_eq!(font_response.status, StatusCode::OK);
     assert_eq!(font_response.header(header::CONTENT_ENCODING), "");
+    // Font files keep fixed names, so they must not be cached as immutable.
     assert_eq!(
         font_response.header(header::CACHE_CONTROL),
-        "public, max-age=31536000, immutable"
+        "public, max-age=604800"
     );
 
     // SPA fallback for an unknown asset path returns HTML and must never be cached as immutable.

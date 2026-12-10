@@ -642,10 +642,8 @@ pub(crate) fn build_router(
     if let Some(dist_dir) = web_dist_dir {
         if dist_dir.join("index.html").is_file() {
             tracing::info!("serving web app from {}", dist_dir.display());
-            let static_service = ServeDir::new(dist_dir)
-                .precompressed_br()
-                .precompressed_gzip()
-                .fallback(ServeFile::new(dist_dir.join("index.html")));
+            let static_service =
+                ServeDir::new(dist_dir).fallback(ServeFile::new(dist_dir.join("index.html")));
             let static_router = Router::new()
                 .fallback_service(static_service)
                 .layer(middleware::from_fn(static_cache_headers));
@@ -659,7 +657,7 @@ pub(crate) fn build_router(
     }
     // Compress JSON APIs, sync maps, OPDS XML feeds, EPUB/text companions, and
     // static web assets (JS/CSS/HTML/SVG) with Brotli, Zstd, or gzip. Media is
-    // left alone: audio, raster images, fonts, and archives are already
+    // left alone: audio, raster images, WOFF fonts, and archives are already
     // compressed, and range responses rely on an exact `Content-Length`, which
     // an encoding layer would strip.
     let compression_predicate = DefaultPredicate::new().and(
@@ -726,6 +724,10 @@ pub(crate) fn is_compressible_content_type(content_type: &str) -> bool {
             | "application/manifest+json"
             | "application/wasm"
             | "image/svg+xml"
+            // Uncompressed font formats, such as fonts embedded in EPUBs.
+            // WOFF and WOFF2 are already compressed, so they stay out.
+            | "font/ttf"
+            | "font/otf"
     ) || mime.starts_with("text/")
         || mime.ends_with("+json")
         || mime.ends_with("+xml")
@@ -737,7 +739,11 @@ async fn static_cache_headers(request: Request, next: Next) -> Response {
     if response.status() != StatusCode::OK || response.headers().contains_key(CACHE_CONTROL) {
         return response;
     }
-    let is_immutable_asset = path.starts_with("/assets/") || path.starts_with("/fonts/");
+    // Vite content-hashes everything under /assets/, so those URLs never change.
+    // Fonts in /fonts/ keep fixed names, so a replaced font must be picked up
+    // within a week rather than stay cached for a year.
+    let is_immutable_asset = path.starts_with("/assets/");
+    let is_font = path.starts_with("/fonts/");
     let is_html = response
         .headers()
         .get(CONTENT_TYPE)
@@ -752,6 +758,11 @@ async fn static_cache_headers(request: Request, next: Next) -> Response {
         response.headers_mut().insert(
             CACHE_CONTROL,
             HeaderValue::from_static("public, max-age=31536000, immutable"),
+        );
+    } else if is_font && !is_html {
+        response.headers_mut().insert(
+            CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=604800"),
         );
     } else if is_html {
         response
@@ -1158,6 +1169,19 @@ fn directory_size(path: &FsPath) -> u64 {
         .filter(|metadata| metadata.is_file())
         .map(|metadata| metadata.len())
         .sum()
+}
+
+#[cfg(test)]
+mod compression_tests {
+    use super::is_compressible_content_type;
+
+    #[test]
+    fn uncompressed_fonts_are_compressible_but_woff_is_not() {
+        assert!(is_compressible_content_type("font/ttf"));
+        assert!(is_compressible_content_type("font/otf"));
+        assert!(!is_compressible_content_type("font/woff"));
+        assert!(!is_compressible_content_type("font/woff2"));
+    }
 }
 
 #[cfg(test)]
