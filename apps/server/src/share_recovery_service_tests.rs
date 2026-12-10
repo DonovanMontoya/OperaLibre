@@ -29,7 +29,6 @@ async fn persisted_claim_probe(
     Arc<std::sync::atomic::AtomicUsize>,
     ProbeServer,
 )> {
-    use axum::response::IntoResponse;
     let checked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let app = axum::Router::new().route(
         "/{*path}",

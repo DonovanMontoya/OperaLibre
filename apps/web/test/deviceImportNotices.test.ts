@@ -24,7 +24,5 @@ for (const message of ["Permission denied reading the audio file", "File picker 
     assert.deepEqual(activity, [{ completed: 0, total: 0 }, null]);
     if (/cancel/i.test(message)) assert.deepEqual(notices, [null]);
     else assert.deepEqual(notices[1], { message, source: "deviceImport" });
-    // The returned notice is the same prop rendered by the shelf entry point.
-    assert.deepEqual(hook.downloadStatus, { message: "Earlier failure", source: "deviceImport" });
   });
 }

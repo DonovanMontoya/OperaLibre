@@ -402,7 +402,6 @@ for (const sample of [
       const box = element.getBoundingClientRect();
       return element.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
     })).toBe(true);
-    await page.screenshot({ animations: "disabled", path: `/tmp/ol-gift-menu-${sample.platform}-${sample.width}.png` });
     await gift.click();
     await expect(menu).toBeHidden();
     const composer = page.getByRole('dialog');
@@ -416,7 +415,6 @@ for (const sample of [
     await expect.poll(async () => { const bounds = (await create.boundingBox())!; return bounds.y + bounds.height; }).toBeLessThanOrEqual(sample.height);
 
     await composer.getByLabel('Personal message (optional)').fill('Keep this note when the window changes.');
-    await page.screenshot({ animations: "disabled", path: `/tmp/ol-gift-composer-${sample.platform}-${sample.width}.png` });
     await page.setViewportSize({ width: sample.width < 800 ? 1000 : 390, height: 700 });
     await expect(composer.getByLabel('Personal message (optional)')).toHaveValue('Keep this note when the window changes.');
     await page.keyboard.press('Escape');

@@ -480,11 +480,13 @@ async fn fake_openai_with_delay(
 ) -> (String, Arc<std::sync::Mutex<OpenAiCalls>>) {
     let calls = Arc::new(std::sync::Mutex::new(OpenAiCalls::default()));
     let seen = calls.clone();
+    let overlapped = Arc::new(tokio::sync::Notify::new());
     let app = Router::new().route(
         "/v1/audio/transcriptions",
         post(move |body: axum::body::Bytes| {
             let narration = narration.clone();
             let seen = seen.clone();
+            let overlapped = overlapped.clone();
             async move {
                 let body = String::from_utf8_lossy(&body);
                 let audio = body
@@ -495,7 +497,7 @@ async fn fake_openai_with_delay(
                     .split_whitespace()
                     .map(|value| value.parse::<f64>().unwrap());
                 let (start, duration) = (range.next().unwrap(), range.next().unwrap());
-                {
+                let should_wait = {
                     let mut calls = seen.lock().unwrap();
                     calls.in_flight += 1;
                     calls.starts.push(start);
@@ -503,8 +505,16 @@ async fn fake_openai_with_delay(
                     if duration > 200.0 {
                         calls.seconds_sent += duration;
                     }
+                    if calls.most_in_flight > 1 {
+                        overlapped.notify_waiters();
+                        false
+                    } else {
+                        !delay.is_zero()
+                    }
+                };
+                if should_wait {
+                    let _ = tokio::time::timeout(delay, overlapped.notified()).await;
                 }
-                tokio::time::sleep(delay).await;
                 seen.lock().unwrap().in_flight -= 1;
                 let words = std::fs::read_to_string(narration)
                     .unwrap()

@@ -32,6 +32,8 @@ type CarLibraryBook = {
   title: string;
   author?: string;
   artworkUrl?: string;
+  /** Full-size art for the lock screen; `artworkUrl` is a list thumbnail. */
+  nowPlayingArtworkUrl?: string;
   durationSeconds?: number;
   positionSeconds: number;
   status: "notStarted" | "inProgress" | "finished";
@@ -87,6 +89,7 @@ export async function buildCarLibrarySnapshot(options: {
   downloadedBookIds: ReadonlySet<string>;
   bookGains: Readonly<Record<string, number>>;
   coverUrl: (book: Book) => Promise<string | null>;
+  nowPlayingCoverUrl?: (book: Book) => Promise<string | null>;
   resolveTrackUrl: (book: Book, track: Track) => Promise<string | null>;
   now?: () => number;
 }): Promise<CarLibrarySnapshot> {
@@ -107,6 +110,7 @@ async function carBook(
     downloadedBookIds: ReadonlySet<string>;
     bookGains: Readonly<Record<string, number>>;
     coverUrl: (book: Book) => Promise<string | null>;
+    nowPlayingCoverUrl?: (book: Book) => Promise<string | null>;
     resolveTrackUrl: (book: Book, track: Track) => Promise<string | null>;
   }
 ): Promise<CarLibraryBook | null> {
@@ -147,11 +151,13 @@ async function carBook(
     : !summary ? ""
     : "serverUpdatedAt" in summary ? summary.serverUpdatedAt ?? undefined : summary.updatedAt;
   const artworkUrl = await options.coverUrl(book).catch(() => null);
+  const nowPlayingArtworkUrl = await options.nowPlayingCoverUrl?.(book).catch(() => null) ?? null;
   return {
     id: book.id,
     title: book.title,
     ...(book.author ? { author: book.author } : {}),
     ...(artworkUrl ? { artworkUrl } : {}),
+    ...(nowPlayingArtworkUrl && nowPlayingArtworkUrl !== artworkUrl ? { nowPlayingArtworkUrl } : {}),
     ...(durationSeconds && durationSeconds > 0 ? { durationSeconds } : {}),
     positionSeconds: Math.max(0, book.progress?.bookPositionSeconds ?? 0),
     status: status === "inProgress" || status === "finished" ? status : "notStarted",

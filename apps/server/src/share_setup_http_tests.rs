@@ -669,7 +669,9 @@ async fn fake_cloudflare(
             if path == format!("/client/v4/accounts/{CLOUDFLARE_ACCOUNT}/calls/turn_keys") =>
         {
             cloud.relay_keys += 1;
-            ok(serde_json::json!({"uid":CLOUDFLARE_ACCOUNT,"key":"private-relay-key-for-fixture"}))
+            ok(
+                serde_json::json!({"uid":CLOUDFLARE_ACCOUNT,"secret":"private-relay-key-for-fixture"}),
+            )
         }
         ("GET", "/client/v4/accounts") => {
             ok(serde_json::json!([{"id": CLOUDFLARE_ACCOUNT, "name": "Home"}]))
@@ -870,11 +872,14 @@ async fn a_pasted_cloudflare_token_installs_the_broker_and_saves_the_setup() {
     );
     assert_eq!(cloud.lock().unwrap().relay_credentials, 3);
     cloud.lock().unwrap().reject_credentials = true;
+    let rejected = config
+        .prepare_invitation("gift_fixture_1234567", 400, 100, true)
+        .await
+        .err()
+        .unwrap();
     assert!(
-        config
-            .prepare_invitation("gift_fixture_1234567", 400, 100, true)
-            .await
-            .is_err()
+        rejected.is::<crate::share_cloudflare::RelayKeyRejected>(),
+        "a refused key is told apart from a network failure"
     );
 
     // Installing again updates the broker in place and keeps the owner's choices.
@@ -889,4 +894,107 @@ async fn a_pasted_cloudflare_token_installs_the_broker_and_saves_the_setup() {
     assert_ne!(second["ownerSecret"], first["ownerSecret"]);
     assert_eq!(second["brokerOrigin"], first["brokerOrigin"]);
     assert_eq!(cloud.lock().unwrap().uploads.len(), 2);
+
+    // Replacing the connection servers drops a relay key Cloudflare no longer
+    // accepts, so step 2 can make a new one.
+    let replaced = put(&server, &owner, serde_json::json!({"brokerOrigin": first["brokerOrigin"], "allowReaders": true, "ownerControlsBroker": true,
+        "connectivity": {"iceServers": [{"urls": ["stun:stun.cloudflare.com:3478"]}], "relayAllowed": false, "requireRelay": false}}), true).await;
+    assert_eq!(replaced.status, StatusCode::OK, "{}", replaced.text());
+    assert_eq!(
+        replaced.json()["connectivity"]["cloudflareTurnConfigured"],
+        false
+    );
+    assert_eq!(replaced.json()["connectivity"]["relayAllowed"], false);
+    assert!(
+        stored(&server).await["connectivity"]
+            .get("cloudflareTurn")
+            .is_none()
+    );
+}
+
+/// The check talks to the saved broker only when the owner asks, sends the
+/// owner secret only to it, and reports states without addresses or secrets.
+#[tokio::test]
+async fn the_connection_check_reports_the_broker_and_unconfigured_routes() -> anyhow::Result<()> {
+    const SECRET: &str = "only-local-test-owner-secret-1234567890";
+    let requests = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+    let seen = requests.clone();
+    let broker = Router::new().fallback(move |request: Request<Body>| {
+        let seen = seen.clone();
+        async move {
+            let auth = request
+                .headers()
+                .get(header::AUTHORIZATION)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_string();
+            seen.lock()
+                .unwrap()
+                .push((request.uri().path().to_string(), auth.clone()));
+            if auth == format!("Bearer {SECRET}") {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::UNAUTHORIZED
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let task = tokio::spawn(async move { axum::serve(listener, broker).await.unwrap() });
+
+    let server = TestServer::start(0).await;
+    let owner = server.setup_owner().await;
+    let reader = server.add_reader(&owner, "check-reader").await;
+    let check = "/api/admin/shares/config/check";
+    let none = server
+        .send_json("POST", check, &owner, serde_json::json!({}))
+        .await;
+    assert_eq!(none.status, StatusCode::CONFLICT);
+    assert!(requests.lock().unwrap().is_empty());
+
+    for (secret, expected) in [
+        (SECRET, "ready"),
+        ("a-different-owner-secret-0123456789abc", "secretRejected"),
+    ] {
+        let payload = serde_json::json!({"version":1,"brokerOrigin":origin,"ownerSecret":secret,"allowReaders":false,"connectivity":{}}).to_string();
+        server
+            .state
+            .database
+            .transaction(move |db| write_document(db, "share-owner-configuration-v1", &payload))
+            .await
+            .unwrap();
+        assert_eq!(
+            server
+                .send_json("POST", check, &reader, serde_json::json!({}))
+                .await
+                .status,
+            StatusCode::FORBIDDEN
+        );
+        let result = server
+            .send_json("POST", check, &owner, serde_json::json!({}))
+            .await;
+        assert_eq!(result.status, StatusCode::OK, "{}", result.text());
+        let body = result.json();
+        assert_eq!(body["broker"], expected);
+        assert_eq!(body["relay"], "notConfigured");
+        assert_eq!(body["publicAddress"], "notConfigured");
+        assert!(body["checkedAt"].as_u64().unwrap() > 0);
+        assert!(!result.text().contains(secret));
+    }
+    {
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2, "one broker request per check");
+        assert!(
+            requests
+                .iter()
+                .all(|(path, _)| path.starts_with("/cleanup/"))
+        );
+    }
+
+    task.abort();
+    let unreachable = server
+        .send_json("POST", check, &owner, serde_json::json!({}))
+        .await;
+    assert_eq!(unreachable.json()["broker"], "unreachable");
+    Ok(())
 }

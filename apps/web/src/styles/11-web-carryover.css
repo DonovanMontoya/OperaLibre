@@ -1169,7 +1169,6 @@ html.native-app .native-shell > .player-pane.has-native-player.native-player-vie
     }
     & .native-now-copy h2 { font-size: 1.15rem; }
     & .native-now-copy { text-align: left; }
-    & .native-now-copy.has-clipper { padding-left: 0; }
     & .native-now-copy h2 { margin-inline: 0; }
     & .native-now-playing:not(.has-reader) { gap: 8px; }
   }

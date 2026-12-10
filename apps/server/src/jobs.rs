@@ -102,6 +102,16 @@ pub(crate) struct ListJobsQuery {
     pub(crate) kind: Option<String>,
 }
 
+pub(crate) async fn list_jobs_response(
+    state: State<AppState>,
+    admin: AdminUser,
+    query: Query<ListJobsQuery>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let Json(list) = list_jobs(state, admin, query).await?;
+    json_with_etag(&headers, &list)
+}
+
 pub(crate) async fn list_jobs(
     State(state): State<AppState>,
     _: AdminUser,
@@ -119,6 +129,16 @@ pub(crate) async fn list_jobs(
 
 pub(crate) fn job_started_timestamp(job: &JobStatus) -> u64 {
     job.started_at.parse().unwrap_or(0)
+}
+
+pub(crate) async fn get_job_response(
+    state: State<AppState>,
+    auth: Extension<AuthUser>,
+    job_id: Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let Json(job) = get_job(state, auth, job_id).await?;
+    json_with_etag(&headers, &job)
 }
 
 pub(crate) async fn get_job(

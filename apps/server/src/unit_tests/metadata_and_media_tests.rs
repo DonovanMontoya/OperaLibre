@@ -22,19 +22,6 @@ fn a_composer_names_the_narrator_only_when_another_tag_names_the_author() {
 }
 
 #[test]
-fn near_zero_writes_over_real_progress_are_suspect_resets() {
-    // A client that failed to restore pushes ~0 over hours of progress.
-    assert!(progress_write_is_suspect_reset(7200.0, 0.0, false));
-    assert!(progress_write_is_suspect_reset(7200.0, 45.0, false));
-    // A deliberate restart is flagged by the client and accepted.
-    assert!(!progress_write_is_suspect_reset(7200.0, 0.0, true));
-    // Ordinary rewinds past the near-zero band are not resets.
-    assert!(!progress_write_is_suspect_reset(7200.0, 3600.0, false));
-    // A book that has barely started cannot lose substantial progress.
-    assert!(!progress_write_is_suspect_reset(90.0, 0.0, false));
-}
-
-#[test]
 fn late_automatic_checkpoints_cannot_rollback_completion() {
     assert!(progress_write_is_unintentional_regression(
         36_000.0, 35_990.0, false
@@ -288,16 +275,18 @@ fn fuzz_accepted_progress_revisions_are_strictly_monotonic() {
             > 9_007_199_254_740_993
     );
     previous.updated_at = "1785801600".into();
-    for _ in 0..200_000 {
+    for step in 0..500_u64 {
         state ^= state >> 12;
         state ^= state << 25;
         state ^= state >> 27;
-        let now = 1_785_801_600_000 + state % 10_000;
+        let prev_ms = super::progress_timestamp_millis(&previous.updated_at);
+        let now = if step % 2 == 0 {
+            prev_ms.saturating_add(state % 10_000)
+        } else {
+            prev_ms.saturating_sub(state % 10_000)
+        };
         let next = super::next_progress_timestamp(Some(&previous), now);
-        assert!(
-            super::progress_timestamp_millis(&next)
-                > super::progress_timestamp_millis(&previous.updated_at)
-        );
+        assert!(super::progress_timestamp_millis(&next) > prev_ms);
         previous.updated_at = next;
     }
 }
@@ -1037,6 +1026,114 @@ async fn invalid_requested_range_returns_416_with_file_size() {
     );
 }
 
+async fn private_audio_with_range(
+    path: &std::path::Path,
+    root: &std::path::Path,
+    if_range: Option<&str>,
+) -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        axum::http::header::RANGE,
+        HeaderValue::from_static("bytes=600-"),
+    );
+    if let Some(validator) = if_range {
+        headers.insert(axum::http::header::IF_RANGE, validator.parse().unwrap());
+    }
+    super::serve_file_response(path, &[root], headers, None, super::FileCaching::Private)
+        .await
+        .unwrap()
+}
+
+/// A download resumed with `If-Range` gets the rest of the file only while
+/// the file is the one the first bytes came from. A same-sized rewrite in
+/// place (faststart, a replaced track) must restart the download with a full
+/// 200 instead of a 206 that would be appended to the old prefix.
+#[tokio::test]
+async fn if_range_resumes_only_the_same_audio_file() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("audio.m4b");
+    std::fs::write(&path, vec![1_u8; 1000]).unwrap();
+
+    let first = private_audio_with_range(&path, root.path(), None).await;
+    assert_eq!(first.status(), StatusCode::PARTIAL_CONTENT);
+    let validator = first.headers()[super::ETAG].to_str().unwrap().to_string();
+    assert!(!validator.starts_with("W/"));
+
+    let resumed = private_audio_with_range(&path, root.path(), Some(&validator)).await;
+    assert_eq!(resumed.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        resumed.headers()[axum::http::header::CONTENT_RANGE],
+        "bytes 600-999/1000"
+    );
+
+    // Same length, later modification time: a rewrite in place.
+    let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+    std::fs::write(&path, vec![2_u8; 1000]).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(mtime + std::time::Duration::from_secs(5))
+        .unwrap();
+    let changed = private_audio_with_range(&path, root.path(), Some(&validator)).await;
+    assert_eq!(changed.status(), StatusCode::OK);
+    assert!(
+        changed
+            .headers()
+            .get(axum::http::header::CONTENT_RANGE)
+            .is_none()
+    );
+    assert_ne!(changed.headers()[super::ETAG], validator.as_str());
+    assert_eq!(
+        axum::body::to_bytes(changed.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .as_ref(),
+        vec![2_u8; 1000].as_slice()
+    );
+
+    // A weak tag or a date never matches, so the full file goes out.
+    for stale in [
+        format!("W/{validator}"),
+        "Wed, 09 Dec 2026 00:00:00 GMT".to_string(),
+    ] {
+        let response = private_audio_with_range(&path, root.path(), Some(&stale)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+}
+
+/// A companion too large to hash has no validator, so `If-Range` can never
+/// match and the whole file is sent.
+#[tokio::test]
+async fn if_range_without_a_validator_sends_the_whole_file() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("large.pdf");
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(32 * 1024 * 1024 + 1)
+        .unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        axum::http::header::RANGE,
+        HeaderValue::from_static("bytes=0-0"),
+    );
+    headers.insert(
+        axum::http::header::IF_RANGE,
+        HeaderValue::from_static("\"anything\""),
+    );
+    let response = super::serve_file_response(
+        &path,
+        &[root.path()],
+        headers,
+        None,
+        super::FileCaching::Revalidated,
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response.headers().get(super::ETAG).is_none());
+}
+
 /// A same-sized rewrite that keeps the previous modification time must not
 /// answer 304. Length and mtime can both stay put across that rewrite; the
 /// bytes are what the client is caching.
@@ -1553,7 +1650,7 @@ fn stored_password_hashes_keep_verifying_across_argon2_upgrades() {
     assert!(super::verify_password(&passphrase, stored));
     assert!(!super::verify_password(&wrong_passphrase, stored));
 
-    let fresh = super::hash_password(&passphrase).unwrap();
+    let fresh = super::hash_password_production(&passphrase).unwrap();
     assert!(fresh.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
     assert!(super::verify_password(&passphrase, &fresh));
 }

@@ -121,12 +121,9 @@ test("the limiter is in the signal path exactly while the book is boosted", () =
   }));
 });
 
-// Fails on the current chain: a track routed while the level is at or below
-// Original has its gain node connected to nothing until the level next crosses
-// Original, so it would play silently. Counterexample: attach a track with no
-// level set. The player never routes an unboosted track, which is why the
-// property above holds.
-test.skip("a routed track always reaches the output, whatever level it was routed at", () => {
+// A track routed at any level — including at or below unity — must reach the
+// output immediately rather than playing silently until gain next crosses 1.
+test("a routed track always reaches the output, whatever level it was routed at", () => {
   check(fc.property(fc.array(levelStep, { minLength: 1, maxLength: 20 }), (steps) => {
     const engine = fakeWebAudio();
     const chain = new PlaybackGainChain();

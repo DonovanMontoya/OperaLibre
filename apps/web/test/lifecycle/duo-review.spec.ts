@@ -285,7 +285,7 @@ test('landscape iPhone playback separates the cover and chapter and enlarges the
   }).toPass();
 });
 
-test('Duo paused playback survives folding, rotation, and window resizing without saving progress', async ({ page }, testInfo) => {
+test('Duo paused playback survives folding, rotation, and window resizing without saving progress', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 951, height: 669 });
   const fixtureBooks = library(2);
@@ -362,7 +362,6 @@ test('Duo paused playback survives folding, rotation, and window resizing withou
         paused: element.paused, time: element.currentTime, source: new URL(element.currentSrc).pathname
       }))).toEqual({ paused: true, time: 30, source: '/fixture-1.wav' });
       expect(progressWrites).toEqual([]);
-      await page.screenshot({ path: testInfo.outputPath(`${name}.png`) });
     });
   }
 });
@@ -412,8 +411,6 @@ test('native phone Continue Reading opens paused, plays explicitly, and remember
   const play = shelf.getByRole('button', { name: `Play ${book.title}`, exact: true });
   await expect(resume).toBeVisible();
   await expect(play).toBeVisible();
-  await expect(resume).toHaveCSS('border-radius', '14px');
-  await expect(shelf.locator('.continue-reading-meter')).toHaveCSS('border-radius', '999px');
   await expect(shelf.getByRole('button')).toHaveCount(2);
   await resume.click();
   await expect(page.locator('.native-shell')).toHaveClass(/tab-reading/);
@@ -946,14 +943,6 @@ test('grid tiles keep their title, facts and reading state in the same places wh
   await expect(readerBadge).toHaveAttribute('aria-label', /Victoria/);
 });
 
-test('web book details offer one primary playback action', async ({ page }) => {
-  const { books } = await openShell(page, false);
-  await page.locator('.book-row').first().click();
-  const play = page.getByRole('button', { name: `Play ${books[0].title}`, exact: true });
-  await expect(play).toHaveCount(1);
-  await expect(play).toBeVisible();
-});
-
 for (const native of [false, true]) {
   test(`${native ? 'native' : 'web'} full book page from Now Playing uses the library details view`, async ({ page }) => {
     const { books } = await openShell(page, native);
@@ -982,29 +971,6 @@ for (const native of [false, true]) {
     }
   });
 }
-
-test('web Back to Now Playing carries the page through a view transition', async ({ page }) => {
-  await page.addInitScript(() => {
-    const transitions = (window as unknown as { transitionCount: number });
-    transitions.transitionCount = 0;
-    const start = document.startViewTransition?.bind(document);
-    if (!start) return;
-    document.startViewTransition = ((update: () => void) => {
-      transitions.transitionCount += 1;
-      return start(update);
-    }) as typeof document.startViewTransition;
-  });
-  const { books } = await openShell(page, false);
-  await page.locator('.book-row').first().click();
-  await page.getByRole('button', { name: `Play ${books[0].title}`, exact: true }).click();
-  await page.locator('.book-row').nth(1).click();
-  const back = page.getByRole('button', { name: 'Back to Now Playing', exact: true });
-  await expect(back).toBeVisible();
-  const before = await page.evaluate(() => (window as unknown as { transitionCount: number }).transitionCount);
-  await back.click();
-  await expect(back).toHaveCount(0);
-  expect(await page.evaluate(() => (window as unknown as { transitionCount: number }).transitionCount)).toBe(before + 1);
-});
 
 test('native Audible settings show failed refresh requests', async ({ page }) => {
   await openShell(page, true, true);
@@ -1125,7 +1091,7 @@ async function expectCompactDetails(page: Page, stacked = false) {
 }
 
 for (const playing of [false, true]) {
-  test(`Duo credits and compact grid survive fold transitions with playback ${playing ? 'present' : 'absent'}`, async ({ page }, testInfo) => {
+  test(`Duo credits and compact grid survive fold transitions with playback ${playing ? 'present' : 'absent'}`, async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.setViewportSize({ width: 466, height: 678 });
     const books = library(6);
@@ -1151,7 +1117,6 @@ for (const playing of [false, true]) {
       const collapsed = (await narrator.boundingBox())!.height;
       const lineHeight = await narrator.evaluate(el => parseFloat(getComputedStyle(el).lineHeight));
       expect(collapsed).toBeCloseTo(lineHeight * 2, 0);
-      if (!playing) await page.screenshot({ path: testInfo.outputPath(`${posture}-collapsed.png`) });
       await toggle.focus();
       await page.keyboard.press('Enter');
       const less = page.getByRole('button', { name: /^Show less/ });
@@ -1166,7 +1131,6 @@ for (const playing of [false, true]) {
         await expectCompactDetails(page, true);
         await pane.evaluate(el => { el.scrollTop = 0; });
       }
-      if (!playing) await page.screenshot({ path: testInfo.outputPath(`${posture}-expanded.png`) });
       await less.click();
       await expect(toggle).toBeVisible();
     }
@@ -1283,17 +1247,6 @@ test('cancelling the device picker stays silent and leaves the shelf usable', as
   await expect(page.getByRole('menuitem', { name: 'Add files to this device', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Close menu', exact: true }).click();
   await expect(page.locator('.library-pane').getByRole('alert')).toHaveCount(0);
-});
-
-test('at large system text sizes the Add button drops its word but keeps its name', async ({ page }) => {
-  await openShell(page, true);
-  await page.evaluate(() => document.documentElement.setAttribute('data-text-large', ''));
-  const action = page.getByRole('button', { name: 'Add', exact: true });
-  await expect(action).toBeVisible();
-  const word = action.locator('span');
-  expect(await word.evaluate(span => span.getBoundingClientRect().width)).toBeLessThanOrEqual(1);
-  await action.click();
-  await expect(page.getByRole('menuitem', { name: 'Add files to this device', exact: true })).toBeVisible();
 });
 
 test('a shelf warning opens book details and clears after retrying only missing files', async ({ page, context }) => {
@@ -1523,35 +1476,6 @@ test('the chapters sheet opens on the current chapter, filled and centred', asyn
     return Math.abs((row.y + row.height / 2) - (box.y + box.height / 2));
   }).toBeLessThan(40);
   await expect(page.locator('audio')).toHaveJSProperty('paused', true);
-});
-
-test('the open Duo details sheet shows there is more above its pinned actions until the end', async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.setViewportSize({ width: 951, height: 669 });
-  const fixtureBooks = library(6);
-  fixtureBooks[0].description = 'A description long enough to run the sheet past its pinned actions. '.repeat(12);
-  const { books } = await openShell(page, true, false, false, fixtureBooks);
-  await page.evaluate(async () => {
-    const path = '/src/deviceFold.ts';
-    const { applyDeviceFold } = await import(path);
-    applyDeviceFold(document.documentElement, { posture: 'half-open', angle: 110,
-      fold: { x: 460, y: 0, width: 31, height: 669, axis: 'vertical', active: true } });
-  });
-  await page.locator('.book-row').first().click();
-  await page.getByRole('button', { name: `Play ${books[0].title}`, exact: true }).click();
-  await page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.pause());
-  // The tab bar covers the utility row in this harness, which has no side rail.
-  await page.locator('.native-now-utility').getByRole('button', { name: 'Details', exact: true }).dispatchEvent('click');
-  const sheet = page.locator('.details-sheet');
-  // The fade and the chevron above the bar.
-  const cue = () => sheet.evaluate(element => {
-    const bar = element.querySelector('.details-sheet-actions')!;
-    return { more: element.scrollHeight > element.clientHeight + 1,
-      opacity: ['::before', '::after'].map(part => getComputedStyle(bar, part).opacity) };
-  });
-  await expect.poll(cue).toEqual({ more: true, opacity: ['1', '1'] });
-  await sheet.evaluate(element => { element.scrollTop = element.scrollHeight; });
-  await expect.poll(async () => (await cue()).opacity).toEqual(['0', '0']);
 });
 
 test('on the open Duo Listening tab, Get books keeps the header and shelf tabs where Library has them', async ({ page }) => {

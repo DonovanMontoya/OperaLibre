@@ -11,6 +11,17 @@ export function displayCoverPath(path: string): string {
   return `${url.pathname}${url.search}${url.hash}`;
 }
 
+/** Compact JPEG thumbnail for shelves, car lists, and catalog grids. */
+export function thumbCoverPath(path: string): string {
+  if (!/^\/api\/(?:books\/[^/?#]+\/cover|libation\/covers\/[^/?#]+)(?:\?|$)/.test(path)) return path;
+  const url = new URL(path, "http://cover.invalid");
+  url.searchParams.set("size", "thumb");
+  // Servers before thumbnails only know `size=display` and would otherwise send
+  // the full original for every tile. Newer servers take the first size given.
+  url.searchParams.append("size", "display");
+  return `${url.pathname}${url.search}${url.hash}`;
+}
+
 export function coverFileError(file: Pick<File, "name" | "size" | "type">): string | null {
   if (file.size === 0) return "Choose an image that is not empty.";
   if (file.size > MAX_COVER_BYTES) return "The cover must be 8 MiB or smaller.";
@@ -41,4 +52,18 @@ export function mergeBookEdit(current: Book, updated: Book, kind: "metadata" | "
   return { ...current, title: updated.title, author: updated.author, narrator: updated.narrator,
     description: updated.description, genres: updated.genres, tags: updated.tags,
     publishedDate: updated.publishedDate, asin: updated.asin, metadata: updated.metadata };
+}
+
+/**
+ * Orders the places a cover can be read from. The saved copy comes first so a
+ * picture works offline, unless the caller wants the original or the saved copy
+ * is only the shelf's 360px thumbnail, which is too soft for a share card or a
+ * puzzle board while the server can still be asked.
+ */
+export function orderCoverSources(
+  local: string | null, original: string | null, preferOriginal: boolean, online: boolean
+): string[] {
+  const thumbnailOnly = !!local && /-thumb\.jpg(?:[?#]|$)/.test(local);
+  return (preferOriginal || (thumbnailOnly && online) ? [original, local] : [local, original])
+    .filter((source): source is string => !!source);
 }

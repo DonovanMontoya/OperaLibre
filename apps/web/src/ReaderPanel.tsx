@@ -5,7 +5,6 @@ import type { useSleepTimer } from "./useSleepTimer";
 import { ArrowLeft, BookOpen, ExternalLink, FileText, Images, LoaderCircle, Pause, ScrollText, Sparkles, X } from "lucide-react";
 import { companionKindLabel, companionOpenUrl, describeCompanion, READ_ALONG_MODE_LABELS } from "./readalong";
 import { GALLERY_COMPANION_ID } from "./useReadalong";
-import { EpubReadalong } from "./EpubReadalong";
 import { chapterAtBookPosition, type ChapterSegment } from "./chapters";
 import { getCachedEpubBytes, loadCompanionBytes, loadEpubSource } from "./offline";
 import { FOLLOW_AGGRESSIVENESS_LEAD_SECONDS } from "./readalongPreferences";
@@ -15,7 +14,10 @@ import type { Book, CompanionFile, JobStatus } from "./types";
 import { jobProblem } from "./syncQuality";
 import { SyncProblem } from "./SyncProblem";
 import type { NativePlayerSheet } from "./PlayerSheets";
-import type { ReactNode } from "react";
+import { lazy, Suspense, type ReactNode } from "react";
+import { LazyViewBoundary } from "./LazyViewBoundary";
+
+const EpubReadalong = lazy(() => import("./EpubReadalong").then((m) => ({ default: m.EpubReadalong })));
 
 /** Formats the browser can show inline; anything else gets an "Open" link. */
 function canPreviewCompanion(extension: string) {
@@ -263,66 +265,70 @@ export function renderEpubReader({
 
   return (
     selectedBook && activeCompanion && activeCompanionUrl && activeCompanion.extension === "epub" && !showGallery ? (
-      <EpubReadalong
-        key={`${readerScope}:${selectedBook.id}:${activeCompanion.id}`}
-        bookId={selectedBook.id}
-        storageScope={readerScope}
-        title={selectedBook.title}
-        url={activeCompanionUrl}
-        listeningChapter={activeCompanionIsBook
-          ? (isViewingPlayingBook ? activeChapter?.title : chapterAtBookPosition(selectedChapterSegments, selectedBook.progress?.bookPositionSeconds ?? 0)?.title) ?? null
-          : null}
-        loadSource={(companionUrl, signal) =>
-          loadEpubSource(selectedBook, activeCompanion, companionUrl, signal)
-        }
-        loadCachedSource={(signal) => getCachedEpubBytes(selectedBook, activeCompanion, signal)}
-        loadWholeFile={(companionUrl, signal) =>
-          loadCompanionBytes(selectedBook, activeCompanion, companionUrl, signal)
-        }
-        syncFragments={narrationFollowActive && activeCompanionIsBook ? selectedSyncFragments : null}
-        syncRecoveryGaps={narrationFollowActive && activeCompanionIsBook ? selectedSyncRecoveryGaps : undefined}
-        audioChapters={selectedBook.chapters}
-        positionSeconds={narrationFollowActive && isViewingPlayingBook ? bookPosition : 0}
-        followLeadSeconds={FOLLOW_AGGRESSIVENESS_LEAD_SECONDS[followAggressiveness]}
-        pageTurnAnimation={pageTurnAnimation}
-        onSeekTo={
-          narrationFollowActive
-            ? (seconds) => seekBookPositionInBook(selectedBook, seconds, true)
-            : undefined
-        }
-        immersive={native}
-        onClose={closeReadalong}
-        chapterTitle={isViewingPlayingBook ? activeChapter?.title ?? null : null}
-        positionLabel={
-          isViewingPlayingBook
-            ? formatTime(activeChapter ? Math.max(0, displayBookPosition - activeChapter.startSeconds) : displayBookPosition)
-            : null
-        }
-        playback={
-          isViewingPlayingBook
-            ? {
-                playing: isPlaying,
-                speed,
-                sleepRemaining,
-                sleepAtChapterEnd,
-                onToggle: togglePlayback,
-                onSkip: seekBy,
-                onOpen: openNativePlayerSheet
-              }
-            : null
-        }
-        onListen={isViewingPlayingBook ? undefined : () => playSelectedBook(selectedBook)}
-        syncTools={
-          narrationFollowActive && (readerSyncActions || readerSyncMessages) ? (
-            <>
-              <div className="epub-sheet-row">{readerSyncActions}</div>
-              {readerSyncMessages}
-            </>
-          ) : null
-        }
-        companionSwitcher={companionTabs}
-        fileUrl={native ? undefined : activeCompanionUrl}
-      />
+      <LazyViewBoundary>
+      <Suspense fallback={null}>
+        <EpubReadalong
+          key={`${readerScope}:${selectedBook.id}:${activeCompanion.id}`}
+          bookId={selectedBook.id}
+          storageScope={readerScope}
+          title={selectedBook.title}
+          url={activeCompanionUrl}
+          listeningChapter={activeCompanionIsBook
+            ? (isViewingPlayingBook ? activeChapter?.title : chapterAtBookPosition(selectedChapterSegments, selectedBook.progress?.bookPositionSeconds ?? 0)?.title) ?? null
+            : null}
+          loadSource={(companionUrl, signal) =>
+            loadEpubSource(selectedBook, activeCompanion, companionUrl, signal)
+          }
+          loadCachedSource={(signal) => getCachedEpubBytes(selectedBook, activeCompanion, signal)}
+          loadWholeFile={(companionUrl, signal) =>
+            loadCompanionBytes(selectedBook, activeCompanion, companionUrl, signal)
+          }
+          syncFragments={narrationFollowActive && activeCompanionIsBook ? selectedSyncFragments : null}
+          syncRecoveryGaps={narrationFollowActive && activeCompanionIsBook ? selectedSyncRecoveryGaps : undefined}
+          audioChapters={selectedBook.chapters}
+          positionSeconds={narrationFollowActive && isViewingPlayingBook ? bookPosition : 0}
+          followLeadSeconds={FOLLOW_AGGRESSIVENESS_LEAD_SECONDS[followAggressiveness]}
+          pageTurnAnimation={pageTurnAnimation}
+          onSeekTo={
+            narrationFollowActive
+              ? (seconds) => seekBookPositionInBook(selectedBook, seconds, true)
+              : undefined
+          }
+          immersive={native}
+          onClose={closeReadalong}
+          chapterTitle={isViewingPlayingBook ? activeChapter?.title ?? null : null}
+          positionLabel={
+            isViewingPlayingBook
+              ? formatTime(activeChapter ? Math.max(0, displayBookPosition - activeChapter.startSeconds) : displayBookPosition)
+              : null
+          }
+          playback={
+            isViewingPlayingBook
+              ? {
+                  playing: isPlaying,
+                  speed,
+                  sleepRemaining,
+                  sleepAtChapterEnd,
+                  onToggle: togglePlayback,
+                  onSkip: seekBy,
+                  onOpen: openNativePlayerSheet
+                }
+              : null
+          }
+          onListen={isViewingPlayingBook ? undefined : () => playSelectedBook(selectedBook)}
+          syncTools={
+            narrationFollowActive && (readerSyncActions || readerSyncMessages) ? (
+              <>
+                <div className="epub-sheet-row">{readerSyncActions}</div>
+                {readerSyncMessages}
+              </>
+            ) : null
+          }
+          companionSwitcher={companionTabs}
+          fileUrl={native ? undefined : activeCompanionUrl}
+        />
+      </Suspense>
+      </LazyViewBoundary>
     ) : null
   );
 }

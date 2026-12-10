@@ -36,7 +36,7 @@ export type EpubPlaybackControls = {
 
 export type EpubSheetKind = "contents" | "appearance" | null;
 
-export function EpubTocList({
+function EpubTocList({
   toc,
   selectedTocHref,
   onSelectHref,

@@ -37,3 +37,19 @@ test("chapter resolution uses the loaded document and respects in-document chapt
   assert.equal(await resolveListeningCfi(book, [{ href: "book.xhtml", label: "Chapter 2" }], "Chapter 2"), "cfi:body");
   assert.equal(await resolveListeningCfi(book, [{ href: "book.xhtml#missing", label: "Chapter 2" }], "Chapter 2"), null);
 });
+
+test("whole-chapter resolution uses spine cfiBase without downloading chapter XHTML", async () => {
+  let loaded = false;
+  const section = {
+    cfiBase: "/6/14",
+    load: async () => { loaded = true; return { tagName: "html" }; },
+    document: { body: { id: "body" }, getElementById: () => null },
+    cfiFromElement: () => "cfi:body"
+  };
+  const book = { spine: { get: () => section }, load: async () => undefined } as unknown as EpubBook;
+  assert.equal(
+    await resolveListeningCfi(book, [{ href: "ch02.xhtml", label: "Chapter 2" }], "Chapter 2"),
+    "epubcfi(/6/14!/4/2)"
+  );
+  assert.equal(loaded, false, "section.load should not run when cfiBase resolves the chapter start");
+});

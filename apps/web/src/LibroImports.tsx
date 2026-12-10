@@ -22,11 +22,20 @@ export function LibroImports({ isOwner, onUpload, onBooksChanged }: {
   const booksChanged = useRef(onBooksChanged);
   booksChanged.current = onBooksChanged;
   const running = status?.job?.status === "running" || status?.job?.status === "queued";
+  // Set by the poll below so starting a job can switch it back to the fast
+  // cadence instead of waiting out the idle delay.
+  const pollSoon = useRef(() => {});
 
   useEffect(() => {
     let stopped = false;
+    let inFlight = false;
+    let kicks = 0;
     let timer: ReturnType<typeof setTimeout>;
     async function refresh() {
+      if (document.hidden || inFlight) return;
+      inFlight = true;
+      const kicksAtStart = kicks;
+      let delay = 30_000;
       try {
         const next = await getLibroImports();
         if (stopped) return;
@@ -36,6 +45,8 @@ export function LibroImports({ isOwner, onUpload, onBooksChanged }: {
           setFolder(next.folder ?? "");
           initialized.current = true;
         }
+        const jobActive = next.job?.status === "running" || next.job?.status === "queued";
+        delay = jobActive ? 3_000 : next.folder ? 30_000 : 60_000;
         if (next.job?.status === "completed") {
           const revision = JSON.stringify(next.items.filter((item) => item.status === "imported"));
           if (revision !== importRevision.current) {
@@ -47,12 +58,35 @@ export function LibroImports({ isOwner, onUpload, onBooksChanged }: {
         }
       } catch (err) {
         if (!stopped) setLoadError(errorMessage(err, "Could not load imports."));
+        delay = 15_000;
       } finally {
-        if (!stopped) timer = setTimeout(() => void refresh(), 3000);
+        inFlight = false;
+        // A job started while this request was out; its answer predates the
+        // job, so check again soon rather than trust its idle delay.
+        if (kicks !== kicksAtStart) delay = 3_000;
+        if (!stopped && !document.hidden) timer = setTimeout(() => void refresh(), delay);
       }
     }
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        clearTimeout(timer);
+        void refresh();
+      }
+    };
+    pollSoon.current = () => {
+      kicks += 1;
+      if (inFlight) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => void refresh(), 3_000);
+    };
     void refresh();
-    return () => { stopped = true; clearTimeout(timer); };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      pollSoon.current = () => {};
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, []);
 
   async function save(nextFolder: string | null) {
@@ -61,6 +95,7 @@ export function LibroImports({ isOwner, onUpload, onBooksChanged }: {
     setNotice(null);
     try {
       const next = await configureLibroImports(nextFolder);
+      pollSoon.current();
       setStatus(next);
       setFolder(next.folder ?? "");
       setNotice(next.folder ? "Folder saved. Complete downloads will appear in your library automatically." : "Watching stopped. Imported books and original downloads are kept.");
@@ -75,6 +110,7 @@ export function LibroImports({ isOwner, onUpload, onBooksChanged }: {
     setNotice(null);
     try {
       await scanLibroImports();
+      pollSoon.current();
       setStatus(await getLibroImports());
     } catch (err) {
       setError(errorMessage(err, "Could not check for downloads."));

@@ -183,7 +183,7 @@ export const GENRE_THEMES: Record<GenreThemeName, { label: string; line: string;
   nonfiction: { label: "Nonfiction", line: "You listened to learn.", scene: "cells", palette: "blueprint" }
 };
 
-export const isGenreTheme = (theme: string): theme is GenreThemeName => Object.prototype.hasOwnProperty.call(GENRE_THEMES, theme);
+const isGenreTheme = (theme: string): theme is GenreThemeName => Object.prototype.hasOwnProperty.call(GENRE_THEMES, theme);
 
 /** Ten minutes in a theme before it can be someone's genre of the year. */
 const MIN_THEME_SECONDS = 600;
@@ -288,7 +288,7 @@ export function bookOfTheYearStats(pick: BookOfTheYear): string[] {
 
 
 /** What the listener did that says more than hours: "Loved it", "3 clips", "Then the sequel". */
-export function pullTags(pull: WrappedPullBook): string[] {
+function pullTags(pull: WrappedPullBook): string[] {
   const tags: string[] = [];
   // A thumbs down is not something to celebrate in the year in review.
   if (pull.rating && pull.rating !== "fine") tags.push(RATING_LABELS[pull.rating]);
@@ -316,7 +316,7 @@ export function fastestFinishLine(fastest: WrappedFastFinish): string {
     : `${durationLabel(fastest.durationSeconds)} of book in ${plural(fastest.days, "day")}.`;
 }
 
-export function sum(values: number[]): number {
+function sum(values: number[]): number {
   return values.reduce((total, value) => total + value, 0);
 }
 

@@ -2277,3 +2277,23 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
   opacity: 0.85;
 }
 
+
+/* Shown when a lazily loaded screen fails to load (usually after a server
+   update); sits above the app so playback controls stay usable. */
+.lazy-view-error {
+  position: fixed;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 96px);
+  z-index: 1000;
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  max-width: min(480px, calc(100vw - 32px));
+  padding: 12px 16px;
+  border: 1px solid var(--oxblood);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+}

@@ -151,35 +151,58 @@ proptest! {
     // 18d7f638: the app shells sign in with bearer tokens, so a cookie
     // arriving from one of their origins is not a session, unless the owner
     // listed that origin or it is the server's own address.
-    #[test]
-    fn an_app_shell_origin_carries_no_cookie_session(
-        origin in prop::sample::select(OFFICIAL_APP_ORIGINS),
-        uppercase in any::<bool>(),
-        trailing_slash in any::<bool>(),
-        host in prop_oneof![
-            Just("library.example".to_string()),
-            Just("192.168.1.20:4920".to_string()),
-            prop::sample::select(OFFICIAL_APP_ORIGINS)
-                .prop_map(|origin| origin.split("://").nth(1).unwrap().to_string()),
-        ],
-        configured in any::<bool>(),
-    ) {
-        let mut sent = if uppercase { origin.to_ascii_uppercase() } else { origin.to_string() };
-        if trailing_slash {
-            sent.push('/');
+}
+
+#[test]
+fn app_shell_origins_carry_no_cookie_session_unless_configured_or_same_host() {
+    for &origin in OFFICIAL_APP_ORIGINS {
+        let authority = origin.split("://").nth(1).unwrap();
+        for uppercase in [false, true] {
+            for trailing_slash in [false, true] {
+                let mut sent = if uppercase {
+                    origin.to_ascii_uppercase()
+                } else {
+                    origin.to_string()
+                };
+                if trailing_slash {
+                    sent.push('/');
+                }
+                for host in [
+                    "library.example",
+                    "192.168.1.20:4920",
+                    authority,
+                    &authority.to_ascii_uppercase(),
+                ] {
+                    for configured in [false, true] {
+                        let mut headers = HeaderMap::new();
+                        headers.insert(ORIGIN, sent.parse().unwrap());
+                        headers.insert(HOST, host.parse().unwrap());
+                        let allowed = build_csrf_allowed_origins(
+                            &configured
+                                .then(|| format!("{origin}/"))
+                                .into_iter()
+                                .collect::<Vec<_>>(),
+                        );
+                        let served_from_that_address = authority.eq_ignore_ascii_case(host);
+                        assert_eq!(
+                            cookie_from_untrusted_app_origin(&allowed, &headers),
+                            !configured && !served_from_that_address,
+                            "origin={sent} host={host} configured={configured}"
+                        );
+                    }
+                }
+            }
         }
+    }
+
+    let empty = build_csrf_allowed_origins(&[]);
+    for origin in [None, Some("null"), Some("https://library.example")] {
         let mut headers = HeaderMap::new();
-        headers.insert(ORIGIN, sent.parse().unwrap());
-        headers.insert(HOST, host.parse().unwrap());
-        headers.insert(COOKIE, "session=anything".parse().unwrap());
-        let allowed = build_csrf_allowed_origins(
-            &configured.then(|| format!("{origin}/")).into_iter().collect::<Vec<_>>(),
-        );
-        let served_from_that_address = origin.split("://").nth(1) == Some(host.as_str());
-        prop_assert_eq!(
-            cookie_from_untrusted_app_origin(&allowed, &headers),
-            !configured && !served_from_that_address
-        );
+        headers.insert(HOST, "library.example".parse().unwrap());
+        if let Some(value) = origin {
+            headers.insert(ORIGIN, value.parse().unwrap());
+        }
+        assert!(!cookie_from_untrusted_app_origin(&empty, &headers));
     }
 }
 

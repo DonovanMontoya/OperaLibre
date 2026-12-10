@@ -849,7 +849,7 @@ export function PlayerPane({
                   </span>
                   <h2>{activeChapter?.title ?? currentTrack.title}</h2>
                   <p>{playbackBook.title}</p>
-                  <span>{playbackBook.author ?? currentTrack.metadata.album ?? "Audiobook"}</span>
+                  <span>{playbackBook.author ?? currentTrack.metadata?.album ?? playbackBook.metadata?.album ?? "Audiobook"}</span>
                 </div>
               </div>
 

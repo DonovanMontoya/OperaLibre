@@ -56,7 +56,7 @@ pub(crate) enum FileCaching {
 /// separate archives that share one. They are not a validator for a whole
 /// file — a same-sized rewrite can land in the timestamp tick the file
 /// already has — so those responses use [`content_etag`].
-fn file_etag(metadata: &std::fs::Metadata) -> Option<String> {
+pub(crate) fn file_etag(metadata: &std::fs::Metadata) -> Option<String> {
     let modified = metadata
         .modified()
         .ok()?
@@ -67,6 +67,39 @@ fn file_etag(metadata: &std::fs::Metadata) -> Option<String> {
         metadata.len(),
         modified.as_nanos()
     ))
+}
+
+/// Validator for resuming a download of a file too large to hash, sent so a
+/// client can ask for the rest with `If-Range`. Length and mtime miss a
+/// same-sized rewrite inside one timestamp tick; rewrites here (faststart, a
+/// replaced track) finish far later than the tick the file already had.
+/// `removed` separates the compact view of an MP4 from the file as stored,
+/// since the same file is served as either byte stream.
+fn resume_etag(metadata: &std::fs::Metadata, removed: u64) -> Option<String> {
+    let modified = metadata
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    Some(format!(
+        "\"{:x}-{:x}-{:x}\"",
+        metadata.len(),
+        modified.as_nanos(),
+        removed
+    ))
+}
+
+/// `If-Range` allows the range only for the exact strong validator this
+/// response carries. A date, a weak tag or a file with no validator never
+/// matches, so the client gets the whole current file.
+fn if_range_allows_range(headers: &HeaderMap, validator: Option<&str>) -> bool {
+    let Some(value) = headers.get(axum::http::header::IF_RANGE) else {
+        return true;
+    };
+    match (value.to_str(), validator) {
+        (Ok(value), Some(validator)) => !validator.starts_with("W/") && value.trim() == validator,
+        _ => false,
+    }
 }
 
 const MAX_ETAG_BYTES: u64 = 32 * 1024 * 1024;
@@ -124,14 +157,13 @@ pub(crate) async fn get_cover_art(
     };
     let mut cover = cover.clone();
     drop(library);
-    if query
-        .as_deref()
-        .is_some_and(|query| query.split('&').any(|pair| pair == "size=display"))
-    {
+    if let Some(variant) = requested_cover_variant(query.as_deref()) {
         // Unsupported originals remain available rather than breaking artwork
         // that the browser can display but our bounded raster decoder cannot.
-        if let Ok(display) = covers::display_cover(&state.covers_dir, &book_id, &cover).await {
-            cover = display;
+        if let Ok(resized) =
+            covers::resized_cover(&state.covers_dir, &book_id, &cover, variant).await
+        {
+            cover = resized;
         }
     }
 
@@ -155,7 +187,33 @@ pub(crate) async fn get_cover_art(
         .header(CONTENT_LENGTH, cover.len.to_string())
         .header(ETAG, cover.etag)
         .header(CACHE_CONTROL, cache_control)
-        .body(Body::from_stream(ReaderStream::new(file)))?)
+        .body(Body::from_stream(ReaderStream::with_capacity(
+            file,
+            64 * 1024,
+        )))?)
+}
+
+fn requested_cover_variant(query: Option<&str>) -> Option<covers::CoverVariant> {
+    let query = query?;
+    for pair in query.split('&') {
+        if pair == "size=thumb" {
+            return Some(covers::CoverVariant::Thumb);
+        }
+        if pair == "size=display" {
+            return Some(covers::CoverVariant::Display);
+        }
+        if let Some(raw_width) = pair.strip_prefix("width=")
+            && let Ok(width) = raw_width.parse::<u32>()
+            && width > 0
+        {
+            return Some(if width <= 400 {
+                covers::CoverVariant::Thumb
+            } else {
+                covers::CoverVariant::Display
+            });
+        }
+    }
+    None
 }
 
 pub(crate) fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
@@ -594,6 +652,13 @@ pub(crate) async fn serve_file_response(
         .map_err(|error| ApiError::internal(format!("Could not open media file: {error}")))??;
     let removed = compact.as_ref().map_or(0, |header| header.removed);
     let file_size = metadata.len() - removed;
+    // Companions keep their content hash (or none when too large to hash);
+    // audio gets a cheaper validator so an interrupted download can resume.
+    let validator = if revalidated {
+        etag.clone()
+    } else {
+        resume_etag(&metadata, removed)
+    };
     let content_type = media_content_type(&file_path);
     let cache_control = match caching {
         FileCaching::Private | FileCaching::CompactAudio => MEDIA_CACHE_CONTROL,
@@ -612,7 +677,14 @@ pub(crate) async fn serve_file_response(
     // A range this server cannot serve (another unit, several ranges, a
     // malformed spec) is ignored and the whole file goes out, as RFC 9110
     // allows; only a well-formed byte range outside the file earns a 416.
-    let requested_range = match headers.get(RANGE) {
+    // Checked before the range itself: a changed file answers 200 with the
+    // whole body, not a 416 for a range of the old one.
+    let range_header = if if_range_allows_range(&headers, validator.as_deref()) {
+        headers.get(RANGE)
+    } else {
+        None
+    };
+    let requested_range = match range_header {
         None => None,
         Some(value) => match value
             .to_str()
@@ -667,8 +739,8 @@ pub(crate) async fn serve_file_response(
         .header(CONTENT_TYPE, content_type)
         .header(CONTENT_LENGTH, (end - start + 1).to_string())
         .header(CACHE_CONTROL, cache_control);
-    if let Some(etag) = etag {
-        response = response.header(ETAG, etag);
+    if let Some(validator) = validator {
+        response = response.header(ETAG, validator);
     }
 
     if status == StatusCode::PARTIAL_CONTENT {
@@ -1191,7 +1263,6 @@ pub(crate) async fn packet_stream_track(
     };
     let root = state.library_root.clone();
     let (body, content_type) = tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
-        use std::io::Write;
         let (mut file, _) = open_contained_file(&path, &[root])
             .map_err(|_| ApiError::not_found("Media file not found"))?;
         let plan = packet_audio::cached(&mut file).ok_or(ApiError::not_found(

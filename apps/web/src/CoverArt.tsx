@@ -2,7 +2,7 @@ import { Headphones } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties } from "react";
 import { getServerStorageKey, mediaUrl } from "./api";
-import { displayCoverPath } from "./bookCover";
+import { displayCoverPath, thumbCoverPath } from "./bookCover";
 import { coverRetryDelay, coverRetrySignal } from "./coverRetry";
 import { cacheShelfCover } from "./offline";
 import type { Book, LibationBook } from "./types";
@@ -121,14 +121,18 @@ export function CoverImage({ source, className, small, onLoad, onError }: {
 
 export function CoverArt({ book, size }: { book: Book; size: "small" | "large" }) {
   const className = size === "small" ? "cover-mark" : "large-cover";
-  const key = JSON.stringify([getServerStorageKey(), book.id, book.coverArtUrl,
+  const variant = size === "small" ? "thumb" : "display";
+  const key = JSON.stringify([getServerStorageKey(), book.id, variant, book.coverArtUrl,
     book.coverArtContentType, book.localCoverPath, book.hasCoverOverride, book.source]);
-  const { pending, local } = useOfflineCover(book, key);
+  const { pending, local } = useOfflineCover(book, key, variant);
   const { failed, markFailed, reset } = useFailedCovers(key);
   useEffect(() => {
     reset();
   }, [key, reset]);
-  const primary = pending ? null : local?.current ?? (book.coverArtUrl ? mediaUrl(displayCoverPath(book.coverArtUrl)) : null);
+  const sizedPath = book.coverArtUrl
+    ? (size === "small" ? thumbCoverPath(book.coverArtUrl) : displayCoverPath(book.coverArtUrl))
+    : null;
+  const primary = pending ? null : local?.current ?? (sizedPath ? mediaUrl(sizedPath) : null);
   const fallback = local?.fallback;
   const coverSrc = primary && !failed.includes(primary) ? primary
     : fallback && !failed.includes(fallback) ? fallback : null;
@@ -138,8 +142,8 @@ export function CoverArt({ book, size }: { book: Book; size: "small" | "large" }
   const latestBook = useRef(book);
   latestBook.current = book;
   useEffect(() => {
-    if (remote && loaded === remote) void cacheShelfCover(latestBook.current, remote);
-  }, [key, remote, loaded]);
+    if (remote && loaded === remote) void cacheShelfCover(latestBook.current, remote, variant);
+  }, [key, remote, loaded, variant]);
   if (coverSrc) {
     return (
       <CoverImage
@@ -159,7 +163,7 @@ export function CoverArt({ book, size }: { book: Book; size: "small" | "large" }
 }
 
 export function LibationCoverArt({ book }: { book: LibationBook }) {
-  const source = book.coverArtUrl ? mediaUrl(book.coverArtUrl) : null;
+  const source = book.coverArtUrl ? mediaUrl(thumbCoverPath(book.coverArtUrl)) : null;
   const { failed, markFailed } = useFailedCovers(source ?? "");
   if (source && !failed.includes(source)) {
     return (

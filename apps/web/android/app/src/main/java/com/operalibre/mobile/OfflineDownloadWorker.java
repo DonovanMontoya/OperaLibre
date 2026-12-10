@@ -133,6 +133,7 @@ public class OfflineDownloadWorker extends Worker {
                             if (!partial.renameTo(destination)) {
                                 throw new IllegalStateException("Could not finish writing the downloaded file.");
                             }
+                            DownloadAttemptPolicy.deletePartial(partial);
                         }
                         item.put("downloadedBytes", destination.length());
                     }
@@ -141,7 +142,7 @@ public class OfflineDownloadWorker extends Worker {
                     throw cancelled;
                 } catch (Exception error) {
                     if (required || isStopped() || error instanceof BookDownloadBudget.Exceeded) throw error;
-                    if (partial.exists()) partial.delete();
+                    DownloadAttemptPolicy.deletePartial(partial);
                     partial = null;
                 }
                 completedFiles++;
@@ -172,11 +173,12 @@ public class OfflineDownloadWorker extends Worker {
             }
             return null;
         } catch (DownloadCancelledException cancelled) {
-            if (partial != null && partial.exists()) partial.delete();
+            DownloadAttemptPolicy.deletePartial(partial);
             return null;
         } catch (Exception error) {
-            if (partial != null && partial.exists()) partial.delete();
-            if (error instanceof BookDownloadBudget.Exceeded) {
+            boolean budgetExceeded = error instanceof BookDownloadBudget.Exceeded;
+            if (budgetExceeded) {
+                DownloadAttemptPolicy.deletePartial(partial);
                 synchronized (BackgroundDownloadStore.class) {
                     if (BackgroundDownloadStore.isCurrent(getApplicationContext(), jobId, job) && files != null) {
                         for (int i = 0; i < files.length(); i++) {
@@ -186,7 +188,13 @@ public class OfflineDownloadWorker extends Worker {
                     }
                 }
             }
-            return recordFailure(jobId, job, error);
+            Result outcome = recordFailure(jobId, job, error);
+            // Keep partial bytes across WorkManager retries/preemptions so the
+            // next attempt can resume with If-Range instead of starting at 0.
+            if (!budgetExceeded && outcome == null) {
+                DownloadAttemptPolicy.deletePartial(partial);
+            }
+            return outcome;
         }
     }
 
@@ -240,16 +248,57 @@ public class OfflineDownloadWorker extends Worker {
         long retained = libro ? retainedLibroBytes(job) : 0;
         URL url = new URL(source);
         DownloadSourcePolicy server = libro ? null : serverPolicy(job, url);
-        HttpURLConnection connection = openWithAllowedRedirects(url, server);
+        long existingBytes = destination.isFile() ? Math.max(0L, destination.length()) : 0L;
+        String storedValidator = existingBytes > 0 ? DownloadAttemptPolicy.readValidator(destination) : null;
+        if (storedValidator == null) {
+            // No validator (an older server, or a compressed first fetch): the
+            // partial cannot be proven to be the same file, so start over.
+            DownloadAttemptPolicy.deletePartial(destination);
+            existingBytes = 0;
+        }
+        boolean compressible = isCompressibleCompanion(destination.getName(), url.getPath());
+        boolean compressionAllowed = existingBytes == 0 && compressible;
+        HttpURLConnection connection = openWithAllowedRedirects(
+            url, server, existingBytes, storedValidator, compressionAllowed
+        );
         try {
-            long expected = connection.getContentLengthLong();
+            int status = connection.getResponseCode();
+            boolean resuming = existingBytes > 0 && status == 206
+                && DownloadAttemptPolicy.contentRangeStartsAt(connection.getHeaderField("Content-Range"), existingBytes);
+            if (existingBytes > 0 && !resuming && status != 200) {
+                // A 416, or a 206 that does not continue the partial: drop the
+                // partial and fetch the whole file again.
+                connection.disconnect();
+                DownloadAttemptPolicy.deletePartial(destination);
+                existingBytes = 0;
+                compressionAllowed = compressible;
+                connection = openWithAllowedRedirects(url, server, 0L, null, compressionAllowed);
+                status = connection.getResponseCode();
+            }
+            if (!resuming) {
+                if (status == 206) throw new IllegalStateException("The server returned part of the file. Retry it.");
+                // Clear the old validator and bytes before recording the new
+                // one, so a crash never leaves a new validator beside old bytes.
+                DownloadAttemptPolicy.deletePartial(destination);
+                new FileOutputStream(destination, false).close();
+                String validator = connection.getHeaderField("ETag");
+                // Offsets in a decompressed body do not match the stored file,
+                // so only an uncompressed download can be resumed.
+                if (!compressionAllowed && DownloadAttemptPolicy.isStrongValidator(validator)) {
+                    DownloadAttemptPolicy.writeValidator(destination, validator);
+                }
+            }
+            long contentLength = connection.getContentLengthLong();
+            long expected = contentLength >= 0
+                ? (resuming ? existingBytes + contentLength : contentLength)
+                : -1L;
             if (libro && expected >= 0) BookDownloadBudget.check(retained, expected, BookDownloadBudget.LIMIT);
-            long received = 0;
+            long received = resuming ? existingBytes : 0L;
             long lastUpdate = 0;
             byte[] buffer = new byte[64 * 1024];
             try (
                 BufferedInputStream input = new BufferedInputStream(connection.getInputStream());
-                BufferedOutputStream output = new BufferedOutputStream(new FileOutputStream(destination, false))
+                BufferedOutputStream output = new BufferedOutputStream(new FileOutputStream(destination, resuming))
             ) {
                 int count;
                 while ((count = input.read(buffer)) != -1) {
@@ -284,6 +333,15 @@ public class OfflineDownloadWorker extends Worker {
         }
     }
 
+    private static boolean isCompressibleCompanion(String fileName, @Nullable String path) {
+        String lower = fileName.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".json") || lower.endsWith(".txt") || lower.endsWith(".html")
+            || lower.endsWith(".htm") || lower.endsWith(".xml") || lower.endsWith(".svg")) {
+            return true;
+        }
+        return path != null && path.toLowerCase(Locale.ROOT).endsWith("/sync");
+    }
+
     private static DownloadSourcePolicy serverPolicy(JSONObject job, URL source) {
         String address = job.optString("serverOrigin", "");
         DownloadSourcePolicy policy = address.isEmpty()
@@ -294,6 +352,16 @@ public class OfflineDownloadWorker extends Worker {
     }
 
     static HttpURLConnection openWithAllowedRedirects(URL source, @Nullable DownloadSourcePolicy server) throws Exception {
+        return openWithAllowedRedirects(source, server, 0L, null, false);
+    }
+
+    static HttpURLConnection openWithAllowedRedirects(
+        URL source,
+        @Nullable DownloadSourcePolicy server,
+        long rangeStartBytes,
+        @Nullable String ifRange,
+        boolean allowCompression
+    ) throws Exception {
         URL url = source;
         for (int hop = 0; ; hop++) {
             if (!allowedHop(url, server)) {
@@ -305,7 +373,13 @@ public class OfflineDownloadWorker extends Worker {
             connection.setConnectTimeout(60_000);
             connection.setReadTimeout(600_000);
             connection.setInstanceFollowRedirects(false);
-            connection.setRequestProperty("Accept-Encoding", "identity");
+            if (rangeStartBytes > 0) {
+                connection.setRequestProperty("Range", "bytes=" + rangeStartBytes + "-");
+                if (ifRange != null) connection.setRequestProperty("If-Range", ifRange);
+                connection.setRequestProperty("Accept-Encoding", "identity");
+            } else if (!allowCompression) {
+                connection.setRequestProperty("Accept-Encoding", "identity");
+            }
             int response;
             try {
                 response = connection.getResponseCode();
@@ -313,7 +387,9 @@ public class OfflineDownloadWorker extends Worker {
                 connection.disconnect();
                 throw error;
             }
-            if (response >= 200 && response < 300) return connection;
+            if ((response >= 200 && response < 300) || (response == 416 && rangeStartBytes > 0)) {
+                return connection;
+            }
             String location = connection.getHeaderField("Location");
             connection.disconnect();
             if (!isRedirect(response)) {
@@ -347,7 +423,7 @@ public class OfflineDownloadWorker extends Worker {
             File destination = validatedDestination(context, files.getJSONObject(index).getString("path"));
             if (destination.exists()) destination.delete();
             File partial = DownloadAttemptPolicy.partialFile(destination, attemptId);
-            if (partial.exists()) partial.delete();
+            DownloadAttemptPolicy.deletePartial(partial);
         }
     }
 

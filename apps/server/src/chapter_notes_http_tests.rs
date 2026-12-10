@@ -59,14 +59,18 @@ async fn generate_and_wait(server: &TestServer, owner: &str, book: &str) -> serd
         .send_json("POST", &route, owner, serde_json::json!({}))
         .await;
     assert_eq!(started.status, StatusCode::OK, "{}", started.text());
-    loop {
-        let notes = server.get(&route, owner).await.json();
-        match notes["generation"]["state"].as_str() {
-            None => return notes,
-            Some("failed") => panic!("generation failed: {notes}"),
-            Some(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let notes = server.get(&route, owner).await.json();
+            match notes["generation"]["state"].as_str() {
+                None => return notes,
+                Some("failed") => panic!("generation failed: {notes}"),
+                Some(_) => tokio::time::sleep(Duration::from_millis(5)).await,
+            }
         }
-    }
+    })
+    .await
+    .expect("chapter notes generation timed out")
 }
 
 /// Two minute-long tracks, which are the book's two chapters.

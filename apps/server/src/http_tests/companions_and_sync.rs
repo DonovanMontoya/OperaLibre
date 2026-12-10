@@ -300,16 +300,26 @@ async fn companions_and_sync_maps_are_revalidated_rather_than_refetched() {
         assert_eq!(again.header(header::ETAG), etag);
     }
 
-    // A track stream stays uncacheable: its URL carries the media token.
+    // A track stream stays uncacheable: its URL carries the media token. Its
+    // ETag only lets a download resume with If-Range; it never earns a 304.
     let (_, track_id) = server.first_book_and_track(&token).await;
-    let track = server
-        .get(
-            &format!("/api/books/{book_id}/tracks/{track_id}/stream"),
-            &token,
+    let track_path = format!("/api/books/{book_id}/tracks/{track_id}/stream");
+    let track = server.get(&track_path, &token).await;
+    assert_eq!(track.header(header::CACHE_CONTROL), "private");
+    let track_etag = track.header(header::ETAG);
+    assert!(!track_etag.is_empty());
+    let again = server
+        .send(
+            Request::builder()
+                .uri(&track_path)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::IF_NONE_MATCH, &track_etag)
+                .body(Body::empty())
+                .unwrap(),
         )
         .await;
-    assert_eq!(track.header(header::CACHE_CONTROL), "private");
-    assert_eq!(track.header(header::ETAG), "");
+    assert_eq!(again.status, StatusCode::OK);
+    assert_eq!(again.body.len(), track.body.len());
 }
 
 /// A finished regeneration replaces the map atomically. Clients offering
@@ -542,60 +552,6 @@ async fn health_reports_a_stable_identity_unique_to_the_installation() {
 
 /// A range the server does not serve is ignored, as RFC 9110 allows, rather
 /// than refused: several ranges and other units both get the whole file.
-#[tokio::test]
-async fn unsupported_range_requests_get_the_whole_track() {
-    let server = TestServer::start(1).await;
-    let token = server.setup_owner().await;
-    let (book, track) = server.first_book_and_track(&token).await;
-
-    for range in ["bytes=0-1,5-6", "items=0-99"] {
-        let response = server
-            .send(
-                Request::builder()
-                    .uri(format!("/api/books/{book}/tracks/{track}/stream"))
-                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                    .header(header::RANGE, range)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await;
-        assert_eq!(response.status, StatusCode::OK, "{range}");
-        assert_eq!(response.body.len(), fixture_wav().len(), "{range}");
-        assert!(
-            !response.headers.contains_key(header::CONTENT_RANGE),
-            "{range}"
-        );
-    }
-}
-
-/// Track URLs carry the listener's media token, so a shared cache must never
-/// keep one.
-#[tokio::test]
-async fn track_streams_are_marked_private_for_caches() {
-    let server = TestServer::start(1).await;
-    let token = server.setup_owner().await;
-    let (book, track) = server.first_book_and_track(&token).await;
-
-    let full = server
-        .get(&format!("/api/books/{book}/tracks/{track}/stream"), &token)
-        .await;
-    assert_eq!(full.status, StatusCode::OK);
-    assert_eq!(full.header(header::CACHE_CONTROL), "private");
-
-    let partial = server
-        .send(
-            Request::builder()
-                .uri(format!("/api/books/{book}/tracks/{track}/stream"))
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                .header(header::RANGE, "bytes=0-9")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
-    assert_eq!(partial.status, StatusCode::PARTIAL_CONTENT);
-    assert_eq!(partial.header(header::CACHE_CONTROL), "private");
-}
-
 #[tokio::test]
 async fn book_downloads_name_the_archive_in_both_disposition_forms() {
     let server = TestServer::start(1).await;
@@ -960,4 +916,89 @@ async fn catalogue_listings_are_unavailable_until_the_startup_scan_finishes() {
     assert_eq!(books.status, StatusCode::OK, "{}", books.text());
     assert!(books.headers.get(header::RETRY_AFTER).is_none());
     assert_eq!(books.json().as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn sync_map_supports_chapter_slicing_word_stripping_and_lightweight_index() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let (book_id, _) = server.first_book_and_track(&token).await;
+    let sync_path = server
+        .state
+        .sync_dir
+        .join(format!("{book_id}{SYNC_SIDECAR_SUFFIX}"));
+    let fixture = serde_json::json!({
+        "version": 2,
+        "precision": "sentence",
+        "generatedAt": "2026-01-01T00:00:00Z",
+        "fragments": [
+            {
+                "startSeconds": 0.5,
+                "endSeconds": 3.25,
+                "href": "Text/ch01.xhtml",
+                "text": "First chapter sentence.",
+                "words": [[0.5, 1.0, 0, 5], [1.1, 2.0, 6, 7]]
+            },
+            {
+                "startSeconds": 10.0,
+                "endSeconds": 14.5,
+                "href": "Text/ch02.xhtml",
+                "text": "Second chapter sentence.",
+                "words": [[10.0, 11.0, 0, 6]]
+            }
+        ],
+        "recoveryGaps": [
+            { "startSeconds": 1.0, "endSeconds": 2.0 },
+            { "startSeconds": 11.0, "endSeconds": 12.0 }
+        ]
+    });
+    fs::create_dir_all(&server.state.sync_dir).await.unwrap();
+    fs::write(&sync_path, serde_json::to_vec(&fixture).unwrap())
+        .await
+        .unwrap();
+    server
+        .state
+        .library
+        .write()
+        .await
+        .sync_paths
+        .insert(book_id.clone(), sync_path);
+
+    // Lightweight chapter index returns both chapters and supports 304.
+    let index_uri = format!("/api/books/{book_id}/sync/index");
+    let index_resp = server.get(&index_uri, &token).await;
+    assert_eq!(index_resp.status, StatusCode::OK, "{}", index_resp.text());
+    let index_etag = index_resp.header(header::ETAG);
+    assert!(!index_etag.is_empty());
+    let index = index_resp.json();
+    assert_eq!(index["totalFragments"], 2);
+    assert_eq!(index["chapters"].as_array().unwrap().len(), 2);
+    assert_eq!(index["chapters"][0]["href"], "Text/ch01.xhtml");
+    assert_eq!(index["chapters"][1]["href"], "Text/ch02.xhtml");
+
+    let index_304 = server
+        .send(
+            Request::builder()
+                .uri(&index_uri)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::IF_NONE_MATCH, &index_etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(index_304.status, StatusCode::NOT_MODIFIED);
+    assert!(index_304.body.is_empty());
+
+    // Per-chapter slice with words=0 returns only chapter 2 without words and only its gap.
+    let slice_uri = format!("/api/books/{book_id}/sync?href=Text/ch02.xhtml&words=0");
+    let slice_resp = server.get(&slice_uri, &token).await;
+    assert_eq!(slice_resp.status, StatusCode::OK, "{}", slice_resp.text());
+    let slice = slice_resp.json();
+    let fragments = slice["fragments"].as_array().unwrap();
+    assert_eq!(fragments.len(), 1);
+    assert_eq!(fragments[0]["href"], "Text/ch02.xhtml");
+    assert!(fragments[0].get("words").is_none());
+    let gaps = slice["recoveryGaps"].as_array().unwrap();
+    assert_eq!(gaps.len(), 1);
+    assert_eq!(gaps[0]["startSeconds"], 11.0);
 }

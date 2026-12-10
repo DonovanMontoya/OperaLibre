@@ -19,6 +19,7 @@
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
 		50B271D11FEDC1A000F3C39B /* public in Resources */ = {isa = PBXBuildFile; fileRef = 50B271D01FEDC1A000F3C39B /* public */; };
 		A17B00112E32000100B6D001 /* BackgroundDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17B00102E32000100B6D001 /* BackgroundDownloads.swift */; };
+		A17B00612E32000100B6D001 /* BackgroundDownloadsPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17B00602E32000100B6D001 /* BackgroundDownloadsPlugin.swift */; };
 		A17B00132E32000100B6D001 /* ViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17B00122E32000100B6D001 /* ViewController.swift */; };
 		A17B00152E32000100B6D001 /* NativeAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17B00142E32000100B6D001 /* NativeAudio.swift */; };
 		A17B00172E32000100B6D001 /* BackgroundDownloadPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17B00162E32000100B6D001 /* BackgroundDownloadPolicy.swift */; };
@@ -85,6 +86,7 @@
 		74B244A015F30DC77D522BF9 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		958DCC722DB07C7200EA8C5F /* debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = debug.xcconfig; path = ../debug.xcconfig; sourceTree = SOURCE_ROOT; };
 		A17B00102E32000100B6D001 /* BackgroundDownloads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundDownloads.swift; sourceTree = "<group>"; };
+		A17B00602E32000100B6D001 /* BackgroundDownloadsPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundDownloadsPlugin.swift; sourceTree = "<group>"; };
 		A17B00122E32000100B6D001 /* ViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewController.swift; sourceTree = "<group>"; };
 		A17B00142E32000100B6D001 /* NativeAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeAudio.swift; sourceTree = "<group>"; };
 		A17B00162E32000100B6D001 /* BackgroundDownloadPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundDownloadPolicy.swift; sourceTree = "<group>"; };
@@ -160,6 +162,7 @@
 				50379B222058CBB4000EE86E /* capacitor.config.json */,
 				504EC3071FED79650016851F /* AppDelegate.swift */,
 				A17B00102E32000100B6D001 /* BackgroundDownloads.swift */,
+				A17B00602E32000100B6D001 /* BackgroundDownloadsPlugin.swift */,
 				B17000022E32000100B6D001 /* LibroDevice.swift */,
 				C91700022E32000100B6D001 /* GiftArchiveExtractor.swift */,
 				D0F01D022F10000100A1B2C3 /* DeviceFold.swift */,
@@ -368,6 +371,7 @@
 			files = (
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				A17B00112E32000100B6D001 /* BackgroundDownloads.swift in Sources */,
+				A17B00612E32000100B6D001 /* BackgroundDownloadsPlugin.swift in Sources */,
 				B17000012E32000100B6D001 /* LibroDevice.swift in Sources */,
 				C91700012E32000100B6D001 /* GiftArchiveExtractor.swift in Sources */,
 				D0F01D012F10000100A1B2C3 /* DeviceFold.swift in Sources */,

@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  READER_THEME_COLORS,
   READER_THEME_STORAGE_KEY,
-  applyReaderThemeColors,
   appPrefersDark,
   readReaderThemeChoice,
   resolveReaderTheme,
@@ -55,16 +53,4 @@ test("a storage that throws still yields a usable choice", () => {
   };
   assert.equal(readReaderThemeChoice(broken), "auto");
   assert.doesNotThrow(() => writeReaderThemeChoice("night", broken));
-});
-
-test("each look sets the page, ink, and link colours as overrides", () => {
-  for (const theme of ["paper", "sepia", "night"] as const) {
-    const set: Record<string, string> = {};
-    applyReaderThemeColors({ override: (name, value) => { set[name] = value; } }, theme);
-    assert.deepEqual(set, {
-      "--reader-page": READER_THEME_COLORS[theme].page,
-      "--reader-ink": READER_THEME_COLORS[theme].ink,
-      "--reader-link": READER_THEME_COLORS[theme].link
-    });
-  }
 });

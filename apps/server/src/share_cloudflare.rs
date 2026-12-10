@@ -3,7 +3,6 @@
 //! token; it is used for this one installation and never stored or logged.
 //! Nothing here runs unless the owner asks for it.
 use crate::*;
-use sha2::{Digest, Sha256};
 
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
@@ -294,6 +293,19 @@ impl Account {
     }
 }
 
+/// Cloudflare no longer accepts the saved relay key, for example because it
+/// was deleted in the dashboard. Other failures may be temporary.
+#[derive(Debug)]
+pub(crate) struct RelayKeyRejected;
+
+impl std::fmt::Display for RelayKeyRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Cloudflare no longer accepts the gift relay key.")
+    }
+}
+
+impl std::error::Error for RelayKeyRejected {}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct TurnKey {
@@ -326,6 +338,9 @@ impl TurnKey {
             .send()
             .await
             .map_err(|_| invalid())?;
+        if matches!(response.status().as_u16(), 401 | 403 | 404) {
+            return Err(RelayKeyRejected.into());
+        }
         anyhow::ensure!(
             response.status().is_success(),
             "Cloudflare refused gift relay credentials."
@@ -382,13 +397,23 @@ pub(crate) async fn install_relay(token: &str, account: Option<&str>) -> Result<
     let key = api.json(reqwest::Method::POST, &format!("/accounts/{account}/calls/turn_keys"),
         serde_json::json!({ "name": "OperaLibre book gifts" })).await
         .map_err(|_| ApiError::bad_request("Cloudflare could not create the relay key. Check that the account has Realtime TURN enabled and the token can edit Cloudflare Realtime."))?;
+    // The API returns the bearer token as `secret` (Terraform calls it `key`).
     let key = TurnKey {
         id: key["uid"].as_str().unwrap_or_default().to_owned(),
-        token: key["key"].as_str().unwrap_or_default().to_owned(),
+        token: key["secret"]
+            .as_str()
+            .or_else(|| key["key"].as_str())
+            .unwrap_or_default()
+            .to_owned(),
     };
+    if !account_id_shaped(&key.id) {
+        return Err(ApiError::bad_request(
+            "Cloudflare created a relay key but did not return a usable key ID. Delete the \"OperaLibre book gifts\" key under Realtime > TURN Server and try again.",
+        ));
+    }
     if !key.valid() || key.token == token {
         return Err(ApiError::bad_request(
-            "Cloudflare returned an unusable relay key.",
+            "Cloudflare created a relay key but did not return its secret. Delete the \"OperaLibre book gifts\" key under Realtime > TURN Server and try again.",
         ));
     }
     Ok(key)

@@ -1612,17 +1612,14 @@ fn allowed_origins_are_validated_and_normalized_once() {
 
 #[test]
 fn malformed_port_environment_values_are_errors() {
-    // Serialised through a process-wide variable; the key is unique to this
-    // test so no other test observes it.
     const KEY: &str = "OPERALIBRE_TEST_PORT_PARSE";
-    // SAFETY: the tests in this module do not read this variable
-    // concurrently, and it is removed again before the test returns.
-    unsafe { std::env::set_var(KEY, "eighty") };
-    assert!(super::env_u16_value(KEY).is_err());
-    unsafe { std::env::set_var(KEY, "8080") };
-    assert_eq!(super::env_u16_value(KEY).unwrap(), Some(8080));
-    unsafe { std::env::remove_var(KEY) };
-    assert_eq!(super::env_u16_value(KEY).unwrap(), None);
+    let lookup = |value: Option<&str>| {
+        let value = value.map(std::ffi::OsString::from);
+        super::env_u16_value_from(&|k| (k == KEY).then(|| value.clone()).flatten(), KEY)
+    };
+    assert!(lookup(Some("eighty")).is_err());
+    assert_eq!(lookup(Some("8080")).unwrap(), Some(8080));
+    assert_eq!(lookup(None).unwrap(), None);
 }
 
 /// Failures count against three counters at once. The (address, username)

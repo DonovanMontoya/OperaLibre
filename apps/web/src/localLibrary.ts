@@ -268,7 +268,7 @@ function bookChapters(tracks: Track[]): Chapter[] {
   const chapters: Chapter[] = [];
   let offset = 0;
   for (const track of tracks) {
-    for (const chapter of track.chapters) {
+    for (const chapter of track.chapters ?? []) {
       chapters.push({
         ...chapter,
         startSeconds: chapter.startSeconds + offset,

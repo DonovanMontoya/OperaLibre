@@ -63,6 +63,9 @@ struct CarLibraryBook: Codable {
     var title: String
     var author: String?
     var artworkUrl: String?
+    /// Full-size art for Now Playing. `artworkUrl` is the list thumbnail;
+    /// older snapshots have only that, so it remains the fallback.
+    var nowPlayingArtworkUrl: String? = nil
     var durationSeconds: Double?
     var positionSeconds: Double
     var status: String

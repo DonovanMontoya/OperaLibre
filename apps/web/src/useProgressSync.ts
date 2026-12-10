@@ -194,7 +194,13 @@ export function useProgressSync({
     return JSON.stringify([getServerStorageKey(), currentUser.id, bookId]);
   }
 
-  function persistProgress(options?: { keepalive?: boolean }): Promise<void> {
+  // Live playback checkpoints stay local every 2s for crash durability, while
+  // periodic network PUTs run every 15s (explicit pauses, seeks, track/book
+  // switches, and pagehide/visibility transitions always flush immediately).
+  const NETWORK_PROGRESS_SYNC_INTERVAL_MS = 15_000;
+  const lastNetworkSaveAtRef = useRef(0);
+
+  function persistProgress(options?: { keepalive?: boolean; periodic?: boolean }): Promise<void> {
     if (playbackBook && clipPreviewBookIdRef.current === playbackBook.id) return Promise.resolve();
     if (
       !playbackBook ||
@@ -264,6 +270,16 @@ export function useProgressSync({
     }
 
     const existingQueued = queuedProgressSaves.current.get(playbackBook.id);
+    const now = Date.now();
+    if (
+      options?.periodic
+      && !newIntentionalSeek
+      && !existingQueued
+      && now - lastNetworkSaveAtRef.current < NETWORK_PROGRESS_SYNC_INTERVAL_MS
+    ) {
+      return Promise.resolve();
+    }
+    lastNetworkSaveAtRef.current = now;
     const persistedIntent = progressSeekOptions(foreignJournal && !newIntentionalSeek ? null : seekIntent, localProgress, acknowledgedServerPositionRef.current.get(playbackBook.id));
     const intentionalSeekGeneration = Math.max(
       existingQueued?.intentionalSeekGeneration ?? 0,

@@ -125,15 +125,47 @@ final class CarLibraryStore {
 
     // MARK: - Artwork
 
+    /// Normalized cache identity for an artwork URL: strips rotating media
+    /// tokens and HTTP(S) origins so re-authentication or switching between a
+    /// LAN/WAN alias does not re-download identical covers, while preserving
+    /// local file URLs verbatim.
+    static func artworkCacheIdentity(for source: String) -> String {
+        guard
+            var components = URLComponents(string: source),
+            let scheme = components.scheme?.lowercased(),
+            scheme == "http" || scheme == "https"
+        else { return source }
+        if let items = components.queryItems {
+            let filtered = items.filter { $0.name != "token" }
+            components.queryItems = filtered.isEmpty ? nil : filtered
+        }
+        components.scheme = nil
+        components.host = nil
+        components.port = nil
+        components.user = nil
+        components.password = nil
+        return components.string ?? source
+    }
+
+    private func artworkFileURLs(for bookId: String) -> (jpg: URL, png: URL)? {
+        guard let directory = artworkDirectory else { return nil }
+        let base = artworkFileName(bookId)
+        return (
+            jpg: directory.appendingPathComponent("\(base).jpg"),
+            png: directory.appendingPathComponent("\(base).png")
+        )
+    }
+
     func artwork(for book: CarLibraryBook) -> UIImage {
         if let source = book.artworkUrl, !source.isEmpty {
             if let image = artworkMemoryCache[book.id] { return image }
-            if let url = artworkDirectory?.appendingPathComponent("\(artworkFileName(book.id)).png"),
-               let data = try? Data(contentsOf: url),
-               let image = UIImage(data: data)
-            {
-                artworkMemoryCache[book.id] = image
-                return image
+            if let files = artworkFileURLs(for: book.id) {
+                for url in [files.jpg, files.png] {
+                    if let data = try? Data(contentsOf: url), let image = UIImage(data: data) {
+                        artworkMemoryCache[book.id] = image
+                        return image
+                    }
+                }
             }
         }
         if let placeholder = placeholderCache[book.id] { return placeholder }
@@ -211,27 +243,44 @@ final class CarLibraryStore {
             var sources = UserDefaults.standard.dictionary(forKey: self.artworkSourcesKey)
                 as? [String: String] ?? [:]
             for bookId in Set(sources.keys).union(snapshot.books.map(\.id)) where wanted[bookId] == nil {
-                if let file = self.artworkDirectory?.appendingPathComponent("\(self.artworkFileName(bookId)).png") {
-                    try? FileManager.default.removeItem(at: file)
+                if let files = self.artworkFileURLs(for: bookId) {
+                    try? FileManager.default.removeItem(at: files.jpg)
+                    try? FileManager.default.removeItem(at: files.png)
                 }
                 sources.removeValue(forKey: bookId)
             }
-            for (bookId, source) in wanted where sources[bookId] != source {
+            for (bookId, source) in wanted {
+                let identity = Self.artworkCacheIdentity(for: source)
+                let files = self.artworkFileURLs(for: bookId)
+                let hasCachedFile = files.map {
+                    FileManager.default.fileExists(atPath: $0.jpg.path)
+                        || FileManager.default.fileExists(atPath: $0.png.path)
+                } ?? false
+                if let stored = sources[bookId],
+                   (stored == identity || Self.artworkCacheIdentity(for: stored) == identity),
+                   hasCachedFile
+                {
+                    if stored != identity { sources[bookId] = identity }
+                    continue
+                }
                 guard
                     let url = resolveNativeAudioSourceURL(source),
                     let data = fetchArtworkData(from: url),
                     let image = UIImage(data: data),
                     let scaled = self.scaled(image),
-                    let encoded = scaled.pngData(),
-                    let destination = self.artworkDirectory?
-                        .appendingPathComponent("\(self.artworkFileName(bookId)).png")
+                    let encoded = scaled.jpegData(compressionQuality: 0.82) ?? scaled.pngData(),
+                    let files
                 else { continue }
-                do { try encoded.write(to: destination, options: .atomic) }
+                do {
+                    try encoded.write(to: files.jpg, options: .atomic)
+                    try? FileManager.default.removeItem(at: files.png)
+                }
                 catch { continue }
-                sources[bookId] = source
+                sources[bookId] = identity
                 DispatchQueue.main.async {
                     guard epoch == self.artworkEpoch,
-                          self.cachedSnapshot?.book(withId: bookId)?.artworkUrl == source else { return }
+                          let currentSource = self.cachedSnapshot?.book(withId: bookId)?.artworkUrl,
+                          Self.artworkCacheIdentity(for: currentSource) == identity else { return }
                     self.artworkMemoryCache[bookId] = scaled
                     self.onArtworkChange?()
                 }
