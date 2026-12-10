@@ -14,6 +14,9 @@ private final class ViewportPageLoad: NSObject, WKNavigationDelegate {
 /// plain ViewController with an optional webView; no app plugins are needed here.
 @MainActor
 final class NativeTabsTests: XCTestCase {
+    // A cold CI simulator can take well over 10 seconds to start its first web process.
+    static let pageLoadTimeout: TimeInterval = 45
+
     private let items: [JSObject] = [
         ["id": "shelf", "title": "Shelf"],
         ["id": "settings", "title": "Settings"]
@@ -45,7 +48,7 @@ final class NativeTabsTests: XCTestCase {
             });
             </script>
             """, baseURL: nil)
-        await fulfillment(of: [loaded], timeout: 10)
+        await fulfillment(of: [loaded], timeout: Self.pageLoadTimeout)
         let content = ViewController()
         content.view = webView
         content.webView = webView
@@ -97,7 +100,7 @@ final class NativeTabsTests: XCTestCase {
         let observer = ViewportPageLoad(loaded)
         webView.navigationDelegate = observer
         webView.loadHTMLString("<meta name='viewport' content='width=device-width,initial-scale=1'>", baseURL: nil)
-        await fulfillment(of: [loaded], timeout: 10)
+        await fulfillment(of: [loaded], timeout: Self.pageLoadTimeout)
         let content = ViewController()
         content.view = webView
         content.webView = webView
@@ -271,12 +274,15 @@ final class NativeTabsTests: XCTestCase {
     }
 
     func testLateTabPlatterMovesTheRailAndTouchesTogether() async throws {
+        // The side tab bar this recreates is iOS 27 layout. On iOS 18 the same
+        // setup never produces a side column, so the page never gets a rail.
+        guard #available(iOS 27.0, *) else { throw XCTSkip("The side tab bar needs iOS 27") }
         let webView = WKWebView()
         let loaded = expectation(description: "Rail document loaded")
         let observer = ViewportPageLoad(loaded)
         webView.navigationDelegate = observer
         webView.loadHTMLString("<meta name='viewport' content='width=device-width,initial-scale=1'>", baseURL: nil)
-        await fulfillment(of: [loaded], timeout: 10)
+        await fulfillment(of: [loaded], timeout: Self.pageLoadTimeout)
         let content = ViewController()
         content.view = webView
         content.webView = webView
@@ -360,8 +366,9 @@ final class NativeTabsTests: XCTestCase {
     }
 
     #if compiler(>=6.4)
-    @available(iOS 27.1, *)
-    func testHiddenReaderRailFollowsPhysicalEdgeAndLayoutDirection() {
+    func testHiddenReaderRailFollowsPhysicalEdgeAndLayoutDirection() throws {
+        // XCTest still calls an @available test on older systems, so skip explicitly.
+        guard #available(iOS 27.1, *) else { throw XCTSkip("Vertical bar edges need iOS 27.1") }
         let bounds = CGRect(x: 0, y: 0, width: 1000, height: 600)
         let insets = UIEdgeInsets(top: 24, left: 90, bottom: 20, right: 110)
         for direction in [UIUserInterfaceLayoutDirection.leftToRight, .rightToLeft] {
@@ -376,8 +383,8 @@ final class NativeTabsTests: XCTestCase {
         }
     }
 
-    @available(iOS 27.1, *)
-    func testHiddenReaderRailDoesNotMistakeNotchOrUnresolvedGeometryForBar() {
+    func testHiddenReaderRailDoesNotMistakeNotchOrUnresolvedGeometryForBar() throws {
+        guard #available(iOS 27.1, *) else { throw XCTSkip("Vertical bar edges need iOS 27.1") }
         let bounds = CGRect(x: 0, y: 0, width: 1000, height: 600)
         XCTAssertNil(NativeTabsController.hiddenRailColumn(in: bounds,
             insets: UIEdgeInsets(top: 0, left: 80, bottom: 20, right: 80),

@@ -1,0 +1,34 @@
+"""The iOS XCTest bundles shared by the functional and performance runners."""
+from ios_simulator_tests import TestBundle, app_sources, test_sources
+
+# Everything AudiobookPlayer, NativeAudioPlugin and CarPlayCoordinator compile against.
+PLAYBACK_SOURCES = app_sources(
+    'NativeAudio.swift', 'AudiobookPlayer.swift', 'PacketAudioAsset.swift', 'CarLibrary.swift',
+    'CarLibraryStore.swift', 'CarPlayCoordinator.swift', 'CarPlayBridge.swift', 'ResumeWidgetBook.swift',
+    'BackgroundDownloads.swift', 'BackgroundDownloadPolicy.swift', 'StoredRecords.swift',
+) + test_sources('AudioTestSupport.swift')
+
+PLAYBACK = TestBundle(
+    'PlaybackTests',
+    PLAYBACK_SOURCES + test_sources(
+        'AudiobookPlayerTests.swift', 'CarPlayCoordinatorTests.swift', 'NativeAudioPluginTests.swift'),
+    capacitor=True,
+)
+
+# The real UIKit controller, without booting Capacitor's web app and unrelated
+# plugins: a plain ViewController with an optional web view stands in for the app's.
+NATIVE_TABS = TestBundle(
+    'NativeTabsTests',
+    app_sources('NativeTabs.swift', 'DeviceFold.swift')
+    + test_sources('NativeTabsTests.swift', 'DeviceFoldTests.swift'),
+    capacitor=True,
+    stubs={'ViewController.swift': (
+        'import UIKit\nimport WebKit\nclass ViewController: UIViewController { var webView: WKWebView? }\n'
+        'extension UIView { func frozenSnapshot() -> UIImageView { UIImageView() } }\n')},
+)
+
+PERFORMANCE = TestBundle(
+    'PerformanceTests',
+    PLAYBACK_SOURCES + test_sources('PerformanceTests.swift'),
+    capacitor=True,
+)

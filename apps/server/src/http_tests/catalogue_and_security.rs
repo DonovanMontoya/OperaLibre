@@ -64,6 +64,143 @@ async fn library_listing_etag_returns_304_and_invalidates_on_position_and_gain_c
 }
 
 #[tokio::test]
+async fn library_listing_omits_duplicate_track_and_raw_metadata_while_detail_stays_full() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    {
+        let mut library = server.state.library.write().await;
+        let book = &mut library.books[0];
+        book.description = Some("A long publisher blurb.".into());
+        book.genres = vec!["Sci-Fi".into()];
+        book.published_date = Some("2025-01-01".into());
+        book.metadata.description = book.description.clone();
+        book.metadata.genres = book.genres.clone();
+        book.metadata.published_date = book.published_date.clone();
+        book.metadata.publisher = Some("Orbit".into());
+        book.metadata.series = Some("Culture".into());
+        book.metadata.series_position = Some("1".into());
+        book.metadata.raw_fields.push(MetadataField {
+            key: "TXXX:AUDIBLE".into(),
+            value: "x".repeat(2048),
+            description: None,
+        });
+        for track in &mut book.tracks {
+            track.metadata = book.metadata.clone();
+            track.chapters.push(Chapter {
+                id: "t-ch".into(),
+                title: "Opening".into(),
+                track_id: track.id.clone(),
+                track_index: track.index,
+                start_seconds: 0.0,
+                end_seconds: Some(10.0),
+                source: "embedded".into(),
+            });
+        }
+    }
+
+    let list_response = server.get("/api/books", &token).await;
+    assert_eq!(list_response.status, StatusCode::OK);
+    let listed_json = list_response.json();
+    let listed = &listed_json.as_array().unwrap()[0];
+    let id = listed["id"].as_str().unwrap();
+    assert_eq!(listed["description"], "A long publisher blurb.");
+    assert_eq!(listed["genres"][0], "Sci-Fi");
+    assert_eq!(listed["publishedDate"], "2025-01-01");
+    assert_eq!(listed["metadata"]["publisher"], "Orbit");
+    assert_eq!(listed["metadata"]["series"], "Culture");
+    assert_eq!(listed["metadata"]["seriesPosition"], "1");
+    assert!(listed["metadata"].get("rawFields").is_none());
+    assert!(listed["metadata"].get("description").is_none());
+    assert!(listed["metadata"].get("genres").is_none());
+    assert!(listed["metadata"].get("publishedDate").is_none());
+    // Older bundled clients read these unguarded, so empty stand-ins stay.
+    assert_eq!(listed["tracks"][0]["metadata"], serde_json::json!({}));
+    assert_eq!(listed["tracks"][0]["chapters"], serde_json::json!([]));
+
+    // Single-book detail retains the full Track chapters and raw metadata.
+    let detail = server.get(&format!("/api/books/{id}"), &token).await.json();
+    assert_eq!(detail["metadata"]["rawFields"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["tracks"][0]["chapters"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn polled_endpoints_return_etags_and_304_and_abs_list_omits_chapters() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let job_id = create_job(&server.state, "sync-generate").await;
+
+    for uri in [
+        "/api/activity/finishes".to_string(),
+        "/api/jobs".to_string(),
+        "/api/jobs?kind=sync-generate".to_string(),
+        format!("/api/jobs/{job_id}"),
+    ] {
+        let first = server.get(&uri, &token).await;
+        assert_eq!(first.status, StatusCode::OK, "{uri}");
+        let etag = first.header(header::ETAG);
+        assert!(!etag.is_empty(), "{uri} missing ETag");
+        let cached = server
+            .send(
+                Request::builder()
+                    .uri(&uri)
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::IF_NONE_MATCH, &etag)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(cached.status, StatusCode::NOT_MODIFIED, "{uri}");
+        assert!(cached.body.is_empty(), "{uri}");
+    }
+
+    // A tag that outlived a status change would hide the job finishing.
+    let job_uri = format!("/api/jobs/{job_id}");
+    let running_etag = server.get(&job_uri, &token).await.header(header::ETAG);
+    update_job_finished(&server.state, &job_id, "completed", Some(0), None).await;
+    let finished = server
+        .send(
+            Request::builder()
+                .uri(&job_uri)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::IF_NONE_MATCH, &running_etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(finished.status, StatusCode::OK);
+    assert_ne!(finished.header(header::ETAG), running_etag);
+    assert_eq!(finished.json()["status"], "completed");
+
+    let abs_list = server
+        .get(
+            &format!("/abs/api/libraries/{ABS_LIBRARY_ID}/items"),
+            &token,
+        )
+        .await
+        .json();
+    let item = &abs_list["results"].as_array().unwrap()[0];
+    let id = item["id"].as_str().unwrap();
+    assert!(
+        item["media"]
+            .get("chapters")
+            .and_then(|value| value.as_array())
+            .is_none_or(Vec::is_empty),
+        "ABS library list should omit per-item chapters"
+    );
+    let abs_detail = server
+        .get(&format!("/abs/api/items/{id}"), &token)
+        .await
+        .json();
+    assert!(
+        !abs_detail["media"]["chapters"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "ABS item detail should retain chapters"
+    );
+}
+
+#[tokio::test]
 async fn the_library_can_be_walked_a_page_at_a_time() {
     let server = TestServer::start(5).await;
     let token = server.setup_owner().await;

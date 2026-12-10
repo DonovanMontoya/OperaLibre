@@ -86,6 +86,29 @@ pub(crate) fn bytes_etag(data: &[u8]) -> String {
     format!("\"{}\"", hex_digest(hasher.finalize()))
 }
 
+pub(crate) fn json_with_etag(
+    headers: &HeaderMap,
+    value: &impl Serialize,
+) -> Result<Response, ApiError> {
+    let body = serde_json::to_vec(value)
+        .map_err(|_| ApiError::internal("Could not serialize response."))?;
+    let etag = bytes_etag(&body);
+    if if_none_match_matches(headers, &etag) {
+        return Ok(Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(ETAG, etag)
+            .header(CACHE_CONTROL, "private, no-cache")
+            .body(Body::empty())?);
+    }
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, "application/json")
+        .header(CONTENT_LENGTH, body.len())
+        .header(ETAG, etag)
+        .header(CACHE_CONTROL, "private, no-cache")
+        .body(Body::from(body))?)
+}
+
 pub(crate) fn stable_id(input: &str) -> String {
     let mut hasher = Sha1::new();
     hasher.update(input.as_bytes());

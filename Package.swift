@@ -14,6 +14,11 @@ let package = Package(
         .executableTarget(
             name: "OperaLibre",
             path: "apps/macos/Sources/OperaLibre"
+        ),
+        .testTarget(
+            name: "OperaLibreTests",
+            dependencies: ["OperaLibre"],
+            path: "apps/macos/Tests"
         )
     ]
 )
