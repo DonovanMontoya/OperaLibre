@@ -719,6 +719,30 @@ async fn recovery_store_os_locks_exclude_other_processes() -> anyhow::Result<()>
     Ok(())
 }
 
+#[test]
+fn released_recovery_lock_is_free_while_a_spawning_child_shares_its_descriptor()
+-> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = RecoveryStore::open(root.path(), "server-test", 1024, 0)?;
+    for mode in ["index", "rotation"] {
+        let take = || {
+            if mode == "index" {
+                store.open_lock("index.lock")
+            } else {
+                store.rotation_lease(&"a".repeat(64))
+            }
+        };
+        let lease = take()?;
+        // A process spawned on another thread holds a duplicate of every
+        // descriptor, sharing its open file description, until it execs.
+        let child_copy = lease.0.try_clone()?;
+        drop(lease);
+        drop(take()?);
+        drop(child_copy);
+    }
+    Ok(())
+}
+
 struct RecipientHandler {
     gathered: tokio::sync::mpsc::Sender<()>,
     frames: tokio::sync::mpsc::Sender<(Arc<dyn webrtc::data_channel::DataChannel>, bool, Vec<u8>)>,
