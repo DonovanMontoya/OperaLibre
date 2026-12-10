@@ -2775,12 +2775,6 @@ html.native-app[data-fold-active][data-fold-axis="horizontal"] .user-menu {
   overflow-y: auto;
 }
 
-/* The bar hangs down the side here, not across the bottom, so the fold runs
-   the full height of the page rather than stopping short of it. */
-html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"]) .native-shell:is(.tab-shelf, .tab-reading)::after {
-  bottom: 0;
-}
-
 /* The player's page is only half a screen wide yet the full height of a
    phone on its side, so the stack scales by height to fit it. */
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"]) .native-shell .has-native-player.native-player-view-now .native-now-playing {
