@@ -139,10 +139,27 @@ fn an_unknown_track_duration_cannot_hide_a_rewind_on_the_next_track() {
 
 #[test]
 fn a_replayed_checkpoint_is_refused() {
-    let previous = stored_at(300.0, 1_000);
-    let mut update = decision_update(10.0);
-    update.updated_at_ms = Some(super::unix_now_millis().saturating_sub(3_600_000));
-    assert_eq!(decided_position(Some(&previous), &update), None);
+    let book = decision_book();
+    let now = 1_750_000_000_000_u64;
+    let mut previous = stored_at(300.0, 0);
+    previous.updated_at = (now - 1_000).to_string();
+
+    // Both a forward move and a deliberate seek would be accepted if fresh,
+    // so only the stale-timestamp guard can refuse these replays.
+    let mut stale_forward = decision_update(400.0);
+    stale_forward.updated_at_ms = Some(now - 3_600_000);
+    assert!(matches!(
+        super::decide_progress_write(&book, &book.tracks[0], Some(&previous), &stale_forward, now),
+        super::ProgressDecision::Keep
+    ));
+
+    let mut stale_seek = decision_update(100.0);
+    stale_seek.intentional_seek = true;
+    stale_seek.updated_at_ms = Some(now - 3_600_000);
+    assert!(matches!(
+        super::decide_progress_write(&book, &book.tracks[0], Some(&previous), &stale_seek, now),
+        super::ProgressDecision::Keep
+    ));
 }
 
 #[test]
@@ -213,17 +230,28 @@ fn a_large_drop_asks_for_the_previous_position_to_be_kept() {
 
 #[test]
 fn a_future_skewed_clock_does_not_lock_out_a_healthy_device() {
+    let book = decision_book();
+    let now = super::unix_now_millis();
     // The skewed device writes first, a year ahead.
     let previous = stored_at(100.0, 0);
     let mut update = decision_update(200.0);
-    update.updated_at_ms = Some(super::unix_now_millis().saturating_add(31_536_000_000));
-    assert_eq!(decided_position(Some(&previous), &update), Some(200.0));
-
-    // A correctly-clocked device must still be able to move forward.
-    assert_eq!(
-        decided_position(Some(&previous), &decision_update(250.0)),
-        Some(250.0)
+    update.updated_at_ms = Some(now.saturating_add(31_536_000_000));
+    let saved =
+        match super::decide_progress_write(&book, &book.tracks[0], Some(&previous), &update, now) {
+            super::ProgressDecision::Store { saved, .. } => saved,
+            super::ProgressDecision::Keep => panic!("skewed forward write should be stored"),
+        };
+    assert_eq!(saved.book_position_seconds, 200.0);
+    let saved_at: u64 = saved.updated_at.parse().unwrap();
+    assert!(
+        saved_at <= now.saturating_add(60_000),
+        "future client timestamp must be clamped near server time, got {saved_at} vs {now}"
     );
+
+    // A correctly-clocked device must still be able to move forward against the stored progress.
+    let mut healthy = decision_update(250.0);
+    healthy.updated_at_ms = Some(now.saturating_add(1_000));
+    assert_eq!(decided_position(Some(&saved), &healthy), Some(250.0));
 }
 
 /// A handler that rejects a request after editing the account list used to

@@ -558,6 +558,10 @@ pub(crate) fn build_router(
             post(crate::share_setup::install_cloudflare_broker),
         )
         .route(
+            "/api/admin/shares/config/check",
+            post(crate::share_setup::check_configuration),
+        )
+        .route(
             "/api/admin/shares/config/cleanup",
             post(crate::share_setup::retry_configured_cleanup),
         )

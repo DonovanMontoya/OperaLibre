@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Check, TriangleAlert } from "lucide-react";
-import { abandonConfiguredGiftSenders, captureGiftOwnerSetupGuard, cleanupConfiguredGiftBroker, deleteGiftOwnerConfiguration, getGiftOwnerConfiguration, installGiftBrokerOnCloudflare, recoverConfiguredGiftSenders, saveGiftOwnerConfiguration } from "./api";
-import { giftConnectivityEdit, giftOwnerConfigurationRequest, parseGiftOwnerConfiguration, type GiftOwnerConfiguration as Configuration, type GiftOwnerConfigurationRequest } from "./giftOwnerSetupModel";
+import { Check, CircleDashed, TriangleAlert } from "lucide-react";
+import { abandonConfiguredGiftSenders, captureGiftOwnerSetupGuard, checkGiftConnection, cleanupConfiguredGiftBroker, deleteGiftOwnerConfiguration, getGiftOwnerConfiguration, installGiftBrokerOnCloudflare, recoverConfiguredGiftSenders, saveGiftOwnerConfiguration } from "./api";
+import { giftConnectivityEdit, giftOwnerConfigurationRequest, parseGiftOwnerConfiguration, type GiftConnectionCheck, type GiftOwnerConfiguration as Configuration, type GiftOwnerConfigurationRequest } from "./giftOwnerSetupModel";
 import "./giftOwnerSetup.css";
 
-export type GiftOwnerSetupApi = { captureGuard?: () => () => boolean; load(signal: AbortSignal): Promise<Configuration>; install?(input: { apiToken: string; accountId?: string; relayOnly?: boolean }, signal: AbortSignal): Promise<Configuration>; save(input: GiftOwnerConfigurationRequest, signal: AbortSignal): Promise<Configuration>; remove(signal: AbortSignal): Promise<void>; cleanup(signal: AbortSignal): Promise<{ completed: number; pending: number }>; recover?(signal: AbortSignal): Promise<{ recovered: number; alreadyActive: number; pending: number }>; abandon?(signal: AbortSignal): Promise<{ abandoned: number; completed: number; pending: number }> };
-const setupApi: GiftOwnerSetupApi = { captureGuard: captureGiftOwnerSetupGuard, load: getGiftOwnerConfiguration, install: installGiftBrokerOnCloudflare, save: saveGiftOwnerConfiguration, remove: deleteGiftOwnerConfiguration, cleanup: cleanupConfiguredGiftBroker, recover: recoverConfiguredGiftSenders, abandon: abandonConfiguredGiftSenders };
-type Action = "load" | "save" | "install" | "delete" | "cleanup" | "recover" | "abandon";
+export type GiftOwnerSetupApi = { captureGuard?: () => () => boolean; load(signal: AbortSignal): Promise<Configuration>; install?(input: { apiToken: string; accountId?: string; relayOnly?: boolean }, signal: AbortSignal): Promise<Configuration>; save(input: GiftOwnerConfigurationRequest, signal: AbortSignal): Promise<Configuration>; remove(signal: AbortSignal): Promise<void>; cleanup(signal: AbortSignal): Promise<{ completed: number; pending: number }>; recover?(signal: AbortSignal): Promise<{ recovered: number; alreadyActive: number; pending: number }>; abandon?(signal: AbortSignal): Promise<{ abandoned: number; completed: number; pending: number }>; check?(signal: AbortSignal): Promise<GiftConnectionCheck> };
+const setupApi: GiftOwnerSetupApi = { captureGuard: captureGiftOwnerSetupGuard, load: getGiftOwnerConfiguration, install: installGiftBrokerOnCloudflare, save: saveGiftOwnerConfiguration, remove: deleteGiftOwnerConfiguration, cleanup: cleanupConfiguredGiftBroker, recover: recoverConfiguredGiftSenders, abandon: abandonConfiguredGiftSenders, check: checkGiftConnection };
+type Action = "load" | "save" | "install" | "delete" | "cleanup" | "recover" | "abandon" | "check";
 // Opens Cloudflare's token form with only the one permission the broker needs.
 const CLOUDFLARE_TOKENS = "https://dash.cloudflare.com/profile/api-tokens";
+const ACCOUNT_ID_HELP = "Leave this blank when the token covers one account; OperaLibre finds it. Otherwise it is the 32-character code after dash.cloudflare.com/ in the address bar when you open that account.";
 const CLOUDFLARE_RELAY_PRICING = "https://developers.cloudflare.com/realtime/sfu/platform/pricing/";
 const CLOUDFLARE_TOKEN_LINK = `${CLOUDFLARE_TOKENS}?permissionGroupKeys=${encodeURIComponent('[{"key":"workers_scripts","type":"edit"}]')}&accountId=${encodeURIComponent("*")}&zoneId=all&name=${encodeURIComponent("OperaLibre book gifts")}`;
 
@@ -19,25 +20,87 @@ function connectionSummary(connectivity: Configuration["connectivity"]) {
   return `${urls.join(", ")}. ${connectivity.requireRelay ? "Every gift goes through the TURN relay." : connectivity.relayAllowed ? "The TURN relay is used when a direct connection fails." : "Direct connections only."}`;
 }
 
-/** Where setup stands, so the owner can see what is done and what still
- * keeps a gift from arriving. */
-function SetupStatus({ configuration }: { configuration: Configuration }) {
-  const relay = configuration.connectivity.relayAllowed;
-  const row = (done: boolean, title: string, detail: ReactNode) => <li data-done={done || undefined}>
-    {done ? <Check size={18} aria-hidden="true" /> : <TriangleAlert size={18} aria-hidden="true" />}
-    <span><strong>{title}</strong><small>{detail}</small></span>
+type RowState = "done" | "problem" | "unchecked";
+const ROW_ICONS = { done: Check, problem: TriangleAlert, unchecked: CircleDashed };
+type Result = { ok: boolean; text: string } | null;
+
+/** One part of the setup: what is saved here, then what the last check found. */
+function StatusRow({ state, title, saved, result }: { state: RowState; title: string; saved: ReactNode; result?: Result }) {
+  const Icon = ROW_ICONS[state];
+  return <li data-state={state}>
+    <Icon size={18} aria-hidden="true" />
+    <div>
+      <h5>{title}</h5>
+      <p>{saved}</p>
+      {result ? <p className="gift-owner-configuration__result" data-ok={result.ok || undefined}>{result.text}</p> : null}
+    </div>
   </li>;
-  return <ul className="gift-owner-configuration__status" aria-label="Gift setup status">
-    {row(configuration.configured, configuration.configured ? "Broker installed" : "Step 1: install the broker",
-      configuration.configured ? <>{configuration.brokerOrigin?.replace(/^https:\/\//, "")}. {configuration.ownerSecretConfigured ? "Its secret is saved on this server, so there is nothing to paste again." : "Its secret is not saved yet: choose Update setup and enter it."}</>
-        : "No broker is saved on this server yet. Gifts cannot be created until this is done.")}
-    {row(relay, relay ? "Gifts reach other networks" : "Step 2: reach phones on other networks",
-      relay ? <>{configuration.connectivity.cloudflareTurnConfigured ? "A Cloudflare relay key is saved on this server" : "Your own TURN relay is saved on this server"}, so there is nothing to paste again. It carries the book when a direct connection fails.</>
-        : configuration.configured ? "No relay key is saved on this server yet. Until one is, a gift only arrives when the phone is on the same network as this server. Cellular and other Wi-Fi fail."
-          : "Comes after step 1. Without it, a gift only arrives on the same network as this server.")}
-    {configuration.configured ? row(true, configuration.allowReaders ? "You and your readers can send" : "Only you can send",
-      <>To send a gift, open a book and choose <b>More</b>, then <b>Gift this book</b>.</>) : null}
-  </ul>;
+}
+
+const BROKER_RESULT: Record<GiftConnectionCheck["broker"], string> = {
+  ready: "Answered and accepted the saved secret.",
+  secretRejected: "Answered, but did not accept the saved secret. Reinstall the broker under Update setup.",
+  unexpected: "Answered with an error. It may be an older broker: reinstall it under Update setup.",
+  unreachable: "Did not answer. Check this server's internet connection, and that the Worker still exists in your Cloudflare account.",
+};
+
+function relayResult(check: GiftConnectionCheck, cloudflare: boolean): Result {
+  switch (check.relay) {
+    case "working": return { ok: true, text: "This server reached it, so phones on cellular or another Wi-Fi network should receive gifts through it." };
+    case "refused": return { ok: false, text: cloudflare ? "Cloudflare no longer accepts this key; it may have been deleted under Realtime > TURN Server. To make a new one, open Update setup, then Connection servers, choose Replace the connection servers, enter stun:stun.cloudflare.com:3478 as the STUN server and save. The relay setup then appears again." : "The relay could not be prepared." };
+    case "noAnswer": return { ok: false, text: cloudflare ? "Did not answer this server, or Cloudflare could not be reached. Try again in a minute. If it keeps failing, a firewall here may block outgoing UDP to port 3478." : "Did not answer this server. A firewall here may block outgoing UDP to its port." };
+    case "notChecked": return { ok: false, text: "Could not be tried from this server." };
+    case "notConfigured": return null;
+  }
+}
+
+/** One sentence on what the last check means for a gift sent now. */
+function verdict(check: GiftConnectionCheck, relay: boolean) {
+  if (check.broker !== "ready") return "Gifts cannot be sent until the broker answers.";
+  if (relay && check.relay === "working") return "Gifts should reach phones on any network.";
+  if (relay) return "Gifts reach phones on this server's network. Phones elsewhere may fail until the relay answers.";
+  return "Gifts reach phones on this server's network only.";
+}
+
+/** Where setup stands: what is saved on this server and, once the owner runs
+ * a check, whether the broker and relay actually answer. The check leads,
+ * because "will a gift arrive?" is the question this panel answers. */
+function SetupStatus({ configuration, check, checking, onCheck }: { configuration: Configuration; check: GiftConnectionCheck | null; checking: boolean; onCheck?: () => void }) {
+  const relay = configuration.connectivity.relayAllowed;
+  const cloudflare = configuration.connectivity.cloudflareTurnConfigured === true;
+  const brokerState: RowState = !configuration.configured ? "problem" : !check ? "unchecked" : check.broker === "ready" ? "done" : "problem";
+  const relayState: RowState = !configuration.configured ? "unchecked" : !relay ? "problem" : !check ? "unchecked" : check.relay === "working" ? "done" : "problem";
+  const heading = !configuration.configured ? "Gifts are not set up yet."
+    : check ? verdict(check, relay)
+    : relay ? "Saved, not checked yet." : "Gifts reach phones on this server's network only.";
+  const time = check ? new Date(check.checkedAt * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : null;
+  return <section className="gift-owner-configuration__status" aria-label="Gift setup status">
+    <header>
+      <div>
+        <p className="gift-owner-configuration__verdict" aria-live="polite">{heading}</p>
+        <p>{!configuration.configured ? "Install the broker below to start."
+          : time ? `Checked at ${time}.`
+          : !relay ? "Set up the relay below so phones elsewhere can receive them."
+          : onCheck ? "A check asks the broker and relay to answer, the way a gift would. It takes up to ten seconds and sends no gift." : ""}</p>
+      </div>
+      {configuration.configured && onCheck ? <button type="button" disabled={checking} onClick={onCheck}>{checking ? "Checking…" : check ? "Check again" : "Check connection"}</button> : null}
+    </header>
+    <ul>
+      <StatusRow state={brokerState} title="Broker"
+        saved={configuration.configured ? <>Installed at {configuration.brokerOrigin?.replace(/^https:\/\//, "")}. {configuration.ownerSecretConfigured ? "Its secret is saved here." : "Its secret is not saved yet: choose Update setup and enter it."}</>
+          : "Not installed. Gifts cannot be created until it is."}
+        result={check ? { ok: check.broker === "ready", text: BROKER_RESULT[check.broker] } : null} />
+      <StatusRow state={relayState} title="Relay"
+        saved={relay ? (cloudflare ? "A Cloudflare relay key is saved here. It carries the book when a phone cannot connect straight to this server." : "Your own TURN relay and its secret are saved here.")
+          : configuration.configured ? "Not set up. Until it is, a gift only arrives on a phone on this server's network; cellular and other Wi-Fi fail."
+          : "Comes after the broker."}
+        result={check ? relayResult(check, cloudflare) : null} />
+      {check && check.publicAddress !== "notConfigured" ? <StatusRow state={check.publicAddress === "working" ? "done" : "problem"} title="Direct connection"
+        saved={check.publicAddress === "working" ? "A STUN server found this server's public address, so some phones elsewhere can connect without the relay." : "The STUN server did not answer, so phones elsewhere need the relay."} /> : null}
+      {configuration.configured ? <StatusRow state="done" title="Who can send"
+        saved={<>{configuration.allowReaders ? "You and your readers." : "Only you."} Open a book and choose <b>More</b>, then <b>Gift this book</b>.</>} /> : null}
+    </ul>
+  </section>;
 }
 
 /** Broker and connection settings for book gifts. Secrets go to the server
@@ -52,8 +115,10 @@ export function GiftOwnerConfiguration({ secure, api = setupApi, onChanged }: { 
   const [deleteConfirmed, setDeleteConfirmed] = useState(false);
   const [abandonConfirmed, setAbandonConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [running, setRunning] = useState<Action | null>(null);
   const [message, setMessage] = useState("");
   const [changeIce, setChangeIce] = useState(false);
+  const [check, setCheck] = useState<GiftConnectionCheck | null>(null);
   // A finished setup shows its status, not its forms, until the owner asks to change it.
   const [editing, setEditing] = useState(false);
   const [stunUrl, setStunUrl] = useState("");
@@ -75,6 +140,7 @@ export function GiftOwnerConfiguration({ secure, api = setupApi, onChanged }: { 
     setRetainSenderState(redacted.retainSenderState === true);
     setAutoRecoverSenders(redacted.autoRecoverSenders === true);
     setAbandonConfirmed(false);
+    setCheck(null);
     setChangeIce(false); setStunUrl(""); setTurnUrl(""); setRelayAllowed(false); setRequireRelay(false);
     if (turnSecret.current) turnSecret.current.value = "";
   }
@@ -82,22 +148,24 @@ export function GiftOwnerConfiguration({ secure, api = setupApi, onChanged }: { 
     if (!secure || operating.current) return;
     if (kind === "load") sameServer.current = api.captureGuard?.() ?? (() => true);
     else if (!sameServer.current?.()) { setConfiguration(null); setMessage("The connected server or sign-in changed. Reload these settings before saving."); return; }
-    operating.current = true; setBusy(true); setMessage("");
+    operating.current = true; setBusy(true); setRunning(kind); setMessage("");
     const controller = new AbortController(); pending.current.add(controller);
     try {
       if (kind === "load") { const response = await api.load(controller.signal); if (!controller.signal.aborted) { if (!sameServer.current?.()) { setConfiguration(null); throw new Error("setup context changed"); } apply(response); } }
       else if (kind === "save") { const response = await api.save(input!, controller.signal); if (!controller.signal.aborted) { apply(response); setMessage("Saved. Gifts can be sent from a book's page."); onChanged?.(); } }
-      else if (kind === "install") { if (!api.install || !cloudflare) throw new Error("Cloudflare setup is unavailable."); const response = await api.install(cloudflare, controller.signal); if (!controller.signal.aborted) { apply(response); setCloudflareAccount(""); setMessage(cloudflare.relayOnly ? "The relay is on. Create a new gift to use it; links you made earlier keep their old settings." : "Your broker is installed. A new broker can take a minute to answer. Next, do step 2 above so gifts reach phones on other networks."); onChanged?.(); } }
+      else if (kind === "install") { if (!api.install || !cloudflare) throw new Error("Cloudflare setup is unavailable."); const response = await api.install(cloudflare, controller.signal); if (!controller.signal.aborted) { apply(response); setCloudflareAccount(""); setMessage(cloudflare.relayOnly ? "The relay is on. Choose Check connection to confirm this server can reach it. Create a new gift to use it; links you made earlier keep their old settings." : "Your broker is installed. A new broker can take a minute to answer. Next, set up the relay below so gifts reach phones on other networks."); onChanged?.(); } }
       else if (kind === "delete") { await api.remove(controller.signal); if (!controller.signal.aborted) { apply({ configured: false, brokerOrigin: null, ownerSecretConfigured: false, allowReaders: false, productionEnabled: false, connectivity: { iceServers: [], relayAllowed: false, requireRelay: false } }); setMessage("Setup removed from this server. Server backups may still contain the secrets, and your broker keeps running until you delete it."); onChanged?.(); } }
       else if (kind === "recover") { if (!api.recover) throw new Error("Unavailable sender recovery"); const result = await api.recover(controller.signal); if (!controller.signal.aborted) setMessage(`Kept gifts: ${result.recovered} started; ${result.alreadyActive} already active; ${result.pending} pending.`); }
       else if (kind === "abandon") { if (!api.abandon || !abandonConfirmed) throw new Error("Confirmation required"); const result = await api.abandon(controller.signal); if (!controller.signal.aborted) { setAbandonConfirmed(false); setMessage(`Kept gifts cancelled: ${result.abandoned}. Broker cleanup completed: ${result.completed}; pending: ${result.pending}. Copies a recipient already accepted cannot be recalled.`); } }
+      else if (kind === "check") { if (!api.check) throw new Error("Unavailable connection check"); const result = await api.check(controller.signal); if (!controller.signal.aborted) setCheck(result); }
       else { const result = await api.cleanup(controller.signal); if (!controller.signal.aborted) setMessage(`Broker cleanup completed: ${result.completed}; still pending: ${result.pending}.`); }
     } catch (failure) {
       if (!controller.signal.aborted) setMessage(kind === "load"
         ? "Gift settings could not be loaded."
         : kind === "install" ? (failure instanceof Error && failure.message ? failure.message : "Cloudflare setup could not be confirmed. Reload before trying again.")
+        : kind === "check" ? (failure instanceof Error && failure.message ? `The connection check could not run: ${failure.message}` : "The connection check could not run.")
         : "That could not be confirmed. Saving secrets needs the server in proxy deployment mode behind an HTTPS reverse proxy on the same machine. Gifts that are still waiting can also block a change: cancel them or retry cleanup first. A request that timed out may still have gone through, so reload before trying again.");
-    } finally { pending.current.delete(controller); operating.current = false; if (!controller.signal.aborted) setBusy(false); }
+    } finally { pending.current.delete(controller); operating.current = false; if (!controller.signal.aborted) { setBusy(false); setRunning(null); } }
   }
   // Reading the redacted settings sends no secret and contacts no broker.
   const load = useRef(run);
@@ -129,7 +197,7 @@ export function GiftOwnerConfiguration({ secure, api = setupApi, onChanged }: { 
     void run("install", undefined, { apiToken, ...(accountId ? { accountId } : {}) });
   }
   const cloudflare = api.install ? <form onSubmit={install} autoComplete="off" noValidate><fieldset disabled={busy}>
-    <h4>{configuration?.configured ? "Update or reinstall the broker" : "Step 1: install the broker"}</h4>
+    <h4>{configuration?.configured ? "Update or reinstall the broker" : "Install the broker"}</h4>
     <p>{configuration?.configured
       ? "Installs the current broker again in your Cloudflare account, with new secrets. Do this after a server update that changes gifts. Links you have already sent stop working."
       : "Gifts need a small broker that introduces your server and the recipient's phone. OperaLibre installs it in your own Cloudflare account. A free account is enough for personal use."}</p>
@@ -141,7 +209,7 @@ export function GiftOwnerConfiguration({ secure, api = setupApi, onChanged }: { 
     </ol>
     <label>Cloudflare API token<input ref={cloudflareToken} type="password" autoComplete="new-password" maxLength={512} /><small>Used once to install the broker, then forgotten. It is not stored on this server, and you can delete it in Cloudflare afterwards.</small></label>
     <details><summary>More than one Cloudflare account?</summary>
-      <label>Account ID (optional)<input type="text" autoCapitalize="none" spellCheck={false} value={cloudflareAccount} maxLength={64} onChange={event => setCloudflareAccount(event.currentTarget.value)} /><small>Shown in the Cloudflare dashboard under Workers &amp; Pages. Only needed when the token works for several accounts.</small></label>
+      <label>Account ID (optional)<input type="text" autoCapitalize="none" spellCheck={false} value={cloudflareAccount} maxLength={64} onChange={event => setCloudflareAccount(event.currentTarget.value)} /><small>{ACCOUNT_ID_HELP}</small></label>
     </details>
     <button type="submit" className="gift-owner-configuration__primary">{busy ? "Setting up…" : configuration?.configured ? "Reinstall broker" : "Set up gifts"}</button>
   </fieldset></form> : null;
@@ -159,7 +227,8 @@ export function GiftOwnerConfiguration({ secure, api = setupApi, onChanged }: { 
       {busy ? <p role="status">Loading gift settings…</p> : null}
       {!busy ? <button type="button" onClick={() => void run("load")}>Reload gift settings</button> : null}
     </> : <>
-      <SetupStatus configuration={configuration} />
+      <SetupStatus configuration={configuration} check={check} checking={running === "check"} onCheck={configuration.configured && api.check ? () => void run("check") : undefined} />
+      {message ? <p role="status">{message}</p> : null}
       {configuration.configured ? null : cloudflare}
       {configuration.configured && api.install && !configuration.connectivity.relayAllowed ? <form onSubmit={event => {
         event.preventDefault();
@@ -170,22 +239,24 @@ export function GiftOwnerConfiguration({ secure, api = setupApi, onChanged }: { 
         form.reset();
         void run("install", undefined, { apiToken, ...(accountId ? { accountId } : {}), relayOnly: true });
       }} autoComplete="off"><fieldset disabled={busy}>
-        <h4>Step 2: reach phones on other networks</h4>
+        <h4>Set up the relay</h4>
         <p>A phone on cellular or another Wi-Fi network usually cannot connect straight to your server. A Cloudflare relay in your own account carries the encrypted book when that happens. Cloudflare has a monthly free allowance for relayed data and <a href={CLOUDFLARE_RELAY_PRICING} target="_blank" rel="noreferrer">bills your account</a> beyond it.</p>
-        <p>No relay key is saved yet. Making one needs a second Cloudflare token, with a different permission from the one that installed the broker:</p>
+        <p>Making a relay key needs a second Cloudflare token. It has a different permission from the one that installed the broker, so the first token will not work here.</p>
         <ol className="gift-owner-configuration__steps">
-          <li>Open <a href={CLOUDFLARE_TOKENS} target="_blank" rel="noreferrer">Cloudflare's API tokens page</a> in a new tab and sign in to the account that holds your broker.</li>
+          <li>Open <a href={CLOUDFLARE_TOKENS} target="_blank" rel="noreferrer">Cloudflare's API tokens page</a> in a new tab, signed in to the account that holds your broker.</li>
           <li>Choose <strong>Create Token</strong>. At the bottom of the list, beside <strong>Create Custom Token</strong>, choose <strong>Get started</strong>.</li>
           <li>Give it a name, such as <em>OperaLibre gift relay</em>.</li>
-          <li>Under <strong>Permissions</strong>, set the three boxes to <strong>Account</strong>, <strong>Cloudflare Realtime</strong> and <strong>Edit</strong>.</li>
-          <li>Under <strong>Account Resources</strong>, choose <strong>Include</strong> and your account.</li>
-          <li>Choose <strong>Continue to summary</strong>, then <strong>Create Token</strong>. Cloudflare shows the token once: choose <strong>Copy</strong>.</li>
+          <li>Under <strong>Permissions</strong>, set the one row to <strong>Account</strong>, <strong>Cloudflare Realtime</strong> and <strong>Edit</strong>. No other permission is needed.</li>
+          <li>Under <strong>Account Resources</strong>, choose <strong>Include</strong> and your account. Leave IP filtering and the expiry date as they are.</li>
+          <li>Choose <strong>Continue to summary</strong>. It should list your account with <strong>Cloudflare Realtime: Edit</strong>. It may also list <strong>Cloudflare Realtime: Read</strong>, which is fine.</li>
+          <li>Choose <strong>Create Token</strong>. Cloudflare shows the token once: choose <strong>Copy</strong>.</li>
           <li>Come back to this tab, paste it below, and choose <strong>Enable Cloudflare relay</strong>.</li>
         </ol>
+        <p className="gift-owner-configuration__quiet">This creates a TURN key named <em>OperaLibre book gifts</em> under Realtime &gt; TURN Server in Cloudflare. Gifts use it, so keep it. The token you pasted is not kept, and you can delete it in Cloudflare afterwards.</p>
         <label>Cloudflare relay setup token<input name="relayToken" type="password" required autoComplete="new-password" maxLength={512} />
-          <small>Used once to create a relay key, then forgotten. You can delete the token in Cloudflare afterwards.</small></label>
+          <small>Used once to create the relay key, then forgotten.</small></label>
         <details><summary>More than one Cloudflare account?</summary>
-          <label>Account ID (optional)<input name="relayAccount" autoCapitalize="none" spellCheck={false} maxLength={64} /><small>Shown in the Cloudflare dashboard under Workers &amp; Pages. Only needed when the token works for several accounts.</small></label>
+          <label>Account ID (optional)<input name="relayAccount" autoCapitalize="none" spellCheck={false} maxLength={64} /><small>{ACCOUNT_ID_HELP}</small></label>
         </details>
         <button type="submit" className="gift-owner-configuration__primary">{busy ? "Enabling…" : "Enable Cloudflare relay"}</button>
       </fieldset></form> : null}
@@ -238,6 +309,6 @@ export function GiftOwnerConfiguration({ secure, api = setupApi, onChanged }: { 
           <button type="button" disabled={busy || !deleteConfirmed} onClick={() => void run("delete")}>Remove gift setup</button></div>
       </div></details> : null}
     </>}
-    {message ? <p role="status">{message}</p> : null}
+    {!configuration && message ? <p role="status">{message}</p> : null}
   </section>;
 }

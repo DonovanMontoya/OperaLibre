@@ -1613,69 +1613,6 @@ mod tests {
         assert!(stale.contains("grades are still being updated"), "{stale}");
     }
 
-    /// Opt-in estimate of a real map. Reads the EPUB, audio tags and map
-    /// named by the environment; writes nothing.
-    #[test]
-    #[ignore = "manual real-book grading probe"]
-    fn manual_real_map_grading_probe() {
-        let var = |name: &str| PathBuf::from(std::env::var_os(name).unwrap());
-        let audio = var("OPERALIBRE_PROBE_AUDIO");
-        let metadata = read_track_metadata(&audio);
-        let tracks = [SyncTrackInput {
-            path: audio,
-            title: metadata.title.unwrap_or_else(|| "Book".into()),
-            duration_seconds: metadata.duration_seconds,
-            chapters: metadata
-                .chapters
-                .into_iter()
-                .map(|chapter| SyncChapterInput {
-                    title: chapter.title,
-                    start_seconds: chapter.start_seconds,
-                    end_seconds: chapter.end_seconds,
-                })
-                .collect(),
-        }];
-        let report = estimate_report(
-            &var("OPERALIBRE_PROBE_EPUB"),
-            &tracks,
-            &var("OPERALIBRE_PROBE_MAP"),
-        )
-        .unwrap();
-        let count = |grade| {
-            report
-                .chapters
-                .iter()
-                .filter(|c| c.grade == Some(grade))
-                .count()
-        };
-        println!(
-            "grade={:?} chapters={} good={} review={} poor={} empty={}",
-            report.grade,
-            report.chapters.len(),
-            count(Grade::Good),
-            count(Grade::Review),
-            count(Grade::Poor),
-            report.chapters.iter().filter(|c| c.grade.is_none()).count()
-        );
-        let mut worst = report.chapters.iter().collect::<Vec<_>>();
-        worst.sort_by(|a, b| {
-            b.grade
-                .cmp(&a.grade)
-                .then(a.text_coverage.total_cmp(&b.text_coverage))
-        });
-        for chapter in worst.iter().take(8) {
-            println!(
-                "{:>3} {:<32} {:?} coverage={:.3} gap={:.0}s/{:.0}s",
-                chapter.index,
-                chapter.label,
-                chapter.grade,
-                chapter.text_coverage,
-                chapter.gap_seconds,
-                chapter.end_seconds - chapter.start_seconds
-            );
-        }
-    }
-
     #[tokio::test]
     async fn same_size_sidecar_replacement_invalidates_the_report() {
         let root = tempfile::tempdir().unwrap();

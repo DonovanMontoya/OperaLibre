@@ -2442,7 +2442,7 @@ mod tests {
     /// request timeout used to cause: the future is dropped mid-install, the
     /// cleanup after the `.await` never runs, and every later install is
     /// refused as already in progress until the process restarts.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_cancelled_install_releases_the_flag() {
         let installing = Arc::new(AtomicBool::new(false));
 

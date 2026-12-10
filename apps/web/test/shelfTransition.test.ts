@@ -92,7 +92,8 @@ function duoRoot(fold: Record<string, string>, options: Parameters<typeof fakeRo
   return fake;
 }
 
-test("an open Duo draws the book page with its new layout, easing in, then lets go", async () => {
+test("an open Duo draws the book page with its new layout, easing in, then lets go", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const { root, dataset, finishers } = duoRoot({ foldAxis: "vertical", foldPosture: "flat" }, { coverWaiting: () => true });
   let revealDuringUpdate: string | undefined;
   revealDuoBookPage(() => {
@@ -102,7 +103,7 @@ test("an open Duo draws the book page with its new layout, easing in, then lets 
   // the layout changes; a cover still on its way holds nothing back.
   assert.equal(revealDuringUpdate, "open");
   assert.equal(finishers.length, 0);
-  await new Promise((resolve) => setTimeout(resolve, 320));
+  t.mock.timers.tick(320);
   assert.equal(dataset.bookReveal, undefined);
 });
 
@@ -178,7 +179,8 @@ function phoneRoot(options: Parameters<typeof fakeRoot>[0] = {}) {
   return { ...fake, frame };
 }
 
-test("an iPhone book page is drawn at its starting offset and slides once frames come steadily", async () => {
+test("an iPhone book page is drawn at its starting offset and slides once frames come steadily", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const { root, dataset, frame } = phoneRoot();
   let stepDuringUpdate: string | undefined;
   assert.equal(revealPhoneBookPage(() => {
@@ -190,7 +192,7 @@ test("an iPhone book page is drawn at its starting offset and slides once frames
   assert.equal(dataset.phoneStep, "open-hold");
   frame();
   assert.equal(dataset.phoneStep, "open");
-  await new Promise((resolve) => setTimeout(resolve, 320));
+  t.mock.timers.tick(320);
   assert.equal(dataset.phoneStep, undefined);
 });
 
@@ -285,11 +287,12 @@ function duoTabRoot(fold: Record<string, string>, options: Parameters<typeof fak
   return fake;
 }
 
-test("a tab change on the open Duo eases the arriving page in from the first frame", async () => {
+test("a tab change on the open Duo eases the arriving page in from the first frame", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const { root, dataset } = duoTabRoot({ foldAxis: "vertical", foldPosture: "flat" });
   markDuoTabArrival(root);
   assert.equal(dataset.duoTab, "arrive");
-  await new Promise((resolve) => setTimeout(resolve, 320));
+  t.mock.timers.tick(320);
   assert.equal(dataset.duoTab, undefined);
 });
 

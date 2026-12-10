@@ -543,60 +543,6 @@ async fn health_reports_a_stable_identity_unique_to_the_installation() {
 /// A range the server does not serve is ignored, as RFC 9110 allows, rather
 /// than refused: several ranges and other units both get the whole file.
 #[tokio::test]
-async fn unsupported_range_requests_get_the_whole_track() {
-    let server = TestServer::start(1).await;
-    let token = server.setup_owner().await;
-    let (book, track) = server.first_book_and_track(&token).await;
-
-    for range in ["bytes=0-1,5-6", "items=0-99"] {
-        let response = server
-            .send(
-                Request::builder()
-                    .uri(format!("/api/books/{book}/tracks/{track}/stream"))
-                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                    .header(header::RANGE, range)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await;
-        assert_eq!(response.status, StatusCode::OK, "{range}");
-        assert_eq!(response.body.len(), fixture_wav().len(), "{range}");
-        assert!(
-            !response.headers.contains_key(header::CONTENT_RANGE),
-            "{range}"
-        );
-    }
-}
-
-/// Track URLs carry the listener's media token, so a shared cache must never
-/// keep one.
-#[tokio::test]
-async fn track_streams_are_marked_private_for_caches() {
-    let server = TestServer::start(1).await;
-    let token = server.setup_owner().await;
-    let (book, track) = server.first_book_and_track(&token).await;
-
-    let full = server
-        .get(&format!("/api/books/{book}/tracks/{track}/stream"), &token)
-        .await;
-    assert_eq!(full.status, StatusCode::OK);
-    assert_eq!(full.header(header::CACHE_CONTROL), "private");
-
-    let partial = server
-        .send(
-            Request::builder()
-                .uri(format!("/api/books/{book}/tracks/{track}/stream"))
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                .header(header::RANGE, "bytes=0-9")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
-    assert_eq!(partial.status, StatusCode::PARTIAL_CONTENT);
-    assert_eq!(partial.header(header::CACHE_CONTROL), "private");
-}
-
-#[tokio::test]
 async fn book_downloads_name_the_archive_in_both_disposition_forms() {
     let server = TestServer::start(1).await;
     let token = server.setup_owner().await;

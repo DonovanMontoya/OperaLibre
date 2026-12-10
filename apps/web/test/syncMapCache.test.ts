@@ -14,5 +14,7 @@ test("manual edit invalidation reloads an open reader, including repeated edits 
 test("publishing cached or refreshed maps does not trigger another fetch; generation reset does", () => {
   const loaded = syncMapCacheReducer({ maps: {}, revision: 2 }, { type: "loaded", bookId: "book", map: null });
   assert.equal(loaded.revision, 2);
+  const forgotten = syncMapCacheReducer(loaded, { type: "forget", bookId: "book" });
+  assert.deepEqual(forgotten, { maps: {}, revision: 2 });
   assert.deepEqual(syncMapCacheReducer(loaded, { type: "reset" }), { maps: {}, revision: 3 });
 });
