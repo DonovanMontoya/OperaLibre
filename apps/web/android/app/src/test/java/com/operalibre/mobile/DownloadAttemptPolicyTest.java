@@ -42,4 +42,36 @@ public class DownloadAttemptPolicyTest {
         assertTrue(destination.delete());
         assertFalse(DownloadAttemptPolicy.usableFile(destination, 3));
     }
+
+    @Test public void partialResumesOnlyWithAStoredStrongValidator() throws Exception {
+        File partial = DownloadAttemptPolicy.partialFile(new File(folder.getRoot(), "audio.m4b"), "first");
+        Files.write(partial.toPath(), new byte[] {1, 2, 3});
+        assertNull(DownloadAttemptPolicy.readValidator(partial));
+
+        DownloadAttemptPolicy.writeValidator(partial, " \"3e8-1a-0\" ");
+        assertEquals("\"3e8-1a-0\"", DownloadAttemptPolicy.readValidator(partial));
+
+        Files.write(DownloadAttemptPolicy.validatorFile(partial).toPath(), "W/\"weak\"".getBytes("UTF-8"));
+        assertNull(DownloadAttemptPolicy.readValidator(partial));
+        assertFalse(DownloadAttemptPolicy.isStrongValidator(null));
+        assertFalse(DownloadAttemptPolicy.isStrongValidator("Wed, 09 Dec 2026 00:00:00 GMT"));
+        assertTrue(DownloadAttemptPolicy.isStrongValidator("\"abc\""));
+    }
+
+    @Test public void deletingAPartialAlsoDropsItsValidator() throws Exception {
+        File partial = DownloadAttemptPolicy.partialFile(new File(folder.getRoot(), "audio.m4b"), "first");
+        Files.write(partial.toPath(), new byte[] {1});
+        DownloadAttemptPolicy.writeValidator(partial, "\"tag\"");
+        DownloadAttemptPolicy.deletePartial(partial);
+        assertFalse(partial.exists());
+        assertFalse(DownloadAttemptPolicy.validatorFile(partial).exists());
+        DownloadAttemptPolicy.deletePartial(null);
+    }
+
+    @Test public void onlyARangeStartingAtThePartialEndContinuesIt() {
+        assertTrue(DownloadAttemptPolicy.contentRangeStartsAt("bytes 600-999/1000", 600));
+        assertFalse(DownloadAttemptPolicy.contentRangeStartsAt("bytes 0-999/1000", 600));
+        assertFalse(DownloadAttemptPolicy.contentRangeStartsAt("bytes 6000-9999/10000", 600));
+        assertFalse(DownloadAttemptPolicy.contentRangeStartsAt(null, 600));
+    }
 }
