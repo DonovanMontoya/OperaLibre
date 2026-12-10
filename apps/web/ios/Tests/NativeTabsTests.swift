@@ -271,6 +271,9 @@ final class NativeTabsTests: XCTestCase {
     }
 
     func testLateTabPlatterMovesTheRailAndTouchesTogether() async throws {
+        // The side tab bar this recreates is iOS 27 layout. On iOS 18 the same
+        // setup never produces a side column, so the page never gets a rail.
+        guard #available(iOS 27.0, *) else { throw XCTSkip("The side tab bar needs iOS 27") }
         let webView = WKWebView()
         let loaded = expectation(description: "Rail document loaded")
         let observer = ViewportPageLoad(loaded)
