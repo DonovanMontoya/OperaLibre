@@ -1562,3 +1562,26 @@ test('on the open Duo, a book page opened from Listening goes back to Listening'
   await page.locator(`.library-pane [data-book-id="${books[2].id}"]`).click();
   await expect(page.getByRole('button', { name: 'Back to Library', exact: true })).toBeVisible();
 });
+
+test('leaving a book page beside the shelf shows the playing book, not the browsed one', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 951, height: 669 });
+  const { books } = await openShell(page, true);
+  await serveFixtureAudio(page);
+  await page.locator('.book-row').first().click();
+  await page.getByRole('button', { name: `Play ${books[0].title}`, exact: true }).click();
+  await page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.pause());
+  await page.getByRole('button', { name: 'Shelf', exact: true }).dispatchEvent('click');
+  const pane = page.locator('.player-pane');
+  for (const leave of ['Back to Library', 'Shelf'] as const) {
+    await page.locator(`.library-pane [data-book-id="${books[2].id}"]`).click();
+    await expect(pane.locator('.book-heading h2')).toHaveText(books[2].title);
+    if (leave === 'Shelf') await page.getByRole('button', { name: 'Shelf', exact: true }).dispatchEvent('click');
+    else await page.getByRole('button', { name: leave, exact: true }).click();
+    await expect(page.locator('.native-shell')).not.toHaveClass(/library-book-open/);
+    // Still in view beside the shelf, the page is the player, not the book
+    // just left with no way back to it.
+    await expect(pane.getByRole('region', { name: 'Now playing', exact: true })).toBeVisible();
+    await expect(pane.getByRole('heading', { name: books[2].title, exact: true })).toBeHidden();
+  }
+});
