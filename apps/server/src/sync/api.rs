@@ -2,32 +2,175 @@ use crate::*;
 
 use super::*;
 
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct SyncMapQuery {
+    pub(crate) href: Option<String>,
+    pub(crate) words: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncChapterIndex {
+    href: String,
+    start_seconds: f64,
+    end_seconds: f64,
+    fragment_count: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncMapIndex {
+    version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    precision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    generated_at: Option<String>,
+    total_fragments: usize,
+    chapters: Vec<SyncChapterIndex>,
+}
+
+const MAX_SLICED_SYNC_MAP_BYTES: u64 = 32 * 1024 * 1024;
+
+fn normalize_sync_href(value: &str) -> &str {
+    value
+        .split('#')
+        .next()
+        .unwrap_or(value)
+        .trim()
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+}
+
+fn strip_words_requested(words: Option<&str>) -> bool {
+    words.is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no"
+        )
+    })
+}
+
+async fn resolve_sync_file_path(
+    state: &AppState,
+    auth: &AuthUser,
+    book_id: &str,
+) -> Result<PathBuf, ApiError> {
+    require_book_access(auth, book_id)?;
+    let library = state.library.read().await;
+    let book = library.book(book_id)?;
+    let book_id = sync_file_book_id(&book.id)?;
+    library
+        .sync_paths
+        .get(&book_id)
+        .cloned()
+        .ok_or_else(|| ApiError::not_found("Sync map not found"))
+}
+
+async fn load_parsed_sync_map(
+    state: &AppState,
+    file_path: &FsPath,
+) -> Result<alignment::SyncMap, ApiError> {
+    let path = file_path.to_path_buf();
+    let roots = vec![state.library_root.clone(), state.sync_dir.clone()];
+    tokio::task::spawn_blocking(move || {
+        let (mut file, metadata) = open_contained_file(&path, &roots)
+            .map_err(|_| ApiError::not_found("Sync map not found"))?;
+        if metadata.len() > MAX_SLICED_SYNC_MAP_BYTES {
+            return Err(ApiError::payload_too_large(
+                "Sync map is too large to slice.",
+            ));
+        }
+        let mut bytes = Vec::with_capacity(metadata.len() as usize);
+        std::io::Read::read_to_end(&mut file, &mut bytes)
+            .map_err(|_| ApiError::not_found("Sync map not found"))?;
+        serde_json::from_slice(&bytes)
+            .map_err(|_| ApiError::internal("Sync map could not be parsed."))
+    })
+    .await
+    .map_err(|_| ApiError::internal("Sync map load was interrupted."))?
+}
+
 pub(crate) async fn get_sync_map(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
+    Path(book_id): Path<String>,
+    Query(query): Query<SyncMapQuery>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let file_path = resolve_sync_file_path(&state, &auth, &book_id).await?;
+    let href_filter = query
+        .href
+        .as_deref()
+        .map(normalize_sync_href)
+        .filter(|value| !value.is_empty());
+    let strip_words = strip_words_requested(query.words.as_deref());
+
+    if href_filter.is_none() && !strip_words {
+        return serve_file_response(
+            &file_path,
+            &[&state.library_root, &state.sync_dir],
+            headers,
+            None,
+            FileCaching::Revalidated,
+        )
+        .await;
+    }
+
+    let mut map = load_parsed_sync_map(&state, &file_path).await?;
+    if let Some(target_href) = href_filter {
+        map.fragments
+            .retain(|fragment| normalize_sync_href(&fragment.href) == target_href);
+        if let (Some(first), Some(last)) = (map.fragments.first(), map.fragments.last()) {
+            let min_start = first.start_seconds;
+            let max_end = last.end_seconds;
+            map.recovery_gaps
+                .retain(|gap| gap.end_seconds >= min_start && gap.start_seconds <= max_end);
+        } else {
+            map.recovery_gaps.clear();
+        }
+    }
+    if strip_words {
+        for fragment in &mut map.fragments {
+            fragment.words.clear();
+        }
+    }
+    json_with_etag(&headers, &map)
+}
+
+pub(crate) async fn get_sync_index(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthUser>,
     Path(book_id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    require_book_access(&auth, &book_id)?;
-    let file_path = {
-        let library = state.library.read().await;
-        let book = library.book(&book_id)?;
-        let book_id = sync_file_book_id(&book.id)?;
-        library
-            .sync_paths
-            .get(&book_id)
-            .cloned()
-            .ok_or_else(|| ApiError::not_found("Sync map not found"))?
+    let file_path = resolve_sync_file_path(&state, &auth, &book_id).await?;
+    let map = load_parsed_sync_map(&state, &file_path).await?;
+    let mut chapters: Vec<SyncChapterIndex> = Vec::new();
+    let mut by_href: HashMap<String, usize> = HashMap::new();
+    for fragment in &map.fragments {
+        if let Some(&idx) = by_href.get(&fragment.href) {
+            let entry = &mut chapters[idx];
+            entry.start_seconds = entry.start_seconds.min(fragment.start_seconds);
+            entry.end_seconds = entry.end_seconds.max(fragment.end_seconds);
+            entry.fragment_count += 1;
+        } else {
+            by_href.insert(fragment.href.clone(), chapters.len());
+            chapters.push(SyncChapterIndex {
+                href: fragment.href.clone(),
+                start_seconds: fragment.start_seconds,
+                end_seconds: fragment.end_seconds,
+                fragment_count: 1,
+            });
+        }
+    }
+    let index = SyncMapIndex {
+        version: map.version,
+        precision: map.precision,
+        generated_at: map.generated_at,
+        total_fragments: map.fragments.len(),
+        chapters,
     };
-
-    serve_file_response(
-        &file_path,
-        &[&state.library_root, &state.sync_dir],
-        headers,
-        None,
-        FileCaching::Revalidated,
-    )
-    .await
+    json_with_etag(&headers, &index)
 }
 
 pub(crate) fn sync_file_book_id(id: &str) -> Result<String, ApiError> {

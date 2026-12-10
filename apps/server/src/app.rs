@@ -364,6 +364,7 @@ pub(crate) fn build_router(
         // to several megabytes of JSON that compresses five-to-one under the
         // outer compression layer while preserving range behavior on media.
         .route("/api/books/{book_id}/sync", get(get_sync_map))
+        .route("/api/books/{book_id}/sync/index", get(get_sync_index))
         .route(
             "/api/books/{book_id}/sync/generate",
             post(generate_sync_map),

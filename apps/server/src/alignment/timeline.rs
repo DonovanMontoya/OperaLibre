@@ -200,8 +200,8 @@ pub fn fragments_from_timeline(
         }
         let words = word_timings(sentence, &text, time_offset_seconds);
         fragments.push(SyncFragment {
-            start_seconds: time_offset_seconds + sentence.start_time,
-            end_seconds: time_offset_seconds + sentence.end_time,
+            start_seconds: round_tenth_millis(time_offset_seconds + sentence.start_time),
+            end_seconds: round_tenth_millis(time_offset_seconds + sentence.end_time),
             href: href.to_string(),
             text,
             words,
@@ -254,6 +254,10 @@ fn word_timings(sentence: &TimelineEntry, text: &str, time_offset_seconds: f64) 
 
 fn round_millis(seconds: f64) -> f64 {
     (seconds * 1000.0).round() / 1000.0
+}
+
+fn round_tenth_millis(seconds: f64) -> f64 {
+    (seconds * 10_000.0).round() / 10_000.0
 }
 
 struct TextCursor<'a> {
