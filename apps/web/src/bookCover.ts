@@ -53,3 +53,17 @@ export function mergeBookEdit(current: Book, updated: Book, kind: "metadata" | "
     description: updated.description, genres: updated.genres, tags: updated.tags,
     publishedDate: updated.publishedDate, asin: updated.asin, metadata: updated.metadata };
 }
+
+/**
+ * Orders the places a cover can be read from. The saved copy comes first so a
+ * picture works offline, unless the caller wants the original or the saved copy
+ * is only the shelf's 360px thumbnail, which is too soft for a share card or a
+ * puzzle board while the server can still be asked.
+ */
+export function orderCoverSources(
+  local: string | null, original: string | null, preferOriginal: boolean, online: boolean
+): string[] {
+  const thumbnailOnly = !!local && /-thumb\.jpg(?:[?#]|$)/.test(local);
+  return (preferOriginal || (thumbnailOnly && online) ? [original, local] : [local, original])
+    .filter((source): source is string => !!source);
+}

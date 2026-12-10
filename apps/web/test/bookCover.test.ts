@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { coverFileError, coverMediaKind, coverRevision, displayCoverPath, MAX_COVER_BYTES, mergeBookEdit, thumbCoverPath } from "../src/bookCover.ts";
+import { coverFileError, coverMediaKind, coverRevision, displayCoverPath, MAX_COVER_BYTES, mergeBookEdit, orderCoverSources, thumbCoverPath } from "../src/bookCover.ts";
 import { library } from "./performance/fixtures.ts";
 
 test("display and thumbnail artwork preserve revisions and leave other image providers alone", () => {
@@ -64,4 +64,16 @@ test("cover and metadata saves preserve newer playback, device copies, and unrel
   assert.equal(cover.localCoverPath, "device-cover.jpg");
   assert.equal(cover.volumeGain, 1.5);
   assert.equal(mergeBookEdit(cover, { ...response, hasCoverOverride: false, coverArtUrl: "/cover?v=original" }, "cover").hasCoverOverride, false);
+});
+
+test("a share card or puzzle skips the saved shelf thumbnail while the server can be asked", () => {
+  const original = "https://server/api/books/one/cover?v=abc";
+  const thumb = "capacitor://localhost/_capacitor_file_/covers/one-abc-thumb.jpg";
+  const display = "capacitor://localhost/_capacitor_file_/covers/one-abc.png";
+  assert.deepEqual(orderCoverSources(thumb, original, false, true), [original, thumb]);
+  // Offline the thumbnail is all there is, and a full saved copy always comes first.
+  assert.deepEqual(orderCoverSources(thumb, original, false, false), [thumb, original]);
+  assert.deepEqual(orderCoverSources(display, original, false, true), [display, original]);
+  assert.deepEqual(orderCoverSources(display, original, true, true), [original, display]);
+  assert.deepEqual(orderCoverSources(thumb, null, false, true), [thumb]);
 });
