@@ -158,11 +158,11 @@ test("actual embedded client sets only validated return href and copies on expli
   assert.match(invalid.elements.get("gift-status").textContent, /incomplete or invalid/);
 });
 
-test("Chromium enforces CSP, sends no gift data, and opens downloads only on activation", { skip: !process.env.OPERALIBRE_TEST_CHROMIUM }, async () => {
+test("Chromium enforces CSP, sends no gift data, and opens downloads only on activation", { skip: !process.env.OPERALIBRE_TEST_CHROMIUM && !process.env.OPERALIBRE_TEST_BROKER_BROWSER }, async () => {
   const { chromium } = await import("playwright");
   const response = await giftLandingResponse();
   const body = await response.text();
-  const browser = await chromium.launch({ executablePath: process.env.OPERALIBRE_TEST_CHROMIUM, headless: true });
+  const browser = await chromium.launch({ executablePath: process.env.OPERALIBRE_TEST_CHROMIUM || undefined, headless: true });
   try {
     const context = await browser.newContext();
     const requests = [];
@@ -181,7 +181,7 @@ test("Chromium enforces CSP, sends no gift data, and opens downloads only on act
     const page = await context.newPage();
     page.on("pageerror", error => failures.push(error.message));
     await page.goto(url);
-    await page.getByRole("status").filter({ hasText: "Your private gift details stay in this link" }).waitFor();
+    await page.getByRole("status").filter({ hasText: "This page never sees the book or who sent it" }).waitFor();
     assert.equal(await page.getByRole("link", { name: "Open in OperaLibre" }).getAttribute("href"), `operalibre://gift#${fragment}`);
     assert.equal(await page.getByRole("link", { name: "Return to your original gift link" }).getAttribute("href"), url);
     assert.equal(await page.getByRole("link", { name: "iPhone and iPad: OperaLibre on the App Store" }).getAttribute("href"), GIFT_INSTALL_DESTINATIONS.iphone);

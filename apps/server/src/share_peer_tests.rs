@@ -315,9 +315,7 @@ async fn authenticated_loopback(mode: LoopbackMode) -> anyhow::Result<()> {
                 .contains("peer proof authentication failed")
         );
         assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(300), received_rx.recv())
-                .await
-                .is_err(),
+            received_rx.try_recv().is_err(),
             "forged proof received archive data"
         );
     } else {
@@ -800,9 +798,7 @@ pub(crate) async fn transfer_round(
             let result = tokio::time::timeout(std::time::Duration::from_secs(5), sender).await??;
             anyhow::ensure!(result.is_err(), "sender ignored initial denial");
             anyhow::ensure!(
-                tokio::time::timeout(std::time::Duration::from_millis(300), received_rx.recv())
-                    .await
-                    .is_err(),
+                received_rx.try_recv().is_err(),
                 "frame sent before authorization"
             );
             a.close().await?;

@@ -475,6 +475,39 @@ async fn configured_local_turn_authenticates_and_relays_actual_rust_peer_bytes()
     Ok(())
 }
 
+/// The owner's connection check reports a relay only when this server
+/// actually got a relayed address, and says so promptly when the relay is
+/// silent.
+#[tokio::test]
+async fn connection_check_reports_whether_the_relay_answered() -> anyhow::Result<()> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+    let relay = |address: String| {
+        configured(
+            serde_json::json!({"iceServers": [{"urls": [format!("turn:{address}?transport=udp")], "turnRestSecret": SECRET}], "relayAllowed": true, "requireRelay": true}),
+        )
+    };
+    let mut server = local_turn::start(SECRET).await?;
+    let servers = relay(server.address.to_string())
+        .check_configuration(now)
+        .await?;
+    assert_eq!(servers.expected_candidates(), ["relay"]);
+    let found = crate::share_sender::probe_candidates(&servers, Duration::from_secs(10)).await;
+    server.stop().await?;
+    assert!(found?.relay);
+
+    let silent = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+    let servers = relay(silent.local_addr()?.to_string())
+        .check_configuration(now)
+        .await?;
+    let started = std::time::Instant::now();
+    let found = crate::share_sender::probe_candidates(&servers, Duration::from_secs(2)).await?;
+    assert!(!found.relay);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    Ok(())
+}
+
 #[test]
 fn full_day_connectivity_credentials_keep_the_invitation_expiry() {
     let expiry = 100 + crate::share::GIFT_MAX_LIFETIME_SECONDS;

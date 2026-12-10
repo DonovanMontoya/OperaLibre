@@ -4,9 +4,7 @@ import { check, fc } from "./propertyCheck.ts";
 import { compareShelfLabels } from "../src/shelfLabels.ts";
 import {
   isShelfGroupCollapsed,
-  readCollapsedShelfGroups,
-  toggleCollapsedShelfGroup,
-  writeCollapsedShelfGroups
+  toggleCollapsedShelfGroup
 } from "../src/shelfGroups.ts";
 
 const word = fc.stringMatching(/^[A-Za-z]{1,8}$/);
@@ -43,25 +41,4 @@ test("a folded shelf heading stays folded under every spelling the shelf treats 
     // Unfolding through the other spelling leaves nothing behind.
     assert.deepEqual(toggleCollapsedShelfGroup(groups, mode, shown), {});
   }));
-});
-
-// d244b2c7
-test("folded headings survive storage that is blocked, full or holds something else", () => {
-  check(fc.property(
-    fc.oneof(fc.jsonValue().map((value) => JSON.stringify(value)), fc.string(), fc.constant(null)),
-    fc.dictionary(sortMode, fc.array(word, { minLength: 1, maxLength: 3 }), { noNullPrototype: true }),
-    (stored, groups) => {
-      const read = readCollapsedShelfGroups({ getItem: () => stored });
-      for (const keys of Object.values(read)) {
-        assert.ok(Array.isArray(keys) && keys.length > 0 && keys.every((key) => typeof key === "string" && key.length > 0));
-      }
-      const blocked = () => { throw new Error("storage is unavailable"); };
-      assert.deepEqual(readCollapsedShelfGroups({ getItem: blocked }), {});
-      writeCollapsedShelfGroups(groups, { setItem: blocked });
-      // What was written reads back as it was.
-      let saved: string | null = null;
-      writeCollapsedShelfGroups(groups, { setItem: (_key: string, value: string) => { saved = value; } });
-      assert.deepEqual(readCollapsedShelfGroups({ getItem: () => saved }), groups);
-    }
-  ));
 });

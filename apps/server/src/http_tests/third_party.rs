@@ -302,6 +302,11 @@ async fn a_position_synced_by_an_audiobookshelf_client_is_the_same_position() {
     let token = server.setup_owner().await;
     let (book, _) = server.first_book_and_track(&token).await;
 
+    let missing = server
+        .get(&format!("/abs/api/me/progress/{book}"), &token)
+        .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.text());
+
     let patched = server
         .send(
             Request::builder()
@@ -526,24 +531,6 @@ async fn an_audiobookshelf_completion_only_update_does_not_invent_a_read_date() 
             .len(),
         1,
         "the later position-based completion was suppressed by the manual mark"
-    );
-}
-
-#[tokio::test]
-async fn missing_audiobookshelf_progress_is_not_found() {
-    let server = TestServer::start(1).await;
-    let token = server.setup_owner().await;
-    let (book, _) = server.first_book_and_track(&token).await;
-
-    let response = server
-        .get(&format!("/abs/api/me/progress/{book}"), &token)
-        .await;
-
-    assert_eq!(
-        response.status,
-        StatusCode::NOT_FOUND,
-        "{}",
-        response.text()
     );
 }
 
@@ -826,7 +813,7 @@ async fn the_compatibility_layer_honours_book_access() {
     let books = books.as_array().unwrap();
     let allowed = books[0]["id"].as_str().unwrap().to_string();
     let denied = books[1]["id"].as_str().unwrap().to_string();
-    server
+    let grant = server
         .send_json(
             "PUT",
             &format!("/api/users/{reader_id}/book-access"),
@@ -834,6 +821,14 @@ async fn the_compatibility_layer_honours_book_access() {
             serde_json::json!({ "allowedBookIds": [allowed] }),
         )
         .await;
+    assert_eq!(grant.status, StatusCode::OK, "{}", grant.text());
+
+    for uri in ["/abs/api/me", "/abs/api/libraries"] {
+        let response = server
+            .send(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await;
+        assert_eq!(response.status, StatusCode::UNAUTHORIZED, "{uri}");
+    }
 
     let items = server
         .get(
@@ -854,19 +849,6 @@ async fn the_compatibility_layer_honours_book_access() {
             "{uri} leaked to a reader without access: {}",
             response.status
         );
-    }
-}
-
-#[tokio::test]
-async fn the_compatibility_layer_requires_a_session() {
-    let server = TestServer::start(1).await;
-    server.setup_owner().await;
-
-    for uri in ["/abs/api/me", "/abs/api/libraries"] {
-        let response = server
-            .send(Request::builder().uri(uri).body(Body::empty()).unwrap())
-            .await;
-        assert_eq!(response.status, StatusCode::UNAUTHORIZED, "{uri}");
     }
 }
 

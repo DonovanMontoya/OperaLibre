@@ -1,7 +1,6 @@
 use super::epub::{MAX_EPUB_DOCUMENT_TAGS, extract_html, read_zip_text};
 use super::labels::{parse_roman_numeral, roman_numeral};
 use super::recognition::{normalize_word, transcript_words};
-use super::timeline::collect_sentences;
 use super::*;
 
 #[test]
@@ -1579,51 +1578,6 @@ fn extra_speech_requires_unique_phrases_and_a_sentence_boundary() {
         },
     ]);
     assert_eq!(transcript.include_unmapped_narration(&spoken("The first door stood open. this picture shows a river winding around the valley We went inside together.", 0.0)), 0);
-}
-
-/// Check saved probe windows for additional narration without rerunning
-/// recognition. Fixtures remain private and outside the source tree.
-#[test]
-#[ignore = "manual cached-recognition probe"]
-fn manual_cached_narration_probe() {
-    let directory = std::path::PathBuf::from(std::env::var_os("OPERALIBRE_PROBE_CACHE").unwrap());
-    let mut checked = 0;
-    for entry in std::fs::read_dir(directory).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_string_lossy();
-        if !name.starts_with("alignment-") || !name.ends_with(".json") {
-            continue;
-        }
-        let recognition_path = path.with_file_name(name.replacen("alignment-", "recognition-", 1));
-        if !recognition_path.exists() {
-            continue;
-        }
-        let timeline = parse_timeline(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        let mut sentences = Vec::new();
-        collect_sentences(&timeline, &mut sentences);
-        let text = sentences
-            .iter()
-            .map(|sentence| sentence.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        let mut transcript = build_transcript(&[SpineSection {
-            href: "probe.xhtml".into(),
-            text,
-        }]);
-        let recognized = recognized_words(
-            &parse_timeline(&std::fs::read_to_string(recognition_path).unwrap()).unwrap(),
-        );
-        let count = transcript.include_unmapped_narration(&recognized);
-        if count > 0 {
-            println!("{name}: {count} additional narration passage(s)");
-        }
-        if recognition_needs_retry(&recognized, &transcript.text) {
-            println!("{name}: recognition still uncertain");
-        }
-        checked += 1;
-    }
-    assert!(checked > 0);
-    println!("checked {checked} cached windows");
 }
 
 #[test]

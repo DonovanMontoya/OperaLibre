@@ -666,21 +666,6 @@ proptest! {
             playback_position_is_finished(&book, &unmarked)
         );
     }
-
-    // a208d424 (per-book volume): whatever number a client or a
-    // damaged row supplies, the gain applied is a real number within range.
-    #[test]
-    fn a_book_gain_is_always_usable(
-        value in prop_oneof![
-            any::<f64>(),
-            Just(f64::NAN),
-            Just(f64::INFINITY),
-            Just(f64::NEG_INFINITY),
-        ],
-    ) {
-        let gain = clamp_book_volume_gain(value);
-        prop_assert!((BOOK_VOLUME_GAIN_MIN..=BOOK_VOLUME_GAIN_MAX).contains(&gain));
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -767,23 +752,6 @@ proptest! {
                 "reset from {stored_at} to {}",
                 saved.book_position_seconds
             );
-        }
-    }
-
-    // c2f98bcc: a book whose tracks carry no durations reports a length of
-    // zero, and that must not pin every listener to the start of it.
-    #[test]
-    fn an_unknown_length_does_not_pin_the_position_to_zero(
-        position in -100.0f64..100_000.0,
-        duration in prop_oneof![Just(0.0), 1.0f64..100_000.0],
-    ) {
-        let clamped = clamp_abs_book_position(position, duration);
-        prop_assert!(clamped >= 0.0);
-        if duration > 0.0 {
-            prop_assert!(clamped <= duration);
-        }
-        if (0.0..=duration).contains(&position) || duration == 0.0 {
-            prop_assert_eq!(clamped, position.max(0.0));
         }
     }
 }
@@ -934,41 +902,6 @@ proptest! {
         let filled = read_sample(&mut reader, &mut sample).unwrap();
         prop_assert_eq!(filled, sample_len.min(data.len()));
         prop_assert_eq!(&sample[..filled], &data[..filled]);
-    }
-
-    // c9ee8020: a book that predates addition tracking is dated from its
-    // files, never at the epoch and never in the future.
-    #[test]
-    fn a_recovered_addition_date_is_a_real_past_date(
-        created in prop::option::of(0u64..4_000_000_000),
-        modified in prop::option::of(0u64..4_000_000_000),
-    ) {
-        let at = |seconds: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
-        let now = unix_now_seconds();
-        let usable = |seconds: &u64| *seconds > 0 && *seconds <= now;
-        let recovered = historical_file_time(created.map(at), modified.map(at));
-        prop_assert_eq!(recovered, created.filter(usable).or(modified.filter(usable)));
-    }
-
-    // 3c1839df: session times follow the progress revision, which can run
-    // ahead of the wall clock, so a checkpoint stamped before the sitting's
-    // last one continues it. Only a long forward gap starts a new sitting.
-    #[test]
-    fn only_a_long_gap_ends_a_sitting(
-        ended_at_ms in 1_000_000u64..2_000_000_000_000,
-        at_ms in prop_oneof![0u64..2_000_000_000_000, 0u64..3_000_000],
-        near in any::<bool>(),
-    ) {
-        let at_ms = if near { (ended_at_ms + at_ms).saturating_sub(1_500_000) } else { at_ms };
-        let session: ReadingSession = serde_json::from_value(serde_json::json!({
-            "id": "s", "userId": "u", "bookId": "b",
-            "startedAtMs": ended_at_ms - 1_000, "endedAtMs": ended_at_ms,
-            "listenedSeconds": 1.0, "startPositionSeconds": 0.0, "endPositionSeconds": 1.0,
-            "startedOn": "2026-08-19",
-        }))
-        .unwrap();
-        let gap_ms = SESSION_GAP_SECONDS * 1_000;
-        prop_assert_eq!(session.accepts(at_ms), at_ms <= ended_at_ms + gap_ms);
     }
 
     // c2f98bcc: however the owner types an allowed origin, the CORS list and

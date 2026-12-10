@@ -393,11 +393,6 @@ pub(crate) fn env_u16_value_from(
         .map_err(|error| anyhow::anyhow!("Invalid {key} environment value `{value}`: {error}"))
 }
 
-#[cfg(test)]
-pub(crate) fn env_u16_value(key: &str) -> anyhow::Result<Option<u16>> {
-    env_u16_value_from(&|k| env::var_os(k), key)
-}
-
 pub(crate) fn config_u16_value(
     values: &HashMap<String, String>,
     key: &str,
