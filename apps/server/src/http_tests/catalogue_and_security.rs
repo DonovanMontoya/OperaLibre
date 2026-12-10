@@ -124,6 +124,83 @@ async fn library_listing_omits_duplicate_track_and_raw_metadata_while_detail_sta
 }
 
 #[tokio::test]
+async fn polled_endpoints_return_etags_and_304_and_abs_list_omits_chapters() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let job_id = create_job(&server.state, "sync-generate").await;
+
+    for uri in [
+        "/api/activity/finishes".to_string(),
+        "/api/jobs".to_string(),
+        "/api/jobs?kind=sync-generate".to_string(),
+        format!("/api/jobs/{job_id}"),
+    ] {
+        let first = server.get(&uri, &token).await;
+        assert_eq!(first.status, StatusCode::OK, "{uri}");
+        let etag = first.header(header::ETAG);
+        assert!(!etag.is_empty(), "{uri} missing ETag");
+        let cached = server
+            .send(
+                Request::builder()
+                    .uri(&uri)
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::IF_NONE_MATCH, &etag)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(cached.status, StatusCode::NOT_MODIFIED, "{uri}");
+        assert!(cached.body.is_empty(), "{uri}");
+    }
+
+    // A tag that outlived a status change would hide the job finishing.
+    let job_uri = format!("/api/jobs/{job_id}");
+    let running_etag = server.get(&job_uri, &token).await.header(header::ETAG);
+    update_job_finished(&server.state, &job_id, "completed", Some(0), None).await;
+    let finished = server
+        .send(
+            Request::builder()
+                .uri(&job_uri)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::IF_NONE_MATCH, &running_etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(finished.status, StatusCode::OK);
+    assert_ne!(finished.header(header::ETAG), running_etag);
+    assert_eq!(finished.json()["status"], "completed");
+
+    let abs_list = server
+        .get(
+            &format!("/abs/api/libraries/{ABS_LIBRARY_ID}/items"),
+            &token,
+        )
+        .await
+        .json();
+    let item = &abs_list["results"].as_array().unwrap()[0];
+    let id = item["id"].as_str().unwrap();
+    assert!(
+        item["media"]
+            .get("chapters")
+            .and_then(|value| value.as_array())
+            .is_none_or(Vec::is_empty),
+        "ABS library list should omit per-item chapters"
+    );
+    let abs_detail = server
+        .get(&format!("/abs/api/items/{id}"), &token)
+        .await
+        .json();
+    assert!(
+        !abs_detail["media"]["chapters"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "ABS item detail should retain chapters"
+    );
+}
+
+#[tokio::test]
 async fn the_library_can_be_walked_a_page_at_a_time() {
     let server = TestServer::start(5).await;
     let token = server.setup_owner().await;

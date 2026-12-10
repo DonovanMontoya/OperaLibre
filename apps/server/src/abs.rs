@@ -442,7 +442,11 @@ fn library_item(book: &Book, media_token: &str, include_audio_files: bool) -> Ab
             } else {
                 Vec::new()
             },
-            chapters: chapters(book),
+            chapters: if include_audio_files {
+                chapters(book)
+            } else {
+                Vec::new()
+            },
         },
     }
 }

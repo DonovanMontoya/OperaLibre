@@ -1,7 +1,6 @@
 import Foundation
-import Capacitor
 
-private enum DownloadError: LocalizedError {
+enum DownloadError: LocalizedError {
     case invalidFiles
     case invalidDestination
     case jobNotFound
@@ -15,14 +14,14 @@ private enum DownloadError: LocalizedError {
     }
 }
 
-fileprivate struct BackgroundDownloadFile {
+struct BackgroundDownloadFile {
     let source: URL
     let destination: URL
     let label: String
     let required: Bool
 }
 
-private struct StoredBackgroundTask: Codable {
+struct StoredBackgroundTask: Codable {
     let jobId: String
     var attemptId: String? = nil
     let source: String?
@@ -38,7 +37,7 @@ private struct StoredBackgroundTask: Codable {
     }
 }
 
-private struct StoredBackgroundJob: Codable {
+struct StoredBackgroundJob: Codable {
     var title: String
     var attemptId: String? = nil
     var byteBudget: BackgroundBookByteBudget? = nil
@@ -68,8 +67,30 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         return queue
     }()
     private var completionHandler: (() -> Void)?
-    private lazy var session: URLSession = {
-        let configuration = URLSessionConfiguration.background(withIdentifier: Self.sessionIdentifier)
+    private let makeSessionConfiguration: () -> URLSessionConfiguration
+    private let defaults: UserDefaults
+    private let mediaRoot: () throws -> URL
+    private let byteLimit: Int64
+    private lazy var session = URLSession(
+        configuration: makeSessionConfiguration(), delegate: self, delegateQueue: delegateQueue)
+
+    /// The defaults are the app's: its background session, standard defaults, the
+    /// offline media folder and the 25 GiB book limit. Tests substitute disposable ones.
+    init(
+        sessionConfiguration: @escaping () -> URLSessionConfiguration = BackgroundDownloadManager.backgroundSessionConfiguration,
+        defaults: UserDefaults = .standard,
+        mediaRoot: @escaping () throws -> URL = backgroundOfflineMediaRoot,
+        byteLimit: Int64 = maximumBackgroundDownloadBytes
+    ) {
+        makeSessionConfiguration = sessionConfiguration
+        self.defaults = defaults
+        self.mediaRoot = mediaRoot
+        self.byteLimit = byteLimit
+        super.init()
+    }
+
+    static func backgroundSessionConfiguration() -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.background(withIdentifier: sessionIdentifier)
         configuration.sessionSendsLaunchEvents = true
         configuration.isDiscretionary = false
         configuration.waitsForConnectivity = true
@@ -77,15 +98,19 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         configuration.timeoutIntervalForRequest = 600
         configuration.timeoutIntervalForResource = 7 * 24 * 60 * 60
         configuration.httpMaximumConnectionsPerHost = 2
-        return URLSession(configuration: configuration, delegate: self, delegateQueue: delegateQueue)
-    }()
+        return configuration
+    }
+
+    private func validatedDestination(_ destination: URL) throws -> URL {
+        try validatedBackgroundMediaDestination(destination, under: mediaRoot())
+    }
 
     func prepare() {
         _ = session
         recoverAndStartNextJob()
     }
 
-    fileprivate func enqueue(
+    func enqueue(
         jobId: String,
         title: String,
         allowlist: BackgroundDownloadAllowlist,
@@ -94,7 +119,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         guard !files.isEmpty else { throw DownloadError.invalidFiles }
         for file in files {
             _ = try validatedBackgroundMediaSource(file.source, allowedBy: allowlist)
-            _ = try validatedBackgroundMediaDestination(file.destination)
+            _ = try validatedDestination(file.destination)
         }
         var descriptions = files.map { file in
             StoredBackgroundTask(
@@ -111,7 +136,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         if allowlist.origin == "libro-device" {
             var budget = BackgroundBookByteBudget()
             let retained = retainedLibroBytes(descriptions)
-            guard budget.reserve(destination: "", bytes: 0, retained: retained) else { throw DownloadError.invalidFiles }
+            guard budget.reserve(destination: "", bytes: 0, retained: retained, limit: byteLimit) else { throw DownloadError.invalidFiles }
         }
         let requiredTotal = descriptions.filter(\.required).count
         let diskProgress = completedBackgroundDownloadCounts(
@@ -178,7 +203,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         for (file, description) in zip(files, descriptions) {
             if existingDestinations.contains(description.destination)
                 || alreadyScheduled.contains(description.destination) { continue }
-            let destination = try validatedBackgroundMediaDestination(file.destination)
+            let destination = try validatedDestination(file.destination)
             try FileManager.default.createDirectory(
                 at: destination.deletingLastPathComponent(),
                 withIntermediateDirectories: true
@@ -196,7 +221,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     func activeJobIds() -> [String] {
         lock.lock()
         defer { lock.unlock() }
-        let jobs = StoredRecordMap<StoredBackgroundJob>(decoding: UserDefaults.standard.data(forKey: jobsKey))
+        let jobs = StoredRecordMap<StoredBackgroundJob>(decoding: defaults.data(forKey: jobsKey))
         return jobs.records.compactMap { id, job in
             job.state == "queued" || job.state == "running" ? id : nil
         }
@@ -265,7 +290,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
             for file in files {
                 guard
                     let value = URL(string: file.destination),
-                    let destination = try? validatedBackgroundMediaDestination(value)
+                    let destination = try? self.validatedDestination(value)
                 else { continue }
                 try? FileManager.default.removeItem(at: destination)
             }
@@ -297,7 +322,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
             if info.allowedOrigin == "libro-device" {
                 let size = (try FileManager.default.attributesOfItem(atPath: location.path)[.size] as? NSNumber)?.int64Value ?? 0
                 guard let finalURL = response.url, isLibroDownloadURL(finalURL),
-                      size > 0, size <= maximumBackgroundDownloadBytes,
+                      size > 0, size <= byteLimit,
                       response.expectedContentLength < 0 || size == response.expectedContentLength else { throw DownloadError.invalidFiles }
                 try publishLibroPart(info, location: location, bytes: size)
                 record(downloadTask, info: info, succeeded: true)
@@ -344,7 +369,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        if totalBytesWritten > maximumBackgroundDownloadBytes {
+        if totalBytesWritten > byteLimit {
             downloadTask.cancel()
         }
         if let info = taskInfo(downloadTask), info.allowedOrigin == "libro-device",
@@ -353,7 +378,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
             stopOversizedLibroJob(info)
         }
         if taskInfo(downloadTask)?.allowedOrigin == "libro-device",
-           let root = try? backgroundOfflineMediaRoot(),
+           let root = try? mediaRoot(),
            let free = (try? FileManager.default.attributesOfFileSystem(forPath: root.path)[.systemFreeSize]) as? NSNumber,
            free.int64Value < 256 * 1024 * 1024 {
             downloadTask.cancel()
@@ -373,7 +398,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
 
     private func retainedFileExists(_ info: StoredBackgroundTask) -> Bool {
         guard let value = URL(string: info.destination),
-              let file = try? validatedBackgroundMediaDestination(value) else { return false }
+              let file = try? validatedDestination(value) else { return false }
         return (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
     }
 
@@ -381,19 +406,19 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         var retained: [String: Int64] = [:]
         for info in files {
             guard let value = URL(string: info.destination),
-                  let path = try? validatedBackgroundMediaDestination(value) else { continue }
+                  let path = try? validatedDestination(value) else { continue }
             retained[info.destination] = (try? FileManager.default.attributesOfItem(atPath: path.path)[.size] as? NSNumber)?.int64Value ?? 0
         }
         return retained
     }
 
-    private func publishLibroPart(_ info: StoredBackgroundTask, location: URL, bytes: Int64) throws {
+    func publishLibroPart(_ info: StoredBackgroundTask, location: URL, bytes: Int64) throws {
         let result: Result<Void, Error> = mutateJobs { jobs in
             guard var job = jobs[info.jobId], job.attemptId == info.attemptId,
                   job.files?.contains(where: { $0.destination == info.destination && $0.source == info.source }) == true,
                   job.state == "running" || job.state == "queued" else { return .failure(DownloadError.jobNotFound) }
             var budget = job.byteBudget ?? BackgroundBookByteBudget()
-            guard budget.reserve(destination: info.destination, bytes: bytes, retained: retainedLibroBytes(job.files ?? [])) else {
+            guard budget.reserve(destination: info.destination, bytes: bytes, retained: retainedLibroBytes(job.files ?? []), limit: byteLimit) else {
                 job.byteBudgetExceeded = true
                 job.state = "failed"
                 job.errors = ["The book exceeds the 25 GiB download limit."]
@@ -402,7 +427,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
             }
             do {
                 guard let value = URL(string: info.destination) else { throw DownloadError.invalidDestination }
-                let destination = try validatedBackgroundMediaDestination(value)
+                let destination = try validatedDestination(value)
                 try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
                 if FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.removeItem(at: destination) }
                 try FileManager.default.moveItem(at: location, to: destination)
@@ -415,14 +440,14 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         catch { stopOversizedLibroJob(info); throw error }
     }
 
-    private func publishServerFile(_ info: StoredBackgroundTask, location: URL) throws {
+    func publishServerFile(_ info: StoredBackgroundTask, location: URL) throws {
         let result: Result<Void, Error> = mutateJobs { jobs in
             guard let job = jobs[info.jobId], job.attemptId == info.attemptId,
                   job.files?.contains(where: { $0.destination == info.destination }) != false,
                   job.state == "running" || job.state == "queued" else { return .failure(DownloadError.jobNotFound) }
             do {
                 guard let value = URL(string: info.destination) else { throw DownloadError.invalidDestination }
-                let destination = try validatedBackgroundMediaDestination(value)
+                let destination = try validatedDestination(value)
                 try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
                 if FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.removeItem(at: destination) }
                 try FileManager.default.moveItem(at: location, to: destination)
@@ -433,13 +458,13 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         try result.get()
     }
 
-    private func reserveLibroBytes(_ info: StoredBackgroundTask, bytes: Int64) -> Bool {
+    func reserveLibroBytes(_ info: StoredBackgroundTask, bytes: Int64) -> Bool {
         mutateJobs { jobs in
             guard var job = jobs[info.jobId], job.attemptId == info.attemptId,
                   job.files?.contains(where: { $0.destination == info.destination && $0.source == info.source }) == true,
                   job.state == "running" || job.state == "queued" else { return false }
             var budget = job.byteBudget ?? BackgroundBookByteBudget()
-            let accepted = budget.reserve(destination: info.destination, bytes: bytes, retained: retainedLibroBytes(job.files ?? []))
+            let accepted = budget.reserve(destination: info.destination, bytes: bytes, retained: retainedLibroBytes(job.files ?? []), limit: byteLimit)
             job.byteBudget = budget
             if !accepted { job.byteBudgetExceeded = true; job.state = "failed"; job.errors = ["The book exceeds the 25 GiB download limit."] }
             jobs[info.jobId] = job
@@ -461,7 +486,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         }
     }
 
-    private func record(_ task: URLSessionTask, info: StoredBackgroundTask, succeeded: Bool) {
+    func record(_ task: URLSessionTask, info: StoredBackgroundTask, succeeded: Bool) {
         let finishedState = mutateJobs { jobs -> String? in
             guard
                 var job = jobs[info.jobId],
@@ -500,7 +525,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         job.errors = ["The book exceeds the 25 GiB download limit."]
         for file in job.files ?? [] {
             guard let value = URL(string: file.destination),
-                  let path = try? validatedBackgroundMediaDestination(value) else { continue }
+                  let path = try? validatedDestination(value) else { continue }
             try? FileManager.default.removeItem(at: path)
         }
     }
@@ -510,7 +535,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         if files.contains(where: { $0.allowedOrigin == "libro-device" }) {
             var budget = job.byteBudget ?? BackgroundBookByteBudget()
             guard job.byteBudgetExceeded != true,
-                  budget.reserve(destination: "", bytes: 0, retained: retainedLibroBytes(files)) else {
+                  budget.reserve(destination: "", bytes: 0, retained: retainedLibroBytes(files), limit: byteLimit) else {
                 failLibroBudget(in: &job)
                 return
             }
@@ -541,7 +566,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
                     let allowlist = info.allowlist,
                     (try? validatedBackgroundMediaSource(source, allowedBy: allowlist)) != nil,
                     let destination = URL(string: info.destination),
-                    (try? validatedBackgroundMediaDestination(destination)) != nil
+                    (try? self.validatedDestination(destination)) != nil
                 else {
                     task.cancel()
                     continue
@@ -630,109 +655,15 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         }
     }
 
-    private func mutateJobs<T>(_ mutation: (inout [String: StoredBackgroundJob]) -> T) -> T {
+    func mutateJobs<T>(_ mutation: (inout [String: StoredBackgroundJob]) -> T) -> T {
         lock.lock()
         defer { lock.unlock() }
-        var jobs = StoredRecordMap<StoredBackgroundJob>(decoding: UserDefaults.standard.data(forKey: jobsKey))
+        var jobs = StoredRecordMap<StoredBackgroundJob>(decoding: defaults.data(forKey: jobsKey))
         let result = mutation(&jobs.records)
         if let data = jobs.encoded() {
-            UserDefaults.standard.set(data, forKey: jobsKey)
+            defaults.set(data, forKey: jobsKey)
         }
         return result
     }
 
-}
-
-@objc(BackgroundDownloadsPlugin)
-public class BackgroundDownloadsPlugin: CAPPlugin, CAPBridgedPlugin {
-    public let identifier = "BackgroundDownloadsPlugin"
-    public let jsName = "BackgroundDownloads"
-    public let pluginMethods: [CAPPluginMethod] = [
-        CAPPluginMethod(name: "enqueueBook", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "getStatus", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "getActiveJobIds", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "cancelBook", returnType: CAPPluginReturnPromise)
-    ]
-
-    @objc func enqueueBook(_ call: CAPPluginCall) {
-        guard
-            let jobId = call.getString("jobId"),
-            let title = call.getString("title"),
-            let serverOriginValue = call.getString("serverOrigin"),
-            let serverOriginUrl = URL(string: serverOriginValue),
-            let serverAllowlist = BackgroundDownloadAllowlist(serverAddress: serverOriginUrl),
-            let values = call.getArray("files", JSObject.self),
-            !values.isEmpty
-        else {
-            call.reject("A job ID, title, and at least one file are required.")
-            return
-        }
-
-        do {
-            let allowlist = call.getString("provider") == "libro"
-                ? BackgroundDownloadAllowlist(origin: "libro-device", basePath: "") : serverAllowlist
-            let files = try values.map { value -> BackgroundDownloadFile in
-                guard
-                    let sourceValue = value["url"] as? String,
-                    let sourceValue = URL(string: sourceValue),
-                    let source = try? validatedBackgroundMediaSource(sourceValue, allowedBy: allowlist),
-                    let destinationValue = value["path"] as? String,
-                    let destinationValue = URL(string: destinationValue),
-                    let destination = try? validatedBackgroundMediaDestination(destinationValue)
-                else { throw PluginError.invalidFile }
-                return BackgroundDownloadFile(
-                    source: source,
-                    destination: destination,
-                    label: value["label"] as? String ?? "file",
-                    required: value["required"] as? Bool ?? true
-                )
-            }
-            try BackgroundDownloadManager.shared.enqueue(
-                jobId: jobId,
-                title: title,
-                allowlist: allowlist,
-                files: files
-            )
-            call.resolve()
-        } catch {
-            call.reject(error.localizedDescription)
-        }
-    }
-
-    @objc func getStatus(_ call: CAPPluginCall) {
-        guard let jobId = call.getString("jobId") else {
-            call.reject("A job ID is required.")
-            return
-        }
-        BackgroundDownloadManager.shared.status(jobId: jobId) { result in
-            switch result {
-            case .success(let status):
-                var response: JSObject = ["state": status.0, "fraction": status.1]
-                if let error = status.2 { response["error"] = error }
-                call.resolve(response)
-            case .failure(let error):
-                call.reject(error.localizedDescription)
-            }
-        }
-    }
-
-    @objc func getActiveJobIds(_ call: CAPPluginCall) {
-        call.resolve(["jobIds": BackgroundDownloadManager.shared.activeJobIds()])
-    }
-
-    @objc func cancelBook(_ call: CAPPluginCall) {
-        guard let jobId = call.getString("jobId") else {
-            call.reject("A job ID is required.")
-            return
-        }
-        BackgroundDownloadManager.shared.cancel(jobId: jobId) {
-            call.resolve()
-        }
-    }
-
-    private enum PluginError: LocalizedError {
-        case invalidFile
-
-        var errorDescription: String? { "A background download file is invalid." }
-    }
 }

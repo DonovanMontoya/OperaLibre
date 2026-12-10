@@ -290,15 +290,45 @@ export async function reconnectUsingServerAliases(): Promise<boolean> {
     getServerAliases().map((alias) => alias.url),
     hasSignInAt
   );
-  for (const url of candidates) {
-    try {
-      await activateServerAlias({ id: url, name: url, url });
-      return true;
-    } catch {
-      // Try the next saved address.
-    }
+  if (!candidates.length) {
+    return false;
   }
-  return false;
+  const serverType = getServerType();
+  const pinnedServerId = getPinnedServerId();
+  // Race all signed-in aliases in parallel so an unreachable LAN IP does not
+  // block switching to a reachable WAN address for a full startup timeout.
+  const winner = await new Promise<string | null>((resolve) => {
+    let settled = false;
+    let remaining = candidates.length;
+    for (const url of candidates) {
+      void (async () => {
+        if (!hasSignInAt(url)) {
+          throw new Error("Sign in at that address before using it.");
+        }
+        refuseDifferentServer(pinnedServerId, await pingServer(serverType, url));
+        return url;
+      })().then(
+        (reachableUrl) => {
+          if (!settled) {
+            settled = true;
+            resolve(reachableUrl);
+          }
+        },
+        () => {
+          remaining -= 1;
+          if (!settled && remaining === 0) {
+            settled = true;
+            resolve(null);
+          }
+        }
+      );
+    }
+  });
+  if (!winner) {
+    return false;
+  }
+  setServerUrl(winner);
+  return true;
 }
 
 let storedServerUrl: string | null = null;
@@ -1397,7 +1427,7 @@ export async function getFinishFeed(): Promise<FinishFeed> {
     return EMPTY_FINISH_FEED;
   }
   try {
-    return await request<FinishFeed>("/api/activity/finishes");
+    return await requestConditional<FinishFeed>("/api/activity/finishes");
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) return EMPTY_FINISH_FEED;
     throw error;
@@ -1728,7 +1758,7 @@ export async function getLibationStatus() {
 }
 
 export async function getLibationBooks() {
-  return request<LibationBook[]>("/api/libation/books");
+  return requestConditional<LibationBook[]>("/api/libation/books");
 }
 
 export function getLibroImports() {
@@ -1915,12 +1945,12 @@ export async function controlSyncJob(jobId: string, action: "up" | "down" | "pau
 }
 
 export async function getJob(jobId: string) {
-  return request<JobStatus>(`/api/jobs/${encodeURIComponent(jobId)}`);
+  return requestConditional<JobStatus>(`/api/jobs/${encodeURIComponent(jobId)}`);
 }
 
 export async function listJobs(kind?: string) {
   const query = kind ? `?kind=${encodeURIComponent(kind)}` : "";
-  return request<JobStatus[]>(`/api/jobs${query}`);
+  return requestConditional<JobStatus[]>(`/api/jobs${query}`);
 }
 
 function appendMediaToken(path: string) {

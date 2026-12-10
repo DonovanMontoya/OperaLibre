@@ -17,7 +17,6 @@ final class DeviceFoldTests: XCTestCase {
             XCTAssertTrue(DeviceFoldPlugin.dividesViewport(region, bounds: full))
             XCTAssertFalse(DeviceFoldPlugin.dividesViewport(region, bounds: narrow))
             XCTAssertFalse(DeviceFoldPlugin.dividesViewport(region, bounds: shifted))
-            XCTAssertTrue(DeviceFoldPlugin.dividesViewport(region, bounds: full))
         }
     }
 

@@ -107,8 +107,11 @@ export function LibroCatalog({ filterEmail, hidden = false, mode = "full", polli
   useEffect(() => {
     if (!polling) return;
     let stopped = false;
+    let inFlight = false;
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
+      if (document.hidden || inFlight) return;
+      inFlight = true;
       let delay = 15000;
       try {
         const next = await backend.status();
@@ -127,11 +130,23 @@ export function LibroCatalog({ filterEmail, hidden = false, mode = "full", polli
         if (!stopped) setPollError(errorMessage(err, "Could not load Libro.fm."));
         delay = 5000;
       } finally {
-        if (!stopped) timer = setTimeout(() => void poll(), delay);
+        inFlight = false;
+        if (!stopped && !document.hidden) timer = setTimeout(() => void poll(), delay);
       }
     }
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        clearTimeout(timer);
+        void poll();
+      }
+    };
     void poll();
-    return () => { stopped = true; clearTimeout(timer); };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, [refreshTick, refreshKey, backend, polling]);
 
   async function act(key: string, action: () => Promise<unknown>) {

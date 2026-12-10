@@ -1,5 +1,14 @@
 use super::*;
 
+pub(crate) async fn list_libation_books_response(
+    state: State<AppState>,
+    auth: Extension<AuthUser>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let Json(books) = list_libation_books(state, auth).await?;
+    json_with_etag(&headers, &books)
+}
+
 pub(crate) async fn list_libation_books(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthUser>,
