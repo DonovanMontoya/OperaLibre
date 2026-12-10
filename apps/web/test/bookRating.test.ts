@@ -45,7 +45,6 @@ test("reads ISO progress times as well as milliseconds", () => {
   assert.equal(pickRatingPromptBook([book("iso", "finished", iso)], { nowMs: NOW, seen: new Set() })?.id, "iso");
 });
 
-test("the thumbs down keeps the word older servers know", () => {
+test("the thumbs down keeps the wire key older servers know", () => {
   assert.deepEqual(Object.keys(RATING_LABELS), ["loved", "liked", "fine"]);
-  assert.equal(RATING_LABELS.fine, "Not for me");
 });

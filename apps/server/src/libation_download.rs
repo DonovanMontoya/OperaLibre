@@ -195,8 +195,13 @@ async fn monitor_budget(
     staging: &Path,
     budget: Budget,
 ) -> anyhow::Result<std::process::ExitStatus> {
+    let poll_interval = if cfg!(test) {
+        Duration::from_millis(10)
+    } else {
+        Duration::from_millis(100)
+    };
     loop {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(poll_interval).await;
         let path = staging.to_path_buf();
         tokio::task::spawn_blocking(move || check_budget(&path, budget)).await??;
     }

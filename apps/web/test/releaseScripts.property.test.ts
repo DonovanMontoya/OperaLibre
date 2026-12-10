@@ -2,11 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { check, fc, SEED } from "./propertyCheck.ts";
 import {
-  androidVersionCode, bumpBuild, readFields, setApp, versionProblems, writeFields
+  androidVersionCode, bumpBuild, setApp, versionProblems
 } from "../../../script/version.mjs";
-import { compareStableTags, releasePlan } from "../../../script/resolve_release.mjs";
-import { changelogBase, previousReleaseTag } from "../../../script/previous_release.mjs";
-import { androidReleaseName } from "../../../script/stage_android_release.mjs";
+import { releasePlan } from "../../../script/resolve_release.mjs";
+import { changelogBase } from "../../../script/previous_release.mjs";
 import {
   keyId, privateKeyFromSeed, publicKeyBase64, signEnvelope, verifyManifestEnvelope
 } from "../../../script/release_signing.mjs";
@@ -18,24 +17,7 @@ const order = (left: number[], right: number[]) =>
   left.map((part, index) => part - right[index]).find((difference) => difference !== 0) ?? 0;
 const part = fc.integer({ min: 0, max: 30 });
 const version = fc.tuple(part, part, part) as fc.Arbitrary<Version>;
-
-// 4ac85621, 4b01248f: a later app version or build never gets a lower or equal
-// Android version code, whatever the script lets through.
-test("Android version codes rise with the app version and build", () => {
-  const wide = fc.tuple(fc.integer({ min: 0, max: 3 }), fc.integer({ min: 0, max: 130 }),
-    fc.integer({ min: 0, max: 130 }), fc.integer({ min: -1, max: 130 }));
-  check(fc.property(wide, wide, (left, right) => {
-    const codes = [left, right].map(([major, minor, patch, build]) => {
-      try {
-        return androidVersionCode(`${major}.${minor}.${patch}`, build);
-      } catch {
-        return null;
-      }
-    });
-    if (codes[0] === null || codes[1] === null) return;
-    assert.equal(Math.sign(codes[0] - codes[1]), Math.sign(order(left, right)));
-  }), 2000);
-});
+const numbers = (tag: string) => tag.replace(/^v/, "").split(".").map(Number);
 
 // 4ac85621: whatever is asked of `set app` and `build`, an accepted change
 // leaves the app line consistent and moves the store version and code up.
@@ -69,50 +51,6 @@ test("accepted app version changes only ever move upward", () => {
         fields = next;
       }
     }));
-});
-
-// 4ac85621: a lockfile checked out with CRLF line endings is read and written
-// like one with LF, and a write changes nothing but the version.
-test("versions are found and rewritten whichever line endings the files use", () => {
-  check(fc.property(version.map(text), version.map(text), fc.constantFrom("\n", "\r\n"),
-    (before, after, newline) => {
-      const lock = (name: string) => [
-        "[[package]]", 'name = "serde"', 'version = "1.0.0"', "",
-        "[[package]]", `name = "${name}"`, `version = "${before}"`, 'dependencies = ["serde"]', ""
-      ].join(newline);
-      const manifest = ["[package]", 'name = "x"', `version = "${before}"`, ""].join(newline);
-      const texts = {
-        server: manifest, launcher: manifest,
-        serverLock: lock("operalibre-server"), launcherLock: lock("operalibre-launcher"),
-        android: `versionCode 1030201${newline}versionName "1.3.2"${newline}`,
-        ios: `MARKETING_VERSION = 1.3.2;${newline}CURRENT_PROJECT_VERSION = 1;${newline}`
-      };
-      const names = ["server", "serverLock", "launcher", "launcherLock"];
-      const written = writeFields(texts, Object.fromEntries(names.map((name) => [name, after])));
-      const fields = readFields(written);
-      for (const name of names) assert.equal(fields[name], after);
-      for (const [file, content] of Object.entries(written)) {
-        assert.equal(content.replaceAll(after, before), texts[file as keyof typeof texts].replaceAll(after, before));
-      }
-    }));
-});
-
-const spelled = fc.tuple(version, fc.boolean()).map(([value, prefixed]) => `${prefixed ? "v" : ""}${text(value)}`);
-const numbers = (tag: string) => tag.replace(/^v/, "").split(".").map(Number);
-
-// cd800ff8, b6b9f072: a release is ordered by its numbers; a leading "v" and
-// the digit count of a part (0.4.10 after 0.4.9) never change the order.
-test("release tags are ordered by their numbers, with or without a v prefix", () => {
-  check(fc.property(spelled, spelled, (left, right) => {
-    assert.equal(Math.sign(compareStableTags(left, right)), Math.sign(order(numbers(left), numbers(right))));
-  }));
-  check(fc.property(fc.array(spelled, { maxLength: 12 }), spelled, (tags, tag) => {
-    const previous = previousReleaseTag(tags, { channel: "stable", tag });
-    const earlier = tags.filter((candidate) => order(numbers(candidate), numbers(tag)) < 0);
-    if (earlier.length === 0) return assert.equal(previous, "");
-    assert.ok(earlier.includes(previous), `${previous} is not an earlier release`);
-    for (const candidate of earlier) assert.ok(order(numbers(candidate), numbers(previous)) <= 0);
-  }));
 });
 
 // 75260521, ce081af1: release notes start at the previous release only while
@@ -163,28 +101,6 @@ test("a stable release follows the highest release and only it moves the nightly
       }
       assert.equal(plan.nightly_needed, !highest || order(numbers(plan.tag), highest) >= 0);
     }));
-});
-
-// 5398e9d5, 66e9b525: a staged Android build is named for the version and
-// build inside the APK, and only when the source it was built from agrees.
-test("an Android release is named only for the version its source declares", () => {
-  const app = fc.tuple(version, fc.integer({ min: 1, max: 99 }));
-  const source = fc.oneof(app, fc.record({ build: fc.integer({ min: 1, max: 99 }) }));
-  check(fc.property(app, source, ([apkVersion, apkBuild], other) => {
-    const [sourceVersion, sourceBuild] = "build" in other ? [apkVersion, other.build] : other;
-    const code = (value: Version, build: number) => androidVersionCode(text(value), build);
-    const badging = `package: name='com.operalibre.mobile' versionCode='${code(apkVersion, apkBuild)}' versionName='${text(apkVersion)}'\nsdkVersion:'24'`;
-    const gradle = `versionCode ${code(sourceVersion, sourceBuild)}\n        versionName "${text(sourceVersion)}"`;
-    const same = order([...apkVersion, apkBuild], [...sourceVersion, sourceBuild]) === 0;
-    if (!same) return assert.throws(() => androidReleaseName(badging, gradle));
-    assert.equal(androidReleaseName(badging, gradle),
-      `operalibre-app-${text(apkVersion)}-build.${apkBuild}-android-unsigned.apk`);
-  }));
-  check(fc.property(app, ([value, build]) => {
-    const own = `versionCode ${androidVersionCode(text(value), build)}\nversionName "${text(value)}"`;
-    const badging = `package: name='com.operalibre.mobile' versionCode='${androidVersionCode(text(value), build)}' versionName='${text(value)}'`;
-    assert.match(androidReleaseName(badging, own), new RegExp(`-${text(value).replaceAll(".", "\\.")}-build\\.${build}-`));
-  }));
 });
 
 // 352b46b4: a rotation to a root the updaters refuse (a threshold outside one

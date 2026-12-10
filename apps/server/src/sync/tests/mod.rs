@@ -1500,6 +1500,14 @@ fn source_fingerprint_covers_every_sync_production_module() {
         production_files.len(),
         "every production file under src/sync/ must be included in SOURCE_FINGERPRINT_PARTS: {production_files:?}"
     );
+    for path in &production_files {
+        let source = std::fs::read_to_string(path).unwrap();
+        assert!(
+            SOURCE_FINGERPRINT_PARTS.contains(&source.as_str()),
+            "missing {} from sync::SOURCE_FINGERPRINT_PARTS",
+            path.display()
+        );
+    }
 }
 
 /// Drives the windowed aligner with shell-script stand-ins for ffmpeg

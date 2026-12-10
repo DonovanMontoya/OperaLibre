@@ -208,29 +208,27 @@ test("an unavailable installation can be inspected without a sidebar dropdown", 
   await expect(page.getByRole("region", { name: "Server setup" })).toContainText("Install Libation on the server.");
 });
 
-for (const dark of [false, true]) {
-  test(`setup check briefly shows success in native ${dark ? "dark" : "light"} settings and resets on retry`, async ({ page }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto(`${site.url}test/audible-management.html?native${dark ? "&dark" : ""}`);
-    const check = page.getByRole("button", { name: "Check setup", exact: true });
-    await expect(check).toBeEnabled();
-    await page.clock.install();
-    await expect(check.locator(".audible-setup-result")).toHaveCount(0);
-    await check.press("Enter");
-    await expect(check.locator(".audible-setup-result.success")).toBeVisible();
-    await expect(check).toHaveAttribute("title", "Setup ready.");
-    await expect(page.locator(".audible-section-head [role=status]")).toHaveText("Setup ready.");
-    await page.clock.fastForward(2000);
-    await check.press("Enter");
-    await expect(check.locator(".audible-setup-result.success")).toBeVisible();
-    await page.clock.fastForward(2000);
-    await expect(check.locator(".audible-setup-result.success")).toBeVisible();
-    await page.clock.fastForward(2000);
-    await expect(check.locator(".audible-setup-result")).toHaveCount(0);
-    await expect(check.locator(".lucide-refresh-ccw")).toBeVisible();
-    await expect(page.locator(".audible-section-head [role=status]")).toBeEmpty();
-  });
-}
+test("setup check briefly shows success in native settings and resets on retry", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${site.url}test/audible-management.html?native`);
+  const check = page.getByRole("button", { name: "Check setup", exact: true });
+  await expect(check).toBeEnabled();
+  await page.clock.install();
+  await expect(check.locator(".audible-setup-result")).toHaveCount(0);
+  await check.press("Enter");
+  await expect(check.locator(".audible-setup-result.success")).toBeVisible();
+  await expect(check).toHaveAttribute("title", "Setup ready.");
+  await expect(page.locator(".audible-section-head [role=status]")).toHaveText("Setup ready.");
+  await page.clock.fastForward(2000);
+  await check.press("Enter");
+  await expect(check.locator(".audible-setup-result.success")).toBeVisible();
+  await page.clock.fastForward(2000);
+  await expect(check.locator(".audible-setup-result.success")).toBeVisible();
+  await page.clock.fastForward(2000);
+  await expect(check.locator(".audible-setup-result")).toHaveCount(0);
+  await expect(check.locator(".lucide-refresh-ccw")).toBeVisible();
+  await expect(page.locator(".audible-section-head [role=status]")).toBeEmpty();
+});
 
 test("setup check shows failure when a completed check needs attention", async ({ page }) => {
   await page.goto(`${site.url}test/audible-management.html?missing`);

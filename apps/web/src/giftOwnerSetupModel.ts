@@ -66,3 +66,15 @@ export function giftOwnerConfigurationRequest(input: { brokerInput: string; owne
   if (!secret && (!input.existing.ownerSecretConfigured || origin !== input.existing.brokerOrigin)) throw new Error("Enter the broker owner secret for a new setup or changed broker origin.");
   return { brokerOrigin: origin, ...(secret ? { ownerSecret: secret } : {}), allowReaders: input.allowReaders, ownerControlsBroker: true };
 }
+
+export type GiftRouteCheck = "working" | "notConfigured" | "refused" | "noAnswer" | "notChecked";
+export type GiftConnectionCheck = { broker: "ready" | "secretRejected" | "unexpected" | "unreachable"; relay: GiftRouteCheck; publicAddress: GiftRouteCheck; checkedAt: number };
+const ROUTE_CHECKS: readonly string[] = ["working", "notConfigured", "refused", "noAnswer", "notChecked"];
+const BROKER_CHECKS: readonly string[] = ["ready", "secretRejected", "unexpected", "unreachable"];
+
+/** Keep only the known states the server's connection check reports. */
+export function parseGiftConnectionCheck(value: unknown): GiftConnectionCheck {
+  const v = (value ?? {}) as Partial<GiftConnectionCheck>;
+  if (!BROKER_CHECKS.includes(v.broker as string) || !ROUTE_CHECKS.includes(v.relay as string) || !ROUTE_CHECKS.includes(v.publicAddress as string) || !Number.isSafeInteger(v.checkedAt) || v.checkedAt! <= 0) throw new Error("The connection check result could not be read.");
+  return { broker: v.broker!, relay: v.relay!, publicAddress: v.publicAddress!, checkedAt: v.checkedAt! };
+}

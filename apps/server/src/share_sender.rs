@@ -84,6 +84,57 @@ async fn gathered_offer(
     }
 }
 
+/// Which kinds of route this server finds with the configured servers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CandidateProbe {
+    /// A STUN server told this server its public address.
+    pub(crate) reflexive: bool,
+    /// A TURN relay gave this server a relayed address.
+    pub(crate) relay: bool,
+}
+
+/// Gathers candidates the way a gift would and reports what was found. Reads
+/// the full local description rather than `gathered_offer`, whose size limit
+/// drops relay and reflexive candidates first.
+pub(crate) async fn probe_candidates(
+    connectivity: &ConnectivityConfig,
+    limit: std::time::Duration,
+) -> anyhow::Result<CandidateProbe> {
+    let (gathered, mut complete) = tokio::sync::mpsc::channel(1);
+    let peer = create_configured_peer(connectivity, Arc::new(GatherHandler(gathered))).await?;
+    let mut peer_close = PeerCloseGuard::new(peer.clone());
+    let probe = async {
+        peer.create_data_channel("operalibre-check", None).await?;
+        peer.set_local_description(peer.create_offer(None).await?)
+            .await?;
+        let expected = connectivity.expected_candidates();
+        let started = tokio::time::Instant::now();
+        loop {
+            let finished = tokio::select! {
+                biased;
+                _ = complete.recv() => true,
+                _ = tokio::time::sleep(GATHER_POLL) => false,
+            };
+            let sdp = peer
+                .local_description()
+                .await
+                .map(|description| description.sdp)
+                .unwrap_or_default();
+            let found = |kind: &str| sdp.lines().any(|line| candidate_kind(line) == Some(kind));
+            let probe = CandidateProbe {
+                reflexive: found("srflx"),
+                relay: found("relay"),
+            };
+            if finished || expected.iter().all(|kind| found(kind)) || started.elapsed() >= limit {
+                return anyhow::Ok(probe);
+            }
+        }
+    }
+    .await;
+    let _ = peer_close.close().await;
+    probe
+}
+
 fn candidate_kind(line: &str) -> Option<&str> {
     let mut fields = line.strip_prefix("a=candidate:")?.split_ascii_whitespace();
     fields.find(|field| *field == "typ")?;
@@ -429,8 +480,63 @@ struct VerifiedReceipt {
     sha256: String,
 }
 
+enum ReceiptEvent {
+    Message { is_string: bool, data: Vec<u8> },
+    Closed,
+}
+
+#[async_trait::async_trait]
+trait ReceiptChannel: Send + Sync {
+    async fn next_event(&self) -> ReceiptEvent;
+    async fn send_confirmation(&self, text: &str) -> anyhow::Result<()>;
+}
+
+struct PeerReceiptChannel<'a>(&'a dyn DataChannel);
+
+#[async_trait::async_trait]
+impl ReceiptChannel for PeerReceiptChannel<'_> {
+    async fn next_event(&self) -> ReceiptEvent {
+        loop {
+            match self.0.poll().await {
+                Some(webrtc::data_channel::DataChannelEvent::OnMessage(message)) => {
+                    return ReceiptEvent::Message {
+                        is_string: message.is_string,
+                        data: message.data.to_vec(),
+                    };
+                }
+                Some(webrtc::data_channel::DataChannelEvent::OnClose) | None => {
+                    return ReceiptEvent::Closed;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    async fn send_confirmation(&self, text: &str) -> anyhow::Result<()> {
+        self.0.send_text(text).await?;
+        Ok(())
+    }
+}
+
 async fn wait_for_verified_receipt(
     channel: &dyn DataChannel,
+    size: u64,
+    sha256: &str,
+    expires_at: u64,
+    cancelled: tokio::sync::watch::Receiver<bool>,
+) -> anyhow::Result<()> {
+    wait_for_verified_receipt_on(
+        &PeerReceiptChannel(channel),
+        size,
+        sha256,
+        expires_at,
+        cancelled,
+    )
+    .await
+}
+
+async fn wait_for_verified_receipt_on(
+    channel: &dyn ReceiptChannel,
     size: u64,
     sha256: &str,
     expires_at: u64,
@@ -448,41 +554,38 @@ async fn wait_for_verified_receipt(
     cancellable_send(
         async {
             tokio::time::timeout(timeout, async {
-                loop {
-                    match channel.poll().await {
-                        Some(webrtc::data_channel::DataChannelEvent::OnMessage(message)) => {
-                            anyhow::ensure!(
-                                message.is_string && message.data.len() <= 512,
-                                "invalid verification receipt"
-                            );
-                            let receipt: VerifiedReceipt = serde_json::from_slice(&message.data)?;
-                            anyhow::ensure!(
-                                receipt.kind == "verified"
-                                    && receipt.size == size
-                                    && receipt.sha256 == sha256,
-                                "invalid verification receipt"
-                            );
-                            anyhow::ensure!(
-                                SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs()
-                                    < expires_at,
-                                "share expired"
-                            );
-                            let confirmation = serde_json::json!({"type": "receipt-confirmed", "size": size, "sha256": sha256}).to_string();
-                            channel.send_text(&confirmation).await?;
-                            return tokio::time::timeout(std::time::Duration::from_secs(30), async {
-                                loop {
-                                    match channel.poll().await {
-                                        Some(webrtc::data_channel::DataChannelEvent::OnClose) | None => return Ok(()),
-                                        Some(webrtc::data_channel::DataChannelEvent::OnMessage(_)) => anyhow::bail!("unexpected message after verification"),
-                                        _ => {}
-                                    }
+                match channel.next_event().await {
+                    ReceiptEvent::Message { is_string, data } => {
+                        anyhow::ensure!(
+                            is_string && data.len() <= 512,
+                            "invalid verification receipt"
+                        );
+                        let receipt: VerifiedReceipt = serde_json::from_slice(&data)?;
+                        anyhow::ensure!(
+                            receipt.kind == "verified"
+                                && receipt.size == size
+                                && receipt.sha256 == sha256,
+                            "invalid verification receipt"
+                        );
+                        anyhow::ensure!(
+                            SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() < expires_at,
+                            "share expired"
+                        );
+                        let confirmation = serde_json::json!({"type": "receipt-confirmed", "size": size, "sha256": sha256}).to_string();
+                        channel.send_confirmation(&confirmation).await?;
+                        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                            match channel.next_event().await {
+                                ReceiptEvent::Closed => Ok(()),
+                                ReceiptEvent::Message { .. } => {
+                                    anyhow::bail!("unexpected message after verification")
                                 }
-                            }).await.map_err(|_| anyhow::anyhow!("verified channel close timed out"))?;
-                        }
-                        Some(webrtc::data_channel::DataChannelEvent::OnClose) | None => {
-                            anyhow::bail!("data channel closed before verification")
-                        }
-                        _ => {}
+                            }
+                        })
+                        .await
+                        .map_err(|_| anyhow::anyhow!("verified channel close timed out"))?
+                    }
+                    ReceiptEvent::Closed => {
+                        anyhow::bail!("data channel closed before verification")
                     }
                 }
             })
@@ -1420,8 +1523,8 @@ mod tests {
             &peer,
             &mut gather_rx,
             &connectivity.expected_candidates(),
-            std::time::Duration::from_millis(50),
-            std::time::Duration::from_millis(400),
+            std::time::Duration::from_millis(10),
+            std::time::Duration::from_millis(40),
         )
         .await;
         let still_gathering = gather_rx.try_recv().is_err();
