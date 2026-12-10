@@ -1257,11 +1257,18 @@ export function MainApp({
   // library response, and usePurchases itself needs loadBooks.
   const [libationBooks, setLibationBooks] = useState<LibationBook[]>([]);
   const [libationBooksLoaded, setLibationBooksLoaded] = useState(false);
+  const libationBooksRef = useRef(libationBooks);
+  libationBooksRef.current = libationBooks;
+  const enrichWithLibation = useCallback(
+    (loaded: Book[]) => enrichBooksFromLibation(loaded, libationBooksRef.current),
+    []
+  );
   const {
     loadBooks
   } = useLibrary({
     audioRef,
     currentUser,
+    enrichWithLibation,
     initialLibraryHydrated,
     isOperaLibre,
     libraryRequestGenerationRef,

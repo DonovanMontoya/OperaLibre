@@ -47,6 +47,7 @@ import { acknowledgeProgressSeekIntent, progressSeekStorage, progressSeekOptions
 export function useLibrary({
   audioRef,
   currentUser,
+  enrichWithLibation,
   initialLibraryHydrated,
   isOperaLibre,
   libraryProgressReplaysRef,
@@ -77,6 +78,8 @@ export function useLibrary({
 }: {
   audioRef: RefObject<HTMLAudioElement | null>;
   currentUser: AuthUser;
+  /** Fills missing descriptions from the Libation list already in memory. */
+  enrichWithLibation?: (books: Book[]) => Book[];
   initialLibraryHydrated: RefObject<boolean>;
   isOperaLibre: boolean;
   libraryProgressReplaysRef: RefObject<Map<string, Promise<LibraryProgressReplay>>>;
@@ -143,8 +146,11 @@ export function useLibrary({
     }
     if (!isCurrentRequest()) return;
     const deviceBooks = native ? getDeviceBooks() : [];
-    const applyLoadedBooks = (nextBooks: Book[], definitive = false) => {
+    const applyLoadedBooks = (loadedBooks: Book[], definitive = false) => {
       if (!isCurrentRequest()) return;
+      // The Libation list is fetched once per session, so its descriptions
+      // are re-applied to every load instead of only when that list changes.
+      const nextBooks = enrichWithLibation?.(loadedBooks) ?? loadedBooks;
       setBooks(nextBooks);
       setSelectedBookId((existing) =>
         resolveBookId(nextBooks, existing ?? readStoredBookId(currentUser.id, "selectedBookId"))
@@ -236,7 +242,7 @@ export function useLibrary({
       const liveLibrary = await liveLibraryRequest;
       if (!isCurrentRequest()) return;
       if (!liveLibrary.ok) throw liveLibrary.requestError;
-      const serverBooks = liveLibrary.serverBooks;
+      const serverBooks = enrichWithLibation?.(liveLibrary.serverBooks) ?? liveLibrary.serverBooks;
       const nextBooks = mergeDeviceAndServerBooks(serverBooks, deviceBooks);
       // Reconcile every durable local copy, not only imported device media.
       // This brings progress recorded while offline back to the server even if
@@ -355,13 +361,15 @@ export function useLibrary({
         && missingDescriptions
         && libationEnrichScopeRef.current !== enrichScope
       ) {
-        libationEnrichScopeRef.current = enrichScope;
         // Audio tags commonly omit the publisher blurb. Libation already has
         // the correct Audible description and returns its matched local book
         // id, so enrich once per session when any book lacks a description.
+        // The scope is marked only once a current fetch lands, so a failed or
+        // superseded one is tried again on the next load.
         void getLibationBooks()
           .then((catalog) => {
             if (!isCurrentRequest()) return;
+            libationEnrichScopeRef.current = enrichScope;
             setLibationBooks(catalog);
             setLibationBooksLoaded(true);
           })
@@ -425,7 +433,7 @@ export function useLibrary({
     // currentUser.id (listed), refs and state setters, so the render that
     // created this callback cannot hand them anything stale.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the helpers it leaves out read only currentUser.id (listed), refs and state setters
-  }, [currentUser.id, isOperaLibre, localMode, native, onServerReachable]);
+  }, [currentUser.id, enrichWithLibation, isOperaLibre, localMode, native, onServerReachable]);
 
   return {
     loadBooks

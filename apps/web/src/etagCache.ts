@@ -66,3 +66,23 @@ export class EtagCache {
     this.entries.clear();
   }
 }
+
+// A parsed sync map can run to several megabytes, so only the last couple of
+// books opened keep theirs; the small listing entries get the larger budget.
+const SYNC_MAP_PATH = /^\/api\/books\/[^/]+\/sync$/;
+export const SYNC_MAP_MAX_ENTRIES = 2;
+
+/** Routes each path to a cache sized for its bodies. */
+export class ConditionalCaches {
+  private readonly general = new EtagCache();
+  private readonly syncMaps = new EtagCache(SYNC_MAP_MAX_ENTRIES);
+
+  for(path: string): EtagCache {
+    return SYNC_MAP_PATH.test(path) ? this.syncMaps : this.general;
+  }
+
+  clear(): void {
+    this.general.clear();
+    this.syncMaps.clear();
+  }
+}

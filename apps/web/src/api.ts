@@ -4,7 +4,7 @@ import type { ServerBackend, ProgressWrite, ProgressWriteOptions } from "./serve
 import { Capacitor } from "@capacitor/core";
 import { dropRemovedServerConnection } from "./removedServers";
 import { ApiError, isMissingRoute } from "./apiError";
-import { EtagCache } from "./etagCache";
+import { ConditionalCaches } from "./etagCache";
 import type { Clip } from "./clips";
 import type { WrappedSummary } from "./wrappedModel";
 import { fetchWithTimeout } from "./fetchWithTimeout";
@@ -885,19 +885,19 @@ export async function deleteBookChapterNotes(bookId: string) {
   await request<void>(chapterNotesRoute(bookId), { method: "DELETE" });
 }
 
-const conditionalCache = new EtagCache();
+const conditionalCaches = new ConditionalCaches();
 
 function conditionalScope(base: string, token: string | null): string {
   return `${base}\n${token ?? ""}`;
 }
 
 export function clearConditionalCache() {
-  conditionalCache.clear();
+  conditionalCaches.clear();
 }
 
 export function getCachedBooksEtag(): string | null {
   if (getServerType() !== "operalibre") return null;
-  return conditionalCache.get<Book[]>(
+  return conditionalCaches.for("/api/books").get<Book[]>(
     conditionalScope(currentApiBase(), getStoredToken()),
     "/api/books"
   )?.etag ?? null;
@@ -905,7 +905,7 @@ export function getCachedBooksEtag(): string | null {
 
 export function seedBooksEtagCache(books: Book[], etag: string | null) {
   if (getServerType() !== "operalibre" || !etag || !books.length) return;
-  conditionalCache.seed(
+  conditionalCaches.for("/api/books").seed(
     conditionalScope(currentApiBase(), getStoredToken()),
     "/api/books",
     etag,
@@ -922,6 +922,7 @@ async function requestConditional<T>(
   const base = currentApiBase();
   const token = getStoredToken();
   const scope = conditionalScope(base, token);
+  const conditionalCache = conditionalCaches.for(path);
   const cached = conditionalCache.get<T>(scope, path);
   const { ignoreUnauthorized = false, ...init } = options ?? {};
   const headers = new Headers(init?.headers);

@@ -1083,7 +1083,16 @@ struct CatalogueTrack<'a> {
     index: usize,
     duration_seconds: Option<f64>,
     stream_url: &'a str,
+    // The real per-track metadata and chapters stay on the single-book detail.
+    // Older app builds bundle web code that reads `track.metadata.album` and
+    // `track.chapters` without a guard, so the listing keeps empty stand-ins
+    // rather than dropping the keys and crashing those clients.
+    metadata: EmptyObject,
+    chapters: [(); 0],
 }
+
+#[derive(Serialize)]
+struct EmptyObject {}
 
 impl<'a> From<&'a Track> for CatalogueTrack<'a> {
     fn from(track: &'a Track) -> Self {
@@ -1094,6 +1103,8 @@ impl<'a> From<&'a Track> for CatalogueTrack<'a> {
             index: track.index,
             duration_seconds: track.duration_seconds,
             stream_url: &track.stream_url,
+            metadata: EmptyObject {},
+            chapters: [],
         }
     }
 }

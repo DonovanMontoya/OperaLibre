@@ -113,8 +113,9 @@ async fn library_listing_omits_duplicate_track_and_raw_metadata_while_detail_sta
     assert!(listed["metadata"].get("description").is_none());
     assert!(listed["metadata"].get("genres").is_none());
     assert!(listed["metadata"].get("publishedDate").is_none());
-    assert!(listed["tracks"][0].get("metadata").is_none());
-    assert!(listed["tracks"][0].get("chapters").is_none());
+    // Older bundled clients read these unguarded, so empty stand-ins stay.
+    assert_eq!(listed["tracks"][0]["metadata"], serde_json::json!({}));
+    assert_eq!(listed["tracks"][0]["chapters"], serde_json::json!([]));
 
     // Single-book detail retains the full Track chapters and raw metadata.
     let detail = server.get(&format!("/api/books/{id}"), &token).await.json();
