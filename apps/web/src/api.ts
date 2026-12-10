@@ -289,15 +289,45 @@ export async function reconnectUsingServerAliases(): Promise<boolean> {
     getServerAliases().map((alias) => alias.url),
     hasSignInAt
   );
-  for (const url of candidates) {
-    try {
-      await activateServerAlias({ id: url, name: url, url });
-      return true;
-    } catch {
-      // Try the next saved address.
-    }
+  if (!candidates.length) {
+    return false;
   }
-  return false;
+  const serverType = getServerType();
+  const pinnedServerId = getPinnedServerId();
+  // Race all signed-in aliases in parallel so an unreachable LAN IP does not
+  // block switching to a reachable WAN address for a full startup timeout.
+  const winner = await new Promise<string | null>((resolve) => {
+    let settled = false;
+    let remaining = candidates.length;
+    for (const url of candidates) {
+      void (async () => {
+        if (!hasSignInAt(url)) {
+          throw new Error("Sign in at that address before using it.");
+        }
+        refuseDifferentServer(pinnedServerId, await pingServer(serverType, url));
+        return url;
+      })().then(
+        (reachableUrl) => {
+          if (!settled) {
+            settled = true;
+            resolve(reachableUrl);
+          }
+        },
+        () => {
+          remaining -= 1;
+          if (!settled && remaining === 0) {
+            settled = true;
+            resolve(null);
+          }
+        }
+      );
+    }
+  });
+  if (!winner) {
+    return false;
+  }
+  setServerUrl(winner);
+  return true;
 }
 
 let storedServerUrl: string | null = null;
@@ -447,6 +477,7 @@ export function setServerConnection(serverType: ServerType, rawValue: string, se
 }
 
 export function clearServerUrl() {
+  polledEtagCache.clear();
   setServerUrl("");
 }
 
@@ -557,7 +588,10 @@ export function setStoredToken(token: string | null) {
   } else {
     credentialVault().forget(getServerUrl());
   }
-  if (token !== previous) forgetBookGiftsStatus();
+  if (token !== previous) {
+    forgetBookGiftsStatus();
+    polledEtagCache.clear();
+  }
 }
 
 export function getStoredMediaToken(): string | null {
@@ -576,6 +610,7 @@ export function hasSignInAt(url: string): boolean {
 export function forgetAllSignIns() {
   credentialVault().forgetAll();
   forgetBookGiftsStatus();
+  polledEtagCache.clear();
 }
 
 export { ApiError };
@@ -879,6 +914,75 @@ export async function deleteBookChapterNotes(bookId: string) {
   await request<void>(chapterNotesRoute(bookId), { method: "DELETE" });
 }
 
+const polledEtagCache = new Map<string, { etag: string; value: unknown }>();
+const MAX_POLLED_ETAGS = 32;
+
+async function requestPolled<T>(
+  path: string,
+  options?: RequestOptions,
+  timeoutMs = 30_000
+): Promise<T> {
+  requireOperaLibreServer();
+  const base = currentApiBase();
+  const token = getStoredToken();
+  const cacheKey = `${base}\n${token ?? ""}\n${path}`;
+  const cached = polledEtagCache.get(cacheKey);
+  const { ignoreUnauthorized = false, ...init } = options ?? {};
+  const headers = new Headers(init?.headers);
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  if (cached) {
+    headers.set("If-None-Match", cached.etag);
+  }
+
+  return fetchWithTimeout(`${base}${path}`, {
+    ...init,
+    headers,
+    cache: init?.cache ?? "no-store",
+    credentials: usesNativeCredentialStorage() ? "omit" : "include"
+  }, async (response) => {
+    if (response.status === 401) {
+      polledEtagCache.clear();
+      if (unauthorizedHandler && !ignoreUnauthorized) {
+        unauthorizedHandler();
+      }
+    }
+
+    if (response.status === 304 && cached) {
+      return cached.value as T;
+    }
+
+    if (!response.ok) {
+      let message = `Request failed: ${response.status}`;
+      try {
+        const body = await response.json();
+        if (body && typeof body.message === "string") {
+          message = body.message;
+        }
+      } catch {
+        // ignore
+      }
+      throw new ApiError(message, response.status, retryAfterSeconds(response));
+    }
+
+    const data = await response.json() as T;
+    const etag = response.headers.get("ETag")?.trim();
+    if (etag) {
+      polledEtagCache.delete(cacheKey);
+      polledEtagCache.set(cacheKey, { etag, value: data });
+      while (polledEtagCache.size > MAX_POLLED_ETAGS) {
+        const oldest = polledEtagCache.keys().next().value;
+        if (oldest === undefined) break;
+        polledEtagCache.delete(oldest);
+      }
+    } else {
+      polledEtagCache.delete(cacheKey);
+    }
+    return data;
+  }, timeoutMs);
+}
+
 async function requestAt<T>(
   base: string,
   token: string | null,
@@ -965,10 +1069,12 @@ export async function setupAdmin(username: string, password: string, setupToken?
 }
 
 export async function login(username: string, password: string) {
+  polledEtagCache.clear();
   return currentBackend().login(username, password);
 }
 
 export async function logout() {
+  polledEtagCache.clear();
   if (isDemoMode()) return { ok: true };
   return currentBackend().logout();
 }
@@ -1300,7 +1406,7 @@ export async function getFinishFeed(): Promise<FinishFeed> {
     return EMPTY_FINISH_FEED;
   }
   try {
-    return await request<FinishFeed>("/api/activity/finishes");
+    return await requestPolled<FinishFeed>("/api/activity/finishes");
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) return EMPTY_FINISH_FEED;
     throw error;
@@ -1631,7 +1737,7 @@ export async function getLibationStatus() {
 }
 
 export async function getLibationBooks() {
-  return request<LibationBook[]>("/api/libation/books");
+  return requestPolled<LibationBook[]>("/api/libation/books");
 }
 
 export function getLibroImports() {
@@ -1818,12 +1924,12 @@ export async function controlSyncJob(jobId: string, action: "up" | "down" | "pau
 }
 
 export async function getJob(jobId: string) {
-  return request<JobStatus>(`/api/jobs/${encodeURIComponent(jobId)}`);
+  return requestPolled<JobStatus>(`/api/jobs/${encodeURIComponent(jobId)}`);
 }
 
 export async function listJobs(kind?: string) {
   const query = kind ? `?kind=${encodeURIComponent(kind)}` : "";
-  return request<JobStatus[]>(`/api/jobs${query}`);
+  return requestPolled<JobStatus[]>(`/api/jobs${query}`);
 }
 
 function appendMediaToken(path: string) {

@@ -246,19 +246,27 @@ export function MainApp({
       return;
     }
     let cancelled = false;
-    const refreshCurrentUser = () => {
+    let lastRefreshAt = 0;
+    const refreshCurrentUser = (minGapMs = 0) => {
+      if (document.hidden) return;
+      const now = Date.now();
+      if (minGapMs > 0 && now - lastRefreshAt < minGapMs) return;
+      lastRefreshAt = now;
       void getMe()
         .then((user) => {
           if (!cancelled) onCurrentUserChanged(user);
         })
         .catch(() => undefined);
     };
-    const timer = window.setInterval(refreshCurrentUser, 30_000);
-    window.addEventListener("focus", refreshCurrentUser);
+    const onForeground = () => refreshCurrentUser(10_000);
+    const timer = window.setInterval(() => refreshCurrentUser(), 60_000);
+    window.addEventListener("focus", onForeground);
+    document.addEventListener("visibilitychange", onForeground);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
-      window.removeEventListener("focus", refreshCurrentUser);
+      window.removeEventListener("focus", onForeground);
+      document.removeEventListener("visibilitychange", onForeground);
     };
   }, [demoMode, localMode, onCurrentUserChanged]);
   const finishFeedState = useFinishFeed({

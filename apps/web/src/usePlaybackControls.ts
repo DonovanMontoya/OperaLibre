@@ -158,7 +158,7 @@ export function usePlaybackControls({
   nativePlaybackPlayingRef: RefObject<boolean>;
   pendingSeek: PendingSeek | null;
   pendingSeekRef: RefObject<PendingSeek | null>;
-  persistProgress: () => Promise<void>;
+  persistProgress: (options?: { keepalive?: boolean; periodic?: boolean }) => Promise<void>;
   playCancelGenerationRef: RefObject<number>;
   playPendingBookIdRef: RefObject<string | null>;
   playPendingRef: RefObject<boolean>;
@@ -233,7 +233,7 @@ export function usePlaybackControls({
     const now = Date.now();
     if (now - saveStartedAt.current >= PROGRESS_SAVE_INTERVAL_MS) {
       saveStartedAt.current = now;
-      void persistProgress();
+      void persistProgress({ periodic: true });
     }
   }
 
