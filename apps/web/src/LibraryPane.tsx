@@ -1187,6 +1187,7 @@ export function LibraryPane({
               both classes rather than forking every row rule. */}
           <ShelfBookList
             columns={visibleBookColumns}
+            shelfExpanded={shelfExpanded}
             viewMode={viewMode}
             sortMode={sortMode}
             lettered={letteredShelf}

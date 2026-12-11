@@ -203,6 +203,7 @@ let shelfDrawn = false;
  */
 export const ShelfBookList = memo(function ShelfBookList({
   columns,
+  shelfExpanded,
   viewMode,
   sortMode,
   lettered,
@@ -223,6 +224,7 @@ export const ShelfBookList = memo(function ShelfBookList({
   onToggleGroup
 }: {
   columns: ShelfRun[][];
+  shelfExpanded: boolean;
   viewMode: ShelfViewMode;
   sortMode: SortMode;
   lettered: boolean;
@@ -257,19 +259,20 @@ export const ShelfBookList = memo(function ShelfBookList({
   // restarted by every media clock tick while a book plays.
   const [whole, setWhole] = useState(shelfDrawn);
   const rowCount = useMemo(() => shelfRowCount(columns), [columns]);
-  // Flat web lists have one unlabelled run per book. Grouped, native and
-  // multi-column layouts keep their existing headings and navigation.
-  const windowed = !native && viewMode !== "grid" && columns.length === 1 && rowCount >= SHELF_STAGING_MIN_ROWS
+  const longFlatList = !native && !isGridView && columns.length === 1 && rowCount >= SHELF_STAGING_MIN_ROWS
     && columns[0].every((run) => run.label === null && run.items.length === 1)
-    && typeof IntersectionObserver !== "undefined" && typeof ResizeObserver !== "undefined";
+    && typeof ResizeObserver !== "undefined";
+  // The expanded shelf lays out individual books in a CSS grid even when
+  // the data has a single column. A page wrapper would occupy one cell.
+  const windowed = longFlatList && !shelfExpanded && typeof IntersectionObserver !== "undefined";
   const list = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    if (!windowed) return;
+    if (!longFlatList) return;
     const element = list.current!;
     const pane = element.closest<HTMLElement>(".library-pane");
     if (!pane) return;
-    // Follow the bottom as taller pages replace estimates, but only if
-    // the reader is still at the previous end.
+    // Pages can grow as rows load or their padding animates after a view
+    // change. Follow the bottom only while the reader is still there.
     let end = 0;
     const size = new ResizeObserver(() => {
       const next = pane.scrollHeight - pane.clientHeight;
@@ -279,7 +282,7 @@ export const ShelfBookList = memo(function ShelfBookList({
     size.observe(element);
     size.observe(pane);
     return () => size.disconnect();
-  }, [windowed, rowCount]);
+  }, [longFlatList, rowCount]);
   const staged = !windowed && !whole && rowCount >= SHELF_STAGING_MIN_ROWS;
   const shownColumns = useMemo(() => staged ? firstShelfRows(columns) : columns, [columns, staged]);
   useEffect(() => {
@@ -466,11 +469,11 @@ export const ShelfBookList = memo(function ShelfBookList({
   const pageSize = SHELF_FIRST_ROWS_PER_LEAF;
   return (
     <div ref={list} className={`book-list ${viewMode === "grid" ? "is-grid" : viewMode === "compact" ? "is-list is-compact" : "is-list"} ${lettered ? "is-lettered" : ""}`}
-      onKeyDown={windowed ? (event) => {
+      onKeyDown={longFlatList ? (event) => {
         if (event.key !== "End" || event.defaultPrevented || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return;
         const pane = event.currentTarget.closest<HTMLElement>(".library-pane");
         if (!pane) return;
-        // An animated jump can outlive its target as intermediate pages load.
+        // An animated jump can outlive its target as row heights change.
         event.preventDefault();
         pane.scrollTop = pane.scrollHeight;
       } : undefined}
