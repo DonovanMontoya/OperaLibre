@@ -60,9 +60,15 @@ iOS is a local Mac check. The workflow has not been dispatched as part of setup.
 
 | Target | Production path | Behavior checks | Measurements |
 | --- | --- | --- | --- |
-| Browser | Optimized React/Vite build in Chromium desktop, iPhone-sized WebKit, iPad landscape WebKit | Exact shelf and search results, browsing creates no progress writes, real HTML audio advances during search, writes target the playing track, no unexpected API requests or uncaught page errors | First-rows and shelf-ready latency, six search latencies, playback frame intervals, API request counts |
+| Browser | Optimized React/Vite build in Chromium desktop, iPhone-sized WebKit, iPad landscape WebKit | Exact shelf and search results, browsing creates no progress writes, real HTML audio advances during search, writes target the playing track, no unexpected API requests or uncaught page errors | First rows, clearing search, six search latencies, playback frame intervals, API request counts |
 | Server | Actual Axum router, authentication, scanned WAV catalogue, temporary SQLite | HTTP contract suite, full/restricted/paged bodies, ETags that change with the catalogue, the requester and the page asked for, empty 304 responses, progress invalidation and a byte-identical catalogue after rescanning | Five warmups and twenty serial samples for each listing request and for a complete rescan in release mode |
 | Native iOS | Real Swift plugin methods, AVPlayer, Now Playing center, native download manager | Chapter metadata and artwork remain valid, changed cover sources replace the image; missing jobs fail and preserve the entire 200-job fixture | Repeated metadata/artwork completion and missing-job status queries using XCTest clock, CPU and memory metrics |
+
+Long, ungrouped web lists mount pages as they approach the viewport. The browser
+test checks the result count, moves focus to a distant page and scrolls to the last
+book and back. It records the interval from clearing the search field to the task
+after the next animation frame. Older runs measured when every row was mounted.
+The comparator only compares each timing with the same measurement in another run.
 
 Browser API responses are deterministic fixtures, not a fake implementation of progress-write rules.
 Server behavior is tested separately against real storage. Browser playback uses a generated WAV,

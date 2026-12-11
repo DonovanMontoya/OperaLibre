@@ -1438,6 +1438,27 @@ test('a wide browser window can give the whole page to the Shelf', async ({ page
   expect(progressWrites.every(write => write.bookId === book.id && write.position > 0)).toBe(true);
 });
 
+test('a long expanded Shelf fills each row before starting the next one', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('operalibre.shelfExpanded', 'true'));
+  await openShell(page, false, false, false, library(201));
+  for (const [sort, view] of [['duration', 'List view'], ['added', 'Compact view']]) {
+    await page.getByRole('combobox', { name: 'Sort library by' }).selectOption(sort);
+    await page.getByRole('button', { name: view, exact: true }).click();
+    const rows = page.locator('.book-row');
+    const [first, second] = await rows.evaluateAll(books =>
+      books.slice(0, 2).map(book => book.getBoundingClientRect()).map(({ top, left }) => ({ top, left })));
+    expect(second.top).toBe(first.top);
+    expect(second.left).toBeGreaterThan(first.left);
+    await rows.first().press('End');
+    // End should still show the last book once the new row padding settles.
+    await rows.first().evaluate(async row => {
+      await Promise.all(row.getAnimations().map(animation => animation.finished));
+    });
+    await expect(page.locator('[data-book-id="book-200"]')).toBeInViewport();
+    await rows.first().press('Home');
+  }
+});
+
 test('a narrow browser window keeps the Shelf beside the reading room', async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 800 });
   await page.addInitScript(() => localStorage.setItem('operalibre.shelfExpanded', 'true'));

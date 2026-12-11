@@ -29,7 +29,8 @@ function metrics(directory) {
             : readFileSync(attachment.path, 'utf8'));
           const prefix = `browser/${data.books}/${data.project}`;
           if (data.firstRowsMs !== undefined) values[`${prefix}/firstRowsMs`] = data.firstRowsMs;
-          values[`${prefix}/shelfReadyMs`] = data.shelfReadyMs;
+          if (data.shelfReadyMs !== undefined) values[`${prefix}/shelfReadyMs`] = data.shelfReadyMs;
+          if (data.clearSearchMs !== undefined) values[`${prefix}/clearSearchMs`] = data.clearSearchMs;
           const sorted = [...data.searchTimesMs].sort((a,b) => a-b);
           values[`${prefix}/searchMedianMs`] = (sorted[2] + sorted[3]) / 2;
           if (data.playbackFramesMs?.length) {
