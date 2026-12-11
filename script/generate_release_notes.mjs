@@ -14,8 +14,14 @@ const ANTHROPIC_VERSION = "2023-06-01";
 const MAX_PULL_REQUESTS = 40;
 const MAX_PR_BODY_CHARS = 1200;
 const MAX_COMMIT_BODY_CHARS = 500;
-const MAX_STYLE_SAMPLE_CHARS = 4000;
 const DEFAULT_TIMEOUT_MS = 60_000;
+
+const STYLE_GUIDE = [
+  "Match OperaLibre's CHANGELOG.md voice — concrete, plain-English sentences written from the user's or server owner's perspective:",
+  "- Settings → Display offers eight Home Screen icons on iOS and Android. The choice applies to the device, and Classic restores the original icon. (#570)",
+  "- Library rescans are faster on large libraries and on folders that hold many loose audiobooks. (#598)",
+  "- Cover Grid goes through every cover in your library before it reuses one, remembers its place between sessions, and skips covers that fail to load. (#616)"
+].join("\n");
 
 function runCommand(program, args) {
   return execFileSync(program, args, {
@@ -44,8 +50,13 @@ export function collectCommits(previousRef, run = runCommand) {
     .filter((commit) => commit.hash && commit.subject);
 }
 
-export function extractPrNumbers(commits) {
+export function extractPrNumbers(commits, mergeSubjects = []) {
   const seen = new Set();
+  for (const subject of mergeSubjects) {
+    for (const match of subject.matchAll(/(?:Merge pull request #|\(#)(\d+)/g)) {
+      seen.add(Number(match[1]));
+    }
+  }
   for (const commit of commits) {
     const text = `${commit.subject}\n${commit.body}`;
     for (const match of text.matchAll(/\(#(\d+)\)/g)) {
@@ -53,6 +64,16 @@ export function extractPrNumbers(commits) {
     }
   }
   return [...seen];
+}
+
+export function collectMergeSubjects(previousRef, run = runCommand) {
+  const range = previousRef ? `${previousRef}..HEAD` : "HEAD";
+  const raw = run("git", ["log", "--reverse", "--merges", "--format=%s", range]);
+  if (!raw) return [];
+  return raw
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
 }
 
 export function fetchPullRequests(repository, prNumbers, run = runCommand, limit = MAX_PULL_REQUESTS) {
@@ -76,21 +97,12 @@ export function fetchPullRequests(repository, prNumbers, run = runCommand, limit
   return results;
 }
 
-export function readChangelogSample(changelogPath = "CHANGELOG.md") {
-  if (!existsSync(changelogPath)) return "";
-  try {
-    return readFileSync(changelogPath, "utf8").slice(0, MAX_STYLE_SAMPLE_CHARS).trim();
-  } catch {
-    return "";
-  }
-}
-
 export function resolveModel(channel, env = process.env) {
   const channelOverride = channel === "stable" ? env.ANTHROPIC_STABLE_MODEL : env.ANTHROPIC_NIGHTLY_MODEL;
   return (channelOverride || env.ANTHROPIC_MODEL || DEFAULT_MODELS[channel] || DEFAULT_MODELS.nightly).trim();
 }
 
-export function buildPrompt({ channel, tag, previousRef, commits, pullRequests = [], styleSample = "" }) {
+export function buildPrompt({ channel, tag, previousRef, commits, pullRequests = [] }) {
   const isStable = channel === "stable";
   const structureRules = isStable
     ? [
@@ -112,9 +124,8 @@ export function buildPrompt({ channel, tag, previousRef, commits, pullRequests =
     "- Omit pure CI, lint, formatting, dependency-lock, or test-only commits unless nothing user-facing changed (in which case include one brief maintenance bullet).",
     "- Do NOT include a top-level `## What's changed` heading, download links, or full changelog links; the caller adds those.",
     "- Keep the entire response under 6,000 characters.",
-    ...(styleSample
-      ? ["", "Match the tone and conciseness of OperaLibre's CHANGELOG.md:", "```markdown", styleSample, "```"]
-      : [])
+    "",
+    STYLE_GUIDE
   ].join("\n");
 
   const commitLines = commits.map((commit) => {
@@ -229,7 +240,6 @@ export async function buildReleaseNotes({
   model,
   previousRef,
   footer = "",
-  styleSample = "",
   run = runCommand,
   fetchImpl = globalThis.fetch,
   warn = (message) => console.error(`::warning::${message}`)
@@ -248,15 +258,15 @@ export async function buildReleaseNotes({
 
   if (!summary && apiKey.trim() && commits.length > 0) {
     const resolvedModel = model || resolveModel(channel);
-    const prNumbers = extractPrNumbers(commits);
+    const mergeSubjects = collectMergeSubjects(resolvedPreviousRef, run);
+    const prNumbers = extractPrNumbers(commits, mergeSubjects);
     const pullRequests = fetchPullRequests(repository, prNumbers, run);
     const { system, user } = buildPrompt({
       channel,
       tag,
       previousRef: resolvedPreviousRef,
       commits,
-      pullRequests,
-      styleSample
+      pullRequests
     });
     try {
       summary = await requestClaudeNotes({
@@ -290,7 +300,6 @@ async function main() {
   const apiKey = process.env.ANTHROPIC_API_KEY || "";
   const model = resolveModel(channel, process.env);
   const footer = existsSync("release/RELEASE_NOTES.md") ? readFileSync("release/RELEASE_NOTES.md", "utf8") : "";
-  const styleSample = readChangelogSample("CHANGELOG.md");
 
   const body = await buildReleaseNotes({
     channel,
@@ -300,8 +309,7 @@ async function main() {
     manualDescription,
     apiKey,
     model,
-    footer,
-    styleSample
+    footer
   });
   process.stdout.write(body);
 }

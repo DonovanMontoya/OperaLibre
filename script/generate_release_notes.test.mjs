@@ -7,11 +7,13 @@ import {
   resolveModel
 } from "./generate_release_notes.mjs";
 
-function makeRunner({ logOutput = "", prs = {} } = {}) {
+function makeRunner({ logOutput = "", mergeLogOutput = "", prs = {} } = {}) {
   const calls = [];
   const run = (program, args) => {
     calls.push({ program, args });
-    if (program === "git" && args[0] === "log") return logOutput;
+    if (program === "git" && args[0] === "log") {
+      return args.includes("--merges") ? mergeLogOutput : logOutput;
+    }
     if (program === "gh" && args[0] === "api") {
       const match = args[1].match(/\/pulls\/(\d+)$/);
       if (match && prs[match[1]]) return JSON.stringify(prs[match[1]]);
@@ -27,12 +29,15 @@ const sampleLog = [
   "def5678\x1fFix cover grid caching (#616)\x1f\x1e"
 ].join("\n");
 
-test("extractPrNumbers collects unique PR numbers from subjects and bodies", () => {
-  const numbers = extractPrNumbers([
-    { hash: "a1", subject: "Fix sync (#101)", body: "Follow-up to (#101) and (#99)" },
-    { hash: "b2", subject: "Polish UI (#102)", body: "" }
-  ]);
-  assert.deepEqual(numbers, [101, 99, 102]);
+test("extractPrNumbers collects unique PR numbers from merge commits, subjects, and bodies", () => {
+  const numbers = extractPrNumbers(
+    [
+      { hash: "a1", subject: "Fix sync (#101)", body: "Follow-up to (#101) and (#99)" },
+      { hash: "b2", subject: "Polish UI (#102)", body: "" }
+    ],
+    ["Merge pull request #661 from DonovanMontoya/fix/library-reader-ui", "Merge pull request #101 from user/branch"]
+  );
+  assert.deepEqual(numbers, [661, 101, 99, 102]);
 });
 
 test("resolveModel respects channel defaults and env overrides", () => {
@@ -113,8 +118,14 @@ test("nightly release calls Claude Haiku 5.5 with PR context and formats output"
   assert.match(body, /<details>\n<summary>Commits \(2\)<\/summary>/);
 });
 
-test("stable release uses Sonnet 5.5 and includes CHANGELOG style sample", async () => {
-  const { run } = makeRunner({ logOutput: sampleLog });
+test("stable release uses Sonnet 5.5, discovers merge-commit PRs, and includes style guidance", async () => {
+  const { run } = makeRunner({
+    logOutput: "def5678\x1fFix library reader layout\x1f\x1e",
+    mergeLogOutput: "Merge pull request #661 from DonovanMontoya/fix/library-reader-ui",
+    prs: {
+      661: { title: "Fix library reader UI", body: "Keeps the reader controls aligned.", labels: [{ name: "bug" }] }
+    }
+  });
   let capturedBody;
   await buildReleaseNotes({
     channel: "stable",
@@ -122,21 +133,21 @@ test("stable release uses Sonnet 5.5 and includes CHANGELOG style sample", async
     previousRef: "v0.5.0",
     repository: "DonovanMontoya/OperaLibre",
     apiKey: "sk-ant-test",
-    styleSample: "### Added\n- Plain English example.",
     run,
     fetchImpl: async (_url, init) => {
       capturedBody = JSON.parse(init.body);
       return {
         ok: true,
         status: 200,
-        json: async () => ({ content: [{ type: "text", text: "### Added\n- Send to Kobo. (#592)" }] })
+        json: async () => ({ content: [{ type: "text", text: "### Fixed\n- Library reader controls stay aligned. (#661)" }] })
       };
     }
   });
 
   assert.equal(capturedBody.model, DEFAULT_MODELS.stable);
   assert.match(capturedBody.system, /OperaLibre stable release/);
-  assert.match(capturedBody.system, /Plain English example\./);
+  assert.match(capturedBody.system, /CHANGELOG\.md voice/);
+  assert.match(capturedBody.messages[0].content, /### #661: Fix library reader UI \[bug\]/);
 });
 
 test("missing API key falls back cleanly to plain commit list", async () => {
