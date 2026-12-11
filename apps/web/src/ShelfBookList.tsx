@@ -1,7 +1,7 @@
 import { ShelfPage } from "./ShelfPage";
 import { BookHeadphones, BookOpen, Check, ChevronDown, Cloud, Images, Search, Smartphone, Timer, TriangleAlert, Users } from "lucide-react";
 import { hasExtras } from "./readalong";
-import { memo, type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
+import { memo, type PointerEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { compactProgressLabel } from "./bookProgress";
 import type { ShelfViewMode } from "./shelfView";
 import { bookReadingAvailability, SHELF_FACET_PREVIEW_COUNT, type ShelfFacetOption, type ShelfFilters, tagForShelfSort } from "./shelfFilters";
@@ -262,6 +262,24 @@ export const ShelfBookList = memo(function ShelfBookList({
   const windowed = !native && viewMode !== "grid" && columns.length === 1 && rowCount >= SHELF_STAGING_MIN_ROWS
     && columns[0].every((run) => run.label === null && run.items.length === 1)
     && typeof IntersectionObserver !== "undefined" && typeof ResizeObserver !== "undefined";
+  const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!windowed) return;
+    const element = list.current!;
+    const pane = element.closest<HTMLElement>(".library-pane");
+    if (!pane) return;
+    // Follow the bottom as taller pages replace estimates, but only if
+    // the reader is still at the previous end.
+    let end = 0;
+    const size = new ResizeObserver(() => {
+      const next = pane.scrollHeight - pane.clientHeight;
+      if (next > end && end > 0 && pane.scrollTop >= end - 1) pane.scrollTop = next;
+      end = next;
+    });
+    size.observe(element);
+    size.observe(pane);
+    return () => size.disconnect();
+  }, [windowed, rowCount]);
   const staged = !windowed && !whole && rowCount >= SHELF_STAGING_MIN_ROWS;
   const shownColumns = useMemo(() => staged ? firstShelfRows(columns) : columns, [columns, staged]);
   useEffect(() => {
@@ -447,7 +465,16 @@ export const ShelfBookList = memo(function ShelfBookList({
   );
   const pageSize = SHELF_FIRST_ROWS_PER_LEAF;
   return (
-    <div className={`book-list ${viewMode === "grid" ? "is-grid" : viewMode === "compact" ? "is-list is-compact" : "is-list"} ${lettered ? "is-lettered" : ""}`}>
+    <div ref={list} className={`book-list ${viewMode === "grid" ? "is-grid" : viewMode === "compact" ? "is-list is-compact" : "is-list"} ${lettered ? "is-lettered" : ""}`}
+      onKeyDown={windowed ? (event) => {
+        if (event.key !== "End" || event.defaultPrevented || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return;
+        const pane = event.currentTarget.closest<HTMLElement>(".library-pane");
+        if (!pane) return;
+        // An animated jump can outlive its target as intermediate pages load.
+        event.preventDefault();
+        pane.scrollTop = pane.scrollHeight;
+      } : undefined}
+    >
       {shownColumns.map((column, columnIndex) => (
         <div className="book-leaf" key={`leaf-${columnIndex}`}>
           {windowed ? Array.from({ length: Math.ceil(column.length / pageSize) }, (_, index) => {

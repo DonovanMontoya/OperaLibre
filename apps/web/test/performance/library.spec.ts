@@ -6,6 +6,10 @@ if (!Number.isInteger(count) || count < 20 || count > 10_000) throw new Error('P
 
 test('large shelf search and real playback remain functional', async ({ page }, testInfo) => {
   const books = library(count);
+  // The last page is taller than the initial estimate once its titles wrap.
+  if (count >= 200) {
+    for (const book of books.slice(-80)) book.title += ' · A collection of stories from the far side of the mountains';
+  }
   const user = { id: 'perf-reader', username: 'Performance reader', isAdmin: false, isOwner: false,
     canApproveLibationRequests: false, allowedBookIds: null, libationAccess: 'none',
     shareProgress: false, announceFinishes: false, notifyFinishes: false, createdAt: '1700000000' };
@@ -97,6 +101,15 @@ test('large shelf search and real playback remain functional', async ({ page }, 
   const last = page.locator(`[data-book-id="book-${count - 1}"]`);
   if (count >= 200) {
     await expect(page.locator('.book-row')).not.toHaveCount(count);
+    await expect(last).toHaveCount(0);
+    // Jump before visiting the final pages, while their heights are still estimates.
+    if (testInfo.project.name === 'desktop-chromium') {
+      await page.locator('.book-row').first().press('End');
+    } else {
+      await pane.evaluate(element => { element.scrollTop = element.scrollHeight; });
+    }
+    await expect(last).toBeInViewport();
+    await pane.evaluate(element => { element.scrollTop = 0; });
     await expect(last).toHaveCount(0);
     // A keyboard user should be able to tab straight into a distant page.
     await page.locator('.shelf-page-entry').last().focus();

@@ -20,13 +20,22 @@ export function ShelfPage({ start, count, render }: {
   useLayoutEffect(() => {
     const element = page.current!;
     if (start === 0) {
+      let frame = 0;
       const size = new ResizeObserver(([entry]) => {
-        if (entry.contentRect.height > 0) {
-          element.parentElement?.style.setProperty("--shelf-page-row", `${entry.contentRect.height / count}px`);
-        }
+        const height = entry.contentRect.height;
+        if (!height) return;
+        // Updating the estimates resizes the observed list. Do it outside
+        // the current resize delivery so WebKit can report the new height.
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(() => {
+          element.parentElement?.style.setProperty("--shelf-page-row", `${height / count}px`);
+        });
       });
       size.observe(element);
-      return () => size.disconnect();
+      return () => {
+        size.disconnect();
+        cancelAnimationFrame(frame);
+      };
     }
     const observer = new IntersectionObserver((entries) => {
       const entry = entries[entries.length - 1];
