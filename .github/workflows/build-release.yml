@@ -724,6 +724,7 @@ jobs:
             script/release_manifest.mjs
             script/publish_release.mjs
             script/previous_release.mjs
+            script/generate_release_notes.mjs
             release/update-policy.json
             release/update-trust.json
           sparse-checkout-cone-mode: false
@@ -742,25 +743,10 @@ jobs:
 
       - name: Build release notes
         shell: bash
-        run: |
-          # A tag, or the matching commit when history was rewritten after it.
-          previous_ref="$(node release-signing-tools/script/previous_release.mjs)"
-          {
-            echo "## What's changed"
-            echo
-            if [[ -n "${RELEASE_DESCRIPTION//[[:space:]]/}" ]]; then
-              printf '%s\n\n' "${RELEASE_DESCRIPTION}"
-            fi
-            if [[ -n "${previous_ref}" ]]; then
-              git log --reverse --no-merges --pretty='- %s (`%h`)' "${previous_ref}..HEAD"
-              echo
-              echo "**Full changelog:** https://github.com/${GITHUB_REPOSITORY}/compare/${previous_ref}...${RELEASE_TAG}"
-            else
-              git log --reverse --no-merges --pretty='- %s (`%h`)' HEAD
-            fi
-            echo
-            cat release/RELEASE_NOTES.md
-          } > release/RELEASE_BODY.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: node release-signing-tools/script/generate_release_notes.mjs > release/RELEASE_BODY.md
 
       - name: Build and sign the update manifest
         shell: bash
