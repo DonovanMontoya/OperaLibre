@@ -192,6 +192,7 @@ jobs:
           node --test script/release_signing.test.mjs
           node --test script/resolve_release.test.mjs
           node --test script/publish_release.test.mjs
+          node --test script/generate_release_notes.test.mjs
           node --test script/version.test.mjs
           node --test script/stage_android_release.test.mjs
           node script/version.mjs check
