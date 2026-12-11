@@ -28,6 +28,12 @@ import type { NativeTab } from "./nativeTabs";
 import { acknowledgeProgressSeekIntent, progressSeekStorage, progressSeekOptions, readProgressSeekIntent } from "./progressSeekIntent";
 
 
+/** Whether a copy is the server's acknowledgement of exactly this spot. */
+function acknowledgedAt(progress: Progress | null, bookId: string, trackId: string, positionSeconds: number): boolean {
+  return progress?.bookId === bookId && progress.syncStatus === "synced" && progress.accepted !== false
+    && progress.trackId === trackId && progress.positionSeconds === positionSeconds;
+}
+
 export function useProgressSync({
   playbackBaselineRef,
   playbackSettingsRef,
@@ -127,6 +133,9 @@ export function useProgressSync({
   wantsAutoplayRef: RefObject<boolean>;
 }) {
   const journaledSeekGenerationRef = useRef(new Map<string, number>());
+  // What the last save this hook sent for each book told the server besides
+  // the position, once the server acknowledged it.
+  const acknowledgedPlaybackRef = useRef(new Map<string, { isPaused: boolean; speed: number | undefined }>());
   // The checkpoint localStorage last refused, with what storage held when it
   // was made, so the chain of saves does not break. Nothing here is durable:
   // the shelf, CarPlay and the start of a restore read storage itself.
@@ -238,6 +247,23 @@ export function useProgressSync({
     // CarPlay can save a later edit in this window while the phone player is idle.
     const newerLocalEdit = journal?.localWriterId && !foreignJournal
       && progressTimestamp(journal.localUpdatedAt ?? journal.updatedAt) > progressTimestamp(baseline?.localUpdatedAt ?? baseline?.updatedAt ?? "0");
+    // Hiding the app saves with keepalive. A paused player still where the
+    // server last acknowledged it, at the same speed, has nothing to send,
+    // and a fresh write would only restamp the server's copy on every app
+    // switch. Anything not yet acknowledged (a queued or in-flight save, a
+    // seek, an edit from CarPlay or another tab, a refused checkpoint) still
+    // goes out, since a hide may be the last chance to save.
+    if (options?.keepalive && !reconciling && !pending && !newIntentionalSeek && !seekIntent
+      && !foreignJournal && !newerLocalEdit
+      && (nativeAudio ? !nativePlaybackPlayingRef.current : audioRef.current.paused)
+      && !queuedProgressSaves.current.has(playbackBook.id) && !progressSaveDrainPromiseRef.current
+      && !unwrittenCheckpointsRef.current.has(unwrittenCheckpointKey(playbackBook.id))
+      && acknowledgedPlaybackRef.current.get(playbackBook.id)?.isPaused === true
+      && acknowledgedPlaybackRef.current.get(playbackBook.id)?.speed === playbackSettingsRef?.current.rate
+      && acknowledgedAt(baseline, playbackBook.id, currentTrack.id, trackPosition)
+      && acknowledgedAt(journal, playbackBook.id, currentTrack.id, trackPosition)) {
+      return Promise.resolve();
+    }
     const previous = baseline?.bookId === playbackBook.id && !newerLocalEdit ? baseline : foreignJournal ? null : journal;
     const localProgress = pendingProgress({
       bookId: playbackBook.id,
@@ -346,6 +372,7 @@ export function useProgressSync({
             }
           );
           updatePlaybackBaseline(entry.progress, saved);
+          acknowledgedPlaybackRef.current.set(entry.bookId, { isPaused: entry.isPaused, speed: entry.speed });
           entry.onServerResponse?.(saved);
           acknowledgeProgressSeekIntent(progressSeekStorage(), getServerStorageKey(), currentUser.id, entry.bookId, entry.seekIntentId);
           acknowledgedServerPositionRef.current.set(entry.bookId, saved.bookPositionSeconds);

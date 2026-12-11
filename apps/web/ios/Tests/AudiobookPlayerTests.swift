@@ -500,3 +500,308 @@ final class AudiobookPlayerTests: XCTestCase {
         XCTAssertEqual(observer.errors.last, "The audio track could not be loaded.")
     }
 }
+
+/// Answers packet-audio requests from memory, so the shared transport can be
+/// exercised without a server. A held reply waits until the test releases it.
+final class PacketStubProtocol: URLProtocol {
+    enum Reply { case body(status: Int, type: String, Data), failure(URLError.Code), held }
+    private static let lock = NSLock()
+    private static var handler: (URLRequest) -> Reply = { _ in .failure(.badServerResponse) }
+    private static var log: [URL] = []
+    private static var waiting: [PacketStubProtocol] = []
+    private var thread: Thread?
+    private var stopped = false
+
+    static func serve(_ handler: @escaping (URLRequest) -> Reply) {
+        lock.lock(); defer { lock.unlock() }
+        self.handler = handler; log = []; waiting = []
+    }
+    static var requests: [URL] { lock.lock(); defer { lock.unlock() }; return log }
+    static var heldCount: Int { lock.lock(); defer { lock.unlock() }; return waiting.count }
+    /// Delivers every held reply as an audio window, as a late server would.
+    static func releaseHeld() {
+        lock.lock(); let held = waiting; waiting = []; lock.unlock()
+        for request in held {
+            guard let thread = request.thread else { continue }
+            request.perform(#selector(deliverLate), on: thread, with: nil, waitUntilDone: false)
+        }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        thread = Thread.current
+        Self.lock.lock()
+        Self.log.append(request.url!)
+        let reply = Self.handler(request)
+        if case .held = reply { Self.waiting.append(self) }
+        Self.lock.unlock()
+        switch reply {
+        case .body(let status, let type, let body): deliver(status: status, type: type, body: body)
+        case .failure(let code): client?.urlProtocol(self, didFailWithError: URLError(code))
+        case .held: break
+        }
+    }
+    override func stopLoading() { stopped = true }
+    @objc private func deliverLate() {
+        guard !stopped else { return }
+        deliver(status: 200, type: "application/octet-stream", body: Data(repeating: 0xA, count: 4))
+    }
+    private func deliver(status: Int, type: String, body: Data) {
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": type, "Content-Length": String(body.count)])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+/// The packet transport one URLSession shares between assets, through the
+/// production PacketAudioAsset with only the network replaced.
+final class PacketAudioTransportTests: XCTestCase {
+    private func makeTransport() -> PacketAudioTransport {
+        let configuration = PacketAudioTransport.configuration()
+        configuration.protocolClasses = [PacketStubProtocol.self]
+        return PacketAudioTransport(configuration: configuration)
+    }
+    private func asset(_ book: String, _ transport: PacketAudioTransport) -> PacketAudioAsset {
+        PacketAudioAsset(source: URL(string: "https://server.test/api/books/\(book)/tracks/t/packet-stream?token=secret")!,
+                         transport: transport, onFailure: {})
+    }
+    private static func query(_ url: URL, _ name: String) -> String? {
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == name }?.value
+    }
+    private static func window(_ request: URLRequest, fill: UInt8) -> PacketStubProtocol.Reply {
+        let count = Int(query(request.url!, "count") ?? "0") ?? 0
+        return .body(status: 200, type: "application/octet-stream", Data(repeating: fill, count: count))
+    }
+    private func waitFor(_ name: String, timeout: TimeInterval = 5, _ predicate: @escaping () -> Bool) {
+        let check = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in predicate() }, object: nil)
+        check.expectationDescription = name
+        wait(for: [check], timeout: timeout)
+    }
+    /// Fetches one window through `asset` and waits for its result on the asset's queue.
+    private func window(_ asset: PacketAudioAsset, count: Int = 4) -> Result<Data, Error>? {
+        let done = expectation(description: "window delivered")
+        var delivered: Result<Data, Error>?
+        asset.queue.sync {
+            _ = asset.fetch("range", offset: 0, count: count) { result in
+                dispatchPrecondition(condition: .onQueue(asset.queue))
+                delivered = result
+                done.fulfill()
+            }
+        }
+        wait(for: [done], timeout: 10)
+        return delivered
+    }
+
+    func testAssetsShareOneSessionAndCancelOnlyTheirOwnWindows() throws {
+        let transport = makeTransport()
+        PacketStubProtocol.serve { request in
+            request.url!.path.contains("/books/a/") ? .held : Self.window(request, fill: 0xB)
+        }
+        let a = asset("a", transport)
+        let b = asset("b", transport)
+        var aDelivered = false
+        a.queue.sync { _ = a.fetch("range", offset: 0, count: 4) { _ in aDelivered = true } }
+        waitFor("first asset's window is in flight") { PacketStubProtocol.heldCount == 1 }
+        XCTAssertEqual(try window(b)?.get(), Data(repeating: 0xB, count: 4))
+
+        a.cancel()
+        XCTAssertEqual(transport.activeTransferCount, 0, "cancel takes effect before the asset's queue runs")
+        PacketStubProtocol.releaseHeld()
+        XCTAssertEqual(try window(b)?.get(), Data(repeating: 0xB, count: 4), "the shared session outlives a cancelled asset")
+        a.queue.sync {}
+        XCTAssertFalse(aDelivered, "a cancelled asset receives nothing")
+    }
+
+    func testLateReplyForADeallocatedAssetIsDropped() throws {
+        let transport = makeTransport()
+        PacketStubProtocol.serve { request in
+            request.url!.path.contains("/books/gone/") ? .held : Self.window(request, fill: 0xC)
+        }
+        var lateDelivery = false
+        weak var released: PacketAudioAsset?
+        autoreleasepool {
+            let gone = asset("gone", transport)
+            released = gone
+            gone.queue.sync { _ = gone.fetch("range", offset: 0, count: 4) { _ in lateDelivery = true } }
+        }
+        waitFor("held window arrived at the server") { PacketStubProtocol.heldCount == 1 }
+        waitFor("asset deallocated") { released == nil }
+        XCTAssertEqual(transport.activeTransferCount, 0)
+        PacketStubProtocol.releaseHeld()
+        let survivor = asset("kept", transport)
+        XCTAssertEqual(try window(survivor)?.get(), Data(repeating: 0xC, count: 4))
+        XCTAssertFalse(lateDelivery)
+    }
+
+    func testWindowRetriesOnceForTransientFailuresOnly() throws {
+        let transport = makeTransport()
+        let a = asset("retry", transport)
+        func run(_ replies: [PacketStubProtocol.Reply]) -> (Result<Data, Error>?, Int) {
+            var remaining = replies
+            PacketStubProtocol.serve { request in
+                remaining.isEmpty ? Self.window(request, fill: 0xD) : remaining.removeFirst()
+            }
+            let result = window(a)
+            return (result, PacketStubProtocol.requests.count)
+        }
+        let short = PacketStubProtocol.Reply.body(status: 200, type: "application/octet-stream", Data([1, 2]))
+
+        for transient in [URLError.Code.timedOut, .networkConnectionLost] {
+            let (recovered, attempts) = run([.failure(transient)])
+            XCTAssertEqual(try recovered?.get(), Data(repeating: 0xD, count: 4))
+            XCTAssertEqual(attempts, 2, "\(transient) is retried once")
+            let (failed, twice) = run([.failure(transient), .failure(transient)])
+            XCTAssertThrowsError(try failed?.get()) { XCTAssertEqual(($0 as? URLError)?.code, transient) }
+            XCTAssertEqual(twice, 2, "\(transient) is not retried a second time")
+        }
+        let (refilled, shortAttempts) = run([short])
+        XCTAssertEqual(try refilled?.get(), Data(repeating: 0xD, count: 4))
+        XCTAssertEqual(shortAttempts, 2)
+        let (truncated, truncatedAttempts) = run([short, short])
+        XCTAssertThrowsError(try truncated?.get())
+        XCTAssertEqual(truncatedAttempts, 2)
+
+        for refusal in [PacketStubProtocol.Reply.body(status: 409, type: "text/plain", Data()), .failure(.notConnectedToInternet)] {
+            let (refused, attempts) = run([refusal])
+            XCTAssertThrowsError(try refused?.get())
+            XCTAssertEqual(attempts, 1, "a refused or unreachable window falls back without a retry")
+        }
+
+        // The bootstrap is not retried, so an endpoint that stops answering still
+        // falls back as soon as it did before.
+        PacketStubProtocol.serve { _ in .failure(.timedOut) }
+        let done = expectation(description: "bootstrap failed")
+        a.queue.sync { _ = a.fetch("bootstrap") { _ in done.fulfill() } }
+        wait(for: [done], timeout: 10)
+        XCTAssertEqual(PacketStubProtocol.requests.count, 1)
+
+        // Cancelling while the retry is in flight delivers nothing.
+        var cancelledDelivery = false
+        var calls = 0
+        PacketStubProtocol.serve { _ in calls += 1; return calls == 1 ? .failure(.networkConnectionLost) : .held }
+        var transfer: PacketAudioTransport.Transfer?
+        a.queue.sync { transfer = a.fetch("range", offset: 0, count: 4) { _ in cancelledDelivery = true } }
+        waitFor("retry is in flight") { PacketStubProtocol.heldCount == 1 }
+        transport.cancel(try XCTUnwrap(transfer))
+        XCTAssertEqual(transport.activeTransferCount, 0)
+        PacketStubProtocol.releaseHeld()
+        PacketStubProtocol.serve { Self.window($0, fill: 0xE) }
+        XCTAssertNoThrow(try window(asset("after", transport))?.get())
+        a.queue.sync {}
+        XCTAssertFalse(cancelledDelivery)
+    }
+
+    /// How far ahead of the playhead the asset downloads when the network is
+    /// instant. AVPlayer asks for the whole file and keeps every window, so
+    /// without pacing the full track arrives in the first seconds; with it,
+    /// downloads stay within the budget, playback never waits on the bound, and
+    /// seeks either way and a pause still play without failing the asset.
+    func testReadAheadStaysWithinItsBudgetOfThePlayhead() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try autoreleasepool {
+            let output = try AVAudioFile(forWriting: file, settings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44100,
+                AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 64000,
+            ], commonFormat: .pcmFormatFloat32, interleaved: false)
+            let second = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: output.processingFormat, frameCapacity: 44100))
+            second.frameLength = 44100
+            var seed: UInt32 = 1
+            for frame in 0..<44100 {
+                seed = seed &* 1_664_525 &+ 1_013_904_223
+                second.floatChannelData![0][frame] = Float(Int32(bitPattern: seed)) / Float(Int32.max) * 0.1
+            }
+            for _ in 0..<600 { try output.write(from: second) }
+        }
+        let bytes = try Data(contentsOf: file)
+        let bootstrap = try JSONSerialization.data(withJSONObject: [
+            "length": bytes.count, "revision": "r1", "data": bytes.prefix(65536).base64EncodedString(),
+        ])
+        // This encoder writes its index after the audio, and AVPlayer reads it
+        // before playing, so the index is allowed for on top of the budget.
+        var media = 0..<0
+        var box = 0
+        while box + 8 <= bytes.count {
+            let size = bytes[box..<box + 4].reduce(0) { $0 << 8 | Int($1) }
+            if String(decoding: bytes[box + 4..<box + 8], as: UTF8.self) == "mdat" { media = box + 8..<box + size }
+            guard size >= 8 else { break }
+            box += size
+        }
+        XCTAssertFalse(media.isEmpty)
+        let lock = NSLock()
+        var served = 0
+        PacketStubProtocol.serve { request in
+            let url = request.url!
+            if Self.query(url, "op") == "bootstrap" {
+                return .body(status: 200, type: "application/json", bootstrap)
+            }
+            let offset = Int(Self.query(url, "offset") ?? "") ?? 0
+            let count = Int(Self.query(url, "count") ?? "") ?? 0
+            lock.lock(); served += count; lock.unlock()
+            return .body(status: 200, type: "application/octet-stream", bytes.subdata(in: offset..<min(bytes.count, offset + count)))
+        }
+        var failures = 0
+        var afterSeeks = 0
+        var openAfterSeeks = 0
+        func play(readAhead: Int64, until seconds: [Double], seeking: Bool = false) -> [(playhead: Int, served: Int)] {
+            lock.lock(); served = 0; lock.unlock()
+            let packet = PacketAudioAsset(source: URL(string: "https://server.test/api/books/b/tracks/t/packet-stream?token=s")!,
+                                          transport: makeTransport(), readAheadBytes: readAhead, onFailure: { failures += 1 })
+            let item = AVPlayerItem(asset: packet.asset)
+            let player = AVPlayer(playerItem: item)
+            player.volume = 0
+            var waits = 0
+            // The production player reports the playhead from its periodic observer.
+            let observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { time in
+                let duration = item.duration.seconds
+                if duration.isFinite, duration > 0 { packet.observePlayhead(fraction: time.seconds / duration) }
+                if time.seconds > 0.5, player.timeControlStatus != .playing { waits += 1 }
+            }
+            defer { player.removeTimeObserver(observer); player.pause(); packet.cancel() }
+            waitFor("item ready", timeout: 30) { item.status == .readyToPlay }
+            player.playImmediately(atRate: 1)
+            var samples: [(Int, Int)] = []
+            for target in seconds {
+                waitFor("clock reaches \(target) s", timeout: 30) { player.currentTime().seconds >= target }
+                lock.lock(); let total = served; lock.unlock()
+                samples.append((media.lowerBound + Int(Double(media.count) * player.currentTime().seconds / item.duration.seconds), total))
+            }
+            XCTAssertEqual(waits, 0, "playback never waited for data")
+            if seeking {
+                for target in [300.0, 120.0, 450.0, 60.0, 520.0, 200.0] {
+                    player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+                    waitFor("playing on from \(target) s", timeout: 10) { player.currentTime().seconds >= target + 1.5 }
+                }
+                player.pause()
+                RunLoop.main.run(until: Date().addingTimeInterval(1))
+                let paused = player.currentTime().seconds
+                player.playImmediately(atRate: 1)
+                waitFor("resumed after a pause", timeout: 10) { player.currentTime().seconds >= paused + 1.5 }
+                lock.lock(); afterSeeks = served; lock.unlock()
+                // A held request still counts towards the asset's limit of eight,
+                // so requests left behind by seeks must not pile up.
+                openAfterSeeks = packet.openRequestCount
+            }
+            return samples
+        }
+        let unpaced = play(readAhead: 1 << 40, until: [2])
+        let budget = 256 * 1024
+        let paced = play(readAhead: Int64(budget), until: [2, 6, 10], seeking: true)
+        print("PACKET_READAHEAD file=\(bytes.count) unpaced=\(unpaced) paced(budget=\(budget))=\(paced) afterSeeks=\(afterSeeks) open=\(openAfterSeeks)")
+        XCTAssertGreaterThan(unpaced[0].served, bytes.count / 2, "without pacing AVPlayer takes most of the file at once")
+        for sample in paced {
+            // The trailing index is read once and also counts towards the
+            // asset's byte estimate of the playhead; windows overlap by one.
+            let index = bytes.count - media.upperBound
+            XCTAssertLessThanOrEqual(sample.served, sample.playhead + budget + 2 * index + 4 * 65536, "\(sample)")
+        }
+        XCTAssertGreaterThan(paced.last!.served, paced.first!.served, "downloads continue as the playhead moves")
+        XCTAssertEqual(failures, 0, "pacing never fails the asset over to direct streaming")
+        XCTAssertLessThanOrEqual(openAfterSeeks, 2, "AVPlayer cancels the requests seeks leave behind")
+        // Each seek target gets at most its own budget, not the rest of the file.
+        XCTAssertLessThan(afterSeeks, paced.last!.served + 6 * (budget + 3 * 65536), "served \(afterSeeks) after seeks")
+    }
+}

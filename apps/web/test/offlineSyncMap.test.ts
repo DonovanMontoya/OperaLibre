@@ -47,6 +47,7 @@ const {
   cacheLibrary,
   getCachedLibrary,
   getOfflineSyncMap,
+  getOfflineSyncMapEtag,
   getOfflineTrackUrl,
   isBookDownloaded,
   newestLibrarySnapshot,
@@ -120,6 +121,50 @@ test("native sync-map persistence", async (t) => {
     state.writeFile = async () => { throw new Error("disk full"); };
     await assert.doesNotReject(saveOfflineSyncMap(book, map));
   });
+});
+
+test("the map's ETag is recorded only beside the copy it describes", async (t) => {
+  const values = new Map<string, string>();
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value); },
+    removeItem: (key: string) => { values.delete(key); }
+  } });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "localStorage", original);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+    state.scope = "server-a";
+    state.stat = async () => {};
+    state.writeFile = async () => {};
+    state.rmdir = async () => {};
+  });
+  state.scope = "server-a";
+  state.stat = async () => {};
+  state.writeFile = async () => {};
+
+  await saveOfflineSyncMap(book, map, undefined, "\"v1\"");
+  assert.equal(getOfflineSyncMapEtag(book), "\"v1\"");
+  state.scope = "server-b";
+  assert.equal(getOfflineSyncMapEtag(book), null, "each server keeps its own");
+  state.scope = "server-a";
+
+  // A failed write leaves the older copy on disk with no ETag claiming otherwise.
+  state.writeFile = async () => { throw new Error("disk full"); };
+  await saveOfflineSyncMap(book, map, undefined, "\"v2\"");
+  assert.equal(getOfflineSyncMapEtag(book), null);
+
+  // A response with no ETag leaves nothing to revalidate against.
+  state.writeFile = async () => {};
+  await saveOfflineSyncMap(book, map, undefined, "\"v3\"");
+  await saveOfflineSyncMap(book, map);
+  assert.equal(getOfflineSyncMapEtag(book), null);
+
+  await saveOfflineSyncMap(book, map, undefined, "\"v4\"");
+  await removeBookDownload(book);
+  assert.equal(getOfflineSyncMapEtag(book), null, "removing the download forgets it");
+
+  assert.equal(getOfflineSyncMapEtag({ ...book, source: "device" } as Book), null);
 });
 
 test("an in-flight native sync-map read stays on its original server", async (t) => {

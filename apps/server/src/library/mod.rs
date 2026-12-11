@@ -59,7 +59,9 @@ pub(crate) struct BookMetadataOverride {
 pub(crate) struct LibraryState {
     /// Verified copies keep the packet revision already held by connected players.
     pub(crate) packet_revisions: Arc<HashMap<u64, u64>>,
-    pub(crate) books: Vec<Book>,
+    /// Stamped so the library listing can tell an unchanged catalogue apart
+    /// without serializing it.
+    pub(crate) books: Versioned<Vec<Book>>,
     pub(crate) book_paths: HashMap<String, PathBuf>,
     pub(crate) track_paths: HashMap<String, PathBuf>,
     pub(crate) reading_paths: HashMap<String, PathBuf>,

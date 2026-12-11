@@ -32,13 +32,21 @@ export function startupWithoutServer(native: boolean, droppedUnsupportedServer: 
   return native && !droppedUnsupportedServer ? "local" : "server";
 }
 
-/** Downloaded media needs the persisted account session, not a media URL token. */
-export function canRestoreCachedNativeSession(
+/**
+ * Whether a launch can open on the account it last showed while the server
+ * confirms the session in the background. Downloaded media needs the
+ * persisted account session, not a media URL token. The phone apps keep that
+ * session token in storage. A browser's session is a cookie that script
+ * cannot see, so there the cached account is the only sign of one; it is
+ * forgotten whenever the server says the session ended.
+ */
+export function canRestoreCachedSession(
   native: boolean,
   authToken: string | null,
   hasCachedUser: boolean
 ) {
-  return native && !!authToken && hasCachedUser;
+  if (!hasCachedUser) return false;
+  return native ? !!authToken : true;
 }
 
 /** A reconnect can upgrade an offline-restored session with its media credential. */

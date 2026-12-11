@@ -852,6 +852,21 @@ impl ProgressEnrichment {
         auth: &AuthUser,
         books: &[&Book],
     ) -> Result<Self, ApiError> {
+        let keys: Vec<(&str, &str)> = books
+            .iter()
+            .map(|book| (book.id.as_str(), book.audio_fingerprint.as_str()))
+            .collect();
+        Self::load_for(state, auth, &keys).await
+    }
+
+    /// `load` from each book's id and audio fingerprint, which is all it
+    /// reads, so a caller can let go of the catalogue while this waits on
+    /// the database.
+    pub(crate) async fn load_for(
+        state: &AppState,
+        auth: &AuthUser,
+        books: &[(&str, &str)],
+    ) -> Result<Self, ApiError> {
         if books.is_empty() {
             return Ok(Self {
                 user_id: auth.id.clone(),
@@ -863,21 +878,17 @@ impl ProgressEnrichment {
                 shared_ratings: SharedRatings::default(),
             });
         }
-        let own_gains = if let [book] = books {
+        let own_gains = if let [(book_id, _)] = books {
             HashMap::from([(
-                book.id.clone(),
-                state.book_settings.get(&auth.id, &book.id).await?,
+                (*book_id).to_owned(),
+                state.book_settings.get(&auth.id, book_id).await?,
             )])
         } else {
             state.book_settings.list_for_user(&auth.id).await?
         };
         let analyses = state
             .audio_analysis
-            .current_for(
-                books
-                    .iter()
-                    .map(|book| (book.id.as_str(), book.audio_fingerprint.as_str())),
-            )
+            .current_for(books.iter().copied())
             .await;
         let sharers = progress_sharers(state, auth).await;
         let user_ids: HashSet<String> = sharers
@@ -895,7 +906,7 @@ impl ProgressEnrichment {
         };
         let works = state.works.read().await;
         let history = state.reading_history.read().await;
-        let requested = books.iter().map(|book| book.id.as_str()).collect();
+        let requested = books.iter().map(|(book_id, _)| *book_id).collect();
         let finished_works = FinishedWorks::for_book_ids(
             &works,
             requested,

@@ -95,7 +95,7 @@ impl Fixture {
             audio_fingerprint: String::new(),
         };
         let mut library = LibraryState {
-            books: vec![book],
+            books: vec![book].into(),
             ..Default::default()
         };
         let epub = root.path().join("book.epub");

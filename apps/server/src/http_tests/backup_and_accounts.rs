@@ -1369,6 +1369,119 @@ async fn successful_login_keeps_the_address_throttle() {
     assert!(attempts.contains_key(&mallory.username));
 }
 
+async fn user_id(server: &TestServer, username: &str) -> String {
+    server
+        .state
+        .users
+        .read()
+        .await
+        .users
+        .iter()
+        .find(|user| user.username == username)
+        .unwrap()
+        .id
+        .clone()
+}
+
+/// A held session must not buy more guesses at its account's password than
+/// the sign-in form gives: wrong current passwords share sign-in's counters.
+#[tokio::test]
+async fn wrong_current_passwords_count_against_the_sign_in_throttle() {
+    let server = TestServer::start(0).await;
+    let owner = server.setup_owner().await;
+    let reader = server.add_reader(&owner, "mallory").await;
+    let path = format!("/api/users/{}/password", user_id(&server, "mallory").await);
+    let change = |current: &str| {
+        server.send_json(
+            "POST",
+            &path,
+            &reader,
+            serde_json::json!({
+                "currentPassword": current,
+                "newPassword": "a-brand-new-password",
+            }),
+        )
+    };
+
+    for attempt in 0..super::LOGIN_MAX_FAILURES {
+        let wrong = change(&format!("wrong-guess-{attempt}")).await;
+        assert_eq!(wrong.status, StatusCode::UNAUTHORIZED, "{}", wrong.text());
+    }
+    let locked = change("reader-password-1234").await;
+    assert_eq!(
+        locked.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        locked.text()
+    );
+    let sign_in = sign_in_from(
+        &server,
+        std::net::IpAddr::from([127, 0, 0, 1]),
+        "mallory",
+        "reader-password-1234",
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(sign_in.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// A correct current password settles like a sign-in: this address's account
+/// counter clears and the address and username counters get their charge back.
+#[tokio::test]
+async fn a_correct_current_password_settles_its_charge_like_a_sign_in() {
+    let server = TestServer::start(0).await;
+    let owner = server.setup_owner().await;
+    let reader = server.add_reader(&owner, "mallory").await;
+    let keys = super::LoginThrottleKeys::new(std::net::IpAddr::from([127, 0, 0, 1]), "mallory");
+    assert!(super::record_login_failures(&server.state, keys.all()).await);
+
+    let changed = server
+        .send_json(
+            "POST",
+            &format!("/api/users/{}/password", user_id(&server, "mallory").await),
+            &reader,
+            serde_json::json!({
+                "currentPassword": "reader-password-1234",
+                "newPassword": "a-brand-new-password",
+            }),
+        )
+        .await;
+    assert_eq!(changed.status, StatusCode::OK, "{}", changed.text());
+
+    let attempts = server.state.login_attempts.lock().await;
+    assert!(!attempts.contains_key(&keys.account));
+    for key in [&keys.ip, &keys.username] {
+        assert_eq!(
+            attempts.get(key).map(|throttle| throttle.failures),
+            Some(1),
+            "{key}: only the earlier failure remains"
+        );
+    }
+}
+
+/// An administrator setting someone else's password types no password of
+/// their own, so their own sign-in counters do not apply.
+#[tokio::test]
+async fn an_admin_reset_ignores_the_admins_own_throttle() {
+    let server = TestServer::start(0).await;
+    let owner = server.setup_owner().await;
+    server.add_reader(&owner, "mallory").await;
+    let keys = super::LoginThrottleKeys::new(std::net::IpAddr::from([127, 0, 0, 1]), "owner");
+    for _ in 0..super::LOGIN_MAX_FAILURES {
+        assert!(super::record_login_failures(&server.state, keys.all()).await);
+    }
+
+    let reset = server
+        .send_json(
+            "POST",
+            &format!("/api/users/{}/password", user_id(&server, "mallory").await),
+            &owner,
+            serde_json::json!({ "newPassword": "a-brand-new-password" }),
+        )
+        .await;
+    assert_eq!(reset.status, StatusCode::OK, "{}", reset.text());
+}
+
 async fn sign_in_from(
     server: &TestServer,
     address: std::net::IpAddr,

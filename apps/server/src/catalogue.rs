@@ -1,7 +1,7 @@
 //! Catalogue generation is bounded before copying metadata and while a slow
 //! client retains its response. A listing that fits in a small buffer is
-//! hashed once and served from that buffer, so an ordinary shelf does not
-//! round-trip through a tempfile. Anything larger spills to an anonymous
+//! served from that buffer, so an ordinary shelf does not round-trip through
+//! a tempfile. Anything larger spills to an anonymous
 //! file: a slow client then cannot pin a multi-megabyte feed on the heap,
 //! and a budget overrun never publishes a partial JSON or XML body.
 use crate::*;
@@ -113,9 +113,6 @@ pub(crate) struct CatalogueSpool {
     /// path compares once instead of re-deriving both caps per fragment.
     ceiling: u64,
     memory_limit: usize,
-    /// Hash of bytes already handed to `file`. A resident listing is hashed
-    /// once, when the tag is requested, rather than on every fragment.
-    digest: Sha1,
     lease: CatalogueLease,
 }
 impl CatalogueSpool {
@@ -132,7 +129,6 @@ impl CatalogueSpool {
             in_item: false,
             ceiling: CATALOGUE_MAX_BYTES,
             memory_limit: CATALOGUE_MEMORY_LIMIT,
-            digest: Sha1::new(),
             lease,
         })
     }
@@ -170,19 +166,6 @@ impl CatalogueSpool {
         } else {
             self.count.limit
         };
-    }
-    /// Content tag of the bytes written so far, plus `suffix` (the pagination
-    /// cursor). The suffix is not part of the body.
-    pub(crate) fn etag(&self, suffix: &[u8]) -> String {
-        let mut digest = if self.file.is_some() {
-            self.digest.clone()
-        } else {
-            let mut digest = Sha1::new();
-            digest.update(&self.memory);
-            digest
-        };
-        digest.update(suffix);
-        format!("\"{}\"", hex_digest(digest.finalize()))
     }
     pub(crate) fn response(
         mut self,
@@ -228,7 +211,6 @@ impl CatalogueSpool {
         }
         let mut file = std::io::BufWriter::with_capacity(64 * 1024, tempfile::tempfile()?);
         file.write_all(&self.memory)?;
-        self.digest.update(&self.memory);
         self.memory = Vec::new();
         self.file = Some(file);
         Ok(())
@@ -285,7 +267,6 @@ impl CatalogueSpool {
             return Err(io::Error::other("catalogue spill did not open a file"));
         };
         file.write_all(bytes)?;
-        self.digest.update(bytes);
         self.count.bytes += len;
         Ok(bytes.len())
     }
@@ -439,19 +420,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spool_publishes_modest_bytes_with_their_length_and_content_etag() {
+    async fn spool_publishes_modest_bytes_with_their_length_and_etag() {
         let (global, account, lease) = held_lease();
         let value = vec!["track title"; 100];
         let expected = serde_json::to_vec(&value).unwrap();
         let mut spool = CatalogueSpool::new(lease).unwrap();
         spool.json(&value).unwrap();
         assert!(spool.file.is_none(), "a small listing must not open a file");
-        let etag = spool.etag(b"\nend");
-        let mut tagged = expected.clone();
-        tagged.extend_from_slice(b"\nend");
-        assert_eq!(etag, bytes_etag(&tagged));
+        let etag = "\"tag\"";
         let response = spool
-            .response("application/json", Some(&etag), None)
+            .response("application/json", Some(etag), None)
             .unwrap();
         assert_eq!(
             response.headers()[CONTENT_LENGTH],
@@ -467,7 +445,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spilled_catalogue_keeps_a_content_etag() {
+    async fn spilled_catalogue_keeps_its_etag_and_cursor() {
         let (global, account, lease) = held_lease();
         let value = vec!["track title"; 40];
         let expected = serde_json::to_vec(&value).unwrap();
@@ -476,12 +454,9 @@ mod tests {
         assert!(expected.len() > spool.memory_limit);
         spool.json(&value).unwrap();
         assert!(spool.file.is_some(), "the body should have spilled");
-        let etag = spool.etag(b"\nnext:cursor");
-        let mut tagged = expected.clone();
-        tagged.extend_from_slice(b"\nnext:cursor");
-        assert_eq!(etag, bytes_etag(&tagged));
+        let etag = "\"tag\"";
         let response = spool
-            .response("application/json", Some(&etag), Some("cursor"))
+            .response("application/json", Some(etag), Some("cursor"))
             .unwrap();
         assert_eq!(
             response.headers()[CONTENT_LENGTH],

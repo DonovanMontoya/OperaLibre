@@ -6,12 +6,14 @@ type State = { failed: boolean };
 const reloadPage = () => window.location.reload();
 
 /** Catches a lazy screen whose chunk failed to load. After a server update an
- * open tab asks for an old chunk name and gets index.html back; without this
- * boundary React unmounts the whole app, audio element included, and playback
- * stops. Only the lazy screen is replaced, and the listener chooses when to
- * reload. The notice stays until then: React keeps the failed import, so the
- * screens behind this boundary cannot open again without a reload. Written
- * without JSX so the unit tests can load it in plain Node. */
+ * open tab asks for an old chunk name and gets a 404; without this boundary
+ * React unmounts the whole app, audio element included, and playback stops.
+ * Only the lazy screen is replaced. When nothing is playing or transferring,
+ * the page reloads onto the new build by itself (staleBuild.ts); otherwise the
+ * listener chooses when to reload. The notice stays until then: React keeps
+ * the failed import, so the screens behind this boundary cannot open again
+ * without a reload. Written without JSX so the unit tests can load it in plain
+ * Node. */
 export class LazyViewBoundary extends React.Component<Props, State> {
   state: State = { failed: false };
 

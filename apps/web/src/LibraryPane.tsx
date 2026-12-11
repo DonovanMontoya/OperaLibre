@@ -57,7 +57,7 @@ import { type LibroPurchaseCounts, LibroCatalog, StoreHeading } from "./LibroCat
 import { getDeviceBooks, mergeDeviceAndServerBooks } from "./localLibrary";
 import { getServerStorageKey, hasUserConfiguredServer, SERVER_SETUP_GUIDE_URL } from "./api";
 import { CONNECT_PROMPT_DISMISSED_KEY, writeStoredValue } from "./appStorage";
-import { LibationError } from "./AudibleManagement";
+import { LibationError } from "./LibationError";
 import { isLibationAdding } from "./libationState";
 import { LibationCoverArt } from "./CoverArt";
 import { StoreBookDetails } from "./StoreBookDetails";

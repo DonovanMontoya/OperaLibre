@@ -199,13 +199,18 @@ async fn restore_server_backup(
 
     let database_path = state.database_path.clone();
     let restored_data = backup.data.clone();
+    let listeners = state.database.listeners.clone();
     let snapshot = tokio::task::spawn_blocking(move || {
-        restore_database(
+        let restored = restore_database(
             &database_path,
             &restored_data,
             &retained_sessions,
             RestoreMode::DeliberateRestore,
-        )
+        );
+        // Every listener's progress, settings and ratings were just rewritten
+        // outside the stores, so none of their stamps can be trusted.
+        listeners.touch_everyone();
+        restored
     })
     .await
     .map_err(|error| ApiError::internal(format!("Backup restore task failed: {error}")))?
@@ -216,14 +221,17 @@ async fn restore_server_backup(
     {
         let database_path = state.database_path.clone();
         let rollback_data = before.data.clone();
+        let listeners = state.database.listeners.clone();
         let rollback = tokio::task::spawn_blocking(move || {
             let sessions = rollback_data.sessions.clone();
-            restore_database(
+            let restored = restore_database(
                 &database_path,
                 &rollback_data,
                 &sessions,
                 RestoreMode::AutomaticRollback,
-            )
+            );
+            listeners.touch_everyone();
+            restored
         })
         .await;
         return match rollback {

@@ -920,6 +920,13 @@ public final class AudiobookPlayer {
                     self.streamRetryPosition = nil
                 }
             }
+            // The packet asset paces its downloads by this; it reads the item
+            // the player is on, not the active index, which can lag an advance.
+            if let packetAudio = self.packetAudio, let packetItem = self.queuedItems.first,
+               player.currentItem === packetItem, let position = self.validSeconds(time),
+               let duration = self.validSeconds(packetItem.duration), duration > 0 {
+                packetAudio.observePlayhead(fraction: position / duration)
+            }
             self.recordListeningTime(player: player, time: time)
             self.persistCheckpoint(force: false)
             let chapterIndex = self.nowPlayingChapterIndex(
@@ -2041,21 +2048,35 @@ public final class AudiobookPlayer {
 }
 
 func fetchArtworkData(from url: URL, timeout: TimeInterval = 20) -> Data? {
-    if url.isFileURL { return try? Data(contentsOf: url) }
+    if case .loaded(let data) = fetchArtwork(from: url, timeout: timeout) { return data }
+    return nil
+}
+
+/// Failures where no server answered; every other cover from it would fail too.
+private let unreachableArtworkErrors: Set<URLError.Code> = [
+    .timedOut, .cannotFindHost, .cannotConnectToHost, .networkConnectionLost, .dnsLookupFailed,
+    .notConnectedToInternet, .internationalRoamingOff, .dataNotAllowed, .secureConnectionFailed,
+    .cannotLoadFromNetwork,
+]
+
+func fetchArtwork(from url: URL, timeout: TimeInterval = 20) -> ArtworkFetch {
+    if url.isFileURL { return (try? Data(contentsOf: url)).map { .loaded($0) } ?? .unavailable }
     var request = URLRequest(url: url)
     request.timeoutInterval = timeout
     let finished = DispatchSemaphore(value: 0)
-    var result: Data?
-    let task = URLSession.shared.dataTask(with: request) { data, response, _ in
-        if let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) {
-            result = data
+    var result = ArtworkFetch.unavailable
+    let task = URLSession.shared.dataTask(with: request) { data, response, error in
+        if let status = (response as? HTTPURLResponse)?.statusCode {
+            if (200..<300).contains(status), let data { result = .loaded(data) }
+        } else if let code = (error as? URLError)?.code, unreachableArtworkErrors.contains(code) {
+            result = .unreachable
         }
         finished.signal()
     }
     task.resume()
     if finished.wait(timeout: .now() + timeout) == .timedOut {
         task.cancel()
-        return nil
+        return .unreachable
     }
     return result
 }

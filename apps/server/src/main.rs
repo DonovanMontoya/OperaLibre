@@ -110,6 +110,7 @@ mod provider_response;
 mod readalong_export;
 mod reading;
 mod reading_log;
+mod revisions;
 mod scan_input;
 mod share;
 mod share_alignment;
@@ -212,6 +213,7 @@ use opds::*;
 use progress::*;
 use reading::*;
 use reading_log::*;
+use revisions::*;
 use scan_input::*;
 #[cfg(test)]
 use share::*;
@@ -718,6 +720,7 @@ fn build_app_state(
         sync_schedule_lock: Arc::new(Mutex::new(())),
         sync_report_backfill: Arc::default(),
         covers_dir: config.data_dir.join("covers"),
+        thumb_warming: Arc::default(),
         database: database.clone(),
         database_path,
         library: Arc::new(RwLock::new(LibraryState::default())),

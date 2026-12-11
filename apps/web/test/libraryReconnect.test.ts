@@ -6,7 +6,7 @@ import { loadHook } from "./hookHarness.ts";
 
 const unreachable = () => new TypeError("Load failed");
 
-function fixture(getBooks: () => Promise<unknown[]>, deviceOnline = true) {
+function fixture(getBooks: () => Promise<unknown[]>, deviceOnline = true, native = false) {
   const timers: Array<{ callback: () => void; delay: number }> = [];
   const offline: boolean[] = [];
   const errors: Array<string | null> = [];
@@ -20,7 +20,11 @@ function fixture(getBooks: () => Promise<unknown[]>, deviceOnline = true) {
       clearTimeout: noop
     }
   });
-  Object.defineProperty(globalThis, "navigator", { value: { onLine: deviceOnline }, configurable: true });
+  const device = { onLine: deviceOnline };
+  const page = { hidden: false };
+  Object.defineProperty(globalThis, "navigator", { value: device, configurable: true });
+  Object.defineProperty(globalThis, "document", { value: page, configurable: true });
+  const retryTimer = ref<number | null>(null);
   const book = { id: "book", source: "server", tracks: [{ id: "track" }], progress: null };
   const loadBooksRef = ref<() => Promise<void>>(async () => undefined);
   const generation = ref(0);
@@ -42,8 +46,8 @@ function fixture(getBooks: () => Promise<unknown[]>, deviceOnline = true) {
       progressSeekOptions: () => ({}), readProgressSeekIntent: () => null }
   })({
     audioRef: ref(null), currentUser: { id: "reader" }, initialLibraryHydrated: ref(false), isOperaLibre: false,
-    libraryProgressReplaysRef: ref(new Map()), libraryRequestGenerationRef: generation, libraryRetryTimerRef: ref(null),
-    loadBooksRef, localMode: false, native: false, nativeAudioRef: ref(false), nativePlaybackPlayingRef: ref(false),
+    libraryProgressReplaysRef: ref(new Map()), libraryRequestGenerationRef: generation, libraryRetryTimerRef: retryTimer,
+    loadBooksRef, localMode: false, native, nativeAudioRef: ref(false), nativePlaybackPlayingRef: ref(false),
     onServerReachable: () => { reachable += 1; }, reconcileServerBookGains: noop, resumeReconciliationBookIdRef: ref(null), setBooks: noop,
     setError: (value: string | null) => errors.push(value), setIsLoading: (value: boolean) => loading.push(value),
     setIsOffline: (value: boolean) => offline.push(value), setLibationBooks: noop, setLibationBooksLoaded: noop,
@@ -60,7 +64,8 @@ function fixture(getBooks: () => Promise<unknown[]>, deviceOnline = true) {
     for (let index = 0; index < 5; index += 1) await new Promise(resolve => setImmediate(resolve));
     return timer.delay;
   }
-  return { library, timers, offline, errors, loading, runNextTimer, generation, reachable: () => reachable };
+  return { library, timers, offline, errors, loading, runNextTimer, generation, reachable: () => reachable,
+    device, page, retryTimer };
 }
 
 test("a launch that reaches the server on a retry never shows offline", async () => {
@@ -141,4 +146,78 @@ test("a listing that fails after its session ended schedules nothing", async () 
   await loading;
   assert.equal(f.timers.length, 0);
   assert.ok(!f.offline.includes(true));
+});
+
+test("a reconnect waits while a browser tab is in the background and stays pending for the wake", async () => {
+  let attempts = 0;
+  const f = fixture(async () => {
+    if (++attempts === 1) throw unreachable();
+    return [];
+  });
+  await f.library.loadBooks();
+  f.page.hidden = true;
+  const delay = await f.runNextTimer();
+  assert.equal(attempts, 1, "no request is sent from a background tab");
+  assert.equal(f.timers.length, 1);
+  assert.equal(f.timers[0]!.delay, delay);
+  // The app's wake handler retries only while a reconnect is pending.
+  assert.notEqual(f.retryTimer.current, null);
+  f.page.hidden = false;
+  await f.runNextTimer();
+  assert.equal(attempts, 2);
+  assert.equal(f.timers.length, 0);
+});
+
+// A locked phone or CarPlay keeps the app hidden for a whole listening
+// session; reaching the server then is what replays its progress.
+test("the phone apps keep reconnecting while hidden", async () => {
+  let attempts = 0;
+  const f = fixture(async () => {
+    if (++attempts === 1) throw unreachable();
+    return [];
+  }, true, true);
+  await f.library.loadBooks();
+  f.page.hidden = true;
+  const delay = await f.runNextTimer();
+  assert.ok(delay <= 30_000);
+  assert.equal(attempts, 2, "the hidden app retried");
+  assert.equal(f.timers.length, 0);
+  assert.equal(f.reachable(), 1);
+});
+
+test("the phone apps still wait while the device has no network", async () => {
+  let attempts = 0;
+  const f = fixture(async () => {
+    if (++attempts === 1) throw unreachable();
+    return [];
+  }, true, true);
+  await f.library.loadBooks();
+  f.page.hidden = true;
+  f.device.onLine = false;
+  await f.runNextTimer();
+  await f.runNextTimer();
+  assert.equal(attempts, 1, "no request is sent with no network");
+  assert.notEqual(f.retryTimer.current, null);
+  f.device.onLine = true;
+  await f.runNextTimer();
+  assert.equal(attempts, 2);
+});
+
+test("a reconnect waits while the device has no network and runs once it returns", async () => {
+  let attempts = 0;
+  const f = fixture(async () => {
+    if (++attempts === 1) throw unreachable();
+    return [];
+  });
+  await f.library.loadBooks();
+  f.device.onLine = false;
+  await f.runNextTimer();
+  await f.runNextTimer();
+  assert.equal(attempts, 1, "no request is sent with no network");
+  assert.notEqual(f.retryTimer.current, null);
+  f.device.onLine = true;
+  // The online event or the next pending tick, whichever comes first.
+  await f.library.loadBooks();
+  assert.equal(attempts, 2);
+  assert.equal(f.retryTimer.current, null);
 });

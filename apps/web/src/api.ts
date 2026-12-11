@@ -8,6 +8,8 @@ import { ConditionalCaches } from "./etagCache";
 import type { Clip } from "./clips";
 import type { WrappedSummary } from "./wrappedModel";
 import { fetchWithTimeout } from "./fetchWithTimeout";
+import { holdStaleBuildReload } from "./staleBuild";
+import { keepSnapshot, loadSnapshot, type ResponseSnapshotStore } from "./responseSnapshots";
 import { giftBrokerTransportSecure } from "./giftBrokerOrigin";
 import { parseCreatedGift, parseGiftInventory, type SelectedGiftRequest } from "./giftSelectionModel";
 import { giftOwnerConfigurationPayload, parseGiftConnectionCheck, parseGiftOwnerConfiguration, type GiftOwnerConfigurationRequest } from "./giftOwnerSetupModel";
@@ -905,7 +907,7 @@ export type BookChapterNotes = {
 const chapterNotesRoute = (bookId: string) => `/api/books/${encodeURIComponent(bookId)}/chapter-notes`;
 
 export async function getBookChapterNotes(bookId: string) {
-  return request<BookChapterNotes>(chapterNotesRoute(bookId));
+  return requestConditional<BookChapterNotes>(chapterNotesRoute(bookId), undefined, undefined, true);
 }
 
 export async function generateBookChapterNotes(bookId: string) {
@@ -924,6 +926,9 @@ function conditionalScope(base: string, token: string | null): string {
 
 export function clearConditionalCache() {
   conditionalCaches.clear();
+  // Signing out may also have cleared the kept answers, so look at storage again.
+  snapshotsRead.clear();
+  keptSnapshotEtags.clear();
 }
 
 export function getCachedBooksEtag(): string | null {
@@ -944,17 +949,77 @@ export function seedBooksEtagCache(books: Book[], etag: string | null) {
   );
 }
 
+const syncMapRoute = (bookId: string) => `/api/books/${encodeURIComponent(bookId)}/sync`;
+
+/** The ETag of the map last fetched for a book in this run, if the server sent one. */
+export function getCachedSyncMapEtag(bookId: string): string | null {
+  if (getServerType() !== "operalibre") return null;
+  const path = syncMapRoute(bookId);
+  return conditionalCaches.for(path).get<SyncMap>(conditionalScope(currentApiBase(), getStoredToken()), path)?.etag ?? null;
+}
+
+/**
+ * Seed the conditional cache with the map stored beside a downloaded book, so
+ * the first check of a launch is a conditional request rather than a full
+ * download. A map already fetched in this run wins.
+ */
+export function seedSyncMapEtagCache(bookId: string, map: SyncMap, etag: string | null) {
+  if (getServerType() !== "operalibre" || !etag) return;
+  const path = syncMapRoute(bookId);
+  conditionalCaches.for(path).seed(conditionalScope(currentApiBase(), getStoredToken()), path, etag, map);
+}
+
+let responseSnapshots: ResponseSnapshotStore | null = null;
+// Kept answers already read from storage this run, and what storage holds for
+// each as far as this run knows (see keepSnapshot). Storage is read once per
+// answer: after that the memory cache has the copy, or there was none.
+const snapshotsRead = new Set<string>();
+const keptSnapshotEtags = new Map<string, string | null>();
+
+/** Where answers worth keeping across launches are stored (responseSnapshots.ts). */
+export function setResponseSnapshotStore(store: ResponseSnapshotStore | null) {
+  responseSnapshots = store;
+}
+
+/** A separate copy of a JSON value, so no caller can change the cached one. */
+function copyJson<T>(value: T): T {
+  return typeof structuredClone === "function" ? structuredClone(value) : JSON.parse(JSON.stringify(value)) as T;
+}
+
+/**
+ * A GET that sends the ETag of the last answer it cached and reuses that
+ * answer when the server replies 304. A server that sends no ETag is asked
+ * plainly every time, exactly as `request` would.
+ *
+ * With `copies`, every call hands back its own object, as `request` does. A
+ * screen that polls until the answer changes, or keeps what it was given and
+ * edits it, then behaves as it did before; the cache saves the download, not
+ * the object. Without it, a 304 returns the very object from before, which
+ * lets the large listings skip re-rendering what has not changed.
+ */
 async function requestConditional<T>(
   path: string,
   options?: RequestOptions,
-  timeoutMs = 30_000
+  timeoutMs = 30_000,
+  copies = false
 ): Promise<T> {
   requireOperaLibreServer();
   const base = currentApiBase();
   const token = getStoredToken();
   const scope = conditionalScope(base, token);
   const conditionalCache = conditionalCaches.for(path);
-  const cached = conditionalCache.get<T>(scope, path);
+  let cached = conditionalCache.get<T>(scope, path);
+  const snapshots = responseSnapshots;
+  const snapshotKey = snapshots?.keyFor(path) ?? null;
+  if (!cached && snapshots && snapshotKey && !snapshotsRead.has(snapshotKey)) {
+    snapshotsRead.add(snapshotKey);
+    const kept = await loadSnapshot(snapshots, snapshotKey);
+    if (kept !== undefined) keptSnapshotEtags.set(snapshotKey, kept?.etag ?? null);
+    if (kept) {
+      conditionalCache.seed(scope, path, kept.etag, kept.value);
+      cached = conditionalCache.get<T>(scope, path);
+    }
+  }
   const { ignoreUnauthorized = false, ...init } = options ?? {};
   const headers = new Headers(init?.headers);
   if (token) {
@@ -978,7 +1043,7 @@ async function requestConditional<T>(
     }
 
     if (response.status === 304 && cached) {
-      return cached.value;
+      return copies ? copyJson(cached.value) : cached.value;
     }
 
     if (!response.ok) {
@@ -994,12 +1059,23 @@ async function requestConditional<T>(
       throw new ApiError(message, response.status, retryAfterSeconds(response));
     }
 
+    if (response.status === 204) {
+      conditionalCache.delete(scope, path);
+      return undefined as T;
+    }
+
     const data = await response.json() as T;
     const etag = response.headers.get("ETag");
     if (etag) {
-      conditionalCache.set(scope, path, etag, data);
+      conditionalCache.set(scope, path, etag, copies ? copyJson(data) : data);
     } else {
       conditionalCache.delete(scope, path);
+    }
+    if (snapshots && snapshotKey) {
+      void keepSnapshot(snapshots, snapshotKey, etag, data, keptSnapshotEtags.get(snapshotKey)).then((kept) => {
+        if (kept === undefined) keptSnapshotEtags.delete(snapshotKey);
+        else keptSnapshotEtags.set(snapshotKey, kept);
+      });
     }
     return data;
   }, timeoutMs);
@@ -1110,7 +1186,7 @@ export async function getProfileStats() {
   if (isDemoMode()) return getDemoProfileStats();
   // Streaks and the calendar are drawn against the reader's own days, so the
   // server needs to know which day "today" is here rather than in UTC.
-  return request<ProfileStats>(`/api/profile/stats?tzOffsetMinutes=${tzOffsetMinutes()}`);
+  return requestConditional<ProfileStats>(`/api/profile/stats?tzOffsetMinutes=${tzOffsetMinutes()}`, undefined, undefined, true);
 }
 
 /** This reader's year in review. Older servers answer 404. */
@@ -1531,7 +1607,7 @@ export type ClipList = { clips: Clip[]; canExportAudio: boolean };
 /** A book's clips, or null from a server released before clips existed. */
 export async function listClips(bookId: string): Promise<ClipList | null> {
   try {
-    const list = await request<ClipList | null>(`/api/books/${encodeURIComponent(bookId)}/clips`);
+    const list = await requestConditional<ClipList | null>(`/api/books/${encodeURIComponent(bookId)}/clips`, undefined, undefined, true);
     // Anything without a clip list, such as a fallback route answering for an
     // older server, means this server has no clips.
     return Array.isArray(list?.clips) ? list : null;
@@ -1615,21 +1691,31 @@ export async function rescanLibrary() {
   return request<Book[]>("/api/library/rescan", { method: "POST" });
 }
 
+/** An upload in flight would be cut off by a reload onto a new frontend build. */
+async function whileUploading<T>(upload: () => Promise<T>): Promise<T> {
+  const release = holdStaleBuildReload();
+  try {
+    return await upload();
+  } finally {
+    release();
+  }
+}
+
 export async function uploadAudiobook(bookName: string, files: File[]) {
   const body = new FormData();
   body.append("bookName", bookName);
   files.forEach((file) => body.append("files", file, file.name));
-  return request<Book[]>(
+  return whileUploading(() => request<Book[]>(
     "/api/library/upload",
     { method: "POST", body },
     24 * 60 * 60 * 1_000
-  );
+  ));
 }
 
 export async function uploadBookCover(bookId: string, file: File) {
   const body = new FormData();
   body.append("file", file, file.name);
-  return request<Book>(`/api/books/${encodeURIComponent(bookId)}/cover`, { method: "POST", body });
+  return whileUploading(() => request<Book>(`/api/books/${encodeURIComponent(bookId)}/cover`, { method: "POST", body }));
 }
 
 export async function removeBookCover(bookId: string) {
@@ -1639,11 +1725,11 @@ export async function removeBookCover(bookId: string) {
 export async function uploadEbook(bookId: string, file: File) {
   const body = new FormData();
   body.append("file", file, file.name);
-  return request<Book[]>(
+  return whileUploading(() => request<Book[]>(
     `/api/books/${encodeURIComponent(bookId)}/ebook`,
     { method: "POST", body },
     24 * 60 * 60 * 1_000
-  );
+  ));
 }
 
 /**
@@ -1690,7 +1776,7 @@ export type { BookRating };
 
 /** The listener's rating of a book. */
 export async function getBookRating(bookId: string, signal?: AbortSignal) {
-  const body = await request<{ rating: BookRating | null }>(`/api/books/${encodeURIComponent(bookId)}/rating`, { signal });
+  const body = await requestConditional<{ rating: BookRating | null }>(`/api/books/${encodeURIComponent(bookId)}/rating`, { signal }, undefined, true);
   return body.rating ?? null;
 }
 
@@ -1755,7 +1841,7 @@ export async function getLibationStatus() {
       manualRefreshesPerHour: 0
     } satisfies LibationStatus;
   }
-  return request<LibationStatus>("/api/libation/status");
+  return requestConditional<LibationStatus>("/api/libation/status", undefined, undefined, true);
 }
 
 export async function getLibationBooks() {
@@ -1868,7 +1954,7 @@ export async function getSyncMap(bookId: string, signal?: AbortSignal) {
     if (!response.ok) throw new Error("The demo timing map could not be loaded.");
     return await response.json() as SyncMap;
   }
-  return requestConditional<SyncMap>(`/api/books/${encodeURIComponent(bookId)}/sync`, { signal });
+  return requestConditional<SyncMap>(syncMapRoute(bookId), { signal });
 }
 
 /** Syncs the whole book, or with `chapters` (report indices), re-runs just those. */
@@ -1892,7 +1978,7 @@ export async function setSyncLanguage(bookId: string, language: string | null, e
 }
 
 export async function getAlignmentStatus() {
-  return request<AlignmentStatus>("/api/alignment/status");
+  return requestConditional<AlignmentStatus>("/api/alignment/status", undefined, undefined, true);
 }
 
 export type LibraryMove = { libraryRoot: string } & (
@@ -2049,7 +2135,7 @@ const serverBackends: Record<ServerType, ServerBackend> = {
       method: "POST", body: JSON.stringify({ username, password })
     }),
     logout: () => request("/api/auth/logout", { method: "POST" }),
-    user: () => request<AuthUser>("/api/auth/me"),
+    user: () => requestConditional<AuthUser>("/api/auth/me", undefined, undefined, true),
     // Startup falls back to cached books promptly when a server is unreachable.
     books: () => requestConditional<Book[]>("/api/books", undefined, STARTUP_TIMEOUT_MS),
     progress: (id, timeout) => request<Progress | null>(`/api/books/${encodeURIComponent(id)}/progress`, undefined, timeout),

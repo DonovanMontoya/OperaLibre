@@ -481,6 +481,8 @@ async fn static_web_assets_and_opds_are_compressed_and_hashed_assets_are_immutab
     std::fs::write(web.join("assets/app-abc123.js"), &js).unwrap();
     std::fs::write(web.join("assets/app-abc123.css"), &css).unwrap();
     std::fs::write(web.join("fonts/fraunces.woff2"), &font_bytes).unwrap();
+    std::fs::write(web.join("appearance-boot.js"), "document.documentElement;").unwrap();
+    std::fs::write(web.join("manifest.webmanifest"), "{}").unwrap();
     server.router = build_router(server.state.clone(), Some(&web), &[]).unwrap();
 
     let js_response = server
@@ -534,8 +536,9 @@ async fn static_web_assets_and_opds_are_compressed_and_hashed_assets_are_immutab
         "public, max-age=604800"
     );
 
-    // SPA fallback for an unknown asset path returns HTML and must never be cached as immutable.
-    let fallback_response = server
+    // A chunk missing after a frontend update must fail as a chunk, not come
+    // back as the app shell, and the miss must not be remembered.
+    let missing_chunk = server
         .send(
             Request::builder()
                 .uri("/assets/does-not-exist.js")
@@ -544,9 +547,38 @@ async fn static_web_assets_and_opds_are_compressed_and_hashed_assets_are_immutab
                 .unwrap(),
         )
         .await;
+    assert_eq!(missing_chunk.status, StatusCode::NOT_FOUND);
+    assert!(!missing_chunk.text().contains("operalibre-shell"));
+    assert_eq!(missing_chunk.header(header::CACHE_CONTROL), "no-store");
+
+    // Client-side routes still get the app shell, revalidated on every load.
+    let fallback_response = server
+        .send(
+            Request::builder()
+                .uri("/books/some-book")
+                .header(header::ACCEPT_ENCODING, "gzip")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
     assert_eq!(fallback_response.status, StatusCode::OK);
     assert_eq!(fallback_response.header(header::CONTENT_ENCODING), "gzip");
     assert_eq!(fallback_response.header(header::CACHE_CONTROL), "no-cache");
+
+    // Unhashed root files keep their names across updates, so they revalidate.
+    for name in ["appearance-boot.js", "manifest.webmanifest"] {
+        let response = server
+            .send(
+                Request::builder()
+                    .uri(format!("/{name}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(response.status, StatusCode::OK, "{name}");
+        assert_eq!(response.header(header::CACHE_CONTROL), "no-cache", "{name}");
+        assert!(!response.header(header::LAST_MODIFIED).is_empty(), "{name}");
+    }
 
     // OPDS XML feeds are compressible text/XML and should now be compressed.
     let opds_plain = server.get("/api/opds/books", &token).await;
@@ -563,4 +595,126 @@ async fn static_web_assets_and_opds_are_compressed_and_hashed_assets_are_immutab
     assert_eq!(opds_br.status, StatusCode::OK);
     assert_eq!(opds_br.header(header::CONTENT_ENCODING), "br");
     assert!(opds_br.body.len() < opds_plain.body.len());
+}
+
+#[tokio::test]
+async fn static_files_use_precompressed_siblings_and_fall_back_to_on_the_fly_compression() {
+    let mut server = TestServer::start(1).await;
+    let web = server._root.path().join("web-precompressed-test");
+    std::fs::create_dir_all(web.join("assets")).unwrap();
+    let js = format!(
+        "export const x = \"{}\";\n",
+        "audiobook-bundle ".repeat(128)
+    );
+    // Not real Brotli or gzip: if the server re-encoded either, or served
+    // the plain file instead, the bytes would not match.
+    let fake_br = b"precompressed-brotli-bytes".to_vec();
+    let fake_gz = b"precompressed-gzip-bytes".to_vec();
+    let html = format!(
+        "<!doctype html><body>{}</body>",
+        "operalibre-shell ".repeat(64)
+    );
+    std::fs::write(web.join("index.html"), &html).unwrap();
+    std::fs::write(web.join("index.html.br"), b"precompressed-shell").unwrap();
+    std::fs::write(web.join("assets/app-abc123.js"), &js).unwrap();
+    std::fs::write(web.join("assets/app-abc123.js.br"), &fake_br).unwrap();
+    std::fs::write(web.join("assets/app-abc123.js.gz"), &fake_gz).unwrap();
+    std::fs::write(web.join("assets/only-br-abc123.js"), &js).unwrap();
+    std::fs::write(web.join("assets/only-br-abc123.js.br"), &fake_br).unwrap();
+    std::fs::write(web.join("appearance-boot.js"), &js).unwrap();
+    std::fs::write(web.join("appearance-boot.js.br"), &fake_br).unwrap();
+    server.router = build_router(server.state.clone(), Some(&web), &[]).unwrap();
+
+    let fetch = |uri: &str, encoding: Option<&str>| {
+        let mut request = Request::builder().uri(uri);
+        if let Some(encoding) = encoding {
+            request = request.header(header::ACCEPT_ENCODING, encoding);
+        }
+        request.body(Body::empty()).unwrap()
+    };
+    let vary_names_encoding = |response: &TestResponse| {
+        response.headers.get_all(header::VARY).iter().any(|value| {
+            value
+                .to_str()
+                .unwrap()
+                .to_ascii_lowercase()
+                .contains("accept-encoding")
+        })
+    };
+
+    for uri in ["/assets/app-abc123.js", "/appearance-boot.js"] {
+        let br = server.send(fetch(uri, Some("br, gzip"))).await;
+        assert_eq!(br.status, StatusCode::OK, "{uri}");
+        assert_eq!(br.header(header::CONTENT_ENCODING), "br", "{uri}");
+        assert_eq!(br.body, fake_br, "{uri}");
+        assert!(
+            br.header(header::CONTENT_TYPE).contains("javascript"),
+            "{uri}: {}",
+            br.header(header::CONTENT_TYPE)
+        );
+        assert!(vary_names_encoding(&br), "{uri}");
+    }
+    let br = server
+        .send(fetch("/assets/app-abc123.js", Some("br")))
+        .await;
+    assert_eq!(
+        br.header(header::CACHE_CONTROL),
+        "public, max-age=31536000, immutable"
+    );
+
+    let gz = server
+        .send(fetch("/assets/app-abc123.js", Some("gzip")))
+        .await;
+    assert_eq!(gz.header(header::CONTENT_ENCODING), "gzip");
+    assert_eq!(gz.body, fake_gz);
+
+    let plain = server.send(fetch("/assets/app-abc123.js", None)).await;
+    assert_eq!(plain.status, StatusCode::OK);
+    assert_eq!(plain.header(header::CONTENT_ENCODING), "");
+    assert_eq!(plain.body, js.as_bytes());
+    assert!(
+        vary_names_encoding(&plain),
+        "a shared cache could hand out the Brotli copy"
+    );
+
+    // A gzip client next to a Brotli-only sibling gets real gzip from the
+    // compression layer, not the Brotli bytes.
+    let only_br = server
+        .send(fetch("/assets/only-br-abc123.js", Some("gzip")))
+        .await;
+    assert_eq!(only_br.status, StatusCode::OK);
+    assert_eq!(only_br.header(header::CONTENT_ENCODING), "gzip");
+    let mut decoded = String::new();
+    std::io::Read::read_to_string(
+        &mut flate2::read::GzDecoder::new(only_br.body.as_slice()),
+        &mut decoded,
+    )
+    .unwrap();
+    assert_eq!(decoded, js);
+
+    // The app shell fallback uses its sibling too, and stays revalidated.
+    let shell = server.send(fetch("/books/some-book", Some("br"))).await;
+    assert_eq!(shell.status, StatusCode::OK);
+    assert_eq!(shell.header(header::CONTENT_ENCODING), "br");
+    assert_eq!(shell.body, b"precompressed-shell");
+    assert_eq!(shell.header(header::CACHE_CONTROL), "no-cache");
+
+    // Siblings are not addressable on their own, and a missing chunk still
+    // fails as a chunk however it is asked for.
+    for uri in [
+        "/assets/app-abc123.js.br",
+        "/assets/app-abc123.js.gz",
+        "/assets/app-abc123.js%2Ebr",
+        "/assets/app-abc123.js.BR",
+        "/index.html.br",
+    ] {
+        let direct = server.send(fetch(uri, Some("br, gzip"))).await;
+        assert_eq!(direct.status, StatusCode::NOT_FOUND, "{uri}");
+        assert!(!direct.text().contains("operalibre-shell"), "{uri}");
+    }
+    let missing = server
+        .send(fetch("/assets/does-not-exist.js", Some("br")))
+        .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert_eq!(missing.header(header::CACHE_CONTROL), "no-store");
 }
