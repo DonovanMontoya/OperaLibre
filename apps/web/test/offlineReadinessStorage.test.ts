@@ -28,6 +28,11 @@ Reflect.set(globalThis, "indexedDB", { open() {
   const request = { result: { onversionchange: null, transaction(store: "data" | "media") {
     const tx = { oncomplete: null as null | (() => void), objectStore() {
       return {
+        getAllKeys(_query: unknown, limit: number) {
+          const req = { result: [...state.stores[store].keys()].slice(0, limit), onsuccess: null as null | (() => void) };
+          later(() => req.onsuccess?.());
+          return req;
+        },
         get(key: string) {
           const req = { result: undefined as unknown, onsuccess: null as null | (() => void) };
           later(() => { req.result = state.stores[store].get(key); req.onsuccess?.(); });
@@ -373,4 +378,22 @@ test("native artwork remains ready when directory enumeration fails but an older
   state.listingFails = true;
   assert.deepEqual((await offline.getBookOfflineReadiness(revised)).missingFiles, []);
   assert.equal(await offline.getOfflineCoverUrl(revised, true), `file://offline-media/server-a/${original.id}/cover.jpg`);
+});
+
+test("the audio inventory checks scoped and legacy candidates without guessing completeness", async () => {
+  reset(false);
+  const books = library(1000);
+  const media = state.stores.media;
+  const keys = ["server-a:book-1:track:track-1-0", "book-1:track:track-1-1", "book-2:track:track-2-0",
+    "server-b:book-3:track:track-3-0", "server-a:book-4:cover"];
+  for (const key of keys) media.set(key, { key, blob: new Blob(["audio"]) });
+  const candidates = await offline.downloadCandidates(books, state.scope);
+  assert.deepEqual(candidates, [books[1], books[2]]);
+  assert.equal(await offline.isBookDownloaded(books[1]), true);
+  assert.equal(await offline.isBookDownloaded(books[2]), false);
+  assert.ok(media.has("server-a:book-1:track:track-1-1"));
+  for (let i = 0; i <= 20_000; i++) media.set(String(i), {});
+  assert.equal(await offline.downloadCandidates(books, state.scope), books);
+  reset(true);
+  assert.equal(await offline.downloadCandidates(books, state.scope), books);
 });
