@@ -63,6 +63,280 @@ async fn library_listing_etag_returns_304_and_invalidates_on_position_and_gain_c
     assert_eq!(updated["volumeGain"].as_f64(), Some(2.0));
 }
 
+/// Revalidates `uri` with `tag` and returns the status and the tag sent back.
+async fn revalidate(
+    server: &TestServer,
+    token: &str,
+    uri: &str,
+    tag: &str,
+) -> (StatusCode, String) {
+    let response = server
+        .send(
+            Request::builder()
+                .uri(uri)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::IF_NONE_MATCH, tag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    (response.status, response.header(header::ETAG))
+}
+
+/// Asserts that `tag` no longer validates `uri` after `what` changed, and
+/// returns the replacement, which must validate at once.
+async fn assert_listing_moved(
+    server: &TestServer,
+    token: &str,
+    uri: &str,
+    tag: &str,
+    what: &str,
+) -> String {
+    let (status, moved) = revalidate(server, token, uri, tag).await;
+    assert_eq!(status, StatusCode::OK, "a stale tag survived: {what}");
+    assert_ne!(moved, tag, "{what}");
+    let (status, _) = revalidate(server, token, uri, &moved).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED, "after {what}");
+    moved
+}
+
+#[tokio::test]
+async fn library_listing_tag_moves_with_every_input_it_is_built_from() {
+    let server = TestServer::start(2).await;
+    let owner = server.setup_owner().await;
+    let reader = server.add_reader(&owner, "listing-reader").await;
+    let (book, track) = server.first_book_and_track(&owner).await;
+    let reader_id = server.get("/api/auth/me", &reader).await.json()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let first = server.get("/api/books", &owner).await;
+    assert_eq!(first.status, StatusCode::OK);
+    let mut tag = first.header(header::ETAG);
+    assert!(tag.starts_with("\"books-"), "{tag}");
+    // A tag from before this format, a hash of the body, has to miss.
+    let (status, _) = revalidate(&server, &owner, "/api/books", &bytes_etag(&first.body)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = revalidate(&server, &owner, "/api/books", &tag).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    // An unchanged repeat must not trade the tag for another one.
+    assert_eq!(
+        server.get("/api/books", &owner).await.header(header::ETAG),
+        tag
+    );
+
+    // The page size and cursor pick a different body.
+    let paged = server.get("/api/books?limit=1", &owner).await;
+    let paged_tag = paged.header(header::ETAG);
+    assert_ne!(paged_tag, tag);
+    let cursor = paged.header(axum::http::HeaderName::from_static("x-next-cursor"));
+    let next = server
+        .get(&format!("/api/books?limit=1&cursor={cursor}"), &owner)
+        .await
+        .header(header::ETAG);
+    assert_ne!(next, paged_tag);
+    let (status, _) = revalidate(&server, &owner, "/api/books", &paged_tag).await;
+    assert_eq!(status, StatusCode::OK, "a page tag validated the full list");
+
+    // Two accounts never share a tag, even over the same books.
+    let reader_tag = server.get("/api/books", &reader).await.header(header::ETAG);
+    assert_ne!(reader_tag, tag);
+
+    // The catalogue itself.
+    server.state.library.write().await.books[0].title = "Renamed".into();
+    tag = assert_listing_moved(&server, &owner, "/api/books", &tag, "a catalogue edit").await;
+
+    // The requester's own rows: progress, rating and volume.
+    // The fixture's books are short enough that any position is within the
+    // last 30 seconds, so the first checkpoint also records a completion.
+    // The second one moves the tag through the saved position alone.
+    save_position(&server, &owner, &book, &track, 5.0, serde_json::json!({})).await;
+    tag = assert_listing_moved(&server, &owner, "/api/books", &tag, "first checkpoint").await;
+    save_position(&server, &owner, &book, &track, 6.0, serde_json::json!({})).await;
+    tag = assert_listing_moved(&server, &owner, "/api/books", &tag, "own progress").await;
+    let rated = server
+        .send_json(
+            "PUT",
+            &format!("/api/books/{book}/rating"),
+            &owner,
+            serde_json::json!({ "rating": "loved" }),
+        )
+        .await;
+    assert_eq!(rated.status, StatusCode::OK, "{}", rated.text());
+    tag = assert_listing_moved(&server, &owner, "/api/books", &tag, "own rating").await;
+    let volume = server
+        .send_json(
+            "PUT",
+            &format!("/api/books/{book}/volume"),
+            &owner,
+            serde_json::json!({ "volumeGain": 2.0 }),
+        )
+        .await;
+    assert_eq!(volume.status, StatusCode::OK, "{}", volume.text());
+    tag = assert_listing_moved(&server, &owner, "/api/books", &tag, "own volume").await;
+
+    // Someone else's progress stays out of a listing that does not show it.
+    // Accounts share by default, so the owner opts out first.
+    async fn share(server: &TestServer, token: &str, on: bool) {
+        let response = server
+            .send_json(
+                "PUT",
+                "/api/me/progress-sharing",
+                token,
+                serde_json::json!({ "shareProgress": on }),
+            )
+            .await;
+        assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    }
+    share(&server, &owner, false).await;
+    tag = assert_listing_moved(&server, &owner, "/api/books", &tag, "leaving sharing").await;
+    // Written straight to the store: a checkpoint through the route can
+    // also record a completion, which moves every listing on its own.
+    let reader_position = |seconds: f64| Progress {
+        book_id: book.clone(),
+        track_id: track.clone(),
+        position_seconds: seconds,
+        book_position_seconds: seconds,
+        duration_seconds: None,
+        updated_at: unix_now_millis().to_string(),
+        finished_override: None,
+        recording: None,
+    };
+    server
+        .state
+        .progress
+        .set(&reader_id, &book, reader_position(0.5))
+        .await
+        .unwrap();
+    let (status, _) = revalidate(&server, &owner, "/api/books", &tag).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_MODIFIED,
+        "an unshared listener's progress moved the tag"
+    );
+
+    // Once both share, the reader's rows are part of the owner's listing.
+    share(&server, &owner, true).await;
+    tag = assert_listing_moved(&server, &owner, "/api/books", &tag, "a new sharer").await;
+    server
+        .state
+        .progress
+        .set(&reader_id, &book, reader_position(0.7))
+        .await
+        .unwrap();
+    tag = assert_listing_moved(&server, &owner, "/api/books", &tag, "a sharer's progress").await;
+    // Through the route too. The stored position already counts as finished,
+    // so this checkpoint records no completion.
+    save_position(&server, &reader, &book, &track, 0.9, serde_json::json!({})).await;
+    tag = assert_listing_moved(&server, &owner, "/api/books", &tag, "a sharer's checkpoint").await;
+    let rated = server
+        .send_json(
+            "PUT",
+            &format!("/api/books/{book}/rating"),
+            &reader,
+            serde_json::json!({ "rating": "liked" }),
+        )
+        .await;
+    assert_eq!(rated.status, StatusCode::OK, "{}", rated.text());
+    tag = assert_listing_moved(&server, &owner, "/api/books", &tag, "a sharer's rating").await;
+    server
+        .state
+        .users
+        .mutate(|users| {
+            let user = users
+                .users
+                .iter_mut()
+                .find(|user| user.id == reader_id)
+                .unwrap();
+            user.username = "renamed-reader".into();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    tag = assert_listing_moved(&server, &owner, "/api/books", &tag, "a sharer's name").await;
+
+    // Works decide which editions share a finish or a rating.
+    server.state.works.mutate(|_| Ok(())).await.unwrap();
+    tag = assert_listing_moved(&server, &owner, "/api/books", &tag, "the works index").await;
+
+    // Completion events mark books finished; reading sessions, which are
+    // written all through playback, are not shown and must not move the tag.
+    server
+        .state
+        .reading_history
+        .mutate(|history| {
+            history.sessions.clear();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let (status, _) = revalidate(&server, &owner, "/api/books", &tag).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_MODIFIED,
+        "a session flush moved the tag"
+    );
+    let finished = server
+        .state
+        .library
+        .read()
+        .await
+        .book(&book)
+        .unwrap()
+        .clone();
+    record_completion(
+        &server.state,
+        &reader_id,
+        &finished,
+        CompletionSource::Reached,
+        0,
+    )
+    .await;
+    tag = assert_listing_moved(&server, &owner, "/api/books", &tag, "a completion").await;
+
+    // Loudness analysis feeds the volume fields.
+    server
+        .state
+        .audio_analysis
+        .record(
+            &book,
+            StoredAnalysis {
+                fingerprint: finished.audio_fingerprint.clone(),
+                analyzer_version: ANALYZER_VERSION,
+                measurements: Some(Measurements {
+                    integrated_lufs: -20.0,
+                    true_peak_dbtp: -3.0,
+                    track_spread_lu: None,
+                    channel_balance_db: None,
+                }),
+            },
+            1.0,
+        )
+        .await
+        .unwrap();
+    tag = assert_listing_moved(&server, &owner, "/api/books", &tag, "a loudness analysis").await;
+
+    // A restore rewrites every listener's rows behind the stores.
+    server.state.database.listeners.touch_everyone();
+    tag = assert_listing_moved(&server, &owner, "/api/books", &tag, "a restore").await;
+    let _ = tag;
+
+    // Access rules decide what a reader sees.
+    let reader_tag = server.get("/api/books", &reader).await.header(header::ETAG);
+    let restricted = server
+        .send_json(
+            "PUT",
+            &format!("/api/users/{reader_id}/book-access"),
+            &owner,
+            serde_json::json!({ "allowedBookIds": [book] }),
+        )
+        .await;
+    assert_eq!(restricted.status, StatusCode::OK, "{}", restricted.text());
+    let (status, _) = revalidate(&server, &reader, "/api/books", &reader_tag).await;
+    assert_eq!(status, StatusCode::OK, "a tag survived an access change");
+}
+
 #[tokio::test]
 async fn library_listing_omits_duplicate_track_and_raw_metadata_while_detail_stays_full() {
     let server = TestServer::start(1).await;
@@ -121,6 +395,78 @@ async fn library_listing_omits_duplicate_track_and_raw_metadata_while_detail_sta
     let detail = server.get(&format!("/api/books/{id}"), &token).await.json();
     assert_eq!(detail["metadata"]["rawFields"].as_array().unwrap().len(), 1);
     assert_eq!(detail["tracks"][0]["chapters"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn polled_and_per_book_reads_answer_an_unchanged_body_with_304() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let (book, track) = server.first_book_and_track(&token).await;
+    let enabled = server
+        .send_json(
+            "PUT",
+            "/api/experimental-features/chapter-notes/enabled",
+            &token,
+            serde_json::json!({ "enabled": true }),
+        )
+        .await;
+    assert_eq!(enabled.status, StatusCode::OK, "{}", enabled.text());
+    save_position(&server, &token, &book, &track, 1.0, serde_json::json!({})).await;
+
+    for uri in [
+        "/api/auth/me".to_string(),
+        "/api/alignment/status".to_string(),
+        "/api/libation/status".to_string(),
+        "/api/profile/stats?tzOffsetMinutes=0".to_string(),
+        format!("/api/books/{book}/clips"),
+        format!("/api/books/{book}/rating"),
+        format!("/api/books/{book}/chapter-notes"),
+        format!("/api/books/{book}/progress"),
+    ] {
+        let first = server.get(&uri, &token).await;
+        assert_eq!(first.status, StatusCode::OK, "{uri}: {}", first.text());
+        let etag = first.header(header::ETAG);
+        assert!(!etag.is_empty(), "{uri} missing ETag");
+        assert_eq!(
+            first.header(header::CACHE_CONTROL),
+            "private, no-cache",
+            "{uri}"
+        );
+        let (status, _) = revalidate(&server, &token, &uri, &etag).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED, "{uri}");
+        let (status, _) = revalidate(&server, &token, &uri, "\"something-else\"").await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+    }
+
+    // A change to what a route shows gives it a new body and tag.
+    let rating_uri = format!("/api/books/{book}/rating");
+    let before = server.get(&rating_uri, &token).await.header(header::ETAG);
+    let rated = server
+        .send_json(
+            "PUT",
+            &rating_uri,
+            &token,
+            serde_json::json!({ "rating": "liked" }),
+        )
+        .await;
+    assert_eq!(rated.status, StatusCode::OK, "{}", rated.text());
+    assert!(
+        rated.header(header::ETAG).is_empty(),
+        "a write was given a tag"
+    );
+    let (status, after) = revalidate(&server, &token, &rating_uri, &before).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(after, before);
+
+    let progress_uri = format!("/api/books/{book}/progress");
+    let before = server.get(&progress_uri, &token).await.header(header::ETAG);
+    save_position(&server, &token, &book, &track, 2.0, serde_json::json!({})).await;
+    let (status, _) = revalidate(&server, &token, &progress_uri, &before).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a moved position was confirmed as unchanged"
+    );
 }
 
 #[tokio::test]
@@ -454,6 +800,33 @@ async fn android_origin_can_connect_sign_in_and_make_authenticated_changes() {
     );
 }
 
+/// Every app API call carries Authorization, so a preflight the browser
+/// forgets after five seconds would double the requests the phone makes.
+#[tokio::test]
+async fn app_origin_preflights_are_cached_by_the_browser() {
+    let server = TestServer::start(0).await;
+    for origin in crate::auth::OFFICIAL_APP_ORIGINS {
+        let preflight = server
+            .send(
+                Request::builder()
+                    .method("OPTIONS")
+                    .uri("/api/books")
+                    .header(header::ORIGIN, *origin)
+                    .header(header::ACCESS_CONTROL_REQUEST_METHOD, "GET")
+                    .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "authorization")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert!(preflight.status.is_success(), "{origin}");
+        assert_eq!(
+            preflight.header(header::ACCESS_CONTROL_ALLOW_ORIGIN),
+            *origin
+        );
+        assert_eq!(preflight.header(header::ACCESS_CONTROL_MAX_AGE), "600");
+    }
+}
+
 #[tokio::test]
 async fn untrusted_origins_cannot_use_cors_or_make_cookie_authenticated_changes() {
     let server = TestServer::start(1).await;
@@ -712,6 +1085,35 @@ async fn a_cookie_session_is_not_honored_from_an_official_app_origin() {
             "{origin}: the refused write must not revoke the session"
         );
     }
+}
+
+/// The session cookie is HttpOnly so page scripts cannot read it; the
+/// Audiobookshelf profile must not hand it back to one in the response body.
+#[tokio::test]
+async fn abs_me_echoes_only_a_bearer_token_never_the_session_cookie() {
+    let server = TestServer::start(0).await;
+    let bearer = server.setup_owner().await;
+    let cookie = server.setup_owner_cookie().await;
+    let cookie_token = cookie.split_once('=').unwrap().1.to_string();
+
+    let me = server.get("/abs/api/me", &bearer).await;
+    assert_eq!(me.status, StatusCode::OK, "{}", me.text());
+    assert_eq!(me.json()["token"], bearer.as_str());
+    assert_eq!(me.json()["username"], "owner");
+
+    let me = server
+        .send(
+            Request::builder()
+                .uri("/abs/api/me")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(me.status, StatusCode::OK, "{}", me.text());
+    assert_eq!(me.json()["username"], "owner");
+    assert_eq!(me.json()["token"], "");
+    assert!(!me.text().contains(&cookie_token));
 }
 
 /// An owner who lists an app origin in `allowed_origins` trusts it for cookies.

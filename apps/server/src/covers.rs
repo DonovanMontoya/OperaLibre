@@ -2,6 +2,7 @@
 
 use crate::*;
 use image::{ImageDecoder, ImageFormat, ImageReader, Limits};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) const MAX_COVER_UPLOAD_BYTES: usize = 8 * 1024 * 1024;
 const MAX_COVER_PIXELS: u64 = 16_000_000;
@@ -218,9 +219,43 @@ pub(crate) fn normalize_cover(bytes: &[u8]) -> Result<Vec<u8>, ApiError> {
     Ok(output.into_inner())
 }
 
-// Serialize misses so opening a large shelf cannot start many raster decoders
-// at once. Hold admission inside the blocking task even after disconnection.
-static DISPLAY_COVER_WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+// Bound misses so opening a large shelf cannot start many raster decoders at
+// once. Two workers, not one: a shelf's first view queues a job per book, and
+// background thumbnail warming takes at most one of them, so a reader's
+// request never waits behind the whole warming pass. Hold admission inside
+// the blocking task even after disconnection.
+static DISPLAY_COVER_WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+// Variant paths whose original could not be decoded or was too large. The
+// path is derived from the original's content tag, so a replaced original
+// gets a new path and is tried again. Without this, every cold request for an
+// undecodable cover would decode it again only to fail the same way.
+const MAX_REMEMBERED_COVER_FAILURES: usize = 4096;
+static FAILED_COVER_VARIANTS: LazyLock<std::sync::Mutex<HashSet<PathBuf>>> =
+    LazyLock::new(Default::default);
+
+fn cover_variant_failed(path: &FsPath) -> bool {
+    FAILED_COVER_VARIANTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(path)
+}
+
+fn remember_cover_variant_failure(path: &FsPath) {
+    let mut failed = FAILED_COVER_VARIANTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Forgetting everything at the cap costs at most one more decode per
+    // broken cover, and keeps the set bounded without tracking order.
+    if failed.len() >= MAX_REMEMBERED_COVER_FAILURES {
+        failed.clear();
+    }
+    failed.insert(path.to_path_buf());
+}
+
+fn undecodable_cover() -> ApiError {
+    ApiError::bad_request("Could not make a resized copy of this cover.")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CoverVariant {
@@ -304,6 +339,9 @@ pub(crate) async fn resized_cover(
     if let Some(cover) = cached().await {
         return Ok(cover);
     }
+    if cover_variant_failed(&path) {
+        return Err(undecodable_cover());
+    }
     let permit = DISPLAY_COVER_WORKERS
         .acquire()
         .await
@@ -311,27 +349,32 @@ pub(crate) async fn resized_cover(
     if let Some(cover) = cached().await {
         return Ok(cover);
     }
+    if cover_variant_failed(&path) {
+        return Err(undecodable_cover());
+    }
     let source = original.path.clone();
     let expected = original.etag.clone();
-    let (bytes, permit) = tokio::task::spawn_blocking(move || {
+    // The outer error is a read failure or a changed file, worth trying
+    // again; the inner one comes from these exact bytes and never will.
+    let (encoded, permit) = tokio::task::spawn_blocking(move || {
         let mut bytes = Vec::new();
         let file = std::fs::File::open(source)?;
         std::io::Read::read_to_end(&mut file.take(MAX_STORED_COVER_BYTES + 1), &mut bytes)?;
         if bytes.len() as u64 > MAX_STORED_COVER_BYTES {
-            return Err(ApiError::bad_request(
-                "Cover is too large for a display copy.",
-            ));
+            let too_large = ApiError::bad_request("Cover is too large for a display copy.");
+            return Ok((Err(too_large), permit));
         }
         if bytes_etag(&bytes) != expected {
             return Err(ApiError::conflict(
                 "Cover changed while making its display copy.",
             ));
         }
-        Ok((encode_resized_cover(&bytes, variant)?, permit))
+        Ok((encode_resized_cover(&bytes, variant), permit))
     })
     .await
     .map_err(|error| ApiError::internal(error.to_string()))??;
     let _permit = permit;
+    let bytes = encoded.inspect_err(|_| remember_cover_variant_failure(&path))?;
     create_private_directory(&directory)?;
     write_bytes_atomic(&path, &bytes).await?;
     // Retain only the current variant revision for this book.
@@ -352,6 +395,72 @@ pub(crate) async fn resized_cover(
         len: bytes.len() as u64,
         mime_type: "image/jpeg".into(),
     })
+}
+
+/// Coalesces thumbnail warming the way the sync report backfill coalesces its
+/// passes: scans finish in bursts, and one pass at a time walks every cover.
+#[derive(Default)]
+pub(crate) struct ThumbWarming {
+    requested: AtomicBool,
+    running: AtomicBool,
+}
+
+/// Makes, in the background, the shelf thumbnails a scan left missing, so
+/// the first view of a large shelf does not queue a resize per book. Never
+/// blocks the scan that asked for it.
+pub(crate) fn schedule_thumb_warming(state: &AppState) {
+    let warming = state.thumb_warming.clone();
+    warming.requested.store(true, Ordering::SeqCst);
+    if warming.running.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let state = state.clone();
+    tokio::spawn(async move {
+        // Optional work, so like the other deferred startup work it waits
+        // until an update trial is committed and adds no writes to a build
+        // that may still be rolled back. Without a trial this returns at once.
+        state.update_trial.wait_for_commit().await;
+        loop {
+            while warming.requested.swap(false, Ordering::SeqCst) {
+                let state = state.current_library();
+                // Copied out so the library lock is not held while encoding.
+                let originals = state
+                    .library
+                    .read()
+                    .await
+                    .cover_art
+                    .iter()
+                    .map(|(book_id, cover)| (book_id.clone(), cover.clone()))
+                    .collect::<Vec<_>>();
+                warm_thumbs(&state.covers_dir, originals, &state.shutdown.subscribe()).await;
+            }
+            warming.running.store(false, Ordering::SeqCst);
+            // A request landing between the last pass and the store above
+            // found the pass still running; pick it up rather than drop it.
+            if !warming.requested.load(Ordering::SeqCst)
+                || warming.running.swap(true, Ordering::SeqCst)
+            {
+                return;
+            }
+        }
+    });
+}
+
+/// One cover at a time, so warming holds at most one resize worker and a
+/// reader's own request always has the other.
+pub(crate) async fn warm_thumbs(
+    covers_dir: &FsPath,
+    originals: Vec<(String, CachedCover)>,
+    shutdown: &tokio::sync::watch::Receiver<bool>,
+) {
+    for (book_id, original) in originals {
+        if *shutdown.borrow() {
+            return;
+        }
+        // A cover that cannot be resized is remembered by `resized_cover`,
+        // and its request serves the original instead.
+        let _ = resized_cover(covers_dir, &book_id, &original, CoverVariant::Thumb).await;
+    }
 }
 
 fn encode_resized_cover(bytes: &[u8], variant: CoverVariant) -> Result<Vec<u8>, ApiError> {
@@ -749,5 +858,125 @@ mod tests {
         let cached_again = thumb_cover(dir.path(), "book-1", &original).await.unwrap();
         assert_eq!(cached_again.path, thumb.path);
         assert_eq!(cached_again.etag, thumb.etag);
+    }
+
+    fn cover_file(dir: &FsPath, name: &str, bytes: &[u8]) -> CachedCover {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        CachedCover {
+            mime_type: "image/png".into(),
+            etag: bytes_etag(bytes),
+            path,
+            len: bytes.len() as u64,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_undecodable_cover_is_not_decoded_again_until_it_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let broken = cover_file(dir.path(), "broken.png", b"not an image at all");
+        assert!(thumb_cover(dir.path(), "book", &broken).await.is_err());
+
+        // With every worker taken, only a remembered failure can answer.
+        let held = DISPLAY_COVER_WORKERS.acquire_many(2).await.unwrap();
+        let again = tokio::time::timeout(
+            Duration::from_secs(5),
+            thumb_cover(dir.path(), "book", &broken),
+        )
+        .await
+        .expect("a known failure waited for a worker");
+        assert!(again.is_err());
+
+        // A replaced original has a new tag, so it is tried again.
+        let replaced = cover_file(dir.path(), "broken.png", b"still not an image");
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(100),
+                thumb_cover(dir.path(), "book", &replaced),
+            )
+            .await
+            .is_err(),
+            "a changed original was refused without being tried"
+        );
+        drop(held);
+        assert!(thumb_cover(dir.path(), "book", &replaced).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn warming_makes_missing_thumbs_and_stops_on_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let originals = vec![
+            (
+                "good".to_string(),
+                cover_file(dir.path(), "good.png", &encoded(ImageFormat::Png, 800, 600)),
+            ),
+            (
+                "broken".to_string(),
+                cover_file(dir.path(), "broken.png", b"not an image"),
+            ),
+        ];
+        let thumb_dir = |book_id: &str| {
+            dir.path()
+                .join("thumb")
+                .join(hex_digest(Sha256::digest(book_id.as_bytes())))
+        };
+
+        let (stop, stopped) = tokio::sync::watch::channel(true);
+        warm_thumbs(dir.path(), originals.clone(), &stopped).await;
+        assert!(!thumb_dir("good").exists(), "warming ran after shutdown");
+
+        stop.send_replace(false);
+        warm_thumbs(dir.path(), originals.clone(), &stopped).await;
+        let warmed = std::fs::read_dir(thumb_dir("good")).unwrap().count();
+        assert_eq!(warmed, 1);
+        // The request path now finds the copy warming made.
+        let thumb = thumb_cover(dir.path(), "good", &originals[0].1)
+            .await
+            .unwrap();
+        assert_eq!(thumb.path.parent().unwrap(), thumb_dir("good"));
+        assert!(
+            thumb_cover(dir.path(), "broken", &originals[1].1)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn scheduled_warming_writes_nothing_during_an_update_trial() {
+        let root = tempfile::tempdir().unwrap();
+        let config = crate::test_support::test_config(root.path());
+        std::fs::create_dir_all(&config.data_dir).unwrap();
+        let mut state = crate::test_support::test_app_state(&config, "warming".into());
+        let original = cover_file(
+            root.path(),
+            "cover.png",
+            &encoded(ImageFormat::Png, 640, 480),
+        );
+        state
+            .library
+            .write()
+            .await
+            .cover_art
+            .insert("book".into(), original);
+        let thumbs = state.covers_dir.join("thumb");
+
+        state.update_trial = Arc::new(crate::update_trial::UpdateTrial::with_token(Some(
+            "trial".into(),
+        )));
+        schedule_thumb_warming(&state);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!thumbs.exists(), "warming wrote during an update trial");
+
+        let mut state = state;
+        state.update_trial = Arc::new(crate::update_trial::UpdateTrial::none());
+        state.thumb_warming = Arc::default();
+        schedule_thumb_warming(&state);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !thumbs.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("warming never made the thumbnail");
     }
 }

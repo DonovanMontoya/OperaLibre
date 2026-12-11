@@ -4,7 +4,8 @@ import { AlertCircle, Check, Download, ExternalLink, KeyRound, LoaderCircle, Plu
 import { cancelLibationLogin, completeLibationLogin, getLibationSetup, removeLibationAccount, setLibationAutoImport, startLibationLogin, updateLibationAccount } from "./api";
 import { ApiError } from "./apiError";
 import { errorMessage } from "./formatting";
-import { libationHelp, validAudibleResponse } from "./libationHelp";
+import { validAudibleResponse } from "./libationHelp";
+import { LibationError } from "./LibationError";
 import { useModalFocus } from "./useModalFocus";
 import type { usePurchases } from "./usePurchases";
 import type { AuthUser, LibationAccount, LibationLoginStarted, LibationSetup, LibationStatus } from "./types";
@@ -13,13 +14,6 @@ const SETUP_DOCS = "https://donovanmontoya.github.io/OperaLibre/libation.html";
 const MARKETPLACES = [["us", "United States"], ["uk", "United Kingdom"], ["ca", "Canada"], ["de", "Germany"], ["fr", "France"], ["au", "Australia"], ["jp", "Japan"], ["in", "India"], ["es", "Spain"]];
 
 type ManagementProps = { currentUser: AuthUser; native: boolean; purchases: ReturnType<typeof usePurchases>; };
-
-export function LibationError({ detail }: { detail: string; }) {
-  return <div className="audible-error" role="alert">
-    <p>{libationHelp(detail)}</p>
-    <details><summary>Details</summary><pre>{detail}</pre></details>
-  </div>;
-}
 
 function lastChecked(value: number | string | null | undefined) {
   const seconds = Number(value);

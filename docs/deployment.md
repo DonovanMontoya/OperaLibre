@@ -197,9 +197,22 @@ The server then serves the frontend at `/` and the API at `/api/...` from the sa
 
 ## Reverse proxy with TLS (nginx)
 
-The checked-in `operalibre-nginx.conf` is the production template. It includes HTTP-to-HTTPS redirection, TLS-only public service, login throttling, connection and body limits, query-string-safe access logs, security headers, long media timeouts, and a larger request allowance only for the authenticated uploader. Replace `books.example.com` and its certificate paths, then test the nginx configuration before reloading it.
+The checked-in `operalibre-nginx.conf` is the production template. It includes HTTP-to-HTTPS redirection, TLS-only public service with session resumption, login throttling, connection and body limits, query-string-safe access logs (the port `80` redirect logs nothing), security headers, cache lifetimes for the web app's static files, pooled keepalive connections to the server, long media timeouts, and larger request allowances only on the authenticated routes that accept files. Replace `books.example.com` and its certificate paths, then test the nginx configuration before reloading it.
 
-Two routes need their own `location` blocks, and the template has both. The Audiobookshelf-compatible API used by third-party apps lives under `/abs/`, outside `/api/`, so a proxy that only forwards `/api/` sends those requests to the web app instead of the server. Restoring a backup posts the whole archive to `/api/admin/backup`, which the server accepts up to 256 MiB; the general `/api/` ceiling of `2m` would reject it, so that path gets a `client_max_body_size 256m` block of its own.
+Several routes need their own `location` blocks, and the template has all of them. The Audiobookshelf-compatible API used by third-party apps lives under `/abs/`, outside `/api/`, so a proxy that only forwards `/api/` sends those requests to the web app instead of the server. The general `/api/` ceiling is `2m`, and four routes accept more than that:
+
+- `/api/library/upload` (the audiobook uploader) has no fixed server cap beyond `max_upload_gib`, so the template allows `20g`.
+- `/api/admin/backup` accepts a restore archive up to 256 MiB, so it gets `client_max_body_size 256m`.
+- `/api/books/{id}/ebook` accepts a paired EPUB up to 64 MiB, so a regex location gives it `65m` to leave room for multipart framing.
+- `/api/books/{id}/cover` accepts a cover image up to 8 MiB, so a regex location gives it `9m`. The same path serves cover images, so that block keeps the `/api/` response settings.
+
+nginx checks exact-match locations first, then regex locations, and uses a prefix location such as `/api/` only when no regex matches, so the two per-book patterns are anchored to take exactly those paths. Without them, cover and EPUB uploads over 2 MiB fail with `413 Request Entity Too Large`. The uploader and backup blocks stream the body straight to the server; the cover and EPUB blocks let nginx buffer the whole file first, because the server holds its library-wide upload lock while it reads the body and a slow client would otherwise block other uploads.
+
+The per-address connection limit is `100`. nginx counts each in-flight HTTP/2 request against `limit_conn`, not each TCP connection, so a single client loading a shelf of covers while audio streams, or a household sharing one public address, needs far more than a handful; when the limit is hit nginx answers `503`, which the app treats as the server being offline.
+
+Static files follow the same cache policy the server uses when it serves the app itself: content-hashed bundles under `/assets/` are cached for a year as immutable, bundled fonts under `/fonts/` for a week, and `index.html` and the other fixed-name files (`fonts.css`, `appearance-boot.js`, `manifest.webmanifest`, `/icons/`) are sent `no-cache` so an update takes effect on the next load. A missing file under `/assets/` returns `404` instead of falling back to `index.html`, so a tab left open across an update gets a load error for a removed chunk rather than HTML in place of JavaScript. The template sets these through a `map`, because an `add_header` inside a location block would drop the server-level security headers.
+
+The template also declares an `upstream` with `keepalive` so nginx reuses loopback connections to port `4920`, which needs `proxy_set_header Connection "";` in every proxied location, and a shared TLS session cache (`ssl_session_cache shared:operalibre_tls:10m`, one-day timeout) so returning clients resume sessions while session tickets stay off. If another site on the same nginx already declares an `upstream` or session cache zone with these names, rename them in the template.
 
 The template's uploader ceiling is `20g`, matching the default `max_upload_gib = 20`. If you change one, change the other. ZIP download limits, concurrency, staging location, and free-space reserve are enforced by the Rust server through `max_book_download_gib`, `max_concurrent_book_downloads`, `download_temp_dir`, and `min_download_free_gib`.
 
@@ -220,6 +233,8 @@ log_format operalibre '$remote_addr [$time_local] '
 server {
   listen 80;
   server_name books.example.com;
+  # The default log format would record media tokens from the request line.
+  access_log off;
   return 308 https://$host$request_uri;
 }
 
@@ -246,6 +261,27 @@ server {
   location = /api/admin/backup {
     client_max_body_size 256m;
     proxy_request_buffering off;
+    proxy_pass http://127.0.0.1:4920;
+    proxy_http_version 1.1;
+    proxy_set_header Host              $host;
+    proxy_set_header X-Forwarded-For   $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+  }
+
+  # Per-book uploads larger than the /api/ ceiling. Regex locations win over
+  # the /api/ prefix.
+  location ~ ^/api/books/[^/]+/cover$ {
+    client_max_body_size 9m;
+    proxy_pass http://127.0.0.1:4920;
+    proxy_http_version 1.1;
+    proxy_set_header Host              $host;
+    proxy_set_header X-Forwarded-For   $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+  }
+
+  location ~ ^/api/books/[^/]+/ebook$ {
+    client_max_body_size 65m;
     proxy_pass http://127.0.0.1:4920;
     proxy_http_version 1.1;
     proxy_set_header Host              $host;

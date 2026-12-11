@@ -384,6 +384,19 @@ export function useLibrary({
       applyLoadedBooks(cached, true);
       const retryIn = (delayMs: number) => {
         libraryRetryTimerRef.current = window.setTimeout(() => {
+          // With no network at all the request could only wait out its
+          // timeout, and a browser tab in the background has no one to show
+          // the shelf to. Keep a timer pending instead: the app's wake and
+          // `online` handlers retry at once only while one is. The phone apps
+          // stay hidden for a whole locked-screen or CarPlay session, which
+          // is when reaching the server again matters most: it is what ends
+          // offline mode and replays the progress saved meanwhile, so another
+          // device sees where this one got to.
+          const hiddenTab = !native && typeof document !== "undefined" && document.hidden;
+          if (hiddenTab || navigator.onLine === false) {
+            retryIn(delayMs);
+            return;
+          }
           libraryRetryTimerRef.current = null;
           void loadBooksRef.current();
         }, delayMs);

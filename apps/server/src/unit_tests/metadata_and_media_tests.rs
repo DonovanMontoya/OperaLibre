@@ -1586,6 +1586,20 @@ fn proxy_client_addresses_are_trusted_only_from_loopback() {
         super::request_client_ip("198.51.100.4:4000".parse().unwrap(), &headers),
         "198.51.100.4".parse::<std::net::IpAddr>().unwrap()
     );
+
+    // A proxy that adds its own line rather than merging leaves the client's
+    // forged line first; the proxy's observed address is still the one used.
+    let mut headers = super::HeaderMap::new();
+    headers.append("x-forwarded-for", "192.0.2.1".parse().unwrap());
+    headers.append("x-forwarded-for", "10.0.0.5, 203.0.113.9".parse().unwrap());
+    assert_eq!(
+        super::request_client_ip("127.0.0.1:4000".parse().unwrap(), &headers),
+        "203.0.113.9".parse::<std::net::IpAddr>().unwrap()
+    );
+    assert_eq!(
+        super::request_client_ip("198.51.100.4:4000".parse().unwrap(), &headers),
+        "198.51.100.4".parse::<std::net::IpAddr>().unwrap()
+    );
 }
 
 #[test]

@@ -35,6 +35,7 @@ pub(crate) struct AppState {
     pub(crate) sync_report_backfill: Arc<sync_report::Backfill>,
     /// Where cover art extracted during the scan is kept.
     pub(crate) covers_dir: PathBuf,
+    pub(crate) thumb_warming: Arc<covers::ThumbWarming>,
     /// Shared database handle whose state gate quiesces every writer during a
     /// destructive administrative restore.
     pub(crate) database: Database,
@@ -151,8 +152,16 @@ pub(crate) fn build_router(
 
     let protected_routes = Router::new()
         .route("/api/auth/logout", post(logout))
-        .route("/api/auth/me", get(me))
-        .route("/api/profile/stats", get(profile_stats))
+        // Polled, and fetched on every book open: an unchanged body comes
+        // back as an empty 304 (see `conditional_json`).
+        .route(
+            "/api/auth/me",
+            get(me).layer(middleware::from_fn(conditional_json)),
+        )
+        .route(
+            "/api/profile/stats",
+            get(profile_stats).layer(middleware::from_fn(conditional_json)),
+        )
         .route("/api/profile/wrapped", get(profile_wrapped))
         .route(
             "/api/library/migration",
@@ -276,7 +285,10 @@ pub(crate) fn build_router(
             "/api/library/faststart",
             get(faststart_status).post(start_faststart_conversion),
         )
-        .route("/api/libation/status", get(libation_status))
+        .route(
+            "/api/libation/status",
+            get(libation_status).layer(middleware::from_fn(conditional_json)),
+        )
         .route("/api/libation/setup", get(libation_setup))
         .route(
             "/api/libation/accounts/{profile_id}/auto-import",
@@ -377,7 +389,10 @@ pub(crate) fn build_router(
             "/api/books/{book_id}/sync/language",
             put(sync_report::set_sync_language),
         )
-        .route("/api/alignment/status", get(alignment_status))
+        .route(
+            "/api/alignment/status",
+            get(alignment_status).layer(middleware::from_fn(conditional_json)),
+        )
         .route("/api/sync-schedules", get(sync_schedule::list))
         .route(
             "/api/sync-sweep",
@@ -390,7 +405,9 @@ pub(crate) fn build_router(
         )
         .route(
             "/api/books/{book_id}/progress",
-            get(get_progress).put(update_progress),
+            get(get_progress)
+                .put(update_progress)
+                .layer(middleware::from_fn(conditional_json)),
         )
         .route(
             "/api/books/{book_id}/completion",
@@ -399,12 +416,16 @@ pub(crate) fn build_router(
         .route("/api/books/{book_id}/volume", put(update_book_volume))
         .route(
             "/api/books/{book_id}/rating",
-            get(get_book_rating).put(put_book_rating),
+            get(get_book_rating)
+                .put(put_book_rating)
+                .layer(middleware::from_fn(conditional_json)),
         )
         .route("/api/me/listening-events", post(post_listening_event))
         .route(
             "/api/books/{book_id}/clips",
-            get(list_clips).post(create_clip),
+            get(list_clips)
+                .post(create_clip)
+                .layer(middleware::from_fn(conditional_json)),
         )
         .route(
             "/api/books/{book_id}/clips/{clip_id}",
@@ -599,7 +620,8 @@ pub(crate) fn build_router(
             "/api/books/{book_id}/chapter-notes",
             get(crate::chapter_notes::get_book_chapter_notes)
                 .post(crate::chapter_notes::generate_book_chapter_notes)
-                .delete(crate::chapter_notes::delete_book_chapter_notes),
+                .delete(crate::chapter_notes::delete_book_chapter_notes)
+                .layer(middleware::from_fn(conditional_json)),
         )
         .route(
             "/api/experimental-features/chapter-notes/provider",
@@ -643,9 +665,31 @@ pub(crate) fn build_router(
     if let Some(dist_dir) = web_dist_dir {
         if dist_dir.join("index.html").is_file() {
             tracing::info!("serving web app from {}", dist_dir.display());
-            let static_service =
-                ServeDir::new(dist_dir).fallback(ServeFile::new(dist_dir.join("index.html")));
+            // The web build writes Brotli and gzip siblings of its text
+            // files, so a supporting client gets those bytes without the
+            // compression layer redoing the work on every request. Files
+            // without a sibling, and dist folders from builds that write
+            // none, are served plain and compressed on the fly as before;
+            // the layer leaves anything that already has a Content-Encoding
+            // alone. The updater swaps in a whole new folder, so its siblings
+            // always match their files; copying a build over an older one by
+            // hand can leave a stale sibling behind.
+            let static_service = ServeDir::new(dist_dir)
+                .precompressed_br()
+                .precompressed_gzip()
+                .fallback(
+                    ServeFile::new(dist_dir.join("index.html"))
+                        .precompressed_br()
+                        .precompressed_gzip(),
+                );
+            // Hashed chunks get no SPA fallback: a tab left open across a
+            // frontend update must see a missing lazy chunk fail, not receive
+            // the app shell as JavaScript.
+            let assets = ServeDir::new(dist_dir.join("assets"))
+                .precompressed_br()
+                .precompressed_gzip();
             let static_router = Router::new()
+                .nest_service("/assets", assets)
                 .fallback_service(static_service)
                 .layer(middleware::from_fn(static_cache_headers));
             app = app.fallback_service(static_router);
@@ -688,7 +732,11 @@ pub(crate) fn build_router(
                     axum::http::header::RETRY_AFTER,
                     axum::http::HeaderName::from_static("x-next-cursor"),
                 ])
-                .allow_credentials(true),
+                .allow_credentials(true)
+                // The phone apps are cross-origin and send Authorization, so
+                // without this every API call repeats its preflight after the
+                // browser's five-second default. WebKit caps the value at 600.
+                .max_age(Duration::from_secs(600)),
         )
         .layer(
             TraceLayer::new_for_http().make_span_with(|request: &axum::http::Request<Body>| {
@@ -736,14 +784,38 @@ pub(crate) fn is_compressible_content_type(content_type: &str) -> bool {
 
 async fn static_cache_headers(request: Request, next: Next) -> Response {
     let path = request.uri().path().to_owned();
-    let mut response = next.run(request).await;
-    if response.status() != StatusCode::OK || response.headers().contains_key(CACHE_CONTROL) {
+    // The compressed siblings are only ever a representation of the file
+    // they sit next to. Fetched by name they would arrive as opaque bytes
+    // with no Content-Encoding, so they are not addressable.
+    // Checked as ServeDir will resolve it: decoded, and without regard to
+    // case, which a case-insensitive volume ignores.
+    let resolved = percent_encoding::percent_decode_str(&path)
+        .decode_utf8_lossy()
+        .to_ascii_lowercase();
+    let is_sibling = resolved.ends_with(".br") || resolved.ends_with(".gz");
+    let mut response = if is_sibling {
+        StatusCode::NOT_FOUND.into_response()
+    } else {
+        next.run(request).await
+    };
+    if response.headers().contains_key(CACHE_CONTROL) {
+        return response;
+    }
+    let is_immutable_asset = path.starts_with("/assets/");
+    // A 404 is heuristically cacheable, and the chunk may be about to appear
+    // once the frontend update finishes installing.
+    if is_immutable_asset && response.status() == StatusCode::NOT_FOUND {
+        response
+            .headers_mut()
+            .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return response;
+    }
+    if response.status() != StatusCode::OK {
         return response;
     }
     // Vite content-hashes everything under /assets/, so those URLs never change.
     // Fonts in /fonts/ keep fixed names, so a replaced font must be picked up
     // within a week rather than stay cached for a year.
-    let is_immutable_asset = path.starts_with("/assets/");
     let is_font = path.starts_with("/fonts/");
     let is_html = response
         .headers()
@@ -765,7 +837,11 @@ async fn static_cache_headers(request: Request, next: Next) -> Response {
             CACHE_CONTROL,
             HeaderValue::from_static("public, max-age=604800"),
         );
-    } else if is_html {
+    } else {
+        // HTML and the other unhashed files (fonts.css, the appearance boot
+        // script, the manifest, icons) keep fixed names, so heuristic caching
+        // could run a stale boot script after an update. ServeDir's
+        // Last-Modified keeps the revalidation cheap.
         response
             .headers_mut()
             .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));

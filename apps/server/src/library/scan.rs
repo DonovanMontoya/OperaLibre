@@ -606,7 +606,7 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
             set_book_cover(book, cover, overridden);
         }
         drop(current_overrides);
-        library.books = books;
+        library.books = books.into();
         library.book_paths = book_paths;
         library.track_paths = track_paths;
         library.reading_paths = reading_paths;
@@ -620,6 +620,7 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
     remove_stale_covers(&stale_covers);
     sync_report::schedule_backfill(state);
     schedule_analysis(state);
+    crate::covers::schedule_thumb_warming(state);
     Ok(())
 }
 

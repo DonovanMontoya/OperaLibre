@@ -19,6 +19,7 @@ import { inspectOfflineReadiness, offlineCompanions } from "./offlineReadiness.t
 import { readBoundedGiftResponse } from "./giftLocalAssets.ts";
 import { createShelfCoverQueue, shelfCoverEvictions, type CachedShelfCover } from "./shelfCoverBudget.ts";
 import { loadGiftLocalSyncMap } from "./giftLocalSync.ts";
+import { createResponseSnapshots } from "./responseSnapshots.ts";
 import type { AuthUser, Book, CompanionFile, Progress, SyncMap, Track } from "./types";
 
 const DB_NAME = "operalibre-offline";
@@ -169,6 +170,7 @@ const coverFilePath = (book: Book) => {
 const companionFilePath = (book: Book, companion: CompanionFile) =>
   `${bookDirectory(book.id)}/companion-${sanitizeSegment(companion.id)}.${sanitizeSegment(companion.extension || "bin")}`;
 const syncMapFilePath = (book: Book) => `${bookDirectory(book.id)}/sync.json`;
+const syncMapEtagKey = (book: Book) => scopedKey(`syncEtag:${book.id}`);
 const companionMediaKind = (companion: CompanionFile) => `companion:${companion.id}`;
 const SYNC_MAP_KIND = "sync";
 
@@ -568,6 +570,9 @@ export async function downloadBookForOffline(
 ) {
   const total = book.tracks.length;
   signal?.throwIfAborted();
+  // The download may replace the map on disk, which the recorded ETag no
+  // longer describes.
+  recordOfflineSyncMapEtag(book, null);
   const readiness = retryMissing ? await getBookOfflineReadiness(book) : null;
   if (retryMissing && !readiness?.audio) throw new Error("Download the audio before retrying missing files.");
   if (Capacitor.isNativePlatform()) {
@@ -656,6 +661,7 @@ export async function downloadBookForOffline(
 }
 
 export async function removeBookDownload(book: Book) {
+  recordOfflineSyncMapEtag(book, null);
   if (Capacitor.isNativePlatform()) {
     // A persisted retry may not have reattached to the UI yet. Stop it before
     // removing the directory so it cannot recreate files after removal.
@@ -946,13 +952,37 @@ export async function getOfflineSyncMap(book: Book, signal?: AbortSignal): Promi
 }
 
 /**
+ * The server's ETag for the map stored with a downloaded book, recorded when
+ * the map was last written from a response that carried one. It lets the
+ * first reader open of a launch ask the server whether the map changed rather
+ * than downloading it whole again.
+ */
+export function getOfflineSyncMapEtag(book: Book): string | null {
+  if (book.source === "device") return null;
+  try {
+    return localStorage.getItem(syncMapEtagKey(book))?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+function recordOfflineSyncMapEtag(book: Book, etag: string | null | undefined, key = syncMapEtagKey(book)) {
+  try {
+    if (etag?.trim()) localStorage.setItem(key, etag.trim());
+    else localStorage.removeItem(key);
+  } catch {
+    // Storage can be unavailable in private browsing; the map is then fetched whole.
+  }
+}
+
+/**
  * Re-persists a freshly fetched map over the copy a downloaded book carries.
  * That copy is otherwise written once, at download time, so a book downloaded
  * before its narration had been aligned would never gain a usable map offline
  * until it was downloaded again. Best effort: a cache that cannot be refreshed
  * must not fail the reader, which already has the map in hand.
  */
-export async function saveOfflineSyncMap(book: Book, map: SyncMap, signal?: AbortSignal): Promise<void> {
+export async function saveOfflineSyncMap(book: Book, map: SyncMap, signal?: AbortSignal, etag?: string | null): Promise<void> {
   if (book.source === "device") return;
   // Freeze the destination before yielding: changing servers must never move
   // an in-flight write into the new server's cache.
@@ -960,10 +990,14 @@ export async function saveOfflineSyncMap(book: Book, map: SyncMap, signal?: Abor
   const directory = bookDirectory(book.id);
   const path = syncMapFilePath(book);
   const key = mediaKey(book.id, SYNC_MAP_KIND);
+  const etagKey = syncMapEtagKey(book);
   const isCurrent = () => !signal?.aborted && getServerStorageKey() === scope;
   try {
     if (!isCurrent() || !(await isBookDownloaded(book)) || !isCurrent()) return;
     const json = JSON.stringify(map);
+    // The recorded ETag must never describe a map other than the one on
+    // disk, so it is dropped before the write and recorded only after it.
+    recordOfflineSyncMapEtag(book, null, etagKey);
     if (Capacitor.isNativePlatform()) {
       await ensureMediaDirectory(directory);
       if (!isCurrent()) return;
@@ -972,12 +1006,13 @@ export async function saveOfflineSyncMap(book: Book, map: SyncMap, signal?: Abor
         directory: MEDIA_DIRECTORY,
         data: toBase64(new TextEncoder().encode(json).buffer as ArrayBuffer)
       });
-      return;
+    } else {
+      await write("media", {
+        key,
+        blob: new Blob([json], { type: "application/json" })
+      });
     }
-    await write("media", {
-      key,
-      blob: new Blob([json], { type: "application/json" })
-    });
+    recordOfflineSyncMapEtag(book, etag, etagKey);
   } catch {
     // Left as it was; the next open tries again.
   }
@@ -992,6 +1027,18 @@ export function releaseOfflineMediaUrl(url: string | null) {
  * checkAuth's offline branch would otherwise resurrect the last user from
  * this record the next time the server is unreachable.
  */
+/**
+ * Answers kept for the next launch's conditional requests, beside the cached
+ * library in IndexedDB. The account is the one this server last signed in,
+ * which is the account the app is showing.
+ */
+export const responseSnapshotStore = createResponseSnapshots({
+  read: (key) => read<unknown>("data", key),
+  write: (key, snapshot) => write("data", snapshot, key),
+  remove: (key) => removeRecord("data", key),
+  removePrefix: (prefix) => removeRecordsWithPrefix("data", prefix)
+}, getServerStorageKey, () => getOfflineUser()?.id ?? null);
+
 export function forgetOfflineUser(): void {
   try {
     localStorage.removeItem(scopedKey(USER_KEY));

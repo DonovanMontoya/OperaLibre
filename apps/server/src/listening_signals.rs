@@ -259,7 +259,7 @@ pub(crate) async fn put_book_rating(
     let now_ms = unix_now_millis();
     state
         .database
-        .call(move |connection| {
+        .call_for_listener(&auth.id, move |connection| {
             match rating {
                 Some(rating) => connection.execute(
                     "INSERT INTO book_ratings (user_id, book_id, work_id, rating, rated_at)
@@ -590,9 +590,10 @@ pub(crate) async fn remove_user_signals(
     database: &Database,
     user_id: &str,
 ) -> Result<(), ApiError> {
+    let listener = user_id.to_string();
     let user_id = user_id.to_string();
     database
-        .call(move |connection| {
+        .call_for_listener(&listener, move |connection| {
             connection.execute(
                 "DELETE FROM book_ratings WHERE user_id = ?1",
                 params![user_id],

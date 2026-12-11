@@ -624,8 +624,73 @@ test("only the save queued as the page goes away asks to outlive it", async () =
   playback.options.playbackTouchedRef.current = true;
   const sync = loadHook("useProgressSync", playback.dependencies)(playback.options);
   await sync.persistProgress();
+  // Moved since that save, so the hide has something to send.
+  playback.options.audioRef.current.currentTime += 5;
   await sync.persistProgress({ keepalive: true });
   assert.deepEqual(playback.writes.map(keepalive), [false, true]);
+});
+
+// Every app switch hides the page. A paused player the server has already
+// acknowledged at this spot sends nothing; anything unacknowledged still goes.
+test("hiding a paused player the server already acknowledged sends no write", async () => {
+  const f = fixture();
+  f.options.restoredProgressBookId.current = "book";
+  f.options.playbackTouchedRef.current = true;
+  f.options.audioRef.current.currentTime = 42;
+  const settings = { current: { rate: 1 } };
+  f.options.playbackSettingsRef = settings;
+  const sync = loadHook("useProgressSync", f.dependencies)(f.options);
+  await sync.persistProgress();
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.checkpoint().syncStatus, "synced");
+  const checkpoint = f.checkpoint();
+
+  await sync.persistProgress({ keepalive: true });
+  await sync.persistProgress({ keepalive: true });
+  assert.equal(f.writes.length, 1, "nothing changed since the acknowledged save");
+  assert.deepEqual(f.checkpoint(), checkpoint, "the acknowledged checkpoint is left as it is");
+
+  // A routine save is not a hide and is not skipped.
+  await sync.persistProgress();
+  assert.equal(f.writes.length, 2);
+
+  // A speed changed while paused is still sent.
+  settings.current = { rate: 1.5 };
+  await sync.persistProgress({ keepalive: true });
+  assert.equal(f.writes.length, 3);
+  await sync.persistProgress({ keepalive: true });
+  assert.equal(f.writes.length, 3);
+
+  // Moving, or playing, makes the hide send again.
+  f.options.audioRef.current.currentTime = 50;
+  await sync.persistProgress({ keepalive: true });
+  assert.equal(f.writes.length, 4);
+  f.options.audioRef.current.paused = false;
+  await sync.persistProgress({ keepalive: true });
+  assert.equal(f.writes.length, 5);
+});
+
+test("a hide still sends a save the server never acknowledged", async () => {
+  const f = fixture();
+  f.options.restoredProgressBookId.current = "book";
+  f.options.playbackTouchedRef.current = true;
+  f.options.audioRef.current.currentTime = 42;
+  const saveProgress = f.dependencies["./api"].saveProgress;
+  let reachable = false;
+  f.dependencies["./api"].saveProgress = async (...args: Parameters<typeof saveProgress>) => {
+    if (!reachable) {
+      f.writes.push({ progress: args[1], options: args[2] });
+      throw new TypeError("Load failed");
+    }
+    return saveProgress(...args);
+  };
+  const sync = loadHook("useProgressSync", f.dependencies)(f.options);
+  await sync.persistProgress();
+  assert.equal(f.checkpoint().syncStatus, "pending");
+  reachable = true;
+  await sync.persistProgress({ keepalive: true });
+  assert.equal(f.writes.length, 2, "the failed save is retried as the page hides");
+  assert.equal(f.checkpoint().syncStatus, "synced");
 });
 
 test("untouched playback writes nothing and a pending seek persists its target", async () => {

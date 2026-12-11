@@ -4,11 +4,15 @@ import UIKit
 // The store is real; network I/O is replaced with local image fixtures.
 private enum ArtworkFixture {
     static var beforeRead: ((URL) -> Void)?
+    /// Hosts that behave like a server that cannot be reached.
+    static var unreachableHosts: Set<String> = []
 }
 func resolveNativeAudioSourceURL(_ source: String) -> URL? { URL(string: source) }
-func fetchArtworkData(from url: URL) -> Data? {
+func fetchArtwork(from url: URL) -> ArtworkFetch {
     ArtworkFixture.beforeRead?(url)
-    return try? Data(contentsOf: url)
+    if let host = url.host, ArtworkFixture.unreachableHosts.contains(host) { return .unreachable }
+    guard url.isFileURL else { return .unavailable }
+    return (try? Data(contentsOf: url)).map { .loaded($0) } ?? .unavailable
 }
 
 final class CarArtworkTests: XCTestCase {
@@ -43,6 +47,7 @@ final class CarArtworkTests: XCTestCase {
     @MainActor
     func testReplacementAndRemovalPersistWithoutRevivingCachedArtwork() async throws {
         let store = CarLibraryStore()
+        store.carDidConnect()
         let first = try image(.red)
         let second = try image(.blue)
         let initial = snapshot(first.absoluteString)
@@ -82,6 +87,7 @@ final class CarArtworkTests: XCTestCase {
     @MainActor
     func testRemovalDuringAnArtworkReadCannotRepopulateItsCache() async throws {
         let store = CarLibraryStore()
+        store.carDidConnect()
         let source = try image(.green)
         let started = expectation(description: "read started")
         let release = DispatchSemaphore(value: 0)
@@ -113,6 +119,82 @@ final class CarArtworkTests: XCTestCase {
         XCTAssertNil(UserDefaults.standard.dictionary(forKey: sourcesKey)?["cover-book"])
         XCTAssertEqual(store.artwork(for: missing.books[0]).size.width, 108, "the late old image cannot remain in memory")
         store.clear()
+    }
+
+    private func books(_ sources: [String: String]) -> CarLibrarySnapshot {
+        var library = snapshot(nil)
+        library.books = sources.sorted { $0.key < $1.key }.map { id, source in
+            var book = library.books[0]
+            book.id = id
+            book.artworkUrl = source
+            return book
+        }
+        return library
+    }
+
+    @MainActor
+    func testLibraryArtworkWaitsForACarExceptTheWidgetBook() throws {
+        let store = CarLibraryStore()
+        store.clear()
+        var reads: [URL] = []
+        ArtworkFixture.beforeRead = { reads.append($0) }
+        defer { ArtworkFixture.beforeRead = nil; store.clear() }
+        let widget = try image(.red)
+        let other = try image(.blue)
+        let library = books(["widget": widget.absoluteString, "other": other.absoluteString])
+        store.save(library)
+        store.waitForArtworkWork()
+        XCTAssertEqual(reads, [], "no covers are downloaded without a car or a widget book")
+
+        store.keepArtwork(forBookId: "widget")
+        store.waitForArtworkWork()
+        XCTAssertEqual(reads, [widget])
+        store.save(library)
+        store.waitForArtworkWork()
+        XCTAssertEqual(reads, [widget], "a cached cover is used, not downloaded again")
+
+        store.carDidConnect()
+        store.waitForArtworkWork()
+        XCTAssertEqual(reads, [widget, other])
+        let reopened = CarLibraryStore()
+        XCTAssertEqual(reopened.artwork(for: library.books.first { $0.id == "other" }!).size.width, 20)
+
+        // After the car leaves, a changed cover is not fetched, and the old one
+        // is not shown in its place.
+        store.carDidDisconnect()
+        let replacement = try image(.green)
+        let changed = books(["widget": widget.absoluteString, "other": replacement.absoluteString])
+        store.save(changed)
+        store.waitForArtworkWork()
+        XCTAssertEqual(reads, [widget, other])
+        XCTAssertEqual(CarLibraryStore().artwork(for: changed.books.first { $0.id == "other" }!).size.width, 108)
+    }
+
+    @MainActor
+    func testArtworkPassStopsAtTheFirstUnreachableCoverAndResumesLater() throws {
+        let store = CarLibraryStore()
+        store.clear()
+        var reads: [URL] = []
+        ArtworkFixture.beforeRead = { reads.append($0) }
+        ArtworkFixture.unreachableHosts = ["offline.test"]
+        defer { ArtworkFixture.beforeRead = nil; ArtworkFixture.unreachableHosts = []; store.clear() }
+        let library = books(Dictionary(uniqueKeysWithValues: (1...5).map { ("book-\($0)", "https://offline.test/cover/\($0)") }))
+        store.carDidConnect()
+        store.save(library)
+        store.waitForArtworkWork()
+        XCTAssertEqual(reads.count, 1, "one unreachable cover ends the pass")
+
+        // The next trigger starts again; a cover that is merely missing does not
+        // stop the books after it.
+        reads = []
+        ArtworkFixture.unreachableHosts = []
+        let cover = try image(.red)
+        var mixed = books(["missing": "file:///unavailable-cover.png", "present": cover.absoluteString])
+        mixed.books += library.books
+        store.save(mixed)
+        store.waitForArtworkWork()
+        XCTAssertEqual(reads.count, 7)
+        XCTAssertEqual(store.artwork(for: mixed.books.first { $0.id == "present" }!).size.width, 20)
     }
 
     func testArtworkCacheIdentityIgnoresTokenAndHostRotationForHttpUrls() {

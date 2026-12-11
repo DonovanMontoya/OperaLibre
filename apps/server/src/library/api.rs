@@ -16,41 +16,188 @@ pub(crate) async fn list_books(
     Query(query): Query<ListBooksQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    ensure_startup_scan_finished(&state).await?;
+    // Every app launch revalidates the whole listing. Answer an unchanged one
+    // from stamps alone, before taking a generation slot or reading anyone's
+    // progress.
+    let etag = catalogue_etag(&state, &auth, &query).await;
+    if if_none_match_matches(&headers, &etag) {
+        return Ok(Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(ETAG, etag)
+            .header(CACHE_CONTROL, "private, no-cache")
+            .body(Body::empty())?);
+    }
     let lease = CatalogueLease::acquire(&state, &auth).await?;
-    catalogue_books_response(&state, auth, query, headers, lease).await
+    catalogue_books_response(&state, auth, query, etag, lease).await
+}
+
+/// A tag for `GET /api/books` built from the stamps of everything the body
+/// is made of, so an unchanged listing is recognised without building it:
+///
+/// - the catalogue (`library.books`: titles, metadata, covers, tracks,
+///   chapters, companions, and the order and ids the cursor walks);
+/// - the requester's account id, admin flag and book allowlist, which decide
+///   what is visible, and the query's page size and cursor;
+/// - the listeners whose progress is shared with the requester, by id and
+///   name, as the body names them;
+/// - SQLite rows of the requester and of each of those listeners: saved
+///   progress, volume settings and ratings, plus the restore epoch;
+/// - works (which editions share a finish or a rating), completion events,
+///   and loudness analyses.
+///
+/// Stamps are read before any data, so a write landing in between leaves the
+/// tag behind the body rather than ahead of it. The `books-` prefix keeps
+/// these apart from the content hashes this route used to send.
+pub(crate) async fn catalogue_etag(
+    state: &AppState,
+    auth: &AuthUser,
+    query: &ListBooksQuery,
+) -> String {
+    fn text(digest: &mut Sha1, value: &str) {
+        digest.update((value.len() as u64).to_le_bytes());
+        digest.update(value.as_bytes());
+    }
+    fn number(digest: &mut Sha1, value: u64) {
+        digest.update(value.to_le_bytes());
+    }
+
+    let sharers = progress_sharers(state, auth).await;
+    let listeners = &state.database.listeners;
+    let mut digest = Sha1::new();
+    number(&mut digest, process_nonce());
+    number(&mut digest, listeners.epoch());
+    number(&mut digest, listeners.of(&auth.id));
+    number(&mut digest, sharers.len() as u64);
+    for (user_id, username) in &sharers {
+        text(&mut digest, user_id);
+        text(&mut digest, username);
+        number(&mut digest, listeners.of(user_id));
+    }
+    number(&mut digest, state.works.stamp());
+    number(
+        &mut digest,
+        state.reading_history.read().await.completions.stamp(),
+    );
+    number(&mut digest, state.audio_analysis.stamp().await);
+    number(&mut digest, state.library.read().await.books.stamp());
+
+    text(&mut digest, &auth.id);
+    number(&mut digest, u64::from(auth.is_admin));
+    number(&mut digest, u64::from(auth.share_progress));
+    match &auth.allowed_book_ids {
+        None => number(&mut digest, u64::MAX),
+        Some(book_ids) => {
+            number(&mut digest, book_ids.len() as u64);
+            for book_id in book_ids {
+                text(&mut digest, book_id);
+            }
+        }
+    }
+    match query.limit {
+        None => number(&mut digest, u64::MAX),
+        Some(limit) => number(&mut digest, limit as u64),
+    }
+    match &query.cursor {
+        None => number(&mut digest, u64::MAX),
+        Some(cursor) => text(&mut digest, cursor),
+    }
+    format!("\"books-{}\"", hex_digest(digest.finalize()))
+}
+
+/// How many times the listing re-reads its page when the catalogue changes
+/// while progress loads, before it holds the catalogue across the load.
+const CATALOGUE_PAGE_ATTEMPTS: usize = 3;
+
+struct CataloguePage {
+    library: tokio::sync::OwnedRwLockReadGuard<LibraryState>,
+    start: usize,
+    limit: usize,
+    next_cursor: Option<String>,
+    enrichment: ProgressEnrichment,
+}
+
+/// The visible page and its progress. The catalogue is released while the
+/// progress queries run, so a slow database does not hold scans and the
+/// streams queued behind them; if the catalogue changed meanwhile, the page
+/// is read again so the progress always matches the books it is sent with.
+async fn catalogue_page(
+    state: &AppState,
+    auth: &AuthUser,
+    query: &ListBooksQuery,
+) -> Result<CataloguePage, ApiError> {
+    let limit = query
+        .limit
+        .map_or(usize::MAX, |limit| limit.clamp(1, MAX_BOOKS_PAGE));
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let library = state.library.clone().read_owned().await;
+        let stamp = library.books.stamp();
+        let start = query
+            .limit
+            .and(query.cursor.as_deref())
+            .and_then(|cursor| {
+                library
+                    .books
+                    .iter()
+                    .position(|book| book.id == cursor && can_access_book(auth, &book.id))
+            })
+            .map_or(0, |index| index + 1);
+        let mut visible = library.books[start..]
+            .iter()
+            .filter(|book| can_access_book(auth, &book.id));
+        let keys: Vec<(String, String)> = visible
+            .by_ref()
+            .take(limit)
+            .map(|book| (book.id.clone(), book.audio_fingerprint.clone()))
+            .collect();
+        let next_cursor = visible
+            .next()
+            .and_then(|_| keys.last().map(|(book_id, _)| book_id.clone()));
+        let keep_catalogue = attempt >= CATALOGUE_PAGE_ATTEMPTS;
+        let library = if keep_catalogue {
+            Some(library)
+        } else {
+            drop(library);
+            None
+        };
+        let borrowed: Vec<(&str, &str)> = keys
+            .iter()
+            .map(|(book_id, fingerprint)| (book_id.as_str(), fingerprint.as_str()))
+            .collect();
+        let enrichment = ProgressEnrichment::load_for(state, auth, &borrowed).await?;
+        let library = match library {
+            Some(library) => library,
+            None => state.library.clone().read_owned().await,
+        };
+        if library.books.stamp() == stamp {
+            return Ok(CataloguePage {
+                library,
+                start,
+                limit,
+                next_cursor,
+                enrichment,
+            });
+        }
+    }
 }
 
 pub(super) async fn catalogue_books_response(
     state: &AppState,
     auth: AuthUser,
     query: ListBooksQuery,
-    headers: HeaderMap,
+    etag: String,
     lease: CatalogueLease,
 ) -> Result<Response, ApiError> {
     ensure_startup_scan_finished(state).await?;
-    let library = state.library.clone().read_owned().await;
-    let start = query
-        .limit
-        .and(query.cursor.as_deref())
-        .and_then(|cursor| {
-            library
-                .books
-                .iter()
-                .position(|book| book.id == cursor && can_access_book(&auth, &book.id))
-        })
-        .map_or(0, |index| index + 1);
-    let limit = query
-        .limit
-        .map_or(usize::MAX, |limit| limit.clamp(1, MAX_BOOKS_PAGE));
-    let mut visible = library.books[start..]
-        .iter()
-        .filter(|book| can_access_book(&auth, &book.id));
-    let selected: Vec<&Book> = visible.by_ref().take(limit).collect();
-    let next_cursor = visible
-        .next()
-        .and_then(|_| selected.last().map(|book| book.id.clone()));
-    let enrichment = ProgressEnrichment::load(state, &auth, &selected).await?;
-    drop(selected);
+    let CataloguePage {
+        library,
+        start,
+        limit,
+        next_cursor,
+        enrichment,
+    } = catalogue_page(state, &auth, &query).await?;
     tokio::task::spawn_blocking(move || {
         let mut spool = CatalogueSpool::new(lease)?;
         spool.bytes(b"[")?;
@@ -68,17 +215,9 @@ pub(super) async fn catalogue_books_response(
             spool.finish_item()?;
         }
         spool.bytes(b"]")?;
-        let suffix = next_cursor
-            .as_ref()
-            .map_or_else(|| "\nend".to_string(), |cursor| format!("\nnext:{cursor}"));
-        let etag = spool.etag(suffix.as_bytes());
-        if if_none_match_matches(&headers, &etag) {
-            return Ok(Response::builder()
-                .status(StatusCode::NOT_MODIFIED)
-                .header(ETAG, etag)
-                .header(CACHE_CONTROL, "private, no-cache")
-                .body(Body::empty())?);
-        }
+        // Nothing below reads the catalogue; let scans in while a slow
+        // client drains the body.
+        drop(library);
         spool.response("application/json", Some(&etag), next_cursor.as_deref())
     })
     .await
@@ -91,17 +230,13 @@ pub(crate) async fn rescan(
 ) -> Result<Response, ApiError> {
     let lease = CatalogueLease::acquire(&state, &auth).await?;
     rescan_library(&state).await?;
-    catalogue_books_response(
-        &state.current_library(),
-        auth,
-        ListBooksQuery {
-            limit: None,
-            cursor: None,
-        },
-        HeaderMap::new(),
-        lease,
-    )
-    .await
+    let state = state.current_library();
+    let query = ListBooksQuery {
+        limit: None,
+        cursor: None,
+    };
+    let etag = catalogue_etag(&state, &auth, &query).await;
+    catalogue_books_response(&state, auth, query, etag, lease).await
 }
 
 pub(crate) async fn get_book(

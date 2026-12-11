@@ -617,10 +617,17 @@ pub(crate) async fn serve_file_response(
         .map(|root| root.to_path_buf())
         .collect::<Vec<_>>();
     let revalidated = caching == FileCaching::Revalidated;
+    // Waits rather than refusing: a reader opening a book fetches its sync
+    // map and companions together, and the route's request timeout already
+    // bounds how long a queued request can sit here.
     let hash_permit = if revalidated {
-        Some(ETAG_SLOTS.clone().try_acquire_owned().map_err(|_| {
-            ApiError::too_many_requests("Companion validation is busy. Try again shortly.")
-        })?)
+        Some(
+            ETAG_SLOTS
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| ApiError::internal("Companion validation is unavailable"))?,
+        )
     } else {
         None
     };
@@ -986,7 +993,12 @@ pub(crate) async fn archive_response(
     let file_size = metadata.len();
 
     let safe_filename = sanitize_filename(book_title);
-    let stream = ReaderStream::new(RemoveOnDropFile::guarded(file, zip_path, download_permit));
+    // A whole book is hundreds of megabytes; 4 KiB reads would cost far more
+    // syscalls and wakeups than the audio streams' chunk size.
+    let stream = ReaderStream::with_capacity(
+        RemoveOnDropFile::guarded(file, zip_path, download_permit),
+        MEDIA_STREAM_BUFFER_CAPACITY,
+    );
     let body = Body::from_stream(stream);
 
     Ok(Response::builder()
@@ -1217,6 +1229,40 @@ mod etag_budget_tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[tokio::test]
+    async fn a_companion_request_waits_for_a_hash_slot_instead_of_failing() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("book.txt");
+        std::fs::write(&path, "chapter one").unwrap();
+        let held = ETAG_SLOTS.clone().acquire_many_owned(2).await.unwrap();
+
+        let request = tokio::spawn({
+            let path = path.clone();
+            let root = root.path().to_path_buf();
+            async move {
+                serve_file_response(
+                    &path,
+                    &[root.as_path()],
+                    HeaderMap::new(),
+                    None,
+                    FileCaching::Revalidated,
+                )
+                .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!request.is_finished(), "a busy slot must queue the request");
+
+        drop(held);
+        let response = tokio::time::timeout(Duration::from_secs(5), request)
+            .await
+            .expect("the queued request never got a slot")
+            .unwrap()
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers().get(ETAG).is_some());
     }
 }
 

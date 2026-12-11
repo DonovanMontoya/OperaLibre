@@ -536,8 +536,11 @@ pub(crate) async fn abs_me(
     Extension(auth): Extension<AuthUser>,
     headers: HeaderMap,
 ) -> Result<Json<AbsUser>, ApiError> {
-    let token = token_from_headers(&headers)
-        .ok_or_else(|| ApiError::unauthorized("Missing authentication token."))?;
+    // Only a token the caller already holds is echoed. A session cookie is
+    // HttpOnly so page scripts cannot read it, and echoing it here would undo
+    // that; Audiobookshelf clients always send a bearer, so a cookie caller
+    // gets the field empty.
+    let token = token_from_authorization(&headers).unwrap_or_default();
     let progress = progress_for_user(&state, &auth).await?;
     Ok(Json(abs_user(&auth, token, progress)))
 }

@@ -425,9 +425,10 @@ impl ProgressStore {
     where
         F: FnOnce(Option<&Progress>) -> ProgressDecision + Send + 'static,
     {
+        let listener = user_id.to_string();
         let (user_id, book_id) = (user_id.to_string(), book_id.to_string());
         self.db
-            .transaction(move |transaction| {
+            .transaction_for_listener(&listener, move |transaction| {
                 let previous = transaction
                     .query_row(
                         "SELECT * FROM progress WHERE user_id = ?1 AND book_id = ?2",
@@ -491,16 +492,20 @@ impl ProgressStore {
         book_id: &str,
         progress: Progress,
     ) -> Result<(), ApiError> {
+        let listener = user_id.to_string();
         let (user_id, book_id) = (user_id.to_string(), book_id.to_string());
         self.db
-            .call(move |connection| upsert_progress(connection, &user_id, &book_id, &progress))
+            .call_for_listener(&listener, move |connection| {
+                upsert_progress(connection, &user_id, &book_id, &progress)
+            })
             .await
     }
 
     pub(crate) async fn remove_user(&self, user_id: &str) -> Result<(), ApiError> {
+        let listener = user_id.to_string();
         let user_id = user_id.to_string();
         self.db
-            .transaction(move |transaction| {
+            .transaction_for_listener(&listener, move |transaction| {
                 transaction.execute("DELETE FROM progress WHERE user_id = ?1", params![user_id])?;
                 transaction.execute(
                     "DELETE FROM progress_backups WHERE user_id = ?1",
@@ -578,9 +583,10 @@ impl BookSettingsStore {
         book_id: &str,
         gain: f64,
     ) -> Result<(), ApiError> {
+        let listener = user_id.to_string();
         let (user_id, book_id) = (user_id.to_string(), book_id.to_string());
         self.db
-            .call(move |connection| {
+            .call_for_listener(&listener, move |connection| {
                 connection.execute(
                     "INSERT INTO book_settings (user_id, book_id, volume_gain, manual)
                      VALUES (?1, ?2, ?3, 1)
@@ -600,9 +606,10 @@ impl BookSettingsStore {
         book_id: &str,
         enabled: bool,
     ) -> Result<(), ApiError> {
+        let listener = user_id.to_string();
         let (user_id, book_id) = (user_id.to_string(), book_id.to_string());
         self.db
-            .call(move |connection| {
+            .call_for_listener(&listener, move |connection| {
                 if enabled {
                     connection.execute(
                         "DELETE FROM book_settings WHERE user_id = ?1 AND book_id = ?2",
@@ -622,9 +629,10 @@ impl BookSettingsStore {
     }
 
     pub(crate) async fn remove_user(&self, user_id: &str) -> Result<(), ApiError> {
+        let listener = user_id.to_string();
         let user_id = user_id.to_string();
         self.db
-            .call(move |connection| {
+            .call_for_listener(&listener, move |connection| {
                 connection.execute(
                     "DELETE FROM book_settings WHERE user_id = ?1",
                     params![user_id],
@@ -640,6 +648,7 @@ pub(crate) struct CachedStore<T> {
     db: Database,
     persist: StoreShape,
     value: Arc<RwLock<T>>,
+    stamp: Arc<StoreStamp>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -656,6 +665,7 @@ impl<T: Serialize + Clone + Send + Sync + 'static> CachedStore<T> {
             db,
             persist,
             value: Arc::new(RwLock::new(value)),
+            stamp: Arc::default(),
         }
     }
 
@@ -663,8 +673,15 @@ impl<T: Serialize + Clone + Send + Sync + 'static> CachedStore<T> {
         self.value.read().await
     }
 
+    /// Changes whenever a mutation or restore publishes a new value.
+    pub(crate) fn stamp(&self) -> u64 {
+        self.stamp.get()
+    }
+
     pub(crate) async fn adopt_restored(&self, restored: T) {
-        *self.value.write().await = restored;
+        let mut value = self.value.write().await;
+        *value = restored;
+        self.stamp.touch();
     }
 
     pub(crate) async fn mutate<R, F>(&self, change: F) -> Result<R, ApiError>
@@ -686,6 +703,7 @@ impl<T: Serialize + Clone + Send + Sync + 'static> CachedStore<T> {
         let outcome = change(&mut draft)?;
         let payload = serde_json::to_string(&draft)?;
         let shape = self.persist;
+        let stamp = self.stamp.clone();
         // Once submitted, the worker owns both guards through commit and cache
         // publication, even if a request timeout drops the waiting future.
         self.db
@@ -706,6 +724,7 @@ impl<T: Serialize + Clone + Send + Sync + 'static> CachedStore<T> {
                 }
                 transaction.commit()?;
                 *value = draft;
+                stamp.touch();
                 after_commit(&value);
                 Ok(())
             })

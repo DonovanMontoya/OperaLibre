@@ -143,7 +143,6 @@ import { SheetPresence } from "./SheetPresence";
 import { FinishedBookPrompt } from "./FinishedBookPrompt";
 import { describeSyncJob } from "./syncJobProgress";
 import { renderCompanionTabs, renderEpubReader, renderReadalongPanel, renderReaderSyncActions, renderReaderSyncMessages } from "./ReaderPanel";
-import { AudibleManagement } from "./AudibleManagement";
 import { AgentAccessDialog } from "./AgentAccess";
 import { MiniPlayer } from "./MiniPlayer";
 import { PopOutPlayer } from "./PopOutPlayer";
@@ -163,6 +162,9 @@ const SettingsPage = lazy(() => import("./SettingsPage").then((m) => ({ default:
 const AudiobookUploadDialog = lazy(() => import("./UploadDialogs").then((m) => ({ default: m.AudiobookUploadDialog })));
 const EbookUploadDialog = lazy(() => import("./UploadDialogs").then((m) => ({ default: m.EbookUploadDialog })));
 const MetadataEditorDialog = lazy(() => import("./MetadataEditorDialog").then((m) => ({ default: m.MetadataEditorDialog })));
+// Audible account management needs the server and opens only from the store
+// and settings, so the shelf does not wait for it.
+const AudibleManagement = lazy(() => import("./AudibleManagement").then((m) => ({ default: m.AudibleManagement })));
 import { LazyViewBoundary } from "./LazyViewBoundary";
 import { useLibrary } from "./useLibrary";
 import { useLibraryRefresh } from "./useLibraryRefresh";
@@ -2103,7 +2105,11 @@ export function MainApp({
     selectedBook
   });
 
-  const audibleManagement = <AudibleManagement currentUser={currentUser} native={native} purchases={purchases} />;
+  const audibleManagement = <LazyViewBoundary>
+    <Suspense fallback={null}>
+      <AudibleManagement currentUser={currentUser} native={native} purchases={purchases} />
+    </Suspense>
+  </LazyViewBoundary>;
 
   const shownTab = spreadTab(nativeTab, shelfSpread, shelfLayout);
 

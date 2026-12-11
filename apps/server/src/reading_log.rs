@@ -28,6 +28,8 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::revisions::Versioned;
+
 /// A gap longer than this ends the sitting. Ten minutes is comfortably longer
 /// than a pause to make tea and comfortably shorter than "picked the book back
 /// up after dinner", which should read as two sessions.
@@ -193,8 +195,10 @@ pub struct CompletionEvent {
 pub struct ReadingHistory {
     #[serde(default)]
     pub sessions: Vec<ReadingSession>,
+    /// Stamped because the library listing shows finished books from these,
+    /// while the much busier `sessions` must not invalidate it.
     #[serde(default)]
-    pub completions: Vec<CompletionEvent>,
+    pub completions: Versioned<Vec<CompletionEvent>>,
     /// Per reader, the id of the newest completion event they have seen in the
     /// finish feed; everything after it is what the feed badges as new.
     #[serde(default)]

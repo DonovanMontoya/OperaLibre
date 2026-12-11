@@ -617,7 +617,12 @@ pub(crate) fn request_client_ip(peer_address: SocketAddr, headers: &HeaderMap) -
         return peer_address.ip();
     }
     headers
-        .get("x-forwarded-for")
+        .get_all("x-forwarded-for")
+        .iter()
+        // A proxy may add its own header line instead of merging into the
+        // client's, so the client's forged line can come first: only the
+        // last line is the proxy's.
+        .next_back()
         .and_then(|value| value.to_str().ok())
         // The nearest trusted proxy appends the address it observed at the
         // end. Taking the last value prevents a client-supplied leading XFF
@@ -998,25 +1003,7 @@ pub(crate) async fn authenticate_and_open_session(
     let username = normalize_username(&payload.username);
     let client_ip = request_client_ip(peer_address, headers);
     let throttle_keys = LoginThrottleKeys::new(client_ip, &username);
-    let charged = {
-        let mut attempts = state.login_attempts.lock().await;
-        let now = unix_now_seconds();
-        attempts.retain(|_, throttle| !throttle.is_stale(now));
-        if throttle_keys.is_locked(&attempts, now) {
-            return Err(ApiError::too_many_requests(
-                "Too many failed sign-in attempts. Try again in a minute.",
-            ));
-        }
-        // Charge admission before yielding to password work. Cancelled or
-        // overloaded attempts stay charged until the ordinary lockout expires.
-        // Otherwise a disconnected request could buy an uncounted guess.
-        if !record_login_failures_in(&mut attempts, throttle_keys.all(), now) {
-            return Err(ApiError::too_many_requests(
-                "Too many sign-in attempts. Try again in a minute.",
-            ));
-        }
-        charged_runs(&attempts, [&throttle_keys.ip, &throttle_keys.username])
-    };
+    let charged = charge_password_attempt(state, &throttle_keys).await?;
 
     if payload.password.chars().count() > MAX_PASSWORD_CHARS {
         // Burn a verification's worth of time on a bounded prefix, checked
@@ -1052,12 +1039,52 @@ pub(crate) async fn authenticate_and_open_session(
     // counter would hand everyone guessing at this name a fresh allowance.
     // Keeping the charge would let frequent sign-ins put the name over its
     // attack limit.
-    let mut attempts = state.login_attempts.lock().await;
-    attempts.remove(&throttle_keys.account);
-    refund_login_charge(&mut attempts, &charged);
-    drop(attempts);
+    settle_verified_password(state, &throttle_keys, &charged).await;
 
     finish_password_login(state, &user).await
+}
+
+/// Refuse a password check while its throttle counters are locked, and
+/// otherwise charge it as a failure before any Argon2 work starts. Anything
+/// that verifies a password a caller typed goes through this, so a signed-in
+/// session cannot guess at its own account faster than the sign-in form.
+async fn charge_password_attempt(
+    state: &AppState,
+    throttle_keys: &LoginThrottleKeys,
+) -> Result<[(String, u64); 2], ApiError> {
+    let mut attempts = state.login_attempts.lock().await;
+    let now = unix_now_seconds();
+    attempts.retain(|_, throttle| !throttle.is_stale(now));
+    if throttle_keys.is_locked(&attempts, now) {
+        return Err(ApiError::too_many_requests(
+            "Too many failed sign-in attempts. Try again in a minute.",
+        ));
+    }
+    // Charge admission before yielding to password work. Cancelled or
+    // overloaded attempts stay charged until the ordinary lockout expires.
+    // Otherwise a disconnected request could buy an uncounted guess.
+    if !record_login_failures_in(&mut attempts, throttle_keys.all(), now) {
+        return Err(ApiError::too_many_requests(
+            "Too many sign-in attempts. Try again in a minute.",
+        ));
+    }
+    Ok(charged_runs(
+        &attempts,
+        [&throttle_keys.ip, &throttle_keys.username],
+    ))
+}
+
+/// After a correct password: clear this address's counter for the account
+/// and take back the charge on the other two (see `authenticate_and_open_session`
+/// for why neither of those is cleared).
+async fn settle_verified_password(
+    state: &AppState,
+    throttle_keys: &LoginThrottleKeys,
+    charged: &[(String, u64)],
+) {
+    let mut attempts = state.login_attempts.lock().await;
+    attempts.remove(&throttle_keys.account);
+    refund_login_charge(&mut attempts, charged);
 }
 
 pub(crate) async fn finish_password_login(
@@ -1774,6 +1801,8 @@ fn owner_only_password_reset() -> ApiError {
 
 pub(crate) async fn change_password(
     State(state): State<AppState>,
+    ConnectInfo(peer_address): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Extension(auth): Extension<AuthUser>,
     Extension(current_session): Extension<CurrentSession>,
     Path(user_id): Path<String>,
@@ -1791,7 +1820,7 @@ pub(crate) async fn change_password(
     // both are Argon2 work, and holding the lock across them queued every other
     // account change behind this request. The authority check is repeated
     // inside the mutation so nothing can change underneath it.
-    let (target_id, current_hash, target_is_privileged) = {
+    let (target_id, target_username, current_hash, target_is_privileged) = {
         let users = state.users.read().await;
         let user = users
             .users
@@ -1800,6 +1829,7 @@ pub(crate) async fn change_password(
             .ok_or(ApiError::not_found("User not found."))?;
         (
             user.id.clone(),
+            user.username.clone(),
             user.password_hash.clone(),
             password_reset_needs_owner(user),
         )
@@ -1810,10 +1840,21 @@ pub(crate) async fn change_password(
     }
 
     if changing_self {
+        // Counted on the same keys a sign-in for this account from this
+        // address uses, so a held session buys no extra guesses at the
+        // password behind it.
+        let throttle_keys = LoginThrottleKeys::new(
+            request_client_ip(peer_address, &headers),
+            &normalize_username(&target_username),
+        );
+        let charged = charge_password_attempt(&state, &throttle_keys).await?;
         let current = payload.current_password.unwrap_or_default();
-        if !verify_password_async(&state, current, current_hash.clone()).await? {
+        if current.chars().count() > MAX_PASSWORD_CHARS
+            || !verify_password_async(&state, current, current_hash.clone()).await?
+        {
             return Err(ApiError::unauthorized("Current password is incorrect."));
         }
+        settle_verified_password(&state, &throttle_keys, &charged).await;
     }
 
     let new_hash = hash_password_async(&state, payload.new_password).await?;
