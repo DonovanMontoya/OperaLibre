@@ -113,7 +113,7 @@ async function removeRecordsWithPrefix(storeName: string, prefix: string): Promi
 }
 
 async function readMedia(bookId: string, kind: string, scope = getServerStorageKey()) {
-  const key = `${scope}:${bookId}:${kind}`;
+  const key = mediaKey(bookId, kind, scope);
   const scoped = await read<StoredMedia>("media", key);
   if (scoped) return scoped;
   const legacy = await read<StoredMedia>("media", `${bookId}:${kind}`);
@@ -127,7 +127,7 @@ async function readMedia(bookId: string, kind: string, scope = getServerStorageK
 const scopedKey = (value: string) => `${getServerStorageKey()}:${value}`;
 const libraryKey = (userId: string) => scopedKey(`library:${userId}`);
 const progressKey = (userId: string, bookId: string) => scopedKey(`progress:${userId}:${bookId}`);
-const mediaKey = (bookId: string, kind: string) => scopedKey(`${bookId}:${kind}`);
+const mediaKey = (bookId: string, kind: string, scope = getServerStorageKey()) => `${scope}:${bookId}:${kind}`;
 
 function sanitizeSegment(value: string) {
   return value.replace(/[^A-Za-z0-9._-]/g, "_");
@@ -504,6 +504,26 @@ export function getCachedProgress(userId: string, bookId: string) {
     }
     return legacy;
   });
+}
+
+// Avoid reading every track blob just to discover that most books have no
+// local files. Keep the normal per-book checks for possible hits, including
+// partial downloads that still need to migrate their legacy tracks.
+export async function downloadCandidates(books: Book[], scope: string): Promise<Book[]> {
+  if (Capacitor.isNativePlatform() || books.length < 32) return books;
+  const limit = 20_000;
+  const db = await openDatabase();
+  const keys = await new Promise<IDBValidKey[]>((resolve, reject) => {
+    const request = db.transaction("media", "readonly").objectStore("media").getAllKeys(undefined, limit + 1);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  // A truncated inventory cannot rule out any book.
+  if (keys.length > limit) return books;
+  const present = new Set(keys);
+  return books.filter((book) => book.tracks.some((track) =>
+    present.has(mediaKey(book.id, `track:${track.id}`, scope)) || present.has(`${book.id}:track:${track.id}`)
+  ));
 }
 
 export async function isBookDownloaded(book: Book) {
