@@ -1,3 +1,4 @@
+import { ShelfPage } from "./ShelfPage";
 import { BookHeadphones, BookOpen, Check, ChevronDown, Cloud, Images, Search, Smartphone, Timer, TriangleAlert, Users } from "lucide-react";
 import { hasExtras } from "./readalong";
 import { memo, type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
@@ -10,7 +11,7 @@ import { bookSortGroupCaption, shelfLetterIndex, type SortMode } from "./shelfSo
 import { bookProgressLabel, bookSubtitle, countLabel, durationFromTracks, formatDurationLabel } from "./formatting";
 import { CoverArt } from "./CoverArt";
 import type { OfflineReadiness } from "./offlineReadiness";
-import { firstShelfRows, SHELF_STAGING_MIN_ROWS, shelfRowCount } from "./shelfStaging";
+import { SHELF_FIRST_ROWS_PER_LEAF, firstShelfRows, SHELF_STAGING_MIN_ROWS, shelfRowCount } from "./shelfStaging";
 
 /**
  * One column of the filter panel: a heading and a cloud of toggleable chips.
@@ -256,10 +257,15 @@ export const ShelfBookList = memo(function ShelfBookList({
   // restarted by every media clock tick while a book plays.
   const [whole, setWhole] = useState(shelfDrawn);
   const rowCount = useMemo(() => shelfRowCount(columns), [columns]);
-  const staged = !whole && rowCount >= SHELF_STAGING_MIN_ROWS;
+  // Flat web lists have one unlabelled run per book. Grouped, native and
+  // multi-column layouts keep their existing headings and navigation.
+  const windowed = !native && viewMode !== "grid" && columns.length === 1 && rowCount >= SHELF_STAGING_MIN_ROWS
+    && columns[0].every((run) => run.label === null && run.items.length === 1)
+    && typeof IntersectionObserver !== "undefined" && typeof ResizeObserver !== "undefined";
+  const staged = !windowed && !whole && rowCount >= SHELF_STAGING_MIN_ROWS;
   const shownColumns = useMemo(() => staged ? firstShelfRows(columns) : columns, [columns, staged]);
   useEffect(() => {
-    if (whole || rowCount === 0) return;
+    if (windowed || whole || rowCount === 0) return;
     shelfDrawn = true;
     if (!staged) {
       setWhole(true);
@@ -274,16 +280,12 @@ export const ShelfBookList = memo(function ShelfBookList({
       window.cancelAnimationFrame(frame);
       window.clearTimeout(timer);
     };
-  }, [rowCount, staged, whole]);
+  }, [rowCount, staged, whole, windowed]);
   // A series or a tag's reading order is a sequence; the books left over
   // under "Standalone" or "Untagged", and every genre or status, are not.
   const isSequence = (book: Book) => sortMode === "series" ? !!book.metadata.series?.trim()
     : sortMode === "tag" && !!tagForShelfSort(book, shelfTags);
-  return (
-    <div className={`book-list ${viewMode === "grid" ? "is-grid" : viewMode === "compact" ? "is-list is-compact" : "is-list"} ${lettered ? "is-lettered" : ""}`}>
-      {shownColumns.map((column, columnIndex) => (
-        <div className="book-leaf" key={`leaf-${columnIndex}`}>
-        {column.map((run) => (
+  const renderRun = (run: ShelfRun) => (
         <section className={`book-sort-run ${run.collapsed ? "is-collapsed" : ""} ${isSequence(run.items[0].book) ? "is-sequence" : ""}`} key={`${run.label ?? "book"}-${run.items[0].book.id}`} data-letter={lettered ? run.label ?? undefined : undefined}>
           {lettered ? (
             <div className="book-letter" role="heading" aria-level={2} aria-label={`${letterName(run.label!)}, ${runSize(run)} ${runSize(run) === 1 ? "book" : "books"}`}>
@@ -442,7 +444,18 @@ export const ShelfBookList = memo(function ShelfBookList({
         );
           })}</div>}
         </section>
-        ))}
+  );
+  const pageSize = SHELF_FIRST_ROWS_PER_LEAF;
+  return (
+    <div className={`book-list ${viewMode === "grid" ? "is-grid" : viewMode === "compact" ? "is-list is-compact" : "is-list"} ${lettered ? "is-lettered" : ""}`}>
+      {shownColumns.map((column, columnIndex) => (
+        <div className="book-leaf" key={`leaf-${columnIndex}`}>
+          {windowed ? Array.from({ length: Math.ceil(column.length / pageSize) }, (_, index) => {
+            const start = index * pageSize;
+            const count = Math.min(pageSize, column.length - start);
+            return <ShelfPage key={`${viewMode}-${start}-${count}`} start={start} count={count}
+              render={() => column.slice(start, start + count).map(renderRun)} />;
+          }) : column.map(renderRun)}
         </div>
       ))}
       {/* The strip watches the letter sections, so it waits for all of them. */}
