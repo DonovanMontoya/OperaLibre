@@ -28,6 +28,7 @@ function metrics(directory) {
             ? Buffer.from(attachment.body, 'base64').toString()
             : readFileSync(attachment.path, 'utf8'));
           const prefix = `browser/${data.books}/${data.project}`;
+          if (data.firstRowsMs !== undefined) values[`${prefix}/firstRowsMs`] = data.firstRowsMs;
           values[`${prefix}/shelfReadyMs`] = data.shelfReadyMs;
           const sorted = [...data.searchTimesMs].sort((a,b) => a-b);
           values[`${prefix}/searchMedianMs`] = (sorted[2] + sorted[3]) / 2;

@@ -24,6 +24,15 @@ test('large shelf search and real playback remain functional', async ({ page }, 
       requestAnimationFrame(frame);
     }
     requestAnimationFrame(frame);
+    // When the first books are on screen, in the page's own time since it
+    // began loading: the task after the frame that drew them. Asking from the
+    // test would wait behind whatever the page does next.
+    const firstRows = new MutationObserver(() => {
+      if (!document.querySelector('.book-row')) return;
+      firstRows.disconnect();
+      requestAnimationFrame(() => setTimeout(() => { (timing as any).firstRowsMs = performance.now(); }, 0));
+    });
+    firstRows.observe(document, { childList: true, subtree: true });
     localStorage.setItem('operalibre.serverUrl', location.origin);
   });
   await page.route('**/api/**', async route => {
@@ -60,6 +69,8 @@ test('large shelf search and real playback remain functional', async ({ page }, 
   await page.goto('/');
   await expect(page.locator('.book-row')).toHaveCount(count);
   const shelfReadyMs = performance.now() - started;
+  const firstRowsMs = await page.evaluate(() => (window as any).__performanceTiming.firstRowsMs as number);
+  expect(firstRowsMs, 'the first books were drawn').toBeGreaterThan(0);
   const openLibrary = page.getByRole('button', { name: 'Open library', exact: true });
   if (await openLibrary.isVisible()) await openLibrary.click();
   const search = page.getByRole('searchbox', { name: 'Search library' });
@@ -91,7 +102,7 @@ test('large shelf search and real playback remain functional', async ({ page }, 
     const timing = (window as any).__performanceTiming; timing.collecting = false; return timing.frames;
   });
   await testInfo.attach('measurements', { contentType: 'application/json', body: Buffer.from(JSON.stringify({
-    schema: 1, project: testInfo.project.name, books: count, shelfReadyMs, searchTimesMs: searchTimes,
+    schema: 1, project: testInfo.project.name, books: count, firstRowsMs, shelfReadyMs, searchTimesMs: searchTimes,
     requests, progressWrites: writes.length, playbackFramesMs,
   }, null, 2)) });
 });
