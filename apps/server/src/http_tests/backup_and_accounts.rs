@@ -1418,10 +1418,11 @@ async fn wrong_current_passwords_count_against_the_sign_in_throttle() {
         &server,
         std::net::IpAddr::from([127, 0, 0, 1]),
         "mallory",
-        "reader-password-1234",
+        &super::mint_identity_id(),
     )
     .await
     .unwrap_err();
+    // Unlocked, a wrong password is 401: 429 means sign-in is locked too.
     assert_eq!(sign_in.status, StatusCode::TOO_MANY_REQUESTS);
 }
 
@@ -1454,7 +1455,7 @@ async fn a_correct_current_password_settles_its_charge_like_a_sign_in() {
         assert_eq!(
             attempts.get(key).map(|throttle| throttle.failures),
             Some(1),
-            "{key}: only the earlier failure remains"
+            "only the earlier failure remains"
         );
     }
 }

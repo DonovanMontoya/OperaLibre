@@ -1,4 +1,4 @@
-import { readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -62,8 +62,8 @@ export async function precompressDirectory(directory: string): Promise<number> {
         continue;
       }
       if (!entry.isFile() || !PRECOMPRESSED_FILE.test(entry.name)) continue;
-      if ((await stat(file)).size < PRECOMPRESS_MIN_BYTES) continue;
       const source = await readFile(file);
+      if (source.length < PRECOMPRESS_MIN_BYTES) continue;
       const [br, gz] = await Promise.all([
         brotli(source, { params: {
           [zlibConstants.BROTLI_PARAM_QUALITY]: zlibConstants.BROTLI_MAX_QUALITY,

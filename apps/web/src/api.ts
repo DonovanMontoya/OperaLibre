@@ -7,7 +7,7 @@ import { ApiError, isMissingRoute } from "./apiError";
 import { ConditionalCaches } from "./etagCache";
 import type { Clip } from "./clips";
 import type { WrappedSummary } from "./wrappedModel";
-import { fetchWithTimeout } from "./fetchWithTimeout";
+import { fetchWithTimeout, type TimeoutMode } from "./fetchWithTimeout";
 import { holdStaleBuildReload } from "./staleBuild";
 import { keepSnapshot, loadSnapshot, type ResponseSnapshotStore } from "./responseSnapshots";
 import { giftBrokerTransportSecure } from "./giftBrokerOrigin";
@@ -1001,7 +1001,8 @@ async function requestConditional<T>(
   path: string,
   options?: RequestOptions,
   timeoutMs = 30_000,
-  copies = false
+  copies = false,
+  timeoutMode: TimeoutMode = "deadline"
 ): Promise<T> {
   requireOperaLibreServer();
   const base = currentApiBase();
@@ -1078,7 +1079,7 @@ async function requestConditional<T>(
       });
     }
     return data;
-  }, timeoutMs);
+  }, timeoutMs, timeoutMode);
 }
 
 async function requestAt<T>(
@@ -1344,7 +1345,7 @@ export async function downloadServerBackup(): Promise<{ blob: Blob; filename: st
     const filename = disposition.match(/filename="([^"]+)"/)?.[1]
       ?? `operalibre-backup-${Date.now()}.json`;
     return { blob: await response.blob(), filename };
-  }, 5 * 60_000);
+  }, 5 * 60_000, "idle");
 }
 
 export async function restoreServerBackup(file: File): Promise<ServerRestoreResult> {
@@ -1954,7 +1955,7 @@ export async function getSyncMap(bookId: string, signal?: AbortSignal) {
     if (!response.ok) throw new Error("The demo timing map could not be loaded.");
     return await response.json() as SyncMap;
   }
-  return requestConditional<SyncMap>(syncMapRoute(bookId), { signal });
+  return requestConditional<SyncMap>(syncMapRoute(bookId), { signal }, undefined, false, "idle");
 }
 
 /** Syncs the whole book, or with `chapters` (report indices), re-runs just those. */
@@ -2137,7 +2138,7 @@ const serverBackends: Record<ServerType, ServerBackend> = {
     logout: () => request("/api/auth/logout", { method: "POST" }),
     user: () => requestConditional<AuthUser>("/api/auth/me", undefined, undefined, true),
     // Startup falls back to cached books promptly when a server is unreachable.
-    books: () => requestConditional<Book[]>("/api/books", undefined, STARTUP_TIMEOUT_MS),
+    books: () => requestConditional<Book[]>("/api/books", undefined, STARTUP_TIMEOUT_MS, false, "idle"),
     progress: (id, timeout) => request<Progress | null>(`/api/books/${encodeURIComponent(id)}/progress`, undefined, timeout),
     freshProgress: (book, timeout) => serverBackends.operalibre.progress(book.id, timeout),
     saveProgress: saveOperaLibreProgress,

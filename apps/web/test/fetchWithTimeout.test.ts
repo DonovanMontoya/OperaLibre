@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fetchWithTimeout } from "../src/fetchWithTimeout.ts";
+import { fetchWithTimeout, withBodyProgress } from "../src/fetchWithTimeout.ts";
 
 // A manual clock: timers run only when the test advances it.
 function clock() {
@@ -59,7 +59,7 @@ function streamingServer(t: { mock: { method: typeof test.mock.method } }) {
 test("a body that keeps arriving finishes even when it takes longer than the timeout", async (t) => {
   const time = clock();
   const server = streamingServer(t);
-  const result = fetchWithTimeout("/api/books", undefined, response => response.json(), 8_000);
+  const result = fetchWithTimeout("/api/books", undefined, response => response.json(), 8_000, "idle");
   await settle();
   time.advance(7_000);
   server.answer();
@@ -79,7 +79,7 @@ test("a body that keeps arriving finishes even when it takes longer than the tim
 test("a body that stops arriving is aborted after the timeout", async (t) => {
   const time = clock();
   const server = streamingServer(t);
-  const result = fetchWithTimeout("/api/books", undefined, response => response.json(), 8_000);
+  const result = fetchWithTimeout("/api/books", undefined, response => response.json(), 8_000, "idle");
   await settle();
   server.answer();
   await settle();
@@ -95,7 +95,7 @@ test("a body that stops arriving is aborted after the timeout", async (t) => {
 test("headers that never arrive still fail at the deadline", async (t) => {
   const time = clock();
   const server = streamingServer(t);
-  const result = fetchWithTimeout("/api/books", undefined, response => response.json(), 8_000);
+  const result = fetchWithTimeout("/api/books", undefined, response => response.json(), 8_000, "idle");
   await settle();
   time.advance(8_000);
   assert.equal(server.aborted(), true);
@@ -106,7 +106,7 @@ test("the caller can still cancel while the body is arriving", async (t) => {
   clock();
   const server = streamingServer(t);
   const caller = new AbortController();
-  const result = fetchWithTimeout("/api/books/1/sync", { signal: caller.signal }, response => response.json(), 30_000);
+  const result = fetchWithTimeout("/api/books/1/sync", { signal: caller.signal }, response => response.json(), 30_000, "idle");
   await settle();
   server.answer();
   await settle();
@@ -121,6 +121,38 @@ test("a response with no body is handed over unchanged", async (t) => {
   clock();
   const notModified = new Response(null, { status: 304, headers: { ETag: "\"v1\"" } });
   t.mock.method(globalThis, "fetch", async () => notModified);
-  const seen = await fetchWithTimeout("/api/books", undefined, async response => response, 8_000);
+  const seen = await fetchWithTimeout("/api/books", undefined, async response => response, 8_000, "idle");
   assert.equal(seen, notModified);
+});
+
+// Chromium gives a 304 an empty stream, and a Response built with a body and
+// that status throws. Node's Response cannot be made that way, so stand in.
+test("a not-modified answer that carries an empty stream is handed over unchanged", () => {
+  const notModified = Object.create(Response.prototype, {
+    status: { value: 304 },
+    body: { value: new ReadableStream<Uint8Array>({ start: stream => stream.close() }) }
+  }) as Response;
+  assert.equal(withBodyProgress(notModified, () => undefined), notModified);
+});
+
+test("without the idle mode the timeout is one deadline over headers and body", async (t) => {
+  const time = clock();
+  const server = streamingServer(t);
+  const seen: Response[] = [];
+  const result = fetchWithTimeout("/api/auth/me", undefined, (response) => {
+    seen.push(response);
+    return response.json();
+  }, 8_000);
+  result.catch(() => undefined);
+  await settle();
+  server.answer();
+  await settle();
+  server.send("{");
+  time.advance(6_000);
+  await settle();
+  server.send("\"a\":1");
+  time.advance(3_000);
+  await settle();
+  assert.equal(server.aborted(), true);
+  await assert.rejects(result);
 });
