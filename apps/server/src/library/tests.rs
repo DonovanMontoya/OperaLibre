@@ -159,6 +159,12 @@ mod scan_boundary_tests {
             root.path(),
             std::slice::from_ref(&path),
             BTreeMap::new(),
+            |_, mut file| {
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes)?;
+                assert_eq!(bytes, b"inside");
+                Ok(())
+            },
         )
         .unwrap();
         assert!(!first[&path].starts_with("path:"));
@@ -167,7 +173,14 @@ mod scan_boundary_tests {
         std::fs::remove_file(&path).unwrap();
         std::os::unix::fs::symlink(&secret, &path).unwrap();
         assert!(
-            fingerprint_tracks_in(&scan, root.path(), std::slice::from_ref(&path), cache).is_err()
+            fingerprint_tracks_in(
+                &scan,
+                root.path(),
+                std::slice::from_ref(&path),
+                cache,
+                |_, _| panic!("symlink reached metadata parser")
+            )
+            .is_err()
         );
         assert!(read_track_metadata_in(&scan, &path).is_err());
         assert!(read_track_cover_art_in(&scan, &path).is_none());

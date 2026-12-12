@@ -168,50 +168,46 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
         .iter()
         .flat_map(|(_, grouped_files)| grouped_files.iter().cloned())
         .collect::<Vec<_>>();
-    let metadata_files = scanned_files.clone();
     let library_root = state.library_root.clone();
     let cached_fingerprints = identities
         .fingerprint_cache
         .remove(DEFAULT_ROOT_ID)
         .unwrap_or_default();
 
-    let fingerprint_root = input_root.clone();
-    let fingerprint_task = tokio::task::spawn_blocking(move || {
-        fingerprint_tracks_in(
-            &fingerprint_root,
-            &library_root,
-            &scanned_files,
-            cached_fingerprints,
-        )
-    });
     let metadata_root = input_root.clone();
-    let metadata_task = tokio::task::spawn_blocking(move || {
-        let mut metadata_by_path = HashMap::new();
-        let mut covers_by_path = HashMap::new();
-        let mut budget = MetadataCounter {
-            remaining: 128 * 1024 * 1024,
-        };
-        for path in metadata_files {
-            let mut metadata = read_track_metadata_in(&metadata_root, &path)?;
-            if let Some(image) = metadata.cover_art.take() {
-                let cover = ScannedCover::from_image_in(metadata_root.clone(), &path, &image);
-                covers_by_path.insert(path.clone(), cover);
-            }
-            serde_json::to_writer(&mut budget, &metadata)?;
-            metadata_by_path.insert(path, metadata);
-        }
-        cue::apply_cue_sheets(
-            &metadata_root,
-            &cue_sheets,
-            &mut metadata_by_path,
-            &mut budget,
-        )?;
-        Ok::<_, anyhow::Error>((metadata_by_path, covers_by_path))
-    });
-    let fingerprints = fingerprint_task.await?;
-    let metadata_results = metadata_task.await?;
-    let (track_fingerprints_by_path, fingerprint_cache) = fingerprints?;
-    let (mut metadata_by_path, mut covers_by_path) = metadata_results?;
+    let (track_fingerprints_by_path, fingerprint_cache, mut metadata_by_path, mut covers_by_path) =
+        tokio::task::spawn_blocking(move || {
+            let mut metadata_by_path = HashMap::with_capacity(scanned_files.len());
+            let mut covers_by_path = HashMap::new();
+            let mut budget = MetadataCounter {
+                remaining: 128 * 1024 * 1024,
+            };
+            let (fingerprints, cache) = fingerprint_tracks_in(
+                &metadata_root,
+                &library_root,
+                &scanned_files,
+                cached_fingerprints,
+                |path, file| {
+                    let mut metadata = read_track_metadata_file(file, path);
+                    if let Some(image) = metadata.cover_art.take() {
+                        let cover =
+                            ScannedCover::from_image_in(metadata_root.clone(), path, &image);
+                        covers_by_path.insert(path.to_path_buf(), cover);
+                    }
+                    serde_json::to_writer(&mut budget, &metadata)?;
+                    metadata_by_path.insert(path.to_path_buf(), metadata);
+                    Ok(())
+                },
+            )?;
+            cue::apply_cue_sheets(
+                &metadata_root,
+                &cue_sheets,
+                &mut metadata_by_path,
+                &mut budget,
+            )?;
+            Ok::<_, anyhow::Error>((fingerprints, cache, metadata_by_path, covers_by_path))
+        })
+        .await??;
     identities
         .fingerprint_cache
         .insert(DEFAULT_ROOT_ID.to_string(), fingerprint_cache);
@@ -308,6 +304,7 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
         pending_companions,
     ) = tokio::task::spawn_blocking(move || {
         let mut listings = DirectoryFiles::default();
+        let sync_root = ScanRoot::new(&sync_dir).ok();
         let mut track_paths = HashMap::new();
         let mut book_paths = HashMap::new();
         let mut sync_paths = HashMap::new();
@@ -408,7 +405,7 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
                 &group_key,
                 &grouped_files,
                 &title,
-                &sync_dir,
+                sync_root.as_ref().map(|root| (root, sync_dir.as_path())),
                 &mut listings,
             );
             if let Some(sync_file) = sync_file.as_ref() {
@@ -720,9 +717,7 @@ pub(super) async fn resolve_book_works(state: &AppState, books: &[Book]) -> anyh
         .works
         .mutate(move |works| {
             let now = unix_now_millis();
-            for edition in &editions {
-                works.resolve(edition, now, generate_session_token);
-            }
+            works.resolve_editions(&editions, now, generate_session_token);
             let present = editions
                 .iter()
                 .map(|edition| edition.book_id.clone())
@@ -882,7 +877,10 @@ pub(crate) fn find_sync_file(
         group_key,
         grouped_files,
         book_title,
-        sync_dir,
+        ScanRoot::new(sync_dir)
+            .ok()
+            .as_ref()
+            .map(|root| (root, sync_dir)),
         listings,
     )
 }
@@ -892,10 +890,9 @@ pub(super) fn find_sync_file_in(
     group_key: &FsPath,
     grouped_files: &[PathBuf],
     book_title: &str,
-    sync_dir: &FsPath,
+    sync: Option<(&ScanRoot, &FsPath)>,
     listings: &mut DirectoryFiles,
 ) -> Option<DiscoveredSyncFile> {
-    let url = format!("/api/books/{book_id}/sync");
     let sidecar = find_companion_file(
         group_key,
         grouped_files,
@@ -916,11 +913,15 @@ pub(super) fn find_sync_file_in(
     let sidecar = sidecar.and_then(|path| {
         probe_sync_map_file(root.open(&path).ok()?.0, false).map(|probe| (path, probe))
     });
-    let generated = is_plain_file_token(book_id)
-        .then(|| sync_dir.join(format!("{book_id}{SYNC_SIDECAR_SUFFIX}")))
-        .and_then(|path| {
-            probe_sync_map_in(&path, true, &[sync_dir.to_path_buf()]).map(|probe| (path, probe))
-        });
+    let generated = sync.and_then(|(root, dir)| {
+        if !is_plain_file_token(book_id)
+            || sidecar.as_ref().is_some_and(|(_, probe)| !probe.outdated)
+        {
+            return None;
+        }
+        let path = dir.join(format!("{book_id}{SYNC_SIDECAR_SUFFIX}"));
+        probe_sync_map_file(root.open(&path).ok()?.0, true).map(|probe| (path, probe))
+    });
     let (path, probe, source) = match (sidecar, generated) {
         (Some((_, sidecar)), Some((path, generated)))
             if sidecar.outdated && !generated.outdated =>
@@ -931,7 +932,8 @@ pub(super) fn find_sync_file_in(
         (None, Some((path, probe))) => (path, probe, "generated"),
         (None, None) => return None,
     };
-    let report = sync_report::read_current_report(sync_dir, book_id, &probe.identity);
+    let report =
+        sync.and_then(|(_, dir)| sync_report::read_current_report(dir, book_id, &probe.identity));
     Some(DiscoveredSyncFile {
         file: SyncFile {
             readalong_export_url: format!("/api/books/{book_id}/readalong.epub"),
@@ -942,7 +944,7 @@ pub(super) fn find_sync_file_in(
                 .unwrap_or("sync.json")
                 .to_string(),
             source: source.into(),
-            url,
+            url: format!("/api/books/{book_id}/sync"),
             quality: report.as_ref().and_then(sync_report::SyncReport::quality),
             report_current: report.is_some(),
         },
@@ -1044,7 +1046,7 @@ pub(crate) fn walk_audio_files_checked(root: &FsPath) -> AudioWalk {
         }
     }
 
-    files.sort_by_key(|a| natural_path_key(a));
+    files.sort_by_cached_key(|a| natural_path_key(a));
     cue_sheets.sort_unstable();
     AudioWalk {
         files,
@@ -1077,6 +1079,6 @@ pub(crate) fn group_files_into_books(
         }
     }
 
-    groups.sort_by_key(|a| natural_path_key(&a.0));
+    groups.sort_by_cached_key(|a| natural_path_key(&a.0));
     groups
 }
