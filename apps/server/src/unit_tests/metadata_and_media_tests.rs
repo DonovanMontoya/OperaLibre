@@ -333,6 +333,20 @@ fn book_access_defaults_to_full_library_and_honors_restrictions() {
         ..unrestricted
     };
     assert!(can_access_book(&admin, "book-b"));
+    let many = AuthUser {
+        allowed_book_ids: Some((0..100).map(|n| format!("book-{n}")).collect()),
+        ..restricted.clone()
+    };
+    let empty = AuthUser {
+        allowed_book_ids: Some(vec![]),
+        ..restricted.clone()
+    };
+    for reader in [&admin, &restricted, &many, &empty] {
+        let allowed = reader.book_access();
+        for id in ["book-0", "book-99", "book-100", "book-a", "book-b"] {
+            assert_eq!(allowed(id), can_access_book(reader, id));
+        }
+    }
 }
 
 #[test]

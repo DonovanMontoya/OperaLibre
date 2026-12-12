@@ -111,8 +111,7 @@ const CATALOGUE_PAGE_ATTEMPTS: usize = 3;
 
 struct CataloguePage {
     library: tokio::sync::OwnedRwLockReadGuard<LibraryState>,
-    start: usize,
-    limit: usize,
+    positions: Vec<usize>,
     next_cursor: Option<String>,
     enrichment: ProgressEnrichment,
 }
@@ -129,6 +128,7 @@ async fn catalogue_page(
     let limit = query
         .limit
         .map_or(usize::MAX, |limit| limit.clamp(1, MAX_BOOKS_PAGE));
+    let allowed = auth.book_access();
     let mut attempt = 0;
     loop {
         attempt += 1;
@@ -141,17 +141,23 @@ async fn catalogue_page(
                 library
                     .books
                     .iter()
-                    .position(|book| book.id == cursor && can_access_book(auth, &book.id))
+                    .position(|book| book.id == cursor && allowed(&book.id))
             })
             .map_or(0, |index| index + 1);
-        let mut visible = library.books[start..]
+        let mut visible = library
+            .books
             .iter()
-            .filter(|book| can_access_book(auth, &book.id));
-        let keys: Vec<(String, String)> = visible
-            .by_ref()
-            .take(limit)
-            .map(|book| (book.id.clone(), book.audio_fingerprint.clone()))
-            .collect();
+            .enumerate()
+            .skip(start)
+            .filter(|(_, book)| allowed(&book.id));
+        // The stamp check below also validates the selected positions, so
+        // serialization need not walk the library or check access a second time.
+        let mut positions = Vec::new();
+        let mut keys = Vec::new();
+        for (position, book) in visible.by_ref().take(limit) {
+            positions.push(position);
+            keys.push((book.id.clone(), book.audio_fingerprint.clone()));
+        }
         let next_cursor = visible
             .next()
             .and_then(|_| keys.last().map(|(book_id, _)| book_id.clone()));
@@ -174,8 +180,7 @@ async fn catalogue_page(
         if library.books.stamp() == stamp {
             return Ok(CataloguePage {
                 library,
-                start,
-                limit,
+                positions,
                 next_cursor,
                 enrichment,
             });
@@ -193,20 +198,15 @@ pub(super) async fn catalogue_books_response(
     ensure_startup_scan_finished(state).await?;
     let CataloguePage {
         library,
-        start,
-        limit,
+        positions,
         next_cursor,
         enrichment,
     } = catalogue_page(state, &auth, &query).await?;
     tokio::task::spawn_blocking(move || {
         let mut spool = CatalogueSpool::new(lease)?;
         spool.bytes(b"[")?;
-        for (index, book) in library.books[start..]
-            .iter()
-            .filter(|book| can_access_book(&auth, &book.id))
-            .take(limit)
-            .enumerate()
-        {
+        for (index, position) in positions.into_iter().enumerate() {
+            let book = &library.books[position];
             spool.begin_item();
             if index > 0 {
                 spool.bytes(b",")?;

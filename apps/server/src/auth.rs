@@ -1602,12 +1602,32 @@ pub(crate) fn require_libation_approver(auth: &AuthUser) -> Result<(), ApiError>
     }
 }
 
+impl AuthUser {
+    fn book_restrictions(&self) -> Option<&[String]> {
+        if self.is_admin {
+            None
+        } else {
+            self.allowed_book_ids.as_deref()
+        }
+    }
+
+    /// Build the index once for a catalogue walk. Direct requests and short
+    /// lists can check the stored ids without allocating a table.
+    pub(crate) fn book_access(&self) -> impl Fn(&str) -> bool + '_ {
+        let index = self
+            .book_restrictions()
+            .filter(|ids| ids.len() > 8)
+            .map(|ids| ids.iter().map(String::as_str).collect::<HashSet<_>>());
+        move |id| match &index {
+            Some(ids) => ids.contains(id),
+            None => can_access_book(self, id),
+        }
+    }
+}
+
 pub(crate) fn can_access_book(auth: &AuthUser, book_id: &str) -> bool {
-    auth.is_admin
-        || auth
-            .allowed_book_ids
-            .as_ref()
-            .is_none_or(|book_ids| book_ids.iter().any(|candidate| candidate == book_id))
+    auth.book_restrictions()
+        .is_none_or(|ids| ids.iter().any(|id| id == book_id))
 }
 
 pub(crate) fn require_book_access(auth: &AuthUser, book_id: &str) -> Result<(), ApiError> {

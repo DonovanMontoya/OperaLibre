@@ -906,14 +906,17 @@ impl ProgressEnrichment {
         };
         let works = state.works.read().await;
         let history = state.reading_history.read().await;
-        let requested = books.iter().map(|(book_id, _)| *book_id).collect();
-        let finished_works = FinishedWorks::for_book_ids(
-            &works,
-            requested,
-            &saved_progress,
-            &history.completions,
-            &user_ids,
-        );
+        let finished_works = if saved_progress.is_empty() && history.completions.is_empty() {
+            FinishedWorks::default()
+        } else {
+            FinishedWorks::for_book_ids(
+                &works,
+                books.iter().map(|(book_id, _)| *book_id).collect(),
+                &saved_progress,
+                &history.completions,
+                &user_ids,
+            )
+        };
         Ok(Self {
             user_id: auth.id.clone(),
             own_gains,
@@ -1252,6 +1255,9 @@ pub(crate) fn progress_for_reader(
     saved_progress: &HashMap<String, Progress>,
     finished_works: &FinishedWorks,
 ) -> Option<BookProgress> {
+    if saved_progress.is_empty() && finished_works.finished_at.is_empty() {
+        return None;
+    }
     let saved = saved_progress.get(&progress_key(user_id, &book.id));
     let current = saved.map(|progress| summarize_book_progress(book, progress));
     if saved.is_some_and(|progress| progress.finished_override.is_some())
