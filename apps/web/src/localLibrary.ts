@@ -1,7 +1,7 @@
 import { FilePicker, type PickedFile } from "@capawesome/capacitor-file-picker";
 import { Capacitor } from "@capacitor/core";
 import { Directory, Filesystem } from "@capacitor/filesystem";
-import { readAudioFileTags, rangeSource, type AudioFileTags, type EmbeddedCover } from "./audioTags";
+import type { AudioFileTags, EmbeddedCover } from "./audioTags";
 import { isSupportedAudioFileName, storedMediaExtension } from "./mediaFiles";
 import { mergeLibraryBooks } from "./libraryMerge";
 import { recoverGiftIndex } from "./giftLibraryIndex";
@@ -67,16 +67,24 @@ function inferredTitle(name: string) {
     .trim() || "Imported audiobook";
 }
 
+// Imported files are private, immutable copies. A successful inspection can
+// find no tags at all. Bump the version when new tag formats become readable.
+const TAG_READER_VERSION = 1;
+type StoredBook = Book & { tagReaderVersion?: number };
+
 function storedBooks() {
-  return readJson<Book[]>(LIBRARY_KEY, []);
+  return readJson<StoredBook[]>(LIBRARY_KEY, []);
 }
 
 function storedProgress() {
   return readJson<Record<string, Progress>>(PROGRESS_KEY, {});
 }
 
-export function getDeviceProgress(bookId: string) {
-  return storedProgress()[bookId] ?? null;
+export function getDeviceProgress(bookId: string, batch?: { positions?: Record<string, Progress> }) {
+  // All imported positions live in one JSON document. Parse it once for
+  // the books being reconciled together, never across refreshes.
+  const positions = batch ? (batch.positions ??= storedProgress()) : storedProgress();
+  return positions[bookId] ?? null;
 }
 
 export function saveDeviceProgress(bookId: string, progress: Progress) {
@@ -172,13 +180,15 @@ async function fileExists(path: string) {
  */
 async function readStoredFileTags(path: string) {
   try {
-    const [{ uri }, stat] = await Promise.all([
+    const [{ uri }, stat, { inspectAudioFileTags, rangeSource }] = await Promise.all([
       Filesystem.getUri({ path, directory: Directory.Data }),
-      Filesystem.stat({ path, directory: Directory.Data }).catch(() => null)
+      Filesystem.stat({ path, directory: Directory.Data }).catch(() => null),
+      import("./audioTags")
     ]);
-    return await readAudioFileTags(rangeSource(Capacitor.convertFileSrc(uri), stat?.size ?? null));
+    return await inspectAudioFileTags(rangeSource(Capacitor.convertFileSrc(uri), stat?.size ?? null));
   } catch {
-    return null;
+    // A temporarily unavailable file must be tried again on a later launch.
+    return undefined;
   }
 }
 
@@ -364,16 +374,25 @@ export async function backfillDeviceLibraryMetadata() {
   if (!Capacitor.isNativePlatform() || deviceMetadataBackfilled) return;
   deviceMetadataBackfilled = true;
   try {
-    const books = storedBooks();
+    const original = localStorage.getItem(LIBRARY_KEY);
+    if (!original) return;
+    const books = JSON.parse(original) as StoredBook[];
     let changed = false;
     for (const book of books) {
-      if (/^device:gift:/.test(book.id)) continue;
+      if (/^device:gift:/.test(book.id) || book.tagReaderVersion === TAG_READER_VERSION) continue;
       const untagged =
         !book.author && !book.localCoverPath && !book.chapters.some((chapter) => chapter.source === "embedded-chapters");
       if (!untagged) continue;
       const tagsByTrack: (AudioFileTags | null)[] = [];
+      let complete = true;
       for (const track of book.tracks) {
-        tagsByTrack.push(track.localFilePath ? await readStoredFileTags(track.localFilePath) : null);
+        const tags = track.localFilePath ? await readStoredFileTags(track.localFilePath) : undefined;
+        if (tags === undefined) complete = false;
+        tagsByTrack.push(tags ?? null);
+      }
+      if (complete) {
+        book.tagReaderVersion = TAG_READER_VERSION;
+        changed = true;
       }
       if (!tagsByTrack.some(Boolean)) continue;
       book.tracks.forEach((track, index) => {
@@ -399,13 +418,15 @@ export async function backfillDeviceLibraryMetadata() {
       book.asin = bookTags?.asin ?? book.asin;
       book.metadata = summaryFromTags(bookTags);
       book.chapters = bookChapters(book.tracks);
+      if (cover && !localCoverPath) delete book.tagReaderVersion;
       if (localCoverPath) {
         book.localCoverPath = localCoverPath;
         book.coverArtContentType = cover!.contentType;
       }
       changed = true;
     }
-    if (changed) writeJson(LIBRARY_KEY, books);
+    // A concurrent removal or import takes precedence over a tag refresh.
+    if (changed && localStorage.getItem(LIBRARY_KEY) === original) writeJson(LIBRARY_KEY, books);
   } catch {
     // Retried on the next launch.
   }
@@ -445,6 +466,7 @@ export async function importDeviceAudioFiles(
   );
   const tracks: Track[] = [];
   const tagsByTrack: (AudioFileTags | null)[] = [];
+  let tagsComplete = true;
   const discardCopiedFiles = () =>
     Filesystem.rmdir({ path: directory, directory: Directory.Data, recursive: true }).catch(() => undefined);
   try {
@@ -459,7 +481,9 @@ export async function importDeviceAudioFiles(
       await importStep(`${file.name} could not be copied onto this device`, () =>
         FilePicker.copyFile({ from: file.path!, to: destination.uri, overwrite: true })
       );
-      const tags = await readStoredFileTags(path);
+      const inspected = await readStoredFileTags(path);
+      if (inspected === undefined) tagsComplete = false;
+      const tags = inspected ?? null;
       // The container's own duration is exact and free; the audio element is
       // only needed for files whose tags do not carry one.
       const durationSeconds = tags?.durationSeconds ?? (await mediaDuration(path));
@@ -492,8 +516,9 @@ export async function importDeviceAudioFiles(
   const cover = tagsByTrack.find((tags) => tags?.cover)?.cover ?? null;
   const localCoverPath = cover ? await writeCoverArt(directory, cover) : null;
   const knownDuration = tracks.every((track) => track.durationSeconds !== null);
-  const book: Book = {
+  const book: StoredBook = {
     id,
+    tagReaderVersion: tagsComplete && (!cover || localCoverPath) ? TAG_READER_VERSION : undefined,
     // A single file names the whole book; across several files only the album
     // does, because each file's own title is just that part's name.
     title:

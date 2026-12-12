@@ -13,6 +13,9 @@ const state = {
   mkdirError: null as Error | null,
   mkdirRace: false,
   listingFails: false,
+  listings: [] as string[],
+  stats: 0, libraryReads: [] as (number | undefined)[],
+  dataReads: 0, dataTransactions: 0,
   stores: { data: new Map<string, unknown>(), media: new Map<string, unknown>() },
   jobs: new Map<string, { state: string; fraction: number; files: BackgroundDownloadFile[] }>(),
   activeJobReads: 0,
@@ -25,15 +28,18 @@ Reflect.set(globalThis, "__offlineReadinessStorage", state);
 const fixture = "globalThis.__offlineReadinessStorage";
 const later = (run: () => void) => queueMicrotask(run);
 Reflect.set(globalThis, "indexedDB", { open() {
-  const request = { result: { onversionchange: null, transaction(store: "data" | "media") {
+  const request = { result: { onversionchange: null, transaction(store: "data" | "media", mode: string) {
+    if (store === "data" && mode === "readonly") state.dataTransactions++;
     const tx = { oncomplete: null as null | (() => void), objectStore() {
       return {
-        getAllKeys(_query: unknown, limit: number) {
-          const req = { result: [...state.stores[store].keys()].slice(0, limit), onsuccess: null as null | (() => void) };
+        getAllKeys(range: { lower: string; upper: string } | undefined, limit: number) {
+          const keys = [...state.stores[store].keys()].filter((key) => !range || (key >= range.lower && key < range.upper));
+          const req = { result: keys.slice(0, limit), onsuccess: null as null | (() => void) };
           later(() => req.onsuccess?.());
           return req;
         },
         get(key: string) {
+          if (store === "data") state.dataReads++;
           const req = { result: undefined as unknown, onsuccess: null as null | (() => void) };
           later(() => { req.result = state.stores[store].get(key); req.onsuccess?.(); });
           return req;
@@ -50,7 +56,7 @@ Reflect.set(globalThis, "indexedDB", { open() {
 const mocks: Record<string, string> = {
   "@capacitor/core": `export const Capacitor = { isNativePlatform: () => ${fixture}.native, convertFileSrc: value => value };`,
   "@capacitor/filesystem": `export const Directory = { Data: "DATA" }; export const Filesystem = {
-    stat: async ({path}) => { const file = ${fixture}.files.get(path); if (file !== undefined) return {type: 'file', size: atob(file).length};
+    stat: async ({path}) => { ${fixture}.stats++; const file = ${fixture}.files.get(path); if (file !== undefined) return {type: 'file', size: atob(file).length};
       if (${fixture}.directories.has(path) || [...${fixture}.files.keys()].some(key => key.startsWith(path + '/'))) return {type: 'directory', size: 1}; throw Error('missing'); },
     getUri: async ({path}) => ({uri: 'file://' + path}),
     mkdir: async ({path}) => {
@@ -59,13 +65,26 @@ const mocks: Record<string, string> = {
       ${fixture}.directories.add(path);
       if (${fixture}.mkdirRace) throw Error('Directory already exists, cannot be overwritten.');
     },
-    readdir: async ({path}) => { if (${fixture}.listingFails) throw Error('Temporary directory listing failure'); return {files: [...${fixture}.files.keys()].filter(key => key.startsWith(path + '/')).map((key, i) => ({name: key.slice(path.length + 1), mtime: i}))}; },
-    readFile: async ({path}) => { if (!${fixture}.files.has(path)) throw Error('missing'); return {data: ${fixture}.files.get(path)}; },
+    readdir: async ({path}) => {
+      ${fixture}.listings.push(path);
+      if (${fixture}.listingFails) throw Error('Temporary directory listing failure');
+      const names = [...${fixture}.files.keys()].filter(key => key.startsWith(path + '/')).map(key => key.slice(path.length + 1).split('/')[0]);
+      return {files: [...new Set(names)].map((name, i) => ({name, mtime: i, type: "file", uri: "file://" + path + "/" + name}))};
+    },
+    readFile: async ({path, length}) => {
+      if (!${fixture}.files.has(path)) throw Error('missing');
+      const data = ${fixture}.files.get(path);
+      if (path.includes('/library-')) ${fixture}.libraryReads.push(length);
+      return {data: length ? btoa(atob(data).slice(0, length)) : data};
+    },
     writeFile: async ({path, data}) => { ${fixture}.files.set(path, data); },
     deleteFile: async ({path}) => { ${fixture}.files.delete(path.startsWith("file://") ? path.slice(7) : path); },
     rmdir: async ({path}) => { for (const key of ${fixture}.files.keys()) if (key.startsWith(path + '/')) ${fixture}.files.delete(key); }
   };`,
-  "./api": `export const getServerStorageKey = () => ${fixture}.scope; export const getServerUrl = () => '';`,
+  "./api": `export const getServerStorageKey = () => {
+    if (!${fixture}.scope) throw Error('Storage unavailable');
+    return ${fixture}.scope;
+  }; export const getServerUrl = () => '';`,
   "./backgroundDownloads": `
     export const getActiveBackgroundDownloadJobIds = async () => {
       ${fixture}.activeJobReads += 1;
@@ -101,7 +120,8 @@ const progress = { bookId: book.id, trackId: book.tracks[0].id, positionSeconds:
 function reset(native: boolean) {
   state.scope = "server-a"; state.native = native; state.files.clear(); state.stores.data.clear(); state.stores.media.clear();
   state.attempts.length = 0; state.jobs.clear(); state.hold = false; state.fail = true;
-  state.activeJobReads = 0;
+  state.stats = 0; state.libraryReads = [];
+  state.activeJobReads = 0; state.listings = []; state.dataReads = 0; state.dataTransactions = 0;
   state.directories.clear(); state.mkdirError = null; state.mkdirRace = false; state.listingFails = false;
 }
 
@@ -396,4 +416,100 @@ test("the audio inventory checks scoped and legacy candidates without guessing c
   assert.equal(await offline.downloadCandidates(books, state.scope), books);
   reset(true);
   assert.equal(await offline.downloadCandidates(books, state.scope), books);
+});
+
+test("progress inventory skips absent ids and retains scoped and legacy positions", async (t) => {
+  reset(false);
+  const batch = { scope: state.scope, userId: "reader" };
+  const legacy = { ...progress, bookId: "book-42" };
+  state.stores.data.set("server-a:progress:reader:book-0", progress);
+  state.stores.data.set("server-b:progress:reader:book-1", progress);
+  state.stores.data.set("progress:reader:book-42", legacy);
+  state.stores.data.set("progress:reader:book-0", { ...progress, positionSeconds: 12 });
+  Reflect.set(globalThis, "IDBKeyRange", { bound: (lower: string, upper: string) => ({ lower, upper }) });
+  t.after(() => { Reflect.deleteProperty(globalThis, "IDBKeyRange"); });
+  const saved = await Promise.all(library(1000).map(({ id }) => offline.getCachedProgress("reader", id, batch)));
+  assert.deepEqual(saved.filter(Boolean), [progress, legacy]);
+  assert.equal(state.dataReads, 3);
+  assert.deepEqual(state.stores.data.get("server-a:progress:reader:book-42"), legacy);
+  assert.ok(!state.stores.data.has("progress:reader:book-42"));
+  // A truncated list is inconclusive, even if it omitted the requested id.
+  for (let i = 0; i <= 20_000; i++) state.stores.data.set("server-a:progress:reader:older-" + i, {});
+  state.stores.data.set("server-a:progress:reader:last", { ...progress, bookId: "last" });
+  assert.equal((await offline.getCachedProgress("reader", "last", { scope: state.scope, userId: "reader" }))?.bookId, "last");
+});
+
+test("a populated shelf groups position reads and releases the read transaction before the next save", async t => {
+  reset(false);
+  Reflect.set(globalThis, "IDBKeyRange", { bound: (lower: string, upper: string) => ({ lower, upper }) });
+  t.after(() => { Reflect.deleteProperty(globalThis, "IDBKeyRange"); });
+  const batch = { scope: state.scope, userId: "reader" };
+  const ids = Array.from({ length: 1000 }, (_, i) => `book-${i}`);
+  for (const id of ids) state.stores.data.set(`server-a:progress:reader:${id}`, { ...progress, bookId: id });
+  const saved = await Promise.all(ids.map(id => offline.getCachedProgress("reader", id, batch)));
+  assert.deepEqual(saved.map(value => value?.bookId), ids);
+  assert.equal(state.dataTransactions, 2);
+  await offline.cacheProgress("reader", { ...progress, positionSeconds: 100 });
+  assert.equal((await offline.getCachedProgress("reader", progress.bookId, batch))?.positionSeconds, 100);
+  assert.equal(state.dataTransactions, 3);
+});
+
+test("native queue uses directory URIs, reads both download generations and sees removals", async () => {
+  reset(true);
+  const copy = { ...book, id: "many-parts", tracks: library(50).flatMap(item => item.tracks) };
+  const paths = copy.tracks.map(track => `offline-media/server-a/many-parts/track-${track.id}.wav`);
+  for (const path of paths) state.files.set(path, btoa("audio"));
+  const resolve = async () => Promise.all(copy.tracks.map(await offline.offlineQueueLookup(copy, copy.tracks)));
+  assert.deepEqual(await resolve(), paths.map(path => "file://" + path));
+  assert.ok(state.stats <= 2);
+  assert.equal(state.listings.length, 2);
+  state.files.delete(paths[0]);
+  state.files.delete(paths[1]);
+  const legacy = paths[1].replace("server-a/", "");
+  state.files.set(legacy, btoa("audio"));
+  state.files.set(paths[0].replace("server-a", "server-b"), btoa("another library"));
+  assert.deepEqual((await resolve()).slice(0, 3), [null, "file://" + legacy, "file://" + paths[2]]);
+  state.listingFails = true;
+  assert.deepEqual((await resolve()).slice(0, 3), [null, "file://" + legacy, "file://" + paths[2]]);
+});
+
+test("imported queue tracks use their exact directory, including a matching name elsewhere", async () => {
+  reset(true);
+  const tracks = ["one/a.wav", "one/b.wav", "two/b.wav", "one/gone.wav"].map((localFilePath, i) =>
+    ({ ...book.tracks[0], id: String(i), localFilePath }));
+  for (const track of tracks.slice(0, 3)) state.files.set(track.localFilePath, btoa("audio"));
+  const lookup = await offline.offlineQueueLookup({ ...book, tracks }, tracks);
+  assert.deepEqual(await Promise.all(tracks.map(lookup)), ["file://one/a.wav", "file://one/b.wav", "file://two/b.wav", null]);
+  assert.equal(state.stats, 2);
+});
+
+test("a blocked storage scope cannot select another server's cached shelf", async () => {
+  for (const native of [true, false]) {
+    reset(native);
+    await offline.cacheLibrary("reader", [book], "only-on-a");
+    state.scope = "";
+    assert.deepEqual(await offline.getCachedLibrarySnapshot("reader"), { books: [], etag: null });
+    assert.deepEqual(state.libraryReads, []);
+  }
+});
+
+test("a duplicate native catalogue only reads its header and newer or unfamiliar copies still win", async () => {
+  reset(true);
+  const id = "cached";
+  await offline.cacheLibrary(id, [book], "cached-etag");
+  const path = "offline-media/server-a/library-cached.json";
+  const snapshot = JSON.parse(atob(state.files.get(path)!));
+  assert.equal((await offline.getCachedLibrarySnapshot(id)).etag, "cached-etag");
+  assert.deepEqual(state.libraryReads, [48]);
+  const updated = { ...book, title: "Récit 📖" };
+  for (const copy of [
+    { cachedAt: snapshot.cachedAt + 1, books: [updated] },
+    { books: [updated], cachedAt: snapshot.cachedAt + 2 }
+  ]) {
+    state.files.set(path, Buffer.from(JSON.stringify(copy)).toString("base64"));
+    assert.deepEqual(await offline.getCachedLibrary(id), [updated]);
+  }
+  assert.deepEqual(state.libraryReads, [48, 48, undefined, 48, undefined]);
+  state.files.set(path, btoa("{"));
+  assert.deepEqual(await offline.getCachedLibrary(id), [book]);
 });

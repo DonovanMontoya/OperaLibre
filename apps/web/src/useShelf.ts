@@ -235,10 +235,13 @@ export function useShelf({
         ? sortReversed ? "Reverse book order" : "Book order"
         : sortReversed ? "Z–A" : "A–Z";
 
+  // Only the panel and selected chips need the full set of labels.
+  const needGenres = filtersOpen || shelfFilters.genres.length > 0;
+  const needTags = filtersOpen || shelfFilters.tags.length > 0;
   const allShelfFacets = useMemo(() => ({
-    genres: countShelfFacet(books, "genres"),
-    tags: countShelfFacet(books, "tags")
-  }), [books]);
+    genres: needGenres ? countShelfFacet(books, "genres") : [],
+    tags: needTags ? countShelfFacet(books, "tags") : []
+  }), [books, needGenres, needTags]);
 
   // Each book scored once against every filter axis separately. Keeping the
   // verdicts apart is what lets the panel count a group over the books the
@@ -255,7 +258,9 @@ export function useShelf({
         || book.source === "device"
         || !!book.deviceBookId
         || downloadedBookIds.has(book.id),
-      readAlong: bookMatchesShelfReading(book, shelfFilters.reading, sentenceFollowAvailableForBook?.(book) ?? (book.source !== "device" && sentenceFollowAvailable)),
+      readAlong: shelfFilters.reading === "all" || bookMatchesShelfReading(
+        book, shelfFilters.reading, sentenceFollowAvailableForBook?.(book) ?? (book.source !== "device" && sentenceFollowAvailable)
+      ),
       genres: bookMatchesFacet(book, "genres", shelfFilters.genres),
       tags: bookMatchesFacet(book, "tags", shelfFilters.tags)
     })).map((match) => ({
@@ -276,12 +281,13 @@ export function useShelf({
     let downloadedCount = 0;
     const readingCounts = { ebook: 0, followAlong: 0 };
     for (const match of shelfMatches) {
-      if (match.search && match.status && match.tags && match.downloaded && match.readAlong) forGenres.push(match.book);
-      if (match.search && match.status && match.genres && match.downloaded && match.readAlong) forTags.push(match.book);
       if (match.search && match.genres && match.tags && match.downloaded && match.readAlong) {
         statusCounts.all += 1;
         statusCounts[readingStatus(match.book)] += 1;
       }
+      if (!filtersOpen) continue;
+      if (match.search && match.status && match.tags && match.downloaded && match.readAlong) forGenres.push(match.book);
+      if (match.search && match.status && match.genres && match.downloaded && match.readAlong) forTags.push(match.book);
       if (match.search && match.status && match.genres && match.tags && match.readAlong && match.availableOnDevice) {
         downloadedCount += 1;
       }
@@ -291,13 +297,13 @@ export function useShelf({
       }
     }
     return {
-      genres: updateShelfFacetCounts(allShelfFacets.genres, forGenres, "genres"),
-      tags: updateShelfFacetCounts(allShelfFacets.tags, forTags, "tags"),
+      genres: filtersOpen ? updateShelfFacetCounts(allShelfFacets.genres, forGenres, "genres") : allShelfFacets.genres,
+      tags: filtersOpen ? updateShelfFacetCounts(allShelfFacets.tags, forTags, "tags") : allShelfFacets.tags,
       statusCounts,
       downloadedCount,
       readingCounts
     };
-  }, [allShelfFacets, sentenceFollowAvailable, sentenceFollowAvailableForBook, shelfMatches]);
+  }, [allShelfFacets, filtersOpen, sentenceFollowAvailable, sentenceFollowAvailableForBook, shelfMatches]);
 
   const activeShelfFilterCount = countActiveShelfFilters(shelfFilters);
   // Genres, tags and progress are all things only your own shelf records; the

@@ -41,11 +41,10 @@ export const ContinueReading = memo(function ContinueReading({
     writeStoredValue(collapsedKey, next ? "1" : "0");
   }
   // A planned book that is now in progress is already listed with the others.
-  const planned = queuedBooks(ids, books).filter(book => book.progress?.status !== "inProgress");
-  // Planned IDs with no book to show (offline, or outside this library view)
-  // stay stored; say so rather than letting the plan look silently shorter.
-  const knownIds = new Set(books.map(book => book.id));
-  const unavailable = ids.filter(id => !knownIds.has(id)).length;
+  const available = useMemo(() => queuedBooks(ids, books), [books, ids]);
+  const planned = available.filter(book => book.progress?.status !== "inProgress");
+  // In-progress books are already shown above. Only missing ids are unavailable.
+  const unavailable = ids.length - available.length;
   function save(next: string[], message: string) {
     setNotice(saveIds(next) ? message : "Your queue could not be saved. Check available device storage and try again.");
   }
