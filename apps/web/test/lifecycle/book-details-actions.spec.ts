@@ -111,6 +111,29 @@ async function slots(page: Page) {
   });
 }
 
+test('Play retries a failed metadata request once the progress check finishes', async ({ page }) => {
+  const { books, writes } = await setup(page, 'web');
+  await openBook(page, 0);
+  let requests = 0;
+  await page.route('**/fixture.wav*', route => {
+    if (++requests === 1) return route.fulfill({ status: 503 });
+    return route.fulfill({ contentType: 'audio/wav', body: wav() });
+  });
+  let held!: import('@playwright/test').Route;
+  await page.route('**/api/books/book-0/progress', route => {
+    if (!held && route.request().method() === 'GET') held = route;
+    else return route.fallback();
+  });
+  await page.getByRole('button', { name: `Play ${books[0].title}`, exact: true }).first().click();
+  await expect.poll(() => !!held).toBe(true);
+  const audio = page.locator('audio');
+  await expect.poll(() => audio.evaluate((a: HTMLAudioElement) => !!a.error)).toBe(true);
+  expect(writes).toEqual([]);
+  await held.fulfill({ json: null });
+  await expect.poll(() => audio.evaluate((a: HTMLAudioElement) => a.currentTime)).toBeGreaterThan(0);
+  expect(requests).toBe(2);
+});
+
 for (const platform of ['ios', 'android', 'web'] as const) {
   test(`${platform} readers can preview server books without writing listening progress`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });

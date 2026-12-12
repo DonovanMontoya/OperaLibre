@@ -84,7 +84,8 @@ import type {
   AuthUser,
   Book,
   LibationBook,
-  Progress
+  Progress,
+  Track
 } from "./types";
 import {
   readStoredBookGains,
@@ -404,6 +405,22 @@ export function MainApp({
   // Play was asked for but no audio is coming out yet — a streamed book can
   // take seconds to buffer. The buttons show it so a tap never looks ignored,
   // and a second tap cancels instead of queueing another start.
+  const [preparingTrack, setPreparingTrack] = useState<Track | null>(null);
+  const preparingAudio = useRef<HTMLAudioElement | null>(null);
+  const prepareAudio = useCallback((audio: HTMLAudioElement | null) => {
+    if (!audio) return;
+    preparingAudio.current = audio;
+    return () => {
+      // Promotion and Strict Mode both detach refs on a still-connected
+      // element. Preserve the metadata handoff in both cases.
+      queueMicrotask(() => {
+        if (audio.isConnected) return;
+        if (preparingAudio.current === audio) preparingAudio.current = null;
+        audio.removeAttribute("src");
+        audio.load();
+      });
+    };
+  }, []);
   const [playPending, setPlayPendingState] = useState(false);
   const playPendingRef = useRef(false);
   const playPendingBookIdRef = useRef<string | null>(null);
@@ -908,8 +925,12 @@ export function MainApp({
   // downloaded track plays from its file instead of first hitting the network
   // (which fails offline and can consume the pending resume seek).
   const offlineSourcePending = native && !!currentTrack && offlineSource?.trackId !== currentTrack.id;
+  // A multi-file resume initially points at track one until the local
+  // checkpoint resolves. Keep that placeholder from starting a second stream.
+  const awaitingTrack = !native && playbackBook && playbackBook.tracks.length > 1
+    && restoredPlaybackBookId !== playbackBook.id;
   const streamUrl =
-    !currentTrack || offlineSourcePending ? "" : offlineSourceUrl ?? mediaUrl(currentTrack.streamUrl);
+    !currentTrack || offlineSourcePending || awaitingTrack ? "" : offlineSourceUrl ?? mediaUrl(currentTrack.streamUrl);
   const nativeAttachmentSource = nativeAudio && nativeAudioQueueReady
     ? nativeQueueEntryUrl(nativeAudioQueueRef.current, streamUrl)
     : streamUrl;
@@ -1165,6 +1186,7 @@ export function MainApp({
     setNativeTab,
     setPendingSeek,
     setPlayPending,
+    setPreparingTrack,
     setPlaybackBookId,
     setPlaybackError,
     setPosition,
@@ -1178,6 +1200,18 @@ export function MainApp({
     updateBookProgress,
     volume,
     wantsAutoplayRef
+  });
+  // Metadata can arrive while the progress check still owns the decision
+  // to play. Deliver it to the real player once, only after promotion.
+  useLayoutEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || audio !== preparingAudio.current || !streamUrl) return;
+    preparingAudio.current = null;
+    if (audio.error) audio.load();
+    else if (audio.readyState >= HTMLMediaElement.HAVE_METADATA) {
+      wantsAutoplayRef.current = false;
+      onLoadedMetadata();
+    }
   });
   // Wrapped's soundtrack pauses the audiobook rather than playing over it.
   const pauseBookForOverlayRef = useRef(() => {});
@@ -2112,6 +2146,11 @@ export function MainApp({
   </LazyViewBoundary>;
 
   const shownTab = spreadTab(nativeTab, shelfSpread, shelfLayout);
+  // Only explicit Play starts a request alongside the live progress read.
+  // Keep an existing player active during the check, but no empty placeholder.
+  const preparedAudio = preparingTrack && preparingTrack.id !== currentTrackKey && isOperaLibre && !demoMode && !native
+    ? <audio key={preparingTrack.id} ref={prepareAudio} src={mediaUrl(preparingTrack.streamUrl)} preload="metadata" />
+    : null;
 
   return (
     <main
@@ -2138,7 +2177,7 @@ export function MainApp({
           <span>Shelf</span>
         </button>
       ) : null}
-      <audio
+      {currentTrackKey || !preparedAudio ? <audio
         key={currentTrackKey ?? "no-track"}
         ref={audioRef}
         src={nativeAudio ? undefined : streamUrl || undefined}
@@ -2234,7 +2273,8 @@ export function MainApp({
           playWhenTrackLoads.current = false;
           wantsAutoplayRef.current = false;
         }}
-      />
+      /> : null}
+      {preparedAudio}
 
       <button
         type="button"

@@ -317,14 +317,15 @@ export function useAudioElement({
       0,
       Math.min(pendingSeek.positionSeconds, audio.duration || pendingSeek.positionSeconds)
     );
-    if (!nativeAudio || Math.abs(audio.currentTime - restoredPosition) > 0.75) {
+    if (Math.abs(audio.currentTime - restoredPosition) > (nativeAudio ? 0.75 : 0)) {
       setPlaybackPosition(audio, restoredPosition);
     }
     setPosition(restoredPosition);
     setPendingSeek(null);
     if (playWhenTrackLoads.current) {
       playWhenTrackLoads.current = false;
-      startPlayback(audio, !resumeAutoplayPendingRef.current);
+      wantsAutoplayRef.current = false;
+      if (nativeAudio || audio.paused) startPlayback(audio, !resumeAutoplayPendingRef.current);
       resumeAutoplayPendingRef.current = false;
     }
     // setPlaybackPosition and startPlayback run synchronously here, from the

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { library } from "./performance/fixtures.ts";
 import {
+  buildNativeQueue,
   canPublishNativeQueue,
   nativeQueueEntryUrl,
   nativeQueueIdentity,
@@ -120,4 +122,28 @@ test("only a wholly local queue publishes before the media credential arrives", 
   assert.equal(canPublishNativeQueue(mixed, false), false);
   assert.equal(canPublishNativeQueue(mixed, true), true);
   assert.equal(canPublishNativeQueue(local, false), true);
+});
+
+test("a resumed native queue preserves book offsets and track-relative chapters", () => {
+  const book = library(1)[0];
+  const track = book.tracks[1];
+  const last = { ...track, id: "last", title: "Last track" };
+  track.durationSeconds = null;
+  book.tracks.push(last);
+  const chapter = (trackId: string, title: string, startSeconds: number) => ({
+    trackId, title, startSeconds, id: title, trackIndex: 1, chapterNumber: 1,
+    source: "embedded", endSeconds: startSeconds + 8, durationSeconds: 8
+  });
+  const result = buildNativeQueue(book, 1, [
+    chapter(book.tracks[0].id, "Earlier", 0), chapter(track.id, "Start", 120),
+    chapter(last.id, "End", 126), chapter(track.id, "Next", 128)
+  ], [{ url: "file:///local", local: true }, { url: "https://server.invalid/last", local: false }]);
+  assert.deepEqual(result.map(({ trackId, bookOffsetSeconds, url, chapters }) => ({
+    trackId, bookOffsetSeconds, url, chapters
+  })), [
+    { trackId: track.id, bookOffsetSeconds: 120, url: "file:///local",
+      chapters: [{ title: "Start", startSeconds: 0, durationSeconds: 8 }, { title: "Next", startSeconds: 8, durationSeconds: 8 }] },
+    { trackId: last.id, bookOffsetSeconds: 120, url: "https://server.invalid/last",
+      chapters: [{ title: "End", startSeconds: 6, durationSeconds: 8 }] }
+  ]);
 });
