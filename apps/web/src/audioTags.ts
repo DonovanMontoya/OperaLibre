@@ -166,14 +166,16 @@ async function readSliceFromStream(body: ReadableStream<Uint8Array>, offset: num
  * usable tags still has to import.
  */
 export async function readAudioFileTags(source: ByteSource): Promise<AudioFileTags | null> {
-  try {
-    const head = await source.read(0, 16);
-    if (head.length >= 10 && ascii(head, 0, 3) === "ID3") return await readId3Tags(source, head);
-    if (head.length >= 8 && isMp4Signature(head)) return await readMp4Tags(source);
-    return null;
-  } catch {
-    return null;
-  }
+  return inspectAudioFileTags(source).catch(() => null);
+}
+
+/** Imports need to distinguish a file without tags from a failed read. */
+export async function inspectAudioFileTags(source: ByteSource): Promise<AudioFileTags | null> {
+  const head = await source.read(0, 16);
+  if (head.length >= 10 && ascii(head, 0, 3) === "ID3") return readId3Tags(source, head);
+  if (head.length >= 8 && isMp4Signature(head)) return readMp4Tags(source, head);
+  if (head.length < 16) throw new Error("Incomplete audio file header.");
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -418,10 +420,10 @@ function findPath(bytes: Uint8Array, box: Box | null, ...types: string[]) {
  * headers. `moov` sits at the end of any file that was not written for
  * streaming, so this has to be able to skip a gigabyte of `mdat` cheaply.
  */
-async function findTopLevelBox(source: ByteSource, type: string) {
+async function findTopLevelBox(source: ByteSource, type: string, head: Uint8Array) {
   let offset = 0;
   for (let guard = 0; guard < 1_000; guard += 1) {
-    const header = await source.read(offset, 16);
+    const header = offset === 0 ? head : await source.read(offset, 16);
     if (header.length < 8) return null;
     const boxType = ascii(header, 4, 8);
     if (!BOX_TYPE_PATTERN.test(boxType)) return null;
@@ -442,8 +444,8 @@ async function findTopLevelBox(source: ByteSource, type: string) {
   return null;
 }
 
-async function readMp4Tags(source: ByteSource): Promise<AudioFileTags | null> {
-  const moov = await findTopLevelBox(source, "moov");
+async function readMp4Tags(source: ByteSource, head: Uint8Array): Promise<AudioFileTags | null> {
+  const moov = await findTopLevelBox(source, "moov", head);
   if (!moov || moov.size > MAX_METADATA_BYTES) return null;
   const bytes = await source.read(moov.start, moov.size);
   const tags = emptyAudioFileTags();

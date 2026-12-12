@@ -69,7 +69,7 @@ function fixture(saved: string | null = "playing", selected = "browsed") {
     "./localLibrary": { migrateDeviceLibraryFileExtensions: async () => {}, backfillDeviceLibraryMetadata: async () => {},
       getDeviceBooks: () => [], mergeDeviceAndServerBooks: (books: unknown) => books },
     "./offline": { getCachedLibrary: () => cache.promise, cacheLibrary: async () => {} },
-    "./api": { getBooks: () => live.promise, isNetworkError: () => false, isServerBusyError: () => false,
+    "./api": { getServerStorageKey: () => "server", getBooks: () => live.promise, isNetworkError: () => false, isServerBusyError: () => false,
       isServerNotReadyError: () => false }
   })(options).loadBooks;
   return { options, load, cache, live, cachedApplied, paint, visible,

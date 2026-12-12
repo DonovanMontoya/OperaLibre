@@ -879,7 +879,7 @@ for (const source of ["server revision", "pending edit", "local shelf summary", 
     })({ ...f.options, ...sync, lastKnownProgressFor: () => local,
       playPendingBookIdRef: { current: null }, playbackBookIdRef: { current: f.book.id },
       playbackGainRef: { current: 1 }, gainChainRef: { current: { isAttachedTo: () => false } },
-      autoResumePlayEventPendingRef: { current: false }, setPlayPending: noop, setPlaybackError: noop });
+      autoResumePlayEventPendingRef: { current: false }, setPlayPending: noop, setPreparingTrack: noop, setPlaybackError: noop });
     f.options.audioRef.current.play = async () => {};
     assert.equal(await controls.continuePreview(f.book, undefined, () => true), true);
     await sync.flushProgressSaveQueue();
@@ -1538,6 +1538,34 @@ for (const laterTrack of [false, true]) {
     assert.equal(f.checkpoint().bookPositionSeconds, bookPositionSeconds);
   });
 }
+
+test("a replay that waits for an earlier save reads fresh progress outside the shared inventory", async () => {
+  const f = fixture();
+  const others = Array.from({ length: 40 }, (_, i) => ({ ...f.book, id: `other-${i}` }));
+  f.dependencies["./api"].getBooks = async () => [f.book, ...others];
+  let release!: () => void;
+  const prior = new Promise<void>((resolve) => { release = resolve; });
+  f.options.libraryProgressReplaysRef.current.set("book", prior);
+  const reads = new Map<string, unknown>();
+  Object.assign(f.dependencies["./offline"], {
+    getCachedProgress: async (_user: string, id: string, inventory?: unknown) => {
+      reads.set(id, inventory);
+      return id === f.book.id ? f.local : null;
+    }
+  });
+  await loadHook("useLibrary", f.dependencies)(f.options).loadBooks();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads.size, others.length);
+  const shared = reads.get(others[0].id);
+  assert.ok(shared);
+  assert.ok(others.every(({ id }) => reads.get(id) === shared));
+  assert.equal(reads.has(f.book.id), false);
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads.has(f.book.id), true);
+  assert.equal(reads.get(f.book.id), undefined);
+  assert.deepEqual(f.writes.map(({ progress }) => progress.positionSeconds), [1060]);
+});
 
 test("a failed earlier replay does not prevent the next library replay", async () => {
   const f = fixture();

@@ -5,9 +5,9 @@
 //! file: a slow client then cannot pin a multi-megabyte feed on the heap,
 //! and a budget overrun never publishes a partial JSON or XML body.
 use crate::*;
+use futures_core::Stream;
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use tokio::io::{AsyncRead, ReadBuf};
 
 pub(crate) const CATALOGUE_CONCURRENCY: usize = 2;
 pub(crate) const CATALOGUE_MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -176,9 +176,12 @@ impl CatalogueSpool {
         let source = if let Some(file) = self.file.take() {
             let mut file = file.into_inner().map_err(|error| error.into_error())?;
             std::io::Seek::rewind(&mut file)?;
-            CatalogueSource::File(fs::File::from_std(file))
+            CatalogueSource::File(ReaderStream::with_capacity(
+                fs::File::from_std(file),
+                64 * 1024,
+            ))
         } else {
-            CatalogueSource::Memory(std::io::Cursor::new(std::mem::take(&mut self.memory)))
+            CatalogueSource::Memory(Some(self.memory.into()))
         };
         let mut response = Response::builder()
             .status(StatusCode::OK)
@@ -191,19 +194,10 @@ impl CatalogueSpool {
         if let Some(next) = next {
             response = response.header("x-next-cursor", next);
         }
-        let capacity = match &source {
-            // One read of a resident listing. A 4 KiB stream buffer made the
-            // benchmark spend as long copying the body out as building it.
-            CatalogueSource::Memory(cursor) => cursor.get_ref().len().max(1),
-            CatalogueSource::File(_) => 64 * 1024,
-        };
-        let reader = CatalogueReader {
+        Ok(response.body(Body::from_stream(CatalogueStream {
             source,
             _lease: self.lease,
-        };
-        Ok(response.body(Body::from_stream(ReaderStream::with_capacity(
-            reader, capacity,
-        )))?)
+        }))?)
     }
     fn spill(&mut self) -> io::Result<()> {
         if self.file.is_some() {
@@ -300,22 +294,22 @@ impl Write for CatalogueSpool {
     }
 }
 enum CatalogueSource {
-    Memory(std::io::Cursor<Vec<u8>>),
-    File(fs::File),
+    Memory(Option<bytes::Bytes>),
+    File(ReaderStream<fs::File>),
 }
-struct CatalogueReader {
+
+// Move the resident buffer directly into one body frame. Both kinds of
+// response hold their lease until the stream is consumed or dropped.
+struct CatalogueStream {
     source: CatalogueSource,
     _lease: CatalogueLease,
 }
-impl AsyncRead for CatalogueReader {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
+impl Stream for CatalogueStream {
+    type Item = io::Result<bytes::Bytes>;
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         match &mut self.source {
-            CatalogueSource::Memory(cursor) => Pin::new(cursor).poll_read(cx, buf),
-            CatalogueSource::File(file) => Pin::new(file).poll_read(cx, buf),
+            CatalogueSource::Memory(bytes) => Poll::Ready(bytes.take().map(Ok)),
+            CatalogueSource::File(reader) => Pin::new(reader).poll_next(cx),
         }
     }
 }
@@ -428,6 +422,7 @@ mod tests {
         spool.json(&value).unwrap();
         assert!(spool.file.is_none(), "a small listing must not open a file");
         let etag = "\"tag\"";
+        let resident = spool.memory.as_ptr() as usize;
         let response = spool
             .response("application/json", Some(etag), None)
             .unwrap();
@@ -440,6 +435,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(body.as_ref(), expected);
+        assert_eq!(body.as_ptr() as usize, resident);
         assert_eq!(global.available_permits(), 1);
         assert_eq!(account.available_permits(), 1);
     }

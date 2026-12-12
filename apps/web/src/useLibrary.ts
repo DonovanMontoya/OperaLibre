@@ -249,15 +249,24 @@ export function useLibrary({
       // the user opens a different book after reconnecting.
       // Restore owns its book's newer native/cache checkpoint. An earlier
       // replay is tracked so restore can use its acknowledged revision.
+      const scope = getServerStorageKey();
+      const progressReads = serverBooks.length >= 32 ? { scope, userId: currentUser.id } : undefined;
+      const deviceReads = {};
+      const deviceById = new Map(deviceBooks.map((book) => [book.id, book]));
+      // A paired copy may display the device position. Compare it with the
+      // original server summary when deciding whether to upload it.
+      const serverById = deviceBooks.length ? new Map(serverBooks.map((book) => [book.id, book])) : null;
       void Promise.all(nextBooks.map((book) => {
         if (book.source !== "server" || resumeReconciliationBookIdRef.current === book.id) return;
         const previousReplay = libraryProgressReplaysRef.current.get(book.id);
         const replay = (previousReplay ?? Promise.resolve(null)).catch(() => null)
           .then(async (previousResult): Promise<LibraryProgressReplay> => {
           if (!isCurrentRequest() || resumeReconciliationBookIdRef.current === book.id) return previousResult;
-          const deviceProgress = book.deviceBookId ? getDeviceProgress(book.deviceBookId) : null;
+          const deviceProgress = book.deviceBookId
+            ? getDeviceProgress(book.deviceBookId, previousReplay ? undefined : deviceReads)
+            : null;
           const deviceBook = book.deviceBookId
-            ? deviceBooks.find((candidate) => candidate.id === book.deviceBookId)
+            ? deviceById.get(book.deviceBookId)
             : null;
           const deviceTrackIndex = deviceBook?.tracks.findIndex(
             (track) => track.id === deviceProgress?.trackId
@@ -271,14 +280,18 @@ export function useLibrary({
             : null;
           let checkpoint = readProgressCheckpoint(
             window.localStorage,
-            getServerStorageKey(),
+            scope,
             currentUser.id,
             book.id
           );
-          const cached = await getCachedProgress(currentUser.id, book.id).catch(() => null);
+          // A previous replay may have written a new record since the
+          // inventory was taken. Read that book directly after it settles.
+          const cached = await getCachedProgress(currentUser.id, book.id, previousReplay ? undefined : progressReads).catch(() => null);
           if (!isCurrentRequest() || resumeReconciliationBookIdRef.current === book.id) return previousResult;
+          if (!mappedDevice && !checkpoint && !cached) return previousResult;
           let local = freshestProgress(mappedDevice, checkpoint, cached);
-          if (local && previousResult) {
+          if (!local) return previousResult;
+          if (previousResult) {
             if (previousResult.saved.accepted === true
               && progressAfterSave(local, previousResult.attempted, previousResult.saved) === previousResult.saved) {
               storeCanonicalServerProgress(book, previousResult.saved, previousResult.attempted, checkpoint);
@@ -295,13 +308,11 @@ export function useLibrary({
               local = rebasePendingProgress(local, attempted, saved);
             }
           }
-          const serverBook = serverBooks.find((candidate) => candidate.id === book.id);
-          const seekIntent = readProgressSeekIntent(progressSeekStorage(), getServerStorageKey(), currentUser.id, book.id);
-          if (
-            !local || !progressNeedsSync(local, serverBook?.progress)
-          ) {
-            if (local && serverBook?.progress && progressSeekOptions(seekIntent, local, serverBook.progress.bookPositionSeconds).intentionalSeek) {
-              acknowledgeProgressSeekIntent(progressSeekStorage(), getServerStorageKey(), currentUser.id, book.id, seekIntent?.id);
+          const serverBook = serverById?.get(book.id) ?? book;
+          const seekIntent = readProgressSeekIntent(progressSeekStorage(), scope, currentUser.id, book.id);
+          if (!progressNeedsSync(local, serverBook.progress)) {
+            if (serverBook.progress && progressSeekOptions(seekIntent, local, serverBook.progress.bookPositionSeconds).intentionalSeek) {
+              acknowledgeProgressSeekIntent(progressSeekStorage(), scope, currentUser.id, book.id, seekIntent?.id);
             }
             return previousResult;
           }
@@ -313,8 +324,8 @@ export function useLibrary({
             trackId: location.trackId,
             positionSeconds: location.positionSeconds
           });
-          const seekOptions = progressSeekOptions(seekIntent, attempted, serverBook?.progress?.bookPositionSeconds);
-          if (journalProgressAttempt(window.localStorage, getServerStorageKey(), currentUser.id, attempted, checkpoint)) {
+          const seekOptions = progressSeekOptions(seekIntent, attempted, serverBook.progress?.bookPositionSeconds);
+          if (journalProgressAttempt(window.localStorage, scope, currentUser.id, attempted, checkpoint)) {
             checkpoint = attempted;
           }
           const saved = await saveProgress(
@@ -327,7 +338,7 @@ export function useLibrary({
           // Persist the receipt while this replay still owns the book's slot.
           if (isCurrentRequest() || libraryProgressReplaysRef.current.get(book.id) === replay) {
             if (seekOptions.intentionalSeek) {
-              acknowledgeProgressSeekIntent(progressSeekStorage(), getServerStorageKey(), currentUser.id, book.id, seekIntent?.id);
+              acknowledgeProgressSeekIntent(progressSeekStorage(), scope, currentUser.id, book.id, seekIntent?.id);
             }
             storeCanonicalServerProgress(book, saved, attempted, checkpoint);
           }
@@ -354,7 +365,7 @@ export function useLibrary({
       if (isCurrentRequest() && (!liveEtag || liveEtag !== hydratedEtag)) {
         void cacheLibrary(currentUser.id, serverBooks, liveEtag);
       }
-      const enrichScope = `${getServerStorageKey?.() ?? ""}:${currentUser.id}`;
+      const enrichScope = `${scope}:${currentUser.id}`;
       const missingDescriptions = serverBooks.some((book) => !book.description?.trim());
       if (
         isOperaLibre

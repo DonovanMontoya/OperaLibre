@@ -125,8 +125,26 @@ test('large shelf search and real playback remain functional', async ({ page }, 
   await expect(page.locator('.book-row').first()).toBeInViewport();
   expect(writes, 'browsing must not persist untouched playback').toHaveLength(0);
   await page.locator('.book-row').first().click();
-  await page.getByRole('button', { name: 'Play Fixture Book 0000', exact: true }).click();
+  const play = page.getByRole('button', { name: 'Play Fixture Book 0000', exact: true });
+  await play.evaluate(button => {
+    button.addEventListener('click', () => {
+      const click = performance.now();
+      document.addEventListener('playing', event => {
+        const audio = event.target as HTMLAudioElement;
+        const sample = () => {
+          if (audio.paused || !audio.isConnected) return;
+          if (audio.currentTime > 0.001) {
+            (window as any).__performanceTiming.playToClockMs = performance.now() - click;
+          } else requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
+      }, { capture: true, once: true });
+    }, { capture: true, once: true });
+  });
+  await play.click();
   await expect.poll(() => page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.currentTime)).toBeGreaterThan(2);
+  const playToClockMs = await page.evaluate(() => (window as any).__performanceTiming.playToClockMs as number);
+  expect(playToClockMs, 'the selected player started and its clock advanced').toBeGreaterThan(0);
   await page.evaluate(() => { (window as any).__performanceTiming.collecting = true; });
   const before = await page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.currentTime);
   if (await openLibrary.isVisible()) await openLibrary.click();
@@ -142,6 +160,21 @@ test('large shelf search and real playback remain functional', async ({ page }, 
   });
   await testInfo.attach('measurements', { contentType: 'application/json', body: Buffer.from(JSON.stringify({
     schema: 1, project: testInfo.project.name, books: count, firstRowsMs, clearSearchMs, searchTimesMs: searchTimes,
-    requests, progressWrites: writes.length, playbackFramesMs,
+    requests, progressWrites: writes.length, playToClockMs, playbackFramesMs,
   }, null, 2)) });
+
+  // Exercise the deferred facet counts after collecting playback timings.
+  await search.fill('');
+  await page.getByRole('button', { name: 'Filters', exact: true }).click();
+  const panel = page.getByRole('region', { name: 'Library filters' });
+  const mystery = panel.locator('.facet-chip').filter({ hasText: 'Mystery' });
+  const fantasy = panel.locator('.facet-chip').filter({ hasText: 'Fantasy' });
+  await expect(mystery.locator('em')).toHaveText(String(Math.floor(count / 2)));
+  await mystery.click();
+  await expect(fantasy.locator('em')).toHaveText(String(Math.ceil(count / 2)));
+  await panel.getByRole('button', { name: 'Done' }).click();
+  await expect(summary).toContainText(`${Math.floor(count / 2)} of ${count} books`);
+  await page.getByRole('button', { name: 'Remove genre filter Mystery' }).click();
+  await expect(summary).toContainText(`${count} of ${count} books`);
+  expect(errors).toEqual([]);
 });

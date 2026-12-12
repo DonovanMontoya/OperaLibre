@@ -21,6 +21,7 @@ export function parseReadingQueue(value: string | null): string[] {
 }
 
 export function queuedBooks(ids: readonly string[], books: readonly Book[]): Book[] {
+  if (!ids.length) return [];
   const available = new Map(books.map(book => [book.id, book]));
   return ids.flatMap(id => available.get(id) ?? []);
 }
