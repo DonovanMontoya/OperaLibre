@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 export const LANDSCAPE_QUERY = "(orientation: landscape)";
 // A phone on its side: short enough that the iPad spread never applies.
@@ -8,15 +8,19 @@ function matchesQuery(query: string): boolean {
 }
 
 function useMediaQuery(query: string): boolean {
-  const [matches, setMatches] = useState(() => matchesQuery(query));
-  useEffect(() => {
-    const list = window.matchMedia(query);
-    const update = () => setMatches(list.matches);
-    update();
-    list.addEventListener("change", update);
-    return () => list.removeEventListener("change", update);
+  // A resize can precede its change event. Read the live layout during
+  // render so closing a dialog focuses the button that will stay mounted.
+  const media = useMemo(() => {
+    const list = typeof window !== "undefined" ? window.matchMedia?.(query) : undefined;
+    return {
+      matches: () => !!list?.matches,
+      subscribe(update: () => void) {
+        list?.addEventListener("change", update);
+        return () => list?.removeEventListener("change", update);
+      }
+    };
   }, [query]);
-  return matches;
+  return useSyncExternalStore(media.subscribe, media.matches, () => false);
 }
 
 export function readLandscape(): boolean {
