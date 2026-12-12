@@ -36,7 +36,7 @@ function fixture(saved: string | null = "playing", selected = "browsed") {
     }]
   } })({});
   const chrome = loadHook("useNativeChrome", {
-    react, "./nativeTabs": nativeTabs, "./appearance": { currentThemeTurnMidpoint: () => null },
+    react, "./nativeTabs": nativeTabs,
     "./immersiveOverlay": { useImmersiveOverlayOpen: () => false },
     "./deviceFold": { useDeviceFold: () => ({ posture: "unknown" }) },
     "./readerHandoff": { readerHandoff, useReaderPageShown: () => false },
@@ -170,7 +170,7 @@ test("cover-screen immersive reader hides the status bar until closed or unfolde
   let posture = "closed";
   let lastState: any = null;
   const chrome = loadHook("useNativeChrome", {
-    react, "./nativeTabs": nativeTabs, "./appearance": { currentThemeTurnMidpoint: () => null },
+    react, "./nativeTabs": nativeTabs,
     "./immersiveOverlay": { useImmersiveOverlayOpen: () => false },
     "./deviceFold": { useDeviceFold: () => ({ posture }) },
     "./readerHandoff": { readerHandoff, useReaderPageShown: () => false },

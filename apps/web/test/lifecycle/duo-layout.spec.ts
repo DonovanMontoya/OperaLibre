@@ -529,5 +529,16 @@ test('portrait fold bounds the shelf, settings and administration to independent
   await expect(page.locator('.player-pane')).toBeHidden();
   expect((await page.locator('.library-pane').boundingBox())!.width).toBeGreaterThan(900);
   await page.getByRole('button', { name: 'Games', exact: true }).click();
+  const tabs = page.getByRole('tablist', { name: 'Choose a game' });
+  const tabPosition = (await tabs.boundingBox())!;
+  for (const name of ['Chapter Match', 'Shelf Sort', 'Cover Grid']) {
+    await page.getByRole('tab', { name, exact: true }).click();
+    await expect(page.locator('.match-board')).toBeVisible();
+    expect((await tabs.boundingBox())!.y, name).toBeCloseTo(tabPosition.y, 0);
+    const board = (await page.locator('.match-board').boundingBox())!;
+    const frame = (await page.locator('.match-board-frame').boundingBox())!;
+    expect(board.x).toBeGreaterThanOrEqual(491);
+    expect(board.y + board.height / 2, name).toBeCloseTo(frame.y + frame.height / 2, 0);
+  }
 });
 

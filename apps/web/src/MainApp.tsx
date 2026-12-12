@@ -2331,6 +2331,7 @@ export function MainApp({
         demoMode={demoMode}
         descriptionCanExpand={descriptionCanExpand}
         descriptionExpanded={descriptionExpanded}
+        deviceImportBusy={deviceImport !== null}
         displayBookRemainingSeconds={displayBookRemainingSeconds}
         downloadStatus={downloadStatus}
         downloadedBookIds={downloadedBookIds}
@@ -2338,6 +2339,7 @@ export function MainApp({
         handlePlayerPaneScroll={handlePlayerPaneScroll}
         hasNextChapter={hasNextChapter}
         hasPreviousChapter={hasPreviousChapter}
+        ios={ios}
         isOperaLibre={isOperaLibre}
         isPlaying={isPlaying}
         isViewingPlayingBook={isViewingPlayingBook}
@@ -2351,6 +2353,10 @@ export function MainApp({
         nativeTab={nativeTab}
         nextChapter={nextChapter}
         offlineDownloads={offlineDownloads}
+        onBrowseLibrary={ios ? () => {
+          showYourLibrary();
+          openNativeTab("shelf");
+        } : () => setLibraryOpen(true)}
         openBookClips={openBookClips}
         previewBookClip={(book, clip) => previewBookClip(clip, book)}
         clipPreviewPending={pendingClipPreview !== null}
@@ -2399,7 +2405,6 @@ export function MainApp({
         selectedSharedReaders={selectedSharedReaders}
         setChaptersOpen={setChaptersOpen}
         setDescriptionExpanded={setDescriptionExpanded}
-        setLibraryOpen={setLibraryOpen}
         setScrubPreview={setScrubPreview}
         setSelectedBookId={setSelectedBookId}
         setShowChapterJumpTop={setShowChapterJumpTop}

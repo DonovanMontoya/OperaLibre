@@ -3603,6 +3603,39 @@ html.native-app.platform-ios:not(.dark-mode) .library-pane .purchase-account-fil
     margin-bottom: 4px;
   }
 
+  /* Keep the outline around each book so a planned item has a clear
+     edge when lifted. Give the book to resume a larger jacket. */
+  html.native-app.platform-ios:not([data-fold-active]) .native-shell > .library-pane {
+    & .continue-reading-lead > li:not(.queue-row) .continue-reading-book {
+      --jacket: clamp(48px, 16vw, 68px);
+      grid-template-columns: var(--jacket) minmax(0, 1fr);
+      padding-right: 66px;
+      & .cover-mark { width: var(--jacket); height: var(--jacket); max-height: none; }
+      & strong { font-size: 1.06rem; }
+    }
+    & .continue-reading-book .cover-mark { border-radius: 6px; }
+    & .continue-reading-author { font-family: "Fraunces", serif; }
+    & .continue-reading-rest {
+      margin-top: 0;
+      & > li:not(.queue-row) .continue-reading-book { padding-block: 10px; padding-right: 66px; }
+      & .continue-reading-copy { gap: 3px; }
+      & .continue-reading-progress { margin-top: 0; }
+      & .continue-reading-play {
+        background: rgba(var(--on-spine-rgb), 0.08);
+        color: color-mix(in srgb, var(--oxblood) 80%, var(--on-spine));
+        box-shadow: none;
+      }
+    }
+    & :is(.continue-reading-heading h2, .continue-reading-up-next h3, .continue-reading-library-heading) {
+      font: 500 1.12rem/1.3 "Fraunces", serif;
+      text-transform: none;
+      letter-spacing: -0.01em;
+    }
+    & .continue-reading-toggle { min-height: 44px; align-items: center; }
+    & .continue-reading-toggle > span { font: 450 0.88rem "Fraunces", serif; }
+    & .continue-reading-up-next h3 { margin-top: 4px; }
+  }
+
   /* "50 of 50 books" says nothing the sort row does not; the count returns
      once a search or filter narrows the shelf. */
   html.native-app:not([data-fold-active]) .native-shell > .library-pane > .library-toolbar > .library-results-summary.is-unfiltered {
@@ -4070,6 +4103,74 @@ html.native-app .device-empty-state .download-btn {
   font-style: normal;
 }
 
+html.native-app.platform-ios .library-pane .first-book {
+  justify-items: center;
+  gap: 12px;
+  padding-block: clamp(20px, 4vh, 44px);
+  margin-inline: auto;
+  text-align: center;
+}
+
+html.native-app.platform-ios .first-book h2,
+html.native-app.platform-ios .first-book + .connect-server-card h2 {
+  margin: 0;
+  font: 450 1.65rem/1.15 "Fraunces", serif;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+
+html.native-app.platform-ios .first-book p,
+html.native-app.platform-ios .first-book + .connect-server-card p {
+  max-width: 34ch;
+  margin: 0;
+  font: 400 0.94rem/1.45 "Fraunces", serif;
+  color: var(--ink-soft);
+  text-wrap: balance;
+}
+
+html.native-app.platform-ios .first-book + .connect-server-card {
+  gap: 8px;
+  margin-inline: auto;
+  padding: 18px;
+  width: 100%;
+}
+
+html.native-app.platform-ios .first-book + .connect-server-card h2 {
+  font-size: 1.12rem;
+  font-weight: 550;
+}
+
+html.native-app.platform-ios .first-book + .connect-server-card :is(a, button) {
+  min-height: 44px;
+}
+
+@media (max-height: 700px) {
+  html.native-app.platform-ios:not([data-fold-axis]) .library-pane .first-book {
+    padding-block: 12px 22px;
+    gap: 8px;
+    & .connect-mark { zoom: 0.75; }
+  }
+}
+
+html.native-app.platform-ios :is(.first-book, .empty-player) .device-import-button {
+  min-height: 48px;
+  margin-top: 6px;
+  padding-inline: 22px;
+  background: var(--oxblood);
+  color: var(--on-oxblood);
+  border: 0;
+  font: 550 0.98rem/1.25 "Fraunces", serif;
+}
+
+html.native-app.platform-ios .device-import-button:active {
+  background: var(--oxblood-deep);
+}
+
+html.native-app.platform-ios .device-import-button:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+}
+
 /* On the open Duo's Shelf the first run takes a page each, clear of the
    hinge, flat as well as half-open: the device-library card on the left, and
    the empty shelf with its file picker on the right, under Library. Flat
@@ -4113,6 +4214,12 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
   & .section-label { font-size: 0.74rem; }
   & .connect-server-actions { justify-content: center; }
   & .download-btn { min-height: 48px; padding-inline: 22px; }
+
+  &.first-book {
+    width: 100%;
+    padding: 22px;
+    gap: 12px;
+  }
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
@@ -4132,7 +4239,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 /* With the reader already listening from this device, picking files is the
    way to start, so it takes the filled style; Connect a server stays an
    outline in the card beside it. */
-html.native-app[data-fold-axis]:not([data-fold-posture="closed"]) .library-pane.shelf-is-empty .device-empty-state .download-btn {
+html.native-app[data-fold-axis]:not([data-fold-posture="closed"]) .library-pane.shelf-is-empty .device-empty-state:not(.first-book) .download-btn {
   border-color: var(--gold-soft);
   background: var(--gold-soft);
   color: var(--on-gold);
@@ -4303,6 +4410,16 @@ html.native-app .profile-page.ledger-dashboard :is(.profile-mono, .headline-valu
   letter-spacing: -0.01em;
 }
 
+/* A local library has three book counts, with no streak statistics. */
+@media (min-width: 360px) and (orientation: portrait) {
+  html.native-app.platform-ios:not([data-text-large], [data-fold-active])
+    .ledger-dashboard.ledger-device-only .headline-secondary {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    text-wrap: balance;
+  }
+}
+
 html.native-app .profile-page.ledger-dashboard :is(.profile-calendar h2, .profile-recent h2, .achievements-heading h2) {
   font-family: "Fraunces", serif;
   font-weight: 500;
@@ -4318,6 +4435,18 @@ html.native-app .library-pane .purchase-settings-link {
   letter-spacing: 0;
 }
 
+/* Give the connection instructions the full line below the store name.
+   Keep the Settings button level with the heading in either Duo pane. */
+html.native-app.platform-ios:not([data-text-large]) .library-pane.purchase-browsing .libro-catalog > .libro-catalog-head:has(.purchase-settings-link):has(> div > p) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 12px;
+  padding-block: 12px;
+  & > div { display: contents; }
+  & h2 { margin: 0; font: 500 1.24rem/1.25 "Fraunces", serif; }
+  & p { grid-column: 1 / -1; margin: 0; text-wrap: pretty; }
+  & .purchase-settings-link { grid-area: 1 / 2; min-height: 44px; }
+}
 
 /* A wide player can put the jacket beside the chapter without crowding the controls. */
 @media (orientation: landscape) {

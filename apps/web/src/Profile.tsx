@@ -201,6 +201,7 @@ export function ProfilePage({
     : null;
   const deviceInProgress = books.filter((book) => readingStatus(book) === "inProgress").length;
   const iosLedger = document.documentElement.classList.contains("platform-ios");
+  const localLedger = iosLedger && deviceOnly;
 
   return (
     <main className="profile-shell" onClick={onClose}>
@@ -220,7 +221,7 @@ export function ProfilePage({
       ) : displayedStats ? (
         <>
           <div className="ledger-upper">
-          {offlineSource ? (
+          {offlineSource && !localLedger ? (
             <p className="profile-status profile-offline-status" role="status">
               {offlineSource === "cache"
                 ? `Offline · last synced ${relativeTime(cachedAt) ?? "previously"}`
@@ -231,7 +232,7 @@ export function ProfilePage({
             <div className="profile-mono" aria-hidden="true"><AvatarFace user={user} /></div>
             <div className="profile-id">
               <h1>Ledger</h1>
-              <span className="ledger-owner">{user.username}’s reading activity</span>
+              <span className="ledger-owner">{localLedger ? "Reading activity on this device" : `${user.username}’s reading activity`}</span>
               <p>
                 {[
                   joined ? `Joined ${joined}` : null,
@@ -263,7 +264,7 @@ export function ProfilePage({
               </span>
               <span className="headline-label">
                 {offlineSource === "device"
-                  ? "Progress saved on this device"
+                  ? localLedger ? "Listening time from saved progress" : "Progress saved on this device"
                   : measuringSince
                     ? `Listened since ${measuringSince}`
                     : "Listened, all time"}
