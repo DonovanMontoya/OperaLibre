@@ -1309,12 +1309,12 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .library-pane.purchase-browsing > .purchase-results {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane.purchase-browsing > .purchase-results {
   display: contents;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .library-pane.purchase-browsing .purchase-settings-pane {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane.purchase-browsing .purchase-settings-pane {
   display: block;
   grid-column: 1;
   grid-row: 3;
@@ -1332,7 +1332,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .library-pane.purchase-browsing .purchase-books-pane {
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane.purchase-browsing .purchase-books-pane {
   display: block;
   grid-column: 3;
   grid-row: 1 / -1;

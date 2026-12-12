@@ -1625,6 +1625,12 @@ test('on the open Duo Listening tab, Get books keeps the header and shelf tabs w
   await pane.locator('.shelf-navigation button').filter({ hasText: 'Get books' }).click();
   await expect(pane).toHaveClass(/purchase-browsing/);
   await expect.poll(places).toEqual(onLibrary);
+  // Purchases share this leaf with the player, so they span the same width
+  // as the controls above them instead of keeping the Shelf's rail gutter.
+  const [catalog, tabs] = [(await pane.locator('.libro-catalog').boundingBox())!,
+    (await pane.locator('.shelf-navigation').boundingBox())!];
+  expect(Math.abs(catalog.x - tabs.x)).toBeLessThan(1);
+  expect(Math.abs(catalog.x + catalog.width - tabs.x - tabs.width)).toBeLessThan(1);
 });
 
 test('on the open Duo, a book opened from the Shelf leaves the left leaf as Listening has it and its row in place', async ({ page }) => {
