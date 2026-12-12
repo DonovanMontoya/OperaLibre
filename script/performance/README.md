@@ -60,14 +60,17 @@ iOS is a local Mac check. The workflow has not been dispatched as part of setup.
 
 | Target | Production path | Behavior checks | Measurements |
 | --- | --- | --- | --- |
-| Browser | Optimized React/Vite build in Chromium desktop, iPhone-sized WebKit, iPad landscape WebKit | Exact shelf and search results, browsing creates no progress writes, real HTML audio advances during search, writes target the playing track, no unexpected API requests or uncaught page errors | First rows, clearing search, six search latencies, playback frame intervals, API request counts |
-| Server | Actual Axum router, authentication, scanned WAV catalogue, temporary SQLite | HTTP contract suite, full/restricted/paged bodies, ETags that change with the catalogue, the requester and the page asked for, empty 304 responses, progress invalidation and a byte-identical catalogue after rescanning | Five warmups and twenty serial samples for each listing request and for a complete rescan in release mode |
+| Browser | Optimized React/Vite build in Chromium desktop, iPhone-sized WebKit, iPad landscape WebKit | Exact shelf and search results, browsing creates no progress writes, real HTML audio advances during search, writes target the playing track, no unexpected API requests or uncaught page errors | First rows, clearing search, six search latencies, Play to first clock movement, playback frame intervals, API request counts |
+| Server | Actual Axum router, authentication, scanned WAV catalogue, temporary SQLite | HTTP contract suite, full, single-book, alternating half-library and paged bodies, ETags that change with the catalogue, the requester and the page asked for, empty 304 responses, progress invalidation and a byte-identical catalogue after rescanning | Five warmups and twenty serial samples for each listing request and for a complete rescan in release mode |
 | Native iOS | Real Swift plugin methods, AVPlayer, Now Playing center, native download manager | Chapter metadata and artwork remain valid, changed cover sources replace the image; missing jobs fail and preserve the entire 200-job fixture | Repeated metadata/artwork completion and missing-job status queries using XCTest clock, CPU and memory metrics |
 
 Long, ungrouped web lists mount pages as they approach the viewport. The browser
 test checks the result count, moves focus to a distant page and scrolls to the last
 book and back. It records the interval from clearing the search field to the task
 after the next animation frame. Older runs measured when every row was mounted.
+The page measures `playToClockMs` from the Play click through the first frame
+after the playing event when the audio clock has advanced beyond 1 ms. This
+measures the media clock. Audible output can begin at a different time.
 The comparator only compares each timing with the same measurement in another run.
 
 Browser API responses are deterministic fixtures, not a fake implementation of progress-write rules.
@@ -76,7 +79,7 @@ not synthetic `timeupdate` events. WebKit viewport tests do **not** emulate Capa
 iOS background suspension, or physical-device audio. Native tests cover the actual plugin code
 but do not constitute background audio, AirPods, network recovery, battery or thermal validation.
 The native artwork completion probe has a 5 ms polling floor; use CPU/memory metrics and Instruments
-for changes smaller than that. Browser timings include automation/assertion overhead, and frame
+for changes smaller than that. Search timings include automation/assertion overhead, and frame
 intervals include search/drawer interaction during playback; they are not React commit durations.
 
 ## When changing a hot path

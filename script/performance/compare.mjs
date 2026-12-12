@@ -29,6 +29,7 @@ function metrics(directory) {
             : readFileSync(attachment.path, 'utf8'));
           const prefix = `browser/${data.books}/${data.project}`;
           if (data.firstRowsMs !== undefined) values[`${prefix}/firstRowsMs`] = data.firstRowsMs;
+          if (data.playToClockMs !== undefined) values[`${prefix}/playToClockMs`] = data.playToClockMs;
           if (data.shelfReadyMs !== undefined) values[`${prefix}/shelfReadyMs`] = data.shelfReadyMs;
           if (data.clearSearchMs !== undefined) values[`${prefix}/clearSearchMs`] = data.clearSearchMs;
           const sorted = [...data.searchTimesMs].sort((a,b) => a-b);
