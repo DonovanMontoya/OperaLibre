@@ -1494,6 +1494,17 @@ html.native-app.native-keyboard-open .auth-shell:not(.startup-shell) {
   align-items: start;
 }
 
+/* WebKit can pan the layout viewport while focusing a server address.
+   Anchor the form to the part still visible above the keyboard. */
+html.native-app.platform-ios.native-keyboard-open .auth-shell:not(.startup-shell) {
+  position: fixed;
+  inset: var(--native-viewport-top, 0px) 0 auto;
+  min-height: 0;
+  height: var(--native-viewport-height);
+  overflow-y: auto;
+  padding-block: max(12px, calc(env(safe-area-inset-top) + 8px)) 16px;
+}
+
 html.native-app.native-keyboard-open :is(.connect-brand, .connect-or, .connect-offline, .connect-more) {
   display: none;
 }
@@ -1507,10 +1518,46 @@ html.native-app .auth-card .connect-brand {
   margin-bottom: 0.25rem;
 }
 
-/* Two links fit a phone's width and three do not, so they stack. */
 html.native-app .connect-more {
   flex-direction: column;
   align-items: center;
+}
+
+/* Keep all four ways out of setup in reach on the Duo cover. The links
+   can wrap within their own columns at larger text sizes. */
+html.native-app.platform-ios:not(.native-keyboard-open, [data-text-large]) .connect-more {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 12px;
+}
+
+html.native-app.platform-ios .connect-more :is(button, a) {
+  justify-content: center;
+  min-height: 44px;
+  text-align: center;
+  text-wrap: balance;
+  font-style: normal;
+}
+
+@media (max-height: 740px) {
+  html.native-app.platform-ios .connect-page {
+    gap: 10px;
+  }
+
+  html.native-app.platform-ios:not(.native-keyboard-open) .connect-brand {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  html.native-app.platform-ios .connect-brand .connect-mark {
+    zoom: 0.6;
+  }
+
+  html.native-app.platform-ios .connect-page h1 {
+    margin: 0 0 6px;
+    font-size: 1.8rem;
+  }
 }
 
 /* Label and address read together; the action keeps the far end. */
@@ -1538,7 +1585,7 @@ html.native-app .connect-hint code {
 /* Paper on the Warm dark theme's coral reads at 3.4:1; this deeper red, the
    light theme's role, clears 4.5:1 and still stands 3:1 off the page. The
    other dark themes and the color-vision palettes bring their own accent. */
-html.native-app.platform-ios.dark-mode:not([data-dark-theme]):not([data-color-vision]) .auth-submit {
+html.native-app.platform-ios.dark-mode:not([data-dark-theme]):not([data-color-vision]) :is(.auth-submit, .device-import-button) {
   background: #a94a3b;
 }
 
@@ -3376,49 +3423,6 @@ html.native-app.platform-ios.dark-mode .timeline input[type="range"]::-webkit-sl
 /* Pale cloth needs an ink edge to show on a light settings page. */
 .settings-theme-samples :is([data-theme="parchment"], [data-theme="linen"], [data-theme="sage"], [data-theme="harbor"], [data-theme="pure-white"]) .settings-theme-cloth {
   box-shadow: 0 0 0 1px rgba(var(--ink-rgb), 0.2);
-}
-
-/* Changing theme turns the old screen away like a cover, hinged where the
-   reader's pages are. The new theme is already underneath. */
-html[data-theme-turn]::view-transition-image-pair(root) { perspective: 1400px; }
-html[data-theme-turn]::view-transition-new(root) {
-  animation: none;
-  mix-blend-mode: normal;
-}
-html[data-theme-turn]::view-transition-old(root) {
-  z-index: 1;
-  transform-origin: left center;
-  mix-blend-mode: normal;
-  animation: theme-cover-turn 0.46s cubic-bezier(0.45, 0.05, 0.55, 0.95) both;
-}
-
-@keyframes theme-cover-turn {
-  to {
-    transform: rotateY(-96deg);
-    filter: brightness(0.55);
-  }
-}
-
-/* Seen edge-on in the app, a dark page darkened further reads as a black slab
-   across the new page, so it fades as it stands up rather than darkening. */
-html.native-app.platform-ios[data-theme-turn]::view-transition-old(root) {
-  animation-name: theme-cover-turn-ios;
-}
-
-/* 1400px of depth suits a phone. Across an iPad the page's free edge swings
-   out toward the reader and magnifies the settings, then sweeps the last
-   strip off in a couple of frames. */
-html.native-app[data-theme-turn]:has(.native-shell.device-ipad)::view-transition-image-pair(root) {
-  perspective: 300vmax;
-}
-
-@keyframes theme-cover-turn-ios {
-  55% { opacity: 1; }
-  to {
-    transform: rotateY(-96deg);
-    filter: brightness(0.7);
-    opacity: 0;
-  }
 }
 
 .settings-switch {

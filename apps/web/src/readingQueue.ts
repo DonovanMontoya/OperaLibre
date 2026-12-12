@@ -1,4 +1,11 @@
 import type { Book } from "./types.ts";
+import { progressTimestamp } from "./reliability.ts";
+
+export function booksInProgress(books: readonly Book[], playbackBookId: string | null = null): Book[] {
+  return books.filter(book => book.progress?.status === "inProgress")
+    .sort((a, b) => Number(b.id === playbackBookId) - Number(a.id === playbackBookId)
+      || progressTimestamp(b.progress!.updatedAt) - progressTimestamp(a.progress!.updatedAt));
+}
 
 export function readingQueueKey(server: string, user: string) {
   return `operalibre.readingQueue.${JSON.stringify([server, user])}`;

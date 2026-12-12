@@ -119,56 +119,33 @@ function applyLightTheme(theme: LightTheme): void {
   else root.setAttribute("data-light-theme", theme);
 }
 
-// About halfway through theme-cover-turn, when the old page stands edge-on.
-const THEME_TURN_MIDPOINT_MS = 230;
-let themeTurnMidpoint: Promise<void> | null = null;
-
-/* Native chrome (the iOS tab bar and rail) cannot turn with the page. While a
-   turn runs this resolves halfway through it, so the chrome can change then
-   instead of before the page has started to move. */
-export function currentThemeTurnMidpoint(): Promise<void> | null {
-  return themeTurnMidpoint;
-}
-
-/* The turn only shows when the theme being changed is the one on screen, and
-   it is one snapshot animated once, so it stays cheap on old phones. */
-function turnTheme(visible: boolean, apply: () => void): void {
-  const root = document.documentElement;
-  const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-  if (!visible || reducedMotion || !document.startViewTransition) {
+// Let WebKit dissolve the two palettes in place. UIKit already animates
+// the bar tint, so both surfaces can start changing on the same update.
+function changePalette(visible: boolean, apply: () => void): void {
+  if (!visible || !document.startViewTransition || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
     apply();
     return;
   }
-  root.setAttribute("data-theme-turn", "");
   const transition = document.startViewTransition(apply);
-  const midpoint: Promise<void> = transition.ready
-    .then(() => new Promise<void>((resolve) => window.setTimeout(resolve, THEME_TURN_MIDPOINT_MS)))
-    .catch(() => {});
-  themeTurnMidpoint = midpoint;
-  void transition.finished.finally(() => {
-    root.removeAttribute("data-theme-turn");
-    if (themeTurnMidpoint === midpoint) themeTurnMidpoint = null;
-  });
+  // A second selection can skip the first snapshot. Its update still runs.
+  void transition.ready.catch(() => {});
 }
 
-/* Choosing Light or Dark turns the page the same way a theme swatch does.
-   `commit` renders the choice itself inside the turn, so the selected
-   segment arrives with the new palette rather than a frame after it. */
 export function switchAppearanceMode(mode: AppearanceMode, commit: () => void): void {
   const root = document.documentElement;
   const dark = resolveDarkMode(mode, prefersDarkQuery()?.matches ?? false);
-  turnTheme(dark !== root.classList.contains("dark-mode"), () => {
+  changePalette(dark !== root.classList.contains("dark-mode"), () => {
     commit();
     applyDarkMode(root, dark);
   });
 }
 
 export function switchDarkTheme(theme: DarkTheme): void {
-  turnTheme(document.documentElement.classList.contains("dark-mode"), () => applyDarkTheme(theme));
+  changePalette(document.documentElement.classList.contains("dark-mode"), () => applyDarkTheme(theme));
 }
 
 export function switchLightTheme(theme: LightTheme): void {
-  turnTheme(!document.documentElement.classList.contains("dark-mode"), () => applyLightTheme(theme));
+  changePalette(!document.documentElement.classList.contains("dark-mode"), () => applyLightTheme(theme));
 }
 
 export function applyStoredAppearance(): void {
@@ -185,10 +162,10 @@ export function applyStoredAppearance(): void {
 export function watchSystemAppearance(): void {
   prefersDarkQuery()?.addEventListener("change", (event) => {
     // The app hands its appearance to UIKit, which then reports it here, so
-    // choosing System after Light arrives this way. It turns the page too.
+    // choosing System after Light arrives this way.
     const root = document.documentElement;
     const dark = resolveDarkMode(readStoredAppearanceMode(), event.matches);
-    turnTheme(root.classList.contains("platform-ios") && dark !== root.classList.contains("dark-mode"),
+    changePalette(root.classList.contains("platform-ios") && dark !== root.classList.contains("dark-mode"),
       applyStoredAppearance);
   });
 }

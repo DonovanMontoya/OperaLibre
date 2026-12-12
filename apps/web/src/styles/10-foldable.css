@@ -1633,7 +1633,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
   .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-rest {
   display: flex;
-  gap: 0;
+  gap: 10px;
   margin: 0;
   overflow-x: auto;
   overflow-y: hidden;
@@ -1678,10 +1678,15 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
   font: italic 1rem/1.35 "Instrument Serif", serif;
 }
 
-/* Neither the lead nor the row draws a box: the band's rules hold them. */
+/* The current book sits directly on the page. Up next keeps the same
+   outline as the phone, including the first book of a queue-only shelf. */
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
   .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-book {
   height: 100%;
+}
+
+html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
+  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-lead > li:not(.queue-row) .continue-reading-book {
   border: 0;
   border-radius: 0;
   background: none;
@@ -1689,14 +1694,14 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
   .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-lead > li .continue-reading-book {
-  grid-template-columns: 60px minmax(0, 1fr);
+  grid-template-columns: 68px minmax(0, 1fr);
   gap: 14px;
   padding: 0 56px 0 0;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
   .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-lead > li.queue-row .continue-reading-book {
-  padding-right: 128px;
+  padding: 8px 148px 8px 10px;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
@@ -1744,9 +1749,9 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
   .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-lead > li .continue-reading-play {
-  right: 0;
-  width: 40px;
-  height: 40px;
+  right: 8px;
+  width: 44px;
+  height: 44px;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
@@ -1757,29 +1762,23 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
   .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-lead > li .queue-actions {
-  right: 48px;
+  right: 52px;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
   .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-rest > li {
-  flex: 0 0 204px;
+  /* Allow for the jacket, the complete time remaining and the play target.
+     A glimpse of the following jacket signals the sideways scroll. */
+  flex: 0 0 min(100%, max(17rem, 74%));
   scroll-snap-align: start;
-  padding: 0 14px;
-  border-left: 1px solid rgba(var(--spine-gold-rgb), 0.14);
-}
-
-html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-rest > li:first-child {
-  padding-left: 0;
-  border-left: 0;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
   .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-rest > li .continue-reading-book {
-  grid-template-columns: 46px minmax(0, 1fr);
-  align-items: start;
+  grid-template-columns: 52px minmax(0, 1fr);
+  align-items: center;
   gap: 12px;
-  padding: 0 34px 0 0;
+  padding: 8px 60px 8px 10px;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
@@ -1811,11 +1810,9 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
   .native-shell.tab-shelf:where(:not(.library-book-open)) > .library-pane:not(.purchase-browsing) .continue-reading-rest > li .continue-reading-play {
-  top: 0;
-  right: 14px;
-  width: 28px;
-  height: 28px;
-  transform: none;
+  right: 8px;
+  width: 44px;
+  height: 44px;
 }
 
 /* In a row, earlier is to the left. */
@@ -1848,14 +1845,14 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
   .native-shell:is(.library-book-open, .tab-reading) .continue-reading-rest > li .continue-reading-book {
-  grid-template-columns: 34px minmax(0, 1fr);
-  gap: 11px;
-  padding: 8px 50px 8px 10px;
+  grid-template-columns: 40px minmax(0, 1fr);
+  gap: 12px;
+  padding: 8px 62px 8px 10px;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
   .native-shell:is(.library-book-open, .tab-reading) .continue-reading-rest > li.queue-row .continue-reading-book {
-  padding-right: 118px;
+  padding-right: 150px;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
@@ -1896,19 +1893,19 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
   .native-shell:is(.library-book-open, .tab-reading) .continue-reading-rest > li .continue-reading-play {
-  right: 10px;
-  width: 28px;
-  height: 28px;
+  right: 8px;
+  width: 44px;
+  height: 44px;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
   .native-shell:is(.library-book-open, .tab-reading) .continue-reading-rest > li .queue-actions {
-  right: 42px;
+  right: 52px;
 }
 
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
   .native-shell:is(.library-book-open, .tab-reading) .continue-reading-rest > li .queue-actions button {
-  width: 34px;
+  width: 44px;
 }
 
 /* Below the unified toolbar, each grouped run belongs to one physical leaf.
@@ -2004,6 +2001,25 @@ html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
+  .native-shell > .library-pane:not(.purchase-browsing) .continue-reading {
+  & :is(.continue-reading-heading h2, .continue-reading-up-next h3) {
+    margin: 0 0 8px;
+    color: var(--on-spine);
+    font: 500 1.08rem/1.35 "Fraunces", serif;
+    letter-spacing: normal;
+    text-transform: none;
+  }
+  & .continue-reading-toggle {
+    align-items: center;
+    min-height: 44px;
+    margin-block: -10px;
+  }
+  & .continue-reading-toggle > span { font: 450 0.88rem "Fraunces", serif; }
+  & .continue-reading-author { font-family: "Fraunces", serif; }
+  & .cover-mark { border-radius: 6px; }
+}
+
+html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
   .native-shell.tab-shelf:where(:not(.library-book-open)) .library-pane .continue-reading-lead {
   grid-row: 2;
   padding-left: 0;
@@ -2019,6 +2035,13 @@ html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="
   mask-image: none;
 }
 
+/* The last control can scroll completely clear of the edge fade. */
+html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .library-pane .continue-reading-rest:has(> li + li)::after {
+  content: "";
+  flex: 0 0 36px;
+}
+
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
   .native-shell.tab-shelf:where(:not(.library-book-open)) .library-pane .continue-reading-rest > li:only-child {
   flex-basis: 100%;
@@ -2027,7 +2050,7 @@ html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
   .native-shell.tab-shelf:where(:not(.library-book-open)) .library-pane .continue-reading-rest > .queue-row .continue-reading-book {
-  padding: 0 52px 44px 0;
+  padding-bottom: 44px;
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
@@ -2037,7 +2060,7 @@ html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
   .native-shell.tab-shelf:where(:not(.library-book-open)) .library-pane .continue-reading-rest > .queue-row:only-child .continue-reading-book {
-  padding: 0 150px 0 0;
+  padding: 8px 148px 8px 10px;
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
@@ -2047,10 +2070,9 @@ html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-shelf:where(:not(.library-book-open)) .library-pane .continue-reading-rest > .queue-row .continue-reading-play {
-  right: 4px;
-  width: 44px;
-  height: 44px;
+  .native-shell.tab-shelf:where(:not(.library-book-open)) .library-pane .continue-reading-rest > .queue-row:not(:only-child) .continue-reading-play {
+  top: 8px;
+  transform: none;
 }
 
 html.native-app.platform-ios .library-pane .queue-actions button:not(:disabled) { color: var(--spine-gold); }
@@ -2859,20 +2881,19 @@ html.native-app.platform-ios.side-rail[data-fold-axis="vertical"][data-fold-acti
 html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"]) .games-shell .match-board-frame {
   place-items: center;
 }
-html.native-app.platform-ios[data-fold-axis="vertical"][data-fold-active] .games-shell:not(.games-shelf) .match-board-frame {
-  place-items: start center;
-}
 
 @media (min-height: 500px) and (min-width: 800px) and (orientation: landscape) {
-  html.native-app.platform-ios[data-fold-axis="vertical"][data-fold-active] .games-shell.games-shelf {
-    grid-template-rows: minmax(0, 1fr) auto auto auto auto auto auto minmax(0, 1fr);
+  /* Keep the same tab positions when switching games. Leave room below
+     them for Cover Grid's extra row of puzzle controls. */
+  html.native-app.platform-ios[data-fold-axis="vertical"][data-fold-active] .games-shell {
+    grid-template-rows: max(0px, calc(50% - 11rem)) repeat(6, auto) minmax(0, 1fr);
+    & .games-head { grid-row: 2; }
+    & .games-switcher { grid-row: 3; }
+    & .game-title-row { grid-row: 4; }
+    & .game-tallies { grid-row: 5; }
+    & .game-message { grid-row: 6; }
+    & .games-privacy { grid-row: 7; }
   }
-  html.native-app.platform-ios[data-fold-axis="vertical"][data-fold-active] .games-shelf .games-head { grid-row: 2; }
-  html.native-app.platform-ios[data-fold-axis="vertical"][data-fold-active] .games-shelf .games-switcher { grid-row: 3; }
-  html.native-app.platform-ios[data-fold-axis="vertical"][data-fold-active] .games-shelf .game-title-row { grid-row: 4; }
-  html.native-app.platform-ios[data-fold-axis="vertical"][data-fold-active] .games-shelf .game-tallies { grid-row: 5; }
-  html.native-app.platform-ios[data-fold-axis="vertical"][data-fold-active] .games-shelf .game-message { grid-row: 6; }
-  html.native-app.platform-ios[data-fold-axis="vertical"][data-fold-active] .games-shelf .games-privacy { grid-row: 7; }
 }
 
 html.native-app.platform-ios[data-fold-axis="vertical"][data-fold-active]:not([data-text-large]) .games-switcher button {
@@ -3070,6 +3091,9 @@ html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="
   padding-top: 10px;
   padding-bottom: 24px;
   mask-image: linear-gradient(transparent, #000 10px, #000 calc(100% - 14px), transparent);
+}
+html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="closed"]) .ledger-lower .wrapped-entry {
+  margin-bottom: 16px;
 }
 html.native-app.platform-ios.side-rail[data-fold-axis="vertical"]:not([data-fold-posture="closed"]) .ledger-lower {
   padding-right: max(24px, calc(var(--rail-trailing-space) + 8px));

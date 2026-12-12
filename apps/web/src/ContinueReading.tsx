@@ -4,8 +4,7 @@ import { CoverArt } from "./CoverArt";
 import { compactProgressLabel } from "./bookProgress";
 import { bookProgressLabel } from "./formatting";
 import { readStoredValue, writeStoredValue } from "./appStorage";
-import { progressTimestamp } from "./reliability";
-import { moveQueuedBook, moveQueuedBookEarlier, queuedBooks } from "./readingQueue";
+import { booksInProgress, moveQueuedBook, moveQueuedBookEarlier, queuedBooks } from "./readingQueue";
 import { useQueueReorder } from "./useQueueReorder";
 import { useReadingQueue } from "./useReadingQueue";
 import type { Book } from "./types";
@@ -29,9 +28,7 @@ export const ContinueReading = memo(function ContinueReading({
   playPending: boolean;
   onTogglePlayback: () => void;
 }) {
-  const reading = useMemo(() => books
-    .filter((book) => book.progress?.status === "inProgress")
-    .sort((a, b) => Number(b.id === playbackBookId) - Number(a.id === playbackBookId) || progressTimestamp(b.progress!.updatedAt) - progressTimestamp(a.progress!.updatedAt)), [books, playbackBookId]);
+  const reading = useMemo(() => booksInProgress(books, playbackBookId), [books, playbackBookId]);
 
   const [ids, saveIds] = useReadingQueue(storageKey);
   const [notice, setNotice] = useState("");

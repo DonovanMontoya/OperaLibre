@@ -58,6 +58,23 @@ html.native-app .speed-presets button {
   min-height: 44px;
 }
 
+html.native-app.platform-ios .sleep-sheet :is(.book-volume-presets, .speed-presets) button {
+  min-height: 44px;
+  font-size: 0.75rem;
+  letter-spacing: normal;
+}
+
+@media (orientation: portrait) and (max-width: 599px) {
+  html.native-app.platform-ios .native-shell :is(.games-head, .settings-heading) .eyebrow {
+    display: none;
+  }
+
+  html.native-app.platform-ios .native-shell :is(.games-head, .settings-heading) h1 {
+    font: 450 clamp(1.6rem, 7.5vw, 2rem)/1.12 "Fraunces", serif;
+    letter-spacing: -0.02em;
+  }
+}
+
 /* Filters open on a phone: the mini player steps aside so the panel and its
    results have the room; it returns with Done. */
 @media (max-width: 700px) {
@@ -156,9 +173,9 @@ html.native-app .shelf-status-row button em {
 /* The phone mini player floats above UIKit's tab bar. A page-coloured fade
    behind both keeps scrolled rows from showing through the gap between them. */
 @media (max-width: 700px) {
-  /* Without a mini player, the fade only covers the tab bar's own strip. The
-     side rail puts the bar and mini player beside the page, so it has none. */
-  html.native-app.uikit-tabs:not([data-fold-active], .side-rail) .native-shell:not(.tab-reading)::after {
+  /* Fade content scrolling under the tab bar. Games reserves the space,
+     so the fade there would erase the save notice below the board. */
+  html.native-app.uikit-tabs:not([data-fold-active], .side-rail) .native-shell:not(.tab-reading, .tab-games)::after {
     content: "";
     position: fixed;
     inset: auto 0 0;
@@ -169,7 +186,7 @@ html.native-app .shelf-status-row button em {
     pointer-events: none;
   }
 
-  html.native-app.uikit-tabs:not([data-fold-active], .side-rail) .native-shell.has-mini-player:is(.tab-shelf, .tab-games):not(:has(> .library-pane .library-filters))::after {
+  html.native-app.uikit-tabs:not([data-fold-active], .side-rail) .native-shell.has-mini-player.tab-shelf:not(:has(> .library-pane .library-filters))::after {
     content: "";
     position: fixed;
     inset: auto 0 0;

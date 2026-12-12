@@ -46,6 +46,107 @@ async function openShell(page: Page, native: boolean, admin = false, inProgress 
   return { books, writes };
 }
 
+test('iPhone theme changes fade in place and respect Reduce Motion', async ({ page }) => {
+  await page.setViewportSize({ width: 402, height: 874 });
+  await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' });
+  await openShell(page, true);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.locator('.settings-themes:not(.settings-speed) > summary').first().click();
+  const transitions = await page.evaluateHandle(() => {
+    const start = document.startViewTransition.bind(document);
+    const captures: Promise<ComputedKeyframe[]>[] = [];
+    document.startViewTransition = update => {
+      const transition = start(update);
+      captures.push(transition.ready.then(() => document.getAnimations().flatMap(({ effect }) =>
+        effect instanceof KeyframeEffect && effect.pseudoElement === '::view-transition-old(root)' ? effect.getKeyframes() : [])));
+      return transition;
+    };
+    return captures;
+  });
+  const choose = (name: string) => page.getByRole('radio', { name, exact: true }).click();
+  await choose('Sage');
+  await expect(page.locator('html')).toHaveAttribute('data-light-theme', 'sage');
+  const frames = await transitions.evaluate(captures => captures[0]);
+  expect(frames.some(frame => frame.opacity === '0')).toBe(true);
+  expect(frames.some(frame => frame.transform || frame.filter)).toBe(false);
+
+  await choose('Midnight');
+  await expect(page.locator('html')).toHaveAttribute('data-dark-theme', 'midnight');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await choose('Dark');
+  await expect(page.locator('html')).toHaveClass(/dark-mode/);
+  expect(await transitions.evaluate(captures => captures.length)).toBe(1);
+});
+
+test('an empty iPhone library offers file import on Shelf and Listening', async ({ page }) => {
+  await page.setViewportSize({ width: 402, height: 874 });
+  await page.addInitScript(() => localStorage.setItem('operalibre.localMode', 'true'));
+  await page.goto(`${site.url}test/duo-shell.html`);
+  const choose = page.getByRole('button', { name: 'Choose audiobook files' });
+  await expect(choose).toBeInViewport({ ratio: 1 });
+  await page.getByRole('button', { name: 'Listening', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Start listening' })).toBeVisible();
+  await expect(choose).toBeInViewport({ ratio: 1 });
+  const picker = page.waitForEvent('filechooser');
+  await choose.click();
+  await (await picker).setFiles({ name: 'sample.mp3', mimeType: 'audio/mpeg', buffer: Buffer.from('fixture') });
+  await expect(page.getByRole('alert')).toContainText('The file picker did not provide access');
+  await expect(page.getByRole('button', { name: 'Try importing again' })).toBeEnabled();
+  await page.getByRole('button', { name: 'Ledger', exact: true }).click();
+  const counts = page.locator('.headline-secondary > *');
+  await expect(counts).toHaveCount(3);
+  const tops = await counts.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().top));
+  expect(new Set(tops).size).toBe(1);
+});
+
+test('Listening orders recent books by time and returns to Library from Get books', async ({ page }) => {
+  await page.setViewportSize({ width: 402, height: 874 });
+  const books = library(3);
+  ['1700000000', '2026-09-26T12:00:00Z', '1750000000000'].forEach((updatedAt, index) => {
+    books[index].progress = { status: 'inProgress', bookPositionSeconds: 60, durationSeconds: 240,
+      remainingSeconds: 180, percentComplete: 25, updatedAt };
+  });
+  await openShell(page, true, false, false, books);
+  await page.getByRole('button', { name: 'Get books', exact: true }).click();
+  await page.getByRole('button', { name: 'Listening', exact: true }).click();
+  await expect(page.locator('.empty-player-book strong')).toHaveText([books[1].title, books[2].title, books[0].title]);
+  await page.getByRole('button', { name: 'Browse the library' }).click();
+  await expect(page.locator('.book-row').first()).toBeVisible();
+});
+
+test('open Duo leaves room for the next book’s cover, remaining time and play control', async ({ page }) => {
+  await page.setViewportSize({ width: 951, height: 669 });
+  const books = library(3);
+  books.forEach((book, index) => {
+    book.durationSeconds = 30000;
+    book.progress = { status: 'inProgress', bookPositionSeconds: 7500, durationSeconds: 30000,
+      remainingSeconds: 22500, percentComplete: 25, updatedAt: String(1700000000 + index) };
+  });
+  await openShell(page, true, false, false, books);
+  await page.evaluate(async () => {
+    const path = '/src/deviceFold.ts';
+    const { applyDeviceFold } = await import(path);
+    applyDeviceFold(document.documentElement, { posture: 'flat', angle: 180,
+      fold: { x: 460, y: 0, width: 31, height: 669, axis: 'vertical', active: false } });
+  });
+  const row = page.locator('.continue-reading-rest li').first();
+  const play = row.locator('.continue-reading-play');
+  await expect(play).toBeInViewport({ ratio: 1 });
+  const button = (await play.boundingBox())!;
+  expect(Math.min(button.width, button.height)).toBeGreaterThanOrEqual(44);
+  const cover = (await row.locator('.cover-mark').boundingBox())!;
+  const copy = (await row.locator('.continue-reading-copy').boundingBox())!;
+  expect(copy.x - (cover.x + cover.width)).toBeGreaterThanOrEqual(12);
+  expect(copy.x + copy.width).toBeLessThanOrEqual(button.x);
+  const time = row.locator('.continue-reading-progress span').first();
+  await expect(time).toContainText('6h 15m');
+  expect(await time.evaluate(node => {
+    const text = document.createRange();
+    text.selectNodeContents(node);
+    return text.getClientRects().length;
+  })).toBe(1);
+});
+
 async function serveFixtureAudio(page: Page) {
   const audio = wav();
   await page.route('**/fixture-*.wav*', route => {

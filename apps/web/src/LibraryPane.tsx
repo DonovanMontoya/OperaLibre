@@ -47,7 +47,8 @@ import { isSortModeSupported, type LibrarySource, SORT_OPTIONS, type SortMode } 
 import { SHELF_VIEW_MODE_OPTIONS } from "./shelfView";
 import { SHELF_STATUS_OPTIONS, SHELF_READING_OPTIONS, toggleShelfFacet } from "./shelfFilters";
 import { ShelfBookList, ShelfFacetGroup } from "./ShelfBookList";
-import { DeviceImportNotice } from "./DeviceImportNotice";
+import { DeviceImportButton, DeviceImportNotice } from "./DeviceImportNotice";
+import { ShelfMark } from "./ShelfMark";
 import { readingQueueKey } from "./readingQueue";
 import { ContinueReading } from "./ContinueReading";
 import { AvatarFace } from "./Avatar";
@@ -341,6 +342,7 @@ export function LibraryPane({
   const accountButtonRef = useRef<HTMLButtonElement>(null);
   const feedButtonRef = useRef<HTMLButtonElement>(null);
   const ios = native && document.documentElement.classList.contains("platform-ios");
+  const firstBook = ios && localMode && !isLoading && !error && books.length === 0;
   const [libroPurchaseCounts, setLibroPurchaseCounts] = useState<LibroPurchaseCounts | null>(null);
   const libroFilterEmail = purchaseAccountFilter.startsWith("libro:") ? purchaseAccountFilter.slice(6) : null;
   const countLibro = libroAvailable && librarySource !== "audible" && !purchaseAccountFilter.startsWith("audible:");
@@ -1095,13 +1097,27 @@ export function LibraryPane({
 
       {librarySource === "local" ? (
         <>
+          {firstBook ? (
+            <section className="device-empty-state first-book">
+              <ShelfMark />
+              <h2>Add your first audiobook</h2>
+              <p>Keep your audiobooks on this device and listen offline.</p>
+              <DeviceImportButton busy={deviceImport !== null} onImport={importFromDevice} />
+            </section>
+          ) : null}
           {localMode && !connectPromptDismissed && !hasUserConfiguredServer() ? (
             <section className="connect-server-card" aria-label="Connect a server">
-              <span className="section-label"><Network size={13} /> Listening from this device</span>
-              <p>
-                Books you add stay on this device. Connect a server to stream
-                your library and sync progress.
-              </p>
+              {firstBook ? (
+                <>
+                  <h2>Already have a server?</h2>
+                  <p>Stream your library and sync progress across devices.</p>
+                </>
+              ) : (
+                <>
+                  <span className="section-label"><Network size={13} /> Listening from this device</span>
+                  <p>Books you add stay on this device. Connect a server to stream your library and sync progress.</p>
+                </>
+              )}
               <a
                 className="connect-server-guide"
                 href={SERVER_SETUP_GUIDE_URL}
@@ -1137,7 +1153,7 @@ export function LibraryPane({
             </section>
           ) : null}
           {isLoading ? <div className="empty-state">Loading library…</div> : null}
-          {!isLoading && !error && books.length === 0 ? (
+          {!firstBook && !isLoading && !error && books.length === 0 ? (
             <div className="empty-state device-empty-state">
               <span>{localMode ? "Your shelf is ready. Pick audiobook files from this device to start listening." : !isOperaLibre ? "No audiobooks are available to this account. Add audiobooks to a Books library in Jellyfin and check this account’s library access. Music libraries are not included." : "No audiobooks found in the configured library folder."}</span>
               {native ? (
