@@ -232,6 +232,10 @@ test("orrery fuses two suns in a solar nova and clears space", () => {
   assert.equal(events[0].nova, true);
   assert.equal(state.orbs.length, 0);
   assert.equal(state.score, ORRERY_NOVA_BONUS);
+  const restored = hydrateOrrerySave(serializeOrreryState(state));
+  assert.equal(restored.orbs.length, 0);
+  assert.equal(restored.score, ORRERY_NOVA_BONUS);
+  assert.equal(restored.bestScore, ORRERY_NOVA_BONUS);
 });
 
 test("orrery physics are frame-rate independent (60Hz vs 120Hz) and impart rolling spin", () => {

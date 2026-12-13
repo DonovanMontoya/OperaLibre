@@ -707,6 +707,9 @@ export function OrreryGame() {
           role="application"
           aria-label={`Orrery vessel. Holding ${ORRERY_TIERS[hud.currentTier].name}, next ${nextTierSpec.name}. Arrow keys aim, Space drops, S swaps.`}
           onKeyDown={(event) => {
+            if (event.target !== event.currentTarget && (event.target as HTMLElement | null)?.closest("button, a, input, select, textarea")) {
+              return;
+            }
             if (event.key === "ArrowLeft") {
               event.preventDefault();
               aimXRef.current = clampDropX(aimXRef.current - 18, engineRef.current!.currentTier);

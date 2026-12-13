@@ -472,6 +472,9 @@ export function FolioGame() {
           role="application"
           aria-label={`Folio Tetris. Level ${state.level}, ${state.lines} lines, score ${state.score}. Arrow keys move, Up rotates, Space hard drops, C holds, P pauses.`}
           onKeyDown={(event) => {
+            if (event.target !== event.currentTarget && (event.target as HTMLElement | null)?.closest("button, a, input, select, textarea")) {
+              return;
+            }
             if (event.key === "ArrowLeft") {
               event.preventDefault();
               if (stepMove(0, -1)) haptic("light");
