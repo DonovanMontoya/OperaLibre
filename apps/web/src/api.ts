@@ -910,8 +910,8 @@ export async function getBookChapterNotes(bookId: string) {
   return requestConditional<BookChapterNotes>(chapterNotesRoute(bookId), undefined, undefined, true);
 }
 
-export async function generateBookChapterNotes(bookId: string) {
-  return request<BookChapterNotes>(chapterNotesRoute(bookId), { method: "POST", body: "{}" });
+export async function generateBookChapterNotes(bookId: string, mode: "missing" | "regenerate") {
+  return request<BookChapterNotes>(`${chapterNotesRoute(bookId)}/${mode}`, { method: "POST", body: "{}" });
 }
 
 export async function deleteBookChapterNotes(bookId: string) {

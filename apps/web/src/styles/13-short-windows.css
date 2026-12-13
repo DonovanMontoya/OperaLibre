@@ -1204,10 +1204,31 @@ html.native-app.platform-ios .cover-art-frame.large-cover.is-instant > .cover-ar
   justify-content: flex-start;
 }
 
-.chapter-notes-head .quiet-button {
+.chapter-notes-actions .download-btn {
+  background: var(--ink);
+  color: var(--on-ink);
+  font: inherit;
+  font-weight: 600;
+  font-size: 0.82rem;
+  letter-spacing: normal;
+  text-transform: none;
+  border-radius: 6px;
+  min-height: 42px;
+}
+
+.chapter-notes .quiet-button {
+  font-size: 0.8rem;
+  min-height: 40px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+.chapter-notes .chapter-notes-add {
+  border: 1px solid rgba(var(--ink-rgb), 0.3);
+  border-radius: 6px;
+  padding: 8px 12px;
+  min-height: 42px;
 }
 
 .chapter-notes-list {
@@ -1293,44 +1314,55 @@ html.native-app.platform-ios .cover-art-frame.large-cover.is-instant > .cover-ar
   font-size: 0.78rem;
 }
 
-.chapter-notes-head .quiet-button {
-  font-size: 0.74rem;
+.chapter-notes-management {
+  display: grid;
+  justify-items: start;
+  padding: 4px 12px;
+  border: 1px solid rgba(var(--ink-rgb), 0.16);
+  border-radius: 6px;
 }
 
-.chapter-notes-chapters > summary {
-  display: flex;
+.chapter-notes-head strong {
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.chapter-notes-map {
+  display: grid;
+  gap: 4px;
+}
+
+.chapter-notes-map > div {
+  display: grid;
+  grid-template-columns: 3ch minmax(0, 1fr) 3ch;
+  gap: 8px;
   align-items: center;
-  gap: 6px;
-  padding: 8px 0;
-  font-size: 0.8rem;
+  font: 0.68rem "JetBrains Mono", monospace;
   color: var(--ink-faded);
-  cursor: pointer;
-  list-style: none;
 }
 
-.chapter-notes-chapters > summary::-webkit-details-marker {
-  display: none;
+.chapter-notes-map span:last-child {
+  text-align: right;
 }
 
-.chapter-notes-chapters > summary svg {
-  flex: none;
-  transform: rotate(-90deg);
-  transition: transform 160ms ease;
+.chapter-notes-map div div {
+  display: grid;
+  gap: 3px;
 }
 
-.chapter-notes-chapters[open] > summary svg {
-  transform: none;
+.chapter-notes-map i {
+  height: 14px;
+  border: 1px dashed var(--ink-faded);
+  border-radius: 3px;
 }
 
-.chapter-notes-chapters > summary em {
-  font-style: normal;
-  color: var(--ink);
+.chapter-notes-map i.saved {
+  background: var(--oxblood);
+  border: 1px solid var(--oxblood);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .chapter-notes-chapters > summary svg {
-    transition: none;
-  }
+.chapter-notes-actions .download-btn[aria-expanded="true"] svg {
+  transform: rotate(180deg);
 }
 
 .app-icon-grid {

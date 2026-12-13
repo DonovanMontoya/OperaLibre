@@ -624,6 +624,10 @@ pub(crate) fn build_router(
                 .layer(middleware::from_fn(conditional_json)),
         )
         .route(
+            "/api/books/{book_id}/chapter-notes/{mode}",
+            post(crate::chapter_notes::generate_with_mode),
+        )
+        .route(
             "/api/experimental-features/chapter-notes/provider",
             put(crate::chapter_notes::set_chapter_notes_provider)
                 .delete(crate::chapter_notes::remove_chapter_notes_provider),
