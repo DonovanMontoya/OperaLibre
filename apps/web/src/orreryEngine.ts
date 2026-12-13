@@ -204,9 +204,10 @@ export function hydrateOrrerySave(raw: unknown, random = Math.random): OrrerySta
       ) continue;
       const radius = ORRERY_TIERS[saved.tier].radius;
       const x = Math.max(ORRERY_WELL_LEFT + radius, Math.min(ORRERY_WELL_RIGHT - radius, saved.x));
-      const y = Math.max(ORRERY_RIM_Y + radius, Math.min(ORRERY_WELL_BOTTOM - radius, saved.y));
+      const y = Math.max(ORRERY_DROP_Y, Math.min(ORRERY_WELL_BOTTOM - radius, saved.y));
       const angle = typeof saved.angle === "number" && Number.isFinite(saved.angle) ? saved.angle : 0;
-      orbs.push({ id: nextId++, tier: saved.tier, x, y, vx: 0, vy: 0, angle, omega: 0, age: GRACE_AGE + 1, pop: 0 });
+      const age = y <= ORRERY_DROP_Y + 6 ? 0 : GRACE_AGE + 1;
+      orbs.push({ id: nextId++, tier: saved.tier, x, y, vx: 0, vy: 0, angle, omega: 0, age, pop: 0 });
     }
   }
   return {

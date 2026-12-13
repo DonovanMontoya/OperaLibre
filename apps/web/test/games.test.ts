@@ -286,12 +286,16 @@ test("orrery clamps drops inside the glass walls, raycasts landing, detects over
   const live = createOrreryState(50, 3, () => 0);
   live.score = 88;
   live.bestScore = 88;
-  live.orbs = [{ id: 1, tier: 2, x: 185, y: 310, vx: 0, vy: 0, angle: 0.7, omega: 0, age: 4, pop: 0 }];
+  live.orbs = [
+    { id: 1, tier: 2, x: 185, y: 310, vx: 0, vy: 0, angle: 0.7, omega: 0, age: 4, pop: 0 },
+    { id: 2, tier: 4, x: 200, y: 52, vx: 0, vy: 0, angle: 0, omega: 0, age: 2, pop: 0 }
+  ];
   const restored = hydrateOrrerySave(serializeOrreryState(live));
   assert.equal(restored.score, 88);
   assert.equal(restored.bestScore, 88);
-  assert.equal(restored.orbs.length, 1);
+  assert.equal(restored.orbs.length, 2);
   assert.equal(restored.orbs[0].tier, 2);
+  assert.equal(restored.orbs[1].y, 52, "valid above-rim positions must be preserved on restore");
 });
 
 // --- Folio (Tetris) ---------------------------------------------------------
