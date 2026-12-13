@@ -1439,6 +1439,18 @@ html.native-app[data-text-large] .games-shell {
   overflow-y: auto;
 }
 
+html.native-app[data-text-large] .games-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+html.native-app[data-text-large] .games-switcher button {
+  flex: 1 1 auto;
+  padding: 6px 8px 8px;
+  font-size: 0.92rem;
+}
+
 html.native-app[data-text-large] .games-shell .game-card {
   flex: none;
 }

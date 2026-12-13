@@ -624,7 +624,7 @@ html.native-app[data-fold-active][data-fold-axis="horizontal"] .native-shell.tab
   justify-content: stretch;
   gap: 8px;
   padding: 14px 12px;
-  overflow: hidden;
+  overflow-y: auto;
   border: 1px solid rgba(var(--spine-gold-rgb), 0.2);
   border-radius: 22px;
   background: linear-gradient(155deg, var(--games-top), var(--games-low) 68%);
@@ -3456,9 +3456,14 @@ html.native-app.platform-ios:not(.dark-mode) .book-row.active :is(.book-runtime-
    is a shallow well instead, and each piece gets an edge so the six colours
    stand on the sheet without a dark backing. The selected ring was paper,
    invisible on a paper well, so it is ink here. */
-html.native-app.platform-ios:not(.dark-mode) .match-board {
+html.native-app.platform-ios:not(.dark-mode) .match-board:not(.orrery-board) {
   background: rgba(var(--ink-rgb), 0.05);
   box-shadow: inset 0 0 0 1px rgba(var(--ink-rgb), 0.08);
+}
+
+html.native-app.platform-ios:not(.dark-mode) .match-board.orrery-board {
+  background: radial-gradient(circle at 50% 24%, #251d2b, #120e17 78%);
+  box-shadow: inset 0 0 0 1px rgba(229, 198, 134, 0.24);
 }
 
 html.native-app.platform-ios:not(.dark-mode) .match-board.busy {

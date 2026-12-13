@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Grid3X3, RotateCcw, Sparkles } from "lucide-react";
 import { CoverGrid } from "./CoverGrid";
+import { FolioGame } from "./FolioGame";
 import { haptic } from "./native";
+import { OrreryGame } from "./OrreryGame";
 import { ShelfSort } from "./ShelfSortGame";
 import type { Book } from "./types";
 import {
@@ -19,7 +21,7 @@ import {
   type MatchCell
 } from "./games";
 
-export type GameName = "match" | "shelf" | "cover";
+export type GameName = "match" | "shelf" | "cover" | "orrery" | "folio";
 const MATCH_SAVE_KEY = "operalibre.games.chapter-match";
 
 type ScorePopup = { id: number; points: number; cascade: number; left: number; top: number };
@@ -397,7 +399,9 @@ function ChapterMatch() {
 const GAMES = [
   { id: "match", title: "Chapter Match" },
   { id: "shelf", title: "Shelf Sort" },
-  { id: "cover", title: "Cover Grid" }
+  { id: "cover", title: "Cover Grid" },
+  { id: "orrery", title: "Orrery" },
+  { id: "folio", title: "Folio" }
 ] as const;
 
 export function GamesPage({ books, libraryKey, libraryReady, onGameChange }: {
@@ -419,9 +423,13 @@ export function GamesPage({ books, libraryKey, libraryReady, onGameChange }: {
         ))}
       </div>
     </div>
-    {game === "match" ? <ChapterMatch /> : game === "shelf" ? <ShelfSort /> : libraryReady
-      ? <CoverGrid key={libraryKey} libraryKey={libraryKey} books={books} />
-      : <p className="game-message">Opening the library…</p>}
+    {game === "match" ? <ChapterMatch />
+      : game === "shelf" ? <ShelfSort />
+      : game === "orrery" ? <OrreryGame />
+      : game === "folio" ? <FolioGame />
+      : libraryReady
+        ? <CoverGrid key={libraryKey} libraryKey={libraryKey} books={books} />
+        : <p className="game-message">Opening the library…</p>}
     <p className="games-privacy">Saved only on this device. No account or connection needed.</p>
   </section>;
 }

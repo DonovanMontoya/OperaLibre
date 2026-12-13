@@ -1,6 +1,38 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  ORRERY_NOVA_BONUS,
+  ORRERY_OVERFLOW_LIMIT,
+  ORRERY_RIM_Y,
+  ORRERY_TIERS,
+  ORRERY_WELL_BOTTOM,
+  ORRERY_WELL_LEFT,
+  ORRERY_WELL_RIGHT,
+  clampDropX,
+  computeDropLandingY,
+  createOrreryState,
+  dropOrreryOrb,
+  hydrateOrrerySave,
+  serializeOrreryState,
+  stepOrrery,
+  swapOrreryNext
+} from "../src/orreryEngine.ts";
+import {
+  FOLIO_COLS,
+  FOLIO_ROWS,
+  TETROMINO_KINDS,
+  computeGhostRow,
+  createFolioState,
+  dropIntervalMs,
+  emptyFolioBoard,
+  hardDropActive,
+  holdActive,
+  hydrateFolioSave,
+  moveActive,
+  rotateActive,
+  shuffledBag
+} from "../src/folioEngine.ts";
+import {
   SHELF_CAPACITY,
   SLIDE_SIZES,
   cellsAreAdjacent,
@@ -162,4 +194,159 @@ test("every shuffle is solvable, unsolved and well mixed", () => {
   }
   const reach = reachable(3);
   for (let round = 0; round < 20; round += 1) assert.ok(reach.has(shuffleSlide(3).join(",")));
+});
+
+// --- Orrery -----------------------------------------------------------------
+
+test("orrery merges two touching spheres of the same tier and awards score", () => {
+  const state = createOrreryState(0, 0, () => 0);
+  state.currentTier = 1;
+  state.nextTier = 1;
+  dropOrreryOrb(state, 200, () => 0.5);
+  state.orbs[0].y = ORRERY_WELL_BOTTOM - ORRERY_TIERS[1].radius;
+  state.orbs[0].vy = 0;
+  dropOrreryOrb(state, 200, () => 0.5);
+  state.orbs[1].y = state.orbs[0].y - ORRERY_TIERS[1].radius * 1.9;
+  state.orbs[1].vy = 40;
+
+  const events = stepOrrery(state, 0.03);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].tier, 2);
+  assert.equal(events[0].nova, false);
+  assert.equal(state.orbs.length, 1);
+  assert.equal(state.orbs[0].tier, 2);
+  assert.equal(state.score, ORRERY_TIERS[2].score);
+  assert.equal(state.highestTier, 2);
+});
+
+test("orrery fuses two suns in a solar nova and clears space", () => {
+  const state = createOrreryState(0, 9, () => 0);
+  const sunTier = ORRERY_TIERS.length - 1;
+  const sunR = ORRERY_TIERS[sunTier].radius;
+  state.orbs = [
+    { id: 1, tier: sunTier, x: 160, y: ORRERY_WELL_BOTTOM - sunR, vx: 10, vy: 0, angle: 0, omega: 0, age: 5, pop: 0 },
+    { id: 2, tier: sunTier, x: 160 + sunR * 1.9, y: ORRERY_WELL_BOTTOM - sunR, vx: -10, vy: 0, angle: 0, omega: 0, age: 5, pop: 0 }
+  ];
+  const events = stepOrrery(state, 0.02);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].nova, true);
+  assert.equal(state.orbs.length, 0);
+  assert.equal(state.score, ORRERY_NOVA_BONUS);
+  const restored = hydrateOrrerySave(serializeOrreryState(state));
+  assert.equal(restored.orbs.length, 0);
+  assert.equal(restored.score, ORRERY_NOVA_BONUS);
+  assert.equal(restored.bestScore, ORRERY_NOVA_BONUS);
+});
+
+test("orrery physics are frame-rate independent (60Hz vs 120Hz) and impart rolling spin", () => {
+  const runSim = (dt: number, frames: number) => {
+    const state = createOrreryState(0, 0, () => 0.5);
+    state.orbs = [
+      { id: 1, tier: 2, x: 200, y: ORRERY_WELL_BOTTOM - ORRERY_TIERS[2].radius, vx: 0, vy: 0, angle: 0, omega: 0, age: 2, pop: 0 },
+      { id: 2, tier: 1, x: 215, y: 200, vx: 0, vy: 0, angle: 0, omega: 0, age: 0, pop: 0 }
+    ];
+    for (let i = 0; i < frames; i += 1) stepOrrery(state, dt);
+    return state.orbs[1];
+  };
+  const at60 = runSim(1 / 60, 30);
+  const at120 = runSim(1 / 120, 60);
+  assert.ok(Math.abs(at60.x - at120.x) < 0.01, "60Hz and 120Hz must produce identical trajectories");
+  assert.ok(Math.abs(at60.y - at120.y) < 0.01);
+  assert.ok(at120.x > 215, "off-center hit rolls off to the right");
+  assert.ok(at120.angle > 0, "rolling off-center imparts real angular rotation");
+});
+
+test("orrery swap-next works once per drop and resets on drop", () => {
+  const state = createOrreryState(0, 0, () => 0);
+  state.currentTier = 0;
+  state.nextTier = 3;
+  assert.equal(swapOrreryNext(state), true);
+  assert.equal(state.currentTier, 3);
+  assert.equal(state.nextTier, 0);
+  assert.equal(swapOrreryNext(state), false, "cannot swap twice before dropping");
+  dropOrreryOrb(state, 200, () => 0.5);
+  assert.equal(state.canSwap, true, "dropping unlocks the next swap");
+});
+
+test("orrery clamps drops inside the glass walls, raycasts landing, detects overflow, and round-trips saves", () => {
+  const r = ORRERY_TIERS[2].radius;
+  assert.ok(clampDropX(0, 2) >= ORRERY_WELL_LEFT + r);
+  assert.ok(clampDropX(999, 2) <= ORRERY_WELL_RIGHT - r);
+
+  const state = createOrreryState(120, 4, () => 0);
+  assert.equal(computeDropLandingY(state, 200, 1), ORRERY_WELL_BOTTOM - ORRERY_TIERS[1].radius);
+  state.orbs = [{ id: 1, tier: 3, x: 200, y: ORRERY_RIM_Y + 4, vx: 0, vy: 0, angle: 0, omega: 0, age: 5, pop: 0 }];
+  for (let frame = 0; frame < Math.ceil(ORRERY_OVERFLOW_LIMIT / 0.04) + 4; frame += 1) {
+    state.orbs[0].y = ORRERY_RIM_Y + 4;
+    state.orbs[0].vy = 0;
+    stepOrrery(state, 0.04);
+  }
+  assert.equal(state.overflowed, true);
+
+  const live = createOrreryState(50, 3, () => 0);
+  live.score = 88;
+  live.bestScore = 88;
+  live.orbs = [
+    { id: 1, tier: 2, x: 185, y: 310, vx: 0, vy: 0, angle: 0.7, omega: 0, age: 4, pop: 0 },
+    { id: 2, tier: 4, x: 200, y: 52, vx: 0, vy: 0, angle: 0, omega: 0, age: 2, pop: 0 }
+  ];
+  const restored = hydrateOrrerySave(serializeOrreryState(live));
+  assert.equal(restored.score, 88);
+  assert.equal(restored.bestScore, 88);
+  assert.equal(restored.orbs.length, 2);
+  assert.equal(restored.orbs[0].tier, 2);
+  assert.equal(restored.orbs[1].y, 52, "valid above-rim positions must be preserved on restore");
+});
+
+// --- Folio (Tetris) ---------------------------------------------------------
+
+test("folio 7-bag deals every tetromino once and wall-kick rotation works cleanly against edges", () => {
+  const bag = shuffledBag(() => 0.4);
+  assert.deepEqual([...bag].sort(), [...TETROMINO_KINDS].sort());
+
+  const state = createFolioState(0, () => 0.2);
+  // Push active I-piece flush against the left wall and rotate vertically -> horizontally.
+  const againstLeft = { ...state, active: { kind: "I" as const, rot: 1, row: 4, col: -2 } };
+  const kicked = rotateActive(againstLeft, 1);
+  assert.ok(kicked, "wall kick should pull I-piece back into the well");
+  assert.equal(kicked.active.rot, 2);
+  assert.ok(kicked.active.col >= 0);
+
+  assert.ok(dropIntervalMs(1) > dropIntervalMs(5));
+  assert.ok(dropIntervalMs(30) >= 240, "gravity stays capped at a chill flow pace");
+});
+
+test("folio hard drop clears completed rows, supports hold once per lock, and round-trips saves", () => {
+  const board = emptyFolioBoard();
+  // Fill bottom row except columns 3..6 so a horizontal I-piece clears it cleanly.
+  for (let c = 0; c < FOLIO_COLS; c += 1) {
+    if (c < 3 || c > 6) board[FOLIO_ROWS - 1][c] = 1;
+  }
+  const start = {
+    ...createFolioState(250, () => 0.3),
+    board,
+    active: { kind: "I" as const, rot: 0, row: 0, col: 3 }
+  };
+
+  const ghostRow = computeGhostRow(start.board, start.active);
+  assert.equal(ghostRow, FOLIO_ROWS - 2);
+
+  const held = holdActive(start, () => 0.3);
+  assert.ok(held);
+  assert.equal(held.hold, "I");
+  assert.equal(holdActive(held, () => 0.3), null, "cannot hold twice before locking");
+
+  const moved = moveActive(start, 1, 0);
+  assert.ok(moved);
+  const dropped = hardDropActive(moved, () => 0.3);
+  assert.ok(dropped);
+  assert.deepEqual(dropped.clearedRows, [FOLIO_ROWS - 1]);
+  assert.ok(dropped.state.lines === 1);
+  assert.ok(dropped.state.score > 100);
+  assert.ok(dropped.state.board[FOLIO_ROWS - 1].every((cell) => cell === 0));
+
+  const restored = hydrateFolioSave(JSON.parse(JSON.stringify(dropped.state)));
+  assert.equal(restored.score, dropped.state.score);
+  assert.equal(restored.bestScore, Math.max(250, dropped.state.score));
+  assert.equal(restored.lines, 1);
 });
