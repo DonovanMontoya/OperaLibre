@@ -789,31 +789,31 @@ html.native-app .games-navigation { display: contents; }
 html.native-app .games-head h1 { margin: 3px 0 1px; font-size: clamp(1.9rem, 8vw, 2.65rem); }
 html.native-app .games-head p { margin: 0; color: rgba(var(--on-spine-rgb), 0.55); }
 
-/* A row of tabs on a shared rule. Auto columns give each name its full width
-   when there is room and shrink no further than its longest word, so larger
-   system text wraps a name onto two centred lines instead of spilling out. */
+/* A five-column bar on a shared rule. Balanced wrapping keeps two-word names
+   tidy on narrow phones so every game stays visible without horizontal clipping. */
 html.native-app .games-switcher {
   flex: none;
   display: grid;
-  grid-template-columns: repeat(3, auto);
-  gap: 6px;
-  margin: 14px 0 10px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 2px;
+  margin: 12px 0 10px;
   border-bottom: 1px solid rgba(var(--spine-gold-rgb), 0.16);
 }
 
 html.native-app .games-switcher button {
   position: relative;
   display: flex; align-items: center; justify-content: center;
-  min-height: 44px; padding: 6px 4px 9px;
+  min-width: 0;
+  min-height: 44px; padding: 5px 2px 8px;
   color: rgba(var(--on-spine-rgb), 0.6);
-  font-size: 0.82rem; font-weight: 600; line-height: 1.15;
+  font-size: clamp(0.68rem, 2.75vw, 0.82rem); font-weight: 600; line-height: 1.15;
   text-align: center; text-wrap: balance;
 }
 html.native-app .games-switcher button.active { color: var(--spine-gold); }
 html.native-app .games-switcher button.active::after {
   content: "";
   position: absolute;
-  inset: auto 12% -1px;
+  inset: auto 10% -1px;
   height: 2px;
   border-radius: 2px;
   background: currentColor;
@@ -1144,10 +1144,10 @@ html.native-app .shelf-done span { color: rgba(240, 220, 174, 0.7); font-size: .
 html.native-app .shelf-done button { min-height: 44px; margin-top: 8px; padding: 0 22px; border-radius: 999px; color: #24150d; background: var(--gold-soft); font-weight: 700; }
 /* More controls than Chapter Match's one: outranks every posture's grid title
    row, and drops the controls to their own line in a narrow side column. */
-html.native-app .game-card:is(.shelf-game, .cover-game) .game-title-row { display: flex; flex-wrap: wrap; gap: 6px; }
-html.native-app .game-card:is(.shelf-game, .cover-game) .game-title-row > div { flex: 1 1 6em; min-width: 0; }
+html.native-app .game-card:is(.shelf-game, .cover-game, .orrery-game, .folio-game) .game-title-row { display: flex; flex-wrap: wrap; gap: 6px; }
+html.native-app .game-card:is(.shelf-game, .cover-game, .orrery-game, .folio-game) .game-title-row > div { flex: 1 1 6em; min-width: 0; }
 html.native-app .game-controls { display: flex; align-items: center; gap: 6px; margin-left: auto; }
-html.native-app :is(.shelf-game, .cover-game) .game-title-row .section-label { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+html.native-app :is(.shelf-game, .cover-game, .orrery-game, .folio-game) .game-title-row .section-label { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
 /* Cover Grid: a cover cut into --slide-size squares. Each piece is placed by
    transform alone, so a slide is one cheap transition, and shows its own
@@ -1242,9 +1242,283 @@ html.native-app .cover-tools button:disabled { opacity: .35; }
 /* A choice that would throw progress away asks twice. */
 html.native-app :is(.game-reset, .cover-tools button).armed { color: #24150d; background: var(--gold-soft); box-shadow: 0 0 0 2px rgba(var(--spine-gold-rgb), 0.45); }
 
+/* Orrery: celestial physics drop-and-merge inside a nocturnal brass observatory well. */
+html.native-app .match-board.orrery-board {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 6px 8px;
+  overflow: hidden;
+  outline: none;
+  background: radial-gradient(circle at 50% 24%, #251d2b, #120e17 78%);
+}
+html.native-app .orrery-board:focus-visible { box-shadow: 0 0 0 2px var(--gold-soft); }
+html.native-app .orrery-stage {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+}
+html.native-app .orrery-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: crosshair;
+}
+html.native-app .orrery-swap-pill {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 38px;
+  padding: 4px 9px 4px 6px;
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.34);
+  border-radius: 999px;
+  color: var(--on-spine);
+  background: rgba(var(--on-spine-rgb), 0.08);
+  white-space: nowrap;
+  transition: transform .14s ease, opacity .18s ease, border-color .18s ease;
+}
+html.native-app.platform-ios .orrery-swap-pill { min-height: 44px; padding: 5px 10px 5px 7px; }
+html.native-app .orrery-swap-pill:active:not(:disabled) { transform: scale(.94); }
+html.native-app .orrery-swap-pill.used,
+html.native-app .orrery-swap-pill:disabled { opacity: .42; }
+html.native-app .orrery-next-orb {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 244, 214, 0.45);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  flex: none;
+}
+html.native-app .orrery-next-label {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  font: 700 0.62rem/1 "JetBrains Mono", monospace;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+}
+html.native-app .orrery-order {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(229, 198, 134, 0.16);
+  background: rgba(255, 244, 214, 0.055);
+}
+html.native-app .orrery-order-dot {
+  flex: none;
+  border-radius: 50%;
+  opacity: 0.3;
+  border: 1px solid rgba(255, 244, 214, 0.25);
+  transition: transform .18s ease, opacity .18s ease, box-shadow .18s ease;
+}
+html.native-app .orrery-order-dot.discovered { opacity: 0.88; }
+html.native-app .orrery-order-dot.held {
+  opacity: 1;
+  transform: scale(1.22);
+  box-shadow: 0 0 0 2px #fff0c2, 0 0 8px rgba(240, 215, 156, 0.65);
+}
+
+/* Folio: chill classic 10×18 Tetris well with hold/next rail & bottom control deck. */
+html.native-app .match-board.folio-board {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  overflow: hidden;
+  outline: none;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+html.native-app .folio-board:focus-visible { box-shadow: 0 0 0 2px var(--gold-soft); }
+html.native-app .folio-play-row {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  gap: 8px;
+}
+html.native-app .folio-well {
+  position: relative;
+  flex: none;
+  height: 100%;
+  max-width: 64%;
+  aspect-ratio: 10 / 18;
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  grid-template-rows: repeat(18, minmax(0, 1fr));
+  gap: 1.5px;
+  padding: 4px;
+  border-radius: 12px;
+  background: #141016;
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.28);
+  touch-action: none;
+  transition: transform .09s cubic-bezier(.2, .8, .3, 1);
+}
+html.native-app .folio-well.thump { transform: translateY(2.5px); }
+html.native-app .folio-cell {
+  width: 100%;
+  height: 100%;
+  border-radius: 3px;
+  background: rgba(255, 244, 214, 0.045);
+}
+html.native-app .folio-cell.filled,
+html.native-app .folio-block {
+  border-radius: 3.5px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.36),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.28);
+}
+html.native-app .folio-cell.filled.color-1, html.native-app .folio-block.color-1 { background: #4696a6; }
+html.native-app .folio-cell.filled.color-2, html.native-app .folio-block.color-2 { background: #c99d3b; }
+html.native-app .folio-cell.filled.color-3, html.native-app .folio-block.color-3 { background: #8465ad; }
+html.native-app .folio-cell.filled.color-4, html.native-app .folio-block.color-4 { background: #5a9668; }
+html.native-app .folio-cell.filled.color-5, html.native-app .folio-block.color-5 { background: #bf5248; }
+html.native-app .folio-cell.filled.color-6, html.native-app .folio-block.color-6 { background: #4e6da8; }
+html.native-app .folio-cell.filled.color-7, html.native-app .folio-block.color-7 { background: #c47641; }
+
+html.native-app .folio-cell.ghost {
+  background: rgba(240, 215, 156, 0.2);
+  box-shadow: inset 0 0 0 1.6px rgba(245, 224, 166, 0.8);
+}
+html.native-app .folio-cell.clearing {
+  animation: folio-cell-clear .24s ease-out both;
+}
+
+html.native-app .folio-side {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  min-height: 0;
+  max-width: 126px;
+}
+html.native-app .folio-panel-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.22);
+  color: #f0dcae;
+  background: rgba(16, 12, 10, 0.68);
+}
+html.native-app .folio-hold-box {
+  flex: none;
+  min-height: clamp(46px, 16cqh, 74px);
+  transition: transform .12s ease, opacity .16s ease, border-color .16s ease;
+}
+html.native-app .folio-hold-box:active:not(:disabled) { transform: scale(.96); }
+html.native-app .folio-hold-box.used,
+html.native-app .folio-hold-box:disabled { opacity: .45; }
+html.native-app .folio-next-box {
+  flex: 1 1 0;
+  min-height: 0;
+  justify-content: flex-start;
+  padding-block: 7px;
+}
+html.native-app .folio-next-list {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-evenly;
+  gap: 4px;
+}
+html.native-app .folio-level-box {
+  flex: none;
+  padding: 5px 6px;
+}
+html.native-app .folio-level-value {
+  font: 700 clamp(0.9rem, 3.6cqw, 1.35rem)/1.1 "JetBrains Mono", monospace;
+}
+html.native-app .folio-panel-label {
+  font: 700 0.56rem/1 "JetBrains Mono", monospace;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  opacity: 0.72;
+}
+html.native-app .folio-panel-preview {
+  display: grid;
+  place-items: center;
+  min-height: 20px;
+}
+html.native-app .folio-empty-dash { font-size: .85rem; opacity: .4; }
+html.native-app .folio-mini-grid {
+  --folio-p-cell: clamp(8px, 3cqw, 16px);
+  display: grid;
+  grid-template-rows: repeat(var(--folio-p-rows), var(--folio-p-cell));
+  grid-template-columns: repeat(var(--folio-p-cols), var(--folio-p-cell));
+  gap: 1.5px;
+}
+
+html.native-app .folio-deck {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+}
+html.native-app .folio-deck-move {
+  flex: 1.45 1 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+html.native-app .folio-deck-action {
+  flex: 1.15 1 0;
+  display: grid;
+  grid-template-columns: 0.85fr 1.2fr;
+  gap: 5px;
+}
+html.native-app .folio-pad-btn {
+  display: grid;
+  place-items: center;
+  min-height: clamp(38px, 12.5cqh, 48px);
+  border-radius: 13px;
+  border: 1px solid rgba(var(--spine-gold-rgb), 0.26);
+  color: #f0dcae;
+  background: rgba(16, 12, 10, 0.74);
+  touch-action: none;
+  transition: transform .08s ease, opacity .15s ease, background-color .08s ease;
+}
+html.native-app .folio-pad-btn.pressed,
+html.native-app .folio-pad-btn:active:not(:disabled) {
+  transform: scale(.93);
+  background: rgba(var(--spine-gold-rgb), 0.28);
+}
+html.native-app .folio-pad-btn:disabled { opacity: .35; }
+html.native-app .folio-pad-btn.drop {
+  border-color: rgba(var(--spine-gold-rgb), 0.44);
+}
+html.native-app .folio-pad-btn.accent {
+  color: #24150d;
+  background: var(--gold-soft);
+  border-color: transparent;
+}
+html.native-app .folio-pad-btn.accent:active:not(:disabled) {
+  background: var(--spine-gold);
+}
+
+@keyframes folio-cell-clear {
+  0% { background: var(--gold-soft); opacity: 1; }
+  100% { background: var(--gold-soft); opacity: 0; }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  html.native-app :is(.shelf-stack.rejected .shelf-books, .shelf-book.landing, .shelf-done, .slide-face, .slide-peek) { animation: none; }
-  html.native-app :is(.slide-tile, .slide-face) { transition: none; }
+  html.native-app :is(.shelf-stack.rejected .shelf-books, .shelf-book.landing, .shelf-done, .slide-face, .slide-peek, .folio-cell.clearing) { animation: none; }
+  html.native-app :is(.slide-tile, .slide-face, .orrery-swap-pill, .orrery-order-dot, .folio-hold-box, .folio-pad-btn, .folio-well) { transition: none; }
+  html.native-app .folio-well.thump { transform: none; }
   html.native-app :is(.shelf-book, .shelf-stack) { transition: none; }
 }
 
