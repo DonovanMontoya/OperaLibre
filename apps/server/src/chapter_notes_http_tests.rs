@@ -54,9 +54,23 @@ async fn fake_model_endpoint() -> (String, Arc<AtomicUsize>) {
 }
 
 async fn generate_and_wait(server: &TestServer, owner: &str, book: &str) -> serde_json::Value {
+    generate_mode(server, owner, book, "").await
+}
+
+async fn generate_mode(
+    server: &TestServer,
+    owner: &str,
+    book: &str,
+    suffix: &str,
+) -> serde_json::Value {
     let route = format!("/api/books/{book}/chapter-notes");
     let started = server
-        .send_json("POST", &route, owner, serde_json::json!({}))
+        .send_json(
+            "POST",
+            &format!("{route}{suffix}"),
+            owner,
+            serde_json::json!({}),
+        )
         .await;
     assert_eq!(started.status, StatusCode::OK, "{}", started.text());
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -71,6 +85,47 @@ async fn generate_and_wait(server: &TestServer, owner: &str, book: &str) -> serd
     })
     .await
     .expect("chapter notes generation timed out")
+}
+
+#[tokio::test]
+async fn unreadable_saved_notes_are_not_treated_as_an_empty_book() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    enable(&server, &owner).await;
+    let books = server.get("/api/books", &owner).await.json();
+    let book = books[0]["id"].as_str().unwrap();
+    let key = format!("chapter-notes:{book}");
+    server
+        .state
+        .database
+        .transaction(move |db| write_document(db, &key, "{}"))
+        .await
+        .unwrap();
+    let route = format!("/api/books/{book}/chapter-notes");
+    let response = server
+        .send_json(
+            "POST",
+            &format!("{route}/missing"),
+            &owner,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let notes = server.get(&route, &owner).await.json();
+            if notes["generation"]["state"] == "failed" {
+                assert_eq!(
+                    notes["generation"]["error"],
+                    "Could not read saved chapter notes."
+                );
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
 }
 
 /// Two minute-long tracks, which are the book's two chapters.
@@ -346,6 +401,32 @@ async fn agents_get_notes_only_as_far_as_the_listener_has_heard() {
     // Unchanged text is not sent to the model again.
     generate_and_wait(&server, &owner, &book).await;
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+    // Simulate an interrupted run, then switch models before filling the gap.
+    let key = format!("chapter-notes:{book}");
+    let partial = serde_json::json!({"chapters": [notes["chapters"][0]]});
+    server
+        .state
+        .database
+        .transaction(move |db| write_document(db, &key, &partial.to_string()))
+        .await
+        .unwrap();
+    let changed = server
+        .send_json(
+            "PUT",
+            PROVIDER,
+            &owner,
+            serde_json::json!({"kind":"openAiCompatible", "model":"new", "baseUrl":endpoint}),
+        )
+        .await;
+    assert_eq!(changed.status, StatusCode::OK);
+    let filled = generate_mode(&server, &owner, &book, "/missing").await;
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(filled["chapters"][0], notes["chapters"][0]);
+    assert_eq!(filled["chapters"][1]["model"], "new");
+    let replaced = generate_mode(&server, &owner, &book, "/regenerate").await;
+    assert_eq!(calls.load(Ordering::SeqCst), 5);
+    assert_eq!(replaced["chapters"][0]["model"], "new");
 
     let removed = server
         .send(

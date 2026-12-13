@@ -367,14 +367,20 @@ fn notes_document(book_id: &str) -> String {
 }
 
 pub(crate) async fn load_notes(database: &Database, book_id: &str) -> Option<BookNotes> {
+    read_saved_notes(database, book_id).await.ok().flatten()
+}
+
+async fn read_saved_notes(
+    database: &Database,
+    book_id: &str,
+) -> Result<Option<BookNotes>, ApiError> {
     let name = notes_document(book_id);
-    let payload = database
-        .call(move |db| read_document(db, &name))
-        .await
-        .ok()
-        .flatten()?;
-    let stored: StoredBookNotes = serde_json::from_str(&payload).ok()?;
-    Some(BookNotes {
+    let Some(payload) = database.call(move |db| read_document(db, &name)).await? else {
+        return Ok(None);
+    };
+    let stored: StoredBookNotes = serde_json::from_str(&payload)
+        .map_err(|_| ApiError::internal("Could not read saved chapter notes."))?;
+    Ok(Some(BookNotes {
         chapters: stored
             .chapters
             .into_iter()
@@ -384,7 +390,7 @@ pub(crate) async fn load_notes(database: &Database, book_id: &str) -> Option<Boo
             })
             .collect(),
         updated_at: stored.updated_at,
-    })
+    }))
 }
 
 async fn save_notes(state: &AppState, book_id: &str, notes: &BookNotes) -> Result<(), ApiError> {
@@ -744,17 +750,28 @@ fn text_hash(text: &str) -> String {
     hex_digest(Sha256::digest(text.as_bytes()))
 }
 
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum GenerationMode {
+    Missing,
+    Regenerate,
+    #[serde(skip)]
+    Refresh,
+    #[serde(skip)]
+    Scheduled,
+}
+
 async fn run_generation(
     state: AppState,
     book_id: String,
     cancel: Arc<AtomicBool>,
     started: Arc<AtomicBool>,
     _running: tokio::sync::OwnedMutexGuard<()>,
-    scheduled: bool,
+    mode: GenerationMode,
 ) {
     let _permit = RUN_PERMIT.acquire().await;
     started.store(true, Ordering::SeqCst);
-    let outcome = generate(&state, &book_id, &cancel, scheduled).await;
+    let outcome = generate(&state, &book_id, &cancel, mode).await;
     let mut generations = GENERATIONS.lock().await;
     // The entry may since belong to a newer run, after a removal.
     let Some(generation) = generations
@@ -789,7 +806,7 @@ async fn generate(
     state: &AppState,
     book_id: &str,
     cancel: &AtomicBool,
-    scheduled: bool,
+    mode: GenerationMode,
 ) -> Result<(), GenerateError> {
     let stop_check = || {
         if cancel.load(Ordering::Relaxed) {
@@ -800,7 +817,7 @@ async fn generate(
     };
     stop_check()?;
     let settings = load_settings(state).await;
-    if !settings.enabled || (scheduled && settings.provider.is_none()) {
+    if !settings.enabled || (mode == GenerationMode::Scheduled && settings.provider.is_none()) {
         return Err(GenerateError::Stopped);
     }
     let provider = settings.provider;
@@ -833,8 +850,8 @@ async fn generate(
         .map_err(|_| {
             GenerateError::Failed("Could not prepare a connection to the model provider.".into())
         })?;
-    let mut notes = load_notes(&state.database, book_id)
-        .await
+    let mut notes = read_saved_notes(&state.database, book_id)
+        .await?
         .unwrap_or_default();
     // Notes for chapters the book no longer has would mislead.
     notes.chapters.retain(|note| {
@@ -845,7 +862,20 @@ async fn generate(
         })
     });
 
-    let needs_transcript = plans.iter().any(|plan| plan.ebook_text.is_none());
+    // Keep saved summaries even if the provider or source text changed.
+    let preserved: std::collections::HashSet<_> = notes
+        .chapters
+        .iter()
+        .filter(|note| {
+            note.summary.is_some()
+                && (matches!(mode, GenerationMode::Scheduled | GenerationMode::Missing)
+                    || provider.is_none())
+        })
+        .map(|note| note.index)
+        .collect();
+    let needs_transcript = plans
+        .iter()
+        .any(|plan| plan.ebook_text.is_none() && !preserved.contains(&plan.index));
     let tools = if needs_transcript {
         transcription_tools(state).await
     } else {
@@ -871,6 +901,24 @@ async fn generate(
 
     for (position, plan) in plans.iter().enumerate() {
         stop_check()?;
+        if position > 0 {
+            let previous = &plans[position - 1];
+            if let Some(summary) = notes
+                .chapters
+                .iter()
+                .find(|note| note.index == previous.index)
+                .and_then(|note| note.summary.clone())
+            {
+                prior_summaries.push((previous.title.clone(), summary));
+                if prior_summaries.len() > PRIOR_SUMMARIES {
+                    prior_summaries.remove(0);
+                }
+            }
+        }
+        if preserved.contains(&plan.index) {
+            set_status(book_id, |status| status.completed = position + 1).await;
+            continue;
+        }
         let label = format!("Chapter {} of {total}: {}", position + 1, plan.title);
         let (text, source) = match &plan.ebook_text {
             Some(text) => (text.clone(), TextSource::Ebook),
@@ -965,7 +1013,7 @@ async fn generate(
                     }
                 }
         });
-        if !up_to_date {
+        if !up_to_date || mode == GenerationMode::Regenerate {
             let mut note = ChapterNote {
                 index: plan.index,
                 title: plan.title.clone(),
@@ -1017,17 +1065,6 @@ async fn generate(
             // Saved chapter by chapter, so a restart or a failure keeps what
             // was already paid for.
             save_notes(state, book_id, &notes).await?;
-        }
-        if let Some(summary) = notes
-            .chapters
-            .iter()
-            .find(|note| note.index == plan.index)
-            .and_then(|note| note.summary.clone())
-        {
-            prior_summaries.push((plan.title.clone(), summary));
-            if prior_summaries.len() > PRIOR_SUMMARIES {
-                prior_summaries.remove(0);
-            }
         }
         set_status(book_id, |status| status.completed = position + 1).await;
     }
@@ -1356,6 +1393,23 @@ pub(crate) async fn generate_book_chapter_notes(
     Extension(auth): Extension<AuthUser>,
     Path(book_id): Path<String>,
 ) -> Result<Json<BookChapterNotes>, ApiError> {
+    start_generation(state, auth, book_id, GenerationMode::Refresh).await
+}
+
+pub(crate) async fn generate_with_mode(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
+    Path((book_id, mode)): Path<(String, GenerationMode)>,
+) -> Result<Json<BookChapterNotes>, ApiError> {
+    start_generation(state, auth, book_id, mode).await
+}
+
+async fn start_generation(
+    state: AppState,
+    auth: AuthUser,
+    book_id: String,
+    mode: GenerationMode,
+) -> Result<Json<BookChapterNotes>, ApiError> {
     require_admin(&auth)?;
     ensure_book(&state, &auth, &book_id).await?;
     let total = state
@@ -1373,7 +1427,7 @@ pub(crate) async fn generate_book_chapter_notes(
                 "Notes for this book are already being made.",
             ));
         }
-        queue_generation(&state, &mut generations, book_id.clone(), total, false);
+        queue_generation(&state, &mut generations, book_id.clone(), total, mode);
     }
     Ok(Json(book_notes_response(&state.database, &book_id).await))
 }
@@ -1389,7 +1443,7 @@ fn queue_generation(
     generations: &mut HashMap<String, Generation>,
     book_id: String,
     total: usize,
-    scheduled: bool,
+    mode: GenerationMode,
 ) {
     let cancel = Arc::new(AtomicBool::new(false));
     let started = Arc::new(AtomicBool::new(false));
@@ -1419,7 +1473,7 @@ fn queue_generation(
         cancel,
         started,
         guard,
-        scheduled,
+        mode,
     ));
 }
 
