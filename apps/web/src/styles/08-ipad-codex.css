@@ -1979,18 +1979,19 @@ html.native-app.platform-ios .native-shell.device-ipad > .player-pane .book-cont
     padding-bottom: calc(var(--tabs-h) + 16px);
   }
   html.native-app.platform-ios .games-navigation {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: center;
-    gap: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
     grid-column: 1;
     grid-row: 2;
   }
   html.native-app.platform-ios .games-navigation .games-head { display: block; grid-area: auto; }
+  html.native-app.platform-ios .games-navigation .games-head h1 { font-size: 1.35rem; line-height: 1.1; }
   html.native-app.platform-ios .games-navigation .games-head :is(.eyebrow, p) { display: none; }
-  html.native-app.platform-ios .games-navigation .games-switcher { grid-area: auto; }
-  html.native-app.platform-ios .games-navigation .games-switcher button { min-height: 44px; }
+  html.native-app.platform-ios .games-navigation .games-switcher { grid-area: auto; width: 100%; }
+  html.native-app.platform-ios .games-navigation .games-switcher button { min-height: 40px; font-size: 0.7rem; }
   html.native-app.platform-ios .game-card .game-title-row { border-top: 0; padding-top: 0; margin-top: 4px; }
+  html.native-app.platform-ios .orrery-game .orrery-swap-pill { min-height: 40px; padding: 4px 8px 4px 6px; }
   html.native-app.platform-ios .game-card .game-tallies { margin-block: 4px; gap: 4px 20px; }
   html.native-app.platform-ios .game-card .game-message { grid-row: 5; }
   html.native-app.platform-ios .native-shell.has-mini-player .match-game .game-message {
