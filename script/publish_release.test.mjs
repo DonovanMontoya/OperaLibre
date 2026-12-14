@@ -32,7 +32,14 @@ function fixture(t, failure) {
       if (args[0] === "rev-parse") return args[1] === "HEAD" ? "source-sha" : tagCommit;
       if (args[0] === "tag" && args[1] === "--list") return tagCommit ? tag : "";
       if (args[0] === "tag") { tagCommit = "source-sha"; return finish("tag"); }
-      if (args[0] === "push") return finish("push");
+      if (args.includes("push")) {
+        assert.deepEqual(args.slice(0, -1), [
+          "-c", "credential.helper=", "-c", "credential.https://github.com.helper=!gh auth git-credential",
+          "push", "origin"
+        ]);
+        assert.ok(args.at(-1).startsWith("refs/tags/"));
+        return finish("push");
+      }
     }
     if (program === process.execPath && args[1] === "verify-manifest") {
       assert.ok(readFileSync(args[2], "utf8"));
