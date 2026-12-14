@@ -80,7 +80,11 @@ Clients start from root version 1: the keys in `release/update-trust.json` → `
 
 A client remembers every rotation it accepts: the server in `update-roots.json` in its data folder, the macOS app beside its installed web files. Its later checks start from the newest root it has seen, so a manifest that leaves a rotation out is refused even when a key that rotation retired signed it. The saved rotations are verified again each time they are read, and deleting the file only makes the client learn them again from the next manifest. An installation that has never seen a rotation still starts from root version 1, so updating promptly after a rotation is what protects it.
 
-The release workflow signs with the `OPERALIBRE_RELEASE_SIGNING_KEY` secret.
+Dispatch releases from `main`. To rebuild a tag, enter it in the release form. Pushing a tag does not start a release.
+
+Before enabling this workflow, create a GitHub Actions environment named `release`. Allow only the **branch** `main`, with no tag rules. Store `OPERALIBRE_RELEASE_SIGNING_KEY` and the release notes credential `ANTHROPIC_API_KEY` there. The signing job requires the environment key and fails without it.
+
+When migrating, populate the environment from the original credentials before merging. Verify a signed nightly and its release notes from `main`, then remove the repository copies. While those copies exist, workflows on other branches can still request them. Enable full commit SHA pinning in Actions settings. Run `python3 script/ci/check_actions_settings.py` with repository admin access to check the configuration without printing secret values.
 
 Keep a **backup root key** offline. It signs nothing day to day, but if the release key is lost or leaked it is what signs the rotation to a new key. Without it, a lost key means every installation has to be updated by hand once.
 

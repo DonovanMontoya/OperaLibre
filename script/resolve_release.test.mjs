@@ -118,8 +118,18 @@ test("a post-stable nightly uses the stable source even when main has moved", ()
   assert.equal(result.tag, "0.4.10-nightly.20260927.12");
 });
 
-test("tag-triggered stable releases can build a nightly pinned to their source", () => {
-  const result = releasePlan({ ...scheduled, event: "workflow_dispatch", branch: "refs/tags/v0.4.9",
+test("all release paths reject non-main runs before contacting GitHub", () => {
+  const unexpected = () => assert.fail("unexpected GitHub request");
+  for (const branch of ["refs/heads/topic", "refs/tags/main", "refs/tags/v0.4.9", undefined]) {
+    for (const options of [{ channel: "stable" }, { channel: "nightly" }, { sourceSha: stableSource }]) {
+      assert.throws(() => releasePlan({ ...scheduled, ...options, branch, event: "workflow_dispatch" },
+        unexpected, unexpected), /dispatched from main/);
+    }
+  }
+});
+
+test("stable releases can build a nightly pinned to their source from main", () => {
+  const result = releasePlan({ ...scheduled, event: "workflow_dispatch",
     sourceSha: stableSource }, () => stable, paginate());
   assert.equal(result.ref, stableSource);
   for (const sourceSha of ["main", "refs/tags/v0.4.9", "abc", `${stableSource}\n`]) {
