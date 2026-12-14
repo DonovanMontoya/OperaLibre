@@ -26,10 +26,8 @@ type AudioContextConstructor = new () => AudioContext;
 
 function audioContextConstructor(): AudioContextConstructor | null {
   if (typeof window === "undefined") return null;
-  const scope = window as unknown as {
-    AudioContext?: AudioContextConstructor;
-    webkitAudioContext?: AudioContextConstructor;
-  };
+  // lib.dom types AudioContext as always present; older WebKit has only the prefixed one.
+  const scope: { AudioContext?: AudioContextConstructor; webkitAudioContext?: AudioContextConstructor } = window;
   return scope.AudioContext ?? scope.webkitAudioContext ?? null;
 }
 
