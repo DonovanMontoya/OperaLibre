@@ -39,7 +39,7 @@ From the web app, open **Administration → Users & access**. Owners can:
 Administrators can:
 
 - Add a new reader (username + initial password of at least 12 characters)
-- Remove a reader (their progress is also removed)
+- Remove a reader (their progress, reading history, clips, ratings, and listening events are also removed)
 - Reset a reader's password
 - Choose whether a reader can download Libation titles directly or must request approval for each title
 
