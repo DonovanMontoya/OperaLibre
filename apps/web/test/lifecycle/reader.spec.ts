@@ -3,18 +3,14 @@ import { createServer as createHttpServer } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import { useViteServer } from './viteServer';
 
-type ReaderWindow = Window & {
-  __operalibreReader: {
-    rendition: {
-      annotations: { _annotations: Record<string, { cfiRange: string }> };
-      getContents(): Array<{ cfiFromRange(range: Range): string }>;
-      display(target?: string): Promise<unknown>;
-      currentLocation(): { start: { cfi: string; href: string } };
-      location?: { start: { cfi: string; href: string } };
-      manager: { container: HTMLElement };
-    };
-  };
-};
+// State the restore race test keeps on the reader debug hook.
+declare global {
+  interface OperaLibreReaderDebug {
+    followLocationSkipped?: boolean;
+    followArrived?: boolean;
+    releaseRestore?: () => void;
+  }
+}
 
 const site = useViteServer();
 
@@ -29,10 +25,10 @@ async function openReader(page: Page, narration = false) {
 }
 
 const annotations = (page: Page) => page.evaluate(() =>
-  Object.values((window as unknown as ReaderWindow).__operalibreReader.rendition.annotations._annotations).map(value => value.cfiRange));
+  Object.values(window.__operalibreReader!.rendition.annotations._annotations).map(value => value.cfiRange));
 
 const place = (page: Page) => page.evaluate(() =>
-  (window as unknown as ReaderWindow).__operalibreReader?.rendition.currentLocation()?.start?.cfi);
+  window.__operalibreReader?.rendition.currentLocation()?.start?.cfi);
 
 for (const nestedToc of [false, true]) {
   test(`the immersive contents sheet navigates to the selected chapter (nested contents: ${nestedToc})`, async ({ page }) => {
@@ -46,7 +42,7 @@ for (const nestedToc of [false, true]) {
     // A toolbar or viewport change can resize the page while the chapter
     // jump is queued. The old chapter must not remain the saved anchor.
     await page.evaluate(() => {
-      const rendition = (window as unknown as ReaderWindow).__operalibreReader.rendition;
+      const rendition = window.__operalibreReader!.rendition;
       const display = rendition.display.bind(rendition);
       rendition.display = async (target) => {
         if (target === 'c2.xhtml#start') {
@@ -65,7 +61,7 @@ for (const nestedToc of [false, true]) {
       await expect(page.frameLocator('.epub-stage iframe').locator('h1')).toHaveText(`Chapter ${chapter}`);
       await expect(page.frameLocator('.epub-stage iframe').locator('h1')).toBeVisible();
       await expect.poll(() => page.evaluate(() =>
-        (window as unknown as ReaderWindow).__operalibreReader.rendition.location?.start?.href)).toBe(`c${chapter}.xhtml`);
+        window.__operalibreReader!.rendition.location?.start?.href)).toBe(`c${chapter}.xhtml`);
       await expect.poll(() => page.evaluate(() =>
         localStorage.getItem('operalibre.reader.catch-up-fixture.fixture.location'))).toBe(await place(page));
       await expect(page.getByRole('button', { name: 'Follow narration', exact: true })).toHaveAttribute('aria-pressed', 'false');
@@ -83,11 +79,11 @@ test('a resize before the first page reports its location lays the page out agai
   // that report back and narrow the reader in the gap, as a fold, rotation
   // or late toolbar row can.
   await page.addInitScript(() => {
-    let reader: unknown;
+    let reader: OperaLibreReaderDebug | undefined;
     Object.defineProperty(window, '__operalibreReader', {
       configurable: true,
       get: () => reader,
-      set(value: { rendition: { reportLocation(): unknown; once(event: string, listener: () => void): void } }) {
+      set(value: OperaLibreReaderDebug) {
         reader = value;
         const report = value.rendition.reportLocation.bind(value.rendition);
         let first = true;
@@ -106,23 +102,23 @@ test('a resize before the first page reports its location lays the page out agai
   await page.goto(`${site.url}test/reader-catch-up.html`);
   await expect(page.locator('.epub-loading')).toHaveCount(0);
   await expect.poll(() => page.evaluate(() =>
-    (window as unknown as ReaderWindow).__operalibreReader.rendition.currentLocation()?.start?.href)).toContain('c1.xhtml');
+    window.__operalibreReader!.rendition.currentLocation()?.start?.href)).toContain('c1.xhtml');
   await expect(page.frameLocator('.epub-stage iframe').locator('p').first()).toBeVisible();
 });
 
 test('Focus preserves the EPUB host and rendition through resizing and returning inline', async ({ page }) => {
   await openReader(page);
   const stage = await page.locator('.epub-stage').elementHandle();
-  const rendition = await page.evaluateHandle(() => (window as unknown as ReaderWindow).__operalibreReader.rendition);
+  const rendition = await page.evaluateHandle(() => window.__operalibreReader!.rendition);
   for (const focus of [true, false, true, false]) {
     await page.getByRole('button', { name: focus ? 'Open reader focus mode' : 'Close the reader', exact: true }).click();
     expect(await stage!.evaluate(element => element === document.querySelector('.epub-stage'))).toBe(true);
-    expect(await rendition.evaluate(value => value === (window as unknown as ReaderWindow).__operalibreReader.rendition)).toBe(true);
+    expect(await rendition.evaluate(value => value === window.__operalibreReader!.rendition)).toBe(true);
     await expect(page.locator('.epub-stage iframe')).toHaveCount(1);
     await page.setViewportSize(focus ? { width: 1000, height: 700 } : { width: 1440, height: 900 });
     await expect.poll(() => page.evaluate(() => {
       const stage = document.querySelector('.epub-stage')!.getBoundingClientRect();
-      const container = (window as unknown as ReaderWindow).__operalibreReader.rendition.manager.container.getBoundingClientRect();
+      const container = window.__operalibreReader!.rendition.manager!.container.getBoundingClientRect();
       return Math.abs(stage.width - container.width) + Math.abs(stage.height - container.height);
     })).toBeLessThan(3);
   }
@@ -166,9 +162,9 @@ for (const timing of ['before the follow location', 'after the follow location']
     await expect.poll(() => annotations(page)).toHaveLength(1);
     const initial = await place(page);
     await page.evaluate(timing => {
-      const reader = (window as any).__operalibreReader;
+      const reader = window.__operalibreReader!;
       const rendition = reader.rendition;
-      const saved = rendition.currentLocation().start.cfi;
+      const saved = rendition.currentLocation()!.start.cfi;
       if (timing === 'before the follow location') {
         const report = rendition.reportLocation.bind(rendition);
         let skipped = false;
@@ -186,31 +182,32 @@ for (const timing of ['before the follow location', 'after the follow location']
       rendition.on('relocated', (location: { start?: { cfi?: string } }) => {
         if (location.start?.cfi !== saved) reader.followArrived = true;
       });
-      const display = rendition.manager.display.bind(rendition.manager);
+      const manager = rendition.manager!;
+      const display = manager.display.bind(manager);
       let held = false;
-      rendition.manager.display = (section: unknown, target: string) => {
+      manager.display = (section, target) => {
         if (!held && target === saved) {
           held = true;
           // epub.js releases the rendition queue when the next display starts,
           // even though this manager operation (e.g. waiting on assets) is still
           // in flight. Let it finish after the narrated page has already landed.
-          return new Promise(resolve => { reader.releaseRestore = () => resolve(display(section, target)); });
+          return new Promise<void>(resolve => { reader.releaseRestore = () => resolve(display(section, target)); });
         }
         return display(section, target);
       };
       void rendition.display(saved);
     }, timing);
-    await expect.poll(() => page.evaluate(() => !!(window as any).__operalibreReader.releaseRestore)).toBe(true);
+    await expect.poll(() => page.evaluate(() => !!window.__operalibreReader?.releaseRestore)).toBe(true);
     await page.getByLabel('Narration position').fill('51');
     await expect.poll(place.bind(null, page)).not.toBe(initial);
     await expect.poll(() => page.evaluate(timing => {
-      const reader = (window as any).__operalibreReader;
+      const reader = window.__operalibreReader!;
       return !!(timing === 'before the follow location' ? reader.followLocationSkipped : reader.followArrived);
     }, timing)).toBe(true);
     const narrated = await place(page);
     await page.evaluate(async () => {
-      const reader = (window as any).__operalibreReader;
-      reader.releaseRestore();
+      const reader = window.__operalibreReader!;
+      reader.releaseRestore!();
       await reader.rendition.q.enqueue(() => undefined);
       await reader.rendition.q.enqueue(() => undefined);
     });
@@ -232,7 +229,7 @@ for (const failure of ['missing sentence', 'CFI conversion'] as const) {
     const original = await annotations(page);
     if (failure === 'CFI conversion') {
       await page.evaluate(() => {
-        const contents = (window as unknown as ReaderWindow).__operalibreReader.rendition.getContents()[0];
+        const contents = window.__operalibreReader!.rendition.getContents()[0];
         const original = contents.cfiFromRange;
         contents.cfiFromRange = function(range) {
           contents.cfiFromRange = original;
@@ -262,7 +259,7 @@ for (const failure of ['missing sentence', 'CFI conversion'] as const) {
     expect(failedPlace).toBeTruthy();
     await page.getByLabel('Narration position').fill('31');
     await expect.poll(() => page.evaluate(() =>
-      (window as unknown as ReaderWindow).__operalibreReader.rendition.currentLocation()?.start?.href)).toContain('c2.xhtml');
+      window.__operalibreReader!.rendition.currentLocation()?.start?.href)).toContain('c2.xhtml');
     await expect.poll(() => annotations(page)).toHaveLength(0);
     await page.getByLabel('Narration position').fill('41');
     await expect.poll(() => annotations(page)).toHaveLength(1);
@@ -284,7 +281,7 @@ test('immersive reading keeps place controls in the sheet and returns to the sav
   const sheet = page.getByRole('dialog', { name: 'Appearance and sync' });
   await sheet.getByRole('button', { name: /Go to listening chapter/ }).click();
   await expect.poll(() => page.evaluate(() =>
-    (window as unknown as ReaderWindow).__operalibreReader.rendition.currentLocation().start?.href)).toContain('c2.xhtml');
+    window.__operalibreReader!.rendition.currentLocation()?.start?.href)).toContain('c2.xhtml');
   await sheet.getByRole('button', { name: 'Return to previous reading place', exact: true }).click();
   await expect.poll(() => place(page)).toBe(saved);
   await expect(sheet.getByRole('status')).toHaveCount(0);

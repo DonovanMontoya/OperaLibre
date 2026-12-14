@@ -596,8 +596,7 @@ export function EpubReadalong({
     let cancelled = false;
     const debugLog = (entry: string) => {
       if (import.meta.env.DEV) {
-        const debugWindow = window as unknown as { __operalibreReaderOpens?: string[] };
-        debugWindow.__operalibreReaderOpens = [...(debugWindow.__operalibreReaderOpens ?? []), `${Math.round(performance.now())}:${entry}`];
+        window.__operalibreReaderOpens = [...(window.__operalibreReaderOpens ?? []), `${Math.round(performance.now())}:${entry}`];
       }
     };
     debugLog(`effect:${url.slice(-8)}:${locationStorageKey.slice(-12)}`);
@@ -1016,9 +1015,8 @@ export function EpubReadalong({
         }
         if (import.meta.env.DEV) {
           // Inspectable from the console while developing the reader.
-          const debugWindow = window as unknown as { __operalibreReader?: unknown; __operalibreReaderOpens?: string[] };
-          debugWindow.__operalibreReader = { book, rendition };
-          debugWindow.__operalibreReaderOpens = [...(debugWindow.__operalibreReaderOpens ?? []), `${Math.round(performance.now())}:${url.slice(-12)}`];
+          window.__operalibreReader = { book, rendition };
+          window.__operalibreReaderOpens = [...(window.__operalibreReaderOpens ?? []), `${Math.round(performance.now())}:${url.slice(-12)}`];
         }
 
         book.loaded.navigation
