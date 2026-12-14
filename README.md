@@ -63,7 +63,7 @@ OperaLibre for iPhone and iPad is on the [App Store](https://apps.apple.com/us/a
 
 ## Build and run from source
 
-You need Node.js 22.12+, Rust 1.89 or newer, and an audiobook folder. On macOS, run `xcode-select --install` once if needed.
+You need Node.js 22.12+, Rust 1.89 or newer installed with rustup, and an audiobook folder. On macOS, run `xcode-select --install` once if needed.
 
 ```bash
 npm ci
