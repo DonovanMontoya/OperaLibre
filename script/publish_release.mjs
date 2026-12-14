@@ -31,7 +31,9 @@ export function publishRelease({ repository, tag, channel, assets, notes }, run 
   } else {
     run("git", ["tag", tag]);
   }
-  run("git", ["push", "origin", `refs/tags/${tag}`]);
+  // Checkout discards credentials. Use the publish step's GH_TOKEN for this push only.
+  run("git", ["-c", "credential.helper=", "-c", "credential.https://github.com.helper=!gh auth git-credential",
+    "push", "origin", `refs/tags/${tag}`]);
 
   const existing = release(tag);
   const files = readdirSync(assets).sort().map((name) => path.join(assets, name));
