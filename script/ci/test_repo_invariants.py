@@ -42,6 +42,16 @@ class RepoInvariantTests(unittest.TestCase):
             self.assertEqual(len(errors), 1)
             self.assertIn("actions/setup-node@v4", errors[0])
 
+    def test_reusable_workflows_cannot_inherit_all_secrets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, ".github/workflows/release.yaml",
+                  "jobs:\n  release:\n    uses: ./.github/workflows/build-release.yml\n"
+                  "    secrets: inherit # includes future secrets\n")
+            errors = check_workflow_action_pinning(root)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("all secrets", errors[0])
+
     def test_forbidden_tracked_files(self):
         errors = check_no_forbidden_tracked_files(
             REPO_ROOT,
