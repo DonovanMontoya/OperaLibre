@@ -50,8 +50,8 @@ export function releasePlan(options, api, paginate) {
   if (sourceSha && (channel !== "nightly" || !/^[a-f0-9]{40}$/.test(sourceSha))) {
     throw new Error("Only a nightly release can use an explicit source commit SHA.");
   }
-  if (channel === "nightly" && branch !== "refs/heads/main" && !sourceSha) {
-    throw new Error("Nightlies must be dispatched from main.");
+  if (branch !== "refs/heads/main") {
+    throw new Error("Releases must be dispatched from main.");
   }
   // Keep stable's next-patch behavior even if GitHub's latest pointer names
   // an older release. Failed API requests still abort rather than picking 0.1.0.
@@ -119,7 +119,7 @@ function main() {
     channel: event === "repository_dispatch" ? "nightly" : process.env.RELEASE_CHANNEL || "stable",
     branch: process.env.GITHUB_REF,
     sha: process.env.GITHUB_SHA,
-    tag: event === "push" ? process.env.GITHUB_REF_NAME : process.env.REQUESTED_TAG,
+    tag: process.env.REQUESTED_TAG,
     date: new Date().toISOString().slice(0, 10).replaceAll("-", ""),
     run: process.env.GITHUB_RUN_NUMBER,
     sourceNightly: process.env.SOURCE_NIGHTLY || "",

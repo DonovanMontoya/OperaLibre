@@ -2,6 +2,11 @@ name: Build Release
 
 on:
   workflow_call:
+    secrets:
+      OPERALIBRE_RELEASE_SIGNING_KEY:
+        required: true
+      ANTHROPIC_API_KEY:
+        required: true
     inputs:
       channel:
         type: string
@@ -62,6 +67,8 @@ jobs:
     steps:
       - name: Checkout release tools
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Resolve release tag and source
         id: release-ref
@@ -84,6 +91,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ steps.release-ref.outputs.ref }}
+          persist-credentials: false
 
       - name: Check nightly compatibility baseline
         if: inputs.sync_only != true && steps.release-ref.outputs.channel == 'nightly' && steps.release-ref.outputs.publish == 'true'
@@ -146,11 +154,13 @@ jobs:
             echo "Add the offline backup key to release/update-trust.json first; see docs/update-manifest.md." >&2
             exit 1
           fi
-          if [[ "${{ steps.release-ref.outputs.channel }}" == "nightly" ]]; then
+          if [[ "${RESOLVED_CHANNEL}" == "nightly" ]]; then
             echo "legacy_assets=false" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
           echo "legacy_assets=$(jq -r '.legacyAssets == true' release/update-policy.json)" >> "${GITHUB_OUTPUT}"
+        env:
+          RESOLVED_CHANNEL: ${{ steps.release-ref.outputs.channel }}
 
   verify:
     name: Verify release source
@@ -159,13 +169,13 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      checks: write
     steps:
       - name: Checkout release source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.prepare.outputs.ref }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Require a commit from main
         shell: bash
@@ -235,6 +245,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.prepare.outputs.ref }}
+          persist-credentials: false
 
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -292,6 +303,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.prepare.outputs.ref }}
+          persist-credentials: false
 
       - name: Checkout Android release tools
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -303,6 +315,7 @@ jobs:
             script/version.mjs
             script/resolve_release.mjs
           sparse-checkout-cone-mode: false
+          persist-credentials: false
 
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -393,6 +406,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.prepare.outputs.ref }}
+          persist-credentials: false
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -493,6 +507,7 @@ jobs:
             script/release_signing.mjs
             release/update-trust.json
           sparse-checkout-cone-mode: false
+          persist-credentials: false
 
       - name: Setup Python for upgrade tests
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
@@ -590,6 +605,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.prepare.outputs.ref }}
+          persist-credentials: false
 
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -649,6 +665,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.prepare.outputs.ref }}
+          persist-credentials: false
 
       - name: Download sync add-on packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -696,6 +713,8 @@ jobs:
       - publish-sync-addon
     if: ${{ !cancelled() && !failure() && inputs.sync_only != true && needs.prepare.outputs.publish == 'true' }}
     runs-on: ubuntu-24.04
+    # Keep both credentials in this main-only environment.
+    environment: release
     env:
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       RELEASE_DESCRIPTION: ${{ inputs.release_notes }}
@@ -713,6 +732,7 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.ref }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Checkout release signing tools
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -728,6 +748,7 @@ jobs:
             release/update-policy.json
             release/update-trust.json
           sparse-checkout-cone-mode: false
+          persist-credentials: false
 
       - name: Download release packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -748,11 +769,10 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: node release-signing-tools/script/generate_release_notes.mjs > release/RELEASE_BODY.md
 
-      - name: Build and sign the update manifest
+      - name: Build the update manifest
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          OPERALIBRE_RELEASE_SIGNING_KEY: ${{ secrets.OPERALIBRE_RELEASE_SIGNING_KEY }}
         run: |
           manifest_options=()
           if [[ -f release/data-compatibility.json ]]; then
@@ -782,6 +802,12 @@ jobs:
             --notes release/RELEASE_BODY.md \
             "${manifest_options[@]}" \
             --output "${RUNNER_TEMP}/manifest-payload.json"
+
+      - name: Sign and verify the update manifest
+        shell: bash
+        env:
+          OPERALIBRE_RELEASE_SIGNING_KEY: ${{ secrets.OPERALIBRE_RELEASE_SIGNING_KEY }}
+        run: |
           node release-signing-tools/script/release_signing.mjs sign-envelope manifest \
             "${RUNNER_TEMP}/manifest-payload.json" release-assets/operalibre-manifest-v1.json
           node release-signing-tools/script/release_signing.mjs verify-manifest \

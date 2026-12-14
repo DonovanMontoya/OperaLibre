@@ -25,10 +25,12 @@ def check_workflow_action_pinning(root: Path) -> list[str]:
     workflows_dir = root / ".github/workflows"
     if not workflows_dir.is_dir():
         return errors
-    for workflow in sorted(workflows_dir.glob("*.yml")):
+    for workflow in sorted([*workflows_dir.glob("*.yml"), *workflows_dir.glob("*.yaml")]):
         rel = workflow.relative_to(root)
         for line_no, line in enumerate(workflow.read_text().splitlines(), 1):
             stripped = line.split("#", 1)[0]
+            if re.fullmatch(r"""\s*secrets:\s*["']?inherit["']?\s*""", stripped):
+                errors.append(f"{rel}:{line_no}: do not pass all secrets to reusable workflows")
             match = re.search(r"\buses:\s*(\S+)", stripped)
             if not match:
                 continue
