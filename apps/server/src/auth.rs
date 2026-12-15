@@ -839,6 +839,15 @@ pub(crate) fn enforce_cookie_csrf(state: &AppState, request: &Request) -> Result
     ))
 }
 
+/// Whether first-run setup must present the one-time token: always in proxy
+/// mode, and in the other modes when the operator set `require_setup_token`.
+/// The server mints a token at startup exactly when it is required and no
+/// account exists, and holds it until setup succeeds, so a held token means
+/// the requirement is on.
+async fn setup_token_required(state: &AppState) -> bool {
+    state.deployment_mode.setup_token_required() || state.setup_token.lock().await.is_some()
+}
+
 pub(crate) async fn auth_status(
     State(state): State<AppState>,
     ConnectInfo(peer_address): ConnectInfo<SocketAddr>,
@@ -867,7 +876,7 @@ pub(crate) async fn auth_status(
         [(CACHE_CONTROL, HeaderValue::from_static("no-store"))],
         Json(AuthStatus {
             setup_required,
-            setup_token_required: setup_required && state.deployment_mode.setup_token_required(),
+            setup_token_required: setup_required && setup_token_required(&state).await,
             setup_local_only: setup_required
                 && remote_client
                 && !state.deployment_mode.allows_remote_setup(),
@@ -889,7 +898,7 @@ pub(crate) async fn setup_admin(
             "First-run setup must be completed from the server itself in local mode.",
         ));
     }
-    if state.deployment_mode.setup_token_required() {
+    if setup_token_required(&state).await {
         let candidate = payload.setup_token.as_deref().unwrap_or_default();
         let valid_token = state
             .setup_token

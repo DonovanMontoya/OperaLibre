@@ -451,7 +451,7 @@ semantics. Job kind is `libro-import` and uses the standard jobs endpoints.
 | `POST` | `/api/libation/liberate-all` | Download all eligible titles. Admin only. |
 | `GET` | `/api/libation/access` | Libation availability and the signed-in reader's direct/approval policy. |
 | `GET` | `/api/libation/requests` | The account's own requests; authorized approvers receive all requests. |
-| `POST` | `/api/libation/requests/{asin}` | Submit a per-title approval request. |
+| `POST` | `/api/libation/requests/{asin}` | Submit a per-title approval request. Body `{ "profileId": string \| null }`. The stored title is the one the selected Audible library lists; a `title` in the body is ignored. Returns `404` when that library does not list the title. |
 | `PUT` | `/api/libation/requests/{request_id}/decision` | Approve or decline another account's request. Approval permission required. |
 | `GET` | `/api/jobs` | List background jobs, newest first (the server keeps the most recent 50). |
 | `GET` | `/api/jobs/{job_id}` | Poll a background job (e.g., liberation download). |

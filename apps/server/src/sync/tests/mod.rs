@@ -75,6 +75,24 @@ fn path_runtime_discovery_preserves_source_and_manual_precedence() {
     }
 }
 
+/// A map read back for a re-sync is refused, not read whole, once it is
+/// larger than any map the server reads into memory.
+#[tokio::test]
+async fn an_oversized_map_is_refused_before_it_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let map = dir.path().join("book.sync.json");
+    // Sparse, so the size costs nothing on disk.
+    std::fs::File::create(&map)
+        .unwrap()
+        .set_len(sync_report::MAX_SYNC_MAP_BYTES + 1)
+        .unwrap();
+    let error = generation::read_sync_map(&map).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        sync_report::sync_map_too_large(sync_report::MAX_SYNC_MAP_BYTES).to_string()
+    );
+}
+
 #[tokio::test]
 async fn checkpoint_detects_replaced_audio_with_unchanged_metadata() {
     let root = tempfile::tempdir().unwrap();

@@ -144,7 +144,9 @@ pub(super) fn generated_map_path(state: &AppState, book_id: &str) -> PathBuf {
 pub(super) async fn read_sync_map(
     path: &FsPath,
 ) -> anyhow::Result<(alignment::SyncMap, sync_report::MapIdentity)> {
-    let bytes = fs::read(path).await?;
+    let path = path.to_path_buf();
+    let bytes =
+        tokio::task::spawn_blocking(move || sync_report::read_sync_map_file(&path)).await??;
     let map: alignment::SyncMap = serde_json::from_slice(&bytes)?;
     let identity = sync_report::MapIdentity::from_bytes(map.generated_at.clone(), &bytes);
     Ok((map, identity))
