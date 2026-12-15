@@ -929,6 +929,37 @@ fn estimate_report_in(
         open_scan_file_in(map_path, allowed_roots)?,
     )
 }
+
+/// The largest sync map read whole into memory, the same limit a read-along
+/// export applies. A map can come from a book folder rather than from sync,
+/// so its size is whatever whoever filled that folder made it.
+pub(crate) const MAX_SYNC_MAP_BYTES: u64 = 64 * 1024 * 1024;
+
+pub(crate) fn sync_map_too_large(limit: u64) -> anyhow::Error {
+    anyhow::anyhow!("The sync map is larger than {}.", human_bytes(limit))
+}
+
+/// Read a whole sync map of `declared` bytes, refusing one over `limit`
+/// before reading it and refusing one that grows past it while being read.
+pub(crate) fn read_sync_map_bytes(
+    map: impl Read,
+    declared: u64,
+    limit: u64,
+) -> anyhow::Result<Vec<u8>> {
+    anyhow::ensure!(declared <= limit, sync_map_too_large(limit));
+    let mut bytes = Vec::with_capacity(declared as usize);
+    map.take(limit + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(bytes.len() as u64 <= limit, sync_map_too_large(limit));
+    Ok(bytes)
+}
+
+/// Read the whole sync map at `path`, within `MAX_SYNC_MAP_BYTES`.
+pub(crate) fn read_sync_map_file(path: &FsPath) -> anyhow::Result<Vec<u8>> {
+    let file = std::fs::File::open(path)?;
+    let declared = file.metadata()?.len();
+    read_sync_map_bytes(file, declared, MAX_SYNC_MAP_BYTES)
+}
+
 fn estimate_report_files(
     epub: std::fs::File,
     tracks: &[SyncTrackInput],
@@ -944,8 +975,8 @@ fn estimate_report_files(
         #[serde(default)]
         recovery_gaps: Vec<alignment::RecoveryGap>,
     }
-    let mut bytes = Vec::new();
-    map_file.read_to_end(&mut bytes)?;
+    let declared = map_file.metadata()?.len();
+    let bytes = read_sync_map_bytes(&mut map_file, declared, MAX_SYNC_MAP_BYTES)?;
     let map: GradedMap = serde_json::from_slice(&bytes)?;
     let identity = MapIdentity::from_bytes(map.generated_at, &bytes);
     drop(bytes);
@@ -2022,5 +2053,51 @@ mod scan_estimate_boundary_tests {
         std::os::unix::fs::symlink(&secret, &epub).unwrap();
         let error = estimate_report_in(&epub, &[], &map, &roots).unwrap_err();
         assert!(error.to_string().contains("approved root"));
+    }
+}
+
+#[cfg(test)]
+mod sync_map_size_tests {
+    use super::*;
+
+    /// A library map too large to hold is refused before any of it is read,
+    /// rather than read whole on every scan; the scan grades the next book.
+    #[test]
+    fn background_grading_refuses_an_oversized_map_before_reading_it() {
+        let library = tempfile::tempdir().unwrap();
+        let epub = library.path().join("book.epub");
+        let map = library.path().join("book.sync.json");
+        std::fs::write(&epub, b"inside").unwrap();
+        // Sparse, so the size costs nothing on disk.
+        std::fs::File::create(&map)
+            .unwrap()
+            .set_len(MAX_SYNC_MAP_BYTES + 1)
+            .unwrap();
+        let roots = [library.path().to_path_buf()];
+        let error = estimate_report_in(&epub, &[], &map, &roots).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            sync_map_too_large(MAX_SYNC_MAP_BYTES).to_string()
+        );
+    }
+
+    /// A map that grows while it is read stops at the limit, whatever size
+    /// it had when it was checked.
+    #[test]
+    fn a_map_that_outgrows_its_declared_size_is_cut_off_at_the_limit() {
+        let mut source = std::io::repeat(b' ').take(4096);
+        let error = read_sync_map_bytes(&mut source, 4, 1024).unwrap_err();
+        assert_eq!(error.to_string(), sync_map_too_large(1024).to_string());
+        assert_eq!(source.limit(), 4096 - 1025, "read past the limit");
+        assert_eq!(read_sync_map_bytes(&b"{}"[..], 2, 2).unwrap(), b"{}");
+    }
+
+    /// A map whose size is already over the limit is not read at all.
+    #[test]
+    fn a_map_declared_over_the_limit_is_not_read() {
+        let mut source = std::io::repeat(b' ').take(4096);
+        let error = read_sync_map_bytes(&mut source, 1025, 1024).unwrap_err();
+        assert_eq!(error.to_string(), sync_map_too_large(1024).to_string());
+        assert_eq!(source.limit(), 4096, "read a map it had already refused");
     }
 }

@@ -42,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/DonovanMontoya/OperaLibre/main/scri
 | --- | --- |
 | `--dir PATH` | Install into `PATH` instead of `~/OperaLibre` |
 | `--library PATH` | Use `PATH` as the audiobook library folder |
-| `--version VERSION` | Install a specific release, such as `0.3.4` |
+| `--version VERSION` | Install a specific release, such as `0.5.8` |
 | `--mode local` or `--mode lan` | Choose network access without being asked |
 | `--server-only` | Install the API and media server without the bundled web app |
 | `--libation` | Set up the Audible import without being asked |
@@ -245,7 +245,7 @@ Published packages also receive GitHub build-provenance attestations after the r
 
 Automatic install is available for managed release installations, with or without the web app. It preserves `data`, `audiobooks`, and `server.config`, so deployment profiles and custom paths survive upgrades. Configs from older versions remain compatible: a non-loopback `host` with no profile is inferred as `lan`. Combined updates replace the server, bundled web app, and launchers together; server-only updates replace only the server and leave a separately hosted frontend untouched. The prior managed files remain under `update-backups` inside `data_dir` for rollback. Before installing, the launcher also makes two copies of the database and the library identity file there, one to keep and one ready to put back, so it needs free space of about twice the size of `operalibre.db`. Rollback then needs no more space, even if the new version filled the disk. If the copies cannot be made, the update stops and the current version keeps running. Until the new version has finished its first scan and the launcher has confirmed the update, it accepts no changes: apps and Audiobookshelf clients see a server that is still starting, keep listening progress on the device, and send it once the update is confirmed. The web app itself still loads meanwhile. If the new server exits during startup, cannot load the library, or has not finished its first scan within ten minutes, the launcher restores and starts the previous version automatically. When the new version had already upgraded the data to a format the previous one cannot read, the saved copy is put back as well, and the new version's own copy is kept in a `failed-data` folder under `update-backups` in case you need anything from it. Otherwise the data is left as it is. The pre-update data copies are deleted once a server starts successfully; any `failed-data` is kept for recovery. Updating to a version older than this protection (a downgrade) works as before: changes made while it is starting can be lost if it then fails.
 
-New configuration keys use secure defaults when they are absent, so an existing managed installation does not need a manual config migration after an automatic update. Add the keys from `server.config.example` only when you want to override those defaults.
+New configuration keys use secure defaults when they are absent, so an existing managed installation does not need a manual config migration after an automatic update. Add keys from [Configuration](configuration.md) only when you want to override those defaults.
 
 After a successful update, OperaLibre keeps only the latest completed backup for each of the server, standalone frontend, and follow-along add-on. Unfinished updates, recovery material, and backups from older versions without a completion marker are left alone. Automatic cleanup errors are logged and do not fail an otherwise successful update.
 

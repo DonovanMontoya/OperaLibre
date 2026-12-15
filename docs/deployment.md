@@ -197,7 +197,7 @@ The server then serves the frontend at `/` and the API at `/api/...` from the sa
 
 ## Reverse proxy with TLS (nginx)
 
-The checked-in `operalibre-nginx.conf` is the production template. It includes HTTP-to-HTTPS redirection, TLS-only public service with session resumption, login throttling, connection and body limits, query-string-safe access logs (the port `80` redirect logs nothing), security headers, cache lifetimes for the web app's static files, pooled keepalive connections to the server, long media timeouts, and larger request allowances only on the authenticated routes that accept files. Replace `books.example.com` and its certificate paths, then test the nginx configuration before reloading it.
+The checked-in `operalibre-nginx.conf` is the production template. It includes HTTP-to-HTTPS redirection, TLS-only public service with session resumption, login throttling, connection and body limits, query-string-safe access logs (the port `80` redirect logs nothing), security headers, gzip compression, cache lifetimes for the web app's static files, pooled keepalive connections to the server, long media timeouts, and larger request allowances only on the authenticated routes that accept files. Replace `books.example.com` and its certificate paths, then test the nginx configuration before reloading it.
 
 Several routes need their own `location` blocks, and the template has all of them. The Audiobookshelf-compatible API used by third-party apps lives under `/abs/`, outside `/api/`, so a proxy that only forwards `/api/` sends those requests to the web app instead of the server. The general `/api/` ceiling is `2m`, and four routes accept more than that:
 
