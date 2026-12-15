@@ -19,8 +19,8 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { SyntaxKind } from "typescript/unstable/ast";
-import { createScanner } from "typescript/unstable/ast/scanner";
+import { LanguageVariant, SyntaxKind } from "typescript/unstable/ast";
+import { createScanner, tokenIsIdentifierOrKeyword } from "typescript/unstable/ast/scanner";
 
 export const ALLOWLIST = "lint/typeCastsAllowlist.json";
 export const ANY_RULE = "typescript/no-explicit-any";
@@ -67,28 +67,142 @@ const OPERATOR_KEYWORDS = new Set([
   SyntaxKind.ThrowKeyword, SyntaxKind.YieldKeyword, SyntaxKind.AwaitKeyword, SyntaxKind.OfKeyword,
 ]);
 
-/** The source with every non-code token blanked to spaces, newlines kept, so offsets and line numbers stay put. */
-export function codeOnly(text: string): string {
-  const scanner = createScanner(false, undefined, text);
-  const templates: boolean[] = []; // one per open `{`: true when it is a template's `${`
-  let previous = SyntaxKind.Unknown;
+/**
+ * The source with every non-code token blanked to spaces, newlines kept, so
+ * offsets and line numbers stay put. In .tsx and .jsx files JSX text and
+ * attribute strings are blanked too, while code inside `{...}` still counts.
+ */
+export function codeOnly(text: string, file = ""): string {
+  const jsx = /\.[jt]sx$/.test(file);
+  const scanner = createScanner(false, jsx ? LanguageVariant.JSX : LanguageVariant.Standard, text);
   let out = "";
-  for (let kind = scanner.scan(); kind !== SyntaxKind.EndOfFile; kind = scanner.scan()) {
-    if (kind === SyntaxKind.CloseBraceToken && templates.pop()) kind = scanner.reScanTemplateToken(false);
-    else if ((kind === SyntaxKind.SlashToken || kind === SyntaxKind.SlashEqualsToken)
-      && !(ENDS_VALUE.has(previous) || (keyword(previous) && !OPERATOR_KEYWORDS.has(previous)))) kind = scanner.reScanSlashToken();
-    if (kind === SyntaxKind.OpenBraceToken) templates.push(false);
-    else if (kind === SyntaxKind.TemplateHead || kind === SyntaxKind.TemplateMiddle) templates.push(true);
+  let previous = SyntaxKind.Unknown;
+  const emit = (kind: SyntaxKind, blank = NOT_CODE.has(kind)) => {
     const token = text.slice(scanner.getTokenFullStart(), scanner.getTokenEnd());
-    out += NOT_CODE.has(kind) ? token.replace(/[^\r\n]/g, " ") : token;
+    out += blank ? token.replace(/[^\r\n]/g, " ") : token;
     if (!TRIVIA.has(kind)) previous = kind;
+    return kind;
+  };
+  const skipTrivia = (kind: SyntaxKind, next = () => scanner.scan()) => {
+    while (TRIVIA.has(kind)) {
+      emit(kind);
+      kind = next();
+    }
+    return kind;
+  };
+  const startsExpression = () => !(ENDS_VALUE.has(previous) || (keyword(previous) && !OPERATOR_KEYWORDS.has(previous)));
+
+  // Code up to the end or an unmatched `}`, left scanned but unwritten. Returns whether it stopped at a `}`.
+  function code(): boolean {
+    for (let kind = scanner.scan(); kind !== SyntaxKind.EndOfFile; kind = scanner.scan()) {
+      if (kind === SyntaxKind.CloseBraceToken) return true;
+      if (kind === SyntaxKind.OpenBraceToken || kind === SyntaxKind.TemplateHead) {
+        emit(kind);
+        if (!(kind === SyntaxKind.OpenBraceToken ? braced() : templateRest())) return false;
+        continue;
+      }
+      if ((kind === SyntaxKind.SlashToken || kind === SyntaxKind.SlashEqualsToken) && startsExpression()) kind = scanner.reScanSlashToken();
+      else if (jsx && kind === SyntaxKind.LessThanToken && startsExpression() && element()) continue;
+      emit(kind);
+    }
+    return false;
   }
+  function braced(): boolean {
+    if (!code()) return false;
+    emit(SyntaxKind.CloseBraceToken);
+    return true;
+  }
+  function templateRest(): boolean {
+    for (;;) {
+      if (!code()) return false;
+      if (emit(scanner.reScanTemplateToken(false)) !== SyntaxKind.TemplateMiddle) return true;
+    }
+  }
+
+  // A JSX element from its `<`. Anything else that starts with `<` (a generic
+  // arrow such as `<T,>(x: T) => x`, a tag that never closes) rewinds to plain code.
+  function element(): boolean {
+    const start = scanner.getTokenFullStart();
+    const saved = { out, previous };
+    emit(SyntaxKind.LessThanToken);
+    if (openTag()) return true;
+    ({ out, previous } = saved);
+    scanner.resetTokenState(start);
+    scanner.scan();
+    return false;
+  }
+  function tagName(kind: SyntaxKind): [string, SyntaxKind] {
+    let name = "";
+    while (tokenIsIdentifierOrKeyword(kind) || kind === SyntaxKind.DotToken || kind === SyntaxKind.ColonToken) {
+      if (tokenIsIdentifierOrKeyword(kind)) kind = scanner.scanJsxIdentifier();
+      name += scanner.getTokenText();
+      emit(kind);
+      kind = scanner.scan();
+    }
+    return [name, skipTrivia(kind)];
+  }
+  function openTag(): boolean {
+    let kind = skipTrivia(scanner.scan());
+    if (kind === SyntaxKind.GreaterThanToken) {
+      emit(kind);
+      return children("");
+    }
+    if (!tokenIsIdentifierOrKeyword(kind)) return false;
+    let name: string;
+    [name, kind] = tagName(kind);
+    if (kind === SyntaxKind.CommaToken || kind === SyntaxKind.ExtendsKeyword) return false;
+    for (;; kind = skipTrivia(scanner.scan())) {
+      if (tokenIsIdentifierOrKeyword(kind)) emit(scanner.scanJsxIdentifier());
+      else if (kind === SyntaxKind.ColonToken) emit(kind);
+      else if (kind === SyntaxKind.EqualsToken) {
+        emit(kind);
+        kind = skipTrivia(scanner.scanJsxAttributeValue(), () => scanner.scanJsxAttributeValue());
+        if (kind !== SyntaxKind.StringLiteral && kind !== SyntaxKind.OpenBraceToken) return false;
+        emit(kind);
+        if (kind === SyntaxKind.OpenBraceToken && !braced()) return false;
+      } else if (kind === SyntaxKind.OpenBraceToken) {
+        emit(kind);
+        if (!braced()) return false;
+      } else if (kind === SyntaxKind.SlashToken) {
+        emit(kind);
+        kind = skipTrivia(scanner.scan());
+        if (kind !== SyntaxKind.GreaterThanToken) return false;
+        emit(kind);
+        return true;
+      } else if (kind === SyntaxKind.GreaterThanToken) {
+        emit(kind);
+        return children(name);
+      } else return false;
+    }
+  }
+  // Children up to the matching closing tag: text is blanked, `{...}` is code.
+  function children(name: string): boolean {
+    for (;;) {
+      const kind = scanner.scanJsxToken();
+      if (kind === SyntaxKind.EndOfFile) return false;
+      if (kind === SyntaxKind.OpenBraceToken) {
+        emit(kind);
+        if (!braced()) return false;
+      } else if (kind === SyntaxKind.LessThanToken) {
+        emit(kind);
+        if (!openTag()) return false;
+      } else if (kind === SyntaxKind.LessThanSlashToken) {
+        emit(kind);
+        const [closing, last] = tagName(skipTrivia(scanner.scan()));
+        if (closing !== name || last !== SyntaxKind.GreaterThanToken) return false;
+        emit(last);
+        return true;
+      } else emit(kind, true);
+    }
+  }
+
+  while (code()) emit(SyntaxKind.CloseBraceToken);
   return out;
 }
 
 function matches(pattern: RegExp, { file, text }: Source): Cast[] {
   const lines = text.split("\n");
-  const code = codeOnly(text);
+  const code = codeOnly(text, file);
   return [...code.matchAll(pattern)].map((match) => {
     const line = code.slice(0, match.index).split("\n").length;
     return { file, line, text: normalize(lines[line - 1]) };

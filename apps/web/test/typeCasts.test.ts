@@ -64,6 +64,19 @@ test("a cast inside a template interpolation is counted on its own line", () => 
   ]);
 });
 
+test("in TSX, JSX text is not code but expressions in braces are, and a closing tag does not start a regex", () => {
+  const tsx = (text: string) => check([{ file: "src/Copy.tsx", text }], [], allowlist({ entries: [] }), null)
+    .map((finding) => [finding.kind, finding.line]);
+  assert.deepEqual(tsx(`const el = <p>Render ${AS_UNKNOWN} needed</p>;\n`), []);
+  assert.deepEqual(tsx(`const el = <p title="${AS_UNKNOWN} T">text</p>; const x = y ${AS_UNKNOWN} T;\n`), [["not-allowlisted", 1]]);
+  assert.deepEqual(tsx(`const el = (\n  <ul>\n    {items.map((item) => <li key={(item ${AS_UNKNOWN} Row).id}>{item.name}</li>)}\n  </ul>\n);\n`), [["not-allowlisted", 3]]);
+  assert.deepEqual(tsx(`const pick = <T,>(value: T) => value ${AS_UNKNOWN} Row;\n`), [["not-allowlisted", 1]]);
+  const spec = (text: string) => check([], [{ file: "test/copy.spec.tsx", text }], allowlist({ entries: [] }), null)
+    .map((finding) => [finding.kind, finding.line]);
+  assert.deepEqual(spec(`const el = <p>text</p>; const x = y ${AS_ANY};\n`), [["over-cap", 1]]);
+  assert.deepEqual(spec(`const el = <><b>${AS_ANY}</b>{label}</>;\n`), []);
+});
+
 test("an allowlisted cast passes, matched on its line text wherever the line moves", () => {
   assert.deepEqual(appOnly(appFile(`window ${AS_UNKNOWN} { webkitAudioContext?: typeof AudioContext }`)), []);
   assert.deepEqual(appOnly(`\n\n\n${appFile(`window ${AS_UNKNOWN} { webkitAudioContext?: typeof AudioContext }`)}`), []);
