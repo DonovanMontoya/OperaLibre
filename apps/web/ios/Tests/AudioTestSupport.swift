@@ -16,6 +16,19 @@ func writeSilentWAV(to url: URL, seconds: Int) throws {
     try wav.write(to: url)
 }
 
+/// Makes this process's first lock screen update and waits for it. For that first
+/// update, MediaPlayer asks SpringBoard whether the process is a system app, and
+/// every `nowPlayingInfo` read on the main thread waits behind the answer. A launched
+/// app pays this at launch; a hostless test process pays it at its first update, and
+/// on CI's iOS 18.5 simulator a test's read stayed blocked there past its 120 s
+/// allowance. Call it from a class `setUp`, which is not charged to a test's allowance.
+func finishFirstNowPlayingUpdate() {
+    let center = MPNowPlayingInfoCenter.default()
+    center.nowPlayingInfo = [MPMediaItemPropertyTitle: "Warm-up"]
+    _ = center.nowPlayingInfo
+    center.nowPlayingInfo = nil
+}
+
 extension XCTestCase {
     /// Polls `predicate` on the main run loop every 10 ms until it holds.
     /// Each poll lets queued main-queue work run first, which some tests rely on;
