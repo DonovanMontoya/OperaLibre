@@ -9,6 +9,12 @@ deployment_mode = local
 host =
 port = 4920
 
+# Ask for a one-time code before the first owner account can be created. The
+# code is printed in the server log at startup and lasts 30 minutes. proxy mode
+# always asks for it; turn this on for a local or lan server that strangers
+# could reach before you create the owner, such as a rented cloud machine.
+# require_setup_token = true
+
 # Transfer resource limits. Set a GiB value to 0 only when another layer
 # enforces storage limits. Concurrent book downloads must be between 1 and 32.
 max_upload_gib = 20
