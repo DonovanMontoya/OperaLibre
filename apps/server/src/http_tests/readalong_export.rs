@@ -231,3 +231,39 @@ async fn readalong_export_splits_track_clocks_and_keeps_original_text_and_audio(
         StatusCode::BAD_REQUEST
     );
 }
+
+/// The export holds the same download slot, and an archive as large as the
+/// book, as a book download, so a client that stops taking it must not keep
+/// either.
+#[tokio::test]
+async fn a_stalled_readalong_export_gives_up_its_slot_and_archive() {
+    let server = TestServer::start(0).await;
+    let owner = server.setup_owner().await;
+    let folder = server.library_root.join("Book 00");
+    std::fs::create_dir(&folder).unwrap();
+    let demo_audio =
+        FsPath::new(env!("CARGO_MANIFEST_DIR")).join("../web/public/demo/alice/alice-demo.mp3");
+    for name in ["01.mp3", "02.mp3"] {
+        std::fs::copy(&demo_audio, folder.join(name)).unwrap();
+    }
+    server
+        .add_companions_to_first_book(&owner, &[("Book 00.epub", paperback())])
+        .await;
+    let map = serde_json::json!({"version":1, "fragments":[
+        {"href":"./text/Part%20%231/ch%26one.xhtml","text":"First. H&eacute;llo & welcome.","startSeconds":1.0,"endSeconds":2.0}
+    ]});
+    server
+        .add_companions_to_first_book(
+            &owner,
+            &[("Book 00.sync.json", map.to_string().into_bytes())],
+        )
+        .await;
+    let books = server.get("/api/books", &owner).await.json();
+    let id = books[0]["id"].as_str().unwrap();
+    super::catalogue_and_security::a_stalled_download_lets_go(
+        &server,
+        &format!("/api/books/{id}/readalong.epub"),
+        &owner,
+    )
+    .await;
+}
