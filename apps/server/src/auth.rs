@@ -1766,7 +1766,6 @@ pub(crate) async fn delete_user(
             Ok(())
         })
         .await?;
-
     state
         .sessions
         .mutate(|sessions| {
@@ -1802,6 +1801,12 @@ pub(crate) async fn delete_user(
             Ok(())
         })
         .await?;
+
+    // The account can no longer send, so its gifts stop serving now rather
+    // than at expiry. Last, because it can wait on the gift broker: the
+    // account's own data is already gone if this request is cut short, and
+    // the revocation finishes on its own task either way.
+    crate::share::revoke_sender_gifts(&state, &user_id, |_| true).await;
 
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -1953,7 +1958,7 @@ pub(crate) async fn update_book_access(
         None
     };
 
-    let public = state
+    let (public, allowed_book_ids) = state
         .users
         .mutate(|users| {
             let user = users
@@ -1966,9 +1971,16 @@ pub(crate) async fn update_book_access(
             } else {
                 allowed_book_ids
             };
-            Ok(UserPublic::from(&*user))
+            Ok((UserPublic::from(&*user), user.allowed_book_ids.clone()))
         })
         .await?;
+    // Gifts of books the account can no longer open stop serving now.
+    if let Some(allowed) = allowed_book_ids {
+        crate::share::revoke_sender_gifts(&state, &user_id, move |book_id| {
+            !allowed.iter().any(|id| id == book_id)
+        })
+        .await;
+    }
     Ok(Json(public))
 }
 
@@ -1978,7 +1990,7 @@ pub(crate) async fn update_user_role(
     Path(user_id): Path<String>,
     Json(payload): Json<UpdateUserRoleRequest>,
 ) -> Result<Json<UserPublic>, ApiError> {
-    let public = state
+    let (public, left_owner) = state
         .users
         .mutate(|users| {
             let target_index = users
@@ -2013,9 +2025,14 @@ pub(crate) async fn update_user_role(
                     user.libation_access = LibationAccess::Approval;
                 }
             }
-            Ok(UserPublic::from(&*user))
+            Ok((UserPublic::from(&*user), was_owner && !user.is_owner))
         })
         .await?;
+    // Only an owner may send when the saved gift setup keeps readers out, so
+    // a former owner's gifts stop serving now. No demotion narrows book access.
+    if left_owner && crate::share_setup::readers_may_send(&state).await == Some(false) {
+        crate::share::revoke_sender_gifts(&state, &user_id, |_| true).await;
+    }
     Ok(Json(public))
 }
 
