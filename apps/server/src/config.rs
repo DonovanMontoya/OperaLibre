@@ -20,6 +20,9 @@ pub(crate) const SETUP_TOKEN_LIFETIME_SECONDS: u64 = 30 * 60;
 #[derive(Debug, Clone)]
 pub(crate) struct ServerConfig {
     pub(crate) deployment_mode: DeploymentMode,
+    /// Whether first-run setup asks for the one-time token: always in
+    /// `proxy` mode, and in the other modes when `require_setup_token` is on.
+    pub(crate) setup_token_required: bool,
     pub(crate) host: String,
     pub(crate) port: u16,
     pub(crate) max_upload_bytes: Option<u64>,
@@ -216,6 +219,16 @@ impl ServerConfig {
             .or_else(|| env_string("OPERALIBRE_DEPLOYMENT_MODE"));
         let (deployment_mode, host) =
             resolve_deployment_settings(configured_mode, configured_host)?;
+        let (setup_token_source, setup_token_value) =
+            match config_string_value(values, "require_setup_token") {
+                Some(value) => ("server.config `require_setup_token`", Some(value)),
+                None => (
+                    "OPERALIBRE_REQUIRE_SETUP_TOKEN environment",
+                    env_string("OPERALIBRE_REQUIRE_SETUP_TOKEN"),
+                ),
+            };
+        let setup_token_required = deployment_mode.setup_token_required()
+            || config_bool_value(setup_token_source, setup_token_value)?.unwrap_or(false);
         let max_upload_bytes = config_gib_limit(values, "max_upload_gib", DEFAULT_MAX_UPLOAD_GIB)?;
         let max_book_download_bytes = config_gib_limit(
             values,
@@ -242,6 +255,7 @@ impl ServerConfig {
 
         Ok(Self {
             deployment_mode,
+            setup_token_required,
             host,
             port: match config_u16_value(values, "port")? {
                 Some(port) => port,
@@ -302,6 +316,7 @@ pub(crate) fn read_server_config_file(
 pub(crate) fn parse_server_config(contents: &str) -> anyhow::Result<HashMap<String, String>> {
     let allowed_keys = [
         "deployment_mode",
+        "require_setup_token",
         "host",
         "port",
         "max_upload_gib",
@@ -403,6 +418,22 @@ pub(crate) fn config_u16_value(
     Ok(Some(value.parse::<u16>().map_err(|error| {
         anyhow::anyhow!("Invalid server.config `{key}` value `{value}`: {error}")
     })?))
+}
+
+/// A yes-or-no setting from the config file or the environment; `source`
+/// names it in the error.
+pub(crate) fn config_bool_value(
+    source: &str,
+    value: Option<String>,
+) -> anyhow::Result<Option<bool>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    match value.to_ascii_lowercase().as_str() {
+        "true" | "yes" | "on" | "1" => Ok(Some(true)),
+        "false" | "no" | "off" | "0" => Ok(Some(false)),
+        _ => anyhow::bail!("Invalid {source} value `{value}`: expected `true` or `false`."),
+    }
 }
 
 pub(crate) fn config_u64_value(
@@ -533,6 +564,38 @@ mod tests {
             assert!(config.max_concurrent_book_downloads >= 1);
             assert!(config.min_download_free_bytes > 0);
         }
+    }
+
+    #[test]
+    fn the_setup_token_can_be_required_outside_proxy_mode() {
+        let base = FsPath::new("/srv/operalibre");
+        let required = |contents: &str, env: Option<&str>| {
+            let values = parse_server_config(contents).unwrap();
+            ServerConfig::from_values(&values, base, base, |key| {
+                (key == "OPERALIBRE_REQUIRE_SETUP_TOKEN")
+                    .then(|| env.map(std::ffi::OsString::from))
+                    .flatten()
+            })
+            .map(|config| config.setup_token_required)
+        };
+        assert!(!required("deployment_mode = lan\n", None).unwrap());
+        assert!(required("deployment_mode = lan\nrequire_setup_token = true\n", None).unwrap());
+        assert!(required("require_setup_token = yes\n", None).unwrap());
+        assert!(required("deployment_mode = lan\n", Some("true")).unwrap());
+        // The file wins over the environment, as for every other key.
+        assert!(!required("require_setup_token = false\n", Some("true")).unwrap());
+        // A bad environment value is not read when the file sets the key.
+        assert!(required("require_setup_token = true\n", Some("maybe")).unwrap());
+        assert!(required("deployment_mode = lan\n", Some("maybe")).is_err());
+        // Proxy mode cannot opt out.
+        assert!(
+            required(
+                "deployment_mode = proxy\nrequire_setup_token = false\n",
+                None
+            )
+            .unwrap()
+        );
+        assert!(required("require_setup_token = maybe\n", None).is_err());
     }
 
     #[test]

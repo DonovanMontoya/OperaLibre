@@ -4,6 +4,7 @@ pub(crate) fn test_config(root: &FsPath) -> ServerConfig {
     let data_dir = root.join("data");
     ServerConfig {
         deployment_mode: DeploymentMode::Local,
+        setup_token_required: false,
         host: "127.0.0.1".to_string(),
         port: 4000,
         max_upload_bytes: Some(DEFAULT_MAX_UPLOAD_GIB * GIBIBYTE_BYTES),

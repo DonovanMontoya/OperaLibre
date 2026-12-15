@@ -121,6 +121,21 @@ pub(crate) async fn forget_invitation_runtime_for_test(state: &AppState, token: 
     }
 }
 
+/// Whether each sender registered for this invitation has been cancelled.
+#[cfg(test)]
+pub(crate) async fn sender_cancellations_for_test(state: &AppState, token: &str) -> Vec<bool> {
+    INVITATION_GATE
+        .lock()
+        .await
+        .get(&invitation_key(state, &share_digest_string(token)))
+        .map_or_else(Vec::new, |senders| {
+            senders
+                .iter()
+                .map(|sender| *sender.cancel.borrow())
+                .collect()
+        })
+}
+
 #[cfg(unix)]
 fn open_share_file(path: &FsPath, root: &FsPath) -> anyhow::Result<std::fs::File> {
     use std::ffi::CString;
@@ -1609,12 +1624,36 @@ async fn revoke_owned(
         None => return Err(ApiError::not_found("Share link not found.")),
     }
     write_invitations(&state.database, invitations).await?;
-    let key = invitation_key(&state, &digest);
-    let mut succeeded = Vec::new();
-    if let Some(senders) = gate.get_mut(&key) {
-        for sender in senders.iter() {
-            let _ = sender.cancel.send(true);
+    if release_revoked_senders(&state, &mut gate, std::slice::from_ref(&digest)).await? {
+        return Err(ApiError::service_unavailable(
+            "Share revoked locally, but broker revocation is pending; retry with the owner broker configuration.",
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Cancel the live senders of invitations already persisted as revoked, then
+/// clean up their broker rooms. Every sender is cancelled before the first
+/// broker call. A room whose cleanup fails stays in `broker_rooms`, and its
+/// sender in the gate, for the owner's cleanup retry. The caller holds
+/// INVITATION_GATE. Returns whether broker cleanup remains pending.
+async fn release_revoked_senders(
+    state: &AppState,
+    gate: &mut HashMap<String, Vec<ActiveSender>>,
+    digests: &[String],
+) -> Result<bool, ApiError> {
+    for digest in digests {
+        if let Some(senders) = gate.get(&invitation_key(state, digest)) {
+            for sender in senders {
+                let _ = sender.cancel.send(true);
+            }
         }
+    }
+    let mut succeeded = Vec::new();
+    for digest in digests {
+        let Some(senders) = gate.get_mut(&invitation_key(state, digest)) else {
+            continue;
+        };
         let mut failed = Vec::new();
         for sender in senders.drain(..) {
             if sender
@@ -1631,6 +1670,7 @@ async fn revoke_owned(
                 failed.push(sender);
             } else {
                 succeeded.push((
+                    digest.as_str(),
                     sender.broker.origin().origin().ascii_serialization(),
                     sender.room,
                 ));
@@ -1639,24 +1679,88 @@ async fn revoke_owned(
         *senders = failed;
     }
     let mut invitations = read_invitations(&state.database).await?;
-    let record = invitations
+    let mut pending = false;
+    let mut released = Vec::new();
+    for record in invitations
         .iter_mut()
-        .find(|item| item.token_digest == digest)
-        .ok_or_else(|| ApiError::not_found("Share link not found."))?;
-    record.broker_rooms.retain(|entry| {
-        !succeeded
-            .iter()
-            .any(|(origin, room)| origin == &entry.origin && room == &entry.room)
-    });
-    let pending = !record.broker_rooms.is_empty();
-    write_invitations(&state.database, invitations).await?;
-    if pending {
-        return Err(ApiError::service_unavailable(
-            "Share revoked locally, but broker revocation is pending; retry with the owner broker configuration.",
-        ));
+        .filter(|item| digests.contains(&item.token_digest))
+    {
+        let digest = &record.token_digest;
+        record.broker_rooms.retain(|entry| {
+            !succeeded.iter().any(|(cleaned, origin, room)| {
+                cleaned == digest && origin == &entry.origin && room == &entry.room
+            })
+        });
+        if record.broker_rooms.is_empty() {
+            released.push(invitation_key(state, digest));
+        } else {
+            pending = true;
+        }
     }
-    gate.remove(&key);
-    Ok(StatusCode::NO_CONTENT)
+    write_invitations(&state.database, invitations).await?;
+    for key in released {
+        gate.remove(&key);
+    }
+    Ok(pending)
+}
+
+/// Revoke the gifts a sender may no longer send after an account change has
+/// been committed: every unrevoked invitation of `sender_user_id` whose book
+/// `lost` matches. Call it after the users store is released; the recovery
+/// path takes INVITATION_GATE before the users store. A no-op while the gifts
+/// experiment is off, when every sender is paused and starting or recovering
+/// one rechecks the account. Failures are logged, not returned: the account
+/// change stands, and broker cleanup that fails stays queued for the owner's
+/// cleanup retry exactly as for `revoke_share`.
+pub(crate) async fn revoke_sender_gifts(
+    state: &AppState,
+    sender_user_id: &str,
+    lost: impl Fn(&str) -> bool + Send + 'static,
+) {
+    if !crate::share_setup::experiment_enabled(state).await {
+        return;
+    }
+    // Admit before detaching, as `revoke_share` does, so a dropped HTTP waiter
+    // cannot leave a committed revocation with its senders still running.
+    let gate = INVITATION_GATE.lock().await;
+    let state = state.clone();
+    let sender_user_id = sender_user_id.to_owned();
+    let worker =
+        tokio::spawn(async move { revoke_lost_gifts(&state, &sender_user_id, lost, gate).await });
+    match worker.await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(
+            "could not revoke gifts after an account change: {}",
+            error.message
+        ),
+        Err(_) => tracing::warn!("gift revocation worker failed after an account change"),
+    }
+}
+
+async fn revoke_lost_gifts(
+    state: &AppState,
+    sender_user_id: &str,
+    lost: impl Fn(&str) -> bool,
+    mut gate: tokio::sync::MutexGuard<'static, HashMap<String, Vec<ActiveSender>>>,
+) -> Result<(), ApiError> {
+    let mut invitations = read_invitations(&state.database).await?;
+    let mut digests = Vec::new();
+    for invitation in invitations.iter_mut().filter(|item| {
+        item.sender_user_id == sender_user_id && !item.revoked && lost(&item.manifest.book_id)
+    }) {
+        invitation.revoked = true;
+        digests.push(invitation.token_digest.clone());
+    }
+    if digests.is_empty() {
+        return Ok(());
+    }
+    write_invitations(&state.database, invitations).await?;
+    if release_revoked_senders(state, &mut gate, &digests).await? {
+        tracing::warn!(
+            "gifts were revoked after an account change, but broker cleanup is pending until the owner retries it"
+        );
+    }
+    Ok(())
 }
 
 /// Retry persisted revocations after restart with explicitly supplied owner
