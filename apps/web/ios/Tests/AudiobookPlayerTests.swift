@@ -7,6 +7,22 @@ import XCTest
 /// playback of generated silent WAV files in an isolated simulator test bundle.
 @MainActor
 final class AudiobookPlayerTests: XCTestCase {
+    // DIAGNOSTIC ONLY (never merge): run the class 40 times in order to catch the
+    // midstream-failure hang on CI's iOS 18.5 simulator.
+    nonisolated override class var defaultTestSuite: XCTestSuite {
+        let base = super.defaultTestSuite
+        let suite = XCTestSuite(name: base.name)
+        for _ in 0..<40 {
+            for test in base.tests {
+                guard let method = test.name.split(separator: " ").last?.dropLast() else { continue }
+                suite.addTest(MainActor.assumeIsolated {
+                    AudiobookPlayerTests(selector: NSSelectorFromString(String(method)))
+                })
+            }
+        }
+        return suite
+    }
+
     func testCompactAudioSourceKeepsCredentialsAndOtherSources() throws {
         let source = try XCTUnwrap(URL(string: "https://server.test/prefix/api/books/book/tracks/track/stream?token=private%2Bvalue&compact=0"))
         let compact = compactAudioSource(source)
@@ -291,6 +307,10 @@ final class AudiobookPlayerTests: XCTestCase {
         }
         let observer = PlayerEventObserver()
         engine.observer = observer
+        // DIAGNOSTIC ONLY: abort if the failure and teardown below don't finish, so the
+        // crash report carries every thread's stack. Cancelled after teardown.
+        var watchdog: DispatchWorkItem?
+        defer { watchdog?.cancel() }
         defer {
             engine.stopOnMainThread(releaseSession: true)
             try? FileManager.default.removeItem(at: directory)
@@ -304,6 +324,12 @@ final class AudiobookPlayerTests: XCTestCase {
         wait(for: [playing], timeout: 5)
         let item = try XCTUnwrap(player.currentItem)
         let position = engine.status.positionSeconds
+        let hang = DispatchWorkItem {
+            NSLog("DIAGNOSTIC: midstream failure hung for 20 s; aborting for a stack")
+            abort()
+        }
+        watchdog = hang
+        DispatchQueue.global().asyncAfter(deadline: .now() + 20, execute: hang)
         NotificationCenter.default.post(name: .AVPlayerItemFailedToPlayToEndTime, object: item,
             userInfo: [AVPlayerItemFailedToPlayToEndTimeErrorKey: URLError(.networkConnectionLost)])
         NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
