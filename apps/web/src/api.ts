@@ -901,7 +901,7 @@ export type BookChapterNotes = {
   bookId: string;
   chapters: ChapterNote[];
   updatedAt: string | null;
-  generation: { state: "running" | "failed"; step: string; completed: number; total: number; error?: string } | null;
+  generation: { state: "running" | "partial" | "failed"; step: string; completed: number; total: number; error?: string } | null;
 };
 
 const chapterNotesRoute = (bookId: string) => `/api/books/${encodeURIComponent(bookId)}/chapter-notes`;

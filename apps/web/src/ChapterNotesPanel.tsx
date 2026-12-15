@@ -208,7 +208,7 @@ function BookNotes({ book }: { book: Book }) {
       <div className="chapter-notes-head" role="status">
         <strong>{count} of {slots.length} {slots.length === 1 ? "chapter" : "chapters"} with notes</strong>
         <span className="chapter-notes-status">
-          {running ? "In progress" : generation?.state === "failed" ? "Stopped" : missing ? `${missing} missing` : <><Check size={13} /> Complete</>}
+          {running ? "In progress" : generation?.state === "partial" ? "Finished with skipped chapters" : generation?.state === "failed" ? "Stopped" : missing ? `${missing} missing` : <><Check size={13} /> Complete</>}
         </span>
       </div>
       {count > 0 || running ? <ChapterMap slots={slots} /> : null}
