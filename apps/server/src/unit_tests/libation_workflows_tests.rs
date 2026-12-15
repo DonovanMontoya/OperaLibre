@@ -115,6 +115,34 @@ async fn lan_remote_first_run_setup_needs_no_token() {
     assert!(state.users.read().await.users[0].is_owner);
 }
 
+/// With `require_setup_token` on, a LAN server minted a token at startup, and
+/// setup without it is refused wherever the caller is.
+#[cfg(unix)]
+#[tokio::test]
+async fn lan_first_run_setup_requires_the_token_when_the_operator_asks_for_one() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut state, _) = fake_libation_state(root.path());
+    state.deployment_mode = super::DeploymentMode::Lan;
+    *state.setup_token.lock().await = Some(super::SetupToken::new(
+        "one-time-secret",
+        super::unix_now_seconds(),
+    ));
+
+    for token in [None, Some("a-guess")] {
+        let error = attempt_forwarded_setup(&state, "192.168.1.20", "stranger", token)
+            .await
+            .expect_err("setup succeeded without the token");
+        assert_eq!(error.status, super::StatusCode::FORBIDDEN);
+    }
+    assert!(state.users.read().await.users.is_empty());
+
+    attempt_forwarded_setup(&state, "203.0.113.9", "owner", Some("one-time-secret"))
+        .await
+        .expect("the token holder could not claim the server");
+    assert!(state.setup_token.lock().await.is_none());
+    assert!(state.users.read().await.users[0].is_owner);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn only_owners_can_manage_admin_roles_and_permissions() {
@@ -193,15 +221,17 @@ async fn approval_requests_are_deduplicated_and_can_be_declined() {
     let root = tempfile::tempdir().unwrap();
     let (state, _) = fake_libation_state(root.path());
     let asin = "B000TEST10".to_string();
+    std::fs::write(
+        root.path().join("libation-export.json"),
+        format!(r#"[{{"Audible Product Id":"{asin}","Title":"Requested title"}}]"#),
+    )
+    .unwrap();
     let create = || {
         super::create_libation_download_request(
             super::State(state.clone()),
             super::Extension(approval_reader()),
             super::Path(asin.clone()),
-            super::Json(super::CreateLibationDownloadRequest {
-                title: "Requested title".to_string(),
-                profile_id: None,
-            }),
+            super::Json(super::CreateLibationDownloadRequest { profile_id: None }),
         )
     };
     let first = create().await.unwrap().0;
@@ -653,19 +683,25 @@ async fn approved_download_reports_grant_outcome_after_liberation() {
             "completed",
         ),
     ] {
-        std::fs::write(root.path().join("libation-export.json"), export).unwrap();
+        // The request needs the title in the library; the export read when
+        // the grant confirms ownership is the one under test.
+        std::fs::write(
+            root.path().join("libation-export.json"),
+            format!(r#"[{{"Audible Product Id":"{asin}","Title":"Owned"}}]"#),
+        )
+        .unwrap();
         let request = super::create_libation_download_request(
             super::State(state.clone()),
             super::Extension(approval_reader()),
             super::Path(asin.to_string()),
-            super::Json(super::CreateLibationDownloadRequest {
-                title: "Requested title".to_string(),
-                profile_id: None,
-            }),
+            super::Json(super::CreateLibationDownloadRequest { profile_id: None }),
         )
         .await
         .unwrap()
         .0;
+        assert_eq!(request.title, "Owned");
+        std::fs::write(root.path().join("libation-export.json"), export).unwrap();
+        super::invalidate_libation_export_cache().await;
         let approved = super::decide_libation_download_request(
             super::State(state.clone()),
             super::LibationApprover(admin_user()),

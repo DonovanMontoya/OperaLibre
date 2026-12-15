@@ -46,17 +46,9 @@ pub(crate) async fn list_libation_books(
                 books.extend(cached.books);
                 continue;
             }
-            let mut labels = HashMap::new();
-            if profile.managed {
-                labels.insert(profile.id.clone(), profile.name.clone());
-            } else if let Ok(accounts) = list_libation_accounts(&profile.config).await {
-                for account in accounts {
-                    labels.insert(account.id, account.name.unwrap_or(account.account_id));
-                }
-            }
-            match export_libation_books(&profile).await {
+            let (labels, exported) = export_and_remember_libation_books(&profile).await;
+            match exported {
                 Ok(profile_books) => {
-                    remember_libation_export(&profile, labels.clone(), profile_books.clone()).await;
                     profile_labels.extend(labels);
                     books.extend(profile_books);
                 }
@@ -225,6 +217,106 @@ pub(crate) async fn cached_libation_export(
             cached.fetched_at.elapsed() < Duration::from_secs(LIBATION_EXPORT_CACHE_SECONDS)
         })
         .cloned()
+}
+
+/// The last export of a profile however old it is, for a caller that needs
+/// only stable details such as titles and cannot wait for a fresh one.
+pub(crate) async fn last_libation_export(
+    profile: &LibationProfile,
+) -> Option<CachedLibationExport> {
+    LIBATION_EXPORT_CACHE
+        .lock()
+        .await
+        .get(&libation_export_cache_key(profile))
+        .cloned()
+}
+
+/// Exports one profile's library and caches it with the account labels the
+/// listing shows. The caller holds the Libation job lock.
+pub(crate) async fn export_and_remember_libation_books(
+    profile: &LibationProfile,
+) -> (HashMap<String, String>, Result<Vec<LibationBook>, ApiError>) {
+    let mut labels = HashMap::new();
+    if profile.managed {
+        labels.insert(profile.id.clone(), profile.name.clone());
+    } else if let Ok(accounts) = list_libation_accounts(&profile.config).await {
+        for account in accounts {
+            labels.insert(account.id, account.name.unwrap_or(account.account_id));
+        }
+    }
+    let exported = export_libation_books(profile).await;
+    if let Ok(books) = &exported {
+        remember_libation_export(profile, labels.clone(), books.clone()).await;
+    }
+    (labels, exported)
+}
+
+/// The title the reader's Audible listing shows for `asin` in `profile`, or
+/// `None` when that library does not list it. A download request stores
+/// this rather than a title the requester supplies, so an approver always
+/// sees which book they are approving.
+///
+/// Request creation holds the account registration lock, which downloads and
+/// account removal also take, so this never waits for the Libation job lock:
+/// a liberate job or a parked sign-in can hold that for hours. Without a
+/// fresh export it exports only when the lock is free, else it uses the last
+/// export (approval still confirms ownership with Libation itself).
+pub(crate) async fn libation_catalog_title(
+    state: &AppState,
+    profile: &LibationProfile,
+    asin: &str,
+) -> Result<Option<String>, ApiError> {
+    // Listings export every unmanaged account through the shared legacy
+    // profile, whose rows name their account, and cache it under that id.
+    let source = if profile.managed {
+        profile.clone()
+    } else {
+        LibationProfile {
+            id: "legacy".to_string(),
+            name: "Existing Libation accounts".to_string(),
+            account_id: None,
+            managed: false,
+            config: profile.config.clone(),
+        }
+    };
+    let export = match cached_libation_export(&source).await {
+        Some(cached) => cached,
+        None => {
+            prune_expired_libation_login_sessions(state).await;
+            match state.libation_job_lock.try_lock() {
+                Ok(_libation_guard) => match cached_libation_export(&source).await {
+                    Some(cached) => cached,
+                    None => {
+                        let (labels, books) = export_and_remember_libation_books(&source).await;
+                        CachedLibationExport {
+                            fetched_at: std::time::Instant::now(),
+                            labels,
+                            books: books?,
+                        }
+                    }
+                },
+                Err(_) => last_libation_export(&source).await.ok_or_else(|| {
+                    ApiError::service_unavailable(
+                        "Libation is busy. Try requesting this title again after the current operation finishes.",
+                    )
+                })?,
+            }
+        }
+    };
+    let mut books = export.books;
+    if !profile.managed {
+        // The export names only the latest owner of a shared title; add the
+        // other owners the listing shows.
+        let refreshes = state.libation_refreshes.read().await;
+        restore_legacy_ownership_books(&mut books, &refreshes.legacy_ownership, &export.labels);
+    }
+    Ok(books
+        .into_iter()
+        .find(|book| {
+            book.asin.eq_ignore_ascii_case(asin)
+                && (profile.id == "legacy" || book.profile_id == profile.id)
+        })
+        .map(|book| book.title))
 }
 
 pub(crate) async fn remember_libation_export(

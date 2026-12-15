@@ -68,12 +68,14 @@ pub(crate) async fn create_libation_download_request(
         .ok_or(ApiError::not_found("Audible account not found."))?;
     let profile = resolve_legacy_download_profile(&state, profile, &asin).await?;
     let catalog_id = format!("{}:{asin}", profile.id);
-    let title = payload.title.trim();
-    if title.is_empty() || title.chars().count() > 500 {
-        return Err(ApiError::bad_request(
-            "The requested book title must be between 1 and 500 characters.",
-        ));
-    }
+    // The approver decides from this title, so it comes from the account's
+    // Audible library rather than from the requester. A reader who could
+    // name it could ask for a book hidden from them under a harmless title.
+    let title = libation_catalog_title(&state, &profile, &asin)
+        .await?
+        .ok_or(ApiError::not_found(
+            "This title is not in the selected Audible library.",
+        ))?;
 
     let user_id = auth.id.clone();
     let username = auth.username.clone();
@@ -137,7 +139,7 @@ pub(crate) async fn create_libation_download_request(
                 profile_id: Some(profile.id),
                 profile_name: Some(profile.name),
                 catalog_id: Some(catalog_id),
-                title: title.to_string(),
+                title,
                 status: "pending".to_string(),
                 requested_at: now_unix_string(),
                 decided_at: None,
