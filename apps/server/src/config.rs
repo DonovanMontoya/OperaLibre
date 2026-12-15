@@ -219,16 +219,16 @@ impl ServerConfig {
             .or_else(|| env_string("OPERALIBRE_DEPLOYMENT_MODE"));
         let (deployment_mode, host) =
             resolve_deployment_settings(configured_mode, configured_host)?;
+        let (setup_token_source, setup_token_value) =
+            match config_string_value(values, "require_setup_token") {
+                Some(value) => ("server.config `require_setup_token`", Some(value)),
+                None => (
+                    "OPERALIBRE_REQUIRE_SETUP_TOKEN environment",
+                    env_string("OPERALIBRE_REQUIRE_SETUP_TOKEN"),
+                ),
+            };
         let setup_token_required = deployment_mode.setup_token_required()
-            || config_bool_value(
-                "server.config `require_setup_token`",
-                config_string_value(values, "require_setup_token"),
-            )?
-            .or(config_bool_value(
-                "OPERALIBRE_REQUIRE_SETUP_TOKEN environment",
-                env_string("OPERALIBRE_REQUIRE_SETUP_TOKEN"),
-            )?)
-            .unwrap_or(false);
+            || config_bool_value(setup_token_source, setup_token_value)?.unwrap_or(false);
         let max_upload_bytes = config_gib_limit(values, "max_upload_gib", DEFAULT_MAX_UPLOAD_GIB)?;
         let max_book_download_bytes = config_gib_limit(
             values,
@@ -584,6 +584,9 @@ mod tests {
         assert!(required("deployment_mode = lan\n", Some("true")).unwrap());
         // The file wins over the environment, as for every other key.
         assert!(!required("require_setup_token = false\n", Some("true")).unwrap());
+        // A bad environment value is not read when the file sets the key.
+        assert!(required("require_setup_token = true\n", Some("maybe")).unwrap());
+        assert!(required("deployment_mode = lan\n", Some("maybe")).is_err());
         // Proxy mode cannot opt out.
         assert!(
             required(
