@@ -33,7 +33,7 @@ test("a new cast through unknown in app code fails, naming the file, line and fi
 test("the angle form and a cast split over lines are caught too", () => {
   const angle = appOnly(`const audio = <AudioContext>${"<unknown>"}window.webkitAudioContext;\n`, allowlist({ entries: [] }));
   assert.deepEqual(angle.map((finding) => [finding.kind, finding.line]), [["not-allowlisted", 1]]);
-  const split = appOnly(`const audio = window\n  ${"as unknown"}\n  ${"as"} AudioContext;\n`, allowlist({ entries: [] }));
+  const split = appOnly(`const audio = window ${"as"}\n  ${"unknown as"}\n  AudioContext;\n`, allowlist({ entries: [] }));
   assert.deepEqual(split.map((finding) => [finding.kind, finding.line]), [["not-allowlisted", 2]]);
   assert.deepEqual(appOnly("const value: Promise<unknown> = load();\nconst list = useState<unknown>(null);\n", allowlist({ entries: [] })), []);
 });
@@ -56,7 +56,7 @@ test("cast-like text in strings, template text and regexes is not counted", () =
 });
 
 test("a cast inside a template interpolation is counted on its own line", () => {
-  const text = `const label = \`a ${AS_ANY} \${\`nested \${(b ${AS_ANY}).name}\`} and \${{ c: 1 }.c}\`;\nconst d = (e\n  ${AS_UNKNOWN} F);\n`;
+  const text = `const label = \`a ${AS_ANY} \${\`nested \${(b ${AS_ANY}).name}\`} and \${{ c: 1 }.c}\`;\nconst d = (e ${"as"}\n  ${"unknown as"} F);\n`;
   const findings = check([], [{ file: "test/new.test.ts", text }], allowlist({ entries: [] }), null);
   assert.deepEqual(findings.map((finding) => [finding.kind, finding.message.split(" (")[0], finding.line]), [
     ["over-cap", "Casts through unknown: 1", 3],
@@ -75,6 +75,24 @@ test("in TSX, JSX text is not code but expressions in braces are, and a closing 
     .map((finding) => [finding.kind, finding.line]);
   assert.deepEqual(spec(`const el = <p>text</p>; const x = y ${AS_ANY};\n`), [["over-cap", 1]]);
   assert.deepEqual(spec(`const el = <><b>${AS_ANY}</b>{label}</>;\n`), []);
+});
+
+test("regex literals never count, wherever a slash starts one", () => {
+  const text = [
+    `if (ok) /${AS_UNKNOWN}/.test(value);`,
+    `while (more()) /${AS_ANY}/g.exec(line);`,
+    `for (const line of lines) { /${AS_ANY}/.test(line); }`,
+    `function f() {}\n/${AS_UNKNOWN}/.test(value);`,
+    `const half = total / 2; const re = /${AS_ANY}/; void /${AS_ANY}/;`,
+  ].join("\n");
+  assert.deepEqual(check([{ file: "src/audio.ts", text }], [{ file: "test/new.test.ts", text }], allowlist({ entries: [] }), null), []);
+});
+
+test("a cast through unknown counts in parentheses too, and a file that does not parse fails", () => {
+  const findings = appOnly(`const audio = (window ${"as unknown"}) ${"as"} AudioContext;\n`, allowlist({ entries: [] }));
+  assert.deepEqual(findings.map((finding) => [finding.kind, finding.line]), [["not-allowlisted", 1]]);
+  const broken = appOnly("const audio = (window;\n", allowlist({ entries: [] }));
+  assert.deepEqual(broken.map((finding) => [finding.kind, finding.file]), [["parse", "src/audio.ts"]]);
 });
 
 test("an allowlisted cast passes, matched on its line text wherever the line moves", () => {

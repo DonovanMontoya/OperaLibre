@@ -19,8 +19,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { LanguageVariant, SyntaxKind } from "typescript/unstable/ast";
-import { createScanner, tokenIsIdentifierOrKeyword } from "typescript/unstable/ast/scanner";
+import { parseSync, Visitor } from "rolldown/utils";
 
 export const ALLOWLIST = "lint/typeCastsAllowlist.json";
 export const ANY_RULE = "typescript/no-explicit-any";
@@ -29,188 +28,62 @@ export type AllowEntry = { file: string; line: string; reason: string };
 export type Caps = Record<string, number>;
 export type Allowlist = { entries: AllowEntry[]; testUnknownCasts: Caps; testAnyCasts: Caps };
 export type Source = { file: string; text: string };
-export type FindingKind = "not-allowlisted" | "stale" | "missing-reason" | "over-cap" | "under-cap" | "config";
+export type FindingKind = "not-allowlisted" | "stale" | "missing-reason" | "over-cap" | "under-cap" | "config" | "parse";
 export type Finding = { kind: FindingKind; file: string; line: number; text?: string; message: string };
 export type Cast = { file: string; line: number; text: string };
-
-// `as unknown as`, across line breaks too, and the angle form `<T><unknown>x`.
-const UNKNOWN_CAST = /\bas\s+unknown\s+as\b|<[^<>\n]+>\s*<\s*unknown\s*>(?=\s*[\w$([])/g;
-const ANY_CAST = /\bas\s+any\b/g;
 
 export const FIX = "Declare the type (interface, type guard, or `declare global` augmentation) instead of casting through unknown; "
   + `if it truly can't be typed, add an entry with a reason to ${ALLOWLIST}`;
 
 const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
 
-// Tokens whose text is prose or data, not code: "as any" in a string, template
-// text, regex or comment is not a cast. Code inside `${...}` still counts.
-const NOT_CODE = new Set([
-  SyntaxKind.SingleLineCommentTrivia, SyntaxKind.MultiLineCommentTrivia, SyntaxKind.StringLiteral,
-  SyntaxKind.RegularExpressionLiteral, SyntaxKind.NoSubstitutionTemplateLiteral,
-  SyntaxKind.TemplateHead, SyntaxKind.TemplateMiddle, SyntaxKind.TemplateTail,
-]);
-// After these a `/` divides; after anything else it starts a regex.
-const ENDS_VALUE = new Set([
-  SyntaxKind.Identifier, SyntaxKind.PrivateIdentifier, SyntaxKind.NumericLiteral, SyntaxKind.BigIntLiteral,
-  SyntaxKind.StringLiteral, SyntaxKind.RegularExpressionLiteral, SyntaxKind.NoSubstitutionTemplateLiteral,
-  SyntaxKind.TemplateTail, SyntaxKind.CloseParenToken, SyntaxKind.CloseBracketToken, SyntaxKind.CloseBraceToken,
-  SyntaxKind.PlusPlusToken, SyntaxKind.MinusMinusToken,
-  SyntaxKind.ThisKeyword, SyntaxKind.SuperKeyword, SyntaxKind.TrueKeyword, SyntaxKind.FalseKeyword, SyntaxKind.NullKeyword,
-]);
-const TRIVIA = new Set([
-  SyntaxKind.WhitespaceTrivia, SyntaxKind.NewLineTrivia, SyntaxKind.SingleLineCommentTrivia, SyntaxKind.MultiLineCommentTrivia,
-]);
-const keyword = (kind: SyntaxKind) => kind >= SyntaxKind.FirstKeyword && kind <= SyntaxKind.LastKeyword;
-const OPERATOR_KEYWORDS = new Set([
-  SyntaxKind.ReturnKeyword, SyntaxKind.TypeOfKeyword, SyntaxKind.CaseKeyword, SyntaxKind.DoKeyword, SyntaxKind.ElseKeyword,
-  SyntaxKind.InKeyword, SyntaxKind.InstanceOfKeyword, SyntaxKind.NewKeyword, SyntaxKind.DeleteKeyword, SyntaxKind.VoidKeyword,
-  SyntaxKind.ThrowKeyword, SyntaxKind.YieldKeyword, SyntaxKind.AwaitKeyword, SyntaxKind.OfKeyword,
-]);
+type Parsed = { unknown: Cast[]; any: Cast[]; error?: string };
+type Assertion = { type: string; start: number; expression: AstNode; typeAnnotation: AstNode };
+type AstNode = { type: string; start: number; expression?: AstNode };
+const parsed = new WeakMap<Source, Parsed>();
 
 /**
- * The source with every non-code token blanked to spaces, newlines kept, so
- * offsets and line numbers stay put. In .tsx and .jsx files JSX text and
- * attribute strings are blanked too, while code inside `{...}` still counts.
+ * Casts read from the syntax tree, so text in strings, template text,
+ * comments, regexes and JSX can never count. A cast through unknown is an
+ * assertion whose operand, parentheses aside, is an assertion to `unknown`:
+ * `x as unknown as T`, `(x as unknown) as T`, `<T><unknown>x`. Each cast is
+ * reported on the line of its `unknown` (or of the outer `<` in the angle
+ * form), and a cast to any on the line of its `any`.
  */
-export function codeOnly(text: string, file = ""): string {
-  const jsx = /\.[jt]sx$/.test(file);
-  const scanner = createScanner(false, jsx ? LanguageVariant.JSX : LanguageVariant.Standard, text);
-  let out = "";
-  let previous = SyntaxKind.Unknown;
-  const emit = (kind: SyntaxKind, blank = NOT_CODE.has(kind)) => {
-    const token = text.slice(scanner.getTokenFullStart(), scanner.getTokenEnd());
-    out += blank ? token.replace(/[^\r\n]/g, " ") : token;
-    if (!TRIVIA.has(kind)) previous = kind;
-    return kind;
-  };
-  const skipTrivia = (kind: SyntaxKind, next = () => scanner.scan()) => {
-    while (TRIVIA.has(kind)) {
-      emit(kind);
-      kind = next();
-    }
-    return kind;
-  };
-  const startsExpression = () => !(ENDS_VALUE.has(previous) || (keyword(previous) && !OPERATOR_KEYWORDS.has(previous)));
-
-  // Code up to the end or an unmatched `}`, left scanned but unwritten. Returns whether it stopped at a `}`.
-  function code(): boolean {
-    for (let kind = scanner.scan(); kind !== SyntaxKind.EndOfFile; kind = scanner.scan()) {
-      if (kind === SyntaxKind.CloseBraceToken) return true;
-      if (kind === SyntaxKind.OpenBraceToken || kind === SyntaxKind.TemplateHead) {
-        emit(kind);
-        if (!(kind === SyntaxKind.OpenBraceToken ? braced() : templateRest())) return false;
-        continue;
-      }
-      if ((kind === SyntaxKind.SlashToken || kind === SyntaxKind.SlashEqualsToken) && startsExpression()) kind = scanner.reScanSlashToken();
-      else if (jsx && kind === SyntaxKind.LessThanToken && startsExpression() && element()) continue;
-      emit(kind);
-    }
-    return false;
-  }
-  function braced(): boolean {
-    if (!code()) return false;
-    emit(SyntaxKind.CloseBraceToken);
-    return true;
-  }
-  function templateRest(): boolean {
-    for (;;) {
-      if (!code()) return false;
-      if (emit(scanner.reScanTemplateToken(false)) !== SyntaxKind.TemplateMiddle) return true;
-    }
-  }
-
-  // A JSX element from its `<`. Anything else that starts with `<` (a generic
-  // arrow such as `<T,>(x: T) => x`, a tag that never closes) rewinds to plain code.
-  function element(): boolean {
-    const start = scanner.getTokenFullStart();
-    const saved = { out, previous };
-    emit(SyntaxKind.LessThanToken);
-    if (openTag()) return true;
-    ({ out, previous } = saved);
-    scanner.resetTokenState(start);
-    scanner.scan();
-    return false;
-  }
-  function tagName(kind: SyntaxKind): [string, SyntaxKind] {
-    let name = "";
-    while (tokenIsIdentifierOrKeyword(kind) || kind === SyntaxKind.DotToken || kind === SyntaxKind.ColonToken) {
-      if (tokenIsIdentifierOrKeyword(kind)) kind = scanner.scanJsxIdentifier();
-      name += scanner.getTokenText();
-      emit(kind);
-      kind = scanner.scan();
-    }
-    return [name, skipTrivia(kind)];
-  }
-  function openTag(): boolean {
-    let kind = skipTrivia(scanner.scan());
-    if (kind === SyntaxKind.GreaterThanToken) {
-      emit(kind);
-      return children("");
-    }
-    if (!tokenIsIdentifierOrKeyword(kind)) return false;
-    let name: string;
-    [name, kind] = tagName(kind);
-    if (kind === SyntaxKind.CommaToken || kind === SyntaxKind.ExtendsKeyword) return false;
-    for (;; kind = skipTrivia(scanner.scan())) {
-      if (tokenIsIdentifierOrKeyword(kind)) emit(scanner.scanJsxIdentifier());
-      else if (kind === SyntaxKind.ColonToken) emit(kind);
-      else if (kind === SyntaxKind.EqualsToken) {
-        emit(kind);
-        kind = skipTrivia(scanner.scanJsxAttributeValue(), () => scanner.scanJsxAttributeValue());
-        if (kind !== SyntaxKind.StringLiteral && kind !== SyntaxKind.OpenBraceToken) return false;
-        emit(kind);
-        if (kind === SyntaxKind.OpenBraceToken && !braced()) return false;
-      } else if (kind === SyntaxKind.OpenBraceToken) {
-        emit(kind);
-        if (!braced()) return false;
-      } else if (kind === SyntaxKind.SlashToken) {
-        emit(kind);
-        kind = skipTrivia(scanner.scan());
-        if (kind !== SyntaxKind.GreaterThanToken) return false;
-        emit(kind);
-        return true;
-      } else if (kind === SyntaxKind.GreaterThanToken) {
-        emit(kind);
-        return children(name);
-      } else return false;
-    }
-  }
-  // Children up to the matching closing tag: text is blanked, `{...}` is code.
-  function children(name: string): boolean {
-    for (;;) {
-      const kind = scanner.scanJsxToken();
-      if (kind === SyntaxKind.EndOfFile) return false;
-      if (kind === SyntaxKind.OpenBraceToken) {
-        emit(kind);
-        if (!braced()) return false;
-      } else if (kind === SyntaxKind.LessThanToken) {
-        emit(kind);
-        if (!openTag()) return false;
-      } else if (kind === SyntaxKind.LessThanSlashToken) {
-        emit(kind);
-        const [closing, last] = tagName(skipTrivia(scanner.scan()));
-        if (closing !== name || last !== SyntaxKind.GreaterThanToken) return false;
-        emit(last);
-        return true;
-      } else emit(kind, true);
-    }
-  }
-
-  while (code()) emit(SyntaxKind.CloseBraceToken);
-  return out;
-}
-
-function matches(pattern: RegExp, { file, text }: Source): Cast[] {
+function parse(source: Source): Parsed {
+  const cached = parsed.get(source);
+  if (cached) return cached;
+  const { file, text } = source;
   const lines = text.split("\n");
-  const code = codeOnly(text, file);
-  return [...code.matchAll(pattern)].map((match) => {
-    const line = code.slice(0, match.index).split("\n").length;
+  const at = (offset: number): Cast => {
+    const line = text.slice(0, offset).split("\n").length;
     return { file, line, text: normalize(lines[line - 1]) };
-  });
+  };
+  const { program, errors } = parseSync(file, text);
+  const result: Parsed = { unknown: [], any: [], error: errors[0]?.message };
+  const visit = (node: Assertion) => {
+    if (node.type === "TSAsExpression" && node.typeAnnotation.type === "TSAnyKeyword") result.any.push(at(node.typeAnnotation.start));
+    let inner = node.expression;
+    while (inner.type === "ParenthesizedExpression" && inner.expression) inner = inner.expression;
+    if ((inner.type === "TSAsExpression" || inner.type === "TSTypeAssertion") && (inner as Assertion).typeAnnotation.type === "TSUnknownKeyword") {
+      result.unknown.push(at(node.type === "TSAsExpression" ? (inner as Assertion).typeAnnotation.start : node.start));
+    }
+  };
+  new Visitor({ TSAsExpression: visit, TSTypeAssertion: visit }).visit(program);
+  result.unknown.sort((a, b) => a.line - b.line);
+  result.any.sort((a, b) => a.line - b.line);
+  parsed.set(source, result);
+  return result;
 }
 
-export const unknownCasts = (source: Source) => matches(UNKNOWN_CAST, source);
-export const anyCasts = (source: Source) => matches(ANY_CAST, source);
+export const unknownCasts = (source: Source) => parse(source).unknown;
+export const anyCasts = (source: Source) => parse(source).any;
+
+/** A file that does not parse cannot be checked, so it fails rather than passing with no casts found. */
+export const checkParses = (sources: Source[]): Finding[] => sources.flatMap((source) => {
+  const error = parse(source).error;
+  return error ? [{ kind: "parse" as const, file: source.file, line: 0, message: `Could not parse ${source.file} to check its casts: ${error}` }] : [];
+});
 
 /** Matches every cast in app code to one allowlist entry; what is left over on either side fails. */
 export function checkAppCasts(sources: Source[], entries: AllowEntry[]): Finding[] {
@@ -278,6 +151,7 @@ export function checkConfig(config: string): Finding[] {
 export function check(app: Source[], tests: Source[], allowlist: Allowlist, config: string | null): Finding[] {
   return [
     ...(config === null ? [] : checkConfig(config)),
+    ...checkParses([...app, ...tests]),
     ...checkAppCasts(app, allowlist.entries ?? []),
     ...checkTestCaps(tests, allowlist.testUnknownCasts ?? {}, unknownCasts, "Casts through unknown", "testUnknownCasts"),
     ...checkTestCaps(tests, allowlist.testAnyCasts ?? {}, anyCasts, "Casts to any", "testAnyCasts"),
