@@ -3,6 +3,24 @@ use super::labels::{parse_roman_numeral, roman_numeral};
 use super::recognition::{normalize_word, transcript_words};
 use super::*;
 
+/// Chapter notes read a book's map from its folder; one too large to hold
+/// is refused, as an unreadable one is, rather than read whole.
+#[tokio::test]
+async fn an_oversized_sync_map_is_refused_before_it_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.sync.json");
+    // Sparse, so the size costs nothing on disk.
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(crate::sync_report::MAX_SYNC_MAP_BYTES + 1)
+        .unwrap();
+    let error = SyncMap::read(path).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        crate::sync_report::sync_map_too_large(crate::sync_report::MAX_SYNC_MAP_BYTES).to_string()
+    );
+}
+
 #[test]
 fn ncx_fills_missing_nav_documents_without_replacing_nav_labels() {
     use std::io::{Read, Write};

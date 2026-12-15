@@ -315,7 +315,6 @@ async fn persisted_audible_ownership_requires_revalidation_for_reader_grants() {
                         super::Extension(auth.clone()),
                         super::Path(asin.to_string()),
                         super::Json(super::CreateLibationDownloadRequest {
-                            title: "Shared title".to_string(),
                             profile_id: Some(profile_id.clone()),
                         }),
                     )

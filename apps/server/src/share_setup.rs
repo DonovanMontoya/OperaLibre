@@ -184,6 +184,16 @@ fn snapshot(config: Option<&StoredConfiguration>) -> Result<GiftSharingConfigura
     })
 }
 
+/// Whether the saved setup lets readers (any non-owner) send gifts. `None`
+/// when no setup is saved or it cannot be read.
+pub(crate) async fn readers_may_send(state: &AppState) -> Option<bool> {
+    load(state)
+        .await
+        .ok()
+        .flatten()
+        .map(|config| config.allow_readers)
+}
+
 async fn load(state: &AppState) -> Result<Option<StoredConfiguration>, ApiError> {
     let payload = state
         .database
