@@ -691,3 +691,284 @@ async fn share_http_revoke_and_expiry_are_enforced() {
         StatusCode::NOT_FOUND
     );
 }
+
+/// A gift of the first book whose sender runs on a local fake broker. With
+/// `as_owner` the sender is a second owner; otherwise a reader.
+struct LiveGift {
+    server: TestServer,
+    owner: String,
+    sender_id: String,
+    book_ids: Vec<String>,
+    token: String,
+    session: crate::share::PreparedShareSession,
+    broker: crate::share_broker::BrokerClient,
+    fail_cleanup: Arc<std::sync::atomic::AtomicBool>,
+    broker_task: tokio::task::JoinHandle<()>,
+}
+
+async fn live_gift(username: &str, as_owner: bool) -> LiveGift {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let server = TestServer::start(2).await;
+    let owner = server.setup_owner().await;
+    let sender = server.add_reader(&owner, username).await;
+    let sender_id = {
+        let users = server.state.users.read().await;
+        let user = users.users.iter().find(|user| user.username == username);
+        user.unwrap().id.clone()
+    };
+    if as_owner {
+        let promoted = server
+            .send_json(
+                "PUT",
+                &format!("/api/users/{sender_id}/role"),
+                &owner,
+                serde_json::json!({"isAdmin": true, "isOwner": true}),
+            )
+            .await;
+        assert_eq!(promoted.status, StatusCode::OK, "{}", promoted.text());
+    }
+    let books = server.get("/api/books", &owner).await.json();
+    let book_ids: Vec<String> = books
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|book| book["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(book_ids.len(), 2);
+    let book_id = book_ids[0].clone();
+    assert_eq!(
+        server
+            .upload_ebook(&book_id, &owner, "book.epub", alignment::build_test_epub())
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let library = server.state.library.read().await;
+    let book = library.book(&book_id).unwrap().clone();
+    let reading = book.reading_file.as_ref().unwrap();
+    let size = std::fs::metadata(library.reading_paths.get(&reading.id).unwrap())
+        .unwrap()
+        .len();
+    drop(library);
+    let created = server.send_json("POST", "/api/shares", &sender, serde_json::json!({"manifest":{"version":1,"bookId":book_id,"title":book.title,"senderDisplayName":"Sender","assets":[{"id":reading.id,"kind":"ebook","fileName":"book.epub","sizeBytes":size,"sha256":"a".repeat(64)}],"totalBytes":size}})).await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.text());
+    let token = created.json()["token"].as_str().unwrap().to_string();
+    let auth = {
+        let users = server.state.users.read().await;
+        AuthUser::from(
+            users
+                .users
+                .iter()
+                .find(|user| user.id == sender_id)
+                .unwrap(),
+        )
+    };
+    let fail_cleanup = Arc::new(AtomicBool::new(false));
+    let app = Router::new().route(
+        "/{*path}",
+        post({
+            let fail_cleanup = fail_cleanup.clone();
+            move |Path(path): Path<String>| {
+                let fail_cleanup = fail_cleanup.clone();
+                async move {
+                    if path.starts_with("session/") {
+                        return (StatusCode::OK, Json(serde_json::json!({"generation": 0})));
+                    }
+                    if path == "issue" {
+                        return (
+                            StatusCode::OK,
+                            Json(serde_json::json!({"payload":"test","signature":"test"})),
+                        );
+                    }
+                    if path.starts_with("cleanup/") && fail_cleanup.load(Ordering::SeqCst) {
+                        return (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({})));
+                    }
+                    (StatusCode::OK, Json(serde_json::json!([])))
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let broker_task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let broker = crate::share_broker::BrokerClient::local(&format!("http://{address}/")).unwrap();
+    let session =
+        crate::share::start_invitation_sender(true, &server.state, &auth, &token, &broker, "owner")
+            .await
+            .unwrap();
+    assert_eq!(
+        crate::share::sender_cancellations_for_test(&server.state, &token).await,
+        vec![false]
+    );
+    LiveGift {
+        server,
+        owner,
+        sender_id,
+        book_ids,
+        token,
+        session,
+        broker,
+        fail_cleanup,
+        broker_task,
+    }
+}
+
+impl LiveGift {
+    async fn saved_invitation(&self) -> serde_json::Value {
+        let saved = self
+            .server
+            .state
+            .database
+            .call(|db| Ok(read_document(db, crate::share::SHARE_INVITATIONS_DOCUMENT)?.unwrap()))
+            .await
+            .unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(saved.as_array().unwrap().len(), 1);
+        saved[0].clone()
+    }
+
+    async fn set_book_access(&self, allowed: &[&String]) {
+        let response = self
+            .server
+            .send_json(
+                "PUT",
+                &format!("/api/users/{}/book-access", self.sender_id),
+                &self.owner,
+                serde_json::json!({ "allowedBookIds": allowed }),
+            )
+            .await;
+        assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    }
+
+    /// The invitation is revoked, its room released and its sender stopped.
+    async fn assert_revoked_and_stopped(self) {
+        let saved = self.saved_invitation().await;
+        assert_eq!(saved["revoked"], true);
+        assert!(saved["brokerRooms"].as_array().unwrap().is_empty());
+        assert!(
+            crate::share::sender_cancellations_for_test(&self.server.state, &self.token)
+                .await
+                .is_empty()
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), self.session.wait())
+                .await
+                .unwrap()
+                .is_err()
+        );
+        self.broker_task.abort();
+    }
+}
+
+#[tokio::test]
+async fn deleting_a_reader_revokes_their_gifts_and_stops_the_sender() {
+    let gift = live_gift("deleted-gift-reader", false).await;
+    let deleted = gift
+        .server
+        .send_json(
+            "DELETE",
+            &format!("/api/users/{}", gift.sender_id),
+            &gift.owner,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.text());
+    gift.assert_revoked_and_stopped().await;
+}
+
+#[tokio::test]
+async fn removing_the_gifted_book_from_a_reader_revokes_the_gift() {
+    let gift = live_gift("restricted-gift-reader", false).await;
+    gift.set_book_access(&[&gift.book_ids[1]]).await;
+    gift.assert_revoked_and_stopped().await;
+}
+
+#[tokio::test]
+async fn removing_another_book_from_a_reader_keeps_the_gift() {
+    let gift = live_gift("kept-gift-reader", false).await;
+    gift.set_book_access(&[&gift.book_ids[0]]).await;
+    let saved = gift.saved_invitation().await;
+    assert_eq!(saved["revoked"], false);
+    assert_eq!(saved["brokerRooms"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        crate::share::sender_cancellations_for_test(&gift.server.state, &gift.token).await,
+        vec![false]
+    );
+    gift.broker_task.abort();
+}
+
+#[tokio::test]
+async fn deleting_a_reader_while_the_broker_is_down_still_deletes_and_queues_cleanup() {
+    use std::sync::atomic::Ordering;
+    let gift = live_gift("unreachable-gift-reader", false).await;
+    gift.fail_cleanup.store(true, Ordering::SeqCst);
+    let deleted = gift
+        .server
+        .send_json(
+            "DELETE",
+            &format!("/api/users/{}", gift.sender_id),
+            &gift.owner,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.text());
+    assert!(
+        !gift
+            .server
+            .state
+            .users
+            .read()
+            .await
+            .users
+            .iter()
+            .any(|user| user.id == gift.sender_id)
+    );
+    let saved = gift.saved_invitation().await;
+    assert_eq!(saved["revoked"], true);
+    assert_eq!(saved["brokerRooms"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        crate::share::sender_cancellations_for_test(&gift.server.state, &gift.token).await,
+        vec![true]
+    );
+    gift.fail_cleanup.store(false, Ordering::SeqCst);
+    let retried =
+        crate::share::retry_revocations_for_owner(&gift.server.state, &gift.broker, "owner")
+            .await
+            .unwrap();
+    assert_eq!((retried.completed, retried.pending), (1, 0));
+    gift.assert_revoked_and_stopped().await;
+}
+
+#[tokio::test]
+async fn demoting_an_owner_revokes_their_gifts_only_when_readers_may_not_send() {
+    for allow_readers in [true, false] {
+        let gift = live_gift("demoted-gift-owner", true).await;
+        let payload = serde_json::json!({"version":1,"brokerOrigin":"https://broker.example","ownerSecret":"only-local-test-owner-secret-1234567890","allowReaders":allow_readers,"connectivity":{}}).to_string();
+        gift.server
+            .state
+            .database
+            .transaction(move |db| write_document(db, "share-owner-configuration-v1", &payload))
+            .await
+            .unwrap();
+        let demoted = gift
+            .server
+            .send_json(
+                "PUT",
+                &format!("/api/users/{}/role", gift.sender_id),
+                &gift.owner,
+                serde_json::json!({"isAdmin": true, "isOwner": false}),
+            )
+            .await;
+        assert_eq!(demoted.status, StatusCode::OK, "{}", demoted.text());
+        if allow_readers {
+            assert_eq!(gift.saved_invitation().await["revoked"], false);
+            assert_eq!(
+                crate::share::sender_cancellations_for_test(&gift.server.state, &gift.token).await,
+                vec![false]
+            );
+            gift.broker_task.abort();
+        } else {
+            gift.assert_revoked_and_stopped().await;
+        }
+    }
+}
