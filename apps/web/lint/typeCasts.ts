@@ -19,6 +19,8 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { SyntaxKind } from "typescript/unstable/ast";
+import { createScanner } from "typescript/unstable/ast/scanner";
 
 export const ALLOWLIST = "lint/typeCastsAllowlist.json";
 export const ANY_RULE = "typescript/no-explicit-any";
@@ -40,14 +42,56 @@ export const FIX = "Declare the type (interface, type guard, or `declare global`
 
 const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
 
-// Prose such as "the same as any other" in a comment line is not a cast.
-const commentLine = /^\s*(\/\/|\/\*|\*)/;
+// Tokens whose text is prose or data, not code: "as any" in a string, template
+// text, regex or comment is not a cast. Code inside `${...}` still counts.
+const NOT_CODE = new Set([
+  SyntaxKind.SingleLineCommentTrivia, SyntaxKind.MultiLineCommentTrivia, SyntaxKind.StringLiteral,
+  SyntaxKind.RegularExpressionLiteral, SyntaxKind.NoSubstitutionTemplateLiteral,
+  SyntaxKind.TemplateHead, SyntaxKind.TemplateMiddle, SyntaxKind.TemplateTail,
+]);
+// After these a `/` divides; after anything else it starts a regex.
+const ENDS_VALUE = new Set([
+  SyntaxKind.Identifier, SyntaxKind.PrivateIdentifier, SyntaxKind.NumericLiteral, SyntaxKind.BigIntLiteral,
+  SyntaxKind.StringLiteral, SyntaxKind.RegularExpressionLiteral, SyntaxKind.NoSubstitutionTemplateLiteral,
+  SyntaxKind.TemplateTail, SyntaxKind.CloseParenToken, SyntaxKind.CloseBracketToken, SyntaxKind.CloseBraceToken,
+  SyntaxKind.PlusPlusToken, SyntaxKind.MinusMinusToken,
+  SyntaxKind.ThisKeyword, SyntaxKind.SuperKeyword, SyntaxKind.TrueKeyword, SyntaxKind.FalseKeyword, SyntaxKind.NullKeyword,
+]);
+const TRIVIA = new Set([
+  SyntaxKind.WhitespaceTrivia, SyntaxKind.NewLineTrivia, SyntaxKind.SingleLineCommentTrivia, SyntaxKind.MultiLineCommentTrivia,
+]);
+const keyword = (kind: SyntaxKind) => kind >= SyntaxKind.FirstKeyword && kind <= SyntaxKind.LastKeyword;
+const OPERATOR_KEYWORDS = new Set([
+  SyntaxKind.ReturnKeyword, SyntaxKind.TypeOfKeyword, SyntaxKind.CaseKeyword, SyntaxKind.DoKeyword, SyntaxKind.ElseKeyword,
+  SyntaxKind.InKeyword, SyntaxKind.InstanceOfKeyword, SyntaxKind.NewKeyword, SyntaxKind.DeleteKeyword, SyntaxKind.VoidKeyword,
+  SyntaxKind.ThrowKeyword, SyntaxKind.YieldKeyword, SyntaxKind.AwaitKeyword, SyntaxKind.OfKeyword,
+]);
+
+/** The source with every non-code token blanked to spaces, newlines kept, so offsets and line numbers stay put. */
+export function codeOnly(text: string): string {
+  const scanner = createScanner(false, undefined, text);
+  const templates: boolean[] = []; // one per open `{`: true when it is a template's `${`
+  let previous = SyntaxKind.Unknown;
+  let out = "";
+  for (let kind = scanner.scan(); kind !== SyntaxKind.EndOfFile; kind = scanner.scan()) {
+    if (kind === SyntaxKind.CloseBraceToken && templates.pop()) kind = scanner.reScanTemplateToken(false);
+    else if ((kind === SyntaxKind.SlashToken || kind === SyntaxKind.SlashEqualsToken)
+      && !(ENDS_VALUE.has(previous) || (keyword(previous) && !OPERATOR_KEYWORDS.has(previous)))) kind = scanner.reScanSlashToken();
+    if (kind === SyntaxKind.OpenBraceToken) templates.push(false);
+    else if (kind === SyntaxKind.TemplateHead || kind === SyntaxKind.TemplateMiddle) templates.push(true);
+    const token = text.slice(scanner.getTokenFullStart(), scanner.getTokenEnd());
+    out += NOT_CODE.has(kind) ? token.replace(/[^\r\n]/g, " ") : token;
+    if (!TRIVIA.has(kind)) previous = kind;
+  }
+  return out;
+}
 
 function matches(pattern: RegExp, { file, text }: Source): Cast[] {
   const lines = text.split("\n");
-  return [...text.matchAll(pattern)].flatMap((match) => {
-    const line = text.slice(0, match.index).split("\n").length;
-    return commentLine.test(lines[line - 1]) ? [] : [{ file, line, text: normalize(lines[line - 1]) }];
+  const code = codeOnly(text);
+  return [...code.matchAll(pattern)].map((match) => {
+    const line = code.slice(0, match.index).split("\n").length;
+    return { file, line, text: normalize(lines[line - 1]) };
   });
 }
 

@@ -38,10 +38,30 @@ test("the angle form and a cast split over lines are caught too", () => {
   assert.deepEqual(appOnly("const value: Promise<unknown> = load();\nconst list = useState<unknown>(null);\n", allowlist({ entries: [] })), []);
 });
 
-test("a comment line that reads like a cast is not counted", () => {
-  const text = `// the step is the same ${AS_ANY} other\n * or cast ${AS_UNKNOWN} that\nconst a = b ${AS_ANY};\n`;
+test("comments that read like a cast are not counted", () => {
+  const text = `// the step is the same ${AS_ANY} other\n/*\n * or cast ${AS_UNKNOWN} that\n */\nconst a = b ${AS_ANY}; // not ${AS_UNKNOWN} this\n`;
   const findings = check([], [{ file: "test/grid.spec.ts", text }], allowlist({ entries: [], testAnyCasts: { "test/grid.spec.ts": 1 } }), null);
   assert.deepEqual(findings, []);
+});
+
+test("cast-like text in strings, template text and regexes is not counted", () => {
+  const text = [
+    `const message = "${AS_ANY}";`,
+    `const example = '${AS_UNKNOWN}';`,
+    `const prose = \`read it ${AS_UNKNOWN} T, or ${AS_ANY}\`;`,
+    `const pattern = /${AS_ANY}/g;`,
+    `const ratio = a / b; const other = "${AS_ANY}" / 2;`,
+  ].join("\n");
+  assert.deepEqual(check([{ file: "src/audio.ts", text }], [{ file: "test/new.test.ts", text }], allowlist({ entries: [] }), null), []);
+});
+
+test("a cast inside a template interpolation is counted on its own line", () => {
+  const text = `const label = \`a ${AS_ANY} \${\`nested \${(b ${AS_ANY}).name}\`} and \${{ c: 1 }.c}\`;\nconst d = (e\n  ${AS_UNKNOWN} F);\n`;
+  const findings = check([], [{ file: "test/new.test.ts", text }], allowlist({ entries: [] }), null);
+  assert.deepEqual(findings.map((finding) => [finding.kind, finding.message.split(" (")[0], finding.line]), [
+    ["over-cap", "Casts through unknown: 1", 3],
+    ["over-cap", "Casts to any: 1", 1],
+  ]);
 });
 
 test("an allowlisted cast passes, matched on its line text wherever the line moves", () => {
