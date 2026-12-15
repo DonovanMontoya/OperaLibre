@@ -70,6 +70,8 @@ The `proxy` profile only listens on `127.0.0.1`, so on Linux run the container o
 
 On a fresh server, the setup token appears in the logs: `docker compose logs operalibre`.
 
+To ask for that token without switching profiles, for example on a rented cloud machine where others could reach the port before you create the owner, add `OPERALIBRE_REQUIRE_SETUP_TOKEN: "true"` under `environment` before the first start.
+
 ## Update
 
 ```bash
