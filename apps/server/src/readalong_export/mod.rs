@@ -191,7 +191,7 @@ pub(crate) async fn download(
             limits.push(limit);
         }
         check_download_capacity(&state, bytes)?;
-        let map_limit = 64 * 1024 * 1024;
+        let map_limit = crate::sync_report::MAX_SYNC_MAP_BYTES;
         if map_stat.len() > map_limit {
             return Err(ApiError::payload_too_large(
                 "The sync map exceeds the 64 MiB export limit.",
