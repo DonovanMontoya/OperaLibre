@@ -81,8 +81,12 @@ pub struct SyncMap {
 
 impl SyncMap {
     pub(crate) async fn read(path: std::path::PathBuf) -> anyhow::Result<Self> {
-        tokio::task::spawn_blocking(move || Ok(serde_json::from_slice(&std::fs::read(&path)?)?))
-            .await?
+        tokio::task::spawn_blocking(move || {
+            Ok(serde_json::from_slice(
+                &crate::sync_report::read_sync_map_file(&path)?,
+            )?)
+        })
+        .await?
     }
 
     pub(crate) fn is_sentence_precise(&self) -> bool {
