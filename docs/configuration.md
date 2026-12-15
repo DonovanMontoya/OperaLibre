@@ -90,6 +90,7 @@ ffprobe_path =
 | Key | Default | Description |
 | --- | --- | --- |
 | `deployment_mode` | `local` | `local` binds to loopback with HTTPS-grade cookies; `lan` listens on all interfaces and permits plain-HTTP cookies for a trusted LAN/VPN; `proxy` binds to loopback and expects a same-machine HTTPS reverse proxy. |
+| `require_setup_token` | `false` | When `true`, creating the first owner account asks for a one-time code that the server prints in its log at startup. The code lasts 30 minutes; restart the server for a new one. `proxy` mode always asks for it. Turn it on for a `local` or `lan` server that someone else could reach before you create the owner, such as a rented cloud machine. It has no effect once an owner exists. |
 | `host` | chosen by profile | Optional advanced bind override. Must be a numeric IP address, not a hostname. `local` and `proxy` require a loopback address; `lan` defaults to `0.0.0.0`. When upgrading an older config without `deployment_mode`, a non-loopback `host` is inferred as `lan` for compatibility. |
 | `port` | `4920` | TCP port the API listens on. |
 | `allowed_origins` | *(empty)* | Comma-separated list of trusted custom frontend origins, e.g. `https://reader.example.com`. These origins receive credentialed CORS access and may make cookie-authenticated changes, so do not list sites you do not control. Same-origin requests and the official app origins need no configuration. |
@@ -201,6 +202,7 @@ Only the config keys listed here have environment-variable fallbacks. Transfer s
 | --- | --- |
 | `OPERALIBRE_SERVER_CONFIG` | Path to the config file itself. When set, a missing file is a startup error (the default `./server.config` is allowed to be absent). |
 | `OPERALIBRE_DEPLOYMENT_MODE` | Fallback for `deployment_mode`. |
+| `OPERALIBRE_REQUIRE_SETUP_TOKEN` | Fallback for `require_setup_token`. |
 | `HOST`, `PORT` | Fallbacks for `host` and `port`. |
 | `OPERALIBRE_LIBRARY` | Fallback for `library_root`. |
 | `OPERALIBRE_DATA_DIR` | Fallback for `data_dir`. |

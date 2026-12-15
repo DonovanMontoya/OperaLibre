@@ -628,7 +628,7 @@ fn mint_setup_token(config: &ServerConfig, users: &UsersStore) -> Option<SetupTo
     if !users.users.is_empty() {
         return None;
     }
-    if !config.deployment_mode.setup_token_required() {
+    if !config.setup_token_required {
         if config.deployment_mode.allows_remote_setup() {
             tracing::warn!(
                 "no accounts exist yet; first-run setup is open to the network until an owner is created"

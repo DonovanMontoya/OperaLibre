@@ -115,6 +115,34 @@ async fn lan_remote_first_run_setup_needs_no_token() {
     assert!(state.users.read().await.users[0].is_owner);
 }
 
+/// With `require_setup_token` on, a LAN server minted a token at startup, and
+/// setup without it is refused wherever the caller is.
+#[cfg(unix)]
+#[tokio::test]
+async fn lan_first_run_setup_requires_the_token_when_the_operator_asks_for_one() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut state, _) = fake_libation_state(root.path());
+    state.deployment_mode = super::DeploymentMode::Lan;
+    *state.setup_token.lock().await = Some(super::SetupToken::new(
+        "one-time-secret",
+        super::unix_now_seconds(),
+    ));
+
+    for token in [None, Some("a-guess")] {
+        let error = attempt_forwarded_setup(&state, "192.168.1.20", "stranger", token)
+            .await
+            .expect_err("setup succeeded without the token");
+        assert_eq!(error.status, super::StatusCode::FORBIDDEN);
+    }
+    assert!(state.users.read().await.users.is_empty());
+
+    attempt_forwarded_setup(&state, "203.0.113.9", "owner", Some("one-time-secret"))
+        .await
+        .expect("the token holder could not claim the server");
+    assert!(state.setup_token.lock().await.is_none());
+    assert!(state.users.read().await.users[0].is_owner);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn only_owners_can_manage_admin_roles_and_permissions() {
