@@ -193,15 +193,17 @@ async fn approval_requests_are_deduplicated_and_can_be_declined() {
     let root = tempfile::tempdir().unwrap();
     let (state, _) = fake_libation_state(root.path());
     let asin = "B000TEST10".to_string();
+    std::fs::write(
+        root.path().join("libation-export.json"),
+        format!(r#"[{{"Audible Product Id":"{asin}","Title":"Requested title"}}]"#),
+    )
+    .unwrap();
     let create = || {
         super::create_libation_download_request(
             super::State(state.clone()),
             super::Extension(approval_reader()),
             super::Path(asin.clone()),
-            super::Json(super::CreateLibationDownloadRequest {
-                title: "Requested title".to_string(),
-                profile_id: None,
-            }),
+            super::Json(super::CreateLibationDownloadRequest { profile_id: None }),
         )
     };
     let first = create().await.unwrap().0;
@@ -653,19 +655,25 @@ async fn approved_download_reports_grant_outcome_after_liberation() {
             "completed",
         ),
     ] {
-        std::fs::write(root.path().join("libation-export.json"), export).unwrap();
+        // The request needs the title in the library; the export read when
+        // the grant confirms ownership is the one under test.
+        std::fs::write(
+            root.path().join("libation-export.json"),
+            format!(r#"[{{"Audible Product Id":"{asin}","Title":"Owned"}}]"#),
+        )
+        .unwrap();
         let request = super::create_libation_download_request(
             super::State(state.clone()),
             super::Extension(approval_reader()),
             super::Path(asin.to_string()),
-            super::Json(super::CreateLibationDownloadRequest {
-                title: "Requested title".to_string(),
-                profile_id: None,
-            }),
+            super::Json(super::CreateLibationDownloadRequest { profile_id: None }),
         )
         .await
         .unwrap()
         .0;
+        assert_eq!(request.title, "Owned");
+        std::fs::write(root.path().join("libation-export.json"), export).unwrap();
+        super::invalidate_libation_export_cache().await;
         let approved = super::decide_libation_download_request(
             super::State(state.clone()),
             super::LibationApprover(admin_user()),
