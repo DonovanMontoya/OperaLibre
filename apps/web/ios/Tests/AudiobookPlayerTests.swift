@@ -7,12 +7,12 @@ import XCTest
 /// playback of generated silent WAV files in an isolated simulator test bundle.
 @MainActor
 final class AudiobookPlayerTests: XCTestCase {
-    // DIAGNOSTIC ONLY (never merge): run the class 40 times in order to catch the
+    // DIAGNOSTIC ONLY (never merge): run the class 10 times in order to catch the
     // midstream-failure hang on CI's iOS 18.5 simulator.
     nonisolated override class var defaultTestSuite: XCTestSuite {
         let base = super.defaultTestSuite
         let suite = XCTestSuite(name: base.name)
-        for _ in 0..<40 {
+        for _ in 0..<10 {
             for test in base.tests {
                 guard let method = test.name.split(separator: " ").last?.dropLast() else { continue }
                 suite.addTest(MainActor.assumeIsolated {

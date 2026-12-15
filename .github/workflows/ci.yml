@@ -459,6 +459,11 @@ jobs:
     if: needs.changes.outputs.carplay == 'true'
     name: iOS simulator tests
     runs-on: macos-15
+    # DIAGNOSTIC ONLY (never merge): several runners at once to catch the hang.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -473,7 +478,7 @@ jobs:
         if: failure() && steps.car_artwork.outcome == 'failure'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: operalibre-carplay-cover-test-results
+          name: operalibre-carplay-cover-test-results-${{ matrix.shard }}
           path: output/car-artwork-tests/*.xcresult
           if-no-files-found: warn
 
@@ -486,7 +491,7 @@ jobs:
         if: failure() && steps.native.outcome == 'failure'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: operalibre-ios-native-test-results
+          name: operalibre-ios-native-test-results-${{ matrix.shard }}
           path: output/ios-native-tests/*.xcresult
           if-no-files-found: warn
 
