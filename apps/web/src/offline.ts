@@ -12,6 +12,7 @@ import {
   type BackgroundDownloadStatus
 } from "./backgroundDownloads";
 import { fileExtension, storedMediaExtension } from "./mediaFiles";
+import { safePathSegment } from "./storagePath";
 import { MAX_COVER_BYTES, coverMediaKind, coverRevision } from "./bookCover.ts";
 import { revalidatedCompanion } from "./companionCache";
 import { downloadWebBook } from "./offlineDownload";
@@ -133,20 +134,16 @@ const libraryKey = (userId: string) => scopedKey(`library:${userId}`);
 const progressKey = (userId: string, bookId: string) => scopedKey(`progress:${userId}:${bookId}`);
 const mediaKey = (bookId: string, kind: string, scope = getServerStorageKey()) => `${scope}:${bookId}:${kind}`;
 
-function sanitizeSegment(value: string) {
-  return value.replace(/[^A-Za-z0-9._-]/g, "_");
-}
-
 const bookDirectory = (bookId: string) =>
-  `${MEDIA_ROOT}/${sanitizeSegment(getServerStorageKey())}/${sanitizeSegment(bookId)}`;
+  `${MEDIA_ROOT}/${safePathSegment(getServerStorageKey())}/${safePathSegment(bookId)}`;
 const nativeLibraryPath = (userId: string) =>
-  `${MEDIA_ROOT}/${sanitizeSegment(getServerStorageKey())}/library-${sanitizeSegment(userId)}.json`;
-const legacyBookDirectory = (bookId: string) => `${MEDIA_ROOT}/${sanitizeSegment(bookId)}`;
+  `${MEDIA_ROOT}/${safePathSegment(getServerStorageKey())}/library-${safePathSegment(userId)}.json`;
+const legacyBookDirectory = (bookId: string) => `${MEDIA_ROOT}/${safePathSegment(bookId)}`;
 
 // WKWebView's capacitor:// file server picks the Content-Type from the file
 // extension, so stored files must carry an extension the platform can type.
 const trackFileName = (track: Track, extension: string) =>
-  `track-${sanitizeSegment(track.id)}.${extension}`;
+  `track-${safePathSegment(track.id)}.${extension}`;
 const trackFilePath = (book: Book, track: Track) =>
   `${bookDirectory(book.id)}/${trackFileName(track, storedMediaExtension(fileExtension(track.fileName, "mp3")))}`;
 // Where a download made before the stored-extension rule landed still sits.
@@ -172,14 +169,14 @@ const coverFilePath = (book: Book) => {
 // The ebook, its picture supplements, and any loose images, kept beside the
 // audio so a downloaded book can be read as well as heard.
 const companionFilePath = (book: Book, companion: CompanionFile) =>
-  `${bookDirectory(book.id)}/companion-${sanitizeSegment(companion.id)}.${sanitizeSegment(companion.extension || "bin")}`;
+  `${bookDirectory(book.id)}/companion-${safePathSegment(companion.id)}.${safePathSegment(companion.extension || "bin")}`;
 const syncMapFilePath = (book: Book) => `${bookDirectory(book.id)}/sync.json`;
 const syncMapEtagKey = (book: Book) => scopedKey(`syncEtag:${book.id}`);
 const companionMediaKind = (companion: CompanionFile) => `companion:${companion.id}`;
 const SYNC_MAP_KIND = "sync";
 
 const backgroundDownloadJobId = (book: Pick<Book, "id">, retryMissing = false, scope = getServerStorageKey()) =>
-  `${sanitizeSegment(scope)}-${sanitizeSegment(book.id)}${retryMissing ? "-missing" : ""}`;
+  `${safePathSegment(scope)}-${safePathSegment(book.id)}${retryMissing ? "-missing" : ""}`;
 
 export async function getActiveBookBackgroundDownloads(books: readonly Book[]) {
   const scope = getServerStorageKey();
@@ -375,7 +372,7 @@ export function newestLibrarySnapshot(
 async function writeNativeLibrary(userId: string, snapshot: LibrarySnapshot) {
   // Freeze the scope before yielding so changing servers cannot redirect an
   // in-flight write into the next server's native catalogue.
-  const directory = `${MEDIA_ROOT}/${sanitizeSegment(getServerStorageKey())}`;
+  const directory = `${MEDIA_ROOT}/${safePathSegment(getServerStorageKey())}`;
   const path = nativeLibraryPath(userId);
   await ensureMediaDirectory(directory);
   const bytes = new TextEncoder().encode(JSON.stringify(snapshot));
@@ -870,11 +867,11 @@ export type ShelfCoverVariant = "display" | "thumb";
 // keys a cover by server address and session token and iOS empties it at
 // will, so the shelf keeps its own copy, named by the cover's revision.
 const COVER_CACHE_ROOT = "cover-cache";
-const coverCacheDirectory = () => `${COVER_CACHE_ROOT}/${sanitizeSegment(getServerStorageKey())}`;
+const coverCacheDirectory = () => `${COVER_CACHE_ROOT}/${safePathSegment(getServerStorageKey())}`;
 function shelfCoverPath(book: Book, variant: ShelfCoverVariant = "display") {
   const revision = coverRevision(book);
   if (!revision) return null;
-  const stem = `${coverCacheDirectory()}/${sanitizeSegment(book.id)}-${sanitizeSegment(revision)}`;
+  const stem = `${coverCacheDirectory()}/${safePathSegment(book.id)}-${safePathSegment(revision)}`;
   return variant === "thumb" ? `${stem}-thumb.jpg` : `${stem}.${coverExtension(book)}`;
 }
 
@@ -917,8 +914,8 @@ export async function cacheShelfCover(book: Book, url: string, variant: ShelfCov
       await Filesystem.writeFile({ path, directory: MEDIA_DIRECTORY, data: toBase64(data.buffer as ArrayBuffer) });
       // A replaced cover leaves its earlier revision behind; keep only the newest
       // revision's variants (display and thumb may coexist for the same revision).
-      const prefix = `${sanitizeSegment(book.id)}-`;
-      const currentRevisionStem = revision ? `${prefix}${sanitizeSegment(revision)}` : null;
+      const prefix = `${safePathSegment(book.id)}-`;
+      const currentRevisionStem = revision ? `${prefix}${safePathSegment(revision)}` : null;
       const name = path.slice(directory.length + 1);
       const files = await Filesystem.readdir({ path: directory, directory: MEDIA_DIRECTORY }).catch(() => null);
       await Promise.all((files?.files ?? [])
