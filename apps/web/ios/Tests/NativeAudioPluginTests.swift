@@ -5,6 +5,11 @@ import XCTest
 /// NativeAudioPlugin's lock screen metadata, through the Capacitor bridge calls the web app makes.
 @MainActor
 final class NativeAudioPluginTests: XCTestCase {
+    nonisolated override class func setUp() {
+        super.setUp()
+        finishFirstNowPlayingUpdate()
+    }
+
     func testChangedCoverSourceIsNotHiddenByTheCachedCover() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

@@ -7,6 +7,11 @@ import XCTest
 /// playback of generated silent WAV files in an isolated simulator test bundle.
 @MainActor
 final class AudiobookPlayerTests: XCTestCase {
+    nonisolated override class func setUp() {
+        super.setUp()
+        finishFirstNowPlayingUpdate()
+    }
+
     func testCompactAudioSourceKeepsCredentialsAndOtherSources() throws {
         let source = try XCTUnwrap(URL(string: "https://server.test/prefix/api/books/book/tracks/track/stream?token=private%2Bvalue&compact=0"))
         let compact = compactAudioSource(source)
@@ -627,8 +632,13 @@ final class PacketAudioTransportTests: XCTestCase {
             let gone = asset("gone", transport)
             released = gone
             gone.queue.sync { _ = gone.fetch("range", offset: 0, count: 4) { _ in lateDelivery = true } }
+            // Released only once the window is at the server. Its deinit cancels the
+            // window, and a cancel that beats URLSession's start of the task means the
+            // request is never sent, so there is no late reply to drop.
+            withExtendedLifetime(gone) {
+                waitFor("held window arrived at the server") { PacketStubProtocol.heldCount == 1 }
+            }
         }
-        waitFor("held window arrived at the server") { PacketStubProtocol.heldCount == 1 }
         waitFor("asset deallocated") { released == nil }
         XCTAssertEqual(transport.activeTransferCount, 0)
         PacketStubProtocol.releaseHeld()
