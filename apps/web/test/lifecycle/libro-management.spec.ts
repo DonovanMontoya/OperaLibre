@@ -80,7 +80,7 @@ test("reconnect targets one account and discards a cancelled password", async ({
   await dialog.getByRole("button", { name: "Connect Libro.fm", exact: true }).press("Enter");
   await expect(dialog.locator("article")).toHaveCount(2);
   await expect(dialog.getByLabel("Password", { exact: true })).toHaveCount(0);
-  expect(await page.evaluate(() => (window as unknown as { libroCalls: { method: string; body: unknown }[] }).libroCalls.filter(call => call.method === "POST").map(call => call.body))).toContainEqual({ email: "family@example.test", password: "fixture-password" });
+  expect(await page.evaluate(() => window.libroCalls!.filter(call => call.method === "POST").map(call => call.body))).toContainEqual({ email: "family@example.test", password: "fixture-password" });
 });
 
 test("adding and disconnecting an account preserves the other library", async ({ page }) => {
@@ -100,7 +100,7 @@ test("adding and disconnecting an account preserves the other library", async ({
   await expect(page.getByRole("heading", { name: "First Purchase", exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Second Purchase", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Import First Purchase", exact: true }).press("Enter");
-  expect(await page.evaluate(() => (window as unknown as { libroCalls: { path: string; method: string }[] }).libroCalls.some(call => call.method === "POST" && call.path.endsWith("/import?email=personal%40example.test")))).toBe(true);
+  expect(await page.evaluate(() => window.libroCalls!.some(call => call.method === "POST" && call.path.endsWith("/import?email=personal%40example.test")))).toBe(true);
 });
 
 test("the first connection returns focus to Manage and exposes purchases", async ({ page }) => {

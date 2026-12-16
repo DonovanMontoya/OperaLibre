@@ -1,17 +1,10 @@
 import { test, expect, type Page } from '@playwright/test';
 import type { FixtureControls } from './reader';
 
-type TestReader = { rendition: {
-  currentLocation(): { start: { cfi: string; href: string } };
-  location?: { start: { cfi: string } };
-  q: { enqueue(task: () => void): Promise<void> };
-  annotations: { _annotations: Record<string, { cfiRange: string }> };
-  getContents(): Array<{ range(cfi: string): Range }>;
-} };
 declare global { interface Window { followFixture: FixtureControls } }
 async function state(page: Page) {
   return page.evaluate(() => {
-    const r = (window as unknown as { __operalibreReader?: TestReader }).__operalibreReader?.rendition;
+    const r = window.__operalibreReader?.rendition;
     if (!r) return { cfi: '', href: '', count: 0, text: '' };
     let location;
     try { location = r.currentLocation()?.start; } catch { return { cfi: '', href: '', count: 0, text: '' }; }
@@ -32,7 +25,7 @@ async function open(page: Page, recovery = true) {
 // is the one on screen.
 async function settled(page: Page, time: number) {
   await expect.poll(() => page.evaluate(async time => {
-    const r = (window as unknown as { __operalibreReader: TestReader }).__operalibreReader.rendition;
+    const r = window.__operalibreReader!.rendition;
     if (window.followFixture.position !== time) return false;
     await new Promise(requestAnimationFrame);
     const shown = r.currentLocation()?.start?.cfi;

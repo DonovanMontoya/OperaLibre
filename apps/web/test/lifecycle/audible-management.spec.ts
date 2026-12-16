@@ -154,8 +154,8 @@ test("closing during a slow start cancels the session when its response arrives"
   await expect(page.getByRole("button", { name: "Preparing sign-in…" })).toBeVisible();
   await page.getByRole("button", { name: "Cancel Audible sign-in" }).press("Enter");
   await expect(page.getByRole("dialog", { name: /^(Connect|Reconnect) Audible$/ })).toHaveCount(0);
-  await page.evaluate(() => (window as unknown as { finishAudibleStart: () => void }).finishAudibleStart());
-  await expect.poll(() => page.evaluate(() => (window as unknown as { audibleCalls: { path: string; method: string; }[] }).audibleCalls.some(call => call.method === "DELETE" && call.path.endsWith("fixture-session")))).toBe(true);
+  await page.evaluate(() => window.finishAudibleStart!());
+  await expect.poll(() => page.evaluate(() => window.audibleCalls!.some(call => call.method === "DELETE" && call.path.endsWith("fixture-session")))).toBe(true);
 });
 
 test("an unfinished sign-in can be resumed and cancelled after reopening settings", async ({ page }) => {
@@ -261,7 +261,7 @@ test("setup check shows request failure and keeps the error after the icon reset
 });
 
 async function setFailure(page: import("@playwright/test").Page, kind: string, enabled: boolean) {
-  await page.evaluate(({ kind, enabled }) => (window as unknown as { setAudibleFailure: (kind: string, enabled: boolean) => void }).setAudibleFailure(kind, enabled), { kind, enabled });
+  await page.evaluate(({ kind, enabled }) => window.setAudibleFailure!(kind, enabled), { kind, enabled });
 }
 
 for (const native of [false, true]) {
@@ -326,15 +326,15 @@ test("a catalog response started before disconnect cannot restore a removed acco
   await page.goto(`${site.url}test/audible-management.html?connected&catalog&native`);
   const catalog = page.getByRole("region", { name: "Cached Audible purchases" });
   await expect(catalog).toContainText("Family Purchase");
-  await page.evaluate(() => (window as unknown as { holdAudibleCatalog: () => void }).holdAudibleCatalog());
+  await page.evaluate(() => window.holdAudibleCatalog!());
   await page.getByRole("button", { name: "Rename", exact: true }).press("Enter");
   await page.getByLabel("Account label", { exact: true }).fill("Personal");
   await page.getByRole("button", { name: "Save", exact: true }).press("Enter");
-  await expect.poll(() => page.evaluate(() => typeof (window as unknown as { releaseAudibleCatalog?: () => void }).releaseAudibleCatalog)).toBe("function");
+  await expect.poll(() => page.evaluate(() => typeof window.releaseAudibleCatalog)).toBe("function");
   await page.getByRole("button", { name: "Disconnect", exact: true }).press("Enter");
   await page.getByRole("button", { name: "Disconnect account", exact: true }).press("Enter");
   await expect(catalog.locator("li")).toHaveCount(0);
-  await page.evaluate(() => (window as unknown as { releaseAudibleCatalog: () => void }).releaseAudibleCatalog());
+  await page.evaluate(() => window.releaseAudibleCatalog!());
   await expect(page.getByText("Account disconnected.", { exact: true })).toBeVisible();
   await expect(catalog.locator("li")).toHaveCount(0);
   await expect(catalog.getByRole("option")).toHaveCount(2);
@@ -345,13 +345,13 @@ test("a discovery poll started before refresh cannot discard its optimistic job"
   await page.goto(`${site.url}test/audible-management.html?connected&native`);
   const refresh = page.getByRole("button", { name: "Refresh purchases", exact: true });
   await expect(refresh).toBeEnabled();
-  await page.evaluate(() => (window as unknown as { holdAudibleJobs: () => void }).holdAudibleJobs());
+  await page.evaluate(() => window.holdAudibleJobs!());
   await page.clock.fastForward(15000);
-  await expect.poll(() => page.evaluate(() => typeof (window as unknown as { releaseAudibleJobs?: () => void }).releaseAudibleJobs)).toBe("function");
+  await expect.poll(() => page.evaluate(() => typeof window.releaseAudibleJobs)).toBe("function");
   await refresh.press("Enter");
   const refreshing = page.getByRole("button", { name: "Refreshing purchases", exact: true });
   await expect(refreshing).toBeDisabled();
-  await page.evaluate(() => (window as unknown as { releaseAudibleJobs: () => void }).releaseAudibleJobs());
+  await page.evaluate(() => window.releaseAudibleJobs!());
   const check = page.getByRole("button", { name: "Check setup", exact: true });
   await check.press("Enter");
   await expect(check).toHaveAttribute("title", "Setup ready.");
@@ -363,13 +363,13 @@ test("connection status captured before disconnect cannot restore the removed ac
   await page.goto(`${site.url}test/audible-management.html?connected&catalog&native`);
   const catalog = page.getByRole("region", { name: "Cached Audible purchases" });
   await expect(catalog).toContainText("Family Purchase");
-  await page.evaluate(() => (window as unknown as { holdAudibleStatus: () => void }).holdAudibleStatus());
+  await page.evaluate(() => window.holdAudibleStatus!());
   await page.getByRole("button", { name: "Check setup", exact: true }).press("Enter");
-  await expect.poll(() => page.evaluate(() => typeof (window as unknown as { releaseAudibleStatus?: () => void }).releaseAudibleStatus)).toBe("function");
+  await expect.poll(() => page.evaluate(() => typeof window.releaseAudibleStatus)).toBe("function");
   await page.getByRole("button", { name: "Disconnect", exact: true }).press("Enter");
   await page.getByRole("button", { name: "Disconnect account", exact: true }).press("Enter");
   await expect(page.getByText("Account disconnected.", { exact: true })).toBeVisible();
-  await page.evaluate(() => (window as unknown as { releaseAudibleStatus: () => void }).releaseAudibleStatus());
+  await page.evaluate(() => window.releaseAudibleStatus!());
   await expect(page.getByRole("button", { name: "Check setup", exact: true })).toBeEnabled();
   await expect(page.getByRole("button", { name: "Disconnect", exact: true })).toHaveCount(0);
   await expect(catalog.getByRole("option")).toHaveCount(2);
@@ -392,12 +392,12 @@ test("a successful account update clears a previous connection-status error", as
 test("an ordinary catalog refresh does not invalidate a successful connection check", async ({ page }) => {
   await page.goto(`${site.url}test/audible-management.html?connected&catalog&native`);
   await expect(page.getByRole("region", { name: "Cached Audible purchases" })).toContainText("Family Purchase");
-  await page.evaluate(() => (window as unknown as { holdAudibleStatus: () => void }).holdAudibleStatus());
+  await page.evaluate(() => window.holdAudibleStatus!());
   const check = page.getByRole("button", { name: "Check setup", exact: true });
   await check.press("Enter");
-  await expect.poll(() => page.evaluate(() => typeof (window as unknown as { releaseAudibleStatus?: () => void }).releaseAudibleStatus)).toBe("function");
-  await page.evaluate(() => (window as unknown as { refreshAudibleCatalog: () => Promise<void> }).refreshAudibleCatalog());
-  await page.evaluate(() => (window as unknown as { releaseAudibleStatus: () => void }).releaseAudibleStatus());
+  await expect.poll(() => page.evaluate(() => typeof window.releaseAudibleStatus)).toBe("function");
+  await page.evaluate(() => window.refreshAudibleCatalog!());
+  await page.evaluate(() => window.releaseAudibleStatus!());
   await expect(check).toHaveAttribute("title", "Setup ready.");
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
@@ -417,11 +417,11 @@ test("an approved request refreshes on its timer without a catalog fetch restart
   });
   await page.goto(`${site.url}test/audible-management.html?connected&reader&catalog`);
   await expect(page.getByRole("region", { name: "Cached Audible purchases" })).toContainText("Family Purchase");
-  await page.evaluate(() => (window as unknown as { refreshAudibleCatalog: () => Promise<void> }).refreshAudibleCatalog());
+  await page.evaluate(() => window.refreshAudibleCatalog!());
   expect(requests).toBe(1);
   await page.clock.fastForward(5000);
   await expect.poll(() => requests).toBe(2);
-  await page.evaluate(() => (window as unknown as { refreshAudibleCatalog: () => Promise<void> }).refreshAudibleCatalog());
+  await page.evaluate(() => window.refreshAudibleCatalog!());
   expect(requests).toBe(2);
 });
 

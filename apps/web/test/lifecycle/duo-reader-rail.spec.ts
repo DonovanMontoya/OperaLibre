@@ -108,21 +108,21 @@ test('the reader resizes its page when epub.js measures the new stage before the
   const layout = () => page.evaluate(() => {
     const stage = document.querySelector<HTMLElement>('.epub-stage')!;
     const iframe = stage.querySelector('iframe');
-    const rendition = (window as any).__operalibreReader?.rendition;
+    const rendition = window.__operalibreReader?.rendition;
     return { heightDifference: iframe ? iframe.offsetHeight - stage.clientHeight : null,
-      cfi: rendition?.currentLocation()?.start?.cfi as string | undefined };
+      cfi: rendition?.currentLocation()?.start?.cfi };
   });
   await expect.poll(async () => (await layout()).heightDifference).toBe(0);
   await expect.poll(async () => (await layout()).cfi).toBeTruthy();
   const before = (await layout()).cfi;
   await page.evaluate(() => {
     const stage = document.querySelector<HTMLElement>('.epub-stage')!;
-    const rendition = (window as any).__operalibreReader.rendition;
+    const rendition = window.__operalibreReader!.rendition;
     // A toolbar disappearing grows the stage. epub.js can measure that new
     // percentage height while the iframe still has its previous fixed height.
     stage.style.height = `${stage.clientHeight + 56}px`;
-    rendition.manager.container.style.height = '100%';
-    rendition.manager.updateLayout();
+    rendition.manager!.container.style.height = '100%';
+    rendition.manager!.updateLayout();
   });
   await expect.poll(async () => (await layout()).heightDifference).toBe(0);
   await expect.poll(async () => (await layout()).cfi).toBe(before);

@@ -1012,10 +1012,7 @@ export function EpubReadalong({
         }
         if (import.meta.env.DEV) {
           // Inspectable from the console while developing the reader.
-          // Not a declared Window member: the lifecycle tests declare their own
-          // narrower shape for it, which a declaration here would clash with.
-          // Object.assign sets the property the same way an assignment does.
-          Object.assign(window, { __operalibreReader: { book, rendition } });
+          window.__operalibreReader = { book, rendition };
           window.__operalibreReaderOpens = [...(window.__operalibreReaderOpens ?? []), `${Math.round(performance.now())}:${url.slice(-12)}`];
         }
 
