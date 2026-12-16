@@ -85,11 +85,67 @@ test("a queue rebuild after restore reloads AVPlayer where the listener was", as
   detach();
 });
 
+test("a same-track refresh keeps the last quarter-second ticks on older iOS builds", async () => {
+  const audio = new ControlElement();
+  const detach = attach(audio, "track-1", 120);
+  await loaded();
+  for (const positionSeconds of [120, 120.25, 120.5, 120.75]) {
+    emit("state", { trackId: "track-1", positionSeconds, durationSeconds: 1800, isPlaying: true, readyToPlay: true });
+  }
+  detach();
+  const next = attach(audio, "track-1");
+  try {
+    assert.equal((await loaded()).positionSeconds, 120.75);
+  } finally {
+    next();
+  }
+});
+
+test("a refresh between ticks resumes where AVPlayer stopped", async () => {
+  const audio = new ControlElement();
+  const detach = attach(audio, "track-1", 120);
+  await loaded();
+  emit("state", { trackId: "track-1", positionSeconds: 121, durationSeconds: 1800, isPlaying: true, readyToPlay: true });
+  const stop = Promise.withResolvers<Record<string, unknown>>();
+  bridge.stopResult = stop.promise;
+  detach();
+  bridge.stopResult = undefined;
+  const count = bridge.loads.length;
+  const next = attach(audio, "track-1");
+  try {
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(bridge.loads.length, count, "the replacement loaded before stop completed");
+    stop.resolve({ scopeKey: "reader:book", trackId: "track-1", positionSeconds: 121.19 });
+    assert.equal((await loaded()).positionSeconds, 121.19);
+  } finally {
+    next();
+  }
+});
+
+test("a stop reply for another book or queue item cannot move the replacement clock", async () => {
+  for (const [scopeKey, trackId] of [["reader:other", "track-1"], ["reader:book", "track-2"]]) {
+    const audio = new ControlElement();
+    const detach = attach(audio, "track-1", 120);
+    await loaded();
+    bridge.stopResult = Promise.resolve({ scopeKey, trackId, positionSeconds: 2 });
+    detach();
+    bridge.stopResult = undefined;
+    const next = attach(audio, "track-1");
+    try {
+      assert.equal((await loaded()).positionSeconds, 120);
+    } finally {
+      next();
+    }
+  }
+});
+
 test("the carried clock yields to a pending seek, another track, and CarPlay", async () => {
   const audio = new ControlElement();
   let detach = attach(audio, "track-1", 600);
   await loaded();
+  bridge.stopResult = Promise.resolve({ scopeKey: "reader:book", trackId: "track-1", positionSeconds: 600.2 });
   detach();
+  bridge.stopResult = undefined;
   detach = attach(audio, "track-1", 45);
   assert.equal((await loaded()).positionSeconds, 45, "a queued seek must win");
   detach();
