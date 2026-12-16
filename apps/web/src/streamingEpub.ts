@@ -1,5 +1,28 @@
 import type { Book } from "epubjs";
 import type Archive from "epubjs/types/archive";
+import type { EpubArchiveInput } from "./epubjsTypes";
+
+/** The epub.js internals the streaming path patches. Book.replacements and
+ * Resources.replaceCss/createCssFile are private in epub.js's types, and
+ * Book.archive is typed as its zip Archive class, which the streaming adapter
+ * stands in for without being one. */
+interface StreamingBookInternals {
+  archive: Archive | ReturnType<typeof streamingArchive>;
+  replacements(): Promise<unknown>;
+  resources: {
+    urls: string[];
+    replacementUrls: string[];
+    relativeTo(url: string): string[];
+    substitute(content: string, url?: string): string;
+    createCssFile(href: string): Promise<string | undefined>;
+    replacements(): Promise<unknown>;
+    replaceCss(): Promise<unknown>;
+  };
+}
+
+function streamingInternals(book: Book): StreamingBookInternals {
+  return book as unknown as StreamingBookInternals;
+}
 
 /** Keep the original media token and reverse-proxy prefix on every member URL. */
 export function epubEntryUrl(source: string, path: string): string {
@@ -257,11 +280,11 @@ function cachedStreamingArchive(
 }
 
 export function attachEpubReadArchive(book: Book, archive: ReturnType<typeof cachedStreamingArchive>) {
-  const unarchive = book.unarchive;
+  const unarchive: (this: { archive?: Archive }, input: EpubArchiveInput) => Promise<unknown> = book.unarchive;
   archive.setFallbackLoader(async (data) => {
-    const holder = { archive: undefined as Archive | undefined };
+    const holder: { archive?: Archive } = { archive: undefined };
     try {
-      await unarchive.call(holder as Book, data as unknown as BinaryType);
+      await unarchive.call(holder, data);
       return holder.archive!;
     } catch (error) {
       holder.archive?.destroy();
@@ -269,10 +292,7 @@ export function attachEpubReadArchive(book: Book, archive: ReturnType<typeof cac
     }
   });
   attachStreamingArchive(book, archive as ReturnType<typeof streamingArchive>);
-  const streamingBook = book as unknown as {
-    replacements(): Promise<unknown>;
-    resources: { replacements(): Promise<unknown>; replaceCss(): Promise<unknown> };
-  };
+  const streamingBook = streamingInternals(book);
   const replacements = streamingBook.replacements.bind(book);
   let refreshed: Promise<unknown> | undefined;
   const refresh = () => {
@@ -302,19 +322,10 @@ export function attachStreamingArchive(book: Book, archive: ReturnType<typeof st
   // epub.js exposes unarchive as its extension point. Its normal open("binary")
   // establishes archive-relative paths, then uses this adapter for all reads.
   book.unarchive = async () => {
-    book.archive = archive as unknown as Archive;
+    streamingInternals(book).archive = archive;
     return book.archive;
   };
-  const streamingBook = book as unknown as {
-    replacements(): Promise<unknown>;
-    resources: {
-      urls: string[];
-      replacementUrls: string[];
-      relativeTo(url: string): string[];
-      substitute(content: string, url?: string): string;
-      createCssFile(href: string): Promise<string | undefined>;
-    };
-  };
+  const streamingBook = streamingInternals(book);
   const replacements = streamingBook.replacements.bind(book);
   streamingBook.replacements = () => {
     const resources = streamingBook.resources;
