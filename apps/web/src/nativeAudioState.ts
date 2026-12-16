@@ -19,11 +19,9 @@ export function reflectNativeAudioState(
   wasPlaying: boolean
 ) {
   const hasPosition = Number.isFinite(state.positionSeconds);
-  if (hasPosition) {
-    if (Math.abs(audio.currentTime - state.positionSeconds) > 0.75) {
-      audio.currentTime = state.positionSeconds;
-    }
-  }
+  // This is a source-free control clock. Skipping small updates would replay
+  // the last fraction of a second when a fallback resumes from currentTime.
+  if (hasPosition) audio.currentTime = state.positionSeconds;
   if (wasPlaying !== state.isPlaying) {
     audio.dispatchEvent(new Event(state.isPlaying ? "play" : "pause"));
   }
