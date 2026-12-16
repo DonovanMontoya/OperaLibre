@@ -19,8 +19,8 @@ test('large shelf search and real playback remain functional', async ({ page }, 
   const requests: Record<string, number> = {};
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(() => {
-    const timing = { frames: [] as number[], collecting: false };
-    (window as any).__performanceTiming = timing;
+    const timing: PerformanceTimingProbe = { frames: [], collecting: false };
+    window.__performanceTiming = timing;
     let previous = performance.now();
     function frame(now: number) {
       if (timing.collecting) timing.frames.push(now - previous);
@@ -34,7 +34,7 @@ test('large shelf search and real playback remain functional', async ({ page }, 
     const firstRows = new MutationObserver(() => {
       if (!document.querySelector('.book-row')) return;
       firstRows.disconnect();
-      requestAnimationFrame(() => setTimeout(() => { (timing as any).firstRowsMs = performance.now(); }, 0));
+      requestAnimationFrame(() => setTimeout(() => { timing.firstRowsMs = performance.now(); }, 0));
     });
     firstRows.observe(document, { childList: true, subtree: true });
     localStorage.setItem('operalibre.serverUrl', location.origin);
@@ -73,8 +73,8 @@ test('large shelf search and real playback remain functional', async ({ page }, 
   const summary = page.locator('.library-results-summary');
   await expect(summary).toContainText(`${count} of ${count} books`);
   await expect(page.locator('.book-row').first()).toContainText('Fixture Book 0000');
-  await page.waitForFunction(() => (window as any).__performanceTiming.firstRowsMs > 0);
-  const firstRowsMs = await page.evaluate(() => (window as any).__performanceTiming.firstRowsMs as number);
+  await page.waitForFunction(() => (window.__performanceTiming?.firstRowsMs ?? 0) > 0);
+  const firstRowsMs = await page.evaluate(() => window.__performanceTiming!.firstRowsMs!);
   expect(firstRowsMs, 'the first books were drawn').toBeGreaterThan(0);
   const openLibrary = page.getByRole('button', { name: 'Open library', exact: true });
   if (await openLibrary.isVisible()) await openLibrary.click();
@@ -90,13 +90,13 @@ test('large shelf search and real playback remain functional', async ({ page }, 
   await search.evaluate(input => input.addEventListener('input', () => {
     const start = performance.now();
     requestAnimationFrame(() => setTimeout(() => {
-      (window as any).__performanceTiming.clearSearchMs = performance.now() - start;
+      window.__performanceTiming!.clearSearchMs = performance.now() - start;
     }, 0));
   }, { once: true }));
   await search.fill('');
   await expect(summary).toContainText(`${count} of ${count} books`);
-  await page.waitForFunction(() => (window as any).__performanceTiming.clearSearchMs > 0);
-  const clearSearchMs = await page.evaluate(() => (window as any).__performanceTiming.clearSearchMs as number);
+  await page.waitForFunction(() => (window.__performanceTiming?.clearSearchMs ?? 0) > 0);
+  const clearSearchMs = await page.evaluate(() => window.__performanceTiming!.clearSearchMs!);
   const pane = page.locator('.library-pane');
   const last = page.locator(`[data-book-id="book-${count - 1}"]`);
   if (count >= 200) {
@@ -134,7 +134,7 @@ test('large shelf search and real playback remain functional', async ({ page }, 
         const sample = () => {
           if (audio.paused || !audio.isConnected) return;
           if (audio.currentTime > 0.001) {
-            (window as any).__performanceTiming.playToClockMs = performance.now() - click;
+            window.__performanceTiming!.playToClockMs = performance.now() - click;
           } else requestAnimationFrame(sample);
         };
         requestAnimationFrame(sample);
@@ -143,9 +143,9 @@ test('large shelf search and real playback remain functional', async ({ page }, 
   });
   await play.click();
   await expect.poll(() => page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.currentTime)).toBeGreaterThan(2);
-  const playToClockMs = await page.evaluate(() => (window as any).__performanceTiming.playToClockMs as number);
+  const playToClockMs = await page.evaluate(() => window.__performanceTiming!.playToClockMs!);
   expect(playToClockMs, 'the selected player started and its clock advanced').toBeGreaterThan(0);
-  await page.evaluate(() => { (window as any).__performanceTiming.collecting = true; });
+  await page.evaluate(() => { window.__performanceTiming!.collecting = true; });
   const before = await page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.currentTime);
   if (await openLibrary.isVisible()) await openLibrary.click();
   await search.fill('Fixture Book 0001');
@@ -156,7 +156,7 @@ test('large shelf search and real playback remain functional', async ({ page }, 
   expect(unexpected).toEqual([]);
   expect(errors).toEqual([]);
   const playbackFramesMs = await page.evaluate(() => {
-    const timing = (window as any).__performanceTiming; timing.collecting = false; return timing.frames;
+    const timing = window.__performanceTiming!; timing.collecting = false; return timing.frames;
   });
   await testInfo.attach('measurements', { contentType: 'application/json', body: Buffer.from(JSON.stringify({
     schema: 1, project: testInfo.project.name, books: count, firstRowsMs, clearSearchMs, searchTimesMs: searchTimes,
