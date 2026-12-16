@@ -204,7 +204,7 @@ test("only the newest native update survives a slow web seek", () => {
   ]);
 });
 
-test("harmless sub-second drift does not seek the control element", () => {
+test("the control clock keeps sub-second advances for a fallback", () => {
   const events: string[] = [];
   const audio = {
     currentTime: 480,
@@ -217,7 +217,7 @@ test("harmless sub-second drift does not seek the control element", () => {
 
   reflectNativeAudioState(audio, { positionSeconds: 480.5, isPlaying: true }, true);
 
-  assert.equal(audio.currentTime, 480);
+  assert.equal(audio.currentTime, 480.5);
   assert.deepEqual(events, ["timeupdate"]);
 });
 

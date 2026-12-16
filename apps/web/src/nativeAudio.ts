@@ -95,6 +95,8 @@ type NativeAudioRecoveryIdentity = {
   adopted: (session: NativeAudioAdoptedSession) => void;
 };
 
+type NativeClock = { scopeKey: string; trackId: string; positionSeconds: number };
+
 interface NativeAudioPlugin {
   load(options: {
     url: string;
@@ -142,7 +144,7 @@ interface NativeAudioPlugin {
    * false because a track change re-attaches moments later and a released
    * session would hand the lock screen to whatever was playing before.
    */
-  stop(options?: { releaseSession?: boolean }): Promise<void>;
+  stop(options?: { releaseSession?: boolean }): Promise<NativeClock | void>;
   addListener(eventName: "state", listener: (state: NativeAudioState) => void): Promise<PluginListenerHandle>;
   addListener(eventName: "ended", listener: (state: Partial<NativeAudioState>) => void): Promise<PluginListenerHandle>;
   addListener(eventName: "sleepTimerEnded", listener: () => void): Promise<PluginListenerHandle>;
@@ -200,7 +202,7 @@ async function adoptableNativeSession(
  */
 const detachedClocks = new WeakMap<
   HTMLAudioElement,
-  { scopeKey: string; trackId: string; positionSeconds: number }
+  NativeClock & { stopped?: Promise<NativeClock | void> }
 >();
 
 /** CarPlay kept playing past this element's clock; its checkpoint owns the resume. */
@@ -330,16 +332,12 @@ export function attachNativeAudioPlayer(
   const detached = detachedClocks.get(audio);
   detachedClocks.delete(audio);
   // A pending seek still wins; the carried clock only replaces the bare 0:00.
-  const resumePosition = detached
-    && detached.scopeKey === recovery.scopeKey
-    && detached.trackId === recovery.trackId
-    && Number.isFinite(detached.positionSeconds)
-    ? detached.positionSeconds
-    : undefined;
+  const previous = detached?.scopeKey === recovery.scopeKey && detached.trackId === recovery.trackId
+    ? detached : undefined;
   const controlClock = new NativeAudioControlClock(
     audio,
     recovery.source,
-    nativeStartupPosition(recovery.pendingPosition() ?? resumePosition, audio.currentTime)
+    nativeStartupPosition(recovery.pendingPosition() ?? previous?.positionSeconds, audio.currentTime)
   );
   let disposed = false;
   let endedFromNative = false;
@@ -433,6 +431,16 @@ export function attachNativeAudioPlayer(
   // no later tick, so nothing may load until every listener is in place.
   let listening = false;
   const listenerRegistrations: Promise<unknown>[] = [];
+  // The last tick can predate the stop, especially while the web view is
+  // suspended. Older native builds resolve stop without a position.
+  if (previous?.stopped) {
+    listenerRegistrations.push(previous.stopped.then((clock) => {
+      if (disposed || fellBack || !clock || clock.scopeKey !== recovery.scopeKey
+        || clock.trackId !== recovery.trackId || !Number.isFinite(clock.positionSeconds)
+        || recovery.pendingPosition() !== undefined || audio.currentTime !== previous.positionSeconds) return;
+      audio.currentTime = clock.positionSeconds;
+    }));
+  }
   const load = () => {
     const url = recovery.source;
     if (disposed || fellBack || !listening || !url) return;
@@ -653,11 +661,7 @@ export function attachNativeAudioPlayer(
 
   return () => {
     // Read before the clock is destroyed, while currentTime is still AVPlayer's.
-    detachedClocks.set(audio, {
-      scopeKey: recovery.scopeKey,
-      trackId: recovery.trackId,
-      positionSeconds: audio.currentTime
-    });
+    const positionSeconds = audio.currentTime;
     disposed = true;
     audio.removeEventListener("ratechange", rateChange);
     audio.removeEventListener("volumechange", volumeChange);
@@ -669,8 +673,15 @@ export function attachNativeAudioPlayer(
     for (const handle of listenerHandles) void handle.remove();
     // The next UI attachment can adopt a track already playing in this queue.
     // Closing the player still releases the session explicitly.
-    if (engaged && (outgoingHandoff === null || pendingNativeTrackHandoff !== outgoingHandoff)) {
-      void stopNativeUnlessCarOwns({ releaseSession: false });
-    }
+    const handingOff = outgoingHandoff !== null && pendingNativeTrackHandoff === outgoingHandoff;
+    const stopped = engaged && !handingOff
+      ? stopNativeUnlessCarOwns({ releaseSession: false })
+      : previous?.stopped;
+    detachedClocks.set(audio, {
+      scopeKey: recovery.scopeKey,
+      trackId: recovery.trackId,
+      positionSeconds,
+      stopped
+    });
   };
 }
