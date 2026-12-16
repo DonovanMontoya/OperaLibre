@@ -7,6 +7,11 @@ import XCTest
 /// playback of generated silent WAV files in an isolated simulator test bundle.
 @MainActor
 final class AudiobookPlayerTests: XCTestCase {
+    nonisolated override class func setUp() {
+        super.setUp()
+        finishFirstNowPlayingUpdate()
+    }
+
     func testCompactAudioSourceKeepsCredentialsAndOtherSources() throws {
         let source = try XCTUnwrap(URL(string: "https://server.test/prefix/api/books/book/tracks/track/stream?token=private%2Bvalue&compact=0"))
         let compact = compactAudioSource(source)
