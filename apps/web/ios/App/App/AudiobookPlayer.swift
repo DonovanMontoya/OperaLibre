@@ -681,7 +681,8 @@ public final class AudiobookPlayer {
         }
     }
 
-    func stopOnMainThread(releaseSession: Bool) {
+    @discardableResult
+    func stopOnMainThread(releaseSession: Bool) -> (scopeKey: String, trackId: String, positionSeconds: Double)? {
         precondition(Thread.isMainThread)
         generation += 1
         sleepTimerRemaining = 0
@@ -689,10 +690,18 @@ public final class AudiobookPlayer {
         sleepTimerFinishedWhileInactive = false
         sleepAtChapterEnd = false
         sleepChapterLastPosition = nil
-        tearDownPlayer()
+        // A queue refresh can land between bridge ticks, or while the web view
+        // is suspended. Return the same position we save when playback stops.
+        let scope = recoveryScopeKey
+        let track = recoveryTrackId
+        let current = !isClipPreview && queuedItems.indices.contains(activeQueueIndex)
+            && player?.currentItem === queuedItems[activeQueueIndex]
+        let position = tearDownPlayer()
         if releaseSession {
             deactivateAudioSession()
         }
+        guard !releaseSession, current, let scope, let track else { return nil }
+        return (scope, track, position)
     }
 
     var status: AudiobookPlayerStatus {
@@ -1944,18 +1953,20 @@ public final class AudiobookPlayer {
             : nil
     }
 
-    private func tearDownPlayer(keepingStreamRecoveryTask: Bool = false) {
+    @discardableResult
+    private func tearDownPlayer(keepingStreamRecoveryTask: Bool = false) -> Double {
         cancelStreamStallRecovery(keepingBackgroundTask: keepingStreamRecoveryTask)
         streamPlaybackRequested = false
         streamRetryPosition = nil
-        let failurePosition = failedItemPosition
+        let position = finishedPositionSeconds ?? stablePlayerPosition()
+        player?.pause()
         failedPlaybackItem = nil
         failedPlaybackPosition = nil
         packetAudio?.cancel()
         packetAudio = nil
         persistCheckpoint(
             force: true,
-            positionSeconds: finishedPositionSeconds ?? failurePosition,
+            positionSeconds: position,
             durationSeconds: finishedDurationSeconds
         )
         statusObservation?.invalidate()
@@ -1986,7 +1997,6 @@ public final class AudiobookPlayer {
             NotificationCenter.default.removeObserver(rateChangeObserver)
         }
         rateChangeObserver = nil
-        player?.pause()
         if let queuePlayer = player as? AVQueuePlayer {
             queuePlayer.removeAllItems()
         } else {
@@ -2016,6 +2026,7 @@ public final class AudiobookPlayer {
         finishedDurationSeconds = nil
         pendingErrorWhileInactive = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        return position
     }
 
     private func finiteSeconds(_ time: CMTime) -> Double {

@@ -163,8 +163,15 @@ public final class NativeAudioPlugin: CAPPlugin, CAPBridgedPlugin, AudiobookPlay
     }
 
     @objc public func stop(_ call: CAPPluginCall) {
-        engine.stop(releaseSession: call.getBool("releaseSession") ?? true)
-        call.resolve()
+        let release = call.getBool("releaseSession") ?? true
+        DispatchQueue.main.async {
+            guard let stopped = self.engine.stopOnMainThread(releaseSession: release) else {
+                call.resolve()
+                return
+            }
+            call.resolve(["scopeKey": stopped.scopeKey, "trackId": stopped.trackId,
+                          "positionSeconds": stopped.positionSeconds])
+        }
     }
 
     // MARK: - AudiobookPlayerObserver
