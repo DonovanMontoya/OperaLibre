@@ -79,7 +79,6 @@ export function usePlaybackControls({
   nativeAudio,
   nativeAudioQueueReady,
   nativePlaybackPlayingRef,
-  pendingSeek,
   pendingSeekRef,
   persistProgress,
   playCancelGenerationRef,
@@ -156,7 +155,6 @@ export function usePlaybackControls({
   nativeAudio: boolean;
   nativeAudioQueueReady: boolean;
   nativePlaybackPlayingRef: RefObject<boolean>;
-  pendingSeek: PendingSeek | null;
   pendingSeekRef: RefObject<PendingSeek | null>;
   persistProgress: (options?: { keepalive?: boolean; periodic?: boolean }) => Promise<void>;
   playCancelGenerationRef: RefObject<number>;
@@ -457,6 +455,10 @@ export function usePlaybackControls({
     applyPlaybackVolume(audio);
     setDuration(Number.isFinite(audio.duration) ? audio.duration : 0);
 
+    // Read the ref, not this render's state: the restore can replace the
+    // resume position (a newer copy from another device) just before the
+    // metadata arrives, and seeking to the older one would then clear both.
+    const pendingSeek = pendingSeekRef.current;
     if (
       pendingSeek !== null &&
       pendingSeek.trackId === currentTrackKey &&

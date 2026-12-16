@@ -1153,7 +1153,6 @@ export function MainApp({
     nativeAudio,
     nativeAudioQueueReady,
     nativePlaybackPlayingRef,
-    pendingSeek,
     pendingSeekRef,
     persistProgress,
     playCancelGenerationRef,
