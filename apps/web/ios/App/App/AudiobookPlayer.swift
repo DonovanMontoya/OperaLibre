@@ -933,7 +933,7 @@ public final class AudiobookPlayer {
                 packetAudio.observePlayhead(fraction: position / duration)
             }
             self.recordListeningTime(player: player, time: time)
-            self.persistCheckpoint(force: false)
+            self.persistCheckpoint(force: self.playbackClockStopped(player))
             let chapterIndex = self.nowPlayingChapterIndex(
                 at: self.finiteSeconds(player.currentTime())
             )
@@ -2029,6 +2029,22 @@ public final class AudiobookPlayer {
 
     private func stablePlayerPosition() -> Double {
         failedItemPosition ?? stablePosition(player?.currentTime() ?? .invalid)
+    }
+
+    /// Whether the active item's clock has come to rest after a pause. The clock
+    /// keeps running for a moment after `pause()` returns (150 ms on a loaded
+    /// CI simulator), so the position `pause()` saved can trail where playback
+    /// stopped. The time observer runs again when playback stops, and saves then.
+    private func playbackClockStopped(_ player: AVPlayer) -> Bool {
+        guard
+            player.timeControlStatus == .paused,
+            initialSeekComplete,
+            let item = player.currentItem,
+            queuedItems.indices.contains(activeQueueIndex),
+            queuedItems[activeQueueIndex] === item,
+            let timebase = item.timebase
+        else { return false }
+        return CMTimebaseGetRate(timebase) == 0
     }
 
     private var failedItemPosition: Double? {

@@ -218,8 +218,15 @@ final class AudiobookPlayerTests: XCTestCase {
             return observer.ready && engine.status.positionSeconds > 0.5
         }
         XCTAssertEqual(engine.playbackRate, 1.75)
+        // The clock stops after pause() returns; on a loaded runner it ran on
+        // for 150 ms, past the position pause() saved. Watch only for the save
+        // that follows, once the clock has stopped.
         engine.pause()
-        until("next item paused") { !engine.status.isPlaying }
+        let monitor = StoppedClockCheckpointMonitor(player: queuePlayer)
+        engine.monitor = monitor
+        until("next item paused and saved where its clock stopped") {
+            !engine.status.isPlaying && monitor.savedWhileStopped
+        }
         let checkpoint = try XCTUnwrap(engine.recoveryState(forScope: "cancel-queue-test"))
         XCTAssertEqual(checkpoint.trackId, "cancel-next")
         XCTAssertGreaterThan(checkpoint.positionSeconds, 0.5)
