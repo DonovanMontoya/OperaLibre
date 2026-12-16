@@ -6,10 +6,17 @@ import type { Location } from 'epubjs';
 import type Contents from 'epubjs/types/contents';
 import type Manager from 'epubjs/types/managers/manager';
 
+// src/epubjsTypes.ts declares Rendition.manager as RenditionManager with only
+// the members the app reads. The specs also reach these manager internals.
+declare module '../src/epubjsTypes' {
+  interface RenditionManager extends Pick<Manager, 'display'> {
+    container: HTMLElement;
+    updateLayout(): void;
+  }
+}
+
 declare module 'epubjs/types/rendition' {
   export default interface Rendition {
-    // Created when the rendition attaches; not declared upstream.
-    manager?: Manager & { container: HTMLElement; updateLayout(): void };
     // Returns the start and end of the shown page, not a single location.
     currentLocation(): Location | undefined;
     // Returns one Contents per shown view.

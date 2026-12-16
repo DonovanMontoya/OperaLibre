@@ -8,9 +8,10 @@ import { holdNativeReveal } from "./useNativeTabs";
 import { readerPageDrawn, readerPageReset } from "./readerHandoff";
 import { classifyPageGesture, narrationTextOffset, pageTurnAtEdge } from "./readerPagination";
 import { beginPageTurnDrag, cancelPageTurn, pageTurnAnimates, runPageTurn, type PageTurnDirection, type PageTurnDrag } from "./readerPageTurn";
-import { type AnnotationStore, removeHighlight } from "./readerAnnotations";
+import { removeHighlight } from "./readerAnnotations";
 import { LocateFixed } from "lucide-react";
 import type { Contents, Book as EpubBook, EpubCFI, Location, Rendition } from "epubjs";
+import type {} from "./epubjsTypes";
 import {
   anchorAfterRelocation,
   anchorOnPage,
@@ -449,11 +450,7 @@ export function EpubReadalong({
   // idle queue's turn is run at once instead; a busy one keeps its order and
   // the page simply turns without the motion.
   const turnWithinTransition = useCallback((rendition: Rendition, direction: PageTurnDirection) => {
-    const queue = rendition.q as unknown as {
-      running?: unknown;
-      length(): number;
-      dequeue(): Promise<unknown>;
-    };
+    const queue = rendition.q;
     const idle = queue.length() === 0 && !queue.running;
     void (direction === "next" ? rendition.next() : rendition.prev());
     return idle ? queue.dequeue() : null;
@@ -538,7 +535,7 @@ export function EpubReadalong({
       }
       // Middle: seek to the tapped sentence, if the tap landed on one.
       const contentsList = ([] as Contents[]).concat(
-        (rendition?.getContents() as unknown as Contents[]) ?? []
+        rendition?.getContents() ?? []
       );
       const contents = contentsList.find((candidate) => candidate?.document?.body);
       const doc = contents?.document;
@@ -653,7 +650,7 @@ export function EpubReadalong({
         }
         if (!arrived && "cfi" in pendingFollow && rendition && viewerRef.current) {
           arrived = imageCfiOnPage(
-            ([] as Contents[]).concat(rendition.getContents() as unknown as Contents[]),
+            ([] as Contents[]).concat(rendition.getContents()),
             pendingFollow.cfi, viewerRef.current.getBoundingClientRect()
           );
         }
@@ -849,7 +846,7 @@ export function EpubReadalong({
         }
       }
       const contentsList = ([] as Contents[]).concat(
-        (rendition?.getContents() as unknown as Contents[]) ?? []
+        rendition?.getContents() ?? []
       );
       for (const contents of contentsList) {
         if (contents?.document) {
@@ -863,7 +860,7 @@ export function EpubReadalong({
     // A fold, rotation or late toolbar row in that frame would otherwise
     // leave the reader blank.
     const handleResized = () => {
-      const reported = !!(rendition as unknown as { location?: { start?: unknown } } | null)?.location?.start;
+      const reported = !!rendition?.location?.start;
       if (!displayRequested || cancelled || !rendition || reported) {
         return;
       }
@@ -1137,7 +1134,7 @@ export function EpubReadalong({
       const bounds = viewerRef.current?.getBoundingClientRect();
       // epub.js only gains a view manager once it has attached; a resize
       // before then throws inside the observer callback.
-      const manager = (rendition as unknown as { manager?: { layout?: { name?: string } } } | null)?.manager;
+      const manager = rendition?.manager;
       if (bounds && bounds.width > 0 && bounds.height > 0 && rendition && manager) {
         // epub.js re-lays the chapter out and turns to the given place; left
         // to itself it would turn to the old page's first words instead,
@@ -1146,7 +1143,7 @@ export function EpubReadalong({
         if (anchorCfiRef.current) {
           beginRestore();
         }
-        (rendition as unknown as { resize(width: number, height: number, cfi?: string): void }).resize(
+        rendition.resize(
           Math.floor(bounds.width),
           Math.floor(bounds.height),
           anchorCfiRef.current ?? undefined
@@ -1341,7 +1338,7 @@ export function EpubReadalong({
       return;
     }
     try {
-      removeHighlight(rendition.annotations as unknown as AnnotationStore, cfi);
+      removeHighlight(rendition.annotations, cfi);
     } catch {
       // stale annotation already gone
     }
@@ -1372,7 +1369,7 @@ export function EpubReadalong({
       const EpubCfiClass = epubCfiClassRef.current;
       const cfiOnPage = !!(illustrationGap?.cfi && rendition && viewerRef.current
         && (imageCfiOnPage(
-          ([] as Contents[]).concat(rendition.getContents() as unknown as Contents[]),
+          ([] as Contents[]).concat(rendition.getContents()),
           illustrationGap.cfi, viewerRef.current.getBoundingClientRect()
         ) || (EpubCfiClass && location?.start?.cfi && location.end?.cfi && anchorOnPage(
           illustrationGap.cfi,
@@ -1480,7 +1477,7 @@ export function EpubReadalong({
     handledRelayoutRef.current = relayoutTick;
 
     const contentsList = ([] as Contents[]).concat(
-      (rendition.getContents() as unknown as Contents[]) ?? []
+      rendition.getContents() ?? []
     );
     const contents = contentsList.find((candidate) => candidate?.document?.body);
     const doc = contents?.document;

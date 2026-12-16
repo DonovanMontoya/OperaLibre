@@ -26,4 +26,4 @@ export function installTimerSchedulerHost(platform: string, globals: TimerGlobal
   globals.clearImmediate = (timer: ReturnType<typeof setTimeout>) => globals.clearTimeout(timer);
 }
 
-installTimerSchedulerHost(Capacitor.getPlatform(), globalThis as unknown as TimerGlobals);
+installTimerSchedulerHost(Capacitor.getPlatform(), globalThis);
