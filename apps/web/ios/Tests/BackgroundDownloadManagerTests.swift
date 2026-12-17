@@ -4,6 +4,16 @@ import Foundation
 // app sources with script/test_background_download_manager.py. The manager gets a
 // disposable folder, defaults suite and ephemeral session, and a 12-byte book limit so
 // the budget cases stay small. iOS background transport still needs a device or simulator.
+
+/// Holds every request open, so the downloads the manager restarts never reach the
+/// network, and no response can fail a job or delete its files partway through a check.
+final class HeldRequest: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {}
+    override func stopLoading() {}
+}
+
 @main
 struct BackgroundDownloadManagerTests {
     static func main() throws {
@@ -11,18 +21,37 @@ struct BackgroundDownloadManagerTests {
             .appendingPathComponent("ol-manager-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
         let root = scratch.resolvingSymlinksInPath().standardizedFileURL
-        let suite = "ol-manager-" + UUID().uuidString
-        let defaults = UserDefaults(suiteName: suite)!
+        var suites: [(UserDefaults, String)] = []
         defer {
-            defaults.removePersistentDomain(forName: suite)
+            for (defaults, suite) in suites { defaults.removePersistentDomain(forName: suite) }
             try? FileManager.default.removeItem(at: scratch)
         }
-        let manager = BackgroundDownloadManager(
-            sessionConfiguration: { .ephemeral },
-            defaults: defaults,
-            mediaRoot: { root },
-            byteLimit: 12
-        )
+        func makeManager() -> (BackgroundDownloadManager, UserDefaults) {
+            let suite = "ol-manager-" + UUID().uuidString
+            let defaults = UserDefaults(suiteName: suite)!
+            suites.append((defaults, suite))
+            let manager = BackgroundDownloadManager(
+                sessionConfiguration: {
+                    let configuration = URLSessionConfiguration.ephemeral
+                    configuration.protocolClasses = [HeldRequest.self]
+                    return configuration
+                },
+                defaults: defaults,
+                mediaRoot: { root },
+                byteLimit: 12
+            )
+            return (manager, defaults)
+        }
+        let (manager, defaults) = makeManager()
+        // Recovery passes and task callbacks rewrite every stored job on the session's
+        // queue whenever they run, and a direct edit of the stored jobs bypasses the
+        // manager's lock. Checks that read or write the stored jobs directly use a copy
+        // of them in a new manager, which has nothing in flight.
+        func quietCopy() -> (BackgroundDownloadManager, UserDefaults) {
+            let (copy, copyDefaults) = makeManager()
+            copyDefaults.set(defaults.data(forKey: "operalibre.background-download-jobs"), forKey: "operalibre.background-download-jobs")
+            return (copy, copyDefaults)
+        }
         var a = root.appendingPathComponent("a")
         var b = root.appendingPathComponent("b")
         let unrelated = root.appendingPathComponent("unrelated")
@@ -121,16 +150,17 @@ struct BackgroundDownloadManagerTests {
         // A job this build cannot decode is kept, and so are the readable jobs beside
         // it, instead of one bad record wiping every queued download.
         try seed([-1, -1])
-        var raw = try JSONSerialization.jsonObject(with: defaults.data(forKey: "operalibre.background-download-jobs")!) as! [String: Any]
+        let (unreadable, unreadableDefaults) = quietCopy()
+        var raw = try JSONSerialization.jsonObject(with: unreadableDefaults.data(forKey: "operalibre.background-download-jobs")!) as! [String: Any]
         raw["future"] = ["title": "from another version"]
-        defaults.set(try JSONSerialization.data(withJSONObject: raw), forKey: "operalibre.background-download-jobs")
-        precondition(manager.mutateJobs { jobs -> Bool in
+        unreadableDefaults.set(try JSONSerialization.data(withJSONObject: raw), forKey: "operalibre.background-download-jobs")
+        precondition(unreadable.mutateJobs { jobs -> Bool in
             jobs["control"]!.state = "queued"
             return jobs["book"] != nil && jobs["future"] == nil
         })
-        let kept = try JSONSerialization.jsonObject(with: defaults.data(forKey: "operalibre.background-download-jobs")!) as! [String: Any]
+        let kept = try JSONSerialization.jsonObject(with: unreadableDefaults.data(forKey: "operalibre.background-download-jobs")!) as! [String: Any]
         precondition(kept["future"] as? [String: String] == ["title": "from another version"])
-        precondition(manager.mutateJobs { $0["control"]!.state } == "queued")
+        precondition(unreadable.mutateJobs { $0["control"]!.state } == "queued")
         print("PASS unreadable job is preserved with the readable jobs")
         // A server file that finishes after its job was cancelled or replaced is not
         // moved into place, and its temporary file is removed.
@@ -154,6 +184,11 @@ struct BackgroundDownloadManagerTests {
         let cancelled = DispatchSemaphore(value: 0)
         manager.cancel(jobId: "server") { cancelled.signal() }
         precondition(cancelled.wait(timeout: .now() + 5) == .success)
+        // cancel asks for a recovery pass before it completes. A read of an unknown job
+        // queues behind that pass, so the pass cannot requeue the jobs seeded below.
+        let recovered = DispatchSemaphore(value: 0)
+        manager.status(jobId: "after-cancel") { _ in recovered.signal() }
+        precondition(recovered.wait(timeout: .now() + 5) == .success)
         precondition(!FileManager.default.fileExists(atPath: track.path))
         let late = finishServer(serverInfo(attempt: "live"))
         precondition(!late.published && !FileManager.default.fileExists(atPath: track.path))
@@ -165,14 +200,15 @@ struct BackgroundDownloadManagerTests {
         precondition(finishServer(serverInfo(attempt: "retry")).published)
         print("PASS server file finishing after cancel or replacement is discarded")
         // A status read for a job that does not exist fails and leaves every stored job as it was.
+        let (lookup, lookupDefaults) = quietCopy()
         func storedJobs() throws -> NSDictionary {
-            let data = defaults.data(forKey: "operalibre.background-download-jobs")!
+            let data = lookupDefaults.data(forKey: "operalibre.background-download-jobs")!
             return try JSONSerialization.jsonObject(with: data) as! NSDictionary
         }
         let before = try storedJobs()
         let missing = DispatchSemaphore(value: 0)
         var missingResult: Result<(String, Double, String?), Error>?
-        manager.status(jobId: "missing") { result in
+        lookup.status(jobId: "missing") { result in
             missingResult = result
             missing.signal()
         }
@@ -222,15 +258,15 @@ struct BackgroundDownloadManagerTests {
         }
         manager.prepare()
         precondition(tidy() != nil, "waking for session events keeps completed jobs")
-        func tidyStatus() -> String? {
+        func tidyStatus(_ owner: BackgroundDownloadManager) -> String? {
             let done = DispatchSemaphore(value: 0)
             var state: String?
-            manager.status(jobId: "tidy") { state = try? $0.get().0; done.signal() }
+            owner.status(jobId: "tidy") { state = try? $0.get().0; done.signal() }
             precondition(done.wait(timeout: .now() + 5) == .success)
             return state
         }
-        precondition(tidyStatus() == "completed")
-        precondition(tidyStatus() == "completed", "repeated reads in the same run still find the job")
+        precondition(tidyStatus(manager) == "completed")
+        precondition(tidyStatus(manager) == "completed", "repeated reads in the same run still find the job")
         manager.prepareAfterLaunch()
         precondition(tidy() == nil)
         precondition(manager.mutateJobs { $0["failed"]?.state } == "failed")
@@ -244,18 +280,14 @@ struct BackgroundDownloadManagerTests {
             "completed": 1, "completedRequired": 1, "handledTaskIds": [7], "errors": [String](), "enqueuedAt": 1.0,
             "files": [["jobId": "tidy", "attemptId": "old", "source": tidyInfo(first).source!, "allowedOrigin": "https://books.example:443",
                        "allowedBasePath": "", "destination": first.absoluteString, "label": "tidy-1", "required": true]]]
-        // Recovery passes from the launches above run on the session's queue; a
-        // status read queues behind them, so none can tidy the record early.
-        let drained = DispatchSemaphore(value: 0)
-        manager.status(jobId: "control") { _ in drained.signal() }
-        precondition(drained.wait(timeout: .now() + 5) == .success)
-        var stored = try JSONSerialization.jsonObject(with: defaults.data(forKey: "operalibre.background-download-jobs")!) as! [String: Any]
+        let (earlier, earlierDefaults) = quietCopy()
+        var stored = try JSONSerialization.jsonObject(with: earlierDefaults.data(forKey: "operalibre.background-download-jobs")!) as! [String: Any]
         stored["tidy"] = legacy
-        defaults.set(try JSONSerialization.data(withJSONObject: stored), forKey: "operalibre.background-download-jobs")
-        let decoded = StoredRecordMap<StoredBackgroundJob>(decoding: defaults.data(forKey: "operalibre.background-download-jobs")).records["tidy"]
+        earlierDefaults.set(try JSONSerialization.data(withJSONObject: stored), forKey: "operalibre.background-download-jobs")
+        let decoded = StoredRecordMap<StoredBackgroundJob>(decoding: earlierDefaults.data(forKey: "operalibre.background-download-jobs")).records["tidy"]
         precondition(decoded?.files?.first?.source == tidyInfo(first).source)
-        precondition(tidyStatus() == "completed")
-        precondition(tidy()!.files!.allSatisfy { $0.source == nil })
+        precondition(tidyStatus(earlier) == "completed")
+        precondition(earlier.mutateJobs { $0["tidy"] }!.files!.allSatisfy { $0.source == nil })
         print("PASS a completed job from an earlier build decodes and is tidied")
     }
 }
