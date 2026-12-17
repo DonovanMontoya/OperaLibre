@@ -11,6 +11,47 @@ Entries use **version (build)** and appear newest first. iOS versions are tracke
 independently of the server releases. From 1.3.2, the build number counts
 uploads of each app version from 1, and Android uses the same build number.
 
+## 2.0.0 (8)
+
+Uploaded to App Store Connect for TestFlight on December 17, 2026, from [`4e4ce958`](https://github.com/DonovanMontoya/OperaLibre/commit/4e4ce958e161d187b93c84215bbd80821493dc8f), for Linked Testers.
+Changes since 2.0.0 (7):
+
+- Two new games in the Games tab, Orrery and Folio.
+  ([#671](https://github.com/DonovanMontoya/OperaLibre/pull/671))
+- Chapter notes show which chapters have notes and can fill in the gaps.
+  ([#672](https://github.com/DonovanMontoya/OperaLibre/pull/672), [#678](https://github.com/DonovanMontoya/OperaLibre/pull/678))
+- Audiobooks start sooner and the library refreshes faster.
+  ([#669](https://github.com/DonovanMontoya/OperaLibre/pull/669))
+- Playback resumes where it stopped after a pause or a queue refresh, without repeating words.
+  ([#682](https://github.com/DonovanMontoya/OperaLibre/pull/682), [#693](https://github.com/DonovanMontoya/OperaLibre/pull/693), [#695](https://github.com/DonovanMontoya/OperaLibre/pull/695))
+- On the open iPhone Duo, Get books on Listening fills the left screen. On the closed iPhone Duo, the mini
+  player keeps its controls when you press the tab bar.
+  ([#670](https://github.com/DonovanMontoya/OperaLibre/pull/670), [#697](https://github.com/DonovanMontoya/OperaLibre/pull/697))
+
+## 1.3.4 (2)
+
+Uploaded to App Store Connect on December 17, 2026, from [`4e4ce958`](https://github.com/DonovanMontoya/OperaLibre/commit/4e4ce958e161d187b93c84215bbd80821493dc8f), and submitted for App Store review.
+1.3.4 (1), uploaded December 4, was never submitted. Changes since 1.3.3:
+
+- Two new games in the Games tab, Orrery and Folio.
+  ([#671](https://github.com/DonovanMontoya/OperaLibre/pull/671))
+- Rate a finished book with a heart, a thumbs up or a thumbs down.
+  ([#644](https://github.com/DonovanMontoya/OperaLibre/pull/644))
+- Chapter notes show which chapters have notes and can fill in the gaps.
+  ([#672](https://github.com/DonovanMontoya/OperaLibre/pull/672), [#678](https://github.com/DonovanMontoya/OperaLibre/pull/678))
+- Audiobooks start sooner, and the library loads and refreshes faster.
+  ([#650](https://github.com/DonovanMontoya/OperaLibre/pull/650), [#651](https://github.com/DonovanMontoya/OperaLibre/pull/651), [#655](https://github.com/DonovanMontoya/OperaLibre/pull/655), [#656](https://github.com/DonovanMontoya/OperaLibre/pull/656), [#662](https://github.com/DonovanMontoya/OperaLibre/pull/662), [#669](https://github.com/DonovanMontoya/OperaLibre/pull/669))
+- Listening shows up to three unfinished books, you can add your first audiobook from Shelf or Listening,
+  and switching themes fades smoothly.
+  ([#668](https://github.com/DonovanMontoya/OperaLibre/pull/668))
+- Playback resumes more reliably where you stopped, after a pause, a queue refresh or a lost connection.
+  ([#658](https://github.com/DonovanMontoya/OperaLibre/pull/658), [#675](https://github.com/DonovanMontoya/OperaLibre/pull/675), [#682](https://github.com/DonovanMontoya/OperaLibre/pull/682), [#693](https://github.com/DonovanMontoya/OperaLibre/pull/693), [#695](https://github.com/DonovanMontoya/OperaLibre/pull/695))
+- Wrapped includes every book you finished.
+  ([#634](https://github.com/DonovanMontoya/OperaLibre/pull/634))
+- iPhone Duo: Get books fills the left screen on Listening, and the cover screen's mini player keeps its
+  controls when you touch the tab bar.
+  ([#661](https://github.com/DonovanMontoya/OperaLibre/pull/661), [#670](https://github.com/DonovanMontoya/OperaLibre/pull/670), [#697](https://github.com/DonovanMontoya/OperaLibre/pull/697))
+
 ## 2.0.0 (6)
 
 Uploaded to App Store Connect for TestFlight on December 6, 2026, from [`b70817f3`](https://github.com/DonovanMontoya/OperaLibre/commit/b70817f3ab49bba090cd5af354997c19e2e883f0).
