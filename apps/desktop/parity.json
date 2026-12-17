@@ -1,0 +1,878 @@
+[
+  {
+    "area": "Sign-in and demo",
+    "web": [
+      "Auth.tsx",
+      "Auth.tsx#ServerSetup",
+      "Auth.tsx#AuthGate",
+      "demo.ts",
+      "serverAddress.ts",
+      "addressCredentials.ts",
+      "serverIdentity.ts",
+      "api.ts#defaultServerUrl",
+      "api.ts#getServerUrl",
+      "api.ts#getAuthStatus",
+      "api.ts#setupAdmin",
+      "api.ts#login",
+      "api.ts#logout",
+      "api.ts#getMe",
+      "api.ts#pingServer",
+      "api.ts#setServerConnection",
+      "api.ts#clearServerUrl",
+      "api.ts#getStoredToken",
+      "api.ts#setStoredToken",
+      "api.ts#getStoredMediaToken",
+      "api.ts#setStoredMediaToken"
+    ],
+    "tests": [
+      "server_contract::desktop_uses_current_server_contracts",
+      "tests::auth_screen_enters_demo_mode_and_navigates_library",
+      "api::tests::only_local_addresses_default_to_http"
+    ]
+  },
+  {
+    "area": "Server switching",
+    "web": [
+      "useServerAliases.ts",
+      "removedServers.ts",
+      "api.ts#getServerAliases",
+      "api.ts#addServerAlias",
+      "api.ts#removeServerAlias",
+      "api.ts#pinActiveServerId",
+      "api.ts#activateServerAlias",
+      "api.ts#signInAtAddress",
+      "api.ts#reconnectUsingServerAliases",
+      "api.ts#droppedUnsupportedServer",
+      "api.ts#getServerStorageKey",
+      "api.ts#getServerIdentityUrl",
+      "api.ts#hasUserConfiguredServer",
+      "api.ts#hasSignInAt",
+      "api.ts#forgetAllSignIns"
+    ],
+    "gap": "Add multiple addresses, saved sign-ins and automatic reconnection."
+  },
+  {
+    "area": "Jellyfin",
+    "web": [
+      "jellyfin.ts",
+      "serverBackend.ts",
+      "serverCapabilities.ts",
+      "api.ts#supportsJellyfin",
+      "api.ts#getServerType",
+      "api.ts#playbackReportingSession"
+    ],
+    "gap": "Implement the alternate library and playback backend."
+  },
+  {
+    "area": "Local libraries",
+    "web": [
+      "DeviceImportNotice.tsx",
+      "DeviceImportNotice.tsx#DeviceImportButton",
+      "DeviceImportNotice.tsx#DeviceImportNotice",
+      "deviceEpub.ts",
+      "libraryMerge.ts",
+      "localLibrary.ts",
+      "libroDevice.ts",
+      "libroDevicePolicy.ts",
+      "mediaFiles.ts",
+      "audioTags.ts",
+      "generated/chapterWasm.ts",
+      "api.ts#isLocalMode",
+      "api.ts#enterLocalMode",
+      "api.ts#exitLocalMode"
+    ],
+    "gap": "Import and read local files without a server and reconcile editions."
+  },
+  {
+    "area": "Library and shelves",
+    "web": [
+      "LibraryPane.tsx",
+      "LibraryPane.tsx#LibraryPane",
+      "ShelfBookList.tsx",
+      "ShelfBookList.tsx#ShelfFacetGroup",
+      "ShelfBookList.tsx#ShelfBookList",
+      "ShelfMark.tsx",
+      "ShelfMark.tsx#ShelfMark",
+      "ShelfMenuLayer.tsx",
+      "ShelfMenuLayer.tsx#ShelfMenuLayer",
+      "ShelfPage.tsx",
+      "ShelfPage.tsx#ShelfPage",
+      "shelfFilters.ts",
+      "shelfGroups.ts",
+      "shelfLabels.ts",
+      "shelfSort.ts",
+      "shelfView.ts",
+      "useShelf.ts",
+      "useLibrary.ts",
+      "useLibraryRefresh.ts",
+      "CoverGrid.tsx",
+      "CoverGrid.tsx#CoverGrid",
+      "BookCredits.tsx",
+      "BookCredits.tsx#BookCredits",
+      "api.ts#getBooks",
+      "api.ts#rescanLibrary"
+    ],
+    "tests": [
+      "server_contract::desktop_uses_current_server_contracts",
+      "tests::resizing_reflows_the_library_and_keeps_transport_in_the_window",
+      "tests::series_stats_and_updates_are_reachable"
+    ],
+    "gap": "Match web shelf filters, group menus and saved views."
+  },
+  {
+    "area": "Covers",
+    "web": [
+      "CoverArt.tsx",
+      "CoverArt.tsx#DownloadRing",
+      "CoverArt.tsx#CoverImage",
+      "CoverArt.tsx#CoverArt",
+      "CoverArt.tsx#LibationCoverArt",
+      "bookCover.ts",
+      "coverPicture.ts",
+      "coverRetry.ts",
+      "shelfCoverBudget.ts",
+      "shelfOnScreen.ts",
+      "shelfStaging.ts",
+      "useOfflineCover.ts"
+    ],
+    "tests": [
+      "state::tests::library_requests_covers_only_for_rows_on_screen",
+      "covers::tests::never_evicts_the_new_or_playing_cover"
+    ],
+    "gap": "Store covers for disconnected sessions."
+  },
+  {
+    "area": "Player",
+    "web": [
+      "PlaybackControls.tsx",
+      "PlaybackControls.tsx#BookVolumeControl",
+      "PlaybackControls.tsx#PlaybackSpeedControl",
+      "PlaybackControls.tsx#ScrubSlider",
+      "PlaybackControls.tsx#AutoVolumeNotice",
+      "MiniPlayer.tsx",
+      "MiniPlayer.tsx#MiniPlayer",
+      "PlayerPane.tsx",
+      "PlayerPane.tsx#PlayerPane",
+      "PlayerSheets.tsx",
+      "PlayerSheets.tsx#BookDetailsSheet",
+      "PlayerSheets.tsx#SpeedSheet",
+      "PlayerSheets.tsx#ChapterSheet",
+      "PlayerSheets.tsx#SleepTimerSheet",
+      "chapters.ts",
+      "chapterSamples.ts",
+      "autoVolume.ts",
+      "bookVolume.ts",
+      "playbackGain.ts",
+      "playbackPending.ts",
+      "playbackSpeed.ts",
+      "playbackPreferences.ts",
+      "playbackTypes.ts",
+      "useAudioElement.ts",
+      "useAudioSource.ts",
+      "useMediaSession.ts",
+      "useNowPlaying.ts",
+      "usePlaybackControls.ts",
+      "usePlayerNavigation.ts",
+      "sleepTimer.ts",
+      "useSleepTimer.ts",
+      "streamFailure.ts",
+      "api.ts#setBookVolume",
+      "api.ts#setBookAutoVolume",
+      "api.ts#mediaUrl"
+    ],
+    "tests": [
+      "tests::hero_playback_and_chapter_inspector_toggle",
+      "tests::speed_popover_updates_playback_rate",
+      "state::tests::turning_auto_volume_off_drops_its_gain_from_the_playing_book",
+      "audio::tests::a_chapter_that_ends_with_its_track_stops_the_sleep_timer_there"
+    ],
+    "gap": "Match interruption recovery and full system media controls."
+  },
+  {
+    "area": "Listening queue",
+    "web": [
+      "readingQueue.ts",
+      "useReadingQueue.ts",
+      "useQueueReorder.ts"
+    ],
+    "tests": [
+      "tests::admin_tabs_metadata_editor_and_queue_work_headlessly",
+      "state::tests::the_queue_skips_books_this_account_no_longer_has"
+    ]
+  },
+  {
+    "area": "Continue reading and previews",
+    "web": [
+      "ContinueReading.tsx",
+      "ContinueReading.tsx#ContinueReading",
+      "BookPreviewBar.tsx",
+      "BookPreviewBar.tsx#BookPreviewBar",
+      "BehaviorSection.tsx",
+      "BehaviorSection.tsx#BehaviorSection",
+      "BehaviorSection.tsx#ContinueReadingSetting",
+      "BehaviorSection.tsx#BookPreviewSetting"
+    ],
+    "gap": "Add preview controls and configurable continue-reading behavior."
+  },
+  {
+    "area": "Window modes",
+    "web": [
+      "DeskView.tsx",
+      "DeskView.tsx#useDeskView",
+      "DeskView.tsx#DeskView",
+      "PopOutPlayer.tsx",
+      "PopOutPlayer.tsx#PopOutPlayer",
+      "usePopOutPlayer.ts"
+    ],
+    "gap": "Add desk mode and a separate floating player window."
+  },
+  {
+    "area": "Progress and completion",
+    "web": [
+      "bookProgress.ts",
+      "FinishedBookPrompt.tsx",
+      "FinishedBookPrompt.tsx#FinishedBookPrompt",
+      "foregroundProgressSync.ts",
+      "progressSeekIntent.ts",
+      "reliability.ts",
+      "useBookCompletion.ts",
+      "usePlaybackRestore.ts",
+      "useProgressSync.ts",
+      "api.ts#setBookCompletion",
+      "api.ts#getProgress",
+      "api.ts#getFreshProgress",
+      "api.ts#saveProgress"
+    ],
+    "tests": [
+      "state::tests::transport_restarts_a_restored_finished_book",
+      "state::tests::a_rewind_keeps_its_intent_when_the_app_quits_before_sending_it",
+      "state::tests::finishing_a_book_offline_is_kept_until_the_server_takes_it"
+    ],
+    "gap": "Fetch fresh progress before resuming across devices."
+  },
+  {
+    "area": "Offline copies",
+    "web": [
+      "OfflineBookReadiness.tsx",
+      "OfflineBookReadiness.tsx#OfflineBookReadiness",
+      "useOfflineDownloads.ts",
+      "backgroundDownloads.ts",
+      "offline.ts",
+      "offlineDownload.ts",
+      "offlinePlayback.ts",
+      "offlineReadiness.ts",
+      "storagePath.ts",
+      "api.ts#bookDownloadUrl",
+      "api.ts#deleteDownloadedBook"
+    ],
+    "tests": [
+      "tests::get_books_offline_book_access_gift_and_color_vision_work_headlessly",
+      "state::tests::offline_scan_requires_every_manifest_file",
+      "state::tests::unreachable_server_at_startup_opens_downloaded_books_with_unsent_progress"
+    ],
+    "gap": "Add download recovery, complete book export and server-side removal."
+  },
+  {
+    "area": "Ratings",
+    "web": [
+      "BookRatingRow.tsx",
+      "BookRatingRow.tsx#default",
+      "RatingButtons.tsx",
+      "RatingButtons.tsx#RatingIcon",
+      "RatingButtons.tsx#RatingButtons",
+      "bookRating.ts",
+      "api.ts#getBookRating",
+      "api.ts#setBookRating"
+    ],
+    "gap": "Show, save and clear book ratings."
+  },
+  {
+    "area": "Clips",
+    "web": [
+      "BookClips.tsx",
+      "BookClips.tsx#useBookClips",
+      "BookClips.tsx#BookClips",
+      "ClipsSheet.tsx",
+      "ClipsSheet.tsx#ClipsSheet",
+      "clipShare.ts",
+      "clips.ts",
+      "useClips.ts",
+      "api.ts#listClips",
+      "api.ts#saveClip",
+      "api.ts#updateClip",
+      "api.ts#deleteClip",
+      "api.ts#downloadClipAudio"
+    ],
+    "tests": [
+      "tests::quick_clip_saves_bookmark_in_demo_mode"
+    ],
+    "gap": "Edit clips and export or share their audio."
+  },
+  {
+    "area": "Chapter notes",
+    "web": [
+      "ChapterNotesExperiment.tsx",
+      "ChapterNotesExperiment.tsx#ChapterNotesProviderForm",
+      "ChapterNotesExperiment.tsx#ChapterNotesSchedulePanel",
+      "ChapterNotesPanel.tsx",
+      "ChapterNotesPanel.tsx#ChapterNotesPanel",
+      "chapterNoteCoverage.ts",
+      "api.ts#getChapterNotesStatus",
+      "api.ts#getChapterNotesSchedule",
+      "api.ts#setChapterNotesSchedule",
+      "api.ts#setChapterNotesEnabled",
+      "api.ts#setChapterNotesProvider",
+      "api.ts#removeChapterNotesProvider",
+      "api.ts#getBookChapterNotes",
+      "api.ts#generateBookChapterNotes",
+      "api.ts#deleteBookChapterNotes"
+    ],
+    "tests": [
+      "tests::long_chapter_notes_mount_on_demand_and_keep_spoilers_hidden"
+    ],
+    "gap": "Add coverage, scheduling, generation, deletion and provider removal."
+  },
+  {
+    "area": "Reader and Follow Along",
+    "web": [
+      "EpubReadalong.tsx",
+      "EpubReadalong.tsx#EpubReadalong",
+      "EpubReadalongChrome.tsx",
+      "EpubReadalongChrome.tsx#EpubCatchUpControls",
+      "EpubReadalongChrome.tsx#EpubReaderHeader",
+      "EpubReadalongChrome.tsx#EpubReaderFooter",
+      "EpubReadalongChrome.tsx#EpubReaderSheet",
+      "EpubReadalongChrome.tsx#EpubReaderRail",
+      "EpubReadalongChrome.tsx#EpubReaderAside",
+      "ReaderPanel.tsx",
+      "ReaderPanel.tsx#renderReaderSyncActions",
+      "ReaderPanel.tsx#renderReaderSyncMessages",
+      "ReaderPanel.tsx#renderCompanionTabs",
+      "ReaderPanel.tsx#renderEpubReader",
+      "ReaderPanel.tsx#renderReadalongPanel",
+      "alignmentPreference.ts",
+      "companionCache.ts",
+      "epubDocumentIndex.ts",
+      "epubjsTypes.ts",
+      "readalong.ts",
+      "readalongPreferences.ts",
+      "readerAnnotations.ts",
+      "readerCatchUp.ts",
+      "readerContentPolicy.ts",
+      "readerFontScale.ts",
+      "readerHandoff.ts",
+      "readerIllustrationGaps.ts",
+      "readerPageTurn.ts",
+      "readerPagination.ts",
+      "readerTheme.ts",
+      "streamingEpub.ts",
+      "syncMapCache.ts",
+      "useEpubOverlayGestures.ts",
+      "useReadalong.ts",
+      "useReaderPreferences.ts",
+      "api.ts#getSyncMap",
+      "api.ts#readalongUrl"
+    ],
+    "tests": [
+      "tests::reader_browsing_does_not_seek_and_follow_uses_the_existing_audio_position",
+      "tests::readalong_click_paragraph_seeks_and_word_highlight_tracks",
+      "reader::document::tests::epub_navigation_and_sentence_matching_survive_repetition_unicode_and_gaps"
+    ],
+    "gap": "Match illustrated layouts, annotations, multiple companions and streaming EPUBs."
+  },
+  {
+    "area": "Kobo",
+    "web": [
+      "KoboExportDialog.tsx",
+      "KoboExportDialog.tsx#KoboExportDialog",
+      "koboTransfer.ts"
+    ],
+    "gap": "Verify the full export and device transfer workflow."
+  },
+  {
+    "area": "Listening history",
+    "web": [
+      "Profile.tsx",
+      "Profile.tsx#ProfilePage",
+      "profileCache.ts",
+      "listeningEvents.ts",
+      "listeningEventsModel.ts",
+      "playbackReporting.ts",
+      "api.ts#getProfileStats",
+      "api.ts#postListeningEvent"
+    ],
+    "tests": [
+      "server_contract::desktop_uses_current_server_contracts",
+      "tests::series_stats_and_updates_are_reachable"
+    ],
+    "gap": "Record listening events and match the detailed history views."
+  },
+  {
+    "area": "Achievements and year in review",
+    "web": [
+      "Achievements.tsx",
+      "Achievements.tsx#Achievements",
+      "readingAchievements.ts",
+      "Wrapped.tsx",
+      "Wrapped.tsx#default",
+      "WrappedLaunch.tsx",
+      "WrappedLaunch.tsx#default",
+      "WrappedLaunchGate.tsx",
+      "WrappedLaunchGate.tsx#WrappedLaunchGate",
+      "WrappedShareSheet.tsx",
+      "WrappedShareSheet.tsx#default",
+      "wrappedAudioUnlock.ts",
+      "wrappedGl.ts",
+      "wrappedModel.ts",
+      "wrappedMusic.ts",
+      "wrappedShare.ts",
+      "api.ts#getWrapped"
+    ],
+    "gap": "Add achievements and the shareable year in review."
+  },
+  {
+    "area": "Games",
+    "web": [
+      "GameRoom.tsx",
+      "GameRoom.tsx#GamesPage",
+      "ShelfSortGame.tsx",
+      "ShelfSortGame.tsx#ShelfSort",
+      "FolioGame.tsx",
+      "FolioGame.tsx#FolioGame",
+      "OrreryGame.tsx",
+      "OrreryGame.tsx#OrreryGame",
+      "folioEngine.ts",
+      "games.ts",
+      "orreryEngine.ts",
+      "gamePreferences.ts"
+    ],
+    "gap": "Implement the Games tab, including Orrery and Folio."
+  },
+  {
+    "area": "Sharing and activity",
+    "web": [
+      "ProgressSharing.tsx",
+      "ProgressSharing.tsx#ProgressSharingCard",
+      "finishFeed.ts",
+      "finishNotifications.ts",
+      "sharedProgress.ts",
+      "sharingSettings.ts",
+      "useFinishFeed.ts",
+      "api.ts#updateProgressSharing",
+      "api.ts#getFinishFeed",
+      "api.ts#markFinishFeedSeen"
+    ],
+    "tests": [
+      "account_actions::tests::a_sharing_reply_changes_only_the_sharing_switches",
+      "server_contract::desktop_uses_current_server_contracts"
+    ],
+    "gap": "Add finish notifications and mark the feed seen."
+  },
+  {
+    "area": "Gift sending",
+    "web": [
+      "GiftShareDialog.tsx",
+      "GiftShareDialog.tsx#useBookGiftSending",
+      "GiftShareDialog.tsx#GiftShareAction",
+      "GiftShareDialog.tsx#GiftShareDialog",
+      "giftSelectionModel.ts",
+      "api.ts#getBookGiftInventory",
+      "api.ts#createSelectedBookGift",
+      "api.ts#subscribeBookGiftsStatus",
+      "api.ts#getBookGiftsStatus",
+      "api.ts#setBookGiftsEnabled"
+    ],
+    "tests": [
+      "tests::get_books_offline_book_access_gift_and_color_vision_work_headlessly",
+      "gifts::tests::selection_uses_only_available_server_assets"
+    ],
+    "gap": "Add individual file choices, personal notes, expiry and revocation."
+  },
+  {
+    "area": "Gift configuration",
+    "web": [
+      "GiftOwnerConfiguration.tsx",
+      "GiftOwnerConfiguration.tsx#GiftOwnerConfiguration",
+      "giftOwnerSetupModel.ts",
+      "giftBrokerOrigin.ts",
+      "giftIceConfiguration.ts",
+      "api.ts#isGiftBrokerTransportSecure",
+      "api.ts#captureGiftOwnerSetupGuard",
+      "api.ts#getGiftOwnerConfiguration",
+      "api.ts#saveGiftOwnerConfiguration",
+      "api.ts#installGiftBrokerOnCloudflare",
+      "api.ts#deleteGiftOwnerConfiguration",
+      "api.ts#checkGiftConnection",
+      "api.ts#cleanupConfiguredGiftBroker",
+      "api.ts#recoverConfiguredGiftSenders",
+      "api.ts#abandonConfiguredGiftSenders"
+    ],
+    "gap": "Add guided broker setup, connection checks, cleanup and sender recovery."
+  },
+  {
+    "area": "Gift receiving",
+    "web": [
+      "ExperimentalGiftRoute.tsx",
+      "ExperimentalGiftRoute.tsx#createExperimentalGiftLink",
+      "ExperimentalGiftRoute.tsx#parseExperimentalGiftFragment",
+      "ExperimentalGiftRoute.tsx#deviceStagedGifts",
+      "ExperimentalGiftRoute.tsx#ExperimentalGiftRoute",
+      "GiftAppBoundary.tsx",
+      "GiftAppBoundary.tsx#GiftAppBoundary",
+      "GiftReceivingSetting.tsx",
+      "GiftReceivingSetting.tsx#GiftReceivingSetting",
+      "GiftScreen.tsx",
+      "GiftScreen.tsx#GiftScreen",
+      "NativeGiftShell.tsx",
+      "NativeGiftShell.tsx#default",
+      "giftAppLinks.ts",
+      "giftArchive.ts",
+      "giftChunkReceiver.ts",
+      "giftCoverPreview.ts",
+      "giftDeviceImport.ts",
+      "giftFailure.ts",
+      "giftLibraryIndex.ts",
+      "giftLocalAssets.ts",
+      "giftLocalSync.ts",
+      "giftMetadata.ts",
+      "giftNativeRecovery.ts",
+      "giftNativeStaging.ts",
+      "giftPeerProof.ts",
+      "giftPersistentTransport.ts",
+      "giftPreviewSource.ts",
+      "giftReceiving.ts",
+      "giftRecipientRecovery.ts",
+      "giftRecipientTransport.ts",
+      "giftRecoveryPeer.ts",
+      "giftSignedPreview.ts",
+      "giftStagedCleanup.ts"
+    ],
+    "gap": "Receive, recover and import gifts."
+  },
+  {
+    "area": "Users and permissions",
+    "web": [
+      "Admin.tsx",
+      "Admin.tsx#AdminPanel",
+      "api.ts#listUsers",
+      "api.ts#createUser",
+      "api.ts#updateUserRole",
+      "api.ts#updateUserLibationApproval",
+      "api.ts#updateUserBookAccess",
+      "api.ts#updateUserLibationAccess",
+      "api.ts#deleteUser",
+      "api.ts#changePassword"
+    ],
+    "tests": [
+      "tests::admin_tabs_metadata_editor_and_queue_work_headlessly",
+      "server_contract::desktop_uses_current_server_contracts",
+      "account_actions::tests::new_passwords_follow_the_server_length_rule"
+    ],
+    "gap": "Expose owner and Audible approval roles."
+  },
+  {
+    "area": "Access tokens",
+    "web": [
+      "AgentAccess.tsx",
+      "AgentAccess.tsx#AgentAccessCard",
+      "AgentAccess.tsx#AgentAccessMenuItem",
+      "AgentAccess.tsx#AgentAccessDialog",
+      "api.ts#listAgentTokens",
+      "api.ts#createAgentToken",
+      "api.ts#revokeAgentToken",
+      "api.ts#getAgentAccessStatus",
+      "api.ts#setAgentAccessEnabled",
+      "api.ts#agentEndpointUrl"
+    ],
+    "tests": [
+      "server_contract::desktop_uses_current_server_contracts",
+      "state::tests::signing_out_forgets_the_accounts_admin_secrets"
+    ],
+    "gap": "Match scope selection and connection instructions."
+  },
+  {
+    "area": "Server management",
+    "web": [
+      "LibraryMoveSettings.tsx",
+      "LibraryMoveSettings.tsx#LibraryMoveSettings",
+      "api.ts#getLibraryMove",
+      "api.ts#validateLibraryMove",
+      "api.ts#startLibraryMove",
+      "api.ts#getFaststartStatus",
+      "api.ts#startFaststartConversion",
+      "api.ts#downloadServerBackup",
+      "api.ts#restoreServerBackup",
+      "api.ts#getUpdateStatus",
+      "api.ts#getUpdateChannel",
+      "api.ts#setUpdateChannel",
+      "api.ts#installServerUpdate",
+      "api.ts#getFrontendUpdateStatus",
+      "api.ts#installFrontendUpdate"
+    ],
+    "tests": [
+      "server_contract::desktop_uses_current_server_contracts"
+    ],
+    "gap": "Add backup restore, web frontend updates and detailed conversion controls."
+  },
+  {
+    "area": "Metadata and imports",
+    "web": [
+      "MetadataEditorDialog.tsx",
+      "MetadataEditorDialog.tsx#MetadataEditorDialog",
+      "MetadataSuggestionInput.tsx",
+      "MetadataSuggestionInput.tsx#MetadataSuggestionInput",
+      "UploadDialogs.tsx",
+      "UploadDialogs.tsx#AudiobookUploadDialog",
+      "UploadDialogs.tsx#EbookUploadDialog",
+      "bookMetadata.ts",
+      "metadataEditor.ts",
+      "metadataSuggestions.ts",
+      "useMetadataEditor.ts",
+      "useUploads.ts",
+      "api.ts#updateBookMetadata",
+      "api.ts#uploadAudiobook",
+      "api.ts#uploadBookCover",
+      "api.ts#removeBookCover",
+      "api.ts#uploadEbook"
+    ],
+    "tests": [
+      "tests::admin_tabs_metadata_editor_and_queue_work_headlessly"
+    ],
+    "gap": "Add tag editing, suggestions and multi-file upload progress."
+  },
+  {
+    "area": "Audible",
+    "web": [
+      "AudibleManagement.tsx",
+      "AudibleManagement.tsx#AudibleManagement",
+      "LibationError.tsx",
+      "LibationError.tsx#LibationError",
+      "audibleBooks.ts",
+      "libationHelp.ts",
+      "libationState.ts",
+      "api.ts#getLibationStatus",
+      "api.ts#getLibationBooks",
+      "api.ts#getLibationSetup",
+      "api.ts#startLibationLogin",
+      "api.ts#completeLibationLogin",
+      "api.ts#cancelLibationLogin",
+      "api.ts#updateLibationAccount",
+      "api.ts#removeLibationAccount",
+      "api.ts#setLibationAutoImport",
+      "api.ts#getLibationAccess",
+      "api.ts#listLibationRequests",
+      "api.ts#requestLibationBook",
+      "api.ts#decideLibationRequest",
+      "api.ts#syncLibationLibrary",
+      "api.ts#liberateLibationBook",
+      "api.ts#liberateAllLibationBooks"
+    ],
+    "tests": [
+      "tests::get_books_offline_book_access_gift_and_color_vision_work_headlessly",
+      "server_contract::desktop_uses_current_server_contracts"
+    ],
+    "gap": "Add account management, auto-import, per-reader access and bulk downloads."
+  },
+  {
+    "area": "Libro.fm and purchases",
+    "web": [
+      "LibroCatalog.tsx",
+      "LibroCatalog.tsx#StoreHeading",
+      "LibroCatalog.tsx#LibroCatalog",
+      "LibroImports.tsx",
+      "LibroImports.tsx#LibroImports",
+      "StoreBookDetails.tsx",
+      "StoreBookDetails.tsx#StoreBookDetails",
+      "storeBookFacts.ts",
+      "purchaseRefresh.ts",
+      "usePurchases.ts",
+      "api.ts#getLibroImports",
+      "api.ts#getLibroAccount",
+      "api.ts#connectLibroAccount",
+      "api.ts#renameLibroAccount",
+      "api.ts#disconnectLibroAccount",
+      "api.ts#refreshLibroAccount",
+      "api.ts#importLibroPurchase",
+      "api.ts#configureLibroImports",
+      "api.ts#scanLibroImports"
+    ],
+    "tests": [
+      "tests::get_books_offline_book_access_gift_and_color_vision_work_headlessly",
+      "server_contract::desktop_uses_current_server_contracts"
+    ],
+    "gap": "Add account rename and disconnect, purchase details and refresh after jobs."
+  },
+  {
+    "area": "Sync administration",
+    "web": [
+      "CloudRecognition.tsx",
+      "CloudRecognition.tsx#CloudRecognition",
+      "Experiments.tsx",
+      "Experiments.tsx#Experiments",
+      "ExperimentSwitch.tsx",
+      "ExperimentSwitch.tsx#ExperimentSwitch",
+      "SyncJobMonitor.tsx",
+      "SyncJobMonitor.tsx#SyncJobMonitor",
+      "SyncProblem.tsx",
+      "SyncProblem.tsx#SyncProblem",
+      "jobLabels.ts",
+      "jobTiming.ts",
+      "syncGeneration.ts",
+      "syncJobFeed.ts",
+      "syncJobProgress.ts",
+      "syncQuality.ts",
+      "api.ts#getSyncAddonStatus",
+      "api.ts#installSyncAddon",
+      "api.ts#setSyncAddonEnabled",
+      "api.ts#getCloudRecognitionStatus",
+      "api.ts#enableCloudRecognition",
+      "api.ts#disableCloudRecognition",
+      "api.ts#getRecognitionGpuStatus",
+      "api.ts#setRecognitionGpu",
+      "api.ts#removeSyncAddon",
+      "api.ts#generateSyncMap",
+      "api.ts#getSyncReport",
+      "api.ts#setSyncLanguage",
+      "api.ts#getAlignmentStatus",
+      "api.ts#removeSyncJob",
+      "api.ts#controlSyncJob",
+      "api.ts#getJob",
+      "api.ts#listJobs",
+      "api.ts#listSyncSchedules",
+      "api.ts#scheduleBookSync",
+      "api.ts#cancelBookSyncSchedule",
+      "api.ts#getSyncSweep",
+      "api.ts#setSyncSweep",
+      "api.ts#runSyncSweep"
+    ],
+    "tests": [
+      "server_contract::desktop_uses_current_server_contracts",
+      "tests::admin_tabs_metadata_editor_and_queue_work_headlessly"
+    ],
+    "gap": "Add add-on installation and removal, language choice, per-book schedules and chapter retries."
+  },
+  {
+    "area": "Settings",
+    "web": [
+      "Avatar.tsx",
+      "Avatar.tsx#AvatarFace",
+      "ColorVisionSettings.tsx",
+      "ColorVisionSettings.tsx#ColorVisionSettings",
+      "SettingsPage.tsx",
+      "SettingsPage.tsx#SettingsPage",
+      "SettingsCards.tsx",
+      "SettingsCards.tsx#DisplaySettings",
+      "SettingsCards.tsx#BookStoreSettings",
+      "SettingsCards.tsx#BehaviorSettings",
+      "SettingsCards.tsx#DeviceLibrarySettings",
+      "SettingsCards.tsx#ServerDownloadSettings",
+      "SettingsCards.tsx#ConnectionSettings",
+      "SettingsToggle.tsx",
+      "SettingsToggle.tsx#SettingsToggle",
+      "UserMenu.tsx",
+      "UserMenu.tsx#renderUserMenu",
+      "BetaFeaturesSettings.tsx",
+      "BetaFeaturesSettings.tsx#BetaFeaturesSettings",
+      "PrivacyPolicyLink.tsx",
+      "PrivacyPolicyLink.tsx#PrivacyPolicyLink",
+      "appearance.ts",
+      "avatars.ts",
+      "colorVision.ts",
+      "useColorVision.ts",
+      "useDisplaySettings.ts",
+      "api.ts#updateAvatar"
+    ],
+    "tests": [
+      "tests::get_books_offline_book_access_gift_and_color_vision_work_headlessly"
+    ],
+    "gap": "Match beta switches, privacy links and display preferences."
+  },
+  {
+    "area": "Mobile system integrations",
+    "web": [
+      "AppIconSetting.tsx",
+      "AppIconSetting.tsx#AppIconSetting",
+      "CompactNavBar.tsx",
+      "CompactNavBar.tsx#CompactNavBar",
+      "LaunchCover.tsx",
+      "LaunchCover.tsx#NativeLaunchCover",
+      "SpineTabBar.tsx",
+      "SpineTabBar.tsx#SpineTabBar",
+      "carLibrary.ts",
+      "carPlay.ts",
+      "deviceFold.ts",
+      "native.ts",
+      "nativeAudio.ts",
+      "nativeAudioClock.ts",
+      "nativeAudioStartup.ts",
+      "nativeAudioState.ts",
+      "nativeNavigation.ts",
+      "nativeTabs.ts",
+      "rotationLock.ts",
+      "screenAwake.ts",
+      "systemTextSize.ts",
+      "useCarPlay.ts",
+      "useNativeChrome.ts",
+      "useNativeTabs.ts",
+      "useOrientation.ts",
+      "usePullToRefresh.ts"
+    ],
+    "platform": "Capacitor device APIs and phone navigation are platform-specific."
+  },
+  {
+    "area": "Web infrastructure",
+    "web": [
+      "App.tsx",
+      "App.tsx#default",
+      "MainApp.tsx",
+      "MainApp.tsx#MainApp",
+      "main.tsx",
+      "ConfirmDialogs.tsx",
+      "ConfirmDialogs.tsx#SyncConfirmationDialog",
+      "ConfirmDialogs.tsx#UnplayedConfirmationDialog",
+      "ConfirmDialogs.tsx#CompletionConfirmationDialog",
+      "DemoMediaCredits.tsx",
+      "DemoMediaCredits.tsx#DemoMediaCredits",
+      "SheetPresence.tsx",
+      "SheetPresence.tsx#SheetPresence",
+      "LazyViewBoundary.ts",
+      "api.ts",
+      "apiError.ts",
+      "appStorage.ts",
+      "base64.ts",
+      "etagCache.ts",
+      "fetchWithTimeout.ts",
+      "formatting.ts",
+      "immersiveOverlay.ts",
+      "modalFocus.ts",
+      "pressGuard.ts",
+      "responseSnapshots.ts",
+      "schedulerHost.ts",
+      "sheetSwipe.ts",
+      "shelfTransition.ts",
+      "staleBuild.ts",
+      "startup.ts",
+      "stylesheetSplit.ts",
+      "types.ts",
+      "useModalFocus.ts",
+      "useSheetSwipeDismiss.ts",
+      "useStartupNavigation.ts",
+      "useStartupReveal.ts",
+      "version.ts",
+      "api.ts#ApiError",
+      "api.ts#SERVER_SETUP_GUIDE_URL",
+      "api.ts#setUnauthorizedHandler",
+      "api.ts#isNetworkError",
+      "api.ts#isServerNotReadyError",
+      "api.ts#isServerBusyError",
+      "api.ts#clearConditionalCache",
+      "api.ts#getCachedBooksEtag",
+      "api.ts#seedBooksEtagCache",
+      "api.ts#getCachedSyncMapEtag",
+      "api.ts#seedSyncMapEtagCache",
+      "api.ts#setResponseSnapshotStore",
+      "api.ts#usesSameOriginMediaCookie"
+    ],
+    "platform": "React shell, browser storage, request helpers and build plumbing use native equivalents."
+  }
+]

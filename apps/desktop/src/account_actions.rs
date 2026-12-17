@@ -1,7 +1,7 @@
 //! Listener actions from Settings and the book page: the Up next queue, account preferences and
 //! offline downloads.
 
-use crate::account_api;
+use crate::admin_api;
 use crate::progress_queue::SETTINGS;
 use crate::state::{AppState, update_for_session};
 
@@ -52,7 +52,7 @@ impl AppState {
         // Each write sends all three switches, so sending them in order leaves the server with
         // the newest choice.
         SETTINGS.submit(move || {
-            let res = account_api::update_progress_sharing(
+            let res = admin_api::update_progress_sharing(
                 &session,
                 share_progress,
                 announce_finishes,
@@ -82,8 +82,8 @@ impl AppState {
     }
 
     pub fn change_own_password(&mut self) {
-        let current = self.current_pw_input.text.clone();
-        let new_pw = self.new_own_pw_input.text.clone();
+        let current = self.admin.current_pw_input.text.clone();
+        let new_pw = self.admin.new_own_pw_input.text.clone();
         if current.is_empty() {
             self.show_toast("Enter your current password", true);
             return;
@@ -93,8 +93,8 @@ impl AppState {
             return;
         }
         if self.demo_mode {
-            self.current_pw_input = rune::TextEdit::new("");
-            self.new_own_pw_input = rune::TextEdit::new("");
+            self.admin.current_pw_input = rune::TextEdit::new("");
+            self.admin.new_own_pw_input = rune::TextEdit::new("");
             self.show_toast("Password updated", false);
             return;
         }
@@ -106,11 +106,11 @@ impl AppState {
             return;
         };
         let _ = rune::task::spawn("operalibre change pw", move || {
-            let res = account_api::change_own_password(&session, &user_id, &current, &new_pw);
+            let res = admin_api::change_own_password(&session, &user_id, &current, &new_pw);
             update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(()) => {
-                    s.current_pw_input = rune::TextEdit::new("");
-                    s.new_own_pw_input = rune::TextEdit::new("");
+                    s.admin.current_pw_input = rune::TextEdit::new("");
+                    s.admin.new_own_pw_input = rune::TextEdit::new("");
                     s.show_toast("Password updated", false);
                 }
                 Err(e) => s.show_toast(e, true),
@@ -160,7 +160,9 @@ impl AppState {
             false,
         );
         let _ = rune::task::spawn("operalibre offline download", move || {
-            let total_steps = book.tracks.len();
+            let total_steps = book.tracks.len()
+                + usize::from(book.reading_file.is_some())
+                + usize::from(book.sync_file.is_some());
             let mut done = 0usize;
             let mut total_bytes = 0u64;
             let mut track_files = Vec::new();
@@ -180,7 +182,7 @@ impl AppState {
                     .resolve_media_url(&track.stream_url)
                     .ok_or_else(|| "This track is not on the signed-in server".to_owned())
                     .and_then(|url| {
-                        account_api::download_stream_to_file(&session, &url, &dir.join(&fname))
+                        admin_api::download_stream_to_file(&session, &url, &dir.join(&fname))
                     });
                 match result {
                     Ok(bytes) => {
@@ -205,21 +207,33 @@ impl AppState {
                 }
             }
 
-            if slot.cancelled() {
-                let _ = crate::offline::remove_offline_book(&bid);
-                return;
-            }
-            let manifest = crate::offline::OfflineManifest {
-                book_id: bid.clone(),
-                track_files,
-                // Kept so manifests stay readable by builds that also save the ebook.
-                has_reading_file: false,
-                has_sync_file: false,
-                total_bytes,
-            };
-            // Offline playback reads the tracks through the manifest, so the book is only ready
-            // once it is on disk.
-            if let Err(e) = crate::offline::write_manifest(&dir, &manifest) {
+            let result = (|| {
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                for (needed, sync, name) in [
+                    (book.reading_file.is_some(), false, "reading.bin"),
+                    (book.sync_file.is_some(), true, "sync.json"),
+                ] {
+                    if needed && !slot.cancelled() {
+                        let bytes = crate::api::get_reader_file(&session, &bid, sync)?;
+                        std::fs::write(dir.join(name), &bytes).map_err(|e| e.to_string())?;
+                        total_bytes += bytes.len() as u64;
+                    }
+                }
+                if slot.cancelled() {
+                    return Err("Cancelled".to_owned());
+                }
+                crate::offline::write_manifest(
+                    &dir,
+                    &crate::offline::OfflineManifest {
+                        book_id: bid.clone(),
+                        track_files,
+                        has_reading_file: book.reading_file.is_some(),
+                        has_sync_file: book.sync_file.is_some(),
+                        total_bytes,
+                    },
+                )
+            })();
+            if let Err(e) = result {
                 let _ = crate::offline::remove_offline_book(&bid);
                 let message = format!("Couldn't finish downloading “{}”: {e}", book.title);
                 update_for_session(&handle, session.clone(), move |s, _| {
@@ -270,7 +284,7 @@ impl AppState {
             return;
         };
         SETTINGS.submit(move || {
-            let res = account_api::update_avatar(&session, av.as_deref());
+            let res = admin_api::update_avatar(&session, av.as_deref());
             update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(user) => {
                     // Only the emblem: the rest of this snapshot can be older than a sharing
@@ -294,7 +308,7 @@ impl AppState {
 const MIN_PASSWORD_CHARS: usize = 12;
 const MAX_PASSWORD_CHARS: usize = 1_024;
 
-fn check_new_password(password: &str) -> Result<(), String> {
+pub(crate) fn check_new_password(password: &str) -> Result<(), String> {
     let length = password.chars().count();
     if length < MIN_PASSWORD_CHARS {
         Err(format!(
@@ -332,11 +346,10 @@ mod tests {
 
     #[test]
     fn new_passwords_follow_the_server_length_rule() {
-        assert!(check_new_password("short-pass1").is_err(), "11 characters");
-        assert!(check_new_password("long-enough1").is_ok(), "12 characters");
-        // Counted in characters, not bytes: 11 two-byte letters are still too short.
-        assert!(check_new_password(&"é".repeat(11)).is_err());
-        assert!(check_new_password(&"a".repeat(1_024)).is_ok());
-        assert!(check_new_password(&"a".repeat(1_025)).is_err());
+        for (length, accepted) in [(11, false), (12, true), (1_024, true), (1_025, false)] {
+            for letter in ["a", "é"] {
+                assert_eq!(check_new_password(&letter.repeat(length)).is_ok(), accepted);
+            }
+        }
     }
 }

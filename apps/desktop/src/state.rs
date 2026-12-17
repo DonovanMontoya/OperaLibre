@@ -13,7 +13,8 @@ use crate::covers::CoverStore;
 use crate::demo;
 use crate::models::{
     AuthUser, Book, BookChapterNotes, BookProgress, Clip, ClipList, CompletionWritePayload,
-    FinishFeed, Progress, ProgressWritePayload, SPEED_STEP, normalize_speed, timestamp_millis,
+    FinishFeed, ProfileStats, Progress, ProgressWritePayload, SPEED_STEP, normalize_speed,
+    timestamp_millis,
 };
 use crate::storage::{self, DesktopPrefs, SavedSessionSecret};
 
@@ -21,7 +22,12 @@ use crate::storage::{self, DesktopPrefs, SavedSessionSecret};
 pub enum Screen {
     ListenNow,
     Library,
+    Series,
+    Stats,
+    GetBooks,
     BookDetail(String),
+    Reader,
+    Admin,
     Settings,
 }
 
@@ -122,13 +128,12 @@ pub struct AppState {
     pub screen: Screen,
     pub prev_screen: Screen,
     pub detail_tab: DetailTab,
+    pub reader: Option<crate::reader::Reader>,
     pub sidebar_open: bool,
     pub inspector_open: bool,
     pub inspector_tab: InspectorTab,
     pub popover: OpenPopover,
-    /// Settings' change-password fields.
-    pub current_pw_input: TextEdit,
-    pub new_own_pw_input: TextEdit,
+    pub admin: crate::admin_state::AdminState,
     pub offline: crate::offline::OfflineStore,
 
     // Library & filtering
@@ -139,6 +144,7 @@ pub struct AppState {
     pub filter: LibraryFilter,
     pub sort: LibrarySort,
     pub grid_view: bool,
+    pub selected_series: Option<String>,
 
     // Book details auxiliary data
     pub clips_by_book: HashMap<String, ClipList>,
@@ -148,6 +154,7 @@ pub struct AppState {
     pub clip_note_input: TextEdit,
 
     // Profile & activity
+    pub stats: Option<ProfileStats>,
     pub finish_feed: FinishFeed,
 
     // Playback & covers
@@ -167,6 +174,8 @@ pub struct AppState {
     /// The newest volume change (hand-set gain or auto volume) made for each book, so a reply to
     /// an older one doesn't replace it.
     pub latest_volume_write: HashMap<String, u64>,
+    pub show_updates: bool,
+    pub update_status: crate::updates::UpdateStatus,
 }
 
 impl Default for AppState {
@@ -199,12 +208,12 @@ impl Default for AppState {
             screen: Screen::ListenNow,
             prev_screen: Screen::ListenNow,
             detail_tab: DetailTab::Chapters,
+            reader: None,
             sidebar_open: true,
             inspector_open: false,
             inspector_tab: InspectorTab::Chapters,
             popover: OpenPopover::None,
-            current_pw_input: TextEdit::new(""),
-            new_own_pw_input: TextEdit::new(""),
+            admin: crate::admin_state::AdminState::default(),
             offline: crate::offline::OfflineStore::scan_disk(),
             books: Vec::new(),
             library_loading: false,
@@ -213,11 +222,13 @@ impl Default for AppState {
             filter: LibraryFilter::All,
             sort: LibrarySort::Recent,
             grid_view,
+            selected_series: None,
             clips_by_book: HashMap::new(),
             notes_by_book: HashMap::new(),
             show_spoilers: false,
             clip_title_input: TextEdit::new(""),
             clip_note_input: TextEdit::new(""),
+            stats: None,
             finish_feed: FinishFeed::default(),
             audio,
             covers: CoverStore::default(),
@@ -226,6 +237,8 @@ impl Default for AppState {
             latest_write_ms: HashMap::new(),
             sharing_write_seq: 0,
             latest_volume_write: HashMap::new(),
+            show_updates: false,
+            update_status: crate::updates::UpdateStatus::default(),
         }
     }
 }
@@ -285,7 +298,9 @@ impl AppState {
 
     pub fn navigate(&mut self, next: Screen) {
         if self.screen != next {
-            if !matches!(self.screen, Screen::BookDetail(_)) {
+            if self.screen == Screen::Reader {
+                self.reader = None;
+            } else if !matches!(self.screen, Screen::BookDetail(_)) {
                 self.prev_screen = self.screen.clone();
             }
             self.screen = next.clone();
@@ -293,6 +308,14 @@ impl AppState {
             if let Screen::BookDetail(ref book_id) = next {
                 self.detail_tab = DetailTab::Chapters;
                 self.fetch_book_extras(book_id.clone());
+            } else if matches!(next, Screen::Stats) && self.stats.is_none() {
+                self.refresh_stats();
+            } else if matches!(next, Screen::Admin) {
+                self.load_admin_data(false);
+            } else if matches!(next, Screen::GetBooks) {
+                self.load_get_books();
+            } else if matches!(next, Screen::Settings) {
+                self.load_agent_tokens();
             }
         }
     }
@@ -302,6 +325,10 @@ impl AppState {
     }
 
     pub fn go_back(&mut self) {
+        if let Some(reader) = self.reader.take() {
+            self.screen = Screen::BookDetail(reader.book_id);
+            return;
+        }
         let target = if matches!(self.prev_screen, Screen::BookDetail(_)) {
             Screen::Library
         } else {
@@ -333,7 +360,9 @@ impl AppState {
                 )
             })
             .collect();
+        self.stats = Some(demo::demo_stats());
         self.finish_feed = demo::demo_finish_feed();
+        self.admin = crate::admin_state::AdminState::demo();
         self.offline.downloaded_ids.insert("piranesi".into());
         self.offline
             .total_bytes_by_book
@@ -400,6 +429,7 @@ impl AppState {
                         s.server_reachable = Some(true);
                         tx.instant();
                         s.refresh_library();
+                        s.refresh_stats();
                     }
                     Ok(status) => {
                         s.server_reachable = Some(true);
@@ -635,6 +665,7 @@ impl AppState {
                         s.screen = Screen::ListenNow;
                         s.persist_prefs();
                         s.refresh_library();
+                        s.refresh_stats();
                     }
                     Err(err) => {
                         s.auth_error = Some(err);
@@ -674,10 +705,11 @@ impl AppState {
         self.books.clear();
         self.clips_by_book.clear();
         self.notes_by_book.clear();
+        self.reader = None;
+        self.stats = None;
         self.finish_feed = FinishFeed::default();
-        // Typed passwords belong to this account.
-        self.current_pw_input = TextEdit::new("");
-        self.new_own_pw_input = TextEdit::new("");
+        // Admin data is per account and can hold a just-created assistant token in plain text.
+        self.admin = crate::admin_state::AdminState::default();
         self.screen = Screen::ListenNow;
         self.popover = OpenPopover::None;
         prev_session
@@ -787,6 +819,30 @@ impl AppState {
         });
     }
 
+    pub fn refresh_stats(&mut self) {
+        if self.demo_mode {
+            self.stats = Some(demo::demo_stats());
+            return;
+        }
+        let Some(sess) = self.session.clone() else {
+            return;
+        };
+        let Some(handle) = self.handle.clone() else {
+            return;
+        };
+        let _ = rune::task::spawn("operalibre stats", move || {
+            let res = api::get_profile_stats(&sess);
+            handle.update(move |s, _| {
+                if s.session.as_ref() != Some(&sess) {
+                    return;
+                }
+                if let Ok(stats) = res {
+                    s.stats = Some(stats);
+                }
+            });
+        });
+    }
+
     fn restore_initial_player_book(&mut self) {
         // Prefer the last played book, or the most recently updated in-progress book.
         let candidate = self
@@ -848,6 +904,14 @@ impl AppState {
         let (Some(session), Some(handle)) = (self.session.clone(), self.handle.clone()) else {
             return;
         };
+        let gift_session = session.clone();
+        let gift_handle = handle.clone();
+        let _ = rune::task::spawn("operalibre gift availability", move || {
+            let status = crate::admin_api::get_book_gifts(&gift_session).ok();
+            update_for_session(&gift_handle, gift_session, move |s, _| {
+                s.admin.book_gifts = status
+            });
+        });
         let _ = rune::task::spawn("operalibre clips", move || {
             if let Ok(clips) = api::list_clips(&session, &book_id) {
                 handle.update(move |s, _| {
@@ -949,21 +1013,15 @@ impl AppState {
     }
 
     pub fn toggle_playback(&mut self) {
-        if !self.audio.has_book() {
-            if let Some(first) = self
-                .books
+        let id = self.audio.active_book_id.clone().or_else(|| {
+            self.books
                 .iter()
                 .find(|b| b.is_in_progress())
                 .or_else(|| self.books.first())
                 .map(|b| b.id.clone())
-            {
-                self.play_book(&first, None);
-            }
-            return;
-        }
-        self.audio.toggle();
-        if !self.audio.is_playing() {
-            self.sync_active_progress(false, false);
+        });
+        if let Some(id) = id {
+            self.play_book(&id, None);
         }
     }
 
@@ -1547,7 +1605,7 @@ impl AppState {
             tx.wake_after(std::time::Duration::from_millis(500));
         }
 
-        changed
+        self.update_reader_position(tx) || changed
     }
 }
 
@@ -2279,6 +2337,49 @@ mod tests {
     }
 
     #[test]
+    fn transport_restarts_a_restored_finished_book() {
+        let mut state = AppState::default();
+        state.enter_demo_mode();
+        let id = state.audio.active_book_id.clone().unwrap();
+        state.audio.pause();
+        state.toggle_book_finished(id.clone(), true);
+        state.audio.book_position = state.audio.book_duration - 1.0;
+        state.toggle_playback();
+        assert!(state.audio.is_playing());
+        assert!(state.audio.book_position < 1.0);
+        assert!(!state.book_by_id(&id).unwrap().is_finished());
+    }
+
+    #[test]
+    fn offline_scan_requires_every_manifest_file() {
+        let root = scratch_offline_root("scan");
+        let dir = crate::offline::book_dir("book").unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = crate::offline::OfflineManifest {
+            book_id: "book".into(),
+            track_files: vec!["track_000.mp3".into(), "track_001.mp3".into()],
+            has_reading_file: true,
+            has_sync_file: true,
+            total_bytes: 4,
+        };
+        for name in ["track_000.mp3", "track_001.mp3", "reading.bin", "sync.json"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let reading = || crate::offline::local_reading_bytes("book", false);
+        assert!(reading().is_none());
+        crate::offline::write_manifest(&dir, &manifest).unwrap();
+        assert_eq!(reading().unwrap(), b"x");
+        let ready = || crate::offline::OfflineStore::scan_disk().is_downloaded("book");
+        assert!(ready());
+        for name in ["track_001.mp3", "reading.bin", "sync.json"] {
+            std::fs::remove_file(dir.join(name)).unwrap();
+            assert!(!ready(), "missing {name}");
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn listening_to_the_loaded_finished_book_restarts_it() {
         let mut state = AppState::default();
         state.enter_demo_mode();
@@ -2350,7 +2451,7 @@ mod tests {
     }
 
     #[test]
-    fn signing_out_forgets_typed_passwords() {
+    fn signing_out_forgets_the_accounts_admin_secrets() {
         let mut state = AppState {
             session: Some(Session {
                 server_url: "https://a.example".into(),
@@ -2359,7 +2460,8 @@ mod tests {
             }),
             ..AppState::default()
         };
-        state.current_pw_input = TextEdit::new("account-a-password");
+        state.admin.current_pw_input = TextEdit::new("account-a-password");
+        state.admin.revealed_agent_token = Some("olagent_secret_for_a".into());
         state.offline.downloading.insert("book".into(), 0.4);
         let previous = state.clear_account_state();
         assert!(
@@ -2367,7 +2469,8 @@ mod tests {
             "a download cut off by sign-out can be started again"
         );
         assert_eq!(previous.map(|s| s.token), Some("account-a".into()));
-        assert!(state.current_pw_input.text.is_empty());
+        assert!(state.admin.revealed_agent_token.is_none());
+        assert!(state.admin.current_pw_input.text.is_empty());
         assert!(state.session.is_none());
     }
 

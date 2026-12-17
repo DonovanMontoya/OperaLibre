@@ -7,7 +7,7 @@ use ureq::Agent;
 
 use crate::models::{
     AuthStatus, Book, BookChapterNotes, BookProgress, Clip, ClipList, CompletionWritePayload,
-    FinishFeed, HealthResponse, LoginResponse, Progress, ProgressWritePayload,
+    FinishFeed, HealthResponse, LoginResponse, ProfileStats, Progress, ProgressWritePayload,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -464,6 +464,20 @@ pub fn get_chapter_notes(
     read_json(resp).map(Some)
 }
 
+pub fn get_profile_stats(session: &Session) -> Result<ProfileStats, String> {
+    let base = session.normalized_base();
+    let url = format!(
+        "{base}/api/profile/stats?tzOffsetMinutes={}",
+        local_tz_offset_minutes()
+    );
+    let resp = agent(15)
+        .get(&url)
+        .header("Authorization", &format!("Bearer {}", session.token))
+        .call()
+        .map_err(|e| format!("Could not fetch stats: {e}"))?;
+    read_json(resp)
+}
+
 pub fn get_finish_feed(session: &Session) -> Result<FinishFeed, String> {
     let base = session.normalized_base();
     let resp = agent(12)
@@ -495,6 +509,33 @@ pub fn fetch_cover_bytes(session: &Session, cover_path: &str) -> Result<Vec<u8>,
         .limit(12 * 1024 * 1024)
         .read_to_vec()
         .map_err(|e| format!("Cover read failed: {e}"))
+}
+
+pub fn get_reader_file(session: &Session, book_id: &str, sync: bool) -> Result<Vec<u8>, String> {
+    let endpoint = if sync { "sync" } else { "readalong" };
+    let url = format!(
+        "{}/api/books/{}/{endpoint}",
+        session.normalized_base(),
+        urlencoding::encode(book_id)
+    );
+    let mut response = agent(60)
+        .get(&url)
+        .header("Authorization", &format!("Bearer {}", session.token))
+        .call()
+        .map_err(|_| "Could not connect to the server to open this book.".to_owned())?;
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(format!(
+            "The server could not open this book (HTTP {status})."
+        ));
+    }
+    let limit = if sync { 64 } else { 128 } * 1024 * 1024;
+    response
+        .body_mut()
+        .with_config()
+        .limit(limit)
+        .read_to_vec()
+        .map_err(|_| "The file could not be read or exceeded the size limit.".to_owned())
 }
 
 #[cfg(test)]

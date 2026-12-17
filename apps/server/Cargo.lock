@@ -926,6 +926,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "epub-text"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "zip",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1996,6 +2004,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "ed25519-dalek",
+ "epub-text",
  "flate2",
  "fs2",
  "futures-core",

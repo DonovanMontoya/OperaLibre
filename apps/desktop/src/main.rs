@@ -1,8 +1,11 @@
 #![deny(unsafe_code)]
 
 mod account_actions;
-mod account_api;
 mod account_cache;
+mod admin_actions;
+mod admin_api;
+mod admin_models;
+mod admin_state;
 mod api;
 mod audio;
 #[cfg(target_os = "macos")]
@@ -13,13 +16,16 @@ mod audio;
 mod boost_player;
 mod covers;
 mod demo;
+mod gifts;
 mod icons;
 mod models;
 mod offline;
 mod progress_queue;
+mod reader;
 mod state;
 mod storage;
 mod theme;
+mod updates;
 mod views;
 
 use rune::{App, AppSpec, Chrome, ColorScheme, Key, KeyEvent, MediaKey, MenuItem, Tx};
@@ -27,6 +33,18 @@ use rune::{App, AppSpec, Chrome, ColorScheme, Key, KeyEvent, MediaKey, MenuItem,
 use crate::state::{AppState, DetailTab, OpenPopover, Screen};
 
 fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.admin.gift_modal_book_id.is_some() && ev.key == Key::Escape {
+        s.close_gift_modal();
+        return true;
+    }
+    if s.admin.metadata_editor_open && ev.key == Key::Escape {
+        s.admin.metadata_editor_open = false;
+        return true;
+    }
+    if s.show_updates && ev.key == Key::Escape {
+        s.show_updates = false;
+        return true;
+    }
     if !s.is_authenticated() {
         return false;
     }
@@ -61,6 +79,22 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.popover = OpenPopover::None;
             return true;
         }
+        Key::Escape if s.screen == Screen::Reader => {
+            if let Some(reader) = &mut s.reader {
+                if reader.typography_open {
+                    reader.typography_open = false;
+                } else if reader.contents_open {
+                    reader.contents_open = false;
+                } else if reader.notes_open {
+                    reader.notes_open = false;
+                } else {
+                    s.go_back();
+                }
+            } else {
+                s.go_back();
+            }
+            return true;
+        }
         _ => {}
     }
 
@@ -73,6 +107,24 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             Key::Text(t) if t == "2" => {
                 s.navigate(Screen::Library);
+                return true;
+            }
+            Key::Text(t) if t == "3" => {
+                s.navigate(Screen::Series);
+                return true;
+            }
+            Key::Text(t) if t == "4" => {
+                s.navigate(Screen::Stats);
+                return true;
+            }
+            Key::Text(t) if t == "5" => {
+                if s.user.as_ref().is_some_and(|u| u.is_admin || u.is_owner) {
+                    s.navigate(Screen::Admin);
+                }
+                return true;
+            }
+            Key::Text(t) if t == "6" => {
+                s.navigate(Screen::GetBooks);
                 return true;
             }
             Key::Text(t) if t == "," => {
@@ -157,10 +209,102 @@ fn scene_folio_notes(s: &mut AppState) {
     s.detail_tab = DetailTab::Notes;
 }
 
+fn scene_reader(s: &mut AppState) {
+    setup_demo_scene(s);
+    s.appearance = ColorScheme::Light;
+    s.open_reader("piranesi", false);
+}
+
+fn scene_follow_along(s: &mut AppState) {
+    setup_demo_scene(s);
+    s.appearance = ColorScheme::Dark;
+    s.open_reader("piranesi", true);
+}
+
+fn scene_follow_along_light(s: &mut AppState) {
+    setup_demo_scene(s);
+    s.appearance = ColorScheme::Light;
+    s.open_reader("piranesi", true);
+    if let Some(r) = &mut s.reader {
+        r.contents_open = true;
+        r.notes_open = true;
+    }
+}
+
+fn scene_admin_overview(s: &mut AppState) {
+    setup_demo_scene(s);
+    s.appearance = ColorScheme::Dark;
+    s.screen = Screen::Admin;
+    s.admin.tab = crate::admin_state::AdminTab::Overview;
+}
+
+fn scene_admin_users(s: &mut AppState) {
+    setup_demo_scene(s);
+    s.appearance = ColorScheme::Dark;
+    s.screen = Screen::Admin;
+    s.admin.tab = crate::admin_state::AdminTab::Users;
+}
+
+fn scene_admin_books(s: &mut AppState) {
+    setup_demo_scene(s);
+    s.appearance = ColorScheme::Dark;
+    s.screen = Screen::Admin;
+    s.admin.tab = crate::admin_state::AdminTab::Books;
+}
+
+fn scene_admin_experiments(s: &mut AppState) {
+    setup_demo_scene(s);
+    s.appearance = ColorScheme::Dark;
+    s.screen = Screen::Admin;
+    s.admin.tab = crate::admin_state::AdminTab::Experiments;
+}
+
+fn scene_admin_imports(s: &mut AppState) {
+    setup_demo_scene(s);
+    s.appearance = ColorScheme::Light;
+    s.screen = Screen::Admin;
+    s.admin.tab = crate::admin_state::AdminTab::Imports;
+}
+
+fn scene_metadata_editor(s: &mut AppState) {
+    setup_demo_scene(s);
+    s.appearance = ColorScheme::Dark;
+    s.screen = Screen::BookDetail("piranesi".into());
+    s.open_metadata_editor("piranesi");
+}
+
+fn scene_get_books(s: &mut AppState) {
+    setup_demo_scene(s);
+    s.appearance = ColorScheme::Dark;
+    s.screen = Screen::GetBooks;
+}
+
+fn scene_gift_modal(s: &mut AppState) {
+    setup_demo_scene(s);
+    s.appearance = ColorScheme::Dark;
+    s.screen = Screen::BookDetail("piranesi".into());
+    s.open_gift_modal("piranesi");
+    s.create_gift_link();
+}
+
+fn scene_admin_users_access(s: &mut AppState) {
+    setup_demo_scene(s);
+    s.appearance = ColorScheme::Dark;
+    s.screen = Screen::Admin;
+    s.admin.tab = crate::admin_state::AdminTab::Users;
+    s.open_book_access_editor("u-theo");
+}
+
 fn scene_settings(s: &mut AppState) {
     setup_demo_scene(s);
     s.appearance = ColorScheme::Dark;
     s.screen = Screen::Settings;
+}
+
+fn scene_stats(s: &mut AppState) {
+    setup_demo_scene(s);
+    s.appearance = ColorScheme::Dark;
+    s.screen = Screen::Stats;
 }
 
 fn scene_auth(s: &mut AppState) {
@@ -178,7 +322,20 @@ const SCENES: &[SceneEntry] = &[
     ("library", scene_library),
     ("folio", scene_folio),
     ("folio-notes", scene_folio_notes),
+    ("reader", scene_reader),
+    ("follow-along", scene_follow_along),
+    ("follow-along-light", scene_follow_along_light),
+    ("admin-overview", scene_admin_overview),
+    ("admin-users", scene_admin_users),
+    ("admin-books", scene_admin_books),
+    ("admin-experiments", scene_admin_experiments),
+    ("admin-imports", scene_admin_imports),
+    ("admin-users-access", scene_admin_users_access),
+    ("get-books", scene_get_books),
+    ("gift-modal", scene_gift_modal),
+    ("metadata-editor", scene_metadata_editor),
     ("settings", scene_settings),
+    ("stats", scene_stats),
     ("auth", scene_auth),
 ];
 
@@ -216,6 +373,12 @@ fn main() {
         traffic_lights: Some((18.0, 18.0)),
         drag_regions: true,
     })
+    .menu_item(
+        MenuItem::new("Check for Updates…", |s: &mut AppState, _| {
+            s.check_for_updates()
+        })
+        .id("app-updates"),
+    )
     .menu_item(
         MenuItem::new("Settings…", |s: &mut AppState, _| {
             if s.is_authenticated() {
@@ -275,6 +438,24 @@ fn main() {
             }
         })
         .id("view-library")
+        .menu("View"),
+    )
+    .menu_item(
+        MenuItem::new("Series & Genres", |s: &mut AppState, _| {
+            if s.is_authenticated() {
+                s.navigate(Screen::Series);
+            }
+        })
+        .id("view-series")
+        .menu("View"),
+    )
+    .menu_item(
+        MenuItem::new("Listening Log", |s: &mut AppState, _| {
+            if s.is_authenticated() {
+                s.navigate(Screen::Stats);
+            }
+        })
+        .id("view-stats")
         .menu("View"),
     )
     .menu_item(MenuItem::separator().menu("View"))
@@ -354,6 +535,29 @@ mod tests {
         rt.pointer_up(lx, ly);
         rt.frame(0.05);
         assert_eq!(rt.state.screen, Screen::Library);
+    }
+
+    #[test]
+    fn series_stats_and_updates_are_reachable() {
+        let mut state = AppState::default();
+        state.enter_demo_mode();
+        let mut rt = Runtime::new(
+            state,
+            views::root_view,
+            (1280.0, 820.0),
+            Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        for (nav, page) in [("nav-series", "series-page"), ("nav-stats", "stats-page")] {
+            let (x, y) = rt.find(nav).unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.05);
+            assert!(rt.find(page).is_some());
+        }
+        rt.update(|s, _| s.check_for_updates());
+        rt.frame(0.1);
+        assert!(rt.find("update-dialog").is_some());
     }
 
     #[test]
@@ -494,7 +698,131 @@ mod tests {
     }
 
     #[test]
-    fn queue_offline_and_color_vision_work_headlessly() {
+    fn reader_browsing_does_not_seek_and_follow_uses_the_existing_audio_position() {
+        let mut state = AppState::default();
+        scene_folio(&mut state);
+        let mut rt = Runtime::new(
+            state,
+            views::root_view,
+            (1100.0, 820.0),
+            Env::new(false, 1.0),
+        );
+        rt.frame(0.0);
+
+        let press = |rt: &mut Runtime<AppState>, key, time| {
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(time);
+        };
+        let position = rt.state.audio.book_position;
+        press(&mut rt, "close-chapters", 0.02);
+        press(&mut rt, "folio-read", 0.05);
+        assert_eq!(rt.state.screen, Screen::Reader);
+        assert!(rt.state.reader.as_ref().unwrap().active.is_none());
+        press(&mut rt, "reader-contents-toggle", 0.1);
+        press(&mut rt, "reader-chapter-1", 0.15);
+        assert_eq!(rt.state.reader.as_ref().unwrap().chapter, 1);
+        assert_eq!(rt.state.audio.book_position, position);
+        press(&mut rt, "reader-follow", 0.2);
+        assert_eq!(rt.state.reader.as_ref().unwrap().chapter, 0);
+        assert!(rt.state.reader.as_ref().unwrap().active.is_some());
+
+        rt.update(|s, tx| {
+            s.seek_active(15_238.0);
+            assert!(s.update_reader_position(tx));
+        });
+        rt.frame(0.25);
+        assert_eq!(rt.state.reader.as_ref().unwrap().chapter, 1);
+        press(&mut rt, "back-button", 0.3);
+        assert_eq!(rt.state.screen, Screen::BookDetail("piranesi".into()));
+        assert!(rt.state.audio.has_book());
+    }
+
+    #[test]
+    fn reader_dock_uses_chapter_time_and_seeks_with_the_book_offset() {
+        let mut state = AppState::default();
+        scene_follow_along(&mut state);
+        let mut rt = Runtime::new(
+            state,
+            views::root_view,
+            (1280.0, 820.0),
+            Env::new(false, 1.0),
+        );
+        rt.frame(0.0);
+
+        let dock = rt.elements();
+        for clock in ["20:50", "-36:50"] {
+            assert!(
+                dock.iter().any(|element| {
+                    element.path.contains("floating-dock") && element.text.as_deref() == Some(clock)
+                }),
+                "missing chapter clock {clock}"
+            );
+        }
+        let slider = dock
+            .iter()
+            .find(|element| element.key.as_deref() == Some("dock-scrubber"))
+            .unwrap();
+        let [x, y, width, height] = slider.rect;
+        let (x, y) = (x + width * 0.5, y + height * 0.5);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.05);
+        assert!((rt.state.audio.book_position - 15_690.0).abs() <= 1.0);
+    }
+
+    #[test]
+    fn quick_clip_saves_bookmark_in_demo_mode() {
+        let mut st = AppState::default();
+        st.enter_demo_mode();
+        let before = st
+            .clips_by_book
+            .get("piranesi")
+            .map_or(0, |c| c.clips.len());
+        let mut rt = Runtime::new(st, views::root_view, (1280.0, 820.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+
+        let (cx, cy) = rt.find("dock-quick-clip").expect("quick clip button");
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(0.05);
+        let after = rt
+            .state
+            .clips_by_book
+            .get("piranesi")
+            .map_or(0, |c| c.clips.len());
+        assert_eq!(after, before + 1);
+    }
+
+    #[test]
+    fn readalong_click_paragraph_seeks_and_word_highlight_tracks() {
+        let mut st = AppState::default();
+        scene_follow_along(&mut st);
+        let mut rt = Runtime::new(st, views::root_view, (1280.0, 820.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+
+        // Active passage at 15210s should be in paragraph 1 with an active spoken word.
+        let active = rt
+            .state
+            .reader
+            .as_ref()
+            .and_then(|r| r.active.as_ref())
+            .expect("active follow-along passage");
+        assert_eq!(active.first_paragraph, 1);
+        assert!(active.active_word.is_some());
+
+        // Clicking paragraph 0 seeks back to 0s and keeps following.
+        let (px, py) = rt.find("reader-paragraph-0").expect("paragraph 0");
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(0.05);
+        assert!(rt.state.audio.book_position < 5.0);
+        assert!(rt.state.reader.as_ref().unwrap().following);
+    }
+
+    #[test]
+    fn admin_tabs_metadata_editor_and_queue_work_headlessly() {
         let mut st = AppState::default();
         st.enter_demo_mode();
         let mut rt = Runtime::new(st, views::root_view, (1280.0, 820.0), Env::new(true, 2.0));
@@ -507,24 +835,87 @@ mod tests {
             rt.frame(t);
         };
 
-        // Up Next queue tab in the right inspector
+        // Navigate to Administration and switch across tabs
+        press(&mut rt, "nav-admin", 0.05);
+        assert_eq!(rt.state.screen, Screen::Admin);
+        press(&mut rt, "admin-tab-Users", 0.1);
+        assert_eq!(rt.state.admin.tab, crate::admin_state::AdminTab::Users);
+        press(&mut rt, "admin-tab-Books & sync", 0.15);
+        assert_eq!(rt.state.admin.tab, crate::admin_state::AdminTab::Books);
+
+        // Open Metadata Editor from Admin Books tab
+        press(&mut rt, "admin-meta-piranesi", 0.2);
+        assert!(rt.state.admin.metadata_editor_open);
+        assert!(rt.find("meta-title").is_some());
+        press(&mut rt, "meta-save", 0.25);
+        assert!(!rt.state.admin.metadata_editor_open);
+
+        // Verify Up Next queue tab in right inspector
         rt.update(|s, _| {
             s.inspector_open = true;
             s.inspector_tab = crate::state::InspectorTab::Queue;
         });
-        rt.frame(0.05);
+        rt.frame(0.3);
         assert!(rt.find("queue-play-left-hand").is_some());
+    }
 
-        // Color vision in Settings
-        press(&mut rt, "nav-settings", 0.1);
-        press(&mut rt, "vision-red-green", 0.15);
+    #[test]
+    fn get_books_offline_book_access_gift_and_color_vision_work_headlessly() {
+        let mut st = AppState::default();
+        st.enter_demo_mode();
+        let mut rt = Runtime::new(st, views::root_view, (1280.0, 820.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+
+        let press = |rt: &mut Runtime<AppState>, key, t| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing key {key}"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(t);
+        };
+
+        // Navigate to Get Books and switch Audible -> Libro.fm
+        press(&mut rt, "nav-get-books", 0.05);
+        assert_eq!(rt.state.screen, Screen::GetBooks);
+        assert!(rt.find("gb-dl-B07V48829S").is_some());
+        press(&mut rt, "gb-tab-libro", 0.1);
+        assert_eq!(
+            rt.state.admin.get_books_tab,
+            crate::admin_state::GetBooksTab::Libro
+        );
+        assert!(rt.find("gb-libro-imp-9781250868121").is_some());
+
+        // Color vision & avatar in Settings
+        press(&mut rt, "nav-settings", 0.15);
+        press(&mut rt, "vision-red-green", 0.2);
         assert_eq!(rt.state.prefs.color_vision, "red-green");
 
-        // Offline toggle on the book page
+        // Offline toggle & Gift modal on Book Folio
         rt.update(|s, _| s.open_book("left-hand".into()));
-        rt.frame(0.2);
+        rt.frame(0.25);
         assert!(!rt.state.offline.is_downloaded("left-hand"));
-        press(&mut rt, "folio-offline", 0.25);
+        press(&mut rt, "folio-offline", 0.3);
         assert!(rt.state.offline.is_downloaded("left-hand"));
+        press(&mut rt, "folio-gift", 0.35);
+        assert_eq!(
+            rt.state.admin.gift_modal_book_id.as_deref(),
+            Some("left-hand")
+        );
+        press(&mut rt, "gift-create-btn", 0.4);
+        assert!(rt.state.admin.gift_generated_link.is_some());
+
+        // Per-user book access checklist in Admin -> Users
+        rt.update(|s, _| {
+            s.close_gift_modal();
+            s.navigate(Screen::Admin);
+            s.set_admin_tab(crate::admin_state::AdminTab::Users);
+        });
+        rt.frame(0.45);
+        press(&mut rt, "user-access-u-theo", 0.5);
+        assert!(rt.find("admin-save-book-access").is_some());
+        press(&mut rt, "admin-save-book-access", 0.55);
+        assert!(rt.state.admin.book_access_user_id.is_none());
     }
 }
+
+#[cfg(test)]
+mod server_contract;

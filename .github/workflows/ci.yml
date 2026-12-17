@@ -545,10 +545,48 @@ jobs:
           OPERALIBRE_TLA_CACHE: ${{ runner.temp }}/tla
         run: verification/run.sh
 
+  desktop:
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    name: Desktop (Rune and web parity)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            apps/desktop
+            apps/server
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: Check desktop and shared reader
+        run: |
+          cargo fmt --manifest-path apps/desktop/Cargo.toml --all --check
+          cargo clippy --locked --manifest-path apps/desktop/Cargo.toml --all-targets -- -D warnings
+          swiftc -typecheck apps/desktop/macos/Update.swift apps/macos/Sources/OperaLibre/ReleaseSignature.swift
+      - name: Test desktop against a scratch server
+        shell: bash
+        run: |
+          cargo build --locked --manifest-path apps/server/Cargo.toml
+          cargo test --locked --manifest-path apps/desktop/Cargo.toml -- --include-ignored --format pretty | tee "$RUNNER_TEMP/desktop-tests.log"
+      - name: Check web feature inventory and report native gaps
+        run: |
+          npm ci
+          node --test apps/web/lint/desktopParity.test.mjs
+          node apps/web/lint/desktopParity.mjs "$RUNNER_TEMP/desktop-tests.log"
+
   macos:
     name: macOS app (Swift)
     if: always()
-    needs: [changes, server, server-windows, launcher, web, playback, android, apple, carplay, bookplayer, formal]
+    needs: [changes, server, server-windows, launcher, web, playback, android, apple, carplay, bookplayer, formal, desktop]
     runs-on: ubuntu-latest
     steps:
       - name: Require successful selected checks

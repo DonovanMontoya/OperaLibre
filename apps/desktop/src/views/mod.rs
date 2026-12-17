@@ -1,9 +1,16 @@
+pub mod admin;
 pub mod auth;
 pub mod detail;
+pub mod get_books;
 pub mod library;
 pub mod listen_now;
+pub mod metadata_editor;
 pub mod player_dock;
+mod reader;
+pub mod series;
 pub mod settings;
+pub mod stats;
+mod updates;
 
 use rune::{Color, Cx, El, Icon, ScrollSpec, col, el, icon, row, text};
 
@@ -28,7 +35,11 @@ pub fn root_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
     if !s.is_authenticated() {
         let auth = auth::view(s, &p, height);
-        return auth;
+        return if s.show_updates {
+            auth.child(updates::overlay(s, &p))
+        } else {
+            auth
+        };
     }
 
     let mut body = row().key("app-shell").w_full().h_full().fill(p.stage_bg);
@@ -39,7 +50,7 @@ pub fn root_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         0.0
     };
     let inspector_width = (width * 0.23).clamp(248.0, 320.0);
-    let has_inspector = s.inspector_open && s.audio.has_book();
+    let has_inspector = s.screen != Screen::Reader && s.inspector_open && s.audio.has_book();
     let inspector_overlay = has_inspector && width - sidebar_width - inspector_width < 740.0;
     let stage_width = width
         - sidebar_width
@@ -58,18 +69,27 @@ pub fn root_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let main_content = match &s.screen {
         Screen::ListenNow => listen_now::view(s, &p, stage_width),
         Screen::Library => library::view(s, &p, stage_width),
+        Screen::Series => series::view(s, &p, stage_width),
+        Screen::Stats => stats::view(s, &p, stage_width),
+        Screen::GetBooks => get_books::view(s, &p, stage_width),
         Screen::BookDetail(id) => detail::view(s, &p, id, stage_width),
+        Screen::Admin => admin::view(s, &p, stage_width),
         Screen::Settings => settings::view(s, &p, stage_width),
+        Screen::Reader => reader::view(s, &p, stage_width),
     };
 
-    let dock_reserve = if s.audio.has_book() && !compact_dock {
+    let dock_reserve = if s.audio.has_book() && !compact_dock && s.screen != Screen::Reader {
         112.0
     } else {
         24.0
     };
 
     let scrollable_stage = col()
-        .key("stage-scroll")
+        .key(if s.screen == Screen::Reader {
+            "reader-scroll"
+        } else {
+            "stage-scroll"
+        })
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -87,6 +107,9 @@ pub fn root_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .min_h(0.0)
         .fill(p.stage_bg)
         .child(top_bar);
+    if s.screen == Screen::Reader {
+        center_canvas = center_canvas.child(reader::toolbar(s, &p, stage_width));
+    }
     center_canvas = center_canvas.child(scrollable_stage);
 
     if s.audio.has_book() {
@@ -176,6 +199,35 @@ pub fn root_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         );
     }
 
+    if s.screen == Screen::Reader && s.reader.as_ref().is_some_and(|r| r.typography_open) {
+        root = root
+            .child(
+                el().key("reader-type-scrim")
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .on_press(|s: &mut AppState| {
+                        if let Some(r) = &mut s.reader {
+                            r.typography_open = false;
+                        }
+                    })
+                    .a11y_hidden(),
+            )
+            .child(reader::typography_popover(s, &p));
+    }
+
+    if s.admin.metadata_editor_open {
+        root = root.child(metadata_editor::overlay(s, &p));
+    }
+
+    if s.admin.gift_modal_book_id.is_some() {
+        root = root.child(get_books::gift_modal(s, &p));
+    }
+
+    if s.show_updates {
+        root = root.child(updates::overlay(s, &p));
+    }
+
     root
 }
 
@@ -220,6 +272,33 @@ fn sidebar(s: &AppState, p: &Palette, titlebar_inset: f32, width: f32) -> El {
             (total_count > 0).then(|| total_count.to_string()),
             p,
             |s: &mut AppState| s.navigate(Screen::Library),
+        ))
+        .child(nav_item(
+            "nav-series",
+            "Series & genres",
+            &icons::LAYERS,
+            matches!(s.screen, Screen::Series),
+            None,
+            p,
+            |s: &mut AppState| s.navigate(Screen::Series),
+        ))
+        .child(nav_item(
+            "nav-stats",
+            "Listening log",
+            &icons::STATS,
+            matches!(s.screen, Screen::Stats),
+            None,
+            p,
+            |s: &mut AppState| s.navigate(Screen::Stats),
+        ))
+        .child(nav_item(
+            "nav-get-books",
+            "Get books",
+            &icons::DOWNLOAD,
+            matches!(s.screen, Screen::GetBooks),
+            None,
+            p,
+            |s: &mut AppState| s.navigate(Screen::GetBooks),
         ));
 
     // Section label: 24px above, 8px below, sentence case.
@@ -313,6 +392,7 @@ fn sidebar(s: &AppState, p: &Palette, titlebar_inset: f32, width: f32) -> El {
             .unwrap_or_default()
     };
 
+    let is_admin = s.user.as_ref().is_some_and(|u| u.is_admin || u.is_owner);
     let mut footer = col()
         .key("sidebar-footer")
         .w_full()
@@ -320,6 +400,17 @@ fn sidebar(s: &AppState, p: &Palette, titlebar_inset: f32, width: f32) -> El {
         .py(12.0)
         .gap(4.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], p.hairline);
+    if is_admin {
+        footer = footer.child(nav_item(
+            "nav-admin",
+            "Administration",
+            &icons::SHIELD,
+            matches!(s.screen, Screen::Admin),
+            None,
+            p,
+            |s: &mut AppState| s.navigate(Screen::Admin),
+        ));
+    }
     footer = footer
         .child(nav_item(
             "nav-settings",
@@ -442,7 +533,16 @@ fn main_top_bar(s: &AppState, p: &Palette, titlebar_inset: f32) -> El {
     let heading = match &s.screen {
         Screen::ListenNow => "Listen Now".to_owned(),
         Screen::Library => "Library".to_owned(),
+        Screen::Series => "Series & genres".to_owned(),
+        Screen::Stats => "Listening log".to_owned(),
+        Screen::GetBooks => "Get books".to_owned(),
+        Screen::Admin => "Administration".to_owned(),
         Screen::Settings => "Settings".to_owned(),
+        Screen::Reader => s
+            .reader
+            .as_ref()
+            .and_then(|reader| s.book_by_id(&reader.book_id))
+            .map_or_else(|| "Reader".into(), |book| book.title.clone()),
         Screen::BookDetail(id) => s
             .book_by_id(id)
             .map_or_else(|| "Book".to_owned(), |b| b.title.clone()),
@@ -462,7 +562,7 @@ fn main_top_bar(s: &AppState, p: &Palette, titlebar_inset: f32) -> El {
             .child(icon(&icons::SIDEBAR, 16.0).color(p.muted)),
     );
 
-    if matches!(s.screen, Screen::BookDetail(_)) {
+    if matches!(s.screen, Screen::BookDetail(_) | Screen::Reader) {
         leading = leading.child(
             row()
                 .key("back-button")
@@ -496,7 +596,7 @@ fn main_top_bar(s: &AppState, p: &Palette, titlebar_inset: f32) -> El {
             .child(icon(&icons::REFRESH, 16.0).color(p.muted)),
     );
 
-    if s.audio.has_book() {
+    if s.screen != Screen::Reader && s.audio.has_book() {
         trailing = trailing.child(
             el().key("toggle-inspector")
                 .role("button")

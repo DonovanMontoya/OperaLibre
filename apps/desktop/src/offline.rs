@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -32,8 +32,11 @@ impl OfflineStore {
         };
         for entry in entries.flatten() {
             let manifest_path = entry.path().join("manifest.json");
-            if let Ok(raw) = std::fs::read_to_string(&manifest_path)
+            if entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && let Ok(raw) = std::fs::read_to_string(&manifest_path)
                 && let Ok(manifest) = serde_json::from_str::<OfflineManifest>(&raw)
+                && book_dir(&manifest.book_id).as_ref() == Some(&entry.path())
+                && manifest.complete(&entry.path())
             {
                 store.downloaded_ids.insert(manifest.book_id.clone());
                 store
@@ -123,18 +126,48 @@ pub fn book_dir(book_id: &str) -> Option<PathBuf> {
     Some(offline_root()?.join(safe_book_key(book_id)))
 }
 
+fn file_size(dir: &Path, name: &str) -> Option<u64> {
+    if Path::new(name).file_name()? != name {
+        return None;
+    }
+    let meta = dir.join(name).symlink_metadata().ok()?;
+    (meta.is_file() && meta.len() > 0).then_some(meta.len())
+}
+
+impl OfflineManifest {
+    fn complete(&self, dir: &Path) -> bool {
+        let mut files = self
+            .track_files
+            .iter()
+            .map(String::as_str)
+            .chain(self.has_reading_file.then_some("reading.bin"))
+            .chain(self.has_sync_file.then_some("sync.json"));
+        self.total_bytes > 0
+            && (!self.track_files.is_empty() || self.has_reading_file)
+            && files.try_fold(0u64, |size, name| size.checked_add(file_size(dir, name)?))
+                == Some(self.total_bytes)
+    }
+}
+
 pub fn local_track_file_url(book_id: &str, track_index: usize) -> Option<String> {
     let dir = book_dir(book_id)?;
     let raw = std::fs::read_to_string(dir.join("manifest.json")).ok()?;
     let manifest: OfflineManifest = serde_json::from_str(&raw).ok()?;
+    if manifest.book_id != book_id {
+        return None;
+    }
     let file_name = manifest.track_files.get(track_index)?;
+    file_size(&dir, file_name)?;
     let path = dir.join(file_name);
-    path.is_file().then(|| format!("file://{}", path.display()))
+    Some(format!("file://{}", path.display()))
 }
 
 /// Writes a book's manifest through a temporary file, so a failed write (a full disk) leaves no
 /// half-written manifest that looks like a finished download.
 pub fn write_manifest(dir: &std::path::Path, manifest: &OfflineManifest) -> Result<(), String> {
+    if !manifest.complete(dir) {
+        return Err("The offline copy is incomplete".into());
+    }
     let json = serde_json::to_vec_pretty(manifest).map_err(|e| e.to_string())?;
     let tmp = dir.join("manifest.json.tmp");
     std::fs::write(&tmp, json)
@@ -205,6 +238,22 @@ pub fn cancel_all_downloads() {
     }
 }
 
+pub fn local_reading_bytes(book_id: &str, sync_map: bool) -> Option<Vec<u8>> {
+    let dir = book_dir(book_id)?;
+    let raw = std::fs::read_to_string(dir.join("manifest.json")).ok()?;
+    let manifest: OfflineManifest = serde_json::from_str(&raw).ok()?;
+    if manifest.book_id != book_id {
+        return None;
+    }
+    let name = match sync_map {
+        true if manifest.has_sync_file => "sync.json",
+        false if manifest.has_reading_file => "reading.bin",
+        _ => return None,
+    };
+    file_size(&dir, name)?;
+    std::fs::read(dir.join(name)).ok()
+}
+
 pub fn remove_offline_book(book_id: &str) -> Result<(), String> {
     let Some(dir) = book_dir(book_id) else {
         return Ok(());
@@ -235,6 +284,7 @@ mod tests {
             "no folder to write into"
         );
         std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("track_000.mp3"), b"x").unwrap();
         write_manifest(&dir, &manifest).unwrap();
         assert!(dir.join("manifest.json").is_file());
         assert!(!dir.join("manifest.json.tmp").exists());

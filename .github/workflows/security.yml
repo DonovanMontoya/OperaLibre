@@ -7,6 +7,9 @@ on:
       - ".github/workflows/select-checks.yml"
       - "script/ci/**"
       - ".github/workflows/security.yml"
+      - "apps/desktop/Cargo.toml"
+      - "apps/desktop/Cargo.lock"
+      - "crates/epub-text/Cargo.toml"
       - "apps/server/Cargo.toml"
       - "apps/server/Cargo.lock"
       - "apps/launcher/Cargo.toml"
@@ -19,6 +22,9 @@ on:
       - ".github/workflows/select-checks.yml"
       - "script/ci/**"
       - ".github/workflows/security.yml"
+      - "apps/desktop/Cargo.toml"
+      - "apps/desktop/Cargo.lock"
+      - "crates/epub-text/Cargo.toml"
       - "apps/server/Cargo.toml"
       - "apps/server/Cargo.lock"
       - "apps/launcher/Cargo.toml"
@@ -50,6 +56,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - component: desktop
+            directory: apps/desktop
           - component: server
             directory: apps/server
           - component: launcher

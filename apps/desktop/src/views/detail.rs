@@ -63,6 +63,31 @@ pub fn view(s: &AppState, p: &Palette, book_id: &str, width: f32) -> El {
         "Listen"
     };
 
+    let reading_actions = crate::reader::available(book, s.demo_mode).map(|(_, can_follow)| {
+        let mut reading_actions = row().gap(8.0).flex_wrap();
+        let id = book.id.clone();
+        reading_actions = reading_actions.child(secondary_button(
+            "folio-read",
+            "Read",
+            Some(&icons::BOOK_OPEN),
+            false,
+            p,
+            move |s: &mut AppState| s.open_reader(&id, false),
+        ));
+        if can_follow {
+            let id = book.id.clone();
+            reading_actions = reading_actions.child(secondary_button(
+                "folio-follow",
+                "Follow Along",
+                Some(&icons::HEADPHONES),
+                false,
+                p,
+                move |s: &mut AppState| s.open_reader(&id, true),
+            ));
+        }
+        reading_actions
+    });
+
     let hero = row()
         .key("folio-hero")
         .w_full()
@@ -227,8 +252,77 @@ pub fn view(s: &AppState, p: &Palette, book_id: &str, width: f32) -> El {
                                     }
                                 },
                             )
-                        }),
-                ),
+                        })
+                        .children(
+                            (s.demo_mode
+                                || s.admin
+                                    .book_gifts
+                                    .as_ref()
+                                    .is_some_and(|g| g.enabled && g.can_send))
+                            .then(|| {
+                                let id_gift = book.id.clone();
+                                secondary_button(
+                                    "folio-gift",
+                                    "Gift book",
+                                    None,
+                                    false,
+                                    p,
+                                    move |s: &mut AppState| s.open_gift_modal(&id_gift),
+                                )
+                            }),
+                        )
+                        .children(book.sync_file.is_some().then(|| {
+                            let id_kobo = book.id.clone();
+                            secondary_button(
+                                "folio-kobo",
+                                "Export for Kobo",
+                                Some(&icons::DOWNLOAD),
+                                false,
+                                p,
+                                |_| {},
+                            )
+                            .on_press_tx(
+                                move |s: &mut AppState, tx| s.export_kobo_epub(id_kobo.clone(), tx),
+                            )
+                        }))
+                        .children(
+                            s.user
+                                .as_ref()
+                                .is_some_and(|u| u.is_admin || u.is_owner)
+                                .then(|| {
+                                    let id_edit = book.id.clone();
+                                    secondary_button(
+                                        "folio-edit-metadata",
+                                        "Edit metadata",
+                                        Some(&icons::EDIT),
+                                        false,
+                                        p,
+                                        move |s: &mut AppState| s.open_metadata_editor(&id_edit),
+                                    )
+                                }),
+                        )
+                        .children(
+                            (book.reading_file.is_none()
+                                && s.user.as_ref().is_some_and(|u| u.is_admin || u.is_owner))
+                            .then(|| {
+                                let id_epub = book.id.clone();
+                                secondary_button(
+                                    "folio-pair-epub",
+                                    "Pair EPUB",
+                                    Some(&icons::BOOK_OPEN),
+                                    false,
+                                    p,
+                                    |_| {},
+                                )
+                                .on_press_tx(
+                                    move |s: &mut AppState, tx| {
+                                        s.pick_and_upload_ebook(id_epub.clone(), tx)
+                                    },
+                                )
+                            }),
+                        ),
+                )
+                .children(reading_actions),
         );
 
     let clips_count = s.clips_by_book.get(&book.id).map_or(0, |c| c.clips.len());
