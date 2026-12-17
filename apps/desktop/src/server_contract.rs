@@ -36,6 +36,14 @@ fn silent_wav(seconds: usize) -> Vec<u8> {
     wav
 }
 
+pub(crate) fn temporary_password() -> String {
+    use base64::Engine;
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut bytes = [0; 32];
+    SystemRandom::new().fill(&mut bytes).unwrap();
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
 #[test]
 #[ignore = "requires the server binary built by the desktop CI job"]
 fn desktop_uses_current_server_contracts() -> Result<(), String> {
@@ -83,7 +91,7 @@ fn desktop_uses_current_server_contracts() -> Result<(), String> {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    let password = format!("temporary-{}", api::now_unix_ms());
+    let password = temporary_password();
     assert!(api::auth_status(&url, None)?.setup_required);
     let owner = api::setup_admin(&url, "owner", &password, None)?;
     assert!(owner.user.is_owner);
@@ -117,18 +125,98 @@ fn desktop_uses_current_server_contracts() -> Result<(), String> {
     fs::write(&audio, silent_wav(10)).unwrap();
     let uploaded = admin::upload_audiobook(&session, "Fixture", &[audio])?;
     let book = &uploaded[0];
+    crate::admin_actions::tools::verify_contract(&session, &book.id)?;
     assert_eq!(api::get_books(&session)?[0].id, book.id);
-    let clip = api::create_clip(&session, &book.id, 1.0, 4.0, Some("Test".into()), None)?;
+    use crate::listening::{export_file, fetch_resume, rating, update_clip};
+    let id = &book.id;
+    assert!(fetch_resume(&session, id)?.is_none());
+    let account = crate::account_cache::Account {
+        server_url: url.clone(),
+        username: owner.user.username.clone(),
+    };
+    let out = server.1.join("offline").join("track.wav");
+    let download =
+        || crate::downloads::track(&session, &account, id, &book.tracks[0], &out, || false);
+    let bytes = download()?;
+    let expected = fs::read(&out).unwrap();
+    assert_eq!(bytes, expected.len() as u64);
+    assert!(out.with_extension("checkpoint").exists());
+    fs::rename(&out, out.with_extension("partial")).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(out.with_extension("partial"))
+        .unwrap()
+        .set_len(2000)
+        .unwrap();
+    assert_eq!(download()?, bytes);
+    assert_eq!(fs::read(&out).unwrap(), expected);
+    assert_eq!(download()?, bytes);
+    assert_eq!(fs::read(&out).unwrap(), expected);
+    assert!(rating(&session, id, None)?.is_none());
+    for value in ["loved", "liked", "fine"] {
+        assert_eq!(
+            rating(&session, id, Some(Some(value)))?.as_deref(),
+            Some(value)
+        );
+        assert_eq!(rating(&session, id, None)?.as_deref(), Some(value));
+    }
+    assert!(rating(&session, id, Some(None))?.is_none());
+    let path = server.1.join("audio.zip");
+    export_file(&session, &format!("{url}/api/books/{id}/download"), &path)?;
+    let archive = zip::ZipArchive::new(fs::File::open(path).unwrap()).unwrap();
+    assert_eq!(archive.len(), 1);
+    let mut clip = api::create_clip(&session, &book.id, 1.0, 4.0, Some("Test".into()), None)?;
     assert_eq!(api::list_clips(&session, &book.id)?.clips[0].id, clip.id);
+    clip.title = Some("Revised".into());
+    clip.end_seconds = 6.;
+    let revised = update_clip(&session, &clip)?;
+    assert_eq!(revised.end_seconds, 6.);
+    assert_eq!(revised.title, clip.title);
     api::delete_clip(&session, &book.id, &clip.id)?;
     assert!(api::list_clips(&session, &book.id)?.clips.is_empty());
     let path = server.1.join("Reading.epub");
     let epub = crate::reader::document::tests::epub();
     fs::write(&path, &epub).unwrap();
     let paired = admin::upload_ebook(&session, &book.id, &path)?;
-    assert!(paired[0].reading_file.is_some());
+    let edition = crate::reader::edition::Edition {
+        id: paired[0].reading_file.as_ref().unwrap().id.clone(),
+        format: crate::reader::document::Format::Epub,
+        primary: true,
+        local: None,
+    };
+    let section =
+        crate::reader::edition::load(Some(&session), &book.id, book.title.clone(), &edition, 0)
+            .map_err(|e| e.to_string())?;
+    assert!(section.streamed);
+    assert_eq!(
+        section.doc.chapters[0].paragraphs.last().unwrap(),
+        "The lantern went out."
+    );
     assert_eq!(api::get_reader_file(&session, &book.id, false)?, epub);
     let reader = admin::create_user(&session, "reader", &password, false)?;
+    let login = api::login(&url, "reader", &password)?;
+    let other = api::Session {
+        server_url: url.clone(),
+        token: login.token,
+        media_token: login.media_token,
+    };
+    admin::update_progress_sharing(&session, true, true, true)?;
+    admin::update_progress_sharing(&other, true, true, true)?;
+    let completion = crate::models::CompletionWritePayload {
+        finished: true,
+        track_id: Some(book.tracks[0].id.clone()),
+        position_seconds: Some(10.),
+        book_position_seconds: Some(10.),
+        duration_seconds: Some(10.),
+        tz_offset_minutes: Some(0),
+    };
+    api::set_completion(&other, id, &completion).map_err(|_| "finish book")?;
+    let feed = api::get_finish_feed(&session)?;
+    assert_eq!(feed.unseen_count, 1);
+    assert_eq!(
+        crate::listening::mark_seen(&session, &feed.entries[0].id)?.unseen_count,
+        0
+    );
     assert_eq!(admin::list_users(&session)?.len(), 2);
     assert!(admin::set_user_role(&session, &reader.id, true)?.is_admin);
     assert!(!admin::set_user_role(&session, &reader.id, false)?.is_admin);
@@ -140,13 +228,33 @@ fn desktop_uses_current_server_contracts() -> Result<(), String> {
         admin::update_user_book_access(&session, &reader.id, Some(&[]))?.allowed_book_ids,
         Some(vec![])
     );
-    let new_password = format!("{password}-changed");
+    let new_password = temporary_password();
     admin::reset_user_password(&session, &reader.id, &new_password)?;
     assert_eq!(
         api::login(&url, "reader", &new_password)?.user.id,
         reader.id
     );
+    // Removing the last book triggers the server's empty-library safeguard.
+    // Keep a second book and verify that only the selected files disappear.
+    let second = server.1.join("Second.wav");
+    fs::write(&second, silent_wav(12)).unwrap();
+    assert_eq!(
+        admin::upload_audiobook(&session, "Second", &[second])?.len(),
+        2
+    );
+    crate::listening::remove_from_server(&session, &book.id)?;
+    let remaining = api::get_books(&session)?;
+    assert_eq!(remaining.len(), 1);
+    assert!(
+        !remaining.iter().any(|b| b.id == book.id),
+        "Still present: {:?}",
+        remaining
+            .iter()
+            .map(|b| (&b.title, &b.id))
+            .collect::<Vec<_>>()
+    );
     admin::delete_user(&session, &reader.id)?;
     assert_eq!(admin::list_users(&session)?.len(), 1);
+    crate::admin_actions::tools::verify_kobo_transfer(&session, &server.1)?;
     Ok(())
 }

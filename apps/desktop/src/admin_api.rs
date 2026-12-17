@@ -90,7 +90,7 @@ pub(crate) fn auth_post_json<B: Serialize, T: DeserializeOwned>(
     read_json(resp)
 }
 
-fn auth_put_json<B: Serialize, T: DeserializeOwned>(
+pub(crate) fn auth_put_json<B: Serialize, T: DeserializeOwned>(
     session: &Session,
     path: &str,
     body: &B,
@@ -105,7 +105,7 @@ fn auth_put_json<B: Serialize, T: DeserializeOwned>(
     read_json(resp)
 }
 
-fn auth_delete_ok(session: &Session, path: &str, timeout: u64) -> Result<(), String> {
+pub(crate) fn auth_delete_ok(session: &Session, path: &str, timeout: u64) -> Result<(), String> {
     let url = format!("{}{path}", session.normalized_base());
     let resp = agent(timeout)
         .delete(&url)
@@ -303,8 +303,8 @@ pub fn update_book_metadata(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct JobCreated {
-    job_id: String,
+pub struct JobCreated {
+    pub job_id: String,
 }
 
 pub fn generate_book_sync(session: &Session, book_id: &str) -> Result<JobStatus, String> {
@@ -541,16 +541,9 @@ pub fn decide_libation_request(
     check_ok(resp)
 }
 
-pub fn trigger_libation_sync(session: &Session) -> Result<(), String> {
-    let url = format!("{}/api/libation/sync", session.normalized_base());
-    let resp = agent(25)
-        .post(&url)
-        .header("Authorization", &format!("Bearer {}", session.token))
-        .send_json(serde_json::json!({}))
-        .map_err(|e| format!("Libation sync failed: {e}"))?;
-    check_ok(resp)
+pub fn trigger_libation_sync(session: &Session) -> Result<JobCreated, String> {
+    auth_post_json(session, "/api/libation/sync", &serde_json::json!({}), 25)
 }
-
 pub fn get_libro_status(session: &Session) -> Result<LibroStatus, String> {
     auth_get(session, "/api/libro", 15)
 }
@@ -564,7 +557,7 @@ pub fn set_libro_folder(session: &Session, folder: Option<&str>) -> Result<Libro
     )
 }
 
-pub fn scan_libro_folder(session: &Session) -> Result<LibroStatus, String> {
+pub fn scan_libro_folder(session: &Session) -> Result<JobCreated, String> {
     auth_post_json(session, "/api/libro/scan", &serde_json::json!({}), 25)
 }
 
@@ -680,7 +673,7 @@ fn build_multipart(
         body.extend_from_slice(b"\r\n");
     }
     for (field, filename, content_type, bytes) in files {
-        let safe_name = filename.replace('"', "_");
+        let safe_name = filename.replace(['"', '\r', '\n'], "_");
         body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
         body.extend_from_slice(
             format!(
@@ -695,43 +688,89 @@ fn build_multipart(
     body
 }
 
+#[cfg(test)]
 pub fn upload_audiobook(
     session: &Session,
     book_name: &str,
     paths: &[std::path::PathBuf],
 ) -> Result<Vec<Book>, String> {
-    let mut loaded: Vec<(String, Vec<u8>)> = Vec::with_capacity(paths.len());
-    for p in paths {
-        let name = p
+    stream_audiobook(session, book_name, paths, |_, _| {})
+}
+
+struct MultipartUpload<F> {
+    parts: std::collections::VecDeque<Box<dyn std::io::Read>>,
+    progress: F,
+    total: u64,
+    sent: u64,
+    last_percent: u64,
+}
+impl<F: FnMut(u64, u64)> std::io::Read for MultipartUpload<F> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        while let Some(current) = self.parts.front_mut() {
+            let n = current.read(buffer)?;
+            if n == 0 {
+                self.parts.pop_front();
+                continue;
+            }
+            self.sent += n as u64;
+            let percent = self.sent.saturating_mul(100) / self.total;
+            if self.last_percent != percent {
+                self.last_percent = percent;
+                (self.progress)(self.sent, self.total);
+            }
+            return Ok(n);
+        }
+        Ok(0)
+    }
+}
+pub fn stream_audiobook(
+    session: &Session,
+    book_name: &str,
+    paths: &[std::path::PathBuf],
+    progress: impl FnMut(u64, u64),
+) -> Result<Vec<Book>, String> {
+    use std::io::Cursor;
+    let boundary = format!("----OperaLibreDesktop{}", crate::api::next_write_ms());
+    let header = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"bookName\"\r\n\r\n{book_name}\r\n"
+    );
+    let mut body = MultipartUpload {
+        parts: Default::default(),
+        progress,
+        total: header.len() as u64,
+        sent: 0,
+        last_percent: 0,
+    };
+    body.parts.push_back(Box::new(Cursor::new(header)));
+    for path in paths {
+        let name = path
             .file_name()
             .and_then(|n| n.to_str())
-            .ok_or_else(|| "Invalid file name".to_owned())?
-            .to_owned();
-        let bytes = std::fs::read(p).map_err(|e| format!("Could not read {name}: {e}"))?;
-        loaded.push((name, bytes));
+            .ok_or("Invalid file name")?
+            .replace(['"', '\r', '\n'], "_");
+        let part = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        );
+        let file = std::fs::File::open(path).map_err(|e| format!("Could not read {name}: {e}"))?;
+        body.total += file.metadata().map_err(|e| e.to_string())?.len() + part.len() as u64 + 2;
+        body.parts.push_back(Box::new(Cursor::new(part)));
+        body.parts.push_back(Box::new(file));
+        body.parts.push_back(Box::new(Cursor::new(b"\r\n")));
     }
-    let file_refs: Vec<(&str, &str, &str, &[u8])> = loaded
-        .iter()
-        .map(|(n, b)| {
-            (
-                "files",
-                n.as_str(),
-                "application/octet-stream",
-                b.as_slice(),
-            )
-        })
-        .collect();
-    let boundary = format!("----OperaLibreDesktop{}", crate::api::now_unix_ms());
-    let body = build_multipart(&boundary, &[("bookName", book_name)], &file_refs);
-    let url = format!("{}/api/library/upload", session.normalized_base());
-    let resp = agent(300)
-        .post(&url)
-        .header("Authorization", &format!("Bearer {}", session.token))
+    let end = format!("--{boundary}--\r\n");
+    body.total += end.len() as u64;
+    body.parts.push_back(Box::new(Cursor::new(end)));
+    let resp = agent(86400)
+        .post(format!("{}/api/library/upload", session.normalized_base()))
+        .header("Authorization", format!("Bearer {}", session.token))
         .header(
             "Content-Type",
-            &format!("multipart/form-data; boundary={boundary}"),
+            format!("multipart/form-data; boundary={boundary}"),
         )
-        .send(&body[..])
+        .send(ureq::SendBody::from_reader(&mut body))
         .map_err(|e| format!("Upload failed: {e}"))?;
     read_json(resp)
 }
@@ -822,27 +861,67 @@ pub fn remove_book_cover(session: &Session, book_id: &str) -> Result<Book, Strin
     read_json(resp)
 }
 
-pub fn download_kobo_epub(session: &Session, book_id: &str) -> Result<Vec<u8>, String> {
+pub fn download_kobo_epub(
+    session: &Session,
+    book_id: &str,
+    dest: &std::path::Path,
+) -> Result<(), String> {
     let url = format!(
         "{}/api/books/{}/readalong.epub",
         session.normalized_base(),
         urlencoding::encode(book_id)
     );
-    let mut resp = agent(120)
+    let mut resp = agent(3600)
         .get(&url)
-        .header("Authorization", &format!("Bearer {}", session.token))
+        .header("Authorization", format!("Bearer {}", session.token))
         .call()
         .map_err(|e| format!("Kobo export failed: {e}"))?;
     let status = resp.status().as_u16();
-    if !(200..300).contains(&status) {
-        let text = resp.body_mut().read_to_string().unwrap_or_default();
-        return Err(parse_error_body(status, &text));
+    if status != 200 {
+        return Err(parse_error_body(
+            status,
+            &resp.body_mut().read_to_string().unwrap_or_default(),
+        ));
     }
-    resp.body_mut()
-        .with_config()
-        .limit(128 * 1024 * 1024)
-        .read_to_vec()
-        .map_err(|e| format!("Failed reading Kobo EPUB: {e}"))
+    save_kobo_epub(&mut resp.body_mut().as_reader(), dest)
+        .map_err(|e| format!("Kobo export failed: {e}"))
+}
+
+fn save_kobo_epub(reader: &mut dyn std::io::Read, dest: &std::path::Path) -> std::io::Result<()> {
+    use std::io::{Error, Read, Seek};
+    let tmp = dest.with_file_name(format!(".operalibre-{}.part", crate::api::next_write_ms()));
+    let mut output = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .read(true)
+        .open(&tmp)?;
+    let result = (|| {
+        let written = std::io::copy(reader, &mut output)?;
+        output.sync_all()?;
+        output.rewind()?;
+        let mut epub = zip::ZipArchive::new(output)?;
+        let mut mime = String::new();
+        epub.by_name("mimetype")?
+            .take(32)
+            .read_to_string(&mut mime)?;
+        if mime != "application/epub+zip"
+            || epub.by_name("META-INF/container.xml").is_err()
+            || !epub
+                .file_names()
+                .any(|name| name.is_ok_and(|n| n.ends_with(".smil")))
+        {
+            return Err(Error::other("The read-along EPUB is incomplete"));
+        }
+        drop(epub);
+        if std::fs::metadata(&tmp)?.len() != written {
+            return Err(Error::other("Transfer size mismatch"));
+        }
+        std::fs::rename(&tmp, dest)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result
 }
 
 // ── Get Books: Audible (Libation) & Libro.fm Purchased Catalogs ─────────────
@@ -855,7 +934,7 @@ pub fn liberate_libation_book(
     session: &Session,
     profile_id: &str,
     asin: &str,
-) -> Result<(), String> {
+) -> Result<JobCreated, String> {
     let path = if profile_id.is_empty() {
         format!("/api/libation/books/{}/liberate", urlencoding::encode(asin))
     } else {
@@ -865,13 +944,7 @@ pub fn liberate_libation_book(
             urlencoding::encode(asin)
         )
     };
-    let url = format!("{}{path}", session.normalized_base());
-    let resp = agent(25)
-        .post(&url)
-        .header("Authorization", &format!("Bearer {}", session.token))
-        .send_json(serde_json::json!({}))
-        .map_err(|e| format!("Download request failed: {e}"))?;
-    check_ok(resp)
+    auth_post_json(session, &path, &serde_json::json!({}), 30)
 }
 
 pub fn request_libation_book(
@@ -901,7 +974,7 @@ pub fn connect_libro_account(
     session: &Session,
     email: &str,
     password: &str,
-) -> Result<LibroAccountStatus, String> {
+) -> Result<JobCreated, String> {
     auth_post_json(
         session,
         "/api/me/libro",
@@ -910,24 +983,26 @@ pub fn connect_libro_account(
     )
 }
 
-pub fn refresh_libro_account(session: &Session) -> Result<(), String> {
-    let _: JobCreated =
-        auth_post_json(session, "/api/me/libro/refresh", &serde_json::json!({}), 30)?;
-    Ok(())
+pub fn refresh_libro_account(session: &Session) -> Result<JobCreated, String> {
+    auth_post_json(session, "/api/me/libro/refresh", &serde_json::json!({}), 30)
 }
-
-pub fn import_libro_book(session: &Session, isbn: &str, email: Option<&str>) -> Result<(), String> {
-    let url = format!(
-        "{}/api/me/libro/books/{}/import",
-        session.normalized_base(),
-        urlencoding::encode(isbn)
-    );
-    let resp = agent(30)
-        .post(&url)
-        .header("Authorization", &format!("Bearer {}", session.token))
-        .send_json(serde_json::json!({ "email": email }))
-        .map_err(|e| format!("Libro.fm import failed: {e}"))?;
-    check_ok(resp)
+pub fn import_libro_book(
+    session: &Session,
+    isbn: &str,
+    email: Option<&str>,
+) -> Result<JobCreated, String> {
+    let account = email
+        .map(|email| format!("?email={}", urlencoding::encode(email)))
+        .unwrap_or_default();
+    auth_post_json(
+        session,
+        &format!(
+            "/api/me/libro/books/{}/import{account}",
+            urlencoding::encode(isbn)
+        ),
+        &serde_json::json!({}),
+        30,
+    )
 }
 
 // ── Cloud Recognition, Library Migration & Book Gifts Config ────────────────
@@ -1050,4 +1125,60 @@ pub fn download_stream_to_file(
     }
     std::fs::rename(&tmp, dest).map_err(|e| format!("Finalize cache file error: {e}"))?;
     Ok(written)
+}
+
+pub fn restore_backup(
+    session: &Session,
+    path: &std::path::Path,
+) -> Result<serde_json::Value, String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("Backup unavailable: {e}"))?;
+    let response = agent(300)
+        .post(format!("{}/api/admin/backup", session.normalized_base()))
+        .header("Authorization", format!("Bearer {}", session.token))
+        .header("Content-Type", "application/json")
+        .send(file)
+        .map_err(|e| format!("Restore failed: {e}"))?;
+    read_json(response)
+}
+pub fn rename_libro(session: &Session, email: &str, nickname: &str) -> Result<(), String> {
+    let response = agent(20)
+        .patch(format!("{}/api/me/libro", session.normalized_base()))
+        .header("Authorization", format!("Bearer {}", session.token))
+        .send_json(serde_json::json!({"email":email,"nickname":nickname}))
+        .map_err(|e| format!("Rename failed: {e}"))?;
+    check_ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Cursor, Write};
+    #[test]
+    fn kobo_export_publishes_only_complete_readalong_archives() {
+        let dir = std::env::temp_dir().join(format!(
+            "kobo-{}-{}",
+            std::process::id(),
+            crate::api::next_write_ms()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let dest = dir.join("title.kepub.epub");
+        std::fs::write(&dest, b"existing").unwrap();
+        assert!(save_kobo_epub(&mut &b"incomplete"[..], &dest).is_err());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"existing");
+        let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (file, value) in [
+            ("mimetype", "application/epub+zip"),
+            ("META-INF/container.xml", "<container/>"),
+            ("OPS/0.smil", "<smil/>"),
+        ] {
+            w.start_file(file, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            w.write_all(value.as_bytes()).unwrap();
+        }
+        let complete = w.finish().unwrap().into_inner();
+        save_kobo_epub(&mut &complete[..], &dest).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), complete);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

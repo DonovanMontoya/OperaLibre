@@ -17,6 +17,8 @@ pub struct SavedSessionSecret {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DesktopPrefs {
+    pub reading: crate::reader::Preferences,
+    pub connections: crate::sources::Connections,
     pub last_server_url: String,
     pub appearance: String, // "system" | "light" | "dark"
     pub playback_speed: f32,
@@ -30,6 +32,10 @@ pub struct DesktopPrefs {
     pub reader_paper: String,   // "match" | "parchment" | "sepia" | "walnut"
     pub reader_word_highlight: bool,
     pub reader_paged: bool,
+    pub dark_theme: String,
+    pub light_theme: String,
+    pub stronger_cues: bool,
+    pub clips_enabled: bool,
     pub color_vision: String, // "standard" | "red-green" | "blue-yellow" | "monochrome"
     pub queue_book_ids: Vec<String>,
 }
@@ -37,6 +43,8 @@ pub struct DesktopPrefs {
 impl Default for DesktopPrefs {
     fn default() -> Self {
         Self {
+            reading: Default::default(),
+            connections: Default::default(),
             last_server_url: "http://127.0.0.1:4920".to_owned(),
             appearance: "system".to_owned(),
             playback_speed: 1.0,
@@ -50,6 +58,10 @@ impl Default for DesktopPrefs {
             reader_paper: "match".to_owned(),
             reader_word_highlight: true,
             reader_paged: false,
+            dark_theme: "warm".into(),
+            light_theme: "parchment".into(),
+            stronger_cues: false,
+            clips_enabled: false,
             color_vision: "standard".to_owned(),
             queue_book_ids: Vec::new(),
         }
@@ -140,16 +152,33 @@ pub fn load_saved_session() -> Option<SavedSessionSecret> {
     serde_json::from_slice(cred.secret()).ok()
 }
 
-/// Write session credentials off the UI thread.
-pub fn save_session(secret: &SavedSessionSecret) {
-    if let Ok(bytes) = serde_json::to_vec(secret) {
-        let store = Credentials::system();
-        let _ = store.write(CREDENTIAL_SERVICE, &secret.username, &bytes);
-    }
+pub fn read_profile(key: u64) -> Option<SavedSessionSecret> {
+    let cred = Credentials::system()
+        .read(&format!("{CREDENTIAL_SERVICE}.{key}"))
+        .ok()??;
+    serde_json::from_slice(cred.secret()).ok()
 }
 
-/// Remove saved session credentials off the UI thread.
+pub fn save_profile(key: u64, secret: &SavedSessionSecret) -> bool {
+    if cfg!(test) || rune::is_headless() {
+        return false;
+    }
+    let Ok(bytes) = serde_json::to_vec(secret) else {
+        return false;
+    };
+    Credentials::system()
+        .write(
+            &format!("{CREDENTIAL_SERVICE}.{key}"),
+            &secret.username,
+            &bytes,
+        )
+        .is_ok()
+}
+
+pub fn forget_profile(key: u64) {
+    let _ = Credentials::system().delete(&format!("{CREDENTIAL_SERVICE}.{key}"));
+}
+
 pub fn clear_saved_session() {
-    let store = Credentials::system();
-    let _ = store.delete(CREDENTIAL_SERVICE);
+    let _ = Credentials::system().delete(CREDENTIAL_SERVICE);
 }

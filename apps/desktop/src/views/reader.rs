@@ -714,8 +714,6 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
             );
         }
         Load::Failed(message) => {
-            let id = reader.book_id.clone();
-            let follow = reader.following;
             return page.child(
                 col()
                     .w_full()
@@ -742,7 +740,7 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
                         None,
                         false,
                         p,
-                        move |s: &mut AppState| s.open_reader(&id, follow),
+                        |s: &mut AppState| s.load_section(),
                     )),
             );
         }
@@ -850,11 +848,56 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
         italic: false,
     };
 
+    let available = (width - 2. * page_gutter(width) - 96.)
+        .min(measure_width(&s.prefs.reader_measure) - 96.)
+        .max(80.);
+    let publisher = reader
+        .layout
+        .as_ref()
+        .filter(|_| !reader.notes_open && !reader.contents_open && !reader.following)
+        .and_then(|page| page.draw(available, &reader.pictures, prose_style));
+    let fixed_page = reader.publisher && publisher.is_some();
+
     let has_active_here = reader.active.as_ref().is_some_and(|a| a.chapter == section);
     let word_hl = s.prefs.reader_word_highlight;
 
     let mut prose_col = col()
-        .key(format!("reader-paragraphs-{section}"))
+        .key(format!(
+            "reader-paragraphs-{section}-{}",
+            if s.prefs.reader_paged { reader.page } else { 0 }
+        ))
+        .selection_group(true)
+        .on_selection_change(move |s: &mut AppState, change, _| {
+            if change.dragging() {
+                return;
+            }
+            let Some(selection) = change.selection() else {
+                return;
+            };
+            let Some(reader) = s.reader.as_mut().filter(|r| r.chapter == section) else {
+                return;
+            };
+            let ranges = selection
+                .texts()
+                .iter()
+                .filter_map(|part| {
+                    let index = part
+                        .key()?
+                        .strip_prefix("reader-text-")?
+                        .parse::<usize>()
+                        .ok()?;
+                    part.is_selected().then(|| (index, part.range()))
+                })
+                .collect::<Vec<_>>();
+            if let Some((index, _)) = ranges.first() {
+                reader.selected = Some(*index);
+                reader.ranges = ranges;
+                reader.notes_open = true;
+                reader.contents_open = false;
+                reader.typography_open = false;
+                reader.focus_mode = false;
+            }
+        })
         .w_full()
         .gap(20.0);
 
@@ -868,25 +911,91 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
         (0, chapter.paragraphs.len())
     };
 
-    for (i, content) in chapter
-        .paragraphs
-        .iter()
-        .enumerate()
-        .take(p_end)
-        .skip(p_start)
-    {
+    let notes = s.prefs.reading.annotations.get(&reader.key);
+    for i in p_start..=p_end {
+        if i == p_end && i < chapter.paragraphs.len() {
+            break;
+        }
+        for image in reader
+            .pictures
+            .iter()
+            .filter(|pic| pic.paragraph.min(chapter.paragraphs.len()) == i)
+        {
+            let height = image
+                .image
+                .intrinsic_size()
+                .map(|[w, h]| {
+                    (h * measure_width(&s.prefs.reader_measure) / w.max(1.)).clamp(60., 1300.)
+                })
+                .unwrap_or(300.);
+            prose_col = prose_col.child(
+                el().label(image.alt.clone())
+                    .w_full()
+                    .h(height)
+                    .pixels_fit(image.image.pixels(), rune::SurfaceFit::Fit),
+            );
+        }
+        let Some(content) = chapter.paragraphs.get(i) else {
+            break;
+        };
         let para_start = alignment.and_then(|m| m.paragraph_start_seconds(section, i));
-        prose_col = prose_col.child(paragraph_row(
+        let mut marks = notes
+            .into_iter()
+            .flatten()
+            .filter(|a| {
+                a.chapter == section
+                    && a.paragraph == i
+                    && content
+                        .get(a.range.clone())
+                        .is_some_and(|v| v.starts_with(&a.excerpt))
+            })
+            .map(|a| a.range.clone())
+            .collect::<Vec<_>>();
+        if reader.notes_open {
+            marks.extend(
+                reader
+                    .ranges
+                    .iter()
+                    .filter(|(idx, _)| *idx == i)
+                    .map(|(_, r)| r.clone()),
+            );
+        }
+        let selected = reader.selected == Some(i) && reader.ranges.is_empty();
+        let mut paragraph = paragraph_row(
             reader,
             section,
             i,
             content,
+            &marks,
             para_start,
             has_active_here,
             word_hl,
             prose_style,
             &surface,
-        ));
+        );
+        if selected {
+            paragraph = paragraph.fill(surface.sentence_wash)
+        }
+        if reader.notes_open {
+            let note = notes
+                .and_then(|list| {
+                    list.iter().find(|n| {
+                        n.chapter == section && n.paragraph == i && n.range == (0..content.len())
+                    })
+                })
+                .map(|n| n.note.clone())
+                .unwrap_or_default();
+            paragraph = paragraph
+                .hover(surface.hover)
+                .on_press(move |s: &mut AppState| {
+                    if let Some(r) = &mut s.reader {
+                        r.ranges.clear();
+                        r.selected = Some(i);
+                        r.note = rune::TextEdit::new(note.clone());
+                    }
+                });
+        }
+        prose_col = prose_col.child(paragraph);
     }
 
     // Chapter progress rail with cue ticks + Prev/Next navigation
@@ -926,7 +1035,7 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
     }
 
     let mut nav_row = row().w_full().justify_between().center_y().gap(8.0);
-    if s.prefs.reader_paged {
+    if s.prefs.reader_paged && !fixed_page {
         nav_row = nav_row
             .child(if cur_page > 0 {
                 secondary_button(
@@ -935,12 +1044,7 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
                     Some(&icons::CHEVRON_LEFT),
                     false,
                     p,
-                    |s: &mut AppState| {
-                        if let Some(r) = &mut s.reader {
-                            r.page = r.page.saturating_sub(1);
-                            r.following = false;
-                        }
-                    },
+                    |s: &mut AppState| s.turn_page(false),
                 )
             } else if let Some(prev) = section.checked_sub(1) {
                 secondary_button(
@@ -967,12 +1071,7 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
                     None,
                     false,
                     p,
-                    |s: &mut AppState| {
-                        if let Some(r) = &mut s.reader {
-                            r.page += 1;
-                            r.following = false;
-                        }
-                    },
+                    |s: &mut AppState| s.turn_page(true),
                 )
             } else if section + 1 < document.chapters.len() {
                 let next = section + 1;
@@ -1074,6 +1173,71 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
         );
     }
 
+    if s.prefs.reader_paged
+        && let Some((start, forward, old)) = &reader.turn
+    {
+        let t = (start.elapsed().as_secs_f32() / 0.32).clamp(0., 1.);
+        let remaining = 1. - t * t * (3. - 2. * t);
+        if remaining > 0.01 {
+            let edge = if *forward { Some(0.) } else { None };
+            let opposite = if *forward { None } else { Some(0.) };
+            let mut leaf = col()
+                .pin(edge, Some(0.), opposite, Some(0.))
+                .w_frac(remaining)
+                .clip_rounded(0.)
+                .fill(surface.sheet)
+                .a11y_hidden();
+            let mut imprint = col().w_frac(1. / remaining).gap(20.);
+            for line in old {
+                imprint = imprint.child(
+                    text(line.clone())
+                        .font(prose_style)
+                        .color(surface.ink)
+                        .wrap(),
+                );
+            }
+            let shade = surface.sheet.mix(surface.ink, 0.18);
+            let shine = surface.sheet.mix(Color::WHITE, 0.13);
+            let curl = el()
+                .pin(opposite, Some(-24.), edge, Some(-24.))
+                .w_frac((0.32 / remaining).min(1.))
+                .origin(0.5, 0.5)
+                .rotate(if *forward { 0.06 } else { -0.06 })
+                .linear_gradient(
+                    if *forward { 0. } else { std::f32::consts::PI },
+                    [
+                        (0., surface.sheet.alpha(0.)),
+                        (0.24, shade),
+                        (0.30, surface.sheet),
+                        (0.65, shine),
+                        (1., shade),
+                    ],
+                );
+            leaf = leaf.child(imprint).child(curl);
+            prose_col = prose_col.child(leaf);
+        }
+    }
+    if let Some(layout) = publisher {
+        book_sheet = book_sheet.child(secondary_button(
+            "reader-publisher-layout",
+            if fixed_page {
+                "Reflow text"
+            } else {
+                "Publisher page"
+            },
+            None,
+            fixed_page,
+            p,
+            |s| {
+                if let Some(reader) = &mut s.reader {
+                    reader.publisher = !reader.publisher;
+                }
+            },
+        ));
+        if fixed_page {
+            prose_col = layout;
+        }
+    }
     book_sheet = book_sheet.child(prose_col).child(
         col()
             .w_full()
@@ -1118,6 +1282,7 @@ fn paragraph_row(
     chapter: usize,
     index: usize,
     content: &str,
+    marks: &[std::ops::Range<usize>],
     para_start: Option<f64>,
     has_active_here: bool,
     word_hl: bool,
@@ -1130,7 +1295,11 @@ fn paragraph_row(
     });
     let is_active = active.is_some();
 
-    let mut spans = Vec::new();
+    let mut spans = marks
+        .iter()
+        .filter(|r| content.get((*r).clone()).is_some())
+        .map(|r| Span::new(r.start, r.end).bg(surface.sentence_wash, 3.))
+        .collect::<Vec<_>>();
     if let Some(active) = active {
         let start = if index == active.first_paragraph {
             active.first_byte.min(content.len())
@@ -1172,6 +1341,7 @@ fn paragraph_row(
 
     let mut body = col().grow(1.0).shrink().gap(4.0).child(
         rich(content, spans)
+            .key(format!("reader-text-{index}"))
             .font(prose_style)
             .color(base_ink)
             .w_full()
@@ -1210,7 +1380,7 @@ fn paragraph_row(
         )
         .child(body);
 
-    if para_start.is_some() {
+    if para_start.is_some() && !reader.notes_open {
         container = container
             .hover(surface.hover)
             .on_press_tx(move |s: &mut AppState, tx| s.seek_reader_paragraph(chapter, index, tx));
@@ -1344,6 +1514,7 @@ fn margin_notes_panel(s: &AppState, reader: &Reader, p: &Palette, surface: &Read
                         .child(icon(&icons::CLOSE, 13.0).color(surface.muted)),
                 ),
         )
+        .child(crate::reader::annotation_panel(s, reader, p))
         .child(
             secondary_button(
                 "reader-margin-bookmark",

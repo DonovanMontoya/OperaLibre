@@ -34,6 +34,8 @@ impl SleepTimer {
 /// Native audio playback controller backed by `rune::Player::audio` (AVFoundation + Ogg/Opus on
 /// macOS, Media Foundation/WASAPI on Windows) with a built-in virtual clock fallback for Demo Mode.
 pub struct AudioEngine {
+    pub jellyfin: Option<crate::sources::Jellyfin>,
+    pub device_editions: std::collections::HashMap<String, String>,
     pub active_book_id: Option<String>,
     pub track_index: usize,
     pub track_id: Option<String>,
@@ -71,6 +73,8 @@ pub struct AudioEngine {
 impl Default for AudioEngine {
     fn default() -> Self {
         Self {
+            jellyfin: None,
+            device_editions: Default::default(),
             active_book_id: None,
             track_index: 0,
             track_id: None,
@@ -285,10 +289,7 @@ impl AudioEngine {
             .is_some_and(|p| p.is_boost() != wants_boost(self.book_gain, &self.track_file_name))
     }
 
-    fn open_backend(&self, url: &str, session: Option<&Session>) -> Backend {
-        let headers: Vec<(&str, String)> = session
-            .map(|s| vec![("Authorization", format!("Bearer {}", s.token))])
-            .unwrap_or_default();
+    fn open_backend(&self, url: &str, headers: Vec<(&str, String)>) -> Backend {
         #[cfg(target_os = "macos")]
         if wants_boost(self.book_gain, &self.track_file_name) {
             use crate::boost_player::{BoostPlayer, Source};
@@ -379,11 +380,18 @@ impl AudioEngine {
         self.track_duration = track.duration_seconds.unwrap_or(self.book_duration);
 
         self.track_file_name = track.file_name.clone();
-        let local_url = crate::offline::local_track_file_url(&book.id, track_idx);
+        let local_url = crate::offline::local_track_file_url(&book.id, track_idx).or_else(|| {
+            crate::offline::local_track_file_url(self.device_editions.get(&book.id)?, track_idx)
+        });
         if let Some(file_url) = local_url {
-            let player = self.open_backend(&file_url, None);
+            let player = self.open_backend(&file_url, vec![]);
             self.start_backend(player, track_pos, autoplay);
             self.buffering = false;
+        } else if let Some(jellyfin) = &self.jellyfin {
+            let (url, token) = jellyfin.stream(track);
+            let player = self.open_backend(&url, vec![("X-Emby-Token", token)]);
+            self.start_backend(player, track_pos, autoplay);
+            self.buffering = autoplay;
         } else if let Some(sess) = session
             && !track.stream_url.is_empty()
         {
@@ -396,7 +404,10 @@ impl AudioEngine {
                 self.last_error = Some("This track is not on the signed-in server".into());
                 return;
             };
-            let player = self.open_backend(&url, Some(sess));
+            let player = self.open_backend(
+                &url,
+                vec![("Authorization", format!("Bearer {}", sess.token))],
+            );
             self.start_backend(player, track_pos, autoplay);
             self.buffering = autoplay;
         } else {

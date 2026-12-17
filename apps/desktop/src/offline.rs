@@ -231,10 +231,13 @@ pub fn claim_download(book_id: &str) -> Option<DownloadSlot> {
     })
 }
 
-/// Asks every running download to stop after its current file.
-pub fn cancel_all_downloads() {
-    for flag in active_downloads().values() {
-        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+/// Stop only the workers that belong to the session being cleared.
+pub fn cancel_downloads<'a>(ids: impl IntoIterator<Item = &'a str>) {
+    let active = active_downloads();
+    for id in ids {
+        if let Some(flag) = active.get(id) {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 }
 
@@ -299,7 +302,9 @@ mod tests {
             "a retry must wait for the running worker"
         );
         assert!(!first.cancelled());
-        cancel_all_downloads();
+        let unrelated = claim_download("other-session-book").unwrap();
+        cancel_downloads(["slot-test-book"]);
+        assert!(!unrelated.cancelled());
         assert!(first.cancelled());
         drop(first);
         let again = claim_download("slot-test-book").expect("freed when the worker stops");

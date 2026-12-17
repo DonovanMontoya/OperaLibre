@@ -79,6 +79,7 @@ pub struct AdminUser {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BookMetadataUpdate {
+    pub tags: Vec<crate::models::BookTag>,
     pub title: String,
     pub author: Option<String>,
     pub narrator: Option<String>,
@@ -164,6 +165,7 @@ pub struct ChapterSyncReport {
     pub label: String,
     pub status: String,
     pub grade: Option<String>,
+    #[serde(rename = "textCoverage")]
     pub coverage: Option<f64>,
     pub gap_share: Option<f64>,
     pub duration_seconds: Option<f64>,
@@ -230,6 +232,7 @@ pub struct ChapterNotesStatus {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LibationAccount {
+    pub managed: bool,
     pub id: String,
     pub account_id: String,
     pub name: Option<String>,
@@ -244,6 +247,8 @@ pub struct LibationAccount {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LibationStatus {
+    pub auto_import_account_ids: Vec<String>,
+    pub pending_login: Option<AudibleLogin>,
     pub enabled: bool,
     pub authenticated: bool,
     pub message: Option<String>,
@@ -374,6 +379,7 @@ pub struct LibroBookInfo {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LibroCatalogBook {
+    pub description: String,
     pub isbn: String,
     pub title: String,
     pub authors: Vec<String>,
@@ -409,4 +415,29 @@ pub fn format_bytes(bytes: u64) -> String {
     } else {
         format!("{bytes} B")
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudibleLogin {
+    pub session_id: String,
+    pub login_url: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Schedule {
+    pub book_id: String,
+    pub run_at: i64,
+    pub status: String,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotesRule {
+    pub enabled: bool,
+    pub local_time: String,
+    pub time_zone: String,
+    pub books_per_run: usize,
 }

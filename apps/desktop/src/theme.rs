@@ -400,3 +400,99 @@ pub fn jacket_palette_for(id: &str) -> (Color, Color, Color) {
         srgb(c.0, c.1, c.2, 1.0),
     )
 }
+
+pub const LIGHT_THEMES: [(&str, &str); 5] = [
+    ("parchment", "Parchment"),
+    ("linen", "Linen"),
+    ("sage", "Sage"),
+    ("harbor", "Harbor"),
+    ("pure-white", "Pure White"),
+];
+pub const DARK_THEMES: [(&str, &str); 5] = [
+    ("warm", "Warm"),
+    ("graphite", "Graphite"),
+    ("midnight", "Midnight"),
+    ("reading-room", "Reading Room"),
+    ("true-black", "True Black"),
+];
+
+impl Palette {
+    pub fn desktop(dark: bool, prefs: &crate::storage::DesktopPrefs) -> Self {
+        let mut p = Self::for_appearance_with_vision(dark, &prefs.color_vision);
+        let name = if dark {
+            &prefs.dark_theme
+        } else {
+            &prefs.light_theme
+        };
+        let colors = match (dark, name.as_str()) {
+            (true, "graphite") => {
+                Some([0x161615, 0x222220, 0x1e1e1c, 0xefece4, 0xd6d3cb, 0xa8a59d])
+            }
+            (true, "midnight") => {
+                Some([0x10141c, 0x1a202b, 0x161b25, 0xebe8df, 0xd2d2cf, 0x9fa8b5])
+            }
+            (true, "reading-room") => {
+                Some([0x0f1613, 0x18231e, 0x141d19, 0xebe8da, 0xd3d3c6, 0x9ca99f])
+            }
+            (true, "true-black") => Some([0, 0x141414, 0x0c0c0c, 0xf5f1e8, 0xdbd8d0, 0xa09e98]),
+            (false, "linen") => Some([0xf5f2eb, 0xfffdf8, 0xe8e3d8, 0x1c1a17, 0x3b3833, 0x5a554e]),
+            (false, "sage") => Some([0xe8ede5, 0xf8fbf6, 0xd8e0d3, 0x17201b, 0x323f38, 0x49574f]),
+            (false, "harbor") => Some([0xe7ecf1, 0xf7fbff, 0xd5dde6, 0x131a23, 0x2e3946, 0x4a5563]),
+            (false, "pure-white") => {
+                Some([0xffffff, 0xffffff, 0xefefef, 0x111111, 0x2e2e2e, 0x5e5e5e])
+            }
+            _ => None,
+        };
+        if let Some(colors) = colors {
+            let [stage, card, bar, ink, soft, faded] =
+                colors.map(|v: u32| srgb((v >> 16) as u8, (v >> 8) as u8, v as u8, 1.));
+            p.stage_bg = stage;
+            p.card_bg = card;
+            p.sidebar_bg = bar;
+            p.dock_bg = bar;
+            p.active_bg = ink.alpha(0.14);
+            p.raised_bg = ink.alpha(0.06);
+            p.input_bg = stage;
+            p.primary = ink;
+            p.secondary = soft;
+            p.muted = faded;
+        }
+        if prefs.stronger_cues {
+            p.hairline = p.primary.alpha(0.28);
+            p.hairline_strong = p.primary.alpha(0.58);
+            p.muted = p.secondary;
+            p.active_bg = p.accent.alpha(0.28);
+            p.rail_tick = p.primary;
+        }
+        p
+    }
+}
+
+#[cfg(test)]
+mod desktop_tests {
+    use super::*;
+    use crate::storage::DesktopPrefs;
+    #[test]
+    fn light_and_dark_choices_are_independent_and_survive_restart() {
+        let prefs = DesktopPrefs {
+            dark_theme: "true-black".into(),
+            light_theme: "sage".into(),
+            stronger_cues: true,
+            clips_enabled: true,
+            ..DesktopPrefs::default()
+        };
+        let prefs: DesktopPrefs =
+            serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+        let light = Palette::desktop(false, &prefs);
+        let dark = Palette::desktop(true, &prefs);
+        assert_eq!(light.stage_bg.g, srgb(232, 237, 229, 1.).g);
+        assert_eq!(dark.stage_bg.r, 0.);
+        assert!(light.hairline.a > 0.2 && dark.hairline.a > 0.2);
+        assert!(prefs.clips_enabled);
+        assert!(
+            !serde_json::from_str::<DesktopPrefs>("{}")
+                .unwrap()
+                .clips_enabled
+        );
+    }
+}

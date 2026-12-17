@@ -1,6 +1,7 @@
 use rune::{Color, El, col, el, icon, row, text, text_input};
 use rune_kit::Switch;
 
+use crate::admin_actions::tools;
 use crate::admin_models::format_bytes;
 use crate::admin_state::AdminTab;
 use crate::covers::cover_art;
@@ -556,7 +557,9 @@ fn overview_tab(s: &AppState, p: &Palette) -> El {
         );
     }
 
-    out.child(maint_card).child(move_card)
+    out.child(maint_card)
+        .child(tools::server_controls(s, p))
+        .child(move_card)
 }
 
 fn channel_seg(id: &'static str, label: &'static str, active: bool, p: &Palette) -> El {
@@ -1010,7 +1013,24 @@ fn users_tab(s: &AppState, p: &Palette) -> El {
         }
     }
 
-    col().w_full().gap(20.0).child(create_card).child(list_card)
+    let mut out = col().w_full().gap(20.0).child(create_card).child(list_card);
+    if s.user.as_ref().is_some_and(|u| u.is_owner) {
+        let mut roles = card(p).child(
+            text("Owner access and Audible approvals")
+                .font(ty::section_title())
+                .color(p.primary),
+        );
+        for user in s
+            .admin
+            .users
+            .iter()
+            .filter(|u| u.is_admin && s.user.as_ref().is_none_or(|me| me.id != u.id))
+        {
+            roles = roles.child(tools::permissions(s, p, user));
+        }
+        out = out.child(roles);
+    }
+    out
 }
 
 // ── 3. Books & Sync Tab ─────────────────────────────────────────────────────
@@ -1079,6 +1099,9 @@ fn books_tab(s: &AppState, p: &Palette) -> El {
             ),
     );
 
+    if let Some(progress) = &s.admin.tools.upload_progress {
+        books_card = books_card.child(text(progress).font(ty::caption()).color(p.primary));
+    }
     for book in filtered {
         let id_edit = book.id.clone();
         let id_sync = book.id.clone();
@@ -1110,6 +1133,7 @@ fn books_tab(s: &AppState, p: &Palette) -> El {
             .h(28.0)
             .px(10.0),
         );
+        row_actions = row_actions.child(tools::book_button(s, p, &book.id));
         if book.sync_file.is_some() {
             row_actions = row_actions.child(
                 secondary_button(
@@ -1277,12 +1301,16 @@ fn books_tab(s: &AppState, p: &Palette) -> El {
                                 .grow(1.0),
                         )
                         .child(text(cov).font(ty::mono()).color(p.muted))
-                        .child(badge(g, g_color, g_color.alpha(0.14))),
+                        .child(badge(g, g_color, g_color.alpha(0.14)))
+                        .child(tools::retry(s, p, bid, ch.index)),
                 );
             }
             item = item.child(el().w_full().pl(50.0).child(rep_box));
         }
 
+        if s.admin.tools.book.as_deref() == Some(&book.id) {
+            item = item.child(tools::book_controls(s, p, book));
+        }
         books_card = books_card.child(item);
     }
 
@@ -1691,7 +1719,7 @@ fn experiments_tab(s: &AppState, p: &Palette) -> El {
         }
         sync_card = sync_card.child(jobs_col);
     }
-    out = out.child(sync_card);
+    out = out.child(sync_card).child(tools::schedules(s, p));
 
     // 2. AI Assistants + Book Gifts row
     let agent_on = s.admin.agent_access.as_ref().is_some_and(|a| a.enabled);
@@ -2146,7 +2174,7 @@ fn imports_tab(s: &AppState, p: &Palette) -> El {
         }
         libation_card = libation_card.child(req_col);
     }
-    out = out.child(libation_card);
+    out = out.child(libation_card).child(tools::audible(s, p));
 
     // Libro.fm watched folder card
     let libro = s.admin.libro.as_ref();

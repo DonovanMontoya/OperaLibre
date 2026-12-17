@@ -8,6 +8,9 @@ use epub_text as epub;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Format {
+    #[cfg(target_os = "macos")]
+    Pdf,
+    Image,
     Epub,
     Html,
     Text,
@@ -16,6 +19,9 @@ pub enum Format {
 impl Format {
     pub fn from_extension(extension: &str) -> Option<Self> {
         match extension.to_ascii_lowercase().as_str() {
+            #[cfg(target_os = "macos")]
+            "pdf" => Some(Self::Pdf),
+            "png" | "jpeg" | "jpg" | "webp" | "gif" | "avif" => Some(Self::Image),
             "epub" => Some(Self::Epub),
             "html" | "htm" => Some(Self::Html),
             "txt" => Some(Self::Text),
@@ -35,8 +41,15 @@ pub struct Chapter {
 }
 
 impl Document {
-    pub fn decode(format: Format, title: String, bytes: Vec<u8>) -> anyhow::Result<Self> {
+    pub fn decode(format: Format, title: String, bytes: &[u8]) -> anyhow::Result<Self> {
         let chapters = match format {
+            Format::Image => vec![Chapter {
+                href: String::new(),
+                title,
+                paragraphs: vec![],
+            }],
+            #[cfg(target_os = "macos")]
+            Format::Pdf => anyhow::bail!("PDF needs page rendering"),
             Format::Epub => {
                 let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
                 let epub::EpubDocument {
@@ -52,7 +65,12 @@ impl Document {
                 let mut chapters = Vec::new();
                 for (index, section) in sections.into_iter().enumerate() {
                     let paragraphs = paragraphs(&section.text);
-                    if paragraphs.is_empty() {
+                    if paragraphs.is_empty()
+                        && (image_count == 0
+                            || chapters
+                                .last()
+                                .is_some_and(|c: &Chapter| c.href == clean_href(&section.href)))
+                    {
                         continue;
                     }
                     let title = titles
@@ -71,7 +89,7 @@ impl Document {
                 chapters
             }
             Format::Html | Format::Text => {
-                let content = String::from_utf8(bytes)?;
+                let content = String::from_utf8(bytes.to_vec())?;
                 let content = if format == Format::Html {
                     epub::html_to_text(&content)
                 } else {
@@ -85,16 +103,17 @@ impl Document {
             }
         };
         anyhow::ensure!(
-            chapters
-                .iter()
-                .any(|chapter| !chapter.paragraphs.is_empty()),
+            !chapters.is_empty() && matches!(format, Format::Epub | Format::Image)
+                || chapters
+                    .iter()
+                    .any(|chapter| !chapter.paragraphs.is_empty()),
             "This file has no readable text."
         );
         Ok(Self { chapters })
     }
 }
 
-fn paragraphs(content: &str) -> Vec<String> {
+pub(super) fn paragraphs(content: &str) -> Vec<String> {
     content
         .split("\n\n")
         .map(str::trim)
@@ -177,6 +196,7 @@ pub struct Passage {
 }
 
 struct LocatedCue {
+    chapter: Option<usize>,
     time: TimeRange,
     passage: Option<Passage>,
     words: Vec<LocatedWord>,
@@ -189,7 +209,15 @@ pub struct Alignment {
 }
 
 impl Alignment {
-    pub fn locate(document: &Document, mut map: SyncMap) -> anyhow::Result<Self> {
+    pub fn locate(document: &Document, map: SyncMap) -> anyhow::Result<Self> {
+        Self::index(document, map, false)
+    }
+
+    pub(super) fn index(
+        document: &Document,
+        mut map: SyncMap,
+        streamed: bool,
+    ) -> anyhow::Result<Self> {
         anyhow::ensure!(
             map.precision
                 .as_deref()
@@ -200,6 +228,7 @@ impl Alignment {
         map.fragments
             .sort_by(|a, b| a.time.start_seconds.total_cmp(&b.time.start_seconds));
         let mut source = HashMap::new();
+        let mut destinations = vec![None; map.fragments.len()];
         let mut by_chapter = vec![Vec::new(); document.chapters.len()];
         for (index, fragment) in map.fragments.iter().enumerate() {
             let chapter = source.entry(&fragment.href).or_insert_with(|| {
@@ -227,6 +256,7 @@ impl Alignment {
                 })
             });
             if let Some(chapter) = *chapter {
+                destinations[index] = Some(chapter);
                 by_chapter[chapter].push(index);
             }
         }
@@ -238,6 +268,9 @@ impl Alignment {
             .enumerate()
             .filter(|(_, indices)| !indices.is_empty())
         {
+            if streamed && document.chapters[chapter].paragraphs.is_empty() {
+                continue;
+            }
             let index = TextIndex::new(&document.chapters[chapter]);
             let mut next = 0;
             for fragment_idx in indices {
@@ -253,7 +286,8 @@ impl Alignment {
             }
         }
         anyhow::ensure!(
-            passages.iter().any(Option::is_some),
+            passages.iter().any(Option::is_some)
+                || (streamed && destinations.iter().any(Option::is_some)),
             "The sync map could not be matched to this ebook."
         );
         Ok(Self {
@@ -261,12 +295,14 @@ impl Alignment {
                 .fragments
                 .into_iter()
                 .zip(passages)
-                .map(|(fragment, matched)| {
+                .zip(destinations)
+                .map(|((fragment, matched), chapter)| {
                     let (passage, words) = match matched {
                         Some((p, w)) => (Some(p), w),
                         None => (None, Vec::new()),
                     };
                     LocatedCue {
+                        chapter,
                         time: fragment.time,
                         passage,
                         words,
@@ -282,7 +318,7 @@ impl Alignment {
         })
     }
 
-    pub fn at(&self, seconds: f64) -> Option<Passage> {
+    fn cue_at(&self, seconds: f64) -> Option<&LocatedCue> {
         if self
             .gaps
             .iter()
@@ -300,6 +336,15 @@ impl Alignment {
         if seconds >= end {
             return None;
         }
+        Some(cue)
+    }
+
+    pub(super) fn chapter_at(&self, seconds: f64) -> Option<usize> {
+        self.cue_at(seconds)?.chapter
+    }
+
+    pub fn at(&self, seconds: f64) -> Option<Passage> {
+        let cue = self.cue_at(seconds)?;
         let mut passage = cue.passage.clone()?;
         passage.active_word = cue
             .words
@@ -328,18 +373,17 @@ impl Alignment {
 
     /// Start timestamp for the first synced cue in `chapter`.
     pub fn chapter_start_seconds(&self, chapter: usize) -> Option<f64> {
-        self.cues.iter().find_map(|cue| {
-            let p = cue.passage.as_ref()?;
-            (p.chapter == chapter).then_some(cue.time.start_seconds)
-        })
+        self.cues
+            .iter()
+            .find_map(|cue| (cue.chapter == Some(chapter)).then_some(cue.time.start_seconds))
     }
 
     /// End timestamp for the last synced cue in `chapter`.
     pub fn chapter_end_seconds(&self, chapter: usize) -> Option<f64> {
-        self.cues.iter().rev().find_map(|cue| {
-            let p = cue.passage.as_ref()?;
-            (p.chapter == chapter).then_some(cue.time.end_seconds)
-        })
+        self.cues
+            .iter()
+            .rev()
+            .find_map(|cue| (cue.chapter == Some(chapter)).then_some(cue.time.end_seconds))
     }
 
     /// Cue progress fractions `0.0..=1.0` within a chapter for tactile tick marks.
@@ -559,7 +603,7 @@ fn utf16_slice(text: &str, utf16_start: usize, utf16_len: usize) -> &str {
 pub(crate) mod tests {
     use std::io::Write;
 
-    use super::{Alignment, Document, Format};
+    use super::{Alignment, Chapter, Document, Format};
 
     pub(crate) fn epub() -> Vec<u8> {
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -589,8 +633,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn follow_streams_the_destination_even_when_the_open_section_has_no_cues() {
+        let mut doc = Document {
+            chapters: vec![
+                Chapter {
+                    href: "cover.xhtml".into(),
+                    title: String::new(),
+                    paragraphs: vec![],
+                },
+                Chapter {
+                    href: "story.xhtml".into(),
+                    title: String::new(),
+                    paragraphs: vec![],
+                },
+            ],
+        };
+        let map = || {
+            serde_json::from_value(serde_json::json!({
+            "fragments":[{"href":"book/story.xhtml#p","text":"A passage.","startSeconds":2.0,"endSeconds":5.0}],
+            "recoveryGaps":[{"startSeconds":3.0,"endSeconds":4.0}]
+        })).unwrap()
+        };
+        assert!(Alignment::locate(&doc, map()).is_err());
+        let index = Alignment::index(&doc, map(), true).unwrap();
+        assert_eq!(index.chapter_at(2.1), Some(1));
+        assert_eq!(index.chapter_at(3.1), None);
+        assert_eq!(index.chapter_at(5.), None);
+        assert!(index.at(2.1).is_none());
+        doc.chapters[1].paragraphs.push("A passage.".into());
+        let loaded = Alignment::index(&doc, map(), true).unwrap();
+        assert_eq!(loaded.at(2.1).unwrap().chapter, 1);
+    }
+
+    #[test]
     fn epub_navigation_and_sentence_matching_survive_repetition_unicode_and_gaps() {
-        let doc = Document::decode(Format::Epub, "Fixture".into(), epub()).unwrap();
+        let doc = Document::decode(Format::Epub, "Fixture".into(), &epub()).unwrap();
         assert_eq!(doc.chapters[0].title, "The landing");
         let map = serde_json::from_value(serde_json::json!({
             "version": 2,

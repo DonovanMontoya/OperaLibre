@@ -29,10 +29,13 @@ pub fn root_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         rune::ColorScheme::Light => false,
         rune::ColorScheme::System => cx.system_dark(),
     };
-    let p = Palette::for_appearance_with_vision(dark, &s.prefs.color_vision);
+    let p = Palette::desktop(dark, &s.prefs);
     let inset = cx.titlebar_inset();
     let (width, height) = cx.window_size();
 
+    if let Some(dialog) = crate::gifts::receive::incoming(s, &p) {
+        return dialog;
+    }
     if !s.is_authenticated() {
         let auth = auth::view(s, &p, height);
         return if s.show_updates {
@@ -40,6 +43,10 @@ pub fn root_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         } else {
             auth
         };
+    }
+
+    if s.window_modes.desk && s.active_book().is_some() && !s.show_updates {
+        return player_dock::player_view(s, &p, width, height, true);
     }
 
     let mut body = row().key("app-shell").w_full().h_full().fill(p.stage_bg);
@@ -69,6 +76,7 @@ pub fn root_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let main_content = match &s.screen {
         Screen::ListenNow => listen_now::view(s, &p, stage_width),
         Screen::Library => library::view(s, &p, stage_width),
+        Screen::Games => crate::games::view(s, &p, stage_width),
         Screen::Series => series::view(s, &p, stage_width),
         Screen::Stats => stats::view(s, &p, stage_width),
         Screen::GetBooks => get_books::view(s, &p, stage_width),
@@ -96,7 +104,18 @@ pub fn root_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(col().w_full().pb(dock_reserve).child(main_content));
+        .child(
+            col()
+                .w_full()
+                .pb(dock_reserve)
+                .children(
+                    (s.screen == Screen::Library)
+                        .then(|| crate::sources::import_bar(s, &p))
+                        .flatten(),
+                )
+                .children(stats::invitation(s, &p))
+                .child(main_content),
+        );
 
     let mut center_canvas = col()
         .key("center-canvas")
@@ -221,7 +240,7 @@ pub fn root_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     }
 
     if s.admin.gift_modal_book_id.is_some() {
-        root = root.child(get_books::gift_modal(s, &p));
+        root = root.child(crate::gifts::gift_modal(s, &p));
     }
 
     if s.show_updates {
@@ -282,6 +301,17 @@ fn sidebar(s: &AppState, p: &Palette, titlebar_inset: f32, width: f32) -> El {
             p,
             |s: &mut AppState| s.navigate(Screen::Series),
         ))
+        .children((!s.prefs.reading.hide_games).then(|| {
+            nav_item(
+                "nav-games",
+                "Games",
+                &icons::STATS,
+                matches!(s.screen, Screen::Games),
+                None,
+                p,
+                |s: &mut AppState| s.navigate(Screen::Games),
+            )
+        }))
         .child(nav_item(
             "nav-stats",
             "Listening log",
@@ -291,15 +321,17 @@ fn sidebar(s: &AppState, p: &Palette, titlebar_inset: f32, width: f32) -> El {
             p,
             |s: &mut AppState| s.navigate(Screen::Stats),
         ))
-        .child(nav_item(
-            "nav-get-books",
-            "Get books",
-            &icons::DOWNLOAD,
-            matches!(s.screen, Screen::GetBooks),
-            None,
-            p,
-            |s: &mut AppState| s.navigate(Screen::GetBooks),
-        ));
+        .children((!s.sources.active()).then(|| {
+            nav_item(
+                "nav-get-books",
+                "Get books",
+                &icons::DOWNLOAD,
+                matches!(s.screen, Screen::GetBooks),
+                None,
+                p,
+                |s: &mut AppState| s.navigate(Screen::GetBooks),
+            )
+        }));
 
     // Section label: 24px above, 8px below, sentence case.
     let mut reading_list = col().w_full().px(12.0).pt(24.0).gap(4.0).child(
@@ -534,6 +566,7 @@ fn main_top_bar(s: &AppState, p: &Palette, titlebar_inset: f32) -> El {
         Screen::ListenNow => "Listen Now".to_owned(),
         Screen::Library => "Library".to_owned(),
         Screen::Series => "Series & genres".to_owned(),
+        Screen::Games => "Games".to_owned(),
         Screen::Stats => "Listening log".to_owned(),
         Screen::GetBooks => "Get books".to_owned(),
         Screen::Admin => "Administration".to_owned(),

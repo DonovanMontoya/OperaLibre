@@ -572,6 +572,11 @@ jobs:
           cargo fmt --manifest-path apps/desktop/Cargo.toml --all --check
           cargo clippy --locked --manifest-path apps/desktop/Cargo.toml --all-targets -- -D warnings
           swiftc -typecheck apps/desktop/macos/Update.swift apps/macos/Sources/OperaLibre/ReleaseSignature.swift
+      - name: Prepare the year in review video test
+        run: |
+          if ! command -v ffmpeg || ! command -v ffprobe; then brew install ffmpeg; fi
+          ffmpeg -version
+          ffprobe -version
       - name: Test desktop against a scratch server
         shell: bash
         run: |

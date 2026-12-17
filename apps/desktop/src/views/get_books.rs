@@ -129,7 +129,13 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
         );
 
     let body = match tab {
-        GetBooksTab::Audible => audible_catalog(s, p, is_admin).key("gb-body-audible"),
+        GetBooksTab::Audible => audible_catalog(
+            s,
+            p,
+            s.admin.tools.download_access.as_deref() == Some("direct")
+                || s.user.as_ref().is_some_and(|u| u.is_owner),
+        )
+        .key("gb-body-audible"),
         GetBooksTab::Libro => libro_catalog(s, p).key("gb-body-libro"),
     };
 
@@ -395,7 +401,9 @@ fn libro_catalog(s: &AppState, p: &Palette) -> El {
                     |s: &mut AppState| s.connect_libro_account(),
                 )),
         );
-    out = out.child(connect_card);
+    out = out
+        .child(connect_card)
+        .child(crate::admin_actions::tools::libro(s, p));
 
     let q = s.admin.get_books_filter.text.trim().to_lowercase();
     let books: Vec<_> = s
@@ -447,11 +455,21 @@ fn libro_catalog(s: &AppState, p: &Palette) -> El {
                 .map(format_duration_human)
                 .unwrap_or_else(|| "—".into());
             let isbn = b.isbn.clone();
+            let key = if s
+                .admin
+                .libro_account
+                .as_ref()
+                .is_some_and(|v| v.accounts.len() > 1)
+            {
+                format!("{}-{}", b.account_email, b.isbn)
+            } else {
+                isbn.clone()
+            };
             let email = b.account_email.clone();
             let title = b.title.clone();
             let action = if let Some(local_id) = b.local_book_id.clone() {
                 secondary_button(
-                    format!("gb-libro-open-{}", b.isbn),
+                    format!("gb-libro-open-{key}"),
                     "Open in library",
                     Some(&icons::BOOK_OPEN),
                     false,
@@ -462,7 +480,7 @@ fn libro_catalog(s: &AppState, p: &Palette) -> El {
                 .px(12.0)
             } else {
                 primary_button(
-                    format!("gb-libro-imp-{}", b.isbn),
+                    format!("gb-libro-imp-{key}"),
                     "Import to server",
                     Some(&icons::DOWNLOAD),
                     p,
@@ -504,12 +522,19 @@ fn libro_catalog(s: &AppState, p: &Palette) -> El {
                                     })),
                             )
                             .child(
-                                text(format!("{authors} · {dur} · {}", b.publisher))
-                                    .font(ty::meta())
-                                    .color(p.muted),
+                                text(format!(
+                                    "{authors} · {dur} · {} · {} · {}",
+                                    b.audiobook_info.narrators.join(", "),
+                                    b.account_email,
+                                    b.isbn
+                                ))
+                                .wrap()
+                                .font(ty::meta())
+                                .color(p.muted),
                             ),
                     )
-                    .child(action),
+                    .child(action)
+                    .child(crate::admin_actions::tools::purchase(s, p, b)),
             );
         }
     }

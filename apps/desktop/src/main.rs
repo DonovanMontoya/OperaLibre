@@ -16,23 +16,32 @@ mod audio;
 mod boost_player;
 mod covers;
 mod demo;
+mod downloads;
+mod games;
 mod gifts;
+mod history;
 mod icons;
+mod listening;
 mod models;
 mod offline;
 mod progress_queue;
 mod reader;
+mod sources;
 mod state;
 mod storage;
 mod theme;
 mod updates;
 mod views;
+mod window_modes;
 
 use rune::{App, AppSpec, Chrome, ColorScheme, Key, KeyEvent, MediaKey, MenuItem, Tx};
 
 use crate::state::{AppState, DetailTab, OpenPopover, Screen};
 
 fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.game_key(ev) {
+        return true;
+    }
     if s.admin.gift_modal_book_id.is_some() && ev.key == Key::Escape {
         s.close_gift_modal();
         return true;
@@ -51,27 +60,41 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
     // Hardware media keys work even when a search field is focused.
     match &ev.key {
+        Key::Escape if s.window_modes.desk => {
+            s.toggle_desk();
+            return true;
+        }
         Key::Media(MediaKey::PlayPause) => {
             s.toggle_playback();
             return true;
         }
         Key::Media(MediaKey::Play) => {
-            if !s.audio.is_playing() {
+            if !s.audio.is_playing() && s.listening.resume.is_none() {
                 s.toggle_playback();
             }
             return true;
         }
         Key::Media(MediaKey::Pause) => {
+            s.window_modes.cancel_resume();
+            s.listening.resume = None;
             if s.audio.is_playing() {
                 s.toggle_playback();
             }
             return true;
         }
-        Key::Media(MediaKey::Next | MediaKey::FastForward) => {
+        Key::Media(MediaKey::Next) => {
+            s.jump_chapter_delta(1);
+            return true;
+        }
+        Key::Media(MediaKey::Previous) => {
+            s.jump_chapter_delta(-1);
+            return true;
+        }
+        Key::Media(MediaKey::FastForward) => {
             s.skip_active(30.0);
             return true;
         }
-        Key::Media(MediaKey::Previous | MediaKey::Rewind) => {
+        Key::Media(MediaKey::Rewind) => {
             s.skip_active(-15.0);
             return true;
         }
@@ -460,6 +483,16 @@ fn main() {
     )
     .menu_item(MenuItem::separator().menu("View"))
     .menu_item(
+        MenuItem::new("Toggle Desk Mode", |s: &mut AppState, _| s.toggle_desk())
+            .id("toggle-desk")
+            .menu("View"),
+    )
+    .menu_item(
+        MenuItem::new("Show Floating Player", AppState::open_player)
+            .id("floating-player")
+            .menu("View"),
+    )
+    .menu_item(
         MenuItem::new("Toggle Sidebar", |s: &mut AppState, _| {
             s.sidebar_open = !s.sidebar_open;
         })
@@ -489,6 +522,7 @@ fn main() {
         .id("server-rescan")
         .menu("Library"),
     )
+    .on_open_url(|s, url, _| gifts::receive::open_url(s, url))
     .on_ready(move |_| {
         ready_handle.update(|s, tx| {
             tx.set_color_scheme(s.appearance);

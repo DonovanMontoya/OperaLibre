@@ -10,6 +10,11 @@ use crate::views::{primary_button, secondary_button};
 pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
     let server_label = if s.demo_mode {
         "On-device demo".to_owned()
+    } else if s.sources.active() {
+        s.audio
+            .jellyfin
+            .as_ref()
+            .map_or_else(|| "On this Mac".into(), |j| j.base.clone())
     } else {
         s.session
             .as_ref()
@@ -455,7 +460,7 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
                 .color(p.primary),
         )
         .child(
-            text("Read-only MCP tokens for spoiler-safe recaps and library lookup")
+            text(format!("Connect to {}/api/agent/mcp with the token below. Get books can prepare requests you confirm in Get Books.", s.session.as_ref().map(|v| v.normalized_base()).unwrap_or_else(|| "https://your-server".into()))).wrap().selectable(true)
                 .font(ty::caption())
                 .color(p.muted),
         )
@@ -680,13 +685,154 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
                     AppState::check_for_updates,
                 )),
         )
-        .child(appearance_card)
+        .child(crate::sources::settings(s, p))
+        .child(
+            appearance_card
+                .child(themes(s, p, false))
+                .child(themes(s, p, true))
+                .child(
+                    Switch::new(s.prefs.reading.autoplay)
+                        .label("Play when opening a book in progress")
+                        .on_toggle(|s: &mut AppState| {
+                            s.prefs.reading.autoplay = !s.prefs.reading.autoplay;
+
+                            s.persist_prefs()
+                        })
+                        .build(&kit),
+                )
+                .child(
+                    Switch::new(!s.prefs.reading.hide_previews)
+                        .label("Audio previews")
+                        .on_toggle(|s: &mut AppState| {
+                            s.prefs.reading.hide_previews = !s.prefs.reading.hide_previews;
+                            s.preview = None;
+                            s.persist_prefs()
+                        })
+                        .build(&kit),
+                )
+                .child(
+                    Switch::new(s.prefs.reading.remove_finished)
+                        .label("Remove downloads when finished")
+                        .on_toggle(|s: &mut AppState| {
+                            s.prefs.reading.remove_finished = !s.prefs.reading.remove_finished;
+
+                            s.persist_prefs()
+                        })
+                        .build(&kit),
+                )
+                .child(
+                    Switch::new(!s.prefs.reading.no_page_motion)
+                        .label("Page turn animation")
+                        .on_toggle(|s: &mut AppState| {
+                            s.prefs.reading.no_page_motion = !s.prefs.reading.no_page_motion;
+
+                            s.persist_prefs()
+                        })
+                        .build(&kit),
+                )
+                .child(
+                    row()
+                        .gap(8.)
+                        .flex_wrap()
+                        .center_y()
+                        .child(text("Follow timing").font(ty::caption()).color(p.secondary))
+                        .children(
+                            ["Relaxed", "Balanced", "Aggressive"]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(n, label)| {
+                                    secondary_button(
+                                        format!("follow-timing-{n}"),
+                                        label,
+                                        None,
+                                        s.prefs.reading.follow_timing == n as u8,
+                                        p,
+                                        move |s| {
+                                            s.prefs.reading.follow_timing = n as u8;
+                                            s.persist_prefs()
+                                        },
+                                    )
+                                }),
+                        ),
+                )
+                .child(
+                    Switch::new(!s.prefs.reading.hide_games)
+                        .label("Show Games in sidebar")
+                        .on_toggle(|s: &mut AppState| {
+                            s.prefs.reading.hide_games = !s.prefs.reading.hide_games;
+                            s.persist_prefs();
+                        })
+                        .build(&kit),
+                )
+                .child(
+                    Switch::new(s.prefs.stronger_cues)
+                        .label("Stronger visual cues")
+                        .on_toggle(|s: &mut AppState| {
+                            s.prefs.stronger_cues = !s.prefs.stronger_cues;
+                            s.persist_prefs()
+                        })
+                        .build(&kit),
+                ),
+        )
+        .children((!s.sources.active()).then(|| {
+            col()
+                .w_full()
+                .gap(12.)
+                .padding(20.)
+                .radius(12.)
+                .fill(p.card_bg)
+                .child(
+                    text("Beta features")
+                        .font(ty::section_title())
+                        .color(p.primary),
+                )
+                .child(
+                    Switch::new(s.clips_enabled())
+                        .label("Audio clips")
+                        .on_toggle(|s: &mut AppState| {
+                            let value = !s.clips_enabled();
+                            if s.demo_mode {
+                                s.listening.demo_clips = Some(value)
+                            } else {
+                                s.prefs.clips_enabled = value;
+                                s.persist_prefs()
+                            }
+                            if !value {
+                                s.edit_clip(None);
+                                s.detail_tab = crate::state::DetailTab::Chapters;
+                            }
+                        })
+                        .build(&kit),
+                )
+                .child(
+                    text("Turning off clips keeps your saved passages.")
+                        .font(ty::caption())
+                        .color(p.secondary),
+                )
+        }))
         .child(playback_card)
-        .child(sharing_card)
-        .child(ai_card)
+        .children((!s.sources.active()).then_some(sharing_card))
+        .child(crate::gifts::settings(s, p))
+        .children((!s.sources.active()).then_some(ai_card))
         .child(server_card)
-        .child(password_card)
+        .children((!s.sources.active()).then_some(password_card))
         .child(shortcuts_card)
+        .child(secondary_button(
+            "privacy",
+            "Privacy policy ↗",
+            None,
+            false,
+            p,
+            |s| {
+                if std::process::Command::new("/usr/bin/open")
+                    .arg("https://donovanmontoya.github.io/OperaLibre/privacy-policy.html")
+                    .spawn()
+                    .is_err()
+                {
+                    s.show_toast("Could not open the privacy policy", true);
+                }
+            },
+        ))
 }
 
 fn appearance_seg(
@@ -745,4 +891,35 @@ fn shortcut_row(keys: &[&'static str], desc: &'static str, p: &Palette) -> El {
         .center_y()
         .child(text(desc).font(ty::body()).color(p.secondary))
         .child(caps)
+}
+
+fn themes(s: &AppState, p: &Palette, dark: bool) -> El {
+    let mut bar = row().w_full().center_y().flex_wrap().gap(6.).child(
+        text(if dark { "Dark" } else { "Light" })
+            .font(ty::body_medium())
+            .color(p.primary),
+    );
+    let (choices, current) = if dark {
+        (crate::theme::DARK_THEMES, &s.prefs.dark_theme)
+    } else {
+        (crate::theme::LIGHT_THEMES, &s.prefs.light_theme)
+    };
+    for (id, label) in choices {
+        bar = bar.child(secondary_button(
+            format!("theme-{id}"),
+            label,
+            None,
+            current == id,
+            p,
+            move |s| {
+                if dark {
+                    s.prefs.dark_theme = id.into()
+                } else {
+                    s.prefs.light_theme = id.into()
+                }
+                s.persist_prefs();
+            },
+        ));
+    }
+    bar
 }

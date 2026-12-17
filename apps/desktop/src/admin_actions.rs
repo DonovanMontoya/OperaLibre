@@ -1,3 +1,5 @@
+#[path = "admin_tools.rs"]
+pub(crate) mod tools;
 use crate::admin_api;
 use crate::admin_models::{AdminUser, AgentTokenSummary, ChapterSyncReport, JobStatus, SyncReport};
 use crate::admin_state::{AdminTab, MetadataEditorState};
@@ -32,6 +34,7 @@ impl AppState {
             return;
         }
         self.admin.loading = true;
+        self.load_admin_extras();
         let _ = rune::task::spawn("operalibre admin load", move || {
             let metrics = if is_owner {
                 admin_api::get_metrics(&session).ok()
@@ -98,7 +101,8 @@ impl AppState {
                 if cloud.is_some() {
                     s.admin.cloud_recognition = cloud;
                 }
-                if sweep.is_some() {
+                if let Some(ref rule) = sweep {
+                    s.admin.tools.seed_sweep(rule);
                     s.admin.sync_sweep = sweep;
                 }
                 if agent.is_some() {
@@ -123,6 +127,9 @@ impl AppState {
                         s.admin.notes_model_input = rune::TextEdit::new(prov.model.clone());
                         s.admin.notes_base_url_input =
                             rune::TextEdit::new(prov.base_url.clone().unwrap_or_default());
+                    }
+                    if cn.enabled {
+                        s.load_notes_rule();
                     }
                     s.admin.chapter_notes = Some(cn);
                 }
@@ -446,6 +453,8 @@ impl AppState {
                 book.asin = patch.asin;
                 book.metadata.series = patch.series;
                 book.metadata.series_position = patch.series_position;
+                book.genres = patch.genres.clone();
+                book.tags = patch.tags;
                 book.metadata.genres = patch.genres;
                 book.metadata.publisher = patch.publisher;
                 book.metadata.published_date = patch.published_date;
@@ -819,7 +828,12 @@ impl AppState {
         let _ = rune::task::spawn("operalibre notes toggle", move || {
             let res = admin_api::set_chapter_notes_enabled(&session, enabled);
             update_for_session(&handle, session.clone(), move |s, _| match res {
-                Ok(status) => s.admin.chapter_notes = Some(status),
+                Ok(status) => {
+                    if status.enabled {
+                        s.load_notes_rule();
+                    }
+                    s.admin.chapter_notes = Some(status)
+                }
                 Err(e) => s.show_toast(e, true),
             });
         });
@@ -880,7 +894,10 @@ impl AppState {
         let _ = rune::task::spawn("operalibre libation sync", move || {
             let res = admin_api::trigger_libation_sync(&session);
             update_for_session(&handle, session.clone(), move |s, _| match res {
-                Ok(()) => s.show_toast("Started Audible catalogue refresh", false),
+                Ok(job) => {
+                    s.watch_store_job(job.job_id);
+                    s.show_toast("Started Audible catalogue refresh", false)
+                }
                 Err(e) => s.show_toast(e, true),
             });
         });
@@ -969,8 +986,8 @@ impl AppState {
             let res = admin_api::scan_libro_folder(&session);
             update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(lb) => {
-                    s.admin.libro = Some(lb);
-                    s.show_toast("Scanned Libro.fm folder", false);
+                    s.watch_store_job(lb.job_id);
+                    s.show_toast("Scanning Libro.fm folder", false);
                 }
                 Err(e) => s.show_toast(e, true),
             });
@@ -1004,11 +1021,12 @@ impl AppState {
     pub fn create_agent_token(&mut self) {
         let name = self.admin.new_token_name.text.trim().to_owned();
         if name.is_empty() {
-            self.show_toast("Name your AI assistant first", true);
+            self.show_toast("Name this connection first", true);
             return;
         }
         let scopes = if self.admin.new_token_scopes.is_empty() {
-            vec!["library".to_owned()]
+            self.show_toast("Choose at least one permission", true);
+            return;
         } else {
             self.admin.new_token_scopes.clone()
         };
@@ -1147,14 +1165,14 @@ impl AppState {
             ..Default::default()
         }
         .filter(
-            "Audiobooks & Companions",
-            &["m4b", "m4a", "mp3", "flac", "ogg", "opus", "epub"],
+            "Audiobooks and cue sheets",
+            &["m4b", "m4a", "mp3", "flac", "ogg", "opus", "wav", "cue"],
         );
         tx.open_files(opts, |s: &mut AppState, result, _| {
             let Ok(Some(paths)) = result else {
                 return;
             };
-            if paths.is_empty() {
+            if paths.is_empty() || s.admin.uploading {
                 return;
             }
             let book_name = paths[0]
@@ -1168,9 +1186,21 @@ impl AppState {
             s.admin.uploading = true;
             s.show_toast(format!("Uploading “{book_name}”…"), false);
             let _ = rune::task::spawn("operalibre upload book", move || {
-                let res = admin_api::upload_audiobook(&session, &book_name, &paths);
+                let count = paths.len();
+                let res =
+                    admin_api::stream_audiobook(&session, &book_name, &paths, |sent, total| {
+                        update_for_session(&handle, session.clone(), move |s, _| {
+                            s.admin.tools.upload_progress = Some(format!(
+                                "Uploading {count} files · {}% · {} of {}",
+                                sent.saturating_mul(100) / total,
+                                crate::admin_models::format_bytes(sent),
+                                crate::admin_models::format_bytes(total)
+                            ))
+                        });
+                    });
                 update_for_session(&handle, session.clone(), move |s, _| {
                     s.admin.uploading = false;
+                    s.admin.tools.upload_progress = None;
                     match res {
                         Ok(books) => {
                             s.books = books;
@@ -1299,7 +1329,11 @@ impl AppState {
             ..Default::default()
         }
         .filter("EPUB", &["epub"]);
+        let source = self.session.clone();
         tx.save_file(opts, move |s: &mut AppState, result, _| {
+            if source != s.session {
+                return;
+            }
             let Ok(Some(dest)) = result else {
                 return;
             };
@@ -1309,9 +1343,7 @@ impl AppState {
             let bid = book_id.clone();
             s.show_toast("Exporting Kobo EPUB…", false);
             let _ = rune::task::spawn("operalibre kobo export", move || {
-                let res = admin_api::download_kobo_epub(&session, &bid).and_then(|bytes| {
-                    std::fs::write(&dest, bytes).map_err(|e| format!("Save failed: {e}"))
-                });
+                let res = admin_api::download_kobo_epub(&session, &bid, &dest);
                 update_for_session(&handle, session.clone(), move |s, _| match res {
                     Ok(()) => s.show_toast("Exported Kobo read-along EPUB", false),
                     Err(e) => s.show_toast(e, true),
@@ -1331,10 +1363,15 @@ impl AppState {
         };
         self.admin.get_books_loading = true;
         let _ = rune::task::spawn("operalibre get books", move || {
+            let access =
+                admin_api::auth_get::<serde_json::Value>(&session, "/api/libation/access", 15)
+                    .ok()
+                    .and_then(|v| v["libationAccess"].as_str().map(String::from));
             let libation_books = admin_api::list_libation_books(&session).unwrap_or_default();
             let libro_account = admin_api::get_libro_account(&session).ok();
             update_for_session(&handle, session.clone(), move |s, _| {
                 s.admin.get_books_loading = false;
+                s.admin.tools.download_access = access;
                 s.admin.libation_books = libation_books;
                 if libro_account.is_some() {
                     s.admin.libro_account = libro_account;
@@ -1365,7 +1402,10 @@ impl AppState {
         let _ = rune::task::spawn("operalibre liberate", move || {
             let res = admin_api::liberate_libation_book(&session, &pid, &a);
             update_for_session(&handle, session.clone(), move |s, _| match res {
-                Ok(()) => s.show_toast(format!("Queued download for “{t}”"), false),
+                Ok(job) => {
+                    s.watch_store_job(job.job_id);
+                    s.show_toast(format!("Queued download for “{t}”"), false)
+                }
                 Err(e) => s.show_toast(e, true),
             });
         });
@@ -1410,9 +1450,9 @@ impl AppState {
             let res = admin_api::connect_libro_account(&session, &email, &password);
             update_for_session(&handle, session.clone(), move |s, _| match res {
                 Ok(status) => {
-                    s.admin.libro_account = Some(status);
+                    s.watch_store_job(status.job_id);
                     s.admin.libro_password_input = rune::TextEdit::new("");
-                    s.show_toast("Connected Libro.fm account", false);
+                    s.show_toast("Connecting Libro.fm account", false);
                 }
                 Err(e) => s.show_toast(e, true),
             });
@@ -1430,7 +1470,10 @@ impl AppState {
         let _ = rune::task::spawn("operalibre libro refresh", move || {
             let res = admin_api::refresh_libro_account(&session);
             update_for_session(&handle, session.clone(), move |s, _| match res {
-                Ok(()) => s.show_toast("Queued Libro.fm catalogue refresh", false),
+                Ok(job) => {
+                    s.watch_store_job(job.job_id);
+                    s.show_toast("Queued Libro.fm catalogue refresh", false)
+                }
                 Err(e) => s.show_toast(e, true),
             });
         });
@@ -1450,7 +1493,10 @@ impl AppState {
         let _ = rune::task::spawn("operalibre libro import", move || {
             let res = admin_api::import_libro_book(&session, &i, em.as_deref());
             update_for_session(&handle, session.clone(), move |s, _| match res {
-                Ok(()) => s.show_toast(format!("Importing “{t}” to server"), false),
+                Ok(job) => {
+                    s.watch_store_job(job.job_id);
+                    s.show_toast(format!("Importing “{t}” to server"), false)
+                }
                 Err(e) => s.show_toast(e, true),
             });
         });

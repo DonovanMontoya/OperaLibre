@@ -1,3 +1,13 @@
+pub(crate) mod edition;
+mod extras;
+mod layout;
+#[cfg(target_os = "macos")]
+#[expect(
+    unsafe_code,
+    reason = "Core Graphics renders PDF pages into native Rune image buffers"
+)]
+mod pdf;
+pub use extras::*;
 pub mod document;
 
 use std::sync::Arc;
@@ -17,6 +27,18 @@ pub enum Load<T> {
 }
 
 pub struct Reader {
+    pub edition: edition::Edition,
+    pub note: rune::TextEdit,
+    pub selected: Option<usize>,
+    pub ranges: Vec<(usize, std::ops::Range<usize>)>,
+    pub pictures: Vec<edition::VisiblePicture>,
+    pub picture_chapter: usize,
+    pub layout: Option<layout::Page>,
+    pub publisher: bool,
+    archive: Option<Arc<[u8]>>,
+    streamed: bool,
+    sync_data: Option<Arc<[u8]>>,
+    pub key: String,
     pub book_id: String,
     request: Arc<()>,
     pub document: Load<Arc<Document>>,
@@ -25,6 +47,7 @@ pub struct Reader {
     pub following: bool,
     pub chapter: usize,
     pub page: usize,
+    pub turn: Option<(std::time::Instant, bool, Vec<String>)>,
     pub active: Option<Passage>,
     pub contents_open: bool,
     pub notes_open: bool,
@@ -33,6 +56,50 @@ pub struct Reader {
     /// True when the reader manually navigated to another chapter while audio is playing,
     /// so we can offer a one-click "Return to narration" pill.
     pub browsed_away: bool,
+}
+
+fn sync_bytes(id: &str, session: Option<&api::Session>) -> Result<Vec<u8>, String> {
+    if let Some(bytes) = crate::offline::local_reading_bytes(id, true) {
+        return Ok(bytes);
+    }
+    let session =
+        session.ok_or_else(|| "No offline timing map is available for this book.".to_owned())?;
+    api::get_reader_file(session, id, true)
+}
+
+#[test]
+fn local_gift_reads_ebook_and_sync_without_a_session() {
+    use crate::offline;
+    let tmp = tempfile::tempdir().unwrap();
+    offline::TEST_ROOT.with(|root| *root.borrow_mut() = Some(tmp.path().to_owned()));
+    let dir = offline::book_dir("gift").unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    let book = document::tests::epub();
+    let timing = br#"{"version":1}"#;
+    std::fs::write(dir.join("reading.bin"), &book).unwrap();
+    std::fs::write(dir.join("sync.json"), timing).unwrap();
+    offline::write_manifest(
+        &dir,
+        &offline::OfflineManifest {
+            book_id: "gift".into(),
+            track_files: vec![],
+            has_reading_file: true,
+            has_sync_file: true,
+            total_bytes: (book.len() + timing.len()) as u64,
+        },
+    )
+    .unwrap();
+    assert_eq!(sync_bytes("gift", None).unwrap(), timing);
+    let file = edition::Edition {
+        id: "story".into(),
+        format: Format::Epub,
+        primary: true,
+        local: None,
+    };
+    let section = edition::load(None, "gift", "Story".into(), &file, 0).unwrap();
+    assert!(!section.doc.chapters.is_empty());
+    assert!(sync_bytes("other", None).is_err());
+    offline::TEST_ROOT.with(|root| *root.borrow_mut() = None);
 }
 
 pub fn available(book: &Book, demo: bool) -> Option<(Format, bool)> {
@@ -56,22 +123,53 @@ impl AppState {
         let Some((format, can_follow)) = available(book, self.demo_mode) else {
             return;
         };
-        let title = book.title.clone();
+        let edition = edition::Edition {
+            id: book.reading_file.as_ref().unwrap().id.clone(),
+            format,
+            primary: true,
+            local: None,
+        };
+        self.open_edition(book_id, edition, can_follow, follow);
+    }
+
+    fn open_edition(
+        &mut self,
+        book_id: &str,
+        edition: edition::Edition,
+        can_follow: bool,
+        follow: bool,
+    ) {
+        self.preview = None;
         let id = book_id.to_owned();
-        let request = Arc::new(());
-        let chapter = self
+        let mut key = self
             .reader_location_key(book_id)
-            .and_then(|key| self.prefs.reader_chapters.get(&key).copied())
-            .unwrap_or(0);
+            .unwrap_or_else(|| format!("local:{id}"));
+        if !edition.primary {
+            key.push_str(&format!("\n{}", edition.id));
+        }
+        let chapter = self.prefs.reader_chapters.get(&key).copied().unwrap_or(0);
         self.reader = Some(Reader {
+            edition,
+            key,
+            note: rune::TextEdit::new(""),
+            selected: None,
+            ranges: vec![],
+            pictures: Vec::new(),
+            layout: None,
+            publisher: false,
+            archive: None,
+            picture_chapter: chapter,
+            streamed: false,
+            sync_data: None,
             book_id: id.clone(),
-            request: request.clone(),
+            request: Arc::new(()),
             document: Load::Loading,
             alignment: None,
             can_follow,
             following: follow && can_follow,
             chapter,
             page: 0,
+            turn: None,
             active: None,
             contents_open: false,
             notes_open: false,
@@ -98,18 +196,29 @@ impl AppState {
             }
             return;
         }
-        let (Some(session), Some(handle)) = (self.session.clone(), self.handle.clone()) else {
+        self.load_section();
+    }
+
+    pub fn load_section(&mut self) {
+        let (Some(reader), Some(handle)) = (&mut self.reader, self.handle.clone()) else {
             return;
         };
+        let id = reader.book_id.clone();
+        let edition = reader.edition.clone();
+        reader.alignment = None;
+        let chapter = reader.chapter;
+        let session = self.session.clone();
+        let title = self
+            .books
+            .iter()
+            .find(|book| book.id == id)
+            .map(|b| b.title.clone())
+            .unwrap_or_default();
+        let request = Arc::new(());
+        reader.request = request.clone();
+        reader.document = Load::Loading;
         if rune::task::spawn("operalibre reader", move || {
-            let bytes_res = crate::offline::local_reading_bytes(&id, false)
-                .map(Ok)
-                .unwrap_or_else(|| api::get_reader_file(&session, &id, false));
-            let result = bytes_res.and_then(|bytes| {
-                Document::decode(format, title, bytes)
-                    .map(Arc::new)
-                    .map_err(|error| error.to_string())
-            });
+            let result = edition::load(session.as_ref(), &id, title, &edition, chapter);
             handle.update(move |s, tx| {
                 let Some(reader) = s
                     .reader
@@ -118,14 +227,11 @@ impl AppState {
                 else {
                     return;
                 };
-                reader.document = match result {
-                    Ok(doc) => {
-                        reader.chapter = reader.chapter.min(doc.chapters.len().saturating_sub(1));
-                        Load::Ready(doc)
-                    }
-                    Err(message) => Load::Failed(message),
-                };
-                if reader.following || reader.can_follow {
+                match result {
+                    Ok(section) => reader.install(section, s.games.waker.clone()),
+                    Err(e) => reader.document = Load::Failed(e.to_string()),
+                }
+                if reader.can_follow && (!reader.streamed || reader.following) {
                     s.load_reader_alignment();
                 }
                 s.update_reader_position(tx);
@@ -292,9 +398,8 @@ impl AppState {
     }
 
     fn load_reader_alignment(&mut self) {
-        let (Some(reader), Some(session), Some(handle)) =
-            (&mut self.reader, self.session.clone(), self.handle.clone())
-        else {
+        let session = self.session.clone();
+        let (Some(reader), Some(handle)) = (&mut self.reader, self.handle.clone()) else {
             return;
         };
         let Load::Ready(document) = &reader.document else {
@@ -306,15 +411,19 @@ impl AppState {
         let document = document.clone();
         let id = reader.book_id.clone();
         let request = reader.request.clone();
+        let cached = reader.sync_data.clone();
+        let streamed = reader.streamed;
         reader.alignment = Some(Load::Loading);
         if rune::task::spawn("operalibre reader sync", move || {
-            let bytes_res = crate::offline::local_reading_bytes(&id, true)
+            let bytes_res = cached
                 .map(Ok)
-                .unwrap_or_else(|| api::get_reader_file(&session, &id, true));
+                .unwrap_or_else(|| sync_bytes(&id, session.as_ref()).map(Arc::<[u8]>::from));
             let result = bytes_res.and_then(|bytes| {
                 let map = serde_json::from_slice(&bytes)
                     .map_err(|_| "The server returned an unreadable sync map.".to_owned())?;
-                Alignment::locate(&document, map).map_err(|error| error.to_string())
+                Alignment::index(&document, map, streamed)
+                    .map(|index| (index, bytes))
+                    .map_err(|error| error.to_string())
             });
             handle.update(move |s, tx| {
                 let Some(reader) = s
@@ -325,7 +434,10 @@ impl AppState {
                     return;
                 };
                 reader.alignment = Some(match result {
-                    Ok(map) => Load::Ready(map),
+                    Ok((map, bytes)) => {
+                        reader.sync_data = streamed.then_some(bytes);
+                        Load::Ready(map)
+                    }
                     Err(message) => {
                         reader.following = false;
                         Load::Failed(message)
@@ -341,6 +453,58 @@ impl AppState {
         }
     }
 
+    pub fn turn_page(&mut self, forward: bool) {
+        let Some(reader) = &mut self.reader else {
+            return;
+        };
+        let Load::Ready(doc) = &reader.document else {
+            return;
+        };
+        let Some(chapter) = doc.chapters.get(reader.chapter) else {
+            return;
+        };
+        let pages = chapter.paragraphs.len().div_ceil(3);
+        if (forward && reader.page + 1 >= pages) || (!forward && reader.page == 0) {
+            return;
+        }
+        reader.turn = (!self.prefs.reading.no_page_motion).then(|| {
+            (
+                std::time::Instant::now(),
+                forward,
+                chapter
+                    .paragraphs
+                    .iter()
+                    .skip(reader.page * 3)
+                    .take(3)
+                    .cloned()
+                    .collect(),
+            )
+        });
+        reader.page = if forward {
+            reader.page + 1
+        } else {
+            reader.page - 1
+        };
+        reader.browsed_away |= reader.following;
+        reader.following = false;
+        reader.active = None;
+    }
+
+    pub fn poll_turn(&mut self, tx: &mut Tx) -> bool {
+        let Some(reader) = &mut self.reader else {
+            return false;
+        };
+        let Some((started, _, _)) = &reader.turn else {
+            return false;
+        };
+        if started.elapsed().as_secs_f32() >= 0.32 || self.prefs.reading.no_page_motion {
+            reader.turn = None;
+        } else {
+            tx.wake_after(std::time::Duration::from_millis(16));
+        }
+        true
+    }
+
     pub fn reader_chapter(&mut self, index: usize, tx: &mut Tx) {
         let Some(reader) = &mut self.reader else {
             return;
@@ -352,6 +516,7 @@ impl AppState {
             return;
         }
         let was_following = reader.following;
+        reader.turn = None;
         reader.chapter = index;
         reader.page = 0;
         reader.following = false;
@@ -360,12 +525,53 @@ impl AppState {
                 && self.audio.active_book_id.as_deref() == Some(reader.book_id.as_str()));
         reader.active = None;
         reader.contents_open = false;
-        let id = reader.book_id.clone();
-        if let Some(key) = self.reader_location_key(&id) {
-            self.prefs.reader_chapters.insert(key, index);
-            self.persist_prefs();
+        let reload = reader.streamed;
+        reader.selected = None;
+        reader.ranges.clear();
+        self.prefs.reader_chapters.insert(reader.key.clone(), index);
+        self.persist_prefs();
+        if reload {
+            self.load_section();
+        } else {
+            self.update_pictures();
         }
         tx.scroll_key_to("reader-section-start", 16.0);
+    }
+
+    fn update_pictures(&mut self) {
+        let (Some(reader), Some(handle)) = (&mut self.reader, self.handle.clone()) else {
+            return;
+        };
+        if reader.picture_chapter == reader.chapter {
+            return;
+        }
+        let (Some(bytes), Load::Ready(doc)) = (&reader.archive, &reader.document) else {
+            return;
+        };
+        let Some(chapter) = doc.chapters.get(reader.chapter) else {
+            return;
+        };
+        let href = chapter.href.clone();
+        let bytes = bytes.clone();
+        let index = reader.chapter;
+        reader.picture_chapter = index;
+        reader.layout = None;
+        reader.pictures.clear();
+        let request = reader.request.clone();
+        let _ = rune::task::spawn("operalibre illustrations", move || {
+            let images = edition::pictures(&bytes, &href, index);
+            handle.update(move |s, _| {
+                if let Some(reader) = &mut s.reader
+                    && reader.chapter == index
+                    && Arc::ptr_eq(&reader.request, &request)
+                {
+                    match images {
+                        Ok(images) => reader.display_pictures(images, s.games.waker.clone()),
+                        Err(error) => s.show_toast(error.to_string(), true),
+                    }
+                }
+            });
+        });
     }
 
     fn reader_location_key(&self, id: &str) -> Option<String> {
@@ -378,12 +584,30 @@ impl AppState {
         let Some(reader) = &mut self.reader else {
             return false;
         };
+        let position = self.audio.book_position
+            + match self.prefs.reading.follow_timing {
+                1 => 0.15,
+                2 => 0.5,
+                _ => 0.,
+            };
         let target = match &reader.alignment {
             Some(Load::Ready(map))
                 if reader.following
                     && self.audio.active_book_id.as_deref() == Some(reader.book_id.as_str()) =>
             {
-                map.at(self.audio.book_position)
+                if reader.streamed
+                    && let Some(destination) = map.chapter_at(position)
+                    && reader.chapter != destination
+                {
+                    reader.chapter = destination;
+                    reader.page = 0;
+                    reader.active = None;
+                    reader.selected = None;
+                    reader.ranges.clear();
+                    self.load_section();
+                    return true;
+                }
+                map.at(position)
             }
             _ => None,
         };
@@ -393,6 +617,10 @@ impl AppState {
         let previous = std::mem::replace(&mut reader.active, target);
         if let Some(passage) = &reader.active {
             let changed_chapter = reader.chapter != passage.chapter;
+            if changed_chapter {
+                reader.selected = None;
+                reader.ranges.clear();
+            }
             reader.chapter = passage.chapter;
             reader.page = passage.first_paragraph / 3;
             if changed_chapter
@@ -404,6 +632,7 @@ impl AppState {
                 tx.scroll_into_view(format!("reader-paragraph-{}", passage.first_paragraph));
             }
         }
+        self.update_pictures();
         true
     }
 }

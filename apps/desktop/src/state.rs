@@ -22,6 +22,7 @@ use crate::storage::{self, DesktopPrefs, SavedSessionSecret};
 pub enum Screen {
     ListenNow,
     Library,
+    Games,
     Series,
     Stats,
     GetBooks,
@@ -46,7 +47,7 @@ pub enum DetailTab {
     Tracks,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LibraryFilter {
     All,
     InProgress,
@@ -56,7 +57,7 @@ pub enum LibraryFilter {
     Downloaded,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LibrarySort {
     Recent,
     Title,
@@ -103,6 +104,13 @@ pub struct DockScrubPreview {
 }
 
 pub struct AppState {
+    pub sources: crate::sources::Sources,
+    pub incoming_gift: Option<String>,
+    pub gifts: crate::gifts::GiftState,
+    pub history: crate::history::History,
+    pub shelf_open: bool,
+    pub preview: Option<crate::reader::Preview>,
+    pub games: crate::games::Games,
     pub handle: Option<AppHandle<AppState>>,
     pub prefs: DesktopPrefs,
     pub appearance: ColorScheme,
@@ -155,10 +163,12 @@ pub struct AppState {
 
     // Profile & activity
     pub stats: Option<ProfileStats>,
+    pub listening: crate::listening::Listening,
     pub finish_feed: FinishFeed,
 
     // Playback & covers
     pub audio: AudioEngine,
+    pub window_modes: crate::window_modes::WindowModes,
     pub covers: CoverStore,
     pub scrub_preview: Option<DockScrubPreview>,
 
@@ -189,6 +199,7 @@ impl Default for AppState {
         let server_url = prefs.last_server_url.clone();
 
         Self {
+            sources: Default::default(),
             handle: None,
             prefs,
             appearance,
@@ -229,8 +240,16 @@ impl Default for AppState {
             clip_title_input: TextEdit::new(""),
             clip_note_input: TextEdit::new(""),
             stats: None,
+            listening: Default::default(),
+            incoming_gift: None,
+            gifts: Default::default(),
+            history: Default::default(),
+            shelf_open: false,
+            preview: None,
+            games: Default::default(),
             finish_feed: FinishFeed::default(),
             audio,
+            window_modes: Default::default(),
             covers: CoverStore::default(),
             scrub_preview: None,
             toast: None,
@@ -245,10 +264,11 @@ impl Default for AppState {
 
 impl AppState {
     pub fn is_authenticated(&self) -> bool {
-        self.demo_mode || (self.session.is_some() && self.user.is_some())
+        self.demo_mode || self.sources.active() || (self.session.is_some() && self.user.is_some())
     }
 
     pub fn set_waker(&mut self, waker: Waker) {
+        self.games.waker = Some(waker.clone());
         self.audio.set_waker(waker.clone());
         self.covers.set_waker(waker);
     }
@@ -267,9 +287,8 @@ impl AppState {
         self.prefs.master_volume = self.audio.master_volume;
         self.prefs.library_grid = self.grid_view;
         self.prefs.last_book_id = self.audio.active_book_id.clone();
-        let trimmed = self.server_input.text.trim();
-        if !trimmed.is_empty() {
-            self.prefs.last_server_url = trimmed.to_owned();
+        if let Ok(address) = crate::sources::checked_url(&self.server_input.text) {
+            self.prefs.last_server_url = address;
         }
         storage::save_prefs(&self.prefs);
     }
@@ -297,19 +316,24 @@ impl AppState {
     }
 
     pub fn navigate(&mut self, next: Screen) {
+        self.window_modes.desk = false;
         if self.screen != next {
+            self.preview = None;
             if self.screen == Screen::Reader {
                 self.reader = None;
             } else if !matches!(self.screen, Screen::BookDetail(_)) {
                 self.prev_screen = self.screen.clone();
             }
+            self.edit_clip(None);
+            self.sources.disarm_removal();
+            self.listening.removing = None;
             self.screen = next.clone();
             self.popover = OpenPopover::None;
             if let Screen::BookDetail(ref book_id) = next {
                 self.detail_tab = DetailTab::Chapters;
                 self.fetch_book_extras(book_id.clone());
-            } else if matches!(next, Screen::Stats) && self.stats.is_none() {
-                self.refresh_stats();
+            } else if matches!(next, Screen::Stats) {
+                self.load_history();
             } else if matches!(next, Screen::Admin) {
                 self.load_admin_data(false);
             } else if matches!(next, Screen::GetBooks) {
@@ -341,7 +365,13 @@ impl AppState {
     pub fn enter_demo_mode(&mut self) {
         self.auth_epoch += 1;
         self.restoring_session = false;
+        self.listening = Default::default();
         self.demo_mode = true;
+        self.gifts = Default::default();
+        self.history = Default::default();
+        self.shelf_open = false;
+        self.preview = None;
+        self.games.reset();
         self.session = None;
         self.user = Some(demo::demo_user());
         self.auth_error = None;
@@ -385,7 +415,7 @@ impl AppState {
 
     /// Startup hook: attempt to restore a saved Keychain/Credential Manager session off-thread.
     pub fn restore_saved_session(&mut self) {
-        if rune::is_headless() || self.is_authenticated() {
+        if rune::is_headless() || self.is_authenticated() || self.restore_source() {
             return;
         }
         let Some(handle) = self.handle.clone() else {
@@ -408,6 +438,9 @@ impl AppState {
                 return;
             };
             let result = api::auth_status(&secret.server_url, Some(&secret.token));
+            let server_id = api::check_health(&secret.server_url)
+                .ok()
+                .and_then(|h| h.server_id);
             handle.update(move |s, tx| {
                 // Signed in, entered the demo or signed out while this was in flight.
                 if s.auth_epoch != epoch {
@@ -426,6 +459,7 @@ impl AppState {
                         s.demo_mode = false;
                         s.session = Some(session);
                         s.user = Some(user);
+                        s.remember_source(server_id);
                         s.server_reachable = Some(true);
                         tx.instant();
                         s.refresh_library();
@@ -455,7 +489,7 @@ impl AppState {
 
     /// With the server unreachable at startup, opens the saved account on its downloaded books
     /// so they still play. Returns `false` when nothing was downloaded for that account.
-    fn open_offline_library(&mut self, secret: &SavedSessionSecret) -> bool {
+    pub(crate) fn open_offline_library(&mut self, secret: &SavedSessionSecret) -> bool {
         let account = Account {
             server_url: secret.server_url.clone(),
             username: secret.username.clone(),
@@ -491,7 +525,7 @@ impl AppState {
     }
 
     /// The signed-in account, for its on-disk cache.
-    fn account(&self) -> Option<Account> {
+    pub(crate) fn account(&self) -> Option<Account> {
         Some(Account {
             server_url: self.session.as_ref()?.server_url.clone(),
             username: self.user.as_ref()?.username.clone(),
@@ -556,6 +590,10 @@ impl AppState {
     }
 
     pub fn probe_server(&mut self) {
+        if self.auth_busy || self.probe_source() {
+            return;
+        }
+        let epoch = self.auth_epoch;
         let url = self.server_input.text.trim().to_owned();
         if url.is_empty() {
             return;
@@ -572,6 +610,7 @@ impl AppState {
                 .ok()
                 .and_then(|_| api::auth_status(&url, None).ok());
             handle.update(move |s, _| {
+                if s.auth_epoch != epoch {return;}
                 s.auth_busy = false;
                 match (health, status) {
                     (Ok(_), Some(st)) => {
@@ -603,7 +642,7 @@ impl AppState {
     }
 
     pub fn submit_auth(&mut self) {
-        if self.auth_busy {
+        if self.auth_busy || self.submit_source() {
             return;
         }
         let url = api::normalize_server_url(&self.server_input.text);
@@ -635,6 +674,10 @@ impl AppState {
             } else {
                 api::login(&url, &username, &password)
             };
+            let server_id = result
+                .as_ref()
+                .ok()
+                .and_then(|_| api::check_health(&url).ok()?.server_id);
             handle.update(move |s, _| {
                 // Signed out, entered the demo or signed in again while this was in flight. The
                 // Keychain write happens below, so a superseded sign-in never saves its token.
@@ -644,12 +687,6 @@ impl AppState {
                 s.auth_busy = false;
                 match result {
                     Ok(resp) => {
-                        storage::save_session(&SavedSessionSecret {
-                            server_url: url.clone(),
-                            token: resp.token.clone(),
-                            media_token: resp.media_token.clone(),
-                            username: resp.user.username.clone(),
-                        });
                         s.demo_mode = false;
                         s.server_input = TextEdit::new(url.clone());
                         s.password_input = TextEdit::new("");
@@ -660,6 +697,7 @@ impl AppState {
                             media_token: resp.media_token,
                         });
                         s.user = Some(resp.user);
+                        s.remember_source(server_id);
                         s.server_reachable = Some(true);
                         s.auth_error = None;
                         s.screen = Screen::ListenNow;
@@ -680,10 +718,9 @@ impl AppState {
         self.auth_epoch += 1;
         self.restoring_session = false;
         self.auth_busy = false;
+        self.leave_source();
         let prev_session = self.clear_account_state();
         let _ = rune::task::spawn("operalibre logout", move || {
-            // Clear first: a slow logout request must not delete a newer login's saved session.
-            storage::clear_saved_session();
             if let Some(sess) = prev_session {
                 let _ = api::logout(&sess);
             }
@@ -691,12 +728,14 @@ impl AppState {
     }
 
     /// Drops everything that belongs to the signed-in account and returns its session.
-    fn clear_account_state(&mut self) -> Option<Session> {
+    pub(crate) fn clear_account_state(&mut self) -> Option<Session> {
+        self.clear_source();
+        self.window_modes.reset();
         self.audio.stop();
         // Their callbacks are dropped once the session changes, so nothing else would clear them.
         // The workers stop after their current file; a retry waits until they have.
+        crate::offline::cancel_downloads(self.offline.downloading.keys().map(String::as_str));
         self.offline.downloading.clear();
-        crate::offline::cancel_all_downloads();
         self.scrub_preview = None;
         self.covers.clear();
         let prev_session = self.session.take();
@@ -707,7 +746,14 @@ impl AppState {
         self.notes_by_book.clear();
         self.reader = None;
         self.stats = None;
+        self.listening = Default::default();
+        self.edit_clip(None);
         self.finish_feed = FinishFeed::default();
+        self.gifts = Default::default();
+        self.history = Default::default();
+        self.shelf_open = false;
+        self.preview = None;
+        self.games.reset();
         // Admin data is per account and can hold a just-created assistant token in plain text.
         self.admin = crate::admin_state::AdminState::default();
         self.screen = Screen::ListenNow;
@@ -735,6 +781,9 @@ impl AppState {
     }
 
     pub fn refresh_library(&mut self) {
+        if self.refresh_source() {
+            return;
+        }
         if self.demo_mode {
             self.show_toast("Demo library is up to date", false);
             return;
@@ -747,7 +796,13 @@ impl AppState {
         };
         self.library_loading = true;
         let account = self.account();
+        let use_imports = self.prefs.connections.use_imports;
         let _ = rune::task::spawn("operalibre books", move || {
+            let copies = if use_imports {
+                crate::sources::local::books()
+            } else {
+                vec![]
+            };
             // Send unsaved listening first, so the fetched library already includes it.
             if let Some(account) = account.clone() {
                 let sess = sess.clone();
@@ -764,7 +819,9 @@ impl AppState {
                 match books {
                     Ok(list) => {
                         s.books = list;
-                        s.finish_feed = feed;
+                        s.attach_editions(copies);
+                        s.sources.retry = None;
+                        s.receive_feed(feed);
                         s.server_reachable = Some(true);
                         if let Some(account) = &account {
                             s.apply_pending_writes(account);
@@ -775,6 +832,7 @@ impl AppState {
                         }
                     }
                     Err(err) => {
+                        s.source_failed();
                         s.show_toast(err, true);
                     }
                 }
@@ -843,7 +901,7 @@ impl AppState {
         });
     }
 
-    fn restore_initial_player_book(&mut self) {
+    pub(crate) fn restore_initial_player_book(&mut self) {
         // Prefer the last played book, or the most recently updated in-progress book.
         let candidate = self
             .prefs
@@ -868,6 +926,12 @@ impl AppState {
     /// Called when a book's cover comes on screen: fetches it if it isn't loaded yet.
     pub fn cover_shown(&mut self, book_id: &str) {
         self.covers.note_shown(book_id);
+        if crate::gifts::load_local_cover(self, book_id) {
+            return;
+        }
+        if self.source_cover(book_id) {
+            return;
+        }
         if self.demo_mode {
             return;
         }
@@ -881,9 +945,15 @@ impl AppState {
             return;
         };
         let book_id = book_id.to_owned();
+        let path = self
+            .account()
+            .and_then(|a| crate::downloads::cover_path(&a, &book_id, &url));
+        let offline = self.server_reachable == Some(false);
         self.covers.mark_in_flight(book_id.clone());
         let _ = rune::task::spawn("operalibre cover", move || {
-            let res = api::fetch_cover_bytes(&sess, &url);
+            let res = crate::downloads::cover(path.as_deref(), offline, || {
+                api::fetch_cover_bytes(&sess, &url)
+            });
             handle.update(move |s, _| {
                 if s.session.as_ref() != Some(&sess) {
                     return;
@@ -900,6 +970,7 @@ impl AppState {
     }
 
     pub fn fetch_book_extras(&mut self, book_id: String) {
+        self.rate(book_id.clone(), None);
         self.fetch_chapter_notes(&book_id);
         let (Some(session), Some(handle)) = (self.session.clone(), self.handle.clone()) else {
             return;
@@ -912,6 +983,9 @@ impl AppState {
                 s.admin.book_gifts = status
             });
         });
+        if !self.clips_enabled() {
+            return;
+        }
         let _ = rune::task::spawn("operalibre clips", move || {
             if let Ok(clips) = api::list_clips(&session, &book_id) {
                 handle.update(move |s, _| {
@@ -965,6 +1039,21 @@ impl AppState {
     // --- Playback Actions ---
 
     pub fn play_book(&mut self, book_id: &str, start_seconds: Option<f64>) {
+        self.preview = None;
+        self.window_modes.cancel_resume();
+        let cancelled = self.listening.resume.take();
+        if start_seconds.is_none()
+            && !(self.audio.active_book_id.as_deref() == Some(book_id) && self.audio.is_playing())
+            && (cancelled.as_ref().is_some_and(|(id, _)| id == book_id)
+                || self.resume_jellyfin(book_id)
+                || self.check_resume(book_id))
+        {
+            return;
+        }
+        self.play_resolved(book_id, start_seconds);
+    }
+
+    pub(crate) fn play_resolved(&mut self, book_id: &str, start_seconds: Option<f64>) {
         // A finished book that is loaded but not playing (it just ended, or startup restored it)
         // restarts from the beginning like any other finished book, rather than resuming at the
         // end.
@@ -974,8 +1063,13 @@ impl AppState {
             && start_seconds.is_none()
             && !restarts_loaded_finished_book
         {
-            self.audio.toggle();
+            if self.audio.last_error.is_some() && !self.audio.is_playing() {
+                self.retry_active_track();
+            } else {
+                self.audio.toggle();
+            }
             if !self.audio.is_playing() {
+                self.listening_stop("paused");
                 self.sync_active_progress(false, false);
             }
             return;
@@ -1026,6 +1120,17 @@ impl AppState {
     }
 
     pub fn seek_active(&mut self, target_book_seconds: f64) {
+        self.seek_from(
+            target_book_seconds,
+            if self.screen == Screen::Reader {
+                "readAlong"
+            } else {
+                "scrub"
+            },
+        );
+    }
+    fn seek_from(&mut self, target_book_seconds: f64, source: &'static str) {
+        self.listening.resume = None;
         let Some(book) = self.active_book().cloned() else {
             return;
         };
@@ -1035,10 +1140,12 @@ impl AppState {
             .seek_book(&book, target_book_seconds, sess.as_ref());
         let pos = self.audio.book_position;
         self.apply_local_book_progress(&book.id, pos, LocalFinish::Keep);
+        self.listening_skip(prev, pos, source);
         self.sync_active_progress(true, pos < prev - 5.0);
     }
 
     pub fn skip_active(&mut self, delta: f64) {
+        self.listening.resume = None;
         let Some(book) = self.active_book().cloned() else {
             return;
         };
@@ -1047,6 +1154,7 @@ impl AppState {
         self.audio.skip_by(&book, delta, sess.as_ref());
         let pos = self.audio.book_position;
         self.apply_local_book_progress(&book.id, pos, LocalFinish::Keep);
+        self.listening_skip(prev, pos, "button");
         self.sync_active_progress(true, pos < prev);
     }
 
@@ -1064,13 +1172,13 @@ impl AppState {
             && let Some(ch) = book.chapters.get(cur)
             && self.audio.book_position - ch.start_seconds > 4.0
         {
-            self.seek_active(ch.start_seconds);
+            self.seek_from(ch.start_seconds, "chapter");
             return;
         }
         let next = (cur as isize + delta).clamp(0, book.chapters.len().saturating_sub(1) as isize)
             as usize;
         if let Some(ch) = book.chapters.get(next) {
-            self.seek_active(ch.start_seconds);
+            self.seek_from(ch.start_seconds, "chapter");
         }
     }
 
@@ -1117,6 +1225,8 @@ impl AppState {
     /// because the send runs on a background thread that quitting doesn't wait for; the next
     /// launch sends it if the server never took it.
     pub fn save_progress_for_quit(&mut self) {
+        self.listening.resume = None;
+        self.close_listening();
         self.send_progress(false, false, true);
         // Also the offline catalogue, so starting offline resumes here even if the kept
         // checkpoint is sent and dropped before the app closes.
@@ -1148,6 +1258,9 @@ impl AppState {
         intentional_regression: bool,
         keep_on_disk_first: bool,
     ) {
+        if self.sync_source(keep_on_disk_first, intentional_seek) {
+            return;
+        }
         if self.demo_mode {
             if let Some(id) = self.audio.active_book_id.clone() {
                 let finish =
@@ -1203,6 +1316,7 @@ impl AppState {
     }
 
     pub fn toggle_book_finished(&mut self, book_id: String, finished: bool) {
+        self.listening.resume = None;
         self.write_completion(book_id, finished, None);
     }
 
@@ -1243,6 +1357,17 @@ impl AppState {
             LocalFinish::Set(Some(finished)),
             made_at_ms,
         );
+        if finished
+            && self.prefs.reading.remove_finished
+            && !self.sources.local
+            && !book_id.starts_with("local-")
+            && self.offline.is_downloaded(&book_id)
+        {
+            self.remove_offline_book(&book_id);
+        }
+        if self.complete_source(&book_id, finished) {
+            return;
+        }
         let done_message = if finished {
             "Marked as finished"
         } else {
@@ -1533,8 +1658,23 @@ impl AppState {
 
     /// Frame poll: updates playback clock, auto-advances tracks, ticks sleep timer, expires toasts.
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
-        let mut changed = false;
+        self.poll_source(tx);
+        let mut changed = self.poll_preview(tx) | self.poll_games(tx);
+        changed |= self.poll_review(tx);
+        changed |= self.poll_turn(tx);
 
+        if self.session.is_some()
+            && !self.library_loading
+            && self
+                .listening
+                .last_feed
+                .is_none_or(|t| t.elapsed().as_secs() >= 60)
+        {
+            self.refresh_feed(false);
+        }
+        if self.session.is_some() {
+            tx.wake_after(std::time::Duration::from_secs(60));
+        }
         if let Some(t) = &self.toast
             && t.created.elapsed().as_secs_f32() >= 4.2
         {
@@ -1543,7 +1683,18 @@ impl AppState {
         }
 
         let active = self.active_book().cloned();
+        let before_poll = (
+            self.audio.book_position,
+            self.audio.track_position,
+            self.audio.is_playing(),
+        );
         let (audio_changed, event) = self.audio.poll(active.as_ref());
+        if !matches!(
+            event,
+            AudioTickEvent::SleepTimerExpired | AudioTickEvent::TrackEnded
+        ) {
+            self.recover_playback(before_poll);
+        }
         if audio_changed {
             changed = true;
             if let Some(b) = &active {
@@ -1557,6 +1708,7 @@ impl AppState {
                 self.sync_active_progress(false, false);
             }
             AudioTickEvent::SleepTimerExpired => {
+                self.listening_stop("sleepTimer");
                 self.sync_active_progress(false, false);
                 self.show_toast("Sleep timer finished, playback paused", false);
                 changed = true;
@@ -1566,6 +1718,9 @@ impl AppState {
                     // An end-of-chapter sleep timer whose chapter ended with this track stops
                     // here, before the next track or queued book starts.
                     let sleep_stop = self.audio.take_sleep_stop_at_track_end(&book);
+                    if sleep_stop {
+                        self.listening_stop("sleepTimer");
+                    }
                     let next_track = self.audio.track_index + 1;
                     if next_track < book.tracks.len() {
                         let sess = self.session.clone();
@@ -1583,6 +1738,9 @@ impl AppState {
                         }
                     } else {
                         // Finished final track of the book — advance to Up Next queue if populated.
+                        if !sleep_stop {
+                            self.listening_stop("bookEnd");
+                        }
                         self.complete_active_book(book.id.clone());
                         if !sleep_stop && let Some(next_id) = self.take_next_queued_book() {
                             self.play_book(&next_id, None);
@@ -1605,6 +1763,10 @@ impl AppState {
             tx.wake_after(std::time::Duration::from_millis(500));
         }
 
+        if let Some(delay) = self.track_listening() {
+            tx.wake_after(delay);
+        }
+        self.sync_player_windows(tx);
         self.update_reader_position(tx) || changed
     }
 }

@@ -68,6 +68,13 @@ cat > "$APP_CONTENTS/Info.plist" <<EOF
     <string>$BUNDLE_ID</string>
     <key>CFBundleExecutable</key>
     <string>operalibre-desktop</string>
+    <key>CFBundleURLTypes</key>
+    <array><dict>
+        <key>CFBundleURLName</key>
+        <string>$BUNDLE_ID.gift</string>
+        <key>CFBundleURLSchemes</key>
+        <array><string>operalibre</string></array>
+    </dict></array>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

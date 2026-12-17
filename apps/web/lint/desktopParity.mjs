@@ -28,8 +28,8 @@ export function inventory(root) {
 
 export function audit(entries, areas, log, changed = new Set()) {
   const passed = new Set(Array.from(log.matchAll(/^test (\S+) \.\.\. ok$/gm), m => m[1]));
-  const errors = [], gaps = [], review = [], seen = new Set();
-  for (const { area, web, tests = [], gap, platform } of areas) {
+  const errors = [], gaps = [], review = [], manual = [], seen = new Set();
+  for (const { area, web, tests = [], gap, platform, manualCheck } of areas) {
     if (!area?.trim() || !web.length || !(tests.length || gap?.trim() || platform?.trim())) {
       errors.push("Missing coverage, gap or platform reason for " + area);
     }
@@ -43,12 +43,13 @@ export function audit(entries, areas, log, changed = new Set()) {
     for (const test of tests) {
       if (!passed.has(test)) errors.push(area + " requires a passing Rune test " + test);
     }
+    if (manualCheck?.trim()) manual.push(area + " — " + manualCheck);
     if (gap) gaps.push(area + " — " + gap);
   }
   for (const key of entries) {
     if (!seen.has(key)) errors.push("Review new web entry " + key + " in apps/desktop/parity.json");
   }
-  return { errors, gaps, review };
+  return { errors, gaps, review, manual };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -59,13 +60,19 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     ? new Set(execFileSync("git", ["diff", "--relative", "--name-only", "-z", "HEAD^1", "HEAD", "--", "."],
       { cwd: src, encoding: "utf8" }).split("\0"))
     : new Set();
-  const { errors, gaps, review } = audit(inventory(src), areas, readFileSync(process.argv[2], "utf8"), changed);
-  const summary = ["## Desktop parity", "", ...errors.map(e => "- **Error** " + e),
+  const entries = inventory(src);
+  const { errors, gaps, review, manual } = audit(entries, areas, readFileSync(process.argv[2], "utf8"), changed);
+  const native = areas.filter(area => !area.platform);
+  const tests = new Set(native.flatMap(area => area.tests ?? []));
+  const summary = ["## Desktop parity", "",
+    entries.size + " web entries, " + native.length + " native feature areas, " + tests.size + " required tests and " + (areas.length - native.length) + " platform exclusions.",
+    "", ...errors.map(e => "- **Error** " + e),
     ...(review.length ? ["### Review changed web behavior in Rune", "", ...review.map(r => "- " + r)] : []),
-    "", "### Remaining native work (" + gaps.length + " areas)", "", ...gaps.map(g => "- " + g),
+    "", "### Remaining native work (" + gaps.length + (gaps.length === 1 ? " area)" : " areas)"), "", ...gaps.map(g => "- " + g),
+    ...(manual.length ? ["", "### Device and live service checks", "", ...manual.map(m => "- " + m)] : []),
     "", "This checks web inventory and named native tests. Changes inside an existing action still need behavioral review.", ""].join("\n");
   console.log(summary);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
-  if (process.env.GITHUB_ACTIONS && gaps.length) console.log("::warning::Desktop parity has " + gaps.length + " areas with known gaps. See the job summary.");
+  if (process.env.GITHUB_ACTIONS && gaps.length) console.log("::warning::Desktop parity has " + gaps.length + " known gap(s). See the job summary.");
   if (errors.length || (process.argv.includes("--strict") && gaps.length)) process.exitCode = 1;
 }

@@ -180,17 +180,19 @@ pub fn view(s: &AppState, p: &Palette, book_id: &str, width: f32) -> El {
                         .pt(4.0)
                         .gap(8.0)
                         .flex_wrap()
-                        .child(primary_button(
-                            "folio-play",
-                            play_label,
-                            Some(if is_playing {
-                                &icons::PAUSE
-                            } else {
-                                &icons::PLAY
-                            }),
-                            p,
-                            move |s: &mut AppState| s.play_book(&id_play, None),
-                        ))
+                        .children((!book.tracks.is_empty()).then(|| {
+                            primary_button(
+                                "folio-play",
+                                play_label,
+                                Some(if is_playing {
+                                    &icons::PAUSE
+                                } else {
+                                    &icons::PLAY
+                                }),
+                                p,
+                                move |s: &mut AppState| s.play_book(&id_play, None),
+                            )
+                        }))
                         .child(secondary_button(
                             "folio-toggle-finish",
                             if book.is_finished() {
@@ -205,7 +207,7 @@ pub fn view(s: &AppState, p: &Palette, book_id: &str, width: f32) -> El {
                                 s.toggle_book_finished(id_finish.clone(), next_finished)
                             },
                         ))
-                        .child({
+                        .children((!book.tracks.is_empty()).then(|| {
                             let id_q = book.id.clone();
                             let in_q = s.prefs.queue_book_ids.contains(&book.id);
                             secondary_button(
@@ -222,37 +224,43 @@ pub fn view(s: &AppState, p: &Palette, book_id: &str, width: f32) -> El {
                                     }
                                 },
                             )
-                        })
-                        .child({
-                            let id_off = book.id.clone();
-                            let downloaded = s.offline.is_downloaded(&book.id);
-                            let dl_prog = s.offline.progress(&book.id);
-                            let label = if let Some(frac) = dl_prog {
-                                format!("Downloading {}%", (frac * 100.0).round() as u32)
-                            } else if downloaded {
-                                "Offline ready".to_owned()
-                            } else {
-                                "Download offline".to_owned()
-                            };
-                            secondary_button(
-                                "folio-offline",
-                                label,
-                                Some(if downloaded {
-                                    &icons::CHECK
+                        }))
+                        .children(crate::sources::remove_import(s, book, p))
+                        .children(
+                            (!s.sources.local
+                                && (s.audio.jellyfin.as_ref().is_none_or(|j| j.can_download)
+                                    || s.offline.is_downloaded(&book.id)))
+                            .then(|| {
+                                let id_off = book.id.clone();
+                                let downloaded = s.offline.is_downloaded(&book.id);
+                                let dl_prog = s.offline.progress(&book.id);
+                                let label = if let Some(frac) = dl_prog {
+                                    format!("Downloading {}%", (frac * 100.0).round() as u32)
+                                } else if downloaded {
+                                    "Offline ready".to_owned()
                                 } else {
-                                    &icons::DOWNLOAD
-                                }),
-                                downloaded,
-                                p,
-                                move |s: &mut AppState| {
-                                    if s.offline.is_downloaded(&id_off) {
-                                        s.remove_offline_book(&id_off);
+                                    "Download offline".to_owned()
+                                };
+                                secondary_button(
+                                    "folio-offline",
+                                    label,
+                                    Some(if downloaded {
+                                        &icons::CHECK
                                     } else {
-                                        s.download_book_offline(&id_off);
-                                    }
-                                },
-                            )
-                        })
+                                        &icons::DOWNLOAD
+                                    }),
+                                    downloaded,
+                                    p,
+                                    move |s: &mut AppState| {
+                                        if s.offline.is_downloaded(&id_off) {
+                                            s.remove_offline_book(&id_off);
+                                        } else {
+                                            s.download_book_offline(&id_off);
+                                        }
+                                    },
+                                )
+                            }),
+                        )
                         .children(
                             (s.demo_mode
                                 || s.admin
@@ -350,24 +358,28 @@ pub fn view(s: &AppState, p: &Palette, book_id: &str, width: f32) -> El {
             s.detail_tab,
             p,
         ))
-        .child(tab_item(
-            "tab-clips",
-            format!("Clips ({clips_count})"),
-            DetailTab::Clips,
-            s.detail_tab,
-            p,
-        ))
-        .child(tab_item(
-            "tab-notes",
-            if notes_count > 0 {
-                format!("Chapter notes ({notes_count})")
-            } else {
-                "Chapter notes".into()
-            },
-            DetailTab::Notes,
-            s.detail_tab,
-            p,
-        ))
+        .children(s.clips_enabled().then(|| {
+            tab_item(
+                "tab-clips",
+                format!("Clips ({clips_count})"),
+                DetailTab::Clips,
+                s.detail_tab,
+                p,
+            )
+        }))
+        .children((!s.sources.active()).then(|| {
+            tab_item(
+                "tab-notes",
+                if notes_count > 0 {
+                    format!("Chapter notes ({notes_count})")
+                } else {
+                    "Chapter notes".into()
+                },
+                DetailTab::Notes,
+                s.detail_tab,
+                p,
+            )
+        }))
         .child(tab_item(
             "tab-tracks",
             format!("Tracks ({})", book.tracks.len()),
@@ -391,6 +403,10 @@ pub fn view(s: &AppState, p: &Palette, book_id: &str, width: f32) -> El {
         .pt(24.0)
         .gap(20.0)
         .child(hero)
+        .child(crate::reader::tools(s, book, p))
+        .children(
+            (s.session.is_some() || s.demo_mode).then(|| crate::listening::controls(s, book_id, p)),
+        )
         .child(tabs)
         .child(tab_body)
 }
@@ -719,7 +735,13 @@ fn clips_panel(s: &AppState, book: &Book, p: &Palette) -> El {
 
     let is_active = s.audio.active_book_id.as_deref() == Some(book.id.as_str());
 
+    let editing = s
+        .listening
+        .editing
+        .as_ref()
+        .is_some_and(|c| c.book_id == book.id);
     let composer = col()
+        .children(editing.then(|| crate::listening::edit_range(s, p)))
         .w_full()
         .padding(20.0)
         .gap(12.0)
@@ -731,7 +753,11 @@ fn clips_panel(s: &AppState, book: &Book, p: &Palette) -> El {
                 .w_full()
                 .justify_between()
                 .center_y()
-                .child(text("New clip").font(ty::section_title()).color(p.primary))
+                .child(
+                    text(if editing { "Edit clip" } else { "New clip" })
+                        .font(ty::section_title())
+                        .color(p.primary),
+                )
                 .child(
                     text(if is_active {
                         format!("At {}", format_clock(s.audio.book_position))
@@ -778,12 +804,16 @@ fn clips_panel(s: &AppState, book: &Book, p: &Palette) -> El {
                 )
                 .child(primary_button(
                     "save-clip-btn",
-                    "Save clip",
+                    if editing { "Save changes" } else { "Save clip" },
                     Some(&icons::PLUS),
                     p,
                     {
                         let book_id = book.id.clone();
                         move |s: &mut AppState| {
+                            if editing {
+                                s.save_edited_clip();
+                                return;
+                            }
                             let t = Some(s.clip_title_input.text.clone());
                             let n = Some(s.clip_note_input.text.clone());
                             s.save_clip_for_book(&book_id, t, n);
@@ -887,7 +917,29 @@ fn clips_panel(s: &AppState, book: &Book, p: &Palette) -> El {
                         .wrap(),
                 );
             }
-            stack = stack.child(card);
+            let value = clip.clone();
+            let mut bar = row().gap(8.).flex_wrap().child(secondary_button(
+                format!("edit-{}", clip.id),
+                "Edit",
+                None,
+                false,
+                p,
+                move |s| s.edit_clip(Some(value.clone())),
+            ));
+            if s.session.is_some()
+                && s.clips_by_book
+                    .get(&book.id)
+                    .is_some_and(|l| l.can_export_audio)
+            {
+                bar = bar.child(crate::listening::export(
+                    s,
+                    p,
+                    &book.id,
+                    clip.title.as_deref().unwrap_or(&book.title),
+                    Some(&clip.id),
+                ));
+            }
+            stack = stack.child(card.child(bar));
         }
     }
 

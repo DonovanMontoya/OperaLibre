@@ -49,7 +49,11 @@
       "api.ts#hasSignInAt",
       "api.ts#forgetAllSignIns"
     ],
-    "gap": "Add multiple addresses, saved sign-ins and automatic reconnection."
+    "tests": [
+      "sources::tests::native_source_selector_and_local_library_open_without_session",
+      "sources::tests::saved_addresses_cannot_cross_accounts_or_servers"
+    ],
+    "manualCheck": "Switch between saved accounts in Keychain and disconnect the preferred address."
   },
   {
     "area": "Jellyfin",
@@ -61,7 +65,11 @@
       "api.ts#getServerType",
       "api.ts#playbackReportingSession"
     ],
-    "gap": "Implement the alternate library and playback backend."
+    "tests": [
+      "sources::jellyfin::contract::jellyfin_login_library_audio_download_and_progress_use_scoped_credentials",
+      "sources::jellyfin::tests::jellyfin_tracks_chapters_and_rewind_share_a_book_clock"
+    ],
+    "manualCheck": "Play a multi-track book on a live Jellyfin server and reconnect after offline playback."
   },
   {
     "area": "Local libraries",
@@ -81,7 +89,12 @@
       "api.ts#enterLocalMode",
       "api.ts#exitLocalMode"
     ],
-    "gap": "Import and read local files without a server and reconcile editions."
+    "tests": [
+      "sources::local::local_wav_and_text_import_preserves_files_and_position",
+      "sources::local::tests::edition_pairing_requires_unique_tracks_and_preserves_newer_position",
+      "sources::local::tests::local_reading_copy_survives_reload_and_failed_import"
+    ],
+    "manualCheck": "Import a book with multiple local tracks and a companion, then reconnect to the matching server edition."
   },
   {
     "area": "Library and shelves",
@@ -115,9 +128,9 @@
     "tests": [
       "server_contract::desktop_uses_current_server_contracts",
       "tests::resizing_reflows_the_library_and_keeps_transport_in_the_window",
-      "tests::series_stats_and_updates_are_reachable"
-    ],
-    "gap": "Match web shelf filters, group menus and saved views."
+      "tests::series_stats_and_updates_are_reachable",
+      "views::library::tests::combined_facets_saved_views_and_group_folding"
+    ]
   },
   {
     "area": "Covers",
@@ -137,9 +150,9 @@
     ],
     "tests": [
       "state::tests::library_requests_covers_only_for_rows_on_screen",
-      "covers::tests::never_evicts_the_new_or_playing_cover"
-    ],
-    "gap": "Store covers for disconnected sessions."
+      "covers::tests::never_evicts_the_new_or_playing_cover",
+      "downloads::tests::disconnected_covers_respect_account_book_and_revision"
+    ]
   },
   {
     "area": "Player",
@@ -184,9 +197,12 @@
       "tests::hero_playback_and_chapter_inspector_toggle",
       "tests::speed_popover_updates_playback_rate",
       "state::tests::turning_auto_volume_off_drops_its_gain_from_the_playing_book",
-      "audio::tests::a_chapter_that_ends_with_its_track_stops_the_sleep_timer_there"
+      "audio::tests::a_chapter_that_ends_with_its_track_stops_the_sleep_timer_there",
+      "window_modes::tests::remote_commands_control_book_time_speed_chapters_and_bookmarks",
+      "window_modes::tests::wake_resumes_only_the_interrupted_book_unless_paused_or_moved",
+      "window_modes::tests::failed_player_retries_once_at_checkpoint_then_waits_for_play"
     ],
-    "gap": "Match interruption recovery and full system media controls."
+    "manualCheck": "Exercise Control Center, Bluetooth, sleep and audio device changes on macOS."
   },
   {
     "area": "Listening queue",
@@ -212,7 +228,10 @@
       "BehaviorSection.tsx#ContinueReadingSetting",
       "BehaviorSection.tsx#BookPreviewSetting"
     ],
-    "gap": "Add preview controls and configurable continue-reading behavior."
+    "tests": [
+      "reader::extras::tests::preview_keeps_book_position_and_annotations_survive_reopening",
+      "reader::extras::tests::continue_preview_and_removal_preferences_apply_only_when_enabled"
+    ]
   },
   {
     "area": "Window modes",
@@ -224,7 +243,10 @@
       "PopOutPlayer.tsx#PopOutPlayer",
       "usePopOutPlayer.ts"
     ],
-    "gap": "Add desk mode and a separate floating player window."
+    "tests": [
+      "window_modes::tests::desk_and_floating_player_share_playback_and_restore_the_library",
+      "window_modes::tests::floating_player_scrubs_chapter_at_small_and_wide_sizes"
+    ]
   },
   {
     "area": "Progress and completion",
@@ -246,9 +268,10 @@
     "tests": [
       "state::tests::transport_restarts_a_restored_finished_book",
       "state::tests::a_rewind_keeps_its_intent_when_the_app_quits_before_sending_it",
-      "state::tests::finishing_a_book_offline_is_kept_until_the_server_takes_it"
-    ],
-    "gap": "Fetch fresh progress before resuming across devices."
+      "state::tests::finishing_a_book_offline_is_kept_until_the_server_takes_it",
+      "listening::tests::resume_accepts_newer_rewinds_and_rejects_stale_positions",
+      "server_contract::desktop_uses_current_server_contracts"
+    ]
   },
   {
     "area": "Offline copies",
@@ -268,9 +291,10 @@
     "tests": [
       "tests::get_books_offline_book_access_gift_and_color_vision_work_headlessly",
       "state::tests::offline_scan_requires_every_manifest_file",
-      "state::tests::unreachable_server_at_startup_opens_downloaded_books_with_unsent_progress"
-    ],
-    "gap": "Add download recovery, complete book export and server-side removal."
+      "state::tests::unreachable_server_at_startup_opens_downloaded_books_with_unsent_progress",
+      "downloads::tests::resume_rejects_another_accounts_bytes_and_weak_validators",
+      "server_contract::desktop_uses_current_server_contracts"
+    ]
   },
   {
     "area": "Ratings",
@@ -284,7 +308,10 @@
       "api.ts#getBookRating",
       "api.ts#setBookRating"
     ],
-    "gap": "Show, save and clear book ratings."
+    "tests": [
+      "listening::tests::ratings_clips_and_seen_state_are_account_local",
+      "server_contract::desktop_uses_current_server_contracts"
+    ]
   },
   {
     "area": "Clips",
@@ -304,9 +331,11 @@
       "api.ts#downloadClipAudio"
     ],
     "tests": [
-      "tests::quick_clip_saves_bookmark_in_demo_mode"
+      "tests::quick_clip_saves_bookmark_in_demo_mode",
+      "listening::tests::ratings_clips_and_seen_state_are_account_local",
+      "server_contract::desktop_uses_current_server_contracts"
     ],
-    "gap": "Edit clips and export or share their audio."
+    "manualCheck": "Export a playable clip with transcoding enabled on the server."
   },
   {
     "area": "Chapter notes",
@@ -328,9 +357,10 @@
       "api.ts#deleteBookChapterNotes"
     ],
     "tests": [
-      "tests::long_chapter_notes_mount_on_demand_and_keep_spoilers_hidden"
-    ],
-    "gap": "Add coverage, scheduling, generation, deletion and provider removal."
+      "tests::long_chapter_notes_mount_on_demand_and_keep_spoilers_hidden",
+      "admin_actions::tools::tests::schedule_rejects_past_or_invalid_instants",
+      "server_contract::desktop_uses_current_server_contracts"
+    ]
   },
   {
     "area": "Reader and Follow Along",
@@ -376,9 +406,20 @@
     "tests": [
       "tests::reader_browsing_does_not_seek_and_follow_uses_the_existing_audio_position",
       "tests::readalong_click_paragraph_seeks_and_word_highlight_tracks",
-      "reader::document::tests::epub_navigation_and_sentence_matching_survive_repetition_unicode_and_gaps"
+      "reader::document::tests::epub_navigation_and_sentence_matching_survive_repetition_unicode_and_gaps",
+      "reader::edition::tests::chapter_stream_requests_only_current_text_and_local_images",
+      "reader::edition::tests::vector_illustrations_limit_raster_size_and_ignore_external_images",
+      "reader::extras::tests::preview_keeps_book_position_and_annotations_survive_reopening",
+      "reader::local_gift_reads_ebook_and_sync_without_a_session",
+      "reader::pdf::tests::renders_selected_pdf_page",
+      "server_contract::desktop_uses_current_server_contracts",
+      "reader::document::tests::follow_streams_the_destination_even_when_the_open_section_has_no_cues",
+      "reader::extras::tests::page_turn_respects_reduced_motion_and_preserves_the_prior_page",
+      "reader::layout::tests::publisher_coordinates_scale_with_the_viewport_and_ignore_external_styles",
+      "reader::layout::tests::publisher_page_switches_back_to_accessible_reflow"
     ],
-    "gap": "Match illustrated layouts, annotations, multiple companions and streaming EPUBs."
+    "gap": "Complex publisher styles, embedded fonts and nested fixed layouts can differ from the browser rendering.",
+    "manualCheck": "Compare a fixed-layout book and an illustrated read-along across a chapter boundary."
   },
   {
     "area": "Kobo",
@@ -387,7 +428,11 @@
       "KoboExportDialog.tsx#KoboExportDialog",
       "koboTransfer.ts"
     ],
-    "gap": "Verify the full export and device transfer workflow."
+    "tests": [
+      "admin_api::tests::kobo_export_publishes_only_complete_readalong_archives",
+      "server_contract::desktop_uses_current_server_contracts"
+    ],
+    "manualCheck": "Copy a read-along EPUB to a physical Kobo and play it after ejecting."
   },
   {
     "area": "Listening history",
@@ -403,9 +448,14 @@
     ],
     "tests": [
       "server_contract::desktop_uses_current_server_contracts",
-      "tests::series_stats_and_updates_are_reachable"
-    ],
-    "gap": "Record listening events and match the detailed history views."
+      "tests::series_stats_and_updates_are_reachable",
+      "history::tests::cached_history_is_scoped_to_the_server_and_reader",
+      "history::tests::offline_positions_do_not_imply_streaks",
+      "history::events::tests::event_requests_are_authenticated_and_disable_only_for_missing_routes",
+      "history::events::tests::skip_bursts_ignore_nudges_and_keep_the_first_source",
+      "history::events::tests::stops_settle_before_reporting_and_timer_extensions_expire",
+      "history::events::tests::switching_books_and_quitting_flush_the_right_session"
+    ]
   },
   {
     "area": "Achievements and year in review",
@@ -428,7 +478,18 @@
       "wrappedShare.ts",
       "api.ts#getWrapped"
     ],
-    "gap": "Add achievements and the shareable year in review."
+    "tests": [
+      "history::achievements::tests::awards_use_finished_editions_normalized_credits_and_measured_hours",
+      "history::achievements::tests::standings_respect_sharing_and_exclude_ties_and_self",
+      "history::wrapped::tests::wrapped_prioritizes_pull_and_omits_unsupported_cards",
+      "history::soundtrack::tests::local_score_is_audible_pcm_with_a_complete_twelve_second_loop",
+      "history::story::tests::invitation_answers_are_scoped_and_play_reuses_the_summary",
+      "history::story::tests::timed_review_pauses_stops_at_the_end_and_replays",
+      "history::video::tests::exported_card_is_nine_seconds_with_optional_music",
+      "views::stats::tests::review_controls_pause_music_and_release_it_on_close",
+      "views::stats::tests::review_navigates_and_copies_only_the_card_image"
+    ],
+    "manualCheck": "Check the invitation, speaker output and native save dialog with FFmpeg installed."
   },
   {
     "area": "Games",
@@ -446,7 +507,12 @@
       "orreryEngine.ts",
       "gamePreferences.ts"
     ],
-    "gap": "Implement the Games tab, including Orrery and Folio."
+    "tests": [
+      "games::folio::tests::bag_hold_and_clear",
+      "games::orrery::tests::equal_orbs_merge_and_roll_inside_well",
+      "games::puzzles::tests::deals_can_be_played_and_undone",
+      "games::tests::game_room_switches_native_boards_without_stopping_playback"
+    ]
   },
   {
     "area": "Sharing and activity",
@@ -464,9 +530,9 @@
     ],
     "tests": [
       "account_actions::tests::a_sharing_reply_changes_only_the_sharing_switches",
-      "server_contract::desktop_uses_current_server_contracts"
-    ],
-    "gap": "Add finish notifications and mark the feed seen."
+      "server_contract::desktop_uses_current_server_contracts",
+      "listening::tests::ratings_clips_and_seen_state_are_account_local"
+    ]
   },
   {
     "area": "Gift sending",
@@ -484,9 +550,11 @@
     ],
     "tests": [
       "tests::get_books_offline_book_access_gift_and_color_vision_work_headlessly",
-      "gifts::tests::selection_uses_only_available_server_assets"
+      "gifts::tests::selection_uses_only_available_server_assets",
+      "gifts::tests::private_management_tokens_cannot_be_displayed_as_links",
+      "gifts::tests::selection_checks_size_dependencies_note_and_expiry"
     ],
-    "gap": "Add individual file choices, personal notes, expiry and revocation."
+    "manualCheck": "Issue and revoke a live invitation with a second reader."
   },
   {
     "area": "Gift configuration",
@@ -507,7 +575,11 @@
       "api.ts#recoverConfiguredGiftSenders",
       "api.ts#abandonConfiguredGiftSenders"
     ],
-    "gap": "Add guided broker setup, connection checks, cleanup and sender recovery."
+    "tests": [
+      "gifts::owner::tests::ice_credentials_are_only_sent_for_explicit_replacement",
+      "gifts::owner::tests::setup_payload_and_reports_exclude_untrusted_fields"
+    ],
+    "manualCheck": "Validate provisioning, diagnostics and cleanup with a dedicated Cloudflare account."
   },
   {
     "area": "Gift receiving",
@@ -547,7 +619,25 @@
       "giftSignedPreview.ts",
       "giftStagedCleanup.ts"
     ],
-    "gap": "Receive, recover and import gifts."
+    "tests": [
+      "gifts::receive::tests::covered_read_along_import_binds_the_epub_and_audio_order",
+      "gifts::receive::tests::encrypted_preview_is_bound_to_the_link",
+      "gifts::receive::tests::recovery_verifies_each_file_before_atomic_local_import",
+      "gifts::transport::tests::answer_proof_matches_hmac_vector",
+      "gifts::transport::tests::expired_staging_is_swept_only_after_unlock",
+      "gifts::transport::tests::interrupted_rotation_reuses_pending_successor_when_current_still_active",
+      "gifts::transport::tests::loopback_webrtc_persists_verifies_and_confirms_receipt",
+      "gifts::transport::tests::loopback_webrtc_rejects_corruption_and_mismatched_confirmation",
+      "gifts::transport::tests::loopback_webrtc_resumes_prefix_and_checks_session_before_receipt",
+      "gifts::transport::tests::lost_rotation_response_recovers_only_the_persisted_successor",
+      "gifts::transport::tests::only_invitation_scoped_udp_relays_are_accepted",
+      "gifts::transport::tests::private_recovery_rejects_competing_writers_tampering_and_wrong_scope",
+      "gifts::transport::tests::refuses_linked_staging_files",
+      "gifts::transport::tests::rejects_misordered_truncated_and_oversized_archive_frames",
+      "gifts::transport::tests::signed_offer_binds_preview_generation_and_fresh_challenge",
+      "gifts::alignment::tests::maps_require_bounded_clocks_and_utf16_word_boundaries"
+    ],
+    "manualCheck": "Open a private gift link from another app and resume a transfer over an external relay."
   },
   {
     "area": "Users and permissions",
@@ -567,8 +657,7 @@
       "tests::admin_tabs_metadata_editor_and_queue_work_headlessly",
       "server_contract::desktop_uses_current_server_contracts",
       "account_actions::tests::new_passwords_follow_the_server_length_rule"
-    ],
-    "gap": "Expose owner and Audible approval roles."
+    ]
   },
   {
     "area": "Access tokens",
@@ -586,9 +675,9 @@
     ],
     "tests": [
       "server_contract::desktop_uses_current_server_contracts",
-      "state::tests::signing_out_forgets_the_accounts_admin_secrets"
-    ],
-    "gap": "Match scope selection and connection instructions."
+      "state::tests::signing_out_forgets_the_accounts_admin_secrets",
+      "admin_actions::tools::tests::no_empty_token_permission_fallback"
+    ]
   },
   {
     "area": "Server management",
@@ -612,7 +701,7 @@
     "tests": [
       "server_contract::desktop_uses_current_server_contracts"
     ],
-    "gap": "Add backup restore, web frontend updates and detailed conversion controls."
+    "manualCheck": "Apply a signed frontend update against a disposable deployment."
   },
   {
     "area": "Metadata and imports",
@@ -636,9 +725,9 @@
       "api.ts#uploadEbook"
     ],
     "tests": [
-      "tests::admin_tabs_metadata_editor_and_queue_work_headlessly"
-    ],
-    "gap": "Add tag editing, suggestions and multi-file upload progress."
+      "tests::admin_tabs_metadata_editor_and_queue_work_headlessly",
+      "server_contract::desktop_uses_current_server_contracts"
+    ]
   },
   {
     "area": "Audible",
@@ -669,9 +758,10 @@
     ],
     "tests": [
       "tests::get_books_offline_book_access_gift_and_color_vision_work_headlessly",
-      "server_contract::desktop_uses_current_server_contracts"
+      "server_contract::desktop_uses_current_server_contracts",
+      "admin_actions::tools::tests::sign_in_only_opens_marketplace_links"
     ],
-    "gap": "Add account management, auto-import, per-reader access and bulk downloads."
+    "manualCheck": "Complete Audible sign-in, approval and import with a test purchase."
   },
   {
     "area": "Libro.fm and purchases",
@@ -698,9 +788,10 @@
     ],
     "tests": [
       "tests::get_books_offline_book_access_gift_and_color_vision_work_headlessly",
-      "server_contract::desktop_uses_current_server_contracts"
+      "server_contract::desktop_uses_current_server_contracts",
+      "admin_actions::tools::tests::libro_purchase_details_use_the_selected_account_and_reset_on_sign_out"
     ],
-    "gap": "Add account rename and disconnect, purchase details and refresh after jobs."
+    "manualCheck": "Refresh purchases after a live Libro.fm download."
   },
   {
     "area": "Sync administration",
@@ -747,9 +838,10 @@
     ],
     "tests": [
       "server_contract::desktop_uses_current_server_contracts",
-      "tests::admin_tabs_metadata_editor_and_queue_work_headlessly"
+      "tests::admin_tabs_metadata_editor_and_queue_work_headlessly",
+      "admin_actions::tools::tests::schedule_rejects_past_or_invalid_instants"
     ],
-    "gap": "Add add-on installation and removal, language choice, per-book schedules and chapter retries."
+    "manualCheck": "Install the add-on and retry a chapter with an active provider."
   },
   {
     "area": "Settings",
@@ -783,9 +875,10 @@
       "api.ts#updateAvatar"
     ],
     "tests": [
-      "tests::get_books_offline_book_access_gift_and_color_vision_work_headlessly"
-    ],
-    "gap": "Match beta switches, privacy links and display preferences."
+      "tests::get_books_offline_book_access_gift_and_color_vision_work_headlessly",
+      "theme::desktop_tests::light_and_dark_choices_are_independent_and_survive_restart",
+      "reader::extras::tests::continue_preview_and_removal_preferences_apply_only_when_enabled"
+    ]
   },
   {
     "area": "Mobile system integrations",

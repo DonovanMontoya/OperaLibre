@@ -43,3 +43,14 @@ test("edits inside existing screens still flag the affected area for review", ()
   assert.deepEqual(result.errors, []);
   assert.deepEqual(result.review, ["Player — Player.tsx"]);
 });
+
+test("manual checks cannot replace native coverage or conceal known gaps", () => {
+  const area = { area: "Media", web: ["Media.tsx"], manualCheck: "Use a Bluetooth headset" };
+  const entries = new Set(area.web);
+  assert.equal(audit(entries, [area], "").errors.length, 1);
+  const partial = { ...area, tests: ["tests::media"], gap: "Handle disconnection" };
+  const result = audit(entries, [partial], "test tests::media ... ok");
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.gaps, ["Media — Handle disconnection"]);
+  assert.deepEqual(result.manual, ["Media — Use a Bluetooth headset"]);
+});

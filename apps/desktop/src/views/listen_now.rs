@@ -57,7 +57,8 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
         .filter(|b| hero_book.is_none_or(|h| h.id != b.id))
         .collect();
 
-    if !others_in_progress.is_empty() {
+    page = page.child(crate::reader::continue_shelf(s, p));
+    if !s.prefs.reading.folded && !others_in_progress.is_empty() {
         page = page.child(book_shelf_section(
             "continue-shelf",
             "Continue listening",
@@ -144,6 +145,16 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
                         .font(ty::section_title())
                         .color(p.primary),
                 )
+                .children((s.finish_feed.unseen_count > 0).then(|| {
+                    secondary_button(
+                        "mark-seen",
+                        format!("Mark {} as seen", s.finish_feed.unseen_count),
+                        None,
+                        false,
+                        p,
+                        |s| s.refresh_feed(true),
+                    )
+                }))
                 .child(feed_cards),
         );
     }
@@ -434,7 +445,14 @@ fn book_shelf_section(
 ) -> El {
     let mut grid = row().w_full().gap(16.0).flex_wrap();
     for book in books {
-        grid = grid.child(book_card(book, s, p, card_width));
+        let card = book_card(book, s, p, card_width);
+        let id = book.id.clone();
+        grid = grid.child(if key == "continue-shelf" {
+            card.key(format!("continue-{id}"))
+                .on_press(move |s: &mut AppState| s.continue_book(&id))
+        } else {
+            card
+        });
     }
     col()
         .key(key)

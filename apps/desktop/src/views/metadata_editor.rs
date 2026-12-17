@@ -97,6 +97,7 @@ pub fn overlay(s: &AppState, p: &Palette) -> El {
             "Speculative fiction, Literary",
             |s| &mut s.admin.metadata_editor.genres,
         ))
+        .child(crate::admin_actions::tools::tags(s, p))
         .child(
             row()
                 .w_full()

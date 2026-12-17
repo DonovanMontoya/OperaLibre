@@ -7,13 +7,15 @@ use crate::views::{primary_button, secondary_button};
 
 pub fn view(s: &AppState, p: &Palette, height: f32) -> El {
     let compact = height < 560.0;
-    let is_setup = matches!(s.auth_mode, AuthMode::SetupOwner { .. });
-    let token_required = matches!(
-        s.auth_mode,
-        AuthMode::SetupOwner {
-            token_required: true
-        }
-    );
+    let jelly = s.sources.jellyfin_login;
+    let is_setup = !jelly && matches!(s.auth_mode, AuthMode::SetupOwner { .. });
+    let token_required = !jelly
+        && matches!(
+            s.auth_mode,
+            AuthMode::SetupOwner {
+                token_required: true
+            }
+        );
 
     let status_text = match s.server_reachable {
         Some(true) => ("Server reachable", p.positive),
@@ -186,7 +188,32 @@ pub fn view(s: &AppState, p: &Palette, height: f32) -> El {
                 ),
         )
         .child(
-            text(if is_setup {
+            row()
+                .gap(8.)
+                .flex_wrap()
+                .child(secondary_button(
+                    "source-opera",
+                    "OperaLibre",
+                    None,
+                    !jelly,
+                    p,
+                    |s| s.choose_login(false),
+                ))
+                .child(secondary_button(
+                    "source-jelly",
+                    "Jellyfin",
+                    None,
+                    jelly,
+                    p,
+                    |s| s.choose_login(true),
+                ))
+                .child(crate::sources::local_button(p)),
+        )
+        .child(crate::sources::profiles(s, p))
+        .child(
+            text(if jelly {
+                "Connect to your Jellyfin audiobook library"
+            } else if is_setup {
                 "Create the owner account on your OperaLibre server"
             } else {
                 "Connect to your self-hosted OperaLibre audiobook server"
@@ -236,7 +263,7 @@ pub fn view(s: &AppState, p: &Palette, height: f32) -> El {
         .padding(16.0)
         .center()
         .child(card);
-    let content = if compact {
+    let content = if compact || height < 760. || s.prefs.connections.has_profiles() {
         content.justify_start()
     } else {
         content

@@ -125,6 +125,9 @@ impl AppState {
         if self.offline.is_downloaded(book_id) || self.offline.downloading.contains_key(book_id) {
             return;
         }
+        if self.download_source(&book) {
+            return;
+        }
         if self.demo_mode {
             self.offline.downloaded_ids.insert(book.id.clone());
             self.offline
@@ -143,6 +146,12 @@ impl AppState {
         ) else {
             return;
         };
+        let Some(account) = self.account() else {
+            return;
+        };
+        let cover = book.cover_art_url.clone().and_then(|url| {
+            crate::downloads::cover_path(&account, &book.id, &url).map(|path| (url, path))
+        });
         let Some(slot) = crate::offline::claim_download(&book.id) else {
             self.show_toast(
                 format!(
@@ -176,14 +185,21 @@ impl AppState {
                 let ext = std::path::Path::new(&track.file_name)
                     .extension()
                     .and_then(|e| e.to_str())
+                    .filter(|e| {
+                        e.len() <= 8
+                            && e.bytes().all(|c| c.is_ascii_alphanumeric())
+                            && !matches!(*e, "partial" | "checkpoint")
+                    })
                     .unwrap_or("m4b");
                 let fname = format!("track_{i:03}.{ext}");
-                let result = session
-                    .resolve_media_url(&track.stream_url)
-                    .ok_or_else(|| "This track is not on the signed-in server".to_owned())
-                    .and_then(|url| {
-                        admin_api::download_stream_to_file(&session, &url, &dir.join(&fname))
-                    });
+                let result = crate::downloads::track(
+                    &session,
+                    &account,
+                    &bid,
+                    track,
+                    &dir.join(&fname),
+                    || slot.cancelled(),
+                );
                 match result {
                     Ok(bytes) => {
                         total_bytes += bytes;
@@ -196,7 +212,10 @@ impl AppState {
                         });
                     }
                     Err(e) => {
-                        let _ = crate::offline::remove_offline_book(&bid);
+                        if slot.cancelled() {
+                            let _ = crate::offline::remove_offline_book(&bid);
+                            return;
+                        }
                         let bid_e = bid.clone();
                         update_for_session(&handle, session.clone(), move |s, _| {
                             s.offline.downloading.remove(&bid_e);
@@ -222,6 +241,16 @@ impl AppState {
                 if slot.cancelled() {
                     return Err("Cancelled".to_owned());
                 }
+                if let Some((url, path)) = cover
+                    && !path.is_file()
+                {
+                    let _ = crate::downloads::cover(Some(&path), false, || {
+                        crate::api::fetch_cover_bytes(&session, &url)
+                    });
+                }
+                if slot.cancelled() {
+                    return Err("Cancelled".into());
+                }
                 crate::offline::write_manifest(
                     &dir,
                     &crate::offline::OfflineManifest {
@@ -234,7 +263,10 @@ impl AppState {
                 )
             })();
             if let Err(e) = result {
-                let _ = crate::offline::remove_offline_book(&bid);
+                if slot.cancelled() {
+                    let _ = crate::offline::remove_offline_book(&bid);
+                    return;
+                }
                 let message = format!("Couldn't finish downloading “{}”: {e}", book.title);
                 update_for_session(&handle, session.clone(), move |s, _| {
                     s.offline.downloading.remove(&bid);
@@ -254,6 +286,9 @@ impl AppState {
     }
 
     pub fn remove_offline_book(&mut self, book_id: &str) {
+        if self.sources.local {
+            return;
+        }
         if !self.demo_mode
             && let Err(e) = crate::offline::remove_offline_book(book_id)
         {
@@ -261,6 +296,7 @@ impl AppState {
             return;
         }
         self.offline.downloaded_ids.remove(book_id);
+        self.save_jellyfin_catalog();
         self.save_offline_catalog();
         self.offline.total_bytes_by_book.remove(book_id);
         self.show_toast("Removed offline copy", false);

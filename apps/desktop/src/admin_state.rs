@@ -35,6 +35,9 @@ pub struct MetadataEditorState {
     pub series: TextEdit,
     pub series_position: TextEdit,
     pub genres: TextEdit,
+    pub tags: Vec<crate::models::BookTag>,
+    pub tag: TextEdit,
+    pub tag_position: TextEdit,
     pub publisher: TextEdit,
     pub published_date: TextEdit,
     pub asin: TextEdit,
@@ -52,6 +55,9 @@ impl Default for MetadataEditorState {
             series: TextEdit::new(""),
             series_position: TextEdit::new(""),
             genres: TextEdit::new(""),
+            tags: vec![],
+            tag: TextEdit::new(""),
+            tag_position: TextEdit::new(""),
             publisher: TextEdit::new(""),
             published_date: TextEdit::new(""),
             asin: TextEdit::new(""),
@@ -72,7 +78,10 @@ impl MetadataEditorState {
             series_position: TextEdit::new(
                 book.metadata.series_position.clone().unwrap_or_default(),
             ),
-            genres: TextEdit::new(book.metadata.genres.join(", ")),
+            genres: TextEdit::new(book.genres.join(", ")),
+            tags: book.tags.clone(),
+            tag: TextEdit::new(""),
+            tag_position: TextEdit::new(""),
             publisher: TextEdit::new(book.metadata.publisher.clone().unwrap_or_default()),
             published_date: TextEdit::new(book.metadata.published_date.clone().unwrap_or_default()),
             asin: TextEdit::new(book.asin.clone().unwrap_or_default()),
@@ -99,6 +108,7 @@ impl MetadataEditorState {
             narrator: opt(&self.narrator.text),
             description: opt(&self.description.text),
             genres,
+            tags: self.tags.clone(),
             published_date: opt(&self.published_date.text),
             publisher: opt(&self.publisher.text),
             series: opt(&self.series.text),
@@ -109,6 +119,7 @@ impl MetadataEditorState {
 }
 
 pub struct AdminState {
+    pub tools: crate::admin_actions::tools::Tools,
     pub tab: AdminTab,
     pub loading: bool,
     pub loaded_once: bool,
@@ -193,6 +204,7 @@ pub struct AdminState {
 impl Default for AdminState {
     fn default() -> Self {
         Self {
+            tools: Default::default(),
             tab: AdminTab::Overview,
             loading: false,
             loaded_once: false,
@@ -254,7 +266,12 @@ impl Default for AdminState {
             metadata_editor: MetadataEditorState::default(),
             agent_tokens: Vec::new(),
             new_token_name: TextEdit::new(""),
-            new_token_scopes: vec!["library".into(), "progress".into(), "text".into()],
+            new_token_scopes: vec![
+                "library".into(),
+                "progress".into(),
+                "history".into(),
+                "text".into(),
+            ],
             revealed_agent_token: None,
             current_pw_input: TextEdit::new(""),
             new_own_pw_input: TextEdit::new(""),
@@ -520,6 +537,7 @@ impl AdminState {
                 synced_at: Some("Today".into()),
                 books: vec![
                     LibroCatalogBook {
+                        description: String::new(),
                         isbn: "9781250868121".into(),
                         title: "The Spear Cuts Through Water".into(),
                         authors: vec!["Simon Jimenez".into()],
@@ -532,6 +550,7 @@ impl AdminState {
                         local_book_id: None,
                     },
                     LibroCatalogBook {
+                        description: String::new(),
                         isbn: "9780156453806".into(),
                         title: "Invisible Cities".into(),
                         authors: vec!["Italo Calvino".into()],
@@ -618,10 +637,13 @@ impl AdminState {
             notes_base_url_input: TextEdit::new(""),
             notes_api_key_input: TextEdit::new(""),
             libation: Some(LibationStatus {
+                auto_import_account_ids: vec![],
+                pending_login: None,
                 enabled: true,
                 authenticated: true,
                 message: None,
                 accounts: vec![LibationAccount {
+                    managed: true,
                     id: "acc-1".into(),
                     account_id: "clara@home.local".into(),
                     name: Some("Clara (US)".into()),

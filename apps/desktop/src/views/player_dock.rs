@@ -8,11 +8,9 @@ use crate::state::{AppState, DockScrubPreview, OpenPopover, Screen};
 use crate::theme::{Palette, ty};
 use crate::views::secondary_button;
 
-pub fn floating_dock(s: &AppState, p: &Palette, compact: bool) -> El {
-    let Some(book) = s.active_book() else {
-        return el();
-    };
+fn controls(s: &AppState, book: &crate::models::Book, p: &Palette, desk: bool) -> (String, El, El) {
     let k = p.kit();
+    let diameter = if desk { 72.0 } else { 36.0 };
     let is_playing = s.audio.is_playing();
     let preview = s
         .scrub_preview
@@ -25,18 +23,7 @@ pub fn floating_dock(s: &AppState, p: &Palette, compact: bool) -> El {
     );
     let chapter = chapter_index.and_then(|index| book.chapters.get(index));
     let total = book.total_duration();
-    let chapter_range = chapter_index.zip(chapter).and_then(|(index, chapter)| {
-        let start = chapter.start_seconds;
-        let mut end = book.chapter_end(index);
-        if let Some(next) = book.chapters.get(index + 1) {
-            end = end.min(next.start_seconds);
-        }
-        if total > 0.0 {
-            end = end.min(total);
-        }
-        (start.is_finite() && start >= 0.0 && end.is_finite() && end > start)
-            .then_some((start, end))
-    });
+    let chapter_range = book.playback_range(chapter_index);
     let (start, end) = chapter_range.unwrap_or((0.0, total.max(1.0)));
     let duration = end - start;
     let elapsed = (position - start).clamp(0.0, duration);
@@ -45,40 +32,6 @@ pub fn floating_dock(s: &AppState, p: &Palette, compact: bool) -> El {
         || book.display_author().to_owned(),
         |chapter| chapter.title.clone(),
     );
-
-    let open_id = book.id.clone();
-
-    let mut book_identity = row()
-        .key("dock-book-identity")
-        .role("button")
-        .label(format!("Open {}", book.title))
-        .gap(12.0)
-        .center_y()
-        .radius(8.0)
-        .hover(p.hover_bg)
-        .padding(4.0)
-        .focusable(true)
-        .on_press(move |s: &mut AppState| s.open_book(open_id.clone()))
-        .child(cover_art(book, &s.covers, 44.0, 6.0))
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .gap(2.0)
-                .child(
-                    text(book.title.clone())
-                        .font(ty::body_medium())
-                        .color(p.primary)
-                        .truncate(),
-                )
-                .child(text(chapter).font(ty::caption()).color(p.muted).truncate()),
-        );
-
-    book_identity = if compact {
-        book_identity.grow(1.0).shrink().min_w(0.0)
-    } else {
-        book_identity.w(224.0)
-    };
 
     let transport = row()
         .key("dock-transport")
@@ -103,8 +56,8 @@ pub fn floating_dock(s: &AppState, p: &Palette, compact: bool) -> El {
             el().key("dock-play-pause")
                 .role("button")
                 .label(if is_playing { "Pause" } else { "Play" })
-                .size(36.0, 36.0)
-                .radius(18.0)
+                .size(diameter, diameter)
+                .radius(diameter * 0.5)
                 .fill(p.accent)
                 .hover(p.accent.alpha(0.9))
                 .press(p.accent.alpha(0.82))
@@ -118,7 +71,7 @@ pub fn floating_dock(s: &AppState, p: &Palette, compact: bool) -> El {
                         } else {
                             &icons::PLAY
                         },
-                        16.0,
+                        diameter * 0.45,
                     )
                     .color(p.accent_ink),
                 ),
@@ -195,12 +148,199 @@ pub fn floating_dock(s: &AppState, p: &Palette, compact: bool) -> El {
                 .w(56.0),
         );
 
+    (chapter, transport, scrubber)
+}
+
+pub fn player_view(s: &AppState, p: &Palette, width: f32, height: f32, desk: bool) -> El {
+    let Some(book) = s.active_book() else {
+        return el();
+    };
+    let (chapter, transport, scrubber) = controls(s, book, p, desk);
+    let wide = desk || width >= 550.0;
+    let cover_size = if wide {
+        (width * 0.34).min(height - 120.0).min(460.0)
+    } else {
+        (height - 212.0).min(width - 48.0).min(360.0)
+    };
+    let mut bar = row().w_full().center_y().gap(8.0);
+    if desk {
+        bar = bar
+            .child(el().grow(1.0).h(40.0).window_drag())
+            .child(
+                el().key("desk-float")
+                    .role("button")
+                    .label("Floating player")
+                    .h(36.0)
+                    .px(16.0)
+                    .radius(8.0)
+                    .fill(p.raised_bg)
+                    .hover(p.hover_bg)
+                    .focusable(true)
+                    .center()
+                    .on_press_tx(AppState::open_player)
+                    .child(
+                        text("Floating player")
+                            .font(ty::body_medium())
+                            .color(p.primary),
+                    ),
+            )
+            .child(secondary_button(
+                "desk-close",
+                "Exit desk mode",
+                Some(&icons::CLOSE),
+                false,
+                p,
+                AppState::toggle_desk,
+            ));
+    } else {
+        bar = bar
+            .child(dock_icon_btn(
+                "player-return",
+                "Return to OperaLibre",
+                &icons::CHEVRON_LEFT,
+                p,
+                AppState::return_to_app,
+            ))
+            .child(
+                text(book.title.clone())
+                    .font(ty::body_medium())
+                    .color(p.primary)
+                    .grow(1.0)
+                    .shrink()
+                    .truncate(),
+            )
+            .child(secondary_button(
+                "player-speed",
+                format_speed(s.audio.speed),
+                None,
+                false,
+                p,
+                |s| {
+                    let speed = SPEED_PRESETS
+                        .into_iter()
+                        .find(|rate| *rate > s.audio.speed + 0.001)
+                        .unwrap_or(SPEED_PRESETS[0]);
+                    s.set_speed(speed);
+                },
+            ));
+    }
+    let mut info = col()
+        .gap(if desk { 20.0 } else { 8.0 })
+        .min_w(0.0)
+        .child(
+            text(chapter)
+                .font(if desk {
+                    ty::hero_title()
+                } else {
+                    ty::body_medium()
+                })
+                .color(p.primary)
+                .truncate(),
+        )
+        .child(
+            text(book.display_author().to_owned())
+                .font(if desk {
+                    ty::section_title()
+                } else {
+                    ty::caption()
+                })
+                .color(p.secondary)
+                .truncate(),
+        );
+    if desk {
+        info = info.child(
+            text(book.title.clone())
+                .font(ty::body_medium())
+                .color(p.muted)
+                .truncate(),
+        );
+    }
+    info = info
+        .child(scrubber.w_full())
+        .child(row().w_full().center().child(transport))
+        .child(super::chapter_progress_rail(
+            book,
+            s.audio.book_position,
+            p,
+            4.0,
+        ));
+    let mut stage = if wide { row() } else { col() };
+    stage = stage
+        .w_full()
+        .grow(1.0)
+        .center()
+        .gap(if desk { 40.0 } else { 12.0 });
+    if cover_size >= 56.0 {
+        stage = stage.child(cover_art(book, &s.covers, cover_size, 12.0));
+    }
+    stage = stage.child(if wide {
+        info.grow(1.0).shrink()
+    } else {
+        info.w_full()
+    });
+    col()
+        .key(if desk { "desk-mode" } else { "floating-player" })
+        .w_full()
+        .h_full()
+        .fill(p.stage_bg)
+        .padding(if desk { 28.0 } else { 12.0 })
+        .child(bar)
+        .child(stage)
+}
+
+pub fn floating_dock(s: &AppState, p: &Palette, compact: bool) -> El {
+    let Some(book) = s.active_book() else {
+        return el();
+    };
+    let k = p.kit();
+    let (chapter, transport, scrubber) = controls(s, book, p, false);
+    let open_id = book.id.clone();
+
+    let mut book_identity = row()
+        .key("dock-book-identity")
+        .role("button")
+        .label(format!("Open {}", book.title))
+        .gap(12.0)
+        .center_y()
+        .radius(8.0)
+        .hover(p.hover_bg)
+        .padding(4.0)
+        .focusable(true)
+        .on_press(move |s: &mut AppState| s.open_book(open_id.clone()))
+        .child(cover_art(book, &s.covers, 44.0, 6.0))
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .gap(2.0)
+                .child(
+                    text(book.title.clone())
+                        .font(ty::body_medium())
+                        .color(p.primary)
+                        .truncate(),
+                )
+                .child(text(chapter).font(ty::caption()).color(p.muted).truncate()),
+        );
+
+    book_identity = if compact {
+        book_identity.grow(1.0).shrink().min_w(0.0)
+    } else {
+        book_identity.w(224.0)
+    };
+
     let speed_active = s.popover == OpenPopover::Speed || (s.audio.speed - 1.0).abs() > 0.01;
     let sleep_active = s.popover == OpenPopover::Sleep || s.audio.sleep_timer.is_active();
 
     let right_controls = row()
         .key("dock-extra-controls")
         .gap(4.0)
+        .child(dock_icon_btn(
+            "dock-desk",
+            "Desk mode",
+            &icons::FOCUS,
+            p,
+            AppState::toggle_desk,
+        ))
         .center_y()
         .child(
             el().key("dock-speed-btn")
@@ -327,13 +467,15 @@ pub fn floating_dock(s: &AppState, p: &Palette, compact: bool) -> El {
                         .color(if sleep_active { p.accent } else { p.secondary }),
                 ),
         )
-        .child(dock_icon_btn(
-            "dock-quick-clip",
-            "Save clip",
-            &icons::BOOKMARK,
-            p,
-            |s: &mut AppState| s.quick_save_clip(None, None),
-        ))
+        .children(s.clips_enabled().then(|| {
+            dock_icon_btn(
+                "dock-quick-clip",
+                "Save clip",
+                &icons::BOOKMARK,
+                p,
+                |s: &mut AppState| s.quick_save_clip(None, None),
+            )
+        }))
         .child(
             row()
                 .gap(4.0)
@@ -582,6 +724,7 @@ pub fn active_popover(s: &AppState, p: &Palette, compact: bool, right_inset: f32
                         .radius(8.0)
                         .hover(p.hover_bg)
                         .on_press(move |s: &mut AppState| {
+                            s.listening_timer(mins);
                             s.audio.set_sleep_minutes(mins);
                             s.popover = OpenPopover::None;
                         })
