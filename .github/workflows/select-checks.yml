@@ -3,6 +3,9 @@ name: Select affected checks
 on:
   workflow_call:
     outputs:
+      desktop:
+        description: Whether to run the Rune app and parity checks
+        value: ${{ jobs.changes.outputs.desktop }}
       server:
         description: Whether to run server checks
         value: ${{ jobs.changes.outputs.server }}
@@ -45,6 +48,7 @@ jobs:
     name: Select affected checks
     runs-on: ubuntu-latest
     outputs:
+      desktop: ${{ steps.select.outputs.desktop }}
       server: ${{ steps.select.outputs.server }}
       server_windows: ${{ steps.select.outputs.server_windows }}
       launcher: ${{ steps.select.outputs.launcher }}

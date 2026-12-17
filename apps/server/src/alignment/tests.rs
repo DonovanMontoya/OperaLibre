@@ -1,7 +1,7 @@
-use super::epub::{MAX_EPUB_DOCUMENT_TAGS, extract_html, read_zip_text};
 use super::labels::{parse_roman_numeral, roman_numeral};
 use super::recognition::{normalize_word, transcript_words};
 use super::*;
+use epub_text::{MAX_EPUB_DOCUMENT_TAGS, extract_html, read_zip_text};
 
 /// Chapter notes read a book's map from its folder; one too large to hold
 /// is refused, as an unreadable one is, rather than read whole.
@@ -2058,11 +2058,12 @@ fn source_fingerprint_covers_every_alignment_production_module() {
             (is_rust && !is_test).then_some(path)
         })
         .collect::<Vec<_>>();
+    production_files.push(dir.join("../../../../crates/epub-text/src/lib.rs"));
     production_files.sort();
     assert_eq!(
         SOURCE_FINGERPRINT_PARTS.len(),
         production_files.len(),
-        "every non-test file under src/alignment/ must be included in SOURCE_FINGERPRINT_PARTS: {production_files:?}"
+        "every alignment source file must be included in SOURCE_FINGERPRINT_PARTS: {production_files:?}"
     );
     for path in &production_files {
         let source = std::fs::read_to_string(path).unwrap();

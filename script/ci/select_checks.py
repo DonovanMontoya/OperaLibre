@@ -7,7 +7,7 @@ import subprocess
 import tomllib
 
 CHECKS = {'server', 'server_windows', 'launcher', 'web', 'playback', 'android',
-          'apple', 'carplay', 'bookplayer', 'formal'}
+          'apple', 'carplay', 'bookplayer', 'formal', 'desktop'}
 FORMAL_INPUTS = {
     'apps/server/src/progress.rs', 'apps/server/src/storage.rs',
     'apps/web/src/reliability.ts', 'apps/web/src/useLibrary.ts',
@@ -25,11 +25,19 @@ def select(paths):
     for path in paths:
         if path.startswith('docs/') or path in {'README.md', 'CHANGELOG.md', 'AGENTS.md', 'CONTRIBUTING.md', 'LICENSE.md', 'REVIEW.md'}:
             continue
+        if path.startswith('apps/desktop/') or path == 'script/run_desktop.sh':
+            selected.add('desktop')
+            continue
+        if path.startswith(('apps/web/src/', 'apps/web/lint/desktopParity', 'apps/server/', 'crates/epub-text/')) or path in {
+            'apps/web/package.json', 'apps/macos/Sources/OperaLibre/ReleaseSignature.swift',
+            'apps/macos/Resources/OperaLibre.icns',
+        }:
+            selected.add('desktop')
         if path in FORMAL_INPUTS:
             selected.add('formal')
         if path.startswith('verification/'):
             selected.add('formal')
-        elif path.startswith('apps/server/'):
+        elif path.startswith(('apps/server/', 'crates/epub-text/')):
             selected.update({'server', 'server_windows', 'playback', 'bookplayer', 'web'})
         elif path.startswith('apps/launcher/'):
             selected.update({'launcher', 'web'})
