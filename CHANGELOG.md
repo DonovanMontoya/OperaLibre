@@ -7,10 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.9] - 2026-12-17
+
 ### Added
 
 - After you finish a book, the app asks once how it was, with a heart, a thumbs up, or a thumbs down. The card waits until the app is idle, only asks about a book finished in the last two weeks that has no rating yet, and closes with one tap. When progress sharing is on, the Also read by list on a book's page shows each listener's rating beside their name. ([#644](https://github.com/DonovanMontoya/OperaLibre/pull/644))
 - Book gift setup opens with a one-line verdict on whether gifts should reach phones on any network, and a Check connection button that tests the broker and the relay and direct routes. ([#654](https://github.com/DonovanMontoya/OperaLibre/pull/654))
+- Two low-attention games join the Games tab: Orrery, where matching planets merge into bigger ones, and Folio, a relaxed falling-block puzzle with a hold slot and gentle gravity. Both save your game and pause when you leave the app. ([#671](https://github.com/DonovanMontoya/OperaLibre/pull/671))
+- The chapter notes panel shows which chapters have notes and which are missing. Add missing notes fills the gaps and keeps the notes already saved, even after a model change. Regenerating all notes and deleting notes and transcripts ask for confirmation first. ([#672](https://github.com/DonovanMontoya/OperaLibre/pull/672))
+- New `require_setup_token` setting for `local` and `lan` servers. When it is on and the server has no accounts yet, first-run setup needs the one-time code the server prints in its log, as `proxy` mode already does. It is off by default. ([#688](https://github.com/DonovanMontoya/OperaLibre/pull/688))
 
 ### Changed
 
@@ -21,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The web app's first download is about 29% smaller. Settings, Administration, your profile, games, uploads, and the reader load when you open them. If one of those screens fails to load after a server update, it shows a Reload button and playback keeps going. ([#656](https://github.com/DonovanMontoya/OperaLibre/pull/656))
 - Offline downloads in the iPhone and Android apps pick up where they stopped after an interruption instead of starting over. ([#656](https://github.com/DonovanMontoya/OperaLibre/pull/656))
 - The seam between the two pages on iPad, and on an iPhone Duo without fold detection, is a thin gold line that runs the full height instead of a stitched spine that stopped short. ([#661](https://github.com/DonovanMontoya/OperaLibre/pull/661))
+- On iPhone and iPhone Duo, you can add your first audiobook from Shelf or Listening, Listening shows up to three unfinished books, newest first, and Up next keeps a border around each book while you drag it. Switching between light and dark themes crossfades instead of turning a page; Reduce Motion skips the fade. ([#668](https://github.com/DonovanMontoya/OperaLibre/pull/668))
+- Play starts sooner, and library refreshes and rescans do less work: the server checks book access once per pass, reuses files and editions it already checked, and native playback reads a folder once for many tracks. ([#669](https://github.com/DonovanMontoya/OperaLibre/pull/669))
+- Large web shelves respond faster. A single-column list of 200 or more books draws only the pages near where you are, so clearing a search on 1,000 books takes about 15 ms instead of 200 ms. Matching books imported on the device to server books, and finding which books have offline audio, also take less time. ([#665](https://github.com/DonovanMontoya/OperaLibre/pull/665), [#666](https://github.com/DonovanMontoya/OperaLibre/pull/666), [#667](https://github.com/DonovanMontoya/OperaLibre/pull/667))
+- On an open iPhone Duo, Get books on the Listening tab fills the whole left screen. ([#670](https://github.com/DonovanMontoya/OperaLibre/pull/670))
+- A Libation download request takes its title from the Audible library on the server instead of from the person asking, so an approver sees the book they are approving. A request for a book that library does not list is refused. ([#683](https://github.com/DonovanMontoya/OperaLibre/pull/683))
 
 ### Fixed
 
@@ -31,6 +41,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Going back to the library or the Shelf tab from a book page shows the playing book again, so an iPhone Duo or a split window no longer keeps a book page with no way back. ([#661](https://github.com/DonovanMontoya/OperaLibre/pull/661))
 - A wrong current password typed while signed in, such as when changing your password, counts toward the same limit as a wrong password at sign-in. Behind a trusted reverse proxy that adds its own X-Forwarded-For line, the server reads the client's address from that line, so a client can't pose as another address. ([#662](https://github.com/DonovanMontoya/OperaLibre/pull/662))
 - The server uses serde_json 1.0.157, which fixes two security advisories (RUSTSEC-2026-0649 and RUSTSEC-2026-0650). ([#635](https://github.com/DonovanMontoya/OperaLibre/pull/635))
+- Chapter notes keep going when the model sends back an empty or malformed reply. The server retries that chapter once, then skips it and moves on, and the panel lists the skipped chapters when the run ends. ([#678](https://github.com/DonovanMontoya/OperaLibre/pull/678))
+- In the iOS app, pausing saves the position where playback actually stopped, and refreshing the play queue no longer repeats the last word. ([#693](https://github.com/DonovanMontoya/OperaLibre/pull/693), [#695](https://github.com/DonovanMontoya/OperaLibre/pull/695))
+- If another device saved a newer position while a book was still loading, playback resumes at that newer position instead of an older one from this device. ([#682](https://github.com/DonovanMontoya/OperaLibre/pull/682))
+- On a closed iPhone Duo, the mini player keeps all its controls when you press or drag along the tab bar. ([#697](https://github.com/DonovanMontoya/OperaLibre/pull/697))
+- A download that the client stops reading for 5 minutes ends and frees its download slot, instead of blocking every other download for as long as the connection stays open. ([#684](https://github.com/DonovanMontoya/OperaLibre/pull/684))
+- When book gifts are turned on, deleting an account, removing a reader's access to a book, or demoting an owner who could send gifts revokes the affected gifts. ([#686](https://github.com/DonovanMontoya/OperaLibre/pull/686))
+- The server refuses to read a read-along timing map larger than 64 MiB during scans, re-syncs, and chapter notes, as the read-along export already did. ([#685](https://github.com/DonovanMontoya/OperaLibre/pull/685))
+- Folder and file names for offline downloads in the iPhone and Android apps are built safely from server ids, so an unusual id cannot write outside the book's folder. ([#687](https://github.com/DonovanMontoya/OperaLibre/pull/687))
+- The read-along add-on (1.1.3) uses semver 7.8.6, which fixes a security advisory (GHSA-rfgr-cjwv-66j6). ([#696](https://github.com/DonovanMontoya/OperaLibre/pull/696))
 
 ## [0.5.8] - 2026-12-06
 
@@ -997,7 +1016,8 @@ First tagged release: a private audiobook server with a web app, an iPhone app, 
 - Playback speed, a sleep timer, chapters, cover art, and metadata editing.
 - Packaged builds for Windows, Linux, and macOS, with a launcher that starts the server without a terminal window.
 
-[Unreleased]: https://github.com/DonovanMontoya/OperaLibre/compare/0.5.8...HEAD
+[Unreleased]: https://github.com/DonovanMontoya/OperaLibre/compare/0.5.9...HEAD
+[0.5.9]: https://github.com/DonovanMontoya/OperaLibre/compare/0.5.8...0.5.9
 [0.5.8]: https://github.com/DonovanMontoya/OperaLibre/compare/0.5.7...0.5.8
 [0.5.7]: https://github.com/DonovanMontoya/OperaLibre/compare/0.5.6...0.5.7
 [0.5.6]: https://github.com/DonovanMontoya/OperaLibre/compare/0.5.5...0.5.6
