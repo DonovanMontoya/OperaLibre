@@ -1,3 +1,5 @@
+import { readStoredValue, writeStoredValue } from "./appStorage";
+
 /**
  * How dense the shelf's rows are.
  *
@@ -9,7 +11,7 @@
  */
 export type ShelfViewMode = "list" | "compact" | "grid";
 
-export const SHELF_VIEW_MODE_STORAGE_KEY = "operalibre.viewMode";
+const SHELF_VIEW_MODE_STORAGE_KEY = "operalibre.viewMode";
 
 export const SHELF_VIEW_MODE_OPTIONS: { value: ShelfViewMode; label: string }[] = [
   { value: "list", label: "List view" },
@@ -17,38 +19,19 @@ export const SHELF_VIEW_MODE_OPTIONS: { value: ShelfViewMode; label: string }[] 
   { value: "grid", label: "Grid view" }
 ];
 
-type StorageReader = Pick<Storage, "getItem">;
-type StorageWriter = Pick<Storage, "setItem">;
-
-export function readShelfViewMode(storage: StorageReader): ShelfViewMode {
-  const stored = storage.getItem(SHELF_VIEW_MODE_STORAGE_KEY);
+/**
+ * Density is a habit, not a per-visit decision — someone who runs a big shelf
+ * compact wants it compact at the next launch too. Blocked site data reads as
+ * nothing stored, and the shelf still has to paint, so that reads as the roomy
+ * default.
+ */
+export function readStoredShelfViewMode(): ShelfViewMode {
+  const stored = readStoredValue(SHELF_VIEW_MODE_STORAGE_KEY);
   return SHELF_VIEW_MODE_OPTIONS.some((option) => option.value === stored)
     ? (stored as ShelfViewMode)
     : "list";
 }
 
-export function writeShelfViewMode(storage: StorageWriter, mode: ShelfViewMode): void {
-  storage.setItem(SHELF_VIEW_MODE_STORAGE_KEY, mode);
-}
-
-/**
- * Density is a habit, not a per-visit decision — someone who runs a big shelf
- * compact wants it compact at the next launch too. Blocked site data throws on
- * the mere touch of localStorage, and the shelf still has to paint, so that
- * reads as the roomy default.
- */
-export function readStoredShelfViewMode(): ShelfViewMode {
-  try {
-    return readShelfViewMode(window.localStorage);
-  } catch {
-    return "list";
-  }
-}
-
 export function writeStoredShelfViewMode(mode: ShelfViewMode): void {
-  try {
-    writeShelfViewMode(window.localStorage, mode);
-  } catch {
-    // A shelf that cannot remember its density still shows the one you picked.
-  }
+  writeStoredValue(SHELF_VIEW_MODE_STORAGE_KEY, mode);
 }
