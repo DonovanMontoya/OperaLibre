@@ -121,6 +121,18 @@ final class PlayerEventObserver: AudiobookPlayerObserver {
     }
 }
 
+/// Notes when AudiobookPlayer saves a checkpoint while the player's clock is stopped.
+final class StoppedClockCheckpointMonitor: AudiobookPlayerMonitor {
+    let player: AVPlayer
+    var savedWhileStopped = false
+    init(player: AVPlayer) { self.player = player }
+    func audiobookPlayer(_ engine: AudiobookPlayer, didPersist checkpoint: NativeAudioCheckpoint) {
+        if let timebase = player.currentItem?.timebase, CMTimebaseGetRate(timebase) == 0 {
+            savedWhileStopped = true
+        }
+    }
+}
+
 /// An AVQueuePlayer whose seeks a test can hold, cancel or interrupt.
 final class SeekControlledQueuePlayer: AVQueuePlayer {
     var holdNextSeek = false
