@@ -871,7 +871,15 @@ final class NativeTabsController: UIViewController, UITabBarControllerDelegate {
             container = parent
         }
         guard container !== root else { return nil }
-        let frame = container.convert(container.bounds, to: space)
+        var frame = container.convert(container.bounds, to: space)
+        // A press grows the tabs' platter past the slot the bar keeps for it,
+        // and the layout pass at the release can still see it grown. The rail
+        // is measured from the slot, so pressing the tabs leaves the page's
+        // controls in the space they have at rest.
+        if let slot = container.superview, slot !== root {
+            let resting = slot.convert(slot.bounds, to: space)
+            if resting.intersects(frame) { frame = frame.intersection(resting) }
+        }
         return limit.insetBy(dx: -1, dy: -1).contains(frame) ? frame : nil
     }
 
