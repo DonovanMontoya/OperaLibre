@@ -254,6 +254,16 @@ final class NativeTabsTests: XCTestCase {
         XCTAssertEqual(frame, CGRect(x: 24, y: 180, width: 48, height: 262))
     }
 
+    func testPressedSideTabsKeepTheirRestingFrame() throws {
+        let (root, platter) = coverScreenTabs()
+        let column = CGRect(x: 0, y: 0, width: 84, height: 466)
+        // A press widens the platter for its labels and lifts it past its slot.
+        platter.frame = CGRect(x: -12, y: -25.33, width: 72, height: 291.33)
+        let frame = try XCTUnwrap(NativeTabsController.tabControlsFrame(
+            in: root, excluding: [], tabCount: 5, within: column, in: root))
+        XCTAssertEqual(frame, CGRect(x: 24, y: 180, width: 48, height: 262))
+    }
+
     func testAmbiguousSideTabControlsLeaveNoRegion() {
         let column = CGRect(x: 0, y: 0, width: 84, height: 466)
         // Fewer distinct controls than configured tabs.
