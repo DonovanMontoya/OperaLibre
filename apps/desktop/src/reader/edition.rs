@@ -176,13 +176,25 @@ pub struct VisiblePicture {
 #[derive(Default)]
 pub struct Media {
     pictures: Vec<Picture>,
-    layout: Option<super::layout::Page>,
+    pub(crate) layout: Option<super::layout::Page>,
 }
 fn media(path: &str, html: &str, mut read: impl FnMut(&str) -> Option<Vec<u8>>) -> Media {
-    Media {
-        pictures: illustrations(path, html, &mut read),
-        layout: super::layout::parse(path, html, read),
-    }
+    // Both presentation modes use the same authenticated chapter assets.
+    let mut cache = HashMap::new();
+    let mut remaining = 24 * 1024 * 1024usize;
+    let pictures = illustrations(path, html, |name| {
+        if let Some(data) = cache.get(name) {
+            return Some(Vec::clone(data));
+        }
+        let data = read(name)?;
+        if let Some(left) = remaining.checked_sub(data.len()) {
+            cache.insert(name.to_owned(), data.clone());
+            remaining = left;
+        }
+        Some(data)
+    });
+    let layout = super::layout::parse(path, html, |name| cache.remove(name).or_else(|| read(name)));
+    Media { pictures, layout }
 }
 pub struct Section {
     pub doc: Document,
@@ -241,7 +253,7 @@ fn stream(chapter: usize, mut read: impl FnMut(&str) -> Result<Vec<u8>>) -> Resu
     }
     let media = media(&path, &html, |name| read(name).ok());
     ensure!(
-        !current.paragraphs.is_empty() || !media.pictures.is_empty(),
+        !current.paragraphs.is_empty() || !media.pictures.is_empty() || media.layout.is_some(),
         "Empty chapter"
     );
     for chapter in &mut chapters {

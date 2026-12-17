@@ -2,11 +2,18 @@
 name = "operalibre-desktop"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.96"
 license-file = "../../LICENSE.md"
 description = "Native macOS and Windows GPU-rendered frontend for OperaLibre built with Rune."
 
 [dependencies]
+blitz-dom = { version = "=0.3.0-beta.7", default-features = false, features = ["system-fonts", "woff", "svg", "floats"] }
+blitz-html = "=0.3.0-beta.7"
+blitz-paint = "=0.3.0-beta.7"
+blitz-traits = "=0.3.0-beta.7"
+data-url = "0.3"
+anyrender = "0.16"
+anyrender_vello_cpu = "0.20"
 epub-text = { path = "../../crates/epub-text" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "1ad24d4c227bbc47f61a350c17f2f00e29f4e2ba" }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "1ad24d4c227bbc47f61a350c17f2f00e29f4e2ba" }

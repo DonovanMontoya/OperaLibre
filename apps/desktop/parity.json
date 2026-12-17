@@ -416,9 +416,12 @@
       "reader::document::tests::follow_streams_the_destination_even_when_the_open_section_has_no_cues",
       "reader::extras::tests::page_turn_respects_reduced_motion_and_preserves_the_prior_page",
       "reader::layout::tests::publisher_coordinates_scale_with_the_viewport_and_ignore_external_styles",
-      "reader::layout::tests::publisher_page_switches_back_to_accessible_reflow"
+      "reader::layout::tests::publisher_page_switches_back_to_accessible_reflow",
+      "reader::layout::tests::publisher_font_is_resolved_relative_to_its_sheet_and_scoped_to_one_book",
+      "reader::layout::tests::nested_imports_resolve_images_without_a_declared_viewport",
+      "reader::layout::tests::inline_image_below_the_first_screen_is_visible",
+      "reader::layout::tests::publisher_assets_cannot_escape_the_archive"
     ],
-    "gap": "Complex publisher styles, embedded fonts and nested fixed layouts can differ from the browser rendering.",
     "manualCheck": "Compare a fixed-layout book and an illustrated read-along across a chapter boundary."
   },
   {

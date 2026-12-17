@@ -1,248 +1,260 @@
-//! Fixed pages use a book's declared viewport. Never open a URL from a stylesheet.
-use super::edition::VisiblePicture;
-use rune::{Color, El, TextStyle, el, text};
+//! Paint publisher pages off the UI thread. The document has no script runtime
+//! and its only resource provider is the current EPUB's archive reader.
+use anyrender::ImageRenderer;
+use anyrender_vello_cpu::VelloCpuImageRenderer;
+use blitz_dom::DocumentConfig;
+use blitz_html::HtmlDocument;
+use blitz_traits::{
+    net::{Bytes, NetHandler, NetProvider, Request, Url},
+    shell::{ColorScheme, Viewport},
+};
+use rune::{El, Pixels, el};
+use std::{
+    collections::HashMap,
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{Arc, Mutex},
+};
+
+const MAX_MEMBERS: usize = 64;
+const MAX_BYTES: usize = 32 * 1024 * 1024;
+const MAX_PIXELS: u32 = 8_000_000;
+const ORIGIN: &str = "https://epub.invalid/";
 
 pub struct Page {
-    width: f32,
-    height: f32,
-    blocks: Vec<Block>,
-}
-struct Block {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    size: f32,
-    bold: bool,
-    italic: bool,
-    ink: Color,
-    content: Content,
-}
-enum Content {
-    Text(String),
-    Image(usize),
+    pixels: Pixels,
+    aspect: f32,
 }
 
-fn length(input: &str, base: f32) -> Option<f32> {
-    let input = input.trim().trim_end_matches("!important").trim();
-    let v = if let Some(percent) = input.strip_suffix('%') {
-        percent.parse::<f32>().ok()? * base / 100.
-    } else {
-        input.trim_end_matches("px").parse::<f32>().ok()?
-    };
-    (v.is_finite() && (0.0..=32768.).contains(&v)).then_some(v)
+impl Page {
+    #[cfg(test)]
+    pub(crate) fn rgba(&self) -> (u32, u32, Vec<u8>) {
+        self.pixels.to_rgba().unwrap()
+    }
+    pub fn draw(&self, available: f32) -> El {
+        el().key("publisher-page")
+            .size(available, available / self.aspect)
+            .pixels_fit(&self.pixels, rune::SurfaceFit::Fit)
+    }
 }
-fn ink(input: &str) -> Option<Color> {
-    let raw = input.trim().strip_prefix('#')?;
-    let value = match raw.len() {
-        3 => raw.chars().flat_map(|c| [c, c]).collect::<String>(),
-        6 => raw.to_owned(),
-        _ => return None,
-    };
-    let rgb = u32::from_str_radix(&value, 16).ok()?;
-    Some(crate::theme::srgb(
-        (rgb >> 16) as u8,
-        (rgb >> 8) as u8,
-        rgb as u8,
-        1.,
-    ))
+
+// NetProvider callbacks can request further sheets, images and fonts. Drain
+// outside the lock so imports resolve relative to the sheet that declared them.
+type Pending = (Url, Box<dyn NetHandler>);
+#[derive(Default)]
+struct Archive(Mutex<Vec<Pending>>);
+impl NetProvider for Archive {
+    fn fetch(&self, _: usize, req: Request, handler: Box<dyn NetHandler>) {
+        let mut pending = self.0.lock().unwrap();
+        if pending.len() < MAX_MEMBERS {
+            pending.push((req.url, handler));
+        } else {
+            drop(pending);
+            handler.error(req.url.to_string(), "Too many resources".into());
+        }
+    }
 }
-pub fn parse(
-    path: &str,
-    html: &str,
-    mut read: impl FnMut(&str) -> Option<Vec<u8>>,
-) -> Option<Page> {
-    let doc = dom_query::Document::fragment(html);
-    let viewport = doc.select("meta[name=viewport]").attr("content")?;
+fn asset(url: &Url) -> Option<String> {
+    if !url.as_str().starts_with(ORIGIN) {
+        return None;
+    }
+    let path = super::edition::member("", url.path().strip_prefix('/')?)?;
+    match path.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+        "css" | "woff" | "woff2" | "ttf" | "otf" | "jpg" | "jpeg" | "png" | "webp" | "gif"
+        | "svg" | "avif" => Some(path),
+        _ => None,
+    }
+}
+fn inline_asset(url: &Url) -> Option<Vec<u8>> {
+    let data = data_url::DataUrl::process(url.as_str()).ok()?;
+    let mime = data.mime_type();
+    match (mime.type_.as_str(), mime.subtype.as_str()) {
+        ("image", "png" | "jpeg" | "webp" | "gif" | "svg+xml" | "avif")
+        | ("font", "woff" | "woff2" | "ttf" | "otf") => Some(data.decode_to_vec().ok()?.0),
+        _ => None,
+    }
+}
+
+fn safe_size(data: &[u8]) -> bool {
+    if data.starts_with(b"wOF2") || data.starts_with(b"wOFF") {
+        return data
+            .get(16..20)
+            .is_some_and(|s| u32::from_be_bytes(s.try_into().unwrap()) <= 16 * 1024 * 1024);
+    }
+    if let Ok(reader) = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format()
+        && reader.format().is_some()
+    {
+        return reader
+            .into_dimensions()
+            .is_ok_and(|(w, h)| w.saturating_mul(h) <= 16_000_000);
+    }
+    !data.starts_with(&[0x1f, 0x8b])
+}
+
+fn viewport(html: &str) -> Option<(f32, Option<f32>)> {
+    let d = dom_query::Document::fragment(html);
+    let elements = d.select("*");
+    if d.select("iframe,object,embed,base").exists()
+        || elements.length() > 8192
+        || elements
+            .nodes()
+            .iter()
+            .any(|node| node.ancestors_it(None).nth(96).is_some())
+    {
+        return None;
+    }
+    let Some(viewport) = d.select("meta[name=viewport]").attr("content") else {
+        return d
+            .select("style,link[rel=stylesheet],[style],svg")
+            .exists()
+            .then_some((760., None));
+    };
     let dimension = |key| {
         viewport.split([',', ';']).find_map(|v| {
             let (name, value) = v.trim().split_once('=')?;
             if name.trim() != key {
                 return None;
             }
-            length(value, 0.).filter(|n| *n >= 1.)
+            value
+                .trim()
+                .trim_end_matches("px")
+                .parse::<f32>()
+                .ok()
+                .filter(|n| (1.0..=32768.).contains(n))
         })
     };
+    if viewport.contains("device-width") {
+        return Some((760., None));
+    }
     let width = dimension("width")?;
     let height = dimension("height")?;
-    if !(0.08..=12.).contains(&(width / height)) {
-        return None;
-    }
-    let mut css = String::new();
-    for item in doc.select("style, link[rel=stylesheet]").iter().take(8) {
-        if let Some(href) = item.attr("href") {
-            let Some(member) = super::edition::member(path, &href) else {
-                continue;
-            };
-            if !member.to_ascii_lowercase().ends_with(".css") {
-                continue;
-            }
-            if let Some(data) = read(&member)
-                && data.len() <= 262144
-            {
-                css.push_str(std::str::from_utf8(&data).ok()?);
-            }
-        } else {
-            css.push_str(&item.text());
-        }
-        if css.len() > 524288 {
-            return None;
-        }
-    }
-    let mut rules = Vec::new();
-    for entry in css.split('}').take(1024) {
-        let Some((selectors, values)) = entry.split_once('{') else {
-            continue;
-        };
-        for selector in selectors.split(',').map(str::trim).take(16) {
-            if selector.is_empty()
-                || selector.len() > 128
-                || !selector
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"#._-".contains(&b))
-            {
-                continue;
-            }
-            if let Ok(matcher) = dom_query::Matcher::new(selector) {
-                rules.push((matcher, values));
-            }
-            if rules.len() > 1024 {
-                return None;
-            }
-        }
-    }
-    let mut blocks = vec![];
-    let mut picture = 0;
-    let candidates = doc.select("p,h1,h2,h3,h4,h5,h6,figcaption,img,image,div,span");
-    if candidates.length() > 2048 {
-        return None;
-    }
-    for item in candidates.iter() {
-        let image = item.is("img, image");
-        if !image
-            && (item.text().trim().is_empty()
-                || item.select("p,h1,h2,h3,h4,h5,h6,div,img,image").exists())
-        {
-            continue;
-        }
-        if blocks.len() >= 512 {
-            return None;
-        }
-        let mut style = std::collections::HashMap::new();
-        let inline = item.attr("style").unwrap_or_default();
-        for decl in rules
-            .iter()
-            .filter_map(|(m, v)| item.is_matcher(m).then_some(*v))
-            .chain([inline.as_ref()])
-        {
-            for prop in decl.split(';') {
-                if let Some((k, v)) = prop.split_once(':') {
-                    style.insert(k.trim(), v.trim());
-                }
-            }
-        }
-        let value = |key: &str| style.get(key).copied().unwrap_or("");
-        if item.is("span") && value("position") != "absolute" {
-            continue;
-        }
-        let x = length(value("left"), width);
-        let y = length(value("top"), height);
-        if !image && (x.is_none() || y.is_none()) {
-            if item.select("span[style],span[class]").exists() {
-                continue;
-            }
-            return None;
-        }
-        let x = x.unwrap_or(0.);
-        let y = y.unwrap_or(0.);
-        if x >= width || y >= height {
-            return None;
-        }
-        let w = length(value("width"), width)
-            .or_else(|| length(&item.attr("width")?, width))
-            .unwrap_or(width - x);
-        let h = length(value("height"), height)
-            .or_else(|| length(&item.attr("height")?, height))
-            .unwrap_or(height - y);
-        let content = if image {
-            picture += 1;
-            Content::Image(picture - 1)
-        } else {
-            Content::Text(item.text().trim().to_owned())
-        };
-        blocks.push(Block {
-            x,
-            y,
-            w,
-            h,
-            content,
-            size: length(value("font-size"), height)
-                .unwrap_or(height / 40.)
-                .max(1.),
-            ink: ink(value("color")).unwrap_or(Color::BLACK),
-            bold: matches!(value("font-weight"), "bold" | "600" | "700" | "800" | "900")
-                || item.is("h1,h2,h3"),
-            italic: value("font-style") == "italic",
-        });
-    }
-    (!blocks.is_empty()).then_some(Page {
-        width,
-        height,
-        blocks,
-    })
+    (0.08..=12.)
+        .contains(&(width / height))
+        .then_some((width, Some(height)))
 }
-impl Page {
-    pub fn draw(
-        &self,
-        available: f32,
-        pictures: &[VisiblePicture],
-        style: TextStyle,
-    ) -> Option<El> {
-        if self
-            .blocks
-            .iter()
-            .filter(|b| matches!(b.content, Content::Image(_)))
-            .count()
-            != pictures.len()
-        {
+
+pub fn parse(path: &str, html: &str, read: impl FnMut(&str) -> Option<Vec<u8>>) -> Option<Page> {
+    if html.len() > 2 * 1024 * 1024 {
+        return None;
+    }
+    let (width, height) = viewport(html)?;
+    // A malformed page must not prevent the normal text reader from opening.
+    catch_unwind(AssertUnwindSafe(|| paint(path, html, width, height, read)))
+        .ok()
+        .flatten()
+}
+
+fn paint(
+    path: &str,
+    html: &str,
+    width: f32,
+    height: Option<f32>,
+    mut read: impl FnMut(&str) -> Option<Vec<u8>>,
+) -> Option<Page> {
+    let mut base = Url::parse(ORIGIN).ok()?;
+    base.path_segments_mut().ok()?.extend(path.split('/'));
+    let archive = Arc::new(Archive::default());
+    let mut doc = HtmlDocument::from_html(
+        html,
+        DocumentConfig {
+            base_url: Some(base.into()),
+            viewport: Some(Viewport::new(
+                width.round() as u32,
+                height.unwrap_or(1000.).round() as u32,
+                1.,
+                ColorScheme::Light,
+            )),
+            net_provider: Some(archive.clone()),
+            ..Default::default()
+        },
+    );
+    let mut budget = MAX_BYTES;
+    let mut loaded = HashMap::<String, Bytes>::new();
+    let mut count = 0;
+    loop {
+        doc.resolve_at_time_origin();
+        let pending = std::mem::take(&mut *archive.0.lock().unwrap());
+        if pending.is_empty() {
+            break;
+        }
+        count += pending.len();
+        if count > MAX_MEMBERS {
             return None;
         }
-        let scale = available / self.width;
-        let mut sheet = el()
-            .key("publisher-page")
-            .size(available, self.height * scale)
-            .fill(Color::WHITE)
-            .clip_rounded(0.);
-        for block in &self.blocks {
-            let child = match &block.content {
-                Content::Image(i) => {
-                    let pic = pictures.get(*i)?;
-                    el().h(block.h * scale)
-                        .label(pic.alt.clone())
-                        .pixels_fit(pic.image.pixels(), rune::SurfaceFit::Fit)
+        for (url, handler) in pending {
+            let data = (|| {
+                let inline = url.scheme() == "data";
+                let name = if inline {
+                    url.to_string()
+                } else {
+                    asset(&url)?
+                };
+                if let Some(bytes) = loaded.get(&name) {
+                    return Some(bytes.clone());
                 }
-                Content::Text(label) => {
-                    let size = (block.size * scale).clamp(4., 180.);
-                    text(label.clone())
-                        .font(TextStyle {
-                            size,
-                            line_height: size * 1.2,
-                            weight: if block.bold { 700. } else { 400. },
-                            italic: block.italic,
-                            ..style
-                        })
-                        .color(block.ink)
-                        .wrap()
+                if budget == 0 {
+                    return None;
                 }
-            };
-            sheet = sheet.child(
-                child
-                    .absolute(block.x * scale, block.y * scale)
-                    .w(block.w * scale),
-            );
+                let bytes = if inline {
+                    inline_asset(&url)?
+                } else {
+                    read(&name)?
+                };
+                if bytes.len() > budget {
+                    budget = 0;
+                    return None;
+                }
+                budget -= bytes.len();
+                if !safe_size(&bytes) {
+                    return None;
+                }
+                let bytes = Bytes::from(bytes);
+                loaded.insert(name, bytes.clone());
+                Some(bytes)
+            })();
+            match data {
+                Some(bytes) => handler.bytes(url.into(), bytes),
+                None => handler.error(url.into(), "Unavailable EPUB member".into()),
+            }
         }
-        Some(sheet)
     }
+    if doc.has_pending_critical_resources() {
+        return None;
+    }
+    let height = height.unwrap_or_else(|| doc.root_element().scroll_height().max(1000.));
+    if !height.is_finite() || height > 16384. {
+        return None;
+    }
+    let scale = (1536. / width)
+        .min(4.)
+        .min((MAX_PIXELS as f32 / (width * height)).sqrt())
+        .min(8192. / height);
+    let (w, h) = (
+        (width * scale).round() as u32,
+        (height * scale).round() as u32,
+    );
+    if w < 1 || h < 1 {
+        return None;
+    }
+    let mut rgba = vec![];
+    VelloCpuImageRenderer::new(w, h).render_to_vec(
+        |scene| {
+            blitz_paint::paint_scene(scene, &mut doc, scale.into(), w, h, 0, 0);
+        },
+        &mut rgba,
+    );
+    // Vello supplies premultiplied color. Composite on paper before handing
+    // the opaque page to Rune so a dark app theme cannot obscure black type.
+    for [r, g, b, a] in rgba.as_chunks_mut::<4>().0 {
+        let white = 255 - *a;
+        *r = r.saturating_add(white);
+        *g = g.saturating_add(white);
+        *b = b.saturating_add(white);
+        *a = 255;
+    }
+    Some(Page {
+        pixels: Pixels::from_rgba(w, h, rgba),
+        aspect: width / height,
+    })
 }
 #[cfg(test)]
 mod tests {
@@ -269,19 +281,139 @@ mod tests {
             assert_eq!(rt.find("publisher-page").is_some(), visible);
         }
     }
+    fn pixel(page: &Page, x: f32, y: f32) -> [u8; 4] {
+        page.pixels
+            .with_rgba(|w, h, rgba| {
+                let i = ((h as f32 * y) as usize * w as usize + (w as f32 * x) as usize) * 4;
+                rgba[i..i + 4].try_into().unwrap()
+            })
+            .unwrap()
+    }
     #[test]
     fn publisher_coordinates_scale_with_the_viewport_and_ignore_external_styles() {
-        let html = r#"<meta name="viewport" content="width=800, height=1000"><link rel="stylesheet" href="../page.css"><link rel="stylesheet" href="https://other.invalid/page.css"><img src="picture.png"/><p class="label" style="top:70%">A caption</p>"#;
+        let html = r#"<meta name="viewport" content="width=800, height=1000"><link rel="stylesheet" href="../page.css"><link rel="stylesheet" href="https://other.invalid/page.css"><section><div class="label" style="top:70%">A caption</div></section>"#;
+        let mut calls = vec![];
+        let css = br#"
+            body {margin:0}
+            section {position:absolute;inset:10%;background:#00ff00}
+            section > .label {
+                position:absolute; left:10%; top:0; width:50%; height:20%; background:#ff0000;
+            }"#;
         let page = parse("book/one.xhtml", html, |file| {
-            assert_eq!(file, "page.css");
-            Some(b".label {left: 10%; top: 200px; font-weight: bold; font-size: 26px}".to_vec())
+            calls.push(file.to_owned());
+            Some(css.to_vec())
         })
         .unwrap();
-        assert_eq!(page.blocks.len(), 2);
-        let caption = &page.blocks[1];
-        assert_eq!((caption.x, caption.y, caption.size), (80., 700., 26.));
-        assert!(caption.bold);
+        assert_eq!(calls, ["page.css"]);
+        assert_eq!(page.aspect, 0.8);
+        assert_eq!(pixel(&page, 0.05, 0.05), [255, 255, 255, 255]);
+        assert_eq!(pixel(&page, 0.4, 0.2), [0, 255, 0, 255]);
+        assert_eq!(pixel(&page, 0.4, 0.75), [255, 0, 0, 255]);
+        assert_eq!(pixel(&page, 0.6, 0.75), [0, 255, 0, 255]);
         assert!(parse("book.xhtml", "<p>Text</p>", |_| None).is_none());
-        assert!(length("NaN", 10.).is_none());
+    }
+    #[test]
+    fn publisher_font_is_resolved_relative_to_its_sheet_and_scoped_to_one_book() {
+        let html = r#"<meta name="viewport" content="width=400,height=200"><link rel="stylesheet" href="../styles/theme.css"><p>Paperback WWW 0123</p>"#;
+        let render = |font: Option<&[u8]>| {
+            let mut requested = Vec::new();
+            let css = br#"
+                @font-face {
+                    font-family: ArchiveFont;
+                    src: url('../fonts/Book%20Face.woff2') format('woff2');
+                }
+                p {font: 30px ArchiveFont, sans-serif;}"#;
+            let page = parse("Book/text/one.xhtml", html, |file| {
+                requested.push(file.to_owned());
+                match file {
+                    "Book/styles/theme.css" => Some(css.to_vec()),
+                    "Book/fonts/Book Face.woff2" => font.map(|b| b.to_vec()),
+                    _ => None,
+                }
+            })
+            .unwrap();
+            assert_eq!(
+                requested,
+                ["Book/styles/theme.css", "Book/fonts/Book Face.woff2"]
+            );
+            page.pixels.to_rgba().unwrap().2
+        };
+        let fallback = render(None);
+        let serif = render(Some(include_bytes!(
+            "../../../web/public/fonts/instrument-serif-latin-400-normal.woff2"
+        )));
+        let mono = render(Some(include_bytes!(
+            "../../../web/public/fonts/jetbrains-mono-latin-wght-normal.woff2"
+        )));
+        assert!(serif != fallback && mono != fallback && serif != mono);
+        assert!(fallback == render(None));
+    }
+    #[test]
+    fn nested_imports_resolve_images_without_a_declared_viewport() {
+        let html = r#"<html><head><style>@import "styles/page.css";</style></head><body><section><aside></aside></section></body></html>"#;
+        let mut image = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([23, 120, 255, 255]))
+            .write_to(&mut image, image::ImageFormat::Png)
+            .unwrap();
+        let mut requested = Vec::new();
+        let css = br#"
+            body {margin:0}
+            section {display:flex; justify-content:center; height:500px}
+            section > aside {
+                width:50%; background:url('../art/test.png') center/cover no-repeat;
+            }"#;
+        let page = parse("root/one.xhtml", html, |path| {
+            requested.push(path.to_owned());
+            match path {
+                "root/styles/page.css" => Some(css.to_vec()),
+                "root/art/test.png" => Some(image.get_ref().clone()),
+                _ => None,
+            }
+        })
+        .unwrap();
+        assert!(
+            requested.iter().any(|name| name == "root/art/test.png"),
+            "{requested:?}"
+        );
+        assert_eq!(pixel(&page, 0.50, 0.25), [23, 120, 255, 255]);
+        assert_eq!(pixel(&page, 0.05, 0.25), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn inline_image_below_the_first_screen_is_visible() {
+        use base64::Engine;
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([50, 200, 150, 255]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+        let html = format!(
+            r#"<meta name="viewport" content="width=device-width">
+            <body style="margin:0"><div style="height:1200px"></div>
+            <img style="display:block;width:100%;height:200px" src="data:image/png;base64,{encoded}"></body>"#
+        );
+        let page = parse("page.xhtml", &html, |_| {
+            panic!("inline image requested from archive")
+        })
+        .unwrap();
+        assert_eq!(pixel(&page, 0.5, 0.95), [50, 200, 150, 255]);
+    }
+
+    #[test]
+    fn publisher_assets_cannot_escape_the_archive() {
+        for url in [
+            "file:///tmp/image.png",
+            "https://epub.invalid.example/image.png",
+            "https://epub.invalid@other.invalid/x.woff",
+            "https://epub.invalid/%2e%2e%2fimage.png",
+            "https://epub.invalid/%5cfoo.jpg",
+            "https://epub.invalid/script.js",
+            "data:text/css,body{}",
+        ] {
+            assert!(asset(&Url::parse(url).unwrap()).is_none());
+        }
+        assert!(viewport(r#"<meta name="viewport" content="width=NaN,height=123">"#).is_none());
+        assert!(!safe_size(b"wOF2"));
+        assert!(viewport(&format!("<style></style>{}", "<div>".repeat(100))).is_none());
     }
 }

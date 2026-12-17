@@ -582,11 +582,11 @@ jobs:
         run: |
           cargo build --locked --manifest-path apps/server/Cargo.toml
           cargo test --locked --manifest-path apps/desktop/Cargo.toml -- --include-ignored --format pretty | tee "$RUNNER_TEMP/desktop-tests.log"
-      - name: Check web feature inventory and report native gaps
+      - name: Check web feature inventory and reject native gaps
         run: |
           npm ci
           node --test apps/web/lint/desktopParity.test.mjs
-          node apps/web/lint/desktopParity.mjs "$RUNNER_TEMP/desktop-tests.log"
+          node apps/web/lint/desktopParity.mjs "$RUNNER_TEMP/desktop-tests.log" --strict
 
   macos:
     name: macOS app (Swift)

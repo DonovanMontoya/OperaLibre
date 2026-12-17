@@ -855,7 +855,7 @@ pub fn view(s: &AppState, p: &Palette, width: f32) -> El {
         .layout
         .as_ref()
         .filter(|_| !reader.notes_open && !reader.contents_open && !reader.following)
-        .and_then(|page| page.draw(available, &reader.pictures, prose_style));
+        .map(|page| page.draw(available));
     let fixed_page = reader.publisher && publisher.is_some();
 
     let has_active_here = reader.active.as_ref().is_some_and(|a| a.chapter == section);

@@ -44,6 +44,57 @@ pub(crate) fn temporary_password() -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
+const PAGE_FONT: &[u8] =
+    include_bytes!("../../web/public/fonts/instrument-serif-latin-400-normal.woff2");
+const PAGE_CSS: &[u8] = br#"
+    @font-face { font-family: Fixture; src: url('../fonts/Book%20Face.woff2') format('woff2'); }
+    .panel { position: absolute; top: 10%; left: 10%; width: 80%; height: 80%; }
+    .panel > p { font: 24px Fixture; }
+    .panel > img { width: 32px; height: 32px; }
+"#;
+
+fn styled_epub(image: &[u8]) -> Vec<u8> {
+    use std::io::{Cursor, Write};
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let files: &[(&str, &[u8])] = &[
+        ("mimetype", b"application/epub+zip"),
+        (
+            "META-INF/container.xml",
+            br#"<container><rootfiles>
+            <rootfile full-path="Book/book.opf"/>
+        </rootfiles></container>"#,
+        ),
+        (
+            "Book/book.opf",
+            br#"<package><manifest>
+            <item id="chapter" href="text/first.xhtml" media-type="application/xhtml+xml"/>
+            <item id="style" href="styles/page.css" media-type="text/css"/>
+            <item id="font" href="fonts/Book%20Face.woff2" media-type="font/woff2"/>
+            <item id="art" href="images/lantern.png" media-type="image/png"/>
+        </manifest><spine><itemref idref="chapter"/></spine></package>"#,
+        ),
+        (
+            "Book/text/first.xhtml",
+            br#"<html xmlns="http://www.w3.org/1999/xhtml"><head>
+            <meta name="viewport" content="width=600,height=800"/>
+            <link rel="stylesheet" href="../styles/page.css"/>
+        </head><body><div class="panel">
+            <img src="../images/lantern.png" alt="A lantern"/>
+            <p>The lantern went out.</p>
+        </div></body></html>"#,
+        ),
+        ("Book/styles/page.css", PAGE_CSS),
+        ("Book/fonts/Book Face.woff2", PAGE_FONT),
+        ("Book/images/lantern.png", image),
+    ];
+    for &(path, bytes) in files {
+        zip.start_file(path, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
 #[test]
 #[ignore = "requires the server binary built by the desktop CI job"]
 fn desktop_uses_current_server_contracts() -> Result<(), String> {
@@ -175,7 +226,11 @@ fn desktop_uses_current_server_contracts() -> Result<(), String> {
     api::delete_clip(&session, &book.id, &clip.id)?;
     assert!(api::list_clips(&session, &book.id)?.clips.is_empty());
     let path = server.1.join("Reading.epub");
-    let epub = crate::reader::document::tests::epub();
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 180, 32, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let epub = styled_epub(png.get_ref());
     fs::write(&path, &epub).unwrap();
     let paired = admin::upload_ebook(&session, &book.id, &path)?;
     let edition = crate::reader::edition::Edition {
@@ -188,11 +243,57 @@ fn desktop_uses_current_server_contracts() -> Result<(), String> {
         crate::reader::edition::load(Some(&session), &book.id, book.title.clone(), &edition, 0)
             .map_err(|e| e.to_string())?;
     assert!(section.streamed);
+    let streamed = section.media.layout.unwrap().rgba();
+    let local = crate::reader::edition::local_pictures(&epub, "text/first.xhtml")
+        .unwrap()
+        .layout
+        .unwrap()
+        .rgba();
+    assert!(
+        streamed == local,
+        "Offline and streamed publisher pages must render identically"
+    );
+    let (width, height, pixels) = streamed;
+    let point =
+        (((height as f32 * 0.12) as u32 * width + (width as f32 * 0.12) as u32) * 4) as usize;
+    assert_eq!(
+        &pixels[point..point + 4],
+        &[255, 180, 32, 255],
+        "missing nested lantern image"
+    );
     assert_eq!(
         section.doc.chapters[0].paragraphs.last().unwrap(),
         "The lantern went out."
     );
     assert_eq!(api::get_reader_file(&session, &book.id, false)?, epub);
+    let entries = format!(
+        "{url}/api/books/{}/companions/{}/entries/Book",
+        urlencoding::encode(&book.id),
+        urlencoding::encode(&edition.id)
+    );
+    let client = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(10)))
+        .max_redirects(0)
+        .build()
+        .new_agent();
+    for (member, mime, expected) in [
+        ("styles/page.css", "text/css", PAGE_CSS),
+        ("fonts/Book%20Face.woff2", "font/woff2", PAGE_FONT),
+        ("images/lantern.png", "image/png", png.get_ref().as_slice()),
+    ] {
+        let endpoint = format!("{entries}/{member}");
+        assert!(matches!(
+            client.get(&endpoint).call(),
+            Err(ureq::Error::StatusCode(401))
+        ));
+        let mut response = client
+            .get(&endpoint)
+            .header("Authorization", format!("Bearer {}", session.token))
+            .call()
+            .unwrap();
+        assert_eq!(response.headers()["content-type"], mime);
+        assert_eq!(response.body_mut().read_to_vec().unwrap(), expected);
+    }
     let reader = admin::create_user(&session, "reader", &password, false)?;
     let login = api::login(&url, "reader", &password)?;
     let other = api::Session {
@@ -228,6 +329,13 @@ fn desktop_uses_current_server_contracts() -> Result<(), String> {
         admin::update_user_book_access(&session, &reader.id, Some(&[]))?.allowed_book_ids,
         Some(vec![])
     );
+    assert!(matches!(
+        client
+            .get(format!("{entries}/fonts/Book%20Face.woff2"))
+            .header("Authorization", format!("Bearer {}", other.token))
+            .call(),
+        Err(ureq::Error::StatusCode(404))
+    ));
     let new_password = temporary_password();
     admin::reset_user_password(&session, &reader.id, &new_password)?;
     assert_eq!(
