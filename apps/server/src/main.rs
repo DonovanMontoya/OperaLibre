@@ -110,6 +110,7 @@ mod provider_response;
 mod readalong_export;
 mod reading;
 mod reading_log;
+mod revisions;
 mod scan_input;
 mod share;
 mod share_alignment;
@@ -212,6 +213,7 @@ use opds::*;
 use progress::*;
 use reading::*;
 use reading_log::*;
+use revisions::*;
 use scan_input::*;
 #[cfg(test)]
 use share::*;
@@ -626,7 +628,7 @@ fn mint_setup_token(config: &ServerConfig, users: &UsersStore) -> Option<SetupTo
     if !users.users.is_empty() {
         return None;
     }
-    if !config.deployment_mode.setup_token_required() {
+    if !config.setup_token_required {
         if config.deployment_mode.allows_remote_setup() {
             tracing::warn!(
                 "no accounts exist yet; first-run setup is open to the network until an owner is created"
@@ -718,6 +720,7 @@ fn build_app_state(
         sync_schedule_lock: Arc::new(Mutex::new(())),
         sync_report_backfill: Arc::default(),
         covers_dir: config.data_dir.join("covers"),
+        thumb_warming: Arc::default(),
         database: database.clone(),
         database_path,
         library: Arc::new(RwLock::new(LibraryState::default())),

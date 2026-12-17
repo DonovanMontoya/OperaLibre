@@ -23,6 +23,16 @@ struct Store {
     max_bytes: u64,
     reserve_bytes: u64,
 }
+/// An exclusive OS lock on a recovery lock file. A child process spawned
+/// elsewhere in the server shares this open file description until it execs,
+/// so closing our descriptor alone would not release the lock in time. Drop
+/// unlocks explicitly first.
+struct OsLease(std::fs::File);
+impl Drop for OsLease {
+    fn drop(&mut self) {
+        let _ = fs2::FileExt::unlock(&self.0);
+    }
+}
 
 /// Construct only from trusted invitation/receipt/session values. Deliberately
 /// no Debug: this includes the persistent signing seed and preview key.
@@ -229,7 +239,7 @@ impl RecoveryStore {
         anyhow::ensure!(hash(id), "invalid recovery ID");
         Ok(self.0.root.join(format!("{id}.zip")))
     }
-    fn open_lock(&self, name: &str) -> anyhow::Result<std::fs::File> {
+    fn open_lock(&self, name: &str) -> anyhow::Result<OsLease> {
         let mut options = std::fs::OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
@@ -252,9 +262,9 @@ impl RecoveryStore {
         }
         fs2::FileExt::try_lock_exclusive(&file)
             .map_err(|_| anyhow::anyhow!("recovery state is busy; retry later"))?;
-        Ok(file)
+        Ok(OsLease(file))
     }
-    fn rotation_lease(&self, id: &str) -> anyhow::Result<std::fs::File> {
+    fn rotation_lease(&self, id: &str) -> anyhow::Result<OsLease> {
         anyhow::ensure!(hash(id), "invalid recovery ID");
         // Stable bounded stripes: unlinking a per-record lock could split old
         // and new readers across distinct inodes. Collisions fail retryably.

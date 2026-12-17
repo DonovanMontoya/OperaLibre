@@ -6,6 +6,10 @@ if (!Number.isInteger(count) || count < 20 || count > 10_000) throw new Error('P
 
 test('large shelf search and real playback remain functional', async ({ page }, testInfo) => {
   const books = library(count);
+  // The last page is taller than the initial estimate once its titles wrap.
+  if (count >= 200) {
+    for (const book of books.slice(-80)) book.title += ' · A collection of stories from the far side of the mountains';
+  }
   const user = { id: 'perf-reader', username: 'Performance reader', isAdmin: false, isOwner: false,
     canApproveLibationRequests: false, allowedBookIds: null, libationAccess: 'none',
     shareProgress: false, announceFinishes: false, notifyFinishes: false, createdAt: '1700000000' };
@@ -15,8 +19,8 @@ test('large shelf search and real playback remain functional', async ({ page }, 
   const requests: Record<string, number> = {};
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(() => {
-    const timing = { frames: [] as number[], collecting: false };
-    (window as any).__performanceTiming = timing;
+    const timing: PerformanceTimingProbe = { frames: [], collecting: false };
+    window.__performanceTiming = timing;
     let previous = performance.now();
     function frame(now: number) {
       if (timing.collecting) timing.frames.push(now - previous);
@@ -24,6 +28,15 @@ test('large shelf search and real playback remain functional', async ({ page }, 
       requestAnimationFrame(frame);
     }
     requestAnimationFrame(frame);
+    // When the first books are on screen, in the page's own time since it
+    // began loading: the task after the frame that drew them. Asking from the
+    // test would wait behind whatever the page does next.
+    const firstRows = new MutationObserver(() => {
+      if (!document.querySelector('.book-row')) return;
+      firstRows.disconnect();
+      requestAnimationFrame(() => setTimeout(() => { timing.firstRowsMs = performance.now(); }, 0));
+    });
+    firstRows.observe(document, { childList: true, subtree: true });
     localStorage.setItem('operalibre.serverUrl', location.origin);
   });
   await page.route('**/api/**', async route => {
@@ -41,6 +54,9 @@ test('large shelf search and real playback remain functional', async ({ page }, 
     else if (path === '/api/libation/books') body = [];
     else if (path === '/api/alignment/status') body = { enabled: false, cliPath: null };
     else if (path === '/api/experimental-features/book-gifts') body = { enabled: false, configured: false, canSend: false };
+    else if (path === '/api/experimental-features/chapter-notes') body = { enabled: false, provider: null, transcriptionAvailable: false, canGenerate: false };
+    // In its season the app asks for the year in review; a server without one answers 404.
+    else if (path === '/api/profile/wrapped') return route.fulfill({ status: 404, json: { message: 'Not found' } });
     else if (/\/progress$/.test(path) && request.method() === 'GET') body = null;
     else if (/\/progress$/.test(path) && request.method() === 'PUT') {
       const update = request.postDataJSON(); writes.push(update);
@@ -53,10 +69,13 @@ test('large shelf search and real playback remain functional', async ({ page }, 
   });
   const audio = wav();
   await page.route('**/fixture.wav*', route => route.fulfill(rangedWav(audio, route.request().headers().range)));
-  const started = performance.now();
   await page.goto('/');
-  await expect(page.locator('.book-row')).toHaveCount(count);
-  const shelfReadyMs = performance.now() - started;
+  const summary = page.locator('.library-results-summary');
+  await expect(summary).toContainText(`${count} of ${count} books`);
+  await expect(page.locator('.book-row').first()).toContainText('Fixture Book 0000');
+  await page.waitForFunction(() => (window.__performanceTiming?.firstRowsMs ?? 0) > 0);
+  const firstRowsMs = await page.evaluate(() => window.__performanceTiming!.firstRowsMs!);
+  expect(firstRowsMs, 'the first books were drawn').toBeGreaterThan(0);
   const openLibrary = page.getByRole('button', { name: 'Open library', exact: true });
   if (await openLibrary.isVisible()) await openLibrary.click();
   const search = page.getByRole('searchbox', { name: 'Search library' });
@@ -68,13 +87,65 @@ test('large shelf search and real playback remain functional', async ({ page }, 
     await expect(page.locator('.book-row')).toContainText(`Fixture Book ${String(i).padStart(4, '0')}`);
     searchTimes.push(performance.now() - start);
   }
+  await search.evaluate(input => input.addEventListener('input', () => {
+    const start = performance.now();
+    requestAnimationFrame(() => setTimeout(() => {
+      window.__performanceTiming!.clearSearchMs = performance.now() - start;
+    }, 0));
+  }, { once: true }));
   await search.fill('');
-  await expect(page.locator('.book-row')).toHaveCount(count);
+  await expect(summary).toContainText(`${count} of ${count} books`);
+  await page.waitForFunction(() => (window.__performanceTiming?.clearSearchMs ?? 0) > 0);
+  const clearSearchMs = await page.evaluate(() => window.__performanceTiming!.clearSearchMs!);
+  const pane = page.locator('.library-pane');
+  const last = page.locator(`[data-book-id="book-${count - 1}"]`);
+  if (count >= 200) {
+    await expect(page.locator('.book-row')).not.toHaveCount(count);
+    await expect(last).toHaveCount(0);
+    // Jump before visiting the final pages, while their heights are still estimates.
+    if (testInfo.project.name === 'desktop-chromium') {
+      await page.locator('.book-row').first().press('End');
+    } else {
+      await pane.evaluate(element => { element.scrollTop = element.scrollHeight; });
+    }
+    await expect(last).toBeInViewport();
+    await pane.evaluate(element => { element.scrollTop = 0; });
+    await expect(last).toHaveCount(0);
+    // A keyboard user should be able to tab straight into a distant page.
+    await page.locator('.shelf-page-entry').last().focus();
+    await expect(page.locator('.book-row:focus')).toHaveCount(1);
+    await search.focus();
+    await pane.evaluate(element => { element.scrollTop = 0; });
+    await expect(last).toHaveCount(0);
+  }
+  await pane.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await expect(last).toBeInViewport();
+  await expect(last).toContainText(`Fixture Book ${String(count - 1).padStart(4, '0')}`);
+  await pane.evaluate(element => { element.scrollTop = 0; });
+  await expect(page.locator('.book-row').first()).toBeInViewport();
   expect(writes, 'browsing must not persist untouched playback').toHaveLength(0);
   await page.locator('.book-row').first().click();
-  await page.getByRole('button', { name: 'Play Fixture Book 0000', exact: true }).click();
+  const play = page.getByRole('button', { name: 'Play Fixture Book 0000', exact: true });
+  await play.evaluate(button => {
+    button.addEventListener('click', () => {
+      const click = performance.now();
+      document.addEventListener('playing', event => {
+        const audio = event.target as HTMLAudioElement;
+        const sample = () => {
+          if (audio.paused || !audio.isConnected) return;
+          if (audio.currentTime > 0.001) {
+            window.__performanceTiming!.playToClockMs = performance.now() - click;
+          } else requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
+      }, { capture: true, once: true });
+    }, { capture: true, once: true });
+  });
+  await play.click();
   await expect.poll(() => page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.currentTime)).toBeGreaterThan(2);
-  await page.evaluate(() => { (window as any).__performanceTiming.collecting = true; });
+  const playToClockMs = await page.evaluate(() => window.__performanceTiming!.playToClockMs!);
+  expect(playToClockMs, 'the selected player started and its clock advanced').toBeGreaterThan(0);
+  await page.evaluate(() => { window.__performanceTiming!.collecting = true; });
   const before = await page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.currentTime);
   if (await openLibrary.isVisible()) await openLibrary.click();
   await search.fill('Fixture Book 0001');
@@ -85,10 +156,25 @@ test('large shelf search and real playback remain functional', async ({ page }, 
   expect(unexpected).toEqual([]);
   expect(errors).toEqual([]);
   const playbackFramesMs = await page.evaluate(() => {
-    const timing = (window as any).__performanceTiming; timing.collecting = false; return timing.frames;
+    const timing = window.__performanceTiming!; timing.collecting = false; return timing.frames;
   });
   await testInfo.attach('measurements', { contentType: 'application/json', body: Buffer.from(JSON.stringify({
-    schema: 1, project: testInfo.project.name, books: count, shelfReadyMs, searchTimesMs: searchTimes,
-    requests, progressWrites: writes.length, playbackFramesMs,
+    schema: 1, project: testInfo.project.name, books: count, firstRowsMs, clearSearchMs, searchTimesMs: searchTimes,
+    requests, progressWrites: writes.length, playToClockMs, playbackFramesMs,
   }, null, 2)) });
+
+  // Exercise the deferred facet counts after collecting playback timings.
+  await search.fill('');
+  await page.getByRole('button', { name: 'Filters', exact: true }).click();
+  const panel = page.getByRole('region', { name: 'Library filters' });
+  const mystery = panel.locator('.facet-chip').filter({ hasText: 'Mystery' });
+  const fantasy = panel.locator('.facet-chip').filter({ hasText: 'Fantasy' });
+  await expect(mystery.locator('em')).toHaveText(String(Math.floor(count / 2)));
+  await mystery.click();
+  await expect(fantasy.locator('em')).toHaveText(String(Math.ceil(count / 2)));
+  await panel.getByRole('button', { name: 'Done' }).click();
+  await expect(summary).toContainText(`${Math.floor(count / 2)} of ${count} books`);
+  await page.getByRole('button', { name: 'Remove genre filter Mystery' }).click();
+  await expect(summary).toContainText(`${count} of ${count} books`);
+  expect(errors).toEqual([]);
 });

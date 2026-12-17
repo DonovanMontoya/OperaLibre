@@ -38,6 +38,27 @@ async fn library_performance_baseline() {
         )
         .await;
     assert_eq!(grant.status, StatusCode::OK);
+    let partial_reader = server.add_reader(&owner, "partial-reader").await;
+    let partial_id = server.get("/api/auth/me", &partial_reader).await.json()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let partial_ids: Vec<_> = books
+        .as_array()
+        .unwrap()
+        .iter()
+        .step_by(2)
+        .map(|book| book["id"].as_str().unwrap())
+        .collect();
+    let grant = server
+        .send_json(
+            "PUT",
+            &format!("/api/users/{partial_id}/book-access"),
+            &owner,
+            serde_json::json!({"allowedBookIds": partial_ids}),
+        )
+        .await;
+    assert_eq!(grant.status, StatusCode::OK);
     let identities_path = &server.state.library_identities_file;
     let initial_scan = load_library_identities(identities_path)
         .await
@@ -48,6 +69,14 @@ async fn library_performance_baseline() {
     for (name, method, token, uri, expected_count, conditional) in [
         ("full", "GET", &owner, "/api/books", count, false),
         ("restricted", "GET", &reader, "/api/books", 1, false),
+        (
+            "half-library",
+            "GET",
+            &partial_reader,
+            "/api/books",
+            partial_ids.len(),
+            false,
+        ),
         ("page", "GET", &owner, "/api/books?limit=10", 10, false),
         ("unchanged", "GET", &owner, "/api/books", count, true),
         (
@@ -68,19 +97,23 @@ async fn library_performance_baseline() {
         let first = server.send(request().body(Body::empty()).unwrap()).await;
         assert_eq!(first.status, StatusCode::OK);
         assert_eq!(first.json().as_array().unwrap().len(), expected_count);
+        if name == "half-library" {
+            let listing = first.json();
+            let ids: Vec<_> = listing
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|book| book["id"].as_str().unwrap())
+                .collect();
+            assert_eq!(ids, partial_ids);
+        }
         if name == "rescan" {
             assert_eq!(first.body, full.body, "rescan changed the catalogue");
         }
-        // Fixed byte-level ETag contract, including the pagination suffix.
-        let mut hash_input = first.body.clone();
-        if let Some(cursor) = first.headers.get("x-next-cursor") {
-            hash_input.extend_from_slice(b"\nnext:");
-            hash_input.extend_from_slice(cursor.as_bytes());
-        } else {
-            hash_input.extend_from_slice(b"\nend");
-        }
+        // The tag is opaque. A rescan publishes a new catalogue, and so a new
+        // tag, every time; any other repeat must keep the tag it was given.
         let etag = first.header(header::ETAG);
-        assert_eq!(etag, bytes_etag(&hash_input));
+        assert!(!etag.is_empty());
         let mut samples = Vec::new();
         for iteration in 0..REQUESTS {
             let mut request = request();
@@ -96,6 +129,9 @@ async fn library_performance_baseline() {
             } else {
                 assert_eq!(response.status, StatusCode::OK);
                 assert_eq!(response.body, first.body);
+                if name != "rescan" {
+                    assert_eq!(response.header(header::ETAG), etag);
+                }
             }
             if iteration >= 5 {
                 samples.push(elapsed);

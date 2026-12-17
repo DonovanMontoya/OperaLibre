@@ -617,7 +617,12 @@ pub(crate) fn request_client_ip(peer_address: SocketAddr, headers: &HeaderMap) -
         return peer_address.ip();
     }
     headers
-        .get("x-forwarded-for")
+        .get_all("x-forwarded-for")
+        .iter()
+        // A proxy may add its own header line instead of merging into the
+        // client's, so the client's forged line can come first: only the
+        // last line is the proxy's.
+        .next_back()
         .and_then(|value| value.to_str().ok())
         // The nearest trusted proxy appends the address it observed at the
         // end. Taking the last value prevents a client-supplied leading XFF
@@ -834,6 +839,15 @@ pub(crate) fn enforce_cookie_csrf(state: &AppState, request: &Request) -> Result
     ))
 }
 
+/// Whether first-run setup must present the one-time token: always in proxy
+/// mode, and in the other modes when the operator set `require_setup_token`.
+/// The server mints a token at startup exactly when it is required and no
+/// account exists, and holds it until setup succeeds, so a held token means
+/// the requirement is on.
+async fn setup_token_required(state: &AppState) -> bool {
+    state.deployment_mode.setup_token_required() || state.setup_token.lock().await.is_some()
+}
+
 pub(crate) async fn auth_status(
     State(state): State<AppState>,
     ConnectInfo(peer_address): ConnectInfo<SocketAddr>,
@@ -862,7 +876,7 @@ pub(crate) async fn auth_status(
         [(CACHE_CONTROL, HeaderValue::from_static("no-store"))],
         Json(AuthStatus {
             setup_required,
-            setup_token_required: setup_required && state.deployment_mode.setup_token_required(),
+            setup_token_required: setup_required && setup_token_required(&state).await,
             setup_local_only: setup_required
                 && remote_client
                 && !state.deployment_mode.allows_remote_setup(),
@@ -884,7 +898,7 @@ pub(crate) async fn setup_admin(
             "First-run setup must be completed from the server itself in local mode.",
         ));
     }
-    if state.deployment_mode.setup_token_required() {
+    if setup_token_required(&state).await {
         let candidate = payload.setup_token.as_deref().unwrap_or_default();
         let valid_token = state
             .setup_token
@@ -998,25 +1012,7 @@ pub(crate) async fn authenticate_and_open_session(
     let username = normalize_username(&payload.username);
     let client_ip = request_client_ip(peer_address, headers);
     let throttle_keys = LoginThrottleKeys::new(client_ip, &username);
-    let charged = {
-        let mut attempts = state.login_attempts.lock().await;
-        let now = unix_now_seconds();
-        attempts.retain(|_, throttle| !throttle.is_stale(now));
-        if throttle_keys.is_locked(&attempts, now) {
-            return Err(ApiError::too_many_requests(
-                "Too many failed sign-in attempts. Try again in a minute.",
-            ));
-        }
-        // Charge admission before yielding to password work. Cancelled or
-        // overloaded attempts stay charged until the ordinary lockout expires.
-        // Otherwise a disconnected request could buy an uncounted guess.
-        if !record_login_failures_in(&mut attempts, throttle_keys.all(), now) {
-            return Err(ApiError::too_many_requests(
-                "Too many sign-in attempts. Try again in a minute.",
-            ));
-        }
-        charged_runs(&attempts, [&throttle_keys.ip, &throttle_keys.username])
-    };
+    let charged = charge_password_attempt(state, &throttle_keys).await?;
 
     if payload.password.chars().count() > MAX_PASSWORD_CHARS {
         // Burn a verification's worth of time on a bounded prefix, checked
@@ -1052,12 +1048,52 @@ pub(crate) async fn authenticate_and_open_session(
     // counter would hand everyone guessing at this name a fresh allowance.
     // Keeping the charge would let frequent sign-ins put the name over its
     // attack limit.
-    let mut attempts = state.login_attempts.lock().await;
-    attempts.remove(&throttle_keys.account);
-    refund_login_charge(&mut attempts, &charged);
-    drop(attempts);
+    settle_verified_password(state, &throttle_keys, &charged).await;
 
     finish_password_login(state, &user).await
+}
+
+/// Refuse a password check while its throttle counters are locked, and
+/// otherwise charge it as a failure before any Argon2 work starts. Anything
+/// that verifies a password a caller typed goes through this, so a signed-in
+/// session cannot guess at its own account faster than the sign-in form.
+async fn charge_password_attempt(
+    state: &AppState,
+    throttle_keys: &LoginThrottleKeys,
+) -> Result<[(String, u64); 2], ApiError> {
+    let mut attempts = state.login_attempts.lock().await;
+    let now = unix_now_seconds();
+    attempts.retain(|_, throttle| !throttle.is_stale(now));
+    if throttle_keys.is_locked(&attempts, now) {
+        return Err(ApiError::too_many_requests(
+            "Too many failed sign-in attempts. Try again in a minute.",
+        ));
+    }
+    // Charge admission before yielding to password work. Cancelled or
+    // overloaded attempts stay charged until the ordinary lockout expires.
+    // Otherwise a disconnected request could buy an uncounted guess.
+    if !record_login_failures_in(&mut attempts, throttle_keys.all(), now) {
+        return Err(ApiError::too_many_requests(
+            "Too many sign-in attempts. Try again in a minute.",
+        ));
+    }
+    Ok(charged_runs(
+        &attempts,
+        [&throttle_keys.ip, &throttle_keys.username],
+    ))
+}
+
+/// After a correct password: clear this address's counter for the account
+/// and take back the charge on the other two (see `authenticate_and_open_session`
+/// for why neither of those is cleared).
+async fn settle_verified_password(
+    state: &AppState,
+    throttle_keys: &LoginThrottleKeys,
+    charged: &[(String, u64)],
+) {
+    let mut attempts = state.login_attempts.lock().await;
+    attempts.remove(&throttle_keys.account);
+    refund_login_charge(&mut attempts, charged);
 }
 
 pub(crate) async fn finish_password_login(
@@ -1575,12 +1611,32 @@ pub(crate) fn require_libation_approver(auth: &AuthUser) -> Result<(), ApiError>
     }
 }
 
+impl AuthUser {
+    fn book_restrictions(&self) -> Option<&[String]> {
+        if self.is_admin {
+            None
+        } else {
+            self.allowed_book_ids.as_deref()
+        }
+    }
+
+    /// Build the index once for a catalogue walk. Direct requests and short
+    /// lists can check the stored ids without allocating a table.
+    pub(crate) fn book_access(&self) -> impl Fn(&str) -> bool + '_ {
+        let index = self
+            .book_restrictions()
+            .filter(|ids| ids.len() > 8)
+            .map(|ids| ids.iter().map(String::as_str).collect::<HashSet<_>>());
+        move |id| match &index {
+            Some(ids) => ids.contains(id),
+            None => can_access_book(self, id),
+        }
+    }
+}
+
 pub(crate) fn can_access_book(auth: &AuthUser, book_id: &str) -> bool {
-    auth.is_admin
-        || auth
-            .allowed_book_ids
-            .as_ref()
-            .is_none_or(|book_ids| book_ids.iter().any(|candidate| candidate == book_id))
+    auth.book_restrictions()
+        .is_none_or(|ids| ids.iter().any(|id| id == book_id))
 }
 
 pub(crate) fn require_book_access(auth: &AuthUser, book_id: &str) -> Result<(), ApiError> {
@@ -1719,7 +1775,6 @@ pub(crate) async fn delete_user(
             Ok(())
         })
         .await?;
-
     state
         .sessions
         .mutate(|sessions| {
@@ -1756,6 +1811,12 @@ pub(crate) async fn delete_user(
         })
         .await?;
 
+    // The account can no longer send, so its gifts stop serving now rather
+    // than at expiry. Last, because it can wait on the gift broker: the
+    // account's own data is already gone if this request is cut short, and
+    // the revocation finishes on its own task either way.
+    crate::share::revoke_sender_gifts(&state, &user_id, |_| true).await;
+
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -1774,6 +1835,8 @@ fn owner_only_password_reset() -> ApiError {
 
 pub(crate) async fn change_password(
     State(state): State<AppState>,
+    ConnectInfo(peer_address): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Extension(auth): Extension<AuthUser>,
     Extension(current_session): Extension<CurrentSession>,
     Path(user_id): Path<String>,
@@ -1791,7 +1854,7 @@ pub(crate) async fn change_password(
     // both are Argon2 work, and holding the lock across them queued every other
     // account change behind this request. The authority check is repeated
     // inside the mutation so nothing can change underneath it.
-    let (target_id, current_hash, target_is_privileged) = {
+    let (target_id, target_username, current_hash, target_is_privileged) = {
         let users = state.users.read().await;
         let user = users
             .users
@@ -1800,6 +1863,7 @@ pub(crate) async fn change_password(
             .ok_or(ApiError::not_found("User not found."))?;
         (
             user.id.clone(),
+            user.username.clone(),
             user.password_hash.clone(),
             password_reset_needs_owner(user),
         )
@@ -1810,10 +1874,21 @@ pub(crate) async fn change_password(
     }
 
     if changing_self {
+        // Counted on the same keys a sign-in for this account from this
+        // address uses, so a held session buys no extra guesses at the
+        // password behind it.
+        let throttle_keys = LoginThrottleKeys::new(
+            request_client_ip(peer_address, &headers),
+            &normalize_username(&target_username),
+        );
+        let charged = charge_password_attempt(&state, &throttle_keys).await?;
         let current = payload.current_password.unwrap_or_default();
-        if !verify_password_async(&state, current, current_hash.clone()).await? {
+        if current.chars().count() > MAX_PASSWORD_CHARS
+            || !verify_password_async(&state, current, current_hash.clone()).await?
+        {
             return Err(ApiError::unauthorized("Current password is incorrect."));
         }
+        settle_verified_password(&state, &throttle_keys, &charged).await;
     }
 
     let new_hash = hash_password_async(&state, payload.new_password).await?;
@@ -1892,7 +1967,7 @@ pub(crate) async fn update_book_access(
         None
     };
 
-    let public = state
+    let (public, allowed_book_ids) = state
         .users
         .mutate(|users| {
             let user = users
@@ -1905,9 +1980,16 @@ pub(crate) async fn update_book_access(
             } else {
                 allowed_book_ids
             };
-            Ok(UserPublic::from(&*user))
+            Ok((UserPublic::from(&*user), user.allowed_book_ids.clone()))
         })
         .await?;
+    // Gifts of books the account can no longer open stop serving now.
+    if let Some(allowed) = allowed_book_ids {
+        crate::share::revoke_sender_gifts(&state, &user_id, move |book_id| {
+            !allowed.iter().any(|id| id == book_id)
+        })
+        .await;
+    }
     Ok(Json(public))
 }
 
@@ -1917,7 +1999,7 @@ pub(crate) async fn update_user_role(
     Path(user_id): Path<String>,
     Json(payload): Json<UpdateUserRoleRequest>,
 ) -> Result<Json<UserPublic>, ApiError> {
-    let public = state
+    let (public, left_owner) = state
         .users
         .mutate(|users| {
             let target_index = users
@@ -1952,9 +2034,14 @@ pub(crate) async fn update_user_role(
                     user.libation_access = LibationAccess::Approval;
                 }
             }
-            Ok(UserPublic::from(&*user))
+            Ok((UserPublic::from(&*user), was_owner && !user.is_owner))
         })
         .await?;
+    // Only an owner may send when the saved gift setup keeps readers out, so
+    // a former owner's gifts stop serving now. No demotion narrows book access.
+    if left_owner && crate::share_setup::readers_may_send(&state).await == Some(false) {
+        crate::share::revoke_sender_gifts(&state, &user_id, |_| true).await;
+    }
     Ok(Json(public))
 }
 

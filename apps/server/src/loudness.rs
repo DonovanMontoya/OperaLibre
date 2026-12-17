@@ -489,7 +489,7 @@ impl StoredAnalysis {
 #[derive(Debug)]
 pub(crate) struct AudioAnalysisStore {
     db: Database,
-    cache: RwLock<HashMap<String, StoredAnalysis>>,
+    cache: RwLock<Versioned<HashMap<String, StoredAnalysis>>>,
     requested: AtomicBool,
     running: AtomicBool,
 }
@@ -498,7 +498,7 @@ impl AudioAnalysisStore {
     pub(crate) fn new(db: Database) -> Self {
         Self {
             db,
-            cache: RwLock::new(HashMap::new()),
+            cache: RwLock::default(),
             requested: AtomicBool::new(false),
             running: AtomicBool::new(false),
         }
@@ -536,8 +536,13 @@ impl AudioAnalysisStore {
                 rows.collect::<rusqlite::Result<HashMap<_, _>>>()
             })
             .await?;
-        *self.cache.write().await = rows;
+        **self.cache.write().await = rows;
         Ok(())
+    }
+
+    /// Changes whenever any analysis is added, replaced or dropped.
+    pub(crate) async fn stamp(&self) -> u64 {
+        self.cache.read().await.stamp()
     }
 
     /// Current analyses for the given books, as `(book_id, fingerprint)`.

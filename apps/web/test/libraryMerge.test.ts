@@ -69,3 +69,23 @@ test("a paired device summary retains the newest known server revision for a new
   assert.equal(pendingProgress({ ...local, bookPositionSeconds: 210 }, local,
     serverRevisionFromSummary(merged.progress)).baseUpdatedAt, prior.updatedAt);
 });
+
+test("an ASIN match and an unnumbered title match make the same edition ambiguous", () => {
+  const [server] = library(1);
+  const [byTitle, byAsin] = deviceBooks();
+  server.asin = "ABC";
+  byAsin.asin = " abc ";
+  byTitle.asin = "  ";
+  assert.equal(mergeLibraryBooks([server], [byAsin, byTitle]).length, 3);
+  byTitle.asin = "other";
+  assert.equal(mergeLibraryBooks([server], [byAsin, byTitle])[0].deviceBookId, byAsin.id);
+});
+
+test("unrelated titles do not get compared against every imported book", () => {
+  let reads = 0;
+  const server = library(200).map((book) => ({ ...book, get title() { reads++; return book.title; } }));
+  const device = library(100).map((book) => ({ ...book, id: `device-${book.id}`, source: "device" as const }));
+  const merged = mergeLibraryBooks(server, device);
+  assert.equal(merged.filter((book) => book.deviceBookId).length, device.length);
+  assert.ok(reads < 10 * server.length, `read ${reads} server titles`);
+});

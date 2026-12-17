@@ -32,24 +32,20 @@ jobs:
   image:
     name: Docker image
     runs-on: ubuntu-24.04
-    # Publishing runs one at a time, so each one decides whether its version
-    # is `latest` after any earlier push has finished, and `latest` never
-    # moves back to an older release.
+    if: github.event_name == 'pull_request'
     concurrency:
-      group: ${{ github.event_name == 'pull_request' && format('docker-image-{0}', github.ref) || 'docker-image-publish' }}
+      group: docker-image-${{ github.ref }}
       cancel-in-progress: false
-    permissions:
-      contents: read
-      packages: write
     env:
-      PUSH: ${{ github.event_name != 'pull_request' }}
-    steps:
+      PUSH: "false"
+    steps: &image-steps
       # The Dockerfile comes from this workflow's commit, so an older release
       # can be packaged with today's image definition.
       - name: Checkout image definition
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.workflow_sha }}
+          persist-credentials: false
 
       - name: Download and verify release packages
         id: release
@@ -114,3 +110,18 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=${{ steps.release.outputs.version }}
             org.opencontainers.image.licenses=PolyForm-Noncommercial-1.0.0
+
+  publish:
+    name: Publish Docker image
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    # Serialize pushes so an older release cannot move latest backwards.
+    concurrency:
+      group: docker-image-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    env:
+      PUSH: "true"
+    steps: *image-steps

@@ -181,5 +181,81 @@ struct BackgroundDownloadManagerTests {
         let after = try storedJobs()
         precondition(after.isEqual(before))
         print("PASS an unknown job is not found and stored jobs are untouched")
+        // A finished file forgets its media-token URL, a completed job forgets
+        // every one, and a completed book download's record goes at the next
+        // process start. Failed jobs, device-provider jobs and jobs without a
+        // file list stay, and so does everything when the session merely wakes.
+        let first = root.appendingPathComponent("tidy-1")
+        let second = root.appendingPathComponent("tidy-2")
+        func tidyInfo(_ path: URL) -> StoredBackgroundTask {
+            StoredBackgroundTask(jobId: "tidy", attemptId: "tidy", source: "https://books.example/api/books/2/tracks/\(path.lastPathComponent)/stream?token=secret", allowedOrigin: "https://books.example:443", allowedBasePath: "", destination: path.absoluteString, label: path.lastPathComponent, required: true)
+        }
+        manager.mutateJobs { jobs in
+            jobs["tidy"] = StoredBackgroundJob(title: "tidy", attemptId: "tidy", state: "running", total: 2, requiredTotal: 2, completed: 0, completedRequired: 0, handledTaskIds: [], errors: [], files: [tidyInfo(first), tidyInfo(second)])
+        }
+        func finish(_ info: StoredBackgroundTask) throws {
+            let incoming = root.appendingPathComponent("incoming-" + UUID().uuidString)
+            try Data([1]).write(to: incoming)
+            try manager.publishServerFile(info, location: incoming)
+            manager.record(URLSession.shared.downloadTask(with: URL(string: info.source!)!), info: info, succeeded: true)
+        }
+        func tidy() -> StoredBackgroundJob? { manager.mutateJobs { $0["tidy"] } }
+        try finish(tidyInfo(first))
+        precondition(tidy()!.files!.map(\.source) == [nil, tidyInfo(second).source])
+        precondition(tidy()!.state == "running")
+
+        // Enqueueing the same book again, with a fresh token, neither restores the
+        // finished file's URL nor counts as a changed file list.
+        var renewed = tidyInfo(first)
+        renewed.source = renewed.source!.replacingOccurrences(of: "secret", with: "renewed")
+        try manager.enqueue(jobId: "tidy", title: "tidy", allowlist: BackgroundDownloadAllowlist(origin: "https://books.example:443", basePath: ""),
+            files: [renewed, tidyInfo(second)].map { BackgroundDownloadFile(source: URL(string: $0.source!)!, destination: URL(string: $0.destination)!, label: $0.label, required: true) })
+        precondition(tidy()!.files!.map(\.source) == [nil, tidyInfo(second).source])
+        precondition(tidy()!.completed == 1 && tidy()!.precountedDestinations == nil)
+
+        try finish(tidyInfo(second))
+        precondition(tidy()!.state == "completed" && tidy()!.files!.allSatisfy { $0.source == nil })
+        try Data([1]).write(to: URL(string: files[0].destination)!)
+        manager.mutateJobs { jobs in
+            jobs["failed"] = StoredBackgroundJob(title: "failed", state: "failed", total: 1, requiredTotal: 1, completed: 1, completedRequired: 0, handledTaskIds: [], errors: ["Could not download a."], files: [tidyInfo(root.appendingPathComponent("never-arrived"))])
+            jobs["device"] = StoredBackgroundJob(title: "device", attemptId: files[0].attemptId, state: "completed", total: 1, requiredTotal: 1, completed: 1, completedRequired: 1, handledTaskIds: [], errors: [], files: [files[0]])
+        }
+        manager.prepare()
+        precondition(tidy() != nil, "waking for session events keeps completed jobs")
+        func tidyStatus() -> String? {
+            let done = DispatchSemaphore(value: 0)
+            var state: String?
+            manager.status(jobId: "tidy") { state = try? $0.get().0; done.signal() }
+            precondition(done.wait(timeout: .now() + 5) == .success)
+            return state
+        }
+        precondition(tidyStatus() == "completed")
+        precondition(tidyStatus() == "completed", "repeated reads in the same run still find the job")
+        manager.prepareAfterLaunch()
+        precondition(tidy() == nil)
+        precondition(manager.mutateJobs { $0["failed"]?.state } == "failed")
+        precondition(manager.mutateJobs { $0["device"]?.state } == "completed", "the web layer still has to import a device download")
+        precondition(manager.mutateJobs { $0["control"] } != nil)
+        print("PASS finished files drop their URLs and completed book downloads are pruned at launch")
+
+        // A completed job stored by an earlier build, with its URLs and without
+        // the reported flag, still decodes and is tidied on its first read.
+        let legacy: [String: Any] = ["title": "legacy", "attemptId": "old", "state": "completed", "total": 1, "requiredTotal": 1,
+            "completed": 1, "completedRequired": 1, "handledTaskIds": [7], "errors": [String](), "enqueuedAt": 1.0,
+            "files": [["jobId": "tidy", "attemptId": "old", "source": tidyInfo(first).source!, "allowedOrigin": "https://books.example:443",
+                       "allowedBasePath": "", "destination": first.absoluteString, "label": "tidy-1", "required": true]]]
+        // Recovery passes from the launches above run on the session's queue; a
+        // status read queues behind them, so none can tidy the record early.
+        let drained = DispatchSemaphore(value: 0)
+        manager.status(jobId: "control") { _ in drained.signal() }
+        precondition(drained.wait(timeout: .now() + 5) == .success)
+        var stored = try JSONSerialization.jsonObject(with: defaults.data(forKey: "operalibre.background-download-jobs")!) as! [String: Any]
+        stored["tidy"] = legacy
+        defaults.set(try JSONSerialization.data(withJSONObject: stored), forKey: "operalibre.background-download-jobs")
+        let decoded = StoredRecordMap<StoredBackgroundJob>(decoding: defaults.data(forKey: "operalibre.background-download-jobs")).records["tidy"]
+        precondition(decoded?.files?.first?.source == tidyInfo(first).source)
+        precondition(tidyStatus() == "completed")
+        precondition(tidy()!.files!.allSatisfy { $0.source == nil })
+        print("PASS a completed job from an earlier build decodes and is tidied")
     }
 }

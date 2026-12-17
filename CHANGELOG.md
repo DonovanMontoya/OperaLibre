@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- After you finish a book, the app asks once how it was, with a heart, a thumbs up, or a thumbs down. The card waits until the app is idle, only asks about a book finished in the last two weeks that has no rating yet, and closes with one tap. When progress sharing is on, the Also read by list on a book's page shows each listener's rating beside their name. ([#644](https://github.com/DonovanMontoya/OperaLibre/pull/644))
+- Book gift setup opens with a one-line verdict on whether gifts should reach phones on any network, and a Check connection button that tests the broker and the relay and direct routes. ([#654](https://github.com/DonovanMontoya/OperaLibre/pull/654))
+
+### Changed
+
+- The third rating is now Not for me, shown as a thumbs down, instead of It was fine. A book already rated It was fine shows Not for me. ([#644](https://github.com/DonovanMontoya/OperaLibre/pull/644))
+- The library uses less data and opens faster. The book list leaves out fields the apps already had elsewhere, an unchanged library or read-along timing map comes back as a short "not modified" reply, and the server compresses more of what it sends with Brotli or Zstd. A shelf of 200 or more books draws its first rows before the rest. ([#648](https://github.com/DonovanMontoya/OperaLibre/pull/648), [#651](https://github.com/DonovanMontoya/OperaLibre/pull/651), [#662](https://github.com/DonovanMontoya/OperaLibre/pull/662))
+- Shelves, catalog grids, profile recents, and CarPlay lists load 360px cover thumbnails instead of full-size covers, while book pages and CarPlay's Now Playing keep the larger art. In the browser, covers, ebooks, and audio stay cached after you sign in again, and CarPlay keeps its saved covers when the app switches between your server's home and remote addresses. ([#650](https://github.com/DonovanMontoya/OperaLibre/pull/650))
+- While a book plays, your position is still saved on the device every 2 seconds but sent to the server every 15 seconds. Pausing, seeking, changing chapters or books, and leaving the app still send it right away. Background tabs stop polling the server, and the apps try all of a server's addresses at once when reconnecting. ([#655](https://github.com/DonovanMontoya/OperaLibre/pull/655))
+- The web app's first download is about 29% smaller. Settings, Administration, your profile, games, uploads, and the reader load when you open them. If one of those screens fails to load after a server update, it shows a Reload button and playback keeps going. ([#656](https://github.com/DonovanMontoya/OperaLibre/pull/656))
+- Offline downloads in the iPhone and Android apps pick up where they stopped after an interruption instead of starting over. ([#656](https://github.com/DonovanMontoya/OperaLibre/pull/656))
+- The seam between the two pages on iPad, and on an iPhone Duo without fold detection, is a thin gold line that runs the full height instead of a stitched spine that stopped short. ([#661](https://github.com/DonovanMontoya/OperaLibre/pull/661))
+
+### Fixed
+
+- Wrapped's finished books slide shows a cover for every finished book up to 20, with a "+N" tile past that, so the wall matches the count above it. Its text stays readable over light covers. ([#634](https://github.com/DonovanMontoya/OperaLibre/pull/634))
+- Turning on the Cloudflare relay for book gifts works. It always failed with "Cloudflare returned an unusable relay key." ([#654](https://github.com/DonovanMontoya/OperaLibre/pull/654))
+- Book gifts no longer report "recovery state is busy; retry later" because the server started another program, such as ffmpeg, at the same moment. ([#660](https://github.com/DonovanMontoya/OperaLibre/pull/660))
+- In a browser window less than 520px tall and wider than 960px, the library stays in its column instead of covering the left edge of the Now Playing card. ([#649](https://github.com/DonovanMontoya/OperaLibre/pull/649))
+- Going back to the library or the Shelf tab from a book page shows the playing book again, so an iPhone Duo or a split window no longer keeps a book page with no way back. ([#661](https://github.com/DonovanMontoya/OperaLibre/pull/661))
+- A wrong current password typed while signed in, such as when changing your password, counts toward the same limit as a wrong password at sign-in. Behind a trusted reverse proxy that adds its own X-Forwarded-For line, the server reads the client's address from that line, so a client can't pose as another address. ([#662](https://github.com/DonovanMontoya/OperaLibre/pull/662))
+- The server uses serde_json 1.0.157, which fixes two security advisories (RUSTSEC-2026-0649 and RUSTSEC-2026-0650). ([#635](https://github.com/DonovanMontoya/OperaLibre/pull/635))
+
 ## [0.5.8] - 2026-12-06
 
 ### Added

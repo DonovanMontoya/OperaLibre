@@ -1,3 +1,7 @@
+import type { Book } from "./types";
+import type { ChapterSegment } from "./chapters";
+import type { NativeAudioQueueTrack } from "./nativeAudio";
+
 type LocalFirstSource = { url: string; local: boolean };
 
 export function resolveLocalFirstSources<T>(
@@ -15,6 +19,41 @@ export function resolveLocalFirstSources<T>(
       return { url: remoteUrl(item), local: false };
     }
   }));
+}
+
+export function buildNativeQueue(
+  book: Book,
+  firstTrack: number,
+  chapters: readonly ChapterSegment[],
+  sources: readonly LocalFirstSource[]
+): NativeAudioQueueTrack[] {
+  const byTrack = new Map<string, ChapterSegment[]>();
+  for (const chapter of chapters) {
+    const group = byTrack.get(chapter.trackId);
+    if (group) group.push(chapter);
+    else byTrack.set(chapter.trackId, [chapter]);
+  }
+  let offset = 0;
+  const queue: NativeAudioQueueTrack[] = [];
+  for (const [index, track] of book.tracks.entries()) {
+    if (index >= firstTrack) {
+      queue.push({
+        url: sources[index - firstTrack].url,
+        trackId: track.id,
+        bookOffsetSeconds: offset,
+        title: track.title,
+        artist: book.author ?? "Audiobook",
+        album: book.title,
+        chapters: (byTrack.get(track.id) ?? []).map((chapter) => ({
+          title: chapter.title,
+          startSeconds: chapter.startSeconds - offset,
+          durationSeconds: chapter.durationSeconds
+        }))
+      });
+    }
+    offset += track.durationSeconds ?? 0;
+  }
+  return queue;
 }
 
 export function canPublishNativeQueue(

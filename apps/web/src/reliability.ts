@@ -619,7 +619,7 @@ export function summarizeBookProgress(
   };
 }
 
-function normalizedBookTitle(value: string): string {
+export function normalizedBookTitle(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 }
 
@@ -639,6 +639,10 @@ function durationsMatch(left: number | null, right: number | null): boolean {
   return Math.abs(left - right) <= tolerance;
 }
 
+export function normalizedAsin(asin: string | null | undefined) {
+  return asin?.trim().toUpperCase() || null;
+}
+
 export function deviceBookMatchesServer(
   device: {
     title: string;
@@ -655,8 +659,8 @@ export function deviceBookMatchesServer(
     tracks?: Array<{ fileName: string; durationSeconds: number | null }>;
   }
 ): boolean {
-  const deviceAsin = device.asin?.trim().toUpperCase();
-  const serverAsin = server.asin?.trim().toUpperCase();
+  const deviceAsin = normalizedAsin(device.asin);
+  const serverAsin = normalizedAsin(server.asin);
   if (deviceAsin && serverAsin) {
     return deviceAsin === serverAsin;
   }

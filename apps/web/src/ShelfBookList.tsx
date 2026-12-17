@@ -1,6 +1,7 @@
+import { ShelfPage } from "./ShelfPage";
 import { BookHeadphones, BookOpen, Check, ChevronDown, Cloud, Images, Search, Smartphone, Timer, TriangleAlert, Users } from "lucide-react";
 import { hasExtras } from "./readalong";
-import { memo, type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
+import { memo, type PointerEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { compactProgressLabel } from "./bookProgress";
 import type { ShelfViewMode } from "./shelfView";
 import { bookReadingAvailability, SHELF_FACET_PREVIEW_COUNT, type ShelfFacetOption, type ShelfFilters, tagForShelfSort } from "./shelfFilters";
@@ -10,6 +11,7 @@ import { bookSortGroupCaption, shelfLetterIndex, type SortMode } from "./shelfSo
 import { bookProgressLabel, bookSubtitle, countLabel, durationFromTracks, formatDurationLabel } from "./formatting";
 import { CoverArt } from "./CoverArt";
 import type { OfflineReadiness } from "./offlineReadiness";
+import { SHELF_FIRST_ROWS_PER_LEAF, firstShelfRows, SHELF_STAGING_MIN_ROWS, shelfRowCount } from "./shelfStaging";
 
 /**
  * One column of the filter panel: a heading and a cloud of toggleable chips.
@@ -97,9 +99,10 @@ export function ShelfFacetGroup({
   );
 }
 
-type ShelfRun = { label: string | null; collapsed: boolean; items: Array<{ book: Book; index: number }> };
+type ShelfRun = { label: string | null; collapsed: boolean; items: Array<{ book: Book; index: number }>; /** Its size while only its first rows are drawn. */ total?: number };
 
 const letterName = (letter: string) => letter === "#" ? "Numbers and symbols" : letter;
+const runSize = (run: ShelfRun) => run.total ?? run.items.length;
 
 /**
  * The A–Z strip beside a lettered shelf. Tapping or dragging along it brings
@@ -187,6 +190,11 @@ const ShelfLetterIndex = memo(function ShelfLetterIndex({ headings, reversed }: 
   );
 });
 
+// Whether the shelf has drawn any books in this run of the app. Only that
+// first drawing is staged: afterwards the listener may be anywhere on the
+// shelf, and a list that shrank for a frame would move them.
+let shelfDrawn = false;
+
 /**
  * The shelf's book rows. Memoized because the rest of MainApp re-renders on
  * every media clock tick, and a large library's rows (covers, icons, labels)
@@ -195,6 +203,7 @@ const ShelfLetterIndex = memo(function ShelfLetterIndex({ headings, reversed }: 
  */
 export const ShelfBookList = memo(function ShelfBookList({
   columns,
+  shelfExpanded,
   viewMode,
   sortMode,
   lettered,
@@ -215,6 +224,7 @@ export const ShelfBookList = memo(function ShelfBookList({
   onToggleGroup
 }: {
   columns: ShelfRun[][];
+  shelfExpanded: boolean;
   viewMode: ShelfViewMode;
   sortMode: SortMode;
   lettered: boolean;
@@ -243,20 +253,65 @@ export const ShelfBookList = memo(function ShelfBookList({
   const letterHeadings = useMemo(() => lettered
     ? [...new Set(columns.flat().map(run => run.label ?? "#"))]
     : [], [columns, lettered]);
+  // A long shelf opens with its first screens of rows, so the first frame is
+  // not held back by the thousands of elements below it. The rest follow in
+  // an ordinary update straight after that frame: a transition would be
+  // restarted by every media clock tick while a book plays.
+  const [whole, setWhole] = useState(shelfDrawn);
+  const rowCount = useMemo(() => shelfRowCount(columns), [columns]);
+  const longFlatList = !native && !isGridView && columns.length === 1 && rowCount >= SHELF_STAGING_MIN_ROWS
+    && columns[0].every((run) => run.label === null && run.items.length === 1)
+    && typeof ResizeObserver !== "undefined";
+  // The expanded shelf lays out individual books in a CSS grid even when
+  // the data has a single column. A page wrapper would occupy one cell.
+  const windowed = longFlatList && !shelfExpanded && typeof IntersectionObserver !== "undefined";
+  const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!longFlatList) return;
+    const element = list.current!;
+    const pane = element.closest<HTMLElement>(".library-pane");
+    if (!pane) return;
+    // Pages can grow as rows load or their padding animates after a view
+    // change. Follow the bottom only while the reader is still there.
+    let end = 0;
+    const size = new ResizeObserver(() => {
+      const next = pane.scrollHeight - pane.clientHeight;
+      if (next > end && end > 0 && pane.scrollTop >= end - 1) pane.scrollTop = next;
+      end = next;
+    });
+    size.observe(element);
+    size.observe(pane);
+    return () => size.disconnect();
+  }, [longFlatList, rowCount]);
+  const staged = !windowed && !whole && rowCount >= SHELF_STAGING_MIN_ROWS;
+  const shownColumns = useMemo(() => staged ? firstShelfRows(columns) : columns, [columns, staged]);
+  useEffect(() => {
+    if (windowed || whole || rowCount === 0) return;
+    shelfDrawn = true;
+    if (!staged) {
+      setWhole(true);
+      return;
+    }
+    // After the first rows are painted. A hidden page gets no frames, so a
+    // timer stands behind the frame request. Finishing twice changes nothing.
+    const finish = () => setWhole(true);
+    const frame = window.requestAnimationFrame(() => window.setTimeout(finish, 0));
+    const timer = window.setTimeout(finish, 250);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [rowCount, staged, whole, windowed]);
   // A series or a tag's reading order is a sequence; the books left over
   // under "Standalone" or "Untagged", and every genre or status, are not.
   const isSequence = (book: Book) => sortMode === "series" ? !!book.metadata.series?.trim()
     : sortMode === "tag" && !!tagForShelfSort(book, shelfTags);
-  return (
-    <div className={`book-list ${viewMode === "grid" ? "is-grid" : viewMode === "compact" ? "is-list is-compact" : "is-list"} ${lettered ? "is-lettered" : ""}`}>
-      {columns.map((column, columnIndex) => (
-        <div className="book-leaf" key={`leaf-${columnIndex}`}>
-        {column.map((run) => (
+  const renderRun = (run: ShelfRun) => (
         <section className={`book-sort-run ${run.collapsed ? "is-collapsed" : ""} ${isSequence(run.items[0].book) ? "is-sequence" : ""}`} key={`${run.label ?? "book"}-${run.items[0].book.id}`} data-letter={lettered ? run.label ?? undefined : undefined}>
           {lettered ? (
-            <div className="book-letter" role="heading" aria-level={2} aria-label={`${letterName(run.label!)}, ${run.items.length} ${run.items.length === 1 ? "book" : "books"}`}>
+            <div className="book-letter" role="heading" aria-level={2} aria-label={`${letterName(run.label!)}, ${runSize(run)} ${runSize(run) === 1 ? "book" : "books"}`}>
               <strong>{run.label}</strong>
-              <em>{run.items.length}</em>
+              <em>{runSize(run)}</em>
             </div>
           ) : run.label ? (
             <div className="book-sort-group" role="heading" aria-level={2}>
@@ -269,7 +324,7 @@ export const ShelfBookList = memo(function ShelfBookList({
                 <ChevronDown className="book-sort-group-chevron" size={13} strokeWidth={2} aria-hidden="true" />
                 <span>{bookSortGroupCaption(sortMode)}</span>
                 <strong>{run.label}</strong>
-                <em>{run.items.length} {run.items.length === 1 ? "book" : "books"}</em>
+                <em>{runSize(run)} {runSize(run) === 1 ? "book" : "books"}</em>
               </button>
             </div>
           ) : null}
@@ -410,10 +465,31 @@ export const ShelfBookList = memo(function ShelfBookList({
         );
           })}</div>}
         </section>
-        ))}
+  );
+  const pageSize = SHELF_FIRST_ROWS_PER_LEAF;
+  return (
+    <div ref={list} className={`book-list ${viewMode === "grid" ? "is-grid" : viewMode === "compact" ? "is-list is-compact" : "is-list"} ${lettered ? "is-lettered" : ""}`}
+      onKeyDown={longFlatList ? (event) => {
+        if (event.key !== "End" || event.defaultPrevented || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return;
+        const pane = event.currentTarget.closest<HTMLElement>(".library-pane");
+        if (!pane) return;
+        // An animated jump can outlive its target as row heights change.
+        event.preventDefault();
+        pane.scrollTop = pane.scrollHeight;
+      } : undefined}
+    >
+      {shownColumns.map((column, columnIndex) => (
+        <div className="book-leaf" key={`leaf-${columnIndex}`}>
+          {windowed ? Array.from({ length: Math.ceil(column.length / pageSize) }, (_, index) => {
+            const start = index * pageSize;
+            const count = Math.min(pageSize, column.length - start);
+            return <ShelfPage key={`${viewMode}-${start}-${count}`} start={start} count={count}
+              render={() => column.slice(start, start + count).map(renderRun)} />;
+          }) : column.map(renderRun)}
         </div>
       ))}
-      {lettered && letterHeadings.length > 0 && !(ios && !isGridView) ? <ShelfLetterIndex headings={letterHeadings} reversed={sortReversed} /> : null}
+      {/* The strip watches the letter sections, so it waits for all of them. */}
+      {lettered && !staged && letterHeadings.length > 0 && !(ios && !isGridView) ? <ShelfLetterIndex headings={letterHeadings} reversed={sortReversed} /> : null}
     </div>
   );
 });

@@ -10,12 +10,58 @@ private final class ViewportPageLoad: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded.fulfill() }
 }
 
+private struct WebKitUnavailable: Error, CustomStringConvertible {
+    let reason: String
+    var description: String { reason }
+}
+
 /// Compile alongside NativeTabs.swift. The isolated test bundle supplies a
 /// plain ViewController with an optional webView; no app plugins are needed here.
 @MainActor
 final class NativeTabsTests: XCTestCase {
     // A cold CI simulator can take well over 10 seconds to start its first web process.
     static let pageLoadTimeout: TimeInterval = 45
+    // CI's simulator sometimes starts no new process at all for over a minute (73
+    // seconds in one run), and WebKit's first page needs three new processes.
+    static let webKitStartLimit: TimeInterval = 120
+    private static var webKitWarmUp: (webView: WKWebView, observer: ViewportPageLoad)?
+    private static var webKitFailure: String?
+
+    // Start WebKit's processes once, before any test, so that wait is not charged
+    // to whichever test loads a page first. The page is shown in a window so WebKit
+    // keeps it in the foreground however long the processes take to start. The
+    // web view stays alive so later pages reuse its GPU and network processes.
+    override class func setUp() {
+        super.setUp()
+        let started = Date()
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        let loaded = XCTestExpectation(description: "WebKit warm-up page loaded")
+        let observer = ViewportPageLoad(loaded)
+        webView.navigationDelegate = observer
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: webView.frame)
+        window.frame = webView.frame
+        window.addSubview(webView)
+        window.isHidden = false
+        webView.loadHTMLString("<meta name='viewport' content='width=device-width,initial-scale=1'>", baseURL: nil)
+        let result = XCTWaiter().wait(for: [loaded], timeout: webKitStartLimit)
+        webView.removeFromSuperview()
+        window.isHidden = true
+        let seconds = Date().timeIntervalSince(started)
+        NSLog("NativeTabsTests: WebKit warm-up %@ after %.1f seconds",
+              result == .completed ? "loaded" : "gave up", seconds)
+        if result == .completed {
+            webKitWarmUp = (webView, observer)
+        } else {
+            webKitFailure = "WebKit could not load a blank page within \(Int(webKitStartLimit)) seconds "
+                + "of the suite starting, so no page test can run"
+        }
+    }
+
+    /// Call before loading a page: fails with the warm-up's reason instead of a page timeout.
+    private func requireWebKit() throws {
+        if let failure = Self.webKitFailure { throw WebKitUnavailable(reason: failure) }
+    }
 
     private let items: [JSObject] = [
         ["id": "shelf", "title": "Shelf"],
@@ -34,6 +80,7 @@ final class NativeTabsTests: XCTestCase {
     }
 
     func testNativeResizeReachesLoadedWebDocumentWithoutDuplicateLayoutEvents() async throws {
+        try requireWebKit()
         let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 669, height: 951))
         let loaded = expectation(description: "Viewport document loaded")
         let observer = ViewportPageLoad(loaded)
@@ -95,6 +142,7 @@ final class NativeTabsTests: XCTestCase {
 
     @available(iOS 18.0, *)
     func testFloatingTabPresentationFollowsHostGeometryAcrossWindowResizes() async throws {
+        try requireWebKit()
         let webView = WKWebView()
         let loaded = expectation(description: "Tab presentation document loaded")
         let observer = ViewportPageLoad(loaded)
@@ -123,7 +171,7 @@ final class NativeTabsTests: XCTestCase {
             controller.view.layoutIfNeeded()
             navigation.view.layoutIfNeeded()
             let host = try XCTUnwrap(navigation.selectedViewController)
-            // The hostless bundle does not render iPad's floating platter.
+            // The test's own window does not render iPad's floating platter.
             // Supply its content clearance through UIKit's real safe area.
             host.additionalSafeAreaInsets.top = sizeClass == .regular ? 68 : 0
             host.view.setNeedsLayout()
@@ -277,6 +325,7 @@ final class NativeTabsTests: XCTestCase {
         // The side tab bar this recreates is iOS 27 layout. On iOS 18 the same
         // setup never produces a side column, so the page never gets a rail.
         guard #available(iOS 27.0, *) else { throw XCTSkip("The side tab bar needs iOS 27") }
+        try requireWebKit()
         let webView = WKWebView()
         let loaded = expectation(description: "Rail document loaded")
         let observer = ViewportPageLoad(loaded)
@@ -295,7 +344,7 @@ final class NativeTabsTests: XCTestCase {
         configure(controller)
         let navigation = try XCTUnwrap(controller.children.compactMap { $0 as? UITabBarController }.first)
         let host = try XCTUnwrap(navigation.selectedViewController)
-        // The hostless bundle cannot show the cover-screen bar. Recreate its
+        // The test's own window cannot show the cover-screen bar. Recreate its
         // shape: a side column, the empty UITabBar, and a separate platter.
         host.additionalSafeAreaInsets.left = 84
         window.layoutIfNeeded()

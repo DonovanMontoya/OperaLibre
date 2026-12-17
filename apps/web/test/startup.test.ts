@@ -3,7 +3,7 @@ import test from "node:test";
 import {
   LAUNCH_INTRO_MS,
   canResolveStartupNavigation,
-  canRestoreCachedNativeSession,
+  canRestoreCachedSession,
   LAUNCH_SETTLE_LIMIT_MS,
   launchCoverHoldMs,
   launchIntroRemainingMs,
@@ -16,9 +16,13 @@ import {
 } from "../src/startup.ts";
 
 test("downloaded books restore from the cached account without a media token", () => {
-  assert.equal(canRestoreCachedNativeSession(true, "session-token", true), true);
-  assert.equal(canRestoreCachedNativeSession(true, null, true), false);
-  assert.equal(canRestoreCachedNativeSession(false, "session-token", true), false);
+  assert.equal(canRestoreCachedSession(true, "session-token", true), true);
+  assert.equal(canRestoreCachedSession(true, null, true), false);
+  assert.equal(canRestoreCachedSession(true, "session-token", false), false);
+  // A browser's session is a cookie: the cached account is what it has to go on.
+  assert.equal(canRestoreCachedSession(false, null, true), true);
+  assert.equal(canRestoreCachedSession(false, "session-token", true), true);
+  assert.equal(canRestoreCachedSession(false, null, false), false);
 });
 
 test("reconnecting refreshes credentials only for an incomplete server session", () => {

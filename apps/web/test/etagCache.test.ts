@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ConditionalCaches, EtagCache, SYNC_MAP_MAX_ENTRIES } from "../src/etagCache.ts";
+import { ConditionalCaches, EtagCache, PER_ITEM_MAX_ENTRIES, SYNC_MAP_MAX_ENTRIES } from "../src/etagCache.ts";
 
 test("EtagCache isolates scopes, returns cached values, and evicts oldest entries by LRU", () => {
   const cache = new EtagCache(2);
@@ -49,4 +49,24 @@ test("ConditionalCaches keeps only a couple of sync maps without evicting the li
   caches.clear();
   assert.equal(caches.for("/api/books").get("scope", "/api/books"), undefined);
   assert.equal(caches.for("/api/books/c/sync").get("scope", "/api/books/c/sync"), undefined);
+});
+
+test("per-book answers and job polls never evict the listing or the catalogue", () => {
+  const caches = new ConditionalCaches();
+  caches.for("/api/books").set("scope", "/api/books", '"list"', ["book"]);
+  caches.for("/api/libation/books").set("scope", "/api/libation/books", '"catalogue"', []);
+  for (let index = 0; index < PER_ITEM_MAX_ENTRIES * 2; index += 1) {
+    for (const path of [`/api/books/b${index}/clips`, `/api/books/b${index}/rating`, `/api/books/b${index}/chapter-notes`, `/api/jobs/j${index}`]) {
+      caches.for(path).set("scope", path, '"x"', {});
+    }
+  }
+  assert.ok(caches.for("/api/books").get("scope", "/api/books"));
+  assert.ok(caches.for("/api/libation/books").get("scope", "/api/libation/books"));
+  const last = `/api/books/b${PER_ITEM_MAX_ENTRIES * 2 - 1}/rating`;
+  assert.ok(caches.for(last).get("scope", last));
+  assert.equal(caches.for("/api/books/b0/clips").get("scope", "/api/books/b0/clips"), undefined);
+  // The job list and the listing itself stay in the shared cache.
+  assert.equal(caches.for("/api/jobs?kind=libation"), caches.for("/api/books"));
+  caches.clear();
+  assert.equal(caches.for(last).get("scope", last), undefined);
 });

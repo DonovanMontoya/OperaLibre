@@ -367,14 +367,20 @@ fn notes_document(book_id: &str) -> String {
 }
 
 pub(crate) async fn load_notes(database: &Database, book_id: &str) -> Option<BookNotes> {
+    read_saved_notes(database, book_id).await.ok().flatten()
+}
+
+async fn read_saved_notes(
+    database: &Database,
+    book_id: &str,
+) -> Result<Option<BookNotes>, ApiError> {
     let name = notes_document(book_id);
-    let payload = database
-        .call(move |db| read_document(db, &name))
-        .await
-        .ok()
-        .flatten()?;
-    let stored: StoredBookNotes = serde_json::from_str(&payload).ok()?;
-    Some(BookNotes {
+    let Some(payload) = database.call(move |db| read_document(db, &name)).await? else {
+        return Ok(None);
+    };
+    let stored: StoredBookNotes = serde_json::from_str(&payload)
+        .map_err(|_| ApiError::internal("Could not read saved chapter notes."))?;
+    Ok(Some(BookNotes {
         chapters: stored
             .chapters
             .into_iter()
@@ -384,7 +390,7 @@ pub(crate) async fn load_notes(database: &Database, book_id: &str) -> Option<Boo
             })
             .collect(),
         updated_at: stored.updated_at,
-    })
+    }))
 }
 
 async fn save_notes(state: &AppState, book_id: &str, notes: &BookNotes) -> Result<(), ApiError> {
@@ -744,17 +750,28 @@ fn text_hash(text: &str) -> String {
     hex_digest(Sha256::digest(text.as_bytes()))
 }
 
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum GenerationMode {
+    Missing,
+    Regenerate,
+    #[serde(skip)]
+    Refresh,
+    #[serde(skip)]
+    Scheduled,
+}
+
 async fn run_generation(
     state: AppState,
     book_id: String,
     cancel: Arc<AtomicBool>,
     started: Arc<AtomicBool>,
     _running: tokio::sync::OwnedMutexGuard<()>,
-    scheduled: bool,
+    mode: GenerationMode,
 ) {
     let _permit = RUN_PERMIT.acquire().await;
     started.store(true, Ordering::SeqCst);
-    let outcome = generate(&state, &book_id, &cancel, scheduled).await;
+    let outcome = generate(&state, &book_id, &cancel, mode).await;
     let mut generations = GENERATIONS.lock().await;
     // The entry may since belong to a newer run, after a removal.
     let Some(generation) = generations
@@ -764,7 +781,11 @@ async fn run_generation(
         return;
     };
     match outcome {
-        Ok(()) | Err(GenerateError::Stopped) => {
+        Ok(Some(message)) => {
+            generation.status.state = "partial";
+            generation.status.error = Some(message);
+        }
+        Ok(None) | Err(GenerateError::Stopped) => {
             generations.remove(&book_id);
         }
         Err(GenerateError::Failed(message)) => {
@@ -789,8 +810,8 @@ async fn generate(
     state: &AppState,
     book_id: &str,
     cancel: &AtomicBool,
-    scheduled: bool,
-) -> Result<(), GenerateError> {
+    mode: GenerationMode,
+) -> Result<Option<String>, GenerateError> {
     let stop_check = || {
         if cancel.load(Ordering::Relaxed) {
             Err(GenerateError::Stopped)
@@ -800,7 +821,7 @@ async fn generate(
     };
     stop_check()?;
     let settings = load_settings(state).await;
-    if !settings.enabled || (scheduled && settings.provider.is_none()) {
+    if !settings.enabled || (mode == GenerationMode::Scheduled && settings.provider.is_none()) {
         return Err(GenerateError::Stopped);
     }
     let provider = settings.provider;
@@ -833,8 +854,8 @@ async fn generate(
         .map_err(|_| {
             GenerateError::Failed("Could not prepare a connection to the model provider.".into())
         })?;
-    let mut notes = load_notes(&state.database, book_id)
-        .await
+    let mut notes = read_saved_notes(&state.database, book_id)
+        .await?
         .unwrap_or_default();
     // Notes for chapters the book no longer has would mislead.
     notes.chapters.retain(|note| {
@@ -845,7 +866,20 @@ async fn generate(
         })
     });
 
-    let needs_transcript = plans.iter().any(|plan| plan.ebook_text.is_none());
+    // Keep saved summaries even if the provider or source text changed.
+    let preserved: std::collections::HashSet<_> = notes
+        .chapters
+        .iter()
+        .filter(|note| {
+            note.summary.is_some()
+                && (matches!(mode, GenerationMode::Scheduled | GenerationMode::Missing)
+                    || provider.is_none())
+        })
+        .map(|note| note.index)
+        .collect();
+    let needs_transcript = plans
+        .iter()
+        .any(|plan| plan.ebook_text.is_none() && !preserved.contains(&plan.index));
     let tools = if needs_transcript {
         transcription_tools(state).await
     } else {
@@ -867,10 +901,30 @@ async fn generate(
         GenerateError::Failed(format!("Could not create a work folder: {error}"))
     })?;
     let total = plans.len();
+    let mut skipped = 0;
+    let mut first_failure = String::new();
     let mut prior_summaries: Vec<(String, String)> = Vec::new();
 
     for (position, plan) in plans.iter().enumerate() {
         stop_check()?;
+        if position > 0 {
+            let previous = &plans[position - 1];
+            if let Some(summary) = notes
+                .chapters
+                .iter()
+                .find(|note| note.index == previous.index)
+                .and_then(|note| note.summary.clone())
+            {
+                prior_summaries.push((previous.title.clone(), summary));
+                if prior_summaries.len() > PRIOR_SUMMARIES {
+                    prior_summaries.remove(0);
+                }
+            }
+        }
+        if preserved.contains(&plan.index) {
+            set_status(book_id, |status| status.completed = position + 1).await;
+            continue;
+        }
         let label = format!("Chapter {} of {total}: {}", position + 1, plan.title);
         let (text, source) = match &plan.ebook_text {
             Some(text) => (text.clone(), TextSource::Ebook),
@@ -965,7 +1019,7 @@ async fn generate(
                     }
                 }
         });
-        if !up_to_date {
+        if !up_to_date || mode == GenerationMode::Regenerate {
             let mut note = ChapterNote {
                 index: plan.index,
                 title: plan.title.clone(),
@@ -988,7 +1042,7 @@ async fn generate(
                 })
                 .await;
                 let (chapter_text, truncated) = head_characters(&text, MAX_CHAPTER_CHARACTERS);
-                let request = NoteRequest {
+                let mut request = NoteRequest {
                     book_title: &book.title,
                     author: book.author.as_deref(),
                     chapter_title: &plan.title,
@@ -997,10 +1051,32 @@ async fn generate(
                     source,
                     text: chapter_text,
                     prior: &prior_summaries,
+                    retry: false,
                 };
-                let written = write_note(&client, provider, &request)
-                    .await
-                    .map_err(GenerateError::Failed)?;
+                let mut result = write_note(&client, provider, &request).await;
+                if matches!(result, Err(NoteError::Invalid(_))) {
+                    stop_check()?;
+                    set_status(book_id, |status| {
+                        status.step = format!("Retrying notes for {label}")
+                    })
+                    .await;
+                    request.prior = &[];
+                    request.retry = true;
+                    result = write_note(&client, provider, &request).await;
+                }
+                let written = match result {
+                    Ok(written) => written,
+                    Err(NoteError::Provider(message)) => {
+                        return Err(GenerateError::Failed(message));
+                    }
+                    Err(NoteError::Invalid(reason) | NoteError::Refused(reason)) => {
+                        if skipped == 0 {
+                            first_failure = format!("Chapter {}: {reason}", position + 1);
+                        }
+                        skipped += 1;
+                        continue;
+                    }
+                };
                 note.synopsis = Some(written.synopsis);
                 note.summary = Some(written.summary);
                 note.people = written.people;
@@ -1018,20 +1094,15 @@ async fn generate(
             // was already paid for.
             save_notes(state, book_id, &notes).await?;
         }
-        if let Some(summary) = notes
-            .chapters
-            .iter()
-            .find(|note| note.index == plan.index)
-            .and_then(|note| note.summary.clone())
-        {
-            prior_summaries.push((plan.title.clone(), summary));
-            if prior_summaries.len() > PRIOR_SUMMARIES {
-                prior_summaries.remove(0);
-            }
-        }
         set_status(book_id, |status| status.completed = position + 1).await;
     }
-    Ok(())
+    if skipped > 0 {
+        if skipped > 1 {
+            first_failure.push_str(&format!(" Skipped {skipped} chapters in total."));
+        }
+        return Ok(Some(first_failure));
+    }
+    Ok(None)
 }
 
 fn head_characters(text: &str, max: usize) -> (&str, bool) {
@@ -1054,6 +1125,7 @@ struct NoteRequest<'a> {
     source: TextSource,
     text: &'a str,
     prior: &'a [(String, String)],
+    retry: bool,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -1109,6 +1181,9 @@ fn note_prompt(request: &NoteRequest<'_>) -> String {
     prompt.push_str("\n<chapter_text>\n");
     prompt.push_str(request.text);
     prompt.push_str("\n</chapter_text>\n\nWrite the notes for this chapter as JSON.");
+    if request.retry {
+        prompt.push_str("\nReturn only one JSON object for the chapter above. Use nonempty strings for synopsis and summary, and arrays of strings for people and terms. Use [] for empty lists. Keep the notes concise.");
+    }
     prompt
 }
 
@@ -1164,15 +1239,32 @@ fn openai_body(model: &str, request: &NoteRequest<'_>) -> serde_json::Value {
     })
 }
 
+#[derive(Debug, PartialEq)]
+enum NoteError {
+    Provider(String),
+    Invalid(&'static str),
+    Refused(&'static str),
+}
+
+impl From<String> for NoteError {
+    fn from(message: String) -> Self {
+        Self::Provider(message)
+    }
+}
+
+const REFUSAL: NoteError =
+    NoteError::Refused("The model declined to write notes for this chapter.");
+const TRUNCATED: NoteError = NoteError::Invalid("The model's notes for this chapter were cut off.");
+
 /// The note in a reply, or why there is none, as the administrator should
 /// read it.
-fn anthropic_note(reply: &serde_json::Value) -> Result<WrittenNote, String> {
+fn anthropic_note(reply: &serde_json::Value) -> Result<WrittenNote, NoteError> {
     match reply.get("stop_reason").and_then(|reason| reason.as_str()) {
         Some("refusal") => {
-            return Err("The model declined to write notes for this chapter.".into());
+            return Err(REFUSAL);
         }
         Some("max_tokens") => {
-            return Err("The model's notes for this chapter were cut off.".into());
+            return Err(TRUNCATED);
         }
         _ => {}
     }
@@ -1187,23 +1279,34 @@ fn anthropic_note(reply: &serde_json::Value) -> Result<WrittenNote, String> {
     parse_note(&text)
 }
 
-fn openai_note(reply: &serde_json::Value) -> Result<WrittenNote, String> {
-    let text = reply
-        .pointer("/choices/0/message/content")
-        .and_then(|content| content.as_str())
-        .ok_or("The model's reply had no notes in it.")?;
+fn openai_note(reply: &serde_json::Value) -> Result<WrittenNote, NoteError> {
+    let choice = &reply["choices"][0];
+    if choice["finish_reason"] == "content_filter"
+        || choice["message"]["refusal"]
+            .as_str()
+            .is_some_and(|text| !text.trim().is_empty())
+    {
+        return Err(REFUSAL);
+    }
+    if choice["finish_reason"] == "length" {
+        return Err(TRUNCATED);
+    }
+    let text = choice["message"]["content"]
+        .as_str()
+        .ok_or(NoteError::Invalid("The model's reply had no notes in it."))?;
     parse_note(text)
 }
 
-fn parse_note(text: &str) -> Result<WrittenNote, String> {
+fn parse_note(text: &str) -> Result<WrittenNote, NoteError> {
     // Local models sometimes wrap JSON in a code fence despite being asked not to.
     let trimmed = text.trim();
     let body = trimmed
         .find('{')
         .zip(trimmed.rfind('}'))
+        .filter(|(start, end)| start < end)
         .map_or(trimmed, |(start, end)| &trimmed[start..=end]);
     let note: WrittenNote = serde_json::from_str(body)
-        .map_err(|_| "The model's reply was not the notes it was asked for.".to_string())?;
+        .map_err(|_| NoteError::Invalid("The model's reply was not the notes it was asked for."))?;
     if note.synopsis.len() > 16 * 1024
         || note.summary.len() > 128 * 1024
         || note.people.len() > 60
@@ -1214,10 +1317,12 @@ fn parse_note(text: &str) -> Result<WrittenNote, String> {
             .chain(&note.terms)
             .any(|item| item.len() > 4096)
     {
-        return Err("The model returned notes exceeding the size limits.".into());
+        return Err(NoteError::Invalid(
+            "The model returned notes exceeding the size limits.",
+        ));
     }
     if note.summary.trim().is_empty() {
-        return Err("The model wrote an empty summary.".into());
+        return Err(NoteError::Invalid("The model wrote an empty summary."));
     }
     Ok(WrittenNote {
         synopsis: note.synopsis.trim().to_string(),
@@ -1262,8 +1367,8 @@ async fn write_note(
     client: &reqwest::Client,
     provider: &Provider,
     request: &NoteRequest<'_>,
-) -> Result<WrittenNote, String> {
-    type Parse = fn(&serde_json::Value) -> Result<WrittenNote, String>;
+) -> Result<WrittenNote, NoteError> {
+    type Parse = fn(&serde_json::Value) -> Result<WrittenNote, NoteError>;
     let (http_request, parse): (_, Parse) = match provider.kind {
         ProviderKind::Anthropic => {
             let mut builder = client
@@ -1298,10 +1403,13 @@ async fn write_note(
     let body = String::from_utf8(bytes)
         .map_err(|_| "The model provider reply was not UTF-8.".to_string())?;
     if !status.is_success() {
-        return Err(provider_error(status, &body));
+        return Err(NoteError::Provider(provider_error(status, &body)));
     }
     let reply: serde_json::Value = serde_json::from_str(&body)
-        .map_err(|_| "The model provider's reply was not JSON.".to_string())?;
+        .map_err(|_| NoteError::Invalid("The model provider's reply was not JSON."))?;
+    if !reply["error"].is_null() {
+        return Err(NoteError::Provider(provider_error(status, &body)));
+    }
     parse(&reply)
 }
 
@@ -1356,6 +1464,23 @@ pub(crate) async fn generate_book_chapter_notes(
     Extension(auth): Extension<AuthUser>,
     Path(book_id): Path<String>,
 ) -> Result<Json<BookChapterNotes>, ApiError> {
+    start_generation(state, auth, book_id, GenerationMode::Refresh).await
+}
+
+pub(crate) async fn generate_with_mode(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
+    Path((book_id, mode)): Path<(String, GenerationMode)>,
+) -> Result<Json<BookChapterNotes>, ApiError> {
+    start_generation(state, auth, book_id, mode).await
+}
+
+async fn start_generation(
+    state: AppState,
+    auth: AuthUser,
+    book_id: String,
+    mode: GenerationMode,
+) -> Result<Json<BookChapterNotes>, ApiError> {
     require_admin(&auth)?;
     ensure_book(&state, &auth, &book_id).await?;
     let total = state
@@ -1373,7 +1498,7 @@ pub(crate) async fn generate_book_chapter_notes(
                 "Notes for this book are already being made.",
             ));
         }
-        queue_generation(&state, &mut generations, book_id.clone(), total, false);
+        queue_generation(&state, &mut generations, book_id.clone(), total, mode);
     }
     Ok(Json(book_notes_response(&state.database, &book_id).await))
 }
@@ -1381,7 +1506,7 @@ pub(crate) async fn generate_book_chapter_notes(
 fn generation_active(generations: &HashMap<String, Generation>, book_id: &str) -> bool {
     generations
         .get(book_id)
-        .is_some_and(|generation| generation.status.state != "failed")
+        .is_some_and(|generation| generation.status.state == "running")
 }
 
 fn queue_generation(
@@ -1389,7 +1514,7 @@ fn queue_generation(
     generations: &mut HashMap<String, Generation>,
     book_id: String,
     total: usize,
-    scheduled: bool,
+    mode: GenerationMode,
 ) {
     let cancel = Arc::new(AtomicBool::new(false));
     let started = Arc::new(AtomicBool::new(false));
@@ -1419,7 +1544,7 @@ fn queue_generation(
         cancel,
         started,
         guard,
-        scheduled,
+        mode,
     ));
 }
 
@@ -1575,7 +1700,15 @@ mod tests {
         );
         assert!(parse_note("{\"synopsis\":\"x\",\"summary\":\" \"}").is_err());
         let refused = serde_json::json!({ "stop_reason": "refusal", "content": [] });
-        assert!(anthropic_note(&refused).unwrap_err().contains("declined"));
+        assert_eq!(anthropic_note(&refused), Err(REFUSAL));
+        assert_eq!(
+            openai_note(&serde_json::json!({"choices":[{"message":{"refusal":"declined"}}]})),
+            Err(REFUSAL)
+        );
+        assert!(matches!(
+            parse_note("} broken {"),
+            Err(NoteError::Invalid(_))
+        ));
         let reply = serde_json::json!({
             "stop_reason": "end_turn",
             "content": [{ "type": "text", "text": "{\"synopsis\":\"s\",\"summary\":\"t\",\"people\":[],\"terms\":[]}" }],
@@ -1595,6 +1728,7 @@ mod tests {
             source: TextSource::Transcript,
             text: "words",
             prior: &prior,
+            retry: false,
         };
         let prompt = note_prompt(&request);
         assert!(prompt.starts_with("Book: Skyfall by R. Lee\nChapter 2 of 9: Two\n"));

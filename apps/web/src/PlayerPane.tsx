@@ -4,6 +4,8 @@ import type { SkipSource } from "./listeningEventsModel";
 import { createPortal } from "react-dom";
 import type { PopOutControl } from "./usePopOutPlayer";
 import { DemoMediaCredits } from "./DemoMediaCredits";
+import { DeviceImportButton, DeviceImportNotice } from "./DeviceImportNotice";
+import { booksInProgress } from "./readingQueue";
 import { BookPreviewBar, type PreviewPosition } from "./BookPreviewBar";
 import { BookCredits } from "./BookCredits";
 import { ChapterNotesPanel } from "./ChapterNotesPanel";
@@ -121,6 +123,7 @@ export function PlayerPane({
   demoMode,
   descriptionCanExpand,
   descriptionExpanded,
+  deviceImportBusy,
   displayBookRemainingSeconds,
   downloadStatus,
   downloadedBookIds,
@@ -128,6 +131,7 @@ export function PlayerPane({
   handlePlayerPaneScroll,
   hasNextChapter,
   hasPreviousChapter,
+  ios,
   isOperaLibre,
   isPlaying,
   isViewingPlayingBook,
@@ -141,6 +145,7 @@ export function PlayerPane({
   nativeTab,
   nextChapter,
   offlineDownloads,
+  onBrowseLibrary,
   openBookClips,
   previewBookClip,
   clipPreviewPending,
@@ -182,7 +187,6 @@ export function PlayerPane({
   selectedSharedReaders,
   setChaptersOpen,
   setDescriptionExpanded,
-  setLibraryOpen,
   setScrubPreview,
   setSelectedBookId,
   setShowChapterJumpTop,
@@ -223,6 +227,7 @@ export function PlayerPane({
   demoMode: boolean;
   descriptionCanExpand: boolean;
   descriptionExpanded: boolean;
+  deviceImportBusy: boolean;
   displayBookRemainingSeconds: number | null;
   downloadStatus: DeviceNotice | null;
   downloadedBookIds: Set<string>;
@@ -230,6 +235,7 @@ export function PlayerPane({
   handlePlayerPaneScroll: (event: UIEvent<HTMLElement>) => void;
   hasNextChapter: boolean;
   hasPreviousChapter: boolean;
+  ios: boolean;
   isOperaLibre: boolean;
   isPlaying: boolean;
   isViewingPlayingBook: boolean;
@@ -243,6 +249,7 @@ export function PlayerPane({
   nativeTab: NativeTab;
   nextChapter: () => void;
   offlineDownloads: ReturnType<typeof useOfflineDownloads>;
+  onBrowseLibrary: () => void;
   openBookClips: (book: Book, clipId?: string) => void;
   previewBookClip: (book: Book, clip: Clip) => void;
   clipPreviewPending: boolean;
@@ -287,7 +294,6 @@ export function PlayerPane({
   selectedSharedReaders: SharedProgress[];
   setChaptersOpen: Dispatch<SetStateAction<boolean>>;
   setDescriptionExpanded: Dispatch<SetStateAction<boolean>>;
-  setLibraryOpen: Dispatch<SetStateAction<boolean>>;
   setScrubPreview: Dispatch<SetStateAction<number | null>>;
   setSelectedBookId: Dispatch<SetStateAction<string | null>>;
   setShowChapterJumpTop: Dispatch<SetStateAction<boolean>>;
@@ -438,10 +444,7 @@ export function PlayerPane({
   const bookClips = useBookClips(contentsTabbed ? selectedBook : null, userId, clipsRefreshKey, clipList);
   const phoneWidth = usePhoneWidthWindow();
   // The books most recently in progress, offered when nothing is open.
-  const resumeBooks = useMemo(() => books
-    .filter(book => book.progress?.status === "inProgress")
-    .sort((a, b) => Number(b.progress?.updatedAt ?? 0) - Number(a.progress?.updatedAt ?? 0))
-    .slice(0, 3), [books]);
+  const resumeBooks = useMemo(() => booksInProgress(books).slice(0, 3), [books]);
   const compactActions = native || phoneWidth;
   const [bookActionsOpen, setBookActionsOpen] = useState(false);
   const [koboBookId, setKoboBookId] = useState<string | null>(null);
@@ -804,7 +807,7 @@ export function PlayerPane({
         type="button"
         className="library-open-btn"
         aria-label="Open library"
-        onClick={() => setLibraryOpen(true)}
+        onClick={onBrowseLibrary}
       >
         <Library size={16} />
         <span>Library</span>
@@ -1794,13 +1797,15 @@ export function PlayerPane({
         </>
       ) : (
         <div className="empty-player">
-          <Headphones size={48} strokeWidth={1.25} />
+          {(!ios || !resumeBooks.length) && <Headphones size={48} strokeWidth={1.25} />}
           {books.length > 0 ? (
             <>
-              <h2>Nothing <em>playing</em></h2>
+              {ios ? (
+                <h2>{resumeBooks.length ? "Continue listening" : "Choose a book"}</h2>
+              ) : <h2>Nothing <em>playing</em></h2>}
               {resumeBooks.length ? (
                 <>
-                  <p>Pick up where you left off.</p>
+                  {!ios && <p>Pick up where you left off.</p>}
                   <div className="empty-player-books">
                     {resumeBooks.map(book => (
                       <button key={book.id} type="button" className="empty-player-book" onClick={() => continueReadingBook(book)}>
@@ -1817,14 +1822,22 @@ export function PlayerPane({
                   </div>
                 </>
               ) : (
-                <p>Choose a book from your shelf to begin listening.</p>
+                !ios && <p>Choose a book from your shelf to begin listening.</p>
               )}
-              {/* Only shown where the library is a drawer; a wide window
-                  already has the shelf beside this page. */}
-              <button type="button" className="empty-player-browse" onClick={() => setLibraryOpen(true)}>
+              <button type="button" className="empty-player-browse" onClick={onBrowseLibrary}>
                 <Library size={15} />
                 <span>Browse the library</span>
               </button>
+            </>
+          ) : localMode && ios ? (
+            <>
+              <h2>Start listening</h2>
+              <p>Add an audiobook from this device to your shelf.</p>
+              {downloadStatus?.source === "deviceImport" ? (
+                <DeviceImportNotice notice={downloadStatus} busy={deviceImportBusy} onRetry={offlineDownloads.importFromDevice} />
+              ) : (
+                <DeviceImportButton busy={deviceImportBusy} onImport={offlineDownloads.importFromDevice} />
+              )}
             </>
           ) : (
             <>

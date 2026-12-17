@@ -1,5 +1,5 @@
 import type { AuthUser, Book } from "./types";
-import { cacheLibrary, cancelBookOfflineDownload, downloadBookForOffline, getBookOfflineReadiness, isBookDownloaded, removeBookDownload } from "./offline";
+import { cacheLibrary, cancelBookOfflineDownload, downloadBookForOffline, downloadCandidates, getBookOfflineReadiness, isBookDownloaded, removeBookDownload } from "./offline";
 import { getServerStorageKey, mediaUrl } from "./api";
 import { offlineDownloadMessage, type OfflineReadiness } from "./offlineReadiness";
 import { errorMessage } from "./formatting";
@@ -60,6 +60,7 @@ export function useOfflineDownloads({
   const activeDownloadIdsRef = useRef<Set<string>>(new Set());
   const retryDownloadIdsRef = useRef<Set<string>>(new Set());
   const cancellationsRef = useRef<Map<string, Promise<void>>>(new Map());
+  const scanUpdates = useRef<Map<string, OfflineReadiness | null> | null>(null);
   const [readiness, setReadiness] = useState<Record<string, OfflineReadiness>>({});
   const [online, setOnline] = useState(navigator.onLine !== false);
   const scope = getServerStorageKey();
@@ -81,17 +82,28 @@ export function useOfflineDownloads({
 
   useEffect(() => {
     let cancelled = false;
+    // A transfer or removal can finish after the key inventory was taken.
+    // Its individual check wins over both stages of this scan.
+    const updates = new Map<string, OfflineReadiness | null>();
+    scanUpdates.current = updates;
     void (async () => {
       // Scan one book at a time so a large shelf cannot flood IndexedDB or
       // the native file bridge. Audio alone decides whether a book plays
       // offline, so publish it before inspecting companions and sync maps.
       const downloaded: Book[] = [];
-      for (const book of booksRef.current) {
+      const shelf = booksRef.current;
+      const candidates = await downloadCandidates(shelf, scope).catch(() => shelf);
+      for (const book of candidates) {
         if (cancelled) return;
         if (await isBookDownloaded(book).catch(() => false)) downloaded.push(book);
       }
       if (cancelled) return;
-      setDownloadedBookIds(new Set(downloaded.map((book) => book.id)));
+      const ids = new Set(downloaded.map((book) => book.id));
+      for (const [id, state] of updates) {
+        if (state?.audio) ids.add(id);
+        else ids.delete(id);
+      }
+      setDownloadedBookIds(ids);
       const states: Record<string, OfflineReadiness> = {};
       for (const book of downloaded) {
         if (cancelled) return;
@@ -99,14 +111,23 @@ export function useOfflineDownloads({
         if (state) states[book.id] = state;
       }
       if (cancelled) return;
+      for (const [id, state] of updates) {
+        if (state) states[id] = state;
+        else delete states[id];
+      }
+      scanUpdates.current = null;
       setReadiness(states);
     })();
-    return () => { cancelled = true; };
-  }, [scanKey, booksRef, setDownloadedBookIds]);
+    return () => {
+      cancelled = true;
+      scanUpdates.current = null;
+    };
+  }, [scanKey, scope, booksRef, setDownloadedBookIds]);
 
   async function refreshReadiness(book: Book) {
     const state = await getBookOfflineReadiness(book);
     if (getServerStorageKey() !== scope) return state;
+    scanUpdates.current?.set(book.id, state);
     setReadiness((existing) => ({ ...existing, [book.id]: state }));
     setDownloadedBookIds((existing) => {
       const next = new Set(existing);
@@ -264,6 +285,8 @@ export function useOfflineDownloads({
   async function deleteDownloadedCopy(book: Book) {
     await removeBookDownload(book);
     await refreshReadiness(book).catch(() => undefined);
+    if (getServerStorageKey() !== scope) return;
+    scanUpdates.current?.set(book.id, null);
     setDownloadedBookIds((existing) => {
       const next = new Set(existing);
       next.delete(book.id);

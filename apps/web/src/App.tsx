@@ -1,5 +1,5 @@
 import { Capacitor } from "@capacitor/core";
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   clearServerUrl,
   droppedUnsupportedServer,
@@ -18,23 +18,18 @@ import {
   reconnectUsingServerAliases,
   setStoredMediaToken,
   setStoredToken,
+  setResponseSnapshotStore,
   setUnauthorizedHandler
 } from "./api";
 import { AuthGate, ServerSetup } from "./Auth";
 import { clearCarLibrary } from "./carPlay";
 import { DEMO_USER, enterDemoMode, exitDemoMode, isDemoMode } from "./demo";
-import { GiftAppBoundary } from "./GiftAppBoundary";
-import { compareAndSwapNativeGiftRecoveryState, loadOptionalNativeGiftRecoveryState } from "./giftNativeRecovery";
-import { createNativeGiftStaging, recoverNativeGiftStaging } from "./giftNativeStaging";
-import { createPersistentGiftTransport } from "./giftPersistentTransport";
-import { fetchVerifiedGiftPreview } from "./giftPreviewSource";
-import { deviceGiftReceiving } from "./giftReceiving";
 import { NativeLaunchCover } from "./LaunchCover";
 import { DEVICE_USER } from "./localLibrary";
 import { MainApp } from "./MainApp";
-import { cacheOfflineUser, forgetOfflineUser, getOfflineUser } from "./offline";
+import { cacheOfflineUser, forgetOfflineUser, getOfflineUser, responseSnapshotStore } from "./offline";
 import {
-  canRestoreCachedNativeSession,
+  canRestoreCachedSession,
   shouldRefreshMediaCredential,
   startupWithoutServer
 } from "./startup";
@@ -61,15 +56,18 @@ function initialAuthState(): AuthState {
     return { phase: "server" };
   }
 
-  // A native launch should not sit behind a network timeout. This is the same
+  // A launch should not sit behind a network round trip. This is the same
   // cached identity used for offline mode; checkAuth validates it in the
-  // background and still returns to login if the server rejects the session.
+  // background and still returns to login if the server rejects the session,
+  // as does the first request the server answers with 401. Meanwhile the
+  // shelf paints from its cache and the library request starts alongside the
+  // status check instead of after it.
   // Downloaded media needs neither remote artwork nor the query-safe media
   // credential. Older installs that have the full session token and cached
   // identity must therefore open immediately too; checkAuth fills the newer
   // media token in the background when the server is reachable.
-  const offlineUser = Capacitor.isNativePlatform() ? getOfflineUser() : null;
-  const cachedUser = canRestoreCachedNativeSession(
+  const offlineUser = getOfflineUser();
+  const cachedUser = canRestoreCachedSession(
     Capacitor.isNativePlatform(),
     getStoredToken(),
     !!offlineUser
@@ -79,17 +77,36 @@ function initialAuthState(): AuthState {
     : { phase: "loading" };
 }
 
-// Gift links open only in the phone apps, which can store the book, and only
-// after the device's owner turns receiving on.
-const experimentalGiftTransport = createPersistentGiftTransport(fetchVerifiedGiftPreview, {
-  storage: { loadOptional: loadOptionalNativeGiftRecoveryState, compareAndSwap: compareAndSwapNativeGiftRecoveryState },
-  stages: { create: createNativeGiftStaging, recover: recoverNativeGiftStaging }
-});
+setResponseSnapshotStore(responseSnapshotStore);
+
+// The wrapper a launch without gift support renders, so the page has the
+// same shape either way.
+function GiftlessShell({ children }: { children: ReactNode }) {
+  return <div style={{ display: "contents" }}>{children}</div>;
+}
+
+// Gift links open only in the phone apps (NativeGiftShell). The bundle is on
+// the device there, so the import cannot really fail; if it ever did, the app
+// still opens, only without gift links.
+const NativeGiftShell = lazy(() => import("./NativeGiftShell").catch(() => ({ default: GiftlessShell })));
+
+/**
+ * In a browser the cached account is what opens the next launch straight onto
+ * the shelf (canRestoreCachedSession). Once the server says the session ended
+ * it must go, or every launch would paint that account's shelf before the
+ * sign-in screen. The phone apps go by their stored token, which is cleared
+ * instead, and keep the account for offline listening.
+ */
+function forgetRejectedBrowserSession() {
+  if (!Capacitor.isNativePlatform()) forgetOfflineUser();
+}
 
 export default function App() {
-  return <GiftAppBoundary enabled={Capacitor.isNativePlatform()} native={Capacitor.isNativePlatform()} transport={experimentalGiftTransport} receiving={deviceGiftReceiving}>
-    <AuthenticatedApp />
-  </GiftAppBoundary>;
+  if (!Capacitor.isNativePlatform()) return <GiftlessShell><AuthenticatedApp /></GiftlessShell>;
+  // The gift boundary shows the same cover while it waits for a launch link.
+  return <Suspense fallback={<NativeLaunchCover ready={false} />}>
+    <NativeGiftShell><AuthenticatedApp /></NativeGiftShell>
+  </Suspense>;
 }
 
 function AuthenticatedApp() {
@@ -137,6 +154,7 @@ function AuthenticatedApp() {
       const token = getStoredToken();
       if (!token) {
         await clearCarLibrary();
+        forgetRejectedBrowserSession();
         setAuthState({ phase: "login" });
         return;
       }
@@ -159,6 +177,7 @@ function AuthenticatedApp() {
         }
         await clearCarLibrary();
         setStoredToken(null);
+        forgetRejectedBrowserSession();
         setAuthState({ phase: "login" });
       }
     } catch (error) {
@@ -181,6 +200,7 @@ function AuthenticatedApp() {
     setUnauthorizedHandler(() => {
       void clearCarLibrary().catch(console.error);
       setStoredToken(null);
+      forgetRejectedBrowserSession();
       setAuthState({ phase: "login" });
     });
     void checkAuth();
@@ -315,6 +335,9 @@ function AuthenticatedApp() {
         // Otherwise checkAuth's offline fallback signs the account straight
         // back in the next time the server cannot be reached.
         forgetOfflineUser();
+        // The finish feed and the Audible catalogue kept for the next launch.
+        // Not awaited: storage that hangs must not hold up signing out.
+        void responseSnapshotStore.forget().catch(() => undefined);
         if (leavingDemo) {
           exitDemoMode();
           setAuthState({ phase: "server" });

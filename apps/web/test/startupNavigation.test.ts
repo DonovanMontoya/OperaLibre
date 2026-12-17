@@ -36,7 +36,7 @@ function fixture(saved: string | null = "playing", selected = "browsed") {
     }]
   } })({});
   const chrome = loadHook("useNativeChrome", {
-    react, "./nativeTabs": nativeTabs, "./appearance": { currentThemeTurnMidpoint: () => null },
+    react, "./nativeTabs": nativeTabs,
     "./immersiveOverlay": { useImmersiveOverlayOpen: () => false },
     "./deviceFold": { useDeviceFold: () => ({ posture: "unknown" }) },
     "./readerHandoff": { readerHandoff, useReaderPageShown: () => false },
@@ -69,7 +69,7 @@ function fixture(saved: string | null = "playing", selected = "browsed") {
     "./localLibrary": { migrateDeviceLibraryFileExtensions: async () => {}, backfillDeviceLibraryMetadata: async () => {},
       getDeviceBooks: () => [], mergeDeviceAndServerBooks: (books: unknown) => books },
     "./offline": { getCachedLibrary: () => cache.promise, cacheLibrary: async () => {} },
-    "./api": { getBooks: () => live.promise, isNetworkError: () => false, isServerBusyError: () => false,
+    "./api": { getServerStorageKey: () => "server", getBooks: () => live.promise, isNetworkError: () => false, isServerBusyError: () => false,
       isServerNotReadyError: () => false }
   })(options).loadBooks;
   return { options, load, cache, live, cachedApplied, paint, visible,
@@ -170,7 +170,7 @@ test("cover-screen immersive reader hides the status bar until closed or unfolde
   let posture = "closed";
   let lastState: any = null;
   const chrome = loadHook("useNativeChrome", {
-    react, "./nativeTabs": nativeTabs, "./appearance": { currentThemeTurnMidpoint: () => null },
+    react, "./nativeTabs": nativeTabs,
     "./immersiveOverlay": { useImmersiveOverlayOpen: () => false },
     "./deviceFold": { useDeviceFold: () => ({ posture }) },
     "./readerHandoff": { readerHandoff, useReaderPageShown: () => false },

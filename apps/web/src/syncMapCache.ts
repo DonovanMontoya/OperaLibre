@@ -24,3 +24,12 @@ export function syncMapCacheReducer(state: SyncMapCache, action: Action): SyncMa
       return { maps: {}, revision: state.revision + 1 };
   }
 }
+
+/**
+ * Whether the map stored with a downloaded book is the one the server just
+ * confirmed, so writing it back would only rewrite the same bytes. Without an
+ * ETag on both sides there is nothing to compare, and the copy is rewritten.
+ */
+export function offlineSyncMapIsCurrent(storedEtag: string | null, liveEtag: string | null): boolean {
+  return !!storedEtag && storedEtag === liveEtag;
+}

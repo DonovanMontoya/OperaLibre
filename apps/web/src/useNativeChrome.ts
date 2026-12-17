@@ -1,6 +1,6 @@
 import { nativeShellColor, type NativeTab, nativeTabItems, nativeTabSelection, spreadTab } from "./nativeTabs";
 import { type Dispatch, type RefObject, type SetStateAction, useEffect, useState } from "react";
-import { type AppearanceMode, currentThemeTurnMidpoint } from "./appearance";
+import type { AppearanceMode } from "./appearance";
 import { useNativeTabs } from "./useNativeTabs";
 import { useImmersiveOverlayOpen } from "./immersiveOverlay";
 import { useDeviceFold } from "./deviceFold";
@@ -8,25 +8,6 @@ import type { ServerCapabilities } from "./serverCapabilities";
 import { READER_RISE_MS, readerHandoff, useReaderPageShown } from "./readerHandoff";
 import type { AuthUser, Book, LibationAccount, Track } from "./types";
 import type { ShelfLayout } from "./shelfSort";
-
-/* While the page turns to a new theme, UIKit keeps the old tones until the
-   page is halfway over; otherwise the bar changes before the page moves. */
-function useHeldThroughThemeTurn<T>(value: T): T {
-  const [held, setHeld] = useState(value);
-  const midpoint = currentThemeTurnMidpoint();
-  if (!midpoint && held !== value) setHeld(value);
-  useEffect(() => {
-    if (!midpoint) return;
-    let live = true;
-    void midpoint.then(() => {
-      if (live) setHeld(value);
-    });
-    return () => {
-      live = false;
-    };
-  }, [midpoint, value]);
-  return midpoint ? held : value;
-}
 
 export function useNativeChrome({
   deskView,
@@ -100,10 +81,6 @@ export function useNativeChrome({
   }, [native, nativeTab, shelfLayout, shellRef]);
   const immersive = useImmersiveOverlayOpen();
   const fold = useDeviceFold();
-  const turnedAppearance = useHeldThroughThemeTurn(appearanceMode);
-  const turnedChrome = useHeldThroughThemeTurn(chrome);
-  const turnedBar = useHeldThroughThemeTurn(barTint);
-  const turnedAccent = useHeldThroughThemeTurn(accent);
   // The iPad's floating bar leaves the web view its size, so the reader can
   // lay out unseen over the player while the bar stays (readerHandoff.ts).
   const handingOff = native && immersiveReaderOpen && !readerClosing
@@ -134,12 +111,12 @@ export function useNativeChrome({
     // still up, so the page is in place before anyone sees it.
     visible: startupViewReady && !deskView && !immersive
       && (!readalongOpen || readerClosing || handoff.tabsVisible),
-    appearance: turnedAppearance,
+    appearance: appearanceMode,
     // Behind the desk view's black, so turning into or out of it never shows
     // another tone at the edges mid-rotation.
-    chrome: deskView ? "#000000" : turnedChrome,
-    bar: turnedBar,
-    accent: turnedAccent,
+    chrome: deskView ? "#000000" : chrome,
+    bar: barTint,
+    accent,
     // The desk view covers the screen as it hides the bar. A held frame would
     // be whatever the page last drew, which after the hinge opens can be the
     // inner screen's layout.

@@ -1,4 +1,14 @@
+import { FolderOpen, LoaderCircle } from "lucide-react";
 import type { DeviceNotice } from "./ConfirmDialogs";
+
+export function DeviceImportButton({ busy, onImport }: { busy: boolean; onImport: () => Promise<void> }) {
+  return (
+    <button type="button" className="download-btn device-import-button" disabled={busy} onClick={() => void onImport()}>
+      {busy ? <LoaderCircle size={17} className="spin-icon" /> : <FolderOpen size={17} />}
+      {busy ? "Adding audiobook…" : "Choose audiobook files"}
+    </button>
+  );
+}
 
 export function DeviceImportNotice({ notice, busy, onRetry }: {
   notice: DeviceNotice | null;

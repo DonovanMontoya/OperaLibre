@@ -1998,6 +1998,7 @@ dependencies = [
  "ed25519-dalek",
  "flate2",
  "fs2",
+ "futures-core",
  "id3",
  "image",
  "libc",

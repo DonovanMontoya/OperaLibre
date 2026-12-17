@@ -373,6 +373,10 @@ pub(crate) struct Database {
     /// it exclusively so no state write can be drafted against the old caches
     /// and committed after the replacement database is installed.
     state_gate: Arc<RwLock<()>>,
+    /// Moves whenever a listener's progress, volume settings or ratings are
+    /// written, so the library listing can answer a revalidation without
+    /// reading them.
+    pub(crate) listeners: Arc<ListenerRevisions>,
 }
 
 impl Database {
@@ -383,6 +387,7 @@ impl Database {
         Ok(Self {
             connection: Arc::new(std::sync::Mutex::new(connection)),
             state_gate: Arc::new(RwLock::new(())),
+            listeners: Arc::default(),
         })
     }
 
@@ -433,6 +438,48 @@ impl Database {
         T: Send + 'static,
     {
         self.call(move |connection| {
+            let transaction = connection.transaction()?;
+            let outcome = work(&transaction)?;
+            transaction.commit()?;
+            Ok(outcome)
+        })
+        .await
+    }
+
+    /// `call` for a write to rows the library listing shows for `user_id`.
+    /// The listener is restamped on the worker after the write, whatever its
+    /// outcome, so a request timeout that drops this future cannot skip it.
+    pub(crate) async fn call_for_listener<T, F>(
+        &self,
+        user_id: &str,
+        work: F,
+    ) -> Result<T, ApiError>
+    where
+        F: FnOnce(&mut Connection) -> rusqlite::Result<T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let listeners = self.listeners.clone();
+        let user_id = user_id.to_owned();
+        self.call(move |connection| {
+            let outcome = work(connection);
+            listeners.touch(&user_id);
+            outcome
+        })
+        .await
+    }
+
+    /// `transaction` for a write to rows the library listing shows for
+    /// `user_id`, restamped the same way as `call_for_listener`.
+    pub(crate) async fn transaction_for_listener<T, F>(
+        &self,
+        user_id: &str,
+        work: F,
+    ) -> Result<T, ApiError>
+    where
+        F: FnOnce(&rusqlite::Transaction<'_>) -> rusqlite::Result<T> + Send + 'static,
+        T: Send + 'static,
+    {
+        self.call_for_listener(user_id, move |connection| {
             let transaction = connection.transaction()?;
             let outcome = work(&transaction)?;
             transaction.commit()?;

@@ -5,6 +5,11 @@ import XCTest
 /// Benchmarks only, run by script/performance/ios.py. Behaviour belongs in the
 /// functional suites that script/test_ios_native.py runs in CI.
 final class PerformanceTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        finishFirstNowPlayingUpdate()
+    }
+
     @MainActor
     func testChapterMetadataAndArtworkPerformance() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

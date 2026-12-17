@@ -112,26 +112,34 @@ export function useCarPlay({
     if (!supportsCarPlay() || !syncLedger) return;
     let active = true;
     let refreshing = false;
-    const refresh = async () => {
+    let lastRefreshAt = 0;
+    const refresh = async (minGapMs = 0) => {
       if (document.hidden || refreshing) return;
-      refreshing = true;
       const requestedAt = Date.now();
+      if (minGapMs > 0 && requestedAt - lastRefreshAt < minGapMs) return;
+      refreshing = true;
+      lastRefreshAt = requestedAt;
       try {
         const stats = await getProfileStats();
         if (active) await syncReadingStreakLedger(scope, stats, requestedAt);
       } catch {
-        // The widget can still use its saved activity when the server is unavailable.
+        // The widget can still use its saved activity when the server is
+        // unavailable. Nothing polls behind this refresh, so a failed one does
+        // not hold off the next wake or the network returning.
+        lastRefreshAt = 0;
       } finally {
         refreshing = false;
       }
     };
+    // Every app switch fires a wake; the streak only moves with listening.
+    const onWake = () => { void refresh(60_000); };
     void refresh();
-    document.addEventListener("visibilitychange", refresh);
-    window.addEventListener("online", refresh);
+    document.addEventListener("visibilitychange", onWake);
+    window.addEventListener("online", onWake);
     return () => {
       active = false;
-      document.removeEventListener("visibilitychange", refresh);
-      window.removeEventListener("online", refresh);
+      document.removeEventListener("visibilitychange", onWake);
+      window.removeEventListener("online", onWake);
     };
   }, [scope, syncLedger]);
 

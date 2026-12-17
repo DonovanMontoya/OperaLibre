@@ -214,7 +214,8 @@ pub(crate) struct UpdateLibationApprovalRequest {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CreateLibationDownloadRequest {
-    pub(crate) title: String,
+    // Clients also send a `title`. It is ignored (unknown fields are allowed
+    // here): the stored title comes from the Audible library instead.
     #[serde(default)]
     pub(crate) profile_id: Option<String>,
 }

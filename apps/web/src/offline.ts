@@ -1,6 +1,6 @@
 import { Capacitor } from "@capacitor/core";
-import { Directory, Filesystem } from "@capacitor/filesystem";
-import { toBase64 } from "./base64.ts";
+import { Directory, type FileInfo, Filesystem } from "@capacitor/filesystem";
+import { fromBase64, toBase64 } from "./base64.ts";
 import { demoMediaUrl, isDemoMediaPath, isDemoMode } from "./demo.ts";
 import { getServerStorageKey, getServerUrl } from "./api";
 import {
@@ -12,6 +12,7 @@ import {
   type BackgroundDownloadStatus
 } from "./backgroundDownloads";
 import { fileExtension, storedMediaExtension } from "./mediaFiles";
+import { safePathSegment } from "./storagePath";
 import { MAX_COVER_BYTES, coverMediaKind, coverRevision } from "./bookCover.ts";
 import { revalidatedCompanion } from "./companionCache";
 import { downloadWebBook } from "./offlineDownload";
@@ -19,6 +20,7 @@ import { inspectOfflineReadiness, offlineCompanions } from "./offlineReadiness.t
 import { readBoundedGiftResponse } from "./giftLocalAssets.ts";
 import { createShelfCoverQueue, shelfCoverEvictions, type CachedShelfCover } from "./shelfCoverBudget.ts";
 import { loadGiftLocalSyncMap } from "./giftLocalSync.ts";
+import { createResponseSnapshots } from "./responseSnapshots.ts";
 import type { AuthUser, Book, CompanionFile, Progress, SyncMap, Track } from "./types";
 
 const DB_NAME = "operalibre-offline";
@@ -62,13 +64,17 @@ function openDatabase(): Promise<IDBDatabase> {
   return databasePromise;
 }
 
-async function read<T>(storeName: string, key: string): Promise<T | null> {
-  const db = await openDatabase();
+function readRecord<T>(store: IDBObjectStore, key: string): Promise<T | null> {
   return new Promise((resolve, reject) => {
-    const request = db.transaction(storeName, "readonly").objectStore(storeName).get(key);
+    const request = store.get(key);
     request.onsuccess = () => resolve((request.result as T | undefined) ?? null);
     request.onerror = () => reject(request.error);
   });
+}
+
+async function read<T>(storeName: string, key: string): Promise<T | null> {
+  const db = await openDatabase();
+  return readRecord(db.transaction(storeName, "readonly").objectStore(storeName), key);
 }
 
 async function write(storeName: string, value: unknown, key?: string): Promise<void> {
@@ -112,7 +118,7 @@ async function removeRecordsWithPrefix(storeName: string, prefix: string): Promi
 }
 
 async function readMedia(bookId: string, kind: string, scope = getServerStorageKey()) {
-  const key = `${scope}:${bookId}:${kind}`;
+  const key = mediaKey(bookId, kind, scope);
   const scoped = await read<StoredMedia>("media", key);
   if (scoped) return scoped;
   const legacy = await read<StoredMedia>("media", `${bookId}:${kind}`);
@@ -126,22 +132,18 @@ async function readMedia(bookId: string, kind: string, scope = getServerStorageK
 const scopedKey = (value: string) => `${getServerStorageKey()}:${value}`;
 const libraryKey = (userId: string) => scopedKey(`library:${userId}`);
 const progressKey = (userId: string, bookId: string) => scopedKey(`progress:${userId}:${bookId}`);
-const mediaKey = (bookId: string, kind: string) => scopedKey(`${bookId}:${kind}`);
-
-function sanitizeSegment(value: string) {
-  return value.replace(/[^A-Za-z0-9._-]/g, "_");
-}
+const mediaKey = (bookId: string, kind: string, scope = getServerStorageKey()) => `${scope}:${bookId}:${kind}`;
 
 const bookDirectory = (bookId: string) =>
-  `${MEDIA_ROOT}/${sanitizeSegment(getServerStorageKey())}/${sanitizeSegment(bookId)}`;
+  `${MEDIA_ROOT}/${safePathSegment(getServerStorageKey())}/${safePathSegment(bookId)}`;
 const nativeLibraryPath = (userId: string) =>
-  `${MEDIA_ROOT}/${sanitizeSegment(getServerStorageKey())}/library-${sanitizeSegment(userId)}.json`;
-const legacyBookDirectory = (bookId: string) => `${MEDIA_ROOT}/${sanitizeSegment(bookId)}`;
+  `${MEDIA_ROOT}/${safePathSegment(getServerStorageKey())}/library-${safePathSegment(userId)}.json`;
+const legacyBookDirectory = (bookId: string) => `${MEDIA_ROOT}/${safePathSegment(bookId)}`;
 
 // WKWebView's capacitor:// file server picks the Content-Type from the file
 // extension, so stored files must carry an extension the platform can type.
 const trackFileName = (track: Track, extension: string) =>
-  `track-${sanitizeSegment(track.id)}.${extension}`;
+  `track-${safePathSegment(track.id)}.${extension}`;
 const trackFilePath = (book: Book, track: Track) =>
   `${bookDirectory(book.id)}/${trackFileName(track, storedMediaExtension(fileExtension(track.fileName, "mp3")))}`;
 // Where a download made before the stored-extension rule landed still sits.
@@ -167,21 +169,22 @@ const coverFilePath = (book: Book) => {
 // The ebook, its picture supplements, and any loose images, kept beside the
 // audio so a downloaded book can be read as well as heard.
 const companionFilePath = (book: Book, companion: CompanionFile) =>
-  `${bookDirectory(book.id)}/companion-${sanitizeSegment(companion.id)}.${sanitizeSegment(companion.extension || "bin")}`;
+  `${bookDirectory(book.id)}/companion-${safePathSegment(companion.id)}.${safePathSegment(companion.extension || "bin")}`;
 const syncMapFilePath = (book: Book) => `${bookDirectory(book.id)}/sync.json`;
+const syncMapEtagKey = (book: Book) => scopedKey(`syncEtag:${book.id}`);
 const companionMediaKind = (companion: CompanionFile) => `companion:${companion.id}`;
 const SYNC_MAP_KIND = "sync";
 
-const backgroundDownloadJobId = (book: Pick<Book, "id">, retryMissing = false) =>
-  `${sanitizeSegment(getServerStorageKey())}-${sanitizeSegment(book.id)}${retryMissing ? "-missing" : ""}`;
+const backgroundDownloadJobId = (book: Pick<Book, "id">, retryMissing = false, scope = getServerStorageKey()) =>
+  `${safePathSegment(scope)}-${safePathSegment(book.id)}${retryMissing ? "-missing" : ""}`;
 
 export async function getActiveBookBackgroundDownloads(books: readonly Book[]) {
   const scope = getServerStorageKey();
   const jobIds = new Set(await getActiveBackgroundDownloadJobIds());
-  if (scope !== getServerStorageKey()) return [];
+  if (!jobIds.size || scope !== getServerStorageKey()) return [];
   return books.flatMap((book) => {
-    if (jobIds.has(backgroundDownloadJobId(book))) return [{ book, retryMissing: false }];
-    if (jobIds.has(backgroundDownloadJobId(book, true))) return [{ book, retryMissing: true }];
+    if (jobIds.has(backgroundDownloadJobId(book, false, scope))) return [{ book, retryMissing: false }];
+    if (jobIds.has(backgroundDownloadJobId(book, true, scope))) return [{ book, retryMissing: true }];
     return [];
   });
 }
@@ -369,7 +372,7 @@ export function newestLibrarySnapshot(
 async function writeNativeLibrary(userId: string, snapshot: LibrarySnapshot) {
   // Freeze the scope before yielding so changing servers cannot redirect an
   // in-flight write into the next server's native catalogue.
-  const directory = `${MEDIA_ROOT}/${sanitizeSegment(getServerStorageKey())}`;
+  const directory = `${MEDIA_ROOT}/${safePathSegment(getServerStorageKey())}`;
   const path = nativeLibraryPath(userId);
   await ensureMediaDirectory(directory);
   const bytes = new TextEncoder().encode(JSON.stringify(snapshot));
@@ -380,16 +383,23 @@ async function writeNativeLibrary(userId: string, snapshot: LibrarySnapshot) {
   });
 }
 
-async function readNativeLibrary(userId: string): Promise<LibrarySnapshot | null> {
-  if (!Capacitor.isNativePlatform()) return null;
+async function readNativeLibrary(path: string, known: LibrarySnapshot | null): Promise<LibrarySnapshot | null> {
+  const file = { path, directory: MEDIA_DIRECTORY };
+  if (known) {
+    // cacheLibrary writes cachedAt first. A tie already goes to IndexedDB.
+    // Avoid sending the entire duplicate catalogue through the native bridge.
+    try {
+      const { data } = await Filesystem.readFile({ ...file, offset: 0, length: 48 });
+      const stamp = typeof data === "string" && /^\{"cachedAt":(\d+),/.exec(atob(data));
+      if (stamp && Number(stamp[1]) <= known.cachedAt) return null;
+    } catch {
+      // Older plugins and unfamiliar snapshots still get the full read.
+    }
+  }
   try {
-    const result = await Filesystem.readFile({
-      path: nativeLibraryPath(userId),
-      directory: MEDIA_DIRECTORY
-    });
-    if (typeof result.data !== "string") return null;
-    const bytes = Uint8Array.from(atob(result.data), (character) => character.charCodeAt(0));
-    return librarySnapshot(JSON.parse(new TextDecoder().decode(bytes)));
+    const { data } = await Filesystem.readFile(file);
+    if (typeof data !== "string") return null;
+    return librarySnapshot(JSON.parse(new TextDecoder().decode(fromBase64(data))));
   } catch {
     return null;
   }
@@ -441,18 +451,18 @@ export async function cacheLibrary(userId: string, books: Book[], etag?: string 
 }
 
 export async function getCachedLibrarySnapshot(userId: string): Promise<{ books: Book[]; etag: string | null }> {
+  let path: string | null = null;
   let indexedSnapshot: LibrarySnapshot | null = null;
   let legacySnapshot: LibrarySnapshot | null = null;
   try {
+    if (Capacitor.isNativePlatform()) path = nativeLibraryPath(userId);
     indexedSnapshot = librarySnapshot(await read<unknown>("data", libraryKey(userId)));
     legacySnapshot = librarySnapshot(await read<unknown>("data", `library:${userId}`));
   } catch {
     // The native app-data copy below remains available when WebKit storage is unavailable.
   }
-  const selected = newestLibrarySnapshot(
-    newestLibrarySnapshot(indexedSnapshot, legacySnapshot),
-    await readNativeLibrary(userId)
-  );
+  const known = newestLibrarySnapshot(indexedSnapshot, legacySnapshot);
+  const selected = path ? newestLibrarySnapshot(known, await readNativeLibrary(path, known)) : known;
   if (legacySnapshot && selected === legacySnapshot) {
     // The legacy record goes only once the current store holds its books;
     // otherwise the next load still has it to fall back on.
@@ -486,22 +496,83 @@ export async function cacheProgress(userId: string, progress: Progress) {
   await write("data", progress, progressKey(userId, progress.bookId));
 }
 
-export function getCachedProgress(userId: string, bookId: string) {
-  return read<Progress>("data", progressKey(userId, bookId)).then(async (scoped) => {
-    if (scoped) return scoped;
-    const legacy = await read<Progress>("data", `progress:${userId}:${bookId}`);
-    if (legacy) {
-      // A failed migration still returns the position it read; the legacy
-      // record stays for the next attempt.
-      try {
-        await cacheProgress(userId, legacy);
-        await removeRecord("data", `progress:${userId}:${bookId}`);
-      } catch (error) {
-        console.warn("Could not migrate cached progress", error);
-      }
-    }
-    return legacy;
+// A shelf refresh checks every book for unsent positions. Share only the
+// inventory for this refresh, never the values or a later replay's reads.
+export type LibraryProgressReads = {
+  scope: string;
+  userId: string;
+  keys?: Promise<Set<IDBValidKey> | null>;
+  store?: IDBObjectStore;
+};
+
+async function progressKeys({ scope, userId }: LibraryProgressReads) {
+  const db = await openDatabase();
+  const store = db.transaction("data", "readonly").objectStore("data");
+  const limit = 20_000;
+  const lookup = (prefix: string) => new Promise<IDBValidKey[]>((resolve, reject) => {
+    // The exclusive upper bound immediately follows ':' in string key order.
+    const range = IDBKeyRange.bound(prefix + ":", prefix + ";", false, true);
+    const request = store.getAllKeys(range, limit + 1);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
   });
+  const [scoped, legacy] = await Promise.all([lookup(`${scope}:progress:${userId}`), lookup(`progress:${userId}`)]);
+  return scoped.length > limit || legacy.length > limit ? null : new Set([...scoped, ...legacy]);
+}
+
+async function readLibraryProgress(batch: LibraryProgressReads, key: string) {
+  const db = await openDatabase();
+  // Only group reads already queued in this turn. A later replay must
+  // never reuse a transaction that may have committed or preceded a save.
+  if (!batch.store) {
+    batch.store = db.transaction("data", "readonly").objectStore("data");
+    queueMicrotask(() => { batch.store = undefined; });
+  }
+  // If the shared transaction aborts, give each record its own retry.
+  return readRecord<Progress>(batch.store, key).catch(() => read<Progress>("data", key));
+}
+
+export async function getCachedProgress(userId: string, bookId: string, batch?: LibraryProgressReads) {
+  const group = batch?.userId === userId ? batch : undefined;
+  const legacyKey = `progress:${userId}:${bookId}`;
+  const key = `${group?.scope ?? getServerStorageKey()}:${legacyKey}`;
+  if (group) {
+    const keys = await (group.keys ??= progressKeys(group).catch(() => null));
+    if (keys && !keys.has(key) && !keys.has(legacyKey)) return null;
+  }
+  const scoped = await (group ? readLibraryProgress(group, key) : read<Progress>("data", key));
+  if (scoped) return scoped;
+  const legacy = await read<Progress>("data", legacyKey);
+  if (legacy) {
+    // Keep the scope from the read even if the active server has changed.
+    try {
+      await write("data", legacy, key);
+      await removeRecord("data", legacyKey);
+    } catch (error) {
+      console.warn("Could not migrate cached progress", error);
+    }
+  }
+  return legacy;
+}
+
+// Avoid reading every track blob just to discover that most books have no
+// local files. Keep the normal per-book checks for possible hits, including
+// partial downloads that still need to migrate their legacy tracks.
+export async function downloadCandidates(books: Book[], scope: string): Promise<Book[]> {
+  if (Capacitor.isNativePlatform() || books.length < 32) return books;
+  const limit = 20_000;
+  const db = await openDatabase();
+  const keys = await new Promise<IDBValidKey[]>((resolve, reject) => {
+    const request = db.transaction("media", "readonly").objectStore("media").getAllKeys(undefined, limit + 1);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  // A truncated inventory cannot rule out any book.
+  if (keys.length > limit) return books;
+  const present = new Set(keys);
+  return books.filter((book) => book.tracks.some((track) =>
+    present.has(mediaKey(book.id, `track:${track.id}`, scope)) || present.has(`${book.id}:track:${track.id}`)
+  ));
 }
 
 export async function isBookDownloaded(book: Book) {
@@ -568,6 +639,9 @@ export async function downloadBookForOffline(
 ) {
   const total = book.tracks.length;
   signal?.throwIfAborted();
+  // The download may replace the map on disk, which the recorded ETag no
+  // longer describes.
+  recordOfflineSyncMapEtag(book, null);
   const readiness = retryMissing ? await getBookOfflineReadiness(book) : null;
   if (retryMissing && !readiness?.audio) throw new Error("Download the audio before retrying missing files.");
   if (Capacitor.isNativePlatform()) {
@@ -656,6 +730,7 @@ export async function downloadBookForOffline(
 }
 
 export async function removeBookDownload(book: Book) {
+  recordOfflineSyncMapEtag(book, null);
   if (Capacitor.isNativePlatform()) {
     // A persisted retry may not have reattached to the UI yet. Stop it before
     // removing the directory so it cannot recreate files after removal.
@@ -676,6 +751,63 @@ export async function removeBookDownload(book: Book) {
     removeRecordsWithPrefix("media", mediaKey(book.id, "")),
     removeRecordsWithPrefix("media", `${book.id}:`)
   ]);
+}
+
+// Directory entries already carry the same native URI as getUri. Read once
+// per queue build so a fresh download or a removal is visible on the next one.
+async function queueFiles(path: string) {
+  try {
+    const { files } = await Filesystem.readdir({ path, directory: MEDIA_DIRECTORY });
+    return new Map(files.map((file) => [file.name, file]));
+  } catch (error) {
+    // Only the plugin's explicit "does not exist" proves absence.
+    if ((error as { code?: string } | null)?.code === "OS-PLUG-FILE-0008") return new Map<string, FileInfo>();
+    throw error;
+  }
+}
+
+export async function offlineQueueLookup(book: Book, tracks: readonly Track[]) {
+  const lookup = (track: Track) => getOfflineTrackUrl(book, track);
+  if (!Capacitor.isNativePlatform() || isDemoMode() || tracks.length < 3) return lookup;
+
+  const scope = getServerStorageKey();
+  try {
+    // Imported and matched device copies carry explicit paths. Use the
+    // directory only for exact hits, preserving the normal per-file fallback.
+    const firstPath = tracks[0].localFilePath;
+    if (firstPath && tracks.every((track) => track.localFilePath)) {
+      const directory = firstPath.slice(0, firstPath.lastIndexOf("/"));
+      if (!directory || !firstPath.includes("/")) return lookup;
+      const files = await queueFiles(directory);
+      return async (track: Track) => {
+        const path = track.localFilePath;
+        const file = path?.startsWith(directory + "/") && files.get(path.slice(directory.length + 1));
+        return file && file.type === "file" && file.uri ? Capacitor.convertFileSrc(file.uri) : lookup(track);
+      };
+    }
+
+    await migrateLegacyBookDirectory(book);
+    if (scope !== getServerStorageKey()) return lookup;
+    const [current, legacy] = await Promise.all([
+      queueFiles(bookDirectory(book.id)), queueFiles(legacyBookDirectory(book.id))
+    ]);
+    if (scope !== getServerStorageKey()) return lookup;
+    const names = new Set([...current.keys(), ...legacy.keys()].map((name) => name.toLowerCase()));
+    return async (track: Track) => {
+      if (track.localFilePath) return lookup(track);
+      const extension = fileExtension(track.fileName, "mp3");
+      const name = trackFileName(track, storedMediaExtension(extension));
+      const file = current.get(name);
+      if (file?.type === "file" && file.uri) return Capacitor.convertFileSrc(file.uri);
+      // Legacy, renamed and case-insensitive hits still go through migration.
+      if (names.has(name.toLowerCase()) || names.has(trackFileName(track, extension).toLowerCase())) {
+        return lookup(track);
+      }
+      return null;
+    };
+  } catch {
+    return lookup;
+  }
 }
 
 /**
@@ -735,11 +867,11 @@ export type ShelfCoverVariant = "display" | "thumb";
 // keys a cover by server address and session token and iOS empties it at
 // will, so the shelf keeps its own copy, named by the cover's revision.
 const COVER_CACHE_ROOT = "cover-cache";
-const coverCacheDirectory = () => `${COVER_CACHE_ROOT}/${sanitizeSegment(getServerStorageKey())}`;
+const coverCacheDirectory = () => `${COVER_CACHE_ROOT}/${safePathSegment(getServerStorageKey())}`;
 function shelfCoverPath(book: Book, variant: ShelfCoverVariant = "display") {
   const revision = coverRevision(book);
   if (!revision) return null;
-  const stem = `${coverCacheDirectory()}/${sanitizeSegment(book.id)}-${sanitizeSegment(revision)}`;
+  const stem = `${coverCacheDirectory()}/${safePathSegment(book.id)}-${safePathSegment(revision)}`;
   return variant === "thumb" ? `${stem}-thumb.jpg` : `${stem}.${coverExtension(book)}`;
 }
 
@@ -782,8 +914,8 @@ export async function cacheShelfCover(book: Book, url: string, variant: ShelfCov
       await Filesystem.writeFile({ path, directory: MEDIA_DIRECTORY, data: toBase64(data.buffer as ArrayBuffer) });
       // A replaced cover leaves its earlier revision behind; keep only the newest
       // revision's variants (display and thumb may coexist for the same revision).
-      const prefix = `${sanitizeSegment(book.id)}-`;
-      const currentRevisionStem = revision ? `${prefix}${sanitizeSegment(revision)}` : null;
+      const prefix = `${safePathSegment(book.id)}-`;
+      const currentRevisionStem = revision ? `${prefix}${safePathSegment(revision)}` : null;
       const name = path.slice(directory.length + 1);
       const files = await Filesystem.readdir({ path: directory, directory: MEDIA_DIRECTORY }).catch(() => null);
       await Promise.all((files?.files ?? [])
@@ -946,13 +1078,37 @@ export async function getOfflineSyncMap(book: Book, signal?: AbortSignal): Promi
 }
 
 /**
+ * The server's ETag for the map stored with a downloaded book, recorded when
+ * the map was last written from a response that carried one. It lets the
+ * first reader open of a launch ask the server whether the map changed rather
+ * than downloading it whole again.
+ */
+export function getOfflineSyncMapEtag(book: Book): string | null {
+  if (book.source === "device") return null;
+  try {
+    return localStorage.getItem(syncMapEtagKey(book))?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+function recordOfflineSyncMapEtag(book: Book, etag: string | null | undefined, key = syncMapEtagKey(book)) {
+  try {
+    if (etag?.trim()) localStorage.setItem(key, etag.trim());
+    else localStorage.removeItem(key);
+  } catch {
+    // Storage can be unavailable in private browsing; the map is then fetched whole.
+  }
+}
+
+/**
  * Re-persists a freshly fetched map over the copy a downloaded book carries.
  * That copy is otherwise written once, at download time, so a book downloaded
  * before its narration had been aligned would never gain a usable map offline
  * until it was downloaded again. Best effort: a cache that cannot be refreshed
  * must not fail the reader, which already has the map in hand.
  */
-export async function saveOfflineSyncMap(book: Book, map: SyncMap, signal?: AbortSignal): Promise<void> {
+export async function saveOfflineSyncMap(book: Book, map: SyncMap, signal?: AbortSignal, etag?: string | null): Promise<void> {
   if (book.source === "device") return;
   // Freeze the destination before yielding: changing servers must never move
   // an in-flight write into the new server's cache.
@@ -960,10 +1116,14 @@ export async function saveOfflineSyncMap(book: Book, map: SyncMap, signal?: Abor
   const directory = bookDirectory(book.id);
   const path = syncMapFilePath(book);
   const key = mediaKey(book.id, SYNC_MAP_KIND);
+  const etagKey = syncMapEtagKey(book);
   const isCurrent = () => !signal?.aborted && getServerStorageKey() === scope;
   try {
     if (!isCurrent() || !(await isBookDownloaded(book)) || !isCurrent()) return;
     const json = JSON.stringify(map);
+    // The recorded ETag must never describe a map other than the one on
+    // disk, so it is dropped before the write and recorded only after it.
+    recordOfflineSyncMapEtag(book, null, etagKey);
     if (Capacitor.isNativePlatform()) {
       await ensureMediaDirectory(directory);
       if (!isCurrent()) return;
@@ -972,12 +1132,13 @@ export async function saveOfflineSyncMap(book: Book, map: SyncMap, signal?: Abor
         directory: MEDIA_DIRECTORY,
         data: toBase64(new TextEncoder().encode(json).buffer as ArrayBuffer)
       });
-      return;
+    } else {
+      await write("media", {
+        key,
+        blob: new Blob([json], { type: "application/json" })
+      });
     }
-    await write("media", {
-      key,
-      blob: new Blob([json], { type: "application/json" })
-    });
+    recordOfflineSyncMapEtag(book, etag, etagKey);
   } catch {
     // Left as it was; the next open tries again.
   }
@@ -992,6 +1153,18 @@ export function releaseOfflineMediaUrl(url: string | null) {
  * checkAuth's offline branch would otherwise resurrect the last user from
  * this record the next time the server is unreachable.
  */
+/**
+ * Answers kept for the next launch's conditional requests, beside the cached
+ * library in IndexedDB. The account is the one this server last signed in,
+ * which is the account the app is showing.
+ */
+export const responseSnapshotStore = createResponseSnapshots({
+  read: (key) => read<unknown>("data", key),
+  write: (key, snapshot) => write("data", snapshot, key),
+  remove: (key) => removeRecord("data", key),
+  removePrefix: (prefix) => removeRecordsWithPrefix("data", prefix)
+}, getServerStorageKey, () => getOfflineUser()?.id ?? null);
+
 export function forgetOfflineUser(): void {
   try {
     localStorage.removeItem(scopedKey(USER_KEY));

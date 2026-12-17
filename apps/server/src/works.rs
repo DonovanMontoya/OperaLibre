@@ -115,6 +115,30 @@ pub(crate) fn durations_agree(left: Option<f64>, right: Option<f64>) -> bool {
 }
 
 impl WorkStore {
+    pub(crate) fn resolve_editions(
+        &mut self,
+        candidates: &[EditionCandidate],
+        now_ms: u64,
+        mut new_id: impl FnMut() -> String,
+    ) {
+        // A rescan mostly revisits known editions. The first containing work
+        // wins, just as it does in resolve. Linking can append but never moves
+        // a work. New editions still use the full matching rules in order.
+        let mut known = HashMap::new();
+        for (index, work) in self.works.iter().enumerate() {
+            for id in &work.book_ids {
+                known.entry(id.clone()).or_insert(index);
+            }
+        }
+        for candidate in candidates {
+            if let Some(&index) = known.get(&candidate.book_id) {
+                self.link(index, candidate);
+            } else {
+                self.resolve(candidate, now_ms, &mut new_id);
+            }
+        }
+    }
+
     pub(crate) fn resolve(
         &mut self,
         candidate: &EditionCandidate,
@@ -335,6 +359,31 @@ mod tests {
             isbn: None,
             duration_seconds: duration,
         }
+    }
+
+    #[test]
+    fn a_scan_uses_new_aliases_in_original_work_order_and_respects_exclusions() {
+        let mut store = WorkStore::default();
+        let mut next_id = ids();
+        let first = edition("one", "First", "Author", Some(100.0));
+        let second = edition("two", "Second", "Author", Some(100.0));
+        store.resolve_editions(&[first, second], 0, &mut next_id);
+        let mut later = edition("two", "Shared", "Author", Some(100.0));
+        later.asin = Some("same".into());
+        let earlier = EditionCandidate {
+            book_id: "one".into(),
+            ..later.clone()
+        };
+        let by_title = edition("three", "Shared", "Author", Some(100.0));
+        let by_asin = EditionCandidate {
+            book_id: "four".into(),
+            ..later.clone()
+        };
+        store.works[0].excluded_book_ids.push("four".into());
+        store.resolve_editions(&[later, earlier, by_title, by_asin], 1, next_id);
+        assert_eq!(store.works.len(), 2);
+        assert_eq!(store.works[0].book_ids, ["one", "three"]);
+        assert_eq!(store.works[1].book_ids, ["two", "four"]);
     }
 
     #[test]

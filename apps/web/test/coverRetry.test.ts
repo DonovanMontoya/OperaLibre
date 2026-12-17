@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { COVER_RETRY_DELAYS_MS, coverRetryDelay, createCoverRetrySignal } from "../src/coverRetry.ts";
+import { COVER_RETRY_DELAYS_MS, COVER_RETRY_JITTER, coverRetryDelay, createCoverRetrySignal } from "../src/coverRetry.ts";
 
 class FakeTarget extends EventTarget {
   hidden = false;
@@ -17,10 +17,22 @@ class FakeTarget extends EventTarget {
 
 test("a failed cover is retried a bounded number of times, waiting longer each time", () => {
   assert.equal(coverRetryDelay(0), null);
-  const delays = COVER_RETRY_DELAYS_MS.map((_, index) => coverRetryDelay(index + 1));
-  assert.deepEqual(delays, [...COVER_RETRY_DELAYS_MS]);
-  assert.ok(delays.every((delay, index) => index === 0 || delay! > delays[index - 1]!));
+  const shortest = COVER_RETRY_DELAYS_MS.map((_, index) => coverRetryDelay(index + 1, () => 0));
+  assert.deepEqual(shortest, [...COVER_RETRY_DELAYS_MS]);
+  const longest = COVER_RETRY_DELAYS_MS.map((_, index) => coverRetryDelay(index + 1, () => 1));
+  assert.deepEqual(longest, COVER_RETRY_DELAYS_MS.map(delay => delay * (1 + COVER_RETRY_JITTER)));
+  // Even the longest wait for one retry is shorter than the shortest for the next.
+  assert.ok(shortest.every((delay, index) => index === 0 || delay! > longest[index - 1]!));
   assert.equal(coverRetryDelay(COVER_RETRY_DELAYS_MS.length + 1), null);
+});
+
+test("covers that failed together do not retry in the same instant", () => {
+  const samples = [0.1, 0.4, 0.9];
+  const delays = samples.map(sample => coverRetryDelay(1, () => sample));
+  assert.equal(new Set(delays).size, samples.length);
+  for (const delay of delays) {
+    assert.ok(delay! >= COVER_RETRY_DELAYS_MS[0] && delay! <= COVER_RETRY_DELAYS_MS[0] * (1 + COVER_RETRY_JITTER));
+  }
 });
 
 test("the network returning or the app foregrounding wakes every subscribed cover", () => {

@@ -26,15 +26,16 @@ const summary = fc.record({
 // A few shared editions, so that some device copies match one server book,
 // some match several, and some match none.
 const edition = fc.record({
-  title: fc.constantFrom("Dune", "Emma", "Ulysses"),
+  title: fc.constantFrom("Dune", " DUNE!", "Emma", "Ulysses"),
+  asin: fc.constantFrom(null, "", " A ", "a", "B"),
   trackCount: fc.integer({ min: 1, max: 2 }),
   progress: fc.option(summary, { nil: null })
 });
 
-function book(id: string, source: "server" | "device", value: { title: string; trackCount: number; progress: unknown }): Book {
+function book(id: string, source: "server" | "device", value: { title: string; asin: string | null; trackCount: number; progress: unknown }): Book {
   return {
     id, title: value.title, trackCount: value.trackCount, durationSeconds: value.trackCount * 600,
-    asin: null, readingFile: null, syncFile: null, source, progress: value.progress,
+    asin: value.asin, readingFile: null, syncFile: null, source, progress: value.progress,
     tracks: Array.from({ length: value.trackCount }, (_, index) => ({
       id: `${id}-t${index}`, fileName: `part${index}.mp3`, durationSeconds: 600,
       ...(source === "device" ? { localFilePath: `/device/${id}/${index}` } : {})
@@ -57,6 +58,10 @@ function assertEveryBookKept(merged: Book[], server: Book[], device: Book[]) {
     const attached = merged.filter((entry) => entry.deviceBookId === deviceBook.id);
     assert.equal(standalone + attached.length, 1, `${deviceBook.id} appears exactly once`);
     const equivalents = server.filter((entry) => deviceBookMatchesServer(deviceBook, entry));
+    if (equivalents.length === 1) {
+      const copies = device.filter((copy) => deviceBookMatchesServer(copy, equivalents[0]));
+      assert.equal(attached.length, copies.length === 1 ? 1 : 0);
+    }
     // An edition that could belong to several server books is never guessed at.
     if (equivalents.length !== 1) assert.equal(standalone, 1);
     for (const host of attached) assert.equal(host.id, equivalents[0].id);

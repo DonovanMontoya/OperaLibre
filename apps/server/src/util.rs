@@ -109,6 +109,54 @@ pub(crate) fn json_with_etag(
         .body(Body::from(body))?)
 }
 
+/// `json_with_etag` for a handler that returns plain JSON: tags a successful
+/// GET with a hash of its body and answers a matching `If-None-Match` with an
+/// empty 304. For routes the app polls or refetches on every book open,
+/// whose bodies are small and only change when the account's data does.
+/// Their bodies are already in memory, so collecting one costs no extra
+/// read. The tag is of the exact bytes, so it is only ever confirmed to a
+/// client holding that same body, whichever account it was fetched for.
+pub(crate) async fn conditional_json(request: Request, next: Next) -> Response {
+    if request.method() != Method::GET {
+        return next.run(request).await;
+    }
+    let mut conditions = HeaderMap::new();
+    for value in request.headers().get_all(IF_NONE_MATCH) {
+        conditions.append(IF_NONE_MATCH, value.clone());
+    }
+    let response = next.run(request).await;
+    let is_json = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("application/json"));
+    if response.status() != StatusCode::OK || !is_json || response.headers().contains_key(ETAG) {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    let Ok(body) = axum::body::to_bytes(body, usize::MAX).await else {
+        return ApiError::internal("Could not read response.").into_response();
+    };
+    let etag = bytes_etag(&body);
+    let cache_control = HeaderValue::from_static("private, no-cache");
+    if if_none_match_matches(&conditions, &etag) {
+        let mut not_modified = Response::new(Body::empty());
+        *not_modified.status_mut() = StatusCode::NOT_MODIFIED;
+        if let Ok(value) = HeaderValue::from_str(&etag) {
+            not_modified.headers_mut().insert(ETAG, value);
+        }
+        not_modified
+            .headers_mut()
+            .insert(CACHE_CONTROL, cache_control);
+        return not_modified;
+    }
+    if let Ok(value) = HeaderValue::from_str(&etag) {
+        parts.headers.insert(ETAG, value);
+    }
+    parts.headers.entry(CACHE_CONTROL).or_insert(cache_control);
+    Response::from_parts(parts, Body::from(body))
+}
+
 pub(crate) fn stable_id(input: &str) -> String {
     let mut hasher = Sha1::new();
     hasher.update(input.as_bytes());

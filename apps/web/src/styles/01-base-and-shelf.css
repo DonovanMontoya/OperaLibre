@@ -1660,6 +1660,25 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
   gap: 2px;
 }
 
+.book-list.is-list > .book-leaf,
+.shelf-page {
+  row-gap: inherit;
+}
+
+.shelf-page {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+}
+
+.shelf-page-entry {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
 .book-list.is-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));

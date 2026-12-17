@@ -212,6 +212,9 @@ public final class AudiobookPlayer {
     private var streamRecoveryTask: UIBackgroundTaskIdentifier = .invalid
     private var streamRetryPosition: Double?
     private var failedPlaybackItem: AVPlayerItem?
+    // Read just before the failure path pauses. Until that pause finishes, AVFoundation can
+    // block reads of the item's time on the main thread, so readers use this instead.
+    private var failedPlaybackPosition: Double?
     private static let streamStartupTimeout: TimeInterval = 20
     private static let streamStallTimeout: TimeInterval = 8
     private static let streamRetryResetDistance: Double = 30
@@ -247,6 +250,8 @@ public final class AudiobookPlayer {
     private var packetAudio: PacketAudioAsset?
     private var initialSeekComplete = false
     private var positionEstablished = false
+    /// The item whose ready-to-play resume has started, so it starts only once.
+    private weak var resumingItem: AVPlayerItem?
     private(set) var isClipPreview = false
     private var seekSerial = 0
     private var finishedWhileInactive = false
@@ -486,6 +491,8 @@ public final class AudiobookPlayer {
         carSeek = intentional || requestedByCar ? .seeking : .none
         listeningSample = nil
         let leavingPreview = requiresExactPosition || (intentional && isClipPreview)
+        // A seek moves a failed item away from where it stopped.
+        failedPlaybackPosition = nil
         pendingPosition = position
         initialSeekComplete = false
         guard let player, let item = player.currentItem else { return }
@@ -674,7 +681,8 @@ public final class AudiobookPlayer {
         }
     }
 
-    func stopOnMainThread(releaseSession: Bool) {
+    @discardableResult
+    func stopOnMainThread(releaseSession: Bool) -> (scopeKey: String, trackId: String, positionSeconds: Double)? {
         precondition(Thread.isMainThread)
         generation += 1
         sleepTimerRemaining = 0
@@ -682,10 +690,18 @@ public final class AudiobookPlayer {
         sleepTimerFinishedWhileInactive = false
         sleepAtChapterEnd = false
         sleepChapterLastPosition = nil
-        tearDownPlayer()
+        // A queue refresh can land between bridge ticks, or while the web view
+        // is suspended. Return the same position we save when playback stops.
+        let scope = recoveryScopeKey
+        let track = recoveryTrackId
+        let current = !isClipPreview && queuedItems.indices.contains(activeQueueIndex)
+            && player?.currentItem === queuedItems[activeQueueIndex]
+        let position = tearDownPlayer()
         if releaseSession {
             deactivateAudioSession()
         }
+        guard !releaseSession, current, let scope, let track else { return nil }
+        return (scope, track, position)
     }
 
     var status: AudiobookPlayerStatus {
@@ -786,6 +802,11 @@ public final class AudiobookPlayer {
                 guard let self, let item, generation == self.generation else { return }
                 switch item.status {
                 case .readyToPlay:
+                    // The initial and the ready callbacks can both find the item ready
+                    // by the time they run. A second resume seek would supersede the
+                    // first and spend its retries, so resume each item once.
+                    guard self.resumingItem !== item else { return }
+                    self.resumingItem = item
                     let ready: (Bool) -> Void = { [weak self] reached in
                         guard let self, generation == self.generation,
                               player === self.player, player.currentItem === item else { return }
@@ -913,6 +934,13 @@ public final class AudiobookPlayer {
                     self.streamRetryPosition = nil
                 }
             }
+            // The packet asset paces its downloads by this; it reads the item
+            // the player is on, not the active index, which can lag an advance.
+            if let packetAudio = self.packetAudio, let packetItem = self.queuedItems.first,
+               player.currentItem === packetItem, let position = self.validSeconds(time),
+               let duration = self.validSeconds(packetItem.duration), duration > 0 {
+                packetAudio.observePlayhead(fraction: position / duration)
+            }
             self.recordListeningTime(player: player, time: time)
             self.persistCheckpoint(force: false)
             let chapterIndex = self.nowPlayingChapterIndex(
@@ -1016,6 +1044,7 @@ public final class AudiobookPlayer {
         streamPlaybackRequested = index > 0 && shouldAutoplay
         streamRetryPosition = nil
         failedPlaybackItem = nil
+        failedPlaybackPosition = nil
         if index > 0 {
             packetAudio?.cancel()
             packetAudio = nil
@@ -1055,7 +1084,7 @@ public final class AudiobookPlayer {
 
     private func emitTrackChanged() {
         guard let trackId = recoveryTrackId, let player else { return }
-        let position = finiteSeconds(player.currentTime())
+        let position = failedItemPosition ?? finiteSeconds(player.currentTime())
         emit("trackChanged", data: [
             "clipPreview": isClipPreview,
             "trackId": trackId,
@@ -1468,6 +1497,7 @@ public final class AudiobookPlayer {
         failedPlaybackItem = item
         shouldAutoplay = false
         let position = stablePosition(item.currentTime())
+        failedPlaybackPosition = position
         player.pause()
         persistCheckpoint(force: true, positionSeconds: position)
         updateNowPlayingInfo()
@@ -1725,7 +1755,7 @@ public final class AudiobookPlayer {
             return
         }
         let itemDuration = finiteSeconds(item.duration)
-        let itemPosition = finiteSeconds(player.currentTime())
+        let itemPosition = failedItemPosition ?? finiteSeconds(player.currentTime())
         activeNowPlayingChapterIndex = nowPlayingChapterIndex(at: itemPosition)
         let chapter = activeNowPlayingChapter()
         let duration = chapter?.durationSeconds ?? itemDuration
@@ -1923,16 +1953,20 @@ public final class AudiobookPlayer {
             : nil
     }
 
-    private func tearDownPlayer(keepingStreamRecoveryTask: Bool = false) {
+    @discardableResult
+    private func tearDownPlayer(keepingStreamRecoveryTask: Bool = false) -> Double {
         cancelStreamStallRecovery(keepingBackgroundTask: keepingStreamRecoveryTask)
         streamPlaybackRequested = false
         streamRetryPosition = nil
+        let position = finishedPositionSeconds ?? stablePlayerPosition()
+        player?.pause()
         failedPlaybackItem = nil
+        failedPlaybackPosition = nil
         packetAudio?.cancel()
         packetAudio = nil
         persistCheckpoint(
             force: true,
-            positionSeconds: finishedPositionSeconds,
+            positionSeconds: position,
             durationSeconds: finishedDurationSeconds
         )
         statusObservation?.invalidate()
@@ -1963,7 +1997,6 @@ public final class AudiobookPlayer {
             NotificationCenter.default.removeObserver(rateChangeObserver)
         }
         rateChangeObserver = nil
-        player?.pause()
         if let queuePlayer = player as? AVQueuePlayer {
             queuePlayer.removeAllItems()
         } else {
@@ -1993,6 +2026,7 @@ public final class AudiobookPlayer {
         finishedDurationSeconds = nil
         pendingErrorWhileInactive = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        return position
     }
 
     private func finiteSeconds(_ time: CMTime) -> Double {
@@ -2005,7 +2039,12 @@ public final class AudiobookPlayer {
     }
 
     private func stablePlayerPosition() -> Double {
-        stablePosition(player?.currentTime() ?? .invalid)
+        failedItemPosition ?? stablePosition(player?.currentTime() ?? .invalid)
+    }
+
+    private var failedItemPosition: Double? {
+        guard let failedPlaybackItem, player?.currentItem === failedPlaybackItem else { return nil }
+        return failedPlaybackPosition
     }
 
     private func stablePosition(_ time: CMTime) -> Double {
@@ -2034,21 +2073,35 @@ public final class AudiobookPlayer {
 }
 
 func fetchArtworkData(from url: URL, timeout: TimeInterval = 20) -> Data? {
-    if url.isFileURL { return try? Data(contentsOf: url) }
+    if case .loaded(let data) = fetchArtwork(from: url, timeout: timeout) { return data }
+    return nil
+}
+
+/// Failures where no server answered; every other cover from it would fail too.
+private let unreachableArtworkErrors: Set<URLError.Code> = [
+    .timedOut, .cannotFindHost, .cannotConnectToHost, .networkConnectionLost, .dnsLookupFailed,
+    .notConnectedToInternet, .internationalRoamingOff, .dataNotAllowed, .secureConnectionFailed,
+    .cannotLoadFromNetwork,
+]
+
+func fetchArtwork(from url: URL, timeout: TimeInterval = 20) -> ArtworkFetch {
+    if url.isFileURL { return (try? Data(contentsOf: url)).map { .loaded($0) } ?? .unavailable }
     var request = URLRequest(url: url)
     request.timeoutInterval = timeout
     let finished = DispatchSemaphore(value: 0)
-    var result: Data?
-    let task = URLSession.shared.dataTask(with: request) { data, response, _ in
-        if let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) {
-            result = data
+    var result = ArtworkFetch.unavailable
+    let task = URLSession.shared.dataTask(with: request) { data, response, error in
+        if let status = (response as? HTTPURLResponse)?.statusCode {
+            if (200..<300).contains(status), let data { result = .loaded(data) }
+        } else if let code = (error as? URLError)?.code, unreachableArtworkErrors.contains(code) {
+            result = .unreachable
         }
         finished.signal()
     }
     task.resume()
     if finished.wait(timeout: .now() + timeout) == .timedOut {
         task.cancel()
-        return nil
+        return .unreachable
     }
     return result
 }

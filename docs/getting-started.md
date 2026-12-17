@@ -29,14 +29,14 @@ Use the following steps if you want to develop OperaLibre or build it yourself i
 
 | Tool | Version | Used for |
 | --- | --- | --- |
-| [Rust](https://rustup.rs/) | 1.89 or newer (edition 2024) | Building and running the server |
+| [Rust](https://rustup.rs/) | 1.89 or newer (edition 2024) | Building the server and the web app's chapter reader (install with rustup) |
 | [Node.js](https://nodejs.org/) | 22.12 or newer | Building and serving `apps/web` |
 | npm | bundled with Node | Workspace + dev scripts |
 | A folder of audiobooks | — | The library the server will scan |
 
 The server and the launcher both need Rust 1.89 or newer. Install the current stable toolchain from rustup.
 
-> **Tip:** If `cargo --version` and `node --version` both work, you have everything you need. On a Mac, install Apple’s Command Line Tools too by running `xcode-select --install` once.
+> **Tip:** If `rustup --version`, `cargo --version`, and `node --version` all work, you have everything you need. On a Mac, install Apple’s Command Line Tools too by running `xcode-select --install` once.
 
 ### 1. Clone and install
 
@@ -46,7 +46,7 @@ cd OperaLibre
 npm ci
 ```
 
-`npm ci` installs the web workspace from the checked-in lockfile. The Rust server compiles on first run. Leave `VITE_API_BASE` unset so development requests use the Vite proxy and native apps can choose their server at runtime.
+`npm ci` installs the web workspace from the checked-in lockfile and compiles the chapter reader in `crates/m4b-chapters` to WebAssembly, so install Rust with rustup first; the script adds the `wasm32-unknown-unknown` target itself. The server compiles on first run. Leave `VITE_API_BASE` unset so development requests use the Vite proxy and native apps can choose their server at runtime.
 
 ### 2. Create your config
 
@@ -89,7 +89,7 @@ The Vite web app forwards its requests to the server automatically, so use the *
 
 ### 4. Create the admin account
 
-Open the app for the one-time setup form. `local` and `lan` setup need no extra credential. Every setup in `proxy` mode asks for the 30-minute, single-use token printed in the server console. Create the initial owner account; subsequent visits show the normal sign-in form. See [Users & Accounts](users.md) for details.
+Open the app for the one-time setup form. `local` and `lan` setup need no extra credential unless you set [`require_setup_token`](configuration.md#network). Every setup in `proxy` mode asks for the 30-minute, single-use token printed in the server console. Create the initial owner account; subsequent visits show the normal sign-in form. See [Users & Accounts](users.md) for details.
 
 ### 5. Start listening
 

@@ -54,7 +54,7 @@ max_upload_gib = 50
 allowed_origins = https://books.example.com
 ```
 
-Leave `library_root`, `data_dir`, and `web_dist_dir` out of this file; the container already sets them. See [Configuration](configuration.md) for every key.
+Leave `library_root`, `data_dir`, `web_dist_dir`, `deployment_mode`, `host`, and `port` out of this file; the container already sets them, and values in this file override the container's environment. See [Configuration](configuration.md) for every key.
 
 ## Reach it from outside your home
 
@@ -69,6 +69,8 @@ The `proxy` profile only listens on `127.0.0.1`, so on Linux run the container o
 ```
 
 On a fresh server, the setup token appears in the logs: `docker compose logs operalibre`.
+
+To ask for that token without switching profiles, for example on a rented cloud machine where others could reach the port before you create the owner, add `OPERALIBRE_REQUIRE_SETUP_TOKEN: "true"` under `environment` before the first start.
 
 ## Update
 

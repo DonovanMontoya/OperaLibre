@@ -6,6 +6,7 @@ export const bridge = {
   loads: [] as Array<{ positionSeconds: number }>,
   sleepTimers: [] as number[],
   adoptable: {} as Record<string, unknown> | undefined,
+  stopResult: undefined as Promise<Record<string, unknown>> | undefined,
   retainListeners: false,
   listeners: new Map<string, Listener[]>()
 };
@@ -35,6 +36,7 @@ export function registerPlugin() {
       };
       return async () => {
         bridge.calls.push(method);
+        if (method === "stop") return bridge.stopResult;
         if (method === "getAdoptableSession") return bridge.adoptable;
         if (method === "getSleepTimer") return { remainingSeconds: 0 };
       };

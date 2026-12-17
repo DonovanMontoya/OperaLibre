@@ -118,6 +118,121 @@ test('uploading a CUE sheet makes a chapter seekable inside a single recording',
   expect(await position(page)).toBeLessThan(69);
 });
 
+for (const outcome of ['start', 'cancel', 'data saver', 'resume on first track', 'resume on later track'] as const) {
+  test(`preparing audio during the progress check respects ${outcome}`, async ({ page, server }) => {
+    if (outcome === 'data saver') {
+      await page.addInitScript(() => Object.defineProperty(navigator, 'connection', { value: { saveData: true } }));
+    }
+    const book = await setup(page, server);
+    const firstTrack = book.tracks[0];
+    const secondTrack = book.tracks[1];
+    const resume = outcome.startsWith('resume');
+    const later = outcome === 'resume on later track';
+    const target = later ? secondTrack : firstTrack;
+    const starts = await page.evaluateHandle(() => {
+      const events: string[] = [];
+      document.addEventListener('play', (event) => {
+        events.push(new URL((event.target as HTMLAudioElement).currentSrc).pathname);
+      }, true);
+      return events;
+    });
+    await page.locator('.book-row').filter({ hasText: 'First Book' }).click();
+    const playButton = page.getByRole('button', { name: 'Play First Book', exact: true }).first();
+    let held!: import('@playwright/test').Route;
+    await page.route(`**/api/books/${book.id}/progress`, route => {
+      if (!held && route.request().method() === 'GET') held = route;
+      else return route.continue();
+    });
+    await playButton.click();
+    await expect.poll(() => !!held).toBe(true);
+    await expect(page.locator('audio')).toHaveCount(1);
+    const prepared = page.locator('audio[src]');
+    if (outcome === 'data saver') {
+      await expect(prepared).toHaveCount(0);
+      expect(await starts.jsonValue()).toEqual([]);
+      await held.continue();
+      await expect.poll(() => position(page)).toBeGreaterThan(0);
+      expect(await starts.jsonValue()).toEqual([new URL(firstTrack.streamUrl, server.url).pathname]);
+      return;
+    }
+    await expect.poll(() => prepared.evaluate((audio: HTMLAudioElement) => audio.readyState)).toBeGreaterThan(0);
+    const node = await prepared.elementHandle();
+    expect(await node!.evaluate(element => (element as HTMLAudioElement).paused)).toBe(true);
+    expect(await starts.jsonValue()).toEqual([]);
+    expect(await server.progress(book.id)).toBeNull();
+    if (outcome === 'cancel') await playButton.click();
+    if (resume) {
+      await server.json(`/api/books/${book.id}/progress`, 'PUT', {
+        trackId: target.id, positionSeconds: 45, bookPositionSeconds: later ? 225 : 45, durationSeconds: 360,
+        intentionalSeek: true
+      });
+    }
+    const progressRead = page.waitForResponse(response => response.request() === held.request());
+    await held.continue();
+    await progressRead;
+    await expect(page.locator('audio')).toHaveCount(1);
+    if (outcome === 'cancel') {
+      expect(await starts.jsonValue()).toEqual([]);
+      expect(await node!.evaluate(element => element.isConnected || element.hasAttribute('src'))).toBe(false);
+      expect(await server.progress(book.id)).toBeNull();
+    } else {
+      await expect.poll(() => position(page)).toBeGreaterThan(resume ? 45 : 0);
+      expect(await starts.jsonValue()).toEqual([new URL(target.streamUrl, server.url).pathname]);
+      expect(await node!.evaluate(element => element.isConnected)).toBe(!later);
+    }
+  });
+}
+
+test('a chapter chosen during the progress check wins over the earlier Play', async ({ page, server }) => {
+  const book = await setup(page, server);
+  await page.locator('.book-row').filter({ hasText: 'First Book' }).click();
+  const contents = page.locator('.track-list-section');
+  const toggle = contents.getByRole('button', { name: /Chapters.*2 Markers/i });
+  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+  let held!: import('@playwright/test').Route;
+  await page.route(`**/api/books/${book.id}/progress`, route => {
+    if (!held && route.request().method() === 'GET') held = route;
+    else return route.continue();
+  });
+  await page.getByRole('button', { name: 'Play First Book', exact: true }).first().click();
+  await expect.poll(() => !!held).toBe(true);
+  await contents.getByRole('button', { name: /02 Track/ }).click();
+  const second = page.locator(`audio[src*="${new URL(book.tracks[1].streamUrl, server.url).pathname}"]`);
+  await expect.poll(() => second.evaluate((audio: HTMLAudioElement) => audio.paused)).toBe(false);
+  const read = page.waitForResponse(response => response.request() === held.request());
+  await held.fulfill({ json: null });
+  await read;
+  await expect(page.locator('audio')).toHaveCount(1);
+  await expect.poll(() => position(page)).toBeGreaterThan(0.5);
+  await expect(second).toHaveCount(1);
+});
+
+test('cancelling a pending book switch leaves the original player running', async ({ page, server }) => {
+  await setup(page, server);
+  await play(page);
+  const original = await page.locator('audio').elementHandle();
+  const second = (await server.books()).find(book => book.title === 'Second Book')!;
+  await page.locator('.book-row').filter({ hasText: 'Second Book' }).click();
+  const start = page.getByRole('button', { name: 'Play Second Book', exact: true }).first();
+  let held!: import('@playwright/test').Route;
+  await page.route(`**/api/books/${second.id}/progress`, route => {
+    if (route.request().method() === 'GET') held = route;
+    else return route.continue();
+  });
+  await start.click();
+  await expect.poll(() => !!held).toBe(true);
+  await expect(page.locator('audio')).toHaveCount(2);
+  const previous = await original!.evaluate(element => (element as HTMLAudioElement).currentTime);
+  await start.click();
+  const progressRead = page.waitForResponse(response => response.request() === held.request());
+  await held.continue();
+  await expect(page.locator('audio')).toHaveCount(1);
+  await progressRead;
+  await expect.poll(() => position(page)).toBeGreaterThan(previous);
+  expect(await original!.evaluate(element => element.isConnected)).toBe(true);
+  expect(await server.progress(second.id)).toBeNull();
+});
+
 test('browsing another book and pausing the mini-player keeps the live position', async ({ page, server }) => {
   const book = await setup(page, server);
   await play(page);

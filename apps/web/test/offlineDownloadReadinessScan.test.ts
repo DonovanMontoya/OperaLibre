@@ -24,9 +24,9 @@ function fixture(offline: Record<string, unknown>, options: Record<string, unkno
         return [states[index], (value: unknown) => { states[index] = value; }];
       }
     },
-    "./offline": offline,
+    "./offline": { downloadCandidates: async (books: unknown) => books, ...offline },
     "./api": { getServerStorageKey: () => "fixture" },
-    "./offlineReadiness": {}, "./formatting": {}, "./localLibrary": {}
+    "./offlineReadiness": { offlineDownloadMessage: () => "complete" }, "./formatting": { errorMessage: (error: Error) => { throw error; } }, "./localLibrary": {}
   });
   const render = () => {
     cursor = 0;
@@ -105,4 +105,66 @@ test("offline download controls react to reconnection and remove subscriptions o
   online = true;
   target.dispatchEvent(new Event("online"));
   assert.equal(harness.render().online, false, "unmounted controls must stop receiving events");
+});
+
+test("a removal during a delayed scan wins over the previous audio check", async () => {
+  const books = library(40);
+  const checked = deferred();
+  const resume = deferred();
+  const published = deferred();
+  let ids = new Set([books[0].id]);
+  const harness = fixture({
+    downloadCandidates: async () => { throw new Error("inventory unavailable"); },
+    isBookDownloaded: async (book: { id: string }) => {
+      if (book.id === books[1].id) {
+        checked.resolve();
+        await resume.promise;
+      }
+      return true;
+    },
+    removeBookDownload: async () => {},
+    getBookOfflineReadiness: async () => ({ audio: true })
+  }, {
+    books, booksRef: { current: books }, stopCarPlaybackForRemoval: async () => {}, setDownloadStatus: () => {},
+    setDownloadedBookIds: (value: Set<string> | ((ids: Set<string>) => Set<string>)) => {
+      ids = typeof value === "function" ? value(ids) : value;
+      if (ids.has(books[1].id)) published.resolve();
+    }
+  });
+  const hook = harness.render();
+  harness.effects[1]();
+  await checked.promise;
+  await hook.removeFinishedDownload(books[0]);
+  resume.resolve();
+  await published.promise;
+  assert.equal(ids.has(books[0].id), false);
+  assert.equal(ids.size, books.length - 1);
+});
+
+test("a download completed during the inventory keeps its badge and details", async () => {
+  const books = library(40);
+  const pending = deferred();
+  const published = deferred();
+  const state = { audio: true, missingFiles: [] };
+  const harness = fixture({
+    downloadCandidates: async () => { await pending.promise; return []; },
+    getBookOfflineReadiness: async () => state,
+    cacheLibrary: async () => {},
+    downloadBookForOffline: async () => {}
+  }, {
+    books, booksRef: { current: books }, capabilities: { downloads: true }, currentUser: { id: "user" },
+    setActiveDownloads: () => {}, setDownloadStatus: () => {},
+    setDownloadedBookIds: (value: unknown) => {
+      if (value instanceof Set) {
+        assert.deepEqual(value, new Set([books[0].id]));
+        published.resolve();
+      }
+    }
+  });
+  const hook = harness.render();
+  harness.effects[1]();
+  await hook.downloadForOffline(books[0]);
+  pending.resolve();
+  await published.promise;
+  assert.deepEqual(harness.states[0], { [books[0].id]: state });
 });

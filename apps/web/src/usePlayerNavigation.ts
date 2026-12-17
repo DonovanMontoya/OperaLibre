@@ -265,7 +265,15 @@ export function usePlayerNavigation({
       if (!slideIpadBookPage(() => toShelf(false), true) && !revealIpadBookPage(() => toShelf(true), true)) toShelf(true);
       return;
     }
-    withBookPageTransition(() => setNativePlayerView("now"), true);
+    withBookPageTransition(closeBookPage, true);
+  }
+
+  // Wherever the Shelf leaves the player pane in view (the open Duo, a split
+  // window), its "now" page is the playing book. A browsed book left selected
+  // there stood as a book page with no way back, styled for no layout.
+  function closeBookPage() {
+    if (native && playbackBook) setSelectedBookId(playbackBook.id);
+    setNativePlayerView("now");
   }
 
   // An iPhone pushes the book page over the Shelf and back; an iPad and the
@@ -380,12 +388,11 @@ export function usePlayerNavigation({
     if (shelfRetapped(tab, nativeTab, shelfSpread, shelfLayout, nativePlayerView)) {
       libraryPaneRef.current?.scrollTo({ top: 0, behavior: "smooth" });
     }
-    // Reading belongs to the playing book. A book browsed from the shelf stays
-    // selected after its details page closes and must not follow into the tab.
+    // Reading and the Shelf's "now" page belong to the playing book, so a
+    // book browsed from the shelf does not follow into either.
     const update = () => {
-      if (tab === "reading" && playbackBook) setSelectedBookId(playbackBook.id);
       setNativeTab(tab);
-      if (tab === "reading" || tab === "shelf") setNativePlayerView("now");
+      if (tab === "reading" || tab === "shelf") closeBookPage();
     };
     // Leaving a book page for the whole Shelf, the iPad slides the page away
     // as Back to Library does; from Listening it is a plain tab change.

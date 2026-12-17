@@ -52,11 +52,11 @@ Gifts themselves do not travel through this proxy. It is only for you, when you 
 
 The broker is a small Cloudflare Worker that runs in your own Cloudflare account; there is no shared one. OperaLibre installs it for you:
 
-1. Under **Step 1: install the broker**, choose **Create a Cloudflare token**. Cloudflare opens in a new tab. Sign in, or make a free account.
+1. Under **Install the broker**, choose **Create a Cloudflare token**. Cloudflare opens in a new tab. Sign in, or make a free account.
 2. The page is already filled in with the one permission needed, editing Workers. Scroll to the bottom and choose **Continue to summary**, then **Create Token**.
 3. Cloudflare shows the token once. Copy it, go back to OperaLibre, paste it into **Cloudflare API token**, and choose **Set up gifts**.
 
-The list at the top of the page shows what is done and what is still missing. Once the broker is installed, the settings are tucked away: choose **Update setup** to reach **Connection servers**, **Server restarts**, **Update or reinstall the broker** and **Maintenance**.
+The status panel at the top of the page says whether gifts should reach phones, with rows for **Broker**, **Relay**, and **Who can send**. **Check connection** asks the broker and relay to answer the way a gift would; it takes up to ten seconds and sends no gift. Once the broker is installed, the settings are tucked away: choose **Update setup** to reach **Connection servers**, **Server restarts**, **Update or reinstall the broker** and **Maintenance**.
 
 Your server contacts Cloudflare once, installs the broker, creates its secrets, and saves a STUN server (`stun:stun.cloudflare.com:3478`). The token is used for that one installation and is not stored; you can delete it in Cloudflare afterwards. A brand new broker can take a minute to start answering.
 
@@ -78,7 +78,7 @@ Until this is done, a gift only arrives when the phone is on the same network as
 4. Under **Permissions**, set the three boxes to **Account**, **Cloudflare Realtime** and **Edit**.
 5. Under **Account Resources**, choose **Include** and your account.
 6. Choose **Continue to summary**, then **Create Token**, and copy the token.
-7. In OperaLibre, under **Step 2: reach phones on other networks**, paste it into **Cloudflare relay setup token** and choose **Enable Cloudflare relay**.
+7. In OperaLibre, under **Set up the relay**, paste it into **Cloudflare relay setup token** and choose **Enable Cloudflare relay**.
 
 OperaLibre creates a TURN key in that account and keeps the key on your server. Each new gift gets temporary relay credentials that expire with the link. Links made before the relay was on keep their original settings, so create a new gift afterwards.
 
@@ -146,7 +146,7 @@ The book appears on the shelf as a book on this device.
 
 The parcel and note come from the broker. After the recipient taps **Accept book**, the phone connects to the sender's server to download the files. If the phone reports that this connection failed, one of the networks may block the direct connection.
 
-On the sender’s server, check that **Connection servers** shows a relay. If it only shows STUN, [enable gifts across networks](#enable-gifts-across-networks) and create a new gift. The recipient can open it on their existing connection.
+On the sender’s server, open the gift setup and choose **Check connection**. The **Relay** row says whether a relay is saved and whether it answered, for example when a Cloudflare key was deleted or outgoing UDP is blocked. If no relay is set up, [enable gifts across networks](#enable-gifts-across-networks) and create a new gift. The recipient can open it on their existing connection.
 
 Owners who run [coturn](https://github.com/coturn/coturn) can use their own public UDP relay. Under **Connection servers**, enter the TURN URL (for example, `turn:relay.example.com:3478?transport=udp`), the coturn `static-auth-secret` used with `use-auth-secret`, and tick **Allow the TURN relay**. Relayed transfers use that host’s bandwidth.
 

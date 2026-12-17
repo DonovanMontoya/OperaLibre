@@ -202,7 +202,13 @@ pub(crate) async fn tick(state: &AppState, now: u64) -> Result<(), ApiError> {
     write_json_atomic(&path(state), &schedule).await?;
     schedule.last_queued = Some(selected.len());
     for (id, total) in selected {
-        queue_generation(state, &mut generations, id, total, true);
+        queue_generation(
+            state,
+            &mut generations,
+            id,
+            total,
+            GenerationMode::Scheduled,
+        );
     }
     drop(generations);
     write_json_atomic(&path(state), &schedule).await

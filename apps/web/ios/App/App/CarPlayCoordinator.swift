@@ -50,10 +50,12 @@ final class CarPlayCoordinator: AudiobookPlayerMonitor {
     func carSceneDidConnect() {
         isConnected = true
         listedPlayback = nil
+        store.carDidConnect()
     }
 
     func carSceneDidDisconnect() {
         isConnected = false
+        store.carDidDisconnect()
         onPlaybackChange = nil
         onPlaybackFailure = nil
         onLibraryChange = nil
@@ -235,6 +237,7 @@ final class CarPlayCoordinator: AudiobookPlayerMonitor {
             widgetArtwork = nil
             return
         }
+        store.keepArtwork(forBookId: book.id)
         let image = store.artwork(for: book)
         let display = ResumeWidgetBook(
             identity: ResumeWidgetBook.identity(for: snapshot.recoveryScopeKey(forBookId: book.id)),

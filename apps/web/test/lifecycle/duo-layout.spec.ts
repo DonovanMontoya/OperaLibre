@@ -189,8 +189,8 @@ async function readerSettled(page: Page) {
   await expect.poll(() => page.evaluate(() => {
     const stage = document.querySelector<HTMLElement>('.epub-stage')!;
     const frame = stage.querySelector('iframe');
-    const rendition = (window as any).__operalibreReader.rendition;
-    return !!frame && frame.offsetHeight === stage.clientHeight && !!rendition.currentLocation()?.start?.cfi;
+    const rendition = window.__operalibreReader?.rendition;
+    return !!frame && frame.offsetHeight === stage.clientHeight && !!rendition?.currentLocation()?.start?.cfi;
   })).toBe(true);
 }
 
@@ -229,7 +229,7 @@ test('a tap in the wrapper padding at the right of the page turns forward instea
   const catcher = (await page.locator('.epub-tapzones').boundingBox())!;
   expect(catcher.x + catcher.width).toBeGreaterThan(stage.x + stage.width);
   const currentCfi = () => page.evaluate(() =>
-    (window as any).__operalibreReader.rendition.currentLocation()?.start?.cfi as string | undefined);
+    window.__operalibreReader!.rendition.currentLocation()?.start?.cfi);
   const before = await currentCfi();
   await page.mouse.click(catcher.x + catcher.width - 4, catcher.y + catcher.height / 2);
   await expect.poll(currentCfi).not.toBe(before);
@@ -246,8 +246,8 @@ test('a fold that turns on the spread and shortens the stage lays the page out a
   const page0 = () => page.evaluate(() => {
     const stage = document.querySelector<HTMLElement>('.epub-stage')!;
     const frame = stage.querySelector('iframe');
-    const rendition = (window as any).__operalibreReader.rendition;
-    return { href: rendition.currentLocation()?.start?.href as string | undefined,
+    const rendition = window.__operalibreReader!.rendition;
+    return { href: rendition.currentLocation()?.start?.href,
       laidOut: !!frame && frame.offsetHeight === stage.clientHeight };
   });
   await expect.poll(page0).toEqual({ href: 'c1.xhtml', laidOut: true });
@@ -255,18 +255,18 @@ test('a fold that turns on the spread and shortens the stage lays the page out a
   // when the transport moves with the hinge, so epub.js measures the new
   // size before the resize observer reports it.
   await page.evaluate(async () => {
-    const rendition = (window as any).__operalibreReader.rendition;
+    const rendition = window.__operalibreReader!.rendition;
     const spread = rendition.spread.bind(rendition);
-    rendition.spread = (...args: unknown[]) => {
+    rendition.spread = (value, min) => {
       document.querySelector<HTMLElement>('.epub-stage-wrap')!.style.paddingBottom = '40px';
-      return spread(...args);
+      return spread(value, min);
     };
     const modulePath = '/src/deviceFold.ts';
     const { applyDeviceFold } = await import(modulePath);
     applyDeviceFold(document.documentElement, { posture: 'half-open', angle: 110,
       fold: { x: 460, y: 0, width: 31, height: 669, axis: 'vertical', active: true } });
   });
-  await expect.poll(() => page.evaluate(() => (window as any).__operalibreReader.rendition.settings.spread)).toBe('always');
+  await expect.poll(() => page.evaluate(() => window.__operalibreReader!.rendition.settings.spread)).toBe('always');
   await expect.poll(page0).toEqual({ href: 'c1.xhtml', laidOut: true });
 });
 
@@ -274,7 +274,7 @@ test('reader survives folding, rotating, flattening and closing without replacin
   await page.goto(`${site.url}test/reader-catch-up.html?immersive`);
   await expect(page.locator('.epub-loading')).toHaveCount(0);
   await expect(page.locator('.epub-stage iframe')).toHaveCount(1);
-  const rendition = await page.evaluateHandle(() => (window as any).__operalibreReader.rendition);
+  const rendition = await page.evaluateHandle(() => window.__operalibreReader!.rendition);
   await expect.poll(() => rendition.evaluate(value => value.currentLocation()?.start?.href)).toContain('c1.xhtml');
   const states: Array<{ width: number; height: number; state: DeviceFoldState; spread: string }> = [
     { width: 951, height: 669, spread: 'always', state: { posture: 'half-open', angle: 90,
@@ -295,7 +295,7 @@ test('reader survives folding, rotating, flattening and closing without replacin
       applyDeviceFold(document.documentElement, state);
     }, state);
     await expect.poll(() => rendition.evaluate(value => value.settings.spread)).toBe(spread);
-    expect(await rendition.evaluate(value => value === (window as any).__operalibreReader.rendition)).toBe(true);
+    expect(await rendition.evaluate(value => value === window.__operalibreReader!.rendition)).toBe(true);
     await expect.poll(() => rendition.evaluate(value => value.currentLocation()?.start?.href), { message: `${state.posture} ${state.fold?.axis}` }).toContain('c1.xhtml');
     await expect(page.locator('.epub-error')).toHaveCount(0);
   }
@@ -308,7 +308,7 @@ test('choosing one page keeps the flat reader single while half open still split
   await page.setViewportSize({ width: 951, height: 669 });
   await page.goto(`${site.url}test/reader-catch-up.html?immersive`);
   await expect(page.locator('.epub-stage iframe')).toHaveCount(1);
-  const rendition = await page.evaluateHandle(() => (window as any).__operalibreReader.rendition);
+  const rendition = await page.evaluateHandle(() => window.__operalibreReader!.rendition);
   const fold = (state: DeviceFoldState) => page.evaluate(async state => {
     const modulePath = '/src/deviceFold.ts';
     const { applyDeviceFold } = await import(modulePath);
@@ -529,5 +529,16 @@ test('portrait fold bounds the shelf, settings and administration to independent
   await expect(page.locator('.player-pane')).toBeHidden();
   expect((await page.locator('.library-pane').boundingBox())!.width).toBeGreaterThan(900);
   await page.getByRole('button', { name: 'Games', exact: true }).click();
+  const tabs = page.getByRole('tablist', { name: 'Choose a game' });
+  const tabPosition = (await tabs.boundingBox())!;
+  for (const name of ['Chapter Match', 'Shelf Sort', 'Cover Grid']) {
+    await page.getByRole('tab', { name, exact: true }).click();
+    await expect(page.locator('.match-board')).toBeVisible();
+    expect((await tabs.boundingBox())!.y, name).toBeCloseTo(tabPosition.y, 0);
+    const board = (await page.locator('.match-board').boundingBox())!;
+    const frame = (await page.locator('.match-board-frame').boundingBox())!;
+    expect(board.x).toBeGreaterThanOrEqual(491);
+    expect(board.y + board.height / 2, name).toBeCloseTo(frame.y + frame.height / 2, 0);
+  }
 });
 

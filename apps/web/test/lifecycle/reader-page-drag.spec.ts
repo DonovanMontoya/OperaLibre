@@ -1,11 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { useViteServer } from './viteServer';
 
-declare global { interface Window { __operalibreReader: { rendition: {
-  next(): Promise<unknown>;
-  currentLocation(): { start: { cfi: string; href: string } };
-  q: { enqueue(action: () => void): Promise<void> };
-} }; pendingTurn: { release(): void; turns(): number }; } }
+declare global { interface Window { pendingTurn: { release(): void; turns(): number }; } }
 
 const site = useViteServer();
 
@@ -75,7 +71,7 @@ for (const gap of [60, 100]) {
     await page.goto(`${site.url}test/reader-catch-up.html?immersive&page-turn`);
     await expect(page.frameLocator('.epub-stage iframe').locator('p').first()).toBeVisible();
     const place = () => page.evaluate(() =>
-      (window as any).__operalibreReader?.rendition?.currentLocation()?.start?.cfi as string | undefined);
+      window.__operalibreReader?.rendition.currentLocation()?.start?.cfi);
     await expect.poll(place).toBeTruthy();
     const start = await place();
     const zone = (await page.locator('.epub-tapzones').boundingBox())!;
@@ -115,14 +111,14 @@ test('rapid forward swipes retain every page turn and release the transition ani
       await page.mouse.up();
     }
     const expected = await reference.evaluate(async () => {
-      const { rendition } = window.__operalibreReader;
+      const { rendition } = window.__operalibreReader!;
       for (let index = 0; index < 20; index++) await rendition.next();
       await rendition.q.enqueue(() => undefined);
-      return rendition.currentLocation().start.cfi;
+      return rendition.currentLocation()!.start.cfi;
     });
     await expect(page.locator('html[data-page-turn]')).toHaveCount(0);
     await expect.poll(() => page.evaluate(() =>
-      window.__operalibreReader.rendition.currentLocation().start.cfi)).toBe(expected);
+      window.__operalibreReader!.rendition.currentLocation()!.start.cfi)).toBe(expected);
     expect(await page.evaluate(() => document.getAnimations().filter(animation =>
       (animation.effect as KeyframeEffect | null)?.pseudoElement?.includes('(reader-page')).length)).toBe(0);
   } finally { await reference.close(); }

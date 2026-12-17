@@ -333,6 +333,20 @@ fn book_access_defaults_to_full_library_and_honors_restrictions() {
         ..unrestricted
     };
     assert!(can_access_book(&admin, "book-b"));
+    let many = AuthUser {
+        allowed_book_ids: Some((0..100).map(|n| format!("book-{n}")).collect()),
+        ..restricted.clone()
+    };
+    let empty = AuthUser {
+        allowed_book_ids: Some(vec![]),
+        ..restricted.clone()
+    };
+    for reader in [&admin, &restricted, &many, &empty] {
+        let allowed = reader.book_access();
+        for id in ["book-0", "book-99", "book-100", "book-a", "book-b"] {
+            assert_eq!(allowed(id), can_access_book(reader, id));
+        }
+    }
 }
 
 #[test]
@@ -1581,6 +1595,20 @@ fn proxy_client_addresses_are_trusted_only_from_loopback() {
     assert_eq!(
         super::request_client_ip("127.0.0.1:4000".parse().unwrap(), &headers),
         "203.0.113.8".parse::<std::net::IpAddr>().unwrap()
+    );
+    assert_eq!(
+        super::request_client_ip("198.51.100.4:4000".parse().unwrap(), &headers),
+        "198.51.100.4".parse::<std::net::IpAddr>().unwrap()
+    );
+
+    // A proxy that adds its own line rather than merging leaves the client's
+    // forged line first; the proxy's observed address is still the one used.
+    let mut headers = super::HeaderMap::new();
+    headers.append("x-forwarded-for", "192.0.2.1".parse().unwrap());
+    headers.append("x-forwarded-for", "10.0.0.5, 203.0.113.9".parse().unwrap());
+    assert_eq!(
+        super::request_client_ip("127.0.0.1:4000".parse().unwrap(), &headers),
+        "203.0.113.9".parse::<std::net::IpAddr>().unwrap()
     );
     assert_eq!(
         super::request_client_ip("198.51.100.4:4000".parse().unwrap(), &headers),

@@ -123,4 +123,8 @@ test("a failed progress migration still returns the position it read", async () 
 
   assert.deepEqual(await quietly(() => getCachedProgress("reader", "book")), progress);
   assert.ok(records.has("progress:reader:book"), "the legacy position was dropped");
+  // This database has no getAllKeys. A failed inventory must fall back to exact reads.
+  failingWrites.clear();
+  assert.deepEqual(await getCachedProgress("reader", "book", { scope: "server-a", userId: "reader" }), progress);
+  assert.deepEqual(records.get("server-a:progress:reader:book"), progress);
 });

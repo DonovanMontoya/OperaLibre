@@ -19,6 +19,10 @@ async fn enable(server: &TestServer, owner: &str) {
 /// An OpenAI-compatible endpoint that writes a note naming the chapter it
 /// was given, and counts how often it was asked.
 async fn fake_model_endpoint() -> (String, Arc<AtomicUsize>) {
+    model_with_bad_replies(0).await
+}
+
+async fn model_with_bad_replies(bad: usize) -> (String, Arc<AtomicUsize>) {
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
     let app = Router::new().route(
@@ -26,7 +30,15 @@ async fn fake_model_endpoint() -> (String, Arc<AtomicUsize>) {
         post(move |Json(body): Json<serde_json::Value>| {
             let counter = counter.clone();
             async move {
-                counter.fetch_add(1, Ordering::SeqCst);
+                let call = counter.fetch_add(1, Ordering::SeqCst);
+                if call < bad {
+                    let content = if call == 0 {
+                        None
+                    } else {
+                        Some(r#"{"notes":"wrong format"}"#)
+                    };
+                    return Json(serde_json::json!({"choices":[{"message":{"content":content}}]}));
+                }
                 let prompt = body["messages"][1]["content"].as_str().unwrap().to_string();
                 let heading = prompt.lines().nth(1).unwrap().to_string();
                 let text = prompt
@@ -54,23 +66,69 @@ async fn fake_model_endpoint() -> (String, Arc<AtomicUsize>) {
 }
 
 async fn generate_and_wait(server: &TestServer, owner: &str, book: &str) -> serde_json::Value {
+    generate_mode(server, owner, book, "").await
+}
+
+async fn generate_mode(
+    server: &TestServer,
+    owner: &str,
+    book: &str,
+    suffix: &str,
+) -> serde_json::Value {
+    let notes = generation_result(server, owner, book, suffix).await;
+    assert!(notes["generation"].is_null(), "{notes}");
+    notes
+}
+
+async fn generation_result(
+    server: &TestServer,
+    owner: &str,
+    book: &str,
+    suffix: &str,
+) -> serde_json::Value {
     let route = format!("/api/books/{book}/chapter-notes");
     let started = server
-        .send_json("POST", &route, owner, serde_json::json!({}))
+        .send_json(
+            "POST",
+            &format!("{route}{suffix}"),
+            owner,
+            serde_json::json!({}),
+        )
         .await;
     assert_eq!(started.status, StatusCode::OK, "{}", started.text());
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let notes = server.get(&route, owner).await.json();
             match notes["generation"]["state"].as_str() {
-                None => return notes,
-                Some("failed") => panic!("generation failed: {notes}"),
+                None | Some("failed" | "partial") => return notes,
                 Some(_) => tokio::time::sleep(Duration::from_millis(5)).await,
             }
         }
     })
     .await
     .expect("chapter notes generation timed out")
+}
+
+#[tokio::test]
+async fn unreadable_saved_notes_are_not_treated_as_an_empty_book() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    enable(&server, &owner).await;
+    let books = server.get("/api/books", &owner).await.json();
+    let book = books[0]["id"].as_str().unwrap();
+    let key = format!("chapter-notes:{book}");
+    server
+        .state
+        .database
+        .transaction(move |db| write_document(db, &key, "{}"))
+        .await
+        .unwrap();
+    let notes = generation_result(&server, &owner, book, "/missing").await;
+    assert_eq!(notes["generation"]["state"], "failed");
+    assert_eq!(
+        notes["generation"]["error"],
+        "Could not read saved chapter notes."
+    );
 }
 
 /// Two minute-long tracks, which are the book's two chapters.
@@ -347,6 +405,32 @@ async fn agents_get_notes_only_as_far_as_the_listener_has_heard() {
     generate_and_wait(&server, &owner, &book).await;
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 
+    // Simulate an interrupted run, then switch models before filling the gap.
+    let key = format!("chapter-notes:{book}");
+    let partial = serde_json::json!({"chapters": [notes["chapters"][0]]});
+    server
+        .state
+        .database
+        .transaction(move |db| write_document(db, &key, &partial.to_string()))
+        .await
+        .unwrap();
+    let changed = server
+        .send_json(
+            "PUT",
+            PROVIDER,
+            &owner,
+            serde_json::json!({"kind":"openAiCompatible", "model":"new", "baseUrl":endpoint}),
+        )
+        .await;
+    assert_eq!(changed.status, StatusCode::OK);
+    let filled = generate_mode(&server, &owner, &book, "/missing").await;
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(filled["chapters"][0], notes["chapters"][0]);
+    assert_eq!(filled["chapters"][1]["model"], "new");
+    let replaced = generate_mode(&server, &owner, &book, "/regenerate").await;
+    assert_eq!(calls.load(Ordering::SeqCst), 5);
+    assert_eq!(replaced["chapters"][0]["model"], "new");
+
     let removed = server
         .send(
             Request::builder()
@@ -451,6 +535,65 @@ async fn a_book_without_an_ebook_is_transcribed_and_recapped_up_to_the_listener(
         listed["note"].as_str().unwrap().contains("get_text_so_far"),
         "{listed}"
     );
+}
+
+#[tokio::test]
+async fn bad_replies_retry_the_same_chapter_and_leave_only_unresolved_gaps() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    enable(&server, &owner).await;
+    let (endpoint, calls) = model_with_bad_replies(3).await;
+    let saved = server.send_json(
+        "PUT", PROVIDER, &owner,
+        serde_json::json!({ "kind": "openAiCompatible", "model": "local", "baseUrl": endpoint }),
+    ).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text());
+
+    let map = server._root.path().join("retry.sync.json");
+    write_json_atomic(&map, &serde_json::json!({
+        "version": alignment::SYNC_MAP_VERSION,
+        "precision": "sentence",
+        "fragments": [
+            { "startSeconds": 0.0, "endSeconds": 3.0, "href": "a.xhtml", "text": "Ana took off." },
+            { "startSeconds": 11.0, "endSeconds": 14.0, "href": "b.xhtml", "text": "Ana landed." },
+        ],
+    })).await.unwrap();
+    let book = server.state.library.read().await.books[0].id.clone();
+    server
+        .state
+        .library
+        .write()
+        .await
+        .sync_paths
+        .insert(book.clone(), map);
+    let partial = generation_result(&server, &owner, &book, "/missing").await;
+    assert_eq!(partial["generation"]["state"], "partial");
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    assert!(
+        partial["generation"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("Chapter 1")
+    );
+    let chapters = partial["chapters"].as_array().unwrap();
+    assert_eq!(chapters.len(), 1);
+    assert_eq!(chapters[0]["index"], 1);
+    assert!(
+        chapters[0]["summary"]
+            .as_str()
+            .unwrap()
+            .ends_with("Ana landed.")
+    );
+
+    let complete = generate_mode(&server, &owner, &book, "/missing").await;
+    assert_eq!(calls.load(Ordering::SeqCst), 5);
+    assert!(
+        complete["chapters"][0]["summary"]
+            .as_str()
+            .unwrap()
+            .ends_with("Ana took off.")
+    );
+    assert_eq!(complete["chapters"][1], chapters[0]);
 }
 
 #[tokio::test]

@@ -17,6 +17,7 @@ import {
 import { errorMessage } from "./formatting";
 import type { LoginResponse, ServerType } from "./types";
 import { useNativeGround } from "./useNativeTabs";
+import { ShelfMark } from "./ShelfMark";
 
 type AuthMode = "setup" | "login";
 
@@ -172,7 +173,7 @@ export function ServerSetup({
             ) : null}
             {demoLink ? (
               <button type="button" onClick={demoLink} disabled={busy}>
-                Explore the on-device demo
+                Explore the demo
               </button>
             ) : null}
             {jellyfin ? null : (
@@ -190,7 +191,7 @@ export function ServerSetup({
 function ConnectBrand() {
   return (
     <div className="connect-brand">
-      <span className="connect-mark" aria-hidden="true"><i /><i /><i /></span>
+      <ShelfMark />
       <span className="connect-wordmark">OperaLibre</span>
     </div>
   );

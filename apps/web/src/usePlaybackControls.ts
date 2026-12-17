@@ -15,7 +15,6 @@ import {
   freshestProgress,
   progressNeedsSync,
   resolveProgressLocation,
-  PROGRESS_RESET_GUARD_SECONDS,
   resolveBookPosition,
   shouldResumeSavedPosition,
   summarizeBookProgress
@@ -80,7 +79,6 @@ export function usePlaybackControls({
   nativeAudio,
   nativeAudioQueueReady,
   nativePlaybackPlayingRef,
-  pendingSeek,
   pendingSeekRef,
   persistProgress,
   playCancelGenerationRef,
@@ -113,6 +111,7 @@ export function usePlaybackControls({
   setNativeTab,
   setPendingSeek,
   setPlayPending,
+  setPreparingTrack,
   setPlaybackBookId,
   setPlaybackError,
   setPosition,
@@ -156,7 +155,6 @@ export function usePlaybackControls({
   nativeAudio: boolean;
   nativeAudioQueueReady: boolean;
   nativePlaybackPlayingRef: RefObject<boolean>;
-  pendingSeek: PendingSeek | null;
   pendingSeekRef: RefObject<PendingSeek | null>;
   persistProgress: (options?: { keepalive?: boolean; periodic?: boolean }) => Promise<void>;
   playCancelGenerationRef: RefObject<number>;
@@ -189,6 +187,7 @@ export function usePlaybackControls({
   setNativeTab: Dispatch<SetStateAction<NativeTab>>;
   setPendingSeek: (value: PendingSeek | null) => void;
   setPlayPending: (pending: boolean, bookId?: string | null) => void;
+  setPreparingTrack: Dispatch<SetStateAction<Track | null>>;
   setPlaybackBookId: Dispatch<SetStateAction<string | null>>;
   setPlaybackError: Dispatch<SetStateAction<string | null>>;
   setPosition: Dispatch<SetStateAction<number>>;
@@ -456,6 +455,10 @@ export function usePlaybackControls({
     applyPlaybackVolume(audio);
     setDuration(Number.isFinite(audio.duration) ? audio.duration : 0);
 
+    // Read the ref, not this render's state: the restore can replace the
+    // resume position (a newer copy from another device) just before the
+    // metadata arrives, and seeking to the older one would then clear both.
+    const pendingSeek = pendingSeekRef.current;
     if (
       pendingSeek !== null &&
       pendingSeek.trackId === currentTrackKey &&
@@ -465,7 +468,7 @@ export function usePlaybackControls({
         pendingSeek.positionSeconds,
         audio.duration || pendingSeek.positionSeconds
       );
-      if (!nativeAudio || Math.abs(audio.currentTime - restoredPosition) > 0.75) {
+      if (Math.abs(audio.currentTime - restoredPosition) > (nativeAudio ? 0.75 : 0)) {
         setPlaybackPosition(audio, restoredPosition);
       }
       setPosition(restoredPosition);
@@ -479,7 +482,8 @@ export function usePlaybackControls({
     }
     if (playWhenTrackLoads.current) {
       playWhenTrackLoads.current = false;
-      startPlayback(audio, !resumeAutoplayPendingRef.current);
+      wantsAutoplayRef.current = false;
+      if (nativeAudio || audio.paused) startPlayback(audio, !resumeAutoplayPendingRef.current);
       resumeAutoplayPendingRef.current = false;
     }
     if (startupProgressAppliedRef.current) scheduleStartupReveal();
@@ -614,6 +618,7 @@ export function usePlaybackControls({
     // generation also prevents an async shelf progress check from re-arming it.
     const pendingOwnsActiveBook = playPendingBookIdRef.current === playbackBookIdRef.current;
     playCancelGenerationRef.current += 1;
+    setPreparingTrack(null);
     wantsAutoplayRef.current = false;
     playWhenTrackLoads.current = false;
     resumeAutoplayPendingRef.current = false;
@@ -687,8 +692,16 @@ export function usePlaybackControls({
       // writes a near-zero position with a deliberate seek attached — which
       // the server would honour — ask for the live copy, briefly. Offline or
       // unanswered, the summary stands as before.
+      const actionVersion = playbackActionVersionRef.current;
       const inProgressElsewhere = await freshProgressBeforeStartingOver(book);
       if (playCancelGenerationRef.current !== cancelGeneration) return;
+      setPreparingTrack(null);
+      // A chapter or seek chosen while the read was in flight owns playback.
+      // Leave the new track's buffering indicator to its own media events.
+      if (playbackActionVersionRef.current !== actionVersion) {
+        if (playbackBookIdRef.current !== book.id) clearPlayPendingForBook(book.id);
+        return;
+      }
       if (inProgressElsewhere) {
         updateBookProgress(book.id, inProgressElsewhere);
         resumeSelectedBook(book);
@@ -766,14 +779,16 @@ export function usePlaybackControls({
     ) {
       return null;
     }
+    const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+    if (!native && !connection?.saveData && book.tracks[0] && book.tracks[0].id !== currentTrackKey) {
+      setPreparingTrack(book.tracks[0]);
+    }
     try {
       const server = await getFreshProgress(book, START_OVER_PROGRESS_CHECK_MS);
       if (!server) return null;
-      const summary = summarizeBookProgress(book, server);
-      return summary?.status === "inProgress"
-        && server.bookPositionSeconds > PROGRESS_RESET_GUARD_SECONDS
-        ? server
-        : null;
+      // A live position is authoritative even early in a book. The reset
+      // guard applies to suspect writes from stale devices.
+      return shouldResumeSavedPosition(summarizeBookProgress(book, server)) ? server : null;
     } catch {
       return null;
     }

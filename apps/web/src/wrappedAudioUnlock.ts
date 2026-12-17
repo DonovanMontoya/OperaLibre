@@ -10,7 +10,7 @@ let shared: AudioContext | null = null;
 let releaseTimer: number | undefined;
 
 function contextClass(): typeof AudioContext | undefined {
-  return window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  return window.AudioContext ?? window.webkitAudioContext;
 }
 
 function ensureContext(): AudioContext | null {

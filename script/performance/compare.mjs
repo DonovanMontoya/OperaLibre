@@ -28,7 +28,10 @@ function metrics(directory) {
             ? Buffer.from(attachment.body, 'base64').toString()
             : readFileSync(attachment.path, 'utf8'));
           const prefix = `browser/${data.books}/${data.project}`;
-          values[`${prefix}/shelfReadyMs`] = data.shelfReadyMs;
+          if (data.firstRowsMs !== undefined) values[`${prefix}/firstRowsMs`] = data.firstRowsMs;
+          if (data.playToClockMs !== undefined) values[`${prefix}/playToClockMs`] = data.playToClockMs;
+          if (data.shelfReadyMs !== undefined) values[`${prefix}/shelfReadyMs`] = data.shelfReadyMs;
+          if (data.clearSearchMs !== undefined) values[`${prefix}/clearSearchMs`] = data.clearSearchMs;
           const sorted = [...data.searchTimesMs].sort((a,b) => a-b);
           values[`${prefix}/searchMedianMs`] = (sorted[2] + sorted[3]) / 2;
           if (data.playbackFramesMs?.length) {

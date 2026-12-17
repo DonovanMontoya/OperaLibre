@@ -1,6 +1,14 @@
 import Foundation
 import UIKit
 
+/// What a cover request came back with. `unreachable` means the server could
+/// not be reached at all, so the rest of the library would fail the same way.
+enum ArtworkFetch {
+    case loaded(Data)
+    case unavailable
+    case unreachable
+}
+
 final class CarLibraryStore {
     static let shared = CarLibraryStore()
 
@@ -14,6 +22,11 @@ final class CarLibraryStore {
     var onArtworkChange: (() -> Void)?
     private var artworkEpoch = 0
     private var placeholderCache: [String: UIImage] = [:]
+    // Covers for the whole library are only fetched while a car is connected;
+    // otherwise only the resume widget's book is kept, since nothing else shows
+    // them. Both are set on the main queue, like the snapshot.
+    private var carConnected = false
+    private var widgetBookId: String?
 
     private var directory: URL? {
         guard
@@ -124,6 +137,27 @@ final class CarLibraryStore {
     }
 
     // MARK: - Artwork
+
+    func carDidConnect() {
+        carConnected = true
+        cacheArtwork(for: snapshot())
+    }
+
+    func carDidDisconnect() {
+        carConnected = false
+    }
+
+    /// Keeps the resume widget's cover cached while no car is connected.
+    func keepArtwork(forBookId bookId: String) {
+        guard bookId != widgetBookId else { return }
+        widgetBookId = bookId
+        cacheArtwork(for: snapshot())
+    }
+
+    /// Waits for queued artwork work, for tests.
+    func waitForArtworkWork() {
+        queue.sync {}
+    }
 
     /// Normalized cache identity for an artwork URL: strips rotating media
     /// tokens and HTTP(S) origins so re-authentication or switching between a
@@ -238,6 +272,7 @@ final class CarLibraryStore {
         }
         artworkMemoryCache = artworkMemoryCache.filter { wanted[$0.key] != nil }
         let epoch = artworkEpoch
+        let fetching: Set<String>? = carConnected ? nil : Set([widgetBookId].compactMap { $0 })
         queue.async { [weak self] in
             guard let self else { return }
             var sources = UserDefaults.standard.dictionary(forKey: self.artworkSourcesKey)
@@ -249,7 +284,7 @@ final class CarLibraryStore {
                 }
                 sources.removeValue(forKey: bookId)
             }
-            for (bookId, source) in wanted {
+            covers: for (bookId, source) in wanted {
                 let identity = Self.artworkCacheIdentity(for: source)
                 let files = self.artworkFileURLs(for: bookId)
                 let hasCachedFile = files.map {
@@ -263,9 +298,29 @@ final class CarLibraryStore {
                     if stored != identity { sources[bookId] = identity }
                     continue
                 }
+                guard fetching?.contains(bookId) != false else {
+                    // A changed cover is fetched when a car next connects; until
+                    // then the placeholder shows rather than the old cover.
+                    if sources.removeValue(forKey: bookId) != nil, let files {
+                        try? FileManager.default.removeItem(at: files.jpg)
+                        try? FileManager.default.removeItem(at: files.png)
+                        DispatchQueue.main.async {
+                            guard epoch == self.artworkEpoch else { return }
+                            self.artworkMemoryCache.removeValue(forKey: bookId)
+                        }
+                    }
+                    continue
+                }
+                guard let url = resolveNativeAudioSourceURL(source) else { continue }
+                let data: Data
+                switch fetchArtwork(from: url) {
+                case .loaded(let loaded): data = loaded
+                case .unavailable: continue
+                // The next save or car connection tries again, rather than
+                // waiting out a timeout for every remaining book now.
+                case .unreachable: break covers
+                }
                 guard
-                    let url = resolveNativeAudioSourceURL(source),
-                    let data = fetchArtworkData(from: url),
                     let image = UIImage(data: data),
                     let scaled = self.scaled(image),
                     let encoded = scaled.jpegData(compressionQuality: 0.82) ?? scaled.pngData(),

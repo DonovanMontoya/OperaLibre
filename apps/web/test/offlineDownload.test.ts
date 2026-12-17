@@ -60,17 +60,74 @@ test("cancelling during an optional cover still removes this attempt's audio", a
   assert.equal(stored.size, 0);
 });
 
-test("failure on a required second track removes the first track", async (t) => {
+const twoTracks = {
+  ...book, coverArtUrl: null, companions: [],
+  tracks: [...book.tracks, { ...book.tracks[0], id: "t2", streamUrl: "/second" }]
+};
+const storeIn = (stored: Map<string, Blob>) => [
+  async (key: string, blob: Blob) => { stored.set(key, blob); },
+  async (key: string) => { stored.delete(key); }
+] as const;
+
+test("a dropped connection keeps the stored tracks and the next attempt resumes after them", async (t) => {
   const stored = new Map<string, Blob>();
+  const [save, remove] = storeIn(stored);
+  const requested: string[] = [];
+  let reachable = false;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    requested.push(url);
+    if (url === "/second" && !reachable) throw new TypeError("Load failed");
+    return new Response(url);
+  });
+  const exists = async (key: string) => stored.has(key);
+  await assert.rejects(downloadWebBook(twoTracks, (url) => url, save, remove, () => {}, undefined, exists), /Load failed/);
+  assert.deepEqual([...stored.keys()], ["track:t1"], "the finished track stays; the failed one was never stored");
+
+  reachable = true;
+  requested.length = 0;
+  const progress: number[] = [];
+  await downloadWebBook(twoTracks, (url) => url, save, remove, (done) => progress.push(done), undefined, exists);
+  assert.deepEqual(requested, ["/second"], "only the missing track is fetched again");
+  assert.deepEqual(progress, [1, 2]);
+  assert.equal(await stored.get("track:t2")?.text(), "/second");
+});
+
+test("an HTTP failure on a required track keeps the tracks before it", async (t) => {
+  const stored = new Map<string, Blob>();
+  const [save, remove] = storeIn(stored);
   t.mock.method(globalThis, "fetch", async (url: string) =>
     url === "/audio" ? new Response("audio") : new Response(null, { status: 503 }));
-  await assert.rejects(downloadWebBook({
-    ...book, tracks: [...book.tracks, { ...book.tracks[0], id: "t2", streamUrl: "/second" }]
-  }, (url) => url,
-    async (key, blob) => { stored.set(key, blob); },
-    async (key) => { stored.delete(key); }, () => {}
-  ), /503/);
+  await assert.rejects(downloadWebBook(twoTracks, (url) => url, save, remove, () => {}), /503/);
+  assert.deepEqual([...stored.keys()], ["track:t1"]);
+});
+
+test("cancelling a resumed download also removes the tracks earlier attempts left", async (t) => {
+  const controller = new AbortController();
+  const stored = new Map<string, Blob>([["track:t1", new Blob(["kept from a dropped attempt"])]]);
+  const [save, remove] = storeIn(stored);
+  t.mock.method(globalThis, "fetch", async () => { controller.abort(); return controller.signal.throwIfAborted() as never; });
+  await assert.rejects(downloadWebBook(twoTracks, (url) => url, save, remove, () => {}, controller.signal,
+    async (key) => stored.has(key)), { name: "AbortError" });
   assert.equal(stored.size, 0);
+});
+
+test("storage refusing a track removes the unfinished book's audio", async (t) => {
+  const stored = new Map<string, Blob>([["track:t1", new Blob(["kept from a dropped attempt"])]]);
+  t.mock.method(globalThis, "fetch", async (url: string) => new Response(url));
+  await assert.rejects(downloadWebBook(twoTracks, (url) => url,
+    async () => { throw new Error("quota exceeded"); },
+    async (key) => { stored.delete(key); }, () => {}, undefined, async (key) => stored.has(key)), /quota/);
+  assert.equal(stored.size, 0);
+});
+
+test("cancelling a download of extras never removes a book's complete audio", async (t) => {
+  const controller = new AbortController();
+  const stored = new Map<string, Blob>([["track:t1", new Blob(["a"])], ["track:t2", new Blob(["b"])]]);
+  const [save, remove] = storeIn(stored);
+  t.mock.method(globalThis, "fetch", async () => { controller.abort(); return controller.signal.throwIfAborted() as never; });
+  await assert.rejects(downloadWebBook({ ...twoTracks, coverArtUrl: "/cover" }, (url) => url, save, remove, () => {},
+    controller.signal, async (key) => stored.has(key)), { name: "AbortError" });
+  assert.deepEqual([...stored.keys()], ["track:t1", "track:t2"]);
 });
 
 test("replacement covers use revision-specific storage while downloaded audio keeps its key", async (t) => {

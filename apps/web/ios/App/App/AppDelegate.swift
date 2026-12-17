@@ -15,7 +15,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         } catch {
             NSLog("Unable to configure audiobook playback audio session: %@", error.localizedDescription)
         }
-        BackgroundDownloadManager.shared.prepare()
+        BackgroundDownloadManager.shared.prepareAfterLaunch()
         // Wired up before any scene exists: connecting to a car can launch the
         // app with the CarPlay scene alone, and the coordinator is what keeps
         // the position from that drive for the app to save later.

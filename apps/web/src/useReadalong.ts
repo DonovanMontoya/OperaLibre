@@ -5,18 +5,20 @@ import {
   getAlignmentStatus,
   getJob,
   getServerStorageKey,
+  getCachedSyncMapEtag,
   getStoredMediaToken,
   getSyncMap,
   listJobs,
   readalongUrl,
+  seedSyncMapEtagCache,
   usesSameOriginMediaCookie
 } from "./api";
 import { createAlignmentStatusUpdater, readAlignmentPreference, writeAlignmentPreference } from "./alignmentPreference";
-import { syncMapCacheReducer } from "./syncMapCache";
+import { offlineSyncMapIsCurrent, syncMapCacheReducer } from "./syncMapCache";
 import { giftLocalSyncCacheKey } from "./giftLocalSync.ts";
 import type { AuthUser, Book, CompanionFile, JobStatus } from "./types";
 import { groupCompanions, hasExtras, readAlongMode, readerStorageKey, syncMapPrecision } from "./readalong";
-import { getOfflineCompanionUrl, getOfflineSyncMap, releaseOfflineMediaUrl, saveOfflineSyncMap } from "./offline";
+import { getOfflineCompanionUrl, getOfflineSyncMap, getOfflineSyncMapEtag, releaseOfflineMediaUrl, saveOfflineSyncMap } from "./offline";
 import { hasPreciseSync, syncConfirmationMessage } from "./syncGeneration";
 import { errorMessage } from "./formatting";
 import { Capacitor } from "@capacitor/core";
@@ -304,13 +306,21 @@ export function useReadalong({
     }
     const controller = new AbortController();
     const { signal } = controller;
+    let storedEtag: string | null = null;
     void (async () => {
       const stored = syncMapBook ? await getOfflineSyncMap(syncMapBook, signal) : null;
       if (signal.aborted) return null;
       // Standalone gift maps are immutable selected receipts. Never send their
       // device IDs or local metadata to a currently selected server.
       if (syncMapBook?.source === "device") return stored;
-      if (stored) dispatchSyncMap({ type: "loaded", bookId: syncMapBookId, map: stored });
+      if (stored) {
+        dispatchSyncMap({ type: "loaded", bookId: syncMapBookId, map: stored });
+        // The conditional cache lives in memory only. Seeding it with the
+        // downloaded copy lets the server answer 304 instead of resending a
+        // map that can run to several megabytes.
+        storedEtag = getOfflineSyncMapEtag(syncMapBook!);
+        seedSyncMapEtagCache(syncMapBook!.id, stored, storedEtag);
+      }
       // Show the downloaded map immediately while checking in the background
       // for an alignment that finished after this book came down.
       return getSyncMap(syncMapBook!.id, signal);
@@ -319,7 +329,10 @@ export function useReadalong({
         if (signal.aborted) return;
         // Write the newer map back over the downloaded copy, which is
         // otherwise only ever written once, when the book was downloaded.
-        if (map && syncMapBook) void saveOfflineSyncMap(syncMapBook, map, signal);
+        if (map && syncMapBook && syncMapBook.source !== "device") {
+          const etag = getCachedSyncMapEtag(syncMapBook.id);
+          if (!offlineSyncMapIsCurrent(storedEtag, etag)) void saveOfflineSyncMap(syncMapBook, map, signal, etag);
+        }
         if (!signal.aborted) {
           dispatchSyncMap({ type: "loaded", bookId: syncMapBookId, map });
         }

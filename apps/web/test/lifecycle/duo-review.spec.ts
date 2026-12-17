@@ -46,6 +46,107 @@ async function openShell(page: Page, native: boolean, admin = false, inProgress 
   return { books, writes };
 }
 
+test('iPhone theme changes fade in place and respect Reduce Motion', async ({ page }) => {
+  await page.setViewportSize({ width: 402, height: 874 });
+  await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' });
+  await openShell(page, true);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.locator('.settings-themes:not(.settings-speed) > summary').first().click();
+  const transitions = await page.evaluateHandle(() => {
+    const start = document.startViewTransition.bind(document);
+    const captures: Promise<ComputedKeyframe[]>[] = [];
+    document.startViewTransition = update => {
+      const transition = start(update);
+      captures.push(transition.ready.then(() => document.getAnimations().flatMap(({ effect }) =>
+        effect instanceof KeyframeEffect && effect.pseudoElement === '::view-transition-old(root)' ? effect.getKeyframes() : [])));
+      return transition;
+    };
+    return captures;
+  });
+  const choose = (name: string) => page.getByRole('radio', { name, exact: true }).click();
+  await choose('Sage');
+  await expect(page.locator('html')).toHaveAttribute('data-light-theme', 'sage');
+  const frames = await transitions.evaluate(captures => captures[0]);
+  expect(frames.some(frame => frame.opacity === '0')).toBe(true);
+  expect(frames.some(frame => frame.transform || frame.filter)).toBe(false);
+
+  await choose('Midnight');
+  await expect(page.locator('html')).toHaveAttribute('data-dark-theme', 'midnight');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await choose('Dark');
+  await expect(page.locator('html')).toHaveClass(/dark-mode/);
+  expect(await transitions.evaluate(captures => captures.length)).toBe(1);
+});
+
+test('an empty iPhone library offers file import on Shelf and Listening', async ({ page }) => {
+  await page.setViewportSize({ width: 402, height: 874 });
+  await page.addInitScript(() => localStorage.setItem('operalibre.localMode', 'true'));
+  await page.goto(`${site.url}test/duo-shell.html`);
+  const choose = page.getByRole('button', { name: 'Choose audiobook files' });
+  await expect(choose).toBeInViewport({ ratio: 1 });
+  await page.getByRole('button', { name: 'Listening', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Start listening' })).toBeVisible();
+  await expect(choose).toBeInViewport({ ratio: 1 });
+  const picker = page.waitForEvent('filechooser');
+  await choose.click();
+  await (await picker).setFiles({ name: 'sample.mp3', mimeType: 'audio/mpeg', buffer: Buffer.from('fixture') });
+  await expect(page.getByRole('alert')).toContainText('The file picker did not provide access');
+  await expect(page.getByRole('button', { name: 'Try importing again' })).toBeEnabled();
+  await page.getByRole('button', { name: 'Ledger', exact: true }).click();
+  const counts = page.locator('.headline-secondary > *');
+  await expect(counts).toHaveCount(3);
+  const tops = await counts.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().top));
+  expect(new Set(tops).size).toBe(1);
+});
+
+test('Listening orders recent books by time and returns to Library from Get books', async ({ page }) => {
+  await page.setViewportSize({ width: 402, height: 874 });
+  const books = library(3);
+  ['1700000000', '2026-09-26T12:00:00Z', '1750000000000'].forEach((updatedAt, index) => {
+    books[index].progress = { status: 'inProgress', bookPositionSeconds: 60, durationSeconds: 240,
+      remainingSeconds: 180, percentComplete: 25, updatedAt };
+  });
+  await openShell(page, true, false, false, books);
+  await page.getByRole('button', { name: 'Get books', exact: true }).click();
+  await page.getByRole('button', { name: 'Listening', exact: true }).click();
+  await expect(page.locator('.empty-player-book strong')).toHaveText([books[1].title, books[2].title, books[0].title]);
+  await page.getByRole('button', { name: 'Browse the library' }).click();
+  await expect(page.locator('.book-row').first()).toBeVisible();
+});
+
+test('open Duo leaves room for the next book’s cover, remaining time and play control', async ({ page }) => {
+  await page.setViewportSize({ width: 951, height: 669 });
+  const books = library(3);
+  books.forEach((book, index) => {
+    book.durationSeconds = 30000;
+    book.progress = { status: 'inProgress', bookPositionSeconds: 7500, durationSeconds: 30000,
+      remainingSeconds: 22500, percentComplete: 25, updatedAt: String(1700000000 + index) };
+  });
+  await openShell(page, true, false, false, books);
+  await page.evaluate(async () => {
+    const path = '/src/deviceFold.ts';
+    const { applyDeviceFold } = await import(path);
+    applyDeviceFold(document.documentElement, { posture: 'flat', angle: 180,
+      fold: { x: 460, y: 0, width: 31, height: 669, axis: 'vertical', active: false } });
+  });
+  const row = page.locator('.continue-reading-rest li').first();
+  const play = row.locator('.continue-reading-play');
+  await expect(play).toBeInViewport({ ratio: 1 });
+  const button = (await play.boundingBox())!;
+  expect(Math.min(button.width, button.height)).toBeGreaterThanOrEqual(44);
+  const cover = (await row.locator('.cover-mark').boundingBox())!;
+  const copy = (await row.locator('.continue-reading-copy').boundingBox())!;
+  expect(copy.x - (cover.x + cover.width)).toBeGreaterThanOrEqual(12);
+  expect(copy.x + copy.width).toBeLessThanOrEqual(button.x);
+  const time = row.locator('.continue-reading-progress span').first();
+  await expect(time).toContainText('6h 15m');
+  expect(await time.evaluate(node => {
+    const text = document.createRange();
+    text.selectNodeContents(node);
+    return text.getClientRects().length;
+  })).toBe(1);
+});
+
 async function serveFixtureAudio(page: Page) {
   const audio = wav();
   await page.route('**/fixture-*.wav*', route => {
@@ -1438,6 +1539,27 @@ test('a wide browser window can give the whole page to the Shelf', async ({ page
   expect(progressWrites.every(write => write.bookId === book.id && write.position > 0)).toBe(true);
 });
 
+test('a long expanded Shelf fills each row before starting the next one', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('operalibre.shelfExpanded', 'true'));
+  await openShell(page, false, false, false, library(201));
+  for (const [sort, view] of [['duration', 'List view'], ['added', 'Compact view']]) {
+    await page.getByRole('combobox', { name: 'Sort library by' }).selectOption(sort);
+    await page.getByRole('button', { name: view, exact: true }).click();
+    const rows = page.locator('.book-row');
+    const [first, second] = await rows.evaluateAll(books =>
+      books.slice(0, 2).map(book => book.getBoundingClientRect()).map(({ top, left }) => ({ top, left })));
+    expect(second.top).toBe(first.top);
+    expect(second.left).toBeGreaterThan(first.left);
+    await rows.first().press('End');
+    // End should still show the last book once the new row padding settles.
+    await rows.first().evaluate(async row => {
+      await Promise.all(row.getAnimations().map(animation => animation.finished));
+    });
+    await expect(page.locator('[data-book-id="book-200"]')).toBeInViewport();
+    await rows.first().press('Home');
+  }
+});
+
 test('a narrow browser window keeps the Shelf beside the reading room', async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 800 });
   await page.addInitScript(() => localStorage.setItem('operalibre.shelfExpanded', 'true'));
@@ -1503,6 +1625,12 @@ test('on the open Duo Listening tab, Get books keeps the header and shelf tabs w
   await pane.locator('.shelf-navigation button').filter({ hasText: 'Get books' }).click();
   await expect(pane).toHaveClass(/purchase-browsing/);
   await expect.poll(places).toEqual(onLibrary);
+  // Purchases share this leaf with the player, so they span the same width
+  // as the controls above them instead of keeping the Shelf's rail gutter.
+  const [catalog, tabs] = [(await pane.locator('.libro-catalog').boundingBox())!,
+    (await pane.locator('.shelf-navigation').boundingBox())!];
+  expect(Math.abs(catalog.x - tabs.x)).toBeLessThan(1);
+  expect(Math.abs(catalog.x + catalog.width - tabs.x - tabs.width)).toBeLessThan(1);
 });
 
 test('on the open Duo, a book opened from the Shelf leaves the left leaf as Listening has it and its row in place', async ({ page }) => {
@@ -1561,4 +1689,27 @@ test('on the open Duo, a book page opened from Listening goes back to Listening'
   await page.getByRole('button', { name: 'Shelf', exact: true }).dispatchEvent('click');
   await page.locator(`.library-pane [data-book-id="${books[2].id}"]`).click();
   await expect(page.getByRole('button', { name: 'Back to Library', exact: true })).toBeVisible();
+});
+
+test('leaving a book page beside the shelf shows the playing book, not the browsed one', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 951, height: 669 });
+  const { books } = await openShell(page, true);
+  await serveFixtureAudio(page);
+  await page.locator('.book-row').first().click();
+  await page.getByRole('button', { name: `Play ${books[0].title}`, exact: true }).click();
+  await page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.pause());
+  await page.getByRole('button', { name: 'Shelf', exact: true }).dispatchEvent('click');
+  const pane = page.locator('.player-pane');
+  for (const leave of ['Back to Library', 'Shelf'] as const) {
+    await page.locator(`.library-pane [data-book-id="${books[2].id}"]`).click();
+    await expect(pane.locator('.book-heading h2')).toHaveText(books[2].title);
+    if (leave === 'Shelf') await page.getByRole('button', { name: 'Shelf', exact: true }).dispatchEvent('click');
+    else await page.getByRole('button', { name: leave, exact: true }).click();
+    await expect(page.locator('.native-shell')).not.toHaveClass(/library-book-open/);
+    // Still in view beside the shelf, the page is the player, not the book
+    // just left with no way back to it.
+    await expect(pane.getByRole('region', { name: 'Now playing', exact: true })).toBeVisible();
+    await expect(pane.getByRole('heading', { name: books[2].title, exact: true })).toBeHidden();
+  }
 });

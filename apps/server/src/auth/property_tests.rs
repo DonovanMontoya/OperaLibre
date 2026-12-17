@@ -264,3 +264,37 @@ proptest! {
         }
     }
 }
+
+proptest! {
+    #![proptest_config(property_config())]
+
+    // Whatever a client forges in its own forwarded lines, a loopback proxy's
+    // last value decides the address, whether that proxy merged into the
+    // client's line or added a line of its own; a direct peer is never
+    // overridden.
+    #[test]
+    fn only_the_proxys_last_forwarded_value_names_the_client(
+        forged in prop::collection::vec(prop::collection::vec(client_address(), 1..4), 0..3),
+        observed in client_address(),
+        merged in any::<bool>(),
+        direct in client_address(),
+    ) {
+        let join = |addresses: &[IpAddr]| {
+            addresses.iter().map(IpAddr::to_string).collect::<Vec<_>>().join(", ")
+        };
+        let mut lines: Vec<String> = forged.iter().map(|line| join(line)).collect();
+        match lines.last_mut() {
+            Some(last) if merged => last.push_str(&format!(", {observed}")),
+            _ => lines.push(observed.to_string()),
+        }
+        let mut headers = HeaderMap::new();
+        for line in &lines {
+            headers.append("x-forwarded-for", line.parse().unwrap());
+        }
+        prop_assert_eq!(
+            request_client_ip(SocketAddr::from(([127, 0, 0, 1], 4000)), &headers),
+            observed
+        );
+        prop_assert_eq!(request_client_ip(SocketAddr::new(direct, 4000), &headers), direct);
+    }
+}

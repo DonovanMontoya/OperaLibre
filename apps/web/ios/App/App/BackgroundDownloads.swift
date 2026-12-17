@@ -24,7 +24,9 @@ struct BackgroundDownloadFile {
 struct StoredBackgroundTask: Codable {
     let jobId: String
     var attemptId: String? = nil
-    let source: String?
+    /// Dropped once the file is in place: the URL carries a media token, and a
+    /// finished file is only checked again by its destination.
+    var source: String?
     let allowedOrigin: String?
     let allowedBasePath: String?
     let destination: String
@@ -95,6 +97,9 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         configuration.isDiscretionary = false
         configuration.waitsForConnectivity = true
         configuration.allowsCellularAccess = true
+        // Books are hundreds of megabytes, so they wait out Low Data Mode;
+        // background tasks wait for a usable network rather than failing.
+        configuration.allowsConstrainedNetworkAccess = false
         configuration.timeoutIntervalForRequest = 600
         configuration.timeoutIntervalForResource = 7 * 24 * 60 * 60
         configuration.httpMaximumConnectionsPerHost = 2
@@ -148,6 +153,21 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         recoverAndStartNextJob()
     }
 
+    /// Runs once per process start. After a relaunch the web layer reattaches
+    /// only to queued and running jobs and finds finished books on disk, so a
+    /// completed book download is never asked about again and its record goes
+    /// here instead of accumulating. Device-provider jobs stay: the web layer
+    /// reads their completion to finish importing and then removes them itself.
+    func prepareAfterLaunch() {
+        mutateJobs { jobs in
+            jobs = jobs.filter { _, job in
+                guard job.state == "completed", let files = job.files, !files.isEmpty else { return true }
+                return files.contains { $0.allowedOrigin == "libro-device" }
+            }
+        }
+        prepare()
+    }
+
     func enqueue(
         jobId: String,
         title: String,
@@ -188,17 +208,22 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
                 descriptions = descriptions.map { var info = $0; info.attemptId = existing.attemptId; return info }
                 let previousFiles = existing.files ?? []
                 alreadyScheduled = Set(previousFiles.map(\.destination))
+                let finished = Set(previousFiles.filter { $0.source == nil }.map(\.destination))
                 let fileListChanged = previousFiles.count != descriptions.count
                     || zip(previousFiles, descriptions).contains { pair in
                         pair.0.destination != pair.1.destination
-                            || pair.0.source != pair.1.source
+                            || (pair.0.source != nil && pair.0.source != pair.1.source)
                             || pair.0.required != pair.1.required
                     }
                 replacedFiles = fileListChanged
                 let added = descriptions.filter {
                     !alreadyScheduled.contains($0.destination) && !existingDestinations.contains($0.destination)
                 }
-                existing.files = descriptions
+                existing.files = descriptions.map { info in
+                    var info = info
+                    if finished.contains(info.destination) { info.source = nil }
+                    return info
+                }
                 existing.total = descriptions.count
                 existing.requiredTotal = requiredTotal
                 if fileListChanged {
@@ -560,6 +585,9 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
                     job.errors.append("Could not download \(info.label).")
                 }
             }
+            if succeeded, let index = job.files?.firstIndex(where: { $0.destination == info.destination }) {
+                job.files?[index].source = nil
+            }
             if job.completed >= job.total {
                 job.state = job.errors.isEmpty ? "completed" : "failed"
                 reconcileFiles(in: &job)
@@ -607,6 +635,9 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
             job.errors = []
         }
         job.completedRequired = requiredOnDisk
+        if job.state == "completed", job.files?.contains(where: { $0.source != nil }) == true {
+            job.files = job.files?.map { var info = $0; info.source = nil; return info }
+        }
     }
 
     private func recoverAndStartNextJob() {

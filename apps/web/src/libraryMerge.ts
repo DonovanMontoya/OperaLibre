@@ -1,17 +1,43 @@
 import type { Book } from "./types";
-import { deviceBookMatchesServer, progressTimestamp, serverRevisionFromSummary } from "./reliability.ts";
+import { deviceBookMatchesServer, normalizedAsin, normalizedBookTitle, progressTimestamp, serverRevisionFromSummary } from "./reliability.ts";
 import { mergeDeviceReadingFiles } from "./deviceEpub.ts";
+
+function editionCandidates(books: Book[]) {
+  const titles = new Map<string, Book[]>();
+  const asins = new Map<string, Book[]>();
+  function add(index: Map<string, Book[]>, key: string, book: Book) {
+    const group = index.get(key);
+    if (group) group.push(book);
+    else index.set(key, [book]);
+  }
+  for (const book of books) {
+    add(titles, normalizedBookTitle(book.title), book);
+    const asin = normalizedAsin(book.asin);
+    if (asin) add(asins, asin, book);
+  }
+
+  return (book: Book) => {
+    const byTitle = titles.get(normalizedBookTitle(book.title)) ?? [];
+    const asin = normalizedAsin(book.asin);
+    // An ASIN can match across different titles. Copies without one still
+    // need the title and track checks, even when an ASIN match exists.
+    if (!asin) return byTitle;
+    return [...(asins.get(asin) ?? []), ...byTitle.filter((copy) => !normalizedAsin(copy.asin))];
+  };
+}
 
 /** Attach an equivalent device copy without hiding ambiguous editions. */
 export function mergeLibraryBooks(serverBooks: Book[], deviceBooks: Book[]): Book[] {
+  const onDevice = deviceBooks.length ? editionCandidates(deviceBooks) : null;
+  const onServer = onDevice ? editionCandidates(serverBooks) : null;
   const unmatched = new Set(deviceBooks.map((book) => book.id));
   const merged = serverBooks.map((serverBook) => {
-    const candidates = deviceBooks.filter((candidate) =>
+    const candidates = onDevice?.(serverBook).filter((candidate) =>
       unmatched.has(candidate.id) && deviceBookMatchesServer(candidate, serverBook)
     );
-    if (candidates.length !== 1) return { ...serverBook, tags: serverBook.tags ?? [], source: "server" as const };
+    if (candidates?.length !== 1) return { ...serverBook, tags: serverBook.tags ?? [], source: "server" as const };
     const deviceBook = candidates[0];
-    if (serverBooks.filter((candidate) => deviceBookMatchesServer(deviceBook, candidate)).length !== 1) {
+    if (onServer?.(deviceBook).filter((candidate) => deviceBookMatchesServer(deviceBook, candidate)).length !== 1) {
       return { ...serverBook, tags: serverBook.tags ?? [], source: "server" as const };
     }
     unmatched.delete(deviceBook.id);

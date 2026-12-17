@@ -852,6 +852,21 @@ impl ProgressEnrichment {
         auth: &AuthUser,
         books: &[&Book],
     ) -> Result<Self, ApiError> {
+        let keys: Vec<(&str, &str)> = books
+            .iter()
+            .map(|book| (book.id.as_str(), book.audio_fingerprint.as_str()))
+            .collect();
+        Self::load_for(state, auth, &keys).await
+    }
+
+    /// `load` from each book's id and audio fingerprint, which is all it
+    /// reads, so a caller can let go of the catalogue while this waits on
+    /// the database.
+    pub(crate) async fn load_for(
+        state: &AppState,
+        auth: &AuthUser,
+        books: &[(&str, &str)],
+    ) -> Result<Self, ApiError> {
         if books.is_empty() {
             return Ok(Self {
                 user_id: auth.id.clone(),
@@ -863,21 +878,17 @@ impl ProgressEnrichment {
                 shared_ratings: SharedRatings::default(),
             });
         }
-        let own_gains = if let [book] = books {
+        let own_gains = if let [(book_id, _)] = books {
             HashMap::from([(
-                book.id.clone(),
-                state.book_settings.get(&auth.id, &book.id).await?,
+                (*book_id).to_owned(),
+                state.book_settings.get(&auth.id, book_id).await?,
             )])
         } else {
             state.book_settings.list_for_user(&auth.id).await?
         };
         let analyses = state
             .audio_analysis
-            .current_for(
-                books
-                    .iter()
-                    .map(|book| (book.id.as_str(), book.audio_fingerprint.as_str())),
-            )
+            .current_for(books.iter().copied())
             .await;
         let sharers = progress_sharers(state, auth).await;
         let user_ids: HashSet<String> = sharers
@@ -895,14 +906,17 @@ impl ProgressEnrichment {
         };
         let works = state.works.read().await;
         let history = state.reading_history.read().await;
-        let requested = books.iter().map(|book| book.id.as_str()).collect();
-        let finished_works = FinishedWorks::for_book_ids(
-            &works,
-            requested,
-            &saved_progress,
-            &history.completions,
-            &user_ids,
-        );
+        let finished_works = if saved_progress.is_empty() && history.completions.is_empty() {
+            FinishedWorks::default()
+        } else {
+            FinishedWorks::for_book_ids(
+                &works,
+                books.iter().map(|(book_id, _)| *book_id).collect(),
+                &saved_progress,
+                &history.completions,
+                &user_ids,
+            )
+        };
         Ok(Self {
             user_id: auth.id.clone(),
             own_gains,
@@ -1241,6 +1255,9 @@ pub(crate) fn progress_for_reader(
     saved_progress: &HashMap<String, Progress>,
     finished_works: &FinishedWorks,
 ) -> Option<BookProgress> {
+    if saved_progress.is_empty() && finished_works.finished_at.is_empty() {
+        return None;
+    }
     let saved = saved_progress.get(&progress_key(user_id, &book.id));
     let current = saved.map(|progress| summarize_book_progress(book, progress));
     if saved.is_some_and(|progress| progress.finished_override.is_some())

@@ -48,8 +48,18 @@ async function touch(cdp: CDPSession, type: 'touchStart' | 'touchMove' | 'touchE
   await cdp.send('Input.dispatchTouchEvent', { type, touchPoints: point ? [{ ...point, id: 1 }] : [] });
 }
 
+async function expectOutlinedBooks(page: Page) {
+  const cards = page.locator('.queue-row .continue-reading-book');
+  await expect(cards).toHaveCount(planned.length);
+  for (const card of await cards.all()) {
+    await expect(card).toHaveCSS('border-style', 'solid');
+    await expect(card).not.toHaveCSS('border-color', 'rgba(0, 0, 0, 0)');
+  }
+}
+
 test('holding a planned book drags it to a new place without opening it', async ({ page }) => {
   await openShelf(page);
+  await expectOutlinedBooks(page);
   const cdp = await page.context().newCDPSession(page);
   const from = await centre(page, 'Fixture Book 0000');
   const to = await centre(page, 'Fixture Book 0002');
@@ -69,6 +79,32 @@ test('holding a planned book drags it to a new place without opening it', async 
   expect(await page.locator('.library-pane').evaluate(element => element.scrollTop)).toBe(scrollBefore);
   await expect(page.locator('.pull-indicator')).toHaveCSS('opacity', '0');
   await expect(page.getByRole('heading', { name: 'Fixture Book 0000', exact: true })).toHaveCount(0);
+});
+
+test('a planned book can be dragged across the open Duo fold', async ({ page }) => {
+  await page.setViewportSize({ width: 951, height: 669 });
+  await openShelf(page);
+  await page.evaluate(async () => {
+    const path = '/src/deviceFold.ts';
+    const { applyDeviceFold } = await import(path);
+    applyDeviceFold(document.documentElement, { posture: 'half-open', angle: 110,
+      fold: { x: 460, y: 0, width: 31, height: 669, axis: 'vertical', active: true } });
+  });
+  await expect(page.locator('.book-leaf')).toHaveCount(2);
+  await expectOutlinedBooks(page);
+  const cdp = await page.context().newCDPSession(page);
+  const from = await centre(page, 'Fixture Book 0000');
+  const to = await centre(page, 'Fixture Book 0001');
+  expect(from.x).toBeLessThan(460);
+  expect(to.x).toBeGreaterThan(491);
+  await touch(cdp, 'touchStart', from);
+  await expect(page.locator('.queue-row.is-lifted')).toHaveCount(1);
+  for (let step = 1; step <= 6; step++) {
+    await touch(cdp, 'touchMove', { x: from.x + (to.x + 12 - from.x) * step / 6, y: from.y });
+  }
+  await touch(cdp, 'touchEnd');
+  await expect(page.locator('.queue-row.is-lifted')).toHaveCount(0);
+  expect(await storedPlan(page)).toEqual(['book-1', 'book-0', 'book-2']);
 });
 
 test('a quick swipe across a planned book scrolls instead of lifting it', async ({ page }) => {

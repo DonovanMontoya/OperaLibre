@@ -413,7 +413,7 @@ pub(crate) async fn get_epub_entry(
         }
     });
     Ok(response.body(Body::from_stream(ReaderStream::with_capacity(
-        EpubEntryReader {
+        ChunkReader {
             chunks: receiver,
             chunk: Bytes::new(),
             remaining: size,
@@ -468,15 +468,16 @@ fn read_epub_entry(
     }
 }
 
-/// The client's end of a member being decompressed on a blocking worker.
-struct EpubEntryReader {
+/// The client's end of a response that a worker of its own reads ahead, one
+/// chunk at a time: an EPUB member being decompressed, or a book archive.
+struct ChunkReader {
     chunks: tokio::sync::mpsc::Receiver<Bytes>,
     chunk: Bytes,
     /// How much of the declared size has yet to be handed to the client.
     remaining: u64,
 }
 
-impl tokio::io::AsyncRead for EpubEntryReader {
+impl tokio::io::AsyncRead for ChunkReader {
     fn poll_read(
         mut self: std::pin::Pin<&mut Self>,
         context: &mut std::task::Context<'_>,
@@ -485,13 +486,13 @@ impl tokio::io::AsyncRead for EpubEntryReader {
         if self.chunk.is_empty() {
             match std::task::ready!(self.chunks.poll_recv(context)) {
                 Some(chunk) => self.chunk = chunk,
-                // The worker stopped on a damaged member or gave up on a
-                // reader who had stalled. Compressed, a response that merely
-                // ended here would pass for a complete one.
+                // The worker stopped on damaged data or gave up on a reader
+                // who had stalled. Compressed, a response that merely ended
+                // here would pass for a complete one.
                 None if self.remaining > 0 => {
                     return std::task::Poll::Ready(Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
-                        "EPUB entry ended before its declared size",
+                        "response ended before its declared size",
                     )));
                 }
                 None => return std::task::Poll::Ready(Ok(())),
@@ -617,10 +618,17 @@ pub(crate) async fn serve_file_response(
         .map(|root| root.to_path_buf())
         .collect::<Vec<_>>();
     let revalidated = caching == FileCaching::Revalidated;
+    // Waits rather than refusing: a reader opening a book fetches its sync
+    // map and companions together, and the route's request timeout already
+    // bounds how long a queued request can sit here.
     let hash_permit = if revalidated {
-        Some(ETAG_SLOTS.clone().try_acquire_owned().map_err(|_| {
-            ApiError::too_many_requests("Companion validation is busy. Try again shortly.")
-        })?)
+        Some(
+            ETAG_SLOTS
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| ApiError::internal("Companion validation is unavailable"))?,
+        )
     } else {
         None
     };
@@ -986,8 +994,10 @@ pub(crate) async fn archive_response(
     let file_size = metadata.len();
 
     let safe_filename = sanitize_filename(book_title);
-    let stream = ReaderStream::new(RemoveOnDropFile::guarded(file, zip_path, download_permit));
-    let body = Body::from_stream(stream);
+    let body = stall_limited_download(
+        RemoveOnDropFile::guarded(file, zip_path, download_permit),
+        file_size,
+    );
 
     Ok(Response::builder()
         .status(StatusCode::OK)
@@ -999,6 +1009,68 @@ pub(crate) async fn archive_response(
             download_content_disposition(&safe_filename, extension),
         )
         .body(body)?)
+}
+
+/// How long a download may leave a chunk untaken before it is ended and its
+/// slot and archive given up. A client keeps its download as long as it takes
+/// one `MEDIA_STREAM_BUFFER_CAPACITY` chunk, 256 KiB, in this time: under
+/// 1 KiB/s, well below even a weak mobile link, and long enough for a phone
+/// to ride out a switch between networks. A client that takes
+/// nothing for this long is not downloading, and with the default of one
+/// slot it would otherwise turn every other listener's download away for as
+/// long as it kept the connection open.
+pub(crate) const DOWNLOAD_STALL: Duration = Duration::from_secs(5 * 60);
+
+/// Serve an archive so that it lets go of its slot and file once the client
+/// stops taking it. The response body cannot do that itself: a client that
+/// stops reading stops polling the body too. So, as with an EPUB member, a
+/// task of its own owns the archive and reads it a chunk ahead, and gives up
+/// when a chunk has waited `DOWNLOAD_STALL` for the client to take it. The
+/// clock runs per chunk, so a slow download that keeps going is never cut.
+pub(crate) fn stall_limited_download(archive: RemoveOnDropFile, size: u64) -> Body {
+    let (chunks, receiver) = tokio::sync::mpsc::channel(1);
+    tokio::spawn(async move {
+        // Declared in this order so the archive, and with it the slot, is
+        // let go before the client is told the transfer is over.
+        let chunks = chunks;
+        let mut archive = archive;
+        loop {
+            // A whole book is hundreds of megabytes; small reads would cost
+            // far more syscalls and wakeups than the audio streams' chunk.
+            let mut chunk = Vec::with_capacity(MEDIA_STREAM_BUFFER_CAPACITY);
+            match (&mut archive)
+                .take(MEDIA_STREAM_BUFFER_CAPACITY as u64)
+                .read_to_end(&mut chunk)
+                .await
+            {
+                Ok(0) => return,
+                Ok(_) => {}
+                // The response then ends short of its declared size, and its
+                // reader turns that into an error.
+                Err(error) => {
+                    tracing::warn!("could not read download archive: {error}");
+                    return;
+                }
+            }
+            // Gone or stalled: returning drops the archive, which removes
+            // the file and frees the slot.
+            if chunks
+                .send_timeout(Bytes::from(chunk), DOWNLOAD_STALL)
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+    });
+    Body::from_stream(ReaderStream::with_capacity(
+        ChunkReader {
+            chunks: receiver,
+            chunk: Bytes::new(),
+            remaining: size,
+        },
+        MEDIA_STREAM_BUFFER_CAPACITY,
+    ))
 }
 
 /// `attachment` with the plain ASCII name every client understands and the
@@ -1217,6 +1289,40 @@ mod etag_budget_tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[tokio::test]
+    async fn a_companion_request_waits_for_a_hash_slot_instead_of_failing() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("book.txt");
+        std::fs::write(&path, "chapter one").unwrap();
+        let held = ETAG_SLOTS.clone().acquire_many_owned(2).await.unwrap();
+
+        let request = tokio::spawn({
+            let path = path.clone();
+            let root = root.path().to_path_buf();
+            async move {
+                serve_file_response(
+                    &path,
+                    &[root.as_path()],
+                    HeaderMap::new(),
+                    None,
+                    FileCaching::Revalidated,
+                )
+                .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!request.is_finished(), "a busy slot must queue the request");
+
+        drop(held);
+        let response = tokio::time::timeout(Duration::from_secs(5), request)
+            .await
+            .expect("the queued request never got a slot")
+            .unwrap()
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers().get(ETAG).is_some());
     }
 }
 

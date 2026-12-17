@@ -15,9 +15,10 @@
     "ios:sync": "node ../../script/build_packaged_web.mjs && cap sync ios",
     "ios:open": "npm run ios:sync && cap open ios",
     "preview": "vite preview --host 0.0.0.0",
+    "compress:dist": "node --experimental-strip-types --input-type=module -e \"const { precompressDirectory } = await import('./vite.config.ts'); console.log('Precompressed ' + await precompressDirectory('dist') + ' files in dist');\"",
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "typecheck": "tsc -b --noEmit",
-    "lint": "oxlint -c .oxlintrc.json --report-unused-disable-directives-severity=error src && node --experimental-strip-types lint/hookDeps.ts && node --experimental-strip-types lint/styleColors.ts src/*.css src/styles/*.css",
+    "lint": "oxlint -c .oxlintrc.json --report-unused-disable-directives-severity=error src && node --experimental-strip-types lint/hookDeps.ts && node --experimental-strip-types lint/typeCasts.ts && node --experimental-strip-types lint/styleColors.ts src/*.css src/styles/*.css",
     "test:perf": "tsc -p tsconfig.performance.json && playwright test -c playwright.performance.config.ts",
     "test:lifecycle": "tsc -p tsconfig.lifecycle.json && playwright test -c playwright.lifecycle.config.ts",
     "test:follow": "tsc -p tsconfig.follow-along.json && playwright test -c playwright.follow-along.config.ts"
@@ -49,6 +50,7 @@
     "fast-check": "^4.11.0",
     "jszip": "^3.10.2",
     "oxlint": "^1.89.0",
+    "rolldown": "^1.2.15",
     "typescript": "^7.0.2",
     "vite": "^8.3.5"
   }

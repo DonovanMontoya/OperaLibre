@@ -72,17 +72,26 @@ export class EtagCache {
 const SYNC_MAP_PATH = /^\/api\/books\/[^/]+\/sync$/;
 export const SYNC_MAP_MAX_ENTRIES = 2;
 
+// One small answer per book or job: a reader browsing many books, or a run of
+// jobs, would otherwise push the listing and the Libation catalogue out of the
+// shared cache, and the next look at those would download them whole.
+const PER_ITEM_PATH = /^\/api\/(books\/[^/]+\/(clips|rating|chapter-notes)|jobs\/[^/?]+)$/;
+export const PER_ITEM_MAX_ENTRIES = 64;
+
 /** Routes each path to a cache sized for its bodies. */
 export class ConditionalCaches {
   private readonly general = new EtagCache();
   private readonly syncMaps = new EtagCache(SYNC_MAP_MAX_ENTRIES);
+  private readonly perItem = new EtagCache(PER_ITEM_MAX_ENTRIES);
 
   for(path: string): EtagCache {
-    return SYNC_MAP_PATH.test(path) ? this.syncMaps : this.general;
+    if (SYNC_MAP_PATH.test(path)) return this.syncMaps;
+    return PER_ITEM_PATH.test(path) ? this.perItem : this.general;
   }
 
   clear(): void {
     this.general.clear();
     this.syncMaps.clear();
+    this.perItem.clear();
   }
 }

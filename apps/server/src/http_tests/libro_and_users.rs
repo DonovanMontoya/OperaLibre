@@ -454,3 +454,110 @@ async fn deleted_user_activity_stays_absent_after_late_progress_bookkeeping() {
     assert_eq!(backup.status, StatusCode::OK, "{}", backup.text());
     assert!(backup.json()["data"]["activity"].get(&auth.id).is_none());
 }
+
+/// A server whose Libation is the fake CLI from the unit tests, which lists
+/// whatever `libation-export.json` in the returned directory holds.
+#[cfg(unix)]
+fn fake_libation_server() -> (TestServer, PathBuf) {
+    let root = tempfile::tempdir().unwrap();
+    let (state, _) = crate::unit_tests::fake_libation_state(root.path());
+    let export = root.path().join("libation-export.json");
+    let library_root = state.library_root.clone();
+    let server = TestServer {
+        router: build_router(state.clone(), None, &[]).unwrap(),
+        state,
+        library_root,
+        _root: root,
+    };
+    (server, export)
+}
+
+#[cfg(unix)]
+async fn approval_reader_with_no_books(server: &TestServer, owner: &str) -> String {
+    let reader = server.add_reader(owner, "approval-reader").await;
+    let me = server.get("/api/auth/me", &reader).await.json();
+    assert_eq!(me["libationAccess"], "approval");
+    let restricted = server
+        .send_json(
+            "PUT",
+            &format!("/api/users/{}/book-access", me["id"].as_str().unwrap()),
+            owner,
+            serde_json::json!({ "allowedBookIds": [] }),
+        )
+        .await;
+    assert_eq!(restricted.status, StatusCode::OK, "{}", restricted.text());
+    reader
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn approvers_see_the_audible_title_not_the_one_a_requester_sends() {
+    let (server, export) = fake_libation_server();
+    std::fs::write(
+        &export,
+        r#"[{"Audible Product Id":"B000HIDE01","Title":"The Hidden Book"}]"#,
+    )
+    .unwrap();
+    let owner = server.setup_owner().await;
+    let reader = approval_reader_with_no_books(&server, &owner).await;
+
+    let created = server
+        .send_json(
+            "POST",
+            "/api/libation/requests/B000HIDE01",
+            &reader,
+            serde_json::json!({ "title": "A Harmless Picture Book" }),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.text());
+    assert_eq!(created.json()["title"], "The Hidden Book");
+    assert_eq!(created.json()["status"], "pending");
+
+    for token in [&reader, &owner] {
+        let listed = server.get("/api/libation/requests", token).await;
+        assert_eq!(listed.status, StatusCode::OK, "{}", listed.text());
+        let titles = listed
+            .json()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|request| request["title"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(titles, vec!["The Hidden Book".to_string()]);
+    }
+    let stored = server.state.libation_requests.read().await;
+    assert_eq!(stored.requests.len(), 1);
+    assert_eq!(stored.requests[0].title, "The Hidden Book");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_request_for_a_title_outside_the_audible_library_is_refused() {
+    let (server, export) = fake_libation_server();
+    std::fs::write(
+        &export,
+        r#"[{"Audible Product Id":"B000HIDE01","Title":"The Hidden Book"}]"#,
+    )
+    .unwrap();
+    let owner = server.setup_owner().await;
+    let reader = approval_reader_with_no_books(&server, &owner).await;
+
+    let refused = server
+        .send_json(
+            "POST",
+            "/api/libation/requests/B000ELSE01",
+            &reader,
+            serde_json::json!({ "title": "The Hidden Book" }),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::NOT_FOUND, "{}", refused.text());
+    assert!(
+        server
+            .state
+            .libation_requests
+            .read()
+            .await
+            .requests
+            .is_empty()
+    );
+}

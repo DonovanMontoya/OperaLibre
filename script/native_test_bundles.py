@@ -17,11 +17,16 @@ PLAYBACK = TestBundle(
 
 # The real UIKit controller, without booting Capacitor's web app and unrelated
 # plugins: a plain ViewController with an optional web view stands in for the app's.
+# Hosted in a running app. WebKit cannot take foreground assertions for a bare
+# xctest process, so the web process for an off-screen page drops to the
+# background role, and on CI's iOS 18.5 simulator a page load there sometimes
+# did not finish within 45 seconds.
 NATIVE_TABS = TestBundle(
     'NativeTabsTests',
     app_sources('NativeTabs.swift', 'DeviceFold.swift')
     + test_sources('NativeTabsTests.swift', 'DeviceFoldTests.swift'),
     capacitor=True,
+    hosted=True,
     stubs={'ViewController.swift': (
         'import UIKit\nimport WebKit\nclass ViewController: UIViewController { var webView: WKWebView? }\n'
         'extension UIView { func frozenSnapshot() -> UIImageView { UIImageView() } }\n')},

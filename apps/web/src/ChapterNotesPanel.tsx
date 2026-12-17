@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ChevronDown, Eye, EyeOff, LoaderCircle, NotebookText, Trash2 } from "lucide-react";
+import { Check, ChevronDown, Ellipsis, Eye, EyeOff, LoaderCircle, NotebookText } from "lucide-react";
 import {
   deleteBookChapterNotes,
   generateBookChapterNotes,
@@ -9,6 +9,7 @@ import {
   type ChapterNote,
   type ChapterNotesStatus
 } from "./api";
+import { chapterNoteCoverage } from "./chapterNoteCoverage";
 import { isDemoMode } from "./demo";
 import { errorMessage } from "./formatting";
 import type { Book } from "./types";
@@ -30,6 +31,11 @@ function reachedFor(note: ChapterNote, book: Book): Reached {
 /** Chapter notes on a book's page. Summaries past where the listener has got
  * stay hidden until they ask to be spoiled. */
 export function ChapterNotesPanel({ book }: { book: Book }) {
+  return <BookNotes key={book.id} book={book} />;
+}
+
+function BookNotes({ book }: { book: Book }) {
+  const [managing, setManaging] = useState(false);
   const [status, setStatus] = useState<ChapterNotesStatus | null>(null);
   const [notes, setNotes] = useState<BookChapterNotes | null>(null);
   const [spoilers, setSpoilers] = useState(false);
@@ -57,20 +63,33 @@ export function ChapterNotesPanel({ book }: { book: Book }) {
   const running = notes?.generation?.state === "running";
   useEffect(() => {
     if (!running) return;
-    const timer = window.setTimeout(() => {
-      getBookChapterNotes(book.id).then(setNotes, () => undefined);
-    }, GENERATION_POLL_MS);
-    return () => window.clearTimeout(timer);
-  }, [book.id, running, notes]);
+    if (busy) return;
+    let cancelled = false;
+    let timer: number;
+    async function poll() {
+      try {
+        const next = await getBookChapterNotes(book.id);
+        if (cancelled) return;
+        setNotes(next);
+        if (next.generation?.state === "running") timer = window.setTimeout(poll, GENERATION_POLL_MS);
+      } catch {
+        if (!cancelled) timer = window.setTimeout(poll, GENERATION_POLL_MS);
+      }
+    }
+    timer = window.setTimeout(poll, GENERATION_POLL_MS);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [book.id, running, busy]);
 
   if (!onServer || !status?.enabled || !notes) return null;
   if (notes.chapters.length === 0 && !status.canGenerate) return null;
 
-  async function generate() {
+  async function generate(mode: "missing" | "regenerate") {
+    if (mode === "regenerate" && !window.confirm(`Regenerate all notes for ${book.title}? Existing notes will be replaced as each chapter finishes.`)) return;
+    setManaging(false);
     setBusy(true);
     setError(null);
     try {
-      setNotes(await generateBookChapterNotes(book.id));
+      setNotes(await generateBookChapterNotes(book.id, mode));
     } catch (failure) {
       setError(errorMessage(failure, "Could not start making notes."));
     } finally {
@@ -80,6 +99,9 @@ export function ChapterNotesPanel({ book }: { book: Book }) {
 
   async function remove() {
     if (!window.confirm(`Remove the chapter notes for ${book.title}?\n\nTranscripts are removed too, so making notes again transcribes the book again.`)) return;
+    setManaging(false);
+    setExpanded(false);
+    setSpoilers(false);
     setBusy(true);
     setError(null);
     try {
@@ -93,103 +115,139 @@ export function ChapterNotesPanel({ book }: { book: Book }) {
   }
 
   const generation = notes.generation;
-  const summarized = notes.chapters.some(note => note.summary);
-  const currentNote = notes.chapters.find(note => reachedFor(note, book) === "current");
+  const { slots, summaries, count, missing, ranges } = chapterNoteCoverage(book, notes.chapters);
+  const currentNote = summaries.find(note => reachedFor(note, book) === "current");
+  const hasEntries = notes.chapters.length > 0;
+  const canWrite = status.canGenerate && status.provider;
+  const canAdd = status.canGenerate && missing > 0 && (status.provider || notes.chapters.length < slots.length);
+  const addButton = canAdd && !running ? (
+    <button type="button" className={count ? "quiet-button chapter-notes-add" : "download-btn"} disabled={busy} onClick={() => void generate("missing")}>
+      {busy ? <LoaderCircle size={13} className="spin-icon" /> : null}
+      {!status.provider ? "Transcribe" : count ? `Add ${missing} missing ${missing === 1 ? "note" : "notes"}` : "Build notes"}
+    </button>
+  ) : null;
   return (
     <section className="chapter-notes" aria-label="Chapter notes">
       <div className="chapter-notes-head">
         <span className="section-label"><NotebookText size={13} /> Chapter notes</span>
-        {summarized && expanded ? (
-          <button type="button" className="quiet-button" aria-pressed={spoilers} onClick={() => setSpoilers(value => !value)}>
-            {spoilers ? <EyeOff size={13} /> : <Eye size={13} />}
-            {spoilers ? "Hide spoilers" : "Show spoilers"}
-          </button>
+        {status.canGenerate && (hasEntries || running) ? (
+          <button type="button" className="quiet-button" aria-label="Manage chapter notes" aria-expanded={managing}
+            onClick={() => setManaging(value => !value)}><Ellipsis size={19} /></button>
         ) : null}
       </div>
-      {notes.chapters.length === 0 && !generation ? (
-        <p className="chapter-notes-empty">No notes for this book yet.</p>
-      ) : null}
-      {notes.chapters.length > 0 && !summarized ? (
-        <p className="chapter-notes-empty">
-          This book is transcribed, so connected assistants can recap it. Choose a model under Experiments to write notes here too.
-        </p>
-      ) : null}
-      {summarized ? (
-        <details className="chapter-notes-chapters" open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
-          <summary>
-            <ChevronDown size={14} aria-hidden="true" />
-            <span>
-              {expanded ? "Hide" : "Show"} notes for {notes.chapters.length} {notes.chapters.length === 1 ? "chapter" : "chapters"}
-              {currentNote ? <em> · You are on {currentNote.title}</em> : null}
-            </span>
-          </summary>
-          <ol className="chapter-notes-list">
-            {notes.chapters.map(note => {
-              const reached = reachedFor(note, book);
-              const hidden = reached !== "heard" && !spoilers;
-              return (
-                <li key={note.index} className={reached}>
-                  <details>
-                    <summary>
-                      <strong>{note.title}</strong>
-                      {reached === "current" ? <em>You are here</em> : null}
-                      {note.synopsis ? <span>{note.synopsis}</span> : null}
-                    </summary>
-                    {hidden ? (
-                      <p className="chapter-notes-hidden">
-                        {reached === "current" ? "You are partway through this chapter." : "You have not reached this chapter."} Show spoilers to read its summary.
-                      </p>
-                    ) : (
-                      <>
-                        {note.summary ? <p>{note.summary}</p> : null}
-                        {note.people?.length ? (
-                          <>
-                            <h4>People</h4>
-                            <ul>{note.people.map(person => <li key={person}>{person}</li>)}</ul>
-                          </>
-                        ) : null}
-                        {note.terms?.length ? (
-                          <>
-                            <h4>Places and terms</h4>
-                            <ul>{note.terms.map(term => <li key={term}>{term}</li>)}</ul>
-                          </>
-                        ) : null}
-                        <p className="chapter-notes-source">
-                          {note.source === "transcript" ? "From a transcript of the narration" : "From the book's text"}
-                          {note.model ? ` · ${note.model}` : ""}
-                          {note.textTruncated ? " · written from the first part of a very long chapter" : ""}
-                        </p>
-                      </>
-                    )}
-                  </details>
-                </li>
-              );
-            })}
-          </ol>
-        </details>
-      ) : null}
-      {generation ? (
-        <p className="chapter-notes-status" role={generation.state === "failed" ? "alert" : "status"}>
-          {generation.state === "failed"
-            ? `Stopped: ${generation.error ?? "something went wrong."}`
-            : `${generation.step} · ${generation.completed} of ${generation.total} chapters done`}
-        </p>
-      ) : null}
-      {error ? <p className="chapter-notes-status" role="alert">{error}</p> : null}
-      {status.canGenerate ? (
-        <div className="chapter-notes-actions">
-          <button type="button" className="download-btn" disabled={busy || running} onClick={() => void generate()}>
-            {busy || running ? <LoaderCircle size={13} className="spin-icon" /> : <NotebookText size={13} />}
-            <span>{running ? "Making notes…" : notes.chapters.length > 0 ? "Update notes" : status.provider ? "Make notes" : "Transcribe"}</span>
+      {managing && status.canGenerate ? (
+        <div className="chapter-notes-management">
+          {canWrite && count > 0 && !running ? (
+            <button type="button" className="quiet-button" disabled={busy} onClick={() => void generate("regenerate")}>Regenerate all notes…</button>
+          ) : null}
+          <button type="button" className="quiet-button" disabled={busy} onClick={() => void remove()}>
+            {running ? "Stop and delete notes and transcripts…" : "Delete notes and transcripts…"}
           </button>
-          {notes.chapters.length > 0 || running ? (
-            <button type="button" className="download-btn" disabled={busy} onClick={() => void remove()}>
-              <Trash2 size={13} />
-              <span>{running ? "Stop and remove" : "Remove"}</span>
+        </div>
+      ) : null}
+      {count > 0 ? (
+        <div className="chapter-notes-actions">
+          <button type="button" className="download-btn" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+            <ChevronDown size={14} /> {expanded ? "Hide" : "Show"} notes
+          </button>
+          {addButton}
+          {expanded ? (
+            <button type="button" className="quiet-button" aria-pressed={spoilers} onClick={() => setSpoilers(value => !value)}>
+              {spoilers ? <EyeOff size={13} /> : <Eye size={13} />}
+              {spoilers ? "Hide spoilers" : "Show spoilers"}
             </button>
           ) : null}
         </div>
       ) : null}
+      {!expanded && currentNote ? <p className="chapter-notes-status">You are on {currentNote.title}</p> : null}
+      {expanded ? (
+        <ol className="chapter-notes-list">
+          {summaries.map(note => {
+            const reached = reachedFor(note, book);
+            const hidden = reached !== "heard" && !spoilers;
+            return (
+              <li key={note.index} className={reached}>
+                <details>
+                  <summary>
+                    <strong>{note.title}</strong>
+                    {reached === "current" ? <em>You are here</em> : null}
+                    {note.synopsis ? <span>{note.synopsis}</span> : null}
+                  </summary>
+                  {hidden ? (
+                    <p className="chapter-notes-hidden">
+                      {reached === "current" ? "You are partway through this chapter." : "You have not reached this chapter."} Show spoilers to read its summary.
+                    </p>
+                  ) : (
+                    <>
+                      {note.summary ? <p>{note.summary}</p> : null}
+                      {note.people?.length ? (
+                        <>
+                          <h4>People</h4>
+                          <ul>{note.people.map(person => <li key={person}>{person}</li>)}</ul>
+                        </>
+                      ) : null}
+                      {note.terms?.length ? (
+                        <>
+                          <h4>Places and terms</h4>
+                          <ul>{note.terms.map(term => <li key={term}>{term}</li>)}</ul>
+                        </>
+                      ) : null}
+                      <p className="chapter-notes-source">
+                        {note.source === "transcript" ? "From a transcript of the narration" : "From the book's text"}
+                        {note.model ? ` · ${note.model}` : ""}
+                        {note.textTruncated ? " · written from the first part of a very long chapter" : ""}
+                      </p>
+                    </>
+                  )}
+                </details>
+              </li>
+            );
+          })}
+        </ol>
+      ) : null}
+      <div className="chapter-notes-head" role="status">
+        <strong>{count} of {slots.length} {slots.length === 1 ? "chapter" : "chapters"} with notes</strong>
+        <span className="chapter-notes-status">
+          {running ? "In progress" : generation?.state === "partial" ? "Finished with skipped chapters" : generation?.state === "failed" ? "Stopped" : missing ? `${missing} missing` : <><Check size={13} /> Complete</>}
+        </span>
+      </div>
+      {count > 0 || running ? <ChapterMap slots={slots} /> : null}
+      {missing > 0 && count > 0 ? (
+        <p className="chapter-notes-status">
+          Missing {missing === 1 ? "chapter" : "chapters"} {ranges.join(", ")}.
+        </p>
+      ) : null}
+      {hasEntries && !count && !running ? (
+        <p className="chapter-notes-empty">
+          No summaries yet.{status.canGenerate && !status.provider ? " Choose a model under Experiments to write notes from saved text." : null}
+        </p>
+      ) : null}
+      {generation ? (
+        <p className="chapter-notes-status" role={running ? "status" : "alert"}>
+          {running ? generation.step : generation.error ?? "Could not finish making notes."}
+        </p>
+      ) : null}
+      {error ? <p className="chapter-notes-status" role="alert">{error}</p> : null}
+      {!count && addButton ? <div className="chapter-notes-actions">{addButton}</div> : null}
     </section>
   );
+}
+
+const ROW_SIZE = 15;
+
+function ChapterMap({ slots }: { slots: boolean[] }) {
+  const rows = [];
+  for (let start = 0; start < slots.length; start += ROW_SIZE) {
+    const row = slots.slice(start, start + ROW_SIZE);
+    rows.push(
+      <div key={start}>
+        <span>{start + 1}</span>
+        <div style={{ gridTemplateColumns: `repeat(${ROW_SIZE}, minmax(0, 1fr))` }}>{row.map((saved, index) => (
+          <i key={index} className={saved ? "saved" : undefined} title={`Chapter ${start + index + 1} · ${saved ? "Saved" : "Missing"}`} />
+        ))}</div>
+        <span>{start + row.length}</span>
+      </div>
+    );
+  }
+  return <div className="chapter-notes-map" aria-hidden="true">{rows}</div>;
 }

@@ -3,9 +3,6 @@ name: Create Release
 on:
   repository_dispatch:
     types: [nightly]
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       channel:
@@ -36,20 +33,23 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # GitHub requires callers to pass each name even when only the publish
+  # job's environment holds the value.
   release:
     name: Requested release
     uses: ./.github/workflows/build-release.yml
+    secrets:
+      OPERALIBRE_RELEASE_SIGNING_KEY: ${{ secrets.OPERALIBRE_RELEASE_SIGNING_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
     with:
       channel: ${{ (github.event_name == 'repository_dispatch' || inputs.channel == 'follow-along') && 'nightly' || inputs.channel || 'stable' }}
       sync_only: ${{ inputs.channel == 'follow-along' }}
-      tag: ${{ github.event_name == 'push' && github.ref_name || inputs.tag || '' }}
+      tag: ${{ inputs.tag || '' }}
       source_nightly: ${{ inputs.source_nightly || '' }}
       release_notes: ${{ inputs.release_notes || '' }}
       release_event: ${{ github.event_name }}
-    secrets: inherit
     permissions:
       contents: write
-      checks: write
       id-token: write
       attestations: write
 
@@ -69,13 +69,14 @@ jobs:
     needs: release
     if: needs.release.outputs.nightly_needed == 'true'
     uses: ./.github/workflows/build-release.yml
+    secrets:
+      OPERALIBRE_RELEASE_SIGNING_KEY: ${{ secrets.OPERALIBRE_RELEASE_SIGNING_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
     with:
       channel: nightly
       source_sha: ${{ needs.release.outputs.ref }}
       release_event: workflow_dispatch
-    secrets: inherit
     permissions:
       contents: write
-      checks: write
       id-token: write
       attestations: write
