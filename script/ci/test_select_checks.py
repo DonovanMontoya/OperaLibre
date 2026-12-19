@@ -17,14 +17,23 @@ class SelectionTests(unittest.TestCase):
         self.assertTrue({'server', 'server_windows', 'bookplayer', 'playback', 'web'} <= select(['apps/server/src/http.rs']))
 
     def test_web_reaches_packaged_android(self):
-        self.assertEqual(select(['apps/web/src/App.tsx']), {'web', 'playback', 'android'})
+        self.assertEqual(select(['apps/web/src/App.tsx']), {'web', 'playback', 'android', 'desktop'})
+
+    def test_desktop_tracks_the_client_server_and_parser(self):
+        for path in ['apps/desktop/src/main.rs', 'script/run_desktop.sh']:
+            self.assertEqual(select([path]), {'desktop'})
+        for path in ['apps/web/src/New.tsx', 'apps/web/lint/desktopParity.mjs',
+                     'apps/macos/Sources/OperaLibre/ReleaseSignature.swift']:
+            self.assertIn('desktop', select([path]))
+        for path in ['apps/server/src/app.rs', 'crates/epub-text/src/lib.rs']:
+            self.assertTrue({'desktop', 'server'} <= select([path]))
 
     def test_native_checks_remain_separate(self):
         self.assertEqual(select(['apps/web/ios/App/App/CarLibrary.swift']), {'apple', 'carplay', 'web'})
         self.assertEqual(select(['apps/macos/Sources/App.swift']), {'apple'})
 
     def test_mixed_changes_union_coverage(self):
-        self.assertEqual(select(['docs/api.md', 'apps/launcher/src/main.rs', 'apps/web/src/App.tsx']), {'launcher', 'web', 'playback', 'android'})
+        self.assertEqual(select(['docs/api.md', 'apps/launcher/src/main.rs', 'apps/web/src/App.tsx']), {'launcher', 'web', 'playback', 'android', 'desktop'})
 
     def test_formal_inputs_match_the_model_coverage_record(self):
         model = (Path(__file__).resolve().parents[2] / 'verification/progress-replay/ProgressReplay.tla').read_text()
@@ -36,11 +45,11 @@ class SelectionTests(unittest.TestCase):
         for path in FORMAL_INPUTS:
             with self.subTest(path=path):
                 self.assertIn('formal', select([path]))
-        self.assertEqual(select(['apps/web/src/usePlaybackRestore.ts']), {'web', 'playback', 'android', 'formal'})
+        self.assertEqual(select(['apps/web/src/usePlaybackRestore.ts']), {'web', 'playback', 'android', 'desktop', 'formal'})
         self.assertNotIn('formal', select(['apps/server/src/http.rs']))
 
     def test_changelog_does_not_hide_code_changes(self):
-        self.assertEqual(select(['CHANGELOG.md', 'apps/web/src/App.tsx']), {'web', 'playback', 'android'})
+        self.assertEqual(select(['CHANGELOG.md', 'apps/web/src/App.tsx']), {'web', 'playback', 'android', 'desktop'})
 
     def test_independent_subprojects_do_not_trigger_unrelated_jobs(self):
         self.assertEqual(select(['com-operalibre-site/public/app.js']), set())

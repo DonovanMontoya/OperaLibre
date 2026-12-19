@@ -1,0 +1,13 @@
+[package]
+name = "epub-text"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1.0"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
