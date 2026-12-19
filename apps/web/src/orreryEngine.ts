@@ -29,10 +29,9 @@ export const ORRERY_TIERS: readonly OrreryTier[] = [
   { name: "Sun", radius: 72, score: 1024, fill: "#d9a43b", highlight: "#fff2bd", rim: "#875b12", glyph: "sun" }
 ] as const;
 
-export const ORRERY_DROP_TIERS = 5;
+const ORRERY_DROP_TIERS = 5;
 export const ORRERY_WORLD_WIDTH = 400;
 export const ORRERY_WORLD_HEIGHT = 352;
-export const ORRERY_WORLD_SIZE = ORRERY_WORLD_WIDTH;
 export const ORRERY_WELL_LEFT = 18;
 export const ORRERY_WELL_RIGHT = 382;
 export const ORRERY_WELL_BOTTOM = 342;
@@ -104,7 +103,7 @@ export type OrrerySave = {
   highestTier: number;
 };
 
-export function pickDropTier(random = Math.random, highestTier = 0): number {
+function pickDropTier(random = Math.random, highestTier = 0): number {
   const maxPool = Math.min(ORRERY_DROP_TIERS, Math.max(3, highestTier + 1));
   const weights = [30, 27, 21, 14, 8].slice(0, maxPool);
   const total = weights.reduce((sum, weight) => sum + weight, 0);

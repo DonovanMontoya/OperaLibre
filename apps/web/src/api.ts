@@ -46,20 +46,7 @@ import type {
   UpdateChannel,
   BookRating
 } from "./types";
-import {
-  getCachedJellyfinProgress,
-  getJellyfinBooks,
-  getJellyfinUser,
-  jellyfinMediaPath,
-  loginToJellyfin,
-  logoutFromJellyfin,
-  pingJellyfin,
-  refreshJellyfinProgress,
-  reportJellyfinPlaybackStart,
-  reportJellyfinPlaybackStop,
-  saveJellyfinProgress,
-  setJellyfinBookCompletion
-} from "./jellyfin";
+import { jellyfinMediaPath } from "./jellyfinMedia";
 import { progressTimestamp, serverStorageKey, tzOffsetMinutes } from "./reliability";
 import {
   browserApiBase,
@@ -2112,6 +2099,25 @@ export function playbackReportingSession(itemId: string) {
   };
 }
 
+// Capture the server and credentials at the call site, before awaiting the chunk.
+function jellyfinCall<Args extends unknown[], Result>(
+  method: (module: typeof import("./jellyfin")) => (...args: Args) => Result | Promise<Result>
+) {
+  return (...args: Args) => import("./jellyfin").then(module => method(module)(...args));
+}
+
+const loginToJellyfin = jellyfinCall(m => m.loginToJellyfin);
+const logoutFromJellyfin = jellyfinCall(m => m.logoutFromJellyfin);
+const getJellyfinUser = jellyfinCall(m => m.getJellyfinUser);
+const getJellyfinBooks = jellyfinCall(m => m.getJellyfinBooks);
+const pingJellyfin = jellyfinCall(m => m.pingJellyfin);
+const getCachedJellyfinProgress = jellyfinCall(m => m.getCachedJellyfinProgress);
+const refreshJellyfinProgress = jellyfinCall(m => m.refreshJellyfinProgress);
+const reportJellyfinPlaybackStart = jellyfinCall(m => m.reportJellyfinPlaybackStart);
+const reportJellyfinPlaybackStop = jellyfinCall(m => m.reportJellyfinPlaybackStop);
+const saveJellyfinProgress = jellyfinCall(m => m.saveJellyfinProgress);
+const setJellyfinBookCompletion = jellyfinCall(m => m.setJellyfinBookCompletion);
+
 function jellyfinPlaybackReporter(base: string, token: string) {
   if (playbackReporterContext?.base !== base || playbackReporterContext?.token !== token) {
     playbackReporterContext = {
@@ -2158,7 +2164,7 @@ const serverBackends: Record<ServerType, ServerBackend> = {
     },
     user: () => getJellyfinUser(currentApiBase(), jellyfinToken()),
     books: () => getJellyfinBooks(currentApiBase(), jellyfinToken()),
-    progress: async (id) => getCachedJellyfinProgress(currentApiBase(), jellyfinToken(), id),
+    progress: (id) => getCachedJellyfinProgress(currentApiBase(), jellyfinToken(), id),
     freshProgress: (book, timeout) => refreshJellyfinProgress(currentApiBase(), jellyfinToken(), book, timeout),
     saveProgress: (id, progress, options) => {
       const base = currentApiBase();

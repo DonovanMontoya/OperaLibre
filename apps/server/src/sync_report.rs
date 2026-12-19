@@ -960,6 +960,11 @@ pub(crate) fn read_sync_map_file(path: &FsPath) -> anyhow::Result<Vec<u8>> {
     read_sync_map_bytes(file, declared, MAX_SYNC_MAP_BYTES)
 }
 
+pub(crate) async fn read_sync_map(path: PathBuf) -> anyhow::Result<alignment::SyncMap> {
+    tokio::task::spawn_blocking(move || Ok(serde_json::from_slice(&read_sync_map_file(&path)?)?))
+        .await?
+}
+
 fn estimate_report_files(
     epub: std::fs::File,
     tracks: &[SyncTrackInput],
@@ -1314,6 +1319,24 @@ pub(crate) async fn set_sync_language(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Chapter notes read a book's map from its folder; one too large to hold
+    /// is refused, as an unreadable one is, rather than read whole.
+    #[tokio::test]
+    async fn an_oversized_sync_map_is_refused_before_it_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.sync.json");
+        // Sparse, so the size costs nothing on disk.
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(MAX_SYNC_MAP_BYTES + 1)
+            .unwrap();
+        let error = read_sync_map(path).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            sync_map_too_large(MAX_SYNC_MAP_BYTES).to_string()
+        );
+    }
 
     fn span(start: f64, end: f64, text: &str, skipped: u64) -> ChapterSpan {
         ChapterSpan {

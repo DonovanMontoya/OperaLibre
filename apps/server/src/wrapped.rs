@@ -407,7 +407,7 @@ async fn wrapped_signals(state: &AppState, auth: &AuthUser) -> Result<WrappedSig
     let user_id = auth.id.clone();
     let (ratings, requests, clips) = state
         .database
-        .call(move |connection| {
+        .read(move |connection| {
             let ratings = read_ratings(connection, Some(&user_id))?;
             let requests = read_events(connection, Some((&user_id, "bookRequested")))?;
             let mut statement = connection.prepare(

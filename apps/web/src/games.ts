@@ -93,7 +93,7 @@ export function shuffled<T>(items: readonly T[], random = Math.random): T[] {
 // empty stack or a matching top sorts every stack down to a single colour.
 
 export const SHELF_CAPACITY = 4;
-export const SHELF_MAX_COLORS = 7;
+const SHELF_MAX_COLORS = 7;
 export type ShelfStacks = number[][];
 
 export function shelfColorsForLevel(level: number): number {

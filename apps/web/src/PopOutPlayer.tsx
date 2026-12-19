@@ -8,7 +8,7 @@ import { formatTime } from "./formatting";
 import { nextPresetSpeed, popOutKeyAction, type PopOutPlayerWindow } from "./usePopOutPlayer";
 import type { ChapterSegment } from "./chapters";
 import type { Book, Track } from "./types";
-import "./popOutPlayer.css";
+import popOutStyles from "./popOutPlayer.css?inline";
 
 // Past this many chapters the notches would merge into a dotted line.
 const MAX_FOIL_NOTCHES = 80;
@@ -123,6 +123,7 @@ export function PopOutPlayer({
 
   return createPortal(
     <main className="popout-player" aria-label={`Now playing ${playbackBook.title}`}>
+      <style>{popOutStyles}</style>
       <div className="popout-cover">
         <CoverArt book={playbackBook} size="large" />
       </div>

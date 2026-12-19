@@ -4,6 +4,24 @@ use super::*;
 // The progress decision rules, without any storage
 // ---------------------------------------------------------------------------
 
+#[test]
+fn playback_snapshots_follow_catalogue_edits() {
+    let mut library = LibraryState::default();
+    let book = decision_book();
+    let id = book.id.clone();
+    library.books.push(book);
+    library.rebuild_book_indices();
+    let before = library.playback_book(&id).unwrap();
+    assert!(std::sync::Arc::ptr_eq(
+        &before,
+        &library.playback_book(&id).unwrap()
+    ));
+    library.book_mut(&id).unwrap().title = "Updated".into();
+    let after = library.playback_book(&id).unwrap();
+    assert_eq!(after.title, "Updated");
+    assert!(!std::sync::Arc::ptr_eq(&before, &after));
+}
+
 pub(super) fn decision_book() -> super::Book {
     book_with_tracks(
         Some(1200.0),

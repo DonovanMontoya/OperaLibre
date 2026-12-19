@@ -67,6 +67,19 @@ async function expectResume(page: Page, saved: number) {
   await expect.poll(() => page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.paused)).toBe(true);
 }
 
+test('the pop-out loads its own styles without interrupting playback', async ({ page, server }) => {
+  await page.addInitScript(() => Object.defineProperty(window, 'documentPictureInPicture', { value: undefined }));
+  await setup(page, server);
+  await play(page);
+  const opened = page.waitForEvent('popup');
+  await page.getByRole('button', { name: /^Pop out( player)?$/ }).first().click();
+  const popup = await opened;
+  await expect(popup.getByRole('main', { name: 'Now playing First Book' })).toHaveCSS('display', 'grid');
+  const before = await position(page);
+  await popup.close();
+  await expect.poll(() => position(page)).toBeGreaterThan(before);
+});
+
 test('natural completion asks for a rating after the audio ends', async ({ page, server }) => {
   const book = await setup(page, server);
   await play(page);

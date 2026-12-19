@@ -32,3 +32,9 @@ export class LazyViewBoundary extends React.Component<Props, State> {
     );
   }
 }
+
+/** Keep a pending or unavailable feature isolated from the audio player. */
+export function DeferredView({ children }: { children: ReactNode }) {
+  return React.createElement(LazyViewBoundary, null,
+    React.createElement(React.Suspense, { fallback: null }, children));
+}

@@ -20,6 +20,7 @@ import {
   chunkBounds,
   download,
   gpuSupported,
+  measureSpeed,
   recognize,
   runtimeSettings,
   serveRequests,
@@ -313,6 +314,26 @@ test('a serving recognizer answers each request and keeps going after one fails'
 
   assert.deepEqual(seen, [['one.wav', 'one.json'], ['broken.wav', 'two.json'], ['three.wav', 'three.json']]);
   assert.deepEqual(replies(output), [{ ok: true }, { ok: false, error: 'Could not read broken.wav' }, { ok: true }]);
+});
+
+test('measureSpeed decodes three passes by default and one pass with once', () => {
+  const lengths = [];
+  const recognizer = {
+    createStream: () => ({
+      acceptWaveform({ samples }) {
+        lengths.push(samples.length);
+      }
+    }),
+    decode() {}
+  };
+  const speed = measureSpeed(recognizer);
+  assert.ok(Number.isFinite(speed) && speed > 0);
+  assert.deepEqual(lengths, [16000, 16000 * 30, 16000 * 30]);
+
+  lengths.length = 0;
+  const onceSpeed = measureSpeed(recognizer, { once: true });
+  assert.ok(Number.isFinite(onceSpeed) && onceSpeed > 0);
+  assert.deepEqual(lengths, [16000 * 30]);
 });
 
 test('a serving recognizer leaves when no request comes', async () => {

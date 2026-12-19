@@ -1,4 +1,5 @@
-import { BookClips, useBookClips } from "./BookClips";
+import { BookClips } from "./BookClips";
+import { useBookClips } from "./useBookClips";
 import type { Clip } from "./clips";
 import type { SkipSource } from "./listeningEventsModel";
 import { createPortal } from "react-dom";
@@ -8,7 +9,7 @@ import { DeviceImportButton, DeviceImportNotice } from "./DeviceImportNotice";
 import { booksInProgress } from "./readingQueue";
 import { BookPreviewBar, type PreviewPosition } from "./BookPreviewBar";
 import { BookCredits } from "./BookCredits";
-import { ChapterNotesPanel } from "./ChapterNotesPanel";
+import { DeferredView } from "./LazyViewBoundary";
 import type { useBookCompletion } from "./useBookCompletion";
 import type { useClips } from "./useClips";
 import type { useMetadataEditor } from "./useMetadataEditor";
@@ -60,7 +61,7 @@ import { durationFromTracks, formatDurationLabel, formatTime } from "./formattin
 import { listeningSeconds } from "./playbackSpeed";
 import { haptic } from "./native";
 import { Capacitor } from "@capacitor/core";
-import { KoboExportDialog } from "./KoboExportDialog";
+
 import { bookDownloadUrl } from "./api";
 import { displayPublishedDate, tagsForBook } from "./bookMetadata";
 import { readerStatusLabel } from "./sharedProgress";
@@ -76,15 +77,19 @@ import type { DeviceDownloadActivity } from "./SettingsCards";
 import { OfflineBookReadiness } from "./OfflineBookReadiness";
 import { offlineReadinessNeedsAttention } from "./offlineReadiness";
 import type { Dispatch, ReactNode, RefObject, SetStateAction, TouchEvent, UIEvent } from "react";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ServerCapabilities } from "./serverCapabilities";
 import { usePhoneWidthWindow } from "./useOrientation";
 import { useReadingQueue } from "./useReadingQueue";
-import { GiftShareAction, GiftShareDialog, useBookGiftSending } from "./GiftShareDialog";
+import { GiftShareAction, useBookGiftSending } from "./GiftShareAction";
 import BookRatingRow from "./BookRatingRow";
 import { RATING_LABELS } from "./bookRating";
 import { RatingIcon } from "./RatingButtons";
 import { GIFT_ALIGNMENT_IMPORT_ENABLED } from "./giftMetadata";
+
+const GiftShareDialog = lazy(() => import("./GiftShareDialog").then((m) => ({ default: m.GiftShareDialog })));
+const ChapterNotesPanel = lazy(() => import("./ChapterNotesPanel").then((m) => ({ default: m.ChapterNotesPanel })));
+const KoboExportDialog = lazy(() => import("./KoboExportDialog").then((m) => ({ default: m.KoboExportDialog })));
 
 // Beyond this the segments are too thin to read or tap, and their fixed
 // borders/gaps overflow a phone screen; fall back to one continuous bar.
@@ -149,9 +154,6 @@ export function PlayerPane({
   openBookClips,
   previewBookClip,
   clipPreviewPending,
-  clipsRefreshKey,
-  clipList,
-  userId,
   openNativePlayerSheet,
   openPlaybackView,
   openBookPreview,
@@ -253,10 +255,6 @@ export function PlayerPane({
   openBookClips: (book: Book, clipId?: string) => void;
   previewBookClip: (book: Book, clip: Clip) => void;
   clipPreviewPending: boolean;
-  clipsRefreshKey: string | null;
-  /** The player's own clip list, which changes once a save or removal reaches the server. */
-  clipList: readonly Clip[];
-  userId: string;
   openNativePlayerSheet: (sheet: Exclude<NativePlayerSheet, null>) => void;
   openPlaybackView: (view: "now" | "details" | "chapters") => void;
   openBookPreview: ((book: Book) => void) | null;
@@ -441,7 +439,7 @@ export function PlayerPane({
     if (tab === "chapters") setChaptersOpen(true);
   }
   useEffect(() => setContentsTab("chapters"), [selectedBook?.id]);
-  const bookClips = useBookClips(contentsTabbed ? selectedBook : null, userId, clipsRefreshKey, clipList);
+  const bookClips = useBookClips({ book: contentsTabbed ? selectedBook : null, player: clips });
   const phoneWidth = usePhoneWidthWindow();
   // The books most recently in progress, offered when nothing is open.
   const resumeBooks = useMemo(() => booksInProgress(books).slice(0, 3), [books]);
@@ -1097,9 +1095,15 @@ export function PlayerPane({
           {native ? bookPageMasthead : <div className="book-page-masthead">{bookPageMasthead}</div>}
 
           {koboBookId === selectedBook.id && selectedBook.syncFile?.readalongExportUrl && createPortal(
-            <KoboExportDialog bookId={selectedBook.id} title={selectedBook.title} path={selectedBook.syncFile.readalongExportUrl} onClose={() => setKoboBookId(null)} />, document.body
+            <DeferredView>
+              <KoboExportDialog bookId={selectedBook.id} title={selectedBook.title} path={selectedBook.syncFile.readalongExportUrl} onClose={() => setKoboBookId(null)} />
+            </DeferredView>, document.body
           )}
-          {giftOpen && giftSending && selectedBook.source !== "device" ? createPortal(<GiftShareDialog key={selectedBook.id} bookId={selectedBook.id} alignmentReady={GIFT_ALIGNMENT_IMPORT_ENABLED} onClose={() => setGiftOpen(false)} />, document.body) : null}
+          {giftOpen && giftSending && selectedBook.source !== "device" ? createPortal(
+            <DeferredView>
+              <GiftShareDialog key={selectedBook.id} bookId={selectedBook.id} alignmentReady={GIFT_ALIGNMENT_IMPORT_ENABLED} onClose={() => setGiftOpen(false)} />
+            </DeferredView>, document.body
+          ) : null}
           <div className="book-heading">
             <div className="book-cover-column">
               <CoverArt book={selectedBook} size="large" />
@@ -1386,7 +1390,7 @@ export function PlayerPane({
             </div>
           ) : null}
 
-          <ChapterNotesPanel book={selectedBook} />
+          <DeferredView><ChapterNotesPanel book={selectedBook} /></DeferredView>
 
           {demoMode ? <DemoMediaCredits /> : null}
 

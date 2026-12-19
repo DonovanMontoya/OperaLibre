@@ -231,163 +231,7 @@ pub(crate) async fn secure_file_permissions(_path: &FsPath) -> io::Result<()> {
     Ok(())
 }
 
-/// Available disk space in bytes for an unprivileged caller on the volume
-/// containing `path`.
-#[cfg(unix)]
-pub(crate) fn available_space(path: &FsPath) -> io::Result<u64> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-
-    fn widen<T>(value: T) -> u64
-    where
-        u64: TryFrom<T>,
-    {
-        u64::try_from(value).unwrap_or(0)
-    }
-
-    let c_path = CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte"))?;
-    let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: `c_path` is NUL-terminated and `stats` is a valid writable `statvfs` struct.
-    if unsafe { libc::statvfs(c_path.as_ptr(), &mut stats) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let frsize = widen(stats.f_frsize);
-    let unit = if frsize > 0 {
-        frsize
-    } else {
-        widen(stats.f_bsize)
-    };
-    Ok(widen(stats.f_bavail).saturating_mul(unit))
-}
-
-#[cfg(windows)]
-pub(crate) fn available_space(path: &FsPath) -> io::Result<u64> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::ERROR_DIRECTORY;
-    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-
-    fn query(target: &FsPath) -> io::Result<u64> {
-        let wide: Vec<u16> = target
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let mut free_bytes: u64 = 0;
-        // SAFETY: `wide` is NUL-terminated UTF-16 and `free_bytes` is a valid out pointer.
-        let ok = unsafe {
-            GetDiskFreeSpaceExW(
-                wide.as_ptr(),
-                &mut free_bytes,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        };
-        if ok == 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(free_bytes)
-        }
-    }
-
-    match query(path) {
-        Err(error) if error.raw_os_error() == Some(ERROR_DIRECTORY as i32) => {
-            if let Some(parent) = path
-                .parent()
-                .filter(|parent| !parent.as_os_str().is_empty())
-            {
-                query(parent)
-            } else {
-                Err(error)
-            }
-        }
-        other => other,
-    }
-}
-
-#[cfg(unix)]
-#[derive(PartialEq, Eq)]
-struct FileIdentity {
-    dev: u64,
-    ino: u64,
-}
-
-#[cfg(windows)]
-#[derive(PartialEq, Eq)]
-struct FileIdentity {
-    volume: u32,
-    index_high: u32,
-    index_low: u32,
-}
-
-/// An open handle pinning a filesystem object's identity so the OS cannot
-/// recycle its inode / file index while comparisons are in flight.
-pub(crate) struct FileHandle {
-    _file: std::fs::File,
-    identity: FileIdentity,
-}
-
-impl FileHandle {
-    pub(crate) fn from_path(path: &FsPath) -> io::Result<Self> {
-        #[cfg(unix)]
-        let file = std::fs::File::open(path)?;
-        #[cfg(windows)]
-        let file = {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
-            std::fs::OpenOptions::new()
-                .access_mode(0)
-                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-                .open(path)?
-        };
-        Self::from_file(file)
-    }
-
-    pub(crate) fn from_file(file: std::fs::File) -> io::Result<Self> {
-        #[cfg(unix)]
-        let identity = {
-            use std::os::unix::fs::MetadataExt;
-            let metadata = file.metadata()?;
-            FileIdentity {
-                dev: metadata.dev(),
-                ino: metadata.ino(),
-            }
-        };
-        #[cfg(windows)]
-        let identity = {
-            use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::Storage::FileSystem::{
-                BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
-            };
-            let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-            // SAFETY: `file` is a valid open handle and `info` is a valid writable struct.
-            if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            FileIdentity {
-                volume: info.dwVolumeSerialNumber,
-                index_high: info.nFileIndexHigh,
-                index_low: info.nFileIndexLow,
-            }
-        };
-        Ok(Self {
-            _file: file,
-            identity,
-        })
-    }
-}
-
-impl PartialEq for FileHandle {
-    fn eq(&self, other: &Self) -> bool {
-        self.identity == other.identity
-    }
-}
-
-impl Eq for FileHandle {}
-
-pub(crate) fn is_same_file(a: &FsPath, b: &FsPath) -> io::Result<bool> {
-    Ok(FileHandle::from_path(a)? == FileHandle::from_path(b)?)
-}
+pub(crate) use operalibre_audio::storage::{FileHandle, available_space, is_same_file};
 
 use rusqlite::{OptionalExtension, params};
 
@@ -476,13 +320,12 @@ impl ProgressStore {
     ) -> Result<Option<Progress>, ApiError> {
         let (user_id, book_id) = (user_id.to_string(), book_id.to_string());
         self.db
-            .call(move |connection| {
+            .read(move |connection| {
                 connection
-                    .query_row(
-                        "SELECT * FROM progress WHERE user_id = ?1 AND book_id = ?2",
-                        params![user_id, book_id],
-                        |row| progress_from_row(row, book_id.clone()),
-                    )
+                    .prepare_cached("SELECT * FROM progress WHERE user_id = ?1 AND book_id = ?2")?
+                    .query_row(params![user_id, book_id], |row| {
+                        progress_from_row(row, book_id.clone())
+                    })
                     .optional()
             })
             .await
@@ -494,9 +337,9 @@ impl ProgressStore {
     ) -> Result<HashMap<String, Progress>, ApiError> {
         let user_id = user_id.to_string();
         self.db
-            .call(move |connection| {
+            .read(move |connection| {
                 let mut statement =
-                    connection.prepare("SELECT * FROM progress WHERE user_id = ?1")?;
+                    connection.prepare_cached("SELECT * FROM progress WHERE user_id = ?1")?;
                 let rows = statement.query_map(params![user_id], |row| {
                     let book_id: String = row.get("book_id")?;
                     Ok((book_id.clone(), progress_from_row(row, book_id)?))
@@ -515,10 +358,10 @@ impl ProgressStore {
         }
         let user_ids: Vec<String> = user_ids.iter().cloned().collect();
         self.db
-            .call(move |connection| {
+            .read(move |connection| {
                 let mut found = HashMap::new();
                 let mut statement =
-                    connection.prepare("SELECT * FROM progress WHERE user_id = ?1")?;
+                    connection.prepare_cached("SELECT * FROM progress WHERE user_id = ?1")?;
                 for user_id in user_ids {
                     let rows = statement.query_map(params![user_id], |row| {
                         let book_id: String = row.get("book_id")?;
@@ -557,8 +400,8 @@ impl ProgressStore {
     ) -> Result<HashSet<String>, ApiError> {
         let now_ms = unix_now_millis();
         self.db
-            .call(move |connection| {
-                let mut statement = connection.prepare(query)?;
+            .read(move |connection| {
+                let mut statement = connection.prepare_cached(query)?;
                 let rows = statement.query_map([], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
                 })?;
@@ -588,9 +431,8 @@ impl ProgressStore {
         self.db
             .transaction_for_listener(&listener, move |transaction| {
                 let previous = transaction
-                    .query_row(
-                        "SELECT * FROM progress WHERE user_id = ?1 AND book_id = ?2",
-                        params![user_id, book_id],
+                    .prepare_cached("SELECT * FROM progress WHERE user_id = ?1 AND book_id = ?2")?
+                    .query_row(params![user_id, book_id],
                         |row| progress_from_row(row, book_id.clone()),
                     )
                     .optional()?;
@@ -702,7 +544,7 @@ impl BookSettingsStore {
         let (user_id, book_id) = (user_id.to_string(), book_id.to_string());
         Ok(self
             .db
-            .call(move |connection| {
+            .read(move |connection| {
                 connection
                     .query_row(
                         "SELECT volume_gain, manual, auto_volume FROM book_settings
@@ -722,8 +564,8 @@ impl BookSettingsStore {
     ) -> Result<HashMap<String, BookVolumeSetting>, ApiError> {
         let user_id = user_id.to_string();
         self.db
-            .call(move |connection| {
-                let mut statement = connection.prepare(
+            .read(move |connection| {
+                let mut statement = connection.prepare_cached(
                     "SELECT volume_gain, manual, auto_volume, book_id FROM book_settings
                      WHERE user_id = ?1",
                 )?;
@@ -846,6 +688,14 @@ impl<T: Serialize + Clone + Send + Sync + 'static> CachedStore<T> {
     where
         F: FnOnce(&mut T) -> Result<R, ApiError>,
     {
+        self.mutate_if_changed(|draft| change(draft).map(|result| (result, true)))
+            .await
+    }
+
+    pub(crate) async fn mutate_if_changed<R>(
+        &self,
+        change: impl FnOnce(&mut T) -> Result<(R, bool), ApiError>,
+    ) -> Result<R, ApiError> {
         let state_guard = self.db.state_read_guard().await;
         self.mutate_while_guarded(state_guard, change, |_| {}).await
     }
@@ -853,12 +703,15 @@ impl<T: Serialize + Clone + Send + Sync + 'static> CachedStore<T> {
     async fn mutate_while_guarded<R>(
         &self,
         state_guard: tokio::sync::OwnedRwLockReadGuard<()>,
-        change: impl FnOnce(&mut T) -> Result<R, ApiError>,
+        change: impl FnOnce(&mut T) -> Result<(R, bool), ApiError>,
         after_commit: impl FnOnce(&T) + Send + 'static,
     ) -> Result<R, ApiError> {
         let mut value = self.value.clone().write_owned().await;
         let mut draft = value.clone();
-        let outcome = change(&mut draft)?;
+        let (outcome, changed) = change(&mut draft)?;
+        if !changed {
+            return Ok(outcome);
+        }
         let payload = serde_json::to_string(&draft)?;
         let shape = self.persist;
         let stamp = self.stamp.clone();
@@ -1038,9 +891,13 @@ impl SessionStore {
         let state_guard = self.inner.db.state_read_guard().await;
         let mut index = self.by_media_token.clone().write_owned().await;
         self.inner
-            .mutate_while_guarded(state_guard, change, move |sessions| {
-                *index = media_token_index(sessions);
-            })
+            .mutate_while_guarded(
+                state_guard,
+                |draft| change(draft).map(|result| (result, true)),
+                move |sessions| {
+                    *index = media_token_index(sessions);
+                },
+            )
             .await
     }
 

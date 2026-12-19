@@ -17,6 +17,19 @@ getrandom = "0.4.3"
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
 [lints.clippy]
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"

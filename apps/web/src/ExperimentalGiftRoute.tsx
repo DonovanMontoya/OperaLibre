@@ -6,7 +6,7 @@ import { GiftScreenError } from "./giftFailure.ts";
 import { importNativeGift, pendingGiftImportId, type NativeGiftAsset, type GiftMetadata } from "./giftDeviceImport";
 import "./giftScreen.css";
 import type { GiftLink } from "./giftAppLinks";
-export { createExperimentalGiftLink, parseExperimentalGiftFragment, type GiftLink } from "./giftAppLinks";
+export type { GiftLink };
 
 export type GiftDetails = { preview: GiftPreview; giftId: string; assets: NativeGiftAsset[]; metadata: GiftMetadata };
 export type GiftTransport = {

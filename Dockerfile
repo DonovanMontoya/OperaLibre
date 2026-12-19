@@ -18,7 +18,6 @@ FROM node:22-trixie-slim AS node
 # The web build compiles the chapter reader in crates/m4b-chapters to
 # WebAssembly, so it needs Rust as well as Node.
 FROM rust:1-trixie AS web
-ARG OPERALIBRE_VERSION
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
@@ -31,15 +30,19 @@ COPY apps/web/package.json apps/web/
 COPY script/file-picker script/file-picker
 COPY script/build_chapter_reader.mjs script/
 COPY crates/m4b-chapters crates/m4b-chapters
-RUN npm ci --no-audit --no-fund
+RUN --mount=type=cache,target=/root/.npm \
+    --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/crates/m4b-chapters/target \
+    npm ci --no-audit --no-fund
 COPY script/dev_proxy.mjs script/
 COPY apps/web apps/web
 # VITE_API_BASE stays unset: the bundle talks to whichever server serves it.
 # Frontend-only updates from Administration would write into the container and
 # vanish when it is recreated, so the version marker that enables them is
 # removed; the frontend is updated with the image instead.
+ARG OPERALIBRE_VERSION
 RUN if [ -z "$OPERALIBRE_VERSION" ]; then unset OPERALIBRE_VERSION; fi \
- && npm run build -w @operalibre/web \
+ && OPERALIBRE_PRECOMPRESS=1 npm run build -w @operalibre/web \
  && rm apps/web/dist/VERSION.txt
 
 FROM rust:1-trixie AS server
@@ -47,7 +50,7 @@ ARG OPERALIBRE_VERSION
 # Lower this on small machines; each compile job can use over 1 GiB of memory.
 ARG CARGO_BUILD_JOBS
 WORKDIR /src
-COPY release release
+COPY release/data-compatibility.json release/
 COPY apps/shared apps/shared
 COPY crates/m4b-chapters crates/m4b-chapters
 COPY crates/pdf-inspect crates/pdf-inspect
