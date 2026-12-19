@@ -1,28 +1,5 @@
-import type { Book } from "epubjs";
-import type Archive from "epubjs/types/archive";
-import type { EpubArchiveInput } from "./epubjsTypes";
-
-/** The epub.js internals the streaming path patches. Book.replacements and
- * Resources.replaceCss/createCssFile are private in epub.js's types, and
- * Book.archive is typed as its zip Archive class, which the streaming adapter
- * stands in for without being one. */
-interface StreamingBookInternals {
-  archive: Archive | ReturnType<typeof streamingArchive>;
-  replacements(): Promise<unknown>;
-  resources: {
-    urls: string[];
-    replacementUrls: string[];
-    relativeTo(url: string): string[];
-    substitute(content: string, url?: string): string;
-    createCssFile(href: string): Promise<string | undefined>;
-    replacements(): Promise<unknown>;
-    replaceCss(): Promise<unknown>;
-  };
-}
-
-function streamingInternals(book: Book): StreamingBookInternals {
-  return book as unknown as StreamingBookInternals;
-}
+import { EpubAssetLimitError } from "./epub/zip.ts";
+import { ZipEpubArchive, type EpubArchive } from "./epub/archive.ts";
 
 /** Keep the original media token and reverse-proxy prefix on every member URL. */
 export function epubEntryUrl(source: string, path: string): string {
@@ -47,11 +24,16 @@ export function supportsStreamingEpub(source: string): boolean {
   }
 }
 
-/** epub.js's archive interface backed by individual authenticated ZIP members.
+export interface StreamingArchiveHandle extends EpubArchive {
+  probe(): Promise<void>;
+  hasFallback(): boolean;
+  recoverAssets(): Promise<boolean>;
+}
+
+/** Archive adapter backed by individual authenticated server ZIP members.
  * Resource URLs are cheap to create: images/fonts are fetched by the browser
- * only when displayed. epub.js still rewrites stylesheet-relative resources.
- */
-export function streamingArchive(source: string, signal: AbortSignal, container: string) {
+ * only when displayed. */
+export function streamingArchive(source: string, signal: AbortSignal, container: string): StreamingArchiveHandle {
   const stylesheetUrls = new Set<string>();
   const getText = async (path: string): Promise<string> => {
     signal.throwIfAborted();
@@ -62,18 +44,9 @@ export function streamingArchive(source: string, signal: AbortSignal, container:
   };
   return {
     getText,
-    async request(path: string, type?: string) {
-      const text = await getText(path);
-      const extension = type || path.split(".").pop();
-      if (extension === "json") return JSON.parse(text);
-      if (["xml", "opf", "ncx", "xhtml", "html", "htm"].includes(extension ?? "")) {
-        const mime = extension === "xhtml" ? "application/xhtml+xml"
-          : extension === "html" || extension === "htm" ? "text/html" : "text/xml";
-        return new DOMParser().parseFromString(text, mime);
-      }
-      return text;
+    async createUrl(path: string) {
+      return epubEntryUrl(source, path);
     },
-    async createUrl(path: string) { return epubEntryUrl(source, path); },
     /** Reach the server without downloading content; rejects with TypeError when offline. */
     async probe() {
       signal.throwIfAborted();
@@ -92,11 +65,17 @@ export function streamingArchive(source: string, signal: AbortSignal, container:
     destroy() {
       stylesheetUrls.forEach((url) => URL.revokeObjectURL(url));
       stylesheetUrls.clear();
+    },
+    hasFallback() {
+      return false;
+    },
+    async recoverAssets() {
+      return false;
     }
   };
 }
 
-/** Probe before changing epub.js state so older servers retain whole-file loading. */
+/** Probe before opening so older servers retain whole-file loading. */
 export async function prepareStreamingEpub(source: string, signal: AbortSignal) {
   if (!supportsStreamingEpub(source)) return null;
   const response = await fetch(epubEntryUrl(source, "META-INF/container.xml"), {
@@ -114,7 +93,7 @@ export async function prepareEpubRead(
   signal: AbortSignal,
   readCached?: () => Promise<ArrayBuffer | null>,
   loadWholeFile?: (url: string, signal: AbortSignal) => Promise<ArrayBuffer>
-) {
+): Promise<{ archive: StreamingArchiveHandle; data?: undefined } | { data: ArrayBuffer; archive?: undefined }> {
   signal.throwIfAborted();
   if (typeof source !== "string") return { data: source };
   try {
@@ -144,14 +123,13 @@ export async function prepareEpubRead(
 }
 
 function cachedStreamingArchive(
-  streaming: ReturnType<typeof streamingArchive>,
+  streaming: StreamingArchiveHandle,
   signal: AbortSignal,
   readCached?: () => Promise<ArrayBuffer | null>
-) {
+): StreamingArchiveHandle {
   let destroyed = false;
-  let fallback: Archive | undefined;
-  let recovery: Promise<Archive> | undefined;
-  let openCached: ((data: ArrayBuffer) => Promise<Archive>) | undefined;
+  let fallback: ZipEpubArchive | undefined;
+  let recovery: Promise<ZipEpubArchive> | undefined;
   let assetRecovery: Promise<boolean> | undefined;
   const urls = new Set<string>();
   const checkActive = () => {
@@ -168,15 +146,16 @@ function cachedStreamingArchive(
     signal.removeEventListener("abort", destroy);
   };
   signal.addEventListener("abort", destroy, { once: true });
+
   const recover = (error: unknown) => {
     checkActive();
-    if (!(error instanceof TypeError) || !readCached || !openCached) throw error;
+    if (!(error instanceof TypeError) || !readCached) throw error;
     if (recovery) return recovery;
     const attempt = (async () => {
       const data = await readCached().catch(() => null);
       checkActive();
       if (!data) throw error;
-      const archive = await openCached!(data);
+      const archive = new ZipEpubArchive(data);
       if (destroyed || signal.aborted) {
         archive.destroy();
         checkActive();
@@ -192,13 +171,15 @@ function cachedStreamingArchive(
     });
     return attempt;
   };
+
   /** The recovered local archive, or undefined when none is open or opening one failed. */
   const recoveredArchive = async () => {
     const archive = recovery ? await recovery.catch(() => undefined) : undefined;
     checkActive();
     return archive;
   };
-  const read = async <T>(online: () => Promise<T>, cached: (archive: Archive) => Promise<T>): Promise<T> => {
+
+  const read = async <T>(online: () => Promise<T>, cached: (archive: ZipEpubArchive) => Promise<T>): Promise<T> => {
     checkActive();
     const recovered = await recoveredArchive();
     if (recovered) {
@@ -222,22 +203,19 @@ function cachedStreamingArchive(
       return result;
     }
   };
+
   return {
-    ...streaming,
-    getText: (path: string) => read(() => streaming.getText(path), async (archive) => {
-      const text = await archive.getText(path);
-      if (text === undefined) throw new Error(`File not found in the epub: ${path}`);
-      return text;
-    }),
-    request: (path: string, type?: string) => read<unknown>(
-      () => streaming.request(path, type), (archive) => archive.request(path, type)
+    probe: () => streaming.probe(),
+    getText: (path: string) => read(
+      () => streaming.getText(path),
+      (archive) => archive.getText(path)
     ),
-    async createUrl(path: string) {
+    async createUrl(path: string, mimeType?: string) {
       const recovered = await recoveredArchive();
-      if (!recovered) return streaming.createUrl(path);
-      const url = await recovered.createUrl(path, { base64: false });
+      if (!recovered) return streaming.createUrl(path, mimeType);
+      const url = await recovered.createUrl(path, mimeType);
       if (destroyed || signal.aborted) {
-        URL.revokeObjectURL(url);
+        recovered.revokeUrl(url);
         checkActive();
       }
       urls.add(url);
@@ -249,7 +227,10 @@ function cachedStreamingArchive(
     },
     revokeUrl(url: string) {
       streaming.revokeUrl(url);
-      if (urls.delete(url)) URL.revokeObjectURL(url);
+      if (urls.delete(url)) {
+        fallback?.revokeUrl(url);
+        URL.revokeObjectURL(url);
+      }
     },
     destroy,
     hasFallback: () => !!fallback,
@@ -266,7 +247,8 @@ function cachedStreamingArchive(
         } catch (error) {
           try {
             return !!await recover(error);
-          } catch {
+          } catch (recoveryError) {
+            if (recoveryError instanceof EpubAssetLimitError) throw recoveryError;
             // No local copy, or the failure was not a network outage.
             checkActive();
             return false;
@@ -274,88 +256,6 @@ function cachedStreamingArchive(
         }
       })().finally(() => { assetRecovery = undefined; });
       return assetRecovery;
-    },
-    setFallbackLoader(loader: (data: ArrayBuffer) => Promise<Archive>) { openCached = loader; }
-  };
-}
-
-export function attachEpubReadArchive(book: Book, archive: ReturnType<typeof cachedStreamingArchive>) {
-  const unarchive: (this: { archive?: Archive }, input: EpubArchiveInput) => Promise<unknown> = book.unarchive;
-  archive.setFallbackLoader(async (data) => {
-    const holder: { archive?: Archive } = { archive: undefined };
-    try {
-      await unarchive.call(holder, data);
-      return holder.archive!;
-    } catch (error) {
-      holder.archive?.destroy();
-      throw error;
     }
-  });
-  attachStreamingArchive(book, archive as ReturnType<typeof streamingArchive>);
-  const streamingBook = streamingInternals(book);
-  const replacements = streamingBook.replacements.bind(book);
-  let refreshed: Promise<unknown> | undefined;
-  const refresh = () => {
-    if (!archive.hasFallback()) return Promise.resolve();
-    refreshed ??= streamingBook.resources.replacements().then(() => streamingBook.resources.replaceCss());
-    return refreshed;
-  };
-  streamingBook.replacements = async () => {
-    await replacements();
-    await refresh();
-  };
-  book.spine.hooks.content.register(async () => {
-    await book.opened;
-    await refresh();
-  });
-  return {
-    /** True once local asset URLs are in place; display the page again to use them. */
-    async recoverAssets() {
-      if (!await archive.recoverAssets()) return false;
-      await refresh();
-      return true;
-    }
-  };
-}
-
-export function attachStreamingArchive(book: Book, archive: ReturnType<typeof streamingArchive>) {
-  // epub.js exposes unarchive as its extension point. Its normal open("binary")
-  // establishes archive-relative paths, then uses this adapter for all reads.
-  book.unarchive = async () => {
-    streamingInternals(book).archive = archive;
-    return book.archive;
-  };
-  const streamingBook = streamingInternals(book);
-  const replacements = streamingBook.replacements.bind(book);
-  streamingBook.replacements = () => {
-    const resources = streamingBook.resources;
-    const substitute = (content: string, urls: string[]) => {
-      const substitutions = new Map<string, string>();
-      urls.forEach((url, index) => {
-        if (url && resources.replacementUrls[index]) {
-          substitutions.set(url, resources.replacementUrls[index]);
-        }
-      });
-      const patterns = [...substitutions.keys()]
-        .sort((left, right) => right.length - left.length)
-        .map((url) => url.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-      if (!patterns.length) return content;
-      return content.replace(new RegExp(patterns.join("|"), "g"),
-        (url) => substitutions.get(url)!);
-    };
-    resources.substitute = (content, url) =>
-      substitute(content, url ? resources.relativeTo(url) : resources.urls);
-    resources.createCssFile = async (href) => {
-      const absolute = book.resolve(href);
-      let text: string;
-      try {
-        text = await archive.getText(absolute);
-      } catch (error) {
-        if (error instanceof Error && error.name === "AbortError") throw error;
-        return undefined;
-      }
-      return archive.createCssUrl(substitute(text, resources.relativeTo(absolute)));
-    };
-    return replacements();
   };
 }

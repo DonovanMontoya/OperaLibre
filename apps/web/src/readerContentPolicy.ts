@@ -1,5 +1,4 @@
-import type { Book } from "epubjs";
-import type Section from "epubjs/types/section";
+import type { EpubBook } from "./epub/index.ts";
 
 /** What a page of book markup may load: only the book's own files, which
  * arrive as data: or blob: URLs or from the server streaming the EPUB. */
@@ -10,16 +9,13 @@ export function readerContentPolicy(streamedFrom?: string): string {
   return `default-src 'none'; img-src ${sources}; media-src ${sources}; font-src ${sources}; style-src 'unsafe-inline' ${sources}`;
 }
 
-/** Keep a book from contacting any other host when its pages are displayed.
- * Register after `book.opened`: epub.js's own serialize hook replaces the
- * page markup, so this one has to run after it.
- */
-export function restrictEpubContent(book: Book, streamedFrom?: string) {
+/** Keep a book from contacting any other host when its pages are displayed. */
+export function restrictEpubContent(book: EpubBook, streamedFrom?: string) {
   const policy = `<meta http-equiv="Content-Security-Policy" content="${readerContentPolicy(streamedFrom)}">`;
   // Filter the HTML the iframe will interpret, after resource substitution.
   // XML comments and CDATA can become active elements during HTML parsing.
-  book.spine.hooks.serialize.register((_output: string, section: Section) => {
-    const document = new DOMParser().parseFromString(section.output, "text/html");
+  book.filterMarkup = (output) => {
+    const document = new DOMParser().parseFromString(output, "text/html");
     document.querySelectorAll("*").forEach((element) => {
       const name = element.localName.toLowerCase();
       if (name === "iframe" || name === "frame") {
@@ -28,6 +24,13 @@ export function restrictEpubContent(book: Book, streamedFrom?: string) {
         Array.from(element.attributes).forEach((attribute) => {
           if (/^(src|srcdoc)$/i.test(attribute.name)) element.removeAttributeNode(attribute);
         });
+      } else if (name === "meta") {
+        // Neutralize meta refresh redirects (not governed by CSP default-src)
+        // while keeping the node in place so DOM indices stay intact.
+        const httpEquiv = Array.from(element.attributes).find((attribute) => attribute.name.toLowerCase() === "http-equiv");
+        if (httpEquiv && /^refresh$/i.test(httpEquiv.value.trim())) {
+          Array.from(element.attributes).forEach((attribute) => element.removeAttributeNode(attribute));
+        }
       } else if (name === "link") {
         // CSP does not govern connection hints. Keep only stylesheet links.
         const attributes = Array.from(element.attributes).filter((attribute) => attribute.name.toLowerCase() === "rel");
@@ -39,6 +42,6 @@ export function restrictEpubContent(book: Book, streamedFrom?: string) {
         } else element.remove();
       }
     });
-    section.output = policy + document.documentElement.outerHTML;
-  });
+    return policy + document.documentElement.outerHTML;
+  };
 }

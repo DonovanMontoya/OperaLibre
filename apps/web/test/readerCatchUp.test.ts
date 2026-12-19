@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { canCatchUp, catchUpChapterHref, resolveListeningCfi } from "../src/readerCatchUp.ts";
-import type { Book as EpubBook } from "epubjs";
+import type { EpubBook } from "../src/epub/index.ts";
 
 test("catch-up requires a unique chapter match, including repeated chapter numbers in different parts", () => {
   const toc = [{ href: "one.xhtml", label: "Chapter One" }, { href: "two.xhtml#start", label: "Chapter Two" }];

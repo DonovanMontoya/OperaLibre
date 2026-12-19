@@ -1,5 +1,5 @@
 import { LABEL_MATCH_THRESHOLD, parseReadalongLabel, readalongMatchScore } from "./readalong.ts";
-import type { Book as EpubBook } from "epubjs";
+import type { EpubBook } from "./epub/index.ts";
 
 /** Ambiguous chapter names must never choose an automatic landing place. */
 export function catchUpChapterHref(toc: Array<{ href: string; label: string }>, title: string | null) {
@@ -32,9 +32,9 @@ export async function resolveListeningCfi(book: EpubBook, toc: Array<{ href: str
   if (!fragment && typeof section.cfiBase === "string" && section.cfiBase.length > 0) {
     return `epubcfi(${section.cfiBase}!/4/2)`;
   }
-  // epub.js resolves load() with the root element, despite its Document type.
   await section.load(book.load.bind(book));
   const document = section.document;
+  if (!document) return null;
   const element = fragment ? document.getElementById(decodeURIComponent(fragment)) : document.body;
   return element ? section.cfiFromElement(element) : null;
 }

@@ -29,13 +29,12 @@ const COVER_STEMS: &[&str] = &[
 /// second. Used to judge whether a document holds enough text to be the
 /// book that the audio narrates.
 const NARRATED_CHARACTERS_PER_SECOND: f64 = 14.0;
-/// Below this share of the expected text a document is a supplement no
-/// matter how it is otherwise shaped: a book of maps with captions can hold
-/// a few thousand characters without being the book.
+/// Minimum share of the expected narration for the duration-based test.
 const BOOK_TEXT_RATIO: f64 = 0.12;
-/// At or above this many characters a document is a book regardless of the
-/// audio: nothing that long is a picture supplement.
-const BOOK_TEXT_CHARACTERS: u64 = 20_000;
+/// Long reflowable texts qualify even when the recording is much longer.
+/// PDF track lists and study guides can also exceed this cutoff, so PDFs
+/// still need to cover a plausible share of the recording.
+const REFLOWABLE_BOOK_CHARACTERS: u64 = 20_000;
 /// Without a known audio duration, this is the line between "some captions"
 /// and "an actual text".
 const BOOK_TEXT_CHARACTERS_WITHOUT_AUDIO: u64 = 3_000;
@@ -62,7 +61,7 @@ const MAX_ANALYZED_DOCUMENT_BYTES: u64 = 256 * 1024 * 1024;
 pub(crate) enum CompanionKind {
     /// The text of the book: what read-along follows.
     Book,
-    /// A document that is mostly pictures: illustrations, maps, recipes.
+    /// Supporting material such as illustrations, maps, recipes, or track lists.
     Supplement,
     /// A loose picture file in the book's folder.
     Image,
@@ -343,11 +342,8 @@ fn epub_analysis(parsed: anyhow::Result<alignment::EpubDocument>) -> DocumentAna
 
 /// Loads a PDF from the library. A stream over the limit is skipped like any
 /// other malformed object, so the rest of the document is still analyzed.
-fn load_pdf(bytes: &[u8]) -> lopdf::Result<lopdf::Document> {
-    lopdf::Document::load_mem_with_options(
-        bytes,
-        lopdf::LoadOptions::with_max_decompressed_size(PDF_LOAD_DECOMPRESSION_LIMIT),
-    )
+fn load_pdf(bytes: &[u8]) -> Result<pdf_inspect::PdfDocument<'_>, pdf_inspect::Error> {
+    pdf_inspect::PdfDocument::load(bytes, PDF_LOAD_DECOMPRESSION_LIMIT)
 }
 
 pub(crate) fn analyze_pdf(bytes: &[u8]) -> DocumentAnalysis {
@@ -357,9 +353,12 @@ pub(crate) fn analyze_pdf(bytes: &[u8]) -> DocumentAnalysis {
             ..Default::default()
         };
     };
-    let pages = document.get_pages();
-    let page_count = pages.len();
-    if page_count == 0 {
+    let info = document.inspect(pdf_inspect::Limits {
+        max_load_decompressed_bytes: PDF_LOAD_DECOMPRESSION_LIMIT,
+        max_page_decompressed_bytes: PDF_TEXT_DECOMPRESSION_LIMIT,
+        max_sample_pages: PDF_SAMPLE_PAGES,
+    });
+    if info.page_count == 0 {
         return DocumentAnalysis {
             text_characters: 0,
             image_count: 0,
@@ -367,41 +366,18 @@ pub(crate) fn analyze_pdf(bytes: &[u8]) -> DocumentAnalysis {
             unreadable: false,
         };
     }
-    // Sample pages spread through the document so a text book with a
-    // pictorial frontispiece, or an atlas with a written introduction,
-    // is judged on the whole rather than on its first pages.
-    let sample_count = page_count.min(PDF_SAMPLE_PAGES);
-    let mut sampled_text: u64 = 0;
-    let mut sampled_images: u64 = 0;
-    let mut sampled = 0usize;
-    for sample in 0..sample_count {
-        let page_number = ((sample * page_count) / sample_count + 1) as u32;
-        let Some(page_id) = pages.get(&page_number).copied() else {
-            continue;
-        };
-        sampled += 1;
-        if let Ok(text) =
-            document.extract_text_with_limit(&[page_number], PDF_TEXT_DECOMPRESSION_LIMIT)
-        {
-            sampled_text += count_text(&text);
-        }
-        if let Ok(images) = document.get_page_images(page_id) {
-            sampled_images += images.len() as u64;
-        }
-    }
-    if sampled == 0 {
+    if info.sampled_pages == 0 {
         return DocumentAnalysis {
             text_characters: 0,
             image_count: 0,
-            page_count: Some(page_count as u32),
+            page_count: Some(info.page_count),
             unreadable: true,
         };
     }
-    let scale = page_count as f64 / sampled as f64;
     DocumentAnalysis {
-        text_characters: (sampled_text as f64 * scale).round() as u64,
-        image_count: (sampled_images as f64 * scale).round() as u32,
-        page_count: Some(page_count as u32),
+        text_characters: info.text_characters,
+        image_count: info.image_count,
+        page_count: Some(info.page_count),
         unreadable: false,
     }
 }
@@ -429,10 +405,10 @@ pub(crate) fn classify(
         return CompanionKind::Book;
     }
     let characters = analysis.text_characters;
-    if characters >= BOOK_TEXT_CHARACTERS {
+    if !extension.eq_ignore_ascii_case("pdf") && characters >= REFLOWABLE_BOOK_CHARACTERS {
         return CompanionKind::Book;
     }
-    match audio_duration_seconds.filter(|duration| *duration > 0.0) {
+    match audio_duration_seconds.filter(|duration| duration.is_finite() && *duration > 0.0) {
         Some(duration) => {
             let expected = duration * NARRATED_CHARACTERS_PER_SECOND;
             let ratio = characters as f64 / expected;
@@ -629,67 +605,72 @@ pub(crate) enum PdfPage {
     Image,
 }
 
-/// A tiny valid PDF written with lopdf's own object model.
+/// A tiny valid PDF written directly for companion classification tests.
 #[cfg(test)]
 pub(crate) fn build_test_pdf(pages: &[PdfPage]) -> Vec<u8> {
-    use lopdf::{Dictionary, Object, Stream, dictionary};
-    let mut doc = lopdf::Document::with_version("1.5");
-    let pages_id = doc.new_object_id();
-    let font_id = doc.add_object(dictionary! {
-        "Type" => "Font",
-        "Subtype" => "Type1",
-        "BaseFont" => "Helvetica",
-    });
-    let image_id = doc.add_object(Stream::new(
-        dictionary! {
-            "Type" => "XObject",
-            "Subtype" => "Image",
-            "Width" => 2,
-            "Height" => 2,
-            "ColorSpace" => "DeviceGray",
-            "BitsPerComponent" => 8,
-        },
-        vec![0u8, 255, 255, 0],
-    ));
-    let mut kids = Vec::new();
+    let stream = |extra_dict: &str, data: &[u8]| -> Vec<u8> {
+        let mut body = format!("<<{extra_dict} /Length {}>>\nstream\n", data.len()).into_bytes();
+        body.extend_from_slice(data);
+        body.extend_from_slice(b"\nendstream");
+        body
+    };
+    // Object 1: Catalog, Object 2: Pages, Object 3: Font, Object 4: Image XObject.
+    let mut objects: Vec<Vec<u8>> = vec![
+        b"<</Type /Catalog /Pages 2 0 R>>".to_vec(),
+        Vec::new(), // placeholder for Pages dict (object 2)
+        b"<</Type /Font /Subtype /Type1 /BaseFont /Helvetica>>".to_vec(),
+        stream(
+            "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8",
+            &[0u8, 255, 255, 0],
+        ),
+    ];
+    let mut kid_refs = Vec::with_capacity(pages.len());
     for page in pages {
-        let (resources, content): (Dictionary, String) = match page {
+        let (resources, content) = match page {
             PdfPage::Text => (
-                dictionary! { "Font" => dictionary! { "F1" => font_id } },
-                "BT /F1 12 Tf 72 700 Td (The meadow was quiet in the early morning light) Tj ET"
-                    .to_string(),
+                "<</Font <</F1 3 0 R>>>>",
+                "BT /F1 12 Tf 72 700 Td (The meadow was quiet in the early morning light) Tj ET",
             ),
             PdfPage::Image => (
-                dictionary! { "XObject" => dictionary! { "Im1" => image_id } },
-                "q 200 0 0 200 100 500 cm /Im1 Do Q".to_string(),
+                "<</XObject <</Im1 4 0 R>>>>",
+                "q 200 0 0 200 100 500 cm /Im1 Do Q",
             ),
         };
-        let content_id = doc.add_object(Stream::new(dictionary! {}, content.into_bytes()));
-        let page_id = doc.add_object(dictionary! {
-            "Type" => "Page",
-            "Parent" => pages_id,
-            "Contents" => content_id,
-            "Resources" => resources,
-            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
-        });
-        kids.push(Object::Reference(page_id));
+        let content_id = objects.len() + 1;
+        objects.push(stream("", content.as_bytes()));
+        let page_id = objects.len() + 1;
+        objects.push(
+            format!(
+                "<</Type /Page /Parent 2 0 R /Contents {content_id} 0 R /Resources {resources} /MediaBox [0 0 612 792]>>"
+            )
+            .into_bytes(),
+        );
+        kid_refs.push(format!("{page_id} 0 R"));
     }
-    let count = kids.len() as i64;
-    doc.objects.insert(
-        pages_id,
-        Object::Dictionary(dictionary! {
-            "Type" => "Pages",
-            "Kids" => kids,
-            "Count" => count,
-        }),
+    objects[1] = format!(
+        "<</Type /Pages /Kids [{}] /Count {}>>",
+        kid_refs.join(" "),
+        pages.len()
+    )
+    .into_bytes();
+
+    let mut bytes = b"%PDF-1.5\n".to_vec();
+    let mut offsets = Vec::with_capacity(objects.len());
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+        bytes.extend_from_slice(body);
+        bytes.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = bytes.len();
+    let size = objects.len() + 1;
+    bytes.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
+    for offset in offsets {
+        bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    bytes.extend_from_slice(
+        format!("trailer\n<</Size {size} /Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
     );
-    let catalog_id = doc.add_object(dictionary! {
-        "Type" => "Catalog",
-        "Pages" => pages_id,
-    });
-    doc.trailer.set("Root", catalog_id);
-    let mut bytes = Vec::new();
-    doc.save_to(&mut bytes).unwrap();
     bytes
 }
 
@@ -718,6 +699,38 @@ mod tests {
         assert_eq!(
             classify(&analysis(0, 12), "pdf", ten_hours),
             CompanionKind::Supplement
+        );
+    }
+
+    #[test]
+    fn a_long_pdf_track_list_is_still_a_supplement_for_a_fifty_hour_book() {
+        let booklet = analysis(40_531, 18);
+        let long_audio = Some(189_688.0);
+        assert_eq!(
+            classify(&booklet, "pdf", long_audio),
+            CompanionKind::Supplement
+        );
+        assert_eq!(classify(&booklet, "EPUB", long_audio), CompanionKind::Book);
+        assert_eq!(classify(&booklet, "pdf", Some(3600.0)), CompanionKind::Book);
+        for unknown in [None, Some(0.0), Some(f64::INFINITY)] {
+            assert_eq!(classify(&booklet, "pdf", unknown), CompanionKind::Book);
+        }
+    }
+
+    #[test]
+    fn pdf_coverage_includes_the_boundary_and_short_picture_books() {
+        let hour = Some(3600.0);
+        assert_eq!(
+            classify(&analysis(6_047, 0), "pdf", hour),
+            CompanionKind::Supplement
+        );
+        assert_eq!(
+            classify(&analysis(6_048, 0), "pdf", hour),
+            CompanionKind::Book
+        );
+        assert_eq!(
+            classify(&analysis(1_200, 14), "pdf", Some(240.0)),
+            CompanionKind::Book
         );
     }
 
@@ -893,9 +906,8 @@ mod tests {
 
     /// A one-page text PDF that also carries an object stream inflating to
     /// `inflated_bytes`. Object streams are decoded while the file loads,
-    /// whether or not anything refers to them. Written by hand because
-    /// lopdf's writer drops object streams it did not build itself.
-    fn pdf_with_object_stream(inflated_bytes: usize) -> (Vec<u8>, lopdf::ObjectId) {
+    /// whether or not anything refers to them.
+    fn pdf_with_object_stream(inflated_bytes: usize) -> (Vec<u8>, (u32, u16)) {
         use flate2::{Compression, write::ZlibEncoder};
         let inner_id = (7, 0);
         let header = format!("{} 0 ", inner_id.0);
@@ -961,12 +973,12 @@ mod tests {
     #[test]
     fn an_object_stream_that_inflates_past_the_load_limit_is_dropped() {
         let (ordinary, inner_id) = pdf_with_object_stream(64 * 1024);
-        assert!(load_pdf(&ordinary).unwrap().get_object(inner_id).is_ok());
+        assert!(load_pdf(&ordinary).unwrap().has_object(inner_id));
 
         let (bomb, inner_id) = pdf_with_object_stream(PDF_LOAD_DECOMPRESSION_LIMIT + 1);
         assert!(bomb.len() < 1024 * 1024, "{} bytes", bomb.len());
         let document = load_pdf(&bomb).unwrap();
-        assert!(document.get_object(inner_id).is_err());
+        assert!(!document.has_object(inner_id));
         // The rest of the file is still analyzed.
         let analysis = analyze_pdf(&bomb);
         assert!(!analysis.unreadable);

@@ -2,7 +2,7 @@
 name = "operalibre-server"
 version = "0.5.9"
 edition = "2024"
-# Locked dependencies require 1.89 (aes 0.9.3, lofty 0.25.4, and related crates).
+# Locked dependencies require 1.89 (lofty 0.25.4, File::try_lock, and related crates).
 rust-version = "1.89"
 license-file = "../../LICENSE.md"
 
@@ -38,6 +38,7 @@ operalibre-http-client.workspace = true
 operalibre-audio.workspace = true
 operalibre-alignment.workspace = true
 m4b-chapters = { path = "../../crates/m4b-chapters" }
+pdf-inspect = { path = "../../crates/pdf-inspect" }
 anyhow.workspace = true
 bytes.workspace = true
 argon2 = "0.6"
@@ -47,7 +48,6 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 chrono-tz = "0.10"
 futures-core = "0.3"
 lofty = "0.25.1"
-lopdf = { version = "0.46", default-features = false }
 mime_guess = "2.0"
 portable-pty = "0.9"
 serde.workspace = true

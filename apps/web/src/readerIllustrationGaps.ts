@@ -1,5 +1,4 @@
-import type { Book as EpubBook, Contents } from "epubjs";
-import type Section from "epubjs/types/section";
+import type { EpubBook, EpubContents as Contents, EpubSection as Section } from "./epub/index.ts";
 import { normalizeReadalongText, normalizeSyncNeedle, parseReadalongLabel, readalongMatchScore, LABEL_MATCH_THRESHOLD } from "./readalong.ts";
 import type { Chapter, SyncFragment } from "./types";
 
