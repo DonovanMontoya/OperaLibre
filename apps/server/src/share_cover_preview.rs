@@ -2,10 +2,10 @@
 //! The caller supplies an opened, selected cover whose bytes match its archive
 //! receipt. This module never discovers files, accepts paths, or fetches URLs.
 
+use crate::crypto::Sha256;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use image::{ImageDecoder, ImageFormat, ImageReader, Limits};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::io::{self, Cursor, Read, Write};
 
 const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;

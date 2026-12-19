@@ -201,7 +201,7 @@ async fn selected_share_preview_accepts_one_thousand_unicode_code_points() {
 
 #[test]
 fn selected_share_metadata_rich_preview_omits_only_optional_cover() {
-    let signing = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+    let signing = crate::crypto::Ed25519SigningKey::from_bytes(&[7; 32]);
     let key = [9; 32];
     let mut preview = serde_json::json!({
         "description": "m".repeat(30 * 1024),

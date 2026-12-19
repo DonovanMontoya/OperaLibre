@@ -12,7 +12,6 @@ android-jni = ["dep:jni"]
 
 [dependencies]
 jni = { version = "0.21", optional = true }
-unicode-general-category = "1"
 
 [lints.clippy]
 allow_attributes = "deny"

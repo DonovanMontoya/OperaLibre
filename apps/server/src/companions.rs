@@ -477,7 +477,7 @@ pub(crate) fn analyze_all_in(
     // every worker still fits in what a single document may occupy, so a
     // folder of near-limit files costs a small server no more memory than
     // one of them.
-    let shared_document_bytes = MAX_ANALYZED_DOCUMENT_BYTES / rayon::current_num_threads() as u64;
+    let shared_document_bytes = MAX_ANALYZED_DOCUMENT_BYTES / parallel_worker_count() as u64;
     analyze_all_with_metadata(
         paths,
         cache,
@@ -507,50 +507,50 @@ fn analyze_all_with_metadata(
     analyze: impl Fn(&FsPath, u64) -> Option<DocumentAnalysis> + Sync,
     metadata: impl Fn(&FsPath) -> Option<std::fs::Metadata> + Sync,
 ) -> AnalysisCache {
-    use rayon::prelude::*;
-    paths
-        .par_iter()
+    let candidates: Vec<&PathBuf> = paths
+        .iter()
         .filter(|path| is_document(path) || is_image(path))
-        .filter_map(|path| {
-            let metadata = metadata(path)?;
-            let len = metadata.len();
-            let modified_unix = metadata
-                .modified()
-                .ok()
-                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|duration| duration.as_secs())
-                .unwrap_or(0);
-            let analysis = if is_image(path) {
-                Some(DocumentAnalysis::default())
-            } else if let Some(cached) = cache.get(path)
-                && cached.len == len
-                && cached.modified_unix == modified_unix
-            {
-                Some(cached.analysis.clone())
-            } else {
-                analyze(path, shared_document_bytes)
-            };
-            Some((path, len, modified_unix, analysis))
-        })
-        .collect::<Vec<_>>()
-        .into_iter()
-        .map(|(path, len, modified_unix, analysis)| {
-            let analysis = analysis
-                .or_else(|| analyze(path, MAX_ANALYZED_DOCUMENT_BYTES))
-                .unwrap_or(DocumentAnalysis {
-                    unreadable: true,
-                    ..Default::default()
-                });
-            (
-                path.clone(),
-                CachedAnalysis {
-                    len,
-                    modified_unix,
-                    analysis,
-                },
-            )
-        })
-        .collect()
+        .collect();
+    parallel_map_slice(&candidates, |&path| {
+        let metadata = metadata(path)?;
+        let len = metadata.len();
+        let modified_unix = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0);
+        let analysis = if is_image(path) {
+            Some(DocumentAnalysis::default())
+        } else if let Some(cached) = cache.get(path)
+            && cached.len == len
+            && cached.modified_unix == modified_unix
+        {
+            Some(cached.analysis.clone())
+        } else {
+            analyze(path, shared_document_bytes)
+        };
+        Some((path, len, modified_unix, analysis))
+    })
+    .into_iter()
+    .flatten()
+    .map(|(path, len, modified_unix, analysis)| {
+        let analysis = analysis
+            .or_else(|| analyze(path, MAX_ANALYZED_DOCUMENT_BYTES))
+            .unwrap_or(DocumentAnalysis {
+                unreadable: true,
+                ..Default::default()
+            });
+        (
+            path.clone(),
+            CachedAnalysis {
+                len,
+                modified_unix,
+                analysis,
+            },
+        )
+    })
+    .collect()
 }
 
 /// Builds the companion list for one book from its analyzed candidates.
@@ -1004,7 +1004,7 @@ mod tests {
             );
             // Let the pool start its other queued documents while this one is
             // held, so documents that share the pool overlap every run.
-            rayon::yield_now();
+            std::thread::yield_now();
             held.fetch_sub(len, Ordering::SeqCst);
             Some(DocumentAnalysis::default())
         });

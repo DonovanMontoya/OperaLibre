@@ -14,11 +14,11 @@
 )]
 
 use crate::alignment;
+use crate::crypto::Sha256;
 use crate::library::LibraryState;
 use crate::share::{ShareAssetKind, VerifiedArchive};
 use anyhow::{Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 

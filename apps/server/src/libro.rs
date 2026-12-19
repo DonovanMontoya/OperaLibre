@@ -559,7 +559,7 @@ fn publish(
         "This book exceeds the server's upload size limit."
     );
     anyhow::ensure!(
-        download_volume_has_capacity(fs2::available_space(library)?, total, reserve),
+        download_volume_has_capacity(available_space(library)?, total, reserve),
         "Not enough free space to import this book."
     );
     let staging = tempfile::Builder::new()

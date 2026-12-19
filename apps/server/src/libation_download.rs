@@ -43,7 +43,7 @@ pub(crate) async fn download_title(
         Budget {
             limit: state.max_upload_bytes,
             reserve: state.min_download_free_bytes,
-            available_space: |path| fs2::available_space(path),
+            available_space: |path| crate::storage::available_space(path),
         },
     )
     .await

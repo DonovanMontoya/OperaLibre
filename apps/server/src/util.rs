@@ -213,9 +213,98 @@ fn outbound_tls_config() -> rustls::ClientConfig {
     .with_no_client_auth()
 }
 
+/// Number of CPU worker threads available for parallel scan/metadata passes.
+pub(crate) fn parallel_worker_count() -> usize {
+    std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1)
+}
+
+/// Maps `f` over every element of `items` in parallel across bounded OS threads,
+/// preserving the original slice order.
+pub(crate) fn parallel_map_slice<T: Sync, R: Send>(
+    items: &[T],
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let workers = parallel_worker_count().min(items.len());
+    if workers <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut results: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            handles.push(scope.spawn(|| {
+                let mut local = Vec::new();
+                loop {
+                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(item) = items.get(index) else {
+                        break;
+                    };
+                    local.push((index, f(item)));
+                }
+                local
+            }));
+        }
+        let mut merged = Vec::with_capacity(items.len());
+        for handle in handles {
+            match handle.join() {
+                Ok(part) => merged.extend(part),
+                Err(payload) => std::panic::resume_unwind(payload),
+            }
+        }
+        merged
+    });
+    results.sort_unstable_by_key(|(index, _)| *index);
+    results.into_iter().map(|(_, value)| value).collect()
+}
+
+/// Maps `f` over an owned `Vec<T>` in parallel across bounded OS threads,
+/// preserving the original element order.
+pub(crate) fn parallel_map_vec<T: Send, R: Send>(
+    items: Vec<T>,
+    f: impl Fn(T) -> R + Sync,
+) -> Vec<R> {
+    let len = items.len();
+    let workers = parallel_worker_count().min(len);
+    if workers <= 1 {
+        return items.into_iter().map(f).collect();
+    }
+    let queue = std::sync::Mutex::new(items.into_iter().enumerate());
+    let mut results: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            handles.push(scope.spawn(|| {
+                let mut local = Vec::new();
+                loop {
+                    let next = queue
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .next();
+                    let Some((index, item)) = next else {
+                        break;
+                    };
+                    local.push((index, f(item)));
+                }
+                local
+            }));
+        }
+        let mut merged = Vec::with_capacity(len);
+        for handle in handles {
+            match handle.join() {
+                Ok(part) => merged.extend(part),
+                Err(payload) => std::panic::resume_unwind(payload),
+            }
+        }
+        merged
+    });
+    results.sort_unstable_by_key(|(index, _)| *index);
+    results.into_iter().map(|(_, value)| value).collect()
+}
+
 /// A random 16-character hex identifier for jobs and scratch work.
 pub(crate) fn random_hex_id() -> String {
-    format!("{:016x}", rand::random::<u64>())
+    format!("{:016x}", random_u64())
 }
 
 pub(crate) fn progress_key(user_id: &str, book_id: &str) -> String {
@@ -360,5 +449,16 @@ mod tests {
             "{groups:?}"
         );
         assert!(groups.contains(&rustls::NamedGroup::X25519), "{groups:?}");
+    }
+
+    #[test]
+    fn parallel_map_helpers_preserve_input_order() {
+        let input: Vec<usize> = (0..64).collect();
+        let doubled = parallel_map_slice(&input, |v| v * 2);
+        assert_eq!(doubled, input.iter().map(|v| v * 2).collect::<Vec<_>>());
+        let owned = parallel_map_vec(input.clone(), |v| v + 1);
+        assert_eq!(owned, input.iter().map(|v| v + 1).collect::<Vec<_>>());
+        assert!(parallel_map_slice::<usize, usize>(&[], |v| *v).is_empty());
+        assert_eq!(parallel_map_vec(vec![42usize], |v| v + 1), vec![43]);
     }
 }

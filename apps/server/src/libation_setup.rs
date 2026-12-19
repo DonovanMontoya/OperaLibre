@@ -95,7 +95,7 @@ pub(crate) async fn libation_setup(
         let _probe = tempfile::Builder::new()
             .prefix(".operalibre-libation-check-")
             .tempfile_in(&library_root)?;
-        Ok(fs2::available_space(&library_root)? > reserve.saturating_add(64 * 1024 * 1024))
+        Ok(available_space(&library_root)? > reserve.saturating_add(64 * 1024 * 1024))
     })
     .await
     .map_err(|error| ApiError::internal(error.to_string()))?;

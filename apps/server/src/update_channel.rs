@@ -1,8 +1,195 @@
 use anyhow::{Context, bail};
-use semver::Version;
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
+use std::fmt;
 
 use crate::update_manifest::Manifest;
+
+/// Strict SemVer 2.0.0 version (`MAJOR.MINOR.PATCH[-PRERELEASE][+BUILD]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Version {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+    pub pre: String,
+    pub build: String,
+}
+
+impl Version {
+    pub fn parse(input: &str) -> anyhow::Result<Self> {
+        let (without_build, build) = match input.split_once('+') {
+            Some((left, right)) => {
+                validate_build(right)?;
+                (left, right.to_string())
+            }
+            None => (input, String::new()),
+        };
+        let (core, pre) = match without_build.split_once('-') {
+            Some((left, right)) => {
+                validate_prerelease(right)?;
+                (left, right.to_string())
+            }
+            None => (without_build, String::new()),
+        };
+        let mut parts = core.split('.');
+        let major = parse_numeric_core(parts.next().context("Invalid semantic version.")?)?;
+        let minor = parse_numeric_core(parts.next().context("Invalid semantic version.")?)?;
+        let patch = parse_numeric_core(parts.next().context("Invalid semantic version.")?)?;
+        if parts.next().is_some() {
+            bail!("Invalid semantic version.");
+        }
+        Ok(Self {
+            major,
+            minor,
+            patch,
+            pre,
+            build,
+        })
+    }
+}
+
+fn parse_numeric_core(part: &str) -> anyhow::Result<u64> {
+    if part.is_empty()
+        || !part.bytes().all(|b| b.is_ascii_digit())
+        || (part.len() > 1 && part.starts_with('0'))
+    {
+        bail!("Invalid semantic version component.");
+    }
+    part.parse::<u64>()
+        .context("Semantic version component out of range.")
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'-'
+}
+
+fn validate_prerelease(pre: &str) -> anyhow::Result<()> {
+    if pre.is_empty() {
+        bail!("Empty prerelease in semantic version.");
+    }
+    for ident in pre.split('.') {
+        if ident.is_empty() || !ident.bytes().all(is_ident_byte) {
+            bail!("Invalid prerelease identifier.");
+        }
+        if ident.bytes().all(|b| b.is_ascii_digit()) && ident.len() > 1 && ident.starts_with('0') {
+            bail!("Numeric prerelease identifier has leading zero.");
+        }
+    }
+    Ok(())
+}
+
+fn validate_build(build: &str) -> anyhow::Result<()> {
+    if build.is_empty() {
+        bail!("Empty build metadata in semantic version.");
+    }
+    for ident in build.split('.') {
+        if ident.is_empty() || !ident.bytes().all(is_ident_byte) {
+            bail!("Invalid build metadata identifier.");
+        }
+    }
+    Ok(())
+}
+
+fn cmp_prerelease(a: &str, b: &str) -> Ordering {
+    match (a.is_empty(), b.is_empty()) {
+        (true, true) => Ordering::Equal,
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
+        (false, false) => {
+            let mut ai = a.split('.');
+            let mut bi = b.split('.');
+            loop {
+                match (ai.next(), bi.next()) {
+                    (None, None) => return Ordering::Equal,
+                    (None, Some(_)) => return Ordering::Less,
+                    (Some(_), None) => return Ordering::Greater,
+                    (Some(x), Some(y)) => {
+                        let x_num = x.bytes().all(|byte| byte.is_ascii_digit());
+                        let y_num = y.bytes().all(|byte| byte.is_ascii_digit());
+                        let ord = match (x_num, y_num) {
+                            (true, true) => x.len().cmp(&y.len()).then_with(|| x.cmp(y)),
+                            (true, false) => Ordering::Less,
+                            (false, true) => Ordering::Greater,
+                            (false, false) => x.cmp(y),
+                        };
+                        if ord != Ordering::Equal {
+                            return ord;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn cmp_build(a: &str, b: &str) -> Ordering {
+    match (a.is_empty(), b.is_empty()) {
+        (true, true) => Ordering::Equal,
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        (false, false) => {
+            let mut ai = a.split('.');
+            let mut bi = b.split('.');
+            loop {
+                match (ai.next(), bi.next()) {
+                    (None, None) => return Ordering::Equal,
+                    (None, Some(_)) => return Ordering::Less,
+                    (Some(_), None) => return Ordering::Greater,
+                    (Some(x), Some(y)) => {
+                        let x_num = x.bytes().all(|byte| byte.is_ascii_digit());
+                        let y_num = y.bytes().all(|byte| byte.is_ascii_digit());
+                        let ord = match (x_num, y_num) {
+                            (true, true) => {
+                                // Match semver 1.0 BuildMetadata::cmp: 0 < 00 < 1 < 01 < 2 < 10.
+                                let x_val = x.trim_start_matches('0');
+                                let y_val = y.trim_start_matches('0');
+                                x_val
+                                    .len()
+                                    .cmp(&y_val.len())
+                                    .then_with(|| x_val.cmp(y_val))
+                                    .then_with(|| x.len().cmp(&y.len()))
+                            }
+                            (true, false) => Ordering::Less,
+                            (false, true) => Ordering::Greater,
+                            (false, false) => x.cmp(y),
+                        };
+                        if ord != Ordering::Equal {
+                            return ord;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(|| cmp_prerelease(&self.pre, &other.pre))
+            .then_with(|| cmp_build(&self.build, &other.build))
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)?;
+        if !self.pre.is_empty() {
+            write!(f, "-{}", self.pre)?;
+        }
+        if !self.build.is_empty() {
+            write!(f, "+{}", self.build)?;
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -94,6 +281,70 @@ mod tests {
             crate::db::SCHEMA_VERSION
         );
         assert!(DataCompatibility::current().storage_version > 0);
+    }
+
+    #[test]
+    fn semver_parsing_display_and_ordering_follow_spec() {
+        let ordered = [
+            "1.0.0-alpha",
+            "1.0.0-alpha.1",
+            "1.0.0-alpha.beta",
+            "1.0.0-beta",
+            "1.0.0-beta.2",
+            "1.0.0-beta.11",
+            "1.0.0-rc.1",
+            "1.0.0",
+            "1.0.1-nightly.20260927.1",
+            "1.0.1-nightly.20260927.2",
+            "1.0.1-nightly.20260927.10",
+            "1.0.1",
+        ];
+        let parsed: Vec<Version> = ordered.iter().map(|v| Version::parse(v).unwrap()).collect();
+        for (raw, ver) in ordered.iter().zip(&parsed) {
+            assert_eq!(ver.to_string(), *raw);
+        }
+        for pair in parsed.windows(2) {
+            assert!(pair[0] < pair[1], "{} should be < {}", pair[0], pair[1]);
+        }
+        assert_eq!(
+            Version::parse("1.2.3+build.4").unwrap().to_string(),
+            "1.2.3+build.4"
+        );
+        // Build metadata ordering matches semver 1.0 (numeric identifiers compare numerically).
+        let build_ordered = [
+            "1.0.0",
+            "1.0.0+0",
+            "1.0.0+00",
+            "1.0.0+1",
+            "1.0.0+01",
+            "1.0.0+2",
+            "1.0.0+10",
+            "1.0.0+a",
+            "1.0.0+build.2",
+            "1.0.0+build.10",
+        ];
+        let build_parsed: Vec<Version> = build_ordered
+            .iter()
+            .map(|v| Version::parse(v).unwrap())
+            .collect();
+        for pair in build_parsed.windows(2) {
+            assert!(pair[0] < pair[1], "{} should be < {}", pair[0], pair[1]);
+            assert!(pair[1] > pair[0], "{} should be > {}", pair[1], pair[0]);
+        }
+        for bad in [
+            "",
+            "1.0",
+            "1.0.0.0",
+            "01.0.0",
+            "1.01.0",
+            "1.0.0-",
+            "1.0.0-01",
+            "1.0.0-alpha..1",
+            "1.0.0+",
+            "v1.0.0",
+        ] {
+            assert!(Version::parse(bad).is_err(), "{bad} should fail");
+        }
     }
 
     #[test]

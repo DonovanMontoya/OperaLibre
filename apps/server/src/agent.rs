@@ -126,7 +126,7 @@ fn agent_token_lookup_key(secret: &str) -> String {
 
 fn generate_agent_token_id() -> String {
     let mut bytes = [0u8; 12];
-    rand::rng().fill(&mut bytes);
+    fill_random(&mut bytes);
     general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 

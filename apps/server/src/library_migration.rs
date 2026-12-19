@@ -397,7 +397,7 @@ pub(super) fn migrate(
         create_copy_directory(&dest)?;
     }
     ensure!(
-        !same_file::is_same_file(&source, &dest)?,
+        !crate::storage::is_same_file(&source, &dest)?,
         "The destination is the source library"
     );
     let revisions = copy_library(&source, &dest, progress)?;
