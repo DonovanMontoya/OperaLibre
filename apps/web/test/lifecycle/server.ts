@@ -22,6 +22,8 @@ function wav(seconds = 180) {
   return data;
 }
 
+const defaultAudio = wav();
+
 async function unusedPort() {
   const probe = createServer();
   probe.listen(0, '127.0.0.1');
@@ -99,11 +101,10 @@ export const test = base.extend<{ server: AppServer }>({
     const port = await unusedPort();
     const server = new AppServer(directory, `http://127.0.0.1:${port}`, log);
     try {
-      const audio = wav();
       for (const title of ['First Book', 'Second Book']) {
         const folder = join(directory, 'library', title);
         await mkdir(folder, { recursive: true });
-        for (const track of ['01', '02']) await writeFile(join(folder, `${track} Track.wav`), audio);
+        for (const track of ['01', '02']) await writeFile(join(folder, `${track} Track.wav`), defaultAudio);
       }
       await writeFile(join(directory, 'server.config'), [
         'deployment_mode = lan', 'host = 127.0.0.1', `port = ${port}`,

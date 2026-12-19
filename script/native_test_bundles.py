@@ -1,6 +1,14 @@
 """The iOS XCTest bundles shared by the functional and performance runners."""
 from ios_simulator_tests import TestBundle, app_sources, test_sources
 
+# The actual store and models; the tests replace only network image I/O.
+CAR_ARTWORK = TestBundle(
+    'CarArtworkTests',
+    app_sources('CarLibrary.swift', 'CarLibraryStore.swift', 'StoredRecords.swift')
+    + test_sources('CarArtworkTests.swift'),
+    hosted=True,
+)
+
 # Everything AudiobookPlayer, NativeAudioPlugin and CarPlayCoordinator compile against.
 PLAYBACK_SOURCES = app_sources(
     'NativeAudio.swift', 'AudiobookPlayer.swift', 'PacketAudioAsset.swift', 'CarLibrary.swift',
