@@ -1048,16 +1048,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fs2"
-version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9564fc758e15025b46aa6643b1b77d047d1a56a1aea6e01002ac0c7026876213"
-dependencies = [
- "libc",
- "winapi",
-]
-
-[[package]]
 name = "fs_extra"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1426,17 +1416,6 @@ dependencies = [
  "zerofrom",
  "zerotrie",
  "zerovec",
-]
-
-[[package]]
-name = "id3"
-version = "1.17.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef8be496a46468ba3d43690775aa3a79102ce4daf7d99e8072589aae1a3cd955"
-dependencies = [
- "bitflags 2.13.2",
- "byteorder",
- "flate2",
 ]
 
 [[package]]
@@ -1809,12 +1788,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mp4ameta"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "453e991b2efe96c288cbc2d03a19e353504294559ecb6c03067fff5bd824616d"
-
-[[package]]
 name = "multer"
 version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1997,16 +1970,13 @@ dependencies = [
  "chrono-tz",
  "ed25519-dalek",
  "flate2",
- "fs2",
  "futures-core",
- "id3",
  "image",
  "libc",
  "lofty",
  "lopdf",
  "m4b-chapters",
  "mime_guess",
- "mp4ameta",
  "percent-encoding",
  "portable-pty",
  "proptest",
@@ -2018,7 +1988,6 @@ dependencies = [
  "roxmltree",
  "rusqlite",
  "rustls",
- "same-file",
  "semver",
  "serde",
  "serde_json",

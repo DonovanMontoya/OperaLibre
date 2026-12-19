@@ -25,6 +25,8 @@ pub(crate) struct MetadataInput {
     snapshots: Vec<Snapshot>,
     stored: u64,
     chapter_track: Vec<ParsedChapter>,
+    chapter_list: Vec<m4b_chapters::Chapter>,
+    id3_chapters: Vec<ParsedChapter>,
 }
 fn invalid() -> io::Error {
     io::Error::new(
@@ -59,6 +61,8 @@ impl MetadataInput {
             snapshots: Vec::new(),
             stored: 0,
             chapter_track: Vec::new(),
+            chapter_list: Vec::new(),
+            id3_chapters: Vec::new(),
         };
         let head = input.freeze(0, len.min(32))?;
         let mut offset = 0;
@@ -76,7 +80,12 @@ impl MetadataInput {
                     return Err(invalid());
                 }
                 let tag = input.freeze(offset, size)?;
-                validate_id3(&tag)?;
+                let mut chapters = (offset == 0).then(Vec::new);
+                validate_id3(&tag, chapters.as_mut())?;
+                if let Some(mut chapters) = chapters {
+                    chapters.sort_by(|a, b| a.start_seconds.total_cmp(&b.start_seconds));
+                    input.id3_chapters = chapters;
+                }
                 offset += size;
                 if offset >= len {
                     break;
@@ -133,6 +142,7 @@ impl MetadataInput {
                             &mut chapter_ids,
                             None,
                             false,
+                            false,
                             &mut atom_count,
                         )?;
                     }
@@ -154,6 +164,12 @@ impl MetadataInput {
                     .find(|target| reference.chapter_ids.contains(&target.id))
             }) {
                 input.chapter_track = read_track_chapters(&mut input, track)?;
+            }
+            if input.chapter_track.is_empty()
+                && let Some(chpl) = atom_count.chpl.as_deref()
+                && let Some(entries) = m4b_chapters::chapter_list(chpl, MAX_ITEMS)
+            {
+                input.chapter_list = entries;
             }
         } else if h.starts_with(b"RIFF") || h.starts_with(b"FORM") {
             let little = h.starts_with(b"RIFF");
@@ -179,7 +195,7 @@ impl MetadataInput {
                     }
                     let block = input.freeze(at, size + 8)?;
                     if header[..4].eq_ignore_ascii_case(b"id3 ") {
-                        validate_id3(&block[8..])?;
+                        validate_id3(&block[8..], None)?;
                     }
                 }
                 at += 8 + size + (size % 2);
@@ -289,6 +305,12 @@ impl MetadataInput {
     pub(crate) fn take_chapter_track(&mut self) -> Vec<ParsedChapter> {
         std::mem::take(&mut self.chapter_track)
     }
+    pub(crate) fn take_chapter_list(&mut self) -> Vec<m4b_chapters::Chapter> {
+        std::mem::take(&mut self.chapter_list)
+    }
+    pub(crate) fn take_id3_chapters(&mut self) -> Vec<ParsedChapter> {
+        std::mem::take(&mut self.id3_chapters)
+    }
     pub(crate) fn fork(&self, limit: u64) -> io::Result<Self> {
         Ok(Self {
             file: self.file.try_clone()?,
@@ -298,6 +320,8 @@ impl MetadataInput {
             snapshots: self.snapshots.clone(),
             stored: self.stored,
             chapter_track: Vec::new(),
+            chapter_list: Vec::new(),
+            id3_chapters: Vec::new(),
         })
     }
 }
@@ -374,7 +398,59 @@ fn deunsynchronise(bytes: &[u8]) -> Vec<u8> {
         .filter_map(|(i, b)| (!(i > 0 && *b == 0 && bytes[i - 1] == 255)).then_some(*b))
         .collect()
 }
-fn validate_id3(bytes: &[u8]) -> io::Result<()> {
+fn decode_id3_text(body: &[u8]) -> Option<String> {
+    let (&encoding, data) = body.split_first()?;
+    match encoding {
+        0 => {
+            let end = data.iter().position(|&b| b == 0).unwrap_or(data.len());
+            Some(data[..end].iter().map(|&b| char::from(b)).collect())
+        }
+        1 => {
+            let (be, rest) = match data.get(..2) {
+                Some([0xfe, 0xff]) => (true, &data[2..]),
+                Some([0xff, 0xfe]) => (false, &data[2..]),
+                _ => return None,
+            };
+            let units = rest
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| {
+                    if be {
+                        u16::from_be_bytes(*pair)
+                    } else {
+                        u16::from_le_bytes(*pair)
+                    }
+                })
+                .take_while(|&unit| unit != 0);
+            Some(
+                char::decode_utf16(units)
+                    .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+                    .collect(),
+            )
+        }
+        2 => {
+            let units = data
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_be_bytes(*pair))
+                .take_while(|&unit| unit != 0);
+            Some(
+                char::decode_utf16(units)
+                    .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+                    .collect(),
+            )
+        }
+        3 => {
+            let end = data.iter().position(|&b| b == 0).unwrap_or(data.len());
+            Some(String::from_utf8_lossy(&data[..end]).into_owned())
+        }
+        _ => None,
+    }
+}
+
+fn validate_id3(bytes: &[u8], chapters: Option<&mut Vec<ParsedChapter>>) -> io::Result<()> {
     if bytes.len() < 10 || !bytes.starts_with(b"ID3") || !(2..=4).contains(&bytes[3]) {
         return Err(invalid());
     }
@@ -390,6 +466,7 @@ fn validate_id3(bytes: &[u8]) -> io::Result<()> {
             keep
         });
     }
+    let tag_unsync = bytes[3] == 4 && bytes[5] & 128 != 0;
     let skip = if bytes[5] & 0x40 != 0 && bytes[3] >= 3 {
         let n = if bytes[3] == 4 {
             synchsafe(&payload)?
@@ -404,15 +481,27 @@ fn validate_id3(bytes: &[u8]) -> io::Result<()> {
     validate_frames(
         payload.get(skip..).ok_or_else(invalid)?,
         bytes[3],
+        tag_unsync,
+        false,
         0,
         &mut count,
+        chapters,
+        None,
     )
 }
+#[expect(
+    clippy::too_many_arguments,
+    reason = "recursive ID3 frame validator tracks unsync state and optional chapter extraction"
+)]
 fn validate_frames(
     mut bytes: &[u8],
     version: u8,
+    tag_unsync: bool,
+    already_deunsynced: bool,
     depth: usize,
     count: &mut usize,
+    mut chapters: Option<&mut Vec<ParsedChapter>>,
+    mut chap_title: Option<&mut Option<String>>,
 ) -> io::Result<()> {
     if depth > 8 {
         return Err(invalid());
@@ -436,20 +525,62 @@ fn validate_frames(
         let end = header + len;
         let body = bytes.get(header..end).ok_or_else(invalid)?;
         let unsynced;
-        let body = if version == 4 && bytes[9] & 2 != 0 {
+        let deunsync_this =
+            version == 4 && !already_deunsynced && (tag_unsync || bytes[9] & 2 != 0);
+        let mut body = if deunsync_this {
             unsynced = deunsynchronise(body);
             &unsynced[..]
         } else {
             body
         };
+        let child_deunsynced = already_deunsynced || deunsync_this;
+        if version == 3 && bytes[9] & 0x20 != 0 {
+            body = body.get(1..).ok_or_else(invalid)?;
+        } else if version == 4 {
+            if bytes[9] & 0x40 != 0 {
+                body = body.get(1..).ok_or_else(invalid)?;
+            }
+            if bytes[9] & 0x01 != 0 {
+                synchsafe(body)?;
+                body = body.get(4..).ok_or_else(invalid)?;
+            }
+        }
         if version >= 3 && &bytes[..4] == b"CHAP" {
-            let start = body.iter().position(|b| *b == 0).ok_or_else(invalid)? + 17;
+            let nul = body.iter().position(|b| *b == 0).ok_or_else(invalid)?;
+            let chapter_header = body.get(nul + 1..nul + 17).ok_or_else(invalid)?;
+            let subframes = body.get(nul + 17..).ok_or_else(invalid)?;
+            let mut title = None;
             validate_frames(
-                body.get(start..).ok_or_else(invalid)?,
+                subframes,
                 version,
+                false,
+                child_deunsynced,
                 depth + 1,
                 count,
+                None,
+                Some(&mut title),
             )?;
+            if depth == 0
+                && let Some(out) = chapters.as_deref_mut()
+            {
+                let start_time = be32(&chapter_header[0..4])?;
+                let end_time = be32(&chapter_header[4..8])?;
+                let title =
+                    title.unwrap_or_else(|| body[..nul].iter().map(|&b| char::from(b)).collect());
+                out.push(ParsedChapter {
+                    title,
+                    start_seconds: f64::from(start_time) / 1000.0,
+                    end_seconds: (end_time != 0 && end_time != u32::MAX)
+                        .then(|| f64::from(end_time) / 1000.0),
+                    source: "id3-chap".to_string(),
+                });
+            }
+        } else if version >= 3 && &bytes[..4] == b"TIT2" {
+            if let Some(title_slot) = chap_title.as_deref_mut()
+                && title_slot.is_none()
+            {
+                *title_slot = decode_id3_text(body);
+            }
         } else if version >= 3 && &bytes[..4] == b"CTOC" {
             let mut p = body.iter().position(|b| *b == 0).ok_or_else(invalid)? + 1;
             let children = *body.get(p + 1).ok_or_else(invalid)?;
@@ -466,8 +597,12 @@ fn validate_frames(
             validate_frames(
                 body.get(p..).ok_or_else(invalid)?,
                 version,
+                false,
+                child_deunsynced,
                 depth + 1,
                 count,
+                None,
+                None,
             )?;
         }
         bytes = &bytes[end..];
@@ -508,7 +643,12 @@ struct Track {
 struct AtomBudget {
     count: usize,
     tag_bytes: usize,
+    chpl: Option<Vec<u8>>,
 }
+#[expect(
+    clippy::too_many_arguments,
+    reason = "recursive MP4 atom walk carries validation state without heap-allocating a wrapper"
+)]
 fn validate_atoms(
     mut bytes: &[u8],
     depth: usize,
@@ -516,6 +656,7 @@ fn validate_atoms(
     chapters: &mut Vec<u32>,
     track: Option<usize>,
     items: bool,
+    in_udta: bool,
     count: &mut AtomBudget,
 ) -> io::Result<()> {
     if depth > 32 {
@@ -544,7 +685,16 @@ fn validate_atoms(
             }
             let id = tracks.len();
             tracks.push(Track::default());
-            validate_atoms(data, depth + 1, tracks, chapters, Some(id), false, count)?;
+            validate_atoms(
+                data,
+                depth + 1,
+                tracks,
+                chapters,
+                Some(id),
+                false,
+                false,
+                count,
+            )?;
         } else if items
             || matches!(
                 kind,
@@ -563,8 +713,13 @@ fn validate_atoms(
                 chapters,
                 track,
                 kind == b"ilst",
+                kind == b"udta",
                 count,
             )?;
+        } else if depth == 1 && kind == b"chpl" && track.is_none() && in_udta && !items {
+            if count.chpl.is_none() && data.len() as u64 <= TAG_BYTES {
+                count.chpl = Some(data.to_vec());
+            }
         } else if kind == b"chap" {
             if !data.len().is_multiple_of(4) || chapters.len() + data.len() / 4 > MAX_ITEMS {
                 return Err(invalid());
@@ -783,9 +938,7 @@ mod tests {
     }
 }
 
-// mp4ameta reserves from sample-table counts and subtracts a UTF-16 BOM
-// from an untrusted title length before reading. Decode only the checked
-// chapter tables here; the library remains responsible for legacy chpl lists.
+// Decode checked QuickTime chapter tables directly via `m4b-chapters`.
 fn read_track_chapters(input: &mut MetadataInput, track: &Track) -> io::Result<Vec<ParsedChapter>> {
     if track.timescale == 0
         || track.samples > MAX_ITEMS as u64
@@ -935,6 +1088,262 @@ mod chapter_tests {
     fn metadata_chapter_tracks_reject_short_utf16_lengths_before_allocation() {
         assert!(parse(&[0, 1, 0xfe, 0xff, 0, 1, 0xfe, 0xff], 4).is_err());
     }
+
+    fn encode_chpl(version: u8, entries: &[(u64, &str)]) -> Vec<u8> {
+        let mut out = vec![version, 0, 0, 0];
+        if version == 1 {
+            out.extend_from_slice(&0u32.to_be_bytes());
+        }
+        out.push(entries.len() as u8);
+        for (start, title) in entries {
+            out.extend_from_slice(&start.to_be_bytes());
+            out.push(title.len() as u8);
+            out.extend_from_slice(title.as_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn metadata_reads_nero_chpl_chapters_and_ignores_malformed_or_track_level_chpl() {
+        let chpl = encode_chpl(
+            1,
+            &[(20_000_000, "   "), (0, "Opening"), (50_000_000, "Finale")],
+        );
+        let mp4 = [
+            atom(b"ftyp", b"M4B "),
+            atom(b"moov", &atom(b"udta", &atom(b"chpl", &chpl))),
+        ]
+        .concat();
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&mp4).unwrap();
+        let mut checked = MetadataInput::new(file).unwrap();
+        let chapters = crate::library::read_mp4_chapters(&mut checked);
+        assert_eq!(chapters.len(), 3);
+        assert_eq!(chapters[0].title, "Opening");
+        assert_eq!(chapters[0].start_seconds, 0.0);
+        assert_eq!(chapters[0].end_seconds, Some(2.0));
+        assert_eq!(chapters[0].source, "mp4-chapter-list");
+        assert_eq!(chapters[1].title, "Chapter 2");
+        assert_eq!(chapters[1].start_seconds, 2.0);
+        assert_eq!(chapters[1].end_seconds, Some(5.0));
+        assert_eq!(chapters[2].title, "Finale");
+        assert_eq!(chapters[2].start_seconds, 5.0);
+        assert_eq!(chapters[2].end_seconds, None);
+
+        // Malformed chpl must not fail metadata validation of the whole file.
+        let bad_mp4 = [
+            atom(b"ftyp", b"M4B "),
+            atom(b"moov", &atom(b"udta", &atom(b"chpl", &[9, 0, 0, 0, 1]))),
+        ]
+        .concat();
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&bad_mp4).unwrap();
+        let mut checked = MetadataInput::new(file).unwrap();
+        assert!(checked.take_chapter_list().is_empty());
+
+        // Track-level udta/chpl is ignored.
+        let trak_mp4 = [
+            atom(b"ftyp", b"M4B "),
+            atom(
+                b"moov",
+                &atom(b"trak", &atom(b"udta", &atom(b"chpl", &chpl))),
+            ),
+        ]
+        .concat();
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&trak_mp4).unwrap();
+        let mut checked = MetadataInput::new(file).unwrap();
+        assert!(checked.take_chapter_list().is_empty());
+
+        // Deeper non-movie udta/chpl (e.g. moov/meta/udta/chpl) must not shadow moov/udta/chpl.
+        let decoy = encode_chpl(1, &[(0, "Decoy")]);
+        let mut meta_payload = vec![0, 0, 0, 0];
+        meta_payload.extend(atom(b"udta", &atom(b"chpl", &decoy)));
+        let nested_mp4 = [
+            atom(b"ftyp", b"M4B "),
+            atom(
+                b"moov",
+                &[
+                    atom(b"meta", &meta_payload),
+                    atom(b"udta", &atom(b"chpl", &chpl)),
+                ]
+                .concat(),
+            ),
+        ]
+        .concat();
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&nested_mp4).unwrap();
+        let mut checked = MetadataInput::new(file).unwrap();
+        let chapters = crate::library::read_mp4_chapters(&mut checked);
+        assert_eq!(chapters[0].title, "Opening");
+    }
+
+    fn encode_synchsafe(value: u32) -> [u8; 4] {
+        [
+            ((value >> 21) & 0x7f) as u8,
+            ((value >> 14) & 0x7f) as u8,
+            ((value >> 7) & 0x7f) as u8,
+            (value & 0x7f) as u8,
+        ]
+    }
+
+    fn id3_frame(version: u8, id: &[u8; 4], flags: [u8; 2], body: &[u8]) -> Vec<u8> {
+        let size = if version == 4 {
+            encode_synchsafe(body.len() as u32)
+        } else {
+            (body.len() as u32).to_be_bytes()
+        };
+        let mut out = Vec::with_capacity(10 + body.len());
+        out.extend_from_slice(id);
+        out.extend_from_slice(&size);
+        out.extend_from_slice(&flags);
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn id3_chap_body(element_id: &str, start_ms: u32, end_ms: u32, subframes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(element_id.as_bytes());
+        out.push(0);
+        out.extend_from_slice(&start_ms.to_be_bytes());
+        out.extend_from_slice(&end_ms.to_be_bytes());
+        out.extend_from_slice(&u32::MAX.to_be_bytes());
+        out.extend_from_slice(&u32::MAX.to_be_bytes());
+        out.extend_from_slice(subframes);
+        out
+    }
+
+    #[test]
+    fn metadata_reads_id3_v23_and_v24_chapters_across_text_encodings() {
+        // ID3v2.3 with Latin-1, UTF-16LE with BOM, UTF-16BE without BOM, and element_id fallback.
+        let latin1_tit2 = id3_frame(3, b"TIT2", [0, 0], b"\x00Caf\xe9\x00");
+        let mut utf16_le = vec![1, 0xff, 0xfe];
+        for unit in "雪".encode_utf16() {
+            utf16_le.extend_from_slice(&unit.to_le_bytes());
+        }
+        let utf16_le_tit2 = id3_frame(3, b"TIT2", [0, 0], &utf16_le);
+
+        let mut frames = Vec::new();
+        frames.extend(id3_frame(
+            3,
+            b"CHAP",
+            [0, 0],
+            &id3_chap_body("ch2", 2500, u32::MAX, &utf16_le_tit2),
+        ));
+        frames.extend(id3_frame(
+            3,
+            b"CHAP",
+            [0, 0],
+            &id3_chap_body("ch1", 0, 2500, &latin1_tit2),
+        ));
+        frames.extend(id3_frame(
+            3,
+            b"CHAP",
+            [0, 0],
+            &id3_chap_body("fallback-id", 5000, 0, &[]),
+        ));
+        let mut mp3 = b"ID3\x03\x00\x00".to_vec();
+        mp3.extend_from_slice(&encode_synchsafe(frames.len() as u32));
+        mp3.extend_from_slice(&frames);
+        mp3.extend_from_slice(&[0xff, 0xfb, 0x90, 0]);
+
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&mp3).unwrap();
+        let mut checked = MetadataInput::new(file).unwrap();
+        let chapters = checked.take_id3_chapters();
+        assert_eq!(chapters.len(), 3);
+        assert_eq!(chapters[0].title, "Café");
+        assert_eq!(chapters[0].start_seconds, 0.0);
+        assert_eq!(chapters[0].end_seconds, Some(2.5));
+        assert_eq!(chapters[0].source, "id3-chap");
+        assert_eq!(chapters[1].title, "雪");
+        assert_eq!(chapters[1].start_seconds, 2.5);
+        assert_eq!(chapters[1].end_seconds, None);
+        assert_eq!(chapters[2].title, "fallback-id");
+        assert_eq!(chapters[2].start_seconds, 5.0);
+        assert_eq!(chapters[2].end_seconds, None);
+
+        // ID3v2.4 with UTF-8 + data-length-indicator flag (0x01) + UTF-16BE (encoding 2).
+        let mut utf8_body = encode_synchsafe(8).to_vec();
+        utf8_body.extend_from_slice(b"\x03R\xc3\xa9sum\xc3\xa9");
+        let utf8_tit2 = id3_frame(4, b"TIT2", [0, 0x01], &utf8_body);
+        let mut utf16_be = vec![2];
+        for unit in "End".encode_utf16() {
+            utf16_be.extend_from_slice(&unit.to_be_bytes());
+        }
+        let utf16_be_tit2 = id3_frame(4, b"TIT2", [0, 0], &utf16_be);
+
+        let mut v4_frames = Vec::new();
+        v4_frames.extend(id3_frame(
+            4,
+            b"CHAP",
+            [0, 0],
+            &id3_chap_body("a", 1000, 3000, &utf8_tit2),
+        ));
+        v4_frames.extend(id3_frame(
+            4,
+            b"CHAP",
+            [0, 0],
+            &id3_chap_body("b", 3000, 6000, &utf16_be_tit2),
+        ));
+        let mut mp3_v4 = b"ID3\x04\x00\x00".to_vec();
+        mp3_v4.extend_from_slice(&encode_synchsafe(v4_frames.len() as u32));
+        mp3_v4.extend_from_slice(&v4_frames);
+        mp3_v4.extend_from_slice(&[0xff, 0xfb, 0x90, 0]);
+
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&mp3_v4).unwrap();
+        let mut checked = MetadataInput::new(file).unwrap();
+        let chapters = checked.take_id3_chapters();
+        assert_eq!(chapters.len(), 2);
+        assert_eq!(chapters[0].title, "Résumé");
+        assert_eq!(chapters[0].start_seconds, 1.0);
+        assert_eq!(chapters[0].end_seconds, Some(3.0));
+        assert_eq!(chapters[1].title, "End");
+        assert_eq!(chapters[1].start_seconds, 3.0);
+        assert_eq!(chapters[1].end_seconds, Some(6.0));
+    }
+
+    fn unsynchronise(bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(bytes.len());
+        for (i, &b) in bytes.iter().enumerate() {
+            out.push(b);
+            if b == 0xff
+                && bytes
+                    .get(i + 1)
+                    .is_some_and(|&next| next == 0x00 || next & 0xe0 == 0xe0)
+            {
+                out.push(0x00);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn metadata_id3_v24_tag_unsync_does_not_double_deunsync_chap_subframes() {
+        // UTF-16LE "ÿ" (U+00FF) contains a literal `FF 00` pair right after BOM `FF FE`.
+        // Wire unsynchronisation turns `FF FE FF 00` into `FF 00 FE FF 00 00`.
+        // Deunsynchronising twice would collapse `FF 00 00` -> `FF 00` -> `FF` and corrupt the title.
+        let utf16_tit2 = id3_frame(4, b"TIT2", [0, 0x02], &[1, 0xff, 0xfe, 0xff, 0x00]);
+        let chap_plain = id3_chap_body("ch1", 0, 1000, &utf16_tit2);
+        let chap_wire = unsynchronise(&chap_plain);
+        let chap_frame = id3_frame(4, b"CHAP", [0, 0x02], &chap_wire);
+
+        // Tag-level unsynchronisation bit (0x80) set on the ID3v2.4 header.
+        let mut mp3 = b"ID3\x04\x00\x80".to_vec();
+        mp3.extend_from_slice(&encode_synchsafe(chap_frame.len() as u32));
+        mp3.extend_from_slice(&chap_frame);
+        mp3.extend_from_slice(&[0xff, 0xfb, 0x90, 0]);
+
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&mp3).unwrap();
+        let mut checked = MetadataInput::new(file).unwrap();
+        let chapters = checked.take_id3_chapters();
+        assert_eq!(chapters.len(), 1);
+        assert_eq!(chapters[0].title, "\u{00ff}");
+        assert_eq!(chapters[0].start_seconds, 0.0);
+        assert_eq!(chapters[0].end_seconds, Some(1.0));
+    }
 }
 
 #[cfg(test)]
@@ -1078,6 +1487,59 @@ mod chapter_container_compatibility_tests {
         assert_eq!(parsed.chapters[0].end_seconds, Some(0.5));
         assert_eq!(parsed.chapters[1].start_seconds, 0.5);
         assert_eq!(parsed.chapters[0].source, "mp4-chapter-track");
+    }
+
+    #[test]
+    fn bounded_metadata_keeps_real_mp3_id3_chapters() {
+        let Some(tools) = faststart::discover_tools(None, None) else {
+            eprintln!("skipping: ffmpeg is not installed");
+            return;
+        };
+        let root = tempfile::tempdir().unwrap();
+        let metadata = root.path().join("chapters.ffmetadata");
+        std::fs::write(&metadata, ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=500\ntitle=Intro\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=500\nEND=1000\ntitle=Next\n").unwrap();
+        let path = root.path().join("book.mp3");
+        let generated = std::process::Command::new(&tools.ffmpeg)
+            .args([
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-f",
+                "ffmetadata",
+                "-i",
+            ])
+            .arg(&metadata)
+            .args([
+                "-map_metadata",
+                "1",
+                "-map_chapters",
+                "1",
+                "-c:a",
+                "libmp3lame",
+            ])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(
+            generated.status.success(),
+            "{}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+        let parsed = read_track_metadata(&path);
+        assert_eq!(parsed.chapters.len(), 2);
+        assert_eq!(parsed.chapters[0].title, "Intro");
+        assert_eq!(parsed.chapters[1].title, "Next");
+        assert_eq!(parsed.chapters[0].start_seconds, 0.0);
+        assert_eq!(parsed.chapters[0].end_seconds, Some(0.5));
+        assert_eq!(parsed.chapters[1].start_seconds, 0.5);
+        assert_eq!(parsed.chapters[1].end_seconds, Some(1.0));
+        assert_eq!(parsed.chapters[0].source, "id3-chap");
     }
 
     #[test]

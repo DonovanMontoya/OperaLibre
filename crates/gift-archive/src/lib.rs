@@ -2,7 +2,6 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use unicode_general_category::{GeneralCategory, get_general_category};
 
 const MAX_BYTES: u64 = 25 * 1024 * 1024 * 1024;
 const MAX_ENTRIES: u64 = 256;
@@ -19,7 +18,7 @@ fn name_valid(name: &[u8]) -> bool {
                 !matches!(c, '/' | '\\')
                     // The server rejects only control characters, so joiners that real
                     // Persian and emoji filenames need must pass here too.
-                    && get_general_category(c) != GeneralCategory::Control
+                    && !c.is_control()
             })
         })
 }

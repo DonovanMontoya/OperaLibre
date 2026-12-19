@@ -30,7 +30,6 @@ use axum::{
     routing::{any, delete, get, post, put},
 };
 use base64::{Engine as _, engine::general_purpose};
-use id3::frame::Content as Id3Content;
 use lofty::{
     file::{AudioFile, TaggedFileExt},
     picture::PictureType,

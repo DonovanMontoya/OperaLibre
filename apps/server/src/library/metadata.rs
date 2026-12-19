@@ -428,32 +428,12 @@ pub(super) fn read_embedded_chapters_from(
     chapters
 }
 
-pub(super) fn read_mp4_chapters(input: &mut MetadataInput) -> Vec<ParsedChapter> {
+pub(crate) fn read_mp4_chapters(input: &mut MetadataInput) -> Vec<ParsedChapter> {
     let chapter_track = input.take_chapter_track();
     if !chapter_track.is_empty() {
         return chapter_track;
     }
-    let Ok(mut reader) = input.fork(8 * 1024 * 1024) else {
-        return Vec::new();
-    };
-    let config = mp4ameta::ReadConfig {
-        read_meta_items: false,
-        read_chapter_track: false,
-        read_image_data: false,
-        read_audio_info: false,
-        ..mp4ameta::ReadConfig::DEFAULT
-    };
-    let Ok(tag) = mp4ameta::Tag::read_with(&mut reader, &config) else {
-        return Vec::new();
-    };
-
-    let chapter_track = tag.chapter_track();
-    let (chapters, source) = if chapter_track.is_empty() {
-        (tag.chapter_list(), "mp4-chapter-list")
-    } else {
-        (chapter_track, "mp4-chapter-track")
-    };
-
+    let chapters = input.take_chapter_list();
     chapters
         .iter()
         .enumerate()
@@ -463,52 +443,17 @@ pub(super) fn read_mp4_chapters(input: &mut MetadataInput) -> Vec<ParsedChapter>
             } else {
                 clean_tag_text(&chapter.title)
             },
-            start_seconds: chapter.start.as_secs_f64(),
+            start_seconds: chapter.start_ticks as f64 / m4b_chapters::CHPL_TIMESCALE,
             end_seconds: chapters
                 .get(index + 1)
-                .map(|next_chapter| next_chapter.start.as_secs_f64()),
-            source: source.to_string(),
+                .map(|next| next.start_ticks as f64 / m4b_chapters::CHPL_TIMESCALE),
+            source: "mp4-chapter-list".to_string(),
         })
         .collect()
 }
 
-pub(super) fn read_id3_chapters(input: &MetadataInput) -> Vec<ParsedChapter> {
-    let Ok(reader) = input.fork(TAG_BYTES) else {
-        return Vec::new();
-    };
-    let Ok(tag) = id3::Tag::read_from2(reader) else {
-        return Vec::new();
-    };
-
-    let mut chapters = tag
-        .frames()
-        .filter_map(|frame| match frame.content() {
-            Id3Content::Chapter(chapter) => {
-                let title = chapter
-                    .frames
-                    .iter()
-                    .find_map(|frame| {
-                        (frame.id() == "TIT2")
-                            .then(|| frame.content().text())
-                            .flatten()
-                            .map(str::to_string)
-                    })
-                    .unwrap_or_else(|| chapter.element_id.clone());
-
-                Some(ParsedChapter {
-                    title,
-                    start_seconds: f64::from(chapter.start_time) / 1000.0,
-                    end_seconds: (chapter.end_time != 0 && chapter.end_time != u32::MAX)
-                        .then(|| f64::from(chapter.end_time) / 1000.0),
-                    source: "id3-chap".to_string(),
-                })
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-
-    chapters.sort_by(|a, b| a.start_seconds.total_cmp(&b.start_seconds));
-    chapters
+pub(super) fn read_id3_chapters(input: &mut MetadataInput) -> Vec<ParsedChapter> {
+    input.take_id3_chapters()
 }
 
 pub(crate) fn merge_metadata_summary(metadata: &[TrackMetadata]) -> MetadataSummary {

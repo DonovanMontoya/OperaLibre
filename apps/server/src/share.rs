@@ -574,7 +574,7 @@ fn share_archive_limit(
             "Share archive exceeds the configured limit.",
         ));
     }
-    let available = fs2::available_space(&state.download_temp_dir)
+    let available = available_space(&state.download_temp_dir)
         .map_err(|error| ApiError::internal(error.to_string()))?;
     if !download_volume_has_capacity(available, estimated, state.min_download_free_bytes) {
         return Err(ApiError {

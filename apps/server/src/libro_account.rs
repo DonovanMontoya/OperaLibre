@@ -729,7 +729,7 @@ async fn download(
             ));
         }
         if !download_volume_has_capacity(
-            fs2::available_space(&state.library_root)?,
+            available_space(&state.library_root)?,
             chunk.len() as u64,
             reserve,
         ) {
@@ -948,7 +948,7 @@ async fn acquire_book_with_api(
                 .await?;
                 let directory = staging.path().to_path_buf();
                 let zip_path = archive.clone();
-                let available = fs2::available_space(&state.library_root)?
+                let available = available_space(&state.library_root)?
                     .saturating_sub(state.min_download_free_bytes);
                 let budget = extracted_remaining.min(available);
                 let used = tokio::task::spawn_blocking(move || {
