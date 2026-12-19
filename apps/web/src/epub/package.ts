@@ -1,3 +1,4 @@
+import { escapeCfiId } from "./cfi.ts";
 /** EPUB container.xml, OPF package manifest/spine, and EPUB3 nav / EPUB2 NCX TOC parser. */
 
 export interface ManifestItem {
@@ -170,7 +171,7 @@ export function parseOpfPackage(opfXml: string, opfPath: string): EpubPackaging 
         idref,
         href: item.href,
         url: item.resolvedPath,
-        cfiBase: `/6/${cfiStep}[${idrefAttr}]`,
+        cfiBase: `/6/${cfiStep}[${escapeCfiId(idrefAttr)}]`,
         mediaType: item.mediaType || "application/xhtml+xml"
       });
     }

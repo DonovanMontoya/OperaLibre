@@ -8,6 +8,8 @@ const CENTRAL_HEADER_SIGNATURE = 0x02014b50;
 const LOCAL_HEADER_SIGNATURE = 0x04034b50;
 
 const MAX_ENTRY_BYTES = 64 * 1024 * 1024;
+const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
+const MAX_BLOB_BYTES = 128 * 1024 * 1024;
 const MAX_ENTRIES = 50_000;
 
 export interface ZipEntryMeta {
@@ -37,15 +39,16 @@ function readUint64Safe(view: DataView, offset: number): number {
 
 async function inflateRawBounded(compressed: Uint8Array, limit: number): Promise<Uint8Array> {
   const stream = new DecompressionStream("deflate-raw");
-  const writer = stream.writable.getWriter();
-  // Create a clean ArrayBuffer-backed view for Web Streams compatibility.
-  const copy = new Uint8Array(compressed.byteLength);
-  copy.set(compressed);
-  const writePromise = writer.write(copy).then(() => writer.close());
-  // Prevent unhandled rejection if reader aborts early.
-  writePromise.catch(() => undefined);
-
-  const reader = stream.readable.getReader();
+  // Feed small chunks so the inflater observes backpressure before expanding
+  // an entire compressed member in a single transform.
+  let offset = 0;
+  const reader = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    pull(controller) {
+      if (offset >= compressed.length) return controller.close();
+      controller.enqueue(compressed.slice(offset, offset + 4096));
+      offset += 4096;
+    }
+  }).pipeThrough(stream).getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
@@ -62,7 +65,7 @@ async function inflateRawBounded(compressed: Uint8Array, limit: number): Promise
   } finally {
     reader.releaseLock();
   }
-  await writePromise;
+
 
   const out = new Uint8Array(total);
   let pos = 0;
@@ -79,6 +82,11 @@ export class ZipReader {
   private readonly entries = new Map<string, ZipEntryMeta>();
   private readonly blobUrls = new Map<string, string>();
 
+  private destroyed = false;
+  private readonly pending = new Map<string, Promise<string>>();
+  private readonly sizes = new Map<string, number>();
+  private retained = 0;
+
   private constructor(bytes: Uint8Array) {
     this.bytes = bytes;
     this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -93,6 +101,7 @@ export class ZipReader {
   }
 
   private parseCentralDirectory(): void {
+    let totalBytes = 0;
     const len = this.bytes.byteLength;
     if (len < 22) {
       throw new Error("EPUB ZIP archive is truncated");
@@ -181,6 +190,11 @@ export class ZipReader {
         }
       }
 
+      if (compressionMethod === 0 && compressedSize !== uncompressedSize) {
+        throw new Error("Stored ZIP entry size mismatch");
+      }
+      totalBytes += uncompressedSize;
+      if (totalBytes > MAX_ARCHIVE_BYTES) throw new Error("EPUB exceeds archive size limit");
       const name = utf8Decoder.decode(this.bytes.subarray(nameStart, extraStart));
       if (!name.endsWith("/") && !name.includes("\\") && !name.split("/").includes("..")) {
         this.entries.set(name, {
@@ -205,11 +219,12 @@ export class ZipReader {
   }
 
   async getBytes(path: string): Promise<Uint8Array> {
+    if (this.destroyed) throw new DOMException("Archive closed", "AbortError");
     const entry = this.lookup(path);
     if (!entry) {
       throw new Error(`File not found in the epub: ${path}`);
     }
-    if (entry.uncompressedSize > MAX_ENTRY_BYTES) {
+    if (entry.uncompressedSize > MAX_ENTRY_BYTES || entry.compressedSize > MAX_ENTRY_BYTES) {
       throw new Error(`EPUB entry exceeds size limit: ${path}`);
     }
     const off = entry.localHeaderOffset;
@@ -228,7 +243,9 @@ export class ZipReader {
       return slice.slice();
     }
     if (entry.compressionMethod === 8) {
-      return inflateRawBounded(slice, MAX_ENTRY_BYTES);
+      const result = await inflateRawBounded(slice, entry.uncompressedSize);
+      if (result.length !== entry.uncompressedSize) throw new Error("Deflated ZIP entry size mismatch");
+      return result;
     }
     throw new Error(`Unsupported ZIP compression method ${entry.compressionMethod} for ${path}`);
   }
@@ -239,21 +256,34 @@ export class ZipReader {
   }
 
   async createUrl(path: string, mimeType = "application/octet-stream"): Promise<string> {
-    const key = normalizeEntryKey(path);
+    const entry = this.lookup(path);
+    const key = entry?.name ?? path;
     const existing = this.blobUrls.get(key);
     if (existing) return existing;
-    const bytes = await this.getBytes(path);
-    const copy = new Uint8Array(bytes.byteLength);
-    copy.set(bytes);
-    const url = URL.createObjectURL(new Blob([copy], { type: mimeType }));
-    this.blobUrls.set(key, url);
-    return url;
+    const pending = this.pending.get(key);
+    if (pending) return pending;
+    if (entry && this.retained + entry.uncompressedSize > MAX_BLOB_BYTES) {
+      throw new Error("EPUB asset budget exhausted");
+    }
+    const task = this.getBytes(path).then((bytes) => {
+      if (this.destroyed) throw new DOMException("Archive closed", "AbortError");
+      if (this.retained + bytes.length > MAX_BLOB_BYTES) throw new Error("EPUB asset budget exhausted");
+      const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: mimeType }));
+      this.blobUrls.set(key, url);
+      this.sizes.set(url, bytes.length);
+      this.retained += bytes.length;
+      return url;
+    }).finally(() => this.pending.delete(key));
+    this.pending.set(key, task);
+    return task;
   }
 
   revokeUrl(url: string): void {
     for (const [key, stored] of this.blobUrls.entries()) {
       if (stored === url) {
         this.blobUrls.delete(key);
+        this.retained -= this.sizes.get(url) ?? 0;
+        this.sizes.delete(url);
         URL.revokeObjectURL(url);
         return;
       }
@@ -261,6 +291,9 @@ export class ZipReader {
   }
 
   destroy(): void {
+    this.destroyed = true;
+    this.sizes.clear();
+    this.retained = 0;
     for (const url of this.blobUrls.values()) {
       URL.revokeObjectURL(url);
     }

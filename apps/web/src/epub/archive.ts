@@ -1,7 +1,7 @@
 /** Unified EPUB archive and resource-substitution layer supporting both
  * whole-file ZIP ArrayBuffers and lazy authenticated streaming entry URLs. */
 
-import { dirnamePosix, relativePosix, type ManifestItem } from "./package.ts";
+import { dirnamePosix, resolvePosix, type ManifestItem } from "./package.ts";
 import { ZipReader } from "./zip.ts";
 
 export interface EpubArchive {
@@ -54,20 +54,15 @@ export class ZipEpubArchive implements EpubArchive {
   }
 }
 
-/** Longest-first single-pass string substitution avoiding overlapping-substring corruption. */
-export function substituteUrls(content: string, pairs: Array<[string, string]>): string {
-  const map = new Map<string, string>();
-  for (const [from, to] of pairs) {
-    if (from && to) {
-      map.set(from, to);
-    }
+const MAX_CSS_BYTES = 16 * 1024 * 1024;
+const MAX_REWRITE_GROWTH = 16 * 1024 * 1024;
+
+function decodedPath(path: string): string {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
   }
-  if (map.size === 0) return content;
-  const pattern = [...map.keys()]
-    .sort((left, right) => right.length - left.length)
-    .map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    .join("|");
-  return content.replace(new RegExp(pattern, "g"), (matched) => map.get(matched) ?? matched);
 }
 
 /** Manages manifest asset replacement URLs and lazy CSS rewriting. */
@@ -88,84 +83,108 @@ export class EpubResources {
     this.replacementUrls = new Array<string | undefined>(this.items.length).fill(undefined);
     this.cssIndices = [];
     this.items.forEach((item, index) => {
+      const path = decodedPath(item.resolvedPath);
+      if (!this.indices.has(path)) this.indices.set(path, index);
       if (item.mediaType === "text/css" || item.href.toLowerCase().endsWith(".css")) {
         this.cssIndices.push(index);
       }
     });
   }
 
-  relativeTo(documentPath: string): string[] {
-    const dir = dirnamePosix(documentPath);
-    return this.items.map((item) => relativePosix(dir, item.resolvedPath));
+  private destroyed = false;
+  private readonly indices = new Map<string, number>();
+
+  private checkActive(): void {
+    if (this.destroyed) throw new DOMException("Book closed", "AbortError");
   }
 
-  substitute(content: string, documentPath?: string): string {
-    const keys = documentPath ? this.relativeTo(documentPath) : this.urls;
-    const pairs: Array<[string, string]> = [];
-    for (let i = 0; i < keys.length; i += 1) {
-      const target = this.replacementUrls[i];
-      if (!target) continue;
-      const key = keys[i];
-      if (key) {
-        pairs.push([key, target]);
-        const encoded = encodeURI(key);
-        if (encoded !== key) {
-          pairs.push([encoded, target]);
+  private rewriter(documentPath: string) {
+    const dir = dirnamePosix(documentPath);
+    let growth = 0;
+    const url = (original: string): string => {
+      const value = original.trim();
+      if (!value || /^(?:#|[a-z][a-z0-9+.-]*:|\/\/)/i.test(value)) return original;
+      const index = this.indices.get(decodedPath(resolvePosix(dir, value)));
+      const target = index === undefined ? undefined : this.replacementUrls[index];
+      if (!target) return original;
+      const fragment = value.indexOf("#");
+      growth += Math.max(0, target.length - (fragment < 0 ? value.length : fragment));
+      if (growth > MAX_REWRITE_GROWTH) throw new Error("EPUB resource expansion limit exceeded");
+      return target + (fragment < 0 ? "" : value.slice(fragment));
+    };
+    const css = (text: string) => text.replace(
+      /(\burl\(\s*|@import\s+)("[^"]*"|'[^']*'|[^\s)'"]+)/gi,
+      (_match, prefix: string, token: string) => {
+        const quote = /^['"]/.test(token) ? token[0] : "";
+        return prefix + quote + url(quote ? token.slice(1, -1) : token) + quote;
+      }
+    );
+    return { url, css };
+  }
+
+  substitute(content: string, documentPath: string): string {
+    const { url, css } = this.rewriter(documentPath);
+    const parser = new DOMParser();
+    let doc = parser.parseFromString(content, "application/xhtml+xml");
+    if (doc.getElementsByTagName("parsererror").length) doc = parser.parseFromString(content, "text/html");
+    for (const element of Array.from(doc.getElementsByTagName("*"))) {
+      for (const attr of Array.from(element.attributes)) {
+        const name = attr.name.toLowerCase();
+        if (["src", "href", "xlink:href", "poster", "background"].includes(name)
+          || (name === "data" && element.localName === "object")) {
+          attr.value = url(attr.value);
+        } else if (name === "style") {
+          attr.value = css(attr.value);
         }
       }
+      if (element.localName === "style") element.textContent = css(element.textContent ?? "");
     }
-    return substituteUrls(content, pairs);
+    return new XMLSerializer().serializeToString(doc);
   }
 
-  /** Builds replacement URLs for all non-CSS assets and rewrites CSS files. */
+  /** Sequential preparation bounds concurrent inflaters and transient CSS buffers. */
   async prepare(): Promise<void> {
-    await this.buildAssetUrls();
-    await this.rewriteCssFiles();
-  }
-
-  async buildAssetUrls(): Promise<void> {
     const cssSet = new Set(this.cssIndices);
-    await Promise.all(
-      this.items.map(async (item, index) => {
-        if (cssSet.has(index)) return;
-        const previous = this.replacementUrls[index];
-        try {
-          const next = await this.archive.createUrl(item.resolvedPath, item.mediaType || undefined);
-          this.replacementUrls[index] = next;
-          if (previous && previous !== next) {
-            this.archive.revokeUrl(previous);
-          }
-        } catch (error) {
-          if (error instanceof Error && error.name === "AbortError") throw error;
-          // Missing optional asset should not abort opening the book.
-        }
-      })
-    );
-  }
-
-  async rewriteCssFiles(): Promise<void> {
-    await Promise.all(
-      this.cssIndices.map(async (index) => {
-        const item = this.items[index];
-        const previous = this.replacementUrls[index];
-        let text: string;
-        try {
-          text = await this.archive.getText(item.resolvedPath);
-        } catch (error) {
-          if (error instanceof Error && error.name === "AbortError") throw error;
-          return;
-        }
-        const rewritten = this.substitute(text, item.resolvedPath);
-        const next = this.archive.createCssUrl(rewritten);
+    for (const [index, item] of this.items.entries()) {
+      this.checkActive();
+      if (cssSet.has(index) || this.indices.get(decodedPath(item.resolvedPath)) !== index) continue;
+      const previous = this.replacementUrls[index];
+      try {
+        const next = await this.archive.createUrl(item.resolvedPath, item.mediaType || undefined);
+        if (this.destroyed) this.archive.revokeUrl(next);
+        this.checkActive();
         this.replacementUrls[index] = next;
-        if (previous && previous !== next) {
-          this.archive.revokeUrl(previous);
-        }
-      })
-    );
+        if (previous && previous !== next) this.archive.revokeUrl(previous);
+      } catch (error) {
+        if (error instanceof Error && error.name === "AbortError") throw error;
+        // A missing optional asset should not abort opening the book.
+      }
+    }
+    let cssBytes = 0;
+    for (const index of this.cssIndices) {
+      this.checkActive();
+      const path = this.items[index].resolvedPath;
+      if (this.indices.get(decodedPath(path)) !== index) continue;
+      let text: string;
+      try {
+        text = await this.archive.getText(path);
+      } catch (error) {
+        if (error instanceof Error && error.name === "AbortError") throw error;
+        continue;
+      }
+      this.checkActive();
+      const rewritten = this.rewriter(path).css(text);
+      cssBytes += new Blob([rewritten]).size;
+      if (cssBytes > MAX_CSS_BYTES) throw new Error("EPUB stylesheet size limit exceeded");
+      const previous = this.replacementUrls[index];
+      this.replacementUrls[index] = this.archive.createCssUrl(rewritten);
+      if (previous) this.archive.revokeUrl(previous);
+    }
+    this.checkActive();
   }
 
   destroy(): void {
+    this.destroyed = true;
     for (let i = 0; i < this.replacementUrls.length; i += 1) {
       const url = this.replacementUrls[i];
       if (url) {

@@ -267,6 +267,7 @@ export class EpubRendition {
   private readonly listeners = new Map<string, Set<EventHandler>>();
   private destroyed = false;
   private displaySeq = 0;
+  private cancelFrameLoad: (() => void) | null = null;
   private pendingRelocateFrame: number | null = null;
   private supersedeDisplay: (() => void) | null = null;
 
@@ -360,6 +361,13 @@ export class EpubRendition {
   }
 
   clear(): void {
+    this.displaySeq += 1;
+    this.releaseFrame();
+  }
+
+  private releaseFrame(): void {
+    this.cancelFrameLoad?.();
+    this.cancelFrameLoad = null;
     if (this.pendingRelocateFrame !== null) {
       cancelAnimationFrame(this.pendingRelocateFrame);
       this.pendingRelocateFrame = null;
@@ -505,14 +513,7 @@ export class EpubRendition {
   }
 
   private async mountIframe(section: EpubSection, html: string, stageWidth: number, stageHeight: number): Promise<void> {
-    if (this.iframe) {
-      this.iframe.remove();
-      this.iframe = null;
-    }
-    if (this.svgLayer) {
-      this.svgLayer.remove();
-      this.svgLayer = null;
-    }
+    this.releaseFrame();
 
     const iframe = document.createElement("iframe");
     iframe.style.border = "none";
@@ -524,14 +525,19 @@ export class EpubRendition {
     iframe.setAttribute("title", section.href);
 
     const loaded = new Promise<void>((resolve) => {
+      this.cancelFrameLoad = resolve;
       iframe.addEventListener("load", () => resolve(), { once: true });
     });
 
+    // Track the frame before insertion. A newer display can supersede this
+    // one while WebKit is still loading srcdoc, and removal may cancel load.
+    this.iframe = iframe;
     iframe.srcdoc = html;
     this.viewWrap.appendChild(iframe);
     await loaded;
 
-    if (this.destroyed) return;
+    if (this.destroyed || this.iframe !== iframe) return;
+    this.cancelFrameLoad = null;
     const loadedDoc = iframe.contentDocument;
     const loadedWin = iframe.contentWindow;
     if (!loadedDoc || !loadedWin) {
@@ -540,11 +546,11 @@ export class EpubRendition {
 
     // Prevent internal anchor navigation from escaping the reader iframe.
     loadedDoc.addEventListener("click", (event) => {
-      const anchor = (event.target as Element | null)?.closest?.("a[href]");
+      const anchor = (event.target as Element | null)?.closest?.("a, area");
       if (!anchor) return;
-      const href = anchor.getAttribute("href");
-      if (!href || /^(https?:|mailto:|tel:)/i.test(href)) return;
       event.preventDefault();
+      const href = (anchor.getAttribute("href") ?? anchor.getAttribute("xlink:href"))?.trim();
+      if (!href || /^(?:[a-z][a-z0-9+.-]*:|[/\\]{2})/i.test(href)) return;
       if (href.startsWith("#")) {
         this.jumpToTargetInCurrentDoc(href);
         this.scheduleReportLocation();
@@ -557,7 +563,6 @@ export class EpubRendition {
       }
     });
 
-    this.iframe = iframe;
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.style.position = "absolute";
     svg.style.top = "0";

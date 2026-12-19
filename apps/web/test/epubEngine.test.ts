@@ -90,3 +90,35 @@ test("package helpers resolve POSIX paths and parse container, OPF, EPUB3 nav, a
   assert.equal(ncxToc[0].label, "Part One");
   assert.equal(ncxToc[0].href, "text/c1.xhtml");
 });
+
+test("ZIP sizes are checked before retaining blobs and concurrent requests share one URL", async () => {
+  const JSZip = createRequire(import.meta.url)("jszip");
+  for (const compression of ["STORE", "DEFLATE"]) {
+    const zip = new JSZip();
+    zip.file("image.png", "abcdef", { compression });
+    const data: Buffer = await zip.generateAsync({ type: "nodebuffer" });
+    const central = data.indexOf(Buffer.from([0x50, 0x4b, 1, 2]));
+    const reader = ZipReader.open(data);
+    const urls = await Promise.all([reader.createUrl("image.png"), reader.createUrl("/image.png")]);
+    assert.equal(urls[0], urls[1]);
+    reader.destroy();
+    await assert.rejects(fetch(urls[0]));
+    const closing = ZipReader.open(data);
+    const pending = closing.createUrl("image.png");
+    closing.destroy();
+    await assert.rejects(pending, { name: "AbortError" });
+    data.writeUInt32LE(5, central + 24);
+    await assert.rejects(async () => ZipReader.open(data).getBytes("image.png"), /size/);
+    data.writeUInt32LE(7, central + 24);
+    await assert.rejects(async () => ZipReader.open(data).getBytes("image.png"), /size/);
+    data.writeUInt32LE(300 * 1024 * 1024, central + 24);
+    assert.throws(() => ZipReader.open(data), /size/);
+  }
+});
+
+test("CFI assertions retain escaped brackets and commas", () => {
+  const cfi = parseCfi("epubcfi(/6/2[c^]1]!/4/2[a^]^,b]/1:8)");
+  assert.equal(cfi.baseSteps[1].id, "c]1");
+  assert.equal(cfi.path.steps[1].id, "a],b");
+  assert.equal(cfi.path.offset, 8);
+});

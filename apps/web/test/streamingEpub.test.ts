@@ -29,6 +29,7 @@ test("archive prepares image URLs without downloading images or the whole EPUB",
 });
 
 test("streaming substitutions replace overlapping names once in chapters and CSS", async (t) => {
+  await cachedEpubFixture(t);
   const names = ["a.jpg", "aa.jpg", "images/a.jpg", "epub", "media", "prefix", "it's(1).png", "style.css"];
   const css = `a{background:url('aa.jpg')}b{background:url("it's(1).png")}c{background:url(images/a.jpg)}`;
   const originalFetch = globalThis.fetch;
@@ -48,14 +49,10 @@ test("streaming substitutions replace overlapping names once in chapters and CSS
   assert.equal(String(fetch.mock.calls[0].arguments[0]), epubEntryUrl(source, "/OPS/style.css"));
   const images = names.slice(0, -1);
   const html = images.map((name) => `<img src="${name}"/>`).join("");
-  assert.equal(
-    resources.substitute(html, "/OPS/chapter.xhtml"),
-    images.map((name) => `<img src="${epubEntryUrl(source, resolve(name))}"/>`).join("")
-  );
-  assert.equal(
-    resources.substitute("aa.jpg a.jpg", "/OPS/chapter.xhtml"),
-    `${epubEntryUrl(source, "/OPS/aa.jpg")} ${epubEntryUrl(source, "/OPS/a.jpg")}`
-  );
+  const prose = '<p id="a.jpg">aa.jpg a.jpg</p><a href="https://example.org/a.jpg">a.jpg</a>';
+  const output = resources.substitute(`<div>${html}${prose}</div>`, "/OPS/chapter.xhtml");
+  assert.ok(output.includes(prose), output);
+  for (const name of images) assert.ok(output.includes(epubEntryUrl(source, resolve(name))), output);
   const cssUrl = resources.replacementUrls[names.indexOf("style.css")]!;
   const rewritten = await (await originalFetch(cssUrl)).text();
   assert.equal(
@@ -422,3 +419,14 @@ for (const action of ["abort", "destroy", "missing", "unreadable", "corrupt"]) {
     prepared.archive.destroy();
   });
 }
+
+test("preparation attempts a failing archive member only once across manifest aliases", async (t) => {
+  const archive = streamingArchive(source, new AbortController().signal, "container");
+  const calls = t.mock.method(archive, "createUrl", async () => { throw new Error("missing"); });
+  const resources = new EpubResources(Object.fromEntries(["a.jpg", "%61.jpg"].map(href => [
+    href, { id: href, href, resolvedPath: "/OPS/" + href, mediaType: "image/jpeg", properties: [] }
+  ])), archive);
+  await resources.prepare();
+  assert.equal(calls.mock.callCount(), 1);
+  archive.destroy();
+});

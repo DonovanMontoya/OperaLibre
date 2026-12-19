@@ -1,5 +1,5 @@
 export { EpubBook, EpubSection, EpubSpine, type EpubNavigation } from "./book.ts";
-export { EpubResources, ZipEpubArchive, substituteUrls, type EpubArchive } from "./archive.ts";
+export { EpubResources, ZipEpubArchive, type EpubArchive } from "./archive.ts";
 export { EpubCFI, cfiFromElement, cfiFromRange, cfiSpineIndex, compareCfi, isCfiString, parseCfi, rangeFromCfi } from "./cfi.ts";
 export { type EpubNavItem, type EpubPackaging, type ManifestItem, type SpineItemDescriptor } from "./package.ts";
 export {

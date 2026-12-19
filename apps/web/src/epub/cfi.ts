@@ -22,7 +22,7 @@ export interface ParsedCfi {
   end?: CfiSubpath;
 }
 
-const STEP_REGEX = /\/(\d+)(?:\[([^\]]*)\])?/g;
+const STEP_REGEX = /\/(\d+)(?:\[((?:\^.|[^\]^])*)\])?/g;
 
 function parseSubpath(segment: string): CfiSubpath {
   let offset: number | undefined;
@@ -160,7 +160,7 @@ export function compareCfi(a: string, b: string): number {
   return 0;
 }
 
-function escapeCfiId(id: string): string {
+export function escapeCfiId(id: string): string {
   return id.replace(/([[\],^();~@])/g, "^$1");
 }
 
@@ -304,7 +304,7 @@ function resolveEndpoint(doc: Document, steps: CfiStep[], offset?: number): { no
       if (matchedText) {
         return { node: matchedText, offset: matchedText.data.length };
       }
-      return { node: current, offset: 0 };
+      return null;
     }
   }
   return { node: current, offset: 0 };

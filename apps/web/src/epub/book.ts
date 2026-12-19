@@ -222,19 +222,21 @@ export class EpubBook {
       const containerXml = await this.archive.getText("/META-INF/container.xml");
       const opfPath = parseContainerXml(containerXml);
       const opfXml = await this.archive.getText(opfPath);
+      if (this.destroyed) throw new DOMException("Book closed", "AbortError");
       this.packaging = parseOpfPackage(opfXml, opfPath);
       this.spine.load(this.packaging.spine, this);
       this.resources = new EpubResources(this.packaging.manifest, this.archive);
 
       // Load navigation concurrently with resource URL preparation.
-      const navPromise = this.loadNavigation();
+      void this.loadNavigation().then(this.resolveNav, this.rejectNav);
       await this.resources.prepare();
       this.resourcesPrepared = true;
       await this.ensureResourcesFresh();
 
-      void navPromise.then(this.resolveNav, this.rejectNav);
+      if (this.destroyed) throw new DOMException("Book closed", "AbortError");
       return this;
     } catch (error) {
+      this.destroy();
       this.rejectNav(error);
       throw error;
     }
