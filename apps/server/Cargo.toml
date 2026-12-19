@@ -2,12 +2,13 @@
 name = "operalibre-server"
 version = "0.5.9"
 edition = "2024"
-# Locked dependencies require 1.89 (aes 0.9.3, lofty 0.25.4, and related crates).
+# Locked dependencies require 1.89 (lofty 0.25.4, File::try_lock, and related crates).
 rust-version = "1.89"
 license-file = "../../LICENSE.md"
 
 [dependencies]
 m4b-chapters = { path = "../../crates/m4b-chapters" }
+pdf-inspect = { path = "../../crates/pdf-inspect" }
 anyhow = "1.0"
 async-trait = "0.1"
 bytes = "1"
@@ -20,7 +21,6 @@ chrono-tz = "0.10"
 futures-core = "0.3"
 getrandom = "0.4.3"
 lofty = "0.25.1"
-lopdf = { version = "0.46", default-features = false }
 mime_guess = "2.0"
 portable-pty = "0.9"
 serde = { version = "1.0", features = ["derive"] }

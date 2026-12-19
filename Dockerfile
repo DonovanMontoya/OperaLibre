@@ -50,6 +50,7 @@ WORKDIR /src
 COPY release release
 COPY apps/shared apps/shared
 COPY crates/m4b-chapters crates/m4b-chapters
+COPY crates/pdf-inspect crates/pdf-inspect
 COPY apps/server apps/server
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/apps/server/target \
