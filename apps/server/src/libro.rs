@@ -274,11 +274,7 @@ fn candidate(source: PathBuf) -> anyhow::Result<Candidate> {
         .to_ascii_lowercase()
         .ends_with(".download")
         .then(|| "Finish downloading before moving this book into the watched folder.".into());
-    for (count, entry) in WalkDir::new(&source)
-        .follow_links(false)
-        .into_iter()
-        .enumerate()
-    {
+    for (count, entry) in WalkDir::new(&source).into_iter().enumerate() {
         anyhow::ensure!(
             count < MAX_ITEMS,
             "Too many files in {name}. Split downloads into separate book folders."

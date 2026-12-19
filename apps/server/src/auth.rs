@@ -493,7 +493,7 @@ pub(crate) async fn verify_dummy_password_async(
 
 pub(crate) fn generate_session_token() -> String {
     let mut bytes = [0u8; 32];
-    rand::rng().fill(&mut bytes);
+    fill_random(&mut bytes);
     general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
@@ -525,7 +525,7 @@ pub(crate) fn setup_token_digest(token: &str) -> [u8; 32] {
     let mut digest = Sha256::new();
     digest.update(b"operalibre-setup-v1\0");
     digest.update(token.as_bytes());
-    digest.finalize().into()
+    digest.finalize()
 }
 
 pub(crate) fn normalize_username(value: &str) -> String {

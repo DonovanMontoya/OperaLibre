@@ -1,10 +1,10 @@
 //! Private, opt-in sender snapshots. Nothing here starts at server boot.
 //! Callers hold the invitation/configuration gates through authorization and
 //! registration. Secrets are local private-file state, never a response DTO.
+use crate::crypto::{Ed25519SigningKey, Sha256, random_bytes};
 use crate::share_broker::{BrokerClient, Capability};
 use crate::share_sender::PeerAuthentication;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -622,7 +622,7 @@ impl RecoveryStore {
         let authentication = PeerAuthentication {
             gift_id: record.gift_id.clone(),
             archive_sha256: record.archive_sha256.clone(),
-            signing: ed25519_dalek::SigningKey::from_bytes(&record.signing_seed),
+            signing: Ed25519SigningKey::from_bytes(&record.signing_seed),
             preview_key: record.preview_key,
         };
         Ok((
@@ -721,7 +721,7 @@ impl RecoveryStore {
             return Ok(pending);
         }
         let generation = broker.session_generation(&record.room, &current).await?;
-        let nonce = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 24]>());
+        let nonce = URL_SAFE_NO_PAD.encode(random_bytes::<24>());
         let next = broker
             .issue_successor(owner_secret, &record.room, &current, &nonce)
             .await?;

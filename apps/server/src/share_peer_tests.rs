@@ -62,12 +62,12 @@ enum LoopbackMode {
 }
 
 async fn authenticated_loopback(mode: LoopbackMode) -> anyhow::Result<()> {
+    use crate::crypto::Sha256;
+    use crate::crypto::{Ed25519SigningKey, hmac};
     use axum::{
         Json, Router, extract::Path, http::StatusCode, response::IntoResponse, routing::post,
     };
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    use ed25519_dalek::Verifier;
-    use sha2::{Digest, Sha256};
     use std::io::{Read, Seek, Write};
 
     const ROOM: &str = "room____________";
@@ -195,7 +195,7 @@ async fn authenticated_loopback(mode: LoopbackMode) -> anyhow::Result<()> {
         .error_for_status()?;
     let mut source = tempfile::tempfile()?;
     source.write_all(&bytes)?;
-    let signing = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
+    let signing = Ed25519SigningKey::from_bytes(&[8; 32]);
     let verifying = signing.verifying_key();
     let key = [7_u8; 32];
     let expires = std::time::SystemTime::now()
@@ -235,9 +235,7 @@ async fn authenticated_loopback(mode: LoopbackMode) -> anyhow::Result<()> {
         notified.await;
     };
     let payload = URL_SAFE_NO_PAD.decode(envelope["payload"].as_str().unwrap())?;
-    let signature = ed25519_dalek::Signature::from_slice(
-        &URL_SAFE_NO_PAD.decode(envelope["signature"].as_str().unwrap())?,
-    )?;
+    let signature = URL_SAFE_NO_PAD.decode(envelope["signature"].as_str().unwrap())?;
     let mut signed = b"operalibre-gift-peer-offer-v1\0".to_vec();
     signed.extend_from_slice(&payload);
     verifying.verify(&signed, &signature)?;
@@ -288,10 +286,10 @@ async fn authenticated_loopback(mode: LoopbackMode) -> anyhow::Result<()> {
         hex(&Sha256::digest(description.as_bytes())),
         hex(&Sha256::digest(answer.as_bytes()))
     );
-    let base_key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &key);
-    let derived_key = ring::hmac::sign(&base_key, b"operalibre-peer-proof-key-v1");
-    let tag = ring::hmac::sign(
-        &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, derived_key.as_ref()),
+    let base_key = hmac::Key::new(hmac::HMAC_SHA256, &key);
+    let derived_key = hmac::sign(&base_key, b"operalibre-peer-proof-key-v1");
+    let tag = hmac::sign(
+        &hmac::Key::new(hmac::HMAC_SHA256, derived_key.as_ref()),
         transcript.as_bytes(),
     );
     let mut proof = tag.as_ref().to_vec();
@@ -325,7 +323,7 @@ async fn authenticated_loopback(mode: LoopbackMode) -> anyhow::Result<()> {
             staged,
             resume_offset as u64,
             bytes.len() as u64,
-            Sha256::digest(&bytes).into(),
+            Sha256::digest(&bytes),
         )?;
         let mut frames = 0;
         loop {
@@ -489,11 +487,11 @@ async fn authenticated_peer_cancels_or_revokes_while_waiting_for_close() -> anyh
 #[tokio::test]
 async fn authenticated_sender_signs_ready_challenge_and_rejects_forged_answer() -> anyhow::Result<()>
 {
+    use crate::crypto::Ed25519SigningKey;
     use axum::{
         Json, Router, extract::Path, http::StatusCode, response::IntoResponse, routing::post,
     };
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    use ed25519_dalek::Verifier;
 
     let (requests, mut seen) = tokio::sync::mpsc::unbounded_channel();
     let challenge = URL_SAFE_NO_PAD.encode([4_u8; 32]);
@@ -516,7 +514,7 @@ async fn authenticated_sender_signs_ready_challenge_and_rejects_forged_answer() 
     let address = listener.local_addr()?;
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
     let broker = crate::share_broker::BrokerClient::local(&format!("http://{address}/"))?;
-    let signing = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
+    let signing = Ed25519SigningKey::from_bytes(&[8; 32]);
     let verifying = signing.verifying_key();
     let (_stop, receiver) = tokio::sync::watch::channel(false);
     let expires_at = std::time::SystemTime::now()
@@ -558,9 +556,7 @@ async fn authenticated_sender_signs_ready_challenge_and_rejects_forged_answer() 
     assert_eq!(body["kind"], "offer");
     let envelope: serde_json::Value = serde_json::from_str(body["message"].as_str().unwrap())?;
     let payload = URL_SAFE_NO_PAD.decode(envelope["payload"].as_str().unwrap())?;
-    let signature = ed25519_dalek::Signature::from_slice(
-        &URL_SAFE_NO_PAD.decode(envelope["signature"].as_str().unwrap())?,
-    )?;
+    let signature = URL_SAFE_NO_PAD.decode(envelope["signature"].as_str().unwrap())?;
     let mut signed = b"operalibre-gift-peer-offer-v1\0".to_vec();
     signed.extend_from_slice(&payload);
     verifying.verify(&signed, &signature)?;
@@ -861,10 +857,10 @@ pub(crate) async fn transfer_round(
 
 #[tokio::test]
 async fn selected_archive_resumes_over_local_webrtc_and_checks_digest() -> anyhow::Result<()> {
+    use crate::crypto::Sha256;
     use crate::share::{
         ShareAssetKind, TrustedShareFile, plan_selected_assets, write_archive_fixture,
     };
-    use sha2::{Digest, Sha256};
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         let root = tempfile::tempdir()?;
         let ebook = root.path().join("book.epub");
@@ -892,7 +888,7 @@ async fn selected_archive_resumes_over_local_webrtc_and_checks_digest() -> anyho
         let archive = root.path().join("selected.zip");
         write_archive_fixture(&archive, &planned, &[], root.path())?;
         let source = std::fs::read(&archive)?;
-        let digest = Sha256::digest(&source).into();
+        let digest = Sha256::digest(&source);
         let stage = tempfile::tempfile()?;
         let mut receiver =
             crate::share_transfer::Receiver::resume(stage, 0, source.len() as u64, digest)?;
@@ -919,10 +915,10 @@ async fn selected_archive_resumes_over_local_webrtc_and_checks_digest() -> anyho
 
 #[tokio::test]
 async fn revoked_transfer_cannot_finalize() -> anyhow::Result<()> {
-    use sha2::{Digest, Sha256};
+    use crate::crypto::Sha256;
     tokio::time::timeout(std::time::Duration::from_secs(20), async {
         let bytes = vec![42_u8; 8 * 1024 * 1024];
-        let digest = Sha256::digest(&bytes).into();
+        let digest = Sha256::digest(&bytes);
         let mut receiver = crate::share_transfer::Receiver::resume(
             tempfile::tempfile()?,
             0,
@@ -942,9 +938,9 @@ async fn revoked_transfer_cannot_finalize() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn denied_initial_authorization_sends_no_archive_frames() -> anyhow::Result<()> {
-    use sha2::{Digest, Sha256};
+    use crate::crypto::Sha256;
     let bytes = vec![7_u8; 64];
-    let digest = Sha256::digest(&bytes).into();
+    let digest = Sha256::digest(&bytes);
     let mut receiver = crate::share_transfer::Receiver::resume(
         tempfile::tempfile()?,
         0,

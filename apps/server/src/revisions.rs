@@ -22,7 +22,7 @@ pub(crate) fn next_stamp() -> u64 {
 /// Random per process. Stamps restart with every launch, so a tag handed
 /// out by an earlier run must not match one from this run.
 pub(crate) fn process_nonce() -> u64 {
-    static NONCE: LazyLock<u64> = LazyLock::new(rand::random);
+    static NONCE: LazyLock<u64> = LazyLock::new(random_u64);
     *NONCE
 }
 

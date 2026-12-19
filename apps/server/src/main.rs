@@ -38,10 +38,7 @@ use lofty::{
     tag::{ItemKey, ItemValue, Tag},
 };
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
-use rand::RngExt;
 use serde::{Deserialize, Serialize};
-use sha1::{Digest, Sha1};
-use sha2::Sha256;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     env, io,
@@ -65,7 +62,6 @@ use tower_http::{
     timeout::TimeoutLayer,
     trace::TraceLayer,
 };
-use walkdir::WalkDir;
 
 mod abs;
 mod activity;
@@ -82,6 +78,7 @@ mod compact_audio;
 mod companions;
 mod config;
 mod covers;
+mod crypto;
 mod db;
 mod error;
 mod faststart;
@@ -194,6 +191,7 @@ use clips::*;
 use companions::*;
 use config::*;
 use covers::*;
+use crypto::*;
 use db::*;
 use error::*;
 use faststart_jobs::*;

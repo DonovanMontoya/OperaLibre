@@ -153,7 +153,7 @@ impl BrokerClient {
     /// empty body is refused as malformed (400) only after the owner secret
     /// passes; a wrong secret gets 401. Nothing is written either way.
     pub(crate) async fn check_owner(&self, owner: &str) -> BrokerCheck {
-        let room = general_purpose::URL_SAFE_NO_PAD.encode(rand::random::<[u8; 24]>());
+        let room = general_purpose::URL_SAFE_NO_PAD.encode(random_bytes::<24>());
         let Ok(url) = self.base.join(&format!("/cleanup/{room}")) else {
             return BrokerCheck::Unreachable;
         };

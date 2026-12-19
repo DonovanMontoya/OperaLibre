@@ -690,7 +690,7 @@ pub(crate) async fn secure_managed_libation_profile(path: &FsPath) -> Result<(),
     }
     let path = path.to_path_buf();
     tokio::task::spawn_blocking(move || -> io::Result<()> {
-        for entry in WalkDir::new(path).follow_links(false) {
+        for entry in WalkDir::new(path) {
             let entry = entry?;
             let mode = if entry.file_type().is_dir() {
                 0o700

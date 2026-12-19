@@ -1,10 +1,10 @@
+use crate::crypto::Sha256;
 use crate::http_client_builder;
 use crate::sync::AlignmentConfig;
+use crate::update_channel::Version;
 use anyhow::{Context, anyhow, bail};
 use reqwest::Client;
-use semver::Version;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     fs::OpenOptions,
     io::Write,

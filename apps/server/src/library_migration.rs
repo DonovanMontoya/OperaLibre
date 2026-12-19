@@ -1,4 +1,5 @@
 //! Verified library relocation. Publish the new root only after every file is verified.
+use crate::storage::WalkDir;
 use crate::{ScanRoot, ServerConfig, parse_server_config, read_sample, server_config_path};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -8,7 +9,6 @@ use std::{
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
-use walkdir::WalkDir;
 
 pub(super) fn destination_arg() -> Result<Option<PathBuf>> {
     let mut args = std::env::args_os().skip(1);

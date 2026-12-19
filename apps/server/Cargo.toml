@@ -12,28 +12,23 @@ anyhow = "1.0"
 async-trait = "0.1"
 bytes = "1"
 argon2 = "0.6"
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 axum = { version = "0.8", features = ["multipart"] }
 base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 chrono-tz = "0.10"
 futures-core = "0.3"
-rand = "0.10"
-ring = "0.17"
+getrandom = "0.4.3"
 lofty = "0.25.1"
 lopdf = { version = "0.46", default-features = false }
 mime_guess = "2.0"
 portable-pty = "0.9"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
-semver = "1.0"
-sha1 = "0.11"
-sha2 = "0.11"
 tempfile = "3"
 tokio = { version = "1.45", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "time"] }
 tokio-util = { version = "0.7", features = ["io"] }
-rayon = "1.11"
 roxmltree = "0.20"
-quick-xml = { version = "0.41", features = ["escape-html"] }
 percent-encoding = "2"
 # Session timestamps use checked u64/SQLite INTEGER conversions.
 rusqlite = { version = "0.41.1", features = ["bundled", "fallible_uint"] }
@@ -46,14 +41,12 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 tower-http = { version = "0.7", features = ["compression-br", "compression-gzip", "compression-zstd", "cors", "fs", "timeout", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-walkdir = "2.5"
 ed25519-dalek = "3"
 flate2 = "1"
 tar = { version = "0.4", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
-# WebRTC peer transport; integration remains feature-gated until the server
-# handshake and platform-specific builds are validated.
-webrtc = "0.21.1"
+# WebRTC peer transport; shares the server's aws-lc-rs crypto provider.
+webrtc = { version = "0.21.1", default-features = false, features = ["runtime-tokio", "crypto-aws-lc-rs"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

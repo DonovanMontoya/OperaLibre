@@ -648,13 +648,9 @@ pub(crate) fn write_covers<T: CoverSource + Send>(
     extracted: Vec<(String, T)>,
     published: &HashMap<String, CachedCover>,
 ) -> anyhow::Result<(HashMap<String, CachedCover>, Vec<PathBuf>)> {
-    use rayon::prelude::*;
-
     create_private_directory(covers_dir)?;
 
-    let written = extracted
-        .into_par_iter()
-        .map(|(book_id, input)| -> anyhow::Result<Option<(String, String, CachedCover)>> {
+    let written = parallel_map_vec(extracted, |(book_id, input)| -> anyhow::Result<Option<(String, String, CachedCover)>> {
             let file_name = format!("{}.cover", sanitize_filename(&book_id));
             let path = covers_dir.join(&file_name);
 
@@ -702,6 +698,7 @@ pub(crate) fn write_covers<T: CoverSource + Send>(
                 },
             )))
         })
+        .into_iter()
         .collect::<anyhow::Result<Vec<_>>>()?;
 
     let mut cached = HashMap::new();
