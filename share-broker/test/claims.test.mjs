@@ -36,7 +36,7 @@ test("owner secret is required", async () => {
 
 test("owner issuance and atomic consumption reject forgery, replay and cross-room claims", async () => {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("owner-secret")));
-  const env = { OWNER_SECRET_DIGEST_HEX: Array.from(digest, b => b.toString(16).padStart(2, "0")).join(""), SIGNING_SECRET: "s".repeat(32), ROOMS: {} };
+  const env = { OWNER_SECRET_DIGEST_HEX: Array.from(digest, b => b.toString(16).padStart(2, "0")).join(""), SIGNING_SECRET: "s".repeat(32), ROOMS: { idFromName: name => name, get: () => ({ fetch: async () => new Response(null, { status: 204 }) }) } };
   const claim = { room: "room____________", role: "producer", nonce: "nonce___________", expiresAt: Math.floor(Date.now() / 1000) + 60 };
   const request = token => new Request("https://broker/issue", { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(claim) });
   assert.equal((await issue(request("wrong"), env)).status, 401);

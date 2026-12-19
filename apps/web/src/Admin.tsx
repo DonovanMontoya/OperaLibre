@@ -1,3 +1,4 @@
+import { thumbCoverPath } from "./bookCover";
 import { Capacitor } from "@capacitor/core";
 import {
   ArrowUpCircle,
@@ -357,6 +358,15 @@ export function AdminPanel({
     : ["overview", "users", "books", "imports", "experiments"];
   const totalTracks = books.reduce((sum, book) => sum + book.trackCount, 0);
   const totalHours = books.reduce((sum, book) => sum + (book.durationSeconds ?? 0), 0) / 3600;
+  const grants = useMemo(() => {
+    let all = 0;
+    const byBook = new Map<string, number>();
+    for (const user of users) {
+      if (user.isAdmin || user.allowedBookIds === null) all++;
+      else for (const id of new Set(user.allowedBookIds)) byBook.set(id, (byBook.get(id) ?? 0) + 1);
+    }
+    return { all, byBook };
+  }, [users]);
   const sortedBooks = useMemo(
     () => [...books].sort((a, b) => a.title.localeCompare(b.title)),
     [books]
@@ -1133,8 +1143,8 @@ export function AdminPanel({
             <div className="admin-section-head"><div><h2>Downloaded books</h2><p>These titles are stored in the OperaLibre library and can be streamed or downloaded by permitted users.</p></div><button type="button" onClick={onUpload}><Upload size={14} /> Add book</button></div>
             <div className="admin-library-list">
               {sortedBooks.map((book) => {
-                const granted = users.filter((user) => user.isAdmin || user.allowedBookIds === null || user.allowedBookIds.includes(book.id)).length;
-                return <div className="admin-library-row" key={book.id}><button type="button" className="admin-book-open" onClick={() => onOpenBook?.(book.id)}><span className="admin-book-cover">{book.coverArtUrl ? <img src={mediaUrl(book.coverArtUrl)} alt="" /> : <BookOpen size={18} />}</span><span><strong>{book.title}</strong><small>{book.author ?? "Unknown author"} · {book.trackCount} track{book.trackCount === 1 ? "" : "s"}</small></span><span className="admin-grant-count" aria-label={countLabel(granted, "account with access", "accounts with access")}><Users size={13} aria-hidden="true" /> {granted}</span></button><button type="button" className="admin-delete-book danger" disabled={busyKey !== null} onClick={() => void handleDeleteBook(book)} aria-label={`Delete downloaded copy of ${book.title}`}>{busyKey === `book:${book.id}` ? <LoaderCircle size={14} className="spin-icon" /> : <Trash2 size={14} />}<span>Delete copy</span></button></div>;
+                const granted = grants.all + (grants.byBook.get(book.id) ?? 0);
+                return <div className="admin-library-row" key={book.id}><button type="button" className="admin-book-open" onClick={() => onOpenBook?.(book.id)}><span className="admin-book-cover">{book.coverArtUrl ? <img src={mediaUrl(thumbCoverPath(book.coverArtUrl))} loading="lazy" decoding="async" alt="" /> : <BookOpen size={18} />}</span><span><strong>{book.title}</strong><small>{book.author ?? "Unknown author"} · {book.trackCount} track{book.trackCount === 1 ? "" : "s"}</small></span><span className="admin-grant-count" aria-label={countLabel(granted, "account with access", "accounts with access")}><Users size={13} aria-hidden="true" /> {granted}</span></button><button type="button" className="admin-delete-book danger" disabled={busyKey !== null} onClick={() => void handleDeleteBook(book)} aria-label={`Delete downloaded copy of ${book.title}`}>{busyKey === `book:${book.id}` ? <LoaderCircle size={14} className="spin-icon" /> : <Trash2 size={14} />}<span>Delete copy</span></button></div>;
               })}
               {books.length === 0 ? <p className="admin-empty">No downloaded books were found. Upload one or rescan the library.</p> : null}
             </div>

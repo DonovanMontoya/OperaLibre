@@ -158,24 +158,32 @@ fn validate(path: &Path, expected: u64) -> Option<()> {
     let (start, end) = directory(&mut file, length, expected)?;
     let mut cursor = start;
     let mut total = 0;
+    let mut buf = Vec::new();
+    let mut h = [0u8; 46];
+    let mut name_buf = [0u8; 255];
+    let mut local = [0u8; 30];
     for _ in 0..expected {
         if end.checked_sub(cursor)? < 46 {
             return None;
         }
-        let h = read_at(&mut file, cursor, 46)?;
+        file.seek(SeekFrom::Start(cursor)).ok()?;
+        file.read_exact(&mut h).ok()?;
         let name_len = number(&h, 28, 2)?;
         let extra_len = number(&h, 30, 2)?;
         let next = cursor + 46 + name_len + extra_len + number(&h, 32, 2)?;
         if number(&h, 0, 4)? != 0x02014b50 || !(1..=255).contains(&name_len) || next > end {
             return None;
         }
-        let name = read_at(&mut file, cursor + 46, name_len as usize)?;
-        if !name_valid(&name) {
+        let name_size = name_len as usize;
+        let name_slice = &mut name_buf[..name_size];
+        file.read_exact(name_slice).ok()?;
+        if !name_valid(name_slice) {
             return None;
         }
-        let extra = read_at(&mut file, cursor + 46 + name_len, extra_len as usize)?;
+        buf.resize(extra_len as usize, 0);
+        file.read_exact(&mut buf).ok()?;
         let [size, compressed, offset, disk] = expanded(
-            &extra,
+            &buf,
             [
                 number(&h, 24, 4)?,
                 number(&h, 20, 4)?,
@@ -191,22 +199,25 @@ fn validate(path: &Path, expected: u64) -> Option<()> {
             return None;
         }
         total += size;
-        let local = read_at(&mut file, offset, 30)?;
+        file.seek(SeekFrom::Start(offset)).ok()?;
+        file.read_exact(&mut local).ok()?;
         let local_extra = number(&local, 28, 2)?;
         let data = offset + 30 + name_len + local_extra;
         if number(&local, 0, 4)? != 0x04034b50
             || number(&local, 26, 2)? != name_len
             || compressed > start.checked_sub(data)?
             || local[6..10] != h[8..12]
-            || read_at(&mut file, offset + 30, name_len as usize)? != name
         {
             return None;
         }
-        let local_fields = read_at(&mut file, offset + 30 + name_len, local_extra as usize)?;
-        let local_sizes = expanded(
-            &local_fields,
-            [number(&local, 22, 4)?, number(&local, 18, 4)?, 0, 0],
-        )?;
+        buf.resize(name_size, 0);
+        file.read_exact(&mut buf).ok()?;
+        if buf.as_slice() != name_slice {
+            return None;
+        }
+        buf.resize(local_extra as usize, 0);
+        file.read_exact(&mut buf).ok()?;
+        let local_sizes = expanded(&buf, [number(&local, 22, 4)?, number(&local, 18, 4)?, 0, 0])?;
         if local[6] & 8 == 0
             && (local_sizes[..2] != [size, compressed] || local[14..18] != h[16..20])
         {

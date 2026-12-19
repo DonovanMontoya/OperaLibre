@@ -1,52 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo } from "react";
 import { ChevronRight, LoaderCircle, Play, Scissors, Square } from "lucide-react";
-import { getServerStorageKey, listClips } from "./api";
+import type { useBookClips } from "./useBookClips";
 import { buildChapterSegments, chapterAtBookPosition } from "./chapters";
-import { CLIP_LEAD_SECONDS, CLIP_TAIL_SECONDS, type Clip, clipName, clipSpan, clipsForBook, pendingClipStorageKey, readPendingClips } from "./clips";
-import { durationFromTracks, errorMessage, formatTime } from "./formatting";
+import { CLIP_LEAD_SECONDS, CLIP_TAIL_SECONDS, type Clip, clipName, clipSpan } from "./clips";
+import { durationFromTracks, formatTime } from "./formatting";
 import type { Book } from "./types";
 
-/**
- * A book's clips, loaded once when its page opens so the Clips tab can show a
- * count before it is chosen. Nothing is requested while `book` is null.
- * It loads again when the player's clip list changes: a removal can reach the
- * server after the sheet closed, and the reload on closing missed it.
- */
-export function useBookClips(book: Book | null, userId: string, refreshKey: string | null, clipList: readonly Clip[]) {
-  const [saved, setSaved] = useState<Clip[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [supported, setSupported] = useState(true);
-  const [retry, setRetry] = useState(0);
-  const bookId = book?.id ?? null;
-  const loadedBookId = useRef<string | null>(null);
-  useEffect(() => {
-    if (!bookId) return;
-    let cancelled = false;
-    // A reload of the same book keeps its list and count up until it answers.
-    if (loadedBookId.current !== bookId) {
-      setSaved([]);
-      setLoading(true);
-    }
-    setError(null);
-    void listClips(bookId).then((result) => {
-      if (cancelled) return;
-      loadedBookId.current = bookId;
-      setSupported(result !== null);
-      setSaved(result?.clips ?? []);
-    }).catch((failure) => {
-      if (!cancelled) setError(errorMessage(failure, "Saved clips could not be loaded."));
-    }).finally(() => {
-      if (!cancelled) setLoading(false);
-    });
-    return () => { cancelled = true; };
-  }, [bookId, clipList, refreshKey, retry]);
-  const pending = bookId ? readPendingClips(window.localStorage, pendingClipStorageKey(getServerStorageKey(), userId)) : [];
-  const clips = bookId ? clipsForBook(saved, pending, bookId) : [];
-  return { clips, loading, error, supported, retry: () => setRetry((value) => value + 1) };
-}
-
-export type BookClipsState = ReturnType<typeof useBookClips>;
+type BookClipsState = ReturnType<typeof useBookClips>;
 
 export function BookClips({ book, state, open, preview, stop, playingClipId, previewPending }: {
   book: Book;

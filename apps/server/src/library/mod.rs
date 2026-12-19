@@ -55,6 +55,8 @@ pub(crate) struct BookMetadataOverride {
     pub(crate) sync_language: Option<String>,
 }
 
+pub(crate) type PlaybackBooks = Arc<std::sync::Mutex<Vec<(u64, Arc<Book>)>>>;
+
 #[derive(Default, Clone)]
 pub(crate) struct LibraryState {
     /// Verified copies keep the packet revision already held by connected players.
@@ -62,10 +64,14 @@ pub(crate) struct LibraryState {
     /// Stamped so the library listing can tell an unchanged catalogue apart
     /// without serializing it.
     pub(crate) books: Versioned<Vec<Book>>,
+    /// O(1) index from `book.id` to position in `books`.
+    pub(crate) book_indices: HashMap<String, usize>,
+    pub(crate) playback_books: PlaybackBooks,
     pub(crate) book_paths: HashMap<String, PathBuf>,
     pub(crate) track_paths: HashMap<String, PathBuf>,
     pub(crate) reading_paths: HashMap<String, PathBuf>,
     pub(crate) companion_analyses: AnalysisCache,
+    pub(crate) sync_probes: SyncProbeCache,
     pub(crate) sync_paths: HashMap<String, PathBuf>,
     pub(crate) cover_art: HashMap<String, CachedCover>,
     pub(crate) embedded_cover_art: HashMap<String, CachedCover>,
@@ -75,10 +81,55 @@ pub(crate) struct LibraryState {
 }
 
 impl LibraryState {
-    pub(crate) fn book(&self, book_id: &str) -> Result<&Book, ApiError> {
+    pub(crate) fn rebuild_book_indices(&mut self) {
+        self.book_indices.clear();
+        self.book_indices.reserve(self.books.len());
+        for (index, book) in self.books.iter().enumerate() {
+            self.book_indices.entry(book.id.clone()).or_insert(index);
+        }
+    }
+
+    pub(crate) fn book_index(&self, book_id: &str) -> Option<usize> {
+        if self.book_indices.len() == self.books.len() {
+            return self
+                .book_indices
+                .get(book_id)
+                .copied()
+                .filter(|&index| self.books.get(index).is_some_and(|book| book.id == book_id));
+        }
         self.books
             .iter()
-            .find(|candidate| candidate.id == book_id)
+            .position(|candidate| candidate.id == book_id)
+    }
+
+    pub(crate) fn book(&self, book_id: &str) -> Result<&Book, ApiError> {
+        self.book_index(book_id)
+            .and_then(|index| self.books.get(index))
+            .ok_or(ApiError::not_found("Book not found"))
+    }
+
+    /// Share immutable snapshots across checkpoints until the catalogue changes.
+    pub(crate) fn playback_book(&self, id: &str) -> Result<Arc<Book>, ApiError> {
+        let stamp = self.books.stamp();
+        let mut recent = self.playback_books.lock().unwrap();
+        recent.retain(|(version, _)| *version == stamp);
+        if let Some((_, book)) = recent.iter().find(|(_, book)| book.id == id) {
+            return Ok(Arc::clone(book));
+        }
+        let book = Arc::new(self.book(id)?.clone());
+        if recent.len() == 8 {
+            recent.remove(0);
+        }
+        recent.push((stamp, Arc::clone(&book)));
+        Ok(book)
+    }
+
+    pub(crate) fn book_mut(&mut self, book_id: &str) -> Result<&mut Book, ApiError> {
+        let index = self
+            .book_index(book_id)
+            .ok_or(ApiError::not_found("Book not found"))?;
+        self.books
+            .get_mut(index)
             .ok_or(ApiError::not_found("Book not found"))
     }
 }

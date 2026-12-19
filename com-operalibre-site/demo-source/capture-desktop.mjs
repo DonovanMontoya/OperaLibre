@@ -46,9 +46,6 @@ await page.locator('input').nth(0).fill(user);
 await page.locator('input').nth(1).fill(password);
 await press('Sign in');
 
-await press(/Treasure Island/);
-await save('desktop-book');
-
 await press("Play Alice's Adventures in Wonderland");
 await page.waitForTimeout(2500);
 // Start from the top of the excerpt so the same sentences are on screen each run.

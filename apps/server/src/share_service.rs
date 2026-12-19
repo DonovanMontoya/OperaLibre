@@ -1,4 +1,5 @@
-//! Experimental lifecycle; no configuration or production route enables it.
+//! Gift sender session lifetime and cancellation.
+#[cfg(test)]
 use crate::share_broker::{BrokerClient, Capability};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -12,6 +13,7 @@ impl ShareSession {
         self.stop.clone()
     }
     /// Request cancellation and await the peer task's cleanup.
+    #[cfg(test)]
     pub(crate) async fn stop(mut self) -> anyhow::Result<()> {
         let _ = self.stop.send(true);
         match tokio::time::timeout(
@@ -66,6 +68,7 @@ impl Drop for ShareSession {
 
 /// Issue and claim before starting a peer. The callback owns its peer and is
 /// responsible for closing it when cancelled or when its future is dropped.
+#[cfg(test)]
 pub(crate) async fn start<F, Fut>(
     enabled: bool,
     broker: &BrokerClient,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { useCarPlay } from "./useCarPlay";
 import type { useFinishFeed } from "./useFinishFeed";
 import type { useOfflineDownloads } from "./useOfflineDownloads";
@@ -54,14 +54,15 @@ import { ContinueReading } from "./ContinueReading";
 import { AvatarFace } from "./Avatar";
 import { isPendingJob, jobDetailLines, jobStateLabel, jobSummary, jobTitle } from "./jobLabels";
 import { formatElapsed, formatMinutes } from "./formatting";
-import { type LibroPurchaseCounts, LibroCatalog, StoreHeading } from "./LibroCatalog";
+import type { LibroPurchaseCounts } from "./LibroCatalog";
+import { StoreHeading } from "./StoreHeading";
 import { getDeviceBooks, mergeDeviceAndServerBooks } from "./localLibrary";
 import { getServerStorageKey, hasUserConfiguredServer, SERVER_SETUP_GUIDE_URL } from "./api";
 import { CONNECT_PROMPT_DISMISSED_KEY, writeStoredValue } from "./appStorage";
 import { LibationError } from "./LibationError";
 import { isLibationAdding } from "./libationState";
 import { LibationCoverArt } from "./CoverArt";
-import { StoreBookDetails } from "./StoreBookDetails";
+import { DeferredView } from "./LazyViewBoundary";
 import { audibleBookFacts } from "./storeBookFacts";
 import { audiblePurchaseStatus, type AudibleBook } from "./audibleBooks";
 import { ShelfMenuLayer } from "./ShelfMenuLayer";
@@ -69,6 +70,9 @@ import type { AuthUser, Book } from "./types";
 import type { NativeTab, StoreSettingsTarget } from "./nativeTabs";
 import type { Dispatch, ReactNode, RefObject, SetStateAction, TouchEvent } from "react";
 import type { ServerCapabilities } from "./serverCapabilities";
+
+const LibroCatalog = lazy(() => import("./LibroCatalog").then((m) => ({ default: m.LibroCatalog })));
+const StoreBookDetails = lazy(() => import("./StoreBookDetails").then((m) => ({ default: m.StoreBookDetails })));
 
 export function LibraryPane({
   applyAdminLibraryChange,
@@ -1092,7 +1096,29 @@ export function LibraryPane({
       <DeviceImportNotice notice={downloadStatus} busy={deviceImport !== null} onRetry={importFromDevice} />
 
       {librarySource === "libro" || librarySource === "all" ? (
-        <LibroCatalog key={`${currentUser.id}:${libroOnDevice ? "device" : "server"}`} mode={native ? "catalog" : "full"} polling={!native || nativeTab === "shelf"} onOpenSettings={native ? () => openStoreSettings("libro") : undefined} onAccountsChanged={setLibroAccounts} filterEmail={librarySource === "all" || ios ? libroFilterEmail : undefined} iosShelf={ios} onPurchaseCountsChanged={ios ? setLibroPurchaseCounts : undefined} hidden={librarySource === "all" && purchaseAccountFilter.startsWith("audible:")} device={libroOnDevice} refreshKey={libroRefreshKey} searchQuery={searchQuery} sortMode={sortMode} reversed={sortReversed} viewMode={purchaseViewMode} onBooksChanged={libroOnDevice ? () => setBooks(current => mergeDeviceAndServerBooks(current.filter(book => book.source !== "device"), getDeviceBooks())) : applyAdminLibraryChange} onOpenBook={(id) => { showYourLibrary(); openBookDetails(id); }} />
+        <DeferredView>
+          <LibroCatalog
+            key={`${currentUser.id}:${libroOnDevice ? "device" : "server"}`}
+            mode={native ? "catalog" : "full"}
+            polling={!native || nativeTab === "shelf"}
+            onOpenSettings={native ? () => openStoreSettings("libro") : undefined}
+            onAccountsChanged={setLibroAccounts}
+            filterEmail={librarySource === "all" || ios ? libroFilterEmail : undefined}
+            iosShelf={ios}
+            onPurchaseCountsChanged={ios ? setLibroPurchaseCounts : undefined}
+            hidden={librarySource === "all" && purchaseAccountFilter.startsWith("audible:")}
+            device={libroOnDevice}
+            refreshKey={libroRefreshKey}
+            searchQuery={searchQuery}
+            sortMode={sortMode}
+            reversed={sortReversed}
+            viewMode={purchaseViewMode}
+            onBooksChanged={libroOnDevice
+              ? () => setBooks(current => mergeDeviceAndServerBooks(current.filter(book => book.source !== "device"), getDeviceBooks()))
+              : applyAdminLibraryChange}
+            onOpenBook={(id) => { showYourLibrary(); openBookDetails(id); }}
+          />
+        </DeferredView>
       ) : null}
 
       {librarySource === "local" ? (
@@ -1260,7 +1286,7 @@ export function LibraryPane({
               );
             })}
           </div>
-          {audibleDetailsBook ? <StoreBookDetails
+          {audibleDetailsBook ? <DeferredView><StoreBookDetails
             facts={audibleBookFacts(audibleDetailsBook, id => audibleAccountLabels.get(id))}
             cover={<LibationCoverArt book={audibleDetailsBook} />}
             action={audibleAction(audibleDetailsBook)}
@@ -1268,7 +1294,7 @@ export function LibraryPane({
             hint={audibleDetailsBook.localBookId ? "This book is on your server. Open it to start listening."
               : currentUser.libationAccess === "approval" ? "Not on your server yet. Request it and an administrator can add it from Audible."
               : "Not on your server yet. Add it from Audible to listen on every device and keep your place in sync."}
-            onClose={() => setAudibleDetailsId(null)} /> : null}
+            onClose={() => setAudibleDetailsId(null)} /></DeferredView> : null}
         </>
       ) : null}
       </div>

@@ -58,7 +58,6 @@ struct FrontendUpdateStatus {
     let updateAvailable: Bool
     let heldBack: Bool
     let package: UpdatePackage?
-    let notice: UpdateNotice?
 }
 
 func parseSemver(_ raw: String) -> [Int]? {
@@ -220,8 +219,7 @@ final class FrontendUpdater {
             latestVersion: latestVersion,
             updateAvailable: newer && !heldBack,
             heldBack: heldBack,
-            package: package,
-            notice: manifest.notice
+            package: package
         )
     }
 

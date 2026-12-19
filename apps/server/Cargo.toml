@@ -79,3 +79,8 @@ tower = { version = "0.5", features = ["util"] }
 [lints.clippy]
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

@@ -274,6 +274,7 @@ impl Drop for PeerCloseGuard {
     clippy::too_many_arguments,
     reason = "mirrors the single-attempt peer adapter: broker room, capability, archive, expiry, pinned auth and stop signal"
 )]
+#[cfg(test)]
 pub(crate) async fn run_authenticated_sender(
     broker: crate::share_broker::BrokerClient,
     room: String,
@@ -708,6 +709,7 @@ impl AuthSignaling {
     clippy::too_many_arguments,
     reason = "explicit pinned protocol and session inputs at this peer boundary"
 )]
+#[cfg(test)]
 pub(crate) async fn run_authenticated_peer(
     broker: crate::share_broker::BrokerClient,
     room: String,
@@ -1102,6 +1104,7 @@ pub(crate) async fn run_peer_generation(
     clippy::too_many_arguments,
     reason = "explicit channel, archive and revocation-poll inputs at this protocol boundary"
 )]
+#[cfg(test)]
 pub(crate) async fn send_with_broker_watch(
     broker: &crate::share_broker::BrokerClient,
     room: &str,
@@ -1124,6 +1127,7 @@ pub(crate) async fn send_with_broker_watch(
     clippy::too_many_arguments,
     reason = "authorized signaling generation plus bounded file transfer inputs"
 )]
+#[cfg(test)]
 pub(crate) async fn send_with_broker_watch_generation(
     broker: &crate::share_broker::BrokerClient,
     room: &str,
@@ -1157,6 +1161,7 @@ pub(crate) async fn send_with_broker_watch_generation(
 /// Send from an already authorized, immutable archive handle. The receiver
 /// must verify the final digest before publishing anything to its library.
 /// The caller must configure a bounded WebRTC send buffer on its peer builder.
+#[cfg(test)]
 pub(crate) async fn send_archive(
     channel: &dyn DataChannel,
     mut file: tokio::fs::File,
@@ -1172,6 +1177,7 @@ pub(crate) async fn send_archive(
     .await
 }
 
+#[cfg(test)]
 async fn send_archive_reader(
     channel: &dyn DataChannel,
     file: &mut tokio::fs::File,

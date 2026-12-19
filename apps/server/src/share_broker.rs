@@ -366,6 +366,7 @@ impl BrokerClient {
         validate_generation(session.generation)?;
         Ok(session.generation)
     }
+    #[cfg(test)]
     pub(crate) async fn send(
         &self,
         room: &str,
@@ -377,6 +378,7 @@ impl BrokerClient {
         self.send_generation(room, capability, 0, sequence, kind, message)
             .await
     }
+    #[cfg(test)]
     pub(crate) async fn send_generation(
         &self,
         room: &str,
@@ -401,6 +403,7 @@ impl BrokerClient {
             .await?;
         Ok(())
     }
+    #[cfg(test)]
     pub(crate) async fn poll(
         &self,
         room: &str,
@@ -409,6 +412,7 @@ impl BrokerClient {
     ) -> anyhow::Result<Vec<Signal>> {
         self.poll_generation(room, capability, 0, after).await
     }
+    #[cfg(test)]
     pub(crate) async fn poll_generation(
         &self,
         room: &str,
@@ -445,6 +449,7 @@ impl BrokerClient {
         );
         Ok(signals)
     }
+    #[cfg(test)]
     pub(crate) async fn revoke(&self, owner: &str, room: &str) -> anyhow::Result<()> {
         self.post(
             &Self::room_path("revoke", room)?,
@@ -457,6 +462,7 @@ impl BrokerClient {
 
     /// Denial or network failure cancels the sender. Revocation is observed
     /// at the next poll; already queued WebRTC data cannot be recalled.
+    #[cfg(test)]
     pub(crate) async fn monitor_transfer(
         &self,
         room: &str,
@@ -467,6 +473,7 @@ impl BrokerClient {
         self.monitor_transfer_generation(room, capability, 0, interval, cancel)
             .await;
     }
+    #[cfg(test)]
     pub(crate) async fn monitor_transfer_generation(
         &self,
         room: &str,

@@ -19,7 +19,7 @@ struct StoredExperiment {
 pub(crate) async fn experiment_enabled(state: &AppState) -> bool {
     state
         .database
-        .call(|db| read_document(db, EXPERIMENT_DOCUMENT))
+        .read(|db| read_document(db, EXPERIMENT_DOCUMENT))
         .await
         .ok()
         .flatten()
@@ -197,7 +197,7 @@ pub(crate) async fn readers_may_send(state: &AppState) -> Option<bool> {
 async fn load(state: &AppState) -> Result<Option<StoredConfiguration>, ApiError> {
     let payload = state
         .database
-        .call(|db| read_document(db, DOCUMENT))
+        .read(|db| read_document(db, DOCUMENT))
         .await?;
     let Some(payload) = payload else {
         return Ok(None);

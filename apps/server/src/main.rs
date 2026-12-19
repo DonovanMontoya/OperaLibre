@@ -114,13 +114,6 @@ mod revisions;
 mod scan_input;
 mod share;
 mod share_alignment;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "some BrokerClient methods are only called from tests until gift routes are wired in"
-    )
-)]
 mod share_broker;
 mod share_cloudflare;
 mod share_connectivity;
@@ -130,38 +123,10 @@ mod share_peer_proof;
 #[cfg(test)]
 mod share_peer_tests;
 mod share_preview_crypto;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the non-recovering sender entry points and archive send helpers are only called from tests"
-    )
-)]
 mod share_sender;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "RecoveryStore prepare and restore are only called from tests"
-    )
-)]
 mod share_sender_recovery;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the gift service start and stop path is only driven from tests"
-    )
-)]
 mod share_service;
 mod share_setup;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the resumable receiver and its resume checks are only used by tests until gift downloads ship"
-    )
-)]
 mod share_transfer;
 mod storage;
 mod sync;
@@ -717,6 +682,7 @@ fn build_app_state(
             config.port,
         )?,
         sync_dir: config.data_dir.join("sync"),
+        parsed_sync_maps: Default::default(),
         sync_schedule_lock: Arc::new(Mutex::new(())),
         sync_report_backfill: Arc::default(),
         covers_dir: config.data_dir.join("covers"),

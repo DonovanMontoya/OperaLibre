@@ -1,8 +1,9 @@
-//! Bounded staging and integrity checks for an experimental share transfer.
-//! This module is not connected to a production route.
+//! Gift transfer frames, resume checks and a test receiver.
 
 use sha2::{Digest, Sha256};
-use std::io::{Read, Seek, SeekFrom, Write};
+#[cfg(test)]
+use std::io::Write;
+use std::io::{Read, Seek, SeekFrom};
 
 const MAX_CHUNK: usize = 64 * 1024;
 
@@ -13,6 +14,7 @@ pub(crate) struct ResumeRequest {
     pub(crate) prefix_sha256: String,
 }
 
+#[cfg(test)]
 pub(crate) fn verify_resume_request<F: Read + Seek>(
     file: &mut F,
     expected_size: u64,
@@ -45,6 +47,7 @@ pub(crate) fn verify_resume_request_checked<F: Read + Seek>(
 
 /// Validate a recipient's proposed resume point against the selected archive
 /// before sending from that point. The handle remains positioned at offset.
+#[cfg(test)]
 pub(crate) fn verify_resume_prefix<F: Read + Seek>(
     file: &mut F,
     offset: u64,
@@ -105,6 +108,7 @@ pub(crate) fn encode_chunk(
     Ok(frame)
 }
 
+#[cfg(test)]
 pub(crate) fn decode_chunk(frame: &[u8]) -> anyhow::Result<(&str, u64, bool, &[u8])> {
     anyhow::ensure!(!frame.is_empty(), "empty frame");
     let id_len = frame[0] as usize;
@@ -125,6 +129,7 @@ pub(crate) fn decode_chunk(frame: &[u8]) -> anyhow::Result<(&str, u64, bool, &[u
     Ok((id, offset, final_chunk, &frame[header + 13..]))
 }
 
+#[cfg(test)]
 pub(crate) struct Receiver<F> {
     file: F,
     hasher: Sha256,
@@ -133,8 +138,8 @@ pub(crate) struct Receiver<F> {
     expected_digest: [u8; 32],
 }
 
+#[cfg(test)]
 impl<F: Read + Write + Seek> Receiver<F> {
-    #[cfg(test)]
     pub(crate) fn interrupt(self) -> F {
         self.file
     }
@@ -277,10 +282,7 @@ mod tests {
     fn negotiated_resume_rejects_tampered_or_malformed_prefix() {
         let data = b"trusted selected archive";
         let mut source = Cursor::new(data.to_vec());
-        let good: String = Sha256::digest(&data[..7])
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let good = crate::util::hex_digest(Sha256::digest(&data[..7]));
         let request = ResumeRequest {
             offset: 7,
             prefix_sha256: good.clone(),

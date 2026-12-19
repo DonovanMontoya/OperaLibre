@@ -81,7 +81,7 @@ struct StoredSettings {
 async fn load_settings(state: &AppState) -> StoredSettings {
     state
         .database
-        .call(|db| read_document(db, SETTINGS_DOCUMENT))
+        .read(|db| read_document(db, SETTINGS_DOCUMENT))
         .await
         .ok()
         .flatten()
@@ -375,7 +375,7 @@ async fn read_saved_notes(
     book_id: &str,
 ) -> Result<Option<BookNotes>, ApiError> {
     let name = notes_document(book_id);
-    let Some(payload) = database.call(move |db| read_document(db, &name)).await? else {
+    let Some(payload) = database.read(move |db| read_document(db, &name)).await? else {
         return Ok(None);
     };
     let stored: StoredBookNotes = serde_json::from_str(&payload)

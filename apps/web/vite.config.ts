@@ -160,7 +160,11 @@ export default defineConfig(({ command, mode, isPreview }) => {
           // it keeps its name across frontend updates, so a returning browser
           // downloads only the app code that changed.
           codeSplitting: {
-            groups: [{ name: "react", test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/ }]
+            groups: [
+              { name: "react", test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
+              // Keep the API and its shared dependencies in one startup request.
+              { name: "api", test: /[\\/]src[\\/]api\.ts$/ }
+            ]
           }
         }
       }

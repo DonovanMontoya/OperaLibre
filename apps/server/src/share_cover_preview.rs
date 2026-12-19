@@ -89,10 +89,7 @@ fn selected_cover_from_archive(
         bytes.len() as u64 == selected.size,
         "selected cover length changed"
     );
-    let digest: String = Sha256::digest(&bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let digest = crate::util::hex_digest(Sha256::digest(&bytes));
     anyhow::ensure!(digest == selected.sha256, "selected cover hash mismatch");
     // A valid, receipt-matching archive can contain an unsupported, malformed,
     // or too-large raster. Omit this optional image without exposing raw bytes.
@@ -337,10 +334,7 @@ mod tests {
                 name: "selected".into(),
                 kind: crate::share::ShareAssetKind::Cover,
                 size: bytes.len() as u64,
-                sha256: Sha256::digest(bytes)
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect(),
+                sha256: crate::util::hex_digest(Sha256::digest(bytes)),
             },
         )
     }

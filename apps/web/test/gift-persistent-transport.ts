@@ -68,7 +68,7 @@ async function run() {
   const stores = new Map<string, ReturnType<typeof memoryStorage>>(), objects = new Map<string, SecureRoom>();
   const env = {
     EXPERIMENTAL_ENABLED: "true", OWNER_SECRET_DIGEST_HEX: await hash(encoder.encode(ownerSecret)),
-    SIGNING_SECRET: encode(crypto.getRandomValues(new Uint8Array(32))), CAPABILITY_SECRET: "unused-fixture-secret",
+    SIGNING_SECRET: encode(crypto.getRandomValues(new Uint8Array(32))),
     ROOMS: { idFromName(name: string) { return name; }, get(id: unknown) {
       const name = String(id);
       if (!objects.has(name)) { const store = memoryStorage(); stores.set(name, store); objects.set(name, new SecureRoom({ storage: store }, env)); }

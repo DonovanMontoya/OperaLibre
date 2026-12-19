@@ -661,14 +661,6 @@ export async function reportJellyfinPlaybackStart(
   });
 }
 
-export function jellyfinMediaPath(path: string, token: string | null) {
-  if (!token) {
-    return path;
-  }
-  const separator = path.includes("?") ? "&" : "?";
-  return `${path}${separator}ApiKey=${encodeURIComponent(token)}`;
-}
-
 export async function reportJellyfinPlaybackStop(baseUrl: string, token: string, itemId: string, positionSeconds: number) {
   await jellyfinRequest<void>(baseUrl, "/Sessions/Playing/Stopped", token, {
     method: "POST",
