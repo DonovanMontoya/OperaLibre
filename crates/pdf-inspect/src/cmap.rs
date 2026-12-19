@@ -77,8 +77,10 @@ impl FontDecoder {
         if self.is_identity_cid {
             // Two-byte CID codes without ToUnicode: decode valid non-control UTF-16BE units.
             let units: Vec<u16> = bytes
-                .chunks_exact(2)
-                .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_be_bytes(*pair))
                 .collect();
             for ch in char::decode_utf16(units).flatten() {
                 if out.len() >= max_out_bytes {
@@ -388,8 +390,10 @@ fn decode_utf16be(bytes: &[u8]) -> String {
         return (bytes[0] as char).to_string();
     }
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_be_bytes(*pair))
         .collect();
     char::decode_utf16(units).flatten().collect()
 }
@@ -420,7 +424,7 @@ fn glyph_name_to_unicode(name: &[u8]) -> Option<String> {
     {
         let mut units = Vec::with_capacity(hex.len() / 4);
         let mut ok = true;
-        for chunk in s.as_bytes().chunks_exact(4) {
+        for chunk in s.as_bytes().as_chunks::<4>().0 {
             if let Ok(part) = std::str::from_utf8(chunk)
                 && let Ok(u) = u16::from_str_radix(part, 16)
             {

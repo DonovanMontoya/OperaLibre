@@ -529,7 +529,7 @@ fn parse_xref_stream(
                 return Err(Error::InvalidPdf);
             }
             let mut out = Vec::with_capacity(index_arr.len() / 2);
-            for pair in index_arr.chunks_exact(2) {
+            for pair in index_arr.as_chunks::<2>().0 {
                 let first = u32::try_from(pair[0].as_i64().ok_or(Error::InvalidPdf)?)
                     .map_err(|_| Error::InvalidPdf)?;
                 let count = usize::try_from(pair[1].as_i64().ok_or(Error::InvalidPdf)?)
