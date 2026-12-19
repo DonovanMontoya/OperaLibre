@@ -152,15 +152,14 @@ pub(crate) fn stable_id(input: &str) -> String {
 }
 
 pub(crate) fn hex_digest(bytes: impl AsRef<[u8]>) -> String {
-    use std::fmt::Write as _;
-
-    bytes
-        .as_ref()
-        .iter()
-        .fold(String::new(), |mut output, byte| {
-            write!(output, "{byte:02x}").expect("writing to a String cannot fail");
-            output
-        })
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let bytes = bytes.as_ref();
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        output.push(HEX[(byte >> 4) as usize] as char);
+        output.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    output
 }
 
 /// A random 16-character hex identifier for jobs and scratch work.

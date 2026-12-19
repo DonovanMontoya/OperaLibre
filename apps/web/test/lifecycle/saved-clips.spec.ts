@@ -316,7 +316,10 @@ test('pending removal retries a lost-response server copy after restart without 
   await page.getByRole('button', { name: 'Details', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: /Saved clips/ }).click();
   const dialog = page.getByRole('dialog');
-  if (!await dialog.getByLabel('Name (optional)', { exact: true }).isVisible()) await dialog.locator('.clip-summary').filter({ hasText: 'A beginning' }).click();
+  // The sheet can open directly in the editor while the saved notice is active.
+  const pendingClip = dialog.locator('.clip-summary').filter({ hasText: 'Waiting to sync' });
+  await expect(pendingClip).toBeVisible();
+  if (await pendingClip.getAttribute('aria-expanded') === 'false') await pendingClip.click();
   await dialog.getByRole('button', { name: 'Remove clip', exact: true }).click();
   await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
   await expect.poll(() => deleteAttempts).toBeGreaterThan(0);

@@ -36,7 +36,6 @@ function modalOpen() {
 export function FinishedBookPrompt({
   books,
   userId,
-  enabled,
   quiet,
   playing,
   completedPlaybackBook,
@@ -44,8 +43,6 @@ export function FinishedBookPrompt({
 }: {
   books: Book[];
   userId: string;
-  /** False for demo, device-only and servers without ratings. */
-  enabled: boolean;
   /** Nothing playing or starting, and no reader or sheet open. */
   quiet: boolean;
   playing: boolean;
@@ -115,7 +112,7 @@ export function FinishedBookPrompt({
 
   useEffect(() => {
     const completion = completedPlaybackBook === consumedCompletion.current ? null : completedPlaybackBook;
-    if ((!armed && !completion) || !enabled || !quiet || book || books.length === 0) return;
+    if ((!armed && !completion) || !quiet || book || books.length === 0) return;
     const timer = window.setTimeout(() => {
       setArmed(false);
       if (completion) consumedCompletion.current = completion;
@@ -145,7 +142,7 @@ export function FinishedBookPrompt({
         .catch(() => undefined);
     }, SETTLE_MS);
     return () => window.clearTimeout(timer);
-  }, [armed, enabled, quiet, book, books, userId, completedPlaybackBook]);
+  }, [armed, quiet, book, books, userId, completedPlaybackBook]);
 
   // Starting a book puts the question away; it was already asked once.
   useEffect(() => {

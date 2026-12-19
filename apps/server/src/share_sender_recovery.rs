@@ -85,10 +85,7 @@ struct Index {
 }
 
 fn digest(bytes: impl AsRef<[u8]>) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    crate::util::hex_digest(Sha256::digest(bytes))
 }
 fn identifier(value: &str) -> bool {
     (16..=128).contains(&value.len())
@@ -357,6 +354,7 @@ impl RecoveryStore {
     /// Copy only opened, trusted archive bytes. The blocking worker retains its
     /// lock through HTTP cancellation, bounds bytes, verifies SHA, fsyncs before
     /// publishing metadata, and uses a create-new private destination.
+    #[cfg(test)]
     pub(crate) async fn prepare(
         &self,
         record: PersistedSender,
@@ -450,7 +448,7 @@ impl RecoveryStore {
                 output.write_all(&buffer[..count])?;
                 sha.update(&buffer[..count]);
             }
-            let sha: String = sha.finalize().iter().map(|b| format!("{b:02x}")).collect();
+            let sha = crate::util::hex_digest(sha.finalize());
             anyhow::ensure!(
                 copied == record.archive_size && sha == record.archive_sha256,
                 "archive receipt mismatch"
@@ -548,6 +546,7 @@ impl RecoveryStore {
         })
         .await
     }
+    #[cfg(test)]
     pub(crate) async fn restore(
         &self,
         id: &str,
@@ -610,7 +609,7 @@ impl RecoveryStore {
                     anyhow::ensure!(count <= opened_record.archive_size, "retained archive grew");
                     sha.update(&buffer[..read]);
                 }
-                let sha: String = sha.finalize().iter().map(|b| format!("{b:02x}")).collect();
+                let sha = crate::util::hex_digest(sha.finalize());
                 anyhow::ensure!(
                     count == opened_record.archive_size && sha == opened_record.archive_sha256,
                     "retained archive digest changed"

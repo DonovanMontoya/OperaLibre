@@ -118,3 +118,8 @@ debug = 0
 [lints.clippy]
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

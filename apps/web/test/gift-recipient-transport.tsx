@@ -1,7 +1,8 @@
 import { createRoot } from "react-dom/client";
 import broker, { SecureRoom } from "../../../share-broker/src/index";
 import { ExperimentalGiftRoute, type GiftLink } from "../src/ExperimentalGiftRoute";
-import { createExperimentalRecipientTransport, type VerifiedRecipientDetails } from "../src/giftRecipientTransport";
+import { createExperimentalRecipientTransport } from "./experimentalRecipientTransport";
+import type { VerifiedRecipientDetails } from "../src/giftRecipientTransport";
 
 declare global { interface Window { stagedBytes: number; verifiedArchive: boolean; importCount: number; remoteDescriptionCalls: number; claimCalls: number } }
 window.stagedBytes = 0; window.verifiedArchive = false; window.importCount = 0; window.remoteDescriptionCalls = 0;
@@ -15,7 +16,7 @@ function storage() {
   return { async get<T>(key: string) { return values.get(key) as T | undefined; }, async put(key: string, value: unknown) { values.set(key, value); }, transaction<T>(fn: (txn: { get<U>(key: string): Promise<U | undefined>; put(key: string, value: unknown): Promise<void> }) => Promise<T>) { const result = tail.then(() => fn(this)); tail = result.catch(() => {}); return result; } };
 }
 const objects = new Map<string, SecureRoom>();
-const env = { EXPERIMENTAL_ENABLED: "true", OWNER_SECRET_DIGEST_HEX: ownerDigest, SIGNING_SECRET: "s".repeat(32), CAPABILITY_SECRET: "unused", ROOMS: { idFromName(name: string) { return name; }, get(id: unknown) { const name = String(id); if (!objects.has(name)) objects.set(name, new SecureRoom({ storage: storage() }, env)); return objects.get(name)!; } } };
+const env = { EXPERIMENTAL_ENABLED: "true", OWNER_SECRET_DIGEST_HEX: ownerDigest, SIGNING_SECRET: "s".repeat(32), ROOMS: { idFromName(name: string) { return name; }, get(id: unknown) { const name = String(id); if (!objects.has(name)) objects.set(name, new SecureRoom({ storage: storage() }, env)); return objects.get(name)!; } } };
 async function post(path: string, body: unknown, owner = false) {
   return broker.fetch(new Request(`https://broker.test/${path}`, { method: "POST", headers: owner ? { authorization: `Bearer ${ownerSecret}` } : {}, body: JSON.stringify(body) }), env);
 }

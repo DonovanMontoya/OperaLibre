@@ -10,6 +10,22 @@ export interface TransactionalStorage {
   transaction<T>(fn: (txn: Transaction) => Promise<T>): Promise<T>;
 }
 
+const encoder = new TextEncoder();
+const OWNER_AUTH_ALGORITHM = { name: "HMAC", hash: "SHA-256" } as const;
+const OWNER_AUTH_MESSAGE = encoder.encode("operalibre-owner-auth-v1");
+const ownerKeyCache = new Map<string, Promise<CryptoKey>>();
+
+function ownerVerifyKey(expectedDigest: Uint8Array): Promise<CryptoKey> {
+  const cacheKey = String.fromCharCode(...expectedDigest);
+  let key = ownerKeyCache.get(cacheKey);
+  if (!key) {
+    if (ownerKeyCache.size >= 16) ownerKeyCache.clear();
+    key = crypto.subtle.importKey("raw", new Uint8Array(expectedDigest), OWNER_AUTH_ALGORITHM, false, ["verify"]);
+    ownerKeyCache.set(cacheKey, key);
+  }
+  return key;
+}
+
 const recoveryKey = "recovery:recipient";
 const recoverySecretPattern = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 type Capability = { payload: string; signature: string };
@@ -33,7 +49,7 @@ export async function recipientRecoveryAuthorized(txn: Transaction, claim: Claim
  * original link alone nor a legacy-claimed room may enroll afterward. */
 export async function claimRecipientRecovery(storage: TransactionalStorage, room: string, claim: Claim, secret: string, clock: () => number): Promise<boolean> {
   if (claim.room !== room || claim.role !== "recipient" || claim.previousNonce !== undefined || !validRecoverySecret(secret)) return false;
-  const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret))));
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(secret))));
   return storage.transaction(async txn => {
     const now = clock();
     if (claim.expiresAt <= now || claim.expiresAt > now + MAX_TTL_SECONDS || await txn.get("revoked")) return false;
@@ -115,13 +131,13 @@ export async function rotateRole(storage: TransactionalStorage, room: string, cu
 /** Owner authentication compares a fixed-size digest using WebCrypto. */
 export async function authenticateOwner(presented: string, expectedDigest: Uint8Array): Promise<boolean> {
   if (!presented || expectedDigest.byteLength !== 32) return false;
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(presented)));
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(presented)));
   // Verify an HMAC of a fixed message using the derived digest as the key.
   // WebCrypto performs the authentication-tag comparison.
-  const algorithm = { name: "HMAC", hash: "SHA-256" };
-  const actualKey = await crypto.subtle.importKey("raw", digest, algorithm, false, ["sign"]);
-  const expectedKey = await crypto.subtle.importKey("raw", Uint8Array.from(expectedDigest), algorithm, false, ["verify"]);
-  const message = new TextEncoder().encode("operalibre-owner-auth-v1");
-  const tag = await crypto.subtle.sign("HMAC", actualKey, message);
-  return crypto.subtle.verify("HMAC", expectedKey, tag, message);
+  const [actualKey, expectedKey] = await Promise.all([
+    crypto.subtle.importKey("raw", digest, OWNER_AUTH_ALGORITHM, false, ["sign"]),
+    ownerVerifyKey(expectedDigest),
+  ]);
+  const tag = await crypto.subtle.sign("HMAC", actualKey, OWNER_AUTH_MESSAGE);
+  return crypto.subtle.verify("HMAC", expectedKey, tag, OWNER_AUTH_MESSAGE);
 }

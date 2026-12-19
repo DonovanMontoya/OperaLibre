@@ -108,14 +108,7 @@ import {
 } from "./formatting";
 import { listeningSeconds } from "./playbackSpeed";
 import { usePullToRefresh } from "./usePullToRefresh";
-import {
-  BookDetailsSheet,
-  ChapterSheet,
-  SleepTimerSheet,
-  SpeedSheet,
-  type NativePlayerSheet
-} from "./PlayerSheets";
-import { ClipsSheet } from "./ClipsSheet";
+import type { NativePlayerSheet } from "./PlayerSheets";
 import { clipPreviewFlag, type Clip } from "./clips";
 import { CompletionConfirmationDialog, SyncConfirmationDialog, UnplayedConfirmationDialog, type DeviceNotice } from "./ConfirmDialogs";
 import { type DeviceDownloadActivity } from "./SettingsCards";
@@ -141,12 +134,10 @@ import { useNativeChrome } from "./useNativeChrome";
 import { renderUserMenu } from "./UserMenu";
 import { markDuoTabArrival } from "./shelfTransition";
 import { SheetPresence } from "./SheetPresence";
-import { FinishedBookPrompt } from "./FinishedBookPrompt";
 import { describeSyncJob } from "./syncJobProgress";
 import { renderCompanionTabs, renderEpubReader, renderReadalongPanel, renderReaderSyncActions, renderReaderSyncMessages } from "./ReaderPanel";
 import { AgentAccessDialog } from "./AgentAccess";
 import { MiniPlayer } from "./MiniPlayer";
-import { PopOutPlayer } from "./PopOutPlayer";
 import { playerOnScreen, usePopOutPlayer, type PopOutControl } from "./usePopOutPlayer";
 import { DeskView, useDeskView } from "./DeskView";
 import { PlayerPane } from "./PlayerPane";
@@ -156,6 +147,13 @@ import { usePlayerNavigation } from "./usePlayerNavigation";
 import { useProgressSync } from "./useProgressSync";
 import { type PlaybackControls, usePlaybackControls } from "./usePlaybackControls";
 
+const BookDetailsSheet = lazy(() => import("./PlayerSheets").then((m) => ({ default: m.BookDetailsSheet })));
+const ChapterSheet = lazy(() => import("./PlayerSheets").then((m) => ({ default: m.ChapterSheet })));
+const SleepTimerSheet = lazy(() => import("./PlayerSheets").then((m) => ({ default: m.SleepTimerSheet })));
+const SpeedSheet = lazy(() => import("./PlayerSheets").then((m) => ({ default: m.SpeedSheet })));
+const ClipsSheet = lazy(() => import("./ClipsSheet").then((m) => ({ default: m.ClipsSheet })));
+const PopOutPlayer = lazy(() => import("./PopOutPlayer").then((m) => ({ default: m.PopOutPlayer })));
+const FinishedBookPrompt = lazy(() => import("./FinishedBookPrompt").then((m) => ({ default: m.FinishedBookPrompt })));
 const AdminPanel = lazy(() => import("./Admin").then((m) => ({ default: m.AdminPanel })));
 const ProfilePage = lazy(() => import("./Profile").then((m) => ({ default: m.ProfilePage })));
 const GamesPage = lazy(() => import("./GameRoom").then((m) => ({ default: m.GamesPage })));
@@ -166,7 +164,7 @@ const MetadataEditorDialog = lazy(() => import("./MetadataEditorDialog").then((m
 // Audible account management needs the server and opens only from the store
 // and settings, so the shelf does not wait for it.
 const AudibleManagement = lazy(() => import("./AudibleManagement").then((m) => ({ default: m.AudibleManagement })));
-import { LazyViewBoundary } from "./LazyViewBoundary";
+import { DeferredView, LazyViewBoundary } from "./LazyViewBoundary";
 import { useLibrary } from "./useLibrary";
 import { useLibraryRefresh } from "./useLibraryRefresh";
 import { useNowPlaying } from "./useNowPlaying";
@@ -639,10 +637,10 @@ export function MainApp({
     selectedBook,
     setBooks
   });
-  const selectedDescription = selectedBook ? displayBookDescription(selectedBook) : null;
-  const selectedSharedReaders = (selectedBook?.sharedProgress ?? []).filter(
+  const selectedDescription = useMemo(() => selectedBook ? displayBookDescription(selectedBook) : null, [selectedBook]);
+  const selectedSharedReaders = useMemo(() => (selectedBook?.sharedProgress ?? []).filter(
     (reader) => reader.status !== "notStarted"
-  );
+  ), [selectedBook]);
   const descriptionCanExpand = (selectedDescription?.length ?? 0) > 260;
   const selectedDownload = selectedBook ? activeDownloads[selectedBook.id] : undefined;
   const deviceDownloadQueue = useMemo(
@@ -654,7 +652,7 @@ export function MainApp({
     () => books.find((book) => book.id === playbackBookId) ?? null,
     [books, playbackBookId]
   );
-  const playbackDescription = playbackBook ? displayBookDescription(playbackBook) : null;
+  const playbackDescription = useMemo(() => playbackBook ? displayBookDescription(playbackBook) : null, [playbackBook]);
   const readingQueueStorageKey = readingQueueKey(getServerStorageKey(), currentUser.id);
   const [queueIds, saveQueueIds] = useReadingQueue(readingQueueStorageKey);
   useEffect(() => {
@@ -1012,7 +1010,7 @@ export function MainApp({
   const activeChapterIndex = activeChapter
     ? chapterSegments.findIndex((chapter) => chapter.id === activeChapter.id)
     : -1;
-  const currentTrackChapterKey = currentTrack
+  const currentTrackChapterKey = useMemo(() => currentTrack
     ? JSON.stringify(
         chapterSegments
           .filter((chapter) => chapter.trackId === currentTrack.id)
@@ -1023,12 +1021,13 @@ export function MainApp({
             chapter.endSeconds
           ])
       )
-    : "";
+    : "", [chapterSegments, currentTrack]);
   const hasPreviousChapter = activeChapterIndex > 0 || chapterElapsed > 5;
   const hasNextChapter = activeChapterIndex >= 0 && activeChapterIndex < chapterSegments.length - 1;
-  const upcomingChapters = activeChapterIndex >= 0
-    ? chapterSegments.slice(activeChapterIndex + 1, activeChapterIndex + 4)
-    : chapterSegments.slice(0, 3);
+  const upcomingChapters = useMemo(
+    () => chapterSegments.slice(activeChapterIndex + 1, activeChapterIndex + 4),
+    [chapterSegments, activeChapterIndex]
+  );
   const isViewingPlayingBook = !!selectedBook && !!playbackBook && selectedBook.id === playbackBook.id;
   const playbackGain = playbackBook ? bookGains[playbackBook.id] ?? BOOK_GAIN_DEFAULT : BOOK_GAIN_DEFAULT;
   // Above unity the boost needs an engine that can supply it: AVPlayer's mixer
@@ -1061,6 +1060,7 @@ export function MainApp({
     }
   }
 
+  const hasFinishedBooks = useMemo(() => books.some(book => book.source !== "device" && book.progress?.status === "finished"), [books]);
   const [completedPlaybackBook, setCompletedPlaybackBook] = useState<Book | null>(null);
   const bookCompletion = useBookCompletion({
     audioRef,
@@ -1965,7 +1965,7 @@ export function MainApp({
   // snapshots would be drawn over the cover.
   useEffect(() => {
     if (fullShelfMustYield(nativeTab, nativePlayerView, shelfLayout)) changeShelfLayout("split", launchCoverLifted);
-  });
+  }, [nativeTab, nativePlayerView, shelfLayout, launchCoverLifted, changeShelfLayout]);
 
   const {
     applyAdminLibraryChange,
@@ -2399,9 +2399,6 @@ export function MainApp({
         openBookClips={openBookClips}
         previewBookClip={(book, clip) => previewBookClip(clip, book)}
         clipPreviewPending={pendingClipPreview !== null}
-        clipsRefreshKey={nativePlayerSheet}
-        clipList={clips.clips}
-        userId={currentUser.id}
         openNativePlayerSheet={openNativePlayerSheet}
         openPlaybackView={openPlaybackView}
         previewBookId={previewBook?.id ?? null}
@@ -2502,38 +2499,40 @@ export function MainApp({
       ) : null}
 
       {popOut.current && playbackBook && currentTrack ? (
-        <PopOutPlayer
-          activeChapter={activeChapter}
-          bookDuration={bookDuration}
-          bookPosition={bookPosition}
-          chapterDuration={chapterDuration}
-          chapterElapsed={chapterElapsed}
-          chapterSegments={chapterSegments}
-          currentTrack={currentTrack}
-          hasNextChapter={hasNextChapter}
-          hasPreviousChapter={hasPreviousChapter}
-          isPlaying={isPlaying}
-          nextChapter={nextChapter}
-          onReturn={() => {
-            window.focus();
-            popOut.close();
-          }}
-          playPending={playPending}
-          playbackBook={playbackBook}
-          popOut={popOut.current}
-          position={position}
-          reconcileBeforeResume={() => foregroundProgressActionsRef.current.adoptNewerServerProgress()}
-          restartOrPreviousChapter={restartOrPreviousChapter}
-          scrubbedElapsed={scrubbedElapsed}
-          seekBookPosition={seekBookPosition}
-          seekBy={seekBy}
-          seekTo={seekTo}
-          setScrubPreview={setScrubPreview}
-          sliderMax={sliderMax}
-          speed={speed}
-          togglePlayback={togglePlayback}
-          updateSpeed={updateSpeed}
-        />
+        <DeferredView>
+          <PopOutPlayer
+            activeChapter={activeChapter}
+            bookDuration={bookDuration}
+            bookPosition={bookPosition}
+            chapterDuration={chapterDuration}
+            chapterElapsed={chapterElapsed}
+            chapterSegments={chapterSegments}
+            currentTrack={currentTrack}
+            hasNextChapter={hasNextChapter}
+            hasPreviousChapter={hasPreviousChapter}
+            isPlaying={isPlaying}
+            nextChapter={nextChapter}
+            onReturn={() => {
+              window.focus();
+              popOut.close();
+            }}
+            playPending={playPending}
+            playbackBook={playbackBook}
+            popOut={popOut.current}
+            position={position}
+            reconcileBeforeResume={() => foregroundProgressActionsRef.current.adoptNewerServerProgress()}
+            restartOrPreviousChapter={restartOrPreviousChapter}
+            scrubbedElapsed={scrubbedElapsed}
+            seekBookPosition={seekBookPosition}
+            seekBy={seekBy}
+            seekTo={seekTo}
+            setScrubPreview={setScrubPreview}
+            sliderMax={sliderMax}
+            speed={speed}
+            togglePlayback={togglePlayback}
+            updateSpeed={updateSpeed}
+          />
+        </DeferredView>
       ) : null}
 
       {deskView && playbackBook && currentTrack ? (
@@ -2582,6 +2581,7 @@ export function MainApp({
 
       {/* One presence for every player sheet, so moving from one sheet to
           another swaps them rather than playing one sheet's exit. */}
+      <DeferredView>
       <SheetPresence>
       {nativePlayerSheet === "details" && playbackBook ? (
         <BookDetailsSheet
@@ -2663,6 +2663,7 @@ export function MainApp({
         />
       ) : null}
       </SheetPresence>
+      </DeferredView>
 
       <LazyViewBoundary>
       <Suspense fallback={null}>
@@ -2691,17 +2692,20 @@ export function MainApp({
       </Suspense>
       </LazyViewBoundary>
 
-      <FinishedBookPrompt
-        books={books}
-        userId={currentUser.id}
-        enabled={capabilities.clips && !demoMode && !localMode}
-        quiet={startupViewReady && launchCoverLifted && !isPlaying && !playPending && !completionPendingBookId
-          && !readerShown && !nativePlayerSheet
-          && !(native && nativeTab === "reading")}
-        playing={isPlaying || playPending}
-        completedPlaybackBook={completedPlaybackBook}
-        hasMiniPlayer={hasMiniPlayer && (!native || nativeTab === "shelf" || nativeTab === "games")}
-      />
+      {capabilities.clips && !demoMode && !localMode && (hasFinishedBooks || completedPlaybackBook) ? (
+        <DeferredView>
+          <FinishedBookPrompt
+            books={books}
+            userId={currentUser.id}
+            quiet={startupViewReady && launchCoverLifted && !isPlaying && !playPending && !completionPendingBookId
+              && !readerShown && !nativePlayerSheet
+              && !(native && nativeTab === "reading")}
+            playing={isPlaying || playPending}
+            completedPlaybackBook={completedPlaybackBook}
+            hasMiniPlayer={hasMiniPlayer && (!native || nativeTab === "shelf" || nativeTab === "games")}
+          />
+        </DeferredView>
+      ) : null}
 
       <WrappedLaunchGate
         user={currentUser}

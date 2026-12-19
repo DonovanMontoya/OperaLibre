@@ -5,14 +5,28 @@ import { authenticateOwner, claimRole, type Claim, type TransactionalStorage } f
 type Namespace = { idFromName(name: string): unknown; get(id: unknown): { fetch(request: Request): Promise<Response> } };
 type Environment = { OWNER_SECRET_DIGEST_HEX: string; SIGNING_SECRET: string; ROOMS: Namespace };
 const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+const hmacKeyCache = new Map<string, Promise<CryptoKey>>();
 
-function hexBytes(hex: string): Uint8Array | null {
+function hmacKey(secret: string): Promise<CryptoKey> {
+  let key = hmacKeyCache.get(secret);
+  if (!key) {
+    if (hmacKeyCache.size >= 16) hmacKeyCache.clear();
+    key = crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+    hmacKeyCache.set(secret, key);
+  }
+  return key;
+}
+
+function hexBytes(hex: string): Uint8Array<ArrayBuffer> | null {
   if (!/^[0-9a-f]{64}$/i.test(hex)) return null;
-  return Uint8Array.from(hex.match(/../g)!, byte => Number.parseInt(byte, 16));
+  const bytes = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return bytes;
 }
 
 async function mac(payload: string, secret: string): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const key = await hmacKey(secret);
   return Array.from(new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(payload))), b => b.toString(16).padStart(2, "0")).join("");
 }
 
@@ -48,11 +62,14 @@ export async function readBounded(request: Request, limit: number): Promise<stri
   const bytes = new Uint8Array(size);
   let offset = 0;
   for (const part of parts) { bytes.set(part, offset); offset += part.length; }
-  return new TextDecoder().decode(bytes);
+  return decoder.decode(bytes);
 }
 
 export async function issue(request: Request, env: Environment): Promise<Response> {
   if (!await ownerAuthorized(request, env)) return new Response(null, { status: 401 });
+  const limiter = env.ROOMS.get(env.ROOMS.idFromName("issuance-rate"));
+  const limited = await limiter.fetch(new Request("https://internal/rate", { method: "POST" }));
+  if (limited.status !== 204) return limited;
   if (!env.SIGNING_SECRET || env.SIGNING_SECRET.length < 32) return new Response(null, { status: 503 });
   const input = await readBounded(request, 4096);
   if (input === null) return new Response(null, { status: 413 });
@@ -71,9 +88,9 @@ export async function consume(storage: TransactionalStorage, expectedRoom: strin
 
 export async function verifyClaim(expectedRoom: string, payload: string, signature: string, secret: string, now: number): Promise<Claim | null> {
   if (payload.length > 4096 || !/^[0-9a-f]{64}$/.test(signature) || !secret || secret.length < 32) return null;
-  const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  const key = await hmacKey(secret);
   const tag = hexBytes(signature);
-  if (!tag || !await crypto.subtle.verify("HMAC", key, Uint8Array.from(tag), encoder.encode(payload))) return null;
+  if (!tag || !await crypto.subtle.verify("HMAC", key, tag, encoder.encode(payload))) return null;
   try {
     const claim = JSON.parse(payload) as Claim;
     return claim.room === expectedRoom && ["producer", "recipient"].includes(claim.role) && typeof claim.nonce === "string" && Number.isSafeInteger(claim.expiresAt) && claim.expiresAt > now ? claim : null;

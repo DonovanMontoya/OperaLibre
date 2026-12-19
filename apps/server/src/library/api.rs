@@ -137,12 +137,8 @@ async fn catalogue_page(
         let start = query
             .limit
             .and(query.cursor.as_deref())
-            .and_then(|cursor| {
-                library
-                    .books
-                    .iter()
-                    .position(|book| book.id == cursor && allowed(&book.id))
-            })
+            .filter(|cursor| allowed(cursor))
+            .and_then(|cursor| library.book_index(cursor))
             .map_or(0, |index| index + 1);
         let mut visible = library
             .books
@@ -290,11 +286,7 @@ pub(crate) async fn update_book_metadata(
 
     let updated_book = {
         let mut library = state.library.write().await;
-        let book = library
-            .books
-            .iter_mut()
-            .find(|candidate| candidate.id == book_id)
-            .ok_or(ApiError::not_found("Book not found"))?;
+        let book = library.book_mut(&book_id)?;
         apply_book_metadata_override(book, &metadata_override);
         book.clone()
     };

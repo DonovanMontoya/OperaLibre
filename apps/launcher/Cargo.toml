@@ -23,6 +23,13 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = 0
 
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
 [lints.clippy]
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"

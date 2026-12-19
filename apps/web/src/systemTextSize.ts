@@ -9,7 +9,7 @@ const MIN_SCALE = 0.9;
 const MAX_SCALE = 2;
 const LARGE_SCALE = 1.35;
 
-export function textScaleFor(bodyPx: number): number {
+function textScaleFor(bodyPx: number): number {
   if (!Number.isFinite(bodyPx) || bodyPx <= 0) return 1;
   return Math.min(MAX_SCALE, Math.max(MIN_SCALE, bodyPx / DEFAULT_BODY_PX));
 }

@@ -122,13 +122,6 @@ mod share_metadata;
 #[cfg(test)]
 mod share_peer_tests;
 mod share_preview_crypto;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "RecoveryStore prepare and restore are only called from tests"
-    )
-)]
 mod share_sender_recovery;
 mod share_setup;
 mod storage;
@@ -685,6 +678,7 @@ fn build_app_state(
             config.port,
         )?,
         sync_dir: config.data_dir.join("sync"),
+        parsed_sync_maps: Default::default(),
         sync_schedule_lock: Arc::new(Mutex::new(())),
         sync_report_backfill: Arc::default(),
         covers_dir: config.data_dir.join("covers"),

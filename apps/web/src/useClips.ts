@@ -133,6 +133,11 @@ export function useClips({
   const [sharingId, setSharingId] = useState<string | null>(null);
   const [audition, setAudition] = useState<Audition | null>(null);
   const [returningTo, setReturningTo] = useState<number | null>(null);
+  // A pending edit can finish after its sheet closes on a different book.
+  const [clipRevisions, setClipRevisions] = useState(() => new Map<string, number>());
+  function markChanged(id: string) {
+    setClipRevisions((previous) => new Map(previous).set(id, (previous.get(id) ?? 0) + 1));
+  }
   const [reloads, setReloads] = useState(0);
 
   const pendingRef = useRef(pending);
@@ -182,6 +187,7 @@ export function useClips({
       if (removed) await deleteClip(clip, signal);
       if (!ownsDelivery(signal)) return "waiting";
       storePending(pendingRef.current.filter((candidate) => candidate.id !== clip.id));
+      markChanged(clip.bookId);
       if (removed) setSaved((current) => current.filter((candidate) => candidate.id !== clip.id));
       else if (stored && stored.bookId === bookIdRef.current) {
         const delivered = stored;
@@ -299,6 +305,7 @@ export function useClips({
     }
     try {
       const stored = await updateClip(next);
+      markChanged(clip.bookId);
       setSaved((current) => current.map((candidate) => candidate.id === stored.id ? stored : candidate));
       setError(null);
       return true;
@@ -319,6 +326,7 @@ export function useClips({
     }
     try {
       await deleteClip(clip);
+      markChanged(clip.bookId);
       setSaved((current) => current.filter((candidate) => candidate.id !== clip.id));
       setError(null);
     } catch (failure) {
@@ -441,6 +449,9 @@ export function useClips({
   );
 
   return {
+    collectionBookId,
+    pending,
+    clipRevisions,
     canExportAudio,
     change,
     clips,

@@ -1,8 +1,9 @@
-//! Bounded staging and integrity checks for an experimental share transfer.
-//! This module is not connected to a production route.
+//! Gift transfer frames, resume checks and a test receiver.
 
 use sha2::{Digest, Sha256};
-use std::io::{Read, Seek, SeekFrom, Write};
+#[cfg(any(test, feature = "test-fixtures"))]
+use std::io::Write;
+use std::io::{Read, Seek, SeekFrom};
 
 const MAX_CHUNK: usize = 64 * 1024;
 
@@ -13,6 +14,7 @@ pub struct ResumeRequest {
     pub prefix_sha256: String,
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 pub fn verify_resume_request<F: Read + Seek>(
     file: &mut F,
     expected_size: u64,
@@ -45,6 +47,7 @@ pub fn verify_resume_request_checked<F: Read + Seek>(
 
 /// Validate a recipient's proposed resume point against the selected archive
 /// before sending from that point. The handle remains positioned at offset.
+#[cfg(any(test, feature = "test-fixtures"))]
 pub fn verify_resume_prefix<F: Read + Seek>(
     file: &mut F,
     offset: u64,
@@ -105,6 +108,7 @@ pub fn encode_chunk(
     Ok(frame)
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 pub fn decode_chunk(frame: &[u8]) -> anyhow::Result<(&str, u64, bool, &[u8])> {
     anyhow::ensure!(!frame.is_empty(), "empty frame");
     let id_len = frame[0] as usize;
@@ -125,6 +129,7 @@ pub fn decode_chunk(frame: &[u8]) -> anyhow::Result<(&str, u64, bool, &[u8])> {
     Ok((id, offset, final_chunk, &frame[header + 13..]))
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 pub struct Receiver<F> {
     file: F,
     hasher: Sha256,
@@ -133,8 +138,8 @@ pub struct Receiver<F> {
     expected_digest: [u8; 32],
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 impl<F: Read + Write + Seek> Receiver<F> {
-    #[cfg(any(test, feature = "test-fixtures"))]
     pub fn interrupt(self) -> F {
         self.file
     }

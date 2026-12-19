@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import "../src/styles.css";
-import { GiftShareAction, GiftShareDialog, useBookGiftSending } from "../src/GiftShareDialog";
+import { GiftShareAction, useBookGiftSending } from "../src/GiftShareAction";
+import { GiftShareDialog } from "../src/GiftShareDialog";
 import { setServerConnection, setStoredToken, setUnauthorizedHandler, setBookGiftsEnabled, installGiftBrokerOnCloudflare, deleteGiftOwnerConfiguration } from "../src/api";
 
 declare global { interface Window { senderSwitchServer(origin: string, token: string): void; senderUnauthorizedCount: number } }

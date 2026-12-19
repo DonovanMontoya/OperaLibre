@@ -1,13 +1,5 @@
 //! Bounded, transport-neutral contracts for one-time book sharing.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the create, preview, download, revocation-retry and sender-start handlers are only called from tests until gift routes are wired in"
-    )
-)]
-
 use crate::*;
 pub(crate) use operalibre_sharing::GIFT_MAX_LIFETIME_SECONDS;
 
@@ -318,14 +310,6 @@ pub(crate) struct VerifiedArchive {
     pub(crate) assets: Vec<VerifiedArchiveAsset>,
     pub(crate) size: u64,
     pub(crate) sha256: String,
-}
-
-fn hex_digest(bytes: impl AsRef<[u8]>) -> String {
-    bytes
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 fn safe_archive_name(name: &str) -> bool {
@@ -1342,6 +1326,7 @@ async fn cleanup_failed_preparation(
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg(test)]
 pub(crate) struct CreateShareRequest {
     pub(crate) manifest: ShareManifest,
     pub(crate) expires_in_seconds: Option<i64>,
@@ -1361,7 +1346,7 @@ fn share_digest_string(token: &str) -> String {
 
 async fn read_invitations(database: &Database) -> Result<Vec<ShareInvitation>, ApiError> {
     database
-        .call(
+        .read(
             |connection| match read_document(connection, SHARE_INVITATIONS_DOCUMENT)? {
                 Some(payload) => serde_json::from_str(&payload).map_err(|error| {
                     rusqlite::Error::FromSqlConversionFailure(
@@ -1457,6 +1442,7 @@ fn omit_cover_if_preview_exceeds_payload_limit(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) async fn create_share(
     state: State<AppState>,
     Extension(auth): Extension<AuthUser>,
@@ -1567,6 +1553,7 @@ pub(crate) async fn create_share(
     }))
 }
 
+#[cfg(test)]
 pub(crate) async fn share_preview(
     state: State<AppState>,
     Path(token): Path<String>,
@@ -1764,6 +1751,7 @@ async fn revoke_lost_gifts(
 
 /// Retry persisted revocations after restart with explicitly supplied owner
 /// credentials. Stored origins are compared, never fetched as arbitrary URLs.
+#[cfg(test)]
 pub(crate) async fn retry_share_broker_revocation(
     state: &AppState,
     auth: &AuthUser,
@@ -1805,6 +1793,7 @@ pub(crate) async fn retry_share_broker_revocation(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg(test)]
 pub(crate) struct RetryBrokerRevocationsRequest {
     broker_origin: String,
     owner_secret: String,
@@ -1819,6 +1808,7 @@ pub(crate) struct RetryBrokerRevocationsResponse {
 
 /// Owner-only experimental setup action. The supplied origin is used only to
 /// match previously persisted targets, never to fetch an arbitrary stored URL.
+#[cfg(test)]
 pub(crate) async fn retry_owner_broker_revocations(
     state: State<AppState>,
     Extension(auth): Extension<AuthUser>,
@@ -1937,6 +1927,7 @@ impl PreparedShareSession {
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn start_invitation_sender(
     enabled: bool,
     state: &AppState,
@@ -1957,6 +1948,7 @@ pub(crate) async fn start_invitation_sender(
     .await
 }
 
+#[cfg(test)]
 pub(crate) async fn start_invitation_sender_with_connectivity(
     enabled: bool,
     state: &AppState,
@@ -2354,6 +2346,7 @@ pub(crate) use recovery::{
 /// Transfer the server's bounded book archive after the recipient accepts the
 /// preview. This is intentionally a one-way bearer route; it never creates a
 /// recipient account or exposes the sender's session.
+#[cfg(test)]
 pub(crate) async fn share_download(
     state: State<AppState>,
     Path(token): Path<String>,

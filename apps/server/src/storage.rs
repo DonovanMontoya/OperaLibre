@@ -318,13 +318,12 @@ impl ProgressStore {
     ) -> Result<Option<Progress>, ApiError> {
         let (user_id, book_id) = (user_id.to_string(), book_id.to_string());
         self.db
-            .call(move |connection| {
+            .read(move |connection| {
                 connection
-                    .query_row(
-                        "SELECT * FROM progress WHERE user_id = ?1 AND book_id = ?2",
-                        params![user_id, book_id],
-                        |row| progress_from_row(row, book_id.clone()),
-                    )
+                    .prepare_cached("SELECT * FROM progress WHERE user_id = ?1 AND book_id = ?2")?
+                    .query_row(params![user_id, book_id], |row| {
+                        progress_from_row(row, book_id.clone())
+                    })
                     .optional()
             })
             .await
@@ -336,9 +335,9 @@ impl ProgressStore {
     ) -> Result<HashMap<String, Progress>, ApiError> {
         let user_id = user_id.to_string();
         self.db
-            .call(move |connection| {
+            .read(move |connection| {
                 let mut statement =
-                    connection.prepare("SELECT * FROM progress WHERE user_id = ?1")?;
+                    connection.prepare_cached("SELECT * FROM progress WHERE user_id = ?1")?;
                 let rows = statement.query_map(params![user_id], |row| {
                     let book_id: String = row.get("book_id")?;
                     Ok((book_id.clone(), progress_from_row(row, book_id)?))
@@ -357,10 +356,10 @@ impl ProgressStore {
         }
         let user_ids: Vec<String> = user_ids.iter().cloned().collect();
         self.db
-            .call(move |connection| {
+            .read(move |connection| {
                 let mut found = HashMap::new();
                 let mut statement =
-                    connection.prepare("SELECT * FROM progress WHERE user_id = ?1")?;
+                    connection.prepare_cached("SELECT * FROM progress WHERE user_id = ?1")?;
                 for user_id in user_ids {
                     let rows = statement.query_map(params![user_id], |row| {
                         let book_id: String = row.get("book_id")?;
@@ -399,8 +398,8 @@ impl ProgressStore {
     ) -> Result<HashSet<String>, ApiError> {
         let now_ms = unix_now_millis();
         self.db
-            .call(move |connection| {
-                let mut statement = connection.prepare(query)?;
+            .read(move |connection| {
+                let mut statement = connection.prepare_cached(query)?;
                 let rows = statement.query_map([], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
                 })?;
@@ -430,9 +429,8 @@ impl ProgressStore {
         self.db
             .transaction_for_listener(&listener, move |transaction| {
                 let previous = transaction
-                    .query_row(
-                        "SELECT * FROM progress WHERE user_id = ?1 AND book_id = ?2",
-                        params![user_id, book_id],
+                    .prepare_cached("SELECT * FROM progress WHERE user_id = ?1 AND book_id = ?2")?
+                    .query_row(params![user_id, book_id],
                         |row| progress_from_row(row, book_id.clone()),
                     )
                     .optional()?;
@@ -544,7 +542,7 @@ impl BookSettingsStore {
         let (user_id, book_id) = (user_id.to_string(), book_id.to_string());
         Ok(self
             .db
-            .call(move |connection| {
+            .read(move |connection| {
                 connection
                     .query_row(
                         "SELECT volume_gain, manual, auto_volume FROM book_settings
@@ -564,8 +562,8 @@ impl BookSettingsStore {
     ) -> Result<HashMap<String, BookVolumeSetting>, ApiError> {
         let user_id = user_id.to_string();
         self.db
-            .call(move |connection| {
-                let mut statement = connection.prepare(
+            .read(move |connection| {
+                let mut statement = connection.prepare_cached(
                     "SELECT volume_gain, manual, auto_volume, book_id FROM book_settings
                      WHERE user_id = ?1",
                 )?;
@@ -688,6 +686,14 @@ impl<T: Serialize + Clone + Send + Sync + 'static> CachedStore<T> {
     where
         F: FnOnce(&mut T) -> Result<R, ApiError>,
     {
+        self.mutate_if_changed(|draft| change(draft).map(|result| (result, true)))
+            .await
+    }
+
+    pub(crate) async fn mutate_if_changed<R>(
+        &self,
+        change: impl FnOnce(&mut T) -> Result<(R, bool), ApiError>,
+    ) -> Result<R, ApiError> {
         let state_guard = self.db.state_read_guard().await;
         self.mutate_while_guarded(state_guard, change, |_| {}).await
     }
@@ -695,12 +701,15 @@ impl<T: Serialize + Clone + Send + Sync + 'static> CachedStore<T> {
     async fn mutate_while_guarded<R>(
         &self,
         state_guard: tokio::sync::OwnedRwLockReadGuard<()>,
-        change: impl FnOnce(&mut T) -> Result<R, ApiError>,
+        change: impl FnOnce(&mut T) -> Result<(R, bool), ApiError>,
         after_commit: impl FnOnce(&T) + Send + 'static,
     ) -> Result<R, ApiError> {
         let mut value = self.value.clone().write_owned().await;
         let mut draft = value.clone();
-        let outcome = change(&mut draft)?;
+        let (outcome, changed) = change(&mut draft)?;
+        if !changed {
+            return Ok(outcome);
+        }
         let payload = serde_json::to_string(&draft)?;
         let shape = self.persist;
         let stamp = self.stamp.clone();
@@ -880,9 +889,13 @@ impl SessionStore {
         let state_guard = self.inner.db.state_read_guard().await;
         let mut index = self.by_media_token.clone().write_owned().await;
         self.inner
-            .mutate_while_guarded(state_guard, change, move |sessions| {
-                *index = media_token_index(sessions);
-            })
+            .mutate_while_guarded(
+                state_guard,
+                |draft| change(draft).map(|result| (result, true)),
+                move |sessions| {
+                    *index = media_token_index(sessions);
+                },
+            )
             .await
     }
 
