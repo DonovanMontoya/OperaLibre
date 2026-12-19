@@ -49,7 +49,7 @@ test("streaming substitutions replace overlapping names once in chapters and CSS
   assert.equal(String(fetch.mock.calls[0].arguments[0]), epubEntryUrl(source, "/OPS/style.css"));
   const images = names.slice(0, -1);
   const html = images.map((name) => `<img src="${name}"/>`).join("");
-  const prose = '<p id="a.jpg">aa.jpg a.jpg</p><a href="https://example.org/a.jpg">a.jpg</a>';
+  const prose = '<p id="a.jpg">aa.jpg a.jpg</p><a href="https://example.org/a.jpg">a.jpg</a><a href="a.jpg">page</a><area href="aa.jpg"/>';
   const output = await resources.substitute(`<div>${html}${prose}</div>`, "/OPS/chapter.xhtml");
   assert.ok(output.includes(prose), output);
   for (const name of images) assert.ok(output.includes(epubEntryUrl(source, resolve(name))), output);
@@ -473,4 +473,33 @@ test("auxiliary sections keep their indices and NCX fallback uses its own direct
   assert.equal(notes.document, undefined);
   assert.equal("output" in notes, false);
   book.destroy();
+});
+
+test("offline asset exhaustion is reported instead of silently dropping pages", async () => {
+  const { EpubAssetLimitError } = await import("../src/epub/zip.ts");
+  const archive = streamingArchive(source, new AbortController().signal, "container");
+  archive.createUrl = async () => { throw new EpubAssetLimitError(); };
+  const resources = new EpubResources({
+    page: { id: "page", href: "page.jpg", resolvedPath: "/page.jpg", mediaType: "image/jpeg", properties: [] }
+  }, archive);
+  await assert.rejects(resources.prepare(), /128 MiB offline asset limit/);
+  archive.destroy();
+});
+
+test("an oversized cached archive reports the limit during lazy asset recovery", async (t) => {
+  const { bytes } = await cachedEpubFixture(t);
+  const data = Buffer.from(bytes);
+  const central = data.indexOf(Buffer.from([0x50, 0x4b, 1, 2]));
+  data.writeUInt32LE(257 * 1024 * 1024, central + 20);
+  data.writeUInt32LE(257 * 1024 * 1024, central + 24);
+  let offline = false;
+  t.mock.method(globalThis, "fetch", async () => {
+    if (offline) throw new TypeError("offline");
+    return new Response("container");
+  });
+  const prepared = await prepareEpubRead(source, new AbortController().signal, async () => bytes);
+  assert.ok(prepared.archive);
+  offline = true;
+  await assert.rejects(prepared.archive.recoverAssets(), /256 MiB unpacked archive size limit/);
+  prepared.archive.destroy();
 });

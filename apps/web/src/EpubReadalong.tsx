@@ -1,3 +1,4 @@
+import { EpubAssetLimitError } from "./epub/zip.ts";
 import { useColorVision } from "./useColorVision";
 import { sentenceHighlightStyle } from "./readerTheme";
 import { isBookPosture, isFlatSidePosture, useDeviceFold } from "./deviceFold";
@@ -993,8 +994,12 @@ export function EpubReadalong({
               void activeBook.recoverAssets().then((recovered) => {
                 if (!recovered || cancelled || !rendition) return;
                 rendition.clear();
-                void rendition.display(anchorCfiRef.current ?? locationRef.current?.start?.cfi ?? undefined);
-              }).catch(() => undefined);
+                return rendition.display(anchorCfiRef.current ?? locationRef.current?.start?.cfi ?? undefined);
+              }).catch((error: unknown) => {
+                if (cancelled || abortController.signal.aborted || !(error instanceof EpubAssetLimitError)) return;
+                setError("This EPUB could not be opened offline.");
+                setErrorDetail(error.message);
+              });
             };
             contents.document.addEventListener("error", (event) => {
               if ((event.target as Node | null)?.nodeType === Node.ELEMENT_NODE) assetFailed();
@@ -1113,8 +1118,6 @@ export function EpubReadalong({
         if (!cancelled) {
           setIsReady(true);
           setSlowToOpen(false);
-          setError(null);
-          setErrorDetail(null);
           if (readyTimeout !== null) {
             window.clearTimeout(readyTimeout);
             readyTimeout = null;

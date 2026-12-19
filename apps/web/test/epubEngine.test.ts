@@ -122,3 +122,32 @@ test("CFI assertions retain escaped brackets and commas", () => {
   assert.equal(cfi.path.steps[1].id, "a],b");
   assert.equal(cfi.path.offset, 8);
 });
+
+test("older WebViews inflate ZIP entries without exceeding the declared length", async (t) => {
+  const JSZip = createRequire(import.meta.url)("jszip");
+  const zip = new JSZip();
+  const contents = "A compressed chapter. ".repeat(9000);
+  zip.file("chapter.xhtml", contents, { compression: "DEFLATE" });
+  const buffer: Buffer = await zip.generateAsync({ type: "nodebuffer" });
+  const central = buffer.indexOf(Buffer.from([0x50, 0x4b, 1, 2]));
+  const original = Object.getOwnPropertyDescriptor(globalThis, "DecompressionStream")!;
+  t.after(() => { Object.defineProperty(globalThis, "DecompressionStream", original); });
+  for (const value of [undefined, class { constructor() { throw new TypeError("Unsupported format"); } }]) {
+    Object.defineProperty(globalThis, "DecompressionStream", { value, configurable: true });
+    const data = Buffer.from(buffer);
+    assert.equal(await ZipReader.open(data).getText("chapter.xhtml"), contents);
+    data.writeUInt32LE(32, central + 24);
+    await assert.rejects(ZipReader.open(data).getText("chapter.xhtml"), /size limit/);
+  }
+});
+
+test("a single oversized comic page reports the offline limit before decompression", async () => {
+  const JSZip = createRequire(import.meta.url)("jszip");
+  const zip = new JSZip();
+  zip.file("page.png", "tiny", { compression: "DEFLATE" });
+  const data: Buffer = await zip.generateAsync({ type: "nodebuffer" });
+  const central = data.indexOf(Buffer.from([0x50, 0x4b, 1, 2]));
+  data.writeUInt32LE(65 * 1024 * 1024, central + 24);
+  const { EpubAssetLimitError } = await import("../src/epub/zip.ts");
+  await assert.rejects(ZipReader.open(data).createUrl("page.png"), EpubAssetLimitError);
+});

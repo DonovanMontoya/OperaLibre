@@ -1,4 +1,4 @@
-/** EPUB Book, Spine, and Section model with zero external dependencies. */
+/** EPUB Book, Spine, and Section model. */
 
 import { EpubResources, ZipEpubArchive, type EpubArchive } from "./archive.ts";
 import { cfiFromElement, cfiSpineIndex, isCfiString, rangeFromCfi } from "./cfi.ts";
@@ -40,11 +40,15 @@ export class EpubSection {
   readonly mediaType: string;
   document?: Document;
   readonly linear: boolean;
+  readonly fixedLayout: boolean;
+  readonly rtl: boolean;
   private readonly book: EpubBook;
 
   constructor(descriptor: SpineItemDescriptor, book: EpubBook) {
     this.index = descriptor.index;
     this.linear = descriptor.linear;
+    this.fixedLayout = descriptor.fixedLayout;
+    this.rtl = descriptor.rtl;
     this.idref = descriptor.idref;
     this.href = descriptor.href;
     this.url = descriptor.url;
@@ -281,14 +285,18 @@ export class EpubBook {
   /** Fetches and parses an archive XML/XHTML/HTML document WITHOUT modifying section caches. */
   async load(path: string): Promise<Document> {
     const resolved = path.startsWith("/") ? path : this.resolve(path);
-    const text = await this.archive.getText(resolved);
+    const section = this.spine.get(resolved);
+    const text = section ? await this.readSectionHtml(section) : await this.archive.getText(resolved);
     return parseMarkupDocument(text, resolved);
   }
 
-  /** Reads raw chapter markup from the archive and notifies spine content hooks if registered. */
+  /** Wrap bitmap pages so they follow the usual asset substitution and content policy. */
   async readSectionHtml(section: EpubSection): Promise<string> {
-    const text = await this.archive.getText(section.url);
-    return text;
+    if (section.mediaType.startsWith("image/") && section.mediaType !== "image/svg+xml") {
+      const src = section.url.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+      return `<html xmlns="http://www.w3.org/1999/xhtml"><head/><body><img src="${src}" alt=""/></body></html>`;
+    }
+    return this.archive.getText(section.url);
   }
 
   /** Refreshes resource URLs if a streaming archive fell back to a cached offline copy. */

@@ -14,6 +14,8 @@ export interface SpineItemDescriptor {
   index: number;
   idref: string;
   linear: boolean;
+  fixedLayout: boolean;
+  rtl: boolean;
   /** Package-relative href (e.g. `c1.xhtml` or `Text/c1.xhtml`). */
   href: string;
   /** Archive-root-relative path with leading `/` (e.g. `/OPS/c1.xhtml`). */
@@ -157,6 +159,10 @@ export function parseOpfPackage(opfXml: string, opfPath: string): EpubPackaging 
     }
   }
 
+  const fixedLayout = allByLocalName(doc, "meta").some((meta) =>
+    meta.getAttribute("property") === "rendition:layout" && !meta.hasAttribute("refines")
+    && meta.textContent?.trim() === "pre-paginated"
+  );
   const spine: SpineItemDescriptor[] = [];
   if (spineEl) {
     for (const itemref of allByLocalName(spineEl, "itemref")) {
@@ -167,7 +173,11 @@ export function parseOpfPackage(opfXml: string, opfPath: string): EpubPackaging 
       const index = spine.length;
       const cfiStep = (index + 1) * 2;
       const idrefAttr = itemref.getAttribute("id")?.trim() || idref;
+      const properties = (itemref.getAttribute("properties") ?? "").split(/\s+/);
       spine.push({
+        rtl: spineEl.getAttribute("page-progression-direction") === "rtl",
+        fixedLayout: item.mediaType.startsWith("image/") || properties.includes("rendition:layout-pre-paginated")
+          || (fixedLayout && !properties.includes("rendition:layout-reflowable")),
         index,
         idref,
         linear: itemref.getAttribute("linear") !== "no",

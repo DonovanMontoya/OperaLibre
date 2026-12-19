@@ -1,3 +1,4 @@
+import { EpubAssetLimitError } from "./epub/zip.ts";
 import { ZipEpubArchive, type EpubArchive } from "./epub/archive.ts";
 
 /** Keep the original media token and reverse-proxy prefix on every member URL. */
@@ -246,7 +247,8 @@ function cachedStreamingArchive(
         } catch (error) {
           try {
             return !!await recover(error);
-          } catch {
+          } catch (recoveryError) {
+            if (recoveryError instanceof EpubAssetLimitError) throw recoveryError;
             // No local copy, or the failure was not a network outage.
             checkActive();
             return false;

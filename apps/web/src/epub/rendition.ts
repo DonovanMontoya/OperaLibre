@@ -225,7 +225,7 @@ interface LayoutMetrics {
 
 export interface RenditionManagerView {
   container: HTMLElement;
-  layout: { name: "reflowable" };
+  layout: { name: "reflowable" | "pre-paginated" };
   display(section: EpubSection, target?: string): Promise<void>;
   updateLayout(): void;
 }
@@ -255,6 +255,7 @@ export class EpubRendition {
   private currentSection: EpubSection | null = null;
   private currentContents: EpubContents | null = null;
   private currentPageIndex = 0;
+  private reversePages = false;
   private metrics: LayoutMetrics = {
     stageWidth: 0,
     stageHeight: 0,
@@ -295,7 +296,7 @@ export class EpubRendition {
     this.host.appendChild(this.container);
 
     this.themes = new EpubThemes(() => {
-      if (this.currentContents?.document) {
+      if (this.currentContents?.document && this.manager.layout.name === "reflowable") {
         this.themes.applyToDocument(this.currentContents.document);
         this.redrawAnnotations();
       }
@@ -585,7 +586,21 @@ export class EpubRendition {
       }
     };
 
-    this.themes.applyToDocument(loadedDoc);
+    this.manager.layout.name = section.fixedLayout ? "pre-paginated" : "reflowable";
+    if (!section.fixedLayout) {
+      this.themes.applyToDocument(loadedDoc);
+      const root = loadedDoc.documentElement;
+      const style = loadedWin.getComputedStyle(root);
+      const bodyStyle = loadedWin.getComputedStyle(loadedDoc.body);
+      // Column progression belongs to the root, even when only body declares direction.
+      const vertical = style.writingMode.startsWith("vertical");
+      if (!vertical && !root.hasAttribute("dir") && (section.rtl || bodyStyle.direction === "rtl")) {
+        root.dir = "rtl";
+      }
+      this.reversePages = vertical ? style.writingMode === "vertical-rl" : style.direction === "rtl";
+    } else {
+      this.reversePages = false;
+    }
     this.applyPaginationLayout(stageWidth, stageHeight);
 
     // Wait briefly for synchronous fonts/images already in cache to settle dimensions.
@@ -607,12 +622,18 @@ export class EpubRendition {
     const body = doc.body;
     if (!html || !body) return;
 
-    const spread = this.settings.spread === "always";
+    const fixed = this.manager.layout.name === "pre-paginated";
+    const vertical = this.currentContents.window.getComputedStyle(html).writingMode.startsWith("vertical");
+    const spread = !fixed && !vertical && this.settings.spread === "always";
     const colsPerPage = spread ? 2 : 1;
     // Pick gap parity so (stageWidth - gap) is evenly divisible by 2 in spread mode.
     const columnGap = spread ? (stageWidth % 2 === 0 ? 32 : 31) : 0;
     const columnWidth = spread ? Math.max(1, (stageWidth - columnGap) / 2) : stageWidth;
-    const stride = spread ? stageWidth + columnGap : stageWidth;
+    // Vertical lines flow continuously across the viewport. Overlap by one
+    // line so a glyph cut at a page edge is fully visible on the next turn.
+    const overlap = vertical && !fixed ? Math.min(Math.floor(stageWidth / 3),
+      Math.ceil(parseFloat(this.currentContents.window.getComputedStyle(body).lineHeight) || 32)) : 0;
+    const stride = stageWidth + columnGap - overlap;
 
     let layoutStyle = doc.getElementById("__operalibre-layout-style") as HTMLStyleElement | null;
     if (!layoutStyle) {
@@ -620,13 +641,13 @@ export class EpubRendition {
       layoutStyle.id = "__operalibre-layout-style";
       (doc.head ?? html).appendChild(layoutStyle);
     }
-    layoutStyle.textContent = `
+    layoutStyle.textContent = fixed ? fixedPageStyles(doc, stageWidth, stageHeight) : `
       html {
         height: ${stageHeight}px !important;
         margin: 0 !important;
         padding: 0 !important;
         box-sizing: border-box !important;
-        column-width: ${columnWidth}px !important;
+        column-width: ${vertical ? "auto" : columnWidth + "px"} !important;
         column-gap: ${columnGap}px !important;
         column-fill: auto !important;
         overflow: hidden !important;
@@ -635,6 +656,7 @@ export class EpubRendition {
         margin: 0 !important;
         box-sizing: border-box !important;
         min-height: ${stageHeight}px !important;
+        ${vertical ? `height: ${stageHeight}px !important; padding: 0 ${stageWidth * 0.05}px !important;` : ""}
       }
       img, svg {
         max-height: ${Math.max(40, stageHeight - 16)}px !important;
@@ -645,11 +667,11 @@ export class EpubRendition {
     // Measure multi-column horizontal extent at one viewport width first.
     this.iframe.style.width = `${stageWidth}px`;
     this.iframe.style.height = `${stageHeight}px`;
-    const scrollWidth = Math.max(stageWidth, html.scrollWidth, body.scrollWidth);
-    const totalPages = Math.max(1, Math.ceil((scrollWidth + columnGap - 1) / stride));
+    const scrollWidth = fixed ? stageWidth : Math.max(stageWidth, html.scrollWidth, body.scrollWidth);
+    const totalPages = Math.max(1, Math.ceil((scrollWidth - stageWidth - 1) / stride) + 1);
     // Set iframe width so `(iframeWidth + columnGap) / (columnWidth + columnGap)`
     // is an exact integer (`totalPages * colsPerPage`), preventing column stretching.
-    const iframeWidth = totalPages * stride - columnGap;
+    const iframeWidth = (totalPages - 1) * stride + stageWidth;
     this.iframe.style.width = `${iframeWidth}px`;
     this.iframe.style.height = `${stageHeight}px`;
     this.viewWrap.style.width = `${iframeWidth}px`;
@@ -670,10 +692,16 @@ export class EpubRendition {
     };
   }
 
+  // Geometry uses physical left-to-right coordinates. Navigation and progress
+  // use reading order. The same reflection converts in either direction.
+  private reflectPage(index: number): number {
+    return this.reversePages ? this.metrics.totalPages - 1 - index : index;
+  }
+
   private setPageIndex(pageIndex: number): void {
     const clamped = Math.max(0, Math.min(pageIndex, this.metrics.totalPages - 1));
     this.currentPageIndex = clamped;
-    this.container.scrollLeft = clamped * this.metrics.stride;
+    this.container.scrollLeft = this.reflectPage(clamped) * this.metrics.stride;
   }
 
   private jumpToTargetInCurrentDoc(target: string): void {
@@ -685,6 +713,12 @@ export class EpubRendition {
     if (isCfiString(target)) {
       const range = rangeFromCfi(target, doc);
       if (range) {
+        // A collapsed caret can resolve to the preceding line at a wrap,
+        // or have no rectangle at all in WebKit. Measure the saved character.
+        if (range.collapsed && range.startContainer.nodeType === 3
+          && range.startOffset < (range.startContainer as Text).length) {
+          range.setEnd(range.startContainer, range.startOffset + 1);
+        }
         rect = firstNonEmptyRect(range);
         if (!rect && range.startContainer.nodeType === 1) {
           rect = (range.startContainer as Element).getBoundingClientRect();
@@ -703,7 +737,7 @@ export class EpubRendition {
       return;
     }
     const pageIndex = Math.floor((rect.left + 1) / this.metrics.stride);
-    this.setPageIndex(pageIndex);
+    this.setPageIndex(this.reflectPage(pageIndex));
   }
 
   next(): Promise<void> {
@@ -768,10 +802,12 @@ export class EpubRendition {
 
     const doc = contents.document;
     const { stride, stageWidth, totalPages } = this.metrics;
-    const viewLeft = this.currentPageIndex * stride;
-    const viewRight = viewLeft + stageWidth;
+    const viewLeft = this.reflectPage(this.currentPageIndex) * stride;
+    // Assign overlapping lines to only one page so a saved CFI reopens there.
+    const viewRight = viewLeft + (this.reflectPage(this.currentPageIndex) === totalPages - 1
+      ? stageWidth : Math.min(stride, stageWidth));
 
-    const { startCfi, endCfi } = computeVisibleCfiBounds(doc, section.cfiBase, viewLeft, viewRight);
+    const { startCfi, endCfi } = computeVisibleCfiBounds(doc, section.cfiBase, viewLeft, viewRight, this.reversePages);
     const spineLen = Math.max(1, this.book.spine.items.length);
     const sectionFraction = (this.currentPageIndex + 1) / Math.max(1, totalPages);
     const percentage = Math.min(1, Math.max(0, (section.index + sectionFraction - 1 / Math.max(1, totalPages)) / spineLen));
@@ -870,6 +906,34 @@ export class EpubRendition {
   }
 }
 
+// Keep publisher coordinates intact, including absolute text over artwork.
+// Scale inside the frame so selection and annotation rectangles stay in stage pixels.
+function fixedPageStyles(doc: Document, width: number, height: number): string {
+  const viewport = doc.querySelector('meta[name="viewport" i]')?.getAttribute("content") ?? "";
+  const pageWidth = Number(/\bwidth\s*=\s*([\d.]+)/i.exec(viewport)?.[1]);
+  const pageHeight = Number(/\bheight\s*=\s*([\d.]+)/i.exec(viewport)?.[1]);
+  const base = `
+    html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !important; touch-action: none; }
+    html { width: 100%; height: 100%; }
+  `;
+  if (pageWidth >= 1 && pageHeight >= 1 && pageWidth <= 65536 && pageHeight <= 65536) {
+    const scale = Math.min(width / pageWidth, height / pageHeight);
+    const x = (width - pageWidth * scale) / 2;
+    const y = (height - pageHeight * scale) / 2;
+    return base + `
+      body {
+        width: ${pageWidth}px !important; height: ${pageHeight}px !important;
+        transform-origin: top left !important;
+        transform: translate(${x}px, ${y}px) scale(${scale}) !important;
+      }`;
+  }
+  return base + `
+    body { width: 100%; height: 100%; }
+    body > img:only-child, body > svg:only-child {
+      display: block; width: 100% !important; height: 100% !important; object-fit: contain;
+    }`;
+}
+
 function firstNonEmptyRect(range: Range): DOMRect | null {
   for (const r of Array.from(range.getClientRects())) {
     if (r.width > 0 || r.height > 0) return r;
@@ -885,7 +949,7 @@ function charRectInNode(doc: Document, node: Text, index: number): DOMRect | nul
   return firstNonEmptyRect(range);
 }
 
-function findFirstVisibleOffset(doc: Document, node: Text, viewLeft: number, viewRight: number): number | null {
+function findFirstVisibleOffset(doc: Document, node: Text, viewLeft: number, viewRight: number, reverse: boolean): number | null {
   const len = node.data.length;
   if (len === 0) return null;
   let lo = 0;
@@ -898,8 +962,8 @@ function findFirstVisibleOffset(doc: Document, node: Text, viewLeft: number, vie
       lo = mid + 1;
       continue;
     }
-    if (rect.left >= viewLeft - 1) {
-      if (rect.left < viewRight - 1) {
+    if (reverse ? rect.left < viewRight - 1 : rect.left >= viewLeft - 1) {
+      if (rect.left >= viewLeft - 1 && rect.left < viewRight - 1) {
         best = mid;
       }
       hi = mid - 1;
@@ -917,7 +981,7 @@ function findFirstVisibleOffset(doc: Document, node: Text, viewLeft: number, vie
   return null;
 }
 
-function findLastVisibleOffset(doc: Document, node: Text, viewLeft: number, viewRight: number): number | null {
+function findLastVisibleOffset(doc: Document, node: Text, viewLeft: number, viewRight: number, reverse: boolean): number | null {
   const len = node.data.length;
   if (len === 0) return null;
   let lo = 0;
@@ -930,8 +994,8 @@ function findLastVisibleOffset(doc: Document, node: Text, viewLeft: number, view
       hi = mid - 1;
       continue;
     }
-    if (rect.left < viewRight - 1) {
-      if (rect.left >= viewLeft - 1) {
+    if (reverse ? rect.left >= viewLeft - 1 : rect.left < viewRight - 1) {
+      if (rect.left >= viewLeft - 1 && rect.left < viewRight - 1) {
         best = mid;
       }
       lo = mid + 1;
@@ -952,7 +1016,8 @@ function computeVisibleCfiBounds(
   doc: Document,
   cfiBase: string,
   viewLeft: number,
-  viewRight: number
+  viewRight: number,
+  reverse: boolean
 ): { startCfi: string; endCfi: string } {
   const body = doc.body;
   const walker = doc.createTreeWalker(body, NodeFilter.SHOW_TEXT);
@@ -969,11 +1034,11 @@ function computeVisibleCfiBounds(
     let passedViewport = false;
     for (const r of Array.from(probe.getClientRects())) {
       if (r.width === 0 && r.height === 0) continue;
-      if (r.right > viewLeft + 1 && r.left < viewRight - 1) {
+      if (r.left >= viewLeft - 1 && r.left < viewRight - 1) {
         intersects = true;
         break;
       }
-      if (r.left >= viewRight - 1) {
+      if (reverse ? r.right <= viewLeft + 1 : r.left >= viewRight - 1) {
         passedViewport = true;
       }
     }
@@ -986,8 +1051,8 @@ function computeVisibleCfiBounds(
   }
 
   if (firstNode && lastNode) {
-    const startOff = findFirstVisibleOffset(doc, firstNode, viewLeft, viewRight) ?? 0;
-    const endOff = findLastVisibleOffset(doc, lastNode, viewLeft, viewRight) ?? lastNode.data.length;
+    const startOff = findFirstVisibleOffset(doc, firstNode, viewLeft, viewRight, reverse) ?? 0;
+    const endOff = findLastVisibleOffset(doc, lastNode, viewLeft, viewRight, reverse) ?? lastNode.data.length;
     const startRange = doc.createRange();
     startRange.setStart(firstNode, startOff);
     startRange.collapse(true);

@@ -2,7 +2,7 @@
  * whole-file ZIP ArrayBuffers and lazy authenticated streaming entry URLs. */
 
 import { dirnamePosix, resolvePosix, type ManifestItem } from "./package.ts";
-import { ZipReader } from "./zip.ts";
+import { EpubAssetLimitError, ZipReader } from "./zip.ts";
 
 export interface EpubArchive {
   getText(path: string): Promise<string>;
@@ -132,6 +132,7 @@ export class EpubResources {
       if (previous && previous !== next) this.archive.revokeUrl(previous);
     } catch (error) {
       if (error instanceof Error && error.name === "AbortError") throw error;
+      if (error instanceof EpubAssetLimitError) throw error;
       // A missing optional asset should not abort opening the book.
     }
   }
@@ -163,6 +164,9 @@ export class EpubResources {
     for (const element of Array.from(doc.getElementsByTagName("*"))) {
       for (const attr of Array.from(element.attributes)) {
         const name = attr.name.toLowerCase();
+        // Keep internal navigation in book coordinates, including image pages.
+        if ((name === "href" || name === "xlink:href")
+          && (element.localName === "a" || element.localName === "area")) continue;
         if (["src", "href", "xlink:href", "poster", "background"].includes(name)
           || (name === "data" && element.localName === "object")) {
           if (name === "src" && element.localName === "img") await this.includeImage(attr.value, documentPath);
@@ -194,6 +198,7 @@ export class EpubResources {
         text = await this.archive.getText(path);
       } catch (error) {
         if (error instanceof Error && error.name === "AbortError") throw error;
+        if (error instanceof EpubAssetLimitError) throw error;
         continue;
       }
       this.checkActive();

@@ -1,5 +1,5 @@
 /** Minimal bounded ZIP archive reader for whole-file EPUB ArrayBuffers.
- * Supports Stored (0) and Deflate (8) via the platform's DecompressionStream. */
+ * Supports Stored (0) and Deflate (8) with a fallback for older WebViews. */
 
 const EOCD_SIGNATURE = 0x06054b50;
 const ZIP64_EOCD_LOCATOR_SIGNATURE = 0x07064b50;
@@ -38,7 +38,25 @@ function readUint64Safe(view: DataView, offset: number): number {
 }
 
 async function inflateRawBounded(compressed: Uint8Array, limit: number): Promise<Uint8Array> {
-  const stream = new DecompressionStream("deflate-raw");
+  let stream: DecompressionStream;
+  try {
+    stream = new DecompressionStream("deflate-raw");
+  } catch {
+    // Older WebViews either lack the API or only support wrapped deflate.
+    // Only fall back on feature detection, never after a failed decode.
+    const { Inflate } = await import("fflate");
+    const out = new Uint8Array(limit);
+    let written = 0;
+    const inflater = new Inflate((chunk) => {
+      if (written + chunk.length > limit) throw new Error("EPUB ZIP entry exceeds decompression size limit");
+      out.set(chunk, written);
+      written += chunk.length;
+    });
+    for (let start = 0; start < compressed.length; start += 4096) {
+      inflater.push(compressed.subarray(start, start + 4096), start + 4096 >= compressed.length);
+    }
+    return out.subarray(0, written);
+  }
   // Feed small chunks so the inflater observes backpressure before expanding
   // an entire compressed member in a single transform.
   let offset = 0;
@@ -74,6 +92,12 @@ async function inflateRawBounded(compressed: Uint8Array, limit: number): Promise
     pos += chunk.byteLength;
   }
   return out;
+}
+
+export class EpubAssetLimitError extends Error {
+  constructor(message = "This EPUB exceeds the 128 MiB offline asset limit.") {
+    super(message);
+  }
 }
 
 export class ZipReader {
@@ -194,7 +218,7 @@ export class ZipReader {
         throw new Error("Stored ZIP entry size mismatch");
       }
       totalBytes += uncompressedSize;
-      if (totalBytes > MAX_ARCHIVE_BYTES) throw new Error("EPUB exceeds archive size limit");
+      if (totalBytes > MAX_ARCHIVE_BYTES) throw new EpubAssetLimitError("This EPUB exceeds the 256 MiB unpacked archive size limit.");
       const name = utf8Decoder.decode(this.bytes.subarray(nameStart, extraStart));
       if (!name.endsWith("/") && !name.includes("\\") && !name.split("/").includes("..")) {
         this.entries.set(name, {
@@ -225,7 +249,7 @@ export class ZipReader {
       throw new Error(`File not found in the epub: ${path}`);
     }
     if (entry.uncompressedSize > MAX_ENTRY_BYTES || entry.compressedSize > MAX_ENTRY_BYTES) {
-      throw new Error(`EPUB entry exceeds size limit: ${path}`);
+      throw new EpubAssetLimitError("An EPUB entry exceeds the 64 MiB offline size limit.");
     }
     const off = entry.localHeaderOffset;
     if (off + 30 > this.bytes.byteLength || this.view.getUint32(off, true) !== LOCAL_HEADER_SIGNATURE) {
@@ -263,11 +287,11 @@ export class ZipReader {
     const pending = this.pending.get(key);
     if (pending) return pending;
     if (entry && this.retained + entry.uncompressedSize > MAX_BLOB_BYTES) {
-      throw new Error("EPUB asset budget exhausted");
+      throw new EpubAssetLimitError();
     }
     const task = this.getBytes(path).then((bytes) => {
       if (this.destroyed) throw new DOMException("Archive closed", "AbortError");
-      if (this.retained + bytes.length > MAX_BLOB_BYTES) throw new Error("EPUB asset budget exhausted");
+      if (this.retained + bytes.length > MAX_BLOB_BYTES) throw new EpubAssetLimitError();
       const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: mimeType }));
       this.blobUrls.set(key, url);
       this.sizes.set(url, bytes.length);
