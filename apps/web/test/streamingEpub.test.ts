@@ -50,7 +50,7 @@ test("streaming substitutions replace overlapping names once in chapters and CSS
   const images = names.slice(0, -1);
   const html = images.map((name) => `<img src="${name}"/>`).join("");
   const prose = '<p id="a.jpg">aa.jpg a.jpg</p><a href="https://example.org/a.jpg">a.jpg</a>';
-  const output = resources.substitute(`<div>${html}${prose}</div>`, "/OPS/chapter.xhtml");
+  const output = await resources.substitute(`<div>${html}${prose}</div>`, "/OPS/chapter.xhtml");
   assert.ok(output.includes(prose), output);
   for (const name of images) assert.ok(output.includes(epubEntryUrl(source, resolve(name))), output);
   const cssUrl = resources.replacementUrls[names.indexOf("style.css")]!;
@@ -428,5 +428,19 @@ test("preparation attempts a failing archive member only once across manifest al
   ])), archive);
   await resources.prepare();
   assert.equal(calls.mock.callCount(), 1);
+  archive.destroy();
+});
+
+test("undeclared local chapter images use the archive without rewriting external images", async (t) => {
+  await cachedEpubFixture(t);
+  const archive = streamingArchive(source, new AbortController().signal, "container");
+  const calls = t.mock.method(archive, "createUrl");
+  const resources = new EpubResources({}, archive);
+  const html = '<div><img src="../picture.gif"/><img src="../picture.gif"/><img src="https://example.org/picture.gif"/></div>';
+  const output = await resources.substitute(html, "/OPS/Text/chapter.xhtml");
+  assert.equal(calls.mock.callCount(), 1);
+  assert.equal(output.split(epubEntryUrl(source, "/OPS/picture.gif")).length, 3);
+  assert.ok(output.includes("https://example.org/picture.gif"));
+  resources.destroy();
   archive.destroy();
 });

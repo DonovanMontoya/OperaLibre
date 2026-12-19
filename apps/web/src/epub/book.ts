@@ -73,7 +73,7 @@ export class EpubSection {
     // If fetching the chapter itself triggered offline cache recovery, refresh
     // asset URLs to local blob URLs before substituting into the chapter HTML.
     await this.book.ensureResourcesFresh();
-    this.output = this.book.resources.substitute(html, this.url);
+    this.output = await this.book.resources.substitute(html, this.url);
     await this.book.spine.hooks.serialize.trigger(this.output, this);
     return this.output;
   }

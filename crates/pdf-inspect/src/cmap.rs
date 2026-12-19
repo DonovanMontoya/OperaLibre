@@ -276,11 +276,11 @@ fn parse_to_unicode_cmap(bytes: &[u8], remaining: &mut usize) -> ToUnicodeMap {
         }
     }
 
-    if lengths.is_empty() {
-        for &(len, _) in map.keys() {
-            if !lengths.contains(&len) {
-                lengths.push(len);
-            }
+    // Some simple fonts declare a two-byte codespace but supply one-byte
+    // mappings. Include the widths used by actual bfchar and bfrange keys.
+    for &(len, _) in map.keys() {
+        if !lengths.contains(&len) {
+            lengths.push(len);
         }
     }
     lengths.sort_unstable();
@@ -784,4 +784,18 @@ fn mapping_expansion_and_output_share_limits() {
     let mut text = String::new();
     cmap.decode(&[0; 100], &mut text, 5);
     assert_eq!(text, "AAAA");
+}
+
+#[test]
+fn simple_font_mappings_override_an_inconsistent_codespace() {
+    let mut budget = 4096;
+    let cmap = parse_to_unicode_cmap(
+        b"1 begincodespacerange <0000> <FFFF> endcodespacerange
+          1 beginbfchar <01> <0041> endbfchar
+          1 beginbfrange <02> <03> <0042> endbfrange",
+        &mut budget,
+    );
+    let mut text = String::new();
+    cmap.decode(&[1, 2, 3], &mut text, 3);
+    assert_eq!(text, "ABC");
 }

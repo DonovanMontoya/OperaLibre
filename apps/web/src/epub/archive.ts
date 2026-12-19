@@ -122,7 +122,40 @@ export class EpubResources {
     return { url, css };
   }
 
-  substitute(content: string, documentPath: string): string {
+  private async prepareAsset(index: number, path: string, mediaType: string): Promise<void> {
+    const previous = this.replacementUrls[index];
+    try {
+      const next = await this.archive.createUrl(path, mediaType || undefined);
+      if (this.destroyed) this.archive.revokeUrl(next);
+      this.checkActive();
+      this.replacementUrls[index] = next;
+      if (previous && previous !== next) this.archive.revokeUrl(previous);
+    } catch (error) {
+      if (error instanceof Error && error.name === "AbortError") throw error;
+      // A missing optional asset should not abort opening the book.
+    }
+  }
+
+  // Some conversions omit inline images from the OPF. Resolve only local
+  // raster images through the same archive and budgets as declared assets.
+  private async includeImage(src: string, documentPath: string): Promise<void> {
+    const href = src.trim();
+    if (!href || /^(?:[a-z][a-z0-9+.-]*:|[/\\]{2})/i.test(href)) return;
+    const resolvedPath = resolvePosix(dirnamePosix(documentPath), href);
+    const key = decodedPath(resolvedPath);
+    const extension = /\.(png|gif|jpe?g|webp|avif)$/i.exec(key)?.[1]?.toLowerCase();
+    if (!extension || this.indices.has(key) || this.items.length >= 50_000) return;
+    this.checkActive();
+    const mediaType = "image/" + (extension === "jpg" ? "jpeg" : extension);
+    const index = this.items.length;
+    this.indices.set(key, index);
+    this.items.push({ id: "", href, resolvedPath, mediaType, properties: [] });
+    this.urls.push(href);
+    this.replacementUrls.push(undefined);
+    await this.prepareAsset(index, resolvedPath, mediaType);
+  }
+
+  async substitute(content: string, documentPath: string): Promise<string> {
     const { url, css } = this.rewriter(documentPath);
     const parser = new DOMParser();
     let doc = parser.parseFromString(content, "application/xhtml+xml");
@@ -132,6 +165,7 @@ export class EpubResources {
         const name = attr.name.toLowerCase();
         if (["src", "href", "xlink:href", "poster", "background"].includes(name)
           || (name === "data" && element.localName === "object")) {
+          if (name === "src" && element.localName === "img") await this.includeImage(attr.value, documentPath);
           attr.value = url(attr.value);
         } else if (name === "style") {
           attr.value = css(attr.value);
@@ -148,17 +182,7 @@ export class EpubResources {
     for (const [index, item] of this.items.entries()) {
       this.checkActive();
       if (cssSet.has(index) || this.indices.get(decodedPath(item.resolvedPath)) !== index) continue;
-      const previous = this.replacementUrls[index];
-      try {
-        const next = await this.archive.createUrl(item.resolvedPath, item.mediaType || undefined);
-        if (this.destroyed) this.archive.revokeUrl(next);
-        this.checkActive();
-        this.replacementUrls[index] = next;
-        if (previous && previous !== next) this.archive.revokeUrl(previous);
-      } catch (error) {
-        if (error instanceof Error && error.name === "AbortError") throw error;
-        // A missing optional asset should not abort opening the book.
-      }
+      await this.prepareAsset(index, item.resolvedPath, item.mediaType);
     }
     let cssBytes = 0;
     for (const index of this.cssIndices) {
