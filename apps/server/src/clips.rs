@@ -70,8 +70,8 @@ fn valid_clip_id(id: &str) -> bool {
 
 fn new_clip_id() -> String {
     let mut bytes = [0u8; 16];
-    rand::rng().fill(&mut bytes);
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    fill_random(&mut bytes);
+    hex_digest(bytes)
 }
 
 fn known_book_duration(book: &Book) -> Option<f64> {
@@ -173,8 +173,8 @@ pub(crate) async fn list_clips(
     let user_id = auth.id.clone();
     let clips = state
         .database
-        .call(move |connection| {
-            let mut statement = connection.prepare(&format!(
+        .read(move |connection| {
+            let mut statement = connection.prepare_cached(&format!(
                 "SELECT {CLIP_COLUMNS} FROM clips
                  WHERE user_id = ?1 AND book_id = ?2
                  ORDER BY start_seconds, created_at"
@@ -497,7 +497,7 @@ pub(crate) async fn clip_audio(
     let wanted = clip_id.clone();
     let clip = state
         .database
-        .call(move |connection| find_clip(connection, &user_id, &wanted))
+        .read(move |connection| find_clip(connection, &user_id, &wanted))
         .await?
         .filter(|clip| clip.book_id == book_id)
         .ok_or(ApiError::not_found("Clip not found"))?;

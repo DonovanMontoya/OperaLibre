@@ -5,20 +5,12 @@
 //! These checks establish structural compatibility with the currently served
 //! book; they do not certify narration accuracy or historical input identity.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "required_asset_ids and selected_audio are only called from tests"
-    )
-)]
-
 use crate::alignment;
+use crate::crypto::Sha256;
 use crate::library::LibraryState;
 use crate::share::{ShareAssetKind, VerifiedArchive};
 use anyhow::{Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
@@ -290,9 +282,11 @@ impl AlignmentPlan {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn required_asset_ids(&self) -> &[String] {
         &self.required_asset_ids
     }
+    #[cfg(test)]
     pub(crate) fn selected_audio(&self) -> &[SelectedAudio] {
         &self.selected_audio
     }
@@ -411,10 +405,7 @@ impl AlignmentPlan {
 }
 
 fn digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    crate::util::hex_digest(Sha256::digest(bytes))
 }
 
 fn read_entry<R: Read + Seek>(

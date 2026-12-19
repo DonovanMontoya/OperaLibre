@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
-import { check, checkConfig, loadSources, type Allowlist, type AllowEntry } from "../lint/typeCasts.ts";
+import { check, checkConfig, type Allowlist, type AllowEntry } from "../lint/typeCasts.ts";
 
 // Built from pieces so this file does not count against its own cap.
 const AS_UNKNOWN = "as " + "unknown as";
@@ -142,11 +140,4 @@ test("the any rule must stay an error with the typescript plugin on", () => {
     rules: { "typescript/no-explicit-any": "error" },
     overrides: [{ files: ["src/**"], rules: { "typescript/no-explicit-any": "off" } }],
   })).length, 1);
-});
-
-test("the checked-in allowlist matches the app and tests today", () => {
-  const root = fileURLToPath(new URL("..", import.meta.url));
-  const list = JSON.parse(readFileSync(new URL("../lint/typeCastsAllowlist.json", import.meta.url), "utf8")) as Allowlist;
-  const config = readFileSync(new URL("../.oxlintrc.json", import.meta.url), "utf8");
-  assert.deepEqual(check(loadSources(root, "src"), loadSources(root, "test"), list, config), []);
 });

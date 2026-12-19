@@ -195,7 +195,7 @@ async fn selected_sender_survives_full_process_restart() -> anyhow::Result<()> {
         let (book_id, _) = fixture.first_book_and_track(&owner).await;
         let mut epub = zip::ZipWriter::new_append(std::io::Cursor::new(alignment::build_test_epub()))?;
         epub.start_file("process-fixture-padding.bin", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored))?;
-        std::io::Write::write_all(&mut epub, &rand::random::<[u8; 65536]>())?;
+        std::io::Write::write_all(&mut epub, &crate::crypto::random_bytes::<65536>())?;
         assert_eq!(fixture.upload_ebook(&book_id, &owner, "book.epub", epub.finish()?.into_inner()).await.status, StatusCode::OK);
         let data = fixture.state.database_path.parent().unwrap();
         let store = RecoveryStore::open(data, &fixture.state.server_id, fixture.state.max_book_download_bytes.unwrap(), fixture.state.min_download_free_bytes)?;

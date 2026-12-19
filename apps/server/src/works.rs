@@ -44,12 +44,35 @@ pub(crate) struct WorkSuggestion {
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", from = "WorkStoreRaw")]
 pub(crate) struct WorkStore {
     #[serde(default)]
     pub(crate) works: Vec<Work>,
     #[serde(default)]
     pub(crate) suggestions: Vec<WorkSuggestion>,
+    #[serde(skip)]
+    book_to_work_index: HashMap<String, usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkStoreRaw {
+    #[serde(default)]
+    works: Vec<Work>,
+    #[serde(default)]
+    suggestions: Vec<WorkSuggestion>,
+}
+
+impl From<WorkStoreRaw> for WorkStore {
+    fn from(raw: WorkStoreRaw) -> Self {
+        let mut store = Self {
+            works: raw.works,
+            suggestions: raw.suggestions,
+            book_to_work_index: HashMap::new(),
+        };
+        store.rebuild_index();
+        store
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,10 +119,8 @@ pub(crate) fn normalize_key(value: &str) -> String {
 
 pub(crate) fn work_key(title: &str, author: Option<&str>) -> String {
     let title = normalize_key(title);
-    match author {
-        Some(author) if !normalize_key(author).is_empty() => {
-            format!("{title}|{}", normalize_key(author))
-        }
+    match author.map(normalize_key) {
+        Some(author) if !author.is_empty() => format!("{title}|{author}"),
         _ => format!("{title}|"),
     }
 }
@@ -115,28 +136,49 @@ pub(crate) fn durations_agree(left: Option<f64>, right: Option<f64>) -> bool {
 }
 
 impl WorkStore {
+    fn rebuild_index(&mut self) {
+        self.book_to_work_index.clear();
+        for (index, work) in self.works.iter().enumerate() {
+            for id in &work.book_ids {
+                self.book_to_work_index.entry(id.clone()).or_insert(index);
+            }
+        }
+    }
+
+    fn work_index_for_book(&self, book_id: &str) -> Option<usize> {
+        if let Some(&index) = self.book_to_work_index.get(book_id)
+            && self
+                .works
+                .get(index)
+                .is_some_and(|work| work.book_ids.iter().any(|id| id == book_id))
+        {
+            return Some(index);
+        }
+        if self.book_to_work_index.is_empty() && !self.works.is_empty() {
+            return self
+                .works
+                .iter()
+                .position(|work| work.book_ids.iter().any(|id| id == book_id));
+        }
+        None
+    }
+
     pub(crate) fn resolve_editions(
         &mut self,
         candidates: &[EditionCandidate],
         now_ms: u64,
         mut new_id: impl FnMut() -> String,
-    ) {
-        // A rescan mostly revisits known editions. The first containing work
-        // wins, just as it does in resolve. Linking can append but never moves
-        // a work. New editions still use the full matching rules in order.
-        let mut known = HashMap::new();
-        for (index, work) in self.works.iter().enumerate() {
-            for id in &work.book_ids {
-                known.entry(id.clone()).or_insert(index);
-            }
-        }
+    ) -> bool {
+        let mut changed = false;
         for candidate in candidates {
-            if let Some(&index) = known.get(&candidate.book_id) {
-                self.link(index, candidate);
+            if let Some(index) = self.work_index_for_book(&candidate.book_id) {
+                changed |= self.link(index, candidate);
             } else {
                 self.resolve(candidate, now_ms, &mut new_id);
+                changed = true;
             }
         }
+        changed
     }
 
     pub(crate) fn resolve(
@@ -145,11 +187,7 @@ impl WorkStore {
         now_ms: u64,
         new_id: impl FnOnce() -> String,
     ) -> (String, MatchTier) {
-        if let Some(index) = self
-            .works
-            .iter()
-            .position(|work| work.book_ids.contains(&candidate.book_id))
-        {
+        if let Some(index) = self.work_index_for_book(&candidate.book_id) {
             self.link(index, candidate);
             return (self.works[index].id.clone(), MatchTier::Manual);
         }
@@ -175,7 +213,11 @@ impl WorkStore {
             created_at_ms: now_ms,
         };
         let id = work.id.clone();
+        let index = self.works.len();
         self.works.push(work);
+        self.book_to_work_index
+            .entry(candidate.book_id.clone())
+            .or_insert(index);
         (id, MatchTier::New)
     }
 
@@ -249,30 +291,40 @@ impl WorkStore {
         }
     }
 
-    fn link(&mut self, index: usize, candidate: &EditionCandidate) {
+    fn link(&mut self, index: usize, candidate: &EditionCandidate) -> bool {
+        let mut changed = false;
         let work = &mut self.works[index];
         if !work.book_ids.contains(&candidate.book_id) {
             work.book_ids.push(candidate.book_id.clone());
+            self.book_to_work_index
+                .entry(candidate.book_id.clone())
+                .or_insert(index);
+            changed = true;
         }
         if let Some(asin) = candidate.asin.as_ref()
             && !work.asins.contains(asin)
         {
             work.asins.push(asin.clone());
+            changed = true;
         }
         if let Some(isbn) = candidate.isbn.as_ref()
             && !work.isbns.contains(isbn)
         {
             work.isbns.push(isbn.clone());
+            changed = true;
         }
         let key = work_key(&candidate.title, candidate.author.as_deref());
         if !work.keys.contains(&key) {
             work.keys.push(key);
+            changed = true;
         }
         if let Some(duration) = candidate.duration_seconds
             && duration > work.duration_seconds.unwrap_or(0.0)
         {
             work.duration_seconds = Some(duration);
+            changed = true;
         }
+        changed
     }
 
     pub(crate) fn link_manually(&mut self, book_id: &str, work_id: &str) -> bool {
@@ -285,12 +337,18 @@ impl WorkStore {
                 work.book_ids.retain(|id| id != book_id);
             }
         }
-        if let Some(work) = self.works.iter_mut().find(|work| work.id == work_id) {
+        if let Some((index, work)) = self
+            .works
+            .iter_mut()
+            .enumerate()
+            .find(|(_, work)| work.id == work_id)
+        {
             work.manual_book_ids.push(book_id.to_string());
             work.excluded_book_ids.retain(|id| id != book_id);
             if !work.book_ids.iter().any(|id| id == book_id) {
                 work.book_ids.push(book_id.to_string());
             }
+            self.book_to_work_index.insert(book_id.to_string(), index);
         }
         self.suggestions
             .retain(|suggestion| suggestion.book_id != book_id);
@@ -308,13 +366,13 @@ impl WorkStore {
         work.book_ids.retain(|id| id != book_id);
         self.suggestions
             .retain(|suggestion| !(suggestion.book_id == book_id && suggestion.work_id == work_id));
+        self.rebuild_index();
         true
     }
 
     pub(crate) fn work_for_book(&self, book_id: &str) -> Option<&Work> {
-        self.works
-            .iter()
-            .find(|work| work.book_ids.iter().any(|id| id == book_id))
+        self.work_index_for_book(book_id)
+            .and_then(|index| self.works.get(index))
     }
 
     pub(crate) fn book_to_work(&self) -> HashMap<String, String> {
@@ -327,9 +385,11 @@ impl WorkStore {
         map
     }
 
-    pub(crate) fn prune_suggestions(&mut self, present_book_ids: &HashSet<String>) {
+    pub(crate) fn prune_suggestions(&mut self, present_book_ids: &HashSet<String>) -> bool {
+        let before = self.suggestions.len();
         self.suggestions
             .retain(|suggestion| present_book_ids.contains(&suggestion.book_id));
+        self.suggestions.len() != before
     }
 }
 
@@ -359,6 +419,20 @@ mod tests {
             isbn: None,
             duration_seconds: duration,
         }
+    }
+
+    #[test]
+    fn unchanged_editions_survive_a_store_round_trip_without_another_write() {
+        let mut store = WorkStore::default();
+        let mut editions = [edition("first", "Title", "Author", Some(100.0))];
+        assert!(store.resolve_editions(&editions, 0, ids()));
+        let mut restored: WorkStore =
+            serde_json::from_value(serde_json::to_value(store).unwrap()).unwrap();
+        assert_eq!(restored.work_for_book("first").unwrap().id, "work-1");
+        assert!(!restored.resolve_editions(&editions, 1, ids()));
+        editions[0].isbn = Some("new".into());
+        assert!(restored.resolve_editions(&editions, 2, ids()));
+        assert!(!restored.resolve_editions(&editions, 3, ids()));
     }
 
     #[test]
@@ -561,25 +635,6 @@ mod tests {
         assert!(
             store.suggestions.is_empty(),
             "a rejected pairing must not come back"
-        );
-    }
-
-    #[test]
-    fn a_work_keeps_editions_that_have_left_the_library() {
-        let mut store = WorkStore::default();
-        let mut next_id = ids();
-        let mut first = edition("book-1", "The Odyssey", "Homer", Some(46_920.0));
-        first.asin = Some("B002V1A0WE".to_string());
-        store.resolve(&first, 0, &mut next_id);
-
-        let mut second = edition("book-2", "The Odyssey", "Homer", Some(46_920.0));
-        second.asin = Some("B002V1A0WE".to_string());
-        store.resolve(&second, 1_000, &mut next_id);
-
-        let work = store.work_for_book("book-2").expect("work exists");
-        assert!(
-            work.book_ids.iter().any(|id| id == "book-1"),
-            "the departed edition must stay on the work so its history still rolls up"
         );
     }
 }

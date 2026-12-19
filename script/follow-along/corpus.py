@@ -55,7 +55,10 @@ def audio_fingerprint(book):
 
 
 def source_identity():
-    paths = [str(p.relative_to(REPO)) for p in sorted((REPO / 'apps/server/src').rglob('*.rs'))]
+    server = REPO / 'apps/server'
+    sources = [server / 'src', *sorted(server.glob('crates/*/src'))]
+    paths = [str(p.relative_to(REPO)) for src in sources for p in sorted(src.rglob('*.rs'))]
+    paths += [str(p.relative_to(REPO)) for p in sorted(server.glob('crates/*/Cargo.toml'))]
     paths += ['apps/server/Cargo.toml', 'apps/server/Cargo.lock',
               'addons/readalong-sync/package-lock.json', 'addons/readalong-sync/package.json',
               'addons/readalong-sync/patch-runtime.mjs', 'apps/web/src/readalong.ts',

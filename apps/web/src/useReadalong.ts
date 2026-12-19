@@ -19,10 +19,8 @@ import { giftLocalSyncCacheKey } from "./giftLocalSync.ts";
 import type { AuthUser, Book, CompanionFile, JobStatus } from "./types";
 import { groupCompanions, hasExtras, readAlongMode, readerStorageKey, syncMapPrecision } from "./readalong";
 import { getOfflineCompanionUrl, getOfflineSyncMap, getOfflineSyncMapEtag, releaseOfflineMediaUrl, saveOfflineSyncMap } from "./offline";
-import { hasPreciseSync, syncConfirmationMessage } from "./syncGeneration";
+import { hasPreciseSync } from "./syncGeneration";
 import { errorMessage } from "./formatting";
-import { Capacitor } from "@capacitor/core";
-import { Dialog } from "@capacitor/dialog";
 import { createScreenAwakeController } from "./screenAwake";
 import type { ServerCapabilities } from "./serverCapabilities";
 import type { NativeTab } from "./nativeTabs";
@@ -226,20 +224,6 @@ export function useReadalong({
   async function requestSyncGeneration(book: Book) {
     if (!hasPreciseSync(book)) {
       await startSyncGeneration(book);
-      return;
-    }
-    if (Capacitor.isNativePlatform()) {
-      try {
-        const { value } = await Dialog.confirm({
-          title: "Re-sync this book?",
-          message: syncConfirmationMessage(book),
-          okButtonTitle: "Start re-sync",
-          cancelButtonTitle: "Not now"
-        });
-        if (value) await startSyncGeneration(book);
-      } catch (error) {
-        setSyncJobError(errorMessage(error, "Could not open the re-sync confirmation."));
-      }
       return;
     }
     setSyncConfirmationBook(book);

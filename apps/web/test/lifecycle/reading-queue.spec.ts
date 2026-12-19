@@ -26,11 +26,13 @@ test('a queued book starts its own audio without marking another book started', 
   expect(await server.progress(second.id)).toBeNull();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'Open library', exact: true }).click();
+  await expect(page.locator('.library-pane')).toHaveClass(/\bopen\b/);
   await page.getByRole('button', { name: 'Open Second Book', exact: true }).click();
   await expect(page.locator('.library-pane')).not.toHaveClass(/\bopen\b/);
   await expect(page.getByRole('heading', { name: 'Second Book', exact: true })).toBeVisible();
   expect(await server.progress(second.id)).toBeNull();
   await page.getByRole('button', { name: 'Open library', exact: true }).click();
+  await expect(page.locator('.library-pane')).toHaveClass(/\bopen\b/);
   await page.getByRole('button', { name: 'Start Second Book', exact: true }).click();
   await expect.poll(() => page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.currentTime)).toBeGreaterThan(2);
   await expect(page.getByRole('button', { name: 'Continue reading Second Book', exact: true })).toHaveCount(1);

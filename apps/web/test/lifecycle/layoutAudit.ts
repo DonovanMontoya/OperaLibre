@@ -40,19 +40,47 @@ export async function auditLayout(page: Page): Promise<LayoutIssue[]> {
       return `${el.tagName.toLowerCase()}${cls}${label ? ` "${label.slice(0, 40)}"` : ''}`;
     };
 
+    const styleCache = new Map<Element, CSSStyleDeclaration>();
+    const styleOf = (el: Element) => {
+      let style = styleCache.get(el);
+      if (!style) {
+        style = getComputedStyle(el);
+        styleCache.set(el, style);
+      }
+      return style;
+    };
+
+    const rectCache = new Map<Element, DOMRect>();
+    const rectOf = (el: Element) => {
+      let rect = rectCache.get(el);
+      if (!rect) {
+        rect = el.getBoundingClientRect();
+        rectCache.set(el, rect);
+      }
+      return rect;
+    };
+
+    const shownCache = new Map<Element, boolean>();
     const shown = (el: Element) => {
-      if (!(el instanceof HTMLElement || el instanceof SVGElement)) return false;
-      if (el.closest('[aria-hidden="true"], [inert]')) return false;
+      const cached = shownCache.get(el);
+      if (cached !== undefined) return cached;
+      if (!(el instanceof HTMLElement || el instanceof SVGElement)) { shownCache.set(el, false); return false; }
+      if (el.closest('[aria-hidden="true"], [inert]')) { shownCache.set(el, false); return false; }
       // A closed <details> hides its body through a pseudo-element, which
       // computed styles on the body itself do not show.
       const details = el.closest('details:not([open])');
-      if (details && !el.closest('summary')) return false;
+      if (details && !el.closest('summary')) { shownCache.set(el, false); return false; }
       for (let node: Element | null = el; node; node = node.parentElement) {
-        const style = getComputedStyle(node);
-        if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) < 0.05) return false;
+        const style = styleOf(node);
+        if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) < 0.05) {
+          shownCache.set(el, false);
+          return false;
+        }
       }
-      const r = el.getBoundingClientRect();
-      return r.width > 1 && r.height > 1;
+      const r = rectOf(el);
+      const ok = r.width > 1 && r.height > 1;
+      shownCache.set(el, ok);
+      return ok;
     };
 
     const optedOut = (el: Element) => !!el.closest('[data-layout-overlap-ok]');
@@ -71,11 +99,11 @@ export async function auditLayout(page: Page): Promise<LayoutIssue[]> {
       let scrolledX = false;
       let scrolledY = false;
       for (let node = self ? el : el.parentElement; node && node !== document.body; node = node.parentElement) {
-        const style = getComputedStyle(node);
+        const style = styleOf(node);
         const clipsX = style.overflowX !== 'visible';
         const clipsY = style.overflowY !== 'visible';
         if (!clipsX && !clipsY) continue;
-        const r = node.getBoundingClientRect();
+        const r = rectOf(node);
         visible = visible && intersect(visible, {
           left: clipsX ? r.left : -Infinity,
           right: clipsX ? r.right : Infinity,
@@ -107,7 +135,7 @@ export async function auditLayout(page: Page): Promise<LayoutIssue[]> {
     };
 
     const paints = (el: Element) => {
-      const style = getComputedStyle(el);
+      const style = styleOf(el);
       return style.backgroundColor !== 'rgba(0, 0, 0, 0)' || style.backgroundImage !== 'none' || style.backdropFilter !== 'none';
     };
     // Whether `layer` belongs to something laid over the page (a dialog,
@@ -115,7 +143,7 @@ export async function auditLayout(page: Page): Promise<LayoutIssue[]> {
     const overlay = (layer: Element, under: Element) => {
       for (let node: Element | null = layer; node && !node.contains(under); node = node.parentElement) {
         if (node.matches('dialog, [popover], [role="dialog"], [role="menu"]')) return true;
-        if (/fixed|absolute|sticky/.test(getComputedStyle(node).position)) return true;
+        if (/fixed|absolute|sticky/.test(styleOf(node).position)) return true;
       }
       return false;
     };
@@ -137,7 +165,7 @@ export async function auditLayout(page: Page): Promise<LayoutIssue[]> {
 
     const truncatesText = (el: Element) => {
       for (let node: Element | null = el; node && node !== document.body; node = node.parentElement) {
-        const style = getComputedStyle(node);
+        const style = styleOf(node);
         if (style.textOverflow === 'ellipsis' || style.webkitLineClamp !== 'none') return true;
         if (style.overflowX !== 'visible' || style.overflowY !== 'visible') return false;
       }

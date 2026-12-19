@@ -6,8 +6,8 @@ declare const __OPERALIBRE_DEV_PROXY_PORT__: string;
 // What the dev-only reader debug hook in EpubReadalong exposes. Lifecycle and
 // follow-along tests drive the reader through it.
 interface OperaLibreReaderDebug {
-  book: import("epubjs").Book;
-  rendition: import("epubjs").Rendition;
+  book: import("./epub/index.ts").EpubBook;
+  rendition: import("./epub/index.ts").EpubRendition;
 }
 
 interface Window {

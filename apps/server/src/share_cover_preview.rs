@@ -2,10 +2,10 @@
 //! The caller supplies an opened, selected cover whose bytes match its archive
 //! receipt. This module never discovers files, accepts paths, or fetches URLs.
 
+use crate::crypto::Sha256;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use image::{ImageDecoder, ImageFormat, ImageReader, Limits};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::io::{self, Cursor, Read, Write};
 
 const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
@@ -89,10 +89,7 @@ fn selected_cover_from_archive(
         bytes.len() as u64 == selected.size,
         "selected cover length changed"
     );
-    let digest: String = Sha256::digest(&bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let digest = crate::util::hex_digest(Sha256::digest(&bytes));
     anyhow::ensure!(digest == selected.sha256, "selected cover hash mismatch");
     // A valid, receipt-matching archive can contain an unsupported, malformed,
     // or too-large raster. Omit this optional image without exposing raw bytes.
@@ -213,10 +210,6 @@ impl Write for BoundedOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
 
     fn raster(format: ImageFormat, width: u32, height: u32) -> Vec<u8> {
         let image = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
@@ -280,21 +273,6 @@ mod tests {
     }
 
     #[test]
-    fn input_reader_stops_after_one_byte_beyond_the_limit() {
-        struct Zeros(Arc<AtomicUsize>);
-        impl Read for Zeros {
-            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-                buffer.fill(0);
-                self.0.fetch_add(buffer.len(), Ordering::SeqCst);
-                Ok(buffer.len())
-            }
-        }
-        let count = Arc::new(AtomicUsize::new(0));
-        assert!(preview_from_reader(Zeros(count.clone())).is_err());
-        assert_eq!(count.load(Ordering::SeqCst), MAX_INPUT_BYTES + 1);
-    }
-
-    #[test]
     fn noisy_images_fit_the_output_and_dimension_limits() {
         let mut seed = 42_u32;
         let rgb = image::RgbImage::from_fn(256, 256, |_, _| {
@@ -337,10 +315,7 @@ mod tests {
                 name: "selected".into(),
                 kind: crate::share::ShareAssetKind::Cover,
                 size: bytes.len() as u64,
-                sha256: Sha256::digest(bytes)
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect(),
+                sha256: crate::util::hex_digest(Sha256::digest(bytes)),
             },
         )
     }

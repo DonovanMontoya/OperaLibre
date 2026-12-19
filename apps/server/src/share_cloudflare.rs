@@ -3,8 +3,12 @@
 //! token; it is used for this one installation and never stored or logged.
 //! Nothing here runs unless the owner asks for it.
 use crate::*;
-
-const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) use operalibre_sharing::share_cloudflare::RelayKeyRejected;
+#[cfg(test)]
+pub(crate) use operalibre_sharing::share_cloudflare::{TURN_UDP, use_local_provider};
+use operalibre_sharing::share_cloudflare::{
+    TurnKey, account_id_shaped, decode_response, provider_client, provider_url,
+};
 
 const API: &str = "https://api.cloudflare.com/client/v4";
 /// Cloudflare's public STUN service, saved with a first installation so two
@@ -25,17 +29,6 @@ static WORKER: LazyLock<Worker> = LazyLock::new(|| {
     serde_json::from_str(include_str!("share_broker_worker.json"))
         .expect("the embedded gift broker is valid")
 });
-
-#[cfg(test)]
-pub(crate) static TEST_API: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-
-fn provider_url(base: &str, path: &str) -> String {
-    #[cfg(test)]
-    if let Some(base) = TEST_API.lock().unwrap().clone() {
-        return format!("{base}{path}");
-    }
-    format!("{base}{path}")
-}
 
 pub(crate) struct InstalledBroker {
     pub(crate) origin: String,
@@ -59,35 +52,6 @@ impl From<Failure> for ApiError {
             Failure::Other(message) => ApiError::bad_request(message),
         }
     }
-}
-
-async fn decode_response(mut response: reqwest::Response) -> Result<serde_json::Value, Failure> {
-    let oversized = || Failure::Other("Cloudflare returned too much data.".into());
-    let declared_length = response
-        .headers()
-        .get(reqwest::header::CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok());
-    if [declared_length, response.content_length()]
-        .into_iter()
-        .flatten()
-        .any(|size| size > MAX_RESPONSE_BYTES as u64)
-    {
-        return Err(oversized());
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| Failure::Other("The Cloudflare response was interrupted.".into()))?
-    {
-        if chunk.len() > MAX_RESPONSE_BYTES - bytes.len() {
-            return Err(oversized());
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    serde_json::from_slice(&bytes)
-        .map_err(|_| Failure::Other("Cloudflare returned an unreadable response.".into()))
 }
 
 struct Account {
@@ -115,7 +79,9 @@ impl Account {
             || Failure::Other("Cloudflare could not be reached. Try again in a moment.".into());
         let response = request.send().await.map_err(|_| unreachable())?;
         let status = response.status();
-        let body = decode_response(response).await?;
+        let body = decode_response(response)
+            .await
+            .map_err(|message| Failure::Other(message.into()))?;
         if status.is_success() && body["success"] == true {
             return Ok(body["result"].clone());
         }
@@ -157,12 +123,8 @@ impl Account {
     }
 }
 
-fn account_id_shaped(value: &str) -> bool {
-    value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
 fn random_hex() -> String {
-    hex_digest(rand::random::<[u8; 32]>())
+    hex_digest(random_bytes::<32>())
 }
 
 async fn find_account(api: &Account) -> Result<String, ApiError> {
@@ -263,16 +225,6 @@ fn upload(metadata: &serde_json::Value) -> (String, Vec<u8>) {
     (format!("multipart/form-data; boundary={boundary}"), body)
 }
 
-fn provider_client(timeout: Duration) -> Result<reqwest::Client, reqwest::Error> {
-    let builder = http_client_builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(timeout);
-    // Only the test executable uses an HTTP fixture on loopback.
-    #[cfg(not(test))]
-    let builder = builder.https_only(true);
-    builder.build()
-}
-
 impl Account {
     fn new(token: &str) -> Result<Self, ApiError> {
         Ok(Self {
@@ -293,104 +245,6 @@ impl Account {
     }
 }
 
-/// Cloudflare no longer accepts the saved relay key, for example because it
-/// was deleted in the dashboard. Other failures may be temporary.
-#[derive(Debug)]
-pub(crate) struct RelayKeyRejected;
-
-impl std::fmt::Display for RelayKeyRejected {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Cloudflare no longer accepts the gift relay key.")
-    }
-}
-
-impl std::error::Error for RelayKeyRejected {}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct TurnKey {
-    id: String,
-    token: String,
-}
-
-impl TurnKey {
-    pub(crate) fn valid(&self) -> bool {
-        account_id_shaped(&self.id)
-            && (20..=512).contains(&self.token.len())
-            && self.token.bytes().all(|b| b.is_ascii_graphic())
-    }
-
-    pub(crate) async fn credentials(&self, ttl: u64) -> anyhow::Result<TurnCredentials> {
-        let base = "https://rtc.live.cloudflare.com/v1/turn/keys";
-        let invalid = || anyhow::anyhow!("Cloudflare could not issue gift relay credentials.");
-        anyhow::ensure!(
-            self.valid() && (1..=crate::share::GIFT_MAX_LIFETIME_SECONDS).contains(&ttl),
-            "Invalid gift relay key or lifetime."
-        );
-        let response = provider_client(Duration::from_secs(10))
-            .map_err(|_| invalid())?
-            .post(provider_url(
-                base,
-                &format!("/{}/credentials/generate-ice-servers", self.id),
-            ))
-            .bearer_auth(&self.token)
-            .json(&serde_json::json!({ "ttl": ttl }))
-            .send()
-            .await
-            .map_err(|_| invalid())?;
-        if matches!(response.status().as_u16(), 401 | 403 | 404) {
-            return Err(RelayKeyRejected.into());
-        }
-        anyhow::ensure!(
-            response.status().is_success(),
-            "Cloudflare refused gift relay credentials."
-        );
-        let body = decode_response(response).await.map_err(|_| invalid())?;
-        let entry = body["iceServers"]
-            .as_array()
-            .and_then(|servers| {
-                servers.iter().find(|entry| {
-                    entry["urls"]
-                        .as_array()
-                        .is_some_and(|urls| urls.iter().any(|url| url == TURN_UDP))
-                })
-            })
-            .ok_or_else(invalid)?;
-        let read = |field: &str| {
-            entry[field]
-                .as_str()
-                .filter(|s| {
-                    !s.is_empty()
-                        && s.len() <= 512
-                        && s.bytes().all(|b| b.is_ascii_graphic())
-                        && *s != self.token
-                })
-                .map(str::to_owned)
-                .ok_or_else(invalid)
-        };
-        anyhow::ensure!(
-            entry["urls"]
-                .as_array()
-                .is_some_and(|urls| urls.iter().any(|url| url == TURN_TLS)),
-            "Cloudflare did not offer the gift TLS relay."
-        );
-        Ok(TurnCredentials {
-            username: read("username")?,
-            credential: read("credential")?,
-        })
-    }
-}
-
-pub(crate) const TURN_UDP: &str = "turn:turn.cloudflare.com:3478?transport=udp";
-const TURN_TLS: &str = "turns:turn.cloudflare.com:443?transport=tcp";
-
-/// These short-lived credentials can only be used at the provider's TURN endpoints.
-#[derive(Serialize)]
-pub(crate) struct TurnCredentials {
-    pub(crate) username: String,
-    pub(crate) credential: String,
-}
-
 pub(crate) async fn install_relay(token: &str, account: Option<&str>) -> Result<TurnKey, ApiError> {
     let api = Account::new(token)?;
     let account = api.resolve_id(account).await?;
@@ -398,20 +252,18 @@ pub(crate) async fn install_relay(token: &str, account: Option<&str>) -> Result<
         serde_json::json!({ "name": "OperaLibre book gifts" })).await
         .map_err(|_| ApiError::bad_request("Cloudflare could not create the relay key. Check that the account has Realtime TURN enabled and the token can edit Cloudflare Realtime."))?;
     // The API returns the bearer token as `secret` (Terraform calls it `key`).
-    let key = TurnKey {
-        id: key["uid"].as_str().unwrap_or_default().to_owned(),
-        token: key["secret"]
-            .as_str()
-            .or_else(|| key["key"].as_str())
-            .unwrap_or_default()
-            .to_owned(),
-    };
-    if !account_id_shaped(&key.id) {
+    let id = key["uid"].as_str().unwrap_or_default();
+    let secret = key["secret"]
+        .as_str()
+        .or_else(|| key["key"].as_str())
+        .unwrap_or_default();
+    if !account_id_shaped(id) {
         return Err(ApiError::bad_request(
             "Cloudflare created a relay key but did not return a usable key ID. Delete the \"OperaLibre book gifts\" key under Realtime > TURN Server and try again.",
         ));
     }
-    if !key.valid() || key.token == token {
+    let key = TurnKey::new(id.to_owned(), secret.to_owned());
+    if !key.valid() || secret == token {
         return Err(ApiError::bad_request(
             "Cloudflare created a relay key but did not return its secret. Delete the \"OperaLibre book gifts\" key under Realtime > TURN Server and try again.",
         ));
@@ -460,43 +312,4 @@ pub(crate) async fn install(
         origin: format!("https://{}.{subdomain}.workers.dev", WORKER.name),
         owner_secret,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn provider_responses_are_bounded_before_json_parsing() {
-        let response = reqwest::Response::from(axum::http::Response::new(r#"{"success":true}"#));
-        assert_eq!(
-            decode_response(response).await.ok().unwrap()["success"],
-            true
-        );
-        let response = reqwest::Response::from(
-            axum::http::Response::builder()
-                .header("content-length", MAX_RESPONSE_BYTES + 1)
-                .body("")
-                .unwrap(),
-        );
-        assert!(
-            matches!(decode_response(response).await, Err(Failure::Other(message)) if message.contains("too much data"))
-        );
-        for status in [200, 500] {
-            let chunks = tokio_util::io::ReaderStream::new(std::io::Cursor::new(vec![
-                b' ';
-                MAX_RESPONSE_BYTES
-                    + 1
-            ]));
-            let response = reqwest::Response::from(
-                axum::http::Response::builder()
-                    .status(status)
-                    .body(reqwest::Body::wrap_stream(chunks))
-                    .unwrap(),
-            );
-            assert!(
-                matches!(decode_response(response).await, Err(Failure::Other(message)) if message.contains("too much data"))
-            );
-        }
-    }
 }

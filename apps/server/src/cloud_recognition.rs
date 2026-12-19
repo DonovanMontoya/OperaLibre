@@ -27,7 +27,7 @@ struct Stored {
 async fn load(state: &AppState) -> Option<Stored> {
     state
         .database
-        .call(|db| read_document(db, DOCUMENT))
+        .read(|db| read_document(db, DOCUMENT))
         .await
         .ok()
         .flatten()

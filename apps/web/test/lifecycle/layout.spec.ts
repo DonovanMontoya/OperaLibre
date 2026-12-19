@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { copyFile, mkdir, readdir, writeFile } from 'node:fs/promises';
+import { copyFile, link, mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test, expect, type AppServer } from './server';
 import { auditLayout, type LayoutIssue } from './layoutAudit';
@@ -42,7 +42,7 @@ async function openLibrary(page: Page) {
 // Opening a book closes the drawer by itself; only close one still open.
 async function closeLibrary(page: Page) {
   const open = page.locator('.library-pane.open');
-  if (!(await expect(open).toHaveCount(0, { timeout: 1000 }).then(() => true, () => false))) {
+  if (!(await expect(open).toHaveCount(0, { timeout: 150 }).then(() => true, () => false))) {
     await page.locator('.library-scrim').click({ position: { x: 5, y: 5 } });
     await expect(open).toHaveCount(0);
   }
@@ -68,10 +68,21 @@ async function nowPlaying(page: Page) {
   await expect(page.locator('.native-now-playing')).toBeVisible();
 }
 
-async function sheet(page: Page, label: RegExp) {
-  await nowPlaying(page);
+async function openSheet(page: Page, label: RegExp) {
   await page.locator('.native-now-utility button').filter({ hasText: label }).first().click();
   await expect(page.locator('.sleep-sheet, .details-sheet, [role="dialog"]').first()).toBeVisible();
+}
+
+async function dismissOverlay(page: Page) {
+  const overlay = page.locator('.sleep-sheet, .details-sheet, [role="dialog"], .modal-card').first();
+  if (await overlay.isVisible()) {
+    await page.keyboard.press('Escape');
+    if (await overlay.isVisible()) {
+      const close = overlay.getByRole('button', { name: /^(Close|Cancel|Done)$/i }).first();
+      if (await close.isVisible()) await close.click();
+    }
+    await expect(overlay).toHaveCount(0);
+  }
 }
 
 async function accountMenu(page: Page, item?: RegExp) {
@@ -80,32 +91,48 @@ async function accountMenu(page: Page, item?: RegExp) {
   if (item) await page.getByRole('menuitem', { name: item }).click();
 }
 
-async function admin(page: Page, section?: RegExp) {
-  await accountMenu(page, /^Administration/);
-  if (section) await page.getByRole('navigation', { name: 'Admin sections' }).getByRole('button', { name: section }).click();
+async function adminSection(page: Page, section: RegExp) {
+  await page.getByRole('navigation', { name: 'Admin sections' }).getByRole('button', { name: section }).click();
   await expect(page.locator('.admin-shell, [class*="admin"]').first()).toBeVisible();
 }
 
+async function admin(page: Page, section?: RegExp) {
+  await accountMenu(page, /^Administration/);
+  if (section) await adminSection(page, section);
+  else await expect(page.locator('.admin-shell, [class*="admin"]').first()).toBeVisible();
+}
+
 // A book action, from the labelled row or the compact More menu.
-async function bookAction(page: Page, title: string, label: RegExp) {
-  await openBook(page, title);
+async function openBookAction(page: Page, label: RegExp) {
   if (await visible(page, 'More book actions')) await press(page, 'More book actions');
   await page.getByRole('button', { name: label }).or(page.getByRole('menuitem', { name: label })).first().click();
   await expect(page.locator('[role="dialog"], .modal-card').first()).toBeVisible();
 }
 
-type Screen = { name: string; when?: (page: Page) => Promise<boolean>; open: (page: Page) => Promise<void> };
+async function bookAction(page: Page, title: string, label: RegExp) {
+  await openBook(page, title);
+  await openBookAction(page, label);
+}
+
+type Screen = {
+  name: string;
+  // When true, continue from the previous screen instead of reloading the page.
+  stay?: boolean;
+  when?: (page: Page) => Promise<boolean>;
+  open: (page: Page) => Promise<void>;
+};
 
 const screens: Screen[] = [
   { name: 'home', open: async () => {} },
-  { name: 'library list', open: openLibrary },
-  { name: 'library compact', open: async page => { await openLibrary(page); await press(page, 'Compact view'); } },
-  { name: 'library grid', open: async page => { await openLibrary(page); await press(page, 'Grid view'); } },
-  { name: 'library filters', open: async page => { await openLibrary(page); await press(page, 'Filters'); } },
+  { name: 'library list', stay: true, open: openLibrary },
+  { name: 'library compact', stay: true, open: async page => { await press(page, 'Compact view'); } },
+  { name: 'library grid', stay: true, open: async page => { await press(page, 'Grid view'); } },
+  { name: 'library filters', stay: true, open: async page => { await press(page, 'List view'); await press(page, 'Filters'); } },
   {
     name: 'search with no results',
+    stay: true,
     open: async page => {
-      await openLibrary(page);
+      await press(page, 'Filters');
       await page.getByRole('searchbox', { name: 'Search library' }).fill('no book has this title');
       await expect(page.getByText(/Nothing matches/)).toBeVisible();
     }
@@ -116,17 +143,38 @@ const screens: Screen[] = [
   { name: 'book details', open: page => openBook(page, longTitle) },
   {
     name: 'book actions menu',
-    when: async page => { await openBook(page, longTitle); return visible(page, 'More book actions'); },
+    stay: true,
+    when: async page => visible(page, 'More book actions'),
     open: page => press(page, 'More book actions')
   },
-  { name: 'edit info dialog', open: page => bookAction(page, longTitle, /^Edit info/) },
-  { name: 'add EPUB dialog', open: page => bookAction(page, longTitle, /^Add matching EPUB/) },
+  {
+    name: 'edit info dialog',
+    stay: true,
+    open: async page => {
+      // On narrow widths `book actions menu` left the More menu open.
+      const menuItem = page.getByRole('menuitem', { name: /^Edit info/ }).first();
+      if (await menuItem.isVisible()) {
+        await menuItem.click();
+        await expect(page.locator('[role="dialog"], .modal-card').first()).toBeVisible();
+      } else {
+        await openBookAction(page, /^Edit info/);
+      }
+    }
+  },
+  {
+    name: 'add EPUB dialog',
+    stay: true,
+    open: async page => {
+      await dismissOverlay(page);
+      await openBookAction(page, /^Add matching EPUB/);
+    }
+  },
   { name: 'now playing', open: nowPlaying },
-  { name: 'playing book details', open: async page => { await nowPlaying(page); await openBook(page, 'First Book'); } },
-  { name: 'speed sheet', open: page => sheet(page, /×/) },
-  { name: 'sleep timer sheet', open: page => sheet(page, /Sleep/) },
-  { name: 'details sheet', open: page => sheet(page, /Details/) },
-  { name: 'chapters sheet', open: page => sheet(page, /Chapters/) },
+  { name: 'speed sheet', stay: true, open: page => openSheet(page, /×/) },
+  { name: 'sleep timer sheet', stay: true, open: async page => { await dismissOverlay(page); await openSheet(page, /Sleep/); } },
+  { name: 'details sheet', stay: true, open: async page => { await dismissOverlay(page); await openSheet(page, /Details/); } },
+  { name: 'chapters sheet', stay: true, open: async page => { await dismissOverlay(page); await openSheet(page, /Chapters/); } },
+  { name: 'playing book details', stay: true, open: async page => { await dismissOverlay(page); await openBook(page, 'First Book'); } },
   {
     name: 'expanded shelf',
     when: async page => { await openLibrary(page); return visible(page, 'Expand shelf'); },
@@ -136,9 +184,9 @@ const screens: Screen[] = [
   { name: 'get books', open: async page => { await openLibrary(page); await press(page, 'Get books'); } },
   { name: 'reader\'s ledger', open: page => accountMenu(page, /Reader.s ledger/) },
   { name: 'administration', open: page => admin(page) },
-  { name: 'administration users', open: page => admin(page, /Users/) },
-  { name: 'administration downloaded books', open: page => admin(page, /Downloaded/) },
-  { name: 'administration experiments', open: page => admin(page, /Experiments/) }
+  { name: 'administration users', stay: true, open: page => adminSection(page, /Users/) },
+  { name: 'administration downloaded books', stay: true, open: page => adminSection(page, /Downloaded/) },
+  { name: 'administration experiments', stay: true, open: page => adminSection(page, /Experiments/) }
 ];
 
 async function signIn(page: Page, server: AppServer) {
@@ -148,7 +196,9 @@ async function signIn(page: Page, server: AppServer) {
   for (const title of [longTitle, 'Ündërstated Ñames, Diacritics & Punctuation: A Subtitle That Wraps']) {
     const folder = join(server.directory, 'library', title);
     await mkdir(folder, { recursive: true });
-    for (const file of await readdir(source)) await copyFile(join(source, file), join(folder, file));
+    for (const file of await readdir(source)) {
+      await link(join(source, file), join(folder, file)).catch(() => copyFile(join(source, file), join(folder, file)));
+    }
   }
   await page.goto(server.url);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
@@ -175,20 +225,23 @@ for (const viewport of viewports) {
     // A control that never becomes clickable should fail its screen, not
     // hold the whole run until the test timeout.
     page.setDefaultTimeout(10_000);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
     await signIn(page, server);
     await page.setViewportSize({ width: viewport.width, height: viewport.height });
 
     const failures: string[] = [];
     for (const screen of screens) {
       await test.step(screen.name, async () => {
-        // Densities and the expanded shelf persist; start every screen from
-        // the default list.
-        await page.evaluate(() => {
-          localStorage.removeItem('operalibre.viewMode');
-          localStorage.removeItem('operalibre.shelfExpanded');
-        });
-        await page.goto(server.url);
-        await expect(page.getByText(/\d+ of \d+ books/)).toBeVisible();
+        if (!screen.stay) {
+          // Densities and the expanded shelf persist; start each fresh group from
+          // the default list.
+          await page.evaluate(() => {
+            localStorage.removeItem('operalibre.viewMode');
+            localStorage.removeItem('operalibre.shelfExpanded');
+          });
+          await page.goto(server.url);
+          await expect(page.getByText(/\d+ of \d+ books/)).toBeVisible();
+        }
         if (screen.when && !(await screen.when(page))) return;
         await screen.open(page);
         // Let entrance transitions settle so boxes are measured where they land.
@@ -196,7 +249,9 @@ for (const viewport of viewports) {
           .filter(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime ?? Infinity))
           .map(animation => animation.finished.catch(() => undefined))));
         const issues: LayoutIssue[] = await auditLayout(page);
-        await page.evaluate(() => document.querySelectorAll('audio').forEach(audio => audio.pause()));
+        if (!screen.stay) {
+          await page.evaluate(() => document.querySelectorAll('audio').forEach(audio => audio.pause()));
+        }
         if (!issues.length) return;
         await page.screenshot({ path: testInfo.outputPath(`${screen.name.replace(/[^a-z0-9]+/gi, '-')}.png`) });
         failures.push(`${screen.name}:\n${issues.map(issue => `  ${issue.kind}: ${issue.detail}`).join('\n')}`);

@@ -2,62 +2,73 @@
 name = "operalibre-server"
 version = "0.5.9"
 edition = "2024"
-# Locked dependencies require 1.89 (aes 0.9.3, lofty 0.25.4, and related crates).
+# Locked dependencies require 1.89 (lofty 0.25.4, File::try_lock, and related crates).
 rust-version = "1.89"
 license-file = "../../LICENSE.md"
 
-[dependencies]
-m4b-chapters = { path = "../../crates/m4b-chapters" }
+[workspace]
+members = ["crates/alignment", "crates/audio", "crates/http-client", "crates/sharing"]
+default-members = [".", "crates/alignment", "crates/audio", "crates/http-client", "crates/sharing"]
+
+[workspace.dependencies]
 anyhow = "1.0"
 async-trait = "0.1"
-bytes = "1"
-argon2 = "0.6"
-axum = { version = "0.8", features = ["multipart"] }
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 base64 = "0.23"
-chrono = { version = "0.4", default-features = false, features = ["std"] }
-chrono-tz = "0.10"
-fs2 = "0.4"
-futures-core = "0.3"
-rand = "0.10"
-ring = "0.17"
-same-file = "1.0"
-id3 = "1.16"
-lofty = "0.25.1"
-lopdf = { version = "0.46", default-features = false }
-mime_guess = "2.0"
-mp4ameta = "0.13"
-portable-pty = "0.9"
+bytes = "1"
+ed25519-dalek = "3"
+flate2 = "1"
+getrandom = "0.4.3"
+reqwest = { version = "0.13", default-features = false, features = ["brotli", "gzip", "json", "rustls-no-provider", "stream"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
-semver = "1.0"
-sha1 = "0.11"
-sha2 = "0.11"
 tempfile = "3"
 tokio = { version = "1.45", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "time"] }
 tokio-util = { version = "0.7", features = ["io"] }
-rayon = "1.11"
+webrtc = { version = "0.21.1", default-features = false, features = ["runtime-tokio", "crypto-aws-lc-rs"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+operalibre-alignment = { path = "crates/alignment" }
+operalibre-audio = { path = "crates/audio" }
+operalibre-http-client = { path = "crates/http-client" }
+operalibre-sharing = { path = "crates/sharing" }
+
+[dependencies]
+operalibre-sharing.workspace = true
+operalibre-http-client.workspace = true
+operalibre-audio.workspace = true
+operalibre-alignment.workspace = true
+m4b-chapters = { path = "../../crates/m4b-chapters" }
+pdf-inspect = { path = "../../crates/pdf-inspect" }
+anyhow.workspace = true
+bytes.workspace = true
+argon2 = "0.6"
+axum = { version = "0.8", features = ["multipart"] }
+base64.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono-tz = "0.10"
+futures-core = "0.3"
+lofty = "0.25.1"
+mime_guess = "2.0"
+portable-pty = "0.9"
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
 roxmltree = "0.20"
 quick-xml = { version = "0.41", features = ["escape-html"] }
 percent-encoding = "2"
 # Session timestamps use checked u64/SQLite INTEGER conversions.
 rusqlite = { version = "0.41.1", features = ["bundled", "fallible_uint"] }
-# Outbound TLS runs rustls on aws-lc-rs, for the hybrid post-quantum key
-# exchange, with the bundled Mozilla roots; see `http_client_builder`.
-reqwest = { version = "0.13", default-features = false, features = ["brotli", "gzip", "json", "rustls-no-provider", "stream"] }
-rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
-webpki-roots = "1"
-zip = { version = "9", default-features = false, features = ["deflate"] }
+reqwest.workspace = true
+zip.workspace = true
 tower-http = { version = "0.7", features = ["compression-br", "compression-gzip", "compression-zstd", "cors", "fs", "timeout", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 walkdir = "2.5"
-ed25519-dalek = "3"
-flate2 = "1"
+flate2.workspace = true
 tar = { version = "0.4", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
-# WebRTC peer transport; integration remains feature-gated until the server
-# handshake and platform-specific builds are validated.
-webrtc = "0.21.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -72,10 +83,28 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+operalibre-sharing = { workspace = true, features = ["test-fixtures"] }
+async-trait.workspace = true
+webrtc.workspace = true
+operalibre-audio = { workspace = true, features = ["test-fixtures"] }
+operalibre-alignment = { workspace = true, features = ["test-fixtures"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
-tokio = { version = "1.45", features = ["test-util"] }
-tower = { version = "0.5", features = ["util"] }
+tokio = { workspace = true, features = ["test-util"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+
+[profile.dev]
+# Line tables keep file:line panic backtraces while dropping ~300 MiB of full
+# DWARF variable/type info from every dev and test link.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
 
 [lints.clippy]
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

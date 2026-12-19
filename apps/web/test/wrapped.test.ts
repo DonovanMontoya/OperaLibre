@@ -1,3 +1,4 @@
+import { WRAPPED_SEASON, wrappedSeasonYear } from "../src/wrappedSeason.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -7,8 +8,6 @@ import {
   demoWrapped,
   pullLine,
   detailsNote,
-  WRAPPED_SEASON,
-  wrappedSeasonYear,
   durationLabel,
   favoriteWeekday,
   FINISHED_WALL_LIMIT,

@@ -8,9 +8,13 @@ const serverSpecs = ['playback.spec.ts', 'reading-queue.spec.ts', 'book-preview.
 export default defineConfig({
   testDir: './test/lifecycle',
   testMatch: '*.spec.ts',
+  globalSetup: './test/lifecycle/globalSetup.ts',
+  fullyParallel: true,
   timeout: 60_000,
   expect: { timeout: 10_000 },
-  workers: 1,
+  // GitHub ubuntu-latest runners provide 4 vCPUs; use all 4 in CI and
+  // Playwright's default (50% of local CPUs) for local runs.
+  workers: process.env.CI ? 4 : undefined,
   retries: 0,
   outputDir: '../../output/lifecycle',
   reporter: 'list',

@@ -1,3 +1,4 @@
+import { hasYear } from "./wrappedSeason";
 import { Pause, Play, RotateCcw, Share2, Volume2, VolumeX, X } from "lucide-react";
 import {
   useCallback,
@@ -32,7 +33,6 @@ import {
   favoriteWeekday,
   finishedWall,
   GENRE_THEMES,
-  hasYear,
   hourLabel,
   listeningPersona,
   measuredSinceLabel,

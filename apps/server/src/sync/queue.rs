@@ -349,7 +349,7 @@ pub(crate) async fn pause_for_update(state: &AppState) -> anyhow::Result<SyncUpd
     let mut pause = SyncUpdatePause {
         signal: state.update_manager.sync_update_pause.clone(),
         state: state.clone(),
-        token: rand::random::<u64>().max(1),
+        token: random_u64().max(1),
         _lifecycle: None,
         keep: false,
     };

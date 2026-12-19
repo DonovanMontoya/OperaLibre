@@ -1150,7 +1150,7 @@ async fn packet_audio_stream_is_bounded_private_and_pins_the_source() {
     let server = TestServer::start(1).await;
     let owner = server.setup_owner().await;
     let (book, track) = server.first_book_and_track(&owner).await;
-    let original = packet_audio::tests::fixture();
+    let original = packet_audio::fixture();
     let path = server.state.library_root.join("packet.m4b");
     fs::write(&path, &original).await.unwrap();
     server

@@ -1,10 +1,7 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { DeferredView } from "./LazyViewBoundary";
+import { lazy, useEffect, useRef, useState, type CSSProperties } from "react";
 import { Grid3X3, RotateCcw, Sparkles } from "lucide-react";
-import { CoverGrid } from "./CoverGrid";
-import { FolioGame } from "./FolioGame";
 import { haptic } from "./native";
-import { OrreryGame } from "./OrreryGame";
-import { ShelfSort } from "./ShelfSortGame";
 import type { Book } from "./types";
 import {
   MATCH_GLYPHS,
@@ -20,6 +17,11 @@ import {
   type MatchBoard,
   type MatchCell
 } from "./games";
+
+const CoverGrid = lazy(() => import("./CoverGrid").then((m) => ({ default: m.CoverGrid })));
+const FolioGame = lazy(() => import("./FolioGame").then((m) => ({ default: m.FolioGame })));
+const OrreryGame = lazy(() => import("./OrreryGame").then((m) => ({ default: m.OrreryGame })));
+const ShelfSort = lazy(() => import("./ShelfSortGame").then((m) => ({ default: m.ShelfSort })));
 
 export type GameName = "match" | "shelf" | "cover" | "orrery" | "folio";
 const MATCH_SAVE_KEY = "operalibre.games.chapter-match";
@@ -423,13 +425,15 @@ export function GamesPage({ books, libraryKey, libraryReady, onGameChange }: {
         ))}
       </div>
     </div>
-    {game === "match" ? <ChapterMatch />
-      : game === "shelf" ? <ShelfSort />
-      : game === "orrery" ? <OrreryGame />
-      : game === "folio" ? <FolioGame />
-      : libraryReady
-        ? <CoverGrid key={libraryKey} libraryKey={libraryKey} books={books} />
-        : <p className="game-message">Opening the library…</p>}
+    <DeferredView key={game}>
+      {game === "match" ? <ChapterMatch />
+        : game === "shelf" ? <ShelfSort />
+        : game === "orrery" ? <OrreryGame />
+        : game === "folio" ? <FolioGame />
+        : libraryReady
+          ? <CoverGrid key={libraryKey} libraryKey={libraryKey} books={books} />
+          : <p className="game-message">Opening the library…</p>}
+    </DeferredView>
     <p className="games-privacy">Saved only on this device. No account or connection needed.</p>
   </section>;
 }

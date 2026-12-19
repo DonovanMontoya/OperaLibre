@@ -80,7 +80,6 @@ CREATE TABLE IF NOT EXISTS progress (
     recording             TEXT,
     PRIMARY KEY (user_id, book_id)
 );
-CREATE INDEX IF NOT EXISTS progress_book ON progress (book_id);
 
 CREATE TABLE IF NOT EXISTS progress_backups (
     user_id     TEXT NOT NULL,
@@ -146,6 +145,7 @@ CREATE TABLE IF NOT EXISTS listening_events (
     PRIMARY KEY (user_id, id)
 );
 CREATE INDEX IF NOT EXISTS listening_events_time ON listening_events (user_id, at_ms);
+CREATE INDEX IF NOT EXISTS listening_events_user_kind ON listening_events (user_id, kind, at_ms, id);
 -- Loudness measurements per book, derived from the audio and never written
 -- back to it. Rebuilt whenever the book's fingerprint changes, so it is not
 -- part of a backup.
@@ -221,6 +221,8 @@ pub(crate) fn open(path: &FsPath) -> anyhow::Result<Connection> {
             }
         }
     }
+    // Playback queries use the primary key beginning with user_id.
+    connection.execute_batch("DROP INDEX IF EXISTS progress_book;")?;
     Ok(connection)
 }
 
@@ -362,13 +364,12 @@ pub(crate) fn secure_database_files(path: &FsPath) {
 #[cfg(not(unix))]
 pub(crate) fn secure_database_files(_path: &FsPath) {}
 
-/// `rusqlite::Connection` is `Send` but not `Sync`, and its calls block. Every
-/// query therefore runs on a blocking task holding the connection lock, which
-/// matches the `spawn_blocking` pattern the rest of the server already uses
-/// for synchronous work.
+/// One writer and two read-only connections share the WAL. Readers wait
+/// asynchronously for a free connection before entering the blocking pool.
 #[derive(Clone, Debug)]
 pub(crate) struct Database {
     connection: Arc<std::sync::Mutex<Connection>>,
+    readers: [Arc<tokio::sync::Mutex<Connection>>; 2],
     /// Ordinary reads and writes share this gate. Administrative restore takes
     /// it exclusively so no state write can be drafted against the old caches
     /// and committed after the replacement database is installed.
@@ -384,7 +385,13 @@ impl Database {
         let connection = open(path)?;
         mark_json_import_complete(&connection)?;
         secure_database_files(path);
+        let reader = || -> rusqlite::Result<_> {
+            let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            db.busy_timeout(std::time::Duration::from_secs(5))?;
+            Ok(Arc::new(tokio::sync::Mutex::new(db)))
+        };
         Ok(Self {
+            readers: [reader()?, reader()?],
             connection: Arc::new(std::sync::Mutex::new(connection)),
             state_gate: Arc::new(RwLock::new(())),
             listeners: Arc::default(),
@@ -397,6 +404,30 @@ impl Database {
 
     pub(crate) async fn quiesce_state(&self) -> tokio::sync::OwnedRwLockWriteGuard<()> {
         self.state_gate.clone().write_owned().await
+    }
+
+    /// All statements in one read see the same committed snapshot. The worker
+    /// owns both guards so cancelling a request cannot race a restore.
+    pub(crate) async fn read<T, F>(&self, work: F) -> Result<T, ApiError>
+    where
+        F: FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let state_guard = self.state_read_guard().await;
+        let mut reader = tokio::select! {
+            first = self.readers[0].clone().lock_owned() => first,
+            second = self.readers[1].clone().lock_owned() => second,
+        };
+        tokio::task::spawn_blocking(move || {
+            let _state_guard = state_guard;
+            let snapshot = reader.transaction()?;
+            let result = work(&snapshot)?;
+            snapshot.commit()?;
+            Ok::<_, rusqlite::Error>(result)
+        })
+        .await
+        .map_err(|error| ApiError::internal(format!("Database task failed: {error}")))?
+        .map_err(|error| ApiError::internal(format!("Database error: {error}")))
     }
 
     /// Run a query on a blocking task.
@@ -520,4 +551,74 @@ pub(crate) fn write_document(
         params![name, payload],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn readers_share_a_committed_snapshot_while_the_writer_is_busy() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Database::open(&root.path().join("wal.db")).unwrap();
+        db.transaction(|tx| write_document(tx, "test", "before"))
+            .await
+            .unwrap();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (finish, wait) = std::sync::mpsc::channel();
+        let writer = db.clone();
+        let writing = tokio::spawn(async move {
+            writer
+                .transaction(move |tx| {
+                    write_document(tx, "test", "after")?;
+                    started.send(()).unwrap();
+                    wait.recv_timeout(Duration::from_secs(10)).unwrap();
+                    Ok(())
+                })
+                .await
+        });
+        ready.await.unwrap();
+        let read = || db.read(|conn| read_document(conn, "test"));
+        let before = tokio::time::timeout(Duration::from_secs(5), read()).await;
+        finish.send(()).unwrap();
+        writing.await.unwrap().unwrap();
+        assert_eq!(before.unwrap().unwrap().as_deref(), Some("before"));
+        assert_eq!(read().await.unwrap().as_deref(), Some("after"));
+        assert!(
+            db.read(|conn| write_document(conn, "test", "forbidden"))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelled_reader_holds_restore_gate_until_worker_finishes() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Database::open(&root.path().join("gate.db")).unwrap();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (finish, wait) = std::sync::mpsc::channel();
+        let reader = db.clone();
+        let reading = tokio::spawn(async move {
+            reader
+                .read(move |_| {
+                    started.send(()).unwrap();
+                    wait.recv_timeout(Duration::from_secs(10)).unwrap();
+                    Ok(())
+                })
+                .await
+        });
+        ready.await.unwrap();
+        reading.abort();
+        let _ = reading.await;
+        tokio::time::timeout(Duration::from_secs(5), db.read(|_| Ok(())))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(db.state_gate.try_write().is_err());
+        finish.send(()).unwrap();
+        let _restore = tokio::time::timeout(Duration::from_secs(5), db.quiesce_state())
+            .await
+            .unwrap();
+    }
 }

@@ -508,7 +508,7 @@ impl AudioAnalysisStore {
     pub(crate) async fn load(&self) -> Result<(), ApiError> {
         let rows = self
             .db
-            .call(|connection| {
+            .read(|connection| {
                 let mut statement = connection.prepare(
                     "SELECT book_id, fingerprint, analyzer_version, integrated_lufs,
                             true_peak_dbtp, track_spread_lu, channel_balance_db

@@ -21,7 +21,6 @@
 	},
 	"packageClassList": [
 		"AppPlugin",
-		"DialogPlugin",
 		"FilesystemPlugin",
 		"HapticsPlugin",
 		"LocalNotificationsPlugin",

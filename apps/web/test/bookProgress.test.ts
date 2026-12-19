@@ -4,7 +4,6 @@ import {
   compactProgressLabel,
   compareReadingStatus,
   readingStatus,
-  readingStatusLabel,
   readingStatusRank
 } from "../src/bookProgress.ts";
 import type { Book, BookProgress } from "../src/types.ts";
@@ -46,12 +45,6 @@ test("an unrecognised status falls into not started rather than a fourth group",
 test("the shelf leads with what is being read and buries what is done", () => {
   assert.ok(readingStatusRank("inProgress") < readingStatusRank("notStarted"));
   assert.ok(readingStatusRank("notStarted") < readingStatusRank("finished"));
-});
-
-test("every group carries a heading a reader would recognise", () => {
-  assert.equal(readingStatusLabel("inProgress"), "Reading");
-  assert.equal(readingStatusLabel("notStarted"), "Not started");
-  assert.equal(readingStatusLabel("finished"), "Finished");
 });
 
 test("sorting a mixed shelf collects each state into one run", () => {

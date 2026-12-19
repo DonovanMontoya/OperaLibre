@@ -1,8 +1,7 @@
 /** Public association declarations are an explicit owner setting, not proof
  * that the stock app declares this domain or that a signing identity is owned.
  * Never infer app identifiers, certificate fingerprints or hosts from requests. */
-export function giftAssociationResponse(request: Request, raw: string | undefined): Response | null {
-  const url = new URL(request.url);
+export function giftAssociationResponse(request: Request, raw: string | undefined, url = new URL(request.url)): Response | null {
   const apple = url.pathname === "/.well-known/apple-app-site-association";
   const android = url.pathname === "/.well-known/assetlinks.json";
   if (!apple && !android) return null;

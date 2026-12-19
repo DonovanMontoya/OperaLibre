@@ -8,20 +8,13 @@ Does not install or modify the OperaLibre app.
 import sys
 import uuid
 
-from ios_simulator_tests import ROOT, TestBundle, app_sources, generate_project, run_tests, simulator
-from ios_simulator_tests import simulator_argument, test_sources
+from ios_simulator_tests import ROOT, generate_project, run_tests, simulator, simulator_argument
+from native_test_bundles import CAR_ARTWORK
 
 OUT = ROOT / 'output/car-artwork-tests'
-# The actual store and models; the tests replace only network image I/O.
-BUNDLE = TestBundle(
-    'CarArtworkTests',
-    app_sources('CarLibrary.swift', 'CarLibraryStore.swift', 'StoredRecords.swift')
-    + test_sources('CarArtworkTests.swift'),
-    hosted=True,
-)
 
 udid = simulator_argument(sys.argv, __doc__)
-project = generate_project(OUT, 'CarArtwork', [BUNDLE])
+project = generate_project(OUT, 'CarArtwork', [CAR_ARTWORK])
 with simulator(udid, label='CoverTests') as device:
     run_tests(project, 'CarArtwork', device, OUT, time_allowance=30,
               result_bundle=OUT / f'CarArtwork-{uuid.uuid4().hex}.xcresult')

@@ -12,7 +12,13 @@ android-jni = ["dep:jni"]
 
 [dependencies]
 jni = { version = "0.21", optional = true }
-unicode-general-category = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
 
 [lints.clippy]
 allow_attributes = "deny"

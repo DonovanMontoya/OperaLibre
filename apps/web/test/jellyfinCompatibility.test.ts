@@ -1,3 +1,4 @@
+import { jellyfinMediaPath } from "../src/jellyfinMedia.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -5,7 +6,7 @@ import test from "node:test";
   setTimeout, clearTimeout,
   localStorage: { getItem: () => "test-device", setItem: () => {} }
 };
-const { pingJellyfin, jellyfinMediaPath, getJellyfinUser, getJellyfinBooks, reportJellyfinPlaybackStop, saveJellyfinProgress, setJellyfinBookCompletion, getCachedJellyfinProgress } = await import("../src/jellyfin.ts");
+const { pingJellyfin, getJellyfinUser, getJellyfinBooks, reportJellyfinPlaybackStop, saveJellyfinProgress, setJellyfinBookCompletion, getCachedJellyfinProgress } = await import("../src/jellyfin.ts");
 const base = "https://jellyfin.example";
 const originalFetch = globalThis.fetch;
 

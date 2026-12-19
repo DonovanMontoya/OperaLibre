@@ -2,6 +2,9 @@
 //! HTTP range parsing, and the outbound HTTP client.
 
 use crate::*;
+pub(crate) use alignment::open_zip_file;
+pub(crate) use operalibre_audio::find_on_path;
+pub(crate) use operalibre_http_client::http_client_builder;
 
 pub(crate) fn human_bytes(bytes: u64) -> String {
     const MIB: u64 = 1024 * 1024;
@@ -63,21 +66,6 @@ pub(crate) fn sanitize_zip_entry(value: &str) -> String {
     } else {
         trimmed
     }
-}
-
-/// Opens an EPUB (or any ZIP) read from disk.
-///
-/// `ZipArchive::new` first searches for bytes prepended to the archive, and
-/// that search reads the whole file in small pieces, on every chapter, image,
-/// and stylesheet the reader requests. EPUBs start at byte zero, so try that
-/// first and fall back to the full search for any archive that does not.
-pub(crate) fn open_zip_file(
-    file: std::fs::File,
-) -> zip::result::ZipResult<zip::ZipArchive<std::fs::File>> {
-    let config = zip::read::Config {
-        archive_offset: zip::read::ArchiveOffset::Known(0),
-    };
-    zip::ZipArchive::with_config(config, file.try_clone()?).or_else(|_| zip::ZipArchive::new(file))
 }
 
 pub(crate) fn bytes_etag(data: &[u8]) -> String {
@@ -164,58 +152,108 @@ pub(crate) fn stable_id(input: &str) -> String {
 }
 
 pub(crate) fn hex_digest(bytes: impl AsRef<[u8]>) -> String {
-    use std::fmt::Write as _;
-
-    bytes
-        .as_ref()
-        .iter()
-        .fold(String::new(), |mut output, byte| {
-            write!(output, "{byte:02x}").expect("writing to a String cannot fail");
-            output
-        })
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let bytes = bytes.as_ref();
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        output.push(HEX[(byte >> 4) as usize] as char);
+        output.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    output
 }
 
-/// The first of `candidates` found in a `PATH` directory, searched in order.
-pub(crate) fn find_on_path(candidates: &[&str]) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        for candidate in candidates {
-            let path = dir.join(candidate);
-            if path.is_file() {
-                return Some(path);
+/// Number of CPU worker threads available for parallel scan/metadata passes.
+pub(crate) fn parallel_worker_count() -> usize {
+    std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1)
+}
+
+/// Maps `f` over every element of `items` in parallel across bounded OS threads,
+/// preserving the original slice order.
+pub(crate) fn parallel_map_slice<T: Sync, R: Send>(
+    items: &[T],
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let workers = parallel_worker_count().min(items.len());
+    if workers <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut results: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            handles.push(scope.spawn(|| {
+                let mut local = Vec::new();
+                loop {
+                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(item) = items.get(index) else {
+                        break;
+                    };
+                    local.push((index, f(item)));
+                }
+                local
+            }));
+        }
+        let mut merged = Vec::with_capacity(items.len());
+        for handle in handles {
+            match handle.join() {
+                Ok(part) => merged.extend(part),
+                Err(payload) => std::panic::resume_unwind(payload),
             }
         }
+        merged
+    });
+    results.sort_unstable_by_key(|(index, _)| *index);
+    results.into_iter().map(|(_, value)| value).collect()
+}
+
+/// Maps `f` over an owned `Vec<T>` in parallel across bounded OS threads,
+/// preserving the original element order.
+pub(crate) fn parallel_map_vec<T: Send, R: Send>(
+    items: Vec<T>,
+    f: impl Fn(T) -> R + Sync,
+) -> Vec<R> {
+    let len = items.len();
+    let workers = parallel_worker_count().min(len);
+    if workers <= 1 {
+        return items.into_iter().map(f).collect();
     }
-    None
-}
-
-/// Start every outbound HTTP client here. Certificates are checked against the
-/// bundled Mozilla roots rather than the host's store, which minimal NAS and
-/// container installs often lack.
-pub(crate) fn http_client_builder() -> reqwest::ClientBuilder {
-    static TLS: LazyLock<rustls::ClientConfig> = LazyLock::new(outbound_tls_config);
-    reqwest::Client::builder().tls_backend_preconfigured(TLS.clone())
-}
-
-/// rustls runs on aws-lc-rs, whose defaults offer the hybrid X25519MLKEM768
-/// key exchange first, so recorded traffic stays private even against a
-/// future quantum computer. Servers without it fall back to X25519.
-fn outbound_tls_config() -> rustls::ClientConfig {
-    let roots = rustls::RootCertStore {
-        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-    };
-    rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .expect("aws-lc-rs supports the default TLS versions")
-    .with_root_certificates(roots)
-    .with_no_client_auth()
+    let queue = std::sync::Mutex::new(items.into_iter().enumerate());
+    let mut results: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            handles.push(scope.spawn(|| {
+                let mut local = Vec::new();
+                loop {
+                    let next = queue
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .next();
+                    let Some((index, item)) = next else {
+                        break;
+                    };
+                    local.push((index, f(item)));
+                }
+                local
+            }));
+        }
+        let mut merged = Vec::with_capacity(len);
+        for handle in handles {
+            match handle.join() {
+                Ok(part) => merged.extend(part),
+                Err(payload) => std::panic::resume_unwind(payload),
+            }
+        }
+        merged
+    });
+    results.sort_unstable_by_key(|(index, _)| *index);
+    results.into_iter().map(|(_, value)| value).collect()
 }
 
 /// A random 16-character hex identifier for jobs and scratch work.
 pub(crate) fn random_hex_id() -> String {
-    format!("{:016x}", rand::random::<u64>())
+    format!("{:016x}", random_u64())
 }
 
 pub(crate) fn progress_key(user_id: &str, book_id: &str) -> String {
@@ -346,19 +384,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn outbound_tls_offers_hybrid_post_quantum_key_exchange_first() {
-        let config = outbound_tls_config();
-        let groups: Vec<_> = config
-            .crypto_provider()
-            .kx_groups
-            .iter()
-            .map(|group| group.name())
-            .collect();
-        assert_eq!(
-            groups.first(),
-            Some(&rustls::NamedGroup::X25519MLKEM768),
-            "{groups:?}"
-        );
-        assert!(groups.contains(&rustls::NamedGroup::X25519), "{groups:?}");
+    fn parallel_map_helpers_preserve_input_order() {
+        let input: Vec<usize> = (0..64).collect();
+        let doubled = parallel_map_slice(&input, |v| v * 2);
+        assert_eq!(doubled, input.iter().map(|v| v * 2).collect::<Vec<_>>());
+        let owned = parallel_map_vec(input.clone(), |v| v + 1);
+        assert_eq!(owned, input.iter().map(|v| v + 1).collect::<Vec<_>>());
+        assert!(parallel_map_slice::<usize, usize>(&[], |v| *v).is_empty());
+        assert_eq!(parallel_map_vec(vec![42usize], |v| v + 1), vec![43]);
     }
 }

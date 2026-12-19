@@ -19,15 +19,15 @@ export type ListeningEventHost = {
 };
 
 /** A jump shorter than this is nudging, not skipping. */
-export const MIN_SKIP_SECONDS = 10;
+const MIN_SKIP_SECONDS = 10;
 /** Jumps this close together, each starting where the last landed, are one skip. */
 export const SKIP_BURST_MS = 3000;
 /** A stop that playback recovers from this quickly (a track change) is not a stop. */
 export const STOP_SETTLE_MS = 1500;
 /** A reason given this long before playback stops still explains it. */
-export const STOP_REASON_MS = 3000;
+const STOP_REASON_MS = 3000;
 /** Setting the sleep timer this soon after it stopped the book is keeping going. */
-export const SLEEP_EXTEND_WINDOW_MS = 5 * 60_000;
+const SLEEP_EXTEND_WINDOW_MS = 5 * 60_000;
 
 type PendingSkip = { bookId: string; fromSeconds: number; toSeconds: number; source: SkipSource; timer: unknown };
 

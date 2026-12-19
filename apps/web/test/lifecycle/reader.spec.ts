@@ -331,3 +331,41 @@ for (const markup of ['standard', 'mixed-case', 'cdata', 'comment', 'processing-
     }
   });
 }
+
+test('external links cannot navigate away from the mounted chapter', async ({ page }) => {
+  await openReader(page);
+  const body = page.frameLocator('.epub-stage iframe').locator('body');
+  const blocked = await body.evaluate(element => {
+    const link = element.ownerDocument.createElement('a');
+    link.href = 'https://example.invalid/other';
+    element.appendChild(link);
+    const event = new MouseEvent('click', { bubbles: true, cancelable: true });
+    link.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  expect(blocked).toBe(true);
+});
+
+test('a superseded chapter leaves only the newest iframe mounted', async ({ page }) => {
+  await openReader(page);
+  await page.evaluate(async () => {
+    const rendition = window.__operalibreReader!.rendition;
+    const stage = document.querySelector('.epub-stage')!;
+    // Hold the first frame before its load handler can publish the document.
+    const pending = new Promise<void>(resolve => {
+      const hold = (event: Event) => {
+        if (!(event.target instanceof HTMLIFrameElement)) return;
+        stage.removeEventListener('load', hold, true);
+        event.stopImmediatePropagation();
+        resolve();
+      };
+      stage.addEventListener('load', hold, true);
+    });
+    const first = rendition.display('c2.xhtml');
+    await pending;
+    await rendition.display('c1.xhtml');
+    await first;
+  });
+  await expect(page.locator('.epub-stage iframe')).toHaveCount(1);
+  await expect(page.frameLocator('.epub-stage iframe').locator('h1')).toHaveText('Chapter 1');
+});

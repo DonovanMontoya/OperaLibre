@@ -159,7 +159,7 @@ async fn restore_server_backup(
 
     let before = build_backup(&state).await?;
     let mut safety_suffix = [0u8; 8];
-    rand::rng().fill(&mut safety_suffix);
+    fill_random(&mut safety_suffix);
     let safety_name = format!(
         "pre-restore-{}-{:016x}.operalibre-backup.json",
         unix_now_seconds(),

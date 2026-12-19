@@ -397,7 +397,7 @@ pub(super) fn migrate(
         create_copy_directory(&dest)?;
     }
     ensure!(
-        !same_file::is_same_file(&source, &dest)?,
+        !crate::storage::is_same_file(&source, &dest)?,
         "The destination is the source library"
     );
     let revisions = copy_library(&source, &dest, progress)?;
@@ -746,6 +746,14 @@ async fn publish_catalogue(
         .map(|(mut path, analysis)| {
             rebase(&mut path, &state.library_root, canonical_source, dest);
             (path, analysis)
+        })
+        .collect();
+    catalogue.sync_probes = catalogue
+        .sync_probes
+        .into_iter()
+        .map(|(mut path, probe)| {
+            rebase(&mut path, &state.library_root, canonical_source, dest);
+            (path, probe)
         })
         .collect();
     *state.relocation.active.write().unwrap() = Some(ActiveLibrary {

@@ -32,14 +32,35 @@ jobs:
       matrix:
         language: [javascript-typescript, rust]
     steps:
+      - name: Check whether language is affected
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          LANGUAGE: ${{ matrix.language }}
+          METADATA_ONLY: ${{ needs.changes.outputs.metadata_only }}
+          SERVER: ${{ needs.changes.outputs.server }}
+          LAUNCHER: ${{ needs.changes.outputs.launcher }}
+          WEB: ${{ needs.changes.outputs.web }}
+        run: |
+          if [ "$METADATA_ONLY" = "true" ]; then
+            run=false
+          elif [ "$EVENT_NAME" != "pull_request" ]; then
+            run=true
+          elif [ "$LANGUAGE" = "rust" ]; then
+            if [ "$SERVER" = "true" ] || [ "$LAUNCHER" = "true" ]; then run=true; else run=false; fi
+          else
+            if [ "$WEB" = "true" ]; then run=true; else run=false; fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
       - name: Checkout
-        if: needs.changes.outputs.metadata_only != 'true'
+        if: steps.scope.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Initialize CodeQL
-        if: needs.changes.outputs.metadata_only != 'true'
+        if: steps.scope.outputs.run == 'true'
         uses: github/codeql-action/init@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4
         with:
           languages: ${{ matrix.language }}
@@ -47,5 +68,5 @@ jobs:
           queries: security-extended
 
       - name: Analyze
-        if: needs.changes.outputs.metadata_only != 'true'
+        if: steps.scope.outputs.run == 'true'
         uses: github/codeql-action/analyze@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4

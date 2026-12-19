@@ -1,16 +1,7 @@
 //! Bounded, transport-neutral contracts for one-time book sharing.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the create, preview, download, revocation-retry and sender-start handlers are only called from tests until gift routes are wired in"
-    )
-)]
-
 use crate::*;
-
-pub(crate) const GIFT_MAX_LIFETIME_SECONDS: u64 = 24 * 60 * 60;
+pub(crate) use operalibre_sharing::GIFT_MAX_LIFETIME_SECONDS;
 
 pub(crate) const SHARE_MAX_ASSETS: usize = 256;
 pub(crate) const SHARE_MAX_MESSAGE_CHARS: usize = 1_000;
@@ -321,14 +312,6 @@ pub(crate) struct VerifiedArchive {
     pub(crate) sha256: String,
 }
 
-fn hex_digest(bytes: impl AsRef<[u8]>) -> String {
-    bytes
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
 fn safe_archive_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
@@ -574,7 +557,7 @@ fn share_archive_limit(
             "Share archive exceeds the configured limit.",
         ));
     }
-    let available = fs2::available_space(&state.download_temp_dir)
+    let available = available_space(&state.download_temp_dir)
         .map_err(|error| ApiError::internal(error.to_string()))?;
     if !download_volume_has_capacity(available, estimated, state.min_download_free_bytes) {
         return Err(ApiError {
@@ -1276,8 +1259,8 @@ fn verify_alignment_archive(
 
 fn reservation_id(owner_secret: &str, token_digest: &str, room: &str) -> String {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, owner_secret.as_bytes());
-    let mut mac = ring::hmac::Context::with_key(&key);
+    let key = hmac::Key::new(hmac::HMAC_SHA256, owner_secret.as_bytes());
+    let mut mac = hmac::Context::with_key(&key);
     mac.update(b"operalibre-reservation-v1\0");
     mac.update(token_digest.as_bytes());
     mac.update(b"\0");
@@ -1343,6 +1326,7 @@ async fn cleanup_failed_preparation(
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg(test)]
 pub(crate) struct CreateShareRequest {
     pub(crate) manifest: ShareManifest,
     pub(crate) expires_in_seconds: Option<i64>,
@@ -1362,7 +1346,7 @@ fn share_digest_string(token: &str) -> String {
 
 async fn read_invitations(database: &Database) -> Result<Vec<ShareInvitation>, ApiError> {
     database
-        .call(
+        .read(
             |connection| match read_document(connection, SHARE_INVITATIONS_DOCUMENT)? {
                 Some(payload) => serde_json::from_str(&payload).map_err(|error| {
                     rusqlite::Error::FromSqlConversionFailure(
@@ -1458,6 +1442,7 @@ fn omit_cover_if_preview_exceeds_payload_limit(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) async fn create_share(
     state: State<AppState>,
     Extension(auth): Extension<AuthUser>,
@@ -1568,6 +1553,7 @@ pub(crate) async fn create_share(
     }))
 }
 
+#[cfg(test)]
 pub(crate) async fn share_preview(
     state: State<AppState>,
     Path(token): Path<String>,
@@ -1765,6 +1751,7 @@ async fn revoke_lost_gifts(
 
 /// Retry persisted revocations after restart with explicitly supplied owner
 /// credentials. Stored origins are compared, never fetched as arbitrary URLs.
+#[cfg(test)]
 pub(crate) async fn retry_share_broker_revocation(
     state: &AppState,
     auth: &AuthUser,
@@ -1806,6 +1793,7 @@ pub(crate) async fn retry_share_broker_revocation(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg(test)]
 pub(crate) struct RetryBrokerRevocationsRequest {
     broker_origin: String,
     owner_secret: String,
@@ -1820,6 +1808,7 @@ pub(crate) struct RetryBrokerRevocationsResponse {
 
 /// Owner-only experimental setup action. The supplied origin is used only to
 /// match previously persisted targets, never to fetch an arbitrary stored URL.
+#[cfg(test)]
 pub(crate) async fn retry_owner_broker_revocations(
     state: State<AppState>,
     Extension(auth): Extension<AuthUser>,
@@ -1938,6 +1927,7 @@ impl PreparedShareSession {
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn start_invitation_sender(
     enabled: bool,
     state: &AppState,
@@ -1958,6 +1948,7 @@ pub(crate) async fn start_invitation_sender(
     .await
 }
 
+#[cfg(test)]
 pub(crate) async fn start_invitation_sender_with_connectivity(
     enabled: bool,
     state: &AppState,
@@ -1999,8 +1990,8 @@ pub(crate) async fn start_invitation_sender_with_recovery(
         return Err(ApiError::service_unavailable("Book sharing is disabled."));
     }
     // A caller cannot choose or reuse another invitation's broker room.
-    let room = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
-    let nonce = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 24]>());
+    let room = URL_SAFE_NO_PAD.encode(random_bytes::<32>());
+    let nonce = URL_SAFE_NO_PAD.encode(random_bytes::<24>());
     let mut gate = INVITATION_GATE.lock().await;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2053,14 +2044,14 @@ pub(crate) async fn start_invitation_sender_with_recovery(
     let cover = selected_archive_cover_preview(&mut archive, &receipt).await?;
     let expires_at =
         (invitation.expires_at as u64).min(now.saturating_add(GIFT_MAX_LIFETIME_SECONDS));
-    let random_id = || URL_SAFE_NO_PAD.encode(rand::random::<[u8; 24]>());
+    let random_id = || URL_SAFE_NO_PAD.encode(random_bytes::<24>());
     let recipient_nonce = random_id();
     let gift_id = random_id();
     let (connectivity, cloudflare_turn) = connectivity
         .prepare_invitation(&gift_id, expires_at, share_now()? as u64, true).await
         .map_err(|_| ApiError::bad_request("Could not prepare gift connection settings. Check the relay credentials and try again."))?;
-    let signing = ed25519_dalek::SigningKey::from_bytes(&rand::random::<[u8; 32]>());
-    let preview_key = rand::random::<[u8; 32]>();
+    let signing = Ed25519SigningKey::from_bytes(&random_bytes::<32>());
+    let preview_key = random_bytes::<32>();
     let mut preview = crate::share_preview_crypto::preview_from_archive(
         &book,
         &invitation.manifest.sender_display_name,
@@ -2355,6 +2346,7 @@ pub(crate) use recovery::{
 /// Transfer the server's bounded book archive after the recipient accepts the
 /// preview. This is intentionally a one-way bearer route; it never creates a
 /// recipient account or exposes the sender's session.
+#[cfg(test)]
 pub(crate) async fn share_download(
     state: State<AppState>,
     Path(token): Path<String>,
@@ -2460,7 +2452,7 @@ impl ShareManifest {
 
 /// Persist only this digest, never the bearer token itself.
 pub(crate) fn share_token_digest(token: &[u8]) -> [u8; 32] {
-    Sha256::digest(token).into()
+    Sha256::digest(token)
 }
 
 #[cfg(test)]

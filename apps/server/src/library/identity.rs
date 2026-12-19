@@ -201,7 +201,7 @@ pub(crate) fn remember_identity_path(paths: &mut Vec<IdentityPath>, path: Identi
 }
 
 pub(crate) fn mint_identity_id() -> String {
-    hex_digest(rand::random::<[u8; 16]>())
+    hex_digest(random_bytes::<16>())
 }
 
 #[cfg(test)]
@@ -282,44 +282,41 @@ pub(super) fn fingerprint_tracks_in(
     HashMap<PathBuf, String>,
     BTreeMap<String, CachedFingerprint>,
 )> {
-    use rayon::prelude::*;
-
     // Fingerprinting can overlap the one bounded metadata parser. Pass
     // the same checked file on to it, with at most one file per worker.
     let read_metadata = std::sync::Mutex::new(read_metadata);
-    let scanned: Vec<ScannedFingerprint> = files
-        .par_iter()
-        .map(|path| {
-            let alias = library_identity_path(library_root, path);
-            let (mut file, metadata) = root.open(path)?;
-            let size = metadata.len();
-            let modified_ms = metadata
-                .modified()
-                .ok()
-                .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|since_epoch| u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX))
-                .unwrap_or(0);
-            let cached = previous
-                .get(&alias)
-                .filter(|entry| entry.size == size && entry.modified_ms == modified_ms);
-            let fingerprint = match cached {
-                Some(entry) => entry.fingerprint.clone(),
-                None => {
-                    let sampled =
-                        file_identity_fingerprint_file(&mut file, size).unwrap_or_else(|error| {
-                            tracing::warn!("could not fingerprint {}: {error}", path.display());
-                            path_identity_fingerprint(path)
-                        });
-                    std::io::Seek::rewind(&mut file)?;
-                    sampled
-                }
-            };
-            read_metadata
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())(path, file)?;
-            Ok((path.clone(), alias, fingerprint, size, modified_ms))
-        })
-        .collect::<anyhow::Result<Vec<_>>>()?;
+    let scanned: Vec<ScannedFingerprint> = parallel_map_slice(files, |path| {
+        let alias = library_identity_path(library_root, path);
+        let (mut file, metadata) = root.open(path)?;
+        let size = metadata.len();
+        let modified_ms = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|since_epoch| u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX))
+            .unwrap_or(0);
+        let cached = previous
+            .get(&alias)
+            .filter(|entry| entry.size == size && entry.modified_ms == modified_ms);
+        let fingerprint = match cached {
+            Some(entry) => entry.fingerprint.clone(),
+            None => {
+                let sampled =
+                    file_identity_fingerprint_file(&mut file, size).unwrap_or_else(|error| {
+                        tracing::warn!("could not fingerprint {}: {error}", path.display());
+                        path_identity_fingerprint(path)
+                    });
+                std::io::Seek::rewind(&mut file)?;
+                sampled
+            }
+        };
+        read_metadata
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())(path, file)?;
+        Ok((path.clone(), alias, fingerprint, size, modified_ms))
+    })
+    .into_iter()
+    .collect::<anyhow::Result<Vec<_>>>()?;
 
     let mut fingerprints = HashMap::with_capacity(files.len());
     let mut cache = BTreeMap::new();

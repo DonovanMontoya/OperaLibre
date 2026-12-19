@@ -66,8 +66,8 @@ const bytes = privateFixture ? await fetch(privateAsset(privateFixture.epubUrl, 
 }) : await zip.generateAsync({ type: 'arraybuffer' });
 const loadSource = async () => bytes.slice(0);
 export async function createInspectionBook() {
-  const { default: ePub } = await import('epubjs');
-  const book = ePub(bytes.slice(0));
+  const { openEpub } = await import('../../src/epub/index.ts');
+  const book = openEpub(bytes.slice(0));
   await book.opened;
   return book;
 }

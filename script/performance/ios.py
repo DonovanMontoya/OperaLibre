@@ -18,10 +18,11 @@ from native_test_bundles import PERFORMANCE  # noqa: E402
 OUT = Path(os.environ.get('PERF_OUTPUT_DIR', ROOT / 'output/performance')) / 'ios'
 
 udid = simulator_argument(sys.argv, __doc__)
-project = generate_project(OUT, 'Performance', [PERFORMANCE])
+project = generate_project(OUT, 'Performance', [PERFORMANCE], configuration='Release')
 with simulator(udid, device_type=os.environ.get('PERF_IOS_DEVICE_TYPE'), label='Performance') as device:
     result = OUT / f'run-{uuid.uuid4().hex[:8]}.xcresult'
-    run_tests(project, 'Performance', device, OUT, time_allowance=120, result_bundle=result, quiet=True)
+    run_tests(project, 'Performance', device, OUT, time_allowance=120,
+              result_bundle=result, quiet=True, configuration='Release')
     for kind in ['summary', 'metrics']:
         contents = subprocess.check_output(
             ['xcrun', 'xcresulttool', 'get', 'test-results', kind, '--path', str(result)])
