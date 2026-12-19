@@ -3,24 +3,6 @@ use super::labels::{parse_roman_numeral, roman_numeral};
 use super::recognition::{normalize_word, transcript_words};
 use super::*;
 
-/// Chapter notes read a book's map from its folder; one too large to hold
-/// is refused, as an unreadable one is, rather than read whole.
-#[tokio::test]
-async fn an_oversized_sync_map_is_refused_before_it_is_read() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("book.sync.json");
-    // Sparse, so the size costs nothing on disk.
-    std::fs::File::create(&path)
-        .unwrap()
-        .set_len(crate::sync_report::MAX_SYNC_MAP_BYTES + 1)
-        .unwrap();
-    let error = SyncMap::read(path).await.unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        crate::sync_report::sync_map_too_large(crate::sync_report::MAX_SYNC_MAP_BYTES).to_string()
-    );
-}
-
 #[test]
 fn ncx_fills_missing_nav_documents_without_replacing_nav_labels() {
     use std::io::{Read, Write};
@@ -2047,7 +2029,7 @@ fn recognized_runs_are_counted_against_the_text_in_any_order() {
 
 #[test]
 fn source_fingerprint_covers_every_alignment_production_module() {
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/alignment");
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut production_files = std::fs::read_dir(&dir)
         .unwrap()
         .filter_map(|entry| {
@@ -2062,7 +2044,7 @@ fn source_fingerprint_covers_every_alignment_production_module() {
     assert_eq!(
         SOURCE_FINGERPRINT_PARTS.len(),
         production_files.len(),
-        "every non-test file under src/alignment/ must be included in SOURCE_FINGERPRINT_PARTS: {production_files:?}"
+        "every non-test file under src/ must be included in SOURCE_FINGERPRINT_PARTS: {production_files:?}"
     );
     for path in &production_files {
         let source = std::fs::read_to_string(path).unwrap();

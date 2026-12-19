@@ -73,8 +73,8 @@ fn packet(kind: u16, transaction: &[u8], attrs: &[(u16, Vec<u8>)], key: Option<&
     let length = raw.len() - 20 + if key.is_some() { 24 } else { 0 };
     raw[2..4].copy_from_slice(&(length as u16).to_be_bytes());
     if let Some(key) = key {
-        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, key);
-        let tag = ring::hmac::sign(&key, &raw);
+        let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, key);
+        let tag = aws_lc_rs::hmac::sign(&key, &raw);
         raw.extend_from_slice(&[0, 8, 0, 20]);
         raw.extend_from_slice(tag.as_ref());
     }
@@ -134,8 +134,8 @@ fn integrity_key(raw: &[u8], secret: &str) -> anyhow::Result<Vec<u8>> {
         attribute(raw, 8).ok_or_else(|| anyhow::anyhow!("missing TURN integrity"))?;
     let mut signed = raw[..at].to_vec();
     signed[2..4].copy_from_slice(&((at + 24 - 20) as u16).to_be_bytes());
-    let mac = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &key);
-    ring::hmac::verify(&mac, &signed, digest)
+    let mac = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &key);
+    aws_lc_rs::hmac::verify(&mac, &signed, digest)
         .map_err(|_| anyhow::anyhow!("TURN integrity failed"))?;
     Ok(key)
 }

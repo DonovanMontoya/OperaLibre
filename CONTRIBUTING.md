@@ -114,6 +114,13 @@ npm run build -w @operalibre/web
 python3 script/ci/check_repo_invariants.py
 ```
 
+To test EPUB parsing or speech alignment without compiling the HTTP server, run
+`cargo test --locked --manifest-path apps/server/Cargo.toml -p operalibre-alignment`.
+Use `-p operalibre-audio` for MP4 conversion and AAC packet streaming,
+`-p operalibre-sharing` for WebRTC, signaling and transfer tests, or
+`-p operalibre-http-client` for outbound TLS. Omit `-p` to include the server
+and its end-to-end sharing and recovery tests.
+
 Native, packaging, lifecycle, and performance changes have their own scripts; see
 [lifecycle testing](docs/lifecycle-testing.md) and the
 [performance suite](script/performance/README.md). Docs-only changes don't need

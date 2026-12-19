@@ -1,0 +1,23 @@
+[package]
+name = "operalibre-audio"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license-file = "../../../../LICENSE.md"
+publish = false
+
+[features]
+test-fixtures = []
+
+[dependencies]
+fs2.workspace = true
+rand.workspace = true
+same-file.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"

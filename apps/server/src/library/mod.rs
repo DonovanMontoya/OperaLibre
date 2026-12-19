@@ -2,6 +2,7 @@
 //! extraction, cover caching, and catalogue HTTP endpoints.
 
 use crate::*;
+pub(crate) use operalibre_audio::FFMPEG_TRACK_INPUT_OPTIONS;
 
 mod api;
 mod cue;
@@ -19,13 +20,6 @@ pub(crate) use scan::*;
 
 pub(crate) const AUDIO_EXTENSIONS: &[&str] = &[
     "aac", "aiff", "flac", "m4a", "m4b", "mp3", "mp4", "ogg", "opus", "wav",
-];
-
-pub(crate) const FFMPEG_TRACK_INPUT_OPTIONS: [&str; 4] = [
-    "-protocol_whitelist",
-    "file",
-    "-format_whitelist",
-    "aac,aiff,flac,mov,mp3,ogg,wav",
 ];
 
 pub(crate) const SYNC_SIDECAR_SUFFIX: &str = ".sync.json";

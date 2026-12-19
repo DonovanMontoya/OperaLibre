@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use webrtc::data_channel::DataChannel;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-fixtures"))]
 use webrtc::peer_connection::RTCConfigurationBuilder;
 use webrtc::peer_connection::{
     MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler,
@@ -86,17 +86,17 @@ async fn gathered_offer(
 
 /// Which kinds of route this server finds with the configured servers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct CandidateProbe {
+pub struct CandidateProbe {
     /// A STUN server told this server its public address.
-    pub(crate) reflexive: bool,
+    pub reflexive: bool,
     /// A TURN relay gave this server a relayed address.
-    pub(crate) relay: bool,
+    pub relay: bool,
 }
 
 /// Gathers candidates the way a gift would and reports what was found. Reads
 /// the full local description rather than `gathered_offer`, whose size limit
 /// drops relay and reflexive candidates first.
-pub(crate) async fn probe_candidates(
+pub async fn probe_candidates(
     connectivity: &ConnectivityConfig,
     limit: std::time::Duration,
 ) -> anyhow::Result<CandidateProbe> {
@@ -189,7 +189,7 @@ fn bounded_offer(sdp: &str) -> anyhow::Result<String> {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-fixtures"))]
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NegotiatedAnswer {
@@ -198,11 +198,11 @@ struct NegotiatedAnswer {
 }
 
 #[derive(Clone)]
-pub(crate) struct PeerAuthentication {
-    pub(crate) gift_id: String,
-    pub(crate) archive_sha256: String,
-    pub(crate) signing: ed25519_dalek::SigningKey,
-    pub(crate) preview_key: [u8; 32],
+pub struct PeerAuthentication {
+    pub gift_id: String,
+    pub archive_sha256: String,
+    pub signing: ed25519_dalek::SigningKey,
+    pub preview_key: [u8; 32],
 }
 
 // Initial generation plus the broker's 16 allowed recipient rotations. The
@@ -267,6 +267,7 @@ impl Drop for PeerCloseGuard {
     }
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 /// Retain the trusted archive and pinned authentication only for this process's
 /// invitation lifetime. Recipient rotation keeps the producer claim valid, but
 /// invalidates its old signaling generation. Never run two archive readers.
@@ -274,7 +275,7 @@ impl Drop for PeerCloseGuard {
     clippy::too_many_arguments,
     reason = "mirrors the single-attempt peer adapter: broker room, capability, archive, expiry, pinned auth and stop signal"
 )]
-pub(crate) async fn run_authenticated_sender(
+pub async fn run_authenticated_sender(
     broker: crate::share_broker::BrokerClient,
     room: String,
     capability: crate::share_broker::Capability,
@@ -304,7 +305,7 @@ pub(crate) async fn run_authenticated_sender(
     clippy::too_many_arguments,
     reason = "same inputs as run_authenticated_sender plus the per-invitation connectivity config"
 )]
-pub(crate) async fn run_authenticated_sender_with_connectivity(
+pub async fn run_authenticated_sender_with_connectivity(
     broker: crate::share_broker::BrokerClient,
     room: String,
     capability: crate::share_broker::Capability,
@@ -370,7 +371,7 @@ where
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     anyhow::ensure!(now < expires_at, "share expired");
     anyhow::ensure!(
-        expires_at <= now.saturating_add(crate::share::GIFT_MAX_LIFETIME_SECONDS),
+        expires_at <= now.saturating_add(crate::GIFT_MAX_LIFETIME_SECONDS),
         "invalid share lifetime"
     );
     let deadline = tokio::time::Instant::now()
@@ -549,7 +550,7 @@ async fn wait_for_verified_receipt_on(
     let timeout = std::time::Duration::from_secs(
         expires_at
             .saturating_sub(now)
-            .min(crate::share::GIFT_MAX_LIFETIME_SECONDS),
+            .min(crate::GIFT_MAX_LIFETIME_SECONDS),
     );
     cancellable_send(
         async {
@@ -703,12 +704,13 @@ impl AuthSignaling {
     }
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 /// Authenticated exchange over an already authorized signaling generation.
 #[expect(
     clippy::too_many_arguments,
     reason = "explicit pinned protocol and session inputs at this peer boundary"
 )]
-pub(crate) async fn run_authenticated_peer(
+pub async fn run_authenticated_peer(
     broker: crate::share_broker::BrokerClient,
     room: String,
     capability: crate::share_broker::Capability,
@@ -738,7 +740,7 @@ pub(crate) async fn run_authenticated_peer(
     clippy::too_many_arguments,
     reason = "same inputs as run_authenticated_peer plus the per-invitation connectivity config"
 )]
-pub(crate) async fn run_authenticated_peer_with_connectivity(
+async fn run_authenticated_peer_with_connectivity(
     broker: crate::share_broker::BrokerClient,
     room: String,
     capability: crate::share_broker::Capability,
@@ -826,8 +828,8 @@ pub(crate) async fn run_authenticated_peer_with_connectivity(
                 prefix_sha256: prefix.clone(),
                 challenge: ready.challenge.clone(),
             };
-            let signed = crate::share_preview_crypto::sign_peer_offer(
-                &crate::share_preview_crypto::PeerOffer {
+            let signed = crate::peer_offer::sign_peer_offer(
+                &crate::peer_offer::PeerOffer {
                     version: 1,
                     gift_id: &auth.gift_id,
                     room: &room,
@@ -923,7 +925,7 @@ pub(crate) async fn run_authenticated_peer_with_connectivity(
 
 /// Shared by the authenticated sender and its actual peer integration tests.
 /// Preserve the existing bind, media/interceptor and bounded-channel defaults.
-pub(crate) async fn create_configured_peer(
+pub async fn create_configured_peer(
     connectivity: &ConnectivityConfig,
     handler: Arc<dyn PeerConnectionEventHandler>,
 ) -> anyhow::Result<Arc<dyn PeerConnection>> {
@@ -963,12 +965,12 @@ impl PeerConnectionEventHandler for GatherHandler {
 }
 
 /// Run one peer using an already active capability and signaling generation.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-fixtures"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "test-only peer runner taking the signaling generation and bounded archive inputs directly"
 )]
-pub(crate) async fn run_peer_generation(
+pub async fn run_peer_generation(
     broker: crate::share_broker::BrokerClient,
     room: String,
     capability: crate::share_broker::Capability,
@@ -1096,13 +1098,14 @@ pub(crate) async fn run_peer_generation(
     result
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 /// Monitor broker authorization while transferring. Poll failures fail closed.
 /// This is not started by production routes.
 #[expect(
     clippy::too_many_arguments,
     reason = "explicit channel, archive and revocation-poll inputs at this protocol boundary"
 )]
-pub(crate) async fn send_with_broker_watch(
+pub async fn send_with_broker_watch(
     broker: &crate::share_broker::BrokerClient,
     room: &str,
     capability: &crate::share_broker::Capability,
@@ -1120,11 +1123,12 @@ pub(crate) async fn send_with_broker_watch(
     .await
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "authorized signaling generation plus bounded file transfer inputs"
 )]
-pub(crate) async fn send_with_broker_watch_generation(
+async fn send_with_broker_watch_generation(
     broker: &crate::share_broker::BrokerClient,
     room: &str,
     capability: &crate::share_broker::Capability,
@@ -1154,10 +1158,11 @@ pub(crate) async fn send_with_broker_watch_generation(
     }
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 /// Send from an already authorized, immutable archive handle. The receiver
 /// must verify the final digest before publishing anything to its library.
 /// The caller must configure a bounded WebRTC send buffer on its peer builder.
-pub(crate) async fn send_archive(
+async fn send_archive(
     channel: &dyn DataChannel,
     mut file: tokio::fs::File,
     asset_id: &str,
@@ -1172,6 +1177,7 @@ pub(crate) async fn send_archive(
     .await
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 async fn send_archive_reader(
     channel: &dyn DataChannel,
     file: &mut tokio::fs::File,
@@ -1335,7 +1341,7 @@ async fn send_persisted_archive<C: PersistedChannel>(
     let remaining = std::time::Duration::from_secs(
         expires_at
             .saturating_sub(now)
-            .min(crate::share::GIFT_MAX_LIFETIME_SECONDS),
+            .min(crate::GIFT_MAX_LIFETIME_SECONDS),
     );
     cancellable_send(async {
         tokio::time::timeout(remaining, async {

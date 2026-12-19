@@ -9,8 +9,7 @@
 )]
 
 use crate::*;
-
-pub(crate) const GIFT_MAX_LIFETIME_SECONDS: u64 = 24 * 60 * 60;
+pub(crate) use operalibre_sharing::GIFT_MAX_LIFETIME_SECONDS;
 
 pub(crate) const SHARE_MAX_ASSETS: usize = 256;
 pub(crate) const SHARE_MAX_MESSAGE_CHARS: usize = 1_000;
@@ -1276,8 +1275,8 @@ fn verify_alignment_archive(
 
 fn reservation_id(owner_secret: &str, token_digest: &str, room: &str) -> String {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, owner_secret.as_bytes());
-    let mut mac = ring::hmac::Context::with_key(&key);
+    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, owner_secret.as_bytes());
+    let mut mac = aws_lc_rs::hmac::Context::with_key(&key);
     mac.update(b"operalibre-reservation-v1\0");
     mac.update(token_digest.as_bytes());
     mac.update(b"\0");

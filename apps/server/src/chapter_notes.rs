@@ -840,7 +840,7 @@ async fn generate(
         (book, sync_path, tracks)
     };
     let map = match sync_path {
-        Some(path) => alignment::SyncMap::read(path)
+        Some(path) => sync_report::read_sync_map(path)
             .await
             .ok()
             .filter(alignment::SyncMap::is_sentence_precise),

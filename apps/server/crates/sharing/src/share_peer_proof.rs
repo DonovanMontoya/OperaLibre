@@ -1,5 +1,5 @@
 //! Experimental transcript proof; not connected to production entry points.
-use ring::hmac;
+use aws_lc_rs::hmac;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
