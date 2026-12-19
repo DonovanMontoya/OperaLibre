@@ -29,13 +29,12 @@ const COVER_STEMS: &[&str] = &[
 /// second. Used to judge whether a document holds enough text to be the
 /// book that the audio narrates.
 const NARRATED_CHARACTERS_PER_SECOND: f64 = 14.0;
-/// Below this share of the expected text a document is a supplement no
-/// matter how it is otherwise shaped: a book of maps with captions can hold
-/// a few thousand characters without being the book.
+/// Minimum share of the expected narration for the duration-based test.
 const BOOK_TEXT_RATIO: f64 = 0.12;
-/// At or above this many characters a document is a book regardless of the
-/// audio: nothing that long is a picture supplement.
-const BOOK_TEXT_CHARACTERS: u64 = 20_000;
+/// Long reflowable texts qualify even when the recording is much longer.
+/// PDF track lists and study guides can also exceed this cutoff, so PDFs
+/// still need to cover a plausible share of the recording.
+const REFLOWABLE_BOOK_CHARACTERS: u64 = 20_000;
 /// Without a known audio duration, this is the line between "some captions"
 /// and "an actual text".
 const BOOK_TEXT_CHARACTERS_WITHOUT_AUDIO: u64 = 3_000;
@@ -62,7 +61,7 @@ const MAX_ANALYZED_DOCUMENT_BYTES: u64 = 256 * 1024 * 1024;
 pub(crate) enum CompanionKind {
     /// The text of the book: what read-along follows.
     Book,
-    /// A document that is mostly pictures: illustrations, maps, recipes.
+    /// Supporting material such as illustrations, maps, recipes, or track lists.
     Supplement,
     /// A loose picture file in the book's folder.
     Image,
@@ -406,10 +405,10 @@ pub(crate) fn classify(
         return CompanionKind::Book;
     }
     let characters = analysis.text_characters;
-    if characters >= BOOK_TEXT_CHARACTERS {
+    if !extension.eq_ignore_ascii_case("pdf") && characters >= REFLOWABLE_BOOK_CHARACTERS {
         return CompanionKind::Book;
     }
-    match audio_duration_seconds.filter(|duration| *duration > 0.0) {
+    match audio_duration_seconds.filter(|duration| duration.is_finite() && *duration > 0.0) {
         Some(duration) => {
             let expected = duration * NARRATED_CHARACTERS_PER_SECOND;
             let ratio = characters as f64 / expected;
@@ -700,6 +699,38 @@ mod tests {
         assert_eq!(
             classify(&analysis(0, 12), "pdf", ten_hours),
             CompanionKind::Supplement
+        );
+    }
+
+    #[test]
+    fn a_long_pdf_track_list_is_still_a_supplement_for_a_fifty_hour_book() {
+        let booklet = analysis(40_531, 18);
+        let long_audio = Some(189_688.0);
+        assert_eq!(
+            classify(&booklet, "pdf", long_audio),
+            CompanionKind::Supplement
+        );
+        assert_eq!(classify(&booklet, "EPUB", long_audio), CompanionKind::Book);
+        assert_eq!(classify(&booklet, "pdf", Some(3600.0)), CompanionKind::Book);
+        for unknown in [None, Some(0.0), Some(f64::INFINITY)] {
+            assert_eq!(classify(&booklet, "pdf", unknown), CompanionKind::Book);
+        }
+    }
+
+    #[test]
+    fn pdf_coverage_includes_the_boundary_and_short_picture_books() {
+        let hour = Some(3600.0);
+        assert_eq!(
+            classify(&analysis(6_047, 0), "pdf", hour),
+            CompanionKind::Supplement
+        );
+        assert_eq!(
+            classify(&analysis(6_048, 0), "pdf", hour),
+            CompanionKind::Book
+        );
+        assert_eq!(
+            classify(&analysis(1_200, 14), "pdf", Some(240.0)),
+            CompanionKind::Book
         );
     }
 

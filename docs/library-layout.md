@@ -109,10 +109,12 @@ And for `Project Hail Mary.m4b` you need `Project Hail Mary.epub` (or `.pdf`, et
 Audible downloads often include a PDF supplement — maps, illustrations, a recipe booklet — but no ebook. A file's extension says nothing about which it is, so the server opens each document during a scan and classifies it:
 
 - **Book** — the text the narrator reads. The reader's **Read Along** control opens it, and an EPUB can be followed.
-- **Supplement** — a document that is mostly pictures. It is offered under **Extras** and never mistaken for the text.
+- **Supplement** — a companion such as a map, recipe booklet, or track list. It appears under **Extras**.
 - **Image** — a loose picture, shown in the gallery.
 
-The judgement compares how much text a document holds against how much a narration of the book's length implies (a narrator reads roughly fourteen characters a second). A twelve-page atlas with captions beside a ten-hour audiobook is a supplement; a picture book's short EPUB beside a four-minute recording is still the book. A document that cannot be opened is offered as the book rather than hidden. Results are cached by file size and modification time, so a rescan re-reads only documents that changed. When several documents qualify as the book, the EPUB is preferred, then HTML, text, and PDF.
+OperaLibre estimates how much text the narrator reads at about fourteen characters per second. When the recording length is known, a PDF needs at least 12% of that estimated text to qualify as the book. A chapter guide can contain thousands of words and still cover only a small fraction of a long audiobook. Short recordings have a lower minimum so a picture book can still qualify. Without a known duration, the cutoff is 3,000 characters.
+
+The reader offers unreadable documents as books. Scans cache text and image counts by file size and modification time and reconsider the classification using the current audio duration. When several documents qualify as the book, the EPUB is preferred, then HTML, text, and PDF.
 
 To keep scans and uploads responsive, EPUB analysis stops after processing 100,000 markup tags in a chapter. Chapters over this limit cannot be analyzed or automatically aligned, and uploading such an EPUB is rejected.
 
