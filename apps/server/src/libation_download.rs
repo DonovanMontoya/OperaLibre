@@ -213,10 +213,14 @@ fn check_budget(staging: &Path, budget: Budget) -> anyhow::Result<()> {
         "Libation download stopped: insufficient free space to preserve min_download_free_gib"
     );
     let mut bytes = 0u64;
-    for entry in crate::storage::WalkDir::new(staging) {
+    for entry in walkdir::WalkDir::new(staging).follow_links(false) {
         // Libation moves and deletes temporary files during decryption.
         let entry = match entry {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(error)
+                if error
+                    .io_error()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+            {
                 continue;
             }
             entry => entry?,
@@ -227,7 +231,11 @@ fn check_budget(staging: &Path, budget: Budget) -> anyhow::Result<()> {
         );
         if entry.file_type().is_file() {
             let metadata = match entry.metadata() {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Err(error)
+                    if error
+                        .io_error()
+                        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+                {
                     continue;
                 }
                 metadata => metadata?,

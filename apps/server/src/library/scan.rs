@@ -474,7 +474,7 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
                                     && entry.file_name().to_str() == Some(name)
                                     && is_document(entry.path())
                             })
-                            .map(WalkEntry::into_path)
+                            .map(walkdir::DirEntry::into_path)
                     })
                     .flatten();
                 if let Some(paired_path) = paired_path
@@ -969,7 +969,7 @@ impl DirectoryFiles {
                 .filter(|entry| {
                     !is_ignored_library_entry(&entry.file_name().to_string_lossy(), false)
                 })
-                .map(WalkEntry::into_path)
+                .map(walkdir::DirEntry::into_path)
                 .collect()
         })
     }
@@ -1020,6 +1020,7 @@ pub(crate) fn walk_audio_files_checked(root: &FsPath) -> AudioWalk {
     let mut files = Vec::new();
     let mut cue_sheets = Vec::new();
     for path in WalkDir::new(root)
+        .into_iter()
         .filter_entry(|entry| {
             entry.depth() == 0
                 || !is_ignored_library_entry(
