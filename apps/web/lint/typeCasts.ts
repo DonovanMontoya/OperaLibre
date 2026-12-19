@@ -3,8 +3,8 @@
 // A double cast through unknown (`x as unknown as T`, or `<T><unknown>x`)
 // tells the compiler to stop checking, so a wrong shape reaches playback or
 // progress code without a type error. App code under src/ declares the type
-// instead: an interface, a type guard, a `declare global` or `declare module`
-// augmentation (see src/epubjsTypes.ts). A cast that truly cannot be typed
+// instead: an interface, a type guard, or a `declare global` / `declare module`
+// augmentation. A cast that truly cannot be typed
 // needs an entry in lint/typeCastsAllowlist.json with a reason. An entry is
 // keyed on the file and the text of the line the cast starts on, not its line
 // number, so moving code around keeps it but changing the cast needs a new

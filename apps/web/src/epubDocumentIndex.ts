@@ -1,7 +1,5 @@
-import type { Book as EpubBook, NavItem, Rendition } from "epubjs";
+import type { EpubBook, EpubNavItem as NavItem } from "./epub/index.ts";
 import { hrefsMatch, normalizeSyncNeedle } from "./readalong";
-import type {} from "./epubjsTypes";
-import { pruneUntrackedHighlights } from "./readerAnnotations";
 import type { SyncFragment } from "./types";
 
 export type FlattenedTocItem = NavItem & { depth: number };
@@ -182,10 +180,4 @@ export function caretAtPoint(doc: Document, x: number, y: number): { node: Node;
     return range ? { node: range.startContainer, offset: range.startOffset } : null;
   }
   return null;
-}
-
-/** Erases narrated-sentence marks that a relayout drew twice and orphaned. */
-export function pruneReadalongMarks(rendition: Rendition) {
-  const views = rendition.views();
-  pruneUntrackedHighlights(Array.isArray(views) ? views : views.all(), "readalong-highlight");
 }

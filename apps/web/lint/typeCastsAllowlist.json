@@ -1,11 +1,5 @@
 {
-  "entries": [
-    {
-      "file": "src/streamingEpub.ts",
-      "line": "return book as unknown as StreamingBookInternals;",
-      "reason": "epub.js private internals the streaming path patches: Book.replacements and Resources.replaceCss/createCssFile are private in its types, and Book.archive is typed as its zip Archive class, which the streaming adapter stands in for without being one"
-    }
-  ],
+  "entries": [],
   "testUnknownCasts": {
     "test/alignmentPreference.test.ts": 1,
     "test/bookMetadata.property.test.ts": 1,
@@ -41,7 +35,6 @@
     "test/shelfFilters.test.ts": 1,
     "test/shelfTransition.test.ts": 2,
     "test/staleBuild.test.ts": 2,
-    "test/streamingEpub.test.ts": 1,
     "test/stylesheetSplit.test.ts": 1,
     "test/sync-monitor.tsx": 2
   },

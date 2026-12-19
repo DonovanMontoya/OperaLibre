@@ -3,7 +3,8 @@ import test, { type TestContext } from "node:test";
 import { createRequire } from "node:module";
 import { posix } from "node:path";
 import { revalidatedCompanion } from "../src/companionCache.ts";
-import { attachEpubReadArchive, attachStreamingArchive, epubEntryUrl, prepareEpubRead, prepareStreamingEpub, streamingArchive, supportsStreamingEpub } from "../src/streamingEpub.ts";
+import { EpubBook, EpubResources, type ManifestItem } from "../src/epub/index.ts";
+import { epubEntryUrl, prepareEpubRead, prepareStreamingEpub, streamingArchive, supportsStreamingEpub } from "../src/streamingEpub.ts";
 
 const source = "https://books.example/prefix/api/books/book/companions/epub?token=media";
 
@@ -28,44 +29,39 @@ test("archive prepares image URLs without downloading images or the whole EPUB",
 });
 
 test("streaming substitutions replace overlapping names once in chapters and CSS", async (t) => {
-  const require = createRequire(import.meta.url);
-  const Resources = require("epubjs/lib/resources.js").default;
-  const Book = require("epubjs/lib/book.js").default;
-  const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
-  Object.defineProperty(globalThis, "window", { value: {}, configurable: true });
-  t.after(() => {
-    if (windowDescriptor) Object.defineProperty(globalThis, "window", windowDescriptor);
-    else Reflect.deleteProperty(globalThis, "window");
-  });
   const names = ["a.jpg", "aa.jpg", "images/a.jpg", "epub", "media", "prefix", "it's(1).png", "style.css"];
   const css = `a{background:url('aa.jpg')}b{background:url("it's(1).png")}c{background:url(images/a.jpg)}`;
   const originalFetch = globalThis.fetch;
   const fetch = t.mock.method(globalThis, "fetch", async () => new Response(css));
   const archive = streamingArchive(source, new AbortController().signal, "container");
   const resolve = (href: string) => posix.resolve("/OPS", href);
-  const resources = new Resources(Object.fromEntries(names.map((href, index) => [String(index), {
-    href, type: href.endsWith(".css") ? "text/css" : "image/png"
-  }])), { archive, resolver: resolve, replacements: "blobUrl" });
-  const hooks: Array<(output: string, section: { url: string; output?: string }) => void> = [];
-  const book = {
-    resources, resolve,
-    replacements: Book.prototype.replacements,
-    spine: { hooks: { serialize: { register: (hook: typeof hooks[number]) => hooks.push(hook) } } }
-  };
-  attachStreamingArchive(book as unknown as Parameters<typeof attachStreamingArchive>[0], archive);
-  await book.replacements();
+  const manifest: Record<string, ManifestItem> = Object.fromEntries(names.map((href, index) => [String(index), {
+    id: String(index),
+    href,
+    mediaType: href.endsWith(".css") ? "text/css" : "image/png",
+    properties: [],
+    resolvedPath: resolve(href)
+  }]));
+  const resources = new EpubResources(manifest, archive);
+  await resources.prepare();
   assert.equal(fetch.mock.callCount(), 1);
   assert.equal(String(fetch.mock.calls[0].arguments[0]), epubEntryUrl(source, "/OPS/style.css"));
-  const section = { url: "/OPS/chapter.xhtml", output: "" };
   const images = names.slice(0, -1);
-  hooks[0](images.map((name) => `<img src="${name}"/>`).join(""), section);
-  assert.equal(section.output, images.map((name) => `<img src="${epubEntryUrl(source, resolve(name))}"/>`).join(""));
-  assert.equal(resources.substitute("aa.jpg a.jpg", "/OPS/chapter.xhtml"),
-    `${epubEntryUrl(source, "/OPS/aa.jpg")} ${epubEntryUrl(source, "/OPS/a.jpg")}`);
-  const cssUrl = resources.replacementUrls[names.indexOf("style.css")];
+  const html = images.map((name) => `<img src="${name}"/>`).join("");
+  assert.equal(
+    resources.substitute(html, "/OPS/chapter.xhtml"),
+    images.map((name) => `<img src="${epubEntryUrl(source, resolve(name))}"/>`).join("")
+  );
+  assert.equal(
+    resources.substitute("aa.jpg a.jpg", "/OPS/chapter.xhtml"),
+    `${epubEntryUrl(source, "/OPS/aa.jpg")} ${epubEntryUrl(source, "/OPS/a.jpg")}`
+  );
+  const cssUrl = resources.replacementUrls[names.indexOf("style.css")]!;
   const rewritten = await (await originalFetch(cssUrl)).text();
-  assert.equal(rewritten,
-    `a{background:url('${epubEntryUrl(source, "/OPS/aa.jpg")}')}b{background:url("${epubEntryUrl(source, "/OPS/it's(1).png")}")}c{background:url(${epubEntryUrl(source, "/OPS/images/a.jpg")})}`);
+  assert.equal(
+    rewritten,
+    `a{background:url('${epubEntryUrl(source, "/OPS/aa.jpg")}')}b{background:url("${epubEntryUrl(source, "/OPS/it's(1).png")}")}c{background:url(${epubEntryUrl(source, "/OPS/images/a.jpg")})}`
+  );
   assert.match(rewritten, /it%27s%281%29\.png/);
   archive.destroy();
   await assert.rejects(originalFetch(cssUrl));
@@ -136,7 +132,6 @@ test("closing the reader cancels subsequent chapter reads", async (t) => {
   assert.equal(fetch.mock.callCount(), 0);
 });
 
-
 test("a cached preview opens on a network outage without downloaded audio", async (t) => {
   t.mock.method(globalThis, "fetch", async () => { throw new TypeError("Network unavailable"); });
   const bytes = new ArrayBuffer(12);
@@ -184,10 +179,7 @@ async function cachedEpubFixture(t: TestContext) {
   const require = createRequire(import.meta.url);
   const JSZip = require("jszip");
   const { DOMParser, XMLSerializer } = require("@xmldom/xmldom");
-  const Book = require("epubjs/lib/book.js").default;
-  for (const [key, value] of Object.entries({
-    window: { decodeURIComponent, URL }, DOMParser, XMLSerializer
-  })) {
+  for (const [key, value] of Object.entries({ DOMParser, XMLSerializer })) {
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
     Object.defineProperty(globalThis, key, { value, configurable: true });
     t.after(() => {
@@ -206,12 +198,12 @@ async function cachedEpubFixture(t: TestContext) {
   const zip = new JSZip();
   for (const [path, text] of Object.entries(files)) zip.file(path, text);
   const bytes: ArrayBuffer = await zip.generateAsync({ type: "arraybuffer" });
-  return { Book, files, bytes };
+  return { files, bytes };
 }
 
 for (const failedPath of ["OPS/content.opf", "OPS/nav.xhtml", "OPS/chapter.xhtml", "OPS/style.css"]) {
   test(`post-container ${failedPath} network failure recovers cached chapters and images`, { timeout: 3000 }, async (t) => {
-    const { Book, files, bytes } = await cachedEpubFixture(t);
+    const { files, bytes } = await cachedEpubFixture(t);
     const originalFetch = globalThis.fetch;
     const fetch = t.mock.method(globalThis, "fetch", async (url) => {
       const path = decodeURIComponent(new URL(String(url)).pathname.split("/entries/")[1]);
@@ -225,18 +217,16 @@ for (const failedPath of ["OPS/content.opf", "OPS/nav.xhtml", "OPS/chapter.xhtml
       return bytes;
     });
     assert.ok(prepared.archive);
-    const book = new Book({ replacements: "blobUrl" });
-    attachEpubReadArchive(book, prepared.archive);
-    await book.open(new ArrayBuffer(0), "binary");
+    const book = new EpubBook(prepared.archive);
     await book.opened;
     assert.equal((await book.loaded.navigation).toc[0].label, "Chapter one");
-    const output = await book.section(0).render(book.load.bind(book));
+    const output = await book.section(0)!.render(book.load.bind(book));
     assert.match(output, /Cached first chapter/);
     assert.doesNotMatch(output, /books\.example/);
-    const imageUrl = book.resources.replacementUrls[book.resources.urls.indexOf("image.png")];
+    const imageUrl = book.resources.replacementUrls[book.resources.urls.indexOf("image.png")]!;
     assert.match(output, new RegExp(imageUrl));
     assert.equal(await (await originalFetch(imageUrl)).text(), "cached image bytes");
-    const cssUrl = book.resources.replacementUrls[book.resources.urls.indexOf("style.css")];
+    const cssUrl = book.resources.replacementUrls[book.resources.urls.indexOf("style.css")]!;
     assert.equal(await (await originalFetch(cssUrl)).text(), `body{background-image:url("${imageUrl}")}`);
     assert.equal(cachedReads, 1);
     assert.ok(fetch.mock.callCount() <= 5);
@@ -247,7 +237,7 @@ for (const failedPath of ["OPS/content.opf", "OPS/nav.xhtml", "OPS/chapter.xhtml
 }
 
 test("lazy asset failures redisplay from a local copy only when the network is down", { timeout: 3000 }, async (t) => {
-  const { Book, files, bytes } = await cachedEpubFixture(t);
+  const { files, bytes } = await cachedEpubFixture(t);
   let offline = false;
   t.mock.method(globalThis, "fetch", async (url) => {
     if (offline) throw new TypeError("Network unavailable after chapter text");
@@ -261,27 +251,25 @@ test("lazy asset failures redisplay from a local copy only when the network is d
     return bytes;
   });
   assert.ok(prepared.archive);
-  const book = new Book({ replacements: "blobUrl" });
-  const assets = attachEpubReadArchive(book, prepared.archive);
-  await book.open(new ArrayBuffer(0), "binary");
+  const book = new EpubBook(prepared.archive);
   await book.opened;
-  const online = await book.section(0).render(book.load.bind(book));
+  const online = await book.section(0)!.render(book.load.bind(book));
   assert.match(online, /books\.example\/prefix\/api\/books\/book\/companions\/epub\/entries\/OPS\/image\.png/);
 
   // A missing asset while the server is reachable is not an outage.
-  assert.equal(await assets.recoverAssets(), false);
+  assert.equal(await book.recoverAssets(), false);
   assert.equal(cachedReads, 0);
 
   offline = true;
-  assert.equal(await assets.recoverAssets(), true);
-  const local = await book.section(0).render(book.load.bind(book));
+  assert.equal(await book.recoverAssets(), true);
+  const local = await book.section(0)!.render(book.load.bind(book));
   assert.doesNotMatch(local, /books\.example/);
-  const imageUrl = book.resources.replacementUrls[book.resources.urls.indexOf("image.png")];
+  const imageUrl = book.resources.replacementUrls[book.resources.urls.indexOf("image.png")]!;
   assert.match(imageUrl, /^blob:/);
   assert.match(local, new RegExp(imageUrl));
   assert.equal(cachedReads, 1);
   // Later failures of local URLs cannot loop into another recovery.
-  assert.equal(await assets.recoverAssets(), false);
+  assert.equal(await book.recoverAssets(), false);
   book.destroy();
 });
 
@@ -289,14 +277,12 @@ test("lazy asset failures without a local copy keep the streamed page", async (t
   t.mock.method(globalThis, "fetch", async () => new Response("container"));
   const prepared = await prepareEpubRead(source, new AbortController().signal, async () => null);
   assert.ok(prepared.archive);
-  const { Book } = await cachedEpubFixture(t);
-  const assets = attachEpubReadArchive(new Book({ replacements: "blobUrl" }), prepared.archive);
   t.mock.method(globalThis, "fetch", async () => { throw new TypeError("Offline"); });
-  assert.equal(await assets.recoverAssets(), false);
+  assert.equal(await prepared.archive.recoverAssets(), false);
 });
 
 test("a network failure without a local copy does not break later streamed reads", { timeout: 3000 }, async (t) => {
-  const { Book, files } = await cachedEpubFixture(t);
+  const { files } = await cachedEpubFixture(t);
   let offline = false;
   t.mock.method(globalThis, "fetch", async (url) => {
     const path = decodeURIComponent(new URL(String(url)).pathname.split("/entries/")[1]);
@@ -310,9 +296,7 @@ test("a network failure without a local copy does not break later streamed reads
     return null;
   });
   assert.ok(prepared.archive);
-  const book = new Book({ replacements: "blobUrl" });
-  attachEpubReadArchive(book, prepared.archive);
-  await book.open(new ArrayBuffer(0), "binary");
+  const book = new EpubBook(prepared.archive);
   await book.opened;
   offline = true;
   await assert.rejects(prepared.archive.getText("/OPS/chapter.xhtml"), TypeError);
@@ -348,7 +332,7 @@ for (const url of [source, "https://books.example/legacy.epub"]) {
 }
 
 test("successful streaming reads no cached or whole-file bytes through first chapter", { timeout: 3000 }, async (t) => {
-  const { Book, files } = await cachedEpubFixture(t);
+  const { files } = await cachedEpubFixture(t);
   const fetch = t.mock.method(globalThis, "fetch", async (url) => {
     const path = decodeURIComponent(new URL(String(url)).pathname.split("/entries/")[1]);
     assert.notEqual(path, "OPS/image.png");
@@ -359,19 +343,17 @@ test("successful streaming reads no cached or whole-file bytes through first cha
     async () => { assert.fail("Cache must stay lazy"); },
     async () => { assert.fail("Whole-file loader must stay lazy"); });
   assert.ok(prepared.archive);
-  const book = new Book({ replacements: "blobUrl" });
-  attachEpubReadArchive(book, prepared.archive);
-  await book.open(new ArrayBuffer(0), "binary");
+  const book = new EpubBook(prepared.archive);
   await book.opened;
   await book.loaded.navigation;
-  const output = await book.section(0).render(book.load.bind(book));
+  const output = await book.section(0)!.render(book.load.bind(book));
   assert.ok(output.includes(epubEntryUrl(source, "/OPS/image.png").replaceAll("&", "&amp;")));
   assert.equal(fetch.mock.callCount(), 5);
   book.destroy();
 });
 
 test("book opens without cached rescue when an optional stylesheet returns HTTP 404", { timeout: 3000 }, async (t) => {
-  const { Book, files, bytes } = await cachedEpubFixture(t);
+  const { files, bytes } = await cachedEpubFixture(t);
   let cachedReads = 0;
   let stylesheetReads = 0;
   t.mock.method(globalThis, "fetch", async (url) => {
@@ -388,12 +370,10 @@ test("book opens without cached rescue when an optional stylesheet returns HTTP 
     return bytes;
   });
   assert.ok(prepared.archive);
-  const book = new Book({ replacements: "blobUrl" });
+  const book = new EpubBook(prepared.archive);
   t.after(() => book.destroy());
-  attachEpubReadArchive(book, prepared.archive);
-  await book.open(new ArrayBuffer(0), "binary");
   await book.opened;
-  const output = await book.section(0).render(book.load.bind(book));
+  const output = await book.section(0)!.render(book.load.bind(book));
   assert.match(output, /Cached first chapter/);
   assert.equal(book.resources.replacementUrls[book.resources.urls.indexOf("style.css")], undefined);
   assert.equal(stylesheetReads, 1);
@@ -402,25 +382,22 @@ test("book opens without cached rescue when an optional stylesheet returns HTTP 
 
 for (const status of [401, 403, 404, 500]) {
   test(`post-probe HTTP ${status} never rescues cached bytes`, { timeout: 3000 }, async (t) => {
-    const { Book, files } = await cachedEpubFixture(t);
+    const { files } = await cachedEpubFixture(t);
     const fetch = t.mock.method(globalThis, "fetch", async () => new Response(files["META-INF/container.xml"]));
     const prepared = await prepareEpubRead(source, new AbortController().signal,
       async () => { assert.fail("HTTP errors must not read the cache"); });
     assert.ok(prepared.archive);
-    const book = new Book({ replacements: "blobUrl" });
-    attachEpubReadArchive(book, prepared.archive);
     fetch.mock.mockImplementation(async () => new Response("", { status }));
     for (const path of ["/OPS/content.opf", "/OPS/nav.xhtml", "/OPS/chapter.xhtml"]) {
-      await assert.rejects(prepared.archive.request(path), new RegExp(String(status)));
+      await assert.rejects(prepared.archive.getText(path), new RegExp(String(status)));
     }
     prepared.archive.destroy();
-    book.destroy();
   });
 }
 
 for (const action of ["abort", "destroy", "missing", "unreadable", "corrupt"]) {
   test(`post-probe recovery handles ${action} during cache loading`, { timeout: 3000 }, async (t) => {
-    const { Book, files, bytes } = await cachedEpubFixture(t);
+    const { files, bytes } = await cachedEpubFixture(t);
     const controller = new AbortController();
     const fetch = t.mock.method(globalThis, "fetch", async () => new Response(files["META-INF/container.xml"]));
     let release!: () => void;
@@ -434,10 +411,8 @@ for (const action of ["abort", "destroy", "missing", "unreadable", "corrupt"]) {
       return action === "missing" ? null : action === "corrupt" ? new ArrayBuffer(1) : bytes;
     });
     assert.ok(prepared.archive);
-    const book = new Book({ replacements: "blobUrl" });
-    attachEpubReadArchive(book, prepared.archive);
     fetch.mock.mockImplementation(async () => { throw new TypeError("Offline"); });
-    const request = prepared.archive.request("/OPS/content.opf");
+    const request = prepared.archive.getText("/OPS/content.opf");
     await reading;
     if (action === "abort") controller.abort();
     if (action === "destroy") prepared.archive.destroy();
@@ -445,6 +420,5 @@ for (const action of ["abort", "destroy", "missing", "unreadable", "corrupt"]) {
     await assert.rejects(request, action === "abort" || action === "destroy"
       ? { name: "AbortError" } : action === "corrupt" ? /zip/i : /Offline/);
     prepared.archive.destroy();
-    book.destroy();
   });
 }

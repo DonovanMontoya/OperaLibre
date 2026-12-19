@@ -875,8 +875,7 @@ mod tests {
 
     /// A one-page text PDF that also carries an object stream inflating to
     /// `inflated_bytes`. Object streams are decoded while the file loads,
-    /// whether or not anything refers to them. Written by hand because
-    /// lopdf's writer drops object streams it did not build itself.
+    /// whether or not anything refers to them.
     fn pdf_with_object_stream(inflated_bytes: usize) -> (Vec<u8>, (u32, u16)) {
         use flate2::{Compression, write::ZlibEncoder};
         let inner_id = (7, 0);

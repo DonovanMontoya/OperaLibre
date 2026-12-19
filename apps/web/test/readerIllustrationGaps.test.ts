@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import type { Book as EpubBook, Contents } from "epubjs";
+import type { EpubBook, EpubContents as Contents } from "../src/epub/index.ts";
 import type { Chapter } from "../src/types.ts";
 import { findIllustrationGaps, illustrationGapAt, imageCfiOnPage } from "../src/readerIllustrationGaps.ts";
 

@@ -1,17 +1,15 @@
 import { useColorVision } from "./useColorVision";
 import { sentenceHighlightStyle } from "./readerTheme";
 import { isBookPosture, isFlatSidePosture, useDeviceFold } from "./deviceFold";
-import { attachEpubReadArchive, prepareEpubRead } from "./streamingEpub";
+import { prepareEpubRead } from "./streamingEpub";
 import { restrictEpubContent } from "./readerContentPolicy";
 import { Capacitor } from "@capacitor/core";
 import { holdNativeReveal } from "./useNativeTabs";
 import { readerPageDrawn, readerPageReset } from "./readerHandoff";
 import { classifyPageGesture, narrationTextOffset, pageTurnAtEdge } from "./readerPagination";
 import { beginPageTurnDrag, cancelPageTurn, pageTurnAnimates, runPageTurn, type PageTurnDirection, type PageTurnDrag } from "./readerPageTurn";
-import { removeHighlight } from "./readerAnnotations";
 import { LocateFixed } from "lucide-react";
-import type { Contents, Book as EpubBook, EpubCFI, Location, Rendition } from "epubjs";
-import type {} from "./epubjsTypes";
+import type { EpubBook, EpubCFI, EpubContents as Contents, EpubLocation as Location, EpubRendition as Rendition } from "./epub/index.ts";
 import {
   anchorAfterRelocation,
   anchorOnPage,
@@ -61,8 +59,7 @@ import {
   type FragmentRange,
   indexPositionForCaret,
   locateFragments,
-  pointOnText,
-  pruneReadalongMarks
+  pointOnText
 } from "./epubDocumentIndex";
 import { useEpubOverlayGestures } from "./useEpubOverlayGestures";
 import {
@@ -619,7 +616,6 @@ export function EpubReadalong({
     let resizeObserver: ResizeObserver | null = null;
     let book: EpubBook | null = null;
     let rendition: Rendition | null = null;
-    let streamedAssets: ReturnType<typeof attachEpubReadArchive> | null = null;
     let displayRequested = false;
     const handleRelocated = (nextLocation: Location) => {
       lastLocationRef.current = nextLocation;
@@ -830,11 +826,10 @@ export function EpubReadalong({
       debugLog("rendered");
       setIsReady(true);
       if (rendition) {
-        pruneReadalongMarks(rendition);
-        // A fold/resize can replace epub.js's page view after the resize
-        // observer has already requested a marker redraw. Once the new view
-        // actually exists, rerun the read-along effect so the still-active
-        // sentence is painted into that view as well.
+        // A fold/resize can replace the page view after the resize observer
+        // has already requested a marker redraw. Once the new view actually
+        // exists, rerun the read-along effect so the still-active sentence is
+        // painted into that view as well.
         if (pendingFollowTargetRef.current && followRef.current) {
           // The first turn can run before content hooks apply the current
           // font size. A newly rendered view permits one fresh attempt.
@@ -873,7 +868,7 @@ export function EpubReadalong({
     const openBook = async () => {
       // The reader's code and the book's first request each cost a round
       // trip to the server; fetch both at once rather than one after the other.
-      const epubModuleLoad = import("epubjs");
+      const epubModuleLoad = import("./epub/index.ts");
       epubModuleLoad.catch(() => undefined);
       try {
         readyTimeout = window.setTimeout(() => {
@@ -895,19 +890,16 @@ export function EpubReadalong({
           prepared.archive?.destroy();
           throw error;
         });
-        const ePub = epubModule.default;
         epubCfiClassRef.current = epubModule.EpubCFI;
         if (cancelled || !viewerRef.current) {
           prepared.archive?.destroy();
           return;
         }
         if (prepared.archive) {
-          book = ePub({ replacements: "blobUrl" });
-          streamedAssets = attachEpubReadArchive(book, prepared.archive);
-          await book.open(new ArrayBuffer(0), "binary");
+          book = epubModule.openEpub(prepared.archive);
         } else {
           if (!prepared.data.byteLength) throw new Error("EPUB response was empty");
-          book = ePub(prepared.data, { replacements: "blobUrl" });
+          book = epubModule.openEpub(prepared.data);
         }
         await book.opened;
         if (cancelled || !viewerRef.current) {
@@ -992,13 +984,13 @@ export function EpubReadalong({
         rendition.on("relocated", handleRelocated);
         rendition.on("rendered", handleRendered);
         rendition.on("resized", handleResized);
-        if (streamedAssets) {
-          const assets = streamedAssets;
+        if (prepared.archive) {
+          const activeBook = book;
           // Streamed images and fonts load lazily in the page. If the network
           // drops before they arrive, lay the page out again from a local copy.
           rendition.hooks.content.register((contents: Contents) => {
             const assetFailed = () => {
-              void assets.recoverAssets().then((recovered) => {
+              void activeBook.recoverAssets().then((recovered) => {
                 if (!recovered || cancelled || !rendition) return;
                 rendition.clear();
                 void rendition.display(anchorCfiRef.current ?? locationRef.current?.start?.cfi ?? undefined);
@@ -1338,11 +1330,10 @@ export function EpubReadalong({
       return;
     }
     try {
-      removeHighlight(rendition.annotations, cfi);
+      rendition.annotations.remove(cfi, "highlight");
     } catch {
       // stale annotation already gone
     }
-    pruneReadalongMarks(rendition);
   }, []);
 
   // Sentence-level readalong: highlight the fragment being narrated and keep

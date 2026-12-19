@@ -1,7 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { useViteServer } from './viteServer';
-import type { Book } from 'epubjs';
-import type Section from 'epubjs/types/section';
+import type { EpubBook as Book, EpubSection as Section } from '../../src/epub/index.ts';
 import type { Chapter, SyncMap } from '../../src/types';
 
 type InspectionFixture = { createInspectionBook(): Promise<Book>; chapters: Chapter[]; map: SyncMap };
@@ -30,7 +29,7 @@ for (const inline of [false, true]) {
           targets.push(node instanceof Element ? node.localName : '#text');
         }
         // Inspection must also leave documents already owned by the renderer alone.
-        const section = book.spine.get('c1.xhtml');
+        const section = book.spine.get('c1.xhtml')!;
         await section.load(book.load.bind(book));
         const held = section.document;
         const again = await findIllustrationGaps(book, fixture.map.fragments, fixture.chapters);
