@@ -91,7 +91,6 @@ name = "operalibre-gift-archive"
 version = "0.1.0"
 dependencies = [
  "jni",
- "unicode-general-category",
 ]
 
 [[package]]
@@ -151,12 +150,6 @@ dependencies = [
  "quote",
  "syn",
 ]
-
-[[package]]
-name = "unicode-general-category"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b993bddc193ae5bd0d623b49ec06ac3e9312875fdae725a975c51db1cc1677f"
 
 [[package]]
 name = "unicode-ident"

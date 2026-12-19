@@ -804,8 +804,8 @@ pub(crate) fn open_contained_file(
     {
         anyhow::bail!("media path changed during validation");
     }
-    let opened_handle = same_file::Handle::from_file(file.try_clone()?)?;
-    let current_handle = same_file::Handle::from_path(&resolved_after_open)?;
+    let opened_handle = FileHandle::from_file(file.try_clone()?)?;
+    let current_handle = FileHandle::from_path(&resolved_after_open)?;
     if opened_handle != current_handle {
         anyhow::bail!("media file changed during validation");
     }
@@ -967,7 +967,7 @@ pub(crate) fn check_download_capacity(state: &AppState, source_bytes: u64) -> Re
             ),
         });
     }
-    let available_bytes = fs2::available_space(&state.download_temp_dir)?;
+    let available_bytes = available_space(&state.download_temp_dir)?;
     if !download_volume_has_capacity(available_bytes, source_bytes, state.min_download_free_bytes) {
         return Err(ApiError {
             status: StatusCode::INSUFFICIENT_STORAGE,

@@ -172,7 +172,7 @@ fn relay_requires_opt_in_and_scoped_credentials_never_fall_back_to_owner_secrets
 // Independent RFC 2104 computation, using SHA-1 directly rather than aws-lc-rs's
 // HMAC helper, checks the coturn TURN REST credential format on both roles.
 fn reference_hmac(secret: &[u8], username: &[u8]) -> Vec<u8> {
-    use sha1::{Digest, Sha1};
+    use crate::crypto::Sha1;
     let key = if secret.len() > 64 {
         Sha1::digest(secret).to_vec()
     } else {

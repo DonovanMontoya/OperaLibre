@@ -1,8 +1,8 @@
 //! Experimental signed/encrypted preview envelopes. Not exposed by routes.
+use crate::crypto::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+use crate::crypto::{Ed25519SigningKey as SigningKey, random_bytes};
 pub(crate) use crate::share_broker::EncryptedPreview;
-use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use ed25519_dalek::{Signer, SigningKey};
 use serde::Serialize;
 
 const MAX_PREVIEW: usize = 128 * 1024;
@@ -86,7 +86,7 @@ pub(crate) fn encrypt_signed_preview<T: Serialize>(
         payload.len() <= MAX_PREVIEW / 2,
         "preview payload too large"
     );
-    let signature = signing.sign(&payload).to_bytes();
+    let signature = signing.sign(&payload);
     let mut plaintext = serde_json::to_vec(
         &serde_json::json!({"payload": URL_SAFE_NO_PAD.encode(payload), "signature": URL_SAFE_NO_PAD.encode(signature)}),
     )?;
@@ -94,7 +94,7 @@ pub(crate) fn encrypt_signed_preview<T: Serialize>(
         plaintext.len() + 16 <= MAX_PREVIEW,
         "preview envelope too large"
     );
-    let nonce_bytes: [u8; 12] = rand::random();
+    let nonce_bytes: [u8; 12] = random_bytes();
     let key = LessSafeKey::new(
         UnboundKey::new(&AES_256_GCM, encryption_key)
             .map_err(|_| anyhow::anyhow!("invalid preview key"))?,
@@ -117,8 +117,6 @@ mod tests {
 
     #[test]
     fn signed_preview_envelope_encrypts_and_signs_with_aad() {
-        use ed25519_dalek::{Signature, Verifier};
-
         let signing = SigningKey::from_bytes(&[1; 32]);
         let encryption = [2_u8; 32];
         let preview = serde_json::json!({"version":1,"giftId":"gift____________","room":"room____________","expiresAt":200,"archiveSize":22,"archiveSha256":"a".repeat(64),"sender":"Alex","title":"A book","author":"A writer","summary":"A summary","message":"Private note","assets":[{"name":"book.epub","kind":"ebook","size":12,"sha256":"b".repeat(64)}]});
@@ -141,12 +139,9 @@ mod tests {
         let payload = URL_SAFE_NO_PAD
             .decode(signed["payload"].as_str().unwrap())
             .unwrap();
-        let signature = Signature::from_slice(
-            &URL_SAFE_NO_PAD
-                .decode(signed["signature"].as_str().unwrap())
-                .unwrap(),
-        )
-        .unwrap();
+        let signature = URL_SAFE_NO_PAD
+            .decode(signed["signature"].as_str().unwrap())
+            .unwrap();
         assert!(signing.verifying_key().verify(&payload, &signature).is_ok());
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&payload).unwrap(),

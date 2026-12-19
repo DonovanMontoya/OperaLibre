@@ -1051,20 +1051,22 @@ async fn invalid_cover_uploads_never_change_saved_art() {
 
 #[tokio::test]
 async fn uploaded_cover_restores_real_embedded_art_and_leaves_audio_intact() {
-    use id3::TagLike;
+    use lofty::config::WriteOptions;
+    use lofty::picture::{MimeType, Picture};
+    use lofty::tag::{TagExt, TagType};
     let server = TestServer::start(1).await;
     let owner = server.setup_owner().await;
     let (_, track) = server.first_book_and_track(&owner).await;
     let audio = server.state.library.read().await.track_paths[&track].clone();
     let embedded = cover_fixture([180, 60, 10]);
-    let mut tag = id3::Tag::new();
-    tag.add_frame(id3::frame::Picture {
-        mime_type: "image/png".into(),
-        picture_type: id3::frame::PictureType::CoverFront,
-        description: String::new(),
-        data: embedded.clone(),
-    });
-    tag.write_to_path(&audio, id3::Version::Id3v24).unwrap();
+    let mut tag = Tag::new(TagType::Id3v2);
+    tag.push_picture(
+        Picture::unchecked(embedded.clone())
+            .pic_type(PictureType::CoverFront)
+            .mime_type(MimeType::Png)
+            .build(),
+    );
+    tag.save_to_path(&audio, WriteOptions::default()).unwrap();
     rescan_library(&server.state).await.unwrap();
     let (id, _) = server.first_book_and_track(&owner).await;
     let before = server.get(&format!("/api/books/{id}"), &owner).await.json();

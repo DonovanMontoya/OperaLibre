@@ -282,7 +282,7 @@ impl Connectivity {
     /// the check can report each one. Fails when a relay provider refuses
     /// credentials.
     pub async fn check_configuration(&self, now: u64) -> anyhow::Result<ConnectivityConfig> {
-        let gift_id = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 18]>());
+        let gift_id = URL_SAFE_NO_PAD.encode(crate::crypto::random_bytes::<18>());
         let (mut config, _) = self
             .prepare_invitation(&gift_id, now + 60, now, false)
             .await?;
@@ -364,13 +364,13 @@ impl Connectivity {
 }
 
 fn turn_rest(secret: &str, gift_id: &str, expires_at: u64, role: &str) -> (String, String) {
-    let nonce = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 16]>());
+    let nonce = URL_SAFE_NO_PAD.encode(crate::crypto::random_bytes::<16>());
     let username = format!("{expires_at}:operalibre:{gift_id}:{role}:{nonce}");
-    let key = aws_lc_rs::hmac::Key::new(
-        aws_lc_rs::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,
+    let key = crate::crypto::hmac::Key::new(
+        crate::crypto::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,
         secret.as_bytes(),
     );
-    let password = STANDARD.encode(aws_lc_rs::hmac::sign(&key, username.as_bytes()).as_ref());
+    let password = STANDARD.encode(crate::crypto::hmac::sign(&key, username.as_bytes()).as_ref());
     (username, password)
 }
 

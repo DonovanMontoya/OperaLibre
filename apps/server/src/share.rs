@@ -557,7 +557,7 @@ fn share_archive_limit(
             "Share archive exceeds the configured limit.",
         ));
     }
-    let available = fs2::available_space(&state.download_temp_dir)
+    let available = available_space(&state.download_temp_dir)
         .map_err(|error| ApiError::internal(error.to_string()))?;
     if !download_volume_has_capacity(available, estimated, state.min_download_free_bytes) {
         return Err(ApiError {
@@ -1259,8 +1259,8 @@ fn verify_alignment_archive(
 
 fn reservation_id(owner_secret: &str, token_digest: &str, room: &str) -> String {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, owner_secret.as_bytes());
-    let mut mac = aws_lc_rs::hmac::Context::with_key(&key);
+    let key = hmac::Key::new(hmac::HMAC_SHA256, owner_secret.as_bytes());
+    let mut mac = hmac::Context::with_key(&key);
     mac.update(b"operalibre-reservation-v1\0");
     mac.update(token_digest.as_bytes());
     mac.update(b"\0");
@@ -1990,8 +1990,8 @@ pub(crate) async fn start_invitation_sender_with_recovery(
         return Err(ApiError::service_unavailable("Book sharing is disabled."));
     }
     // A caller cannot choose or reuse another invitation's broker room.
-    let room = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
-    let nonce = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 24]>());
+    let room = URL_SAFE_NO_PAD.encode(random_bytes::<32>());
+    let nonce = URL_SAFE_NO_PAD.encode(random_bytes::<24>());
     let mut gate = INVITATION_GATE.lock().await;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2044,14 +2044,14 @@ pub(crate) async fn start_invitation_sender_with_recovery(
     let cover = selected_archive_cover_preview(&mut archive, &receipt).await?;
     let expires_at =
         (invitation.expires_at as u64).min(now.saturating_add(GIFT_MAX_LIFETIME_SECONDS));
-    let random_id = || URL_SAFE_NO_PAD.encode(rand::random::<[u8; 24]>());
+    let random_id = || URL_SAFE_NO_PAD.encode(random_bytes::<24>());
     let recipient_nonce = random_id();
     let gift_id = random_id();
     let (connectivity, cloudflare_turn) = connectivity
         .prepare_invitation(&gift_id, expires_at, share_now()? as u64, true).await
         .map_err(|_| ApiError::bad_request("Could not prepare gift connection settings. Check the relay credentials and try again."))?;
-    let signing = ed25519_dalek::SigningKey::from_bytes(&rand::random::<[u8; 32]>());
-    let preview_key = rand::random::<[u8; 32]>();
+    let signing = Ed25519SigningKey::from_bytes(&random_bytes::<32>());
+    let preview_key = random_bytes::<32>();
     let mut preview = crate::share_preview_crypto::preview_from_archive(
         &book,
         &invitation.manifest.sender_display_name,
@@ -2452,7 +2452,7 @@ impl ShareManifest {
 
 /// Persist only this digest, never the bearer token itself.
 pub(crate) fn share_token_digest(token: &[u8]) -> [u8; 32] {
-    Sha256::digest(token).into()
+    Sha256::digest(token)
 }
 
 #[cfg(test)]

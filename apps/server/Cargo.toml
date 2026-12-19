@@ -18,14 +18,10 @@ base64 = "0.23"
 bytes = "1"
 ed25519-dalek = "3"
 flate2 = "1"
-fs2 = "0.4"
-rand = "0.10"
+getrandom = "0.4.3"
 reqwest = { version = "0.13", default-features = false, features = ["brotli", "gzip", "json", "rustls-no-provider", "stream"] }
-same-file = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
-sha1 = "0.11"
-sha2 = "0.11"
 tempfile = "3"
 tokio = { version = "1.45", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "time"] }
 tokio-util = { version = "0.7", features = ["io"] }
@@ -49,26 +45,16 @@ axum = { version = "0.8", features = ["multipart"] }
 base64.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 chrono-tz = "0.10"
-fs2.workspace = true
 futures-core = "0.3"
-rand.workspace = true
-aws-lc-rs.workspace = true
-same-file.workspace = true
-id3 = "1.16"
 lofty = "0.25.1"
 lopdf = { version = "0.46", default-features = false }
 mime_guess = "2.0"
-mp4ameta = "0.13"
 portable-pty = "0.9"
 serde.workspace = true
 serde_json.workspace = true
-semver = "1.0"
-sha1.workspace = true
-sha2.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
-rayon = "1.11"
 roxmltree = "0.20"
 quick-xml = { version = "0.41", features = ["escape-html"] }
 percent-encoding = "2"
@@ -80,7 +66,6 @@ tower-http = { version = "0.7", features = ["compression-br", "compression-gzip"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 walkdir = "2.5"
-ed25519-dalek.workspace = true
 flate2.workspace = true
 tar = { version = "0.4", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }

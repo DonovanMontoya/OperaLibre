@@ -1,6 +1,6 @@
 //! Gift transfer frames, resume checks and a test receiver.
 
-use sha2::{Digest, Sha256};
+use crate::crypto::Sha256;
 #[cfg(any(test, feature = "test-fixtures"))]
 use std::io::Write;
 use std::io::{Read, Seek, SeekFrom};
@@ -82,7 +82,7 @@ fn verify_prefix_checked<F: Read + Seek>(
         hash.update(&buffer[..count]);
         remaining -= count as u64;
     }
-    let actual: [u8; 32] = hash.finalize().into();
+    let actual: [u8; 32] = hash.finalize();
     check()?;
     anyhow::ensure!(actual == prefix_digest, "resume prefix mismatch");
     Ok(())
@@ -197,7 +197,7 @@ impl<F: Read + Write + Seek> Receiver<F> {
 
     pub fn finish(mut self) -> anyhow::Result<F> {
         anyhow::ensure!(self.offset == self.expected_size, "transfer incomplete");
-        let digest: [u8; 32] = self.hasher.finalize().into();
+        let digest: [u8; 32] = self.hasher.finalize();
         anyhow::ensure!(
             digest == self.expected_digest,
             "transfer integrity check failed"
@@ -232,7 +232,7 @@ mod tests {
     #[test]
     fn interruption_resume_rehashes_prefix_and_verifies_complete_file() {
         let content = b"a selected archive";
-        let digest = Sha256::digest(content).into();
+        let digest = Sha256::digest(content);
         let mut first =
             Receiver::resume(Cursor::new(Vec::new()), 0, content.len() as u64, digest).unwrap();
         first.append(0, &content[..5]).unwrap();
@@ -245,7 +245,7 @@ mod tests {
 
     #[test]
     fn corrupt_prefix_and_oversized_chunks_are_rejected() {
-        let digest = Sha256::digest(b"correct").into();
+        let digest = Sha256::digest(b"correct");
         let mut receiver = Receiver::resume(Cursor::new(b"bad".to_vec()), 3, 7, digest).unwrap();
         assert!(receiver.append(3, &vec![0; MAX_CHUNK + 1]).is_err());
         receiver.append(3, b"rect").unwrap();
@@ -270,7 +270,7 @@ mod tests {
     fn resume_offset_requires_matching_archive_prefix() {
         let data = b"selected archive bytes";
         let mut source = Cursor::new(data.to_vec());
-        let digest = Sha256::digest(&data[..8]).into();
+        let digest = Sha256::digest(&data[..8]);
         verify_resume_prefix(&mut source, 8, data.len() as u64, digest).unwrap();
         assert_eq!(source.position(), 8);
         assert!(verify_resume_prefix(&mut source, 8, data.len() as u64, [0; 32]).is_err());

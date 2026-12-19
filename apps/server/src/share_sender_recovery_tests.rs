@@ -85,7 +85,7 @@ async fn restart_reopens_exact_archive_and_original_cryptographic_identity() {
     assert_eq!(restored.authentication.preview_key, record.preview_key);
     assert_eq!(
         restored.authentication.signing.verifying_key(),
-        ed25519_dalek::SigningKey::from_bytes(&record.signing_seed).verifying_key()
+        crate::crypto::Ed25519SigningKey::from_bytes(&record.signing_seed).verifying_key()
     );
     assert_eq!(restored.authentication.gift_id, record.gift_id);
     #[cfg(unix)]
@@ -285,8 +285,11 @@ struct DelayedResume {
 }
 
 fn capability(payload: String) -> Capability {
-    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, b"recovery-test-broker-key");
-    let signature = aws_lc_rs::hmac::sign(&key, payload.as_bytes())
+    let key = crate::crypto::hmac::Key::new(
+        crate::crypto::hmac::HMAC_SHA256,
+        b"recovery-test-broker-key",
+    );
+    let signature = crate::crypto::hmac::sign(&key, payload.as_bytes())
         .as_ref()
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -814,8 +817,8 @@ async fn wait_offer(state: &Arc<tokio::sync::Mutex<BrokerState>>) -> Value {
 #[tokio::test]
 async fn reopened_sender_rotates_stale_offer_and_transfers_verified_zip_over_real_peer()
 -> anyhow::Result<()> {
+    use crate::crypto::{Ed25519SigningKey, hmac};
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    use ed25519_dalek::Verifier;
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
         let root = tempfile::tempdir()?;
         let state = Arc::new(tokio::sync::Mutex::new(BrokerState::default()));
@@ -927,12 +930,10 @@ async fn reopened_sender_rotates_stale_offer_and_transfers_verified_zip_over_rea
         let signal = wait_offer(&state).await;
         let envelope: Value = serde_json::from_str(signal["message"].as_str().unwrap())?;
         let payload = URL_SAFE_NO_PAD.decode(envelope["payload"].as_str().unwrap())?;
-        let signature = ed25519_dalek::Signature::from_slice(
-            &URL_SAFE_NO_PAD.decode(envelope["signature"].as_str().unwrap())?,
-        )?;
+        let signature = URL_SAFE_NO_PAD.decode(envelope["signature"].as_str().unwrap())?;
         let mut signed = b"operalibre-gift-peer-offer-v1\0".to_vec();
         signed.extend_from_slice(&payload);
-        ed25519_dalek::SigningKey::from_bytes(&record.signing_seed)
+        Ed25519SigningKey::from_bytes(&record.signing_seed)
             .verifying_key()
             .verify(&signed, &signature)?;
         let offer: Value = serde_json::from_slice(&payload)?;
@@ -984,10 +985,10 @@ async fn reopened_sender_rotates_stale_offer_and_transfers_verified_zip_over_rea
             digest(description.as_bytes()),
             digest(answer.as_bytes())
         );
-        let base_key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, &record.preview_key);
-        let proof_key = aws_lc_rs::hmac::sign(&base_key, b"operalibre-peer-proof-key-v1");
-        let proof = aws_lc_rs::hmac::sign(
-            &aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, proof_key.as_ref()),
+        let base_key = hmac::Key::new(hmac::HMAC_SHA256, &record.preview_key);
+        let proof_key = hmac::sign(&base_key, b"operalibre-peer-proof-key-v1");
+        let proof = hmac::sign(
+            &hmac::Key::new(hmac::HMAC_SHA256, proof_key.as_ref()),
             transcript.as_bytes(),
         );
         signal_from_recipient(
@@ -1004,7 +1005,7 @@ async fn reopened_sender_rotates_stale_offer_and_transfers_verified_zip_over_rea
             tempfile::tempfile()?,
             0,
             size,
-            Sha256::digest(&bytes).into(),
+            Sha256::digest(&bytes),
         )?;
         loop {
             let (channel, text, frame) = received

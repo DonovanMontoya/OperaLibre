@@ -30,7 +30,6 @@ use axum::{
     routing::{any, delete, get, post, put},
 };
 use base64::{Engine as _, engine::general_purpose};
-use id3::frame::Content as Id3Content;
 use lofty::{
     file::{AudioFile, TaggedFileExt},
     picture::PictureType,
@@ -42,12 +41,9 @@ use operalibre_alignment as alignment;
 use operalibre_audio::{faststart, packet_audio};
 #[cfg(test)]
 use operalibre_sharing::share_transfer;
-use operalibre_sharing::{share_broker, share_connectivity, share_sender, share_service};
+use operalibre_sharing::{crypto, share_broker, share_connectivity, share_sender, share_service};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
-use rand::RngExt;
 use serde::{Deserialize, Serialize};
-use sha1::{Digest, Sha1};
-use sha2::Sha256;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     env, io,
@@ -156,6 +152,7 @@ use clips::*;
 use companions::*;
 use config::*;
 use covers::*;
+use crypto::*;
 use db::*;
 use error::*;
 use faststart_jobs::*;

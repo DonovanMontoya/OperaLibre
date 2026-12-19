@@ -70,7 +70,7 @@ fn valid_clip_id(id: &str) -> bool {
 
 fn new_clip_id() -> String {
     let mut bytes = [0u8; 16];
-    rand::rng().fill(&mut bytes);
+    fill_random(&mut bytes);
     hex_digest(bytes)
 }
 

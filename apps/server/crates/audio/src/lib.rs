@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 pub mod faststart;
 pub mod packet_audio;
+pub mod storage;
 
 pub const FFMPEG_TRACK_INPUT_OPTIONS: [&str; 4] = [
     "-protocol_whitelist",

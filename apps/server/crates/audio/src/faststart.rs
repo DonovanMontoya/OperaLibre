@@ -280,7 +280,7 @@ fn convert_in_place_within(
     let before_bytes = original.bytes;
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
 
-    let available_bytes = fs2::available_space(parent)?;
+    let available_bytes = crate::storage::available_space(parent)?;
     let needed_bytes = before_bytes.saturating_add(min_free_bytes);
     if available_bytes < needed_bytes {
         return Err(ConversionError::NotEnoughSpace {
@@ -294,7 +294,10 @@ fn convert_in_place_within(
         .extension()
         .and_then(|value| value.to_str())
         .unwrap_or("mp4");
-    let token = format!("{:016x}", rand::random::<u64>());
+    let token = format!(
+        "{:016x}",
+        getrandom::u64().expect("operating system CSPRNG unavailable")
+    );
     let temp_path = parent.join(format!("{TEMP_PREFIX}{token}.{extension}"));
     let backup_path = parent.join(format!("{TEMP_PREFIX}backup-{token}"));
 
@@ -316,7 +319,7 @@ fn convert_in_place_within(
 
 struct Original {
     resolved: PathBuf,
-    handle: same_file::Handle,
+    handle: crate::storage::FileHandle,
     bytes: u64,
 }
 
@@ -331,7 +334,7 @@ impl Original {
         }
         Ok(Self {
             resolved: std::fs::canonicalize(path)?,
-            handle: same_file::Handle::from_path(path)?,
+            handle: crate::storage::FileHandle::from_path(path)?,
             bytes: metadata.len(),
         })
     }
@@ -339,7 +342,7 @@ impl Original {
     fn still_at(&self, path: &Path) -> io::Result<bool> {
         Ok(std::fs::symlink_metadata(path)?.is_file()
             && std::fs::canonicalize(path)? == self.resolved
-            && same_file::Handle::from_path(path)? == self.handle)
+            && crate::storage::FileHandle::from_path(path)? == self.handle)
     }
 }
 

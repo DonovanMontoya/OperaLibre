@@ -2,6 +2,7 @@
 //! The server owns invitations, persistent recovery state and archive selection.
 use operalibre_http_client::http_client_builder;
 
+pub mod crypto;
 mod peer_offer;
 pub mod share_broker;
 pub mod share_cloudflare;

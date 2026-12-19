@@ -1,9 +1,9 @@
 //! Opt-in actual Worker (local Node adapter) + actual sender/recipient peer.
 //! This is not a Cloudflare deployment or a native/browser import test.
 use super::*;
+use crate::crypto::{Ed25519VerifyingKey, hmac, random_bytes};
 use crate::share_sender_recovery::{PersistedSender, RecoveryStore};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ed25519_dalek::Verifier;
 use serde_json::Value;
 use tokio::io::AsyncBufReadExt;
 use webrtc::data_channel::{DataChannel, DataChannelEvent};
@@ -136,7 +136,7 @@ impl Drop for PeerOwner {
 struct Pins {
     recipient: crate::share_broker::Capability,
     preview_key: [u8; 32],
-    verifying: ed25519_dalek::VerifyingKey,
+    verifying: Ed25519VerifyingKey,
     gift_id: String,
     recovery_secret: String,
 }
@@ -160,7 +160,7 @@ fn parse_pins(url: &str) -> anyhow::Result<Pins> {
         preview_key: decode("key")?
             .try_into()
             .map_err(|_| anyhow::anyhow!("invalid preview pin"))?,
-        verifying: ed25519_dalek::VerifyingKey::from_bytes(
+        verifying: Ed25519VerifyingKey::from_bytes(
             &decode("signing")?
                 .try_into()
                 .map_err(|_| anyhow::anyhow!("invalid signing pin"))?,
@@ -169,7 +169,7 @@ fn parse_pins(url: &str) -> anyhow::Result<Pins> {
             .get("id")
             .ok_or_else(|| anyhow::anyhow!("missing gift ID"))?
             .clone(),
-        recovery_secret: URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>()),
+        recovery_secret: URL_SAFE_NO_PAD.encode(random_bytes::<32>()),
     })
 }
 async fn claim_recipient(
@@ -258,7 +258,7 @@ async fn receive_zip_from(
 ) -> anyhow::Result<(Vec<u8>, PeerOwner)> {
     let offset = prefix.len() as u64;
     let prefix_sha = sha(&prefix);
-    let challenge = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
+    let challenge = URL_SAFE_NO_PAD.encode(random_bytes::<32>());
     signal(
         broker,
         record,
@@ -272,9 +272,7 @@ async fn receive_zip_from(
     .await?;
     let envelope = offer(broker, record, pins, generation).await?;
     let payload = URL_SAFE_NO_PAD.decode(envelope["payload"].as_str().unwrap())?;
-    let signature = ed25519_dalek::Signature::from_slice(
-        &URL_SAFE_NO_PAD.decode(envelope["signature"].as_str().unwrap())?,
-    )?;
+    let signature = URL_SAFE_NO_PAD.decode(envelope["signature"].as_str().unwrap())?;
     let mut signed = b"operalibre-gift-peer-offer-v1\0".to_vec();
     signed.extend_from_slice(&payload);
     pins.verifying.verify(&signed, &signature)?;
@@ -329,12 +327,12 @@ async fn receive_zip_from(
         sha(description.as_bytes()),
         sha(answer.as_bytes())
     );
-    let derived = aws_lc_rs::hmac::sign(
-        &aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, &pins.preview_key),
+    let derived = hmac::sign(
+        &hmac::Key::new(hmac::HMAC_SHA256, &pins.preview_key),
         b"operalibre-peer-proof-key-v1",
     );
-    let proof = aws_lc_rs::hmac::sign(
-        &aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, derived.as_ref()),
+    let proof = hmac::sign(
+        &hmac::Key::new(hmac::HMAC_SHA256, derived.as_ref()),
         transcript.as_bytes(),
     );
     signal(

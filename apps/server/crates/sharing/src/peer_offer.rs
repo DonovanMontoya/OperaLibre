@@ -1,6 +1,6 @@
 //! Domain-separated signature for the gathered peer description.
+use crate::crypto::Ed25519SigningKey as SigningKey;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use ed25519_dalek::{Signer, SigningKey};
 use serde::Serialize;
 
 const PEER_CONTEXT: &[u8] = b"operalibre-gift-peer-offer-v1\0";
@@ -71,7 +71,7 @@ pub(crate) fn sign_peer_offer(
     message.extend_from_slice(&payload);
     Ok(SignedPeerOffer {
         payload: URL_SAFE_NO_PAD.encode(payload),
-        signature: URL_SAFE_NO_PAD.encode(signing.sign(&message).to_bytes()),
+        signature: URL_SAFE_NO_PAD.encode(signing.sign(&message)),
     })
 }
 
@@ -84,7 +84,6 @@ mod tests {
     )]
     #[test]
     fn peer_offer_signs_domain_separated_exact_payload() {
-        use ed25519_dalek::{Signature, Verifier};
         let signing = SigningKey::from_bytes(&[1; 32]);
         let challenge = URL_SAFE_NO_PAD.encode([3_u8; 32]);
         let hash = "a".repeat(64);
@@ -103,8 +102,7 @@ mod tests {
         };
         let signed = sign_peer_offer(&offer, &signing).unwrap();
         let payload = URL_SAFE_NO_PAD.decode(&signed.payload).unwrap();
-        let signature =
-            Signature::from_slice(&URL_SAFE_NO_PAD.decode(&signed.signature).unwrap()).unwrap();
+        let signature = URL_SAFE_NO_PAD.decode(&signed.signature).unwrap();
         let mut message = PEER_CONTEXT.to_vec();
         message.extend_from_slice(&payload);
         assert!(signing.verifying_key().verify(&message, &signature).is_ok());

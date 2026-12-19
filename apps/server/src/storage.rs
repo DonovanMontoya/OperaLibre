@@ -69,7 +69,7 @@ pub(crate) async fn load_or_create_server_id(data_dir: &FsPath) -> anyhow::Resul
         Err(error) => return Err(error.into()),
     }
     let mut bytes = [0u8; 16];
-    rand::rng().fill(&mut bytes);
+    fill_random(&mut bytes);
     let server_id = general_purpose::URL_SAFE_NO_PAD.encode(bytes);
     write_bytes_atomic(&path, server_id.as_bytes())
         .await
@@ -87,7 +87,7 @@ pub(crate) async fn write_json_atomic<T: Serialize>(
 pub(crate) async fn write_bytes_atomic(path: &FsPath, contents: &[u8]) -> Result<(), ApiError> {
     let created_directories = ensure_parent_directory(path).await?;
     let mut suffix = [0u8; 8];
-    rand::rng().fill(&mut suffix);
+    fill_random(&mut suffix);
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -230,6 +230,8 @@ pub(crate) async fn secure_file_permissions(path: &FsPath) -> io::Result<()> {
 pub(crate) async fn secure_file_permissions(_path: &FsPath) -> io::Result<()> {
     Ok(())
 }
+
+pub(crate) use operalibre_audio::storage::{FileHandle, available_space, is_same_file};
 
 use rusqlite::{OptionalExtension, params};
 
@@ -1164,5 +1166,46 @@ mod cancellation_tests {
             .await
             .unwrap();
         assert_eq!(persisted.as_deref(), Some("1"));
+    }
+}
+
+#[cfg(test)]
+mod fs_identity_tests {
+    use super::*;
+
+    #[test]
+    fn available_space_reports_free_bytes_and_errors_on_missing_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sample.txt");
+        std::fs::write(&file, b"ok").unwrap();
+        assert!(available_space(dir.path()).unwrap() > 0);
+        assert!(available_space(&file).unwrap() > 0);
+        assert!(available_space(&dir.path().join("does-not-exist")).is_err());
+    }
+
+    #[test]
+    fn file_handle_distinguishes_same_hardlink_replaced_and_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.txt");
+        let second = dir.path().join("second.txt");
+        let link = dir.path().join("link.txt");
+        std::fs::write(&first, b"a").unwrap();
+        std::fs::write(&second, b"b").unwrap();
+        std::fs::hard_link(&first, &link).unwrap();
+
+        assert!(is_same_file(&first, &first).unwrap());
+        assert!(is_same_file(&first, &link).unwrap());
+        assert!(!is_same_file(&first, &second).unwrap());
+        assert!(is_same_file(dir.path(), dir.path()).unwrap());
+
+        let pinned = FileHandle::from_path(&first).unwrap();
+        let opened = FileHandle::from_file(std::fs::File::open(&link).unwrap()).unwrap();
+        assert!(pinned == opened);
+
+        // Replacing the path with a new file must not match the pinned handle.
+        std::fs::remove_file(&first).unwrap();
+        std::fs::write(&first, b"replacement").unwrap();
+        let replaced = FileHandle::from_path(&first).unwrap();
+        assert!(pinned != replaced);
     }
 }

@@ -1,7 +1,6 @@
 //! Experimental transcript proof; not connected to production entry points.
-use aws_lc_rs::hmac;
+use crate::crypto::{Sha256, hmac};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

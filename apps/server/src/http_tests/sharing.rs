@@ -159,9 +159,8 @@ async fn revocation_serializes_with_sender_registration() {
     release.notify_one();
     let session = start.await.unwrap().unwrap();
     {
-        use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+        use crate::crypto::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
         use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-        use ed25519_dalek::Verifier;
         let url = reqwest::Url::parse(&session.gift_url).unwrap();
         assert!(url.query().is_none());
         let query = reqwest::Url::parse(&format!(
@@ -197,13 +196,10 @@ async fn revocation_serializes_with_sender_registration() {
         let payload = URL_SAFE_NO_PAD
             .decode(signed["payload"].as_str().unwrap())
             .unwrap();
-        let signature = ed25519_dalek::Signature::from_slice(
-            &URL_SAFE_NO_PAD
-                .decode(signed["signature"].as_str().unwrap())
-                .unwrap(),
-        )
-        .unwrap();
-        ed25519_dalek::VerifyingKey::from_bytes(&public)
+        let signature = URL_SAFE_NO_PAD
+            .decode(signed["signature"].as_str().unwrap())
+            .unwrap();
+        Ed25519VerifyingKey::from_bytes(&public)
             .unwrap()
             .verify(&payload, &signature)
             .unwrap();
@@ -212,8 +208,7 @@ async fn revocation_serializes_with_sender_registration() {
         assert_eq!(decoded["assets"].as_array().unwrap().len(), 1);
         assert_eq!(decoded["assets"][0]["name"], "book.epub");
         assert_ne!(decoded["assets"][0]["sha256"], "a".repeat(64));
-        use sha2::Digest;
-        let actual: String = sha2::Sha256::digest(&selected_bytes)
+        let actual: String = Sha256::digest(&selected_bytes)
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
@@ -487,7 +482,7 @@ async fn owner_can_cleanup_unrevoked_orphan_after_runtime_restart() {
 
 #[tokio::test]
 async fn invitation_archive_runs_through_experimental_service_and_peer() -> anyhow::Result<()> {
-    use sha2::{Digest, Sha256};
+    use crate::crypto::Sha256;
     tokio::time::timeout(Duration::from_secs(30), async {
         let server = TestServer::start(1).await;
         let owner = server.setup_owner().await;
@@ -517,9 +512,9 @@ async fn invitation_archive_runs_through_experimental_service_and_peer() -> anyh
         let broker_task = tokio::spawn(async move { axum::serve(listener, broker_app).await });
         let broker = crate::share_broker::BrokerClient::local(&format!("http://{address}/"))?;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
-        let nonce = general_purpose::URL_SAFE_NO_PAD.encode(rand::random::<[u8; 12]>());
+        let nonce = general_purpose::URL_SAFE_NO_PAD.encode(random_bytes::<12>());
         let session = crate::share_service::start(true, &broker, "owner", "room____________", &nonce, now + 60, move |_, _| async move {
-            let digest = Sha256::digest(&archive).into();
+            let digest = Sha256::digest(&archive);
             let mut staged = crate::share_transfer::Receiver::resume(tempfile::tempfile()?, 0, archive.len() as u64, digest)?;
             crate::share_peer_tests::transfer_round(&archive, 0, archive.len(), &mut staged, false, false).await?;
             let mut zip = zip::ZipArchive::new(staged.finish()?)?;

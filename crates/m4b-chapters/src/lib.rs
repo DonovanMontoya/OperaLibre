@@ -139,6 +139,102 @@ pub fn title(text: &[u8]) -> Option<String> {
     }
 }
 
+pub const CHPL_TIMESCALE: f64 = 10_000_000.0;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chapter {
+    pub start_ticks: u64,
+    pub title: String,
+}
+
+/// Parses a Nero `chpl` full-box payload (bytes after the box header).
+pub fn chapter_list(chpl: &[u8], limit: usize) -> Option<Vec<Chapter>> {
+    let version = *chpl.first()?;
+    let header_len = match version {
+        0 => 5,
+        1 => 9,
+        _ => return None,
+    };
+    let count = usize::from(*chpl.get(header_len - 1)?);
+    if count > limit {
+        return None;
+    }
+    let mut rest = chpl.get(header_len..)?;
+    let mut chapters = Vec::with_capacity(count);
+    for _ in 0..count {
+        let start_bytes: [u8; 8] = rest.get(..8)?.try_into().ok()?;
+        let start_ticks = u64::from_be_bytes(start_bytes);
+        let title_len = usize::from(*rest.get(8)?);
+        let title_bytes = rest.get(9..9 + title_len)?;
+        let title = std::str::from_utf8(title_bytes).ok()?.to_owned();
+        chapters.push(Chapter { start_ticks, title });
+        rest = &rest[9 + title_len..];
+    }
+    chapters.sort_by_key(|chapter| chapter.start_ticks);
+    Some(chapters)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn encode_chpl(version: u8, entries: &[(u64, &str)]) -> Vec<u8> {
+        let mut out = vec![version, 0, 0, 0];
+        if version == 1 {
+            out.extend_from_slice(&0u32.to_be_bytes());
+        }
+        out.push(entries.len() as u8);
+        for (start, title) in entries {
+            out.extend_from_slice(&start.to_be_bytes());
+            out.push(title.len() as u8);
+            out.extend_from_slice(title.as_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn parses_v0_and_v1_nero_chapter_lists_in_time_order() {
+        for version in [0, 1] {
+            let raw = encode_chpl(
+                version,
+                &[(25_000_000, "Résumé"), (0, "Prologue"), (10_000_000, "雪")],
+            );
+            let parsed = chapter_list(&raw, 64).unwrap();
+            assert_eq!(
+                parsed,
+                vec![
+                    Chapter {
+                        start_ticks: 0,
+                        title: "Prologue".into(),
+                    },
+                    Chapter {
+                        start_ticks: 10_000_000,
+                        title: "雪".into(),
+                    },
+                    Chapter {
+                        start_ticks: 25_000_000,
+                        title: "Résumé".into(),
+                    },
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_versions_truncation_invalid_utf8_and_limits() {
+        assert!(chapter_list(&[2, 0, 0, 0, 0, 0, 0, 0, 0], 64).is_none());
+        let valid = encode_chpl(1, &[(0, "One"), (10_000_000, "Two")]);
+        assert!(chapter_list(&valid[..valid.len() - 1], 64).is_none());
+        assert!(chapter_list(&valid, 1).is_none());
+
+        let mut bad_utf8 = vec![1, 0, 0, 0, 0, 0, 0, 0, 1];
+        bad_utf8.extend_from_slice(&0u64.to_be_bytes());
+        bad_utf8.push(2);
+        bad_utf8.extend_from_slice(&[0xff, 0xfe]);
+        assert!(chapter_list(&bad_utf8, 64).is_none());
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 mod wasm {
     use std::cell::RefCell;

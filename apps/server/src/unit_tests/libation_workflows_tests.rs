@@ -2,7 +2,7 @@ use super::*;
 
 #[cfg(unix)]
 fn random_test_password() -> String {
-    general_purpose::URL_SAFE_NO_PAD.encode(rand::random::<[u8; 12]>())
+    general_purpose::URL_SAFE_NO_PAD.encode(random_bytes::<12>())
 }
 
 #[cfg(unix)]

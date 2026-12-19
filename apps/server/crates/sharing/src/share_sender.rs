@@ -201,7 +201,7 @@ struct NegotiatedAnswer {
 pub struct PeerAuthentication {
     pub gift_id: String,
     pub archive_sha256: String,
-    pub signing: ed25519_dalek::SigningKey,
+    pub signing: crate::crypto::Ed25519SigningKey,
     pub preview_key: [u8; 32],
 }
 
@@ -1423,7 +1423,7 @@ mod tests {
             PeerAuthentication {
                 gift_id: "gift____________".into(),
                 archive_sha256: "a".repeat(64),
-                signing: ed25519_dalek::SigningKey::from_bytes(&[1; 32]),
+                signing: crate::crypto::Ed25519SigningKey::from_bytes(&[1; 32]),
                 preview_key: [2; 32],
             },
             stopped,

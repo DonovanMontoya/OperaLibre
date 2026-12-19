@@ -412,11 +412,10 @@ impl<T> Drop for AbortTask<T> {
 /// Real host-ICE peers and the actual sender/BrokerClient adapters, with an
 /// authenticated HTTP broker fixture (not a deployed Cloudflare Durable Object).
 async fn reconnect_loopback() -> anyhow::Result<()> {
+    use crate::crypto::{Ed25519SigningKey, Sha256, hmac, random_bytes};
     use axum::{
         Json, Router, extract::Path, http::StatusCode, response::IntoResponse, routing::post,
     };
-    use ed25519_dalek::Verifier;
-    use sha2::{Digest, Sha256};
     use std::io::Write;
 
     const ROOM: &str = "room____________";
@@ -528,9 +527,9 @@ async fn reconnect_loopback() -> anyhow::Result<()> {
             .collect::<String>()
     };
     let digest = hex(&Sha256::digest(&bytes));
-    let signing = ed25519_dalek::SigningKey::from_bytes(&rand::random());
+    let signing = Ed25519SigningKey::from_bytes(&random_bytes::<32>());
     let verifying = signing.verifying_key();
-    let preview_key = rand::random::<[u8; 32]>();
+    let preview_key = random_bytes::<32>();
     let expires = expires_in(90);
     let mut source = tempfile::tempfile()?;
     source.write_all(&bytes)?; // The supervisor, not this fixture, must rewind it.
@@ -563,7 +562,7 @@ async fn reconnect_loopback() -> anyhow::Result<()> {
             state.queues = [Vec::new(), Vec::new()];
         }
         let capability = serde_json::json!({"payload":format!("recipient{generation}"),"signature":"recipient-secret","generation":generation});
-        let challenge = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
+        let challenge = URL_SAFE_NO_PAD.encode(random_bytes::<32>());
         let offset = staged.len();
         let prefix = hex(&Sha256::digest(&staged));
         let mut ready = serde_json::json!({"challenge":challenge});
@@ -596,9 +595,7 @@ async fn reconnect_loopback() -> anyhow::Result<()> {
                 let envelope: serde_json::Value =
                     serde_json::from_str(signal["message"].as_str().unwrap())?;
                 let payload = URL_SAFE_NO_PAD.decode(envelope["payload"].as_str().unwrap())?;
-                let signature = ed25519_dalek::Signature::from_slice(
-                    &URL_SAFE_NO_PAD.decode(envelope["signature"].as_str().unwrap())?,
-                )?;
+                let signature = URL_SAFE_NO_PAD.decode(envelope["signature"].as_str().unwrap())?;
                 let mut signed = b"operalibre-gift-peer-offer-v1\0".to_vec();
                 signed.extend_from_slice(&payload);
                 verifying.verify(&signed, &signature)?;
@@ -646,12 +643,12 @@ async fn reconnect_loopback() -> anyhow::Result<()> {
             hex(&Sha256::digest(description.as_bytes())),
             hex(&Sha256::digest(answer.as_bytes()))
         );
-        let derived = aws_lc_rs::hmac::sign(
-            &aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, &preview_key),
+        let derived = hmac::sign(
+            &hmac::Key::new(hmac::HMAC_SHA256, &preview_key),
             b"operalibre-peer-proof-key-v1",
         );
-        let proof = aws_lc_rs::hmac::sign(
-            &aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, derived.as_ref()),
+        let proof = hmac::sign(
+            &hmac::Key::new(hmac::HMAC_SHA256, derived.as_ref()),
             transcript.as_bytes(),
         );
         let mut body = capability.clone();

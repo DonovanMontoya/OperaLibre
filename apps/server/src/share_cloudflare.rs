@@ -124,7 +124,7 @@ impl Account {
 }
 
 fn random_hex() -> String {
-    hex_digest(rand::random::<[u8; 32]>())
+    hex_digest(random_bytes::<32>())
 }
 
 async fn find_account(api: &Account) -> Result<String, ApiError> {

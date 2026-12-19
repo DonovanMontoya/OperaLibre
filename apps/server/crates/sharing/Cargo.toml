@@ -14,17 +14,15 @@ base64.workspace = true
 bytes.workspace = true
 ed25519-dalek.workspace = true
 operalibre-http-client.workspace = true
-rand.workspace = true
+getrandom.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 tokio.workspace = true
 webrtc.workspace = true
 
 [dev-dependencies]
 axum = "0.8"
-sha1.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tokio-util.workspace = true

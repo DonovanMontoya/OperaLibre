@@ -4,12 +4,12 @@
 //! fields, components, formats and platforms are ignored, so later releases can
 //! extend the manifest without stranding this build.
 
+use crate::crypto::{Ed25519VerifyingKey, Sha256};
+use crate::update_channel::Version;
 use anyhow::{Context, anyhow, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use reqwest::Client;
-use semver::Version;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{path::Path, time::Duration};
 
 /// Always the newest release's manifest; GitHub redirects this address to it,
@@ -55,7 +55,7 @@ struct EnvelopeSignature {
 pub struct TrustedRoot {
     version: u64,
     threshold: usize,
-    keys: Vec<(String, ed25519_dalek::VerifyingKey)>,
+    keys: Vec<(String, Ed25519VerifyingKey)>,
     /// The signed rotations that led here from the built-in root.
     rotations: Vec<Envelope>,
 }
@@ -276,10 +276,7 @@ impl TrustedRoot {
             let Ok(bytes) = <[u8; 64]>::try_from(bytes) else {
                 continue;
             };
-            if key
-                .verify_strict(&message, &ed25519_dalek::Signature::from_bytes(&bytes))
-                .is_ok()
-            {
+            if key.verify(&message, &bytes).is_ok() {
                 verified.push(keyid.clone());
             }
         }
@@ -336,17 +333,17 @@ fn root_from_payload(payload: &RootPayload) -> anyhow::Result<TrustedRoot> {
     })
 }
 
-fn decode_public_key(base64: &str) -> anyhow::Result<ed25519_dalek::VerifyingKey> {
+fn decode_public_key(base64: &str) -> anyhow::Result<Ed25519VerifyingKey> {
     let bytes: [u8; 32] = STANDARD
         .decode(base64)
         .ok()
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or_else(|| anyhow!("An update root key is not a 32-byte base64 key."))?;
-    ed25519_dalek::VerifyingKey::from_bytes(&bytes)
+    Ed25519VerifyingKey::from_bytes(&bytes)
         .map_err(|_| anyhow!("An update root key is not a valid Ed25519 key."))
 }
 
-fn key_id(key: &ed25519_dalek::VerifyingKey) -> String {
+fn key_id(key: &Ed25519VerifyingKey) -> String {
     crate::hex_digest(Sha256::digest(key.as_bytes()))[..16].to_string()
 }
 
@@ -727,5 +724,78 @@ mod tests {
                 "{version} {root}"
             );
         }
+    }
+
+    #[test]
+    fn root_decoding_and_rotation_reject_malformed_and_weak_ed25519_keys() {
+        // 32-byte non-curve point (y = 2 has no valid x coordinate on Ed25519).
+        let mut not_on_curve = [0u8; 32];
+        not_on_curve[0] = 2;
+        let bad_b64 = STANDARD.encode(not_on_curve);
+        assert!(decode_public_key(&bad_b64).is_err());
+
+        // Small-order identity point must also be rejected.
+        let mut identity = [0u8; 32];
+        identity[0] = 1;
+        assert!(decode_public_key(&STANDARD.encode(identity)).is_err());
+
+        // A root payload carrying a non-curve key with a matching keyid must fail validation.
+        let bad_keyid = crate::hex_digest(Sha256::digest(not_on_curve))[..16].to_string();
+        let payload = RootPayload {
+            kind: "root".into(),
+            version: 2,
+            threshold: 1,
+            keys: vec![RootKey {
+                keyid: bad_keyid,
+                public_key: bad_b64,
+            }],
+        };
+        assert!(root_from_payload(&payload).is_err());
+
+        // Even a rotation signed by the current root cannot advance if the next
+        // root carries a malformed non-curve key alongside a valid key.
+        let root_signer = crate::crypto::Ed25519SigningKey::from_bytes(&[11u8; 32]);
+        let next_signer = crate::crypto::Ed25519SigningKey::from_bytes(&[22u8; 32]);
+        let root_vk = root_signer.verifying_key();
+        let next_vk = next_signer.verifying_key();
+        let initial = TrustedRoot {
+            version: 1,
+            threshold: 1,
+            keys: vec![(key_id(&root_vk), root_vk.clone())],
+            rotations: Vec::new(),
+        };
+        let payload_str = serde_json::json!({
+            "type": "root",
+            "version": 2,
+            "threshold": 1,
+            "keys": [
+                {
+                    "keyid": key_id(&next_vk),
+                    "publicKey": STANDARD.encode(next_vk.as_bytes()),
+                },
+                {
+                    "keyid": crate::hex_digest(Sha256::digest(not_on_curve))[..16],
+                    "publicKey": STANDARD.encode(not_on_curve),
+                }
+            ],
+        })
+        .to_string();
+        let msg = envelope_message("root", &payload_str);
+        let rotation = Envelope {
+            payload: payload_str,
+            signatures: vec![
+                EnvelopeSignature {
+                    keyid: key_id(&root_vk),
+                    sig: STANDARD.encode(root_signer.sign(&msg)),
+                },
+                EnvelopeSignature {
+                    keyid: key_id(&next_vk),
+                    sig: STANDARD.encode(next_signer.sign(&msg)),
+                },
+            ],
+            roots: Vec::new(),
+        };
+        let rotated = initial.clone().rotate(&[rotation]);
+        assert_eq!(rotated.version, 1);
     }
 }
