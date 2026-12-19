@@ -9,6 +9,7 @@ created for the run and deleted afterwards.
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -85,12 +86,13 @@ def _quote(value):
     return json.dumps(str(value))
 
 
-def generate_project(out, name, bundles):
+def generate_project(out, name, bundles, configuration='Debug'):
     """Write out/<name>.xcodeproj with one scheme, <name>, that tests every bundle."""
     out.mkdir(parents=True, exist_ok=True)
     project = out / f'{name}.xcodeproj'
     project.mkdir(exist_ok=True)
     objects = {}
+    opt_level = '-O' if configuration == 'Release' else '-Onone'
 
     def add(kind, fields):
         identifier = f'{len(objects) + 1:024X}'
@@ -107,9 +109,9 @@ def generate_project(out, name, bundles):
         return refs, [add('PBXBuildFile', f'fileRef = {ref};') for ref in refs]
 
     def configuration_list(settings):
-        config = add('XCBuildConfiguration', f'name = Release; buildSettings = {{{settings}}};')
+        config = add('XCBuildConfiguration', f'name = {configuration}; buildSettings = {{{settings}}};')
         return add('XCConfigurationList', f'buildConfigurations = ({config}); '
-                                          'defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;')
+                                          f'defaultConfigurationIsVisible = 0; defaultConfigurationName = {configuration};')
 
     def settings(bundle_id, extra=''):
         return f'''CLANG_ENABLE_MODULES = YES; GENERATE_INFOPLIST_FILE = YES; SWIFT_VERSION = 5.0;
@@ -117,7 +119,7 @@ IPHONEOS_DEPLOYMENT_TARGET = 15.0; SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "ip
 TARGETED_DEVICE_FAMILY = "1,2"; PRODUCT_BUNDLE_IDENTIFIER = {bundle_id};
 PRODUCT_NAME = "$(TARGET_NAME)"; CODE_SIGNING_ALLOWED = NO;
 LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @loader_path/Frameworks";
-SWIFT_OPTIMIZATION_LEVEL = "-O";{extra}'''
+SWIFT_OPTIMIZATION_LEVEL = "{opt_level}";{extra}'''
 
     group_children = []
     targets = []
@@ -208,7 +210,7 @@ SWIFT_OPTIMIZATION_LEVEL = "-O";{extra}'''
     (schemes / f'{name}.xcscheme').write_text(
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         f'<Scheme LastUpgradeVersion="2600" version="1.3"><BuildAction><BuildActionEntries>{entries}'
-        '</BuildActionEntries></BuildAction><TestAction buildConfiguration="Release" shouldUseLaunchSchemeArgsEnv="YES">'
+        f'</BuildActionEntries></BuildAction><TestAction buildConfiguration="{configuration}" shouldUseLaunchSchemeArgsEnv="YES">'
         f'{macro}<Testables>{testables}</Testables></TestAction></Scheme>')
     return project
 
@@ -246,14 +248,18 @@ def simulator(udid=None, device_type=None, label='OperaLibreTests'):
         subprocess.run(['xcrun', 'simctl', 'delete', created], check=False)
 
 
-def run_tests(project, scheme, udid, out, time_allowance, result_bundle=None, quiet=False):
+def run_tests(project, scheme, udid, out, time_allowance, result_bundle=None,
+              quiet=False, configuration='Debug', cloned_packages_dir=None):
     """Run the scheme's tests serially on the simulator; raises on any failure."""
     command = [
-        'xcodebuild', '-project', str(project), '-scheme', scheme, '-configuration', 'Release',
+        'xcodebuild', '-project', str(project), '-scheme', scheme, '-configuration', configuration,
         '-destination', f'platform=iOS Simulator,id={udid}', '-derivedDataPath', str(out / 'DerivedData'),
         '-parallel-testing-enabled', 'NO', '-test-timeouts-enabled', 'YES',
         '-maximum-test-execution-time-allowance', str(time_allowance),
     ]
+    spm_cache = cloned_packages_dir or os.environ.get('IOS_SIMULATOR_SPM_CACHE')
+    if spm_cache:
+        command += ['-clonedSourcePackagesDirPath', str(spm_cache)]
     if result_bundle:
         command += ['-resultBundlePath', str(result_bundle)]
     if quiet:
