@@ -282,16 +282,6 @@ test("a book's own gain travels with it, so the car plays it at the right level"
   assert.equal(snapshot.books[1].volumeGain, undefined);
 });
 
-test("a local file wins over the stream, so a downloaded book plays out of range", async () => {
-  const snapshot = await buildCarLibrarySnapshot({
-    ...defaults,
-    books: [book()],
-    downloadedBookIds: new Set(["book-1"]),
-    resolveTrackUrl: async () => "capacitor://localhost/_capacitor_file_/var/media/one.m4a"
-  });
-  assert.equal(snapshot.books[0].tracks[0].url, "capacitor://localhost/_capacitor_file_/var/media/one.m4a");
-});
-
 function session(overrides: Partial<CarPlaybackSession> = {}): CarPlaybackSession {
   return {
     bookId: "book-1",

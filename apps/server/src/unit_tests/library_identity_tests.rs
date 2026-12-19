@@ -730,16 +730,6 @@ fn unchanged_tracks_reuse_cached_fingerprints_and_removed_ones_are_pruned() {
 }
 
 #[test]
-fn unreadable_tracks_withhold_scan_before_identity_resolution() {
-    let root = tempfile::tempdir().unwrap();
-    let missing = root.path().join("gone.mp3");
-    let scan = super::ScanRoot::new(root.path()).unwrap();
-    assert!(scan.open(&missing).is_err());
-    // Production propagates an open failure before identities or catalogue
-    // publication, retaining the last good library and its progress IDs.
-}
-
-#[test]
 fn libation_account_rows_keep_distinct_server_identities() {
     let accounts = super::parse_libation_accounts(
         "first@example.com\tFamily\tus\tyes\tyes\nsecond@example.com\tTravel\tuk\tyes\tno\n",

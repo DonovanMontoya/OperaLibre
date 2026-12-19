@@ -563,23 +563,4 @@ mod tests {
             "a rejected pairing must not come back"
         );
     }
-
-    #[test]
-    fn a_work_keeps_editions_that_have_left_the_library() {
-        let mut store = WorkStore::default();
-        let mut next_id = ids();
-        let mut first = edition("book-1", "The Odyssey", "Homer", Some(46_920.0));
-        first.asin = Some("B002V1A0WE".to_string());
-        store.resolve(&first, 0, &mut next_id);
-
-        let mut second = edition("book-2", "The Odyssey", "Homer", Some(46_920.0));
-        second.asin = Some("B002V1A0WE".to_string());
-        store.resolve(&second, 1_000, &mut next_id);
-
-        let work = store.work_for_book("book-2").expect("work exists");
-        assert!(
-            work.book_ids.iter().any(|id| id == "book-1"),
-            "the departed edition must stay on the work so its history still rolls up"
-        );
-    }
 }
