@@ -11,7 +11,7 @@ pub use content::count_text;
 /// Bounds applied while loading and sampling a PDF document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// Maximum decompressed bytes permitted for a single xref stream or object stream.
+    /// Maximum decompressed bytes permitted for each xref stream and the aggregate object stream cache.
     pub max_load_decompressed_bytes: usize,
     /// Maximum decompressed bytes permitted across content streams and CMaps on one sampled page.
     pub max_page_decompressed_bytes: usize,
@@ -79,12 +79,12 @@ impl<'a> PdfDocument<'a> {
         let mut sampled = 0usize;
         for sample in 0..sample_count {
             let page_index = (sample * page_count) / sample_count;
-            let Some(page) = pages.get(page_index) else {
+            let Some(page) = self.inner.sample_page(pages[page_index]) else {
                 continue;
             };
             sampled += 1;
             let stats =
-                content::inspect_page(&self.inner, page, limits.max_page_decompressed_bytes);
+                content::inspect_page(&self.inner, &page, limits.max_page_decompressed_bytes);
             sampled_text = sampled_text.saturating_add(stats.text_characters);
             sampled_images = sampled_images.saturating_add(stats.image_count);
         }
@@ -411,5 +411,43 @@ mod tests {
         assert_eq!(info.page_count, 1);
         assert_eq!(info.image_count, 1);
         assert_eq!(info.text_characters, count_text("Hi After"));
+    }
+
+    #[test]
+    fn object_stream_ranges_and_cache_are_bounded() {
+        let pdf = build_classic_pdf(
+            &[
+                b"<< /Type /Catalog >>".to_vec(),
+                stream_obj("/Type /ObjStm /N 2 /First 8", b"7 0 8 0 (duplicate)"),
+                stream_obj("/Type /ObjStm /N 1 /First 4", b"9 0 (hello)"),
+            ],
+            1,
+        );
+        let doc = PdfDocument::load(&pdf, 4096).unwrap();
+        assert!(!doc.has_object((7, 0)));
+        assert!(doc.has_object((9, 0)));
+        assert!(!PdfDocument::load(&pdf, 100).unwrap().has_object((9, 0)));
+    }
+
+    #[test]
+    fn explicitly_freed_objects_stay_deleted() {
+        let mut pdf = build_classic_pdf(
+            &[
+                b"<< /Type /Catalog >>".to_vec(),
+                stream_obj("/Type /ObjStm /N 1 /First 4", b"7 0 (old)"),
+            ],
+            1,
+        );
+        let prev = String::from_utf8_lossy(&pdf)
+            .rsplit("startxref")
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned();
+        let offset = pdf.len();
+        pdf.extend_from_slice(format!("xref\n7 1\n0000000000 00001 f \ntrailer\n<< /Size 8 /Prev {prev} >>\nstartxref\n{offset}\n%%EOF\n").as_bytes());
+        assert!(!PdfDocument::load(&pdf, 4096).unwrap().has_object((7, 0)));
     }
 }

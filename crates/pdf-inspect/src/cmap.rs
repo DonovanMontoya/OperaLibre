@@ -4,6 +4,8 @@ use crate::lexer::{Lexer, Object, is_delimiter, is_whitespace};
 use std::collections::HashMap;
 
 const MAX_CMAP_ENTRIES: usize = 65_536;
+
+const MAX_CMAP_ENTRY_BYTES: usize = 256;
 const MAX_BFRANGE_SPAN: u32 = 4_096;
 
 #[derive(Debug, Clone)]
@@ -45,8 +47,9 @@ impl FontDecoder {
         encoding_name: Option<&[u8]>,
         differences: HashMap<u8, String>,
         is_type0: bool,
+        mapping_budget: &mut usize,
     ) -> Self {
-        let to_unicode = to_unicode_bytes.map(parse_to_unicode_cmap);
+        let to_unicode = to_unicode_bytes.map(|b| parse_to_unicode_cmap(b, mapping_budget));
         let is_identity_cid =
             is_type0 && matches!(encoding_name, Some(b"Identity-H" | b"Identity-V") | None);
         let encoding = match encoding_name {
@@ -63,9 +66,12 @@ impl FontDecoder {
         }
     }
 
-    pub(crate) fn decode_bytes(&self, bytes: &[u8], out: &mut String) {
+    pub(crate) fn decode_bytes(&self, bytes: &[u8], out: &mut String, max_out_bytes: usize) {
+        if out.len() >= max_out_bytes {
+            return;
+        }
         if let Some(ref cmap) = self.to_unicode {
-            cmap.decode(bytes, out);
+            cmap.decode(bytes, out, max_out_bytes);
             return;
         }
         if self.is_identity_cid {
@@ -75,19 +81,36 @@ impl FontDecoder {
                 .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
                 .collect();
             for ch in char::decode_utf16(units).flatten() {
+                if out.len() >= max_out_bytes {
+                    break;
+                }
                 if !ch.is_control() || ch.is_whitespace() {
-                    out.push(ch);
+                    if ch.len_utf8() <= max_out_bytes - out.len() {
+                        out.push(ch);
+                    } else {
+                        break;
+                    }
                 }
             }
             return;
         }
         for &b in bytes {
+            if out.len() >= max_out_bytes {
+                break;
+            }
             if let Some(mapped) = self.differences.get(&b) {
+                if out.len().saturating_add(mapped.len()) > max_out_bytes {
+                    break;
+                }
                 out.push_str(mapped);
                 continue;
             }
             if let Some(ch) = decode_single_byte(self.encoding, b) {
-                out.push(ch);
+                if ch.len_utf8() <= max_out_bytes - out.len() {
+                    out.push(ch);
+                } else {
+                    break;
+                }
             }
         }
     }
@@ -118,9 +141,9 @@ pub(crate) fn parse_differences_array(items: &[Object]) -> HashMap<u8, String> {
 }
 
 impl ToUnicodeMap {
-    fn decode(&self, bytes: &[u8], out: &mut String) {
+    fn decode(&self, bytes: &[u8], out: &mut String, max_out_bytes: usize) {
         let mut i = 0;
-        while i < bytes.len() {
+        while i < bytes.len() && out.len() < max_out_bytes {
             let mut matched = false;
             for &len in &self.code_lengths {
                 if len == 0 || i + len > bytes.len() {
@@ -128,6 +151,9 @@ impl ToUnicodeMap {
                 }
                 let code = bytes_to_u32(&bytes[i..i + len]);
                 if let Some(text) = self.map.get(&(len, code)) {
+                    if out.len().saturating_add(text.len()) > max_out_bytes {
+                        return;
+                    }
                     out.push_str(text);
                     i += len;
                     matched = true;
@@ -151,8 +177,9 @@ impl ToUnicodeMap {
     }
 }
 
-fn parse_to_unicode_cmap(bytes: &[u8]) -> ToUnicodeMap {
+fn parse_to_unicode_cmap(bytes: &[u8], remaining: &mut usize) -> ToUnicodeMap {
     let mut map = HashMap::new();
+
     let mut lengths = Vec::new();
     let mut lexer = Lexer::new(bytes, 0);
 
@@ -192,14 +219,14 @@ fn parse_to_unicode_cmap(bytes: &[u8]) -> ToUnicodeMap {
                         pending.push(obj);
                         if pending.len() == 2 {
                             if map.len() < MAX_CMAP_ENTRIES
+                                && *remaining > 0
                                 && let (Some(src), Some(dst)) =
                                     (pending[0].as_str(), pending[1].as_str())
                                 && (1..=4).contains(&src.len())
+                                && dst.len() <= MAX_CMAP_ENTRY_BYTES * 2
+                                && let Some(decoded) = decode_mapping(dst, remaining)
                             {
-                                let decoded = decode_utf16be(dst);
-                                if !decoded.is_empty() {
-                                    map.insert((src.len(), bytes_to_u32(src)), decoded);
-                                }
+                                map.insert((src.len(), bytes_to_u32(src)), decoded);
                             }
                             pending.clear();
                         }
@@ -207,7 +234,13 @@ fn parse_to_unicode_cmap(bytes: &[u8]) -> ToUnicodeMap {
                     Mode::BfRange => {
                         pending.push(obj);
                         if pending.len() == 3 {
-                            apply_bfrange(&pending[0], &pending[1], &pending[2], &mut map);
+                            apply_bfrange(
+                                &pending[0],
+                                &pending[1],
+                                &pending[2],
+                                &mut map,
+                                remaining,
+                            );
                             pending.clear();
                         }
                     }
@@ -257,11 +290,24 @@ fn parse_to_unicode_cmap(bytes: &[u8]) -> ToUnicodeMap {
     }
 }
 
+// Charge every attempted expansion, including invalid and duplicate mappings.
+fn decode_mapping(bytes: &[u8], remaining: &mut usize) -> Option<String> {
+    let cost = 96 + bytes.len() * 2;
+    let available = *remaining;
+    *remaining = available.saturating_sub(cost);
+    if cost > available {
+        return None;
+    }
+    let decoded = decode_utf16be(bytes);
+    (!decoded.is_empty() && decoded.len() <= MAX_CMAP_ENTRY_BYTES).then_some(decoded)
+}
+
 fn apply_bfrange(
     start_obj: &Object,
     end_obj: &Object,
     target_obj: &Object,
     map: &mut HashMap<(usize, u32), String>,
+    remaining: &mut usize,
 ) {
     let (Some(start_bytes), Some(end_bytes)) = (start_obj.as_str(), end_obj.as_str()) else {
         return;
@@ -279,38 +325,37 @@ fn apply_bfrange(
 
     match target_obj {
         Object::Str(dst) => {
-            if dst.len() < 2 || dst.len() % 2 != 0 {
+            if dst.len() < 2 || dst.len() % 2 != 0 || dst.len() > MAX_CMAP_ENTRY_BYTES * 2 {
                 return;
             }
             let mut base = dst.clone();
             let last_idx = base.len() - 2;
             let base_last = u16::from_be_bytes([base[last_idx], base[last_idx + 1]]);
             for offset in 0..=count {
-                if map.len() >= MAX_CMAP_ENTRIES {
+                if map.len() >= MAX_CMAP_ENTRIES || *remaining == 0 {
                     break;
                 }
-                let Some(next_unit) = u16::try_from(u32::from(base_last) + offset).ok() else {
+                let Ok(next_unit) = u16::try_from(u32::from(base_last) + offset) else {
                     break;
                 };
                 let [hi, lo] = next_unit.to_be_bytes();
                 base[last_idx] = hi;
                 base[last_idx + 1] = lo;
-                let decoded = decode_utf16be(&base);
-                if !decoded.is_empty() {
+                if let Some(decoded) = decode_mapping(&base, remaining) {
                     map.insert((len, start + offset), decoded);
                 }
             }
         }
         Object::Array(items) => {
             for (offset, item) in items.iter().enumerate() {
-                if offset as u32 > count || map.len() >= MAX_CMAP_ENTRIES {
+                if offset as u32 > count || map.len() >= MAX_CMAP_ENTRIES || *remaining == 0 {
                     break;
                 }
-                if let Some(dst) = item.as_str() {
-                    let decoded = decode_utf16be(dst);
-                    if !decoded.is_empty() {
-                        map.insert((len, start + offset as u32), decoded);
-                    }
+                if let Some(dst) = item.as_str()
+                    && dst.len() <= MAX_CMAP_ENTRY_BYTES * 2
+                    && let Some(decoded) = decode_mapping(dst, remaining)
+                {
+                    map.insert((len, start + offset as u32), decoded);
                 }
             }
         }
@@ -726,3 +771,17 @@ const MAC_ROMAN_HIGH: [Option<char>; 128] = [
     Some('\u{02DB}'),
     Some('\u{02C7}'),
 ];
+
+#[test]
+fn mapping_expansion_and_output_share_limits() {
+    let mut remaining = 210;
+    let cmap = parse_to_unicode_cmap(
+        b"beginbfrange <0000> <0fff> <00410041> endbfrange",
+        &mut remaining,
+    );
+    assert_eq!(cmap.map.len(), 2);
+    assert_eq!(remaining, 0);
+    let mut text = String::new();
+    cmap.decode(&[0; 100], &mut text, 5);
+    assert_eq!(text, "AAAA");
+}

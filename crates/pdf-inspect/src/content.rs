@@ -8,6 +8,7 @@ use crate::{
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+const MAX_TEXT_BYTES: usize = 1024 * 1024;
 const MAX_FORM_DEPTH: usize = 16;
 const MAX_CONTENT_STREAMS_PER_PAGE: usize = 1024;
 const MAX_XOBJECTS_PER_RESOURCE: usize = 4096;
@@ -21,11 +22,15 @@ pub(crate) struct PageStats {
 
 struct PageBudget {
     remaining: usize,
+    mapping_budget: usize,
 }
 
 impl PageBudget {
     fn new(limit: usize) -> Self {
-        Self { remaining: limit }
+        Self {
+            remaining: limit,
+            mapping_budget: limit.min(8 * 1024 * 1024),
+        }
     }
 
     fn decode_stream(
@@ -38,8 +43,10 @@ impl PageBudget {
             return None;
         }
         let raw = doc.stream_raw_bytes(range)?;
-        let decoded = decode_stream(raw, dict, self.remaining).ok()?;
-        self.remaining = self.remaining.saturating_sub(decoded.len());
+        // A failed filter may already have consumed the entire allowance.
+        let limit = std::mem::take(&mut self.remaining);
+        let decoded = decode_stream(raw, dict, limit).ok()?;
+        self.remaining = limit.saturating_sub(decoded.len());
         Some(decoded)
     }
 }
@@ -82,7 +89,9 @@ pub(crate) fn inspect_page(
                     &mut extracted,
                     &mut inline_images,
                 );
-                extracted.push('\n');
+                if extracted.len() < MAX_TEXT_BYTES {
+                    extracted.push('\n');
+                }
             }
         }
     }
@@ -201,6 +210,7 @@ fn load_resource_fonts(
             encoding_name.as_deref(),
             differences,
             is_type0,
+            &mut budget.mapping_budget,
         );
         map.insert(name.clone(), decoder);
     }
@@ -303,7 +313,7 @@ fn extract_from_content_stream(
                         .as_deref()
                         .and_then(|n| fonts.get(n))
                         .unwrap_or(&fallback_font);
-                    decoder.decode_bytes(bytes, out);
+                    decoder.decode_bytes(bytes, out, MAX_TEXT_BYTES);
                 }
             }
             b"'" => {
@@ -313,7 +323,7 @@ fn extract_from_content_stream(
                         .as_deref()
                         .and_then(|n| fonts.get(n))
                         .unwrap_or(&fallback_font);
-                    decoder.decode_bytes(bytes, out);
+                    decoder.decode_bytes(bytes, out, MAX_TEXT_BYTES);
                 }
             }
             b"\"" => {
@@ -323,7 +333,7 @@ fn extract_from_content_stream(
                         .as_deref()
                         .and_then(|n| fonts.get(n))
                         .unwrap_or(&fallback_font);
-                    decoder.decode_bytes(bytes, out);
+                    decoder.decode_bytes(bytes, out, MAX_TEXT_BYTES);
                 }
             }
             b"TJ" => {
@@ -334,7 +344,7 @@ fn extract_from_content_stream(
                         .unwrap_or(&fallback_font);
                     for item in items {
                         match item {
-                            Object::Str(bytes) => decoder.decode_bytes(bytes, out),
+                            Object::Str(bytes) => decoder.decode_bytes(bytes, out, MAX_TEXT_BYTES),
                             other => {
                                 // Large negative kerning displacement indicates a word space.
                                 if let Some(adj) = other.as_f64()
@@ -397,7 +407,8 @@ fn extract_from_content_stream(
 }
 
 fn push_space(out: &mut String) {
-    if !out.is_empty() && !out.ends_with(|c: char| c.is_whitespace()) {
+    if out.len() < MAX_TEXT_BYTES && !out.is_empty() && !out.ends_with(|c: char| c.is_whitespace())
+    {
         out.push(' ');
     }
 }

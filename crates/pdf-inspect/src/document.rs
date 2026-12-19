@@ -5,10 +5,7 @@ use crate::{
     filters::{DecodeError, decode_stream},
     lexer::{Lexer, ObjId, Object, find_bytes, rfind_bytes},
 };
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, HashMap, HashSet},
-};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 const MAX_HEADER_SCAN: usize = 1024;
 const MAX_TAIL_SCAN: usize = 64 * 1024;
@@ -36,11 +33,9 @@ pub(crate) struct Document<'a> {
     data: &'a [u8],
     xref: HashMap<u32, XrefEntry>,
     root_ref: Option<ObjId>,
-    max_load_decompressed: usize,
-    /// Decoded `/ObjStm` cache: `obj_stm_num -> Some(inner_objects)` or `None` if dropped/malformed.
-    obj_stm_cache: RefCell<HashMap<u32, Option<HashMap<u32, Object>>>>,
-    /// Inner objects extracted from classic-xref `/ObjStm` streams during load.
-    eager_obj_stm_objects: HashMap<u32, Object>,
+    // Retain disjoint encoded object bodies, never expanded object trees.
+    remaining: usize,
+    bodies: HashMap<u32, Vec<u8>>,
 }
 
 impl<'a> Document<'a> {
@@ -110,14 +105,18 @@ impl<'a> Document<'a> {
             data,
             xref,
             root_ref,
-            max_load_decompressed,
-            obj_stm_cache: RefCell::new(HashMap::new()),
-            eager_obj_stm_objects: HashMap::new(),
+            remaining: max_load_decompressed,
+            bodies: HashMap::new(),
         };
 
         // Support PDFs that store `/Type /ObjStm` objects inside a classic xref table
         // without type-2 xref stream pointers to their inner objects.
-        if find_bytes(data, b"/ObjStm").is_some() {
+        if find_bytes(data, b"/ObjStm").is_some()
+            || doc
+                .xref
+                .values()
+                .any(|e| matches!(e, XrefEntry::Compressed { .. }))
+        {
             doc.load_classic_obj_stms();
         }
 
@@ -127,23 +126,35 @@ impl<'a> Document<'a> {
     /// Scans uncompressed xref entries whose header mentions `/ObjStm`, decoding each
     /// bounded by `max_load_decompressed`. Any over-limit or malformed stream is dropped.
     fn load_classic_obj_stms(&mut self) {
+        let referenced: HashSet<_> = self
+            .xref
+            .values()
+            .filter_map(|e| match e {
+                XrefEntry::Compressed { obj_stm } => Some(*obj_stm),
+                _ => None,
+            })
+            .collect();
         let mut candidates: Vec<(u32, usize)> = Vec::new();
         for (&obj_num, &entry) in &self.xref {
             if let XrefEntry::Uncompressed { offset, .. } = entry {
                 let probe_end = offset.saturating_add(512).min(self.data.len());
-                if offset < probe_end
-                    && find_bytes(&self.data[offset..probe_end], b"/ObjStm").is_some()
+                if referenced.contains(&obj_num)
+                    || offset < probe_end
+                        && find_bytes(&self.data[offset..probe_end], b"/ObjStm").is_some()
                 {
                     candidates.push((obj_num, offset));
                 }
             }
         }
-        for (obj_num, _offset) in candidates {
-            if let Some(inner) = self.decode_obj_stm(obj_num) {
-                for (inner_num, obj) in inner {
-                    self.eager_obj_stm_objects.entry(inner_num).or_insert(obj);
-                }
+        // Prefer indexed streams, then the most recent physical revision.
+        candidates.sort_unstable_by_key(|&(num, off)| {
+            (!referenced.contains(&num), std::cmp::Reverse(off), num)
+        });
+        for (num, _) in candidates {
+            if self.remaining == 0 {
+                break;
             }
+            self.decode_obj_stm(num);
         }
     }
 
@@ -165,27 +176,11 @@ impl<'a> Document<'a> {
                 })?;
                 (parsed_id.0 == obj_num).then_some(obj)
             }
-            Some(XrefEntry::Compressed { obj_stm }) => {
-                if gen_num != 0 {
-                    return None;
-                }
-                let cache = self.obj_stm_cache.borrow();
-                if let Some(entry) = cache.get(&obj_stm) {
-                    return entry.as_ref().and_then(|m| m.get(&obj_num).cloned());
-                }
-                drop(cache);
-                let decoded = self.decode_obj_stm(obj_stm);
-                let result = decoded.as_ref().and_then(|m| m.get(&obj_num).cloned());
-                self.obj_stm_cache.borrow_mut().insert(obj_stm, decoded);
-                result
+            Some(XrefEntry::Free) => None,
+            Some(XrefEntry::Compressed { .. }) | None if gen_num == 0 => {
+                Lexer::new(self.bodies.get(&obj_num)?, 0).parse_object()
             }
-            Some(XrefEntry::Free) | None => {
-                if gen_num == 0 {
-                    self.eager_obj_stm_objects.get(&obj_num).cloned()
-                } else {
-                    None
-                }
-            }
+            _ => None,
         }
     }
 
@@ -203,7 +198,7 @@ impl<'a> Document<'a> {
         obj.as_i64()
     }
 
-    fn decode_obj_stm(&self, obj_stm_num: u32) -> Option<HashMap<u32, Object>> {
+    fn decode_obj_stm(&mut self, obj_stm_num: u32) -> Option<()> {
         let XrefEntry::Uncompressed { offset, .. } = self.xref.get(&obj_stm_num).copied()? else {
             return None;
         };
@@ -211,7 +206,7 @@ impl<'a> Document<'a> {
             return None;
         }
         let mut lex = Lexer::new(self.data, offset);
-        let (_, obj) = lex.parse_indirect_object(|len_id| {
+        let (id, obj) = lex.parse_indirect_object(|len_id| {
             self.get_uncompressed_int(len_id)
                 .and_then(|v| usize::try_from(v).ok())
         })?;
@@ -224,11 +219,17 @@ impl<'a> Document<'a> {
         let n = usize::try_from(dict.get(b"N".as_slice()).and_then(Object::as_i64)?).ok()?;
         let first =
             usize::try_from(dict.get(b"First".as_slice()).and_then(Object::as_i64)?).ok()?;
-        if n > MAX_OBJSTM_OBJECTS {
+        if id.0 != obj_stm_num || n > MAX_OBJSTM_OBJECTS {
             return None;
         }
         let raw = self.stream_raw_bytes(range)?;
-        let decoded = decode_stream(raw, &dict, self.max_load_decompressed).ok()?;
+        // Account for the index as well as all decoded bytes, including discarded entries.
+        let limit = self.remaining.checked_sub(n.checked_mul(96)?)?;
+        let Ok(decoded) = decode_stream(raw, &dict, limit) else {
+            self.remaining = 0;
+            return None;
+        };
+        self.remaining = limit.checked_sub(decoded.len())?;
         if first > decoded.len() {
             return None;
         }
@@ -245,20 +246,25 @@ impl<'a> Document<'a> {
                 pairs.push((num_u32, off_usize));
             }
         }
-        let mut map = HashMap::with_capacity(pairs.len());
-        for (inner_num, rel_off) in pairs {
-            let Some(abs_off) = first.checked_add(rel_off) else {
-                continue;
-            };
-            if abs_off >= decoded.len() {
-                continue;
-            }
-            let mut body_lex = Lexer::new(&decoded, abs_off);
-            if let Some(inner_obj) = body_lex.parse_object() {
-                map.insert(inner_num, inner_obj);
-            }
+        if pairs.len() != n
+            || pairs.windows(2).any(|w| w[0].1 >= w[1].1)
+            || pairs.last().is_some_and(|p| p.1 >= decoded.len() - first)
+        {
+            return None;
         }
-        Some(map)
+        let body = &decoded[first..];
+        for (i, &(num, start)) in pairs.iter().enumerate() {
+            match self.xref.get(&num) {
+                Some(XrefEntry::Compressed { obj_stm }) if *obj_stm == obj_stm_num => (),
+                None => (),
+                _ => continue,
+            }
+            let end = pairs.get(i + 1).map_or(body.len(), |p| p.1);
+            self.bodies
+                .entry(num)
+                .or_insert_with(|| body[start..end].to_vec());
+        }
+        Some(())
     }
 
     pub(crate) fn stream_raw_bytes(&self, range: (usize, usize)) -> Option<&[u8]> {
@@ -285,7 +291,7 @@ impl<'a> Document<'a> {
         }
     }
 
-    pub(crate) fn collect_pages(&self) -> Vec<PageRef> {
+    pub(crate) fn collect_pages(&self) -> Vec<(ObjId, Option<ObjId>)> {
         let Some(root_id) = self.root_ref else {
             return Vec::new();
         };
@@ -304,29 +310,27 @@ impl<'a> Document<'a> {
     fn walk_pages(
         &self,
         node_obj: &Object,
-        inherited_resources: Option<&BTreeMap<Vec<u8>, Object>>,
+        inherited_resources: Option<ObjId>,
         depth: usize,
         visited: &mut HashSet<ObjId>,
-        out: &mut Vec<PageRef>,
+        out: &mut Vec<(ObjId, Option<ObjId>)>,
     ) {
         if depth > MAX_PAGE_TREE_DEPTH || out.len() >= MAX_PAGES {
             return;
         }
-        let node_id = node_obj.as_ref();
-        if let Some(id) = node_id
-            && !visited.insert(id)
-        {
+        // PDF page tree Kids must be indirect references. Keep only IDs until sampling.
+        let Some(id) = node_obj.as_ref() else { return };
+        if !visited.insert(id) {
             return;
         }
         let Some(dict) = self.resolve_dict(node_obj) else {
             return;
         };
-
-        let merged_resources = merge_resources(
-            inherited_resources,
-            dict.get(b"Resources".as_slice())
-                .and_then(|r| self.resolve_dict(r)),
-        );
+        let owner = if dict.contains_key(b"Resources".as_slice()) {
+            Some(id)
+        } else {
+            inherited_resources
+        };
 
         let node_type = dict.get(b"Type".as_slice()).and_then(Object::as_name);
         if node_type == Some(b"Pages".as_slice()) || dict.contains_key(b"Kids".as_slice()) {
@@ -337,35 +341,33 @@ impl<'a> Document<'a> {
                     if out.len() >= MAX_PAGES {
                         break;
                     }
-                    self.walk_pages(&kid, merged_resources.as_ref(), depth + 1, visited, out);
+                    self.walk_pages(&kid, owner, depth + 1, visited, out);
                 }
             }
         } else if node_type == Some(b"Page".as_slice())
             || dict.contains_key(b"Contents".as_slice())
             || dict.contains_key(b"MediaBox".as_slice())
         {
-            out.push(PageRef {
-                dict,
-                inherited_resources: merged_resources,
-            });
+            out.push((id, owner));
         }
     }
-}
 
-fn merge_resources(
-    parent: Option<&BTreeMap<Vec<u8>, Object>>,
-    child: Option<BTreeMap<Vec<u8>, Object>>,
-) -> Option<BTreeMap<Vec<u8>, Object>> {
-    match (parent, child) {
-        (None, None) => None,
-        (Some(p), None) => Some(p.clone()),
-        (None, Some(c)) => Some(c),
-        (Some(p), Some(mut c)) => {
-            for (k, v) in p {
-                c.entry(k.clone()).or_insert_with(|| v.clone());
-            }
-            Some(c)
-        }
+    pub(crate) fn sample_page(&self, (id, owner): (ObjId, Option<ObjId>)) -> Option<PageRef> {
+        let dict = self.resolve_dict(&Object::Ref(id))?;
+        let inherited_resources = owner.and_then(|owner| {
+            let parent;
+            let source = if owner == id {
+                &dict
+            } else {
+                parent = self.resolve_dict(&Object::Ref(owner))?;
+                &parent
+            };
+            self.resolve_dict(source.get(b"Resources".as_slice())?)
+        });
+        Some(PageRef {
+            dict,
+            inherited_resources,
+        })
     }
 }
 
@@ -460,6 +462,9 @@ fn parse_classic_xref(
                 _ => return Err(Error::InvalidPdf),
             };
             xref.entry(obj_num).or_insert(entry);
+            if xref.len() > MAX_XREF_ENTRIES {
+                return Err(Error::InvalidPdf);
+            }
         }
     }
 }
@@ -555,6 +560,9 @@ fn parse_xref_stream(
                 _ => continue,
             };
             xref.entry(obj_num).or_insert(entry);
+            if xref.len() > MAX_XREF_ENTRIES {
+                return Err(Error::InvalidPdf);
+            }
         }
     }
     Ok(())
