@@ -329,12 +329,12 @@ async fn receive_zip_from(
         sha(description.as_bytes()),
         sha(answer.as_bytes())
     );
-    let derived = ring::hmac::sign(
-        &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &pins.preview_key),
+    let derived = aws_lc_rs::hmac::sign(
+        &aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, &pins.preview_key),
         b"operalibre-peer-proof-key-v1",
     );
-    let proof = ring::hmac::sign(
-        &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, derived.as_ref()),
+    let proof = aws_lc_rs::hmac::sign(
+        &aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, derived.as_ref()),
         transcript.as_bytes(),
     );
     signal(

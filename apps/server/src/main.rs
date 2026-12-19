@@ -38,6 +38,11 @@ use lofty::{
     read_from_path,
     tag::{ItemKey, ItemValue, Tag},
 };
+use operalibre_alignment as alignment;
+use operalibre_audio::{faststart, packet_audio};
+#[cfg(test)]
+use operalibre_sharing::share_transfer;
+use operalibre_sharing::{share_broker, share_connectivity, share_sender, share_service};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
@@ -71,7 +76,6 @@ use walkdir::WalkDir;
 mod abs;
 mod activity;
 mod agent;
-mod alignment;
 mod app;
 mod auth;
 mod backup;
@@ -85,7 +89,6 @@ mod config;
 mod covers;
 mod db;
 mod error;
-mod faststart;
 mod faststart_jobs;
 #[cfg(test)]
 mod http_tests;
@@ -104,7 +107,6 @@ mod media;
 mod metadata_input;
 mod migrate;
 mod opds;
-mod packet_audio;
 mod progress;
 mod provider_response;
 mod readalong_export;
@@ -114,20 +116,14 @@ mod revisions;
 mod scan_input;
 mod share;
 mod share_alignment;
-mod share_broker;
 mod share_cloudflare;
-mod share_connectivity;
 mod share_cover_preview;
 mod share_metadata;
-mod share_peer_proof;
 #[cfg(test)]
 mod share_peer_tests;
 mod share_preview_crypto;
-mod share_sender;
 mod share_sender_recovery;
-mod share_service;
 mod share_setup;
-mod share_transfer;
 mod storage;
 mod sync;
 mod sync_report;

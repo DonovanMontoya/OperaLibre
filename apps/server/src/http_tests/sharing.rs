@@ -159,9 +159,9 @@ async fn revocation_serializes_with_sender_registration() {
     release.notify_one();
     let session = start.await.unwrap().unwrap();
     {
+        use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
         use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
         use ed25519_dalek::Verifier;
-        use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
         let url = reqwest::Url::parse(&session.gift_url).unwrap();
         assert!(url.query().is_none());
         let query = reqwest::Url::parse(&format!(

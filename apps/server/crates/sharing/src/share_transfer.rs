@@ -1,7 +1,7 @@
 //! Gift transfer frames, resume checks and a test receiver.
 
 use sha2::{Digest, Sha256};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-fixtures"))]
 use std::io::Write;
 use std::io::{Read, Seek, SeekFrom};
 
@@ -9,13 +9,13 @@ const MAX_CHUNK: usize = 64 * 1024;
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ResumeRequest {
-    pub(crate) offset: u64,
-    pub(crate) prefix_sha256: String,
+pub struct ResumeRequest {
+    pub offset: u64,
+    pub prefix_sha256: String,
 }
 
-#[cfg(test)]
-pub(crate) fn verify_resume_request<F: Read + Seek>(
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn verify_resume_request<F: Read + Seek>(
     file: &mut F,
     expected_size: u64,
     request: &ResumeRequest,
@@ -23,7 +23,7 @@ pub(crate) fn verify_resume_request<F: Read + Seek>(
     verify_resume_request_checked(file, expected_size, request, || Ok(()))
 }
 
-pub(crate) fn verify_resume_request_checked<F: Read + Seek>(
+pub fn verify_resume_request_checked<F: Read + Seek>(
     file: &mut F,
     expected_size: u64,
     request: &ResumeRequest,
@@ -47,8 +47,8 @@ pub(crate) fn verify_resume_request_checked<F: Read + Seek>(
 
 /// Validate a recipient's proposed resume point against the selected archive
 /// before sending from that point. The handle remains positioned at offset.
-#[cfg(test)]
-pub(crate) fn verify_resume_prefix<F: Read + Seek>(
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn verify_resume_prefix<F: Read + Seek>(
     file: &mut F,
     offset: u64,
     expected_size: u64,
@@ -89,7 +89,7 @@ fn verify_prefix_checked<F: Read + Seek>(
 }
 
 /// The same binary envelope used by the experimental TypeScript peer.
-pub(crate) fn encode_chunk(
+pub fn encode_chunk(
     asset_id: &str,
     offset: u64,
     final_chunk: bool,
@@ -108,8 +108,8 @@ pub(crate) fn encode_chunk(
     Ok(frame)
 }
 
-#[cfg(test)]
-pub(crate) fn decode_chunk(frame: &[u8]) -> anyhow::Result<(&str, u64, bool, &[u8])> {
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn decode_chunk(frame: &[u8]) -> anyhow::Result<(&str, u64, bool, &[u8])> {
     anyhow::ensure!(!frame.is_empty(), "empty frame");
     let id_len = frame[0] as usize;
     let header = 1 + id_len;
@@ -129,8 +129,8 @@ pub(crate) fn decode_chunk(frame: &[u8]) -> anyhow::Result<(&str, u64, bool, &[u
     Ok((id, offset, final_chunk, &frame[header + 13..]))
 }
 
-#[cfg(test)]
-pub(crate) struct Receiver<F> {
+#[cfg(any(test, feature = "test-fixtures"))]
+pub struct Receiver<F> {
     file: F,
     hasher: Sha256,
     offset: u64,
@@ -138,13 +138,13 @@ pub(crate) struct Receiver<F> {
     expected_digest: [u8; 32],
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-fixtures"))]
 impl<F: Read + Write + Seek> Receiver<F> {
-    pub(crate) fn interrupt(self) -> F {
+    pub fn interrupt(self) -> F {
         self.file
     }
     /// Rehash the staged prefix, so a resume offset cannot skip integrity checks.
-    pub(crate) fn resume(
+    pub fn resume(
         mut file: F,
         offset: u64,
         expected_size: u64,
@@ -178,7 +178,7 @@ impl<F: Read + Write + Seek> Receiver<F> {
         })
     }
 
-    pub(crate) fn append(&mut self, offset: u64, bytes: &[u8]) -> anyhow::Result<()> {
+    pub fn append(&mut self, offset: u64, bytes: &[u8]) -> anyhow::Result<()> {
         anyhow::ensure!(offset == self.offset, "unexpected transfer offset");
         anyhow::ensure!(
             !bytes.is_empty() && bytes.len() <= MAX_CHUNK,
@@ -195,7 +195,7 @@ impl<F: Read + Write + Seek> Receiver<F> {
         Ok(())
     }
 
-    pub(crate) fn finish(mut self) -> anyhow::Result<F> {
+    pub fn finish(mut self) -> anyhow::Result<F> {
         anyhow::ensure!(self.offset == self.expected_size, "transfer incomplete");
         let digest: [u8; 32] = self.hasher.finalize().into();
         anyhow::ensure!(
@@ -282,7 +282,10 @@ mod tests {
     fn negotiated_resume_rejects_tampered_or_malformed_prefix() {
         let data = b"trusted selected archive";
         let mut source = Cursor::new(data.to_vec());
-        let good = crate::util::hex_digest(Sha256::digest(&data[..7]));
+        let good: String = Sha256::digest(&data[..7])
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         let request = ResumeRequest {
             offset: 7,
             prefix_sha256: good.clone(),

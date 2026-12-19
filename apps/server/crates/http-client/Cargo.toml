@@ -1,0 +1,16 @@
+[package]
+name = "operalibre-http-client"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license-file = "../../../../LICENSE.md"
+publish = false
+
+[dependencies]
+reqwest.workspace = true
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = "1"
+
+[lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"

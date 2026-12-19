@@ -285,8 +285,8 @@ struct DelayedResume {
 }
 
 fn capability(payload: String) -> Capability {
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, b"recovery-test-broker-key");
-    let signature = ring::hmac::sign(&key, payload.as_bytes())
+    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, b"recovery-test-broker-key");
+    let signature = aws_lc_rs::hmac::sign(&key, payload.as_bytes())
         .as_ref()
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -984,10 +984,10 @@ async fn reopened_sender_rotates_stale_offer_and_transfers_verified_zip_over_rea
             digest(description.as_bytes()),
             digest(answer.as_bytes())
         );
-        let base_key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &record.preview_key);
-        let proof_key = ring::hmac::sign(&base_key, b"operalibre-peer-proof-key-v1");
-        let proof = ring::hmac::sign(
-            &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, proof_key.as_ref()),
+        let base_key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, &record.preview_key);
+        let proof_key = aws_lc_rs::hmac::sign(&base_key, b"operalibre-peer-proof-key-v1");
+        let proof = aws_lc_rs::hmac::sign(
+            &aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, proof_key.as_ref()),
             transcript.as_bytes(),
         );
         signal_from_recipient(

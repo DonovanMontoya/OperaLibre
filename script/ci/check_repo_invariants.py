@@ -357,17 +357,17 @@ def check_server_config_parity(root: Path) -> list[str]:
 
 
 def check_mapping_revision_literal(root: Path) -> list[str]:
-    mod_rs = root / "apps/server/src/alignment/mod.rs"
+    mod_rs = root / "apps/server/crates/alignment/src/lib.rs"
     if not mod_rs.is_file():
         return []
     text = mod_rs.read_text()
     match = re.search(r"^pub\s+const\s+MAPPING_REVISION:\s*u32\s*=\s*([^;]+);", text, re.M)
     if not match:
-        return ["apps/server/src/alignment/mod.rs: MAPPING_REVISION constant not found"]
+        return ["apps/server/crates/alignment/src/lib.rs: MAPPING_REVISION constant not found"]
     expr = match.group(1).strip()
     if not re.fullmatch(r"[1-9][0-9]*", expr):
         return [
-            f"apps/server/src/alignment/mod.rs: MAPPING_REVISION must be a positive integer literal (found `{expr}`), never derived from a version"
+            f"apps/server/crates/alignment/src/lib.rs: MAPPING_REVISION must be a positive integer literal (found `{expr}`), never derived from a version"
         ]
     return []
 
@@ -605,10 +605,9 @@ def strip_rust_cfg_test(source: str) -> str:
 
 def check_ffmpeg_protocol_whitelist(root: Path) -> list[str]:
     errors: list[str] = []
-    server_src = root / "apps/server/src"
-    if not server_src.is_dir():
-        return errors
-    for path in sorted(server_src.rglob("*.rs")):
+    server = root / "apps/server"
+    sources = [server / "src", *server.glob("crates/*/src")]
+    for path in sorted(path for src in sources for path in src.rglob("*.rs")):
         rel = str(path.relative_to(root))
         if "unit_tests" in rel or "http_tests" in rel or rel.endswith("_tests.rs") or "/tests/" in rel or rel.endswith("/tests.rs"):
             continue

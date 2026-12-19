@@ -1,5 +1,5 @@
 //! Experimental transcript proof; not connected to production entry points.
-use ring::hmac;
+use aws_lc_rs::hmac;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -17,6 +17,9 @@ pub(crate) struct PeerProofBinding {
     pub(crate) challenge: String,
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
 fn id(value: &str) -> bool {
     (16..=128).contains(&value.len())
         && value
@@ -69,8 +72,8 @@ fn transcript(
         binding.offset,
         binding.prefix_sha256,
         binding.challenge,
-        crate::util::hex_digest(Sha256::digest(offer.as_bytes())),
-        crate::util::hex_digest(Sha256::digest(answer.as_bytes()))
+        hex(&Sha256::digest(offer.as_bytes())),
+        hex(&Sha256::digest(answer.as_bytes()))
     ))
 }
 
@@ -118,7 +121,7 @@ mod tests {
             message.as_bytes(),
         );
         assert_eq!(
-            crate::util::hex_digest(tag.as_ref()),
+            hex(tag.as_ref()),
             "43818e2473d196a965da58367cc94046519460199ad6ed70b004435feca37fee"
         );
         assert!(verify_peer_proof(&key, &binding, "offer", "answer", 90, tag.as_ref()).is_ok());

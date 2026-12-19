@@ -1,19 +1,29 @@
 //! Outbound client for the owner's gift broker. Used only while the book
 //! gifts experiment is on.
-use crate::*;
+use crate::http_client_builder;
+use base64::{Engine as _, engine::general_purpose};
+use reqwest::StatusCode;
+use serde::{Deserialize, Serialize};
+use std::time::Duration;
+
+#[derive(Serialize, Deserialize)]
+pub struct EncryptedPreview {
+    pub nonce: String,
+    pub ciphertext: String,
+}
 
 const MAX_RESPONSE: usize = 160 * 1024;
-pub(crate) const MAX_GENERATION: u64 = 9_007_199_254_740_991;
+pub const MAX_GENERATION: u64 = 9_007_199_254_740_991;
 
-pub(crate) fn validate_generation(generation: u64) -> anyhow::Result<()> {
+pub fn validate_generation(generation: u64) -> anyhow::Result<()> {
     anyhow::ensure!(generation <= MAX_GENERATION, "invalid signaling generation");
     Ok(())
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct Capability {
-    pub(crate) payload: String,
-    pub(crate) signature: String,
+pub struct Capability {
+    pub payload: String,
+    pub signature: String,
 }
 
 #[derive(Deserialize)]
@@ -60,16 +70,16 @@ fn claim(capability: &Capability, room: &str) -> anyhow::Result<Claim> {
 }
 
 #[derive(Deserialize)]
-pub(crate) struct Signal {
-    pub(crate) sequence: u32,
-    pub(crate) kind: String,
-    pub(crate) message: String,
+pub struct Signal {
+    pub sequence: u32,
+    pub kind: String,
+    pub message: String,
 }
 
 /// The outcome of [`BrokerClient::check_owner`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum BrokerCheck {
+pub enum BrokerCheck {
     Ready,
     SecretRejected,
     Unexpected,
@@ -77,16 +87,16 @@ pub(crate) enum BrokerCheck {
 }
 
 #[derive(Clone)]
-pub(crate) struct BrokerClient {
+pub struct BrokerClient {
     client: reqwest::Client,
     base: reqwest::Url,
 }
 
 impl BrokerClient {
-    pub(crate) fn origin(&self) -> &reqwest::Url {
+    pub fn origin(&self) -> &reqwest::Url {
         &self.base
     }
-    pub(crate) fn new(base: &str) -> anyhow::Result<Self> {
+    pub fn new(base: &str) -> anyhow::Result<Self> {
         let base = reqwest::Url::parse(base)?;
         anyhow::ensure!(
             base.scheme() == "https"
@@ -106,8 +116,8 @@ impl BrokerClient {
             base,
         })
     }
-    #[cfg(test)]
-    pub(crate) fn local(base: &str) -> anyhow::Result<Self> {
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn local(base: &str) -> anyhow::Result<Self> {
         Ok(Self {
             client: http_client_builder()
                 .redirect(reqwest::redirect::Policy::none())
@@ -152,7 +162,7 @@ impl BrokerClient {
     /// without creating a room. A cleanup request for an unused room with an
     /// empty body is refused as malformed (400) only after the owner secret
     /// passes; a wrong secret gets 401. Nothing is written either way.
-    pub(crate) async fn check_owner(&self, owner: &str) -> BrokerCheck {
+    pub async fn check_owner(&self, owner: &str) -> BrokerCheck {
         let room = general_purpose::URL_SAFE_NO_PAD.encode(rand::random::<[u8; 24]>());
         let Ok(url) = self.base.join(&format!("/cleanup/{room}")) else {
             return BrokerCheck::Unreachable;
@@ -179,7 +189,7 @@ impl BrokerClient {
         );
         Ok(format!("/{action}/{room}"))
     }
-    pub(crate) async fn reserve(
+    pub async fn reserve(
         &self,
         owner: &str,
         room: &str,
@@ -194,7 +204,7 @@ impl BrokerClient {
         .await?;
         Ok(())
     }
-    pub(crate) async fn cleanup(
+    pub async fn cleanup(
         &self,
         owner: &str,
         room: &str,
@@ -209,7 +219,7 @@ impl BrokerClient {
         .await?;
         Ok(())
     }
-    pub(crate) async fn issue(
+    pub async fn issue(
         &self,
         owner: &str,
         room: &str,
@@ -219,7 +229,7 @@ impl BrokerClient {
         self.issue_role(owner, room, nonce, expires_at, "producer")
             .await
     }
-    pub(crate) async fn issue_recipient(
+    pub async fn issue_recipient(
         &self,
         owner: &str,
         room: &str,
@@ -249,7 +259,7 @@ impl BrokerClient {
     }
     /// The current payload is parsed for scope, not authenticated locally; the broker
     /// authenticates both claims during rotation. The caller must generate a fresh nonce.
-    pub(crate) async fn issue_successor(
+    pub async fn issue_successor(
         &self,
         owner: &str,
         room: &str,
@@ -284,7 +294,7 @@ impl BrokerClient {
     }
 
     /// A failed or malformed response may follow a successful rotation; retain both claims.
-    pub(crate) async fn rotate(
+    pub async fn rotate(
         &self,
         room: &str,
         current: &Capability,
@@ -317,12 +327,12 @@ impl BrokerClient {
         );
         Ok(generation + 1)
     }
-    pub(crate) async fn publish_preview(
+    pub async fn publish_preview(
         &self,
         owner: &str,
         room: &str,
         expires_at: u64,
-        preview: &crate::share_preview_crypto::EncryptedPreview,
+        preview: &EncryptedPreview,
     ) -> anyhow::Result<()> {
         self.post(
             &Self::room_path("preview-put", room)?,
@@ -334,7 +344,7 @@ impl BrokerClient {
         .await?;
         Ok(())
     }
-    pub(crate) async fn claim(&self, room: &str, capability: &Capability) -> anyhow::Result<()> {
+    pub async fn claim(&self, room: &str, capability: &Capability) -> anyhow::Result<()> {
         self.post(
             &Self::room_path("claim", room)?,
             serde_json::to_value(capability)?,
@@ -345,7 +355,7 @@ impl BrokerClient {
     }
     /// Read the generation for an active claim. This is a point-in-time result;
     /// subsequent operations still need to handle rotation or revocation.
-    pub(crate) async fn session_generation(
+    pub async fn session_generation(
         &self,
         room: &str,
         capability: &Capability,
@@ -366,8 +376,8 @@ impl BrokerClient {
         validate_generation(session.generation)?;
         Ok(session.generation)
     }
-    #[cfg(test)]
-    pub(crate) async fn send(
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub async fn send(
         &self,
         room: &str,
         capability: &Capability,
@@ -378,8 +388,8 @@ impl BrokerClient {
         self.send_generation(room, capability, 0, sequence, kind, message)
             .await
     }
-    #[cfg(test)]
-    pub(crate) async fn send_generation(
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub async fn send_generation(
         &self,
         room: &str,
         capability: &Capability,
@@ -403,8 +413,8 @@ impl BrokerClient {
             .await?;
         Ok(())
     }
-    #[cfg(test)]
-    pub(crate) async fn poll(
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub async fn poll(
         &self,
         room: &str,
         capability: &Capability,
@@ -412,8 +422,8 @@ impl BrokerClient {
     ) -> anyhow::Result<Vec<Signal>> {
         self.poll_generation(room, capability, 0, after).await
     }
-    #[cfg(test)]
-    pub(crate) async fn poll_generation(
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub async fn poll_generation(
         &self,
         room: &str,
         capability: &Capability,
@@ -449,8 +459,8 @@ impl BrokerClient {
         );
         Ok(signals)
     }
-    #[cfg(test)]
-    pub(crate) async fn revoke(&self, owner: &str, room: &str) -> anyhow::Result<()> {
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub async fn revoke(&self, owner: &str, room: &str) -> anyhow::Result<()> {
         self.post(
             &Self::room_path("revoke", room)?,
             serde_json::json!({}),
@@ -462,8 +472,8 @@ impl BrokerClient {
 
     /// Denial or network failure cancels the sender. Revocation is observed
     /// at the next poll; already queued WebRTC data cannot be recalled.
-    #[cfg(test)]
-    pub(crate) async fn monitor_transfer(
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub async fn monitor_transfer(
         &self,
         room: &str,
         capability: &Capability,
@@ -473,8 +483,8 @@ impl BrokerClient {
         self.monitor_transfer_generation(room, capability, 0, interval, cancel)
             .await;
     }
-    #[cfg(test)]
-    pub(crate) async fn monitor_transfer_generation(
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub async fn monitor_transfer_generation(
         &self,
         room: &str,
         capability: &Capability,
@@ -502,6 +512,13 @@ impl BrokerClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{
+        Json, Router,
+        extract::Path,
+        http::{HeaderMap, header::AUTHORIZATION},
+        routing::post,
+    };
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     #[tokio::test]
@@ -734,7 +751,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(recipient.payload, "recipient");
-        let preview = crate::share_preview_crypto::EncryptedPreview {
+        let preview = EncryptedPreview {
             nonce: "nonce".into(),
             ciphertext: "ciphertext".into(),
         };

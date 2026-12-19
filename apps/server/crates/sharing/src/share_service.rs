@@ -1,20 +1,20 @@
 //! Gift sender session lifetime and cancellation.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-fixtures"))]
 use crate::share_broker::{BrokerClient, Capability};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub(crate) struct ShareSession {
+pub struct ShareSession {
     stop: tokio::sync::watch::Sender<bool>,
     task: Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
 }
 
 impl ShareSession {
-    pub(crate) fn cancellation_handle(&self) -> tokio::sync::watch::Sender<bool> {
+    pub fn cancellation_handle(&self) -> tokio::sync::watch::Sender<bool> {
         self.stop.clone()
     }
     /// Request cancellation and await the peer task's cleanup.
-    #[cfg(test)]
-    pub(crate) async fn stop(mut self) -> anyhow::Result<()> {
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub async fn stop(mut self) -> anyhow::Result<()> {
         let _ = self.stop.send(true);
         match tokio::time::timeout(
             Duration::from_secs(5),
@@ -35,7 +35,7 @@ impl ShareSession {
         }
         Ok(())
     }
-    pub(crate) async fn wait(mut self) -> anyhow::Result<()> {
+    pub async fn wait(mut self) -> anyhow::Result<()> {
         // Keep ownership across await so cancellation of this waiter still
         // runs Drop and closes an otherwise detached peer task.
         let result = self.task.as_mut().expect("owned share task").await;
@@ -68,8 +68,8 @@ impl Drop for ShareSession {
 
 /// Issue and claim before starting a peer. The callback owns its peer and is
 /// responsible for closing it when cancelled or when its future is dropped.
-#[cfg(test)]
-pub(crate) async fn start<F, Fut>(
+#[cfg(any(test, feature = "test-fixtures"))]
+pub async fn start<F, Fut>(
     enabled: bool,
     broker: &BrokerClient,
     owner_secret: &str,
@@ -87,7 +87,7 @@ where
     anyhow::ensure!(
         !owner_secret.is_empty()
             && expires_at > now
-            && expires_at <= now.saturating_add(crate::share::GIFT_MAX_LIFETIME_SECONDS),
+            && expires_at <= now.saturating_add(crate::GIFT_MAX_LIFETIME_SECONDS),
         "invalid share session configuration"
     );
     let capability = broker.issue(owner_secret, room, nonce, expires_at).await?;
@@ -101,7 +101,7 @@ where
 /// Rejoin a broker-authenticated saved producer without replaying its one-time
 /// claim. The caller must check /session and current invitation authorization
 /// immediately before invoking this lifecycle primitive.
-pub(crate) async fn run_authorized<F, Fut>(
+pub async fn run_authorized<F, Fut>(
     enabled: bool,
     expires_at: u64,
     start_peer: F,
@@ -113,8 +113,7 @@ where
     anyhow::ensure!(enabled, "sharing is disabled");
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     anyhow::ensure!(
-        expires_at > now
-            && expires_at <= now.saturating_add(crate::share::GIFT_MAX_LIFETIME_SECONDS),
+        expires_at > now && expires_at <= now.saturating_add(crate::GIFT_MAX_LIFETIME_SECONDS),
         "invalid share lifetime"
     );
     let (stop, receiver) = tokio::sync::watch::channel(false);
@@ -153,7 +152,7 @@ mod ownership_tests {
         for (enabled, expires_at) in [
             (false, now + 60),
             (true, now),
-            (true, now + crate::share::GIFT_MAX_LIFETIME_SECONDS + 10),
+            (true, now + crate::GIFT_MAX_LIFETIME_SECONDS + 10),
         ] {
             let result = run_authorized(
                 enabled,
@@ -168,7 +167,7 @@ mod ownership_tests {
         let (closed, outcome) = tokio::sync::oneshot::channel();
         let session = run_authorized(
             true,
-            now + crate::share::GIFT_MAX_LIFETIME_SECONDS,
+            now + crate::GIFT_MAX_LIFETIME_SECONDS,
             move |mut stop| async move {
                 if !*stop.borrow() {
                     let _ = stop.changed().await;

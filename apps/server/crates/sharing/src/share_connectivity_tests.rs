@@ -169,7 +169,7 @@ fn relay_requires_opt_in_and_scoped_credentials_never_fall_back_to_owner_secrets
     );
 }
 
-// Independent RFC 2104 computation, using SHA-1 directly rather than ring's
+// Independent RFC 2104 computation, using SHA-1 directly rather than aws-lc-rs's
 // HMAC helper, checks the coturn TURN REST credential format on both roles.
 fn reference_hmac(secret: &[u8], username: &[u8]) -> Vec<u8> {
     use sha1::{Digest, Sha1};
@@ -247,7 +247,7 @@ fn derives_distinct_expiring_credentials_and_only_serializes_recipient_projectio
     for (gift, expiry) in [
         ("invalid", 200),
         (GIFT, 100),
-        (GIFT, 100 + crate::share::GIFT_MAX_LIFETIME_SECONDS + 1),
+        (GIFT, 100 + crate::GIFT_MAX_LIFETIME_SECONDS + 1),
     ] {
         assert!(owner.for_invitation(gift, expiry, 100).is_err());
     }
@@ -510,7 +510,7 @@ async fn connection_check_reports_whether_the_relay_answered() -> anyhow::Result
 
 #[test]
 fn full_day_connectivity_credentials_keep_the_invitation_expiry() {
-    let expiry = 100 + crate::share::GIFT_MAX_LIFETIME_SECONDS;
+    let expiry = 100 + crate::GIFT_MAX_LIFETIME_SECONDS;
     let connection = turn().for_invitation(GIFT, expiry, 100).unwrap();
     assert!(
         connection
