@@ -11,7 +11,7 @@
 //   node recognize.mjs serve --model=<id> [--idle=<seconds>]
 //   node recognize.mjs transcribe <audio> <output.json> --model=<id>
 //   node recognize.mjs fetch <id> <directory>
-//   node recognize.mjs probe <id> [--provider=cuda]
+//   node recognize.mjs probe <id> [--provider=cuda] [--once]
 //   node recognize.mjs check
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -378,6 +378,7 @@ export function chunkBounds(samples, sampleRate, chunkSeconds) {
   const piece = samples.length / count;
   const frame = Math.max(1, Math.round(0.1 * sampleRate));
   const hop = Math.max(1, Math.round(0.02 * sampleRate));
+  const blocks = Math.floor(frame / hop);
   const reach = 2 * sampleRate;
   const bounds = [0];
   for (let index = 1; index < count; index += 1) {
@@ -387,13 +388,27 @@ export function chunkBounds(samples, sampleRate, chunkSeconds) {
     const centre = nominal - Math.floor(frame / 2);
     let best = centre;
     let quietest = Infinity;
-    for (let at = from; at <= to; at += hop) {
-      let energy = 0;
-      for (let k = at; k < at + frame; k += 1) energy += samples[k] * samples[k];
-      // Among equally quiet moments, the one nearest the even cut.
-      if (energy < quietest || (energy === quietest && Math.abs(at - centre) < Math.abs(best - centre))) {
-        quietest = energy;
-        best = at;
+    if (from <= to) {
+      const steps = Math.floor((to - from) / hop) + 1;
+      const blockCount = steps + blocks - 1;
+      const blockEnergies = new Float64Array(blockCount);
+      for (let b = 0; b < blockCount; b += 1) {
+        const start = from + b * hop;
+        const stop = start + hop;
+        let sum = 0;
+        for (let k = start; k < stop; k += 1) sum += samples[k] * samples[k];
+        blockEnergies[b] = sum;
+      }
+      for (let step = 0; step < steps; step += 1) {
+        const at = from + step * hop;
+        let energy = 0;
+        for (let j = 0; j < blocks; j += 1) energy += blockEnergies[step + j];
+        for (let k = at + blocks * hop; k < at + frame; k += 1) energy += samples[k] * samples[k];
+        // Among equally quiet moments, the one nearest the even cut.
+        if (energy < quietest || (energy === quietest && Math.abs(at - centre) < Math.abs(best - centre))) {
+          quietest = energy;
+          best = at;
+        }
       }
     }
     bounds.push(best + Math.floor(frame / 2));
@@ -495,7 +510,7 @@ async function readAudio(sherpa, file) {
 /// a piece of the usual length. The encoder dominates and costs the same for
 /// any audio, so quiet noise stands in for speech. A short first run loads
 /// the model; the better of two timed runs ignores a busy moment.
-export function measureSpeed(recognizer) {
+export function measureSpeed(recognizer, { once = false } = {}) {
   const sampleRate = 16000;
   const seconds = 30;
   const samples = new Float32Array(sampleRate * seconds);
@@ -511,6 +526,7 @@ export function measureSpeed(recognizer) {
     recognizer.decode(stream);
     return performance.now() - started;
   };
+  if (once) return seconds / (decode(samples) / 1000);
   decode(samples.subarray(0, sampleRate));
   return seconds / (Math.min(decode(samples), decode(samples)) / 1000);
 }
@@ -563,7 +579,7 @@ function trial(id, provider) {
   return trialFailure(
     spawnSync(
       process.execPath,
-      [fileURLToPath(import.meta.url), 'probe', id, ...(provider ? [`--provider=${provider}`] : [])],
+      [fileURLToPath(import.meta.url), 'probe', id, '--once', ...(provider ? [`--provider=${provider}`] : [])],
       { encoding: 'utf8', timeout: 10 * 60 * 1000 }
     )
   );
@@ -574,11 +590,13 @@ function trial(id, provider) {
 async function prepareGpu(notes) {
   if (!gpuSupported()) return 'it needs an NVIDIA card and its driver on 64-bit Linux.';
   if (await installGpuRuntime()) notes.push(`Downloaded the GPU speech runtime to ${gpuRuntimeDir()}.`);
-  // The small model is already here, so a missing CUDA library is found
-  // before the 2.5 GB model is downloaded.
-  const libraries = trial(FAST, 'cuda');
-  if (libraries) return libraries;
-  await ensureModel(ACCURATE_GPU, (directory) => notes.push(`Downloaded the GPU speech model to ${directory}.`));
+  // When the 2.5 GB model is not downloaded yet, try the small model that is
+  // already here first so a missing CUDA library is found beforehand.
+  if (!(await findModel(ACCURATE_GPU))) {
+    const libraries = trial(FAST, 'cuda');
+    if (libraries) return libraries;
+    await ensureModel(ACCURATE_GPU, (directory) => notes.push(`Downloaded the GPU speech model to ${directory}.`));
+  }
   return trial(ACCURATE_GPU);
 }
 
@@ -690,11 +708,11 @@ async function check() {
 }
 
 /// The trial run itself: loads an installed model and times it.
-async function probe(id, provider = MODELS[id]?.provider ?? 'cpu') {
+async function probe(id, provider = MODELS[id]?.provider ?? 'cpu', { once = false } = {}) {
   const directory = MODELS[id] && (await findModel(id));
   if (!directory) throw new Error(`${id} is not installed.`);
   const recognizer = createRecognizer(loadSherpa(provider), id, directory, runtimeSettings(machine()).threads, provider);
-  console.log(JSON.stringify({ speed: Math.round(measureSpeed(recognizer)) }));
+  console.log(JSON.stringify({ speed: Math.round(measureSpeed(recognizer, { once })) }));
 }
 
 async function main(argv) {
@@ -711,11 +729,11 @@ async function main(argv) {
   } else if (command === 'fetch' && positional.length === 2) {
     await fetchModel(positional[0], positional[1]);
   } else if (command === 'probe' && positional.length === 1) {
-    await probe(positional[0], option('provider'));
+    await probe(positional[0], option('provider'), { once: rest.includes('--once') });
   } else if (command === 'check') {
     await check();
   } else {
-    throw new Error('Usage: recognize.mjs plan <output.json> [--language=en] [--gpu] | serve --model=<id> [--idle=<seconds>] | transcribe <audio> <output.json> --model=<id> | fetch <id> <directory> | probe <id> [--provider=cuda] | check');
+    throw new Error('Usage: recognize.mjs plan <output.json> [--language=en] [--gpu] | serve --model=<id> [--idle=<seconds>] | transcribe <audio> <output.json> --model=<id> | fetch <id> <directory> | probe <id> [--provider=cuda] [--once] | check');
   }
 }
 

@@ -3,7 +3,8 @@ import { createPortal } from "react-dom";
 import { getServerStorageKey, getWrapped } from "./api";
 import { writeStoredValue } from "./appStorage";
 import type { AuthUser, Book } from "./types";
-import { hasYear, wrappedInviteKey, wrappedSeasonYear, type WrappedSummary } from "./wrappedModel";
+import { hasYear, wrappedInviteKey, wrappedSeasonYear } from "./wrappedSeason";
+import type { WrappedSummary } from "./wrappedModel";
 
 // The invitation and the story carry the shaders; only an invited listener
 // downloads them.

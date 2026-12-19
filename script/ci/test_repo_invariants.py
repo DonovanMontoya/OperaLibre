@@ -383,9 +383,9 @@ class RepoInvariantTests(unittest.TestCase):
     def test_mapping_revision_must_be_positive_integer_literal(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            write(root, "apps/server/src/alignment/mod.rs", "pub const MAPPING_REVISION: u32 = 0;\n")
+            write(root, "apps/server/crates/alignment/src/lib.rs", "pub const MAPPING_REVISION: u32 = 0;\n")
             self.assertEqual(len(check_mapping_revision_literal(root)), 1)
-            write(root, "apps/server/src/alignment/mod.rs", "pub const MAPPING_REVISION: u32 = 2;\n")
+            write(root, "apps/server/crates/alignment/src/lib.rs", "pub const MAPPING_REVISION: u32 = 2;\n")
             self.assertEqual(check_mapping_revision_literal(root), [])
 
     def test_playback_speed_parity_catches_drift(self):
@@ -400,13 +400,13 @@ class RepoInvariantTests(unittest.TestCase):
             root = Path(tmp)
             write(
                 root,
-                "apps/server/src/media.rs",
+                "apps/server/crates/audio/src/faststart.rs",
                 'fn run(ffmpeg: &str) { let _ = Command::new(ffmpeg).arg("-i").arg("a.mp3"); }\n',
             )
             self.assertEqual(len(check_ffmpeg_protocol_whitelist(root)), 1)
             write(
                 root,
-                "apps/server/src/media.rs",
+                "apps/server/crates/audio/src/faststart.rs",
                 'fn run(ffmpeg: &str) { let _ = Command::new(ffmpeg).args(FFMPEG_TRACK_INPUT_OPTIONS).arg("a.mp3"); }\n',
             )
             self.assertEqual(check_ffmpeg_protocol_whitelist(root), [])

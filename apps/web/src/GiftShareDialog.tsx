@@ -1,31 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { AudioLines, BookOpen, Gift, Headphones, ImageIcon, Tag, X, type LucideIcon } from "lucide-react";
-import { captureGiftOwnerSetupGuard as captureGiftServerGuard, createSelectedBookGift, getBookGiftInventory, getBookGiftsStatus, subscribeBookGiftsStatus } from "./api";
+import { captureGiftOwnerSetupGuard as captureGiftServerGuard, createSelectedBookGift, getBookGiftInventory } from "./api";
 import { useModalFocus } from "./useModalFocus";
 import { alignmentGiftSelection, defaultGiftSelection, giftAssetDisabledReason, giftSelectionSummary, giftSizeLabel, parseCreatedGift, parseGiftInventory, selectedGiftRequest, type CreatedGift, type GiftInventory, type GiftInventoryAsset, type SelectedGiftRequest, type SenderCreatedGift } from "./giftSelectionModel";
 import "./giftShare.css";
 
-/** Whether to offer gifting here: the server's owner has turned the experiment
- * on, set up a broker, and allowed this account to send. */
-export function useBookGiftSending(eligible: boolean): boolean {
-  const [canSend, setCanSend] = useState(false);
-  useEffect(() => {
-    if (!eligible) { setCanSend(false); return; }
-    let sequence = 0;
-    const refresh = () => {
-      const current = ++sequence;
-      const sameServer = captureGiftServerGuard();
-      setCanSend(false);
-      void getBookGiftsStatus().then(status => {
-        if (current === sequence && sameServer()) setCanSend(status.canSend);
-      });
-    };
-    const unsubscribe = subscribeBookGiftsStatus(refresh);
-    refresh();
-    return () => { sequence++; unsubscribe(); };
-  }, [eligible]);
-  return eligible && canSend;
-}
 export type GiftSenderApi = {
   captureGuard?: () => () => boolean;
   inventory(bookId: string, signal: AbortSignal): Promise<GiftInventory>;
@@ -46,11 +25,6 @@ function expiryLabel(seconds: number) {
   const at = new Date(seconds * 1000);
   const sameDay = at.toDateString() === new Date().toDateString();
   return at.toLocaleString([], sameDay ? { hour: "numeric", minute: "2-digit" } : { weekday: "short", hour: "numeric", minute: "2-digit" });
-}
-
-export function GiftShareAction({ enabled, onOpen }: { enabled: boolean; onOpen(): void }) {
-  if (!enabled) return null;
-  return <button className="book-action-item" type="button" onClick={onOpen} aria-haspopup="dialog"><Gift size={18} aria-hidden="true" /><span>Gift this book</span></button>;
 }
 
 export function GiftShareDialog({ bookId, api = senderApi, alignmentReady = false, onClose }: { bookId: string; api?: GiftSenderApi; alignmentReady?: boolean; onClose(): void }) {

@@ -446,7 +446,7 @@ html:not(.native-app) .book-heading .heading-actions:not(.is-compact) .download-
   }
 
   html:not(.native-app) .library-pane .continue-reading h2,
-  html:not(.native-app) .library-pane :is(.continue-reading-heading, .listening-queue-heading) {
+  html:not(.native-app) .library-pane .continue-reading-heading {
     margin-block: 4px;
     font-size: 1.2rem;
   }

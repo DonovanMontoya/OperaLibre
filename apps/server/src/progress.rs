@@ -538,17 +538,12 @@ pub(crate) async fn update_progress(
         ));
     }
     let update = &checkpoint.update;
-    let (book, track) = {
-        let library = state.library.read().await;
-        let book = library.book(&book_id)?;
-        let track = book
-            .tracks
-            .iter()
-            .find(|candidate| candidate.id == update.track_id)
-            .ok_or(ApiError::not_found("Track not found"))?
-            .clone();
-        (Arc::new(book.clone()), track)
-    };
+    let book = state.library.read().await.playback_book(&book_id)?;
+    let track = book
+        .tracks
+        .iter()
+        .find(|candidate| candidate.id == update.track_id)
+        .ok_or(ApiError::not_found("Track not found"))?;
 
     let decision_checkpoint = checkpoint.clone();
     let decision_track = track.clone();
@@ -587,7 +582,7 @@ pub(crate) async fn update_progress(
         clamped_track_position(update.position_seconds, track.duration_seconds);
     let attempted_book_position = validated_book_position_seconds(
         &book,
-        &track,
+        track,
         attempted_position,
         update.book_position_seconds,
     );

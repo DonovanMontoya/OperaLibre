@@ -66,10 +66,14 @@ async fn resolve_sync_file_path(
         .ok_or_else(|| ApiError::not_found("Sync map not found"))
 }
 
+type MapKey = (PathBuf, SyncFileVersion);
+pub(crate) type ParsedMaps = Vec<(MapKey, Arc<alignment::SyncMap>)>;
+
 async fn load_parsed_sync_map(
     state: &AppState,
     file_path: &FsPath,
-) -> Result<alignment::SyncMap, ApiError> {
+) -> Result<Arc<alignment::SyncMap>, ApiError> {
+    let cache = Arc::clone(&state.parsed_sync_maps);
     let path = file_path.to_path_buf();
     let roots = vec![state.library_root.clone(), state.sync_dir.clone()];
     tokio::task::spawn_blocking(move || {
@@ -80,11 +84,33 @@ async fn load_parsed_sync_map(
                 "Sync map is too large to slice.",
             ));
         }
+        // Always repeat containment and access checks before consulting the cache.
+        let key = SyncFileVersion::from_metadata(&metadata).map(|version| (path, version));
+        if let Some(key) = &key {
+            let mut recent = cache.lock().unwrap();
+            if let Some(index) = recent.iter().position(|(cached, _)| cached == key) {
+                let entry = recent.remove(index);
+                let map = Arc::clone(&entry.1);
+                recent.push(entry);
+                return Ok(map);
+            }
+        }
         let mut bytes = Vec::with_capacity(metadata.len() as usize);
         std::io::Read::read_to_end(&mut file, &mut bytes)
             .map_err(|_| ApiError::not_found("Sync map not found"))?;
-        serde_json::from_slice(&bytes)
-            .map_err(|_| ApiError::internal("Sync map could not be parsed."))
+        let map = Arc::new(
+            serde_json::from_slice(&bytes)
+                .map_err(|_| ApiError::internal("Sync map could not be parsed."))?,
+        );
+        if let Some(key) = key {
+            let mut recent = cache.lock().unwrap();
+            recent.retain(|(old, _)| old.0 != key.0);
+            if recent.len() == 2 {
+                recent.remove(0);
+            }
+            recent.push((key, Arc::clone(&map)));
+        }
+        Ok(map)
     })
     .await
     .map_err(|_| ApiError::internal("Sync map load was interrupted."))?
@@ -116,10 +142,24 @@ pub(crate) async fn get_sync_map(
         .await;
     }
 
-    let mut map = load_parsed_sync_map(&state, &file_path).await?;
-    if let Some(target_href) = href_filter {
-        map.fragments
-            .retain(|fragment| normalize_sync_href(&fragment.href) == target_href);
+    let source = load_parsed_sync_map(&state, &file_path).await?;
+    let mut map = alignment::SyncMap {
+        fragments: source
+            .fragments
+            .iter()
+            .filter(|fragment| {
+                href_filter.is_none_or(|href| normalize_sync_href(&fragment.href) == href)
+            })
+            .cloned()
+            .collect(),
+        version: source.version,
+        mapping_revision: source.mapping_revision,
+        generator: source.generator.clone(),
+        generated_at: source.generated_at.clone(),
+        precision: source.precision.clone(),
+        recovery_gaps: source.recovery_gaps.clone(),
+    };
+    if href_filter.is_some() {
         if let (Some(first), Some(last)) = (map.fragments.first(), map.fragments.last()) {
             let min_start = first.start_seconds;
             let max_end = last.end_seconds;
@@ -165,8 +205,8 @@ pub(crate) async fn get_sync_index(
     }
     let index = SyncMapIndex {
         version: map.version,
-        precision: map.precision,
-        generated_at: map.generated_at,
+        precision: map.precision.clone(),
+        generated_at: map.generated_at.clone(),
         total_fragments: map.fragments.len(),
         chapters,
     };

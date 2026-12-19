@@ -82,7 +82,10 @@ final class BundledWebServer {
             case "json", "webmanifest": mimeType = "application/json"
             case "png": mimeType = "image/png"
             case "jpg", "jpeg": mimeType = "image/jpeg"
+            case "webp": mimeType = "image/webp"
             case "svg": mimeType = "image/svg+xml"
+            case "woff2": mimeType = "font/woff2"
+            case "wasm": mimeType = "application/wasm"
             default: mimeType = "application/octet-stream"
             }
             send(connection, status: "200 OK", mimeType: mimeType, data: data)

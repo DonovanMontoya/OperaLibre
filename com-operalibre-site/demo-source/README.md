@@ -56,7 +56,7 @@ Set `web_dist_dir` to a built web app for the desktop captures. To show sentence
 Install a simulator build of the app on a fresh simulator, set a clean status bar (`xcrun simctl status_bar <udid> override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4`), connect to the server and play a few books partway so Continue Reading fills in. Capture with `xcrun simctl io <udid> screenshot`:
 
 - `ios-shelf`: Shelf tab
-- `ios-book` and `ios-book-downloaded`: the Alice book page, before and after Download
+- `ios-book-downloaded`: the Alice book page after Download
 - `ios-player`: Reading tab while Alice plays
 - `ios-playback` and `ios-sleep-timer`: the speed and sleep timer sheets
 - `ios-reader`: Read along with Follow on, while playing
@@ -65,6 +65,6 @@ Convert each with `cwebp -q 86 -resize 804 0`.
 
 ### Desktop
 
-`capture-desktop.mjs` signs in to the same server in WebKit and writes `desktop-book`, `desktop-player` and `desktop-reader`. It borrows Playwright from an OperaLibre checkout and needs `cwebp`; its header lists the environment variables. If a release renames a control, update the button names in the script. `public/assets/social-preview.jpg` is `desktop-player` scaled to 1200 × 750.
+`capture-desktop.mjs` signs in to the same server in WebKit and writes `desktop-player` and `desktop-reader`. It borrows Playwright from an OperaLibre checkout and needs `cwebp`; its header lists the environment variables. If a release renames a control, update the button names in the script. `public/assets/social-preview.jpg` is `desktop-player` scaled to 1200 × 750.
 
 The current `desktop-reader.webp` was refreshed from `/product-demo/` at a 1440 × 900 viewport. Open Alice, choose **Open reader**, then **Listen while you read** and **Follow**. Set **Appearance → Paper**, close the appearance panel, and seek to about 24 seconds so the second paragraph is highlighted. Save the browser capture (1280 × 800) and convert it with `cwebp -q 90` without resizing. This shows the full-page reader, chapter contents, follow controls and bottom playback bar.

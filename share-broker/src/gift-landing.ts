@@ -108,20 +108,29 @@ const HTML = `<!doctype html>
 <noscript><p>JavaScript is required to check the private part of this link. Keep the original message and return to it after installation; the download links above work without JavaScript.</p></noscript>
 </main><script>${SCRIPT}</script></body></html>`;
 
+const encoder = new TextEncoder();
+
 async function cspHash(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(value));
   return `'sha256-${btoa(String.fromCharCode(...new Uint8Array(digest)))}'`;
+}
+
+let cachedCsp: Promise<string> | undefined;
+function giftLandingCsp(): Promise<string> {
+  return cachedCsp ??= Promise.all([cspHash(SCRIPT), cspHash(STYLE)]).then(
+    ([scriptHash, styleHash]) =>
+      `default-src 'none'; script-src ${scriptHash}; script-src-attr 'none'; style-src ${styleHash}; style-src-attr 'none'; connect-src 'none'; img-src 'none'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; worker-src 'none'; manifest-src 'none'`,
+  );
 }
 
 /** No request input by design: queries, paths, headers and crawler user agents
  * cannot cause credential or private-preview reflection in HTML / OpenGraph. */
 export async function giftLandingResponse(): Promise<Response> {
-  const [scriptHash, styleHash] = await Promise.all([cspHash(SCRIPT), cspHash(STYLE)]);
   return new Response(HTML, {
     headers: {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store, max-age=0",
-      "content-security-policy": `default-src 'none'; script-src ${scriptHash}; script-src-attr 'none'; style-src ${styleHash}; style-src-attr 'none'; connect-src 'none'; img-src 'none'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; worker-src 'none'; manifest-src 'none'`,
+      "content-security-policy": await giftLandingCsp(),
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
       "x-frame-options": "DENY",

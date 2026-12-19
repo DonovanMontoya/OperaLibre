@@ -714,12 +714,12 @@ async fn fake_cloudflare(
 async fn a_pasted_cloudflare_token_installs_the_broker_and_saves_the_setup() {
     let cloud = Arc::new(std::sync::Mutex::new(FakeCloudflare::default()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}/client/v4", listener.local_addr().unwrap());
+    let address = listener.local_addr().unwrap();
     let api = Router::new()
         .fallback(fake_cloudflare)
         .with_state(cloud.clone());
     tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
-    *crate::share_cloudflare::TEST_API.lock().unwrap() = Some(base);
+    crate::share_cloudflare::use_local_provider(address);
 
     let mut server = TestServer::start(0).await;
     let owner = server.setup_owner().await;

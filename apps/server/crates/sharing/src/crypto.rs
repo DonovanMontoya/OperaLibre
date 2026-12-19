@@ -4,35 +4,41 @@
 use aws_lc_rs::digest::{self, Context};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
-pub(crate) use aws_lc_rs::{aead, hmac};
+pub use aws_lc_rs::{aead, hmac};
 
-pub(crate) fn fill_random(dest: &mut [u8]) {
+pub fn fill_random(dest: &mut [u8]) {
     getrandom::fill(dest).expect("operating system CSPRNG unavailable");
 }
 
-pub(crate) fn random_bytes<const N: usize>() -> [u8; N] {
+pub fn random_bytes<const N: usize>() -> [u8; N] {
     let mut bytes = [0u8; N];
     fill_random(&mut bytes);
     bytes
 }
 
-pub(crate) fn random_u64() -> u64 {
+pub fn random_u64() -> u64 {
     u64::from_ne_bytes(random_bytes::<8>())
 }
 
 #[derive(Clone)]
-pub(crate) struct Sha1(Context);
+pub struct Sha1(Context);
+
+impl Default for Sha1 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl Sha1 {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self(Context::new(&digest::SHA1_FOR_LEGACY_USE_ONLY))
     }
 
-    pub(crate) fn update(&mut self, data: impl AsRef<[u8]>) {
+    pub fn update(&mut self, data: impl AsRef<[u8]>) {
         self.0.update(data.as_ref());
     }
 
-    pub(crate) fn finalize(self) -> [u8; 20] {
+    pub fn finalize(self) -> [u8; 20] {
         self.0
             .finish()
             .as_ref()
@@ -41,7 +47,7 @@ impl Sha1 {
     }
 
     #[cfg(test)]
-    pub(crate) fn digest(data: impl AsRef<[u8]>) -> [u8; 20] {
+    pub fn digest(data: impl AsRef<[u8]>) -> [u8; 20] {
         digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, data.as_ref())
             .as_ref()
             .try_into()
@@ -50,18 +56,24 @@ impl Sha1 {
 }
 
 #[derive(Clone)]
-pub(crate) struct Sha256(Context);
+pub struct Sha256(Context);
+
+impl Default for Sha256 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl Sha256 {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self(Context::new(&digest::SHA256))
     }
 
-    pub(crate) fn update(&mut self, data: impl AsRef<[u8]>) {
+    pub fn update(&mut self, data: impl AsRef<[u8]>) {
         self.0.update(data.as_ref());
     }
 
-    pub(crate) fn finalize(self) -> [u8; 32] {
+    pub fn finalize(self) -> [u8; 32] {
         self.0
             .finish()
             .as_ref()
@@ -69,7 +81,7 @@ impl Sha256 {
             .expect("SHA-256 digest is 32 bytes")
     }
 
-    pub(crate) fn digest(data: impl AsRef<[u8]>) -> [u8; 32] {
+    pub fn digest(data: impl AsRef<[u8]>) -> [u8; 32] {
         digest::digest(&digest::SHA256, data.as_ref())
             .as_ref()
             .try_into()
@@ -79,22 +91,22 @@ impl Sha256 {
 
 /// Ed25519 signing key. Deliberately omits `Debug` so key material never enters logs.
 #[derive(Clone)]
-pub(crate) struct Ed25519SigningKey(SigningKey);
+pub struct Ed25519SigningKey(SigningKey);
 
 impl Ed25519SigningKey {
-    pub(crate) fn from_bytes(seed: &[u8; 32]) -> Self {
+    pub fn from_bytes(seed: &[u8; 32]) -> Self {
         Self(SigningKey::from_bytes(seed))
     }
 
-    pub(crate) fn to_bytes(&self) -> [u8; 32] {
+    pub fn to_bytes(&self) -> [u8; 32] {
         self.0.to_bytes()
     }
 
-    pub(crate) fn sign(&self, message: &[u8]) -> [u8; 64] {
+    pub fn sign(&self, message: &[u8]) -> [u8; 64] {
         self.0.sign(message).to_bytes()
     }
 
-    pub(crate) fn verifying_key(&self) -> Ed25519VerifyingKey {
+    pub fn verifying_key(&self) -> Ed25519VerifyingKey {
         Ed25519VerifyingKey(self.0.verifying_key())
     }
 }
@@ -102,25 +114,25 @@ impl Ed25519SigningKey {
 /// Validated Ed25519 public verifying key enforcing curve membership at decode
 /// time and `verify_strict` (rejecting small-order keys/R and non-canonical S/R).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Ed25519VerifyingKey(VerifyingKey);
+pub struct Ed25519VerifyingKey(VerifyingKey);
 
 impl Ed25519VerifyingKey {
-    pub(crate) fn from_bytes(bytes: &[u8; 32]) -> anyhow::Result<Self> {
+    pub fn from_bytes(bytes: &[u8; 32]) -> anyhow::Result<Self> {
         let key = VerifyingKey::from_bytes(bytes)
             .map_err(|_| anyhow::anyhow!("invalid Ed25519 public key"))?;
         anyhow::ensure!(!key.is_weak(), "weak Ed25519 public key");
         Ok(Self(key))
     }
 
-    pub(crate) fn as_bytes(&self) -> &[u8; 32] {
+    pub fn as_bytes(&self) -> &[u8; 32] {
         self.0.as_bytes()
     }
 
-    pub(crate) fn to_bytes(&self) -> [u8; 32] {
+    pub fn to_bytes(&self) -> [u8; 32] {
         self.0.to_bytes()
     }
 
-    pub(crate) fn verify(&self, message: &[u8], signature: &[u8]) -> anyhow::Result<()> {
+    pub fn verify(&self, message: &[u8], signature: &[u8]) -> anyhow::Result<()> {
         let signature = Signature::from_slice(signature)
             .map_err(|_| anyhow::anyhow!("invalid Ed25519 signature length"))?;
         self.0
@@ -132,29 +144,32 @@ impl Ed25519VerifyingKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn hex_digest(bytes: impl AsRef<[u8]>) -> String {
+        bytes.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    }
 
     #[test]
     fn sha1_and_sha256_match_standard_vectors() {
         assert_eq!(
-            crate::hex_digest(Sha1::digest(b"abc")),
+            hex_digest(Sha1::digest(b"abc")),
             "a9993e364706816aba3e25717850c26c9cd0d89d"
         );
         let mut s1 = Sha1::new();
         s1.update(b"a");
         s1.update(b"bc");
         assert_eq!(
-            crate::hex_digest(s1.finalize()),
+            hex_digest(s1.finalize()),
             "a9993e364706816aba3e25717850c26c9cd0d89d"
         );
         assert_eq!(
-            crate::hex_digest(Sha256::digest(b"abc")),
+            hex_digest(Sha256::digest(b"abc")),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
         let mut s2 = Sha256::new();
         s2.update(b"a");
         s2.update(b"bc");
         assert_eq!(
-            crate::hex_digest(s2.finalize()),
+            hex_digest(s2.finalize()),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }

@@ -31,6 +31,7 @@ pub(crate) struct AppState {
     pub(crate) audio_analysis: Arc<AudioAnalysisStore>,
     pub(crate) update_manager: updates::UpdateManager,
     pub(crate) sync_dir: PathBuf,
+    pub(crate) parsed_sync_maps: Arc<std::sync::Mutex<sync::ParsedMaps>>,
     pub(crate) sync_schedule_lock: Arc<Mutex<()>>,
     pub(crate) sync_report_backfill: Arc<sync_report::Backfill>,
     /// Where cover art extracted during the scan is kept.

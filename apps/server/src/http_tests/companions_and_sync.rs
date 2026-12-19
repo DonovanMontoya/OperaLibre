@@ -962,7 +962,7 @@ async fn sync_map_supports_chapter_slicing_word_stripping_and_lightweight_index(
         .write()
         .await
         .sync_paths
-        .insert(book_id.clone(), sync_path);
+        .insert(book_id.clone(), sync_path.clone());
 
     // Lightweight chapter index returns both chapters and supports 304.
     let index_uri = format!("/api/books/{book_id}/sync/index");
@@ -1001,4 +1001,23 @@ async fn sync_map_supports_chapter_slicing_word_stripping_and_lightweight_index(
     let gaps = slice["recoveryGaps"].as_array().unwrap();
     assert_eq!(gaps.len(), 1);
     assert_eq!(gaps[0]["startSeconds"], 11.0);
+
+    // Slicing must leave the cached words intact and a replacement must be visible.
+    let with_words = server
+        .get(
+            &format!("/api/books/{book_id}/sync?href=Text/ch02.xhtml"),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        with_words.json()["fragments"][0]["words"],
+        fixture["fragments"][1]["words"]
+    );
+    fs::write(&sync_path, br#"{"version":2,"fragments":[]}"#)
+        .await
+        .unwrap();
+    assert_eq!(
+        server.get(&index_uri, &token).await.json()["totalFragments"],
+        0
+    );
 }

@@ -225,7 +225,7 @@ pub(crate) async fn get_book_rating(
     let user_id = auth.id.clone();
     let rating = state
         .database
-        .call(move |connection| {
+        .read(move |connection| {
             connection
                 .query_row(
                     "SELECT rating FROM book_ratings WHERE user_id = ?1 AND book_id = ?2",
@@ -251,9 +251,8 @@ pub(crate) async fn put_book_rating(
         .works
         .read()
         .await
-        .book_to_work()
-        .get(&book_id)
-        .cloned();
+        .work_for_book(&book_id)
+        .map(|work| work.id.clone());
     let user_id = auth.id.clone();
     let rating = body.rating;
     let now_ms = unix_now_millis();
@@ -382,7 +381,7 @@ pub(crate) fn read_ratings(
     user_id: Option<&str>,
 ) -> rusqlite::Result<Vec<StoredRating>> {
     // Separate statements, so one user's read can use the primary key.
-    let mut statement = connection.prepare(match user_id {
+    let mut statement = connection.prepare_cached(match user_id {
         Some(_) => {
             "SELECT user_id, book_id, work_id, rating, rated_at FROM book_ratings
              WHERE user_id = ?1 ORDER BY book_id"
@@ -485,7 +484,7 @@ pub(crate) async fn load_shared_ratings(
     }
     let rows = state
         .database
-        .call(move |connection| {
+        .read(move |connection| {
             let mut rows = Vec::new();
             for user_id in user_ids {
                 rows.extend(read_ratings(connection, Some(&user_id))?);

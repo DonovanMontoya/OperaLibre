@@ -18,7 +18,7 @@ import {
 import { ProgressSharingCard } from "./ProgressSharing";
 import { progressTimestamp, splitRoundedHours } from "./reliability";
 import type { AuthUser, Book, ProfileRecentBook, ProfileStats, StreakDay } from "./types";
-import { wrappedSeasonYear } from "./wrappedModel";
+import { wrappedSeasonYear } from "./wrappedSeason";
 import { unlockWrappedAudio } from "./wrappedAudioUnlock";
 
 // The year in review carries its own shaders and styles; load them on demand.

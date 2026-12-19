@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::util::{find_on_path, random_hex_id};
+use crate::{FFMPEG_TRACK_INPUT_OPTIONS, find_on_path};
 
 const MP4_EXTENSIONS: &[&str] = &["m4a", "m4b", "mp4"];
 
@@ -167,7 +167,7 @@ pub fn probe(tools: &Tools, path: &Path) -> Option<MediaSummary> {
         .arg("-show_format")
         .arg("-show_streams")
         .arg("-show_chapters")
-        .args(crate::library::FFMPEG_TRACK_INPUT_OPTIONS)
+        .args(FFMPEG_TRACK_INPUT_OPTIONS)
         .arg(path)
         .output_within(PROBE_TIMEOUT)
         .ok()?;
@@ -294,7 +294,10 @@ fn convert_in_place_within(
         .extension()
         .and_then(|value| value.to_str())
         .unwrap_or("mp4");
-    let token = random_hex_id();
+    let token = format!(
+        "{:016x}",
+        getrandom::u64().expect("operating system CSPRNG unavailable")
+    );
     let temp_path = parent.join(format!("{TEMP_PREFIX}{token}.{extension}"));
     let backup_path = parent.join(format!("{TEMP_PREFIX}backup-{token}"));
 
@@ -363,7 +366,7 @@ fn remux_and_swap(
         .arg("-loglevel")
         .arg("error")
         .arg("-y")
-        .args(crate::library::FFMPEG_TRACK_INPUT_OPTIONS)
+        .args(FFMPEG_TRACK_INPUT_OPTIONS)
         .arg("-i")
         .arg(path)
         .arg("-map")
@@ -558,6 +561,7 @@ pub fn sweep_work_files(directory: &Path) -> usize {
 }
 
 #[cfg(test)]
+#[expect(clippy::disallowed_methods, reason = "tests write temporary fixtures")]
 mod tests {
     use super::*;
     use std::io::Cursor;

@@ -8,16 +8,16 @@
  */
 
 /** The answers worth keeping: fetched on every launch, rarely changed, and large. */
-export const PERSISTED_RESPONSE_PATHS: ReadonlySet<string> = new Set([
+const PERSISTED_RESPONSE_PATHS: ReadonlySet<string> = new Set([
   "/api/activity/finishes",
   "/api/libation/books"
 ]);
 
 /** A larger answer is fetched whole next launch rather than filling storage. */
-export const MAX_PERSISTED_RESPONSE_CHARS = 4 * 1024 * 1024;
+const MAX_PERSISTED_RESPONSE_CHARS = 4 * 1024 * 1024;
 
 /** How long the first request of a launch waits for storage before asking plainly. */
-export const SNAPSHOT_READ_TIMEOUT_MS = 1_000;
+const SNAPSHOT_READ_TIMEOUT_MS = 1_000;
 
 export type ResponseSnapshot = { etag: string; value: unknown };
 

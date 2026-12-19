@@ -21,29 +21,29 @@ const MAX_CREDENTIAL_BYTES: usize = 512;
 /// credentials and the TURN REST shared secret must never enter logs.
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Connectivity {
+pub struct Connectivity {
     #[serde(default)]
-    pub(crate) ice_servers: Vec<IceServer>,
+    pub ice_servers: Vec<IceServer>,
     #[serde(default)]
-    pub(crate) relay_allowed: bool,
+    pub relay_allowed: bool,
     #[serde(default)]
-    pub(crate) require_relay: bool,
+    pub require_relay: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) cloudflare_turn: Option<crate::share_cloudflare::TurnKey>,
+    pub cloudflare_turn: Option<crate::share_cloudflare::TurnKey>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct IceServer {
-    pub(crate) urls: Vec<String>,
+pub struct IceServer {
+    pub urls: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) username: Option<String>,
+    pub username: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) credential: Option<String>,
+    pub credential: Option<String>,
     /// coturn-compatible shared secret, never sent to either peer. No provider
     /// HTTP API token is accepted or fetched by this module.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) turn_rest_secret: Option<String>,
+    pub turn_rest_secret: Option<String>,
 }
 
 /// Only this explicitly scoped projection belongs in the encrypted signed
@@ -52,26 +52,26 @@ pub(crate) struct IceServer {
 /// or restrict the TURN allocation to this book or destination.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct RecipientConnectivity {
-    pub(crate) gift_id: String,
-    pub(crate) expires_at: u64,
-    pub(crate) ice_servers: Vec<RecipientIceServer>,
-    pub(crate) ice_transport_policy: &'static str,
+pub struct RecipientConnectivity {
+    pub gift_id: String,
+    pub expires_at: u64,
+    pub ice_servers: Vec<RecipientIceServer>,
+    pub ice_transport_policy: &'static str,
 }
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct RecipientIceServer {
-    pub(crate) urls: Vec<String>,
+pub struct RecipientIceServer {
+    pub urls: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) username: Option<String>,
+    pub username: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) credential: Option<String>,
+    pub credential: Option<String>,
 }
 
 /// Immutable, validated runtime configuration. Cannot serialize owner secrets.
 #[derive(Clone, Default)]
-pub(crate) struct ConnectivityConfig {
+pub struct ConnectivityConfig {
     sender_servers: Vec<RTCIceServer>,
     recipient: Option<RecipientConnectivity>,
     require_relay: bool,
@@ -169,7 +169,7 @@ fn is_turn_url(value: &str) -> anyhow::Result<bool> {
 }
 
 impl Connectivity {
-    pub(crate) fn validate(&self) -> anyhow::Result<()> {
+    pub fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.ice_servers.len() <= MAX_SERVERS,
             "Too many gift ICE servers."
@@ -231,7 +231,7 @@ impl Connectivity {
         Ok(())
     }
 
-    pub(crate) fn redacted(&self) -> anyhow::Result<serde_json::Value> {
+    pub fn redacted(&self) -> anyhow::Result<serde_json::Value> {
         self.validate()?;
         Ok(serde_json::json!({
             "iceServers": self.ice_servers.iter().map(|server| serde_json::json!({
@@ -245,7 +245,7 @@ impl Connectivity {
         }))
     }
 
-    pub(crate) async fn prepare_invitation(
+    pub async fn prepare_invitation(
         &self,
         gift_id: &str,
         expires_at: u64,
@@ -281,7 +281,7 @@ impl Connectivity {
     /// from every configured server even when gifts always use the relay, so
     /// the check can report each one. Fails when a relay provider refuses
     /// credentials.
-    pub(crate) async fn check_configuration(&self, now: u64) -> anyhow::Result<ConnectivityConfig> {
+    pub async fn check_configuration(&self, now: u64) -> anyhow::Result<ConnectivityConfig> {
         let gift_id = URL_SAFE_NO_PAD.encode(crate::crypto::random_bytes::<18>());
         let (mut config, _) = self
             .prepare_invitation(&gift_id, now + 60, now, false)
@@ -293,7 +293,7 @@ impl Connectivity {
     /// Requires an explicitly configured coturn-compatible TURN REST shared
     /// secret for TURN invites. Static owner credentials have no bounded expiry
     /// and must never be copied into a recipient's signed preview.
-    pub(crate) fn for_invitation(
+    pub fn for_invitation(
         &self,
         gift_id: &str,
         expires_at: u64,
@@ -308,8 +308,7 @@ impl Connectivity {
             "Invalid ICE invitation identity."
         );
         anyhow::ensure!(
-            expires_at > now
-                && expires_at <= now.saturating_add(crate::share::GIFT_MAX_LIFETIME_SECONDS),
+            expires_at > now && expires_at <= now.saturating_add(crate::GIFT_MAX_LIFETIME_SECONDS),
             "Invalid ICE invitation lifetime."
         );
         let mut sender_servers = Vec::new();
@@ -376,7 +375,7 @@ fn turn_rest(secret: &str, gift_id: &str, expires_at: u64, role: &str) -> (Strin
 }
 
 impl ConnectivityConfig {
-    pub(crate) fn rtc_configuration(&self) -> RTCConfiguration {
+    pub fn rtc_configuration(&self) -> RTCConfiguration {
         RTCConfigurationBuilder::new()
             .with_ice_servers(self.sender_servers.clone())
             .with_ice_transport_policy(if self.require_relay {
@@ -389,7 +388,7 @@ impl ConnectivityConfig {
 
     /// The candidate kinds these servers add to the sender's offer when they
     /// can be reached. Relay-only gathering asks no STUN server.
-    pub(crate) fn expected_candidates(&self) -> Vec<&'static str> {
+    pub fn expected_candidates(&self) -> Vec<&'static str> {
         let configured = |scheme: &str| {
             self.sender_servers
                 .iter()
@@ -406,11 +405,11 @@ impl ConnectivityConfig {
         kinds
     }
 
-    pub(crate) fn recipient_configuration(&self) -> Option<&RecipientConnectivity> {
+    pub fn recipient_configuration(&self) -> Option<&RecipientConnectivity> {
         self.recipient.as_ref()
     }
 
-    pub(crate) fn validate_invitation(
+    pub fn validate_invitation(
         &self,
         gift_id: &str,
         expires_at: u64,

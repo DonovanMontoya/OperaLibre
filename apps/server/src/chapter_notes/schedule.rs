@@ -101,7 +101,7 @@ async fn written_chapter_indices(
 ) -> Result<HashMap<String, HashSet<usize>>, ApiError> {
     state
         .database
-        .call(|db| {
+        .read(|db| {
             let mut query = db.prepare(
                 "SELECT documents.name, json_extract(chapter.value, '$.index')
                  FROM documents, json_each(documents.payload, '$.chapters') AS chapter

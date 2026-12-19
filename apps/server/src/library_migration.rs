@@ -748,6 +748,14 @@ async fn publish_catalogue(
             (path, analysis)
         })
         .collect();
+    catalogue.sync_probes = catalogue
+        .sync_probes
+        .into_iter()
+        .map(|(mut path, probe)| {
+            rebase(&mut path, &state.library_root, canonical_source, dest);
+            (path, probe)
+        })
+        .collect();
     *state.relocation.active.write().unwrap() = Some(ActiveLibrary {
         root: dest.to_owned(),
         catalog: std::sync::Arc::new(crate::RwLock::new(catalogue)),

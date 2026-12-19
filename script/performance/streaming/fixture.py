@@ -84,7 +84,7 @@ def prepare(args):
     baseline_hash = None
     if args.transport in ['compact', 'packet']:
         if args.transport == 'packet':
-            packet_source = REPO / 'apps/server/src/packet_audio.rs'
+            packet_source = REPO / 'apps/server/crates/audio/src/packet_audio.rs'
             wrapper = root / 'packet.rs'
             wrapper.write_text(f'''#[path={json.dumps(str(packet_source))}] mod packet_audio;
 fn main() {{
@@ -162,7 +162,7 @@ def build(args):
     (root / 'build.json').write_text(json.dumps(dict(
         playerSHA256=hashlib.sha256(PLAYER.read_bytes()).hexdigest(),
         packetClientSHA256=hashlib.sha256(PLAYER.with_name('PacketAudioAsset.swift').read_bytes()).hexdigest(),
-        packetServerSHA256=hashlib.sha256((REPO / 'apps/server/src/packet_audio.rs').read_bytes()).hexdigest(),
+        packetServerSHA256=hashlib.sha256((REPO / 'apps/server/crates/audio/src/packet_audio.rs').read_bytes()).hexdigest(),
         compactorSHA256=hashlib.sha256(COMPACTOR.read_bytes()).hexdigest(),
         commit=run('git', '-C', REPO, 'rev-parse', 'HEAD'),
         xcode=run('xcodebuild', '-version'),
