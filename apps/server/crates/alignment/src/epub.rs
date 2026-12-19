@@ -23,23 +23,35 @@ pub struct EpubDocument {
     pub language: Option<String>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-fixtures"))]
 pub fn parse_epub(bytes: &[u8]) -> anyhow::Result<EpubDocument> {
     parse_epub_archive(&mut zip::ZipArchive::new(std::io::Cursor::new(bytes))?)
 }
 
-pub(crate) const EPUB_TEXT_BYTES: u64 = 64 * 1024 * 1024;
+pub const EPUB_TEXT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Opens an EPUB (or any ZIP) read from disk.
+///
+/// `ZipArchive::new` first searches for bytes prepended to the archive, and
+/// that search reads the whole file in small pieces, on every chapter, image,
+/// and stylesheet the reader requests. EPUBs start at byte zero, so try that
+/// first and fall back to the full search for any archive that does not.
+pub fn open_zip_file(
+    file: std::fs::File,
+) -> zip::result::ZipResult<zip::ZipArchive<std::fs::File>> {
+    let config = zip::read::Config {
+        archive_offset: zip::read::ArchiveOffset::Known(0),
+    };
+    zip::ZipArchive::with_config(config, file.try_clone()?).or_else(|_| zip::ZipArchive::new(file))
+}
 
 pub fn parse_epub_file(path: &std::path::Path) -> anyhow::Result<EpubDocument> {
     parse_epub_file_within(path, EPUB_TEXT_BYTES)
 }
 
-pub(crate) fn parse_epub_file_within(
-    path: &std::path::Path,
-    text_bytes: u64,
-) -> anyhow::Result<EpubDocument> {
+fn parse_epub_file_within(path: &std::path::Path, text_bytes: u64) -> anyhow::Result<EpubDocument> {
     parse_epub_archive_within(
-        &mut crate::util::open_zip_file(std::fs::File::open(path)?)?,
+        &mut open_zip_file(std::fs::File::open(path)?)?,
         text_bytes.min(EPUB_TEXT_BYTES),
     )
 }
@@ -50,7 +62,7 @@ pub fn parse_epub_archive<R: Read + std::io::Seek>(
     parse_epub_archive_within(archive, EPUB_TEXT_BYTES)
 }
 
-pub(crate) fn parse_epub_archive_within<R: Read + std::io::Seek>(
+pub fn parse_epub_archive_within<R: Read + std::io::Seek>(
     archive: &mut zip::ZipArchive<R>,
     mut remaining: u64,
 ) -> anyhow::Result<EpubDocument> {
@@ -623,32 +635,29 @@ fn strip_tags(value: &str) -> String {
         .join(" ")
 }
 
-#[cfg(test)]
-pub(crate) fn build_test_epub() -> Vec<u8> {
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn build_test_epub() -> Vec<u8> {
     build_test_epub_with_text(
         "<h1>Chapter 1</h1><p>The meadow was quiet. Bees drifted between flowers.</p>",
         "<h1>Chapter 2</h1><p>The river ran fast &amp; cold.</p>",
     )
 }
 
-#[cfg(test)]
-pub(crate) fn build_test_epub_with_text(chapter_one: &str, chapter_two: &str) -> Vec<u8> {
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn build_test_epub_with_text(chapter_one: &str, chapter_two: &str) -> Vec<u8> {
     build_test_epub_with_chapters(&[
         ("Chapter 1: The Meadow", chapter_one),
         ("Chapter 2: The River", chapter_two),
     ])
 }
 
-#[cfg(test)]
-pub(crate) fn build_test_epub_with_chapters(chapters: &[(&str, &str)]) -> Vec<u8> {
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn build_test_epub_with_chapters(chapters: &[(&str, &str)]) -> Vec<u8> {
     build_test_epub_in_language(chapters, None)
 }
 
-#[cfg(test)]
-pub(crate) fn build_test_epub_in_language(
-    chapters: &[(&str, &str)],
-    language: Option<&str>,
-) -> Vec<u8> {
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn build_test_epub_in_language(chapters: &[(&str, &str)], language: Option<&str>) -> Vec<u8> {
     use std::io::Write;
     let mut buffer = std::io::Cursor::new(Vec::new());
     {

@@ -4,7 +4,7 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
-pub(crate) struct PacketAudio {
+pub struct PacketAudio {
     pub header: Vec<u8>,
     pub length: u64,
     sizes: Vec<u16>,
@@ -427,7 +427,7 @@ fn file_key(_: &std::fs::Metadata) -> Option<FileKey> {
     None
 }
 
-pub(crate) fn file_revision(metadata: &std::fs::Metadata) -> Option<u64> {
+pub fn file_revision(metadata: &std::fs::Metadata) -> Option<u64> {
     file_key(metadata).map(revision)
 }
 fn revision(key: FileKey) -> u64 {
@@ -437,7 +437,7 @@ fn revision(key: FileKey) -> u64 {
     hash.finish()
 }
 
-pub(crate) struct CachedAudio {
+pub struct CachedAudio {
     pub audio: PacketAudio,
     pub revision: u64,
     key: FileKey,
@@ -449,7 +449,7 @@ impl CachedAudio {
 }
 type CacheEntry = (FileKey, Option<std::sync::Arc<CachedAudio>>);
 static CACHE: std::sync::Mutex<Vec<CacheEntry>> = std::sync::Mutex::new(Vec::new());
-pub(crate) fn cached(file: &mut File) -> Option<std::sync::Arc<CachedAudio>> {
+pub fn cached(file: &mut File) -> Option<std::sync::Arc<CachedAudio>> {
     let key = file_key(&file.metadata().ok()?)?;
     // Bound construction as well as retained memory. These indexes may contain
     // millions of packets, even when the header delivered to the phone is tiny.
@@ -489,64 +489,67 @@ pub(crate) fn cached(file: &mut File) -> Option<std::sync::Arc<CachedAudio>> {
     result
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn fixture() -> Vec<u8> {
     fn make(k: &[u8], b: &[u8]) -> Vec<u8> {
         atom(k, b).unwrap()
     }
-    pub fn fixture() -> Vec<u8> {
-        let mut decoder = vec![0x40];
-        decoder.extend_from_slice(&[0; 12]);
-        decoder.extend_from_slice(&[5, 2, 0x12, 0x10]);
-        let mut es = vec![0, 1, 0, 4, decoder.len() as u8];
-        es.extend_from_slice(&decoder);
-        let mut descriptors = vec![0; 4];
-        descriptors.extend_from_slice(&[3, es.len() as u8]);
-        descriptors.extend_from_slice(&es);
-        let mut entry = vec![0; 28];
-        entry[6..8].copy_from_slice(&1u16.to_be_bytes());
-        entry.extend_from_slice(&make(b"esds", &descriptors));
-        let mut sd = vec![0; 4];
-        sd.extend_from_slice(&1u32.to_be_bytes());
-        sd.extend_from_slice(&make(b"mp4a", &entry));
-        let mut sizes = vec![0; 8];
-        sizes.extend_from_slice(&4u32.to_be_bytes());
-        for size in [2u32, 3, 4, 5] {
-            sizes.extend_from_slice(&size.to_be_bytes());
-        }
-        let mut sc = vec![0; 4];
-        for v in [1u32, 1, 2, 1] {
-            sc.extend_from_slice(&v.to_be_bytes());
-        }
-        let mut offsets = vec![0; 4];
-        offsets.extend_from_slice(&2u32.to_be_bytes());
-        offsets.extend_from_slice(&[0; 8]);
-        let timing = make(b"stts", &[0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 4, 0, 0, 4, 0]);
-        let mut tables = make(b"stsd", &sd);
-        tables.extend_from_slice(&make(b"stsz", &sizes));
-        tables.extend_from_slice(&make(b"stsc", &sc));
-        tables.extend_from_slice(&make(b"stco", &offsets));
-        tables.extend_from_slice(&timing);
-        let mut refs = vec![0; 4];
-        refs.extend_from_slice(&1u32.to_be_bytes());
-        refs.extend_from_slice(&make(b"url ", &[0, 0, 0, 1]));
-        let mut minf = make(b"dinf", &make(b"dref", &refs));
-        minf.extend_from_slice(&make(b"stbl", &tables));
-        let mut handler = vec![0; 8];
-        handler.extend_from_slice(b"soun");
-        let mut mdia = make(b"hdlr", &handler);
-        mdia.extend_from_slice(&make(b"minf", &minf));
-        let mut moov = make(b"moov", &make(b"trak", &make(b"mdia", &mdia)));
-        let mut ftyp = make(b"ftyp", b"M4A \0\0\0\0");
-        let start = ftyp.len() + moov.len() + 8;
-        let p = moov.windows(4).position(|b| b == b"stco").unwrap() + 12;
-        moov[p..p + 4].copy_from_slice(&(start as u32).to_be_bytes());
-        moov[p + 4..p + 8].copy_from_slice(&((start + 9) as u32).to_be_bytes());
-        ftyp.extend_from_slice(&moov);
-        ftyp.extend_from_slice(&make(b"mdat", b"abcde----fghijklmn"));
-        ftyp
+
+    let mut decoder = vec![0x40];
+    decoder.extend_from_slice(&[0; 12]);
+    decoder.extend_from_slice(&[5, 2, 0x12, 0x10]);
+    let mut es = vec![0, 1, 0, 4, decoder.len() as u8];
+    es.extend_from_slice(&decoder);
+    let mut descriptors = vec![0; 4];
+    descriptors.extend_from_slice(&[3, es.len() as u8]);
+    descriptors.extend_from_slice(&es);
+    let mut entry = vec![0; 28];
+    entry[6..8].copy_from_slice(&1u16.to_be_bytes());
+    entry.extend_from_slice(&make(b"esds", &descriptors));
+    let mut sd = vec![0; 4];
+    sd.extend_from_slice(&1u32.to_be_bytes());
+    sd.extend_from_slice(&make(b"mp4a", &entry));
+    let mut sizes = vec![0; 8];
+    sizes.extend_from_slice(&4u32.to_be_bytes());
+    for size in [2u32, 3, 4, 5] {
+        sizes.extend_from_slice(&size.to_be_bytes());
     }
+    let mut sc = vec![0; 4];
+    for v in [1u32, 1, 2, 1] {
+        sc.extend_from_slice(&v.to_be_bytes());
+    }
+    let mut offsets = vec![0; 4];
+    offsets.extend_from_slice(&2u32.to_be_bytes());
+    offsets.extend_from_slice(&[0; 8]);
+    let timing = make(b"stts", &[0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 4, 0, 0, 4, 0]);
+    let mut tables = make(b"stsd", &sd);
+    tables.extend_from_slice(&make(b"stsz", &sizes));
+    tables.extend_from_slice(&make(b"stsc", &sc));
+    tables.extend_from_slice(&make(b"stco", &offsets));
+    tables.extend_from_slice(&timing);
+    let mut refs = vec![0; 4];
+    refs.extend_from_slice(&1u32.to_be_bytes());
+    refs.extend_from_slice(&make(b"url ", &[0, 0, 0, 1]));
+    let mut minf = make(b"dinf", &make(b"dref", &refs));
+    minf.extend_from_slice(&make(b"stbl", &tables));
+    let mut handler = vec![0; 8];
+    handler.extend_from_slice(b"soun");
+    let mut mdia = make(b"hdlr", &handler);
+    mdia.extend_from_slice(&make(b"minf", &minf));
+    let mut moov = make(b"moov", &make(b"trak", &make(b"mdia", &mdia)));
+    let mut ftyp = make(b"ftyp", b"M4A \0\0\0\0");
+    let start = ftyp.len() + moov.len() + 8;
+    let p = moov.windows(4).position(|b| b == b"stco").unwrap() + 12;
+    moov[p..p + 4].copy_from_slice(&(start as u32).to_be_bytes());
+    moov[p + 4..p + 8].copy_from_slice(&((start + 9) as u32).to_be_bytes());
+    ftyp.extend_from_slice(&moov);
+    ftyp.extend_from_slice(&make(b"mdat", b"abcde----fghijklmn"));
+    ftyp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
     fn file(bytes: &[u8]) -> File {
         use std::io::Write;
         let mut f = tempfile::tempfile().unwrap();

@@ -2,6 +2,9 @@
 //! HTTP range parsing, and the outbound HTTP client.
 
 use crate::*;
+pub(crate) use alignment::open_zip_file;
+pub(crate) use operalibre_audio::find_on_path;
+pub(crate) use operalibre_http_client::http_client_builder;
 
 pub(crate) fn human_bytes(bytes: u64) -> String {
     const MIB: u64 = 1024 * 1024;
@@ -63,21 +66,6 @@ pub(crate) fn sanitize_zip_entry(value: &str) -> String {
     } else {
         trimmed
     }
-}
-
-/// Opens an EPUB (or any ZIP) read from disk.
-///
-/// `ZipArchive::new` first searches for bytes prepended to the archive, and
-/// that search reads the whole file in small pieces, on every chapter, image,
-/// and stylesheet the reader requests. EPUBs start at byte zero, so try that
-/// first and fall back to the full search for any archive that does not.
-pub(crate) fn open_zip_file(
-    file: std::fs::File,
-) -> zip::result::ZipResult<zip::ZipArchive<std::fs::File>> {
-    let config = zip::read::Config {
-        archive_offset: zip::read::ArchiveOffset::Known(0),
-    };
-    zip::ZipArchive::with_config(config, file.try_clone()?).or_else(|_| zip::ZipArchive::new(file))
 }
 
 pub(crate) fn bytes_etag(data: &[u8]) -> String {
@@ -173,44 +161,6 @@ pub(crate) fn hex_digest(bytes: impl AsRef<[u8]>) -> String {
             write!(output, "{byte:02x}").expect("writing to a String cannot fail");
             output
         })
-}
-
-/// The first of `candidates` found in a `PATH` directory, searched in order.
-pub(crate) fn find_on_path(candidates: &[&str]) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        for candidate in candidates {
-            let path = dir.join(candidate);
-            if path.is_file() {
-                return Some(path);
-            }
-        }
-    }
-    None
-}
-
-/// Start every outbound HTTP client here. Certificates are checked against the
-/// bundled Mozilla roots rather than the host's store, which minimal NAS and
-/// container installs often lack.
-pub(crate) fn http_client_builder() -> reqwest::ClientBuilder {
-    static TLS: LazyLock<rustls::ClientConfig> = LazyLock::new(outbound_tls_config);
-    reqwest::Client::builder().tls_backend_preconfigured(TLS.clone())
-}
-
-/// rustls runs on aws-lc-rs, whose defaults offer the hybrid X25519MLKEM768
-/// key exchange first, so recorded traffic stays private even against a
-/// future quantum computer. Servers without it fall back to X25519.
-fn outbound_tls_config() -> rustls::ClientConfig {
-    let roots = rustls::RootCertStore {
-        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-    };
-    rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .expect("aws-lc-rs supports the default TLS versions")
-    .with_root_certificates(roots)
-    .with_no_client_auth()
 }
 
 /// A random 16-character hex identifier for jobs and scratch work.
@@ -339,26 +289,4 @@ pub(crate) fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
         difference |= left ^ right;
     }
     difference == 0
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn outbound_tls_offers_hybrid_post_quantum_key_exchange_first() {
-        let config = outbound_tls_config();
-        let groups: Vec<_> = config
-            .crypto_provider()
-            .kx_groups
-            .iter()
-            .map(|group| group.name())
-            .collect();
-        assert_eq!(
-            groups.first(),
-            Some(&rustls::NamedGroup::X25519MLKEM768),
-            "{groups:?}"
-        );
-        assert!(groups.contains(&rustls::NamedGroup::X25519), "{groups:?}");
-    }
 }

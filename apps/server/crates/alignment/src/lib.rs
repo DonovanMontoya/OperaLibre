@@ -12,20 +12,23 @@ mod tests;
 mod timeline;
 mod transcript;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-fixtures"))]
 pub use epub::parse_epub;
-pub(crate) use epub::{EPUB_TEXT_BYTES, parse_epub_archive_within};
+pub use epub::{EPUB_TEXT_BYTES, parse_epub_archive_within};
 pub use epub::{
-    EpubDocument, SpineSection, TocEntry, html_to_text, parse_epub_archive, parse_epub_file,
+    EpubDocument, SpineSection, TocEntry, html_to_text, open_zip_file, parse_epub_archive,
+    parse_epub_file,
 };
-#[cfg(test)]
-pub(crate) use epub::{
+#[cfg(any(test, feature = "test-fixtures"))]
+pub use epub::{
     build_test_epub, build_test_epub_in_language, build_test_epub_with_chapters,
     build_test_epub_with_text,
 };
 
 #[cfg(test)]
-pub use labels::{label_match_score, parse_label};
+use labels::label_match_score;
+#[cfg(any(test, feature = "test-fixtures"))]
+pub use labels::parse_label;
 pub use recognition::{
     RecognizedWord, find_recovery_anchor, find_window_anchor, interrupted_passages,
     recognition_anchor_count, recognition_misses_ending, recognition_misses_opening,
@@ -33,10 +36,11 @@ pub use recognition::{
     reconcile_word_clocks, recovery_clock_retry_start, splice_recognition,
     unheard_interruption_endings,
 };
+#[cfg(any(test, feature = "test-fixtures"))]
+pub use scopes::match_in_order;
 #[cfg(test)]
 pub use scopes::{
     ChapterScope, LABEL_MATCH_THRESHOLD, TrackScope, align_labels, build_chapter_scopes,
-    match_in_order,
 };
 pub use scopes::{build_chapter_scopes_with_sections, build_track_scopes};
 pub use timeline::{
@@ -46,8 +50,8 @@ pub use transcript::{Transcript, build_transcript, skip_whitespace_utf16, utf16_
 
 /// Source files hashed into sync checkpoints so any alignment change
 /// invalidates stale checkpoint state.
-pub(crate) const SOURCE_FINGERPRINT_PARTS: &[&str] = &[
-    include_str!("mod.rs"),
+pub const SOURCE_FINGERPRINT_PARTS: &[&str] = &[
+    include_str!("lib.rs"),
     include_str!("epub.rs"),
     include_str!("transcript.rs"),
     include_str!("timeline.rs"),
@@ -80,16 +84,7 @@ pub struct SyncMap {
 }
 
 impl SyncMap {
-    pub(crate) async fn read(path: std::path::PathBuf) -> anyhow::Result<Self> {
-        tokio::task::spawn_blocking(move || {
-            Ok(serde_json::from_slice(
-                &crate::sync_report::read_sync_map_file(&path)?,
-            )?)
-        })
-        .await?
-    }
-
-    pub(crate) fn is_sentence_precise(&self) -> bool {
+    pub fn is_sentence_precise(&self) -> bool {
         self.precision
             .as_deref()
             .is_none_or(|precision| precision == PRECISION_SENTENCE)

@@ -1,4 +1,5 @@
 import { readdir, readFile, writeFile } from "node:fs/promises";
+import { availableParallelism } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -53,15 +54,25 @@ const PRECOMPRESS_MIN_BYTES = 1024;
 export async function precompressDirectory(directory: string): Promise<number> {
   const brotli = promisify(brotliCompress);
   const gzipAsync = promisify(gzip);
-  let compressed = 0;
+  const files: string[] = [];
   const visit = async (folder: string) => {
     for (const entry of await readdir(folder, { withFileTypes: true })) {
       const file = path.join(folder, entry.name);
       if (entry.isDirectory()) {
         await visit(file);
-        continue;
+      } else if (entry.isFile() && PRECOMPRESSED_FILE.test(entry.name)) {
+        files.push(file);
       }
-      if (!entry.isFile() || !PRECOMPRESSED_FILE.test(entry.name)) continue;
+    }
+  };
+  await visit(directory);
+
+  let nextIndex = 0;
+  let compressed = 0;
+  const concurrency = Math.max(1, Math.min(files.length, availableParallelism()));
+  await Promise.all(Array.from({ length: concurrency }, async () => {
+    while (nextIndex < files.length) {
+      const file = files[nextIndex++];
       const source = await readFile(file);
       if (source.length < PRECOMPRESS_MIN_BYTES) continue;
       const [br, gz] = await Promise.all([
@@ -76,8 +87,7 @@ export async function precompressDirectory(directory: string): Promise<number> {
       if (gz.length < source.length) await writeFile(`${file}.gz`, gz);
       compressed += 1;
     }
-  };
-  await visit(directory);
+  }));
   return compressed;
 }
 

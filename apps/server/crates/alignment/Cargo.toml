@@ -1,0 +1,22 @@
+[package]
+name = "operalibre-alignment"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license-file = "../../../../LICENSE.md"
+publish = false
+
+[features]
+test-fixtures = []
+
+[dependencies]
+anyhow.workspace = true
+# Supply zip’s deflate-flate2 backend even when testing this crate alone.
+flate2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zip.workspace = true
+
+[lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"

@@ -646,12 +646,12 @@ async fn reconnect_loopback() -> anyhow::Result<()> {
             hex(&Sha256::digest(description.as_bytes())),
             hex(&Sha256::digest(answer.as_bytes()))
         );
-        let derived = ring::hmac::sign(
-            &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &preview_key),
+        let derived = aws_lc_rs::hmac::sign(
+            &aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, &preview_key),
             b"operalibre-peer-proof-key-v1",
         );
-        let proof = ring::hmac::sign(
-            &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, derived.as_ref()),
+        let proof = aws_lc_rs::hmac::sign(
+            &aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, derived.as_ref()),
             transcript.as_bytes(),
         );
         let mut body = capability.clone();

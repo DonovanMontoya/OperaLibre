@@ -288,10 +288,10 @@ async fn authenticated_loopback(mode: LoopbackMode) -> anyhow::Result<()> {
         hex(&Sha256::digest(description.as_bytes())),
         hex(&Sha256::digest(answer.as_bytes()))
     );
-    let base_key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &key);
-    let derived_key = ring::hmac::sign(&base_key, b"operalibre-peer-proof-key-v1");
-    let tag = ring::hmac::sign(
-        &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, derived_key.as_ref()),
+    let base_key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, &key);
+    let derived_key = aws_lc_rs::hmac::sign(&base_key, b"operalibre-peer-proof-key-v1");
+    let tag = aws_lc_rs::hmac::sign(
+        &aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, derived_key.as_ref()),
         transcript.as_bytes(),
     );
     let mut proof = tag.as_ref().to_vec();
