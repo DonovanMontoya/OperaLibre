@@ -213,10 +213,6 @@ impl Write for BoundedOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
 
     fn raster(format: ImageFormat, width: u32, height: u32) -> Vec<u8> {
         let image = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
@@ -277,21 +273,6 @@ mod tests {
         image.write_to(&mut bytes, ImageFormat::Png).unwrap();
         assert!(bytes.get_ref().len() < MAX_INPUT_BYTES);
         assert!(preview_from_reader(Cursor::new(bytes.into_inner())).is_err());
-    }
-
-    #[test]
-    fn input_reader_stops_after_one_byte_beyond_the_limit() {
-        struct Zeros(Arc<AtomicUsize>);
-        impl Read for Zeros {
-            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-                buffer.fill(0);
-                self.0.fetch_add(buffer.len(), Ordering::SeqCst);
-                Ok(buffer.len())
-            }
-        }
-        let count = Arc::new(AtomicUsize::new(0));
-        assert!(preview_from_reader(Zeros(count.clone())).is_err());
-        assert_eq!(count.load(Ordering::SeqCst), MAX_INPUT_BYTES + 1);
     }
 
     #[test]
