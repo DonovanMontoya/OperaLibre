@@ -116,17 +116,29 @@ impl FontDecoder {
     }
 }
 
-pub(crate) fn parse_differences_array(items: &[Object]) -> HashMap<u8, String> {
+pub(crate) fn parse_differences_array(
+    items: &[Object],
+    remaining: &mut usize,
+) -> HashMap<u8, String> {
     let mut map = HashMap::new();
     let mut code: Option<u32> = None;
     for item in items {
+        if *remaining == 0 {
+            break;
+        }
         match item {
             Object::Int(n) if (0..=255).contains(n) => {
                 code = Some(*n as u32);
             }
             Object::Name(name) => {
                 if let Some(c) = code {
-                    if c <= 255
+                    // Charge aliases and duplicate codes before decoding glyphs.
+                    let cost = 96 + name.len();
+                    let available = *remaining;
+                    *remaining = available.saturating_sub(cost);
+                    if cost <= available
+                        && name.len() <= MAX_CMAP_ENTRY_BYTES
+                        && c <= 255
                         && let Some(text) = glyph_name_to_unicode(name)
                     {
                         map.insert(c as u8, text);
@@ -798,4 +810,12 @@ fn simple_font_mappings_override_an_inconsistent_codespace() {
     let mut text = String::new();
     cmap.decode(&[1, 2, 3], &mut text, 3);
     assert_eq!(text, "ABC");
+}
+
+#[test]
+fn font_differences_share_the_page_mapping_allowance() {
+    let items = [Object::Int(65), Object::Name(b"uni0041".to_vec())];
+    let mut budget = 103;
+    assert_eq!(parse_differences_array(&items, &mut budget)[&65], "A");
+    assert!(parse_differences_array(&items, &mut budget).is_empty());
 }

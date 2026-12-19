@@ -73,7 +73,33 @@ impl<'a> Document<'a> {
             }
             steps += 1;
 
-            let trailer = parse_xref_at(data, offset, &mut xref, max_load_decompressed)?;
+            let mut revision = HashMap::new();
+            let trailer = parse_xref_at(data, offset, &mut revision, max_load_decompressed)?;
+            // Hybrid files mark compressed objects free in the classic table.
+            // Apply this revision's supplemental stream first, without ever
+            // replacing entries (including deletions) from a newer revision.
+            if let Some(stm) = trailer.get(b"XRefStm".as_slice()).and_then(Object::as_i64) {
+                let stm_off = usize::try_from(stm).map_err(|_| Error::InvalidPdf)?;
+                if steps >= MAX_XREF_CHAIN
+                    || stm_off >= data.len()
+                    || !visited_offsets.insert(stm_off)
+                {
+                    return Err(Error::InvalidPdf);
+                }
+                steps += 1;
+                let supplemental = parse_xref_at(data, stm_off, &mut xref, max_load_decompressed)?;
+                encrypted |= supplemental.contains_key(b"Encrypt".as_slice());
+            }
+            if xref.is_empty() {
+                xref = revision;
+            } else {
+                for (number, entry) in revision {
+                    xref.entry(number).or_insert(entry);
+                    if xref.len() > MAX_XREF_ENTRIES {
+                        return Err(Error::InvalidPdf);
+                    }
+                }
+            }
             if trailer.contains_key(b"Encrypt".as_slice()) {
                 encrypted = true;
             }
@@ -86,11 +112,6 @@ impl<'a> Document<'a> {
                 && let Ok(prev_off) = usize::try_from(prev)
             {
                 queue.push(prev_off);
-            }
-            if let Some(stm) = trailer.get(b"XRefStm".as_slice()).and_then(Object::as_i64)
-                && let Ok(stm_off) = usize::try_from(stm)
-            {
-                queue.push(stm_off);
             }
         }
 

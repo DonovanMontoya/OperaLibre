@@ -7,6 +7,7 @@ pub(crate) type ObjId = (u32, u16);
 const MAX_PARSE_DEPTH: usize = 64;
 const MAX_ARRAY_ITEMS: usize = 200_000;
 const MAX_DICT_ENTRIES: usize = 50_000;
+const MAX_NAME_BYTES: usize = 1024;
 const MAX_STRING_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -168,7 +169,7 @@ impl<'a> Lexer<'a> {
         self.skip_ws_and_comments();
         let b = *self.data.get(self.pos)?;
         match b {
-            b'/' => Some(Object::Name(self.parse_name())),
+            b'/' => self.parse_name().map(Object::Name),
             b'(' => Some(Object::Str(self.parse_literal_string()?)),
             b'<' => {
                 if self.data.get(self.pos + 1) == Some(&b'<') {
@@ -183,13 +184,16 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn parse_name(&mut self) -> Vec<u8> {
+    fn parse_name(&mut self) -> Option<Vec<u8>> {
         self.pos += 1; // skip '/'
         let mut out = Vec::new();
         while self.pos < self.data.len() {
             let b = self.data[self.pos];
             if is_whitespace(b) || is_delimiter(b) {
                 break;
+            }
+            if out.len() >= MAX_NAME_BYTES {
+                return None;
             }
             if b == b'#'
                 && let (Some(&hi), Some(&lo)) =
@@ -203,7 +207,7 @@ impl<'a> Lexer<'a> {
             out.push(b);
             self.pos += 1;
         }
-        out
+        Some(out)
     }
 
     fn parse_literal_string(&mut self) -> Option<Vec<u8>> {
@@ -478,4 +482,10 @@ pub(crate) fn rfind_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         return None;
     }
     haystack.windows(needle.len()).rposition(|w| w == needle)
+}
+
+#[test]
+fn names_are_bounded_after_decoding() {
+    let name = format!("/{}", "x".repeat(MAX_NAME_BYTES + 1));
+    assert!(Lexer::new(name.as_bytes(), 0).parse_object().is_none());
 }

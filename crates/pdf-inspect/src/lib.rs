@@ -306,6 +306,14 @@ mod tests {
         let info = inspect(&bytes, DEFAULT_LIMITS).unwrap();
         assert_eq!(info.page_count, 1);
         assert_eq!(info.text_characters, count_text("Compressed page text"));
+
+        // A hybrid table lists compressed objects as free placeholders.
+        let table = bytes.len();
+        bytes.extend_from_slice(format!("xref\n3 2\n0000000000 00000 f \n0000000000 00000 f \ntrailer\n<< /Size 8 /Root 1 0 R /XRefStm {xref_offset} >>\nstartxref\n{table}\n%%EOF\n").as_bytes());
+        assert_eq!(inspect(&bytes, DEFAULT_LIMITS).unwrap(), info);
+        let latest = bytes.len();
+        bytes.extend_from_slice(format!("xref\n3 1\n0000000000 00001 f \ntrailer\n<< /Size 8 /Prev {table} >>\nstartxref\n{latest}\n%%EOF\n").as_bytes());
+        assert_eq!(inspect(&bytes, DEFAULT_LIMITS).unwrap().page_count, 0);
     }
 
     #[test]

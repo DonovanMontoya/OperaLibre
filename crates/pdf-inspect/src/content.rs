@@ -169,6 +169,9 @@ fn load_resource_fonts(
         return map;
     };
     for (name, val) in font_dict.iter().take(MAX_FONTS_PER_RESOURCE) {
+        if budget.mapping_budget == 0 {
+            break;
+        }
         let Some(fdict) = doc.resolve_dict(val) else {
             continue;
         };
@@ -198,7 +201,7 @@ fn load_resource_fonts(
                     if let Some(diff_obj) = enc_dict.get(b"Differences".as_slice())
                         && let Some(Object::Array(items)) = doc.resolve(diff_obj)
                     {
-                        differences = parse_differences_array(&items);
+                        differences = parse_differences_array(&items, &mut budget.mapping_budget);
                     }
                 }
                 _ => {}
