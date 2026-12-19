@@ -5,7 +5,7 @@ import type { SyncFragment } from "./types";
 export type FlattenedTocItem = NavItem & { depth: number };
 
 export function flattenToc(items: NavItem[], book: EpubBook, depth = 0): FlattenedTocItem[] {
-  const navigationPath = book.packaging.navPath || book.packaging.ncxPath;
+  const navigationPath = book.navigationPath || book.packaging.navPath || book.packaging.ncxPath;
   return items.flatMap((item) => {
     let href = item.href;
     // Contents links are relative to the navigation document; epub.js's

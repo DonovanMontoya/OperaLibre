@@ -434,7 +434,7 @@ export class EpubRendition {
     let localTarget: string | undefined;
 
     if (target === undefined) {
-      section = this.book.spine.get(0);
+      section = this.book.spine.get();
     } else if (typeof target === "number") {
       section = this.book.spine.get(target);
     } else if (isCfiString(target)) {
@@ -715,7 +715,7 @@ export class EpubRendition {
         this.scheduleReportLocation();
         return;
       }
-      const nextSection = this.book.spine.get(this.currentSection.index + 1);
+      const nextSection = this.book.spine.adjacent(this.currentSection.index, 1);
       if (!nextSection) return;
       await this.manager.display(nextSection);
     });
@@ -730,7 +730,7 @@ export class EpubRendition {
         this.scheduleReportLocation();
         return;
       }
-      const prevSection = this.book.spine.get(this.currentSection.index - 1);
+      const prevSection = this.book.spine.adjacent(this.currentSection.index, -1);
       if (!prevSection) return;
       await this.manager.display(prevSection);
       this.setPageIndex(this.metrics.totalPages - 1);
@@ -799,8 +799,8 @@ export class EpubRendition {
     return {
       start,
       end,
-      atStart: section.index === 0 && this.currentPageIndex === 0,
-      atEnd: section.index === spineLen - 1 && this.currentPageIndex >= totalPages - 1
+      atStart: this.currentPageIndex === 0 && !this.book.spine.adjacent(section.index, -1),
+      atEnd: this.currentPageIndex >= totalPages - 1 && !this.book.spine.adjacent(section.index, 1)
     };
   }
 

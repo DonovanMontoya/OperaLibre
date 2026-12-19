@@ -13,6 +13,7 @@ export interface ManifestItem {
 export interface SpineItemDescriptor {
   index: number;
   idref: string;
+  linear: boolean;
   /** Package-relative href (e.g. `c1.xhtml` or `Text/c1.xhtml`). */
   href: string;
   /** Archive-root-relative path with leading `/` (e.g. `/OPS/c1.xhtml`). */
@@ -169,6 +170,7 @@ export function parseOpfPackage(opfXml: string, opfPath: string): EpubPackaging 
       spine.push({
         index,
         idref,
+        linear: itemref.getAttribute("linear") !== "no",
         href: item.href,
         url: item.resolvedPath,
         cfiBase: `/6/${cfiStep}[${escapeCfiId(idrefAttr)}]`,

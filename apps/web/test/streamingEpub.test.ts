@@ -444,3 +444,33 @@ test("undeclared local chapter images use the archive without rewriting external
   resources.destroy();
   archive.destroy();
 });
+
+test("auxiliary sections keep their indices and NCX fallback uses its own directory", async (t) => {
+  await cachedEpubFixture(t);
+  const archive = streamingArchive(source, new AbortController().signal, "");
+  const ids = ["intro", "first", "notes", "last"];
+  archive.getText = async path => {
+    if (path.endsWith("container.xml")) return '<container><rootfiles><rootfile full-path="OPS/book.opf"/></rootfiles></container>';
+    if (path.endsWith("book.opf")) return `<package><manifest>
+      <item id="nav" href="nav/toc.xhtml" properties="nav" media-type="application/xhtml+xml"/>
+      <item id="ncx" href="legacy/toc.ncx" media-type="application/x-dtbncx+xml"/>
+      ${ids.map(id => `<item id="${id}" href="${id}.xhtml" media-type="application/xhtml+xml"/>`).join("")}
+      </manifest><spine toc="ncx"><itemref idref="intro" linear="no"/><itemref idref="first"/>
+      <itemref idref="notes" linear="no"/><itemref idref="last"/></spine></package>`;
+    if (path.endsWith(".ncx")) return '<ncx><navMap><navPoint id="a"><navLabel><text>First</text></navLabel><content src="../first.xhtml"/></navPoint></navMap></ncx>';
+    return "<html><body>Chapter</body></html>";
+  };
+  const book = new EpubBook(archive);
+  await book.opened;
+  assert.equal((await book.loaded.navigation).toc[0].label, "First");
+  assert.equal(book.navigationPath, "legacy/toc.ncx");
+  assert.equal(book.section()?.index, 1);
+  assert.equal(book.spine.adjacent(1, 1)?.index, 3);
+  assert.equal(book.spine.adjacent(3, -1)?.index, 1);
+  assert.equal(book.section("epubcfi(/6/6[notes]!/4)")?.index, 2);
+  const notes = book.section("notes.xhtml")!;
+  assert.match(await notes.render(), /Chapter/);
+  assert.equal(notes.document, undefined);
+  assert.equal("output" in notes, false);
+  book.destroy();
+});

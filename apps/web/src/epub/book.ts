@@ -15,7 +15,6 @@ import {
 } from "./package.ts";
 import { EpubRendition, type RenditionOptions } from "./rendition.ts";
 
-export type SerializeHook = (output: string, section: EpubSection) => void | Promise<void>;
 export type SpineContentHook = (document: Document, section: EpubSection) => void | Promise<void>;
 
 export class HookList<T extends (...args: never[]) => unknown> {
@@ -40,11 +39,12 @@ export class EpubSection {
   readonly cfiBase: string;
   readonly mediaType: string;
   document?: Document;
-  output = "";
+  readonly linear: boolean;
   private readonly book: EpubBook;
 
   constructor(descriptor: SpineItemDescriptor, book: EpubBook) {
     this.index = descriptor.index;
+    this.linear = descriptor.linear;
     this.idref = descriptor.idref;
     this.href = descriptor.href;
     this.url = descriptor.url;
@@ -73,9 +73,8 @@ export class EpubSection {
     // If fetching the chapter itself triggered offline cache recovery, refresh
     // asset URLs to local blob URLs before substituting into the chapter HTML.
     await this.book.ensureResourcesFresh();
-    this.output = await this.book.resources.substitute(html, this.url);
-    await this.book.spine.hooks.serialize.trigger(this.output, this);
-    return this.output;
+    const output = await this.book.resources.substitute(html, this.url);
+    return this.book.filterMarkup(output);
   }
 
   cfiFromElement(element: Element): string {
@@ -84,14 +83,12 @@ export class EpubSection {
 
   unload(): void {
     this.document = undefined;
-    this.output = "";
   }
 }
 
 export class EpubSpine {
   readonly items: EpubSection[] = [];
   readonly hooks = {
-    serialize: new HookList<SerializeHook>(),
     content: new HookList<SpineContentHook>()
   };
   private readonly byHref = new Map<string, EpubSection>();
@@ -114,9 +111,16 @@ export class EpubSpine {
     }
   }
 
+  adjacent(index: number, direction: 1 | -1): EpubSection | null {
+    for (let i = index + direction; i >= 0 && i < this.items.length; i += direction) {
+      if (this.items[i].linear) return this.items[i];
+    }
+    return null;
+  }
+
   get(target?: string | number): EpubSection | null {
     if (target === undefined || target === null) {
-      return this.items[0] ?? null;
+      return this.adjacent(-1, 1) ?? this.items[0] ?? null;
     }
     if (typeof target === "number") {
       return this.items[target] ?? null;
@@ -174,6 +178,8 @@ export interface EpubNavigation {
 
 export class EpubBook {
   readonly spine = new EpubSpine();
+  filterMarkup = (html: string): string => html;
+  navigationPath = "";
   packaging: EpubPackaging = {
     opfPath: "",
     baseDir: "",
@@ -247,7 +253,10 @@ export class EpubBook {
       try {
         const xml = await this.archive.getText(this.resolve(this.packaging.navPath));
         const toc = parseNavDocument(xml);
-        if (toc.length > 0) return { toc };
+        if (toc.length > 0) {
+          this.navigationPath = this.packaging.navPath;
+          return { toc };
+        }
       } catch (error) {
         if (error instanceof Error && error.name === "AbortError") throw error;
       }
@@ -255,6 +264,7 @@ export class EpubBook {
     if (this.packaging.ncxPath) {
       try {
         const xml = await this.archive.getText(this.resolve(this.packaging.ncxPath));
+        this.navigationPath = this.packaging.ncxPath;
         return { toc: parseNcxDocument(xml) };
       } catch (error) {
         if (error instanceof Error && error.name === "AbortError") throw error;

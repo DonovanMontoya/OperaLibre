@@ -1000,6 +1000,13 @@ export function EpubReadalong({
               if ((event.target as Node | null)?.nodeType === Node.ELEMENT_NODE) assetFailed();
             }, true);
             contents.document.fonts?.addEventListener("loadingerror", assetFailed);
+            // The frame load event can precede this hook. Catch failures
+            // already completed before the listeners were installed.
+            if (Array.from(contents.document.images).some(image =>
+              image.hasAttribute("src") && image.complete && image.naturalWidth === 0
+            ) || Array.from(contents.document.fonts ?? []).some(font => font.status === "error")) {
+              assetFailed();
+            }
           });
         }
         if (import.meta.env.DEV) {

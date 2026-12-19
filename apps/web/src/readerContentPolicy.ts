@@ -1,4 +1,4 @@
-import type { EpubBook, EpubSection } from "./epub/index.ts";
+import type { EpubBook } from "./epub/index.ts";
 
 /** What a page of book markup may load: only the book's own files, which
  * arrive as data: or blob: URLs or from the server streaming the EPUB. */
@@ -14,8 +14,8 @@ export function restrictEpubContent(book: EpubBook, streamedFrom?: string) {
   const policy = `<meta http-equiv="Content-Security-Policy" content="${readerContentPolicy(streamedFrom)}">`;
   // Filter the HTML the iframe will interpret, after resource substitution.
   // XML comments and CDATA can become active elements during HTML parsing.
-  book.spine.hooks.serialize.register((_output: string, section: EpubSection) => {
-    const document = new DOMParser().parseFromString(section.output, "text/html");
+  book.filterMarkup = (output) => {
+    const document = new DOMParser().parseFromString(output, "text/html");
     document.querySelectorAll("*").forEach((element) => {
       const name = element.localName.toLowerCase();
       if (name === "iframe" || name === "frame") {
@@ -42,6 +42,6 @@ export function restrictEpubContent(book: EpubBook, streamedFrom?: string) {
         } else element.remove();
       }
     });
-    section.output = policy + document.documentElement.outerHTML;
-  });
+    return policy + document.documentElement.outerHTML;
+  };
 }

@@ -183,26 +183,14 @@ function elementIndexInParent(element: Element): number {
   return index;
 }
 
-function textNodeStepAndOffset(node: Text, offset: number): { stepIndex: number; adjustedOffset: number } {
-  // EPUB CFI groups adjacent text nodes into odd-numbered chunks between element siblings.
-  // Element children occupy even indices 2, 4, 6...; text chunks occupy odd indices 1, 3, 5...
-  let elementsBefore = 0;
-  let adjustedOffset = offset;
-  let sibling: ChildNode | null = node.previousSibling;
-  let countingAdjacentText = true;
-  while (sibling) {
-    if (sibling.nodeType === 1) {
-      elementsBefore += 1;
-      countingAdjacentText = false;
-    } else if (countingAdjacentText && sibling.nodeType === 3) {
-      adjustedOffset += (sibling as Text).data.length;
-    }
-    sibling = sibling.previousSibling;
+// Stored epub.js locations count only text siblings for odd steps, even
+// when an inline element precedes the first text node.
+function textNodeStep(node: Node): number {
+  let step = 1;
+  for (let sibling = node.previousSibling; sibling; sibling = sibling.previousSibling) {
+    if (sibling.nodeType === 3) step += 2;
   }
-  return {
-    stepIndex: elementsBefore * 2 + 1,
-    adjustedOffset
-  };
+  return step;
 }
 
 function stepsToNode(node: Node, offset?: number): CfiSubpath {
@@ -211,9 +199,8 @@ function stepsToNode(node: Node, offset?: number): CfiSubpath {
   let current: Node | null = node;
 
   if (current.nodeType === 3) {
-    const textInfo = textNodeStepAndOffset(current as Text, offset ?? 0);
-    steps.push({ index: textInfo.stepIndex });
-    terminalOffset = textInfo.adjustedOffset;
+    steps.push({ index: textNodeStep(current) });
+    terminalOffset = offset ?? 0;
     current = current.parentNode;
   }
 
@@ -281,28 +268,13 @@ function resolveEndpoint(doc: Document, steps: CfiStep[], offset?: number): { no
       }
       current = next;
     } else {
-      // Odd step: text chunk between element siblings.
-      const targetElementsBefore = (step.index - 1) / 2;
-      let elementsSeen = 0;
-      let remaining = offset ?? 0;
-      let matchedText: Text | null = null;
+      let ordinal = 1;
       for (const child of Array.from(current.childNodes)) {
-        if (child.nodeType === 1) {
-          if (elementsSeen === targetElementsBefore && matchedText) {
-            break;
-          }
-          elementsSeen += 1;
-        } else if (child.nodeType === 3 && elementsSeen === targetElementsBefore) {
-          const textNode = child as Text;
-          matchedText = textNode;
-          if (remaining <= textNode.data.length) {
-            return { node: textNode, offset: Math.max(0, remaining) };
-          }
-          remaining -= textNode.data.length;
+        if (child.nodeType !== 3) continue;
+        if (ordinal === step.index) {
+          return { node: child, offset: Math.min(offset ?? 0, child.textContent?.length ?? 0) };
         }
-      }
-      if (matchedText) {
-        return { node: matchedText, offset: matchedText.data.length };
+        ordinal += 2;
       }
       return null;
     }

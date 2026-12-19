@@ -72,3 +72,36 @@ test('an aborted illustration scan stops after its in-flight read without popula
   });
   expect(result).toEqual({ reads: 1, aborted: true, retained: 0 });
 });
+
+test('a streamed image that failed before frame load recovers from the cached book', async ({ page }) => {
+  let failedImage = false;
+  await page.route('**/api/books/fixture/companions/ebook/entries/**', route => {
+    if (route.request().method() === 'HEAD') return route.abort();
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/container.xml')) return route.fulfill({ body: '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>' });
+    if (path.endsWith('/book.opf')) return route.fulfill({ body: '<package><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/><item id="own" href="own.png" media-type="image/png"/></manifest><spine><itemref idref="c1"/></spine></package>' });
+    if (path.endsWith('/c1.xhtml')) return route.fulfill({ body: '<html><head></head><body><img src="own.png" id="own"/></body></html>' });
+    if (path.endsWith('/own.png')) failedImage = true;
+    return route.abort();
+  });
+  await page.goto(site.url + 'test/reader-catch-up.html?streaming');
+  const image = page.frameLocator('.epub-stage iframe').locator('#own');
+  await expect(image).toHaveAttribute('src', /^blob:/);
+  await expect(image).toHaveJSProperty('naturalWidth', 1);
+  expect(failedImage).toBe(true);
+});
+
+test('stored text ordinals survive inline elements and comments', async ({ page }) => {
+  await page.goto(site.url + 'test/reader-catch-up.html');
+  const result = await page.evaluate(async () => {
+    const modulePath = '/src/epub/cfi.ts';
+    const { rangeFromCfi, cfiFromRange }: typeof import('../../src/epub/cfi') = await import(modulePath);
+    const doc = new DOMParser().parseFromString('<p><em>First</em> tail<!-- split -->more</p>', 'text/html');
+    return [1, 3].map(step => {
+      const cfi = `epubcfi(/6/2[c1]!/4/2/${step}:2)`;
+      const range = rangeFromCfi(cfi, doc)!;
+      return [range.startContainer.textContent, range.startOffset, cfiFromRange(range, '/6/2[c1]') === cfi];
+    });
+  });
+  expect(result).toEqual([[' tail', 2, true], ['more', 2, true]]);
+});
