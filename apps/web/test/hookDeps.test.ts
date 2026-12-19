@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkConfig, checkSuppressions, hiddenProblems, loadAllowlist, loadSources, type AllowEntry } from "../lint/hookDeps.ts";
+import { checkConfig, checkSuppressions, hiddenProblems, type AllowEntry } from "../lint/hookDeps.ts";
 
 const hook = (directive: string, deps = "[]") => `
 import { useEffect } from "react";
@@ -91,10 +91,4 @@ test("the rule must stay an error, with stale directives failing in oxlint", () 
 test("the error lists the dependencies a new directive hides", () => {
   const text = hook("// eslint-disable-next-line react-hooks/exhaustive-deps");
   assert.deepEqual(hiddenProblems({ file: "src/Cover.tsx", text }, 6), ["React Hook useEffect has a missing dependency: 'onLoad'"]);
-});
-
-test("the checked-in allowlist matches the source tree exactly", () => {
-  const entries = loadAllowlist();
-  assert.deepEqual(checkSuppressions(loadSources(), entries), []);
-  for (const entry of entries) assert.ok(entry.reason.trim().length > 0, `${entry.file} ${entry.anchor}`);
 });

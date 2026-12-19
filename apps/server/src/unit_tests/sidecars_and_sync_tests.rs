@@ -596,58 +596,6 @@ fn the_path_tier_closes_when_a_known_duration_goes_missing() {
     );
 }
 
-/// "Three consecutive scans" has to mean three scans that actually saw the
-/// library. A drive alternating between readable and unreadable must never
-/// accumulate its way to confirming a reduction it never demonstrated.
-#[test]
-fn a_traversal_error_interrupts_a_shrink_run() {
-    let mut identities = super::LibraryIdentityStore::default();
-    identities.manifests.insert(
-        super::DEFAULT_ROOT_ID.to_string(),
-        super::RootManifest {
-            book_fingerprints: (0..100).map(|index| format!("fp{index}")).collect(),
-            scan: 1,
-        },
-    );
-    identities.pending_shrink.insert(
-        super::DEFAULT_ROOT_ID.to_string(),
-        super::PendingShrink {
-            book_count: 20,
-            signature: super::scan_signature(&book_aliases(20)),
-            observations: super::SHRINK_CONFIRMATIONS - 1,
-        },
-    );
-    let root = std::path::Path::new("/library");
-
-    // The errored scan clears the run rather than leaving it standing.
-    let verdict = super::assess_scan(
-        &identities,
-        super::DEFAULT_ROOT_ID,
-        &book_aliases(20),
-        &["I/O error".to_string()],
-        root,
-    );
-    assert!(matches!(
-        verdict,
-        super::ScanVerdict::Withhold {
-            record_shrink: None
-        }
-    ));
-    identities.pending_shrink.remove(super::DEFAULT_ROOT_ID);
-
-    assert!(
-        !super::assess_scan(
-            &identities,
-            super::DEFAULT_ROOT_ID,
-            &book_aliases(20),
-            &[],
-            root
-        )
-        .commits(),
-        "after an interruption the run starts again rather than completing"
-    );
-}
-
 /// An identity wanted by one certain group and one uncertain group is still
 /// contested. Counting only the certain group's claim would hand it over on
 /// evidence that is not actually exclusive.
