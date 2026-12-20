@@ -1,0 +1,46 @@
+name: Lifecycle hang probe
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+
+jobs:
+  probe:
+    name: Probe ${{ matrix.shard }}/3 copy ${{ matrix.copy }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+        copy: [1, 2, 3, 4, 5, 6]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Test browser lifecycle without the server
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:lifecycle -w @operalibre/web -- --project=browser --shard=${{ matrix.shard }}/3 --repeat-each 2
+
+      - name: Upload web lifecycle output
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: probe-output-${{ matrix.shard }}-${{ matrix.copy }}
+          path: output/lifecycle
+          retention-days: 7
+          if-no-files-found: ignore
