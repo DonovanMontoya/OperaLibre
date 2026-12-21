@@ -14,7 +14,7 @@ npx playwright install chromium
 npm run test:lifecycle
 ```
 
-The command builds the Rust server and production web client, then runs Chromium with one test worker. Each test creates an isolated server, database and two-book WAV library in a temporary directory, binds to loopback, and removes its fixtures afterwards. It never uses your configured library or data directory. `CARGO_TARGET_DIR` is supported.
+The command builds the Rust server and production web client, then runs the Chromium tests in parallel: Playwright's default of half the CPU cores locally, and 4 workers in CI. Each test creates an isolated server, database and two-book WAV library in a temporary directory, binds to loopback, and removes its fixtures afterwards. It never uses your configured library or data directory. `CARGO_TARGET_DIR` is supported.
 
 Coverage:
 
