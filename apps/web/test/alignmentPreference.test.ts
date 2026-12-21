@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createAlignmentStatusUpdater, readAlignmentPreference, writeAlignmentPreference } from "../src/alignmentPreference.ts";
+import { stubGlobal } from "./globalStub.ts";
 
-(globalThis as unknown as { window: unknown }).window = undefined;
+stubGlobal("window", undefined);
 
 test("an offline cold start retains the server flag, including a later disable", (t) => {
   const stored = new Map<string, string>();

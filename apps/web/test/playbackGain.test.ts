@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { PlaybackGainChain, streamCanBeBoosted, webAudioBoostSupported } from "../src/playbackGain.ts";
+import { stubGlobal } from "./globalStub.ts";
 
 /**
  * `streamCanBeBoosted` decides whether the player may route an element through
@@ -10,11 +11,11 @@ import { PlaybackGainChain, streamCanBeBoosted, webAudioBoostSupported } from ".
  */
 function onPage(href: string, options: { webAudio?: boolean; userAgent?: string } = {}) {
   const { origin } = new URL(href);
-  (globalThis as unknown as { window: unknown }).window = {
+  stubGlobal("window", {
     location: { href, origin },
     navigator: { userAgent: options.userAgent ?? "" },
     ...(options.webAudio === false ? {} : { AudioContext: class {} })
-  };
+  });
 }
 
 test("a stream served by the same origin as the app can be boosted", () => {
@@ -40,7 +41,7 @@ test("WebKit never routes saved boosts, including offline and imported books", (
       assert.equal(streamCanBeBoosted(stream), false, stream);
     }
     const chain = new PlaybackGainChain();
-    const element = fakeElement() as unknown as HTMLAudioElement;
+    const element = audio(fakeElement());
     for (const gain of [10 ** (2 / 20), 1, 0.5]) {
       chain.setGain(gain);
       assert.equal(chain.attach(element), false);
@@ -129,10 +130,10 @@ function fakeWebAudio() {
       return Promise.resolve();
     }
   }
-  (globalThis as unknown as { window: unknown }).window = {
+  stubGlobal("window", {
     location: { href: "http://books.local/", origin: "http://books.local" },
     AudioContext: FakeContext
-  };
+  });
   return contexts;
 }
 
@@ -151,6 +152,13 @@ function fakeElement() {
   };
 }
 
+type FakeElement = ReturnType<typeof fakeElement>;
+// PlaybackGainChain takes the real element type. The fake carries only what
+// the chain reads, so this is the one place it stands in for an <audio>.
+function audio(element: FakeElement) {
+  return element as unknown as HTMLAudioElement;
+}
+
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 test("pausing a routed element parks the context and playing wakes it", async () => {
@@ -158,7 +166,7 @@ test("pausing a routed element parks the context and playing wakes it", async ()
   const { PlaybackGainChain } = await import("../src/playbackGain.ts");
   const chain = new PlaybackGainChain();
   const element = fakeElement();
-  assert.equal(chain.attach(element as unknown as HTMLAudioElement), true);
+  assert.equal(chain.attach(audio(element)), true);
   const context = contexts[0];
 
   element.emit("play");
@@ -176,7 +184,7 @@ test("a quick pause-then-play does not leave the book silent", async () => {
   const { PlaybackGainChain } = await import("../src/playbackGain.ts");
   const chain = new PlaybackGainChain();
   const element = fakeElement();
-  chain.attach(element as unknown as HTMLAudioElement);
+  chain.attach(audio(element));
   const context = contexts[0];
 
   element.emit("play");
@@ -193,9 +201,9 @@ test("the outgoing track's pause cannot park the next track's context", async ()
   const chain = new PlaybackGainChain();
   const outgoing = fakeElement();
   const incoming = fakeElement();
-  chain.attach(outgoing as unknown as HTMLAudioElement);
+  chain.attach(audio(outgoing));
   outgoing.emit("play");
-  chain.attach(incoming as unknown as HTMLAudioElement);
+  chain.attach(audio(incoming));
   incoming.emit("play");
 
   outgoing.emit("pause");
@@ -209,12 +217,12 @@ test("the next track starting while the ended track's suspend is in flight still
   const chain = new PlaybackGainChain();
   const outgoing = fakeElement();
   const incoming = fakeElement();
-  chain.attach(outgoing as unknown as HTMLAudioElement);
+  chain.attach(audio(outgoing));
   outgoing.emit("play");
   outgoing.emit("ended");
   const context = contexts[0];
 
-  chain.attach(incoming as unknown as HTMLAudioElement);
+  chain.attach(audio(incoming));
   incoming.emit("play");
   context.pendingSuspend?.();
   await settle();

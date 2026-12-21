@@ -1,11 +1,11 @@
 {
   "entries": [],
   "testUnknownCasts": {
-    "test/alignmentPreference.test.ts": 1,
     "test/bookMetadata.property.test.ts": 1,
     "test/bookProgress.test.ts": 1,
     "test/bookVolume.property.test.ts": 1,
     "test/deviceFold.test.ts": 1,
+    "test/epubFake.ts": 1,
     "test/gift-persistent-transport.ts": 1,
     "test/gift-recipient-transport.tsx": 1,
     "test/gift-recovery-peer.ts": 1,
@@ -22,13 +22,12 @@
     "test/nativeAudioReloadNoAdoption.test.ts": 1,
     "test/offlineMigration.test.ts": 1,
     "test/offlineSyncMap.test.ts": 1,
-    "test/playbackGain.property.test.ts": 6,
-    "test/playbackGain.test.ts": 9,
+    "test/playbackGain.property.test.ts": 1,
+    "test/playbackGain.test.ts": 1,
     "test/profileCache.test.ts": 1,
     "test/progressReconciliation.test.ts": 1,
     "test/readerCatchUp.test.ts": 2,
-    "test/readerIllustrationGaps.property.test.ts": 1,
-    "test/readerIllustrationGaps.test.ts": 18,
+    "test/readerIllustrationGaps.test.ts": 1,
     "test/readerPageTurn.test.ts": 1,
     "test/schedulerHost.test.ts": 2,
     "test/shelfFilters.property.test.ts": 1,
@@ -37,13 +36,5 @@
     "test/staleBuild.test.ts": 2,
     "test/stylesheetSplit.test.ts": 1,
     "test/sync-monitor.tsx": 2
-  },
-  "testAnyCasts": {
-    "test/coverPersistence.test.ts": 1,
-    "test/finishFeedBackground.test.ts": 2,
-    "test/giftLocalSync.test.ts": 1,
-    "test/hookHarness.ts": 1,
-    "test/progressReconciliation.test.ts": 1,
-    "test/startupNavigation.test.ts": 3
   }
 }

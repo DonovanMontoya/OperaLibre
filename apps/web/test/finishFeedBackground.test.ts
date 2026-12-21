@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { stubGlobal } from "./globalStub.ts";
 import { loadHook } from "./hookHarness.ts";
 
 // The native app is backgrounded (document hidden) exactly when finish banners
@@ -7,16 +8,12 @@ import { loadHook } from "./hookHarness.ts";
 async function pollsWhileHidden(native: boolean) {
   let requests = 0;
   const cleanups: Array<() => void> = [];
-  const realDocument = (globalThis as any).document;
-  const realWindow = (globalThis as any).window;
-  Object.assign(globalThis, {
-    document: { hidden: true, addEventListener() {}, removeEventListener() {} },
-    window: {
-      setInterval: () => 0,
-      clearInterval() {},
-      addEventListener() {},
-      removeEventListener() {}
-    }
+  const restoreDocument = stubGlobal("document", { hidden: true, addEventListener() {}, removeEventListener() {} });
+  const restoreWindow = stubGlobal("window", {
+    setInterval: () => 0,
+    clearInterval() {},
+    addEventListener() {},
+    removeEventListener() {}
   });
   try {
     const useFinishFeed = loadHook("useFinishFeed", {
@@ -53,7 +50,8 @@ async function pollsWhileHidden(native: boolean) {
     return requests;
   } finally {
     for (const cleanup of cleanups) cleanup();
-    Object.assign(globalThis, { document: realDocument, window: realWindow });
+    restoreWindow();
+    restoreDocument();
   }
 }
 

@@ -5,7 +5,8 @@ import * as reliability from "../src/reliability.ts";
 import * as carLibrary from "../src/carLibrary.ts";
 import * as seekIntent from "../src/progressSeekIntent.ts";
 import * as clips from "../src/clips.ts";
-import type { Progress } from "../src/types.ts";
+import { library } from "./performance/fixtures.ts";
+import type { Book, Progress } from "../src/types.ts";
 
 for (const laterTrack of [false, true]) {
   for (const foreignWrite of [false, true]) {
@@ -2371,12 +2372,26 @@ for (const [seek, storage] of [[false, "unavailable"], [true, "unavailable"], [f
   });
 }
 
+const PROGRESS_STATUSES = ["notStarted", "inProgress", "finished"] as const;
+
+// The book as the car library lists it. Its revision comes from the source
+// and the progress summary, which are passed on as the fixture holds them.
+function carListedBook(book: ReturnType<typeof fixture>["book"]): Book {
+  const [base] = library(1);
+  const { progress } = book;
+  return { ...base, id: book.id, source: book.source === "device" ? "device" : "server",
+    durationSeconds: book.durationSeconds, chapters: [],
+    tracks: book.tracks.map((track, index) => ({ ...base.tracks[0], index, ...track })),
+    progress: progress ? { remainingSeconds: null, percentComplete: null, ...progress,
+      status: PROGRESS_STATUSES.find(status => status === progress.status) ?? "inProgress" } : null };
+}
+
 // Native stamps each session with the serverRevision its library snapshot
 // carried for the book (CarPlayCoordinator.recordSession).
 async function stampFromSnapshot(c: ReturnType<typeof carCheckpointFixture>) {
   const snapshot = await carLibrary.buildCarLibrarySnapshot({ scopePrefix: "server:reader", playbackRate: 1,
     downloadedBookIds: new Set(), bookGains: {}, coverUrl: async () => null,
-    resolveTrackUrl: async () => "https://server/track", books: [{ chapters: [], ...c.f.book } as any] });
+    resolveTrackUrl: async () => "https://server/track", books: [carListedBook(c.f.book)] });
   for (const entry of c.native()) entry.baseUpdatedAt = snapshot.books[0].serverRevision;
 }
 
