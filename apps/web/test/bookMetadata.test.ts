@@ -3,15 +3,28 @@ import test from "node:test";
 import { displayBookDescription, displayPublishedDate, enrichBooksFromLibation } from "../src/bookMetadata.ts";
 import type { Book, LibationBook } from "../src/types.ts";
 
-const book = {
+const book: Book = {
   id: "local-book",
   title: "The Great Gatsby",
+  author: null,
+  narrator: null,
+  durationSeconds: null,
+  trackCount: 1,
+  coverArtUrl: null,
+  coverArtContentType: null,
   description: null,
+  genres: [],
+  tags: [],
+  publishedDate: null,
   asin: "B00GATSBY1",
-  tracks: [{ title: "Opening Credits" }],
+  addedAt: "2026-01-01T00:00:00Z",
+  readingFile: null,
+  syncFile: null,
+  tracks: [{ id: "track-1", title: "Opening Credits", fileName: "01.m4b", index: 0, durationSeconds: null, streamUrl: "" }],
   chapters: [],
-  metadata: { description: null }
-} as Book;
+  metadata: { description: null },
+  progress: null
+};
 
 const catalogBook = {
   asin: "B00GATSBY1",

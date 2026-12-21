@@ -166,7 +166,7 @@ test("a broker answer with no data channel ends the connection attempt before th
 
 test("recovery rejects invalid channels, queue abuse, bad digest and receipt failures", async () => {
   for (const mode of ["unordered", "duplicate-channel", "queue-flood", "bad-digest", "oversized", "bad-receipt", "cancel-receipt"]) {
-    const f = await fixture(mode); await assert.rejects(f.run(), undefined, mode);
+    const f = await fixture(mode); await assert.rejects(f.run(), mode);
     assert.equal(f.closed(), true); assert.equal(f.receipt(), mode.includes("receipt"));
   }
 });

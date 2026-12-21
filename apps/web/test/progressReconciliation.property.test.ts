@@ -646,7 +646,7 @@ const everydayOps: Array<fc.WeightedArbitrary<Op>> = [
 const staleZero: fc.WeightedArbitrary<Op> = { weight: 2,
   arbitrary: fc.record({ kind: fc.constant("staleZero" as const), position: fc.integer({ min: 0, max: 59 }),
     delays: requests.delays }) };
-const onlineLaunch = (refreshFirst: boolean): Op =>
+const onlineLaunch = (refreshFirst: boolean): Extract<Op, { kind: "restart" }> =>
   ({ kind: "restart", network: "ok", saves: [], delays: [], meanwhile: null, cacheFails: false, refreshFirst, heardInBackground: 0 });
 
 function history(ops: Array<fc.WeightedArbitrary<Op>>) {
@@ -709,7 +709,7 @@ test("a near-zero checkpoint left over a saved position never moves the player o
     // The server is reachable on the launch that finds the checkpoint, and its
     // requests are answered in any order, so restore can read the checkpoint
     // before or after the shelf's replay of it is answered.
-    const ops = generated.ops.flatMap((step) => step.kind === "staleZero"
+    const ops = generated.ops.flatMap((step): Op[] => step.kind === "staleZero"
       ? [step, { ...onlineLaunch(false), delays: step.delays }] : [step]);
     assertSettled(await play({ ...generated, ops }));
   }), { seed: SEED, numRuns: 1500 });

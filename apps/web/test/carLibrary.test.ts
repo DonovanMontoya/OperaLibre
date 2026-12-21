@@ -69,6 +69,7 @@ function book(overrides: Partial<Book> = {}): Book {
     tags: [],
     publishedDate: null,
     asin: null,
+    addedAt: "2026-01-01T00:00:00Z",
     readingFile: null,
     syncFile: null,
     chapters: [],

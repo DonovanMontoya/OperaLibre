@@ -4,11 +4,13 @@ import { check, fc, SEED } from "./propertyCheck.ts";
 import {
   androidVersionCode, bumpBuild, setApp, versionProblems
 } from "../../../script/version.mjs";
+import type { VersionFields } from "../../../script/version.mjs";
 import { releasePlan } from "../../../script/resolve_release.mjs";
 import { changelogBase } from "../../../script/previous_release.mjs";
 import {
   keyId, privateKeyFromSeed, publicKeyBase64, signEnvelope, verifyManifestEnvelope
 } from "../../../script/release_signing.mjs";
+import type { SignedEnvelope } from "../../../script/release_signing.mjs";
 
 type Version = [number, number, number];
 
@@ -29,7 +31,7 @@ test("accepted app version changes only ever move upward", () => {
   );
   check(fc.property(version, fc.integer({ min: 1, max: 99 }), fc.array(request, { maxLength: 12 }),
     (start, build, requests) => {
-      let fields: Record<string, string | number> = {
+      let fields: VersionFields = {
         server: "0.5.6", serverLock: "0.5.6", launcher: "0.5.6", launcherLock: "0.5.6",
         iosVersion: text(start), androidName: text(start), iosBuild: String(build),
         androidCode: String(androidVersionCode(text(start), build))
@@ -128,7 +130,7 @@ test("a root rotation the updaters would refuse never changes what is trusted", 
         signatures: signing.map((index) => signEnvelope(keys[index], "manifest", payload)),
         roots: [{ payload: rotation, signatures: [0, ...introduced].map((index) => signEnvelope(keys[index], "root", rotation)) }]
       };
-      const outcome = (candidate: object) =>
+      const outcome = (candidate: SignedEnvelope) =>
         verifyManifestEnvelope(candidate, [publicKeys[0]]).then(() => true, () => false);
       assert.equal(await outcome(envelope), await outcome({ ...envelope, roots: [] }));
       assert.equal(await outcome(envelope), signing.includes(0));

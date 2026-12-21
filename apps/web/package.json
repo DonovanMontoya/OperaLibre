@@ -17,7 +17,7 @@
     "preview": "vite preview --host 0.0.0.0",
     "compress:dist": "node --experimental-strip-types --input-type=module -e \"const { precompressDirectory } = await import('./vite.config.ts'); console.log('Precompressed ' + await precompressDirectory('dist') + ' files in dist');\"",
     "test": "node --experimental-strip-types --test test/*.test.ts",
-    "typecheck": "tsc -b --noEmit",
+    "typecheck": "tsc -b --noEmit && tsc -p tsconfig.test.json",
     "lint": "oxlint -c .oxlintrc.json --report-unused-disable-directives-severity=error src && node --experimental-strip-types lint/hookDeps.ts && node --experimental-strip-types lint/typeCasts.ts && node --experimental-strip-types lint/styleColors.ts src/*.css src/styles/*.css",
     "test:perf": "tsc -p tsconfig.performance.json && playwright test -c playwright.performance.config.ts",
     "test:lifecycle": "tsc -p tsconfig.lifecycle.json && playwright test -c playwright.lifecycle.config.ts",

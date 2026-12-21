@@ -152,7 +152,7 @@ test("web partial downloads and retries survive offline reopening with listening
   await offline.cacheProgress("reader", progress);
   await offline.cacheLibrary("reader", [book]);
   await offline.downloadBookForOffline(book, url => url, () => {});
-  const reopened = await import("../src/offline.ts?web-reopened" as string);
+  const reopened: typeof offline = await import("../src/offline.ts?web-reopened" as string);
   requests.length = 0;
   assert.equal((await reopened.getBookOfflineReadiness(book)).ebook, "missing");
   assert.equal((await reopened.getCachedLibrary("reader"))[0].id, book.id);
@@ -188,7 +188,7 @@ test("native missing-file jobs exclude audio, preserve progress, and reopen usin
   const files = state.attempts[1];
   assert.equal(files.length, 2);
   assert.ok(files.every(file => !file.required && !file.path.includes('/track-')));
-  const reopened = await import("../src/offline.ts?native-reopened" as string);
+  const reopened: typeof offline = await import("../src/offline.ts?native-reopened" as string);
   // One optional file finishes while the WebView is away.
   state.files.set(files[0].path.slice(7), btoa("ebook"));
   state.hold = false; state.fail = false;
@@ -235,7 +235,7 @@ for (const native of [false, true]) {
     assert.equal((await offline.getBookOfflineReadiness(book)).sentenceSync, "available");
     assert.equal(JSON.stringify(sentenceMap).length, JSON.stringify(chapterMap).length);
     // Another WebView/tab has its own module state but shares durable storage.
-    const otherView = await import(`../src/offline.ts?replacement-${native}` as string);
+    const otherView: typeof offline = await import(`../src/offline.ts?replacement-${native}` as string);
     await otherView.saveOfflineSyncMap(book, chapterMap);
     assert.equal((await offline.getBookOfflineReadiness(book)).sentenceSync, "unsupported");
     if (native) state.files.delete(`offline-media/server-a/${book.id}/sync.json`);

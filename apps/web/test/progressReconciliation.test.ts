@@ -3,9 +3,21 @@ import test from "node:test";
 import { loadHook } from "./hookHarness.ts";
 import * as reliability from "../src/reliability.ts";
 import * as carLibrary from "../src/carLibrary.ts";
+import type { CarPlaybackSession } from "../src/carLibrary.ts";
 import * as seekIntent from "../src/progressSeekIntent.ts";
 import * as clips from "../src/clips.ts";
-import type { Progress } from "../src/types.ts";
+import type * as nativeAudio from "../src/nativeAudio.ts";
+import type { ProgressWriteOptions } from "../src/serverBackend.ts";
+import type { Book, BookProgress, Progress, Track } from "../src/types.ts";
+
+/** A server checkpoint as the shelf lists it on a book. */
+type ShelfProgress = Progress & Pick<BookProgress, "status" | "serverUpdatedAt">;
+/** The parts of a library book these hooks read; device books omit the rest. */
+type FixtureBook = Pick<Book, "id" | "durationSeconds"> & Partial<Pick<Book, "source" | "deviceBookId">>
+  & { tracks: Array<Pick<Track, "id" | "durationSeconds">>; progress?: ShelfProgress };
+/** A device-only copy as the local library lists it. */
+type DeviceFixtureBook = Pick<Book, "id"> & { tracks: Array<Pick<Track, "id">> };
+type NativeAudioRecovery = Awaited<ReturnType<typeof nativeAudio.getNativeAudioRecovery>>;
 
 for (const laterTrack of [false, true]) {
   for (const foreignWrite of [false, true]) {
@@ -71,7 +83,7 @@ function fixture(sharedStorage?: Pick<Storage, "getItem" | "setItem" | "removeIt
     bookPositionSeconds: 1000, durationSeconds: 7200, updatedAt: "1790769600000" };
   const local = reliability.pendingProgress({ ...server, positionSeconds: 1060, bookPositionSeconds: 1060,
     updatedAt: "2026-09-30T11:56:00Z" }, reliability.syncedProgress(server, "2026-09-30T11:55:00Z"));
-  const book = { id: "book", source: "server", tracks: [{ id: "track", durationSeconds: 7200 }], durationSeconds: 7200,
+  const book: FixtureBook = { id: "book", source: "server", tracks: [{ id: "track", durationSeconds: 7200 }], durationSeconds: 7200,
     progress: { ...server, status: "inProgress" } };
   const writes: Array<{ progress: Progress; options: any }> = [];
   const seeks: Array<{ trackId: string; positionSeconds: number }> = [];
@@ -87,19 +99,24 @@ function fixture(sharedStorage?: Pick<Storage, "getItem" | "setItem" | "removeIt
   }, clearTimeout: noop };
   Object.assign(globalThis, { window, document: { visibilityState: "hidden" } });
   const dependencies = {
-    react: { useEffect: (effect: () => unknown) => effects.push(effect), useCallback: (fn: unknown) => fn, useRef: ref },
+    react: { useEffect: (effect: () => unknown) => effects.push(effect), useCallback: (fn: unknown) => fn,
+      useRef: (current: unknown): { current: unknown } => ({ current }) },
     "./reliability": reliability,
-    "./nativeAudio": { getNativeAudioRecovery: async () => null },
+    "./nativeAudio": { getNativeAudioRecovery: async (_scope: string): Promise<NativeAudioRecovery> => null },
     "./appStorage": { nativeAudioRecoveryScope: () => "scope", readStoredBookId: () => null,
       withoutCachedBookGains: (books: unknown) => books },
-    "./offline": { getCachedProgress: async () => null, getCachedLibrary: async () => [],
-      cacheLibrary: async () => {}, cacheProgress: async () => {}, warnCacheFailure: () => noop },
-    "./localLibrary": { getDeviceBooks: () => [], getDeviceProgress: () => null, saveDeviceProgress: noop,
+    "./offline": { getCachedProgress: async (_user: string, _bookId: string): Promise<Progress | null> => null,
+      getCachedLibrary: async (): Promise<FixtureBook[]> => [], cacheLibrary: async () => {},
+      cacheProgress: async (_user: string, _progress: Progress): Promise<void> => {}, warnCacheFailure: () => noop },
+    "./localLibrary": { getDeviceBooks: (): DeviceFixtureBook[] => [], getDeviceProgress: (_bookId: string): Progress | null => null,
+      saveDeviceProgress: (_progress: Progress): void => {},
       mergeDeviceAndServerBooks: (books: unknown) => books },
-    "./api": { getServerStorageKey: () => "server", getProgress: async () => server,
-      getFreshProgress: (): Promise<Progress> => dependencies["./api"].getProgress(),
-      getBooks: async () => [book], getLibationBooks: async () => [], isNetworkError: () => false, isServerBusyError: () => false, isServerNotReadyError: () => false,
-      saveProgress: async (_book: string, progress: Progress, options: unknown) => {
+    "./api": { getServerStorageKey: () => "server", getProgress: async (_bookId: string): Promise<Progress> => server,
+      getFreshProgress: (book: FixtureBook): Promise<Progress> => dependencies["./api"].getProgress(book.id),
+      getBooks: async (): Promise<FixtureBook[]> => [book], getLibationBooks: async () => [],
+      isNetworkError: (_error: unknown) => false, isServerBusyError: (_error: unknown) => false,
+      isServerNotReadyError: (_error: unknown) => false,
+      saveProgress: async (_book: string, progress: Progress, options?: ProgressWriteOptions): Promise<Progress> => {
         writes.push({ progress, options });
         return { ...server, trackId: progress.trackId, positionSeconds: progress.positionSeconds,
           bookPositionSeconds: progress.bookPositionSeconds, updatedAt: "1790769660000", accepted: true };
@@ -146,7 +163,12 @@ function fixture(sharedStorage?: Pick<Storage, "getItem" | "setItem" | "removeIt
     await completed;
   }
   const cancelRestore = () => cleanups.forEach(cleanup => cleanup());
-  return { server, local, book, writes, seeks, canonical, dependencies, options, restore, cancelRestore, write, checkpoint, storage };
+  /** The shelf summary every fixture book starts with; an unplayed car book clears it. */
+  function shelf(): ShelfProgress {
+    if (!book.progress) throw new Error("the fixture book has no shelf progress");
+    return book.progress;
+  }
+  return { server, local, book, shelf, writes, seeks, canonical, dependencies, options, restore, cancelRestore, write, checkpoint, storage };
 }
 
 function controlsFor(f: ReturnType<typeof fixture>) {
@@ -494,7 +516,7 @@ test("a fresh chapter selection uses a newer shelf revision without requiring re
   const prior = reliability.syncedProgress(f.server, "2026-09-30T12:00:00Z");
   f.write(prior);
   const refreshed = { ...f.server, positionSeconds: 2500, bookPositionSeconds: 2500, updatedAt: "1790769720000" };
-  Object.assign(f.book.progress, refreshed);
+  Object.assign(f.shelf(), refreshed);
   await loadHook("useLibrary", f.dependencies)(f.options).loadBooks();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.checkpoint().updatedAt, prior.updatedAt);
@@ -519,7 +541,7 @@ for (const updatedAt of ["2026-09-30T11:00:00Z", "2026-09-30T15:00:00Z"]) {
     const f = fixture();
     const local = reliability.pendingProgress({ ...f.local, updatedAt }, reliability.syncedProgress(f.server));
     f.write(local);
-    Object.assign(f.book.progress, reliability.summarizeBookProgress(f.book, local));
+    Object.assign(f.shelf(), reliability.summarizeBookProgress(f.book, local));
     controlsFor(f).seekBookPositionInBook(f.book, 1800);
     const sync = loadHook("useProgressSync", f.dependencies)(f.options);
     await sync.persistProgress();
@@ -546,7 +568,7 @@ test("an already journaled seek cannot borrow a later shelf revision on retry", 
   let sync = render();
   await sync.persistProgress();
   const refreshed = { ...f.server, positionSeconds: 2500, bookPositionSeconds: 2500, updatedAt: "1790769720000" };
-  Object.assign(f.book.progress, refreshed);
+  Object.assign(f.shelf(), refreshed);
   sync = render();
   await sync.persistProgress();
   assert.equal(f.writes[1].progress.baseUpdatedAt, f.server.updatedAt);
@@ -699,7 +721,7 @@ test("untouched playback writes nothing and a pending seek persists its target",
   const sync = loadHook("useProgressSync", f.dependencies)(f.options);
   await sync.persistProgress();
   assert.equal(f.checkpoint(), null);
-  assert.deepEqual(f.writes, []);
+  assert.equal(f.writes.length, 0);
   f.options.playbackTouchedRef.current = true;
   f.options.pendingSeekRef.current = { trackId: "track", positionSeconds: 1800 };
   await sync.persistProgress();
@@ -1388,7 +1410,7 @@ for (const store of ["legacy journal", "cache"] as const) {
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(f.checkpoint().localUpdatedAt, local.localUpdatedAt ?? local.updatedAt);
     assert.equal(f.options.libraryProgressReplaysRef.current.size, 0);
-    Object.assign(f.book.progress, f.checkpoint());
+    Object.assign(f.shelf(), f.checkpoint());
     await f.restore();
     assert.equal(f.seeks[0].positionSeconds, 1800);
     assert.equal(f.checkpoint().bookPositionSeconds, 1800);
@@ -1752,7 +1774,7 @@ for (const store of ["none", "legacy"] as const) {
       acknowledgedUpdatedAt: undefined, localUpdatedAt: undefined });
     const remote = { ...f.server, positionSeconds: 1200, bookPositionSeconds: 1200,
       updatedAt: String(Date.parse("2026-09-30T13:00:00Z")) };
-    Object.assign(f.book.progress, remote);
+    Object.assign(f.shelf(), remote);
     f.options.nativeAudio = true;
     f.dependencies["./nativeAudio"].getNativeAudioRecovery = async () => ({
       trackId: "track", positionSeconds: 1800, bookPositionSeconds: 1800, durationSeconds: 7200,
@@ -1814,7 +1836,7 @@ for (const serverAdvanced of [false, true]) {
     const remote = serverAdvanced
       ? { ...f.server, positionSeconds: 1800, bookPositionSeconds: 1800, updatedAt: "1790769660000" }
       : f.server;
-    Object.assign(f.book.progress, remote);
+    Object.assign(f.shelf(), remote);
     f.options.nativeAudio = true;
     f.dependencies["./api"].getProgress = async () => remote;
     f.dependencies["./nativeAudio"].getNativeAudioRecovery = async () => ({
@@ -1839,7 +1861,7 @@ test("acknowledged native recovery is not uploaded again on the next cold start"
   await f.restore();
   const next = fixture();
   next.write(f.checkpoint());
-  Object.assign(next.book.progress, f.checkpoint());
+  Object.assign(next.shelf(), f.checkpoint());
   next.options.nativeAudio = true;
   next.dependencies["./nativeAudio"].getNativeAudioRecovery = async () => recovery;
   next.dependencies["./api"].getProgress = async () => f.checkpoint();
@@ -2094,13 +2116,14 @@ test("a cold Resume reconciles a newer listening position from another device", 
 });
 
 function carCheckpointFixture(session: { bookPositionSeconds: number; updatedAt: number;
-  intentionalRegression?: boolean; baseUpdatedAt?: string }, { unplayed = false, journaled = !unplayed } = {}) {
+  intentionalRegression?: boolean; baseUpdatedAt?: string },
+{ unplayed = false, journaled = !unplayed }: { unplayed?: boolean; journaled?: boolean } = {}) {
   const f = fixture();
   // An unplayed book has no local copy and is listed without progress.
   if (journaled) f.write(reliability.syncedProgress(f.server, "2026-09-30T11:55:00Z"));
   // Native keeps a session until an acknowledgement at least as new arrives,
   // stamped with the revision its library snapshot carried.
-  let native = [{ bookId: "book", trackId: "track", positionSeconds: session.bookPositionSeconds,
+  let native: CarPlaybackSession[] = [{ bookId: "book", trackId: "track", positionSeconds: session.bookPositionSeconds,
     durationSeconds: 7200, finished: false, intentionalRegression: false,
     baseUpdatedAt: f.server.updatedAt, ...session }];
   const acknowledged: number[] = [];
@@ -2167,7 +2190,7 @@ for (const restored of ["localStorage", "indexedDB", "server"] as const) {
     Object.assign(c.down, { localStorage: true, indexedDB: true, server: true });
     const first = c.open();
     await first.car.adoptCarPlaybackState();
-    assert.equal(c.f.book.progress.bookPositionSeconds, 1800, "the shelf shows the car position");
+    assert.equal(c.f.shelf().bookPositionSeconds, 1800, "the shelf shows the car position");
     // The next sync sees the shelf at the car position but nothing durable yet.
     await first.car.adoptCarPlaybackState();
     assert.deepEqual(c.acknowledged, []);
@@ -2218,9 +2241,9 @@ test("CarPlay counts a server answer to the web save that replaced its queued ch
   let release!: () => void;
   const blocked = new Promise<void>(resolve => { release = resolve; });
   const saveProgress = c.f.dependencies["./api"].saveProgress;
-  c.f.dependencies["./api"].saveProgress = async (bookId: string, ...rest: any[]) => {
+  c.f.dependencies["./api"].saveProgress = async (bookId: string, progress: Progress, options?: ProgressWriteOptions) => {
     if (bookId === "blocker") { await blocked; return { ...c.f.server, bookId, accepted: true }; }
-    return saveProgress(bookId, ...rest);
+    return saveProgress(bookId, progress, options);
   };
   const { car, sync } = c.open();
   c.f.options.queuedProgressSaves.current.set("blocker", { bookId: "blocker",
@@ -2325,7 +2348,7 @@ test("a reopened player does not replay a retained CarPlay checkpoint over later
   const { car } = c.open();
   await car.adoptCarPlaybackState();
   assert.equal(c.f.writes.length, 0, "the older car position must not be sent");
-  assert.notEqual(c.f.book.progress.bookPositionSeconds, 1800, "the shelf keeps the later copy");
+  assert.notEqual(c.f.shelf().bookPositionSeconds, 1800, "the shelf keeps the later copy");
   assert.deepEqual(c.acknowledged, [carSession.updatedAt]);
 });
 
@@ -2339,7 +2362,7 @@ test("a server revision that only looks later through clock skew does not discar
   await car.adoptCarPlaybackState();
   assert.deepEqual(c.acknowledged, [], "nothing durable holds the car position yet");
   assert.equal(c.native().length, 1);
-  assert.equal(c.f.book.progress.bookPositionSeconds, 1800);
+  assert.equal(c.f.shelf().bookPositionSeconds, 1800);
   c.down.server = false;
   await car.adoptCarPlaybackState();
   assert.equal(c.f.writes.at(-1)!.progress.bookPositionSeconds, 1800);
@@ -2464,7 +2487,7 @@ test("a CarPlay checkpoint with no local copy and no recorded base stays on the 
   const { car } = c.open();
   await car.adoptCarPlaybackState();
   assert.equal(c.f.writes.length, 0, "no causal base, so no remote replay");
-  assert.equal(c.f.book.progress.bookPositionSeconds, 1800);
+  assert.equal(c.f.shelf().bookPositionSeconds, 1800);
   assert.deepEqual(c.acknowledged, []);
   assert.equal(c.native().length, 1);
 });

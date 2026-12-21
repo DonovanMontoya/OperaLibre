@@ -223,6 +223,9 @@ jobs:
       - name: Lint
         run: npm run lint -w @operalibre/web
 
+      - name: Typecheck
+        run: npm run typecheck -w @operalibre/web
+
       - name: Test
         run: npm test -w @operalibre/web
 

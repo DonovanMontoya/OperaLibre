@@ -269,7 +269,7 @@ test("a new local edit never forgets a server revision and never uses a device c
       if (known.length === 0) {
         assert.equal(pending.acknowledgedUpdatedAt, undefined);
       } else {
-        assert.ok(known.includes(pending.acknowledgedUpdatedAt));
+        assert.ok(pending.acknowledgedUpdatedAt !== undefined && known.includes(pending.acknowledgedUpdatedAt));
         assert.equal(
           progressTimestamp(pending.acknowledgedUpdatedAt!),
           Math.max(...known.map((value) => progressTimestamp(value!)))
