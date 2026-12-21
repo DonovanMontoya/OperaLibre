@@ -8,6 +8,7 @@
     "predev": "npm run chapters:build",
     "prebuild": "npm run chapters:build",
     "pretest": "npm run chapters:build",
+    "pretypecheck": "npm run chapters:build",
     "dev": "vite --host 0.0.0.0 --port 5173",
     "build": "tsc -b && vite build",
     "android:sync": "node ../../script/build_packaged_web.mjs && cap sync android",
