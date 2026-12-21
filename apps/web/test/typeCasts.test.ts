@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { check, checkConfig, type Allowlist, type AllowEntry } from "../lint/typeCasts.ts";
+import { check, checkConfig, TEST_ANY_FIX, type Allowlist, type AllowEntry } from "../lint/typeCasts.ts";
 
 // Built from pieces so this file does not count against its own cap.
 const AS_UNKNOWN = "as " + "unknown as";
@@ -15,7 +15,7 @@ export function contextClass() {
 const castLine = `return (window ${AS_UNKNOWN} { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;`;
 const allowed: AllowEntry = { file: "src/audio.ts", line: castLine, reason: "older WebKit only" };
 const allowlist = (overrides: Partial<Allowlist> = {}): Allowlist =>
-  ({ entries: [allowed], testUnknownCasts: {}, testAnyCasts: {}, ...overrides });
+  ({ entries: [allowed], testUnknownCasts: {}, ...overrides });
 const appOnly = (text: string, list = allowlist()) => check([{ file: "src/audio.ts", text }], [], list, null);
 
 test("a new cast through unknown in app code fails, naming the file, line and fix", () => {
@@ -37,8 +37,8 @@ test("the angle form and a cast split over lines are caught too", () => {
 });
 
 test("comments that read like a cast are not counted", () => {
-  const text = `// the step is the same ${AS_ANY} other\n/*\n * or cast ${AS_UNKNOWN} that\n */\nconst a = b ${AS_ANY}; // not ${AS_UNKNOWN} this\n`;
-  const findings = check([], [{ file: "test/grid.spec.ts", text }], allowlist({ entries: [], testAnyCasts: { "test/grid.spec.ts": 1 } }), null);
+  const text = `// the step is the same ${AS_ANY} other\n/*\n * or cast ${AS_UNKNOWN} that\n */\nconst a = b ${AS_UNKNOWN} C; // not ${AS_ANY} this\n`;
+  const findings = check([], [{ file: "test/grid.spec.ts", text }], allowlist({ entries: [], testUnknownCasts: { "test/grid.spec.ts": 1 } }), null);
   assert.deepEqual(findings, []);
 });
 
@@ -56,10 +56,8 @@ test("cast-like text in strings, template text and regexes is not counted", () =
 test("a cast inside a template interpolation is counted on its own line", () => {
   const text = `const label = \`a ${AS_ANY} \${\`nested \${(b ${AS_ANY}).name}\`} and \${{ c: 1 }.c}\`;\nconst d = (e ${"as"}\n  ${"unknown as"} F);\n`;
   const findings = check([], [{ file: "test/new.test.ts", text }], allowlist({ entries: [] }), null);
-  assert.deepEqual(findings.map((finding) => [finding.kind, finding.message.split(" (")[0], finding.line]), [
-    ["over-cap", "Casts through unknown: 1", 3],
-    ["over-cap", "Casts to any: 1", 1],
-  ]);
+  assert.deepEqual(findings.map((finding) => [finding.kind, finding.line]), [["over-cap", 3], ["test-any", 1]]);
+  assert.match(findings[0].message, /^Casts through unknown: 1 \(/);
 });
 
 test("in TSX, JSX text is not code but expressions in braces are, and a closing tag does not start a regex", () => {
@@ -71,7 +69,7 @@ test("in TSX, JSX text is not code but expressions in braces are, and a closing 
   assert.deepEqual(tsx(`const pick = <T,>(value: T) => value ${AS_UNKNOWN} Row;\n`), [["not-allowlisted", 1]]);
   const spec = (text: string) => check([], [{ file: "test/copy.spec.tsx", text }], allowlist({ entries: [] }), null)
     .map((finding) => [finding.kind, finding.line]);
-  assert.deepEqual(spec(`const el = <p>text</p>; const x = y ${AS_ANY};\n`), [["over-cap", 1]]);
+  assert.deepEqual(spec(`const el = <p>text</p>; const x = y ${AS_ANY};\n`), [["test-any", 1]]);
   assert.deepEqual(spec(`const el = <><b>${AS_ANY}</b>{label}</>;\n`), []);
 });
 
@@ -117,18 +115,36 @@ test("an allowlist entry whose cast was removed is reported as stale, so the lis
 test("a test file above its cap fails, below its cap asks for the cap to come down, and with none left is stale", () => {
   const spec = (casts: number) => ({
     file: "test/reader.spec.ts",
-    text: Array.from({ length: casts }, (_, index) => `const reader${index} = (window ${AS_ANY}).__operalibreReader;`).join("\n"),
+    text: Array.from({ length: casts }, (_, index) => `const reader${index} = (window ${AS_UNKNOWN} Reader).__operalibreReader;`).join("\n"),
   });
   const run = (casts: number, cap: number) =>
-    check([], [spec(casts)], allowlist({ entries: [], testAnyCasts: { "test/reader.spec.ts": cap } }), null);
+    check([], [spec(casts)], allowlist({ entries: [], testUnknownCasts: { "test/reader.spec.ts": cap } }), null);
   assert.deepEqual(run(2, 2), []);
   const over = run(3, 2);
   assert.deepEqual(over.map((finding) => [finding.kind, finding.file]), [["over-cap", "test/reader.spec.ts"]]);
-  assert.match(over[0].message, /^Casts to any: 3 \(lines 1, 2, 3\), above the cap of 2/);
+  assert.match(over[0].message, /^Casts through unknown: 3 \(lines 1, 2, 3\), above the cap of 2/);
   assert.deepEqual(run(1, 2).map((finding) => finding.kind), ["under-cap"]);
   assert.deepEqual(run(0, 2).map((finding) => finding.kind), ["stale"]);
   const uncapped = check([], [{ file: "test/new.test.ts", text: `const a = b ${AS_UNKNOWN} C;` }], allowlist({ entries: [] }), null);
   assert.deepEqual(uncapped.map((finding) => [finding.kind, finding.file]), [["over-cap", "test/new.test.ts"]]);
+});
+
+test("a cast to any in a test fails on every line, names the fix, and cannot be capped", () => {
+  const text = `const realDocument = (globalThis ${AS_ANY}).document;\nconst ok = 1;\nconst realWindow = (globalThis ${AS_ANY}).window;\n`;
+  const findings = check([], [{ file: "test/finishFeedBackground.test.ts", text }], allowlist({ entries: [] }), null);
+  assert.deepEqual(findings.map((finding) => [finding.kind, finding.file, finding.line]), [
+    ["test-any", "test/finishFeedBackground.test.ts", 1],
+    ["test-any", "test/finishFeedBackground.test.ts", 3],
+  ]);
+  assert.ok(findings[0].message.includes(TEST_ANY_FIX));
+  assert.match(findings[0].message, /stubGlobal/);
+  const angle = check([], [{ file: "test/old.test.ts", text: `const value = <${"any"}>input;\n` }], allowlist({ entries: [] }), null);
+  assert.deepEqual(angle.map((finding) => [finding.kind, finding.line]), [["test-any", 1]]);
+  // An old per-file cap no longer lets the cast through, and is itself reported.
+  const capped = check([], [{ file: "test/finishFeedBackground.test.ts", text }],
+    allowlist({ entries: [], testAnyCasts: { "test/finishFeedBackground.test.ts": 2 } }), null);
+  assert.deepEqual(capped.map((finding) => finding.kind), ["test-any", "test-any", "stale"]);
+  assert.match(capped[2].message, /Delete "testAnyCasts"/);
 });
 
 test("the any rule must stay an error with the typescript plugin on", () => {

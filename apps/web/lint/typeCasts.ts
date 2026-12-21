@@ -11,10 +11,10 @@
 // review. An entry that matches no cast fails as stale, so the list only
 // shrinks. `typescript/no-explicit-any` in .oxlintrc.json covers `any` in src.
 //
-// Tests under test/ are not linted by oxlint yet, so for them this counts
-// casts through unknown and `as any` per file against a cap. A count above the
-// cap fails, and so does a count below it: lower the cap in the same change,
-// so it can only go down.
+// Tests under test/ are not linted by oxlint yet, so this covers them itself.
+// A cast to any in a test fails outright. Casts through unknown are counted
+// per file against a cap. A count above the cap fails, and so does a count
+// below it: lower the cap in the same change, so it can only go down.
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
@@ -26,14 +26,18 @@ export const ANY_RULE = "typescript/no-explicit-any";
 
 export type AllowEntry = { file: string; line: string; reason: string };
 export type Caps = Record<string, number>;
-export type Allowlist = { entries: AllowEntry[]; testUnknownCasts: Caps; testAnyCasts: Caps };
+export type Allowlist = { entries: AllowEntry[]; testUnknownCasts: Caps; testAnyCasts?: Caps };
 export type Source = { file: string; text: string };
-export type FindingKind = "not-allowlisted" | "stale" | "missing-reason" | "over-cap" | "under-cap" | "config" | "parse";
+export type FindingKind = "not-allowlisted" | "stale" | "missing-reason" | "over-cap" | "under-cap" | "test-any" | "config" | "parse";
 export type Finding = { kind: FindingKind; file: string; line: number; text?: string; message: string };
 export type Cast = { file: string; line: number; text: string };
 
 export const FIX = "Declare the type (interface, type guard, or `declare global` augmentation) instead of casting through unknown; "
   + `if it truly can't be typed, add an entry with a reason to ${ALLOWLIST}`;
+
+export const TEST_ANY_FIX = "Give the value its real type instead: a typed fake or builder for the object, "
+  + "`Partial<T>` or a full fixture for data, a `declare global` augmentation for a global the test registers, "
+  + "or stubGlobal from test/globalStub.ts to stand in for `document` or `window`";
 
 const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
 
@@ -47,7 +51,7 @@ const parsed = new WeakMap<Source, Parsed>();
  * assertion whose operand, parentheses aside, is an assertion to `unknown`:
  * `x as unknown as T`, `(x as unknown) as T`, `<T><unknown>x`. Each cast is
  * reported on the line of its `unknown` (or of the outer `<` in the angle
- * form), and a cast to any on the line of its `any`.
+ * form), and a cast to any on the line of its `any` (or of its `<`).
  */
 function parse(source: Source): Parsed {
   const cached = parsed.get(source);
@@ -61,7 +65,7 @@ function parse(source: Source): Parsed {
   const { program, errors } = parseSync(file, text);
   const result: Parsed = { unknown: [], any: [], error: errors[0]?.message };
   const visit = (node: Assertion) => {
-    if (node.type === "TSAsExpression" && node.typeAnnotation.type === "TSAnyKeyword") result.any.push(at(node.typeAnnotation.start));
+    if (node.typeAnnotation.type === "TSAnyKeyword") result.any.push(at(node.type === "TSAsExpression" ? node.typeAnnotation.start : node.start));
     let inner: ESTree.Expression = node.expression;
     while (inner.type === "ParenthesizedExpression") inner = inner.expression;
     if ((inner.type === "TSAsExpression" || inner.type === "TSTypeAssertion") && inner.typeAnnotation.type === "TSUnknownKeyword") {
@@ -131,6 +135,18 @@ export function checkTestCaps(sources: Source[], caps: Caps, count: (source: Sou
   return findings;
 }
 
+/** No cast to any in tests: each one fails, with no cap to raise. */
+export function checkTestAny(sources: Source[], caps: Caps | undefined): Finding[] {
+  const findings: Finding[] = sources.flatMap(anyCasts).map((cast) => ({
+    kind: "test-any" as const, file: cast.file, line: cast.line, text: cast.text,
+    message: `"${cast.text}" casts to any, which tests may not do. ${TEST_ANY_FIX}.`,
+  }));
+  if (caps) {
+    findings.push({ kind: "stale", file: ALLOWLIST, line: 0, message: `Casts to any are not allowed in tests, so there are no caps for them. Delete "testAnyCasts" from ${ALLOWLIST}.` });
+  }
+  return findings;
+}
+
 /** The any rule's severity, so the ratchet cannot be stepped around in config. */
 export function checkConfig(config: string): Finding[] {
   const parsed = JSON.parse(config) as { plugins?: string[]; rules?: Record<string, unknown>; overrides?: { files?: unknown; rules?: Record<string, unknown> }[] };
@@ -153,7 +169,7 @@ export function check(app: Source[], tests: Source[], allowlist: Allowlist, conf
     ...checkParses([...app, ...tests]),
     ...checkAppCasts(app, allowlist.entries ?? []),
     ...checkTestCaps(tests, allowlist.testUnknownCasts ?? {}, unknownCasts, "Casts through unknown", "testUnknownCasts"),
-    ...checkTestCaps(tests, allowlist.testAnyCasts ?? {}, anyCasts, "Casts to any", "testAnyCasts"),
+    ...checkTestAny(tests, allowlist.testAnyCasts),
   ];
 }
 
@@ -192,7 +208,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const tests = loadSources(root, "test");
   if (args.includes("--seed")) {
     // Prints today's test counts in allowlist form, for seeding or rebasing.
-    console.log(JSON.stringify({ testUnknownCasts: countsBy(tests, unknownCasts), testAnyCasts: countsBy(tests, anyCasts) }, null, 2));
+    console.log(JSON.stringify({ testUnknownCasts: countsBy(tests, unknownCasts) }, null, 2));
     process.exit(0);
   }
   const allowlist = JSON.parse(readFileSync(allowlistPath, "utf8")) as Allowlist;

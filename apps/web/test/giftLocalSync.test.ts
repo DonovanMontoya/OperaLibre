@@ -84,7 +84,7 @@ test("only real compatible sentence formats, bounded times/hrefs and valid UTF-1
   assert.equal(parseGiftSyncMap(rounded, 30).fragments[0].words?.[0][0], 1);
   rounded.fragments[0].words = [[0.9, 2.5, 0, 5]];
   assert.throws(() => parseGiftSyncMap(rounded, 30));
-  assert.equal(readAlongMode({ readingFile: { extension: "epub" } as any, syncFile: null }, null, false), "unsynced");
+  assert.equal(readAlongMode({ readingFile: { id: "reading", fileName: "book.epub", extension: "epub", contentType: "application/epub+zip", url: "/book.epub" }, syncFile: null }, null, false), "unsynced");
 });
 
 test("aligned import validates the map after native commit, and a failed read recovers without publishing or resetting history", async () => {

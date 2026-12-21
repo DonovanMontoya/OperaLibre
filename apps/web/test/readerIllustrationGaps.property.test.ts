@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { EpubBook } from "../src/epub/index.ts";
+import { epubBook } from "./epubFake.ts";
 import { fc, SEED } from "./propertyCheck.ts";
 import { findIllustrationGaps, illustrationGapAt } from "../src/readerIllustrationGaps.ts";
 import type { Chapter } from "../src/types.ts";
@@ -35,10 +35,10 @@ function makeScenario(betweenArb: fc.Arbitrary<Array<"picture" | "prose">>) {
   }).map((input) => {
     const kinds = ["prose" as const, ...input.between, "prose" as const];
     const sections = kinds.map((kind, index) => section(`section-${index}.xhtml`, index, kind));
-    const book = {
+    const book = epubBook({
       spine: { get: (key: number | string) => typeof key === "number" ? sections[key] : sections.find((entry) => entry.href === key) },
       load: async () => undefined
-    } as unknown as EpubBook;
+    });
     const resumes = input.proseEnds + input.pause;
     const fragments = [
       { startSeconds: input.proseEnds - 10, endSeconds: input.proseEnds, href: sections[0].href, text: "The last sentence before the pictures." },

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createAlignmentStatusUpdater, readAlignmentPreference, writeAlignmentPreference } from "../src/alignmentPreference.ts";
+import { stubGlobal } from "./globalStub.ts";
 
-(globalThis as unknown as { window: unknown }).window = undefined;
+stubGlobal("window", undefined);
 /** The global scope as these tests see it: a window holding only the storage the preference uses. */
 const host: { window?: { localStorage: Pick<Storage, "getItem" | "setItem"> } } = globalThis;
 
