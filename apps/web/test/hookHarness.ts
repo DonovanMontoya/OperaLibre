@@ -3,10 +3,17 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+type HookDependencies = Map<string, (id: string) => unknown>;
+
+declare global {
+  // Where a rewritten hook module looks up its mocked imports.
+  var __hookDependencies: HookDependencies;
+}
+
 const require = createRequire(import.meta.url);
-const registry = new Map<string, (id: string) => unknown>();
+const registry: HookDependencies = new Map();
 let loads = 0;
-(globalThis as any).__hookDependencies = registry;
+globalThis.__hookDependencies = registry;
 
 // Execute the actual hooks with deterministic React, storage, media and API
 // boundaries. No browser clock or network timing is needed to reproduce races.
@@ -30,7 +37,7 @@ export function loadHook(name: string, dependencies: Record<string, unknown>, ex
       const bindings = names.split(",").map(part => part.trim())
         .filter(part => part && !part.startsWith("type "))
         .map(part => part.replace(/^(\S+)\s+as\s+(\S+)$/, "$1: $2"));
-      return `const {${bindings.join(", ")}} = (globalThis as any).__hookDependencies.get(${JSON.stringify(key)})(${JSON.stringify(id)});`;
+      return `const {${bindings.join(", ")}} = globalThis.__hookDependencies.get(${JSON.stringify(key)})(${JSON.stringify(id)});`;
     });
   const directory = mkdtempSync(join(tmpdir(), "operalibre-hook-"));
   try {

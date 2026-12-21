@@ -57,7 +57,13 @@ function fixture() {
   const hook = loadHook("useMetadataEditor", {
     react: { useState, useRef: (value: unknown) => useState({current:value})[0], useEffect: () => {} },
     "./metadataEditor": { metadataEditorFromBook: (book: Book) => ({title:book.title}), metadataUpdateFromEditor: (form: unknown) => form },
-    "./api": Object.fromEntries(Object.keys(api).map(key => [key, (...args: any[]) => (api as any)[key](...args)])),
+    // Read through `api` on each call so a test can swap a method after load.
+    "./api": {
+      getServerStorageKey: () => api.getServerStorageKey(),
+      updateBookMetadata: (id: string, update: object) => api.updateBookMetadata(id, update),
+      uploadBookCover: () => api.uploadBookCover(),
+      removeBookCover: () => api.removeBookCover()
+    },
     "./bookCover": bookCover, "./offline": offline,
     "./formatting": { errorMessage: (error: Error) => error.message }
   });

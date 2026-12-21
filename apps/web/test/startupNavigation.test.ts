@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { stubGlobal } from "./globalStub.ts";
 import { loadHook } from "./hookHarness.ts";
 import { readerHandoff } from "../src/readerHandoff.ts";
 import * as startup from "../src/startup.ts";
@@ -184,8 +185,7 @@ test("cover-screen immersive reader hides the status bar until closed or unfolde
     capabilities: {}, currentUser: {}, brokenLibationAccounts: [], shellRef: ref(null),
     miniPlayerRef: ref(null), readalongOpen: true, immersiveReaderOpen: true, readerClosing: false
   };
-  const previousDocument = globalThis.document;
-  (globalThis as any).document = { documentElement: { classList: { contains: () => false } } };
+  const restoreDocument = stubGlobal("document", { documentElement: { classList: { contains: () => false } } });
   try {
     chrome(base);
     assert.equal(lastState.statusBarHidden, true);
@@ -204,7 +204,6 @@ test("cover-screen immersive reader hides the status bar until closed or unfolde
     chrome(base);
     assert.equal(lastState.statusBarHidden, false);
   } finally {
-    if (previousDocument === undefined) delete (globalThis as any).document;
-    else (globalThis as any).document = previousDocument;
+    restoreDocument();
   }
 });

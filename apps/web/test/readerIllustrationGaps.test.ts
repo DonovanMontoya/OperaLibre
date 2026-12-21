@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import type { EpubBook, EpubContents as Contents } from "../src/epub/index.ts";
+import type { EpubContents as Contents } from "../src/epub/index.ts";
+import { epubBook } from "./epubFake.ts";
 import type { Chapter } from "../src/types.ts";
 import { findIllustrationGaps, illustrationGapAt, imageCfiOnPage } from "../src/readerIllustrationGaps.ts";
 
@@ -39,7 +40,7 @@ it("keeps consecutive illustration chapters on their established spine pages", a
       querySelectorAll: () => index === 1 || index === 2 ? [image] : [] };
     return { href, index, document: { body }, load: async () => undefined, cfiFromElement: () => `${href}-cfi` };
   });
-  const book = { spine: { get: (key: number | string) => typeof key === "number" ? sections[key] : sections.find(s => s.href === key) }, load: async () => undefined } as unknown as EpubBook;
+  const book = epubBook({ spine: { get: (key: number | string) => typeof key === "number" ? sections[key] : sections.find(s => s.href === key) }, load: async () => undefined });
   const fragments = [
     { startSeconds: 0, endSeconds: 30, href: "before.xhtml", text: "Prose." },
     { startSeconds: 60, endSeconds: 80, href: "after.xhtml", text: "Prose." }
@@ -75,7 +76,7 @@ it("uses consecutive description markers to revisit inline figures in order", as
     querySelectorAll: () => [heading, ...pictures] };
   const section = { href: "one.xhtml", index: 0, document: { body }, load: async () => undefined,
     cfiFromElement: (element: unknown) => `picture-${pictures.indexOf(element as typeof pictures[number])}` };
-  const book = { spine: { get: () => section }, load: async () => undefined } as unknown as EpubBook;
+  const book = epubBook({ spine: { get: () => section }, load: async () => undefined });
   const fragments = [{ startSeconds: 2, endSeconds: 8, href: section.href, text: "First sentence." },
     { startSeconds: 20, endSeconds: 29, href: section.href, text: "Last sentence." }];
   const chapters = [chapter(0), { ...chapter(30), title: "Illustration Description 01" },
@@ -97,7 +98,7 @@ it("targets the named heading image after a decorative flourish", async () => {
   const body = { ...headingBody(), querySelectorAll: () => [ornament, heading] };
   const section = { href: "chapter.xhtml", index: 0, document: { body }, load: async () => undefined,
     cfiFromElement: (element: unknown) => element === heading ? "heading-cfi" : "ornament-cfi" };
-  const book = { spine: { get: () => section }, load: async () => undefined } as unknown as EpubBook;
+  const book = epubBook({ spine: { get: () => section }, load: async () => undefined });
   const gaps = await findIllustrationGaps(book, [{ startSeconds: 13, endSeconds: 18, href: section.href, text: "The first sentence." }], [{ ...chapter(0), title: "Dedication" }, { ...chapter(8), title: "Chapter 7 - A New Beginning" }]);
   assert.equal(illustrationGapAt(gaps, 9)?.cfi, "heading-cfi");
   assert.equal(illustrationGapAt(gaps, 9)?.startSeconds, 8);
@@ -116,10 +117,10 @@ it("follows a chapter's trailing illustration before an unspoken part divider", 
     { href: "part.xhtml", index: 1, load: async () => undefined, document: { body: headingBody() } },
     { href: "after.xhtml", index: 2, load: async () => undefined, document: { body: headingBody() } }
   ];
-  const book = {
+  const book = epubBook({
     spine: { get: (key: string | number) => sections.find((section) => section.href === key || section.index === key) },
     load: async () => undefined
-  } as unknown as EpubBook;
+  });
   const fragments = [
     { startSeconds: 0, endSeconds: 9, href: "before.xhtml", text: "The final sentence." },
     { startSeconds: 75, endSeconds: 80, href: "after.xhtml", text: "Chapter prose." }
@@ -144,12 +145,12 @@ it("shows an image-only spine page during an unmapped narrated interval", async 
     picture,
     { href: "after.xhtml", index: 2, prev: () => picture }
   ];
-  const book = {
+  const book = epubBook({
     spine: {
       get: (key: string | number) => sections.find((section) => section.href === key || section.index === key)
     },
     load: async () => undefined
-  } as unknown as EpubBook;
+  });
   const fragments = [
     { startSeconds: 0, endSeconds: 4, href: "before.xhtml", text: "Before." },
     { startSeconds: 74, endSeconds: 79, href: "after.xhtml", text: "After." }
@@ -169,7 +170,7 @@ it("holds a closing illustration through the rest of its audio chapter", async (
   ] as unknown[] };
   const section = { href: "chapter.xhtml", index: 0, document: { body }, load: async () => undefined,
     cfiFromElement: () => "closing-picture-cfi" };
-  const book = { spine: { get: () => section }, load: async () => undefined } as unknown as EpubBook;
+  const book = epubBook({ spine: { get: () => section }, load: async () => undefined });
   const fragments = [{ startSeconds: 1, endSeconds: 10, href: section.href, text: "The final sentence." }];
   const chapters = [{ ...chapter(0), endSeconds: 45 }];
   let gaps = await findIllustrationGaps(book, fragments, chapters);
@@ -194,7 +195,7 @@ it("finds a closing description's unique picture earlier in the completed chapte
   ] as unknown[] };
   const section = { href: "chapter.xhtml", index: 0, document: { body }, load: async () => undefined,
     cfiFromElement: (element: unknown) => element === picture ? "picture-cfi" : "heading-cfi" };
-  const book = { spine: { get: () => section }, load: async () => undefined } as unknown as EpubBook;
+  const book = epubBook({ spine: { get: () => section }, load: async () => undefined });
   const fragments = [
     { startSeconds: 2, endSeconds: 6, href: section.href, text: "First sentence." },
     { startSeconds: 10, endSeconds: 15, href: section.href, text: "Last sentence." }
@@ -220,7 +221,7 @@ it("keeps a split chapter's earlier picture during its closing description witho
   const body = { nodeType: 1, localName: "body", childNodes: [heading, text("First sentence. "), picture, text("Last sentence. Later prose.")] as unknown[] };
   const section = { href: "chapter.xhtml", index: 0, document: { body }, load: async () => undefined,
     cfiFromElement: (element: unknown) => element === picture ? "picture-cfi" : "heading-cfi" };
-  const book = { spine: { get: () => section }, load: async () => undefined } as unknown as EpubBook;
+  const book = epubBook({ spine: { get: () => section }, load: async () => undefined });
   const fragments = [
     { startSeconds: 2, endSeconds: 6, href: section.href, text: "First sentence." },
     { startSeconds: 10, endSeconds: 15, href: section.href, text: "Last sentence." },
@@ -248,11 +249,11 @@ it("turns between a named part image and illustration within the same document",
     },
     { href: "after.xhtml", index: 2 }
   ];
-  const book = {
+  const book = epubBook({
     spine: { get: (key: string | number) => sections.find((section) => section.href === key || section.index === key) },
     load: async () => undefined,
     loaded: { navigation: Promise.resolve({ toc: [{ href: "pictures.xhtml", label: "Day Five" }] }) }
-  } as unknown as EpubBook;
+  });
   const gaps = await findIllustrationGaps(book, [
     { startSeconds: 0, endSeconds: 4, href: "before.xhtml", text: "Before." },
     { startSeconds: 100, endSeconds: 110, href: "after.xhtml", text: "After." }
@@ -277,10 +278,10 @@ it("turns through two narrated picture pages at audiobook chapter markers", asyn
     image("annotated-map.html", 2),
     { href: "after.html", index: 3 }
   ];
-  const book = {
+  const book = epubBook({
     spine: { get: (key: string | number) => sections.find((section) => section.href === key || section.index === key) },
     load: async () => undefined
-  } as unknown as EpubBook;
+  });
   const fragments = [
     { startSeconds: 0, endSeconds: 4, href: "before.html", text: "Before." },
     { startSeconds: 184, endSeconds: 190, href: "after.html", text: "After." }
@@ -306,14 +307,14 @@ it("follows two named image chapters when forced text timing hides their gaps", 
     image("glyphs.html", 2),
     { href: "next-chapter.html", index: 3 }
   ];
-  const book = {
+  const book = epubBook({
     spine: { get: (key: string | number) => sections.find((section) => section.href === key || section.index === key) },
     load: async () => undefined,
     loaded: { navigation: Promise.resolve({ toc: [
       { href: "part-four.html", label: "Part Four: A Knowledge" },
       { href: "glyphs.html", label: "Alethi Glyphs Page 2" }
     ] }) }
-  } as unknown as EpubBook;
+  });
   const fragments = [
     { startSeconds: 0, endSeconds: 9, href: "interlude.html", text: "The Sword." },
     { startSeconds: 15, endSeconds: 25, href: "next-chapter.html", text: "Forced alignment too early." },
@@ -347,10 +348,10 @@ it("finds a narrated image between mapped snippets inside one EPUB section", asy
     load: async () => undefined,
     cfiFromElement: (element: unknown) => element === picture ? "epubcfi(/6/2!/4/2)" : ""
   };
-  const book = {
+  const book = epubBook({
     spine: { get: (key: string | number) => key === 0 || key === "ars.html" ? section : undefined },
     load: async () => undefined
-  } as unknown as EpubBook;
+  });
   const fragments = [
     { startSeconds: 0, endSeconds: 4, href: "ars.html", text: "THE TEN ESSENCES AND THEIR HISTORICAL ASSOCIATIONS" },
     { startSeconds: 204, endSeconds: 210, href: "ars.html", text: "The preceding list is imperfect." }
@@ -374,10 +375,10 @@ it("shows an image chapter heading at the audio marker despite an overlapping ol
     { href: "old.html", index: 0 },
     { href: "new.html", index: 1, document: { body: headingBody() }, load: async () => undefined }
   ];
-  const book = {
+  const book = epubBook({
     spine: { get: (key: string | number) => sections.find((section) => section.href === key || section.index === key) },
     load: async () => undefined
-  } as unknown as EpubBook;
+  });
   const fragments = [
     { startSeconds: 0, endSeconds: 12, href: "old.html", text: "Old sentence." },
     { startSeconds: 16, endSeconds: 20, href: "new.html", text: "First body sentence." }
@@ -398,10 +399,10 @@ it("turns from a narrated picture to its image chapter heading before the first 
     picture,
     { href: "new.html", index: 2, document: { body: headingBody() }, load: async () => undefined }
   ];
-  const book = {
+  const book = epubBook({
     spine: { get: (key: string | number) => sections.find((section) => section.href === key || section.index === key) },
     load: async () => undefined
-  } as unknown as EpubBook;
+  });
   const fragments = [
     { startSeconds: 0, endSeconds: 4, href: "old.html", text: "Old sentence." },
     { startSeconds: 74, endSeconds: 80, href: "new.html", text: "First body sentence." }
@@ -426,10 +427,10 @@ it("shows a brief image-only part page through the next chapter marker", async (
     },
     { href: "chapter88.html", index: 2, document: { body: headingBody() }, load: async () => undefined }
   ];
-  const book = {
+  const book = epubBook({
     spine: { get: (key: string | number) => sections.find((section) => section.href === key || section.index === key) },
     load: async () => undefined
-  } as unknown as EpubBook;
+  });
   const fragments = [
     { startSeconds: 0, endSeconds: 4, href: "interlude.html", text: "This was her reward." },
     { startSeconds: 7.85, endSeconds: 10, href: "chapter88.html", text: "EIGHT YEARS AGO" }
@@ -454,10 +455,10 @@ it("uses a picture audio chapter when the map wrongly continues highlighting tex
     picture,
     { href: "new.html", index: 2, document: { body: headingBody() }, load: async () => undefined }
   ];
-  const book = {
+  const book = epubBook({
     spine: { get: (key: string | number) => sections.find((section) => section.href === key || section.index === key) },
     load: async () => undefined
-  } as unknown as EpubBook;
+  });
   const fragments = [
     { startSeconds: 0, endSeconds: 5, href: "old.html", text: "Before." },
     { startSeconds: 8, endSeconds: 20, href: "new.html", text: "A sentence wrongly timed over the picture." },
@@ -483,14 +484,14 @@ it("ends a separate chapter title picture when its prose starts in the next spin
     document: { body: { textContent: index ? "Chapter prose." : "", querySelector: () => index ? null : ({}) } }
   }));
   for (const includeNextEntry of [false, true]) {
-    const book = {
+    const book = epubBook({
       spine: { get: (key: string | number) => sections.find(section => section.href === key || section.index === key) },
       load: async () => undefined,
       loaded: { navigation: Promise.resolve({ toc: [
         { href: "title.xhtml", label: "Chapter One" },
         ...(includeNextEntry ? [{ href: "next.xhtml", label: "Chapter Two" }] : [])
       ] }) }
-    } as unknown as EpubBook;
+    });
     const fragments = [
       { startSeconds: 5, endSeconds: 20, href: "body.xhtml", text: "Opening prose." },
       { startSeconds: 25, endSeconds: 50, href: "body.xhtml", text: "More prose." }

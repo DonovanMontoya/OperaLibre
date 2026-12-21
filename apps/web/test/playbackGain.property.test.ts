@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { check, fc } from "./propertyCheck.ts";
 import { PlaybackGainChain, streamCanBeBoosted, webAudioBoostSupported } from "../src/playbackGain.ts";
+import { stubGlobal } from "./globalStub.ts";
 
 /**
  * A Web Audio engine that records where each node's output goes and suspends
@@ -65,11 +66,11 @@ function fakeWebAudio(userAgent = "") {
       return { catch() {} };
     }
   }
-  (globalThis as unknown as { window: unknown }).window = {
+  stubGlobal("window", {
     location: { href: "http://books.local/", origin: "http://books.local" },
     navigator: { userAgent },
     AudioContext: FakeContext
-  };
+  });
   return engine;
 }
 
@@ -89,7 +90,12 @@ function fakeElement(refusesTap = false) {
 }
 
 type FakeElement = ReturnType<typeof fakeElement>;
-const attach = (chain: PlaybackGainChain, element: FakeElement) => chain.attach(element as unknown as HTMLAudioElement);
+// PlaybackGainChain takes the real element type. The fake carries only what
+// the chain reads, so this is the one place it stands in for an <audio>.
+function audio(element: FakeElement) {
+  return element as unknown as HTMLAudioElement;
+}
+const attach = (chain: PlaybackGainChain, element: FakeElement) => chain.attach(audio(element));
 
 // A level in decibels, as the slider produces them.
 const level = fc.integer({ min: -6, max: 24 }).map((db) => (db === 0 ? 1 : 10 ** (db / 20)));
@@ -112,9 +118,9 @@ test("the limiter is in the signal path exactly while the book is boosted", () =
     for (const action of steps) {
       if (action.kind === "level") gain = action.gain;
       else element = fakeElement();
-      const routed = chain.isAttachedTo(element as unknown as HTMLAudioElement);
+      const routed = chain.isAttachedTo(audio(element));
       if (routed || (gain > 1 && attach(chain, element))) chain.setGain(gain);
-      if (chain.isAttachedTo(element as unknown as HTMLAudioElement)) {
+      if (chain.isAttachedTo(audio(element))) {
         assert.equal(engine.gainOutput, gain > 1 ? engine.limiter : engine.destination);
       }
     }
@@ -148,8 +154,8 @@ test("a track that refuses to be routed does not stop later tracks being routed"
       const element = fakeElement(refuses);
       assert.equal(attach(chain, element), !refuses);
       if (!refuses) routed = element;
-      assert.equal(chain.isAttachedTo(element as unknown as HTMLAudioElement), !refuses);
-      if (routed) assert.equal(chain.isAttachedTo(routed as unknown as HTMLAudioElement), true);
+      assert.equal(chain.isAttachedTo(audio(element)), !refuses);
+      if (routed) assert.equal(chain.isAttachedTo(audio(routed)), true);
     }
   }));
 });
