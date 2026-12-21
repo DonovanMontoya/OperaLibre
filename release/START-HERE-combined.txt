@@ -120,4 +120,6 @@ Allow OperaLibre through the computer's firewall if asked. Do not expose this
 plain HTTP address directly to the public internet.
 
 In lan mode, until the administrator account exists, any device on the
-network can open the setup form, so create the account right away.
+network can open the setup form, so create the account right away. To
+require a one-time setup code from the server log, set
+require_setup_token = true in server.config.

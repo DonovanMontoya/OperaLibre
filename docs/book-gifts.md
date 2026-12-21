@@ -133,6 +133,8 @@ Either way, you can check the broker by opening `https://your-broker-address/gif
 
 Keep the server running until the gift arrives. **Revoke gift** in the same sheet cancels a link that has not been used. A copy someone has already accepted cannot be taken back.
 
+The server also revokes a sender's unused gifts and stops any transfer in progress when the sender's account is removed, when a reader loses access to the gifted book, or when an owner is demoted while readers are not allowed to send.
+
 ## 5. Receive a gift
 
 1. Install the OperaLibre app on the phone. Gifts need a build that includes them: a recent nightly or TestFlight build.

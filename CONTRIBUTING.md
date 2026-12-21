@@ -44,7 +44,7 @@ Native app builds use rustup to compile the gift archive validator for each targ
 | macOS host app | `apps/macos` |
 | Launcher and updater | `apps/launcher` |
 | Documentation site | `docs/` |
-| Shared Rust crates (M4B chapter reader, gift archive validator) | `crates/` |
+| Shared Rust crates (M4B chapter reader, gift archive validator, PDF inspector) | `crates/` |
 | Follow-along sync add-on | `addons/readalong-sync` |
 | Book gift broker (Cloudflare Worker) | `share-broker/` |
 | Website (operalibre.com) | `com-operalibre-site/` |
