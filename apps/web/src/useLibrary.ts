@@ -125,6 +125,12 @@ export function useLibrary({
     const reconnecting = unreachableFailuresRef.current > 0;
     const attemptStartedAt = Date.now();
     let keepLoading = false;
+    // The server is up but has not answered with a catalogue yet. With nothing
+    // to show meanwhile, the shelf is loading rather than empty.
+    const waitForCatalogue = (nothingCached: boolean) => {
+      keepLoading = nothingCached;
+      if (nothingCached) setIsLoading(true);
+    };
     if (!reconnecting) {
       setIsLoading(true);
       setError(null);
@@ -419,6 +425,7 @@ export function useLibrary({
         // anything, and ask again when it said to.
         setIsOffline(false);
         setError("The server is still loading its library. The shelf refreshes once it is ready.");
+        waitForCatalogue(!cached.length);
         retryIn(Math.min(30_000, Math.max(2_000, (loadError.retryAfterSeconds ?? 5) * 1000)));
         return;
       }
@@ -427,7 +434,7 @@ export function useLibrary({
         unreachableFailuresRef.current = 0;
         setIsOffline(false);
         setError(null);
-        keepLoading = !cached.length;
+        waitForCatalogue(!cached.length);
         retryIn(Math.min(30_000, Math.max(1_000, (loadError.retryAfterSeconds ?? 2) * 1000)));
         return;
       }

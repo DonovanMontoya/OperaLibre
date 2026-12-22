@@ -3546,10 +3546,6 @@ button.upload-file-picker {
   gap: 4px;
   width: 100%;
   padding: 18px 20px;
-  /* `hidden` lets the landscape Ledger's grid squeeze the card below its
-     words; `clip` does not. */
-  overflow: hidden;
-  overflow: clip;
   border: 0;
   border-radius: 14px;
   text-align: left;

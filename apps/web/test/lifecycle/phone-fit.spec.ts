@@ -7,7 +7,7 @@ const site = useViteServer();
 const user = { id: 'fit-reader', username: 'Reader', isAdmin: false, isOwner: false,
   allowedBookIds: null, libationAccess: 'none', createdAt: '1700000000' };
 
-async function openShell(page: Page, platform: 'ios' | 'android' | 'web', booksReady?: Promise<void>) {
+async function openShell(page: Page, platform: 'ios' | 'android' | 'web', booksReady?: Promise<void>, scanning = () => false) {
   const books = library(6);
   books.forEach(book => book.tracks.forEach(track => { track.streamUrl = `/fixture-${track.index}.wav`; }));
   books[0].chapters = [{ id: 'fit-chapter', title: 'A beginning', trackId: books[0].tracks[0].id, trackIndex: 0, startSeconds: 0, endSeconds: 240, source: 'embedded' }];
@@ -24,7 +24,14 @@ async function openShell(page: Page, platform: 'ios' | 'android' | 'web', booksR
     let body: unknown = [];
     if (path === '/api/auth/status') body = { setupRequired: false, user, mediaToken: 'fixture' };
     else if (path === '/api/auth/me') body = user;
-    else if (path === '/api/books') { await booksReady; body = books; }
+    else if (path === '/api/books') {
+      await booksReady;
+      if (scanning()) {
+        await route.fulfill({ status: 503, headers: { 'Retry-After': '2' }, json: { message: 'The library is still loading.' } });
+        return;
+      }
+      body = books;
+    }
     else if (path.endsWith('/progress')) {
       body = { bookId: books[0].id, trackId: books[0].tracks[0].id, positionSeconds: 60, bookPositionSeconds: 60, durationSeconds: 240, updatedAt: '2026-10-01T00:00:00Z' };
     }
@@ -48,6 +55,17 @@ test('the web player says the library is loading, not that the shelf is empty', 
   await expect(pane).toContainText('Loading library');
   await expect(pane).not.toContainText('An empty shelf');
   release();
+  await expect(pane).toContainText('Nothing playing');
+});
+
+test('the web player keeps saying the library is loading while the server scans it', async ({ page }) => {
+  let scanning = true;
+  await openShell(page, 'web', undefined, () => scanning);
+  await expect(page.getByText('The server is still loading its library.').first()).toBeAttached();
+  const pane = page.locator('.empty-player');
+  await expect(pane).toContainText('Loading library');
+  await expect(pane).not.toContainText('An empty shelf');
+  scanning = false;
   await expect(pane).toContainText('Nothing playing');
 });
 
@@ -76,19 +94,29 @@ for (const [platform, width] of [['ios', 375], ['ios', 402], ['android', 360]] a
   });
 }
 
-test('Folio keeps its next pieces inside their box on a short phone', async ({ page }) => {
-  await page.setViewportSize({ width: 375, height: 600 });
-  await openShell(page, 'ios');
-  await page.locator('.spine-tab').filter({ hasText: 'Games' }).click();
-  await page.getByRole('tab', { name: 'Folio', exact: true }).click();
-  const box = page.locator('.folio-next-box');
-  await expect(box.locator('.folio-block').first()).toBeVisible();
-  const spill = await box.evaluate(element => {
-    const bottom = element.getBoundingClientRect().bottom;
-    return Math.max(...[...element.querySelectorAll('.folio-block')].map(block => block.getBoundingClientRect().bottom - bottom));
+for (const [width, height, playing] of [[375, 600, false], [375, 600, true], [320, 568, false]] as const) {
+  test(`Folio keeps its next pieces inside their box at ${width}×${height}${playing ? ' with the mini player' : ''}`, async ({ page }) => {
+    // Every draw is the same, so the queue always holds the tall pieces.
+    await page.addInitScript(() => { Math.random = () => 0; });
+    await page.setViewportSize({ width, height });
+    const books = await openShell(page, 'ios');
+    if (playing) {
+      await page.getByRole('button', { name: `Continue reading ${books[0].title}`, exact: true }).first().click();
+      await expect(page.locator('.native-now-play')).toBeVisible();
+    }
+    await page.locator('.spine-tab').filter({ hasText: 'Games' }).click();
+    await page.getByRole('tab', { name: 'Folio', exact: true }).click();
+    const queue = page.locator('.folio-next-list');
+    const pieces = queue.locator('.folio-mini-grid').filter({ visible: true });
+    await expect(pieces.first()).toBeVisible();
+    const box = (await queue.boundingBox())!;
+    for (const piece of await pieces.all()) {
+      const bounds = (await piece.boundingBox())!;
+      expect(bounds.y).toBeGreaterThanOrEqual(box.y - 0.5);
+      expect(bounds.y + bounds.height).toBeLessThanOrEqual(box.y + box.height + 0.5);
+    }
   });
-  expect(spill).toBeLessThanOrEqual(0);
-});
+}
 
 test('Restart keeps its first letter on a 360px Android phone', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
