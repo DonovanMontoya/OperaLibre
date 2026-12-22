@@ -1,0 +1,140 @@
+import { test, expect, type Page } from '@playwright/test';
+import { useViteServer } from './viteServer';
+import { library, wav } from '../performance/fixtures';
+
+const site = useViteServer();
+
+const user = { id: 'fit-reader', username: 'Reader', isAdmin: false, isOwner: false,
+  allowedBookIds: null, libationAccess: 'none', createdAt: '1700000000' };
+
+async function openShell(page: Page, platform: 'ios' | 'android' | 'web', booksReady?: Promise<void>) {
+  const books = library(6);
+  books.forEach(book => book.tracks.forEach(track => { track.streamUrl = `/fixture-${track.index}.wav`; }));
+  books[0].chapters = [{ id: 'fit-chapter', title: 'A beginning', trackId: books[0].tracks[0].id, trackIndex: 0, startSeconds: 0, endSeconds: 240, source: 'embedded' }];
+  books[0].progress = { status: 'inProgress', bookPositionSeconds: 60, durationSeconds: 240, remainingSeconds: 180, percentComplete: 25, updatedAt: '2026-10-01T00:00:00Z' };
+  const audio = wav();
+  await page.route('**/fixture-*.wav*', route => route.fulfill({ contentType: 'audio/wav', body: audio, headers: { 'Accept-Ranges': 'bytes' } }));
+  await page.addInitScript(() => {
+    localStorage.setItem('operalibre.serverUrl', location.origin);
+    localStorage.setItem('operalibre.serverType', 'operalibre');
+    localStorage.setItem('operalibre.games.enabled', 'true');
+  });
+  await page.route('**/api/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    let body: unknown = [];
+    if (path === '/api/auth/status') body = { setupRequired: false, user, mediaToken: 'fixture' };
+    else if (path === '/api/auth/me') body = user;
+    else if (path === '/api/books') { await booksReady; body = books; }
+    else if (path.endsWith('/progress')) {
+      body = { bookId: books[0].id, trackId: books[0].tracks[0].id, positionSeconds: 60, bookPositionSeconds: 60, durationSeconds: 240, updatedAt: '2026-10-01T00:00:00Z' };
+    }
+    else if (path === '/api/profile/stats') body = { totalHoursRead: 12, booksFinished: 2, totalTracksCompleted: 4,
+      currentStreakDays: 1, longestStreakDays: 2, avgDailyMinutes: 20, lastListenedAt: null,
+      favoriteNarrator: 'A narrator', favoriteGenre: 'Fantasy', daysActive: 2, memberSince: '1700000000',
+      streakCalendar: [], recentBooks: [], measuringSince: null };
+    else if (path === '/api/libation/status') body = { accounts: [], configured: false, available: false };
+    else if (path === '/api/me/libro') body = { connected: false, accounts: [], books: [], jobs: [] };
+    await route.fulfill({ json: body });
+  });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto(platform === 'web' ? site.url : `${site.url}test/duo-shell.html?platform=${platform}`);
+  return books;
+}
+
+test('the web player says the library is loading, not that the shelf is empty', async ({ page }) => {
+  let release!: () => void;
+  await openShell(page, 'web', new Promise<void>(resolve => { release = resolve; }));
+  const pane = page.locator('.empty-player');
+  await expect(pane).toContainText('Loading library');
+  await expect(pane).not.toContainText('An empty shelf');
+  release();
+  await expect(pane).toContainText('Nothing playing');
+});
+
+for (const [platform, width] of [['ios', 375], ['ios', 402], ['android', 360]] as const) {
+  test(`the sort menu fits every choice on a ${width}px ${platform} phone`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await openShell(page, platform);
+    const sort = page.getByRole('combobox', { name: 'Sort library by' });
+    await expect(sort).toBeVisible();
+    const { room, widest } = await sort.evaluate((select: HTMLSelectElement) => {
+      const style = getComputedStyle(select);
+      const probe = document.createElement('span');
+      probe.style.cssText = 'position:absolute;visibility:hidden;white-space:nowrap';
+      probe.style.font = style.font;
+      probe.style.letterSpacing = style.letterSpacing;
+      probe.style.textTransform = style.textTransform;
+      document.body.append(probe);
+      const widths = [...select.options].map(option => {
+        probe.textContent = option.label;
+        return probe.getBoundingClientRect().width;
+      });
+      probe.remove();
+      return { room: select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight), widest: Math.max(...widths) };
+    });
+    expect(room).toBeGreaterThanOrEqual(widest);
+  });
+}
+
+test('Folio keeps its next pieces inside their box on a short phone', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 600 });
+  await openShell(page, 'ios');
+  await page.locator('.spine-tab').filter({ hasText: 'Games' }).click();
+  await page.getByRole('tab', { name: 'Folio', exact: true }).click();
+  const box = page.locator('.folio-next-box');
+  await expect(box.locator('.folio-block').first()).toBeVisible();
+  const spill = await box.evaluate(element => {
+    const bottom = element.getBoundingClientRect().bottom;
+    return Math.max(...[...element.querySelectorAll('.folio-block')].map(block => block.getBoundingClientRect().bottom - bottom));
+  });
+  expect(spill).toBeLessThanOrEqual(0);
+});
+
+test('Restart keeps its first letter on a 360px Android phone', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  const books = await openShell(page, 'android');
+  await page.getByRole('button', { name: `Continue reading ${books[0].title}`, exact: true }).first().click();
+  const label = page.locator('.native-now-chapter span').first();
+  await expect(label).toBeVisible();
+  await expect.poll(() => label.evaluate(element => {
+    const text = document.createRange();
+    text.selectNodeContents(element);
+    return text.getBoundingClientRect().left - element.closest('.native-now-playing')!.getBoundingClientRect().left;
+  })).toBeGreaterThanOrEqual(0);
+});
+
+test('a book opened from the open Duo Shelf leaves no loose alphabet beside the covers', async ({ page }) => {
+  await page.setViewportSize({ width: 951, height: 669 });
+  await openShell(page, 'ios');
+  await page.evaluate(async () => {
+    const path = '/src/deviceFold.ts';
+    const { applyDeviceFold } = await import(path);
+    applyDeviceFold(document.documentElement, { posture: 'flat', angle: 180,
+      fold: { x: 460, y: 0, width: 31, height: 669, axis: 'vertical', active: false } });
+  });
+  await page.getByRole('button', { name: 'Grid view', exact: true }).click();
+  await expect(page.locator('.book-letter-index')).toBeVisible();
+  await page.locator('.book-row').first().click();
+  await expect(page.locator('main.native-shell')).toHaveClass(/library-book-open/);
+  await expect(page.locator('.book-letter-index')).toBeHidden();
+  const letter = (await page.locator('.book-letter').first().boundingBox())!;
+  const row = (await page.locator('.book-row').first().boundingBox())!;
+  expect(letter.y + letter.height).toBeLessThanOrEqual(row.y);
+});
+
+for (const [device, width, height] of [['iPhone', 874, 402], ['iPad', 1194, 834]] as const) {
+  test(`the Wrapped card on a landscape ${device} Ledger shows all its words`, async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-12-15T12:00:00'));
+    await page.setViewportSize({ width, height });
+    if (device === 'iPad') {
+      await page.addInitScript(() => Object.defineProperty(navigator, 'userAgent', { value: 'iPad' }));
+    }
+    await openShell(page, 'ios');
+    await page.route('**/api/profile/wrapped*', route => route.fulfill({ status: 404, json: {} }));
+    await page.locator('.spine-tab').filter({ hasText: 'Ledger' }).click();
+    const card = page.locator('.wrapped-entry');
+    await expect(card).toBeVisible();
+    const { shown, needed } = await card.evaluate(element => ({ shown: element.clientHeight, needed: element.scrollHeight }));
+    expect(shown).toBeGreaterThanOrEqual(needed);
+  });
+}

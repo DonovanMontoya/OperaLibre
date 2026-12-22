@@ -1436,6 +1436,27 @@ html.native-app .folio-next-list {
   justify-content: space-evenly;
   gap: 4px;
 }
+/* A short board (iPhone SE, or a small window) has no height for three pieces
+   at full size: they ran over the level below. The preview shrinks to the
+   queue's own box, and the third piece steps aside when it is shorter still.
+   The cell size set below stands in where container units are missing. */
+@supports (width: 1cqh) {
+  html.native-app .folio-next-list {
+    container-type: size;
+    width: 100%;
+    overflow: hidden;
+  }
+  html.native-app .folio-next-list .folio-panel-preview { min-height: 0; }
+  html.native-app .folio-next-list .folio-mini-grid {
+    --folio-p-cell: clamp(4px, min(100cqw / 8, (100cqh - 14px) / 6), 16px);
+  }
+  @container (max-height: 62px) {
+    html.native-app .folio-next-list > .folio-panel-preview:nth-child(n + 3) { display: none; }
+    html.native-app .folio-next-list .folio-mini-grid {
+      --folio-p-cell: clamp(4px, min(100cqw / 8, (100cqh - 9px) / 4), 16px);
+    }
+  }
+}
 html.native-app .folio-level-box {
   flex: none;
   padding: 5px 6px;

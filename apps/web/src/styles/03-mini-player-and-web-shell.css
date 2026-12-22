@@ -2523,6 +2523,8 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
 .behavior-settings > summary::-webkit-details-marker { display: none; }
 .behavior-settings > summary > span { display: grid; gap: 4px; }
 .behavior-settings > summary strong { color: var(--ink); font: 500 1.1rem/1.2 "Fraunces", serif; }
+/* The label's small-caps spacing is for its own tiny size, not a heading's. */
+.user-menu .behavior-settings > summary .section-label { letter-spacing: normal; text-transform: none; }
 .behavior-settings > summary small { color: var(--ink-faded); font: italic 0.85rem/1.35 "Fraunces", serif; }
 .behavior-settings > summary > svg { flex: none; color: var(--ink-faded); }
 .behavior-settings[open] > summary > svg { transform: rotate(180deg); }
@@ -3544,7 +3546,10 @@ button.upload-file-picker {
   gap: 4px;
   width: 100%;
   padding: 18px 20px;
+  /* `hidden` lets the landscape Ledger's grid squeeze the card below its
+     words; `clip` does not. */
   overflow: hidden;
+  overflow: clip;
   border: 0;
   border-radius: 14px;
   text-align: left;

@@ -138,6 +138,7 @@ export function PlayerPane({
   hasPreviousChapter,
   ios,
   isOperaLibre,
+  isLoading,
   isPlaying,
   isViewingPlayingBook,
   jumpToChapter,
@@ -239,6 +240,7 @@ export function PlayerPane({
   hasPreviousChapter: boolean;
   ios: boolean;
   isOperaLibre: boolean;
+  isLoading: boolean;
   isPlaying: boolean;
   isViewingPlayingBook: boolean;
   jumpToChapter: (chapter: Chapter) => void;
@@ -1833,6 +1835,8 @@ export function PlayerPane({
                 <span>Browse the library</span>
               </button>
             </>
+          ) : isLoading ? (
+            <p role="status">Loading library…</p>
           ) : localMode && ios ? (
             <>
               <h2>Start listening</h2>

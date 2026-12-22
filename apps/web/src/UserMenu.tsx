@@ -6,7 +6,7 @@ import { AgentAccessMenuItem } from "./AgentAccess";
 import type { usePurchases } from "./usePurchases";
 import type { useReadalong } from "./useReadalong";
 import type { useReaderPreferences } from "./useReaderPreferences";
-import { AlertCircle, LogOut, Pencil, ScrollText, UserCog } from "lucide-react";
+import { AlertCircle, ChevronDown, LogOut, Palette, Pencil, ScrollText, UserCog } from "lucide-react";
 import { FOLLOW_AGGRESSIVENESS_LABELS, type FollowAggressiveness } from "./readalongPreferences";
 import { useState, type CSSProperties, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { updateAvatar } from "./api";
@@ -243,7 +243,10 @@ export function renderUserMenu({
         </button>
       ) : null}
       {!native ? <details className="behavior-settings user-menu-display">
-        <summary><span><strong>Display</strong><small>Color vision and visual cues</small></span></summary>
+        <summary>
+          <span><strong className="section-label"><Palette size={13} aria-hidden="true" /> Display</strong><small>Color vision and visual cues</small></span>
+          <ChevronDown size={16} aria-hidden="true" />
+        </summary>
         <div className="behavior-settings-body"><ColorVisionSettings {...displaySettings} /></div>
       </details> : null}
       {!native && capabilities.clips ? <BetaFeaturesSettings enabled={readerPreferences.clippingEnabled} onToggle={readerPreferences.toggleClippingEnabled} /> : null}
