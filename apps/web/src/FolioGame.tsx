@@ -566,7 +566,7 @@ export function FolioGame() {
                 </span>
               </button>
 
-              <div className="folio-panel-box folio-next-box" aria-label={`Next pieces: ${nextPieces.join(", ")}`}>
+              <div className="folio-panel-box folio-next-box" role="img" aria-label={`Next pieces: ${nextPieces.join(", ")}`}>
                 <span className="folio-panel-label">Next</span>
                 <div className="folio-next-list">
                   {nextPieces.map((kind, idx) => (

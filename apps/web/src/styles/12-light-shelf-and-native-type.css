@@ -1464,6 +1464,22 @@ html.native-app[data-text-large] .games-shell :is(.match-play-area, .match-board
   min-height: 0;
 }
 
+/* That turns off the board's own short layout (04-native-shell.css), so on a
+   phone Folio's side boxes always take their single rows here, with labels
+   that leave the pieces their width. Wider boards have the height to stack. */
+@media (max-width: 480px) {
+  html.native-app[data-text-large] .folio-panel-box {
+    flex-direction: row;
+    gap: 6px;
+    padding: 4px 6px;
+  }
+
+  html.native-app[data-text-large] .folio-hold-box { min-height: 34px; }
+  html.native-app[data-text-large] .folio-next-list { align-self: stretch; }
+  html.native-app[data-text-large] .folio-panel-label { font-size: min(0.56rem, 16px); letter-spacing: 0; }
+  html.native-app[data-text-large] .folio-level-value { font-size: 20px; }
+}
+
 html.native-app[data-text-large] .match-board,
 html.native-app[data-text-large] .native-shell.has-mini-player .match-board {
   width: 100%;
@@ -1476,3 +1492,24 @@ html.native-app .continue-reading-book .cover-art-frame.cover-mark {
   object-fit: cover;
 }
 
+/* Beside the direction and view buttons a phone leaves the sort menu too
+   little room for its label and a value: "Title" ran under the arrow. The
+   value is the part that changes, so it takes the space. */
+@media (max-width: 430px) {
+  html.native-app .library-pane .library-sort > span { display: none; }
+
+  html.native-app.platform-ios:not([data-fold-axis]) .library-pane.purchase-browsing .library-toolbar > .purchase-account-filter select {
+    padding-inline: 10px 26px;
+    background-position: right 10px center;
+  }
+}
+
+/* At 360px the transport was 12px wider than its column, so "Restart" lost
+   its first letter at the edge. The skip buttons give up that width. */
+@media (max-width: 380px) and (orientation: portrait) {
+  html.native-app:not([data-fold-posture]) .native-shell
+    > .player-pane.has-native-player.native-player-view-now.fit-playback:not(.has-reader) .native-now-transport {
+    & .native-now-seek { flex-basis: 48px; width: 48px; }
+    & > button.native-now-chapter:not(.native-now-play) span { letter-spacing: 0; }
+  }
+}
