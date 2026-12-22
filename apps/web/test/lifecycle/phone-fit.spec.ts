@@ -58,12 +58,11 @@ test('the web player says the library is loading, not that the shelf is empty', 
   await expect(pane).toContainText('Nothing playing');
 });
 
-test('the web player keeps saying the library is loading while the server scans it', async ({ page }) => {
+test('the web player says the server is still scanning, not that the shelf is empty', async ({ page }) => {
   let scanning = true;
   await openShell(page, 'web', undefined, () => scanning);
-  await expect(page.getByText('The server is still loading its library.').first()).toBeAttached();
   const pane = page.locator('.empty-player');
-  await expect(pane).toContainText('Loading library');
+  await expect(pane).toContainText('The server is still loading its library.');
   await expect(pane).not.toContainText('An empty shelf');
   scanning = false;
   await expect(pane).toContainText('Nothing playing');
@@ -94,8 +93,12 @@ for (const [platform, width] of [['ios', 375], ['ios', 402], ['android', 360]] a
   });
 }
 
-for (const [width, height, playing] of [[375, 600, false], [375, 600, true], [320, 568, false]] as const) {
-  test(`Folio keeps its next pieces inside their box at ${width}×${height}${playing ? ' with the mini player' : ''}`, async ({ page }) => {
+for (const { width, height, playing = false, textSize = 100 } of [
+  { width: 375, height: 600 }, { width: 375, height: 600, playing: true }, { width: 320, height: 568 },
+  { width: 320, height: 568, textSize: 175 }, { width: 320, height: 568, textSize: 200 }, { width: 375, height: 667, textSize: 200 }
+]) {
+  const state = `${width}×${height}${playing ? ' with the mini player' : ''}${textSize > 100 ? ` at ${textSize}% text` : ''}`;
+  test(`Folio keeps its next pieces inside their box at ${state}`, async ({ page }) => {
     // Every draw is the same, so the queue always holds the tall pieces.
     await page.addInitScript(() => { Math.random = () => 0; });
     await page.setViewportSize({ width, height });
@@ -104,14 +107,24 @@ for (const [width, height, playing] of [[375, 600, false], [375, 600, true], [32
       await page.getByRole('button', { name: `Continue reading ${books[0].title}`, exact: true }).first().click();
       await expect(page.locator('.native-now-play')).toBeVisible();
     }
+    if (textSize > 100) {
+      await page.evaluate(size => {
+        document.documentElement.style.fontSize = `${size}%`;
+        document.documentElement.toggleAttribute('data-text-large', true);
+      }, textSize);
+    }
     await page.locator('.spine-tab').filter({ hasText: 'Games' }).click();
+    if (playing) await expect(page.locator('main.native-shell')).toHaveClass(/has-mini-player/);
     await page.getByRole('tab', { name: 'Folio', exact: true }).click();
     const queue = page.locator('.folio-next-list');
     const pieces = queue.locator('.folio-mini-grid').filter({ visible: true });
     await expect(pieces.first()).toBeVisible();
+    expect(await pieces.count()).toBeGreaterThanOrEqual(2);
     const box = (await queue.boundingBox())!;
     for (const piece of await pieces.all()) {
       const bounds = (await piece.boundingBox())!;
+      expect(bounds.x).toBeGreaterThanOrEqual(box.x - 0.5);
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(box.x + box.width + 0.5);
       expect(bounds.y).toBeGreaterThanOrEqual(box.y - 0.5);
       expect(bounds.y + bounds.height).toBeLessThanOrEqual(box.y + box.height + 0.5);
     }

@@ -2379,6 +2379,7 @@ export function MainApp({
         hasNextChapter={hasNextChapter}
         hasPreviousChapter={hasPreviousChapter}
         ios={ios}
+        libraryError={error}
         isLoading={isLoading}
         isOperaLibre={isOperaLibre}
         isPlaying={isPlaying}
