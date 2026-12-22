@@ -1475,12 +1475,12 @@ html.native-app .folio-mini-grid {
   }
   html.native-app .folio-next-list .folio-panel-preview { min-height: 0; }
   html.native-app .folio-next-list .folio-mini-grid {
-    --folio-p-cell: clamp(4px, min(100cqw / 8, (100cqh - 14px) / 6), 16px);
+    --folio-p-cell: clamp(4px, min(100cqw / 7, (100cqh - 14px) / 6), 16px);
   }
   @container (max-height: 62px) {
     html.native-app .folio-next-list > .folio-panel-preview:nth-child(n + 3) { display: none; }
     html.native-app .folio-next-list .folio-mini-grid {
-      --folio-p-cell: clamp(4px, min(100cqw / 8, (100cqh - 9px) / 4), 16px);
+      --folio-p-cell: clamp(4px, min(100cqw / 7, (100cqh - 9px) / 4), 16px);
     }
   }
   @container (max-height: 24px) {

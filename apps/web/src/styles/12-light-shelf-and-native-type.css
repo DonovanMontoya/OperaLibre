@@ -1464,19 +1464,21 @@ html.native-app[data-text-large] .games-shell :is(.match-play-area, .match-board
   min-height: 0;
 }
 
-/* That turns off the board's own short layout (04-native-shell.css), so
-   Folio's side boxes always take their single rows here, with labels that
-   leave the pieces their width. */
-html.native-app[data-text-large] .folio-panel-box {
-  flex-direction: row;
-  gap: 6px;
-  padding: 4px 6px;
-}
+/* That turns off the board's own short layout (04-native-shell.css), so on a
+   phone Folio's side boxes always take their single rows here, with labels
+   that leave the pieces their width. Wider boards have the height to stack. */
+@media (max-width: 480px) {
+  html.native-app[data-text-large] .folio-panel-box {
+    flex-direction: row;
+    gap: 6px;
+    padding: 4px 6px;
+  }
 
-html.native-app[data-text-large] .folio-hold-box { min-height: 34px; }
-html.native-app[data-text-large] .folio-next-list { align-self: stretch; }
-html.native-app[data-text-large] .folio-panel-label { font-size: min(0.56rem, 16px); letter-spacing: 0; }
-html.native-app[data-text-large] .folio-level-value { font-size: 20px; }
+  html.native-app[data-text-large] .folio-hold-box { min-height: 34px; }
+  html.native-app[data-text-large] .folio-next-list { align-self: stretch; }
+  html.native-app[data-text-large] .folio-panel-label { font-size: min(0.56rem, 16px); letter-spacing: 0; }
+  html.native-app[data-text-large] .folio-level-value { font-size: 20px; }
+}
 
 html.native-app[data-text-large] .match-board,
 html.native-app[data-text-large] .native-shell.has-mini-player .match-board {

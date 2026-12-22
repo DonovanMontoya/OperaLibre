@@ -95,7 +95,8 @@ for (const [platform, width] of [['ios', 375], ['ios', 402], ['android', 360]] a
 
 for (const { width, height, playing = false, textSize = 100 } of [
   { width: 375, height: 600 }, { width: 375, height: 600, playing: true }, { width: 320, height: 568 },
-  { width: 320, height: 568, textSize: 175 }, { width: 320, height: 568, textSize: 200 }, { width: 375, height: 667, textSize: 200 }
+  { width: 320, height: 568, textSize: 175 }, { width: 320, height: 568, textSize: 200 }, { width: 375, height: 667, textSize: 200 },
+  { width: 874, height: 402, textSize: 200 }, { width: 1194, height: 834, textSize: 200 }
 ]) {
   const state = `${width}×${height}${playing ? ' with the mini player' : ''}${textSize > 100 ? ` at ${textSize}% text` : ''}`;
   test(`Folio keeps its next pieces inside their box at ${state}`, async ({ page }) => {
@@ -115,6 +116,7 @@ for (const { width, height, playing = false, textSize = 100 } of [
     }
     await page.locator('.spine-tab').filter({ hasText: 'Games' }).click();
     if (playing) await expect(page.locator('main.native-shell')).toHaveClass(/has-mini-player/);
+    if (playing) await expect(page.locator('.mini-player')).toBeVisible();
     await page.getByRole('tab', { name: 'Folio', exact: true }).click();
     const queue = page.locator('.folio-next-list');
     const pieces = queue.locator('.folio-mini-grid').filter({ visible: true });
