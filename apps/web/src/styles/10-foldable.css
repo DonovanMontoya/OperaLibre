@@ -2465,11 +2465,12 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
   border-radius: 4px;
 }
 
-/* Beside the player on Listening the same covers stand in one leaf's narrow
-   grid, with no margin for a letter to hold. Each letter heads its books as
-   a rule across the leaf instead of taking a cover's cell. */
+/* Beside the player on Listening, or an open book's page, the same covers
+   stand in one leaf's narrow grid, with no margin for a letter to hold. Each
+   letter heads its books as a rule across the leaf instead of taking a
+   cover's cell. */
 html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"])
-  .native-shell.tab-reading .book-list.is-grid.is-lettered {
+  .native-shell:is(.tab-reading, .library-book-open) .book-list.is-grid.is-lettered {
   & .book-letter {
     grid-column: 1 / -1;
     display: flex;

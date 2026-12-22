@@ -138,6 +138,8 @@ export function PlayerPane({
   hasPreviousChapter,
   ios,
   isOperaLibre,
+  libraryError,
+  isLoading,
   isPlaying,
   isViewingPlayingBook,
   jumpToChapter,
@@ -239,6 +241,9 @@ export function PlayerPane({
   hasPreviousChapter: boolean;
   ios: boolean;
   isOperaLibre: boolean;
+  /** Why the shelf could not be loaded, when it could not. */
+  libraryError: string | null;
+  isLoading: boolean;
   isPlaying: boolean;
   isViewingPlayingBook: boolean;
   jumpToChapter: (chapter: Chapter) => void;
@@ -1833,6 +1838,8 @@ export function PlayerPane({
                 <span>Browse the library</span>
               </button>
             </>
+          ) : isLoading ? (
+            <p role="status">Loading library…</p>
           ) : localMode && ios ? (
             <>
               <h2>Start listening</h2>
@@ -1843,6 +1850,8 @@ export function PlayerPane({
                 <DeviceImportButton busy={deviceImportBusy} onImport={offlineDownloads.importFromDevice} />
               )}
             </>
+          ) : libraryError ? (
+            <p role="status">{libraryError}</p>
           ) : (
             <>
               <h2>An empty <em>shelf</em></h2>
