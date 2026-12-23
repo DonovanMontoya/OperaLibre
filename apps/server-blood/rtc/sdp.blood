@@ -88,7 +88,8 @@ pub fn read_answer(text: str) -> Answer fails { BadAnswer } {
         }
     }
     if sections != 1 || !hashed || !active { fail BadAnswer { why: "not a complete answer" } }
-    if !is_ice_text(out.user, 4) || !is_ice_text(out.password, 22) { fail BadAnswer { why: "no ICE password" } }
+    // Browsers and phones use 4 to 16 letters. It goes out in every check, so a long one would make those large.
+    if out.user.len() > 32 || !is_ice_text(out.user, 4) || !is_ice_text(out.password, 22) { fail BadAnswer { why: "no ICE password" } }
     out
 }
 

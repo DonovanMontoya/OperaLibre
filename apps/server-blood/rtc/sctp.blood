@@ -277,6 +277,8 @@ pub fn Sctp.receive(mut s: Sctp, now: u64, p: [u8], mut out: Vec<Vec<u8>>, mut h
     if std.bytes.load_u32_le(p, 8) != sum { return }
     let tag = std.bytes.load_u32_be(p, 4)
     let at = COMMON
+    // One is answered for each packet: small ones without end would bring back many times what was sent.
+    let beaten = false
     while s.stage != Stage.Over && p.len - at >= 4 {
         let kind = p[at]
         let flags = p[at + 1]
@@ -293,7 +295,7 @@ pub fn Sctp.receive(mut s: Sctp, now: u64, p: [u8], mut out: Vec<Vec<u8>>, mut h
         if s.stage != Stage.Open { return }
         if kind == DATA_CHUNK { s.take_data(flags, body, mut out, mut heard) }
         else if kind == SACK { s.take_sack(now, body) }
-        else if kind == HEARTBEAT { if body.len <= PACKET - 16 { s.reply(HEARTBEAT_ACK, body, mut out) } }
+        else if kind == HEARTBEAT { if body.len <= PACKET - 16 && !beaten { beaten = true; s.reply(HEARTBEAT_ACK, body, mut out) } }
         else if kind == ABORT { s.end("closed by the other side") }
         else if kind == SHUTDOWN { s.reply(SHUTDOWN_ACK, b"", mut out); s.end("closed by the other side") }
         else if kind == RECONFIG { s.take_reset(body, mut out) }

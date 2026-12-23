@@ -24,15 +24,18 @@ priv linear struct Posted { job: SendJob, child: Vec<std.sys.IoChild>, said: std
 pub struct Ended { pub job: SendJob, pub delivered: bool, pub why: str }
 
 pub shareable service Senders {
-    /// Starts sending. False when no process could be started.
+    /// Starts sending. False when no process could be started, when this gift was told to stop before, and while
+    /// nothing may be sent. The same lock guards this and stopping, so neither can slip past the other.
     fn start(job: SendJob) -> bool;
     /// Whether a process is still sending this gift.
     fn is_live(digest: str, room: str) -> bool;
     /// Whether this server began sending this gift, still going or not.
     fn knows(digest: str, room: str) -> bool;
-    /// Stops what is being sent for a gift. Its rooms are still known afterwards.
+    /// Stops what is being sent for a gift, for good. Its rooms are still known afterwards. Waits for nothing.
     fn stop(digest: str);
     fn stop_all();
+    /// Lets gifts be sent again after `stop_all`.
+    fn allow();
     /// Whether these servers give a public address, and a relayed one. `.None` when that could not be tried.
     fn try_ways(servers: Vec<SendServer>) -> Option<(bool, bool)>;
     /// Forgets a room that was cleaned up.
@@ -108,19 +111,29 @@ priv fn look_at(mut p: Posted) -> Option<(bool, str)> needs { std.sys.Process } 
 priv fn end_posted(move p: Posted) needs { std.sys.Process } { let Posted { child, .. } = move p; Vec.drain_with(move child) { move c => std.sys.IoChild.abort(move c) } }
 priv fn end_all_posted(move all: std.sync.Mutex<Vec<Posted>>) needs { std.sys.Process } { Vec.drain_with(std.sync.Mutex.into_inner(move all)) { move p => end_posted(move p) } }
 
+/// What may not be sent: everything, or these gifts, each until no link to it can work any more.
+priv struct Barred { all: bool, gifts: Map<str, u64> }
+
 pub layer Senders.Live: Senders needs { std.sys.Process, std.sys.Clock } {
     let rows: std.sync.Mutex<Vec<Posted>> = std.sync.Mutex.new(Vec.new_linear<Posted>())
+    // Read and written only while `rows` is held.
+    let barred: std.sync.Mutex<Barred> = std.sync.Mutex.new(Barred { all: false, gifts: Map.new() })
     defer end_all_posted(move rows)
     fn start(job: SendJob) -> bool {
-        let child = start_sender(job.task)
-        let fine = child.len() > 0
-        if fine { rows.with { mut all => all.push_linear(Posted { job: job.clone(), child: move child, said: std.bytes.Bytes.new(), crashes: 0, stopped: false }) } } else { Vec.drain_with(move child) { move c => std.sys.IoChild.abort(move c) } }
-        fine
+        rows.with { mut all =>
+            let shut = barred.with { b => b.all || b.gifts.contains(job.digest) }
+            if shut { return false }
+            let child = start_sender(job.task)
+            if child.len() == 0 { Vec.drain_with(move child) { move c => std.sys.IoChild.abort(move c) }; return false }
+            all.push_linear(Posted { job: job.clone(), child: move child, said: std.bytes.Bytes.new(), crashes: 0, stopped: false })
+            true
+        }
     }
     fn is_live(digest: str, room: str) -> bool { rows.with { all => for i in 0..all.len() { if all[i].job.digest == digest && all[i].job.room == room && all[i].child.len() > 0 && !all[i].stopped { break true } } else { false } } }
     fn knows(digest: str, room: str) -> bool { rows.with { all => for i in 0..all.len() { if all[i].job.digest == digest && all[i].job.room == room { break true } } else { false } } }
-    fn stop(digest: str) { rows.with { mut all => for i in 0..all.len() { if all[i].job.digest == digest { all[i].stopped = true; if all[i].child.len() > 0 { std.sys.IoChild.close_stdin(mut all[i].child[0]) } } } } }
-    fn stop_all() { rows.with { mut all => for i in 0..all.len() { all[i].stopped = true; if all[i].child.len() > 0 { std.sys.IoChild.close_stdin(mut all[i].child[0]) } } } }
+    fn stop(digest: str) { rows.with { mut all => barred.with { mut b => { let _ = b.gifts.insert(digest.clone(), unix_now() + gifts.MOST_SECONDS + 60) } }; for i in 0..all.len() { if all[i].job.digest == digest { all[i].stopped = true; if all[i].child.len() > 0 { std.sys.IoChild.close_stdin(mut all[i].child[0]) } } } } }
+    fn stop_all() { rows.with { mut all => barred.with { mut b => b.all = true }; for i in 0..all.len() { all[i].stopped = true; if all[i].child.len() > 0 { std.sys.IoChild.close_stdin(mut all[i].child[0]) } } } }
+    fn allow() { rows.with { mut _all => barred.with { mut b => b.all = false } } }
     fn try_ways(servers: Vec<SendServer>) -> Option<(bool, bool)> { ask_ways(servers) }
     fn forget(digest: str, room: str) { rows.with { mut all => {
         // One that is still ending is left to `look`.
@@ -130,6 +143,7 @@ pub layer Senders.Live: Senders needs { std.sys.Process, std.sys.Clock } {
     fn look() -> Vec<Ended> {
         let now = unix_now()
         rows.with { mut all =>
+            barred.with { mut b => for d in b.gifts.keys() { if (b.gifts.get_cloned(d) ?? 0) < now { let _ = b.gifts.remove(d) } } }
             let out: Vec<Ended> = []
             let old = std.mem.replace(mut all, Vec.new_linear<Posted>())
             Vec.drain_with(move old) { move p => {

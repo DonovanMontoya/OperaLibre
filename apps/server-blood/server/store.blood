@@ -61,7 +61,7 @@ pub fn open_store(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bs
     let db = bsqlite.Database.open_rw(path)?
     errdefer bsqlite.Database.close(move db)
     db.set_busy_timeout(std.time.seconds(5))
-    let _ = db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;")?
+    let _ = db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA cache_size=-4096;")?
     let _ = db.exec(SCHEMA)?
     if db.query("SELECT version FROM schema_version")?.is_empty() {
         let _ = db.exec("INSERT INTO schema_version (version) VALUES (${SCHEMA_VERSION})")?

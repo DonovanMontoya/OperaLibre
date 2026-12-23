@@ -46,7 +46,8 @@ if [ -x build/rustpeer/release/rustpeer ]; then
   ln -s "$PWD/build/rustpeer" "$O/rtc/rustpeer"; export RTC_BUILD="$O/rtc"
   alone rtc python3 verify_rtc.py "$O/rtcdata"
   alone sending python3 verify_sending.py "$7" "$O/server" "$O/giftprobe" "$O/sending"
-else echo "build/rustpeer is missing: rtc and sending were not tested" | tee "$O/rtc.log" > "$O/sending.log"; bad=1; fi
+  alone giftstop python3 verify_gift_stop.py "$7" "$O/server" "$O/giftprobe" "$O/giftstop"
+else echo "build/rustpeer is missing: rtc and sending were not tested" | tee "$O/rtc.log" "$O/giftstop.log" > "$O/sending.log"; bad=1; fi
 alone move python3 verify_move.py "$1" "$O/server" "$O/move"
-for n in tags crash unit accounts admin history year files backup cue ebooks documents shelf agents audio packets delivery libation libro follow sync notes legacy export zones serving make updates gifts rtc sending move https library progress media; do echo "== $n: $(grep -vE '^ *$' "$O/$n.log" | tail -1 | cut -c1-200)"; grep -A3 '^FAIL' "$O/$n.log" | cut -c1-500 | head -12; done
+for n in tags crash unit accounts admin history year files backup cue ebooks documents shelf agents audio packets delivery libation libro follow sync notes legacy export zones serving make updates gifts rtc sending giftstop move https library progress media; do echo "== $n: $(grep -vE '^ *$' "$O/$n.log" | tail -1 | cut -c1-200)"; grep -A3 '^FAIL' "$O/$n.log" | cut -c1-500 | head -12; done
 exit "${bad:-0}"

@@ -74,7 +74,7 @@ priv struct AskSend { payload: str, signature: str, sequence: u64, kind: str, me
 priv struct Lookout { stopped: std.sync.Atomic<bool>, newest: std.sync.Atomic<u64>, refused: std.sync.Atomic<bool>, sending: std.sync.Atomic<bool>, over: std.sync.Atomic<bool>, trying: std.sync.Atomic<u64> }
 
 /// The broker's answer to one request, or `.None` when it could not be reached.
-priv fn ask_room(t: SendTask, action: str, body: str) -> Option<(u16, str)> needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } { broker_answer(t.stand_in, "${t.origin}/$action/${t.room}", "", body) }
+priv fn ask_room(t: SendTask, action: str, body: str) -> Option<(u16, str)> needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } { broker_answer(t.stand_in, "${t.origin}/$action/${t.room}", "", body, 2) }
 
 /// Runs until the gift has arrived, cannot arrive any more or is stopped. Answers the exit status.
 pub fn send_gift_alone() -> u8 needs { std.tasks.Tasks, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } {

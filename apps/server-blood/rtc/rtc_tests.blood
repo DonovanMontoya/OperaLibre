@@ -71,10 +71,10 @@ test "an offer keeps to its limit and drops the least useful addresses first" {
 
 // DTLS, against a client that can be told to misbehave.
 
-priv struct Client { id: Vec<Identity>, secret: [u8; 32], random: [u8; 32], told: std.bytes.Bytes, mine: HalfKey, theirs: HalfKey, master: [u8; 48], number: u64, clear: u64, window: Window }
+pub struct Client { id: Vec<Identity>, secret: [u8; 32], random: [u8; 32], told: std.bytes.Bytes, mine: HalfKey, theirs: HalfKey, master: [u8; 48], number: u64, clear: u64, window: Window }
 
 @derive(Copy, Eq)
-priv enum Lie { None, OtherCertificate, OtherKey, BadProof, NoCertificate, BadPoint, SkipVerify, ClearFinished }
+pub enum Lie { None, OtherCertificate, OtherKey, BadProof, NoCertificate, BadPoint, SkipVerify, ClearFinished }
 
 priv fn identity_of(n: u64) -> Vec<Identity> { let d = dice_of(n); let out: Vec<Identity> = []; if Identity.new(mut d, today()) is .Some(i) { out.push(i) }; out }
 
@@ -84,7 +84,7 @@ priv fn client_of(n: u64) -> Client {
 }
 
 /// A handshake message in its own record, in the clear or not.
-priv fn Client.record(mut c: Client, kind: u8, seq: u16, body: [u8], sealed: bool, mut out: std.bytes.Bytes) {
+pub fn Client.record(mut c: Client, kind: u8, seq: u16, body: [u8], sealed: bool, mut out: std.bytes.Bytes) {
     let m = std.bytes.Bytes.new()
     push_message(mut m, kind, seq, body)
     c.told.push_bytes(m.view_of())
@@ -94,7 +94,7 @@ priv fn Client.record(mut c: Client, kind: u8, seq: u16, body: [u8], sealed: boo
     out.push_bytes(m.view_of())
 }
 
-priv fn Client.hello(mut c: Client) -> Vec<u8> {
+pub fn Client.hello(mut c: Client) -> Vec<u8> {
     let b = std.bytes.Bytes.new()
     b.push_u16_be(VERSION)
     b.push_bytes(c.random)
@@ -108,7 +108,7 @@ priv fn Client.hello(mut c: Client) -> Vec<u8> {
 }
 
 /// Reads the server's flight and makes the client's answer to it.
-priv fn Client.answer(mut c: Client, flight: [u8], lie: Lie) -> Vec<u8> {
+pub fn Client.answer(mut c: Client, flight: [u8], lie: Lie) -> Vec<u8> {
     let (at, random, point): (u64, [u8; 32], Vec<u8>) = (0, [0; 32], [])
     while at < flight.len {
         let len = std.bytes.load_u16_be(flight, at + 11).to_u64()
@@ -155,10 +155,10 @@ priv fn Client.answer(mut c: Client, flight: [u8], lie: Lie) -> Vec<u8> {
     out.into_vec()
 }
 
-priv fn Client.say(mut c: Client, kind: u8, plain: [u8]) -> Vec<u8> { let out = std.bytes.Bytes.new(); assert c.mine.seal(mut c.number, kind, plain, mut out); out.into_vec() }
+pub fn Client.say(mut c: Client, kind: u8, plain: [u8]) -> Vec<u8> { let out = std.bytes.Bytes.new(); assert c.mine.seal(mut c.number, kind, plain, mut out); out.into_vec() }
 
 /// What the server sealed, if this client can open it.
-priv fn Client.hear(mut c: Client, d: [u8]) -> Option<Vec<u8>> {
+pub fn Client.hear(mut c: Client, d: [u8]) -> Option<Vec<u8>> {
     let out = std.bytes.Bytes.new()
     if d.len < 13 { return .None }
     if c.theirs.open(mut c.window, d[0], std.bytes.load_u64_be(d, 3), d[13..], mut out) { .Some(out.into_vec()) } else { .None }

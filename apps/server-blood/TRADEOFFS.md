@@ -33,11 +33,13 @@ One client on the same machine; differences under about 20% are noise.
 
 ## Trade-offs made on purpose
 
-- **Gifts are sent over a WebRTC written here (`rtc/`).** Neither it nor the P-256 and certificate code it takes from
-  Blood has had an outside review. Each gift is sent by a process of its own, so a fault ends one gift and not the
+- **Gifts are sent over a WebRTC written here (`rtc/`).** It was reviewed once by someone who did not write it, and
+  what they found is fixed; the P-256 and certificate code it takes from Blood has had no review. Each gift is sent by a process of its own, so a fault ends one gift and not the
   server. `rtc/THREATS.md` says what it is meant to withstand.
 - **One cipher suite and P-256 certificates only** for gifts. Rust takes more. `.local` addresses are not looked up, as in
   Rust.
+- **A gift's broker has to be the owner's own.** The page a link opens comes from it, so a changed broker could get at the
+  key in the link. Rust's design is the same.
 - **The broker is asked every half second,** in Rust every quarter. When it cannot be reached, sending goes on for up to 5
   seconds; a refusal stops it at once.
 - **When the request handler crashes, gifts being sent stop.** They go on by themselves only if the owner keeps gifts and
@@ -227,6 +229,8 @@ The phone and Mac apps. The web app has its own list, `apps/web-blood/TRADEOFFS.
 
 | Found | What it was | Fixed |
 |---|---|---|
+| 2026-12-23 | **A gift that was taken back could still arrive whole:** when it was taken back while being made or resumed, when its sender's account went, or when the broker was slow | Sending is stopped before anything is stored or asked, a stopped gift cannot start again, and no lock is held while a broker is asked. `verify_gift_stop.py` repeats the attacks |
+| 2026-12-23 | Memory rose for as long as the database grew, up to the 16 MB bsqlite keeps of it | 4 MB are kept. No request became measurably slower |
 | 2026-12-23 | Stopped by systemd, only the first process ended at once, and systemd warned about the other two | Each waits for the one it started. `verify_systemd.py` restarts it 12 times with the settings of the release's unit |
 | 2026-12-23 | Chapter ids differed from Rust's for chapters that start on a whole second. The test hid it by leaving ids out | Made alike, and `verify_library.py` now checks them |
 | 2026-12-23 | Descriptions from edits and side files were cut after 16 KiB, which Rust does only for tags in audio files | Only those are cut |

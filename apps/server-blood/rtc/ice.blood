@@ -58,13 +58,15 @@ pub struct Ice {
     priv chosen_at: u64
     priv settled: bool
     priv last_heard: u64
+    /// When each address was last asked that has not answered yet.
+    priv last_to: Vec<(u32, u64)>
     priv why: Option<str>
 }
 
 pub fn Ice.new(mut dice: Dice, bases: Vec<Place>, move servers: Vec<Server>, relay_only: bool, now: u64) -> Ice requires bases.len() <= MOST_BASES {
     let i = Ice {
         dice: Dice.new(dice.draw()), bases: bases.clone(), servers: [], relay_only, user: dice.word(8), password: dice.word(32), their_user: "", their_password: "",
-        tie: (dice.u32().to_u64() << 32) | dice.u32().to_u64(), mappings: [], relays: [], pairs: [], callers: [], began: 0, chosen: .None, chosen_at: 0, settled: false, last_heard: 0, why: .None,
+        tie: (dice.u32().to_u64() << 32) | dice.u32().to_u64(), mappings: [], relays: [], pairs: [], callers: [], began: 0, chosen: .None, chosen_at: 0, settled: false, last_heard: 0, last_to: [], why: .None,
     }
     for s in move servers {
         let twice = for o in i.servers { if o.place == s.place && o.relay == s.relay { break true } } else { false }
@@ -147,6 +149,8 @@ priv fn Ice.pair_up(mut i: Ice, remote: Place, priority: u32, now: u64) {
 priv fn Ice.pair(mut i: Ice, route: Route, remote: Place, theirs: u32, now: u64) -> Option<u64> {
     if i.pair_at(route, remote) is .Some(n) { return .Some(n) }
     if i.pairs.len() >= MOST_PAIRS || !remote.is_usable() { return .None }
+    // Unless this server is itself reached there, as in a test on one machine.
+    if remote.is_near() && !(for b in i.bases { if b.is_near() { break true } } else { false }) { return .None }
     let relayed = route.relay is .Some(_)
     let mine = priority_of(if relayed { .Relayed } else { .Host }, route.base)
     let (low, high) = (std.num.min(mine, theirs).to_u64(), std.num.max(mine, theirs).to_u64())
@@ -318,14 +322,30 @@ pub fn Ice.tick(mut i: Ice, now: u64, mut out: Vec<Sent>) {
     for _ in 0..3u64 {
         let next: Option<u64> = .None
         for n in 0..i.pairs.len() {
-            if i.pairs[n].next > now || (i.settled && i.chosen != Option<u64>.Some(n) && !i.in_doubt(now)) { continue }
+            if i.pairs[n].next > now || i.asked_lately(n, now) || (i.settled && i.chosen != Option<u64>.Some(n) && !i.in_doubt(now)) { continue }
             if next is .Some(b) { if i.pairs[b].tries < i.pairs[n].tries || (i.pairs[b].tries == i.pairs[n].tries && i.pairs[b].priority >= i.pairs[n].priority) { continue } }
             next = .Some(n)
         }
         let .Some(n) = next else { break }
         if i.pairs[n].route.relay is .Some(r) { i.relays[r].reach(i.pairs[n].remote, now) }
+        i.note_asked(i.pairs[n].remote.ip, now)
         i.check(n, now, mut out)
     }
+}
+
+/// Whether the address of a pair that never worked was asked less than 50 ms ago, by whatever way. An answer names
+/// addresses that may belong to anyone, and this machine may have many ways out: each address gets twenty small
+/// questions a second at most, for the half minute this goes on.
+priv fn Ice.asked_lately(i: Ice, n: u64, now: u64) -> bool {
+    if i.pairs[n].worked > 0 { return false }
+    for a in i.last_to { if a.0 == i.pairs[n].remote.ip { return now - a.1 < 50 * MS } }
+    false
+}
+
+priv fn Ice.note_asked(mut i: Ice, ip: u32, now: u64) {
+    for k in 0..i.last_to.len() { if i.last_to[k].0 == ip { i.last_to[k].1 = now; return } }
+    // One for each address in the pairs, which are limited.
+    i.last_to.push((ip, now))
 }
 
 /// Whether the chosen way has been silent for too long to rely on it.

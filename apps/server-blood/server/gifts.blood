@@ -51,11 +51,11 @@ priv fn gift_status(req: Req, me: User) -> Answer needs { Store, Gifts } {
 priv fn switch_gifts(req: Req, me: User) -> Answer needs { Store, Gifts, Senders, Libation, std.sys.Clock } fails { Refused, StoreError } {
     let want = read_body<GiftSwitch>(req)?
     require_gift_owner(me)?
-    take_turn(SETUP_TURN)?
-    defer Libation.give(SETUP_TURN)
-    keep_document(GIFTS_SWITCH, std.json.encode(want))?
-    // Links already sent stay as they are and work again once this is turned on.
+    // Waits for nobody: what a slow broker holds up must not keep gifts going. Links already sent stay as they are and
+    // work again once this is turned on.
     if !want.enabled { Senders.stop_all() }
+    keep_document(GIFTS_SWITCH, std.json.encode(want))?
+    if want.enabled { Senders.allow() }
     gift_status(req, me)
 }
 
@@ -186,6 +186,7 @@ priv fn tidy_route(req: Req, me: User, what: str) -> Answer needs { Store, Catal
     if what == "abandon" {
         let ask = "Explicit retained-gift abandonment confirmation is required."
         if !private_body<AbandonWish>(req, ask)?.confirm_abandon { fail stop_with(400, ask) }
+        if gift_setup()? is .Some(s) { for r in resting_gifts()? { if r.broker_origin == s.broker_origin { Senders.stop(r.invitation_digest) } } }
     }
     take_turn(SETUP_TURN)?
     defer Libation.give(SETUP_TURN)

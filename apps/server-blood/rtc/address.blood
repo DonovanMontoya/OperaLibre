@@ -19,5 +19,9 @@ pub fn Place.is_usable(p: Place) -> bool {
     p.port != 0 && first != 0 && first < 224
 }
 
+/// An address that means this machine itself, or only the cable it is on. Nobody's phone is there, but a router or a
+/// cloud's own services may be.
+pub fn Place.is_near(p: Place) -> bool { p.ip >> 24 == 127 || p.ip >> 16 == 43518 }
+
 /// Reads `a.b.c.d`. A name, or an IPv6 address, is not one.
 pub fn ip_from(s: str) -> Option<u32> { try { Option<u32>.Some(std.sys.Ipv4Addr.parse(s)?.bits()) } catch { _ => .None } }

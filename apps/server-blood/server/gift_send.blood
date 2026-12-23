@@ -10,7 +10,7 @@ priv const MOST_GIFTS: u64 = 256
 priv const NO_RETENTION: str = "Private sender retention could not be prepared."
 
 /// Turn this off and nothing is sent or offered any more, while gifts already made can still be taken back and cleaned up.
-priv const GIFTS_CAN_GO: bool = false
+priv const GIFTS_CAN_GO: bool = true
 
 /// A file that goes into a gift, and what it was when it went in.
 priv struct Given { id: str, kind: str, name: str, path: str, size: u64, sha256: str }
@@ -299,7 +299,7 @@ priv fn try_to_send(me: User, w: GiftWish, s: gifts.Setup, b: Shelved, k: gifts.
         server_id: Gifts.settings().server_id, invitation_digest: digest.clone(), sender_user_id: me.id.clone(), book_id: b.id.clone(), broker_origin: s.broker_origin.clone(), room: room.clone(), gift_id: gift.clone(), expires_at,
         archive_size: a.size, archive_sha256: a.sha256.clone(), signing_seed: std.slice.to_vec(seed), preview_key: std.slice.to_vec(key), producer: .None, pending_producer: .None, cleanup_only: false,
     }
-    errdefer take_back(s, digest, room)
+    errdefer take_back(s, digest)
     let link = open_and_start(s, g, record, a, ways, sealed)?
     SentGift { gift_url: link, expires_at, management_token: token }
 }
@@ -344,7 +344,7 @@ priv fn open_and_start(s: gifts.Setup, g: gifts.Invitation, record: gifts.Retain
     // Stored before it is used: a claim can be made once only.
     if s.retain_sender_state { change_kept(r.id(), r)? }
     if broker_said(s, "/claim/$room", "", std.json.encode(host)) is .None { fail cannot }
-    if !Senders.start(send_job(s, r, path, ways, s.retain_sender_state)) { fail cannot }
+    if !start_allowed(send_job(s, r, path, ways, s.retain_sender_state))? { fail cannot }
     settle_room(digest, room)?
     let token = std.enc.base64_str(std.json.encode(guest), .UrlNoPad)
     let origin = s.broker_origin.replace(":", "%3A").replace("/", "%2F")
@@ -373,31 +373,29 @@ priv fn settle_room(digest: str, room: str) needs { Store, Libation, std.sys.Clo
 }
 
 /// Undoes a gift that could not be sent. What cannot be cleaned up now stays stored for the owner's cleanup.
-priv fn take_back(s: gifts.Setup, digest: str, room: str) needs { Store, Gifts, Senders, Libation, std.sys.Clock } {
+priv fn take_back(s: gifts.Setup, digest: str) needs { Store, Gifts, Senders, Libation, std.sys.Clock } {
     Senders.stop(digest)
-    if !hold(GIFTS_TURN, 60) { return }
-    defer Libation.give(GIFTS_TURN)
-    try {
-        let all = gifts_sent()?
-        for i in 0..all.len() { if all[i].token_digest == digest { all[i].revoked = true } }
-        keep_gifts(all)?
-        clean_known(s, mut all, [digest.clone()], true)
-        keep_gifts(all)?
-    } catch { StoreError { .. } => () }
+    try { store_revoked([digest.clone()])?; let _ = clean_known(s, [digest.clone()], true)? } catch { _ => () }
 }
 
 /// Cleans the rooms of these gifts, those this server used itself or all of them. Answers whether some are left.
-priv fn clean_known(s: gifts.Setup, mut all: Vec<gifts.Invitation>, digests: Vec<str>, every: bool) -> bool needs { Gifts, Senders } {
-    let left_some = false
-    for i in 0..all.len() {
-        if !digests.contains(all[i].token_digest) { continue }
-        let left: Vec<gifts.Room> = []
-        for r in all[i].broker_rooms {
-            if r.origin == s.broker_origin && (every || Senders.knows(all[i].token_digest, r.room)) && clean_room(s, all[i].token_digest, r) { Senders.forget(all[i].token_digest, r.room) } else { left.push(r.clone()); left_some = true }
-        }
-        all[i].broker_rooms = left
-    }
-    left_some
+priv fn clean_known(s: gifts.Setup, digests: Vec<str>, every: bool) -> bool needs { Store, Gifts, Senders, Libation, std.sys.Clock } fails { Refused, StoreError } {
+    let (all, done): (Vec<Leftover>, Vec<Leftover>) = ([], [])
+    for g in gifts_sent()? { if digests.contains(g.token_digest) { for r in g.broker_rooms { all.push(Leftover { digest: g.token_digest.clone(), room: r.clone() }) } } }
+    for x in all { if x.room.origin == s.broker_origin && (every || Senders.knows(x.digest, x.room.room)) && clean_room(s, x.digest, x.room) { done.push(x.clone()) } }
+    drop_rooms(done)?
+    done.len() < all.len()
+}
+
+/// Starts sending, unless the gift was taken back meanwhile, its sender went or lost the book, or gifts were turned
+/// off. Making or resuming a gift asks a broker several times, and all of that can happen in between. Whatever happens
+/// after this looked stops the process it started.
+priv fn start_allowed(job: SendJob) -> bool needs { Store, Senders, Libation, std.sys.Clock } fails { Refused, StoreError } {
+    take_turn(GIFTS_TURN)?
+    defer Libation.give(GIFTS_TURN)
+    let found = for g in gifts_sent()? { if g.token_digest == job.digest { break Option<gifts.Invitation>.Some(g.clone()) } } else { .None }
+    let .Some(g) = found else { return false }
+    gifts_on() && !g.revoked && g.expires_at > unix_now().to_i64() && may_still_send(g)? && Senders.start(job)
 }
 
 priv fn note_gift(me: User, book: str) needs { Store, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
@@ -502,14 +500,18 @@ priv fn resume_gifts(s: gifts.Setup) -> Resumed needs { Store, Catalogue, Gifts,
         if !whole { continue }
         let .Some(ways) = ways_of(s, r.gift_id, r.expires_at, false)? else { continue }
         if !take_place(s, mut r)? { continue }
-        if Senders.start(send_job(s, r, path, ways, true)) { out.recovered += 1; out.pending -= 1 }
+        if start_allowed(send_job(s, r, path, ways, true))? { out.recovered += 1; out.pending -= 1 }
     }
     out
 }
 
 /// Looks after the processes that send: what arrived is forgotten, and so is what will not be sent on.
-pub fn keep_senders() needs { Gifts, Senders, Packing, Libation, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+pub fn keep_senders() needs { Store, Gifts, Senders, Packing, Libation, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let turns: u64 = 0
     while !std.tasks.scope_cancelled() {
+        turns += 1
+        // Every half minute, for what an account change could not store at the time.
+        if turns % 150 == 0 { withdraw_gone() }
         for e in Senders.look() {
             if e.job.loose is .Some(path) { let _ = try std.sys.Fs.remove(path) }
             if e.delivered { if e.job.kept is .Some(id) { let _ = try drop_kept(id) } } else { std.sys.Stdio.eprintln("operalibre: sending a gift ended: ${e.why}") }

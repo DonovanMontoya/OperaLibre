@@ -68,7 +68,7 @@ def vanish():
     def one(far):
         r = Relay()
         def cut(a, b): time.sleep(1.2); r.dead = True
-        x, y, p = run(far, 60_000_000, r, limit=45, during=cut)
+        x, y, p = run(far, 600_000_000, r, limit=45, during=cut)
         check(f"a silent network ends the sending in {x.get('took')} s", "error" in x and x["error"] != "silent", (x, y))
     each(one)
 @case

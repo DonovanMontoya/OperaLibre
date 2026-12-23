@@ -31,7 +31,7 @@ pub shareable service Gifts {
 pub layer Gifts.Live(settings: GiftSettings): Gifts needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     fn settings() -> GiftSettings { settings.clone() }
     fn ask_broker(origin: str, path: str, secret: str, json: str) -> Option<u16> { provide { http.DnsLookup, http.tls.Live } { post_to_broker(settings.stand_in, "$origin$path", secret, json) } }
-    fn tell_broker(origin: str, path: str, secret: str, json: str) -> Option<(u16, str)> { provide { http.DnsLookup, http.tls.Live } { broker_answer(settings.stand_in, "$origin$path", secret, json) } }
+    fn tell_broker(origin: str, path: str, secret: str, json: str) -> Option<(u16, str)> { provide { http.DnsLookup, http.tls.Live } { broker_answer(settings.stand_in, "$origin$path", secret, json, 15) } }
     fn ask_cloudflare(method: http.Method, url: str, token: str, kind: str, body: str, seconds: u64) -> Heard fails { OutsideError } { provide { http.DnsLookup, http.tls.Live } { send_to_cloudflare(settings.cloudflare is .Some(_), method, url, token, kind, body, seconds)? } }
 }
 
@@ -49,12 +49,12 @@ priv fn post_to_broker(stand_in: bool, url: str, secret: str, json: str) -> Opti
 }
 
 /// One POST to a broker, with its whole answer. `.None` when it could not be reached or its answer broke off.
-priv fn broker_answer(stand_in: bool, url: str, secret: str, json: str) -> Option<(u16, str)> needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn broker_answer(stand_in: bool, url: str, secret: str, json: str, seconds: u64) -> Option<(u16, str)> needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let stream = try {
         let r = http.ClientRequest.post(url)
         if secret.len() > 0 { r = http.ClientRequest.with_bearer(move r, secret)? }
         r = http.ClientRequest.with_json_body(move r, json)
-        r = http.ClientRequest.with_timeout(move r, http.ClientTimeout { connect_ms: 15000, headers_ms: 15000, total_ms: 15000, idle_ms: 15000 })
+        r = http.ClientRequest.with_timeout(move r, http.ClientTimeout { connect_ms: seconds * 1000, headers_ms: seconds * 1000, total_ms: seconds * 1000, idle_ms: seconds * 1000 })
         http.HttpStream.open(r, http.StreamConfig { allow_http: stand_in, allow_private_ips: true })?
     } catch { _ => return .None }
     let out = try read_whole(mut stream, 163840)
