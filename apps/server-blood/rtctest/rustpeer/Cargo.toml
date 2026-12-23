@@ -20,3 +20,7 @@ webrtc = { version = "0.21.1", default-features = false, features = ["runtime-to
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+[lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
