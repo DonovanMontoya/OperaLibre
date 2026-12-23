@@ -86,19 +86,20 @@ test("releases in the background and reacquires when reading resumes", async () 
 
 test("does not retain a wake lock that resolves after the reader is hidden", async () => {
   const state = fixture();
-  let resolveRequest: ((sentinel: {
+  // A holder, because TypeScript cannot see the request callback assign a local.
+  const pending: { resolve?: (sentinel: {
     released: boolean;
     release(): Promise<void>;
     addEventListener(): void;
-  }) => void) | null = null;
+  }) => void } = {};
   let releases = 0;
   const controller = createScreenAwakeController(state.documentRef, {
-    request: () => new Promise((resolve) => { resolveRequest = resolve; })
+    request: () => new Promise((resolve) => { pending.resolve = resolve; })
   });
 
   controller.setReadingActive(true);
   state.setVisibility("hidden");
-  resolveRequest?.({
+  pending.resolve?.({
     released: false,
     async release() { releases += 1; },
     addEventListener() {}

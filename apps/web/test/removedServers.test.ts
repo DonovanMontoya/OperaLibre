@@ -47,7 +47,8 @@ test("any other unsupported server kind is forgotten the same way", () => {
 });
 
 test("an OperaLibre connection, with or without the old key, is left alone", () => {
-  for (const extra of [{ "operalibre.serverType": "operalibre" }, {}]) {
+  const extras: Array<Record<string, string>> = [{ "operalibre.serverType": "operalibre" }, {}];
+  for (const extra of extras) {
     const store = storage({ ...savedConnection, ...extra });
     assert.equal(dropRemovedServerConnection(store, connectionKeys), false);
     assert.deepEqual(Object.fromEntries(store.values), savedConnection);

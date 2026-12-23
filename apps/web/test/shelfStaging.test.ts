@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { firstShelfRows, shelfRowCount } from "../src/shelfStaging.ts";
 
-const run = (label: string, size: number, collapsed = false) => ({
+/** A shelf run; firstShelfRows sets `total` on a run it shortens. */
+type TestRun = { label: string; collapsed: boolean; items: string[]; total?: number };
+
+const run = (label: string, size: number, collapsed = false): TestRun => ({
   label,
   collapsed,
   items: Array.from({ length: size }, (_, index) => `${label}${index}`)

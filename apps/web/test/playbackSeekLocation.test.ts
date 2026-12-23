@@ -57,11 +57,12 @@ for (const duration of [null, 0]) {
     assert.deepEqual(f.seeks, [{ trackId: "second", positionSeconds: 0 }]);
     // An explicit track checkpoint must still honor its ID rather than
     // remap an approximate whole-book offset across the missing duration.
+    const checkpoint = { bookId: "book", durationSeconds: null, updatedAt: "2026-09-30T12:00:00Z" };
     assert.deepEqual(reliability.resolveProgressLocation(f.book.tracks, {
-      trackId: "third", positionSeconds: 30, bookPositionSeconds: 1230
+      ...checkpoint, trackId: "third", positionSeconds: 30, bookPositionSeconds: 1230
     }), { trackId: "third", positionSeconds: 30 });
     assert.deepEqual(reliability.resolveProgressLocation(f.book.tracks, {
-      trackId: "second", positionSeconds: 30, bookPositionSeconds: 1230
+      ...checkpoint, trackId: "second", positionSeconds: 30, bookPositionSeconds: 1230
     }), { trackId: "second", positionSeconds: 30 });
   });
 }

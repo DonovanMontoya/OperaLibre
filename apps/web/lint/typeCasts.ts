@@ -19,7 +19,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseSync, Visitor } from "rolldown/utils";
+import { parseSync, Visitor, type ESTree } from "rolldown/utils";
 
 export const ALLOWLIST = "lint/typeCastsAllowlist.json";
 export const ANY_RULE = "typescript/no-explicit-any";
@@ -42,8 +42,7 @@ export const TEST_ANY_FIX = "Give the value its real type instead: a typed fake 
 const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
 
 type Parsed = { unknown: Cast[]; any: Cast[]; error?: string };
-type Assertion = { type: string; start: number; expression: AstNode; typeAnnotation: AstNode };
-type AstNode = { type: string; start: number; expression?: AstNode };
+type Assertion = ESTree.TSAsExpression | ESTree.TSTypeAssertion;
 const parsed = new WeakMap<Source, Parsed>();
 
 /**
@@ -67,10 +66,10 @@ function parse(source: Source): Parsed {
   const result: Parsed = { unknown: [], any: [], error: errors[0]?.message };
   const visit = (node: Assertion) => {
     if (node.typeAnnotation.type === "TSAnyKeyword") result.any.push(at(node.type === "TSAsExpression" ? node.typeAnnotation.start : node.start));
-    let inner = node.expression;
-    while (inner.type === "ParenthesizedExpression" && inner.expression) inner = inner.expression;
-    if ((inner.type === "TSAsExpression" || inner.type === "TSTypeAssertion") && (inner as Assertion).typeAnnotation.type === "TSUnknownKeyword") {
-      result.unknown.push(at(node.type === "TSAsExpression" ? (inner as Assertion).typeAnnotation.start : node.start));
+    let inner: ESTree.Expression = node.expression;
+    while (inner.type === "ParenthesizedExpression") inner = inner.expression;
+    if ((inner.type === "TSAsExpression" || inner.type === "TSTypeAssertion") && inner.typeAnnotation.type === "TSUnknownKeyword") {
+      result.unknown.push(at(node.type === "TSAsExpression" ? inner.typeAnnotation.start : node.start));
     }
   };
   new Visitor({ TSAsExpression: visit, TSTypeAssertion: visit }).visit(program);

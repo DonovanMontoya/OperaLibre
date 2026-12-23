@@ -4,10 +4,12 @@ import { createAlignmentStatusUpdater, readAlignmentPreference, writeAlignmentPr
 import { stubGlobal } from "./globalStub.ts";
 
 stubGlobal("window", undefined);
+/** The global scope as these tests see it: a window holding only the storage the preference uses. */
+const host: { window?: { localStorage: Pick<Storage, "getItem" | "setItem"> } } = globalThis;
 
 test("an offline cold start retains the server flag, including a later disable", (t) => {
   const stored = new Map<string, string>();
-  t.mock.property(globalThis, "window", { localStorage: {
+  t.mock.property(host, "window", { localStorage: {
     getItem: (key: string) => stored.get(key) ?? null,
     setItem: (key: string, value: string) => { stored.set(key, value); }
   } });
@@ -26,7 +28,7 @@ test("an offline cold start retains the server flag, including a later disable",
 });
 
 test("unreadable or invalid cached settings do not enable following", (t) => {
-  t.mock.property(globalThis, "window", { localStorage: {
+  t.mock.property(host, "window", { localStorage: {
     getItem: () => "invalid",
     setItem: () => { throw new Error("storage blocked"); }
   } });
@@ -45,7 +47,7 @@ function deferredStatus() {
 
 test("an older poll cannot undo an admin disable or persist stale offline availability", async (t) => {
   const stored = new Map<string, string>();
-  t.mock.property(globalThis, "window", { localStorage: {
+  t.mock.property(host, "window", { localStorage: {
     getItem: (key: string) => stored.get(key) ?? null,
     setItem: (key: string, value: string) => { stored.set(key, value); }
   } });

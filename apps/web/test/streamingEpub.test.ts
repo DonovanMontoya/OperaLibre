@@ -81,7 +81,7 @@ test("old servers fall back, but access failures are not concealed", async (t) =
 test("a legacy media-token probe retries the authenticated whole-file URL", async (t) => {
   const bytes = new Uint8Array([1, 2, 3]).buffer;
   const requests: string[] = [];
-  t.mock.method(globalThis, "fetch", async (input, init) => {
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     requests.push(url);
     assert.equal(new URL(url).searchParams.get("token"), "media");
@@ -202,7 +202,7 @@ for (const failedPath of ["OPS/content.opf", "OPS/nav.xhtml", "OPS/chapter.xhtml
   test(`post-container ${failedPath} network failure recovers cached chapters and images`, { timeout: 3000 }, async (t) => {
     const { files, bytes } = await cachedEpubFixture(t);
     const originalFetch = globalThis.fetch;
-    const fetch = t.mock.method(globalThis, "fetch", async (url) => {
+    const fetch = t.mock.method(globalThis, "fetch", async (url: RequestInfo | URL) => {
       const path = decodeURIComponent(new URL(String(url)).pathname.split("/entries/")[1]);
       if (path === failedPath) throw new TypeError("Network unavailable after container");
       assert.ok(files[path], path);
@@ -236,7 +236,7 @@ for (const failedPath of ["OPS/content.opf", "OPS/nav.xhtml", "OPS/chapter.xhtml
 test("lazy asset failures redisplay from a local copy only when the network is down", { timeout: 3000 }, async (t) => {
   const { files, bytes } = await cachedEpubFixture(t);
   let offline = false;
-  t.mock.method(globalThis, "fetch", async (url) => {
+  t.mock.method(globalThis, "fetch", async (url: RequestInfo | URL) => {
     if (offline) throw new TypeError("Network unavailable after chapter text");
     const path = decodeURIComponent(new URL(String(url)).pathname.split("/entries/")[1]);
     assert.ok(files[path], path);
@@ -281,7 +281,7 @@ test("lazy asset failures without a local copy keep the streamed page", async (t
 test("a network failure without a local copy does not break later streamed reads", { timeout: 3000 }, async (t) => {
   const { files } = await cachedEpubFixture(t);
   let offline = false;
-  t.mock.method(globalThis, "fetch", async (url) => {
+  t.mock.method(globalThis, "fetch", async (url: RequestInfo | URL) => {
     const path = decodeURIComponent(new URL(String(url)).pathname.split("/entries/")[1]);
     if (offline && path === "OPS/chapter.xhtml") throw new TypeError("Network briefly unavailable");
     assert.ok(files[path], path);
@@ -310,7 +310,7 @@ for (const url of [source, "https://books.example/legacy.epub"]) {
     let cached: ArrayBuffer | null = null;
     let loads = 0;
     let saves = 0;
-    t.mock.method(globalThis, "fetch", async (input) =>
+    t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) =>
       String(input).includes("/entries/") ? new Response("", { status: 404 }) : new Response(bytes));
     const prepared = await prepareEpubRead(url, new AbortController().signal, async () => cached,
       (input, signal) => {
@@ -330,7 +330,7 @@ for (const url of [source, "https://books.example/legacy.epub"]) {
 
 test("successful streaming reads no cached or whole-file bytes through first chapter", { timeout: 3000 }, async (t) => {
   const { files } = await cachedEpubFixture(t);
-  const fetch = t.mock.method(globalThis, "fetch", async (url) => {
+  const fetch = t.mock.method(globalThis, "fetch", async (url: RequestInfo | URL) => {
     const path = decodeURIComponent(new URL(String(url)).pathname.split("/entries/")[1]);
     assert.notEqual(path, "OPS/image.png");
     assert.ok(files[path], path);
@@ -353,7 +353,7 @@ test("book opens without cached rescue when an optional stylesheet returns HTTP 
   const { files, bytes } = await cachedEpubFixture(t);
   let cachedReads = 0;
   let stylesheetReads = 0;
-  t.mock.method(globalThis, "fetch", async (url) => {
+  t.mock.method(globalThis, "fetch", async (url: RequestInfo | URL) => {
     const path = decodeURIComponent(new URL(String(url)).pathname.split("/entries/")[1]);
     if (path === "OPS/style.css") {
       stylesheetReads += 1;
