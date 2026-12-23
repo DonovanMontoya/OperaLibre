@@ -48,8 +48,25 @@ priv fn is_text(own: str) -> bool {
     false
 }
 
-/// A text answer packed with gzip, when the client takes it and it is long enough to matter. Files are left
-/// alone: the web app's have packed copies beside them, and audio is packed already.
+/// The largest text file that is read to be packed. A longer one goes out as it is.
+priv const MOST_PACKED_FILE: u64 = 4194304
+
+/// A small text file as part of its answer, so that it can be packed like any other text. `.None` leaves it a file:
+/// it is not text, only a part was asked for, it is packed already or the client takes no packed answer.
+priv fn loaded_text(head: std.bytes.Bytes, f: FileBody, req: Req) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
+    let size = f.end - f.at
+    if f.at != 0 || f.temporary || size < WORTH_PACKING || size > MOST_PACKED_FILE || !accepts(req, "gzip") { return .None }
+    let own = std.text.from_utf8_lossy(head.view_of())
+    if own.contains("\r\ncontent-encoding:") || own.starts_with("HTTP/1.1 206") || !is_text(own) { return .None }
+    let got: Option<Vec<u8>> = try std.sys.Fs.read_exact_at(f.fd, 0, size)
+    let .Some(d) = got else { return .None }
+    let out = std.bytes.Bytes.with_capacity(head.len() + size)
+    out.push_bytes(head)
+    out.push_bytes(d)
+    .Some(move out)
+}
+
+/// A text answer packed with gzip, when the client takes it and it is long enough to matter.
 priv fn squeezed(whole: std.bytes.Bytes, req: Req) -> Option<std.bytes.Bytes> {
     let d = whole.view_of()
     let head = find_in(d, 0, "\r\n\r\n") + 4
@@ -60,7 +77,8 @@ priv fn squeezed(whole: std.bytes.Bytes, req: Req) -> Option<std.bytes.Bytes> {
     let packs = accepts(req, "gzip")
     let small: Vec<u8> = if packs { std.compress.gzip.compress_level(d[head..], 1) } else { [] }
     for l in own.split("\r\n") {
-        if l.len() == 0 { continue }
+        // A part of a packed answer is not a part of the file.
+        if l.len() == 0 || (packs && l.starts_with("accept-ranges:")) { continue }
         if packs && l.starts_with("content-length:") { out.push_str("content-length: ${small.len()}\r\ncontent-encoding: gzip\r\n") } else { out.push_str(l); out.push_str("\r\n") }
     }
     // Caches must not hand a packed copy to a client that cannot unpack it.
@@ -70,10 +88,17 @@ priv fn squeezed(whole: std.bytes.Bytes, req: Req) -> Option<std.bytes.Bytes> {
 }
 
 /// Adds the headers every answer carries, right after the status line.
-pub fn dress(move a: Answer, req: Req, settings: WebSettings) -> Answer needs { Accounts } {
+pub fn dress(move a: Answer, req: Req, settings: WebSettings) -> Answer needs { Accounts, std.sys.Fs } {
     // Not an answer for the client.
     if a.go { return move a }
     let Answer { bytes, file, keep, body, pieces, .. } = move a
+    if pieces.len() == 0 {
+        let text = if file is .Some(f) { loaded_text(bytes, f, req) } else { Option<std.bytes.Bytes>.None }
+        if move text is .Some(t) {
+            bytes = move t
+            match move std.mem.replace(mut file, .None) { .Some(f) => FileBody.close(move f), .None => () }
+        }
+    }
     let small: Option<std.bytes.Bytes> = if file is .None && body is .None && pieces.len() == 0 { squeezed(bytes, req) } else { .None }
     if move small is .Some(less) { bytes = move less }
     let d = bytes.view_of()

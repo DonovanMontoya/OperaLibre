@@ -50,7 +50,7 @@ One client on the same machine; differences under about 20% are noise.
   connection loop to the handler, so the price is no longer measurable.
 - **A handler crash clears failed sign-in counts and the job list.** Both live in its memory.
 - **Freed memory goes back to the system every 20 seconds.** Without that, 32 worker threads kept 2.2 GB.
-- **gzip only.** Rust also offers Brotli and zstd. Packed listings are kept, so they are packed better than other
+- **gzip only, and text files over 4 MB are sent as they are.** Rust also offers Brotli and zstd. Packed listings are kept, so they are packed better than other
   answers.
 - **Two listings are built at a time; more wait their turn,** up to 30 seconds, and then get 503. Rust answers 429 at
   once. Each one that waits holds a handler thread.
@@ -111,9 +111,7 @@ One client on the same machine; differences under about 20% are noise.
   UTF-8 come out differently.
 | What | Can Blood match it? |
 |---|---|
-| Web files without packed copies beside them are packed on the way out | Yes, not done. Normal builds have the copies |
-| A fault in background work ends only that work, with nothing else interrupted | Partly. Blood's handler restarts up to three times, then that work is paused. Next: run it in a process of its own |
-| E-books and web pages beside a book are packed on the way out | Yes, done for maps only |
+| A fault in background work ends only that work, with nothing else interrupted | Partly. Blood's handler restarts up to three times, then that work is paused. Other requests survive a restart (`verify_crash.py`), so moving it to a process of its own would gain little |
 | Starts a finished download's follow-up at once | Close. Blood looks every 50 ms |
 
 ## Where Blood is better

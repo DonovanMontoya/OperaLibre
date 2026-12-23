@@ -35,6 +35,12 @@ s = B; s.ask("GET", "/api/books", h=GZ); tag = s.h["etag"]; small = len(s.raw); 
 for v, want in (("gzip;q=0", None), ("gzip;q=0.5", "gzip"), ("identity", None), ("br", None), ("GZIP", "gzip"), ("", None)): s.ask("GET", "/api/books", h={"Accept-Encoding": v}); check(f"accepting {v!r}", s.h.get("content-encoding") == want and "content-length" in s.h, s.h)
 b = next(iter(B.ask("GET", "/api/books")[1])); B.ask("GET", f"/api/books/{b['id']}/tracks/{b['tracks'][0]['id']}/stream", h=GZ); B.ask("GET", "/api/books"); check("caches are told answers differ", "accept-encoding" in B.h.get("vary", "").lower(), B.h); B.ask("GET", f"/api/books/{b['id']}/tracks/{b['tracks'][0]['id']}/stream", h=GZ); check("audio is not packed", "content-encoding" not in B.h and B.raw == next(lib.glob(f"B{b['title'][-2:]}/a.mp3")).read_bytes()); B.ask("HEAD", "/api/books", h=GZ); check("HEAD has no body", B.raw == b"")
 
+# Files of the web app and beside a book that have no packed copy.
+LONG = "".join(f"line {i} of {r.randrange(10 ** 9)}\n" for i in range(9000)); (web / "assets").mkdir(exist_ok=True); (web / "assets/long.js").write_text(LONG); (web / "huge.txt").write_text(LONG * 30); (web / "assets/picture.png").write_bytes(r.randbytes(50_000))
+for path, want in (("/assets/long.js", "gzip"), ("/assets/picture.png", None), ("/huge.txt", None)):
+    for h in ({}, GZ): st, d = B.ask("GET", path, h=h); check(f"{path} {'packed' if h and want else 'as it is'}", st == 200 and (d if isinstance(d, bytes) else b"") == (web / path[1:]).read_bytes() and B.h.get("content-encoding") == (want if h else None) and len(B.raw) == int(B.h["content-length"]) and (not h or not want or (len(B.raw) < len(d) / 2 and "accept-ranges" not in B.h and "accept-encoding" in B.h["vary"].lower())), B.h)
+R.ask("GET", "/assets/long.js", h=GZ); check("Rust packs it too", R.h.get("content-encoding") == "gzip", R.h); B.ask("HEAD", "/assets/long.js", h=GZ); check("HEAD of a text file has no body", B.raw == b"")
+
 # Pages.
 def walk(s, limit):
     out, cur, tags = [], None, []
