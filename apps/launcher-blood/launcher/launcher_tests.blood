@@ -1,0 +1,39 @@
+/// The rules that decide what happens to an installation, without touching one.
+namespace launcher
+
+test "settings are read like the server reads them" {
+    assert setting_in("port = 1\n# port = 2\nPORT = \"3\"\n", "port") == Option<str>.Some("3")
+    assert setting_in("data-dir = 'a b'", "data_dir") == Option<str>.Some("a b")
+    assert setting_in("data_dir = ''x''", "data_dir") == Option<str>.Some("'x'")
+    assert setting_in("data_dir = \"x'", "data_dir") == Option<str>.Some("\"x'")
+    assert setting_in("data_dir = \"", "data_dir") == Option<str>.Some("\"")
+    assert setting_in("nothing", "port") is .None
+    assert port_from(.Some(" "), .Some("81")) == Option<u64>.Some(81)
+    assert port_from(.Some("x"), .Some("81")) is .None
+    assert port_from(.Some("65536"), .None) is .None
+}
+
+test "only a clear answer counts as a commit" {
+    assert commit_in("HTTP/1.1 204 No Content\r\n\r\n") == .Kept
+    assert commit_in("HTTP/1.1 404 Not Found\r\n") == .Unsupported
+    assert commit_in("HTTP/1.1 500 x\r\n") is .Refused(_)
+    for s in ["", "HTTP/1.1 204", "HTTP/1.1 20\r\n", "204 HTTP/1.1\r\n", "HTTP/1.1 2x4 a\r\n", "\r\n"] { assert commit_in(s) is .Unanswered(_) }
+}
+
+test "only a stopped server without a record is rolled back" {
+    assert what_next(.None, .Absent, false) == .RollBack
+    assert what_next(.None, .Absent, true) == .RollBack
+    assert what_next(.None, .Ours, false) == .KeepNew
+    assert what_next(.None, .Ours, true) is .Uncertain(_)
+    assert what_next(.None, .Unknown("x"), false) is .Uncertain(_)
+    for r in [Record.Absent, .Ours, .Unknown("x")] { assert what_next(.Some("busy"), r, false) == .LeaveRunning("busy") }
+}
+
+test "a server is ready once its library is" {
+    assert health_in("HTTP/1.1 200 OK\r\n\r\n{\"ready\": true}") == .Ready
+    assert health_in("HTTP/1.1 200 OK\r\n\r\n{\"ok\":true}") == .Ready
+    assert health_in("HTTP/1.1 200 OK\r\n\r\n{\"ready\":false}") == .Starting
+    assert health_in("HTTP/1.1 200 OK\r\n\r\n{\"ready\":false,\"catalogueError\" : true}") == .Unavailable
+    assert health_in("HTTP/1.1 503 No\r\n\r\n{\"ready\":true}") == .Starting
+    assert health_in("HTTP/1.1 200 OK\r\n") == .Starting
+}
