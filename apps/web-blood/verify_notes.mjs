@@ -23,7 +23,8 @@ run("made anew", api(full, ON, { "POST /api/books/b1/chapter-notes/regenerate": 
 run("removed", api(({ nth }) => ok(nth === 1 ? full : set([])), ON, { "DELETE /api/books/b1/chapter-notes": [204, ""] }), [["shown", all(press("Show notes"), press("Manage chapter notes"))], ["gone", press("Delete notes and transcripts…"), [true]]]);
 run("not removed", api(full, ON, { "DELETE /api/books/b1/chapter-notes": no("Still being written.") }), [["more", press("Manage chapter notes")], ["kept", press("Delete notes and transcripts…"), [true]]]);
 run("another book", api(full), [["shown", press("Show notes")], ["another", all(p => p.locator('[data-book-id="b2"]').first().click(), wait(400))], ["back", all(book, notes, wait(200))]]);
-scenario("on the player's sheet", { ...base, width: 390, height: 844, api: api(full), steps: [["the player", all(p => p.locator(".empty-player-book").first().click(), wait(700))], ["its sheet", all(p => p.locator(".native-now-utility button, .native-now-more, [aria-label*='etails']").filter({ hasText: /Details|About/ }).first().click(), wait(700))], ["shown", press("Show notes")]] });
+// The place it keeps is stamped with the time of this machine.
+scenario("on the player's sheet", { ...base, apart: ["progressCheckpoint"], width: 390, height: 844, api: api(full), steps: [["the player", all(p => p.locator(".empty-player-book").first().click(), wait(700))], ["its sheet", all(p => p.locator(".native-now-utility button, .native-now-more, [aria-label*='etails']").filter({ hasText: /Details|About/ }).first().click(), wait(700))], ["shown", press("Show notes")]] });
 for (const [n, s] of [["off", { ...ON, enabled: false }], ["an older server", null]]) scenario(n, { ...base, api: api(full, s), steps: [["the book", all(book, wait(400))]] });
 scenario("no answer", { ...base, api: api(() => no("broken")), steps: [["the book", all(book, wait(400))]] });
 await done();

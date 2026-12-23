@@ -26,9 +26,9 @@ Measured 2026-12-23, packed with Brotli as the web app's files are:
 
 | | React | Blood |
 |---|---|---|
-| What the first page loads | 207 KB | 322 KB, and 12 KB of script |
+| What the first page loads | 207 KB | 323 KB, and 12 KB of script |
 | The player's sheets, clips, samples and small window | in the first page | 55 KB |
-| Settings, administration, stores, gifts, dialogs | about 95 KB | 272 KB |
+| Settings, administration, stores, gifts, dialogs | about 95 KB | 282 KB |
 | Year in review | part of the above | 72 KB, and 10 KB of script and shaders |
 | Games | not measured alone | 69 KB |
 | The EPUB reader | about 30 KB, estimated | 112 KB, and 4 KB of script |
@@ -60,6 +60,7 @@ keyboard is, what was asked of the server and what was stored.
 | `verify_parts`: parts that come late, not at all or from another build | 39 | 0 |
 | `verify_games`: the five games, with the same dice | 426 | 1, see below |
 | `verify_gifts`, `verify_gift_setup`: giving a book, and the owner's broker over HTTPS | 404 | 0 |
+| `verify_notes`: chapter notes on a book's page and the player's sheet | 107 | 0 |
 | `verify_demo`: the demo, with reading and following its book | 43 | 0 |
 | `verify_reader`: pages, looks, following, sync, and books that mean harm | 479 | 0 |
 
@@ -121,7 +122,7 @@ Measured on each area alone, before they were put together, on a busy machine.
 ## Not ported
 
 - The desk view, the turning page's animation, and books kept on the phone for reading.
-- Receiving gifts, which only the phone apps do, and chapter notes on a book's page.
+- Receiving gifts, which only the phone apps do.
 - The demo's year in review.
 - The list of purchases at Audible, its activity panel and the choice of accounts.
 - Reordering Up Next by dragging; "Move earlier" does the same.
