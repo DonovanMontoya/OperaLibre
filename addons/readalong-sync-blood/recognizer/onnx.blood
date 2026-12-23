@@ -1,0 +1,196 @@
+/// Reads the parts of an ONNX file that these models use: the weights, which node reads which weight, and the notes
+/// the exporter left. An ONNX file is a protobuf message, a tree of numbered fields. Nothing here trusts the file:
+/// every length is checked against the bytes that are there.
+namespace recognizer
+
+/// Why something could not be done, in words for the owner.
+pub struct Wrong { pub why: str }
+pub fn wrong(why: str) -> Wrong { Wrong { why: why.clone() } }
+
+/// One field of a message. Lengths and numbers share `value`. The bytes of a nested message or text are `from..to`.
+@derive(Copy)
+priv struct Field { number: u64, value: u64, from: u64, to: u64 }
+
+/// What an ONNX tensor's numbers are. Only the kinds these models hold.
+@derive(Copy, Eq)
+pub enum Kind { Float, Byte, Signed, Other }
+
+/// A tensor of the file. Its numbers lie at `at..at + size`. Single numbers are often written as fields instead: `number`.
+pub struct Tensor { pub kind: Kind, pub dims: Vec<u64>, pub at: u64, pub size: u64, pub number: f32, pub whole: i64 }
+
+/// A graph: its tensors, what each named output is made from, and the notes.
+pub struct Graph {
+    pub tensors: Vec<Tensor>
+    pub names: Map<str, u64>
+    /// Output name to the names of the inputs of the node that makes it.
+    pub sources: Map<str, Vec<str>>
+    /// The first outputs of the LSTM nodes, first to last.
+    pub recurrent: Vec<str>
+    pub notes: Map<str, str>
+}
+
+priv fn damaged() -> Wrong { wrong("The speech model file is damaged.") }
+
+priv fn varint(d: [u8], mut at: u64, end: u64) -> u64 fails { Wrong } {
+    let out: u64 = 0
+    let shift: u64 = 0
+    while shift < 64 {
+        if at >= end { fail damaged() }
+        let b = d[at].to_u64()
+        at = at + 1
+        out = out | (b & 127) << shift
+        if b < 128 { return out }
+        shift = shift + 7
+    }
+    fail damaged()
+}
+
+/// The field at `at` of a message that ends at `end`, moving past it, or `.None` at the end.
+priv fn next_field(d: [u8], mut at: u64, end: u64) -> Option<Field> fails { Wrong } {
+    if at >= end { return .None }
+    let key = varint(d, mut at, end)?
+    let number = key >> 3
+    let size: u64 = match key & 7 {
+        0 => { return .Some(Field { number, value: varint(d, mut at, end)?, from: at, to: at }) }
+        1 => 8,
+        2 => varint(d, mut at, end)?,
+        5 => 4,
+        _ => fail damaged(),
+    }
+    if size > end - at { fail damaged() }
+    at = at + size
+    .Some(Field { number, value: size, from: at - size, to: at })
+}
+
+priv fn text_of(d: [u8], f: Field) -> str fails { Wrong } { try { d[f.from..f.to].to_str()? } catch { _ => fail damaged() } }
+
+/// The little-endian 32-bit float at byte `at`.
+@inline
+pub fn float_at(d: [u8], at: u64) -> f32 {
+    std.f32.from_bits(d[at].to_u32() | d[at + 1].to_u32() << 8 | d[at + 2].to_u32() << 16 | d[at + 3].to_u32() << 24)
+}
+
+priv fn read_tensor(d: [u8], m: Field) -> (str, Tensor) fails { Wrong } {
+    let name = ""
+    let t = Tensor { kind: .Other, dims: [], at: 0, size: 0, number: 0.0f32, whole: 0i64 }
+    let at = m.from
+    while next_field(d, mut at, m.to)? is .Some(f) {
+        let nested = f.to > f.from
+        let i = f.from
+        match f.number {
+            1 => if nested { while i < f.to { t.dims.push(varint(d, mut i, f.to)?) } } else { t.dims.push(f.value) },
+            2 => { t.kind = match f.value { 1 => .Float, 2 => .Byte, 3 => .Signed, _ => .Other } }
+            4 => { if f.to - f.from >= 4 { t.number = float_at(d, f.from) } }
+            5 | 7 => { t.whole = ((if nested { varint(d, mut i, f.to)? } else { f.value }) & 0x7fff_ffff_ffff_ffffu64).to_i64() }
+            8 => { name = text_of(d, f)? }
+            9 => { t.at = f.from; t.size = f.to - f.from }
+            _ => (),
+        }
+    }
+    (name, move t)
+}
+
+/// Every number a tensor should hold, if its shape is one that fits in memory.
+pub fn Tensor.count(t: Tensor) -> u64 fails { Wrong } {
+    let n: u64 = 1
+    for d in t.dims {
+        if d > 1u64 << 32 || n > 1u64 << 32 { fail damaged() }
+        n = n * d
+    }
+    n
+}
+
+/// The numbers of a tensor of floats, copied so that they lie on even addresses.
+pub fn Tensor.floats(t: Tensor, file: [u8]) -> Vec<f32> fails { Wrong } {
+    let n = t.count()?
+    if t.kind != Kind.Float || t.size != n * 4 { fail damaged() }
+    let out = Vec.with_capacity<f32>(n)
+    for i in 0..n { out.push(float_at(file, t.at + i * 4)) }
+    out
+}
+
+priv fn Graph.keep(mut g: Graph, name: str, move t: Tensor) { let _ = g.names.insert(name.clone(), g.tensors.len()); g.tensors.push(move t) }
+
+priv fn read_node(mut g: Graph, d: [u8], m: Field) fails { Wrong } {
+    let inputs: Vec<str> = []
+    let outputs: Vec<str> = []
+    let op = ""
+    let value: Option<Tensor> = .None
+    let at = m.from
+    while next_field(d, mut at, m.to)? is .Some(f) {
+        match f.number {
+            1 => inputs.push(text_of(d, f)?),
+            2 => outputs.push(text_of(d, f)?),
+            4 => { op = text_of(d, f)? }
+            5 => {
+                let i = f.from
+                while next_field(d, mut i, f.to)? is .Some(a) { if a.number == 5 { let (_, t) = read_tensor(d, a)?; value = .Some(move t) } }
+            }
+            _ => (),
+        }
+    }
+    if outputs.len() == 0 { return }
+    if op == "Constant" { if move value is .Some(t) { g.keep(outputs[0], move t) }; return }
+    if op == "DynamicQuantizeLSTM" { g.recurrent.push(outputs[0].clone()) }
+    if op == "MatMulInteger" || op == "ConvInteger" || op == "Reshape" || op == "DynamicQuantizeLSTM" { let _ = g.sources.insert(outputs[0].clone(), move inputs) }
+}
+
+/// Reads a whole model file.
+pub fn read_graph(d: [u8]) -> Graph fails { Wrong } {
+    let g = Graph { tensors: [], names: Map.new(), sources: Map.new(), recurrent: [], notes: Map.new() }
+    let at: u64 = 0
+    while next_field(d, mut at, d.len())? is .Some(f) {
+        let i = f.from
+        if f.number == 7 {
+            while next_field(d, mut i, f.to)? is .Some(part) {
+                if part.number == 1 { read_node(mut g, d, part)? }
+                if part.number == 5 { let (name, t) = read_tensor(d, part)?; g.keep(name, move t) }
+            }
+        }
+        if f.number == 14 {
+            let key = ""
+            let value = ""
+            while next_field(d, mut i, f.to)? is .Some(part) {
+                if part.number == 1 { key = text_of(d, part)? }
+                if part.number == 2 { value = text_of(d, part)? }
+            }
+            let _ = g.notes.insert(move key, move value)
+        }
+    }
+    g
+}
+
+/// Where the tensor `name` is in `g.tensors`.
+pub fn Graph.find(g: Graph, name: str) -> u64 fails { Wrong } {
+    let .Some(i) = g.names.get_view(name) else { fail wrong("The speech model has no part named $name.") }
+    i
+}
+
+/// The `count` numbers of `name`.
+pub fn Graph.floats(g: Graph, file: [u8], name: str, count: u64) -> Vec<f32> fails { Wrong } {
+    let out = g.tensors[g.find(name)?].floats(file)?
+    if out.len() != count { fail wrong("The speech model's $name has ${out.len()} numbers; expected $count.") }
+    out
+}
+
+pub fn Graph.note(g: Graph, name: str) -> Option<u64> {
+    let .Some(text) = g.notes.get_view(name) else { return .None }
+    let n: Option<u64> = try std.num.parse_u64(text)
+    n
+}
+
+/// The weights of the node whose output is `name`: a matrix product or a convolution of 8-bit numbers.
+pub fn Graph.step(g: Graph, name: str) -> Weights fails { Wrong } {
+    let .Some(inputs) = g.sources.get_view("${name}_output_0_output_quantized") else { fail wrong("The speech model has no step named $name.") }
+    if inputs.len() < 4 { fail damaged() }
+    let t = g.tensors[g.find(inputs[1])?]
+    let base = inputs[1].strip_suffix("_quantized") ?? ""
+    let zero = g.tensors[g.find(inputs[3])?].whole
+    let scale = g.tensors[g.find("${base}_scale")?].number
+    let n = t.count()?
+    if t.kind != Kind.Byte || t.size != n || t.dims.len() < 2 || zero < 0 || zero > 255 || n == 0 || !(scale > 0.0f32) { fail damaged() }
+    // A matrix is inputs by outputs. A convolution is outputs by inputs, and by the places of its window.
+    let turned = t.dims.len() > 2
+    if turned { Weights { at: t.at, rows: n / t.dims[0], cols: t.dims[0], zero: zero.to_i32(), scale, turned } }
+    else { Weights { at: t.at, rows: t.dims[0], cols: t.dims[1], zero: zero.to_i32(), scale, turned } }
+}

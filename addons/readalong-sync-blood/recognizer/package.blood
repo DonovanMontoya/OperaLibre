@@ -1,0 +1,7 @@
+/// Turns speech into words with times.
+Package {
+    name: "recognizer"
+    version: "0.1.0"
+    entry: "recognizer.main"
+    ffi: Ffi { symbols: ["poll", "read", "setenv"] }
+}

@@ -1,0 +1,124 @@
+/// The cases of `addons/readalong-sync/recognize.test.mjs` that are about cutting, words, plans and timelines.
+namespace recognizer
+
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.000001f64 }
+
+test "word pieces become words that end where speech does" {
+    let pieces: Vec<str> = ["▁But", "▁A", "d", "el", "ine", "▁c", "ross", "es", ",", "▁the", "▁ro", "om", "."]
+    let at: Vec<u64> = [1, 3, 4, 5, 8, 9, 10, 11, 12, 14, 16, 17, 20]
+    let rows: Vec<u64> = [2, 1, 1, 1, 1, 1, 1, 1, 2, 2, 1, 2, 5]
+    let said: Vec<Said> = []
+    for i in 0..at.len() { said.push(Said { piece: i, at: at[i], rows: rows[i] }) }
+    let words = words_of(said, pieces, 8)
+    let want: Vec<(str, f64, f64)> = [("But", 0.08f64, 0.24f64), ("Adeline", 0.24f64, 0.72f64), ("crosses,", 0.72f64, 0.96f64), ("the", 1.12f64, 1.28f64), ("room.", 1.28f64, 1.52f64)]
+    assert words.len() == want.len()
+    for i in 0..want.len() { assert words[i].text == want[i].0 && near(words[i].start, want[i].1) && near(words[i].end, want[i].2) }
+}
+
+test "a piece without a length ends at the next piece" {
+    let words = words_of([Said { piece: 0, at: 5, rows: 0 }, Said { piece: 1, at: 9, rows: 0 }], ["▁one", "▁two"], 10)
+    assert words[0].text == "one" && words[0].start == 0.5f64 && words[0].end == 0.9f64 && words[1].start == 0.9f64
+}
+
+/// A steady tone with silence at the given moments.
+priv fn tone(seconds: u64, rate: u64, pauses: Vec<(f64, f64)>) -> Vec<f32> {
+    let out = Vec.filled<f32>(seconds * rate, 0.2f32)
+    for p in pauses { for i in (p.0 * rate.to_f64()).to_u64()..(p.1 * rate.to_f64()).to_u64() { out[i] = 0.0f32 } }
+    out
+}
+
+test "sound is cut in a nearby pause and not inside a word" {
+    let sound = tone(90, 1000, [(28.6f64, 29.0f64), (61.0f64, 61.5f64)])
+    let b = cuts(sound.view_of(), 1000, 30)
+    assert b.len() == 4 && b[0] == 0 && b[3] == 90000
+    assert b[1] > 28600 && b[1] < 29000 && b[2] > 61000 && b[2] < 61500
+}
+
+test "sound without a pause is cut evenly, and short sound is not cut" {
+    let b = cuts(tone(70, 1000, []).view_of(), 1000, 30)
+    assert b.len() == 4
+    for i in 1u64..3 { let even = i * 70000 / 3; assert b[i] + 100 >= even && b[i] <= even + 101 }
+    assert cuts(Vec.filled<f32>(12000, 0.0f32).view_of(), 1000, 30) == [0u64, 12000u64]
+}
+
+/// Hears one word in every second of the sound it is given. The sound itself says which second that is.
+priv fn every_second(samples: [f32], rate: u64) -> Vec<Word> {
+        let out: Vec<Word> = []
+        for i in 0..samples.len() {
+            let v = samples[i].to_f64()
+            if v >= 1.0f64 && i + rate / 2 <= samples.len() { out.push(Word { text: "w${v.to_u64() - 1}", start: i.to_f64() / rate.to_f64(), end: i.to_f64() / rate.to_f64() + 0.5f64 }) }
+        }
+        out
+}
+
+test "a word heard by two overlapping pieces is kept once, with times from the start" {
+    let sound = Vec.filled<f32>(60000, 0.2f32)
+    for s in 0u64..60 { sound[s * 1000] = (s + 1).to_f32() }
+    for late in [0.0f64, 0.08f64] {
+        let words: Vec<Word> = []
+        let all = hear_all(sound.view_of(), 1000, 30, late) { (xs: [f32], rate: u64) -> Vec<Word> => every_second(xs, rate) }
+        for piece in all { for w in piece { words.push(w.clone()) } }
+        assert words.len() == 60
+        for i in 0u64..60 { assert words[i].text == "w$i" && near(words[i].start, i.to_f64() + late) }
+    }
+}
+
+test "sound too short for a word never reaches the model" {
+    for n in [0u64, 26u64, 79u64, 1599u64] {
+        let sound = Vec.filled<f32>(n, 0.0f32)
+        let all = hear_all(sound.view_of(), 16000, 30, 0.0f64) { (xs: [f32], rate: u64) -> Vec<Word> => { assert false; let none: Vec<Word> = []; none } }
+        assert all.len() == 0
+    }
+}
+
+test "the timeline is the JSON the server reads" {
+    let words: Vec<Vec<Word>> = [[Word { text: "Hello,", start: 1.00049f64, end: 1.4f64 }, Word { text: "\"world\".", start: 1.5f64, end: 2.12345f64 }]]
+    let t = timeline(words)
+    assert std.text.from_utf8_lossy(t.view_of()) == "[{\"type\":\"segment\",\"text\":\"Hello, \\\"world\\\".\",\"startTime\":1,\"endTime\":2.123,\"timeline\":[{\"type\":\"word\",\"text\":\"Hello,\",\"startTime\":1,\"endTime\":1.4},{\"type\":\"word\",\"text\":\"\\\"world\\\".\",\"startTime\":1.5,\"endTime\":2.123}]}]"
+    assert std.text.from_utf8_lossy(timeline([]).view_of()) == "[]"
+}
+
+test "seconds are written the way JavaScript writes them" {
+    for (x, want) in [(0.0f64, "0"), (0.08f64, "0.08"), (12.0f64, "12"), (0.005f64, "0.005"), (3.1f64, "3.1"), (100.0305f64, "100.031")] { assert seconds_text(x) == want }
+}
+
+test "each machine gets the models that suit it" {
+    let gib: u64 = 1073741824
+    let fast: Option<str> = .Some("parakeet-tdt-110m")
+    let accurate: Option<str> = .Some("parakeet-tdt-0.6b-v2")
+    assert choose(true, 2 * gib, 8.0f64, true) == (fast.clone(), Option<str>.None)
+    assert choose(true, 16 * gib, 89.0f64, true) == (fast.clone(), accurate.clone())
+    assert choose(true, 6 * gib, 90.0f64, true) == (accurate.clone(), fast.clone())
+    assert choose(true, 64 * gib, 500.0f64, false) == (fast.clone(), Option<str>.None)
+    assert choose(false, 64 * gib, 500.0f64, true) == (Option<str>.None, Option<str>.None)
+    let small = Machine.of(1, gib)
+    assert small.threads == 1 && small.piece_seconds == 15
+    let middle = Machine.of(4, 4 * gib)
+    assert middle.threads == 3 && middle.piece_seconds == 30
+    assert Machine.of(32, 64 * gib).threads == 4
+}
+
+test "WAV files are read, and damaged ones refused" {
+    let d = std.bytes.Bytes.new()
+    d.push_str("RIFF"); d.push_u32_le(44u32); d.push_str("WAVEfmt "); d.push_u32_le(16u32); d.push_u16_le(1u16); d.push_u16_le(1u16)
+    d.push_u32_le(16000u32); d.push_u32_le(32000u32); d.push_u16_le(2u16); d.push_u16_le(16u16)
+    let none = try parse_wave(d.view_of(), "x")
+    assert none is .Err(_)
+    d.push_str("LIST"); d.push_u32_le(3u32); d.push_str("abc"); d.push_byte(0u8)
+    d.push_str("data"); d.push_u32_le(0xffff_ffffu32); d.push_u16_le(16384u16); d.push_u16_le(49152u16); d.push_byte(7u8)
+    let w = parse_wave(d.view_of(), "x")?
+    assert w.rate == 16000 && w.samples == [0.5f32, -0.5f32]
+    for n in 0..d.len() { let _ = try parse_wave(d.view_range(0, n), "x") }
+}
+
+test "a damaged model file is refused, never followed" {
+    let seed = 99u64
+    // A graph with one tensor of floats and one constant.
+    let good: Vec<u8> = [0x3a, 0x22, 0x2a, 0x11, 0x08, 2, 0x10, 1, 0x42, 1, 97, 0x4a, 8, 0, 0, 0x80, 0x3f, 0, 0, 0, 0x0a, 0x0d, 0x12, 1, 98, 0x22, 8, 67, 111, 110, 115, 116, 97, 110, 116, 0x00, 0x00, 0x00]
+    for _ in 0..2000 {
+        let bad = good.clone()
+        for _ in 0..3 { let at = next_byte(mut seed).to_u64() % bad.len(); bad[at] = next_byte(mut seed) }
+        let g = try read_graph(bad.view_of())
+        if g is .Ok(x) { for t in x.tensors { let _ = try t.floats(bad.view_of()) } }
+    }
+}

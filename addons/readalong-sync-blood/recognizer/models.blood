@@ -1,0 +1,98 @@
+/// Which models there are, where they lie, and how one is opened.
+namespace recognizer
+
+pub const FAST: str = "parakeet-tdt-110m"
+pub const ACCURATE: str = "parakeet-tdt-0.6b-v2"
+pub const ACCURATE_GPU: str = "parakeet-tdt-0.6b-v2-gpu"
+
+/// The files of a model with their sizes. NVIDIA's releases under CC-BY-4.0, converted by the sherpa-onnx project. A
+/// file of another size is not used; their contents were checked when they were fetched.
+pub fn files_of(id: str) -> Vec<(str, u64)> {
+    if id == FAST { return [("encoder.int8.onnx", 131113202u64), ("decoder.int8.onnx", 3955863u64), ("joiner.int8.onnx", 1411403u64), ("tokens.txt", 9953u64)] }
+    if id == ACCURATE { return [("encoder.int8.onnx", 652282309u64), ("decoder.int8.onnx", 7257753u64), ("joiner.int8.onnx", 1739080u64), ("tokens.txt", 9384u64)] }
+    []
+}
+
+/// How much later than it says a model's words are, in seconds. The larger one stamps each word one row early.
+pub fn late_of(id: str) -> f64 { if id == ACCURATE { 0.08f64 } else { 0.0f64 } }
+
+/// What follows `first` in `text`, when it begins with it.
+pub fn after(text: str, first: str) -> Option<str> { if text.starts_with(first) { .Some(text[first.len()..].clone()) } else { .None } }
+
+/// The folder this program lies in.
+pub fn own_folder() -> str needs { std.sys.Process } {
+    let me: Option<str> = try std.sys.Process.self_path()
+    if me is .Some(p) { (std.path.parent(p) ?? "/").clone() } else { "." }
+}
+
+priv fn setting(name: str) -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var(name) is .Some(v) { if v != "" { return .Some(v.clone()) } }
+    .None
+}
+
+/// Where the larger model and the speed measurement are kept, outside the add-on so that an update keeps them.
+pub fn cache_folder() -> str needs { std.sys.Env } {
+    if setting("OPERALIBRE_READALONG_MODELS") is .Some(p) { return p }
+    let home = setting("HOME") ?? "/"
+    if std.os.macos() { return "$home/Library/Application Support/OperaLibre/readalong-models" }
+    "${setting("XDG_DATA_HOME") ?? "$home/.local/share"}/operalibre/readalong-models"
+}
+
+/// The folder of a complete copy of the model.
+pub fn find_model(id: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let own = own_folder()
+    let files = files_of(id)
+    if files.len() == 0 { return .None }
+    for root in ["$own/models", "$own/../models", cache_folder()] {
+        let whole = true
+        for f in files {
+            let s: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$root/$id/${f.0}"))
+            if s is .Some(x) { if x.len != f.1 { whole = false } } else { whole = false }
+        }
+        if whole { return .Some("$root/$id") }
+    }
+    .None
+}
+
+/// The folder of a model, or why it cannot be used here.
+pub fn need_model(id: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Wrong } {
+    if id == ACCURATE_GPU { fail wrong("$id needs a graphics card, and this recognizer runs on the processor only.") }
+    if files_of(id).len() == 0 { fail wrong("Unknown speech model: $id") }
+    let .Some(folder) = find_model(id) else { fail wrong("$id is not installed, and this recognizer does not download models. Put its files in ${cache_folder()}/$id.") }
+    folder
+}
+
+/// A model's word pieces, by number.
+priv fn read_pieces(text: str, count: u64) -> Vec<str> fails { Wrong } {
+    let out = Vec.filled<str>(count, "")
+    let known: u64 = 0
+    for line in text.split("\n") {
+        let found: Option<u64> = try line.rfind(" ")
+        let .Some(at) = found else { continue }
+        let n: Option<u64> = try std.num.parse_u64(line[at + 1..].trim())
+        if n is .Some(i) { if i < count { out[i] = line[..at].clone(); known = known + 1 } }
+    }
+    if known != count { fail wrong("The speech model names $known word pieces where $count were expected.") }
+    out
+}
+
+/// A model ready to listen. The encoder's weights stay in its mapped file, which every call is given.
+pub struct Model { pub encoder: Encoder, pub decoder: Decoder, pub ears: Ears, pieces: Vec<str>, hundredths: u64 }
+
+pub fn Model.words(m: Model, file: [u8], samples: [f32], rate: u64, mut kept: Kept) -> Vec<Word> needs { Crew, std.tasks.Tasks } {
+    let sound = to_16000(samples, rate)
+    let picture = m.ears.hear(sound.view_of())
+    let rows = m.encoder.run(file, picture.view_of(), picture.len() / m.ears.bands, mut kept)
+    words_of(m.decoder.write(rows.view_of()), m.pieces, m.hundredths)
+}
+
+/// Joins the three files of a model.
+pub fn Model.join(ef: [u8], df: [u8], jf: [u8], tokens: str) -> Model needs { std.tasks.Tasks } fails { Wrong } {
+    let e = read_graph(ef)?
+    let encoder = Encoder.read(e, ef)?
+    let decoder = Decoder.read(read_graph(df)?, df, read_graph(jf)?, jf, encoder.width, e)?
+    let pieces = read_pieces(tokens, decoder.pieces)?
+    let bands = encoder.bands
+    let hundredths = decoder.shorter
+    Model { encoder: move encoder, decoder: move decoder, ears: Ears.new(bands), pieces: move pieces, hundredths }
+}

@@ -1,0 +1,119 @@
+/// Which models a book should use on this machine.
+namespace recognizer
+
+/// What the machine has, and how the recogniser uses it: one core stays free for playback, and the encoder gains
+/// little past four threads. Shorter pieces need less memory.
+@derive(Copy)
+pub struct Machine { pub cores: u64, pub memory: u64, pub threads: u64, pub piece_seconds: u64 }
+
+priv const GIB: u64 = 1073741824
+/// The larger model is not offered to a machine with less memory than this.
+priv const ACCURATE_MIN_MEMORY: u64 = 6442450944
+/// The larger model runs about a third as fast as the small one. A machine this many times faster than real time with
+/// the small one can lead with the larger and still finish a window in seconds.
+priv const ACCURATE_FIRST_SPEED: f64 = 90.0f64
+
+pub fn Machine.of(cores: u64, memory: u64) -> Machine {
+    Machine { cores, memory, threads: std.num.clamp(if cores > 1 { cores - 1 } else { 1 }, 1u64, 4u64), piece_seconds: if memory < 3 * GIB { 15 } else { 30 } }
+}
+
+priv fn text_at(path: str) -> str needs { std.sys.Fs } { let t: Option<str> = try std.sys.Fs.read_text(path); (t ?? "").trim().clone() }
+
+/// The first number after `name` in a file of lines.
+priv fn number_after(text: str, name: str) -> Option<u64> {
+    for line in text.split("\n") {
+        if after(line, name) is .Some(rest) {
+            for word in rest.split(" ") { let n: Option<u64> = try std.num.parse_u64(word.trim()); if n is .Some(v) { return .Some(v) } }
+        }
+    }
+    .None
+}
+
+/// The processors and memory this program may use: the machine's, or the limits of its container where there are any.
+pub fn machine() -> Machine needs { std.os.Libc, std.sys.Fs } {
+    let cores = std.os.cpu_count()
+    let memory = (number_after(text_at("/proc/meminfo"), "MemTotal:") ?? 16 * 1048576) * 1024
+    let group = text_at("/proc/self/cgroup")
+    if after(group, "0::") is .Some(path) {
+        let at: str = path.trim().clone()
+        while at.len() > 1 {
+            let limit: Option<u64> = try std.num.parse_u64(text_at("/sys/fs/cgroup$at/memory.max"))
+            if limit is .Some(n) { if n < memory { memory = n } }
+            let quota = text_at("/sys/fs/cgroup$at/cpu.max")
+            let gap: Option<u64> = try quota.find(" ")
+            if gap is .Some(cut) {
+                let most: Option<u64> = try std.num.parse_u64(quota[..cut])
+                let period: Option<u64> = try std.num.parse_u64(quota[cut + 1..])
+                if most is .Some(q) { if period is .Some(p) { if p > 0 { cores = std.num.min(cores, std.num.max(1u64, q / p)) } } }
+            }
+            at = at[..at.rfind("/") ?? 0].clone()
+        }
+    }
+    Machine.of(std.num.max(1u64, cores), memory)
+}
+
+/// How many times faster than real time the model is on a piece of the usual length. The encoder costs the same for
+/// any sound, so quiet noise stands in for speech. A short first run brings the model in from the disk, and the better
+/// of two runs ignores a busy moment.
+pub fn speed_of(m: Model, file: [u8], once: bool) -> f64 needs { Crew, std.tasks.Tasks } {
+    let samples = Vec.with_capacity<f32>(480000)
+    let seed: u64 = 1
+    for _ in 0..480000 {
+        seed = (seed * 1103515245 + 12345) & 0x7fff_ffff
+        samples.push(((seed.to_f64() / 2147483647.0f64 - 0.5f64) * 0.02f64).to_f32())
+    }
+    let kept = Kept.none()
+    let best: u64 = 0xffff_ffff_ffff_ffff
+    if !once { let _ = m.words(file, samples[0..16000], 16000, mut kept) }
+    for _ in 0..(if once { 1u64 } else { 2u64 }) {
+        let start = std.perf.now_ns()
+        let _ = m.words(file, samples.view_of(), 16000, mut kept)
+        best = std.num.min(best, std.perf.now_ns() - start)
+    }
+    30.0f64 / (best.to_f64() / 1000000000.0f64)
+}
+
+@derive(std.Json)
+priv struct Measured { key: str, speed: f64 }
+
+/// The speed is measured once per machine and then kept: a book taken up again after a restart must get the plan it
+/// started with. Without somewhere to keep it, the machine counts as an ordinary one.
+priv fn known_speed(folder: str, m: Machine) -> f64 needs { Host, Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let name = ""
+    for line in text_at("/proc/cpuinfo").split("\n") { if name == "" { if after(line, "model name") is .Some(rest) { name = (rest.trim().strip_prefix(": ") ?? rest).clone() } } }
+    let key = "blood-1|$name|${m.cores}|${m.threads}"
+    let home = cache_folder()
+    let saved: Option<Measured> = try { .Some(std.json.decode<Measured>(std.sys.Fs.read_text("$home/calibration-blood.json")?)?) } catch { _ => .None }
+    if saved is .Some(s) { if s.key == key && s.speed > 0.0f64 { return s.speed } }
+    let speed = with_model(FAST, folder, .Measure, m)?
+    let kept = try { std.sys.Fs.make_dir_all(home)?; std.sys.Fs.write_atomic("$home/calibration-blood.json", "${std.json.encode(Measured { key, speed })}\n")?; true } catch { _ => false }
+    if kept { speed } else { 0.0f64 }
+}
+
+/// The two models for a book: the one that leads, and the one for passages it finds hard.
+pub fn choose(english: bool, memory: u64, speed: f64, accurate: bool) -> (Option<str>, Option<str>) {
+    if !english { return (.None, .None) }
+    if !accurate || memory < ACCURATE_MIN_MEMORY { return (.Some(FAST.clone()), .None) }
+    if speed >= ACCURATE_FIRST_SPEED { (.Some(ACCURATE.clone()), .Some(FAST.clone())) } else { (.Some(FAST.clone()), .Some(ACCURATE.clone())) }
+}
+
+priv fn quoted(x: Option<str>) -> str { if x is .Some(t) { std.json.encode(t) } else { "null" } }
+
+/// The plan as JSON.
+priv fn plan(language: str, gpu: bool, m: Machine) -> str needs { Host, Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random } {
+    if language != "en" { return "{\"model\":null,\"retryModel\":null}" }
+    let speed = try { known_speed(need_model(FAST)?, m)? } catch { Wrong { why } => {
+        let note = "The add-on's Parakeet recognizer cannot run on this server, so this book uses whisper: $why"
+        return "{\"model\":null,\"retryModel\":null,\"note\":${std.json.encode(note)}}"
+    } }
+    let notes: Vec<str> = []
+    if gpu { notes.push("GPU recognition is turned on but cannot be used, so this book uses the processor: this recognizer runs on the processor only.") }
+    let accurate = false
+    if m.memory >= ACCURATE_MIN_MEMORY {
+        accurate = find_model(ACCURATE) is .Some(_)
+        if !accurate { notes.push("The larger speech model is not installed, and this recognizer does not download it. Put its files in ${cache_folder()}/$ACCURATE.") }
+    }
+    let (first, second) = choose(true, m.memory, speed, accurate)
+    let note = if notes.len() > 0 { "\"note\":${std.json.encode(std.text.join(notes, "\n"))}," } else { "" }
+    "{\"model\":${quoted(first)},\"retryModel\":${quoted(second)},$note\"speed\":${speed.round().to_u64()},\"threads\":${m.threads},\"chunkSeconds\":${m.piece_seconds}}"
+}

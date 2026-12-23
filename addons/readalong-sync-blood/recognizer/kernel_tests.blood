@@ -1,0 +1,43 @@
+namespace recognizer
+
+priv fn next_byte(mut seed: u64) -> u8 {
+    seed = seed.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64)
+    (seed >> 56).to_u8()
+}
+
+/// The product written out the slow way.
+priv fn slow(a: [i16], stride: u64, rows: u64, data: [u8], w: Weights) -> Vec<i32> {
+    let out = Vec.with_capacity<i32>(rows * w.cols)
+    for r in 0..rows { for j in 0..w.cols {
+        let sum: i32 = 0
+        for k in 0..w.rows {
+            let b = if w.turned { data[w.at + j * w.rows + k] } else { data[w.at + k * w.cols + j] }
+            sum = sum + a[r * stride + k].to_i32() * (b.to_i32() - w.zero)
+        }
+        out.push(sum)
+    } }
+    out
+}
+
+test "the fast product equals the slow one for every shape and for the largest numbers" {
+    let seed = 7u64
+    for (rows, k, cols) in [(1u64, 1u64, 1u64), (6u64, 2u64, 16u64), (7u64, 9u64, 17u64), (13u64, 513u64, 40u64), (5u64, 1030u64, 31u64), (12u64, 64u64, 48u64), (7u64, 130u64, 144u64), (6u64, 48u64, 530u64), (1u64, 300u64, 640u64), (1u64, 640u64, 1030u64)] {
+        for turned in [false, true] { for extreme in [false, true] {
+            let data: Vec<u8> = [9, 9, 9]
+            for _ in 0..k * cols { let b = next_byte(mut seed); data.push(if !extreme { b } else if b < 128 { 0u8 } else { 255u8 }) }
+            let stride = (k + 1) / 2 * 2
+            let a: Vec<i16> = []
+            for _ in 0..rows { for i in 0..stride { let b = next_byte(mut seed); a.push(if i >= k { 0i16 } else if extreme { 255i16 } else { b.to_i16() - 100i16 }) } }
+            for zero in [0i32, 131i32, 255i32] {
+                let w = Weights { at: 3, rows: k, cols, zero, scale: 1.0f32, turned }
+                let out = Vec.filled<i32>(rows * cols, 0i32)
+                let none: Vec<i16> = []
+                multiply(a, stride, rows, data, w, none, mut out)
+                assert out == slow(a, stride, rows, data, w)
+                let again = Vec.filled<i32>(rows * cols, 0i32)
+                provide { std.tasks.PoolTasks } { multiply(a, stride, rows, data, w, w.unpacked(data), mut again) }
+                assert again == out
+            }
+        } }
+    }
+}

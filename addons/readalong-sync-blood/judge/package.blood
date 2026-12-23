@@ -1,0 +1,7 @@
+/// A test tool: puts what the reference saw and answered (see tools/ort_tap.c) beside what this recogniser makes of it.
+Package {
+    name: "judge"
+    version: "0.1.0"
+    entry: "judge.main"
+    deps: [Dep { name: "recognizer", source: .Path { path: "../recognizer" } }]
+}
