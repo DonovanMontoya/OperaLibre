@@ -2,7 +2,9 @@
 /// starts the front, which owns every connection, and the front starts the request handler, which
 /// runs everything else. Whichever dies is started again by the one above it.
 ///
-/// Each child holds a pipe from its parent and leaves when that closes, so none is orphaned.
+/// Each child holds a pipe from its parent and leaves when that closes, so none is orphaned. Asked to stop, only the first
+/// one listens: it closes the pipe and waits, and so does the next, so that whoever waits for the first one, as systemd
+/// does, finds all of them gone.
 namespace operalibre
 
 priv const FRONT: str = "serve-connections"
@@ -43,12 +45,36 @@ priv fn pause(failures: u64) needs { std.sys.Clock } {
     if failures > 3 { std.sys.Clock.sleep(std.time.millis(std.num.min(5000u64, 100u64 << std.num.min(failures - 3, 6)).to_i64())) }
 }
 
-/// Runs the front until it stops by itself.
-pub fn keep_front() -> u8 needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+/// How long the front may take to leave, and the handler, which has the listening of the last minutes to store.
+priv const FRONT_LEAVES: u64 = 20000000000
+priv const HANDLER_LEAVES: u64 = 15000000000
+
+/// The signals that ask a program to stop. The two processes below hold them back and never look.
+pub fn hold_back() -> std.sys.SignalWatcher needs { std.sys.Signals } fails { std.sys.IoError } { std.sys.Signals.open([std.sys.Signal.Term, .Int])? }
+
+/// Closes a child's pipe and waits for it to leave. One that does not is ended.
+priv fn see_off(move child: std.sys.IoChild, most: u64) needs { std.sys.Process } {
+    child.close_stdin()
+    if (try child.wait_within(most)) is .Ok(.Some(_)) { let _ = try std.sys.IoChild.wait(move child) } else { std.sys.IoChild.abort(move child) }
+}
+
+/// Runs the front until it stops by itself or this process is asked to.
+pub fn keep_front() -> u8 needs { std.sys.Signals, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let asked = hold_back()?
+    defer { let _ = try std.sys.SignalWatcher.close(move asked) }
     let failures: u64 = 0
     loop {
         let began = std.sys.Clock.now()
         let child = start([FRONT], "")?
+        loop {
+            match (try std.sys.Signals.wait(asked, .Some(100000000))) {
+                .Ok(.Some(_)) => { see_off(move child, FRONT_LEAVES); return 0 },
+                .Ok(.None) => (),
+                .Err(_) => std.sys.Clock.sleep(std.time.millis(100)),
+            }
+            if (try child.try_wait()) is .Ok(.None) { continue }
+            break
+        }
         let ended = std.sys.IoChild.wait(move child)?
         // The front exits by itself only when it cannot start, and has said why.
         if ended is .Code { code } { if code != 101 { return code } }
@@ -59,7 +85,8 @@ pub fn keep_front() -> u8 needs { std.sys.Process, std.sys.Clock, std.sys.Stdio 
 }
 
 /// Runs the request handler for as long as the front lives. Fails only if it never came up.
-pub fn keep_handler(address: str, setup: str, up: std.sync.Atomic<bool>, linked: std.sync.Atomic<bool>) -> u8 needs { Links, Gone, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+/// Returns 0 when it is time to leave and the handler has left.
+pub fn keep_handler(address: str, setup: str, up: std.sync.Atomic<bool>, linked: std.sync.Atomic<bool>, leaving: std.sync.Atomic<bool>) -> u8 needs { Links, Gone, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let failures: u64 = 0
     let args: Vec<str> = [HANDLER, address.clone()]
     loop {
@@ -67,6 +94,11 @@ pub fn keep_handler(address: str, setup: str, up: std.sync.Atomic<bool>, linked:
         let child = start(args, setup)?
         let pid = std.sys.IoChild.pid(child).to_i32()
         Gone.remove(pid)
+        loop {
+            if leaving.load(std.sync.Ordering.Acquire) { see_off(move child, HANDLER_LEAVES); return 0 }
+            if (try child.wait_within(50000000)) is .Ok(.None) { continue }
+            break
+        }
         let ended = std.sys.IoChild.wait(move child)?
         Gone.add(pid)
         Links.forget(pid)
@@ -93,14 +125,19 @@ pub fn accept_links(listener: std.os.Fd, up: std.sync.Atomic<bool>, linked: std.
     }
 }
 
-/// Leaves when the parent's pipe closes.
-pub fn leave_with_parent(folder: str, last: || -> () from { last }) needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } {
+/// Returns when the parent's pipe closes.
+pub fn outlast_parent() needs { std.sys.Stdio } {
     let rest = std.bytes.Bytes.new()
     loop {
         rest.clear()
         let got = (try std.sys.Stdio.read_in(mut rest)).ok() ?? 0u64
-        if got == 0 { break }
+        if got == 0 { return }
     }
+}
+
+/// Leaves when the parent's pipe closes.
+pub fn leave_with_parent(folder: str, last: || -> () from { last }) needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } {
+    outlast_parent()
     last()
     // The last one out clears the socket the two processes met at.
     if folder.len() > 0 { let _ = try std.sys.Fs.remove_tree(folder) }

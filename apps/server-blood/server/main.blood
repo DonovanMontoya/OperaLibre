@@ -3,7 +3,7 @@ namespace operalibre
 priv const SETUP_TOKEN_SECONDS: u64 = 1800
 
 /// Reads `server.config`, or the file `OPERALIBRE_SERVER_CONFIG` names, and serves until stopped.
-pub fn main() -> u8 needs { std.sys.TlsRoots, std.sys.Dns, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Process } {
+pub fn main() -> u8 needs { std.sys.Signals, std.sys.TlsRoots, std.sys.Dns, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Process } {
     try {
         let work = role()
         if work is .Keeper { return keep_front()? }
@@ -12,8 +12,9 @@ pub fn main() -> u8 needs { std.sys.TlsRoots, std.sys.Dns, std.os.Libc, std.sys.
         let c = load_config()?
         let faults = Faults { on: std.sys.Env.var("OPERALIBRE_TEST_FAULTS") is .Some(_), file: std.sys.Env.var("OPERALIBRE_TEST_FAULT_FILE") ?? "", work: std.sys.Env.var("OPERALIBRE_TEST_FAULT_WORK") ?? "" }
         match work {
-            .Front => provide { std.tasks.PoolTasks, VolumeSys } { return_memory(); front(c)? },
-            .Handler { address, again } => provide { std.tasks.PoolTasks, VolumeSys, TerminalSys, std.sys.ProcSys } { return_memory(); handler(c, address, again, faults, file, written)?; 0 },
+            // Held back before there are other threads, which take that over. Only the first process listens.
+            .Front => { let deaf = hold_back()?; defer { let _ = try std.sys.SignalWatcher.close(move deaf) }; provide { std.tasks.PoolTasks, VolumeSys } { return_memory(); front(c)? } },
+            .Handler { address, again } => { let deaf = hold_back()?; defer { let _ = try std.sys.SignalWatcher.close(move deaf) }; provide { std.tasks.PoolTasks, VolumeSys, TerminalSys, std.sys.ProcSys } { return_memory(); handler(c, address, again, faults, file, written)?; 0 } },
             .Migrate(to) => {
                 std.sys.Fs.make_dir_all(c.data)?
                 let lock = std.sys.Fs.open("${c.data}/library-migration.lock", .Append)?
@@ -120,13 +121,14 @@ priv fn front(c: Config) -> u8 needs { VolumeSys, std.os.Libc, std.sys.Fs, std.s
     let setup = if c.setup_token { "${new_session_token()?} ${unix_now() + SETUP_TOKEN_SECONDS}" } else { "-" }
     let up: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
     let linked: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    let leaving: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
     provide { Gone.Live, Links.Live } {
         scope {
-            let watch = fork { leave_with_parent(folder) { () } }
+            let watch = fork { outlast_parent(); leaving.store(true, std.sync.Ordering.Release) }
             let tidy = fork { keep_tidy() }
             let streams = fork { accept_links(meeting, up, linked)? }
             let handler = fork {
-                let code = keep_handler(address, setup, up, linked)?
+                let code = keep_handler(address, setup, up, linked, leaving)?
                 let _ = try std.sys.Fs.remove_tree(folder)
                 std.sys.Process.exit(code)
             }

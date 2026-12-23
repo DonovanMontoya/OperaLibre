@@ -167,8 +167,7 @@ One client on the same machine; differences under about 20% are noise.
 - **Gifts:** no real broker and no real Cloudflare account was used. The preview and the offer were checked against values
   made in Python, not against Rust's own.
 - **Updates:** nothing has been fetched from the real github.com. Rollback was tested with stand-in programs, not with
-  a Blood build that changes the database. A power cut, a full disk, the real add-on package and an installation under
-  systemd are untested. Network and archive failures are compared with Rust by status code only.
+  a Blood build that changes the database. A power cut, a full disk and the real add-on package are untested. Network and archive failures are compared with Rust by status code only.
 - **Real clients.** Only the web app has been tried, once, before the last several parts. No iPhone or
   Android app, and no Audiobookshelf or OPDS app, has talked to this server. Packet streams are only
   checked by script.
@@ -218,6 +217,7 @@ Sending a book gift, and the phone and Mac apps. The web app has its own list, `
 
 | Found | What it was | Fixed |
 |---|---|---|
+| 2026-12-23 | Stopped by systemd, only the first process ended at once, and systemd warned about the other two | Each waits for the one it started. `verify_systemd.py` restarts it 12 times with the settings of the release's unit |
 | 2026-12-23 | Chapter ids differed from Rust's for chapters that start on a whole second. The test hid it by leaving ids out | Made alike, and `verify_library.py` now checks them |
 | 2026-12-23 | Descriptions from edits and side files were cut after 16 KiB, which Rust does only for tags in audio files | Only those are cut |
 | 2026-12-23 | A database from an older version was refused: bsqlite's `query` does not answer `PRAGMA table_info` in any form | The column is asked for instead, `verify_legacy.py` |
