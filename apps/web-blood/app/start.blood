@@ -50,6 +50,7 @@ fn start(mut a: App, mut p: dom.Page<Msg>) {
     // Set again on connecting. A type left by an app that knew more kinds of server means nothing here.
     a.forget(mut p, SERVER_TYPE)
     if a.stored(CREDENTIALS) is .None { a.keep(mut p, CREDENTIALS, "{}") }
+    if a.is_demo() { a.open_demo(mut p); return }
     if (a.stored(SERVER_URL) ?? "").len() == 0 { a.phase = .Server; a.door = a.fresh_door(); return }
     // A launch should not sit behind a request. The answer still comes, and ends this when the server says so.
     if a.cached_user() is .Some(u) { a.user = .Some(u); a.phase = .Ready; a.open_home(mut p) }

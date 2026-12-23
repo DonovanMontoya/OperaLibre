@@ -24,6 +24,8 @@ fn App.at_rooms(mut a: App, mut p: dom.Page<Msg>, m: Msg, h: dom.Heard) {
         .Edit(x) => a.at_edit(mut p, x, h)
         .Window(x) => a.at_window(mut p, x, h)
         .Libro(x) => a.at_libro(mut p, x, h)
+        .Gift(x) => a.at_gift(mut p, x, h)
+        .GiftSetup(x) => a.at_gift_setup(mut p, x, h)
         .Imports(x) => a.at_imports(mut p, x, h)
         .Audible(x) => a.at_audible(mut p, x, h)
         _ => ()

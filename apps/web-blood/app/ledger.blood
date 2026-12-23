@@ -193,7 +193,7 @@ fn App.draw_ledger(a: App, mut v: dom.View<Msg>) {
                 a.draw_favorites(mut v)
                 a.draw_awards(mut v, u)
                 a.draw_recent_books(mut v)
-                if !a.env.is_native() { a.draw_sharing(mut v, u) }
+                if !a.env.is_native() && !a.is_demo() { a.draw_sharing(mut v, u) }
             }
         }
     }

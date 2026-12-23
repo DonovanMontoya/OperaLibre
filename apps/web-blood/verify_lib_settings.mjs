@@ -1,6 +1,7 @@
 // Drives the React app and this one side by side against the same made-up server, and compares the pages after each step.
 // The verify_*.mjs scripts beside this one hold the scenarios: node verify_X.mjs REACT_DIST BLOOD_DIST NODE_MODULES CHROMIUM [SHOTS_FOLDER]
-// ONLY=pattern runs the scenarios whose name fits it, PART=1/3 a third of them; AT_ONCE says how many run side by side (7).
+// ONLY=pattern runs the scenarios whose name fits it, PART=1/3 a third of them; AT_ONCE says how many run side by side (7),
+// and DUMP a folder for both pages where they differ.
 import { createRequire } from "node:module"; import http from "node:http"; import fs from "node:fs"; import path from "node:path";
 const [react, blood, modules, exe, shots] = process.argv.slice(2), { chromium } = createRequire(path.resolve(modules) + "/")("playwright");
 const TYPES = { html: "text/html", js: "text/javascript", css: "text/css", wasm: "application/wasm", json: "application/json", woff2: "font/woff2", png: "image/png", webmanifest: "application/manifest+json" };
@@ -37,7 +38,7 @@ const quiet = ms => new Promise(done => { const from = performance.now(); let t 
 export const browser = await chromium.launch({ executablePath: exe, args: ["--blink-settings=lazyLoadEnabled=false", "--host-resolver-rules=MAP *.lan 127.0.0.1"] }); const DEFAULTS = { "GET /api/health": [200, { ok: true, ready: true, serverId: "srv-1" }] }, waiting = [];
 // `now` stops the clock at that moment for both, `zone` is where the reader lives, `platform` stands in for a phone's
 // shell, and `only` compares one element instead of the page.
-// `look` compares pictures of the page too, but for a few hundred dots: React cuts sentences into pieces, which moves letters by a hair. `calm` asks for less motion, `hide` leaves elements out, `ignore` requests, and `count` compares how often each is made.
+// `look` compares pictures of the page too, or of one element, but for a few hundred dots: React cuts sentences into pieces, which moves letters by a hair. `calm` asks for less motion, `hide` leaves elements out, `ignore` requests, and `count` compares how often each is made.
 let nth = 0; const [part, parts] = (process.env.PART ?? "1/1").split("/").map(Number);
 export function scenario(name, o) { if (nth++ % parts === part - 1 && (!process.env.ONLY || new RegExp(process.env.ONLY).test(name))) waiting.push([name, o]); }
 async function run(name, { api = {}, store = {}, steps = [], width = 1200, height = 800, calm = true, hide = [], ignore = [], count = false, settle = 4, now, zone, platform, only, title, noGl, tones, look }, out) {
@@ -76,9 +77,10 @@ async function run(name, { api = {}, store = {}, steps = [], width = 1200, heigh
       let last = ""; for (let i = 0; i < 40 && !last; i++) last = await p.evaluate(quiet, settle * 40).then(() => p.evaluate(shown, { hide, only }).then(async x => title ? `${await p.title()}\n${x}` : x)).catch(() => p.waitForTimeout(50));
       return clean(last);
     }));
+    if (process.env.DUMP && got[0] !== got[1]) got.forEach((x, i) => fs.writeFileSync(path.join(process.env.DUMP, `${name} ${label} ${i ? "blood" : "react"}`.replace(/[^\w ]/g, "").replaceAll(" ", "_")), x));
     const [a, b] = got.map(x => x.split("\n")), at = a.findIndex((x, i) => x !== b[i]) < 0 ? a.length : a.findIndex((x, i) => x !== b[i]);
     check(out, `${name}: ${label}`, got[0] === got[1], `\n  React ${a.slice(Math.max(0, at - 1), at + 3).join("\n        ")}\n  Blood ${b.slice(Math.max(0, at - 1), at + 3).join("\n        ")}`);
-    if (look) { const [x, y] = await Promise.all(both.map(({ p }) => p.screenshot({ timeout: 30000 }))); let off = -1; if (!x.equals(y)) off = await both[0].p.evaluate(async l => { const [m, n] = await Promise.all(l.map(async s => { const b = await createImageBitmap(await (await fetch(`data:image/png;base64,${s}`)).blob()), c = new OffscreenCanvas(b.width, b.height), d = c.getContext("2d"); d.drawImage(b, 0, 0); return d.getImageData(0, 0, b.width, b.height).data; })); let k = 0; for (let i = 0; i < m.length; i += 4) if (Math.abs(m[i] - n[i]) + Math.abs(m[i + 1] - n[i + 1]) + Math.abs(m[i + 2] - n[i + 2]) > 6) k++; return k; }, [x, y].map(b => b.toString("base64"))); check(out, `${name}: ${label}, as a picture`, off < 500, `${off} dots differ`); if (off > 0 && process.env.DIFFS) for (const [i, b] of [x, y].entries()) fs.writeFileSync(path.join(process.env.DIFFS, `${name} ${label} ${i ? "blood" : "react"}.png`.replaceAll(/[ :,]+/g, "-")), b); }
+    if (look && (look === true || await both[0].p.locator(look).count())) { const [x, y] = await Promise.all(both.map(({ p }) => (typeof look === "string" ? p.locator(look).boundingBox().then(clip => p.screenshot({ clip, timeout: 30000 })) : p.screenshot({ timeout: 30000 })))); let off = -1; if (!x.equals(y)) off = await both[0].p.evaluate(async l => { const [m, n] = await Promise.all(l.map(async s => { const b = await createImageBitmap(await (await fetch(`data:image/png;base64,${s}`)).blob()), c = new OffscreenCanvas(b.width, b.height), d = c.getContext("2d"); d.drawImage(b, 0, 0); return d.getImageData(0, 0, b.width, b.height).data; })); let k = 0; for (let i = 0; i < m.length; i += 4) if (Math.abs(m[i] - n[i]) + Math.abs(m[i + 1] - n[i + 1]) + Math.abs(m[i + 2] - n[i + 2]) > 6) k++; return k; }, [x, y].map(b => b.toString("base64"))); check(out, `${name}: ${label}, as a picture`, off < 500, `${off} dots differ`); if (off > 0 && process.env.DIFFS) for (const [i, b] of [x, y].entries()) fs.writeFileSync(path.join(process.env.DIFFS, `${name} ${label} ${i ? "blood" : "react"}.png`.replaceAll(/[ :,]+/g, "-")), b); }
     if (shots) for (const [i, k] of ["react", "blood"].entries()) await both[i].p.screenshot({ path: path.join(shots, `${name} ${label} ${k}.png`.replaceAll(" ", "-")) });
   }
   // Which requests are made, not in what order: several go out at once. A browser sends one again when the line drops.

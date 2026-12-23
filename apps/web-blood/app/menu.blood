@@ -25,6 +25,8 @@ struct Menu {
     error: str = ""
     /// Whether the server lets assistants in.
     assistants: bool = false
+    /// Whether this account may give books away.
+    gifts: bool = false
     autoplay: bool = false
     previews: bool = true
     clipping: bool = false
@@ -36,7 +38,7 @@ struct Menu {
 }
 
 @derive(Copy)
-enum MenuMsg { Toggle, Close, Escape, Choosing, Choose(u32), NoPicture, Chosen, Assistants, Autoplay, Previews, Clipping, Colors, Cues, Eagerness, Open(Later), Leave, Left }
+enum MenuMsg { Gifts, Toggle, Close, Escape, Choosing, Choose(u32), NoPicture, Chosen, Assistants, Autoplay, Previews, Clipping, Colors, Cues, Eagerness, Open(Later), Leave, Left }
 
 fn App.open_menu(mut a: App) {
     a.menu.autoplay = a.stored(AUTOPLAY) == Option<str>.Some("true")
@@ -83,6 +85,7 @@ fn App.at_menu(mut a: App, mut p: dom.Page<Msg>, m: MenuMsg, h: dom.Heard) {
             a.menu.pending = .None
             if went_well(h) { a.enter(mut p, h.text) } else { a.menu.error = "Your picture wasn’t saved. Check the connection to your server and try again." }
         }
+        .Gifts => a.menu.gifts = went_well(h) && flag_in(h.text, "enabled") == Option<bool>.Some(true) && flag_in(h.text, "canSend") == Option<bool>.Some(true)
         .Assistants => a.menu.assistants = went_well(h)
         .Autoplay => { a.menu.autoplay = !a.menu.autoplay; a.keep(mut p, AUTOPLAY, yes_no(a.menu.autoplay)) }
         .Previews => { a.menu.previews = !a.menu.previews; a.keep(mut p, PREVIEWS, yes_no(a.menu.previews)) }
@@ -97,7 +100,7 @@ fn App.at_menu(mut a: App, mut p: dom.Page<Msg>, m: MenuMsg, h: dom.Heard) {
         .Open(l) => { a.close_menu(mut p); handle(mut a, mut p, .Later(l), h) }
         .Leave => { a.close_menu(mut p); a.ask(mut p, "POST", "/api/auth/logout", .None, .Menu(.Left)) }
         // Whatever the server said, the account is gone from here.
-        .Left => { a.shell.selected = .None; a.signed_out(mut p) }
+        .Left => { let demo = a.is_demo(); a.shell.selected = .None; a.signed_out(mut p); if demo { a.forget(mut p, DEMO_MODE); a.go(.Server) } }
     }
 }
 

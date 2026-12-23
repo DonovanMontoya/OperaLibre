@@ -187,10 +187,10 @@ priv fn App.draw_row(a: App, mut v: dom.View<Msg>, k: u64) {
         v.attr("data-book-id", b.id)
         v.on("click", .Shelf(.Pick(at.to_u32())))
         if grid || (b.cover_art_url ?? "").len() > 0 { a.cover(mut v, at, true) } else { v.words("span", "index", if k < 9 { "0${k + 1}" } else { "${k + 1}" }) }
-        v.el("span", "book-availability server-only ") { mut v =>
+        if a.is_demo() { v.el("span", "book-availability has-device-copy ") { mut v => v.attrs("role=img|aria-label=Available on this device|title=Available on this device"); glyph(mut v, icon_smartphone(), 13, "1.8", "device-availability-icon") } } else { v.el("span", "book-availability server-only ") { mut v =>
             v.attrs("role=img|aria-label=Available from the server|title=Available from the server")
             glyph(mut v, icon_cloud(), 13, "1.8", "server-availability-icon")
-        }
+        } }
         v.el("span", "book-text") { mut v =>
             v.words("strong", "", b.title)
             let by = b.subtitle()

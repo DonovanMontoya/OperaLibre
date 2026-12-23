@@ -48,7 +48,9 @@ export async function open(bytes, root) {
     // One that is gone has given up its number, and what it still says would be taken for the words of its successor.
     if (nodes[node.$id] !== node) return;
     if (!meant(how, event)) return;
-    if (how.includes(".pressed") && !event.buttons) return;
+    if (how.includes(".pressed") && !event.buttons || how.includes(".main") && event.button) return;
+    // Only on the element itself, and only when a key pressed it.
+    if (how.includes(".own") && t !== node || how.includes(".key") && event.detail) return;
     if (event.type === "touchstart") node.$box = node.getBoundingClientRect();
     if (how.includes(".hold")) { node.$box = node.getBoundingClientRect(); node.setPointerCapture(event.pointerId); }
     if (how.includes(".prevent")) event.preventDefault();
@@ -95,14 +97,15 @@ export async function open(bytes, root) {
     // `hold` keeps the answer's bytes at hand under that name, for `put`. `parts` makes a form of texts and chosen files and
     // `file` sends one as it is; the browser reads them while sending. A good answer to `keep` stays here as a file, one to
     // `stream` is not read yet: `tag` then says what it is. With `idle` the time counts from the last piece that came.
-    // `keepalive` lets it outlive the page, and with `range` only the status is of interest.
-    async fetch({ method, url, token, body, parts, file, timeout, credentials, etag, hold, keep, stream, idle, keepalive, range }, answer, id) {
+    // `keepalive` lets it outlive the page, and with `range` only the status is of interest. A `strict` one
+    // goes nowhere else: its answer comes from where it was sent.
+    async fetch({ method, url, token, body, parts, file, timeout, credentials, etag, hold, keep, stream, idle, keepalive, range, strict }, answer, id) {
       let ended = false, late; const stop = new AbortController(), over = until(id, () => { ended = true; stop.abort(); }), wait_on = () => { clearTimeout(late); late = setTimeout(() => stop.abort(new DOMException("signal timed out", "TimeoutError")), timeout); };
       const say = (...x) => { if (!ended) { over(); answer(...x); } }; wait_on();
       try {
         let send = body ?? undefined; if (file) send = files[file][0];
         if (parts) { send = new FormData(); for (const x of parts) { const f = x.file && files[x.file][x.at]; f ? send.append(x.name, f, f.name) : send.append(x.name, x.text); } }
-        const r = await fetch(url, { method, body: send, cache: "no-store", credentials, signal: stop.signal, keepalive, headers: { ...(range && { Range: range }), ...(token && { Authorization: `Bearer ${token}` }), ...((body != null || file) && { "Content-Type": "application/json" }), ...(etag && { "If-None-Match": etag }) } });
+        const r = await fetch(url, { method, body: send, cache: "no-store", credentials, signal: stop.signal, keepalive, redirect: strict ? "error" : "follow", headers: { ...(range && { Range: range }), ...(token && { Authorization: `Bearer ${token}` }), ...((body != null || file) && { "Content-Type": "application/json" }), ...(etag && { "If-None-Match": etag }) } });
         if (range) { r.body?.cancel().catch(() => 0); return say(r.status, ""); }
         const h = x => r.headers.get(x), wait = h("Retry-After");
         if (stream && r.ok && r.body) { files[stream] = r; return say(r.status, "", JSON.stringify({ type: h("Content-Type") ?? "", size: h("Content-Encoding") ? 0 : Number(h("Content-Length")) })); }
@@ -177,6 +180,8 @@ export async function open(bytes, root) {
     forget({ key }) { try { localStorage.removeItem(key); if (minded.has(key)) minded.set(key, null); } catch { /* a private window */ } },
     // These keys are looked at before every message.
     mind({ keys }) { minded.clear(); for (const k of keys) { let v = null; try { v = localStorage.getItem(k); } catch { /* a private window */ } minded.set(k, v); kept(k, v); } },
+    // Gives back what it was given, as if it had come from a server.
+    say({ status, text }, answer) { queueMicrotask(() => answer(status, text)); },
     // Answers at once, when the page is as the app last drew it.
     now(_, answer) { answer(seen(), ""); },
     // With `lost` only when the keyboard is nowhere, or on something that is not shown any more.
@@ -216,7 +221,7 @@ export async function open(bytes, root) {
     },
     scroll({ on, to, painted, middle, ...how }) { const go = () => { const x = one(on), y = middle && x?.querySelector(to); if (y) x.scrollTop += y.getBoundingClientRect().top - x.getBoundingClientRect().top - (x.clientHeight - y.offsetHeight) / 2; else if (to) x?.querySelector(to)?.scrollIntoView(how); else x?.scrollTo(how); }; if (painted) requestAnimationFrame(go); else go(); },
     // With the whole height of what `full` finds, also what it does not show, and the window's.
-    measure({ on, full }, answer) { const b = one(on)?.getBoundingClientRect(); answer(b ? 1 : 0, b ? `${b.left} ${b.top} ${b.width} ${b.height} ${(full && one(full)?.scrollHeight) || 0} ${innerHeight}` : ""); },
+    measure({ on, full }, answer) { const b = one(on)?.getBoundingClientRect(); answer(b ? 1 : 0, b ? `${b.left} ${b.top} ${b.width} ${b.height} ${(full && one(full)?.scrollHeight) || 0} ${innerHeight} ${(full && one(full)?.offsetWidth) || 0} ${(full && one(full)?.offsetHeight) || 0} ${innerWidth}` : ""); },
     // The same for several elements, a line each, and then what some of its own properties say for the element `of`.
     boxes({ on, of, names }, answer) { const s = one(of) && getComputedStyle(one(of)); answer(1, [...on.map(q => { const b = one(q)?.getBoundingClientRect(); return b ? `${b.left} ${b.top} ${b.width} ${b.height}` : ""; }), ...names.map(n => s?.getPropertyValue(n).trim() ?? "")].join("\n")); },
     // Attributes of the page itself, such as its theme, and with a dot before the name one of its classes.

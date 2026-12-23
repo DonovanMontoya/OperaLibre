@@ -50,6 +50,16 @@ const acts = {
       const b = await new Promise(done => c.toBlob(done, "image/jpeg", quality)), to = URL.createObjectURL(b); images[name] = await loaded(to); answer(1, to);
     } catch { answer(0, ""); }
   },
+  // The same as an address that holds the picture itself. With `sample` also its dots, made that small.
+  async square({ url, most, sample, quality, timeout }, answer) {
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(timeout) }); if (!r.ok) throw Error(r.status); const from = URL.createObjectURL(await r.blob()); let x; try { x = await loaded(from); } finally { URL.revokeObjectURL(from); }
+      const draw = (from, x, y, side, n) => { const c = document.createElement("canvas"); size(c, n, n); const d = c.getContext("2d"); if (!sample || from.src) d.imageSmoothingQuality = "high"; d.drawImage(from, x, y, side, side, 0, 0, n, n); return c; };
+      const { naturalWidth: w, naturalHeight: h } = x, side = Math.min(w, h), c = draw(x, (w - side) / 2, (h - side) / 2, side, Math.min(side, most));
+      answer(1, sample ? draw(c, 0, 0, c.width, sample).getContext("2d").getImageData(0, 0, sample, sample).data.join(" ") : "", c.toDataURL("image/jpeg", quality));
+    } catch { answer(0, ""); }
+  },
+  data({ on, quality }, answer) { answer(1, canvas(on).toDataURL("image/jpeg", quality)); },
   // Every time the browser is about to show the page: the moment and the size of a canvas.
   frames({ on }, answer, id, { until }) { let f = 0, stopped = false; const next = () => { f = requestAnimationFrame(t => { const c = on && canvas(on); answer(1, `${t} ${c?.clientWidth ?? 0} ${c?.clientHeight ?? 0} ${devicePixelRatio || 1}`); if (!stopped) next(); }); }; until(id, () => { stopped = true; cancelAnimationFrame(f); }); next(); },
   scene({ on, texts }, answer) {

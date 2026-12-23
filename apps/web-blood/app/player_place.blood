@@ -359,8 +359,9 @@ fn App.send_reports(mut a: App, mut p: dom.Page<Msg>) {
     let chosen = noted || r.chosen > a.player.keeping.known[k].acknowledged
     let body = a.report_body(r.place, chosen, r.lifts && chosen, .Some(r.speed))
     let q = Request { method: "PUT", url: glue(a.base(), progress_path(r.book)), token: a.token(), body: .Some(body), keepalive: r.closing && a.base().len() == 0 }
+    let book = r.book.clone()
     a.player.keeping.flying = .Some(r)
-    a.player.keeping.flying_id = p.ask("fetch", q.write(), .Some(.Player(.Saved)))
+    a.player.keeping.flying_id = if a.is_demo() { let x = a.demo_takes(mut p, progress_path(book), q.body ?? ""); reply(mut p, x.0, x.1, .Player(.Saved)) } else { p.ask("fetch", q.write(), .Some(.Player(.Saved))) }
 }
 
 fn read_place(text: str) -> Option<rules.Progress> { let r = rules.Reader.new(text); let x = rules.read_progress(mut r); if r.ends() { x } else { .None } }
@@ -440,7 +441,7 @@ priv fn App.store_answer(mut a: App, mut p: dom.Page<Msg>, book: str, got: rules
 priv fn App.reports_done(mut a: App, mut p: dom.Page<Msg>) {
     let then = std.mem.replace(mut a.player.keeping.then, AfterReports {})
     if then.complete { a.complete_send(mut p) }
-    if then.sample { a.sample_ask(mut p) }
+    if then.sample { a.extra(mut p, .AskPlace) }
     if then.adopt { a.adopt(mut p) }
     if then.tells is .Some(m) { let _ = p.ask("now", "{}", .Some(m)) }
 }
@@ -453,7 +454,7 @@ fn App.drop_reports(mut a: App, mut p: dom.Page<Msg>, book: str) {
 
 /// The page was hidden or shown again.
 fn App.page_shown(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
-    if !seen(h) { a.persist(mut p, .Closing); a.end_sample_sound(mut p); return }
+    if !seen(h) { a.persist(mut p, .Closing); a.extra(mut p, .StopSample); return }
     let _ = a.show_clock()
     a.adopt(mut p)
     a.player.rating.armed = true
@@ -474,7 +475,7 @@ fn App.adopt(mut a: App, mut p: dom.Page<Msg>) {
 fn App.adopt_with_server(mut a: App, mut p: dom.Page<Msg>, n: u32, h: dom.Heard) {
     if n != a.player.keeping.adopts { return }
     a.player.keeping.adopt_server = if went_well(h) { read_place(h.text) } else { .None }
-    if a.player.keeping.adopt_server is .None { a.player.keeping.adopting = false; a.popout_resumes(mut p); return }
+    if a.player.keeping.adopt_server is .None { a.player.keeping.adopting = false; a.extra(mut p, .Resume); return }
     let id = a.player.keeping.adopt_book.clone()
     a.ask_record(mut p, id, .AdoptedCache(n))
 }
@@ -497,7 +498,7 @@ fn App.adopt_with_cache(mut a: App, mut p: dom.Page<Msg>, n: u32, h: dom.Heard) 
     let same = a.player.keeping.adopt_at == a.counts() && a.player.restored == Option<str>.Some(id.clone()) && a.player.sound.paused
     let cached = a.got_record(mut p, id, h)
     if same { if a.player.keeping.adopt_server.clone() is .Some(got) { a.adopt_place(mut p, id, cached, got) } }
-    a.popout_resumes(mut p)
+    a.extra(mut p, .Resume)
 }
 priv fn App.adopt_place(mut a: App, mut p: dom.Page<Msg>, id: str, cached: Option<rules.Progress>, got: rules.Progress) {
     let .Some(i) = a.playing_book() else { return }

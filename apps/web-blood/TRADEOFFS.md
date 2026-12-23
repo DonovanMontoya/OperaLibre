@@ -25,20 +25,22 @@ Measured 2026-12-23, packed with Brotli as the web app's files are:
 
 | | React | Blood |
 |---|---|---|
-| What the first page loads | 207 KB | 346 KB, and 12 KB of script |
-| Settings, administration, stores, dialogs | about 85 KB | 234 KB |
-| Year in review | part of the above | 74 KB, and 10 KB of script and shaders |
+| What the first page loads | 207 KB | 319 KB, and 12 KB of script |
+| The player's sheets, clips, samples and small window | in the first page | 55 KB |
+| Settings, administration, stores, gifts, dialogs | about 95 KB | 268 KB |
+| Year in review | part of the above | 72 KB, and 10 KB of script and shaders |
+| Games | not measured alone | 69 KB |
 
 - It is not one mistake. Compiled code is larger than JavaScript: clearing one text takes 40 to 60 bytes, and passing a
   fixed text to a function about 35. Handlers and drawing closures make up a large part of it.
 - **Parts that load later.** Blood has no way to split a program, so `split/`, written in Blood, does it. It reads the
   linker's list of what every number in the code stands for, takes along what only a part needs, functions and data, and
   writes each part as a program that shares memory with the first. The parts are named in `parts.txt` by the few functions
-  they are entered by. Without it the first page would load 612 KB.
-- The rooms are fetched when the browser is idle, so that opening them does not wait, but not when the reader asked the
+  they are entered by. Without it the first page would load everything.
+- The rooms and the player's sheets are fetched when the browser is idle, so that opening them does not wait, but not when the reader asked the
   browser to spare data. A click on something that is still on its way waits for it. A part of another build cannot be
   joined to the running app; the page is then loaded again.
-- **Next:** clips, samples and the small player window, about 45 KB.
+- Building the app takes 2.3 GB of memory. With less, the compiler stops without saying why.
 
 ## Compared with React
 
@@ -52,11 +54,17 @@ keyboard is, what was asked of the server and what was stored.
 | `verify_player`, `verify_player_more`: playing and keeping the place | 1,441 | 0, see below |
 | `verify_settings`: ledger, year in review, settings | 723 | 0 |
 | `verify_admin`: administration, stores, dialogs | 660 | 0 |
-| `verify_parts`: parts that come late, not at all or from another build | 17 | 0 |
+| `verify_parts`: parts that come late, not at all or from another build | 20 | 0 |
+| `verify_games`: the five games, with the same dice | 426 | 4 in one run, 0 in three more of the game concerned |
+| `verify_gifts`, `verify_gift_setup`: giving a book, and the owner's broker over HTTPS | 404 | 0 |
+| `verify_demo`: the demo | 30 | 0 |
 
-The first full run had 13 failures. Five came from a test that looked at the wrong part's memory. The player's eight were a second of
-clock on a busy machine, or React placing the keyboard late, and went away when only those ran; the tests on a phone's
-sheet can still fail now and then for that reason.
+The last full run had 7 differences, all in the player: a second of clock, one report more, or an order of notes that depends
+on which answer comes first. Repeated five times with less going on beside them, those scenarios had none. In one of them the
+note about a place lacked the name of the device; the place itself was the same.
+
+In Folio a piece falls by itself, so the two apps are sometimes a row apart when they are compared. Where React draws lots an
+unknown number of times (another cover for the puzzle), the pieces themselves are left out of the comparison.
 
 The logic in `rules/` matches the TypeScript in all but 1 of 619,551 calls. Its deliberate differences: names sort in one
 general order for every reader, dates are always in English, and times without a zone count as UTC.
@@ -76,6 +84,8 @@ Measured on each area alone, before they were put together, on a busy machine.
 
 ## Different on purpose
 
+- Folio and Orrery ask for no frames while nothing moves. React runs both with every frame of the screen, Folio until it is paused.
+- The demo answers in the server's place from one file, so the rest of the app does not know of it.
 - Two clicks before the page could change send a request once. React sends it twice.
 - The place in a book is with the server before that book is deleted or a backup is restored. React only starts saving it.
 - An edited book costs one more request for the library, so that the copy for a start without a server is right.
@@ -96,9 +106,10 @@ Measured on each area alone, before they were put together, on a busy machine.
 
 ## Not ported
 
-- The readers (EPUB, following along), the games, the demo and the desk view.
-- Sending and receiving gifts, chapter notes on a book's page.
+- The readers (EPUB, following along) and the desk view.
+- Receiving gifts, which only the phone apps do, and chapter notes on a book's page.
+- The demo's year in review, and its reader.
 - The list of purchases at Audible, its activity panel and the choice of accounts.
 - Reordering Up Next by dragging; "Move earlier" does the same.
-- What the phone apps do differently: downloads, files from the phone, sharing through the phone, CarPlay and the back bar.
+- The phone apps' own layout, of which only the tabs for games and settings are here, and what else they do differently: downloads, files from the phone, sharing through the phone, CarPlay and the back bar.
 - Messages about servers that are no longer supported, and Jellyfin.

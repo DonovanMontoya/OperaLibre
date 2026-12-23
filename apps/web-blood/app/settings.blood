@@ -20,7 +20,7 @@ const APP_ICONS: [(str, str); 8] = [("Classic", "Classic"), ("Midnight", "Midnig
 
 /// The pages of a phone's tab bar that are here.
 @derive(Copy, Eq)
-enum Tab { Shelf, Settings }
+enum Tab { Shelf, Games, Settings }
 
 struct Settings {
     tab: Tab = .Shelf
@@ -71,6 +71,8 @@ priv fn place_of(all: [(str, str)], stored: Option<str>) -> u64 { if stored is .
 /// Looks and orientation hold for the whole page, also before anybody signed in.
 fn App.start_settings(mut a: App, mut p: dom.Page<Msg>) {
     if !a.env.is_native() { return }
+    root(mut p, ".native-app", .Some("")); root(mut p, ".platform-${a.env.platform}", .Some(""))
+    let _ = p.ask("sheet", "{\"href\":\"./assets/native-app-styles.css\"}", .None)
     a.settings.dark = place_of(DARK_THEMES, a.stored(DARK_THEME))
     a.settings.light = place_of(LIGHT_THEMES, a.stored(LIGHT_THEME))
     // Earlier versions kept a plain yes or no.
@@ -128,6 +130,7 @@ priv fn App.dissolve(mut a: App, mut p: dom.Page<Msg>, seen: bool, move m: Setti
 fn App.at_settings(mut a: App, mut p: dom.Page<Msg>, m: SettingsMsg, h: dom.Heard) {
     match m {
         .Tab(t) => {
+            a.knock(mut p, "LIGHT")
             if t == Tab.Settings && a.settings.tab != t { a.sharing = Sharing {}; a.ask_icon(mut p) }
             a.settings.tab = t
         }

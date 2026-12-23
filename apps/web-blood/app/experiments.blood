@@ -83,6 +83,7 @@ fn App.follow_tab(a: App) -> FollowTab {
 
 /// What the open experiment needs starts and ends with it.
 fn App.settle_experiments(mut a: App, mut p: dom.Page<Msg>) {
+    a.settle_gift_setup(mut p, a.labs.open && a.shown_experiment() == Experiment.Gifts && a.labs.gifts.on)
     if !a.labs.open { return }
     let follow = a.shown_experiment() == Experiment.Follow
     let notes = a.shown_experiment() == Experiment.Notes
@@ -160,7 +161,9 @@ priv fn App.take_assistants(mut a: App, text: str) {
     a.labs.assistants = Toggle { known: true, on: flag_in(text, "enabled") ?? false }
     a.labs.connected = n.get_cloned("assistants") ?? 0.0; a.labs.listeners = n.get_cloned("listeners") ?? 0.0
 }
-priv fn App.take_gifts(mut a: App, text: str) { a.labs.gifts = Toggle { known: true, on: flag_in(text, "enabled") ?? false }; a.labs.gifts_ready = flag_in(text, "configured") ?? false }
+/// What gifts can do now is asked again, for this page and for the books.
+fn App.gifts_changed(a: App, mut p: dom.Page<Msg>) { a.ask(mut p, "GET", "/api/experimental-features/book-gifts", .None, .Labs(.Gifts)) }
+priv fn App.take_gifts(mut a: App, text: str) { a.menu.gifts = flag_in(text, "enabled") == Option<bool>.Some(true) && flag_in(text, "canSend") == Option<bool>.Some(true); a.labs.gifts = Toggle { known: true, on: flag_in(text, "enabled") ?? false }; a.labs.gifts_ready = flag_in(text, "configured") ?? false }
 fn App.take_notes(mut a: App, text: str) {
     let r = rules.Reader.new(text)
     let t = Toggle { known: true, busy: false }
@@ -278,8 +281,6 @@ fn App.draw_experiments(a: App, mut v: dom.View<Msg>) {
     }
 }
 
-/// Where gifts are set up. Whoever writes the gifts fills it in.
-fn App.draw_gift_setup(_a: App, mut _v: dom.View<Msg>) {}
 
 priv fn App.draw_experiment_head(a: App, mut v: dom.View<Msg>, x: Experiment) {
     let owner = a.is_owner()

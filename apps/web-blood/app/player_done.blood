@@ -79,7 +79,9 @@ fn App.complete_send(mut a: App, mut p: dom.Page<Msg>) {
     // Only a book heard to its end, or begun anew, says where; the others keep their place and are no dated event.
     if d.end is .Some(e) { o.field("trackId", e.track); o.field_number("positionSeconds", e.seconds); o.field_number("bookPositionSeconds", e.clock); o.field_number("durationSeconds", e.length ?? rules.NAN); o.field_number("tzOffsetMinutes", a.env.tz_offset_minutes.to_f64()) }
     o.close('}')
-    a.ask(mut p, "PUT", glue3("/api/books/", rules.percent(d.busy), "/completion"), .Some(o.done()), .Player(.Finished))
+    let path = glue3("/api/books/", rules.percent(d.busy), "/completion")
+    if a.is_demo() { let x = a.demo_takes(mut p, path, o.done()); let _ = reply(mut p, x.0, x.1, .Player(.Finished)); return }
+    a.ask(mut p, "PUT", path, .Some(o.done()), .Player(.Finished))
 }
 
 fn App.completed(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {

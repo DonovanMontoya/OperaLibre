@@ -1,0 +1,332 @@
+/// Where the owner sets up gifts: the broker and the relay, what a check of them found, and who may send.
+namespace app
+
+const GIFT_CONFIG: str = "/api/admin/shares/config"
+const CF_TOKENS: str = "https://dash.cloudflare.com/profile/api-tokens"
+/// Opens the form with the one permission the broker needs already filled in.
+const CF_BROKER_TOKEN: str = "https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%5D&accountId=*&zoneId=all&name=OperaLibre%20book%20gifts"
+const CF_PRICES: str = "https://developers.cloudflare.com/realtime/sfu/platform/pricing/"
+const ACCOUNT_HELP: str = "Leave this blank when the token covers one account; OperaLibre finds it. Otherwise it is the 32-character code after dash.cloudflare.com/ in the address bar when you open that account."
+const Q: str = "gift-owner-configuration"
+
+@derive(Copy, Eq)
+enum SetupDeed { None, Load, Save, Install, Relay, Delete, Cleanup, Recover, Abandon, Check }
+struct GiftOwner {
+    /// Asked for since this page was opened.
+    begun: bool = false
+    setup: Option<rules.GiftSetup> = .None
+    check: Option<rules.GiftCheck> = .None
+    doing: SetupDeed = .None
+    asking: u32 = 0
+    form: rules.GiftForm = rules.GiftForm {}
+    /// Once it all works its forms are only shown when asked for.
+    editing: bool = false
+    token: str = ""
+    account: str = ""
+    relay_token: str = ""
+    relay_account: str = ""
+    drop_kept: bool = false
+    remove: bool = false
+    message: str = ""
+}
+@derive(Copy, Eq)
+enum SetupField { Origin, Secret, Stun, Turn, TurnSecret, Token, Account, RelayToken, RelayAccount }
+@derive(Copy, Eq)
+enum SetupTick { Readers, Ice, Relay, OnlyRelay, Keeps, Resumes, Sure, DropKept, Remove }
+@derive(Copy)
+enum GiftSetupMsg { Do(SetupDeed), Answer, Edit, Type(SetupField), Tick(SetupTick), Nothing }
+
+/// Secrets only go where nobody in between can read them.
+priv fn App.is_gift_safe(a: App) -> bool { !a.env.is_native() && a.env.protocol == "https:" && a.server_url().starts_with("https://") }
+
+fn App.settle_gift_setup(mut a: App, mut p: dom.Page<Msg>, open: bool) {
+    if !open { if a.gift_owner.begun { p.stop(a.gift_owner.asking); a.gift_owner = GiftOwner {} }; return }
+    if a.gift_owner.begun { return }
+    a.gift_owner = GiftOwner { begun: true }
+    let _ = p.ask("sheet", "{\"href\":\"./assets/gift-setup.css\"}", .None)
+    if a.is_gift_safe() { a.do_setup(mut p, .Load) }
+}
+
+priv fn App.take_setup(mut a: App, move x: rules.GiftSetup) {
+    a.gift_owner.form = rules.GiftForm { origin: x.origin.clone(), readers: x.readers, keeps: x.keeps, resumes: x.resumes }
+    a.gift_owner.check = .None; a.gift_owner.drop_kept = false; a.gift_owner.remove = false
+    a.gift_owner.setup = .Some(move x)
+}
+
+priv fn App.do_setup(mut a: App, mut p: dom.Page<Msg>, d: SetupDeed) {
+    if !a.is_gift_safe() || a.gift_owner.doing != SetupDeed.None { return }
+    let (method, path, body, timeout) = ("POST", "", Option<str>.None, 30000u64)
+    match d {
+        .Load => method = "GET"
+        .Save => {
+            let .Some(now) = a.gift_owner.setup else { return }
+            let (text, why) = a.gift_owner.form.write(now)
+            // Whatever comes of it, the secrets are typed anew the next time.
+            a.gift_owner.form.secret = ""; a.gift_owner.form.turn_secret = ""
+            if why.len() > 0 { a.gift_owner.message = why; return }
+            method = "PUT"; body = .Some(text)
+        }
+        .Install | .Relay => {
+            let relay = d == SetupDeed.Relay
+            let token = rules.trim(if relay { a.gift_owner.relay_token.clone() } else { a.gift_owner.token.clone() }).to_owned()
+            let account = rules.trim(if relay { a.gift_owner.relay_account.clone() } else { a.gift_owner.account.clone() }).to_owned()
+            a.gift_owner.token = ""; a.gift_owner.relay_token = ""
+            if relay { a.gift_owner.relay_account = "" }
+            if token.len() == 0 { if !relay { a.gift_owner.message = "Paste the Cloudflare API token first."; return } }
+            let o = rules.Out.new()
+            o.open('{'); o.field("apiToken", token); if relay { o.key("relayOnly"); o.flag(true) }; if account.len() > 0 { o.field("accountId", account) }; o.close('}')
+            path = "/cloudflare"; body = .Some(o.done()); timeout = 120000
+        }
+        .Delete => { if !a.gift_owner.remove { return }; method = "DELETE" }
+        .Check => { path = "/check"; timeout = 60000 }
+        .Cleanup => { path = "/cleanup"; timeout = 120000 }
+        .Recover => { path = "/recover"; timeout = 120000 }
+        .Abandon => { if !a.gift_owner.drop_kept { return }; path = "/abandon"; body = .Some("{\"confirmAbandon\":true}"); timeout = 120000 }
+        .None => return
+    }
+    a.gift_owner.doing = d
+    a.gift_owner.message = ""
+    let r = Request { method, url: "${a.base()}$GIFT_CONFIG$path", token: a.token(), body, timeout, credentials: a.cookies(), strict: true }
+    a.gift_owner.asking = p.ask("fetch", r.write(), .Some(.GiftSetup(.Answer)))
+}
+
+/// Whole numbers from 0 to `most` under these names, or none.
+priv fn counts(text: str, names: [str], most: f64) -> Option<Vec<f64>> {
+    let all = numbers_of(text)
+    let out: Vec<f64> = []
+    for n in names { let x = all.get_cloned(n) ?? -1.0; if !rules.is_whole(x) || x < 0.0 || x > most { return .None }; out.push(x) }
+    .Some(out)
+}
+
+priv fn App.setup_answered(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    let d = a.gift_owner.doing
+    a.gift_owner.doing = .None; a.gift_owner.asking = 0
+    let good = went_well(h)
+    let changes = d == SetupDeed.Save || d == SetupDeed.Install || d == SetupDeed.Relay || d == SetupDeed.Delete
+    if changes { a.gifts_changed(mut p) }
+    match d {
+        .Load | .Save | .Install | .Relay => if good { if rules.read_gift_setup(h.text) is .Some(x) {
+            a.take_setup(x)
+            match d {
+                .Save => a.gift_owner.message = "Saved. Gifts can be sent from a book's page.",
+                .Install => { a.gift_owner.account = ""; a.gift_owner.message = "Your broker is installed. A new broker can take a minute to answer. Next, set up the relay below so gifts reach phones on other networks." },
+                .Relay => { a.gift_owner.account = ""; a.gift_owner.message = "The relay is on. Choose Check connection to confirm this server can reach it. Create a new gift to use it; links you made earlier keep their old settings." },
+                _ => (),
+            }
+            return
+        } }
+        .Delete => if good { a.take_setup(rules.GiftSetup {}); a.gift_owner.message = "Setup removed from this server. Server backups may still contain the secrets, and your broker keeps running until you delete it."; return }
+        .Recover => if good { if counts(h.text, ["recovered", "alreadyActive", "pending"], 256.0) is .Some(n) { a.gift_owner.message = "Kept gifts: ${rules.number(n[0])} started; ${rules.number(n[1])} already active; ${rules.number(n[2])} pending."; return } }
+        .Abandon => if good { if counts(h.text, ["abandoned", "completed", "pending"], 8192.0) is .Some(n) { a.gift_owner.drop_kept = false; a.gift_owner.message = "Kept gifts cancelled: ${rules.number(n[0])}. Broker cleanup completed: ${rules.number(n[1])}; pending: ${rules.number(n[2])}. Copies a recipient already accepted cannot be recalled."; return } }
+        .Cleanup => if good { if counts(h.text, ["completed", "pending"], 9007199254740991.0) is .Some(n) { a.gift_owner.message = "Broker cleanup completed: ${rules.number(n[0])}; still pending: ${rules.number(n[1])}."; return } }
+        .Check => if good { if rules.read_gift_check(h.text) is .Some(c) { a.gift_owner.check = .Some(c); return } }
+        .None => return
+    }
+    a.gift_owner.message = match d {
+        .Load => "Gift settings could not be loaded."
+        .Install | .Relay => if good { "Gift setup could not be read." } else { said(h, "Cloudflare setup could not be confirmed. Reload before trying again.") }
+        .Check => "The connection check could not run: ${if good { "The connection check result could not be read." } else { said(h, "The server did not answer.") }}"
+        _ => "That could not be confirmed. Saving secrets needs the server in proxy deployment mode behind an HTTPS reverse proxy on the same machine. Gifts that are still waiting can also block a change: cancel them or retry cleanup first. A request that timed out may still have gone through, so reload before trying again."
+    }
+}
+
+fn App.at_gift_setup(mut a: App, mut p: dom.Page<Msg>, m: GiftSetupMsg, h: dom.Heard) {
+    if !a.gift_owner.begun { return }
+    match m {
+        .Do(d) => a.do_setup(mut p, d)
+        .Answer => a.setup_answered(mut p, h)
+        .Edit => a.gift_owner.editing = true
+        .Type(f) => match f {
+            .Origin => { a.gift_owner.form.origin = h.text.clone(); a.gift_owner.form.sure = false }, .Secret => a.gift_owner.form.secret = h.text.clone(), .Stun => a.gift_owner.form.stun = h.text.clone(),
+            .Turn => { a.gift_owner.form.turn = h.text.clone(); a.gift_owner.form.turn_secret = "" }, .TurnSecret => a.gift_owner.form.turn_secret = h.text.clone(),
+            .Token => a.gift_owner.token = h.text.clone(), .Account => a.gift_owner.account = h.text.clone(), .RelayToken => a.gift_owner.relay_token = h.text.clone(), .RelayAccount => a.gift_owner.relay_account = h.text.clone(),
+        }
+        .Tick(x) => { let on = h.text == "1"; match x {
+            .Readers => a.gift_owner.form.readers = on, .Relay => a.gift_owner.form.relay = on, .OnlyRelay => a.gift_owner.form.only_relay = on, .Sure => a.gift_owner.form.sure = on,
+            .Ice => { a.gift_owner.form.ice = on; a.gift_owner.form.stun = ""; a.gift_owner.form.turn = ""; a.gift_owner.form.turn_secret = ""; a.gift_owner.form.relay = false; a.gift_owner.form.only_relay = false },
+            .Keeps => { a.gift_owner.form.keeps = on; if !on { a.gift_owner.form.resumes = false } }, .Resumes => a.gift_owner.form.resumes = on, .DropKept => a.gift_owner.drop_kept = on, .Remove => a.gift_owner.remove = on,
+        } }
+        .Nothing => ()
+    }
+}
+
+@derive(Copy, Eq)
+enum Light { Done, Problem, Open }
+/// One part of the setup: what is saved, and what the last check found.
+priv fn setup_row(mut v: dom.View<Msg>, l: Light, title: str, saved: |mut dom.View<Msg>| -> (), found: str, good: bool) {
+    v.el("li", "") { mut v =>
+        v.attr("data-state", match l { .Done => "done", .Problem => "problem", .Open => "unchecked" })
+        icon(mut v, match l { .Done => icon_check(), .Problem => icon_triangle_alert(), .Open => icon_circle_dashed() }, 18, true)
+        v.el("div", "") { mut v =>
+            v.words("h5", "", title); v.el("p", "") { mut v => saved(mut v) }
+            if found.len() > 0 { v.el("p", "${Q}__result") { mut v => if good { v.attr("data-ok", "true") }; v.text(found) } }
+        }
+    }
+}
+priv fn relay_words(c: rules.GiftCheck, cloudflare: bool) -> str {
+    match c.relay {
+        "working" => "This server reached it, so phones on cellular or another Wi-Fi network should receive gifts through it."
+        "refused" => if cloudflare { "Cloudflare no longer accepts this key; it may have been deleted under Realtime > TURN Server. To make a new one, open Update setup, then Connection servers, choose Replace the connection servers, enter stun:stun.cloudflare.com:3478 as the STUN server and save. The relay setup then appears again." } else { "The relay could not be prepared." }
+        "noAnswer" => if cloudflare { "Did not answer this server, or Cloudflare could not be reached. Try again in a minute. If it keeps failing, a firewall here may block outgoing UDP to port 3478." } else { "Did not answer this server. A firewall here may block outgoing UDP to its port." }
+        "notChecked" => "Could not be tried from this server."
+        _ => ""
+    }
+}
+
+priv fn App.draw_setup_status(a: App, mut v: dom.View<Msg>, x: rules.GiftSetup) {
+    let g = a.gift_owner
+    let c = g.check
+    let checking = g.doing == SetupDeed.Check
+    let (broker, relay, address, at) = if c is .Some(k) { (k.broker.clone(), k.relay.clone(), k.address.clone(), k.at) } else { ("", "", "", 0.0f64) }
+    let looked = c is .Some
+    let heading = if !x.configured { "Gifts are not set up yet." } else if looked {
+        if broker != "ready" { "Gifts cannot be sent until the broker answers." } else if x.relay && relay == "working" { "Gifts should reach phones on any network." } else if x.relay { "Gifts reach phones on this server's network. Phones elsewhere may fail until the relay answers." } else { "Gifts reach phones on this server's network only." }
+    } else if x.relay { "Saved, not checked yet." } else { "Gifts reach phones on this server's network only." }
+    let words = if !x.configured { "Install the broker below to start." } else if looked { "Checked at ${date_words(at * 1000.0, ",\"hour\":\"numeric\",\"minute\":\"2-digit\"")}." } else if !x.relay { "Set up the relay below so phones elsewhere can receive them." } else { "A check asks the broker and relay to answer, the way a gift would. It takes up to ten seconds and sends no gift." }
+    v.el("section", "${Q}__status") { mut v =>
+        v.attr("aria-label", "Gift setup status")
+        v.el("header", "") { mut v =>
+            v.el("div", "") { mut v => v.el("p", "${Q}__verdict") { mut v => v.attr("aria-live", "polite"); v.text(heading) }; v.words("p", "", words) }
+            if x.configured { v.el("button", "") { mut v => plain(mut v, .GiftSetup(.Do(.Check))); v.flag("disabled", checking); v.text(if checking { "Checking…" } else if looked { "Check again" } else { "Check connection" }) } }
+        }
+        v.el("ul", "") { mut v =>
+            let host = if x.origin.starts_with("https://") { x.origin[8u64..].clone() } else { x.origin.clone() }
+            setup_row(mut v, if !x.configured { .Problem } else if !looked { .Open } else if broker == "ready" { .Done } else { .Problem }, "Broker", { mut v => v.text(if x.configured { "Installed at $host. ${if x.has_secret { "Its secret is saved here." } else { "Its secret is not saved yet: choose Update setup and enter it." }}" } else { "Not installed. Gifts cannot be created until it is." }) },
+                match broker { "ready" => "Answered and accepted the saved secret.", "secretRejected" => "Answered, but did not accept the saved secret. Reinstall the broker under Update setup.", "unexpected" => "Answered with an error. It may be an older broker: reinstall it under Update setup.", "unreachable" => "Did not answer. Check this server's internet connection, and that the Worker still exists in your Cloudflare account.", _ => "" }, broker == "ready")
+            let found = if c is .Some(k) { relay_words(k, x.cloudflare) } else { "" }
+            setup_row(mut v, if !x.configured { .Open } else if !x.relay { .Problem } else if !looked { .Open } else if relay == "working" { .Done } else { .Problem }, "Relay", { mut v => v.text(if x.relay { if x.cloudflare { "A Cloudflare relay key is saved here. It carries the book when a phone cannot connect straight to this server." } else { "Your own TURN relay and its secret are saved here." } } else if x.configured { "Not set up. Until it is, a gift only arrives on a phone on this server's network; cellular and other Wi-Fi fail." } else { "Comes after the broker." }) }, found, relay == "working")
+            if looked && address != "notConfigured" { let well = address == "working"; setup_row(mut v, if well { .Done } else { .Problem }, "Direct connection", { mut v => v.text(if well { "A STUN server found this server's public address, so some phones elsewhere can connect without the relay." } else { "The STUN server did not answer, so phones elsewhere need the relay." }) }, "", false) }
+            if x.configured { setup_row(mut v, .Done, "Who can send", { mut v => v.text(if x.readers { "You and your readers. Open a book and choose " } else { "Only you. Open a book and choose " }); v.words("b", "", "More"); v.text(", then "); v.words("b", "", "Gift this book"); v.text(".") }, "", false) }
+        }
+    }
+}
+
+priv fn setup_input(mut v: dom.View<Msg>, words: str, kind: str, attrs: str, value: str, f: SetupField, help: str) {
+    v.el("label", "") { mut v => v.text(words); v.el("input", "") { mut v => v.attr("type", kind); v.attrs(attrs); v.value(value); v.on("input", .GiftSetup(.Type(f))) }; if help.len() > 0 { v.words("small", "", help) } }
+}
+priv fn setup_tick(mut v: dom.View<Msg>, words: str, help: str, on: bool, off_limits: bool, x: SetupTick) {
+    v.el("label", "${Q}__check") { mut v => v.el("input", "") { mut v => v.attr("type", "checkbox"); v.checked(on); v.flag("disabled", off_limits); v.on("change", .GiftSetup(.Tick(x))) }; v.el("span", "") { mut v => v.text(words); if help.len() > 0 { v.words("small", "", help) } } }
+}
+/// A line in which *some words* stand out.
+priv fn starred(mut v: dom.View<Msg>, s: str) { let l = s.split("*"); for i in 0..l.len() { if i % 2 == 1 { v.words("strong", "", l[i]) } else if l[i].len() > 0 { v.text(l[i]) } } }
+priv fn setup_step(mut v: dom.View<Msg>, s: str) { v.el("li", "") { mut v => starred(mut v, s) } }
+priv fn go_to(mut v: dom.View<Msg>, to: str, words: str) { v.el("a", "") { mut v => v.attr("href", to); v.attr("target", "_blank"); v.attr("rel", "noreferrer"); v.text(words) } }
+priv fn fold_away(mut v: dom.View<Msg>, words: str, body: |mut dom.View<Msg>| -> ()) { v.el("details", "") { mut v => v.words("summary", "", words); body(mut v) } }
+
+priv fn App.draw_install(a: App, mut v: dom.View<Msg>, x: rules.GiftSetup) {
+    let g = a.gift_owner
+    let again = x.configured
+    let busy = g.doing != SetupDeed.None
+    v.el("form", "") { mut v =>
+        v.attr("autocomplete", "off"); v.flag("novalidate", true); v.on("submit.prevent", .GiftSetup(.Do(.Install)))
+        v.el("fieldset", "") { mut v =>
+            v.flag("disabled", busy)
+            v.words("h4", "", if again { "Update or reinstall the broker" } else { "Install the broker" })
+            v.words("p", "", if again { "Installs the current broker again in your Cloudflare account, with new secrets. Do this after a server update that changes gifts. Links you have already sent stop working." } else { "Gifts need a small broker that introduces your server and the recipient's phone. OperaLibre installs it in your own Cloudflare account. A free account is enough for personal use." })
+            v.el("ol", "${Q}__steps") { mut v =>
+                v.el("li", "") { mut v => go_to(mut v, CF_BROKER_TOKEN, "Create a Cloudflare token"); v.text(". The link opens Cloudflare in a new tab. Sign in, or make a free account first.") }
+                setup_step(mut v, "The form is already filled in. Scroll to the bottom and choose *Continue to summary*, then *Create Token*.")
+                setup_step(mut v, "Cloudflare shows the token once. Choose *Copy*, come back to this tab, and paste it below.")
+                setup_step(mut v, if again { "Choose *Reinstall broker*." } else { "Choose *Set up gifts*." })
+            }
+            setup_input(mut v, "Cloudflare API token", "password", "autocomplete=new-password|maxlength=512", g.token, .Token, "Used once to install the broker, then forgotten. It is not stored on this server, and you can delete it in Cloudflare afterwards.")
+            fold_away(mut v, "More than one Cloudflare account?") { mut v => setup_input(mut v, "Account ID (optional)", "text", "autocapitalize=none|spellcheck=false|maxlength=64", g.account, .Account, ACCOUNT_HELP) }
+            v.el("button", "${Q}__primary") { mut v => v.attr("type", "submit"); v.text(if busy { "Setting up…" } else if again { "Reinstall broker" } else { "Set up gifts" }) }
+        }
+    }
+}
+
+priv fn App.draw_relay(a: App, mut v: dom.View<Msg>) {
+    let g = a.gift_owner
+    let busy = g.doing != SetupDeed.None
+    v.el("form", "") { mut v =>
+        v.attr("autocomplete", "off"); v.on("submit.prevent", .GiftSetup(.Do(.Relay)))
+        v.el("fieldset", "") { mut v =>
+            v.flag("disabled", busy); v.words("h4", "", "Set up the relay")
+            v.el("p", "") { mut v => v.text("A phone on cellular or another Wi-Fi network usually cannot connect straight to your server. A Cloudflare relay in your own account carries the encrypted book when that happens. Cloudflare has a monthly free allowance for relayed data and "); go_to(mut v, CF_PRICES, "bills your account"); v.text(" beyond it.") }
+            v.words("p", "", "Making a relay key needs a second Cloudflare token. It has a different permission from the one that installed the broker, so the first token will not work here.")
+            v.el("ol", "${Q}__steps") { mut v =>
+                v.el("li", "") { mut v => v.text("Open "); go_to(mut v, CF_TOKENS, "Cloudflare's API tokens page"); v.text(" in a new tab, signed in to the account that holds your broker.") }
+                setup_step(mut v, "Choose *Create Token*. At the bottom of the list, beside *Create Custom Token*, choose *Get started*.")
+                v.el("li", "") { mut v => v.text("Give it a name, such as "); v.words("em", "", "OperaLibre gift relay"); v.text(".") }
+                setup_step(mut v, "Under *Permissions*, set the one row to *Account*, *Cloudflare Realtime* and *Edit*. No other permission is needed.")
+                setup_step(mut v, "Under *Account Resources*, choose *Include* and your account. Leave IP filtering and the expiry date as they are.")
+                setup_step(mut v, "Choose *Continue to summary*. It should list your account with *Cloudflare Realtime: Edit*. It may also list *Cloudflare Realtime: Read*, which is fine.")
+                setup_step(mut v, "Choose *Create Token*. Cloudflare shows the token once: choose *Copy*.")
+                setup_step(mut v, "Come back to this tab, paste it below, and choose *Enable Cloudflare relay*.")
+            }
+            v.el("p", "${Q}__quiet") { mut v => v.text("This creates a TURN key named "); v.words("em", "", "OperaLibre book gifts"); v.text(" under Realtime > TURN Server in Cloudflare. Gifts use it, so keep it. The token you pasted is not kept, and you can delete it in Cloudflare afterwards.") }
+            setup_input(mut v, "Cloudflare relay setup token", "password", "name=relayToken|required=|autocomplete=new-password|maxlength=512", g.relay_token, .RelayToken, "Used once to create the relay key, then forgotten.")
+            fold_away(mut v, "More than one Cloudflare account?") { mut v => setup_input(mut v, "Account ID (optional)", "text", "name=relayAccount|autocapitalize=none|spellcheck=false|maxlength=64", g.relay_account, .RelayAccount, ACCOUNT_HELP) }
+            v.el("button", "${Q}__primary") { mut v => v.attr("type", "submit"); v.text(if busy { "Enabling…" } else { "Enable Cloudflare relay" }) }
+        }
+    }
+}
+
+priv fn App.draw_broker_form(a: App, mut v: dom.View<Msg>, x: rules.GiftSetup) {
+    let g = a.gift_owner
+    let f = g.form
+    let busy = g.doing != SetupDeed.None
+    let urls: Vec<str> = []
+    for s in x.servers { for u in s.urls { urls.push(u.clone()) } }
+    let route = if x.cloudflare { "Cloudflare TURN is enabled for gifts that need a relay." } else if urls.len() == 0 { "Direct connections only, with no STUN or TURN server." } else { "${std.text.join(urls, ", ")}. ${if x.only_relay { "Every gift goes through the TURN relay." } else if x.relay { "The TURN relay is used when a direct connection fails." } else { "Direct connections only." }}" }
+    v.el("form", "") { mut v =>
+        v.attr("autocomplete", "off"); v.flag("novalidate", true); v.on("submit.prevent", .GiftSetup(.Do(.Save)))
+        v.el("fieldset", "") { mut v =>
+            v.flag("disabled", busy); v.words("h4", "", if x.configured { "Broker settings" } else { "Connect your gift broker" })
+            setup_input(mut v, "Broker address", "url", "inputmode=url|autocapitalize=none|spellcheck=false|maxlength=512|required=|placeholder=https://operalibre-share-broker.example.workers.dev", f.origin, .Origin, "")
+            setup_input(mut v, "Broker owner secret", "password", "autocomplete=new-password|maxlength=1024", f.secret, .Secret, if x.has_secret { "Saved. Leave blank to keep it." } else { "The secret you chose when you deployed the broker, 32 characters or more." })
+            setup_tick(mut v, "Let readers send gifts too", "Readers can gift only books they can already open. Off means only you can send.", f.readers, false, .Readers)
+            fold_away(mut v, "Connection servers") { mut v =>
+                v.words("p", "", route)
+                v.words("p", "", "A STUN server lets two devices behind home routers find each other. A TURN relay carries the book when they still cannot connect, and may cost money. Custom coturn relays use UDP.")
+                setup_tick(mut v, "Replace the connection servers", "Whatever you enter below replaces every saved server.", f.ice, false, .Ice)
+                if f.ice { v.el("fieldset", "${Q}__advanced") { mut v =>
+                    setup_input(mut v, "STUN server (optional)", "text", "inputmode=url|autocapitalize=none|spellcheck=false|maxlength=512|placeholder=stun:stun.cloudflare.com:3478", f.stun, .Stun, "")
+                    v.el("label", "") { mut v => v.text("TURN relay (optional)"); v.el("input", "") { mut v => v.attrs("type=text|inputmode=url|autocapitalize=none|spellcheck=false|maxlength=512"); v.attr("placeholder", "turn:relay.example:3478?transport=udp"); v.value(f.turn); v.on("input", .GiftSetup(.Type(.Turn))) } }
+                    v.el("label", "") { mut v => v.text("TURN shared secret"); v.el("input", "") { mut v => v.attrs("type=password|autocomplete=new-password|maxlength=512"); v.value(f.turn_secret); v.on("input", .GiftSetup(.Type(.TurnSecret))) }; v.el("small", "") { mut v => v.text("The coturn "); v.words("code", "", "static-auth-secret"); v.text(", 32 characters or more. Enter it again whenever you save a TURN relay.") } }
+                    setup_tick(mut v, "Allow the TURN relay", "", f.relay, false, .Relay)
+                    setup_tick(mut v, "Always use the relay", "Hides this server's address from recipients.", f.only_relay, false, .OnlyRelay)
+                } }
+            }
+            fold_away(mut v, "Server restarts") { mut v =>
+                v.words("p", "", "A gift link normally stops working if the server restarts before it is opened.")
+                setup_tick(mut v, "Keep waiting gifts across restarts", "Stores each waiting gift and its keys in the server's data folder until it is received or expires.", f.keeps, false, .Keeps)
+                setup_tick(mut v, "Resume them automatically at startup", "", f.resumes, !f.keeps, .Resumes)
+            }
+            setup_tick(mut v, "I run this broker and accept its costs.", "", f.sure, false, .Sure)
+            v.el("button", "${Q}__primary") { mut v => v.attr("type", "submit"); v.flag("disabled", !f.sure); v.text(if busy { "Saving…" } else { "Save gift setup" }) }
+            v.words("p", "${Q}__quiet", "Secrets are stored in this server's database and its backups, and are never shown again.")
+        }
+    }
+}
+
+fn App.draw_gift_setup(a: App, mut v: dom.View<Msg>) {
+    let g = a.gift_owner
+    let busy = g.doing != SetupDeed.None
+    v.el("section", Q) { mut v =>
+        v.attr("aria-label", "Book gift setup")
+        if !a.is_gift_safe() { v.el("p", "") { mut v => v.attr("role", "status"); v.text("Open OperaLibre in a browser over HTTPS to set up gifts. The broker secret is never sent over plain HTTP, and the phone apps cannot change these settings.") }; return }
+        let .Some(x) = g.setup else {
+            if busy { v.el("p", "") { mut v => v.attr("role", "status"); v.text("Loading gift settings…") } } else { v.el("button", "") { mut v => plain(mut v, .GiftSetup(.Do(.Load))); v.text("Reload gift settings") } }
+            if g.message.len() > 0 { v.el("p", "") { mut v => v.attr("role", "status"); v.text(g.message) } }
+            return
+        }
+        a.draw_setup_status(mut v, x)
+        if g.message.len() > 0 { v.el("p", "") { mut v => v.attr("role", "status"); v.text(g.message) } } else { v.skip() }
+        if !x.configured { a.draw_install(mut v, x) } else if !x.relay { a.draw_relay(mut v) } else { v.skip() }
+        if x.configured && !g.editing {
+            v.el("div", "${Q}__update") { mut v => v.el("button", "") { mut v => plain(mut v, .GiftSetup(.Edit)); v.text("Update setup") }; v.words("p", "${Q}__quiet", "Change who can send, the broker or its connection servers, or reinstall or remove the broker.") }
+            return
+        }
+        if x.configured { a.draw_broker_form(mut v, x) } else { fold_away(mut v, "Use a broker you deployed yourself") { mut v => a.draw_broker_form(mut v, x) }; return }
+        fold_away(mut v, "Update or reinstall the broker") { mut v => a.draw_install(mut v, x) }
+        fold_away(mut v, "Maintenance") { mut v => v.el("div", "${Q}__actions") { mut v =>
+            v.el("div", "") { mut v => setup_button(mut v, "Resume kept gifts", busy || !x.keeps, .Recover); v.words("p", "", "Restarts gifts that were kept across a server restart. Their links stay the same.") }
+            v.el("div", "") { mut v => setup_button(mut v, "Retry broker cleanup", busy, .Cleanup); v.words("p", "", "Tells the broker again about gifts you revoked while it was unreachable.") }
+            v.el("div", "") { mut v => setup_tick(mut v, "Cancel every kept gift, including readers' gifts", "", g.drop_kept, busy, .DropKept); setup_button(mut v, "Cancel kept gifts", busy || !g.drop_kept, .Abandon) }
+            v.el("div", "") { mut v => setup_tick(mut v, "Remove the broker from this server", "Backups keep the old secrets, and gifts already sent are not revoked.", g.remove, busy, .Remove); setup_button(mut v, "Remove gift setup", busy || !g.remove, .Delete) }
+        } }
+    }
+}
+priv fn setup_button(mut v: dom.View<Msg>, words: str, off: bool, d: SetupDeed) { v.el("button", "") { mut v => plain(mut v, .GiftSetup(.Do(d))); v.flag("disabled", off); v.text(words) } }

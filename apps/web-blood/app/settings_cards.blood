@@ -1,23 +1,25 @@
 /// The cards of the settings page.
 namespace app
 
-/// The tab bar of the phone apps. Only its settings page is here; the other tabs lead back to the shelf.
+/// The tab bar of the phone apps. The pages of the shelf and of what is heard are one page here.
 fn App.draw_tabs(a: App, mut v: dom.View<Msg>) {
     if !a.env.is_native() { return }
-    let on = a.settings.tab == Tab.Settings
+    let on = a.settings.tab
     v.el("nav", "spine-tabs") { mut v =>
         v.attr("aria-label", "Primary")
-        for t in [Tab.Shelf, .Settings] {
-            let here = t == a.settings.tab
+        for t in [Tab.Shelf, .Games, .Settings] {
+            if t == Tab.Games && !a.settings.games { v.skip(); continue }
+            let here = t == on
             v.el("button", if here { "spine-tab active" } else { "spine-tab " }) { mut v =>
                 if here { v.attr("aria-current", "page") }
-                plain(mut v, .Settings(.Tab(t)))
-                glyph(mut v, if t == Tab.Shelf { icon_library() } else { icon_settings() }, 20, "1.6", "")
-                v.words("span", "", if t == Tab.Shelf { "Shelf" } else { "Settings" })
+                plain(mut v, if t == Tab.Games { .Games(.Open) } else { .Settings(.Tab(t)) })
+                glyph(mut v, match t { .Shelf => icon_library(), .Games => icon_gamepad2(), _ => icon_settings() }, 20, "1.6", "")
+                v.words("span", "", match t { .Shelf => "Shelf", .Games => "Games", _ => "Settings" })
             }
         }
     }
-    if on { a.room(mut v, .Settings) }
+    if on == Tab.Settings { a.room(mut v, .Settings) }
+    if on == Tab.Games && a.has(.Games) { a.draw_games(mut v) }
 }
 
 @inline(never)
@@ -49,7 +51,7 @@ fn App.draw_settings(a: App, mut v: dom.View<Msg>) {
             v.el("div", "settings-lower") { mut v =>
                 v.attrs("role=region|aria-label=Device and account settings. Scrolls independently.|tabindex=0")
                 pane_guide(mut v, "Device & account")
-                v.el("div", "settings-device-cards") { mut v => a.draw_sharing(mut v, u); draw_device_card(mut v); draw_downloads_card(mut v); a.draw_connection_card(mut v, u) }
+                v.el("div", "settings-device-cards") { mut v => a.draw_sharing(mut v, u); draw_device_card(mut v); a.draw_downloads_card(mut v); a.draw_connection_card(mut v, u) }
                 v.el("footer", "settings-privacy") { mut v => v.attr("aria-label", "Privacy"); privacy_link(mut v, false) }
             }
         }
@@ -182,9 +184,10 @@ priv fn draw_device_card(mut v: dom.View<Msg>) {
         v.words("p", "settings-hint", "Files you pick are copied into OperaLibre so playback remains available offline.")
     }
 }
-priv fn draw_downloads_card(mut v: dom.View<Msg>) {
+priv fn App.draw_downloads_card(a: App, mut v: dom.View<Msg>) {
     v.el("section", "settings-card") { mut v =>
         label(mut v, icon_download(), "Downloads")
+        if a.is_demo() { v.words("p", "settings-hint", "The Alice demo audio, ebook, and sentence timing map are included on this device."); a.draw_credits_of_demo(mut v); return }
         v.words("p", "settings-hint", "Copies downloaded from your server for offline listening on this device. Removing a copy keeps the book on your server.")
         v.words("p", "settings-hint settings-download-empty", "No books are downloaded for offline listening yet.")
     }

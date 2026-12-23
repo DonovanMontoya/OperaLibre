@@ -309,6 +309,6 @@ priv fn App.draw_artwork(a: App, mut v: dom.View<Msg>, at: u64) {
         if a.player.fitted.len() > 0 { v.attr("style", a.player.fitted) }
         if a.player.fit_beside { v.attr("data-clip-beside", "") }
         a.cover(mut v, at, false)
-        a.draw_ribbon(mut v)
+        a.extra_shown(mut v, .Ribbon)
     }
 }

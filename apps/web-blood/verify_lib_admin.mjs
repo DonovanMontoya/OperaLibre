@@ -1,7 +1,8 @@
 // Drives the React app and this one side by side against the same made-up server, and compares the pages after each step.
 // The verify_*.mjs scripts beside this one hold the scenarios: node verify_X.mjs REACT_DIST BLOOD_DIST NODE_MODULES CHROMIUM [SHOTS_FOLDER]
-// ONLY=pattern runs the scenarios whose name fits it, PART=1/3 a third of them; AT_ONCE says how many run side by side (7).
-import { createRequire } from "node:module"; import http from "node:http"; import fs from "node:fs"; import path from "node:path";
+// ONLY=pattern runs the scenarios whose name fits it, PART=1/3 a third of them; AT_ONCE says how many run side by side (7),
+// and DUMP a folder for both pages where they differ.
+import { createRequire } from "node:module"; import http from "node:http"; import https from "node:https"; import { execFileSync } from "node:child_process"; import os from "node:os"; import fs from "node:fs"; import path from "node:path";
 const [react, blood, modules, exe, shots] = process.argv.slice(2), { chromium } = createRequire(path.resolve(modules) + "/")("playwright");
 const TYPES = { html: "text/html", js: "text/javascript", css: "text/css", wasm: "application/wasm", json: "application/json", woff2: "font/woff2", png: "image/png", webmanifest: "application/manifest+json" };
 let good = 0, bad = 0; const check = (out, n, ok, note = "") => { ok ? good++ : bad++; out.push(`${ok ? "ok  " : "FAIL"} ${n} ${ok ? "" : note}`); };
@@ -9,10 +10,12 @@ let good = 0, bad = 0; const check = (out, n, ok, note = "") => { ok ? good++ : 
 const left_out = new Set(), LATER = [/^\/api\/experimental-features\//, /^\/api\/profile\/wrapped/, /^\/api\/jobs/, /^\/api\/books\/[^/]+\/(rating|clips|chapter-notes)$/];
 // One server per app and scenario. `api` answers "METHOD /path" with [status, body, headers] or a function of the request.
 // An answer with an ETag that the asker already has is sent as 304.
-export async function serve(dist, api) {
+// A certificate nobody has to trust, for the pages that refuse to work without one.
+let cert; const proof = () => { if (!cert) { const d = fs.mkdtempSync(path.join(os.tmpdir(), "opl-cert-")); execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", `${d}/k`, "-out", `${d}/c`, "-days", "2", "-subj", "/CN=localhost"], { stdio: "ignore" }); cert = { key: fs.readFileSync(`${d}/k`), cert: fs.readFileSync(`${d}/c`) }; fs.rmSync(d, { recursive: true }); } return cert; };
+export async function serve(dist, api, safe) {
   // Only files that are there now, by the address each one has: a request never becomes a path.
   const files = new Map(fs.readdirSync(dist, { recursive: true, withFileTypes: true }).filter(e => e.isFile()).map(e => path.join(e.parentPath, e.name)).map(f => ["/" + path.relative(dist, f).split(path.sep).join("/"), f]));
-  const asked = [], s = http.createServer((q, r) => { const all = []; q.on("data", d => all.push(d)).on("end", async () => { let b = Buffer.concat(all).toString("latin1"); const kind = q.headers["content-type"] ?? "";
+  const asked = [], answer = (q, r) => { const all = []; q.on("data", d => all.push(d)).on("end", async () => { let b = Buffer.concat(all).toString("latin1"); const kind = q.headers["content-type"] ?? "";
     // The browser draws the line between the parts of a form anew each time.
     const line = /boundary=(\S+)/.exec(kind)?.[1]; if (line) b = b.replaceAll(line, "LINE"); else b = Buffer.concat(all).toString();
     const u = q.url.split("?")[0], f = files.get(u === "/" ? "/index.html" : u);
@@ -21,8 +24,8 @@ export async function serve(dist, api) {
     const picture = u.endsWith("/cover"), known = Object.entries(api).find(([k]) => k === `${q.method} ${u}`)?.[1] ?? (picture && api.covers);
     let x = known || [404, { message: "Not here" }]; if (typeof x === "function") x = await x({ body: b && !line ? JSON.parse(b) : b || null, url: q.url, nth: asked.filter(a => a[0] === q.method && a[1] === q.url).length }); if (x === "drop") return q.socket.destroy();
     const h = { "content-type": picture ? "image/png" : "application/json", ...x[2] }; if (h.ETag && h.ETag === q.headers["if-none-match"]) { r.writeHead(304, { ETag: h.ETag }); return r.end(); }
-    r.writeHead(x[0], h); r.end(typeof x[1] === "string" || Buffer.isBuffer(x[1]) ? x[1] : JSON.stringify(x[1])); }); });
-  await new Promise(done => s.listen(0, "127.0.0.1", done)); return { asked, url: `http://127.0.0.1:${s.address().port}`, stop: () => { s.closeAllConnections(); s.close(); } };
+    r.writeHead(x[0], h); r.end(typeof x[1] === "string" || Buffer.isBuffer(x[1]) ? x[1] : JSON.stringify(x[1])); }); }, s = safe ? https.createServer(proof(), answer) : http.createServer(answer);
+  await new Promise(done => s.listen(0, "127.0.0.1", done)); return { asked, url: `${safe ? "https" : "http"}://127.0.0.1:${s.address().port}`, stop: () => { s.closeAllConnections(); s.close(); } };
 }
 // The page without what may differ: attribute order, what a field held at first (what it holds now is compared), adjoining pieces of text, React's wrapper, the numbers in its ids and
 // whether a picture came within a fifth of a second. Pictures out of sight are loaded too, so that all of them are there.
@@ -39,13 +42,13 @@ export const browser = await chromium.launch({ executablePath: exe, args: ["--bl
 // nobody expects is refused and counts as different. With `once` React may have sent a change twice, but this app must not; `apart` names
 // what is stored differently on purpose. `writes` compares how often everything but looking is asked, `sees` lets the
 // requests through that parts not here yet would make, and `secret` must never reach storage, the console or an address.
-// `calm` asks for less motion, `hide` leaves elements out (with "!" in front also when only one app has them), `ignore` requests, and `count` compares how often each is made.
+// `safe` serves both over HTTPS. `calm` asks for less motion, `hide` leaves elements out (with "!" in front also when only one app has them), `ignore` requests, and `count` compares how often each is made.
 let nth = 0; const [part, parts] = (process.env.PART ?? "1/1").split("/").map(Number);
 export function scenario(name, o) { if (nth++ % parts === part - 1 && (!process.env.ONLY || new RegExp(process.env.ONLY).test(name))) waiting.push([name, o]); }
-async function run(name, { api = {}, store = {}, steps = [], width = 1200, height = 800, calm = true, hide = [], ignore = [], count = false, writes = false, once = false, apart = [], sees = [], secret = [], init = null, settle = 4 }, out) {
+async function run(name, { api = {}, store = {}, steps = [], width = 1200, height = 800, calm = true, hide = [], ignore = [], count = false, writes = false, once = false, apart = [], sees = [], secret = [], init = null, settle = 4, safe = false }, out) {
   const leave = [...LATER.filter(x => !sees.some(y => String(x) === String(y))), ...ignore]; for (const x of leave) left_out.add(String(x));
   const both = await Promise.all([react, blood].map(async dist => {
-    const s = await serve(dist, { ...DEFAULTS, ...(typeof api === "function" ? api() : api) }), c = await browser.newContext({ viewport: { width, height }, reducedMotion: calm ? "reduce" : "no-preference" }), p = await c.newPage(), wrong = [], talk = [], logged = []; let answers = [];
+    const s = await serve(dist, { ...DEFAULTS, ...(typeof api === "function" ? api() : api) }, safe), c = await browser.newContext({ ignoreHTTPSErrors: safe, viewport: { width, height }, reducedMotion: calm ? "reduce" : "no-preference" }), p = await c.newPage(), wrong = [], talk = [], logged = []; let answers = [];
     p.on("dialog", async d => { talk.push(`${d.type()}: ${d.message()}`); const x = answers.shift(); if (x === undefined) wrong.push(`unexpected question: ${d.message()}`); await (x === undefined || x === false ? d.dismiss() : d.accept(typeof x === "string" ? x : undefined)).catch(() => 0); });
     p.on("console", m => logged.push(m.text()));
     p.on("pageerror", e => wrong.push(String(e))); p.setDefaultTimeout(4000); const clean = x => x.replaceAll(s.url, "ORIGIN").replace(/operalibre-[0-9a-f]{8}/g, "operalibre-KEY");
@@ -59,8 +62,9 @@ async function run(name, { api = {}, store = {}, steps = [], width = 1200, heigh
       if (act) await act(p, s).catch(e => wrong.push(`${label}: ${e.message.split("\n")[0]}`));
       // Once nothing has changed for a while. A page that is being loaded again cannot be asked, so that is tried until it can.
       let last = ""; for (let i = 0; i < 40 && !last; i++) last = await p.evaluate(quiet, settle * 40).then(() => p.evaluate(shown, hide)).catch(() => p.waitForTimeout(50));
-      return clean(last).replace(/blob:(ORIGIN|http:\/\/[^/"]*)\/[0-9a-f-]+/g, "blob:PICTURE") + talk.map(x => `\n${x}`).join("");
+      return clean(last).replace(/blob:(ORIGIN|https?:\/\/[^/"]*)\/[0-9a-f-]+/g, "blob:PICTURE") + talk.map(x => `\n${x}`).join("");
     }));
+    if (process.env.DUMP && got[0] !== got[1]) got.forEach((x, i) => fs.writeFileSync(path.join(process.env.DUMP, `${name} ${label} ${i ? "blood" : "react"}`.replace(/[^\w ]/g, "").replaceAll(" ", "_")), x));
     const [a, b] = got.map(x => x.split("\n")), at = a.findIndex((x, i) => x !== b[i]) < 0 ? a.length : a.findIndex((x, i) => x !== b[i]);
     check(out, `${name}: ${label}`, got[0] === got[1], `\n  React ${a.slice(Math.max(0, at - 1), at + 3).join("\n        ")}\n  Blood ${b.slice(Math.max(0, at - 1), at + 3).join("\n        ")}`);
     if (shots) for (const [i, k] of ["react", "blood"].entries()) await both[i].p.screenshot({ path: path.join(shots, `${name} ${label} ${k}.png`.replaceAll(" ", "-")) });

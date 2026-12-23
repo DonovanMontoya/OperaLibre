@@ -1,0 +1,97 @@
+/// The parlour: small games of the phone apps, with their own tab. They load as a part of their own; see parts.blood.
+/// Whatever is kept of them stays on the device.
+namespace app
+
+@derive(Copy, Eq)
+enum Game { Match, Sort, Cover, Orrery, Folio }
+fn Game.about(g: Game) -> (str, str) { match g { .Match => ("match", "Chapter Match"), .Sort => ("shelf", "Shelf Sort"), .Cover => ("cover", "Cover Grid"), .Orrery => ("orrery", "Orrery"), .Folio => ("folio", "Folio") } }
+
+struct Games {
+    game: Game = .Match
+    chance: rules.Chance = rules.Chance { seed: 1 }
+    /// Counts the games opened, so that a timer of an earlier one says nothing to the next.
+    round: u32 = 0
+    pairs: Pairs = Pairs {}
+    sort: Sorting = Sorting {}
+    folio: Falling = Falling {}
+    sky: Heavens = Heavens {}
+    slide: Sliding = Sliding {}
+    /// What the game watches in the browser, until it is let go.
+    watches: Vec<u32> = []
+}
+
+@derive(Copy)
+enum GamesMsg { Open, Show(Game), Match(u32, MatchMsg), Sort(SortMsg), Folio(u32, FolioMsg), Orrery(u32, OrreryMsg), Slide(u32, SlideMsg) }
+
+@inline(never)
+fn App.at_games(mut a: App, mut p: dom.Page<Msg>, m: GamesMsg, h: dom.Heard) {
+    match m {
+        .Open => { a.knock(mut p, "LIGHT"); if a.settings.tab == Tab.Games { return }; a.settings.tab = .Games; a.begin_game(mut p, .Match) }
+        .Show(g) => if g != a.games.game { a.begin_game(mut p, g) }
+        .Match(n, x) => if n == a.games.round && a.settings.tab == Tab.Games { a.at_match(mut p, x, h) }
+        .Folio(n, x) => if n == a.games.round && a.settings.tab == Tab.Games { a.at_folio(mut p, x, h) }
+        .Orrery(n, x) => if n == a.games.round && a.settings.tab == Tab.Games { a.at_orrery(mut p, x, h) }
+        .Slide(n, x) => if n == a.games.round && a.settings.tab == Tab.Games { a.at_slide(mut p, x, h) }
+        .Sort(x) => if a.games.game == Game.Sort { a.at_sort(mut p, x) }
+    }
+}
+
+/// Everything of the game before is let go; what counts was kept as it was played.
+priv fn App.begin_game(mut a: App, mut p: dom.Page<Msg>, g: Game) {
+    for w in a.games.watches { p.stop(w) }
+    a.leave_orrery(mut p)
+    // Nobody can win anything here, so the clock is chance enough.
+    let seed = (std.f64.floor(a.now).to_u64() & 0xffffffff).to_u32()
+    a.games = Games { game: g, chance: rules.Chance { seed }, round: a.games.round + 1 }
+    match g { .Match => a.open_match(mut p), .Sort => a.open_sort(mut p), .Folio => a.open_folio(mut p), .Orrery => a.open_orrery(mut p), .Cover => () }
+}
+
+/// What follows from whatever else changed: the library came or is another, or the reader went to another page.
+@inline(never)
+fn App.settle_games(mut a: App, mut p: dom.Page<Msg>) {
+    if a.settings.tab == Tab.Games { if a.games.game == Game.Cover && a.games.round > 0 { a.settle_cover(mut p) } } else if a.games.sky.o is .Some { a.leave_orrery(mut p) }
+}
+
+/// How hard the phone knocks.
+fn App.knock(a: App, mut p: dom.Page<Msg>, how: str) { if a.env.is_native() { let _ = p.ask("plugin", "{\"name\":\"Haptics\",\"method\":\"impact\",\"with\":{\"style\":\"$how\"}}", .None) } }
+
+@inline(never)
+fn App.draw_games(a: App, mut v: dom.View<Msg>) {
+    let g = a.games.game
+    v.el("section", "games-shell games-${g.about().0}") { mut v =>
+        v.attr("aria-label", "Games")
+        v.el("div", "games-navigation") { mut v =>
+            v.el("header", "games-head") { mut v =>
+                v.el("span", "eyebrow") { mut v => icon(mut v, icon_sparkles(), 13, true); v.text(" The Parlour") }
+                v.words("h1", "", "Games"); v.words("p", "", "Small diversions for long listens.")
+            }
+            v.el("div", "games-switcher") { mut v =>
+                v.attrs("role=tablist|aria-label=Choose a game")
+                for x in [Game.Match, .Sort, .Cover, .Orrery, .Folio] {
+                    classed(mut v, "button", if x == g { "active" } else { "" }) { mut v => v.attr("role", "tab"); v.attr("aria-selected", yes_no(x == g)); plain(mut v, .Games(.Show(x))); v.text(x.about().1) }
+                }
+            }
+        }
+        if g == Game.Cover && !a.games.slide.open { v.words("p", "game-message", "Opening the library…") } else { v.one_of("section", "", "game ${g.about().0}") { mut v => match g { .Match => a.draw_match(mut v), .Sort => a.draw_sort(mut v), .Folio => a.draw_folio(mut v), .Orrery => a.draw_orrery(mut v), .Cover => a.draw_cover_game(mut v) } } }
+        v.words("p", "games-privacy", "Saved only on this device. No account or connection needed.")
+    }
+}
+
+/// The mark, the kind of game and its name; the buttons beside them are the caller's.
+fn game_title(mut v: dom.View<Msg>, i: Icon, kind: str, name: str) {
+    v.el("span", "game-mark") { mut v => icon(mut v, i, 22, true) }
+    v.el("div", "") { mut v => v.words("span", "section-label", kind); v.words("h2", "", name) }
+}
+fn game_button(mut v: dom.View<Msg>, i: Icon, name: str, off: bool, m: GamesMsg) { v.el("button", "game-reset") { mut v => plain(mut v, .Games(m)); v.flag("disabled", off); v.attr("aria-label", name); icon(mut v, i, 16, true) } }
+/// A list of lists of small whole numbers below `below`, or none.
+fn read_grid(mut r: rules.Reader, below: f64) -> Option<Vec<Vec<u8>>> {
+    let (out, good): (Vec<Vec<u8>>, bool) = ([], r.kind() == "list")
+    if !good || !r.list() { if !good { r.skip() }; return .None }
+    while r.more() {
+        let row: Vec<u8> = []
+        if r.kind() != "list" { good = false; r.skip(); continue }
+        if r.list() { while r.more() { if r.maybe_number() is .Some(x) { if rules.is_whole(x) && x >= 0.0 && x < below { row.push(x.to_u8()) } else { good = false } } else { good = false } } }
+        out.push(row)
+    }
+    if good { .Some(out) } else { .None }
+}

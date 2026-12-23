@@ -182,7 +182,7 @@ fn App.sample_checked(mut a: App, mut p: dom.Page<Msg>, n: u32, h: dom.Heard) {
 
 fn App.draw_sample(a: App, mut v: dom.View<Msg>, at: u64) {
     let b = a.library.books[at]
-    if !a.menu.previews || a.library.offline || b.tracks.len() == 0 { return }
+    if !a.menu.previews || a.is_demo() || a.library.offline || b.tracks.len() == 0 { return }
     let on = a.player.sample.of == b.id
     let s = if on { a.player.sample.clone() } else { Sample {} }
     let total = a.sample_total(b)

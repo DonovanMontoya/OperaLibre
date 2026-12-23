@@ -42,9 +42,12 @@ struct App {
     kobo: Kobo = Kobo {}
     resync: Resync = Resync {}
     libro: Libro = Libro {}
+    gift: Giving = Giving {}
+    gift_owner: GiftOwner = GiftOwner {}
     imports: Imports = Imports {}
     audible: Audible = Audible {}
     parts: Parts = Parts {}
+    games: Games = Games {}
 }
 
 @derive(Copy)
@@ -82,15 +85,18 @@ enum Msg {
     Edit(EditMsg)
     Window(WindowMsg)
     Libro(LibroMsg)
+    Gift(GiftMsg)
+    GiftSetup(GiftSetupMsg)
     Imports(ImportMsg)
     Audible(AudibleMsg)
+    Games(GamesMsg)
     /// This part of the program is here, or could not be had.
     Part(Part)
 }
 
 /// Whether a refusal says something about the question and not about the sign-in.
 priv fn App.may_be_refused(a: App, m: Msg) -> bool {
-    match m { .Door(_) | .Labs(.Gifts) | .Labs(.Notes) | .Window(.KoboAnswer) => true, .Done(n) => if a.errand(n) is .Some(e) { e.deed == Deed.Export } else { false }, _ => false }
+    match m { .Door(_) | .Gift(_) | .GiftSetup(_) | .Menu(.Gifts) | .Labs(.Gifts) | .Labs(.Notes) | .Window(.KoboAnswer) => true, .Done(n) => if a.errand(n) is .Some(e) { e.deed == Deed.Export } else { false }, _ => false }
 }
 
 fn handle(mut a: App, mut p: dom.Page<Msg>, move m: Msg, h: dom.Heard) {
@@ -117,10 +123,11 @@ fn handle(mut a: App, mut p: dom.Page<Msg>, move m: Msg, h: dom.Heard) {
         .Verdict(r) => a.at_verdict(mut p, r, h)
         .Later(.Finish) => a.asks_finish(false)
         .Later(.Unplay) => a.ask_done(.Unplay, false)
+        .Games(x) => { a.at_games(mut p, x, h); if a.still { return } }
         .Part(x) => a.part_came(mut p, x, h)
         _ => a.at_rooms(mut p, m, h)
     }
-    if a.phase == Phase.Ready && a.user is .Some { if a.has(.Rooms) { a.settle_rooms(mut p) }; a.settle_shell(mut p) }
+    if a.phase == Phase.Ready && a.user is .Some { if a.has(.Rooms) { a.settle_rooms(mut p) }; if a.has(.Games) { a.settle_games(mut p) }; a.settle_shell(mut p) }
 }
 
 fn draw(a: App, mut v: dom.View<Msg>) {
@@ -128,6 +135,6 @@ fn draw(a: App, mut v: dom.View<Msg>) {
         .Loading => opening(mut v)
         .Server => a.server_setup(mut v)
         .Setup | .Login => a.auth_gate(mut v)
-        .Ready => if a.user is .Some { a.draw_shell(mut v); a.draw_rating(mut v); a.draw_popout(mut v); if a.has(.Story) { a.draw_story(mut v) } } else { v.words("main", "", "The demo is not here yet.") }
+        .Ready => if a.user is .Some { a.draw_shell(mut v); a.draw_rating(mut v); a.extra_shown(mut v, .PopOut); if a.has(.Story) { a.draw_story(mut v) } }
     }
 }

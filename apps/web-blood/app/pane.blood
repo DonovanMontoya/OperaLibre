@@ -63,16 +63,17 @@ priv fn App.draw_tools(a: App, mut v: dom.View<Msg>) {
     let filters = local && a.library.books.len() > 0
     let order = a.order_words()
     v.el("div", "library-toolbar") { mut v =>
-        v.el("div", if a.can_expand() && !wide { "source-toggle shelf-navigation with-expand-button" } else { "source-toggle shelf-navigation" }) { mut v =>
+        let demo = a.is_demo()
+        if demo && !a.can_expand() { v.skip() } else { v.el("div", if a.can_expand() && !wide { "source-toggle shelf-navigation with-expand-button" } else { "source-toggle shelf-navigation" }) { mut v =>
             v.attrs("role=group|aria-label=Library navigation")
             classed(mut v, "button", if local { "selected" } else { "" }) { mut v => v.attr("aria-pressed", yes_no(local)); plain(mut v, .Purchases(.Show(.Local))); icon(mut v, icon_library(), 16, true); v.text(" Library") }
-            classed(mut v, "button", if local { "" } else { "selected" }) { mut v =>
+            if demo { v.skip() } else { classed(mut v, "button", if local { "" } else { "selected" }) { mut v =>
                 v.attr("aria-pressed", yes_no(!local)); plain(mut v, .Purchases(.GetBooks)); icon(mut v, icon_cloud(), 16, true); v.text(" Get books")
                 if broken > 0 { v.el("span", "source-health-badge") { mut v => v.attr("aria-label", "$broken Audible accounts need attention"); v.text("$broken") } }
-            }
+            } }
             if wide { v.el("button", "") { mut v => plain(mut v, .Shell(.ToPlayer)); icon(mut v, icon_headphones(), 16, true); v.text(" Player") } } else { v.skip() }
             if !wide { a.expand_button(mut v) }
-        }
+        } }
         if !local { a.draw_stores(mut v) } else { v.skip() }
         a.draw_search(mut v, filters)
         v.el("div", "library-controls") { mut v =>

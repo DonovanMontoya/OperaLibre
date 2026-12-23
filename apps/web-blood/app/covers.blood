@@ -63,6 +63,7 @@ fn App.cover_source(a: App, b: rules.Book, small: bool) -> str {
 
 /// A server elsewhere cannot see this page's cookie, so its addresses carry a word that stands in for it.
 fn App.media_url(a: App, path: str) -> str {
+    if a.is_demo() { return "${a.env.origin}$path" }
     let u = "${a.server_url()}$path"
     if a.server_url() != a.env.origin { let t = a.media_token(); if t.len() > 0 { u.push(if path.contains("?") { "&token=" } else { "?token=" }); u.push(rules.percent(t)) } }
     u

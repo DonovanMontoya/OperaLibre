@@ -1,0 +1,107 @@
+/// The demo: one book that comes with the app. It answers in the server's place, so that the rest of the app need not know.
+/// The places in the book are kept on the device.
+namespace app
+
+const DEMO_USER: str = "{\"id\":\"operalibre-on-device-demo\",\"username\":\"Demo Reader\",\"isAdmin\":false,\"isOwner\":false,\"canApproveLibationRequests\":false,\"allowedBookIds\":null,\"libationAccess\":\"approval\",\"createdAt\":\"1735689600\"}"
+const DEMO_ID: str = "demo-alice-wonderland"
+const DEMO_PLACE: str = "operalibre.demoProgress.demo-alice-wonderland"
+const DEMO_LENGTH: f64 = 127.2
+const DEMO_ABOUT: str = "Down the Rabbit-Hole from Lewis Carroll’s Alice’s Adventures in Wonderland. This demo pairs a two-minute excerpt read by Kristen McQuillin for LibriVox with the full Project Gutenberg EPUB and a precomputed sentence timing map. The audio and ebook are public domain in the USA; copyright status elsewhere can differ. The unmodified EPUB retains the Project Gutenberg license and credits."
+const DEMO_TITLE: str = "Alice’s Adventures in Wonderland"
+
+fn App.is_demo(a: App) -> bool { a.stored(DEMO_MODE) == Option<str>.Some("true") }
+
+fn App.open_demo(mut a: App, mut p: dom.Page<Msg>) { a.user = read_user(DEMO_USER); a.phase = .Ready; a.open_home(mut p) }
+
+priv fn demo_meta() -> str { "{\"album\":\"$DEMO_TITLE\",\"subtitle\":null,\"publisher\":\"LibriVox / Project Gutenberg\",\"publishedDate\":\"1865\",\"description\":\"$DEMO_ABOUT\",\"language\":\"en\",\"series\":null,\"seriesPosition\":null,\"genres\":[\"Classics\",\"Fantasy\"],\"rawFields\":[]}" }
+priv fn demo_books(progress: str) -> str {
+    let meta = demo_meta()
+    let epub = "\"id\":\"demo-alice-epub\",\"fileName\":\"$DEMO_TITLE.epub\",\"extension\":\"epub\",\"contentType\":\"application/epub+zip\",\"url\":\"/demo/alice/alice.epub\""
+    let track = "{\"id\":\"demo-alice-t1\",\"title\":\"Down the Rabbit-Hole — excerpt\",\"fileName\":\"alice-demo.mp3\",\"index\":0,\"durationSeconds\":127.2,\"streamUrl\":\"/demo/alice/alice-demo.mp3\",\"chapters\":[],\"metadata\":$meta}"
+    let chapter = "{\"id\":\"demo-alice-c1\",\"title\":\"Down the Rabbit-Hole\",\"trackId\":\"demo-alice-t1\",\"trackIndex\":0,\"startSeconds\":0,\"endSeconds\":127.2,\"source\":\"demo\"}"
+    let head = "\"id\":\"$DEMO_ID\",\"title\":\"$DEMO_TITLE\",\"author\":\"Lewis Carroll\",\"narrator\":\"Kristen McQuillin\",\"durationSeconds\":127.2,\"trackCount\":1,\"coverArtUrl\":\"/demo/alice/cover.svg\",\"coverArtContentType\":\"image/svg+xml\",\"description\":\"$DEMO_ABOUT\""
+    let facts = "\"genres\":[\"Classics\",\"Fantasy\"],\"tags\":[],\"publishedDate\":\"1865\",\"asin\":null,\"addedAt\":\"2026-10-03T00:00:00.000Z\",\"readingFile\":{$epub},\"companions\":[{$epub,\"kind\":\"book\",\"sizeBytes\":189249}],\"syncFile\":{\"fileName\":\"alice.sync.json\",\"source\":\"sidecar\",\"url\":\"/demo/alice/alice.sync.json\"}"
+    "[{$head,$facts,\"chapters\":[$chapter],\"metadata\":$meta,\"tracks\":[$track],\"progress\":$progress}]"
+}
+
+priv fn App.demo_place(a: App) -> Option<rules.Progress> { if a.stored(DEMO_PLACE) is .Some(s) { let r = rules.Reader.new(s); rules.read_progress(mut r) } else { .None } }
+priv fn demo_summary(x: Option<rules.Progress>) -> str {
+    let none: Vec<rules.Track> = []
+    let .Some(s) = rules.summarize_progress(.Some(DEMO_LENGTH), none, x) else { return "null" }
+    let o = rules.Out.new()
+    o.open('{'); o.field("status", s.status); o.key("finishedOverride"); if s.finished_override is .Some(b) { o.flag(b) } else { o.null() }
+    o.field_number("bookPositionSeconds", s.book_position_seconds); o.field_number("durationSeconds", s.duration_seconds ?? rules.NAN); o.field_number("remainingSeconds", s.remaining_seconds ?? rules.NAN); o.field_number("percentComplete", s.percent_complete ?? rules.NAN); o.field("updatedAt", s.updated_at)
+    o.close('}')
+    o.done()
+}
+
+/// What the server would say: the status and the text. Whatever the demo has not is not found.
+fn App.demo_says(a: App, method: str, path: str) -> (u32, str) {
+    if method == "POST" && path == "/api/auth/logout" { return (200, "{\"ok\":true}") }
+    if method != "GET" { return (404, "{}") }
+    let bare = path[0u64..path.find("?") ?? path.len()].clone()
+    match bare {
+        "/api/books" => (200, demo_books(demo_summary(a.demo_place())))
+        "/api/auth/me" => (200, DEMO_USER.clone())
+        "/api/alignment/status" => (200, "{\"enabled\":true,\"cliPath\":null}")
+        "/api/profile/stats" => (200, a.demo_stats())
+        _ => if path == "/api/books/$DEMO_ID/progress" { (200, a.stored(DEMO_PLACE) ?? "null") } else { (404, "{}") }
+    }
+}
+
+/// Notes a place the player reports, or that the book is finished, and answers as the server would.
+fn App.demo_takes(mut a: App, mut p: dom.Page<Msg>, path: str, body: str) -> (u32, str) {
+    let place = path == "/api/books/$DEMO_ID/progress"
+    if !place && path != "/api/books/$DEMO_ID/completion" { return (404, "{}") }
+    let old = a.demo_place()
+    let r = rules.Reader.new(body)
+    let (track, seconds, clock, length, at, done) = (Option<str>.None, Option<f64>.None, Option<f64>.None, Option<f64>.None, "", Option<bool>.None)
+    if r.object() { while r.key() is .Some(k) { match k { "trackId" => track = r.maybe_text(), "positionSeconds" => seconds = r.maybe_number(), "bookPositionSeconds" => clock = r.maybe_number(), "durationSeconds" => length = r.maybe_number(), "updatedAt" => at = r.text(), "finished" | "finishedOverride" => done = r.maybe_flag(), _ => r.skip() } } }
+    let told = track is .Some
+    if at.len() == 0 { at = if told || old is .None { rules.iso_date(a.now) } else if old is .Some(x) { x.updated_at.clone() } else { "" } }
+    if old is .Some(x) { if track is .None { track = .Some(x.track_id.clone()) }; if seconds is .None { seconds = .Some(x.position_seconds) }; if clock is .None { clock = .Some(x.book_position_seconds) }; if length is .None { length = x.duration_seconds }; if done is .None { done = x.finished_override } }
+    let o = rules.Out.new()
+    o.open('{'); o.field("bookId", DEMO_ID); o.field("trackId", track ?? "demo-alice-t1"); o.field_number("positionSeconds", seconds ?? 0.0); o.field_number("bookPositionSeconds", clock ?? 0.0); o.field_number("durationSeconds", length ?? DEMO_LENGTH); o.field("updatedAt", at)
+    o.key("finishedOverride"); if done is .Some(b) { o.flag(b) } else { o.null() }
+    o.close('}')
+    let text = o.done()
+    a.keep(mut p, DEMO_PLACE, text)
+    (200, if place { text } else { demo_summary(a.demo_place()) })
+}
+
+/// Eight weeks from a Monday on, in which somebody listened every other day of the last.
+priv fn App.demo_stats(a: App) -> str {
+    let day: f64 = 86400000.0
+    let here = a.now + a.env.tz_offset_minutes.to_f64() * 60000.0
+    let number = std.f64.floor(here / day)
+    // The first day of all was a Thursday.
+    let weekday = ((number.to_i64() + 3) % 7).to_f64()
+    let o = rules.Out.new()
+    o.open('[')
+    let minutes = 0.0f64
+    let first = ""
+    for i in 0..56u64 {
+        let date = rules.iso_date(a.now + (i.to_f64() - weekday - 49.0) * day)[0u64..10].clone()
+        let heard: f64 = if i > 48 && i % 2 == 0 { 12.0 } else { 0.0 }
+        if heard > 0.0 && first.len() == 0 { first = date.clone() }
+        minutes += heard
+        o.open('{'); o.field("date", date); o.field_number("minutes", heard); o.close('}')
+    }
+    o.close(']')
+    let now = rules.number(std.f64.floor(a.now / 1000.0))
+    let x = a.demo_place()
+    let s: Option<rules.BookProgress> = { let none: Vec<rules.Track> = []; rules.summarize_progress(.Some(DEMO_LENGTH), none, x) }
+    let done = if s is .Some(b) { b.status == "finished" } else { false }
+    let clock: f64 = if s is .Some(b) { b.book_position_seconds } else { 0.0 }
+    let at = if s is .Some(b) { b.updated_at.clone() } else { now.clone() }
+    "{\"totalHoursRead\":${rules.number(minutes / 60.0)},\"booksFinished\":${if done { "1" } else { "0" }},\"totalTracksCompleted\":0,\"currentStreakDays\":1,\"longestStreakDays\":3,\"avgDailyMinutes\":12,\"lastListenedAt\":\"$now\",\"favoriteNarrator\":\"Kristen McQuillin\",\"favoriteGenre\":\"Classics\",\"daysActive\":4,\"memberSince\":\"1735689600\",\"measuringSince\":\"$first\",\"streakCalendar\":${o.done()},\"recentBooks\":[{\"id\":\"$DEMO_ID\",\"title\":\"$DEMO_TITLE\",\"coverArtUrl\":\"/demo/alice/cover.svg\",\"hoursRead\":${rules.number(clock / 3600.0)},\"finished\":${yes_no(done)},\"updatedAt\":${quoted(at)}}]}"
+}
+
+fn App.draw_credits_of_demo(a: App, mut v: dom.View<Msg>) {
+    v.el("p", "settings-hint") { mut v =>
+        v.attr("aria-label", "Demo media credits")
+        v.words("strong", "", "Public-domain demo (USA)."); v.text(" Audio: Kristen McQuillin for "); demo_link(mut v, "https://librivox.org/alices-adventures-in-wonderland-by-lewis-carroll/", "LibriVox")
+        v.text(". Ebook: "); demo_link(mut v, "https://www.gutenberg.org/ebooks/11", "Project Gutenberg"); v.text(". "); demo_link(mut v, a.media_url("/demo/alice/credits.html"), "Sources, credits, and license"); v.text(".")
+    }
+}
+priv fn demo_link(mut v: dom.View<Msg>, to: str, words: str) { v.el("a", "") { mut v => v.attr("href", to); v.attr("target", "_blank"); v.attr("rel", "noopener noreferrer"); v.text(words) } }

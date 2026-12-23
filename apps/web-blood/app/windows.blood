@@ -71,6 +71,7 @@ fn App.settle_windows(mut a: App, mut p: dom.Page<Msg>) {
     a.settle_monitor()
     a.settle_editor(mut p)
     a.settle_stores(mut p)
+    a.settle_gift(mut p)
     if a.kobo.book.len() > 0 { let same = if a.selected_at() is .Some(i) { a.library.books[i].id == a.kobo.book } else { false }; if !same { a.close_kobo(mut p) } }
 }
 
@@ -78,6 +79,7 @@ fn App.draw_windows(a: App, mut v: dom.View<Msg>) {
     if a.editor.book.len() > 0 { a.draw_book_editor(mut v) } else { v.skip() }
     if a.helpers.open { a.draw_assistants(mut v) }
     if a.kobo.book.len() > 0 { a.draw_kobo(mut v) }
+    a.draw_gift(mut v)
     if a.admin.open { a.draw_admin(mut v) } else { v.skip() }
     if a.uploads.open { a.draw_upload(mut v) } else { v.skip() }
     if a.uploads.book.len() > 0 { a.draw_text_upload(mut v) }

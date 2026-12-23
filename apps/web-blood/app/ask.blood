@@ -2,7 +2,7 @@
 namespace app
 
 
-struct Request { method: str, url: str, token: Option<str> = .None, body: Option<str> = .None, timeout: u64 = 30000, credentials: str = "include", etag: str = "", hold: str = "", range: str = "", keepalive: bool = false }
+struct Request { method: str, url: str, token: Option<str> = .None, body: Option<str> = .None, timeout: u64 = 30000, credentials: str = "include", etag: str = "", hold: str = "", range: str = "", keepalive: bool = false, strict: bool = false }
 fn Request.write(r: Request) -> str {
     let o = rules.Out.new()
     o.open('{')
@@ -12,6 +12,7 @@ fn Request.write(r: Request) -> str {
     if r.hold.len() > 0 { o.field("hold", r.hold) }
     if r.range.len() > 0 { o.field("range", r.range) }
     if r.keepalive { o.key("keepalive"); o.flag(true) }
+    if r.strict { o.key("strict"); o.flag(true) }
     o.close('}')
     o.done()
 }
@@ -19,15 +20,22 @@ fn Request.write(r: Request) -> str {
 fn App.ask(a: App, mut p: dom.Page<Msg>, method: str, path: str, body: Option<str>, move then: Msg) { a.ask_within(mut p, method, path, body, 30000, move then) }
 
 fn App.ask_within(a: App, mut p: dom.Page<Msg>, method: str, path: str, body: Option<str>, timeout: u64, move then: Msg) {
+    if a.is_demo() { let _ = a.demo_answers(mut p, method, path, then); return }
     let r = Request { method: method.clone(), url: "${a.base()}$path", token: a.token(), body: body.clone(), timeout, credentials: a.cookies() }
     let _ = p.ask("fetch", r.write(), .Some(then))
 }
 
 /// Asks for something that came before with this ETag, "" for none; 304 says it is still the same. `hold` names its bytes.
 fn App.ask_again(a: App, mut p: dom.Page<Msg>, path: str, etag: str, hold: str, move then: Msg) -> u32 {
+    if a.is_demo() { return a.demo_answers(mut p, "GET", path, then) }
     let r = Request { method: "GET", url: "${a.base()}$path", token: a.token(), etag: etag.clone(), hold: hold.clone(), credentials: a.cookies() }
     p.ask("fetch", r.write(), .Some(then))
 }
+
+/// The demo's own answer, as if it had come from the server.
+@inline(never)
+fn App.demo_answers(a: App, mut p: dom.Page<Msg>, method: str, path: str, move then: Msg) -> u32 { let x = a.demo_says(method, path); reply(mut p, x.0, x.1, then) }
+fn reply(mut p: dom.Page<Msg>, status: u32, text: str, move then: Msg) -> u32 { p.ask("say", "{\"status\":$status,\"text\":${quoted(text)}}", .Some(then)) }
 
 /// A phone signs in with a token; a cookie would only make another address refuse its answers.
 fn App.cookies(a: App) -> str { if a.env.keeps_tokens() { "omit" } else { "include" } }

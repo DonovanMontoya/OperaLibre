@@ -171,6 +171,7 @@ fn App.open_shelf(mut a: App, mut p: dom.Page<Msg>) {
 }
 
 fn App.look_at_alignment(mut a: App, mut p: dom.Page<Msg>, gap: f64) {
+    if a.is_demo() { a.shelf.follows = true; return }
     if a.now - a.shelf.follow_asked < gap { return }
     a.shelf.follow_asked = a.now
     let etag = a.shelf.follow_etag.clone()

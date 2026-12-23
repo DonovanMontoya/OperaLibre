@@ -1,0 +1,233 @@
+/// Giving a book away: what goes along, a few words, and the link. It opens from a book's page and belongs to the rooms.
+namespace app
+
+const GIFT_STATUS: str = "/api/experimental-features/book-gifts"
+const EXPIRIES: [(u64, str); 5] = [(300, "5 minutes"), (900, "15 minutes"), (3600, "1 hour"), (21600, "6 hours"), (86400, "24 hours")]
+
+@derive(Copy, Eq)
+enum GiftPhase { Loading, Ready, Creating, Created, Broken }
+@derive(Copy, Eq)
+enum TakingBack { No, Asked, Done }
+
+struct Giving {
+    /// The book, "" while this is closed.
+    book: str = ""
+    phase: GiftPhase = .Loading
+    parts: Option<rules.GiftParts> = .None
+    chosen: Vec<str> = []
+    message: str = ""
+    expiry: u64 = 900
+    made: Option<rules.MadeGift> = .None
+    back: TakingBack = .No
+    error: str = ""
+    status: str = ""
+    trap: u32 = 0
+    /// The request under way, so that waiting for it can end.
+    asking: u32 = 0
+}
+@derive(Copy)
+enum GiftMsg { Open, Parts, Reload, Choose(u32), Message, Expiry, Create, Made, Link, Copy, Copied, Revoke, Revoked, Dismiss }
+
+/// Asks whether this account may send gifts. Older servers know nothing of them.
+fn App.ask_gifts(a: App, mut p: dom.Page<Msg>) { a.ask(mut p, "GET", GIFT_STATUS, .None, .Menu(.Gifts)) }
+
+fn App.close_gift(mut a: App, mut p: dom.Page<Msg>) {
+    if a.gift.book.len() == 0 { return }
+    p.stop(a.gift.trap); p.stop(a.gift.asking)
+    a.gift = Giving {}
+    focus_on(mut p, ".book-action-more", false)
+}
+/// The dialog is about the book on the page and goes with it.
+fn App.settle_gift(mut a: App, mut p: dom.Page<Msg>) {
+    if a.gift.book.len() == 0 { return }
+    let same = if a.selected_at() is .Some(i) { a.library.books[i].id == a.gift.book } else { false }
+    if !same || !a.menu.gifts { a.close_gift(mut p) }
+}
+
+priv fn App.gift_request(a: App, mut p: dom.Page<Msg>, method: str, path: str, body: Option<str>, timeout: u64, then: GiftMsg) -> u32 {
+    let r = Request { method: method.clone(), url: "${a.base()}$path", token: a.token(), body: body.clone(), timeout, credentials: a.cookies(), strict: true }
+    p.ask("fetch", r.write(), .Some(.Gift(then)))
+}
+priv fn App.load_gift(mut a: App, mut p: dom.Page<Msg>) {
+    a.gift.phase = .Loading; a.gift.parts = .None; a.gift.error = ""
+    a.gift.asking = a.gift_request(mut p, "GET", "/api/books/${rules.percent(a.gift.book)}/gift-inventory", .None, 30000, .Parts)
+}
+
+fn App.at_gift(mut a: App, mut p: dom.Page<Msg>, m: GiftMsg, h: dom.Heard) {
+    if m is .Open {
+        let .Some(i) = a.selected_at() else { return }
+        a.gift = Giving { book: a.library.books[i].id.clone() }
+        let _ = p.ask("sheet", "{\"href\":\"./assets/gift.css\"}", .None)
+        a.gift.trap = trap(mut p, ".gift-share-dialog", .Gift(.Dismiss))
+        a.load_gift(mut p)
+        return
+    }
+    if a.gift.book.len() == 0 { return }
+    match m {
+        .Parts => {
+            a.gift.asking = 0
+            let got: Option<rules.GiftParts> = if went_well(h) { rules.read_gift_parts(h.text, a.gift.book) } else { .None }
+            if got is .Some(g) { a.gift.chosen = g.usual(); a.gift.parts = .Some(g); a.gift.phase = .Ready } else {
+                a.gift.phase = .Broken
+                a.gift.error = "Gift inventory is unavailable. This server may not support gifts, or your account may not be allowed to send them. No link was created."
+            }
+        }
+        .Reload => a.load_gift(mut p)
+        .Choose(k) => if a.gift.parts is .Some(g) {
+            if k.to_u64() >= g.parts.len() { return }
+            let x = g.parts[k.to_u64()]
+            if a.gift.chosen.contains(x.id) { a.gift.chosen = [c.clone() for c in a.gift.chosen if c != x.id] } else if x.kind == "alignment" {
+                let (all, why) = g.with_map(x, a.gift.chosen)
+                if why.len() > 0 { a.gift.error = why } else { a.gift.chosen = all }
+            } else { a.gift.chosen.push(x.id.clone()) }
+        }
+        .Message => a.gift.message = h.text.clone()
+        .Expiry => { let n = rules.to_number(h.text); if n > 0.0 { a.gift.expiry = n.to_u64() } }
+        .Create => if a.gift.phase == GiftPhase.Ready && a.gift.asking == 0 { if a.gift.parts is .Some(g) {
+            let (body, why) = g.request(a.gift.book, a.gift.chosen, a.gift.message, a.gift.expiry.to_f64())
+            if why.len() > 0 { a.gift.error = why; return }
+            a.gift.phase = .Creating; a.gift.error = ""; a.gift.status = ""
+            a.gift.asking = a.gift_request(mut p, "POST", "/api/shares/selected", .Some(body), 120000, .Made)
+        } }
+        .Made => {
+            a.gift.asking = 0
+            let got: Option<rules.MadeGift> = if went_well(h) { rules.read_made_gift(h.text) } else { .None }
+            if got is .Some(x) { a.gift.made = .Some(x); a.gift.phase = .Created; a.gift.message = "" } else {
+                a.gift.phase = .Ready
+                a.gift.error = "Gift creation could not be confirmed. The server may be offline, or gifts may not be set up on it. An invitation might still exist until it expires, so check before trying again."
+            }
+        }
+        .Copy => if a.gift.made is .Some(x) { let _ = p.ask("copy", one("text", x.url), .Some(.Gift(.Copied))) }
+        .Copied => a.gift.status = if h.status == 1 { "Link copied. Paste it into a private message." } else { "Could not copy. Select the link above and copy it." }
+        .Revoke => if a.gift.back == TakingBack.No && a.gift.asking == 0 { if a.gift.made is .Some(x) { if x.manage.len() > 0 {
+            a.gift.back = .Asked; a.gift.error = ""; a.gift.status = ""
+            a.gift.asking = a.gift_request(mut p, "DELETE", "/api/shares/${rules.percent(x.manage)}", .None, 30000, .Revoked)
+        } } }
+        .Revoked => {
+            a.gift.asking = 0
+            if went_well(h) { a.gift.back = .Done; a.gift.status = "Gift revoked. The link no longer opens. Downloaded or offline copies cannot be recalled." } else {
+                a.gift.back = .No
+                a.gift.error = "Revocation could not be confirmed by the original server. It may be offline, or your sign-in there may have expired. Try again before assuming the link has stopped working."
+            }
+        }
+        // While something is under way this only ends the waiting: whether it happened is the server's to know.
+        .Dismiss => if a.gift.phase == GiftPhase.Creating {
+            p.stop(a.gift.asking); a.gift.asking = 0; a.gift.phase = .Ready
+            a.gift.error = "Stopped waiting. The server may have created the gift anyway, and it would stay valid until it expires. Stopping does not revoke it. Trying again can create another invitation."
+        } else if a.gift.back == TakingBack.Asked {
+            p.stop(a.gift.asking); a.gift.asking = 0; a.gift.back = .No
+            a.gift.error = "Stopped waiting for revocation. The server may have revoked the gift already. Revoke again to be sure."
+        } else { a.close_gift(mut p) }
+        .Link | .Open => ()
+    }
+}
+
+priv fn part_name(kind: str) -> (str, Icon) { match kind { "metadata" => ("Book details", icon_tag()), "ebook" => ("Ebook", icon_book_open()), "cover" => ("Cover art", icon_image_icon()), "audio" => ("Audiobook", icon_headphones()), _ => ("Follow-along timing", icon_audio_lines()) } }
+/// When the link ends, in the reader's own words: the hour, and the day too when it is not today.
+priv fn App.until_words(a: App, seconds: f64) -> str {
+    let shift = a.env.tz_offset_minutes.to_f64() * 60000.0
+    let today = std.f64.floor((seconds * 1000.0 + shift) / 86400000.0) == std.f64.floor((a.now + shift) / 86400000.0)
+    date_words(seconds * 1000.0, if today { ",\"hour\":\"numeric\",\"minute\":\"2-digit\"" } else { ",\"weekday\":\"short\",\"hour\":\"numeric\",\"minute\":\"2-digit\"" })
+}
+
+fn App.draw_gift(a: App, mut v: dom.View<Msg>) {
+    let g = a.gift
+    if g.book.len() == 0 { return }
+    let busy = g.phase == GiftPhase.Creating || g.back == TakingBack.Asked
+    let long = rules.letter_count(g.message)
+    v.el("div", "gift-share-scrim") { mut v =>
+        v.beside()
+        v.el("form", "gift-share-dialog") { mut v =>
+            v.attrs("tabindex=-1|role=dialog|aria-modal=true|aria-labelledby=gift-share-title"); v.on("submit.prevent", .Gift(.Create))
+            v.el("header", "gift-share-head") { mut v =>
+                v.el("h2", "") { mut v => v.attr("id", "gift-share-title"); v.text(if g.made is .Some { "Your gift link" } else { "Give this book" }) }
+                v.el("button", "gift-share-close") { mut v => plain(mut v, .Gift(.Dismiss)); v.attr("aria-label", if busy { "Stop waiting for gift operation" } else { "Close gift sharing" }); icon(mut v, icon_x(), 20, true) }
+            }
+            v.el("div", "gift-share-body") { mut v =>
+                if g.phase == GiftPhase.Loading { v.el("p", "gift-share-quiet") { mut v => v.attr("role", "status"); v.text("Checking what this book can include…") } }
+                if g.phase == GiftPhase.Broken { v.el("button", "gift-share-secondary") { mut v => plain(mut v, .Gift(.Reload)); v.text("Reload contents") } }
+                if g.made is .Some(x) { a.draw_gift_link(mut v, x) } else if g.parts is .Some(l) { a.draw_choice(mut v, l, long) }
+                if g.error.len() > 0 { v.el("p", "gift-share-alert") { mut v => v.attr("role", "alert"); v.text(g.error) } }
+                if g.status.len() > 0 { v.el("p", "gift-share-status") { mut v => v.attr("role", "status"); v.text(g.status) } }
+            }
+            v.el("footer", "gift-share-foot") { mut v =>
+                let wrong: Vec<str> = []
+                let choosing = g.made is .None && g.parts is .Some
+                if choosing { if g.parts is .Some(l) {
+                    let (size, w) = l.judge(g.chosen)
+                    wrong = w.clone()
+                    v.el("div", "gift-share-total") { mut v =>
+                        v.attrs("aria-live=polite|aria-label=Selected gift contents")
+                        v.words("span", "", "Gift size: ${rules.gift_size(size)}"); v.words("small", "", "Up to ${rules.gift_size(l.most)}")
+                        if w.len() > 0 { v.el("ul", "gift-share-problems") { mut v => for s in w { v.words("li", "", s) } } }
+                    }
+                } }
+                v.el("div", "gift-share-actions") { mut v =>
+                    v.el("button", "gift-share-secondary") { mut v => plain(mut v, .Gift(.Dismiss)); v.text(if busy { "Stop waiting" } else if g.made is .Some { "Done" } else { "Cancel" }) }
+                    if choosing { v.el("button", "gift-share-primary") { mut v => v.attr("type", "submit"); v.flag("disabled", g.phase != GiftPhase.Ready || wrong.len() > 0 || long > 1000); v.text(if g.phase == GiftPhase.Creating { "Creating gift…" } else { "Create gift link" }) } }
+                }
+            }
+        }
+    }
+}
+
+priv fn App.draw_choice(a: App, mut v: dom.View<Msg>, l: rules.GiftParts, long: u64) {
+    let g = a.gift
+    let still = g.phase == GiftPhase.Creating
+    let sounds = 0u64
+    for x in l.parts { if x.kind == "audio" { sounds += 1 } }
+    v.el("div", "gift-share-book") { mut v =>
+        v.el("span", "gift-share-book-mark") { mut v => v.attr("aria-hidden", "true"); icon(mut v, icon_gift(), 22, true) }
+        v.el("div", "") { mut v => v.words("h3", "", l.title); v.words("p", "", "Choose what to send. They keep their own copy on their device.") }
+    }
+    v.el("fieldset", "gift-share-group") { mut v =>
+        v.flag("disabled", still); v.words("legend", "", "What to include")
+        v.el("ul", "gift-share-assets") { mut v => for i in 0..l.parts.len() {
+            let x = l.parts[i]
+            let why = x.refusal()
+            let locked = x.kind == "metadata" || why is .Some
+            let note = why.clone() ?? match x.kind { "metadata" => "Title, author and chapters. Always included.", "alignment" => "Adds the ebook and ${if sounds == 1 { "the audiobook" } else { "all $sounds audio files" }} so the text can follow the narration.", _ => "" }
+            let (name, i_con) = part_name(x.kind)
+            v.el("li", "gift-share-asset") { mut v =>
+                if locked { v.attr("data-locked", "true") }
+                v.el("label", "") { mut v =>
+                    v.el("input", "") { mut v => v.attr("type", "checkbox"); v.checked(g.chosen.contains(x.id)); v.flag("disabled", locked); if note.len() > 0 { v.attr("aria-describedby", "gift-asset-reason-$i") }; v.on("change", .Gift(.Choose(i.to_u32()))) }
+                    shape(mut v, i_con, 18, "2", "none", "gift-share-asset-icon")
+                    v.el("span", "gift-share-asset-name") { mut v => v.words("strong", "", name); v.words("small", "", x.name) }
+                    v.words("span", "gift-share-asset-size", rules.gift_size(x.size))
+                }
+                if note.len() > 0 { v.el("p", "gift-share-asset-note") { mut v => v.attr("id", "gift-asset-reason-$i"); v.text(note) } }
+            }
+        } }
+    }
+    v.el("fieldset", "gift-share-group") { mut v =>
+        v.flag("disabled", still)
+        v.el("label", "gift-share-note-label") { mut v => v.attr("for", "gift-share-note"); v.text("Personal message (optional)") }
+        v.el("textarea", "gift-share-note") { mut v => v.attrs("id=gift-share-note|maxlength=4000|rows=4|placeholder=Write something for the inside cover|aria-describedby=gift-message-help"); v.value(g.message); v.on("input", .Gift(.Message)) }
+        v.el("small", "gift-share-quiet") { mut v => v.attr("id", "gift-message-help"); if long > 1000 { v.attr("data-over", "true") }; v.text("$long/1000. Only the person who opens the gift sees this.") }
+        if long > 1000 { v.el("p", "gift-share-alert") { mut v => v.attr("role", "alert"); v.text("Shorten the message to 1000 characters or fewer.") } }
+    }
+    v.el("fieldset", "gift-share-group") { mut v =>
+        v.flag("disabled", still)
+        v.el("label", "gift-share-note-label") { mut v => v.attr("for", "gift-expiry"); v.text("Link works for") }
+        v.el("select", "gift-share-expiry") { mut v => v.attr("id", "gift-expiry"); v.value("${g.expiry}"); v.on("change", .Gift(.Expiry)); for x in EXPIRIES { option(mut v, "${x.0}", x.1) } }
+    }
+    v.words("p", "gift-share-quiet", "Share only books you have permission to share. No DRM removal is provided. Protected files are left out when the server recognizes them, but this is not a guarantee of DRM detection. Gifts are experimental and only work in test builds.")
+}
+
+priv fn App.draw_gift_link(a: App, mut v: dom.View<Msg>, x: rules.MadeGift) {
+    let g = a.gift
+    let off = g.back != TakingBack.No
+    v.el("section", "gift-share-created") { mut v =>
+        v.attr("aria-label", "Created gift link")
+        v.el("p", "") { mut v => v.text("Send this in a private message. Anyone with the link can open the gift until "); v.words("strong", "", a.until_words(x.until)); v.text(".") }
+        v.el("label", "gift-share-link-label") { mut v => v.attr("for", "gift-share-link"); v.text("Private gift URL") }
+        v.el("textarea", "gift-share-link") { mut v => v.attrs("id=gift-share-link|rows=3"); v.flag("readonly", true); v.value(x.url); v.on("focus.select", .Gift(.Link)) }
+        v.el("button", "gift-share-primary") { mut v => plain(mut v, .Gift(.Copy)); v.flag("disabled", off); v.text("Copy gift link") }
+        v.el("div", "gift-share-revoke") { mut v =>
+            v.words("p", "", "Changed your mind? Revoking stops the link from opening. A copy someone already accepted stays with them.")
+            v.el("button", "gift-share-secondary gift-share-danger") { mut v => plain(mut v, .Gift(.Revoke)); v.flag("disabled", x.manage.len() == 0 || off); v.text(match g.back { .Asked => "Revoking gift…", .Done => "Gift revoked", _ => "Revoke gift" }) }
+            if x.manage.len() == 0 { v.words("p", "gift-share-quiet", "This server can't revoke gifts. The link stops working when it expires.") }
+        }
+    }
+}

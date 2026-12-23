@@ -242,7 +242,7 @@ pub const COVER_FILES: u64 = 512
 @derive(std.Json)
 pub struct CachedCover { pub path: str, pub size: f64, pub mtime: f64 }
 
-priv fn is_whole(x: f64) -> bool { x.abs() <= MAX_SAFE && floor(x) == x }
+pub fn is_whole(x: f64) -> bool { x.abs() <= MAX_SAFE && floor(x) == x }
 
 /// The oldest covers to drop before one of `incoming` bytes comes in; none at all when a size makes no sense.
 pub fn covers_to_drop(files: [CachedCover], incoming: f64) -> Option<Vec<str>> {

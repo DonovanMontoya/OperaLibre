@@ -30,6 +30,8 @@ enum DeliveryStep { Save, Trim, Remove }
 struct Trimmed { id: str = "", range: rules.ClipRange = rules.ClipRange { start_seconds: 0.0, end_seconds: 0.0 }, title: str = "", note: str = "", saving: bool = false, kept: bool = false, removing: bool = false, dragged: Option<f64> = .None, moved: bool = false, from: rules.ClipRange = rules.ClipRange { start_seconds: 0.0, end_seconds: 0.0 } }
 
 struct ClipShelf {
+    /// What waits to be sent was read from the store.
+    opened: bool = false
     preview: rules.ClipPreview = rules.ClipPreview.Idle
     /// Of the player's book or the one in the sheet, and of another book looked at.
     main: Collection = Collection {}
@@ -62,10 +64,6 @@ enum ClipMsg {
     Fit, Fitted
 }
 
-fn App.open_clips(mut a: App, mut p: dom.Page<Msg>) {
-    a.player.clips.pending = rules.read_pending_clips(a.stored(a.pending_key()))
-    let _ = p.watch("window", "{\"event\":\"online\"}", .Player(.Clip(.Reload)))
-}
 priv fn App.pending_key(a: App) -> str { rules.pending_clips_key(a.server_key(), a.user_id()) }
 priv fn App.keep_pending(mut a: App, mut p: dom.Page<Msg>) { let k = a.pending_key(); if rules.write_pending_clips(a.player.clips.pending) is .Some(s) { a.keep(mut p, k, s) } else { a.forget(mut p, k) } }
 priv fn App.waiting_clip(a: App, id: str) -> Option<u64> { for i in 0..a.player.clips.pending.len() { if a.player.clips.pending[i].id == id { return .Some(i) } }; .None }
@@ -109,6 +107,12 @@ priv fn Collection.take(mut c: Collection, h: dom.Heard) {
 
 /// Which books' clips are wanted, and what follows from where the sound is.
 fn App.settle_clips(mut a: App, mut p: dom.Page<Msg>) {
+    if !a.player.clips.opened {
+        a.player.clips.opened = true
+        a.player.clips.pending = rules.read_pending_clips(a.stored(a.pending_key()))
+        // The picture may have been there before this part of the program was.
+        a.at_clip(mut p, .Fit, dom.Heard {})
+    }
     let on = a.menu.clipping
     let turned = on != a.player.clips.on
     a.player.clips.on = on

@@ -210,7 +210,7 @@ fn App.open_player(mut a: App, mut p: dom.Page<Msg>) {
     a.player.speed = rules.read_speed(a.stored(rules.SPEED_KEY))
     a.player.sleep.kept = rules.read_sleep_timers(a.stored(rules.SLEEP_KEY))
     a.open_levels()
-    a.open_clips(mut p)
+    let _ = p.watch("window", "{\"event\":\"online\"}", .Player(.Clip(.Reload)))
     a.open_rating()
     let _ = p.watch("window", "{\"event\":\"visibilitychange\",\"on\":\"document\"}", .Player(.Hide))
     let _ = p.watch("window", "{\"event\":\"pagehide\"}", .Player(.Closing))
@@ -232,7 +232,6 @@ fn App.at_player(mut a: App, mut p: dom.Page<Msg>, m: PlayerMsg, h: dom.Heard) {
         .Chapter(i, k) => a.jump_to_chapter(mut p, i.to_u64(), k.to_u64())
         .Jump(k) => if k.to_u64() < a.player.segments.len() { let to = a.player.segments[k.to_u64()].start; a.seek_playing(mut p, to, false, "chapter") }
         .SheetChapter(k) => a.jump_from_sheet(mut p, k.to_u64())
-        .Preview(i) => a.sample_pressed(mut p, i.to_u64())
         .Toggle => a.toggle(mut p)
         .Loaded => a.loaded(mut p)
         .Promoted => if a.player.sound.error != 0 { sound(mut p, "\"act\":\"load\"", .None) } else if a.player.sound.ready >= 1 { a.player.wants_autoplay = false; a.loaded(mut p) }
@@ -288,9 +287,7 @@ fn App.at_player(mut a: App, mut p: dom.Page<Msg>, m: PlayerMsg, h: dom.Heard) {
         .Records(n) => a.replay_records(mut p, n, h)
         .Replayed(n) => a.replayed(mut p, n, h)
         .Fresh(n) => a.fresh_place(mut p, n, h)
-        .Checked(n) => a.sample_checked(mut p, n, h)
         .Finished => a.completed(mut p, h)
-        .Open(s) => a.open_sheet(mut p, s)
         .CloseSheet => a.player.sheet = .None
         .Asleep => a.sleep_tick(mut p)
         .SleepFor(n) => a.set_sleep(mut p, n.to_f64(), false)
@@ -306,11 +303,9 @@ fn App.at_player(mut a: App, mut p: dom.Page<Msg>, m: PlayerMsg, h: dom.Heard) {
         .Told => if h.status == 404 && said(h, "") != "Book not found" { a.player.diary.silent = true }
         .About => if h.text.len() > 0 { a.player.published = h.text.clone() }
         .Level(l) => a.at_level(mut p, l, h)
-        .Sample(s) => a.at_sample(mut p, s, h)
-        .Clip(c) => a.at_clip(mut p, c, h)
         .Rating(r) => a.at_rating(mut p, r, h)
         .Done(d) => a.at_done(mut p, d)
-        .Pop(x) => a.at_popout(mut p, x, h)
+        .Preview(_) | .Checked(_) | .Open(_) | .Sample(_) | .Clip(_) | .Pop(_) => a.at_extras(mut p, m, h)
     }
 }
 
@@ -328,7 +323,7 @@ fn App.settle_player(mut a: App, mut p: dom.Page<Msg>) {
     a.apply_seek(mut p)
     a.settle_level(mut p)
     a.settle_view(mut p)
-    a.settle_clips(mut p)
+    a.extra(mut p, .Clips)
     // What a clip that ended asked for.
     a.settle_element(mut p)
     a.apply_seek(mut p)
@@ -337,7 +332,7 @@ fn App.settle_player(mut a: App, mut p: dom.Page<Msg>) {
     a.settle_session(mut p)
     a.settle_rating(mut p)
     a.settle_sheet(mut p)
-    a.settle_popout(mut p)
+    a.extra(mut p, .PopOut)
     let key = a.book_key("playbackBookId")
     if a.player.book is .Some(id) { a.keep(mut p, key, id) } else { a.forget(mut p, key) }
 }

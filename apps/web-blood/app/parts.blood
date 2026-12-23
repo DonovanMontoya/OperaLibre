@@ -4,12 +4,13 @@
 namespace app
 
 @derive(Copy, Eq)
-enum Part { Story, Rooms }
-fn Part.name(x: Part) -> str { match x { .Story => "story", .Rooms => "rooms" } }
+enum Part { Story, Rooms, Extras, Games }
+fn Part.name(x: Part) -> str { match x { .Story => "story", .Rooms => "rooms", .Extras => "extras", .Games => "games" } }
 
 struct Held { part: Part, message: Msg, heard: dom.Heard }
 struct Parts {
     here: Vec<Part> = []
+    /// Nothing is asked for twice by itself, only when somebody wants it.
     asked: Vec<Part> = []
     held: Vec<Held> = []
     /// What the server said about Audible before the page about it was here.
@@ -29,10 +30,12 @@ fn App.fetch_part(mut a: App, mut p: dom.Page<Msg>, x: Part, idle: bool) {
 fn part_of(m: Msg) -> Option<Part> {
     match m {
         .Story(_) => .Some(.Story)
+        .Games(_) => .Some(.Games)
+        .Player(.Preview(_)) | .Player(.Checked(_)) | .Player(.Open(_)) | .Player(.Sample(_)) | .Player(.Clip(_)) | .Player(.Pop(_)) => .Some(.Extras)
         .Later(.Finish) | .Later(.Unplay) => .None
         .Purchases(.Status) => .None
         .Settings(_) | .Ledger(_) | .Sharing(_) | .Later(_) | .Sure(_) | .Done(_) | .Saved(_) | .Admin(_) | .Server(_) | .Move(_) | .Labs(_) | .Monitor(_) => .Some(.Rooms)
-        .Upload(_) | .Edit(_) | .Window(_) | .Libro(_) | .Imports(_) | .Audible(_) | .Purchases(_) => .Some(.Rooms)
+        .Upload(_) | .Gift(_) | .GiftSetup(_) | .Edit(_) | .Window(_) | .Libro(_) | .Imports(_) | .Audible(_) | .Purchases(_) => .Some(.Rooms)
         _ => .None
     }
 }
@@ -43,6 +46,7 @@ fn App.waits(mut a: App, mut p: dom.Page<Msg>, m: Msg, h: dom.Heard) -> bool {
     if a.has(x) { return false }
     // Most servers have no year to show, and then the story is not needed either.
     if m is .Story(.Asked) && h.status != 200 { return true }
+    if m is .Player(.Clip(_)) && !a.menu.clipping { return true }
     let first = for y in a.parts.held { if y.part == x { break false } } else { true }
     a.parts.held.push(Held { part: x, message: m, heard: h.clone() })
     if first { a.fetch_part(mut p, x, false) }
@@ -55,7 +59,6 @@ fn App.part_came(mut a: App, mut p: dom.Page<Msg>, x: Part, h: dom.Heard) {
     let mine = [y.clone() for y in a.parts.held if y.part == x]
     a.parts.held = [y.clone() for y in a.parts.held if y.part != x]
     if h.status == 1 { if !a.has(x) { a.parts.here.push(x) } } else {
-        a.parts.asked = [y for y in a.parts.asked if y != x]
         if h.status == 2 && mine.len() > 0 { let _ = p.ask("reload", "{}", .None) }
         return
     }

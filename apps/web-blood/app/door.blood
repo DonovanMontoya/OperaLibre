@@ -72,7 +72,7 @@ fn App.at_door(mut a: App, mut p: dom.Page<Msg>, m: DoorMsg, h: dom.Heard) {
                 a.pin(mut p)
             } else { a.door.error = said(h, "Something went wrong.") }
         }
-        .Demo => { a.keep(mut p, DEMO_MODE, "true"); a.go(.Ready) }
+        .Demo => { a.keep(mut p, DEMO_MODE, "true"); a.open_demo(mut p) }
         .ChangeServer => {
             a.session = .None
             a.forget(mut p, SERVER_URL)

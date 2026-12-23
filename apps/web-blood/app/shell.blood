@@ -57,10 +57,11 @@ fn App.open_home(mut a: App, mut p: dom.Page<Msg>) {
     a.open_feed(mut p)
     a.open_purchases(mut p)
     a.open_player(mut p)
+    a.ask_gifts(mut p)
     a.look_at_alignment(mut p, 0.0)
     a.load(mut p)
     // Opening them should not wait, unless the person asked to spare data.
-    if !a.env.saves { a.fetch_part(mut p, .Rooms, true) }
+    if !a.env.saves { a.fetch_part(mut p, .Rooms, true); a.fetch_part(mut p, .Extras, true) }
 }
 
 /// Forgets everything an account had on the screen, and all that is still on its way.
@@ -224,6 +225,8 @@ fn App.draw_shell(a: App, mut v: dom.View<Msg>) {
         if a.now_playing() { class.push(" has-mini-player") }
         if over { class.push(" shelf-book-open"); if a.shell.closing { class.push(" shelf-book-closing") } }
     }
+    // The phone's own layout is only begun: one page over the other, each with its tab.
+    if a.env.is_native() { class = "shell native-shell tab-${match a.settings.tab { .Shelf => "shelf", .Games => "games", .Settings => "settings" }} shelf-split${if a.settings.tab == Tab.Games { " games-${a.games.game.about().0}" } else { "" }}${if a.now_playing() { " has-mini-player" } else { "" }}" }
     v.el("main", class) { mut v =>
         a.draw_sound(mut v)
         classed(mut v, "button", if a.shell.library_open { "library-scrim show" } else { "library-scrim " }) { mut v =>
@@ -238,7 +241,7 @@ fn App.draw_shell(a: App, mut v: dom.View<Msg>) {
         a.draw_reader(mut v)
         a.draw_mini_player(mut v)
         a.draw_dialogs(mut v)
-        v.el("div", "sheet-presence") { mut v => v.el("div", "sheet-presence-content") { mut v => a.draw_sheets(mut v) } }
+        v.el("div", "sheet-presence") { mut v => v.el("div", "sheet-presence-content") { mut v => a.extra_shown(mut v, .Sheets) } }
         a.room(mut v, .Ledger)
         a.room(mut v, .Windows)
         a.draw_tabs(mut v)

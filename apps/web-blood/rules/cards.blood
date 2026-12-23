@@ -60,17 +60,17 @@ pub fn Pen.finish(mut p: Pen) -> str { p.o.close(']'); p.o.done() }
 @inline(never)
 pub fn Pen.act(mut p: Pen, name: str, args: [f64]) { p.o.open('['); p.o.text(name); for x in args { p.o.number(x) }; p.o.close(']') }
 @inline(never)
-priv fn Pen.set(mut p: Pen, name: str, value: str) { p.o.open('['); p.o.text(name); p.o.text(value); p.o.close(']') }
+fn Pen.set(mut p: Pen, name: str, value: str) { p.o.open('['); p.o.text(name); p.o.text(value); p.o.close(']') }
 @inline(never)
-priv fn Pen.number(mut p: Pen, name: str, x: f64) { p.o.open('['); p.o.text(name); p.o.number(x); p.o.close(']') }
+fn Pen.number(mut p: Pen, name: str, x: f64) { p.o.open('['); p.o.text(name); p.o.number(x); p.o.close(']') }
 @inline(never)
-priv fn Pen.font(mut p: Pen, f: str) { p.font = f.clone(); p.set("font", f) }
+fn Pen.font(mut p: Pen, f: str) { p.font = f.clone(); p.set("font", f) }
 @inline(never)
-priv fn Pen.write(mut p: Pen, s: str, x: f64, y: f64) { p.o.open('['); p.o.text("fillText"); p.o.text(s); p.o.number(x); p.o.number(y); p.o.close(']') }
+fn Pen.write(mut p: Pen, s: str, x: f64, y: f64) { p.o.open('['); p.o.text("fillText"); p.o.text(s); p.o.number(x); p.o.number(y); p.o.close(']') }
 pub fn Pen.picture(mut p: Pen, name: str, x: f64, y: f64, w: f64, h: f64) { p.o.open('['); p.o.text("drawImage"); p.o.open('{'); p.o.field("i", name); p.o.close('}'); for n in [x, y, w, h] { p.o.number(n) }; p.o.close(']') }
 /// A fill that runs along a line (four numbers) or outwards from a circle to another (six).
 @inline(never)
-priv fn Pen.gradient(mut p: Pen, along: [f64], stops: [(f64, str)]) {
+fn Pen.gradient(mut p: Pen, along: [f64], stops: [(f64, str)]) {
     p.o.open('['); p.o.text("fillStyle"); p.o.open('{'); p.o.key("g"); p.o.open('[')
     for x in along { p.o.number(x) }
     p.o.close(']'); p.o.key("s"); p.o.open('[')
