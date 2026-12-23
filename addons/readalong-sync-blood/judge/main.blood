@@ -1,4 +1,5 @@
 /// judge MODEL_FOLDER SOUND.wav TAP   compares features, encoder, decoder and joiner with the reference's own numbers.
+/// judge whisper GGML_FILE SOUND.wav TAP_FOLDER   the same for Whisper, with what tools/whisper_tap.mjs wrote.
 namespace judge
 
 struct Record { run: u64, answer: bool, name: str, dims: Vec<u64>, at: u64 }
@@ -48,7 +49,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let args: Vec<str> = []
     while std.sys.Env.arg(args.len()) is .Some(a) { args.push(a.clone()) }
     provide { recognizer.Hands(4), std.tasks.PoolTasks } {
-        try { compare(args[0], args[1], args[2])?; 0 } catch { recognizer.Wrong { why } => { std.sys.Stdio.eprintln(why); 1 }, _ => { std.sys.Stdio.eprintln("a file could not be read"); 2 } }
+        try { if args[0] == "whisper" { whisper(args[1], args[2], args[3])? } else { compare(args[0], args[1], args[2])? }; 0 } catch { recognizer.Wrong { why } => { std.sys.Stdio.eprintln(why); 1 }, _ => { std.sys.Stdio.eprintln("a file could not be read"); 2 } }
     }
 }
 
@@ -120,4 +121,59 @@ fn compare(folder: str, sound: str, tap: str) needs { recognizer.Crew, std.tasks
     }
     gate.say("picture"); rows.say("encoder"); said.say("decoder answer"); kept.say("decoder memory"); scores.say("joiner")
     std.sys.Stdio.eprintln("joiner: same choice in $same of $joins")
+}
+
+fn whisper(model: str, sound: str, folder: str) needs { recognizer.Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } fails { recognizer.Wrong, std.sys.IoError, std.os.Errno, std.Malformed } {
+    let f = map(model)?
+    defer { let _ = try f.close() }
+    let s = map(sound)?
+    defer { let _ = try s.close() }
+    let d = f.view_of()
+    let begun = std.perf.now_ns()
+    let w = recognizer.Whisper.read(d)?
+    let wave = recognizer.parse_wave(s.view_of(), sound)?
+    let name: str = model[(model.rfind("ggml-") catch { _ => 0u64 }) + 5..model.len() - 4].clone()
+    let read = std.perf.now_ns()
+    let picture = w.picture(wave.samples[0..std.num.min(480000u64, wave.samples.len())])
+    let seen_at = std.perf.now_ns()
+    let heard = w.listen(d, picture.view_of())
+    let done = std.perf.now_ns()
+    std.sys.Stdio.eprintln("$name: reading ${(read - begun) / 1000000} ms, picture ${(seen_at - read) / 1000000} ms, encoder ${(done - seen_at) / 1000000} ms")
+    let english = name.ends_with(".en")
+    let start: Vec<u64> = if english { [50257u64] } else { [50258u64, 50259u64, 50359u64] }
+    let time: u64 = if english { 50363 } else { 50364 }
+    let size = w.sizes.heads * w.sizes.frames
+    let so_far = w.blank()
+    for step in [("start", 0u64), ("next", 1u64)] {
+        let scores: Vec<f32> = []
+        let seen = Vec.filled<f32>(size * w.sizes.hands, 0.0f32)
+        let theirs = map("$folder/$name.${step.0}.att")?
+        defer { let _ = try theirs.close() }
+        let count = theirs.view_of().len() / 4 / seen.len()
+        let gap = Gap.new()
+        let tokens: Vec<u64> = if step.1 == 0 { start.clone() } else { [time] }
+        for i in 0..tokens.len() {
+            let row = w.write_piece(d, heard, mut so_far, tokens[i], if step.1 == 0 { i } else { start.len() + 1 }, mut seen.view_of_mut())
+            if i + 1 == tokens.len() { scores = w.scores(d, row.view_of()) }
+            for h in 0..w.sizes.heads * w.sizes.hands { for k in 0..w.sizes.frames { gap.see(seen[h * w.sizes.frames + k], recognizer.float_at(theirs.view_of(), ((h * count + i) * w.sizes.frames + k) * 4)) } }
+        }
+        gap.say("${step.0} attention")
+        let want = map("$folder/$name.${step.0}")?
+        defer { let _ = try want.close() }
+        let g = Gap.new()
+        let (best, best2): (u64, u64) = (0, 0)
+        for k in 0..scores.len() { let x = recognizer.float_at(want.view_of(), k * 4); g.see(scores[k], x); if scores[k] > scores[best] { best = k }; if x > recognizer.float_at(want.view_of(), best2 * 4) { best2 = k } }
+        g.say("${step.0} scores"); std.sys.Stdio.eprintln("best $best, reference $best2")
+    }
+    let (writing, scoring): (u64, u64) = (0, 0)
+    let seen = Vec.filled<f32>(size * w.sizes.hands, 0.0f32)
+    for i in 0u64..40 {
+        let t0 = std.perf.now_ns()
+        let row = w.write_piece(d, heard, mut so_far, 1000 + i, 5 + i, mut seen.view_of_mut())
+        let t1 = std.perf.now_ns()
+        let _ = w.scores(d, row.view_of())
+        writing = writing + (t1 - t0)
+        scoring = scoring + (std.perf.now_ns() - t1)
+    }
+    std.sys.Stdio.eprintln("a piece: ${writing / 40000} us, its scores ${scoring / 40000} us")
 }

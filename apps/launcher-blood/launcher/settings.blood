@@ -30,7 +30,7 @@ pub fn data_dir(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
     if set is .Some(s) { if s.len() == 0 { set = .None } }
     if set is .None { set = std.sys.Env.var("OPERALIBRE_DATA_DIR") }
     let .Some(p) = set else { return "$root/data" }
-    if p.starts_with("/") { p } else { "$root/$p" }
+    if is_absolute(p) { p } else { "$root/$p" }
 }
 
 /// The first of the two that is not empty, when it is a port.

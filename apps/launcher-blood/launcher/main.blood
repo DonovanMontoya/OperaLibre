@@ -40,7 +40,7 @@ pub fn named(args: Vec<str>, name: str) -> Option<str> {
 /// The folder this program lies in, which is the installation.
 priv fn own_folder() -> Option<str> needs { std.sys.Process } {
     let me: Option<str> = try std.sys.Process.self_path()
-    if me is .Some(p) { .Some((std.path.parent(p) ?? "/").clone()) } else { .None }
+    if me is .Some(p) { .Some(installation_of(std.path.parent(p) ?? "/")) } else { .None }
 }
 
 priv fn is_stopper(args: Vec<str>) -> bool needs { std.sys.Process } {
@@ -52,7 +52,7 @@ priv fn is_stopper(args: Vec<str>) -> bool needs { std.sys.Process } {
 priv fn run(args: Vec<str>, first: str) needs { Host, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.ProcSys } fails { Wrong } {
     if first == "--apply-update" { return apply_update(args)? }
     let .Some(root) = own_folder() else { fail wrong("Could not locate the launcher.") }
-    let _ = try { provide { std.mem.Arena } { Host.chdir(std.ffi.CStr.from_str(root)?)? } } catch { std.os.Errno { code } => fail wrong("Could not open $root: ${error_words(std.sys.io_of(code, "").kind)}"), _ => fail wrong("Could not open $root.") }
+    go_to(root)?
     if first == "--service-start" { return start_supervised(root)? }
     if is_stopper(args) { return stop_server(root)? }
     if !start_server(root, true, .None)? {
@@ -79,31 +79,7 @@ pub fn append_log(root: str, message: str) needs { std.sys.Fs, std.sys.Env } {
     }
 }
 
-/// What `chmod` says, or `.None`.
-pub fn set_mode(path: str, mode: u32) -> Option<str> needs { Host } {
-    try { provide { std.mem.Arena } { let _ = Host.chmod(std.ffi.CStr.from_str(path)?, mode)? }; .None } catch { std.os.Errno { code } => .Some(error_words(std.sys.io_of(code, "").kind)), _ => .Some("Invalid argument (os error 22)") }
-}
-
 /// Lets a program go on by itself.
 pub fn let_go(move child: std.sys.IoChild) needs { std.sys.Process } {
     match move std.sys.IoChild.detach(move child) { .Ok(_) => (), .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child) } }
-}
-
-/// Shows a window with the message where there is a desktop. Nobody waits for it.
-priv fn show_message(message: str) needs { std.sys.Process } {
-    let _ = release("sh", ["-c", "command -v zenity >/dev/null && zenity --error --title=OperaLibre --text=\"$1\" || true", "sh", message.clone()])
-}
-
-priv fn release(program: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } {
-    let c = std.sys.command(program)
-    c.args = args.clone()
-    match move (try std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true, detached: true })) {
-        .Ok(child) => { let_go(move child); .None },
-        .Err(e) => .Some(error_words(e.kind)),
-    }
-}
-
-pub fn open_browser(port: u64) needs { std.sys.Env, std.sys.Process } fails { Wrong } {
-    if std.sys.Env.var_bytes("OPERALIBRE_NO_BROWSER") is .Some(_) { return }
-    if release("xdg-open", ["http://localhost:$port"]) is .Some(why) { fail wrong("OperaLibre started, but the browser could not open: $why") }
 }

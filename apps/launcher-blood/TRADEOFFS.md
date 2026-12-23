@@ -27,6 +27,10 @@ Rust's times are mostly its waits between looks.
 
 ## Gaps
 
-- Linux only. Rust also runs on macOS and Windows.
+- **macOS and Windows are written but never ran.** `verify_targets.py` compiles the launcher for Windows and for Macs with
+  Apple's processors, and finds nothing in the Windows program that Windows lacks. What it says of processes there is read
+  by functions with tests; the tools behind them (`ps`, `tasklist`, `powershell`, `taskkill`) were not asked.
+- **No Intel Macs.** Blood 0.0.19 does not compile for them. Rust does.
+- On macOS and Windows it looks five times a second, not fifty, because each look starts another program.
 - Paths that are not UTF-8 are not supported.
 - Not tested yet: a full disk, a power cut in the middle of an update, a database of several GB, the message window.

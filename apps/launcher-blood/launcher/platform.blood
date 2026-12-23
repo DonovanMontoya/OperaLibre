@@ -1,0 +1,135 @@
+/// What differs between Linux, macOS and Windows: names, processes, permissions, the browser and the message window.
+/// Linux is asked through /proc, the others through the tools they come with, as the Rust launcher does.
+namespace launcher
+
+/// A program's file name here.
+pub fn program(name: str) -> str { if std.os.windows() { "$name.exe" } else { name.clone() } }
+/// Milliseconds between two looks. Where a look starts another program there are fewer of them.
+pub fn look_every() -> i64 { if std.os.linux() { 20 } else { 200 } }
+
+/// Every launcher of an installation.
+pub fn launchers() -> Vec<str> {
+    if std.os.windows() { ["Open OperaLibre.exe", "Stop OperaLibre.exe"] }
+    else if std.os.macos() { ["Open OperaLibre.app/Contents/MacOS/operalibre-launcher", "Stop OperaLibre.app/Contents/MacOS/operalibre-launcher"] }
+    else { ["open-operalibre", "stop-operalibre", "operalibre-service"] }
+}
+
+/// The installation a launcher in `folder` belongs to. On a Mac it lies three folders deep in an app.
+pub fn installation_of(folder: str) -> str {
+    if !std.os.macos() { return folder.clone() }
+    out_of_app(folder)
+}
+pub fn out_of_app(folder: str) -> str {
+    if !folder.ends_with("/MacOS") { return folder.clone() }
+    let at = folder.clone()
+    for _ in 0..3u64 { at = (std.path.parent(at) ?? "/").clone() }
+    at
+}
+
+pub fn is_absolute(p: str) -> bool { p.starts_with("/") || (std.os.windows() && is_windows_root(p)) }
+/// "C:\folder", "C:/folder" or "\\machine\folder".
+pub fn is_windows_root(p: str) -> bool {
+    if p.starts_with("\\\\") { return true }
+    if p.len() < 3 || p.byte(1) != ':' || (p.byte(2) != '\\' && p.byte(2) != '/') { return false }
+    let c = p.byte(0)
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+/// What a program writes, when it ends well. It has no window.
+priv fn answer_of(name: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let c = std.sys.command(name)
+    c.args = args.clone()
+    match move (try std.sys.run_bytes(c, 65536)) { .Ok(o) => if o.status is .Code { code } && code == 0 { .Some(std.text.from_utf8_lossy(o.stdout)) } else { .None }, .Err(_) => .None }
+}
+
+/// `ps` says "Z" for a process that has ended but was not collected yet.
+pub fn ps_running(state: str) -> bool { let s = state.trim(); s.len() > 0 && s.byte(0) != 'Z' }
+/// Whether the line of a command begins with exactly this program. Its path may hold blanks.
+pub fn command_is(line: str, program: str) -> bool { let l = line.trim().clone(); if !l.starts_with(program) { return false }; l.len() == program.len() || l.byte(program.len()) == ' ' || l.byte(program.len()) == '\t' }
+/// `tasklist` writes a table, or a sentence when there is no such process.
+pub fn task_listed(table: str, pid: u64) -> bool { for w in table.split_whitespace() { if w == "$pid" { return true } }; false }
+
+pub fn is_running(pid: u64) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if std.os.windows() { return if answer_of("tasklist", ["/FI", "PID eq $pid", "/NH"]) is .Some(t) { task_listed(t, pid) } else { false } }
+    if !std.os.linux() { return if answer_of("ps", ["-p", "$pid", "-o", "stat="]) is .Some(s) { ps_running(s) } else { false } }
+    let s: Option<str> = try std.sys.Fs.read_text("/proc/$pid/stat")
+    let .Some(line) = s else { return false }
+    // The program's name comes before this and may hold anything.
+    let cut: Option<u64> = .None
+    for i in 0..line.len() { if line.byte(i) == ')' { cut = .Some(i) } }
+    let .Some(c) = cut else { return false }
+    let rest = line[c + 1..].trim()
+    rest.len() > 0 && rest.byte(0) != 'Z' && rest.byte(0) != 'X'
+}
+
+/// Whether `pid` runs this program. Another one may have its number by now.
+pub fn runs(pid: u64, path: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let whole: Option<str> = try std.sys.Fs.resolve(path)
+    let real = whole ?? path.clone()
+    if std.os.windows() {
+        let its = answer_of("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_Process -Filter 'ProcessId = $pid').ExecutablePath"])
+        return if its is .Some(p) { same_windows_path(p.trim(), real) } else { false }
+    }
+    if !std.os.linux() { return if answer_of("ps", ["-ww", "-p", "$pid", "-o", "command="]) is .Some(l) { command_is(l, real) || command_is(l, path) } else { false } }
+    let its: Option<str> = try std.sys.Fs.read_link("/proc/$pid/exe")
+    let .Some(p) = its else { return false }
+    let full: Option<str> = try std.sys.Fs.resolve(p)
+    (full ?? p) == real
+}
+/// Windows does not tell capitals from small letters, takes both slashes, and may put "\\?\" before a path.
+pub fn same_windows_path(a: str, b: str) -> bool { windows_path(a) == windows_path(b) }
+priv fn windows_path(p: str) -> str {
+    let s = std.text.ascii_lower_str(p.replace("/", "\\"))
+    if s.starts_with("\\\\?\\") { s[4u64..].clone() } else { s }
+}
+
+/// To the server's whole group, or to it alone when it has none. Or why it could not be told.
+pub fn signal_server(pid: u64, force: bool) -> Option<str> needs { Host, std.sys.Process } {
+    if std.os.windows() {
+        // There is no way to ask a program without a window to end.
+        return if answer_of("taskkill", ["/PID", "$pid", "/T", "/F"]) is .Some(_) { .None } else { .Some("the stop command failed") }
+    }
+    let s: i32 = if force { 9 } else { 15 }
+    if (try Host.kill(0 - pid.to_i32(), s)).is_ok() { return .None }
+    let r = try Host.kill(pid.to_i32(), s)
+    if r is .Err(e) { .Some(error_words(std.sys.io_of(e.code, "").kind)) } else { .None }
+}
+
+/// What `chmod` says, or `.None`. Windows keeps a file to its owner by where it lies.
+pub fn set_mode(path: str, mode: u32) -> Option<str> needs { Host } {
+    if std.os.windows() { return .None }
+    try { provide { std.mem.Arena } { let _ = Host.chmod(std.ffi.CStr.from_str(path)?, mode)? }; .None } catch { std.os.Errno { code } => .Some(error_words(std.sys.io_of(code, "").kind)), _ => .Some("Invalid argument (os error 22)") }
+}
+
+/// Works from the installation's folder on, as the server does. Every path is a full one, so Windows can do without.
+pub fn go_to(folder: str) needs { Host } fails { Wrong } {
+    if std.os.windows() { return }
+    let _ = try { provide { std.mem.Arena } { Host.chdir(std.ffi.CStr.from_str(folder)?)? } } catch { std.os.Errno { code } => fail wrong("Could not open $folder: ${error_words(std.sys.io_of(code, "").kind)}"), _ => fail wrong("Could not open $folder.") }
+}
+
+/// Starts a program and lets it go. `said` is what it may find in OPERALIBRE_MESSAGE. Or why it did not start.
+priv fn release(name: str, args: Vec<str>, said: str) -> Option<str> needs { std.sys.Process, std.sys.ProcSys } {
+    let c = std.sys.command(name)
+    c.args = args.clone()
+    if said.len() > 0 { let env: Vec<str> = [e.clone() for e in std.sys.inherited_env()]; env.push("OPERALIBRE_MESSAGE=$said"); c.env = .Some(env) }
+    match move (try std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true, detached: true })) {
+        .Ok(child) => { let_go(move child); .None },
+        .Err(e) => .Some(error_words(e.kind)),
+    }
+}
+
+/// The text in the quotes of AppleScript.
+pub fn apple_text(s: str) -> str { s.replace("\\", "\\\\").replace("\"", "\\\"") }
+/// Shows a window with the message where there is a desktop. Nobody waits for it.
+pub fn show_message(message: str) needs { std.sys.Process, std.sys.ProcSys } {
+    let _ = if std.os.windows() { release("powershell.exe", ["-NoProfile", "-WindowStyle", "Hidden", "-Command", "Add-Type -AssemblyName PresentationFramework; [System.Windows.MessageBox]::Show($$env:OPERALIBRE_MESSAGE, 'OperaLibre')"], message) }
+        else if std.os.macos() { release("osascript", ["-e", "display alert \"OperaLibre\" message \"${apple_text(message)}\""], "") }
+        else { release("sh", ["-c", "command -v zenity >/dev/null && zenity --error --title=OperaLibre --text=\"$$1\" || true", "sh", message.clone()], "") }
+}
+
+pub fn open_browser(port: u64) needs { std.sys.Env, std.sys.Process, std.sys.ProcSys } fails { Wrong } {
+    if std.sys.Env.var_bytes("OPERALIBRE_NO_BROWSER") is .Some(_) { return }
+    let to = "http://localhost:$port"
+    let failed = if std.os.windows() { release("cmd", ["/C", "start", "", to], "") } else if std.os.macos() { release("open", [to], "") } else { release("xdg-open", [to], "") }
+    if failed is .Some(why) { fail wrong("OperaLibre started, but the browser could not open: $why") }
+}

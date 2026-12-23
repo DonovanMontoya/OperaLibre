@@ -4,8 +4,8 @@ namespace recognizer
 pub struct Word { pub text: str, pub start: f64, pub end: f64 }
 
 /// Whole numbers as JavaScript rounds them: halves go up.
-priv fn round_up(x: f64) -> f64 { (x + 0.5f64).floor() }
-priv fn whole(x: f64) -> u64 { if x <= 0.0f64 { 0 } else { x.to_u64() } }
+pub fn round_up(x: f64) -> f64 { (x + 0.5f64).floor() }
+pub fn whole(x: f64) -> u64 { if x <= 0.0f64 { 0 } else { x.to_u64() } }
 
 /// Cuts the sound into pieces of about `piece_seconds`, moving each cut to the quietest moment within two seconds so
 /// that it falls between words where it can. Returns every boundary, from 0 to the end.

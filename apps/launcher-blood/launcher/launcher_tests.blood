@@ -37,3 +37,26 @@ test "a server is ready once its library is" {
     assert health_in("HTTP/1.1 503 No\r\n\r\n{\"ready\":true}") == .Starting
     assert health_in("HTTP/1.1 200 OK\r\n") == .Starting
 }
+
+test "what the tools of a Mac say of a process" {
+    assert ps_running("Ss\n") && ps_running(" R+ ")
+    assert !ps_running("Z\n") && !ps_running("\n") && !ps_running("")
+    assert command_is("/Apps/Opera Libre/operalibre-server\n", "/Apps/Opera Libre/operalibre-server")
+    assert command_is("/a/operalibre-server --x", "/a/operalibre-server")
+    assert !command_is("/a/operalibre-server2", "/a/operalibre-server") && !command_is("vi /a/operalibre-server", "/a/operalibre-server") && !command_is("", "/a")
+}
+
+test "what the tools of Windows say of a process" {
+    assert task_listed("operalibre-server.exe         4321 Console                    1     12,345 K", 4321)
+    assert !task_listed("INFO: No tasks are running which match the specified criteria.", 4321) && !task_listed("a.exe 43210 Console 1 4 K", 4321)
+    assert same_windows_path("C:\\Opera\\Operalibre-Server.EXE", "c:/opera/operalibre-server.exe") && same_windows_path("\\\\?\\C:\\a\\b.exe", "C:/a/b.exe")
+    assert !same_windows_path("C:/a/b.exe", "D:/a/b.exe")
+}
+
+test "where an installation is" {
+    assert out_of_app("/x/Open OperaLibre.app/Contents/MacOS") == "/x"
+    assert out_of_app("/x/opera") == "/x/opera"
+    assert is_windows_root("C:\\a") && is_windows_root("d:/a") && is_windows_root("\\\\nas\\books")
+    assert !is_windows_root("data") && !is_windows_root("C:data") && !is_windows_root("1:/a")
+    assert apple_text("a \"b\" \\ c") == "a \\\"b\\\" \\\\ c"
+}

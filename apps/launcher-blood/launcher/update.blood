@@ -68,7 +68,7 @@ priv fn update(args: Vec<str>, root: str) needs { Host, std.sys.Fs, std.sys.Net,
 
 priv fn check_places(package: str, root: str) needs { std.sys.Fs, std.sys.Env } fails { Wrong } {
     if !is_folder(package) || !is_folder(root) { fail wrong("The update package or OperaLibre installation folder is missing.") }
-    if !is_file("$package/$SERVER") || !is_folder("$package/web") || !is_file("$package/VERSION.txt") { fail wrong("The staged update package is incomplete.") }
+    if !is_file("$package/${program(SERVER)}") || !is_folder("$package/web") || !is_file("$package/VERSION.txt") { fail wrong("The staged update package is incomplete.") }
     if !is_folder(data_dir(root)) || !is_file("$root/server.config") { fail wrong("The target is not a managed OperaLibre installation.") }
 }
 
@@ -77,7 +77,7 @@ priv fn ready_start(root: str, trial: Option<str>) needs { Host, std.sys.Fs, std
 }
 
 /// What this installation is made of.
-priv fn parts(web: bool) -> Vec<str> { if web { [SERVER.clone(), "web", "VERSION.txt"] } else { [SERVER.clone(), "VERSION.txt"] } }
+priv fn parts(web: bool) -> Vec<str> { if web { [program(SERVER), "web", "VERSION.txt"] } else { [program(SERVER), "VERSION.txt"] } }
 
 /// Makes the copy of the data and moves the installed files into a folder of their own. After a failure everything is
 /// where it was, or the message says otherwise.
@@ -121,12 +121,12 @@ priv fn set_aside(root: str, backup: str, web: bool) needs { std.sys.Fs } fails 
 }
 
 priv fn install(package: str, root: str, web: bool, token: str, mut refused: bool) needs { Host, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.ProcSys } fails { Wrong } {
-    move_path("$package/$SERVER", "$root/$SERVER")?
+    move_path("$package/${program(SERVER)}", "$root/${program(SERVER)}")?
     if web { move_path("$package/web", "$root/web")? }
-    if !is_file("$package/$UPDATER") { fail wrong("The update launcher is missing.") }
-    for name in ["open-operalibre", "stop-operalibre", "operalibre-service"] { copy_launcher("$package/$UPDATER", "$root/$name")? }
+    if !is_file("$package/${program(UPDATER)}") { fail wrong("The update launcher is missing.") }
+    for name in launchers() { copy_launcher("$package/${program(UPDATER)}", "$root/$name")? }
     move_path("$package/VERSION.txt", "$root/VERSION.txt")?
-    make_runnable("$root/$SERVER")?
+    make_runnable("$root/${program(SERVER)}")?
     ready_start(root, .Some(token.clone()))?
     match commit_trial(server_port(root), token) {
         .Kept => (),
@@ -140,6 +140,7 @@ priv fn make_runnable(path: str) needs { Host } fails { Wrong } { if set_mode(pa
 
 /// Replaces a launcher by a new file, because the old one may be running.
 priv fn copy_launcher(from: str, to: str) needs { Host, std.sys.Fs } fails { Wrong } {
+    make_folder(std.path.parent(to) ?? "/")?
     try { let _ = std.sys.Fs.copy_file(from, "$to.new")? } catch { std.sys.IoError { kind, .. } => fail wrong("Could not refresh launcher $to: ${error_words(kind)}") }
     make_runnable("$to.new")?
     if (try std.sys.Fs.rename("$to.new", to)) is .Err(e) { fail wrong(error_words(e.kind)) }
@@ -206,7 +207,7 @@ pub fn roll_back(root: str, backup: str, web: bool, may_restore: bool) needs { H
         roll_back_data(root, data, backup)?
     }
     put_back(root, backup, web)?
-    make_runnable("$root/$SERVER")?
+    make_runnable("$root/${program(SERVER)}")?
     ready_start(root, .None)?
     if !may_restore { return }
     let _ = try std.sys.Fs.remove_tree("$backup/data")
@@ -215,7 +216,7 @@ pub fn roll_back(root: str, backup: str, web: bool, may_restore: bool) needs { H
 
 priv fn put_back(root: str, backup: str, web: bool) needs { std.sys.Fs } fails { Wrong } {
     if is_there("$backup/VERSION.txt") { put_one_back("$backup/VERSION.txt", "$root/VERSION.txt")? } else if is_there("$backup/$NO_VERSION") { drop_path("$root/VERSION.txt")? }
-    put_one_back("$backup/$SERVER", "$root/$SERVER")?
+    put_one_back("$backup/${program(SERVER)}", "$root/${program(SERVER)}")?
     if web { put_one_back("$backup/web", "$root/web")? }
 }
 priv fn put_one_back(kept: str, place: str) needs { std.sys.Fs } fails { Wrong } {

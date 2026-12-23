@@ -62,6 +62,21 @@ pub fn need_model(id: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Proce
     folder
 }
 
+/// The file of a Whisper model, given as "tiny" or "base.en": beside the program, in the cache, or where echogarden put it.
+pub fn need_whisper(id: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let known = false
+    for k in ["tiny", "tiny.en", "base", "base.en", "small", "small.en"] { if id == k { known = true } }
+    if !known { fail wrong("Unknown Whisper model: $id") }
+    let own = own_folder()
+    let home = setting("HOME") ?? "/"
+    let theirs = if std.os.macos() { "$home/Library/Application Support/echogarden" } else { "$home/.local/share/echogarden" }
+    for p in ["$own/models/ggml-$id.bin", "$own/../models/ggml-$id.bin", "${cache_folder()}/ggml-$id.bin", "$theirs/packages/whisper.cpp-$id-20240405/ggml-$id.bin"] {
+        let s: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(p))
+        if s is .Some(_) { return p.clone() }
+    }
+    fail wrong("Whisper $id is not installed, and this recognizer does not download models. Put ggml-$id.bin in ${cache_folder()}.")
+}
+
 /// A model's word pieces, by number.
 priv fn read_pieces(text: str, count: u64) -> Vec<str> fails { Wrong } {
     let out = Vec.filled<str>(count, "")

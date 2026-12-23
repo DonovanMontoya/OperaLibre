@@ -5,8 +5,6 @@ pub const TRIAL: str = "OPERALIBRE_UPDATE_TRIAL"
 priv const SECOND: u64 = 1000000000
 priv const LONGEST_START: u64 = 600 * SECOND
 priv const LONGEST_STOP: u64 = 30 * SECOND
-/// Milliseconds between two looks.
-priv const LOOK_EVERY: i64 = 20
 
 @derive(std.Eq, Copy)
 pub enum Readiness { Absent, Starting, Ready, Unavailable }
@@ -50,46 +48,18 @@ pub fn health_in(answer: str) -> Readiness {
 
 // Processes.
 
-pub fn is_running(pid: u64) -> bool needs { std.sys.Fs } {
-    let s: Option<str> = try std.sys.Fs.read_text("/proc/$pid/stat")
-    let .Some(line) = s else { return false }
-    // The program's name comes before this and may hold anything.
-    let cut: Option<u64> = .None
-    for i in 0..line.len() { if line.byte(i) == ')' { cut = .Some(i) } }
-    let .Some(c) = cut else { return false }
-    let rest = line[c + 1..].trim()
-    rest.len() > 0 && rest.byte(0) != 'Z' && rest.byte(0) != 'X'
-}
-
-/// Whether `pid` runs this installation's server. Another program may have its number by now.
-priv fn is_our_server(pid: u64, root: str) -> bool needs { std.sys.Fs } {
-    let real: Option<str> = try std.sys.Fs.resolve("$root/$SERVER")
-    let its: Option<str> = try std.sys.Fs.read_link("/proc/$pid/exe")
-    let .Some(p) = its else { return false }
-    let whole: Option<str> = try std.sys.Fs.resolve(p)
-    (whole ?? p) == (real ?? "$root/$SERVER")
-}
-
-/// To the server's whole group, or to it alone when it has none.
-priv fn signal_server(pid: u64, force: bool) -> Option<str> needs { Host } {
-    let s: i32 = if force { 9 } else { 15 }
-    if (try Host.kill(0 - pid.to_i32(), s)).is_ok() { return .None }
-    let r = try Host.kill(pid.to_i32(), s)
-    if r is .Err(e) { .Some(error_words(std.sys.io_of(e.code, "").kind)) } else { .None }
-}
-
-priv fn ended_within(pid: u64, most: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+priv fn ended_within(pid: u64, most: u64) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let until = std.sys.Clock.now() + most
-    while is_running(pid) { if std.sys.Clock.now() >= until { return false }; std.sys.Clock.sleep(std.time.millis(LOOK_EVERY)) }
+    while is_running(pid) { if std.sys.Clock.now() >= until { return false }; std.sys.Clock.sleep(std.time.millis(look_every())) }
     true
 }
 
 /// Waits for the server that asked for its own update.
-pub fn wait_for_exit(pid: u64, port: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Clock } fails { Wrong } {
+pub fn wait_for_exit(pid: u64, port: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process } fails { Wrong } {
     let until = std.sys.Clock.now() + 45 * SECOND
     while std.sys.Clock.now() < until {
         if !is_running(pid) && readiness(port) == .Absent { return }
-        std.sys.Clock.sleep(std.time.millis(LOOK_EVERY))
+        std.sys.Clock.sleep(std.time.millis(look_every()))
     }
     fail wrong("Server process $pid did not stop before the update timeout.")
 }
@@ -100,7 +70,7 @@ priv fn write_pid(root: str, pid: str) needs { Host, std.sys.Fs, std.sys.Env } f
     let _ = set_mode(file, 384)
 }
 
-pub fn stop_server(root: str) needs { Host, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Wrong } {
+pub fn stop_server(root: str) needs { Host, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Wrong } {
     let file = "${data_dir(root)}/$SERVER.pid"
     let read: Option<str> = try std.sys.Fs.read_text(file)
     if read is .None { if !(std.sys.Fs.exists(file) ?? true) { return }; fail wrong("Could not read $file.") }
@@ -109,7 +79,7 @@ pub fn stop_server(root: str) needs { Host, std.sys.Fs, std.sys.Env, std.sys.Clo
     let .Some(pid) = whole_number(text, 2147483647) else { fail wrong("The saved server process ID is invalid.") }
     if pid < 2 { fail wrong("The saved server process ID is invalid.") }
     if !is_running(pid) { let _ = try std.sys.Fs.remove(file); return }
-    if !is_our_server(pid, root) {
+    if !runs(pid, "$root/${program(SERVER)}") {
         let _ = try std.sys.Fs.remove(file)
         fail wrong("The saved process ID $text no longer belongs to this OperaLibre installation. No process was stopped.")
     }
@@ -132,7 +102,7 @@ priv fn how_it_ended(e: std.sys.Exit) -> str {
 }
 
 /// What one look at a starting server means: `.None` to look again, or whether it is ready.
-priv fn settled(port: u64, open: bool, log: str) -> Option<bool> needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process } fails { Wrong } {
+priv fn settled(port: u64, open: bool, log: str) -> Option<bool> needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.ProcSys } fails { Wrong } {
     match readiness(port) {
         .Ready => { if open { open_browser(port)? }; .Some(true) },
         .Unavailable => fail wrong("The server is running, but its library could not be loaded. Open $log for details."),
@@ -153,25 +123,25 @@ pub fn start_server(root: str, open: bool, trial: Option<str>) -> bool needs { H
     while readiness(port) != .Absent {
         if settled(port, open, log)? is .Some(r) { return r }
         if std.sys.Clock.now() >= until { return false }
-        std.sys.Clock.sleep(std.time.millis(LOOK_EVERY))
+        std.sys.Clock.sleep(std.time.millis(look_every()))
     }
-    let program = "$root/$SERVER"
-    if (try std.sys.Fs.stat(program)).ok() is .Some(s) { if s.kind != std.sys.FileKind.File { fail wrong("$SERVER is missing. Extract the complete combined package before starting.") } } else { fail wrong("$SERVER is missing. Extract the complete combined package before starting.") }
+    let file = "$root/${program(SERVER)}"
+    if (try std.sys.Fs.stat(file)).ok() is .Some(s) { if s.kind != std.sys.FileKind.File { fail wrong("${program(SERVER)} is missing. Extract the complete combined package before starting.") } } else { fail wrong("${program(SERVER)} is missing. Extract the complete combined package before starting.") }
     try { std.sys.Fs.close(move std.sys.Fs.open_mode_os(std.path.OsPath.from_str(log), .Append, 384)?)? } catch { std.sys.IoError { kind, .. } => fail wrong("Could not open $log: ${error_words(kind)}") }
-    let c = std.sys.command(program)
+    let c = std.sys.command(file)
     c.cwd = root.clone()
     let env: Vec<str> = [e.clone() for e in std.sys.inherited_env() if !e.starts_with("$TRIAL=")]
     if trial is .Some(t) { env.push("$TRIAL=$t") }
     c.env = .Some(env)
     let started = try std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: log.clone(), append: true }, stderr: .File { path: log.clone(), append: true }, own_group: true, reset_sigpipe: true, detached: true })
-    let child = match move started { .Ok(x) => move x, .Err(e) => fail wrong("Could not launch $program: ${error_words(e.kind)}") }
+    let child = match move started { .Ok(x) => move x, .Err(e) => fail wrong("Could not launch $file: ${error_words(e.kind)}") }
     let r = try { watch_start(root, mut child, port, open, log)? }
     // It outlives this program whatever happened.
     let_go(move child)
     match r { .Ok(b) => b, .Err(e) => fail wrong(e.why) }
 }
 
-priv fn watch_start(root: str, mut child: std.sys.IoChild, port: u64, open: bool, log: str) -> bool needs { Host, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process } fails { Wrong } {
+priv fn watch_start(root: str, mut child: std.sys.IoChild, port: u64, open: bool, log: str) -> bool needs { Host, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.ProcSys } fails { Wrong } {
     try { write_pid(root, "${child.pid()}")? } catch { std.sys.IoError { kind, .. } => fail wrong("Could not save the server process ID: ${error_words(kind)}") }
     let until = std.sys.Clock.now() + LONGEST_START
     loop {
@@ -182,18 +152,19 @@ priv fn watch_start(root: str, mut child: std.sys.IoChild, port: u64, open: bool
             .Err(e) => fail wrong("Could not check on the server process: ${error_words(e.kind)}"),
         }
         if std.sys.Clock.now() >= until { append_log(root, "the server is still starting after the launcher's wait; leaving it running"); return false }
-        std.sys.Clock.sleep(std.time.millis(LOOK_EVERY))
+        std.sys.Clock.sleep(std.time.millis(look_every()))
     }
 }
 
 /// Becomes the server, for systemd, once no update is under way and no other copy runs.
 pub fn start_supervised(root: str) needs { Host, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.ProcSys } fails { Wrong } {
+    if !std.os.linux() { fail wrong("--service-start is supported only on Linux.") }
     let lock = update_lock(root)?
     defer std.sys.close_quiet(move lock)
     stop_server(root)?
     try { write_pid(root, "${std.sys.Process.pid()}")? } catch { std.sys.IoError { kind, .. } => fail wrong("Could not save the supervised PID: ${error_words(kind)}") }
-    let program = "$root/$SERVER"
-    try { std.sys.exec_replace(program, [program.clone()], std.sys.EnvMap.from_entries_in(std.sys.EnvCase.host(), std.sys.Env.vars_bytes())?)? } catch {
+    let file = "$root/${program(SERVER)}"
+    try { std.sys.exec_replace(file, [file.clone()], std.sys.EnvMap.from_entries_in(std.sys.EnvCase.host(), std.sys.Env.vars_bytes())?)? } catch {
         std.os.Errno { code } => fail wrong("Could not start the supervised server: ${error_words(std.sys.io_of(code, "").kind)}"),
         _ => fail wrong("Could not start the supervised server: its environment is damaged"),
     }
