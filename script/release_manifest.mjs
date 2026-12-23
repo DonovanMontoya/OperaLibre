@@ -8,6 +8,7 @@
 // description of the read-along sync add-on release the packages point at.
 // Sign the result with `release_signing.mjs sign-envelope manifest`.
 
+import { execFileSync } from "node:child_process";
 import { readFile, readdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
@@ -24,9 +25,23 @@ function escape(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+// Which server a package holds, by the UPDATE.json in it: "blood", or undefined
+// for the Rust server. An archive that cannot be read cannot be installed either.
+function packagedEngine(file, root) {
+  try {
+    const update = execFileSync("tar", ["-xzOf", file, `${root}/UPDATE.json`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    return JSON.parse(update).engine;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function releasePackages({ assets, version, tag, repository }) {
   const base = `https://github.com/${repository}/releases/download/${encodeURIComponent(tag)}/`;
   const server = new RegExp(`^operalibre-${escape(version)}-combined-${PLATFORM}\\.(tar\\.gz|zip)$`);
+  // The server written in Blood. It is a component of its own because every
+  // released Rust server installs whatever is listed as "server".
+  const blood = new RegExp(`^operalibre-${escape(version)}-blood-(linux-x64|linux-arm64)\\.(tar\\.gz)$`);
   const frontend = `operalibre-${version}-frontend.zip`;
   const packages = [];
   for (const name of (await readdir(assets)).sort()) {
@@ -37,10 +52,17 @@ export async function releasePackages({ assets, version, tag, repository }) {
       sha256: await fileSha256Hex(file),
       size: (await stat(file)).size
     });
-    const match = name.match(server);
+    const match = name.match(server) ?? name.match(blood);
     if (match) {
+      const component = server.test(name) ? "server" : "server-blood";
+      if (match[2] === "tar.gz") {
+        const engine = packagedEngine(file, name.slice(0, -".tar.gz".length));
+        if (engine !== (component === "server-blood" ? "blood" : undefined)) {
+          throw new Error(`${name} does not hold the server its name says, so it cannot be listed as ${component}.`);
+        }
+      }
       packages.push({
-        component: "server",
+        component,
         platform: match[1],
         ...(await common()),
         format: match[2],

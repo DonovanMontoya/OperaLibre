@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { releasePackages } from "./release_manifest.mjs";
 
 const installer = await readFile(new URL("./install.sh", import.meta.url), "utf8");
 const releaseWorkflow = await readFile(new URL("../.github/workflows/build-release.yml", import.meta.url), "utf8");
@@ -202,6 +203,56 @@ for (const [reader, key, alias, value, expected] of [
     }
   });
 }
+
+test("The Blood server is packaged and listed only as server-blood", async () => {
+  const fixture = await mkdtemp(path.join(os.tmpdir(), "operalibre-package-blood-"));
+  try {
+    const rust = path.join(fixture, "rust");
+    const blood = path.join(fixture, "blood");
+    const web = path.join(fixture, "web");
+    const assets = path.join(fixture, "assets");
+    await writeFile(rust, "server fixture");
+    await writeFile(blood, "fixture looking for server-blood");
+    await mkdir(web);
+    await mkdir(assets);
+    await writeFile(path.join(web, "index.html"), "web fixture");
+    const stage = (kind, binary, name, platform = "linux-x64") => spawnSync(process.execPath, ["script/package_release.mjs",
+      "--kind", kind, "--platform", platform, "--binary", binary, "--launcher", rust, "--web", web,
+      "--output", path.join(fixture, name), "--version", "1.2.3"], { encoding: "utf8" });
+    const pack = (folder, name = folder) => execFileSync("tar", ["-C", fixture, "-czf", path.join(assets, `${name}.tar.gz`), folder]);
+    const list = () => releasePackages({ assets, version: "1.2.3", tag: "1.2.3", repository: "o/r" });
+    const own = "operalibre-1.2.3-blood-linux-x64";
+    const other = "operalibre-1.2.3-combined-linux-x64";
+
+    const kept = path.join(fixture, "refused");
+    await mkdir(kept);
+    await writeFile(path.join(kept, "keep"), "");
+    for (const [kind, binary, platform] of [["combined", blood], ["update", blood], ["blood", rust], ["blood", blood, "macos-arm64"]]) {
+      assert.equal(stage(kind, binary, "refused", platform).status, 1, `${kind} ${path.basename(binary)}`);
+    }
+    assert.equal(await readFile(path.join(kept, "keep"), "utf8"), "", "a refusal empties nothing");
+
+    assert.equal(stage("blood", blood, own).status, 0);
+    assert.equal(JSON.parse(await readFile(path.join(fixture, own, "UPDATE.json"), "utf8")).engine, "blood");
+    assert.equal(stage("combined", rust, other).status, 0);
+    assert.equal("engine" in JSON.parse(await readFile(path.join(fixture, other, "UPDATE.json"), "utf8")), false);
+    pack(own);
+    pack(other);
+    assert.deepEqual((await list()).map((entry) => [entry.component, entry.platform, entry.root]),
+      [["server-blood", "linux-x64", own], ["server", "linux-x64", other]]);
+
+    // A Blood package under the Rust server's name, and the other way round.
+    await cp(path.join(fixture, own, "UPDATE.json"), path.join(fixture, other, "UPDATE.json"));
+    pack(other);
+    await assert.rejects(list(), /cannot be listed as server\./);
+    await rm(path.join(assets, `${other}.tar.gz`));
+    await writeFile(path.join(fixture, own, "UPDATE.json"), JSON.stringify({ schemaVersion: 1 }));
+    pack(own);
+    await assert.rejects(list(), /cannot be listed as server-blood\./);
+  } finally {
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
 
 for (const [installed, target, allowed] of [
   ["0.5.0", "0.5.1", true],
