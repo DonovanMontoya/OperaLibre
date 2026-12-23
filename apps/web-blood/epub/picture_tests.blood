@@ -1,0 +1,30 @@
+namespace epub
+
+priv fn said(i: u64, start: f64, href: str, text: str) -> rules.Sentence { let _ = i; rules.Sentence { start, end: start + 1.5, href: href.clone(), text: text.clone(), words: [] } }
+priv fn shelf(pages: [str]) -> (Book, Looked) {
+    let (items, spine) = ("", "")
+    for i in 0..pages.len() { items.push("<item id='c$i' href='c$i.xhtml' media-type='application/xhtml+xml'/>"); spine.push("<itemref idref='c$i'/>") }
+    let b = read_package("<package><manifest>$items</manifest><spine>$spine</spine></package>", "/b.opf")
+    let l = Looked { pages: Map.new<u64, Glance>(), wants: [] }
+    for i in 0..pages.len() { l.pages.insert(i, glance(read_tree(pages[i], true))) }
+    (b, l)
+}
+const PLATE: str = "<html><body><div><img alt='Map of the bay'/></div></body></html>"
+
+test "pictures between, in and before the text" {
+    let (b, l) = shelf(["<html><body><p>One. Two.</p></body></html>", PLATE, "<html><body><p>Three. <img/> Four.</p></body></html>", "<html><body><p><img alt='Chapter 3'/></p><p>Five.</p></body></html>"])
+    let all = [said(0, 0.0, "c0.xhtml", "One."), said(1, 2.0, "c0.xhtml", "Two."), said(2, 40.0, "c2.xhtml", "Three."), said(3, 50.0, "c2.xhtml", "Four."), said(4, 58.0, "c3.xhtml", "Five.")]
+    let marks = [Mark { title: "Chapter 1", start: 0.0, end: .None }, Mark { title: "Chapter 2", start: 12.0, end: .None }, Mark { title: "Chapter 3", start: 52.0, end: .None }]
+    let g = find_pictures(b, all, marks, mut l)
+    assert l.wants.len() == 0
+    assert g.len() == 3
+    assert g[0].section == 1 && g[0].start == 12.0 && g[0].end == 40.0
+    assert g[1].section == 2 && g[1].start == 41.5 && g[1].end == 50.0 && g[1].place == "epubcfi(/6/6[c2]!/4/2/2)"
+    assert g[2].section == 3 && g[2].heading && g[2].start == 52.0 && g[2].end == 58.0
+    // Nothing to follow, nothing found; and pages that are not known yet are asked for.
+    let none: Vec<rules.Sentence> = []
+    assert find_pictures(b, none, marks, mut l).len() == 0
+    let empty = Looked { pages: Map.new<u64, Glance>(), wants: [] }
+    let _ = find_pictures(b, all, marks, mut empty)
+    assert empty.wants.contains(1)
+}

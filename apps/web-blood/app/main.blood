@@ -65,7 +65,8 @@ pub fn page_answer(app: u64, id: u32, now: f64, status: u32, tag: u32, wait: f64
     match move r.page.answered(id) {
         .Some(m) => {
             r.state.now = now
-            handle(mut r.state, mut r.page, move m, dom.Heard { now, tag: std.text.from_utf8_lossy(data[0u64..tag.to_u64()]), text: std.text.from_utf8_lossy(data[tag.to_u64()..data.len()]), status, wait })
+            let raw: Vec<u8> = if wait == -2.0 { [x for x in data] } else { [] }
+            handle(mut r.state, mut r.page, move m, dom.Heard { now, tag: std.text.from_utf8_lossy(data[0u64..tag.to_u64()]), text: if wait == -2.0 { "" } else { std.text.from_utf8_lossy(data[tag.to_u64()..data.len()]) }, status, wait, raw })
             redraw(mut r)
         },
         .None => (),

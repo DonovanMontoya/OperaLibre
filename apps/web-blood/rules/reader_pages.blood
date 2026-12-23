@@ -95,6 +95,10 @@ priv fn PageText.place(p: PageText, at: u64) -> u64 {
     low - 1
 }
 
+/// Which text and letter byte `at` of the page's text came from.
+pub fn PageText.spot(p: PageText, at: u64) -> (u64, u64) { let x = p.places[p.place(at)]; (x.node.to_u64(), x.letter.to_u64()) }
+pub fn PageText.is_empty(p: PageText) -> bool { p.places.len() == 0 }
+
 /// A stretch of a page by its texts and the letters in them, and where to search on.
 @derive(Copy, Eq, std.Json)
 pub struct PageRange { pub node: u64, pub letter: u64, pub end_node: u64, pub end_letter: u64, pub next: u64 }

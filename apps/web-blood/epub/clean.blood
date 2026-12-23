@@ -1,0 +1,284 @@
+/// A book's page made harmless. The page is taken apart and written anew, so that whatever a browser makes of it is what
+/// was understood here: every sign that could begin a tag is one written on purpose. Elements that must not do anything
+/// stay as empty shells, because places in the book are counted by them.
+///
+/// This is the second fence. The first is the frame, which runs no script whatever is in it, and the page's policy, which
+/// loads nothing from elsewhere.
+namespace epub
+
+/// What a page may load: only the book's own files, which come as data: or blob: or from the server that has the book.
+pub fn policy(origin: str) -> str {
+    let own = if origin.len() > 0 { "data: blob: $origin" } else { "data: blob:" }
+    "default-src 'none'; img-src $own; media-src $own; font-src $own; style-src 'unsafe-inline' $own"
+}
+
+/// What a page asks for before it can be written.
+@derive(Copy, Eq)
+pub enum Need { Sheet, File }
+
+/// Where a page's links lead. `sheets` are the stylesheets by path, `files` the addresses of files that had to be unpacked.
+pub struct Sources {
+    /// The address before a file's path, and what follows it, when the server hands files out one by one.
+    pub before: str = ""
+    pub after: str = ""
+    pub files: Map<str, str> = Map.new<str, str>()
+    pub sheets: Map<str, str> = Map.new<str, str>()
+}
+
+/// No page grows by more than this from what is put into it.
+const GROWTH_MOST: u64 = 16 * 1024 * 1024
+const SHEETS_MOST: u64 = 16 * 1024 * 1024
+
+priv struct Writer { folder: str, out: std.bytes.Bytes, needs: Vec<(str, str, Need)>, asked: Map<str, bool>, sheets: u64 }
+
+priv fn is_elsewhere(s: str) -> bool {
+    if s.starts_with("//") || s.starts_with("\\") || s.starts_with("/\\") { return true }
+    for i in 0..s.len() { let b = s.byte(i); if b == ':' { return i > 0 }; if !((b | 32) >= 'a' && (b | 32) <= 'z') && !(i > 0 && ((b >= '0' && b <= '9') || b == '+' || b == '-' || b == '.')) { return false } }
+    false
+}
+
+@inline(never)
+fn path_escaped(path: str) -> str {
+    let plain = rules.decoded(path)
+    let out = std.bytes.Bytes.new()
+    for i in 0..plain.len() { let b = plain.byte(i); if (b | 32) >= 'a' && (b | 32) <= 'z' || b >= '0' && b <= '9' || b == '-' || b == '_' || b == '.' || b == '/' || b == '~' { out.push_byte(b) } else { out.push_byte('%'); out.push_byte(HEX.byte((b >> 4).to_u64())); out.push_byte(HEX.byte((b & 15).to_u64())) } }
+    out.to_str() ?? ""
+}
+const HEX: str = "0123456789ABCDEF"
+
+priv fn Writer.need(mut w: Writer, path: str, kind: str, n: Need) { if w.asked.get_cloned(path) is .None { w.asked.insert(path.clone(), true); w.needs.push((path.clone(), kind.clone(), n)) } }
+
+/// The address of something a page shows, or "" for what the book does not have. `picture` finds one it does not list.
+priv fn Writer.address(mut w: Writer, b: Book, f: Sources, link: str, folder: str, picture: bool) -> str {
+    let s = rules.trim(link).to_owned()
+    if s.len() == 0 || s.starts_with("#") { return s }
+    if rules.plain_lower(s[0u64..s.floor_char_boundary(std.num.min(5, s.len()))].clone()) == "data:" { return s }
+    if is_elsewhere(s) { return "" }
+    let .Some(x) = b.asset(folder, s, picture) else { return "" }
+    let hash = rules.find_text(s, "#", 0) ?? s.len()
+    if f.before.len() > 0 { return "${f.before}${path_escaped(x.0)}${f.after}${s[hash..s.len()]}" }
+    if f.files.get_cloned(x.0) is .Some(u) { return if u.len() > 0 { "$u${s[hash..s.len()]}" } else { "" } }
+    w.need(x.0, x.1, .File)
+    ""
+}
+
+/// Rewrites the links in a stylesheet. Sheets it brings in are put before it, `deep` says how many are around this one.
+priv fn Writer.css(mut w: Writer, k: Book, f: Sources, text: str, folder: str, deep: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len() + 64)
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        let b = text.byte(i)
+        if b == '/' && i + 1 < n && text.byte(i + 1) == '*' { i = std.num.min((rules.find_text(text, "*/", i + 2) ?? n - std.num.min(n, 2)) + 2, n); out.push_byte(' '); continue }
+        let word = i == 0 || !((text.byte(i - 1) | 32) >= 'a' && (text.byte(i - 1) | 32) <= 'z')
+        if word && (b | 32) == 'u' && begins(text, i, "url(") {
+            i += 4
+            let link = token(text, mut i, ')')
+            let to = w.address(k, f, link, folder, false)
+            out.push_str("url(\"")
+            push_css_text(mut out, if to.len() > 0 { to } else { "data:," })
+            out.push_str("\")")
+            continue
+        }
+        if b == '@' && begins(text, i, "@import") {
+            i += 7
+            while i < n && is_space(text.byte(i)) { i += 1 }
+            if begins(text, i, "url(") { i += 4 }
+            let link = token(text, mut i, ')')
+            let from = i
+            while i < n && text.byte(i) != ';' && text.byte(i) != '{' && text.byte(i) != '}' { i += 1 }
+            let when = rules.trim(text[from..i].clone()).to_owned()
+            if i < n && text.byte(i) == ';' { i += 1 }
+            let inner = w.sheet(k, f, link, folder, deep + 1)
+            if inner.len() > 0 { if when.len() > 0 { out.push_str("@media $when{") }; out.push_str(inner); if when.len() > 0 { out.push_str("}") } }
+            continue
+        }
+        if b == '"' || b == '\'' { let from = i; i += 1; while i < n && text.byte(i) != b { if text.byte(i) == '\\' { i += 1 }; i += 1 }; i = std.num.min(i + 1, n); push_raw(mut out, text, from, i); continue }
+        push_raw(mut out, text, i, i + 1)
+        i += 1
+    }
+    words(out.view_of())
+}
+@inline(never)
+priv fn begins(s: str, at: u64, what: str) -> bool { if at + what.len() > s.len() { return false }; for i in 0..what.len() { if low(s.byte(at + i)) != what.byte(i) { return false } }; true }
+/// Text of a stylesheet stands in the page where a tag could begin, so the two signs for that are written as CSS has it.
+priv fn push_raw(mut out: std.bytes.Bytes, s: str, from: u64, to: u64) { for i in from..to { let b = s.byte(i); if b == '<' { out.push_str("\\3c ") } else if b == '&' { out.push_str("\\26 ") } else { out.push_byte(b) } } }
+priv fn push_css_text(mut out: std.bytes.Bytes, s: str) { for i in 0..s.len() { let b = s.byte(i); if b == '"' || b == '\\' || b == '<' || b == '&' || b < 32 { out.push_str("\\${HEX[(b >> 4).to_u64()..(b >> 4).to_u64() + 1]}${HEX[(b & 15).to_u64()..(b & 15).to_u64() + 1]} ") } else { out.push_byte(b) } } }
+/// A link in quotes or up to `end`, and on past that sign if it comes.
+@inline(never)
+priv fn token(s: str, mut i: u64, end: u8) -> str {
+    let n = s.len()
+    while i < n && is_space(s.byte(i)) { i += 1 }
+    if i >= n { return "" }
+    let q = s.byte(i)
+    let quoted = q == '"' || q == '\''
+    if quoted { i += 1 }
+    let from = i
+    while i < n && (if quoted { s.byte(i) != q } else { s.byte(i) != end && s.byte(i) != ';' && !is_space(s.byte(i)) }) { i += 1 }
+    let out = s[from..i].clone()
+    if quoted && i < n { i += 1 }
+    while i < n && is_space(s.byte(i)) { i += 1 }
+    if i < n && s.byte(i) == end { i += 1 }
+    out
+}
+
+/// A whole stylesheet, ready to stand in the page, or "" for one that is not there or not here yet.
+priv fn Writer.sheet(mut w: Writer, b: Book, f: Sources, link: str, folder: str, deep: u64) -> str {
+    let s = rules.trim(link).to_owned()
+    if s.len() == 0 || deep > 8 || is_elsewhere(s) { return "" }
+    let .Some(x) = b.asset(folder, s, false) else { return "" }
+    let .Some(text) = f.sheets.get_cloned(x.0) else { w.need(x.0, x.1, .Sheet); return "" }
+    w.sheets += text.len()
+    if w.sheets > SHEETS_MOST { return "" }
+    w.css(b, f, text, folder_of(x.0), deep)
+}
+
+/// Text with every sign that could be markup written as a reference. References that are ones already stay.
+@inline(never)
+priv fn push_text(mut out: std.bytes.Bytes, d: [u8], quoted: bool, literal: bool) {
+    let i: u64 = 0
+    while i < d.len() {
+        let b = d[i]
+        if b == '<' { out.push_str("&lt;") } else if b == '>' { out.push_str("&gt;") } else if b == '"' && quoted { out.push_str("&quot;") } else if b == '&' {
+            let end = if literal { i } else { reference_end(d, i) }
+            if end > i { while i < end { out.push_byte(d[i]); i += 1 }; continue }
+            out.push_str("&amp;")
+        } else if b != 0 { out.push_byte(b) }
+        i += 1
+    }
+}
+priv fn push_attribute(mut out: std.bytes.Bytes, name: str, value: str) { push_pair(mut out, name, value, true) }
+@inline(never)
+priv fn push_pair(mut out: std.bytes.Bytes, name: [u8], value: [u8], literal: bool) { out.push_str(" "); out.push_bytes(name); out.push_str("=\""); push_text(mut out, value, true, literal); out.push_str("\"") }
+@inline(never)
+priv fn push_end(mut out: std.bytes.Bytes, name: [u8]) { out.push_str("</"); out.push_bytes(name); out.push_str(">") }
+/// A name made of nothing that means something else to anybody.
+@inline(never)
+priv fn is_name(d: [u8]) -> bool {
+    if d.len() == 0 || d.len() > 200 { return false }
+    for i in 0..d.len() { let b = d[i]; if !((b | 32) >= 'a' && (b | 32) <= 'z') && b != '_' && b < 128 && !(i > 0 && ((b >= '0' && b <= '9') || b == '-' || b == '.' || b == ':')) { return false } }
+    true
+}
+
+/// Which of a tag's attributes stay, and with what in them.
+@inline(never)
+priv fn Writer.attributes(mut w: Writer, b: Book, f: Sources, s: Scan, name: str) {
+    let link = name == "a" || name == "area"
+    for a in s.all {
+        let raw = s.text(a.name)
+        if !is_name(raw) { continue }
+        let n = rules.plain_lower(words(raw))
+        if n.starts_with("on") { continue }
+        let bare = local(n)
+        // Lists of pictures would lead past the one that is looked after.
+        if among(" srcdoc srcset imagesrcset ping target manifest nonce action formaction codebase autofocus ", n) { continue }
+        if link && (n == "href" || n == "xlink:href") || n == "cite" || n == "longdesc" { push_pair(mut w.out, raw, s.text(a.value), false); continue }
+        if bare == "src" || among(" href poster background data ", if bare == "href" { bare } else { n.clone() }) {
+            let to = w.address(b, f, decode(s.text(a.value)), w.folder.clone(), n == "src" && name == "img")
+            if to.len() > 0 { push_pair(mut w.out, raw, to, true) }
+            continue
+        }
+        if n == "style" { let c = w.css(b, f, decode(s.text(a.value)), w.folder.clone(), 9); push_attribute(mut w.out, "style", c); continue }
+        push_pair(mut w.out, raw, s.text(a.value), false)
+    }
+}
+
+pub struct Clean {
+    pub html: str
+    /// What has to be there before the page can be written whole.
+    pub needs: Vec<(str, str, Need)>
+    /// The size of a page that has one of its own.
+    pub width: f64
+    pub height: f64
+}
+
+@inline(never)
+priv fn number_after(s: str, word: str) -> f64 {
+    let low = rules.plain_lower(s)
+    let from: u64 = 0
+    while rules.find_text(low, word, from) is .Some(k) {
+        let i = k + word.len()
+        while i < low.len() && is_space(low.byte(i)) { i += 1 }
+        if (k == 0 || !((low.byte(k - 1)) >= 'a' && low.byte(k - 1) <= 'z') && low.byte(k - 1) != '-') && i < low.len() && low.byte(i) == '=' {
+            i += 1
+            while i < low.len() && is_space(low.byte(i)) { i += 1 }
+            let end = i
+            while end < low.len() && ((low.byte(end) >= '0' && low.byte(end) <= '9') || low.byte(end) == '.') { end += 1 }
+            return if end > i { rules.to_number(low[i..end].clone()) } else { rules.NAN }
+        }
+        from = k + 1
+    }
+    rules.NAN
+}
+
+/// Writes a page anew. `path` is the page's own.
+pub fn clean(d: [u8], book: Book, from: Sources, path: str, origin: str) -> Clean fails { Broken } {
+    let xml = well_formed(d)
+    let s = Scan.new(d, xml)
+    let w = Writer { folder: folder_of(path), out: std.bytes.Bytes.with_capacity(d.len() + d.len() / 4 + 512), needs: [], asked: Map.new<str, bool>(), sheets: 0 }
+    let (width, height) = (rules.NAN, rules.NAN)
+    // Looking an address up at a stranger's before anybody taps a link tells the stranger that the page is open.
+    w.out.push_str("<meta http-equiv=\"Content-Security-Policy\" content=\"${policy(origin)}\"><meta http-equiv=\"x-dns-prefetch-control\" content=\"off\">")
+    while true {
+        if w.out.len() > d.len() * 6 + GROWTH_MOST { fail broken("EPUB resource expansion limit exceeded") }
+        match s.next() {
+            .End => break
+            .Text => push_text(mut w.out, s.text(s.whole), false, false)
+            .Literal => push_text(mut w.out, s.text(s.whole), false, true)
+            // An empty note, since texts are counted by what stands between them.
+            .Note => w.out.push_str("<!---->")
+            .Kind => ()
+            .Close => {
+                let raw = d[s.whole.from..s.whole.to]
+                let name = s.name()
+                if !is_name(raw) || name == "plaintext" || (xml && is_void(name)) { continue }
+                push_end(mut w.out, raw)
+            }
+            .Open => {
+                let raw = d[s.whole.from..s.whole.to]
+                let name = s.name()
+                if name == "plaintext" || !is_name(raw) { continue }
+                if name == "link" {
+                    let rel = rules.plain_lower(s.attribute("rel") ?? "")
+                    if !has_word(rel, "stylesheet") { continue }
+                    // The sheet itself takes the place of the link to it, so nothing waits for it.
+                    let text = if has_word(rel, "alternate") { "" } else { w.sheet(book, from, s.attribute("href") ?? "", w.folder.clone(), 0) }
+                    w.out.push_str("<style")
+                    if s.attribute("media") is .Some(m) { push_attribute(mut w.out, "media", m) }
+                    w.out.push_str(">")
+                    w.out.push_str(text)
+                    w.out.push_str("</style>")
+                    continue
+                }
+                w.out.push_byte('<')
+                w.out.push_bytes(raw)
+                let shell = among(" script iframe frame base embed applet portal fencedframe ", name) || (name == "meta" && s.attribute("http-equiv") is .Some)
+                if name == "meta" && rules.plain_lower(s.attribute("name") ?? "") == "viewport" && width.is_nan() { let c = s.attribute("content") ?? ""; width = number_after(c, "width"); height = number_after(c, "height") }
+                if shell { if s.attribute("id") is .Some(id) { push_attribute(mut w.out, "id", id) } } else { w.attributes(book, from, s, name) }
+                w.out.push_str(if s.empty && !xml && !is_raw(name) { "/>" } else { ">" })
+                if is_raw(name) && !(s.empty && xml) {
+                    let x = s.raw_text(name)
+                    // In XML a sheet's signs are written as references, and it may stand between marks of its own.
+                    if name == "style" { let c = w.css(book, from, if xml { unmarked(decode(s.text(x))) } else { words(s.text(x)) }, w.folder.clone(), 0); w.out.push_str(c) } else if name == "title" || name == "textarea" { push_text(mut w.out, s.text(x), false, false) }
+                }
+                if s.empty && xml && !is_void(name) { push_end(mut w.out, raw) }
+            }
+        }
+    }
+    let Writer { out, needs, .. } = move w
+    Clean { html: words(out.view_of()), needs, width, height }
+}
+
+@inline(never)
+priv fn unmarked(s: str) -> str {
+    let out = s.clone()
+    for mark in ["<![CDATA[", "]]>"] { while rules.find_text(out, mark, 0) is .Some(i) { out = "${out[0u64..i]}${out[i + mark.len()..out.len()]}" } }
+    out
+}
+
+/// A page that is only a picture.
+pub fn picture_page(path: str) -> str {
+    let out = std.bytes.Bytes.new()
+    push_text(mut out, path, true, true)
+    "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head/><body><img src=\"${out.to_str() ?? ""}\" alt=\"\"/></body></html>"
+}

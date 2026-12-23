@@ -80,6 +80,7 @@ fn App.leave_home(mut a: App, mut p: dom.Page<Msg>) {
     a.player = Player {}
     a.leave_settings(mut p)
     a.leave_windows()
+    a.reading = Reading { box: a.reading.box }
 }
 
 fn App.user_changed(mut a: App, mut p: dom.Page<Msg>, role: bool) {
@@ -213,6 +214,7 @@ fn App.settle_shell(mut a: App, mut p: dom.Page<Msg>) {
     a.settle_shelf(mut p)
     a.settle_details(mut p)
     a.settle_verdict(mut p)
+    a.settle_reading(mut p)
 }
 
 fn App.draw_shell(a: App, mut v: dom.View<Msg>) {

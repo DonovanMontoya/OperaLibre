@@ -1,0 +1,324 @@
+/// Pictures the narrator describes. The map of sentences has nothing for them, only a stretch of time without text; the
+/// order of the book's pages, the names of its chapters and the audiobook's own chapter marks tell which picture it is.
+namespace epub
+
+/// A stretch of the recording that belongs to a picture. `place` is "" when the whole section is it.
+pub struct PictureGap { pub start: f64, pub end: f64, pub section: u64, pub place: str = "", pub heading: bool = false, pub divider: bool = false }
+/// A chapter of the recording.
+pub struct Mark { pub title: str, pub start: f64, pub end: Option<f64> }
+
+/// Pages looked into so far, by section, and those still wanted. Whoever calls finds them and asks again.
+pub struct Looked { pub pages: Map<u64, Glance>, pub wants: Vec<u64> }
+/// What of a page matters here.
+pub struct Glance { tree: Tree, only: bool, leads: bool }
+pub fn glance(t: Tree) -> Glance { let (only, leads) = (t.only_pictures(), t.leads_with_picture()); Glance { tree: t.clone(), only, leads } }
+
+priv fn is_picture(name: str) -> bool { name == "img" || name == "svg" || name == "image" }
+priv fn Tree.only_pictures(t: Tree) -> bool {
+    let b = t.body()
+    if b == 0 { return false }
+    let any = for k in b + 1..t.nodes[b].end.to_u64() { if is_picture(t.nodes[k].name) { break true } } else { false }
+    any && rules.units(rules.trim(t.text_in(b)).to_owned()) <= 40
+}
+/// Whether the first thing to see is a picture, as where a chapter's name is drawn.
+priv fn Tree.leads_with_picture(t: Tree) -> bool {
+    let b = t.body()
+    if b == 0 { return false }
+    for k in b + 1..t.nodes[b].end.to_u64() { if is_picture(t.nodes[k].name) { return true }; if t.nodes[k].name.len() == 0 && rules.trim(t.nodes[k].text).len() > 0 { return false } }
+    false
+}
+
+/// How sure one has to be of a picture found between two sentences.
+@derive(Copy)
+priv struct Sure { unique: bool = false, ends: bool = false, at: u64 = 0, of: u64 = 0 }
+
+priv fn last_text(s: str, part: str, most: u64) -> Option<u64> { let (hit, from) = (Option<u64>.None, 0u64); while rules.find_text(s, part, from) is .Some(i) { if i > most { break }; hit = .Some(i); from = i + 1 }; hit }
+priv fn blank_from(s: str, at: u64) -> bool { rules.trim(s[std.num.min(at, s.len())..s.len()].clone()).len() == 0 }
+
+/// The picture between two sentences of one page, or after the first when there is no second.
+priv fn Tree.picture_between(t: Tree, before: str, after: Option<str>, how: Sure) -> u64 {
+    let b = t.body()
+    if b == 0 { return 0 }
+    let (all, pictures) = ("", Vec.new<(u64, u64)>())
+    let k = b + 1
+    while k < t.nodes[b].end.to_u64() {
+        if is_picture(t.nodes[k].name) { pictures.push((k, all.len())); k = t.nodes[k].end.to_u64(); continue }
+        if t.nodes[k].name.len() == 0 { for c in t.nodes[k].text.chars() {
+            if c == 0xAD { continue }
+            if rules.is_blank(c) { if all.len() > 0 && !all.ends_with(" ") { all.push(" ") } } else { std.text.push_char(mut all, std.text.lower_char(c)) }
+        } }
+        k += 1
+    }
+    let first = rules.page_needle(before)
+    let second = rules.page_needle(after ?? "")
+    if first.len() == 0 || (after is .Some && second.len() == 0) { return 0 }
+    let end = if after is .Some { rules.find_text(all, second, 0) ?? std.u64.MAX } else { all.len() }
+    if end == std.u64.MAX { return 0 }
+    let .Some(start) = last_text(all, first, end) else { return 0 }
+    let from = start + first.len()
+    if after is .None && !blank_from(all, from) { return 0 }
+    if how.ends && !blank_from(all, end + second.len()) { return 0 }
+    let found = [x.0 for x in pictures if x.1 >= from && x.1 <= end]
+    if how.of > 0 { return if found.len() == how.of { found[how.at] } else { 0 } }
+    // Several at the end of a page would need to be told apart by something else.
+    if found.len() == 0 || ((after is .None || how.unique) && found.len() != 1) { return 0 }
+    found[0]
+}
+
+priv fn Tree.label_of(t: Tree, k: u64) -> str { t.fact(k, "alt") ?? t.fact(k, "aria-label") ?? "" }
+/// The one picture that a chapter is named after.
+priv fn Tree.picture_named(t: Tree, title: str) -> u64 {
+    let low = rules.plain_lower(title)
+    let from: u64 = 0
+    for w in ["illustration description", "illustration", "image description"] { if rules.find_text(low, w, 0) is .Some(i) { let k = i + w.len(); while k < low.len() && is_space(low.byte(k)) { k += 1 }; if k < low.len() && low.byte(k) == ':' { from = k + 1; break } } }
+    let name = rules.plain_words(title[from..title.len()].clone())
+    if name.len() == 0 || t.body() == 0 { return 0 }
+    let hit: u64 = 0
+    for k in t.body()..t.nodes[t.body()].end.to_u64() { if t.nodes[k].name == "img" || t.nodes[k].name == "svg" { let l = rules.plain_words(t.label_of(k)); if l == name || l.starts_with("$name ") { if hit > 0 { return 0 }; hit = k } } }
+    hit
+}
+/// The one picture that is the chapter's heading. Ornaments beside it can stand on another page.
+priv fn Tree.heading_picture(t: Tree, title: str) -> u64 {
+    if title.len() == 0 || t.body() == 0 { return 0 }
+    let (want, hit) = (rules.read_label(title), 0u64)
+    for k in t.body()..t.nodes[t.body()].end.to_u64() { if t.nodes[k].name == "img" || t.nodes[k].name == "svg" { let l = t.label_of(k); if l.len() > 0 && rules.label_score(want, rules.read_label(l)) >= rules.LABEL_MATCH { if hit > 0 { return 0 }; hit = k } } }
+    hit
+}
+
+/// Parts A and B of a recording go on with one printed chapter.
+priv fn goes_on(marks: [Mark], a: u64, b: u64) -> bool {
+    if a >= marks.len() || b >= marks.len() { return false }
+    let (x, y) = (rules.read_label(marks[a].title), rules.read_label(marks[b].title))
+    x.number is .Some && x.number == y.number && x.series == y.series && x.key.len() == 1 && y.key.len() == 1 && x.key.byte(0) >= 'a' && y.key.byte(0) <= 'z' && y.key.byte(0) == x.key.byte(0) + 1
+}
+priv fn is_illustrated(title: str) -> bool {
+    let s = " ${rules.plain_words(title)} "
+    for w in [" sketchbook ", " annotated map ", " folio ", " glyph page ", " glyphs page ", " illustration ", " image description "] { if rules.has_text(s, w) { return true } }
+    false
+}
+
+/// Puts one stretch over the others, which keep what is left of them.
+priv fn lay_over(gaps: Vec<PictureGap>, move x: PictureGap) -> Vec<PictureGap> {
+    let out: Vec<PictureGap> = []
+    for g in gaps {
+        if g.end <= x.start || g.start >= x.end { out.push(g.clone()); continue }
+        if g.start < x.start { let y = g.clone(); y.end = x.start; out.push(y) }
+        if g.end > x.end { let y = g.clone(); y.start = x.end; out.push(y) }
+    }
+    out.push(move x)
+    out
+}
+
+priv fn Looked.see(mut l: Looked, i: u64) -> bool { if l.pages.contains(i) { return true }; if !l.wants.contains(i) { l.wants.push(i) }; false }
+priv fn Looked.only(mut l: Looked, i: u64) -> bool { if !l.see(i) { return false }; if l.pages.get_cloned(i) is .Some(g) { g.only } else { false } }
+priv fn Looked.leads(mut l: Looked, i: u64) -> bool { if !l.see(i) { return false }; if l.pages.get_cloned(i) is .Some(g) { g.leads } else { false } }
+priv fn Looked.tree(mut l: Looked, i: u64) -> Tree { if !l.see(i) { return no_tree() }; if l.pages.get_cloned(i) is .Some(g) { g.tree } else { no_tree() } }
+
+priv fn marks_in_order(all: [Mark]) -> Vec<Mark> { let order = rules.order_of(all.len(), { x, y => rules.compare_numbers(all[x].start, all[y].start) }); [all[i].clone() for i in order] }
+
+/// The search as far as it has come: the recording's chapters in order, the section of every sentence and the sections' own
+/// beginnings of places.
+priv struct Hunt { marks: Vec<Mark>, at: Vec<Option<u64>>, base: Vec<str>, gaps: Vec<PictureGap> }
+
+/// Finds them all. While `looked.wants` is not empty the answer is not the last one.
+pub fn find_pictures(b: Book, all: [rules.Sentence], chapters: [Mark], mut looked: Looked) -> Vec<PictureGap> {
+    let h = Hunt { marks: marks_in_order(chapters), at: [], base: [s.base.clone() for s in b.sections], gaps: [] }
+    // The same address comes hundreds of times in a row.
+    let last = ""
+    let where_is: Option<u64> = .None
+    for s in all { if s.href != last || h.at.len() == 0 { last = s.href.clone(); where_is = b.section_of(last) }; h.at.push(where_is) }
+    h.silences(all, mut looked)
+    h.leaves(all, mut looked)
+    h.described(all, mut looked)
+    h.closing(all, mut looked)
+    h.drawn_names(all, mut looked)
+    h.early_names(all, mut looked)
+    h.agreed(b, all, mut looked)
+    in_order(h.gaps)
+}
+
+priv fn Hunt.silences(mut h: Hunt, all: [rules.Sentence], mut looked: Looked) {
+    let n = all.len()
+    for i in 1..n {
+        let x = all[i - 1]
+        let y = all[i]
+        // A picture among the text can be described quickly; one with a page of its own takes longer.
+        if y.start - x.end < (if x.href == y.href { 3.0 } else { 15.0 }) { continue }
+        let .Some(p) = h.at[i - 1] else { continue }
+        let .Some(q) = h.at[i] else { continue }
+        let start = x.end + (if p == q { 0.0 } else { 5.0 })
+        for m in h.marks { if m.start >= x.end && m.start < y.start { if m.start - x.end <= 10.0 { start = m.start }; break } }
+        if start >= y.start { continue }
+        if p == q {
+            let t = looked.tree(p)
+            let k = t.picture_between(x.text, .Some(y.text.clone()), Sure {})
+            if k > 0 { h.gaps.push(PictureGap { start, end: y.start, section: p, place: t.cfi(h.base[p], k, .None) }) }
+            continue
+        }
+        if q <= p + 1 { continue }
+        let count = q - p - 1
+        let whole = true
+        for s in p + 1..q { if !looked.only(s) { whole = false; break } }
+        if !whole { continue }
+        let within = [m.start for m in h.marks if m.start > start && m.start < y.start - 5.0]
+        let cuts = if within.len() + 1 >= count { [within[c] for c in 0..count - 1] } else { [start + (y.start - start) * (c + 1).to_f64() / count.to_f64() for c in 0..count - 1] }
+        for c in 0..count { h.gaps.push(PictureGap { start: if c == 0 { start } else { cuts[c - 1] }, end: if c < cuts.len() { cuts[c] } else { y.start }, section: p + 1 + c }) }
+    }
+}
+
+/// A leaf between two parts, which nobody reads aloud, is shown in the pause before the next chapter.
+priv fn Hunt.leaves(mut h: Hunt, all: [rules.Sentence], mut looked: Looked) {
+    let n = all.len()
+    for i in 1..n {
+        let x = all[i - 1]
+        let y = all[i]
+        let pause = y.start - x.end
+        if x.href == y.href || pause < 2.0 || pause >= 15.0 { continue }
+        let marked = for m in h.marks { if m.start > x.end + 1.5 && m.start < y.start { break true } } else { false }
+        if !marked { continue }
+        let .Some(p) = h.at[i - 1] else { continue }
+        let .Some(q) = h.at[i] else { continue }
+        if q <= p + 1 { continue }
+        let whole = true
+        for s in p + 1..q { if !looked.only(s) { whole = false; break } }
+        if whole { h.gaps.push(PictureGap { start: x.end, end: y.start, section: p + 1, divider: true }) }
+    }
+}
+
+/// A chapter of the recording that says it describes a picture knows better than the map where that begins and ends.
+priv fn Hunt.described(mut h: Hunt, all: [rules.Sentence], mut looked: Looked) {
+    let n = all.len()
+    for i in 0..h.marks.len() {
+        if !is_illustrated(h.marks[i].title) { continue }
+        let start = h.marks[i].start
+        let .Some(end) = (if i + 1 < h.marks.len() { Option<f64>.Some(h.marks[i + 1].start) } else { h.marks[i].end }) else { continue }
+        if end - start < 10.0 { continue }
+        let (low, high) = (i, i + 1)
+        while low > 0 && is_illustrated(h.marks[low - 1].title) { low -= 1 }
+        while high < h.marks.len() && is_illustrated(h.marks[high].title) { high += 1 }
+        let first = h.marks[low].start
+        let k = n
+        while k > 0 && all[k - 1].end > first { k -= 1 }
+        if k > 0 && first - all[k - 1].end <= 10.0 { if h.at[k - 1] is .Some(p) {
+            let t = looked.tree(p)
+            let hit = t.picture_named(h.marks[i].title)
+            if hit == 0 && high - low == 1 { hit = t.picture_between(all[k - 1].text, .None, Sure {}) }
+            // Some editions print the pictures among the prose and describe them after it, one chapter each.
+            if hit == 0 && low > 0 {
+                let from = h.marks[low - 1].start
+                for j in 0..k { if all[j].start >= from && all[j].href == all[k - 1].href { if j != k - 1 { hit = t.picture_between(all[j].text, .Some(all[k - 1].text.clone()), Sure { ends: true, at: i - low, of: high - low }) }; break } }
+            }
+            if hit > 0 { h.gaps = lay_over(h.gaps, PictureGap { start, end, section: p, place: t.cfi(h.base[p], hit, .None) }); continue }
+        } }
+        let next = for j in 0..n { if all[j].start >= end { break h.at[j] } } else { Option<u64>.None }
+        let .Some(q) = next else { continue }
+        if q == 0 || !looked.only(q - 1) { continue }
+        let t = looked.tree(q - 1)
+        let hit = t.picture_named(h.marks[i].title)
+        if hit > 0 { h.gaps = lay_over(h.gaps, PictureGap { start, end, section: q - 1, place: t.cfi(h.base[q - 1], hit, .None) }); continue }
+        // The last picture before the prose is only a guess, and one that is placed already is better.
+        let known = for g in h.gaps { if g.start <= start && g.end >= end { break true } } else { false }
+        if !known { h.gaps.push(PictureGap { start, end, section: q - 1 }) }
+    }
+}
+
+/// A picture that closes a chapter can be described without a mark of its own.
+priv fn Hunt.closing(mut h: Hunt, all: [rules.Sentence], mut looked: Looked) {
+    let n = all.len()
+    for i in 0..h.marks.len() {
+        let .Some(end) = (if i + 1 < h.marks.len() { Option<f64>.Some(h.marks[i + 1].start) } else { h.marks[i].end }) else { continue }
+        if is_illustrated(h.marks[i].title) { continue }
+        let (first, last) = (n, n)
+        for j in 0..n { if all[j].start >= h.marks[i].start && all[j].start < end { if first == n { first = j }; last = j } }
+        if last == n || end - all[last].end < 3.0 { continue }
+        let .Some(p) = h.at[last] else { continue }
+        let t = looked.tree(p)
+        let hit = t.picture_between(all[last].text, .None, Sure {})
+        let on = goes_on(h.marks, i, i + 1)
+        if hit == 0 && (on || end - all[last].end >= 15.0) && all[first].href == all[last].href && first != last { hit = t.picture_between(all[first].text, .Some(all[last].text.clone()), Sure { unique: true, ends: !on }) }
+        if hit == 0 { continue }
+        let until = end
+        if on { for j in 0..n { if all[j].start >= end && all[j].href == all[last].href { if all[j].start - end <= 12.0 { until = all[j].start }; break } } }
+        h.gaps = lay_over(h.gaps, PictureGap { start: all[last].end, end: until, section: p, place: t.cfi(h.base[p], hit, .None) })
+    }
+}
+
+/// Names of chapters that are drawn are read aloud before the first sentence of the text.
+priv fn Hunt.drawn_names(mut h: Hunt, all: [rules.Sentence], mut looked: Looked) {
+    let n = all.len()
+    for i in 1..n {
+        let x = all[i - 1]
+        let y = all[i]
+        if x.href == y.href { continue }
+        let .Some(q) = h.at[i] else { continue }
+        let before = for g in h.gaps { if g.end == y.start && g.section != q { break Option<bool>.Some(g.divider) } } else { Option<bool>.None }
+        let mark = h.marks.len()
+        for m in 0..h.marks.len() { if h.marks[m].start > x.start && h.marks[m].start < y.start { mark = m } }
+        if mark < h.marks.len() && y.start - h.marks[mark].start > 12.0 { mark = h.marks.len() }
+        let near = mark < h.marks.len()
+        if before == Option<bool>.Some(true) && near && y.start - h.marks[mark].start < 2.0 { continue }
+        let start = if near { h.marks[mark].start } else if before is .Some { y.start - 5.0 } else { rules.NAN }
+        if !(start > x.start) || !looked.leads(q) { continue }
+        for g in 0..h.gaps.len() { if h.gaps[g].section != q && h.gaps[g].start < y.start && h.gaps[g].end > start { h.gaps[g].end = rules.most(h.gaps[g].start, start) } }
+        let t = looked.tree(q)
+        let hit = t.heading_picture(if near { h.marks[mark].title } else { "" })
+        h.gaps.push(PictureGap { start, end: y.start, section: q, heading: true, place: if hit > 0 { t.cfi(h.base[q], hit, .None) } else { "" } })
+    }
+}
+
+/// The map may have turned to the new section before the recording's chapter begins, while the narrator reads its drawn name.
+priv fn Hunt.early_names(mut h: Hunt, all: [rules.Sentence], mut looked: Looked) {
+    let n = all.len()
+    for i in 0..h.marks.len() {
+        if (i > 0 && goes_on(h.marks, i - 1, i)) || is_illustrated(h.marks[i].title) { continue }
+        let start = h.marks[i].start
+        let j = 0u64
+        while j < n && all[j].start < start { j += 1 }
+        if j == n || all[j].start - start > 20.0 || all[j].start <= start { continue }
+        let end = all[j].start
+        if end - start < 2.0 { let known = for g in h.gaps { if g.divider && g.start < start && g.end == end { break true } } else { false }; if known { continue } }
+        let .Some(q) = h.at[j] else { continue }
+        if !looked.leads(q) { continue }
+        let old = for g in 0..h.gaps.len() { if h.gaps[g].heading && h.gaps[g].section == q && h.gaps[g].end == end { break g } } else { h.gaps.len() }
+        if old < h.gaps.len() { if h.gaps[old].start >= start { continue }; h.gaps = [h.gaps[g].clone() for g in 0..h.gaps.len() if g != old] }
+        for g in 0..h.gaps.len() { if h.gaps[g].section != q && h.gaps[g].start < start && h.gaps[g].end > start { h.gaps[g].end = start } }
+        let t = looked.tree(q)
+        let hit = t.heading_picture(h.marks[i].title)
+        h.gaps.push(PictureGap { start, end, section: q, heading: true, place: if hit > 0 { t.cfi(h.base[q], hit, .None) } else { "" } })
+    }
+}
+
+/// Where the map put text on the time of a page that is all picture, the contents and the recording's chapter may agree on it.
+priv fn Hunt.agreed(mut h: Hunt, b: Book, all: [rules.Sentence], mut looked: Looked) {
+    let n = all.len()
+    for i in 0..h.marks.len() {
+        let start = h.marks[i].start
+        let .Some(end) = (if i + 1 < h.marks.len() { Option<f64>.Some(h.marks[i + 1].start) } else { h.marks[i].end }) else { continue }
+        if end <= start { continue }
+        let .Some(q) = b.section_named(h.marks[i].title) else { continue }
+        if !looked.only(q) { continue }
+        if !is_illustrated(h.marks[i].title) {
+            let to = if i + 1 < h.marks.len() { b.section_named(h.marks[i + 1].title) ?? 0 } else { 0u64 }
+            if to <= q { to = std.u64.MAX }
+            // Prose at that time belongs to this chapter, unless a later one is known to have begun.
+            for j in 0..n { if all[j].end <= start || all[j].start >= end { continue }; if (h.at[j] ?? q) >= q && (h.at[j] ?? q) < to { end = rules.most(start, all[j].start); break } }
+        }
+        let t = looked.tree(q)
+        let hit = t.picture_named(h.marks[i].title)
+        h.gaps = lay_over(h.gaps, PictureGap { start, end, section: q, place: if hit > 0 { t.cfi(h.base[q], hit, .None) } else { "" } })
+    }
+}
+
+priv fn in_order(gaps: Vec<PictureGap>) -> Vec<PictureGap> {
+    let good = [g.clone() for g in gaps if g.end > g.start]
+    let order = rules.order_of(good.len(), { x, y => rules.compare_numbers(good[x].start, good[y].start) })
+    [good[i].clone() for i in order]
+}
+
+/// The section of the one entry in the contents with that name.
+priv fn Book.section_named(b: Book, title: str) -> Option<u64> {
+    let (want, hit) = (rules.plain_words(title), Option<u64>.None)
+    let hits = 0u64
+    for l in b.lines { let s = rules.plain_words(l.label); if (s.len() >= 3 && s == want) || (s.len() >= 10 && want.ends_with(" $s")) { hits += 1; hit = b.section_of(l.href) } }
+    if hits == 1 { hit } else { .None }
+}

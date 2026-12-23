@@ -204,3 +204,12 @@ priv fn Program.data_of(p: Program, s: Shares, me: u8) -> (Vec<u8>, u64) {
     }
     (out, pieces)
 }
+
+/// The functions of one share, a line each: how many bytes, and the name.
+fn Program.names_in(p: Program, s: Shares, me: u8) -> str {
+    let names = ["" for _ in 0..p.functions.len()]
+    for y in p.symbols { if y.kind == 0 && y.index < names.len() && names[y.index].len() == 0 { names[y.index] = y.name.clone() } }
+    let out = ""
+    for f in 0..names.len() { if s.functions[f] == me { out.push("${p.bodies[f].len()} ${names[f]}\n") } }
+    out
+}

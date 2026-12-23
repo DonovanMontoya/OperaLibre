@@ -39,13 +39,12 @@ struct Assistants {
 enum WindowMsg {
     Close, List, Add, AddNot, Name, Allow(u32), Connect, Remove(u32), Copy(bool), CopiedAddress, CopiedToken, Done, Nothing
     KoboClose, KoboSave, KoboPicked, KoboAnswer, KoboPoured, KoboDownload
-    ResyncClose, ResyncStart
+    Sync(SyncMsg), ResyncClose, ResyncStart
 }
 
 @derive(Copy, Eq)
 enum KoboPhase { Ready, Preparing, Writing, Saved, Download, Failed }
 struct Kobo { book: str = "", phase: KoboPhase = .Ready, picking: bool = false, percent: f64 = -1.0, message: str = "", trap: u32 = 0 }
-struct Resync { book: str = "", trap: u32 = 0 }
 
 /// One of the things asked for on a book's page or in the menu.
 fn App.open_window(mut a: App, mut p: dom.Page<Msg>, m: Later) {
@@ -86,9 +85,7 @@ fn App.draw_windows(a: App, mut v: dom.View<Msg>) {
 }
 
 /// Asks before a book that follows already is synced from the start. For the reader, which has the button for it.
-fn App.ask_resync(mut a: App, mut p: dom.Page<Msg>, book: str) { a.resync = Resync { book: book.clone() }; a.resync.trap = trap(mut p, ".modal-card[aria-labelledby=sync-confirm-title]", .Window(.ResyncClose)) }
-/// Starts it. The reader fills this in, since it shows how far it is.
-fn App.start_resync(mut _a: App, mut _p: dom.Page<Msg>, _book: str) {}
+fn App.ask_resync(mut a: App, mut p: dom.Page<Msg>, book: str) { a.resync.book = book.clone(); a.resync.trap = trap(mut p, ".modal-card[aria-labelledby=sync-confirm-title]", .Window(.ResyncClose)) }
 
 priv fn App.close_assistants(mut a: App, mut p: dom.Page<Msg>) { p.stop(a.helpers.trap); p.stop_where { m => m is .Window(.List) }; a.helpers = Assistants { round: a.helpers.round + 1 } }
 priv fn App.close_kobo(mut a: App, mut p: dom.Page<Msg>) {
@@ -100,8 +97,9 @@ priv fn App.close_kobo(mut a: App, mut p: dom.Page<Msg>) {
 
 fn App.at_window(mut a: App, mut p: dom.Page<Msg>, m: WindowMsg, h: dom.Heard) {
     match m {
-        .ResyncClose => { p.stop(a.resync.trap); a.resync = Resync {}; return }
-        .ResyncStart => { let id = a.resync.book.clone(); p.stop(a.resync.trap); a.resync = Resync {}; if id.len() > 0 { a.start_resync(mut p, id) }; return }
+        .Sync(x) => { a.at_sync_tools(mut p, x, h); return }
+        .ResyncClose => { p.stop(a.resync.trap); a.resync.trap = 0; a.resync.book = ""; return }
+        .ResyncStart => { let id = a.resync.book.clone(); p.stop(a.resync.trap); a.resync.trap = 0; a.resync.book = ""; if id.len() > 0 { a.start_resync(mut p, id) }; return }
         .KoboClose | .KoboSave | .KoboPicked | .KoboAnswer | .KoboPoured | .KoboDownload => { if a.kobo.book.len() > 0 { a.at_kobo(mut p, m, h) }; return }
         _ => ()
     }

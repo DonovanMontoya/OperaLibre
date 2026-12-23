@@ -12,8 +12,9 @@ export async function open(bytes, root) {
   // that goes takes it along, and the app, which let it go, has nothing to learn from that.
   let busy = false; const held = [];
   // A fault inside the app ends it for good, so the page is loaded again; twice within a minute, it is left standing.
+  // A book that was open may be the reason, so none opens by itself then.
   function broken(x) {
-    console.error(x); let last = 0; try { last = +sessionStorage.getItem("operalibre.crashed"); sessionStorage.setItem("operalibre.crashed", Date.now()); } catch { return; }
+    console.error(x); let last = 0; try { for (const k of Object.keys(localStorage)) if (/^operalibre\.reader\..*\.open$/.test(k)) localStorage.setItem(k, "0"); } catch { /* a private window */ } try { last = +sessionStorage.getItem("operalibre.crashed"); sessionStorage.setItem("operalibre.crashed", Date.now()); } catch { return; }
     if (Date.now() - last > 60000) location.reload();
   }
   // Hands bytes to one of the app's functions.
@@ -41,7 +42,7 @@ export async function open(bytes, root) {
   // page and 64 when it stays within the element.
   const mods = (event, node) => { const o = event.relatedTarget; return event.shiftKey | event.ctrlKey << 1 | event.altKey << 2 | event.metaKey << 3 | (event.target === node) << 4
     | (o instanceof Node && (node.compareDocumentPosition(o) & 4) > 0) << 5 | (o instanceof Node && node.contains(o)) << 6; };
-  // "keydown.stop=Escape End" is only about those keys, with .free not together with a key for commands, and with .plain not when any other key is held or somebody took it.
+  // "keydown.stop=Escape End" is only about those keys, with .free not together with a key for commands, and with .plain not when any other key is held or somebody took it. With .own only what began on the element itself counts.
   const meant = (how, event) => { const at = how.indexOf("="); return (at < 0 || how.slice(at + 1).split(" ").includes(event.key === " " ? "Space" : event.key)) && !(how.includes(".free") && (event.ctrlKey || event.altKey || event.metaKey)) && !(how.includes(".plain") && (event.defaultPrevented || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey)); };
   function heard(event) {
     const node = event.currentTarget, t = event.target, how = node.$on.get(event.type);
@@ -85,7 +86,7 @@ export async function open(bytes, root) {
       if (x.complete && x.naturalWidth > 0) show(); else x.addEventListener("load", show); }
   };
   // Things that can be stopped, by the number of what asked for them.
-  const running = new Map(), one = s => document.querySelector(s), held_bytes = {}, traps = [], homes = {}, parts = {}; let stage, mixer, popped;
+  const running = new Map(), one = s => document.querySelector(s), held_bytes = {}, traps = [], homes = {}, parts = {}; let stage, reader, mixer, popped;
   // 1 while the page can be seen, and 2 while there is a network.
   const seen = () => (document.hidden ? 0 : 1) | (navigator.onLine === false ? 0 : 2);
   let base; const db = async (how, act) => {
@@ -99,13 +100,13 @@ export async function open(bytes, root) {
     // `stream` is not read yet: `tag` then says what it is. With `idle` the time counts from the last piece that came.
     // `keepalive` lets it outlive the page, and with `range` only the status is of interest. A `strict` one
     // goes nowhere else: its answer comes from where it was sent.
-    async fetch({ method, url, token, body, parts, file, timeout, credentials, etag, hold, keep, stream, idle, keepalive, range, strict }, answer, id) {
+    async fetch({ method, url, token, body, parts, file, timeout, credentials, etag, hold, keep, stream, idle, keepalive, range, strict, cached }, answer, id) {
       let ended = false, late; const stop = new AbortController(), over = until(id, () => { ended = true; stop.abort(); }), wait_on = () => { clearTimeout(late); late = setTimeout(() => stop.abort(new DOMException("signal timed out", "TimeoutError")), timeout); };
       const say = (...x) => { if (!ended) { over(); answer(...x); } }; wait_on();
       try {
         let send = body ?? undefined; if (file) send = files[file][0];
         if (parts) { send = new FormData(); for (const x of parts) { const f = x.file && files[x.file][x.at]; f ? send.append(x.name, f, f.name) : send.append(x.name, x.text); } }
-        const r = await fetch(url, { method, body: send, cache: "no-store", credentials, signal: stop.signal, keepalive, redirect: strict ? "error" : "follow", headers: { ...(range && { Range: range }), ...(token && { Authorization: `Bearer ${token}` }), ...((body != null || file) && { "Content-Type": "application/json" }), ...(etag && { "If-None-Match": etag }) } });
+        const r = await fetch(url, { method, body: send, cache: cached ? "default" : "no-store", credentials, signal: stop.signal, keepalive, redirect: strict ? "error" : "follow", headers: { ...(range && { Range: range }), ...(token && { Authorization: `Bearer ${token}` }), ...((body != null || file) && { "Content-Type": "application/json" }), ...(etag && { "If-None-Match": etag }) } });
         if (range) { r.body?.cancel().catch(() => 0); return say(r.status, ""); }
         const h = x => r.headers.get(x), wait = h("Retry-After");
         if (stream && r.ok && r.body) { files[stream] = r; return say(r.status, "", JSON.stringify({ type: h("Content-Type") ?? "", size: h("Content-Encoding") ? 0 : Number(h("Content-Length")) })); }
@@ -230,6 +231,8 @@ export async function open(bytes, root) {
     async plugin({ name, method, with: how }, answer) { try { answer(1, JSON.stringify(await cap.nativePromise(name, method, how ?? {}) ?? null)); } catch (x) { answer(0, x?.message ?? ""); } },
     // Drawing and sound have a script of their own, which most never need.
     stage(d, answer, id) { let over = false; const go = () => stage(d, answer, id, { until }); if (stage) return go(); until(id, () => { over = true; }); import("./stage.js").then(m => { stage = m.default; if (!over) { running.delete(id); go(); } }, () => answer(0, "")); },
+    // So have a book's pages. What it hears before the script is here waits in order.
+    book(d, answer, id) { const go = () => reader(d, answer, id, { until, files, held_bytes }); if (typeof reader === "function") return go(); reader ??= import("./reader.js").then(m => { reader = m.default; }); reader.then(go, () => { reader = undefined; answer(0, ""); }); },
     // A stylesheet that only some pages need. Answers once it holds.
     sheet({ href }, answer) { let x = one(`link[href="${href}"]`); if (x?.sheet) return answer(1, ""); if (!x) { x = document.createElement("link"); x.rel = "stylesheet"; x.href = href; document.head.append(x); } x.addEventListener("load", () => answer(1, ""), { once: true }); x.addEventListener("error", () => { x.remove(); answer(0, ""); }, { once: true }); },
     uuid(_, answer) { answer(1, crypto.randomUUID()); },
@@ -288,7 +291,7 @@ export async function open(bytes, root) {
       try { if (act === "play") await m.play(); else if (act === "pause") m.pause(); else if (act === "load") m.load(); answer(1, ""); } catch (x) { answer(0, x.name); }
     }
   };
-  // `tag` is an answer's ETag and `wait` the seconds it says to wait, or -1.
+  // `tag` is an answer's ETag and `wait` the seconds it says to wait, or -1. With -2 the answer is bytes and no text.
   function answer(id, status, said, tag = "", wait = -1) {
     const tell = () => { fresh(); const t = write.encode(tag), b = typeof said === "string" ? write.encode(said) : said; let all = b; if (t.length) { all = new Uint8Array(t.length + b.length); all.set(t); all.set(b, t.length); } give(all, (p, n) => e.page_answer(app, id, Date.now(), status, t.length, wait, p, n)); apply(); };
     if (busy) held.push(tell); else tell();
@@ -315,6 +318,8 @@ export async function open(bytes, root) {
       case 8: { const p = nodes[num()], x = nodes[num()], n = nodes[num() || -1], next = n?.$mark ?? n, to = x.$home ?? p; if (x.$mark && !x.parentNode) document.body.append(x); to.insertBefore(x.$mark ?? x, next?.parentNode === to ? next : null); break; }
       case 9: { const gone = num(), all = num(); nodes[gone].$mark?.remove(); nodes[gone].remove(); nodes[gone] = undefined; for (let k = 1; k < all; k++) { const id = num(); if (nodes[id].$mark) nodes[id].remove(); nodes[id] = undefined; } break; }
       case 10: { const id = num(), what = text(), d = JSON.parse(text()); later.push(() => asks[what](d, (...x) => id && answer(id, ...x), id)); break; }
+      // Bytes for something asked for after them.
+      case 11: { const name = text(), l = num(); held_bytes[name] = b.slice(i, i + l); i += l; break; }
       default: throw Error("Unknown change");
     }
     busy = false;

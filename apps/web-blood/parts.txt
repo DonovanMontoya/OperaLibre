@@ -1,6 +1,7 @@
 # The parts of the app that load later, and the functions they are entered by. Nothing else may call these without asking
 # `App.has` first; app/parts.blood says how. All that only these functions need moves along by itself.
 story: App.at_story App.draw_story App.close_story
+reader: App.at_reader App.settle_reader App.draw_book_room
 rooms: App.at_rooms App.settle_rooms App.draw_room App.stores_busy
 extras: App.at_extras App.do_extra App.draw_extra App.count_clips
 games: App.at_games App.draw_games App.settle_games

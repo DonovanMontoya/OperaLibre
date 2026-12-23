@@ -13,6 +13,7 @@ const DO_LISTEN: u8 = 7
 const DO_PUT: u8 = 8
 const DO_REMOVE: u8 = 9
 const DO_ASK: u8 = 10
+const DO_BYTES: u8 = 11
 
 priv fn put(mut out: std.bytes.Bytes, n: u32) {
     let x = n
@@ -41,6 +42,8 @@ pub struct Heard {
     pub tag: str = ""
     /// The seconds an answer says to wait before asking again, or -1.
     pub wait: f64 = -1.0
+    /// An answer that is bytes and no text.
+    pub raw: Vec<u8> = []
 }
 
 pub struct Waiting<M> { id: u32, then: M, stays: bool }
@@ -354,6 +357,9 @@ pub fn Page.answered<M: std.Clone>(mut p: Page<M>, id: u32) -> Option<M> {
 pub fn Page.ask<M>(mut p: Page<M>, what: str, details: str, move then: Option<M>) -> u32 { p.asks.ask(what, details, move then) }
 pub fn Page.watch<M>(mut p: Page<M>, what: str, details: str, move then: M) -> u32 { p.asks.watch(what, details, move then) }
 pub fn Page.stop<M: std.Storable>(mut p: Page<M>, id: u32) { p.asks.stop(id) }
+
+/// Gives the host bytes to keep under a name, for something asked for next.
+pub fn Page.hand<M>(mut p: Page<M>, name: str, bytes: [u8]) { p.asks.out.push_byte(DO_BYTES); put_str(mut p.asks.out, name); put_text(mut p.asks.out, bytes) }
 
 /// What the host has to do, written into `to`. Answers how much there is; nothing is lost when it does not fit.
 pub fn Page.take<M>(mut p: Page<M>, mut to: [u8]) -> u32 {

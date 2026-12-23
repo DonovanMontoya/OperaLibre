@@ -1,0 +1,102 @@
+/// The button in the reader that has a book's narration aligned with its text, and how far that is. It belongs to the rooms,
+/// which know jobs already.
+namespace app
+
+struct Resync {
+    /// The book asked about before it is aligned anew, and what holds the keyboard then.
+    book: str = ""
+    trap: u32 = 0
+    job: Option<rules.Job> = .None
+    /// The book whose reader this was last looked up for.
+    of: str = ""
+    error: str = ""
+    notice: str = ""
+    timer: u32 = 0
+}
+
+@derive(Copy)
+enum SyncMsg { Look, Press, Begin, Started, Jobs, Poll, Job }
+
+fn App.at_sync_tools(mut a: App, mut p: dom.Page<Msg>, m: SyncMsg, h: dom.Heard) {
+    let id = a.resync.of.clone()
+    match m {
+        // A job goes on when the page is closed, so one that is under way is found again.
+        .Look => {
+            let .Some(i) = a.selected_at() else { return }
+            a.resync.of = a.library.books[i].id.clone()
+            a.resync.notice = ""
+            let mine = if a.resync.job is .Some(j) { j.target_id == Option<str>.Some(a.resync.of.clone()) } else { false }
+            if !mine { a.ask(mut p, "GET", "/api/jobs?kind=sync-generate", .None, .Window(.Sync(.Jobs))) }
+        }
+        .Press => { let precise = if a.selected_at() is .Some(i) { is_precise(a.library.books[i]) } else { false }; if precise { a.ask_resync(mut p, id) } else { a.start_resync(mut p, id) } }
+        .Begin => a.start_resync(mut p, id)
+        .Started => {
+            if !went_well(h) { a.resync.error = said(h, "Could not start readalong sync generation."); return }
+            let r = rules.Reader.new("{\"id\":${quoted(text_in(h.text, "jobId"))},\"kind\":\"sync-generate\",\"targetId\":${quoted(id)},\"status\":\"queued\"}")
+            a.resync.job = rules.read_job(mut r)
+            a.wait_for_sync(mut p)
+        }
+        .Jobs => if went_well(h) {
+            let r = rules.Reader.new(h.text)
+            for j in rules.read_jobs(mut r) { if j.kind == "sync-generate" && j.target_id == Option<str>.Some(id.clone()) && is_open(j) { a.resync.job = .Some(j.clone()); a.wait_for_sync(mut p); break } }
+        }
+        .Poll => {
+            a.resync.timer = 0
+            let .Some(j) = a.resync.job else { return }
+            if !is_open(j) { return }
+            if seen(h) { a.ask(mut p, "GET", "/api/jobs/${rules.percent(j.id)}", .None, .Window(.Sync(.Job))) } else { a.wait_for_sync(mut p) }
+        }
+        .Job => {
+            if h.status == 404 { a.resync.job = .None; a.resync.notice = "This sync was removed from the queue."; return }
+            if went_well(h) {
+                let r = rules.Reader.new(h.text)
+                if rules.read_job(mut r) is .Some(j) {
+                    let over = j.status == "completed"
+                    a.resync.job = .Some(j)
+                    if over { a.resync.notice = "Sync improved: the narration is now aligned sentence by sentence."; handle(mut a, mut p, .Reader(.Anew), h); a.load(mut p); return }
+                }
+            }
+            a.wait_for_sync(mut p)
+        }
+    }
+}
+priv fn is_open(j: rules.Job) -> bool { j.status == "queued" || j.status == "running" || j.status == "paused" }
+priv fn is_precise(b: rules.Book) -> bool { b.reading_kind(true) == Option<rules.ReadingFilter>.Some(.FollowAlong) }
+/// Starts it for a book.
+fn App.start_resync(mut a: App, mut p: dom.Page<Msg>, book: str) {
+    a.resync.of = book.clone()
+    a.resync.error = ""
+    a.resync.notice = ""
+    a.ask(mut p, "POST", "/api/books/${rules.percent(book)}/sync/generate", .None, .Window(.Sync(.Started)))
+}
+priv fn App.wait_for_sync(mut a: App, mut p: dom.Page<Msg>) { p.stop(a.resync.timer); if a.resync.job is .Some(j) { if is_open(j) { a.resync.timer = p.ask("after", if j.status == "paused" { "{\"ms\":15000}" } else { "{\"ms\":2000}" }, .Some(.Window(.Sync(.Poll)))) } } }
+
+fn App.draw_sync_tools(a: App, mut v: dom.View<Msg>) {
+    let .Some(i) = a.selected_at() else { return }
+    let d = a.resync
+    let precise = is_precise(a.library.books[i])
+    let w = rules.sync_job_view(a.library.books[i].id, d.job, a.now)
+    let paused = w.mine && (if d.job is .Some(j) { j.status == "paused" } else { false })
+    v.el("div", "epub-sheet-row") { mut v => v.el("button", "download-btn") { mut v =>
+        plain(mut v, .Window(.Sync(.Press))); v.flag("disabled", w.running); v.attr("title", if precise { "Regenerate the narration sync map" } else { "Align the narration to the text for sentence-exact highlighting" })
+        if paused { icon(mut v, icon_pause(), 13, true) } else if w.running { spin(mut v, 13) } else { icon(mut v, icon_sparkles(), 13, true) }
+        v.words("span", "", if paused { "Sync paused" } else if precise { "Re-sync" } else { "Improve sync" })
+    } }
+    if !w.running { v.words("p", "readalong-synchint", if precise { "This book is aligned sentence by sentence against its narration. Re-sync rebuilds that map from the audio and the text — worth doing when either file has been replaced." } else { "This book has no alignment yet, so the reader only opens to the chapter being played. Improve sync listens to the narration on the server and matches it to the text sentence by sentence, so the highlight lands on the sentence being read. It runs in the background for everyone on this server and can take a long while on a full-length book." }) } else { v.skip() }
+    if w.mine && d.job is .Some(j) {
+        if paused { v.one_of("div", "readalong-genstatus", "paused") { mut v => v.attr("role", "status"); v.text("Sync paused; completed sections are saved. Resume it in Administration → Experiments.") } } else if w.running { v.one_of("div", "sync-progress", "progress") { mut v =>
+            v.attrs("role=status|aria-live=polite")
+            v.el("div", "sync-progress-head") { mut v =>
+                v.words("span", "sync-progress-step", if j.status == "queued" { "Waiting for another sync to finish" } else if j.pause_requested { "Stopping sync; completed sections stay saved" } else { let s = j.step ?? ""; if s.len() > 0 { s } else { "Aligning the narration to the text" } })
+                if w.percent is .Some(n) { v.words("span", "sync-progress-percent", "${rules.number(n)}%") }
+            }
+            v.el("div", "sync-progress-track") { mut v =>
+                v.attrs("role=progressbar|aria-label=Sync generation progress|aria-valuemin=0|aria-valuemax=100")
+                if w.percent is .Some(n) { let s = rules.number(n); v.attr("aria-valuenow", s); v.attr("aria-valuetext", "$s% aligned"); v.el("div", "sync-progress-fill") { mut v => v.attr("style", "width: $s%;") } } else { v.attr("aria-valuetext", "Starting"); v.bare("div", "sync-progress-fill waiting") }
+            }
+            v.words("div", "sync-progress-note", w.note)
+        } } else if j.status == "failed" { if j.problem(language_name) is .Some(q) { draw_problem(mut v, q, "readalong-genstatus error", false) } }
+    }
+    if d.error.len() > 0 { v.one_of("div", "readalong-genstatus error", "error") { mut v => v.text(d.error) } }
+    if d.notice.len() > 0 { v.one_of("div", "readalong-genstatus notice", "notice") { mut v => v.text(d.notice) } }
+}

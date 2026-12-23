@@ -258,7 +258,7 @@ pub fn covers_to_drop(files: [CachedCover], incoming: f64) -> Option<Vec<str>> {
     .Some(out)
 }
 
-priv fn compare_numbers(a: f64, b: f64) -> std.Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+pub fn compare_numbers(a: f64, b: f64) -> std.Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
 
 /// Covers are fetched one after another, and each only once however many places ask for it.
 pub struct CoverQueue { keys: Vec<str> }

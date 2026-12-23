@@ -41,7 +41,7 @@ export const browser = await chromium.launch({ executablePath: exe, args: ["--bl
 // `look` compares pictures of the page too, or of one element, but for a few hundred dots: React cuts sentences into pieces, which moves letters by a hair. `calm` asks for less motion, `hide` leaves elements out, `ignore` requests, and `count` compares how often each is made.
 let nth = 0; const [part, parts] = (process.env.PART ?? "1/1").split("/").map(Number);
 export function scenario(name, o) { if (nth++ % parts === part - 1 && (!process.env.ONLY || new RegExp(process.env.ONLY).test(name))) waiting.push([name, o]); }
-async function run(name, { api = {}, store = {}, steps = [], width = 1200, height = 800, calm = true, hide = [], ignore = [], count = false, settle = 4, now, zone, platform, only, title, noGl, tones, look }, out) {
+async function run(name, { api = {}, store = {}, steps = [], width = 1200, height = 800, calm = true, hide = [], ignore = [], count = false, settle = 4, now, zone, platform, only, title, noGl, tones, look, also, unkept }, out) {
   const leave = [...LATER, ...ignore]; for (const x of leave) left_out.add(String(x));
   const both = await Promise.all([react, blood].map(async dist => {
     const s = await serve(dist, { ...DEFAULTS, ...(typeof api === "function" ? api() : api) }), c = await browser.newContext({ viewport: { width, height }, acceptDownloads: true, reducedMotion: calm ? "reduce" : "no-preference", ...(zone && { timezoneId: zone }) }), p = await c.newPage(), wrong = [];
@@ -75,7 +75,7 @@ async function run(name, { api = {}, store = {}, steps = [], width = 1200, heigh
       if (act) await act(p).catch(e => wrong.push(`${label}: ${e.message.split("\n")[0]}`));
       // Once nothing has changed for a while. A page that is being loaded again cannot be asked, so that is tried until it can.
       let last = ""; for (let i = 0; i < 40 && !last; i++) last = await p.evaluate(quiet, settle * 40).then(() => p.evaluate(shown, { hide, only }).then(async x => title ? `${await p.title()}\n${x}` : x)).catch(() => p.waitForTimeout(50));
-      return clean(last);
+      return clean(last + (also ? `\n${await also(p).catch(e => `cannot be asked: ${e.message.split("\n")[0]}`)}` : ""));
     }));
     if (process.env.DUMP && got[0] !== got[1]) got.forEach((x, i) => fs.writeFileSync(path.join(process.env.DUMP, `${name} ${label} ${i ? "blood" : "react"}`.replace(/[^\w ]/g, "").replaceAll(" ", "_")), x));
     const [a, b] = got.map(x => x.split("\n")), at = a.findIndex((x, i) => x !== b[i]) < 0 ? a.length : a.findIndex((x, i) => x !== b[i]);
@@ -86,7 +86,7 @@ async function run(name, { api = {}, store = {}, steps = [], width = 1200, heigh
   // Which requests are made, not in what order: several go out at once. A browser sends one again when the line drops.
   const list = both.map(({ s, clean }) => { const all = s.asked.filter(x => !x[1].includes("/cover") && !leave.some(l => l.test(x[1]))).map(x => clean(JSON.stringify(x))).sort(); return JSON.stringify(count ? all : [...new Set(all)]); });
   check(out, `${name}: asks the same of the server`, list[0] === list[1], `\n  React ${list[0]}\n  Blood ${list[1]}`);
-  const kept = await Promise.all(both.map(({ p, clean }) => p.evaluate(() => JSON.stringify(Object.fromEntries(Object.entries(localStorage).sort()), null, 1)).then(clean))); check(out, `${name}: keeps the same`, kept[0] === kept[1], `\n  React ${kept[0]}\n  Blood ${kept[1]}`);
+  const kept = await Promise.all(both.map(({ p, clean }) => p.evaluate(q => JSON.stringify(Object.fromEntries(Object.entries(localStorage).filter(([k]) => !q || !new RegExp(q, "i").test(k)).sort()), null, 1), unkept).then(clean))); check(out, `${name}: keeps the same`, kept[0] === kept[1], `\n  React ${kept[0]}\n  Blood ${kept[1]}`);
   for (const [i, k] of ["React", "Blood"].entries()) if (both[i].wrong.length) check(out, `${name}: no errors in ${k}`, false, both[i].wrong.join("; "));
   for (const { c, s } of both) { await c.close(); s.stop(); }
 }

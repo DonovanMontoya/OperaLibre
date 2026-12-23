@@ -359,7 +359,7 @@ fn App.tell(mut a: App, mut p: dom.Page<Msg>, steps: Vec<rules.EventStep>) {
         }
         .ClearTimer { timer } => { if timer == rules.EventTimer.Skip { p.stop(a.player.diary.skip_timer); a.player.diary.skip_timer = 0 } else { p.stop(a.player.diary.stop_timer); a.player.diary.stop_timer = 0 } }
         .Send { book, event, closing } => {
-            if a.player.diary.silent { continue }
+            if a.player.diary.silent || a.is_demo() { continue }
             let o = rules.Out.new()
             o.open('{'); o.field("bookId", book); o.field_number("tzOffsetMinutes", a.env.tz_offset_minutes.to_f64())
             match event {

@@ -8,8 +8,9 @@ The app is Blood compiled to WebAssembly. It draws the page as ordinary HTML ele
 the existing stylesheets are used unchanged.
 
 - **Some JavaScript stays.** WebAssembly cannot touch a page, so `host/host.js` carries out changes, passes events in and
-  offers what a browser has: sound, storage, files, windows. `host/stage.js` draws and plays the year in review and loads
-  only with it. They decide next to nothing; the exceptions are that a Kobo download that ends short is refused and that
+  offers what a browser has: sound, storage, files, windows. `host/stage.js` draws and plays the year in review, and
+  `host/reader.js` lays out, measures and marks a book's page; each loads only when needed. What may be in a book's page is
+  decided in Blood, which writes every page anew. They decide next to nothing; the exceptions are that a Kobo download that ends short is refused and that
   the keyboard's place moves only when it was lost.
 - **Blood's own `ui` package is not used.** It paints on a canvas, which would lose the stylesheets, text selection,
   the browser's own form fields and password managers, and could not show a book's HTML.
@@ -25,11 +26,12 @@ Measured 2026-12-23, packed with Brotli as the web app's files are:
 
 | | React | Blood |
 |---|---|---|
-| What the first page loads | 207 KB | 319 KB, and 12 KB of script |
+| What the first page loads | 207 KB | 322 KB, and 12 KB of script |
 | The player's sheets, clips, samples and small window | in the first page | 55 KB |
-| Settings, administration, stores, gifts, dialogs | about 95 KB | 268 KB |
+| Settings, administration, stores, gifts, dialogs | about 95 KB | 272 KB |
 | Year in review | part of the above | 72 KB, and 10 KB of script and shaders |
 | Games | not measured alone | 69 KB |
+| The EPUB reader | about 30 KB, estimated | 112 KB, and 4 KB of script |
 
 - It is not one mistake. Compiled code is larger than JavaScript: clearing one text takes 40 to 60 bytes, and passing a
   fixed text to a function about 35. Handlers and drawing closures make up a large part of it.
@@ -40,6 +42,7 @@ Measured 2026-12-23, packed with Brotli as the web app's files are:
 - The rooms and the player's sheets are fetched when the browser is idle, so that opening them does not wait, but not when the reader asked the
   browser to spare data. A click on something that is still on its way waits for it. A part of another build cannot be
   joined to the running app; the page is then loaded again.
+- The reader is fetched when a book with an EPUB is looked at, but not when data is spared.
 - Building the app takes 2.3 GB of memory. With less, the compiler stops without saying why.
 
 ## Compared with React
@@ -54,14 +57,15 @@ keyboard is, what was asked of the server and what was stored.
 | `verify_player`, `verify_player_more`: playing and keeping the place | 1,441 | 0, see below |
 | `verify_settings`: ledger, year in review, settings | 723 | 0 |
 | `verify_admin`: administration, stores, dialogs | 660 | 0 |
-| `verify_parts`: parts that come late, not at all or from another build | 20 | 0 |
-| `verify_games`: the five games, with the same dice | 426 | 4 in one run, 0 in three more of the game concerned |
+| `verify_parts`: parts that come late, not at all or from another build | 39 | 0 |
+| `verify_games`: the five games, with the same dice | 426 | 1, see below |
 | `verify_gifts`, `verify_gift_setup`: giving a book, and the owner's broker over HTTPS | 404 | 0 |
-| `verify_demo`: the demo | 30 | 0 |
+| `verify_demo`: the demo, with reading and following its book | 43 | 0 |
+| `verify_reader`: pages, looks, following, sync, and books that mean harm | 479 | 0 |
 
-The last full run had 7 differences, all in the player: a second of clock, one report more, or an order of notes that depends
-on which answer comes first. Repeated five times with less going on beside them, those scenarios had none. In one of them the
-note about a place lacked the name of the device; the place itself was the same.
+The last full run also had one difference in the player and two in the sync queue. Repeated alone, they did not come back.
+
+In Orrery the bodies lie in the same places, but turned by a few degrees: how they roll depends on when the browser draws.
 
 In Folio a piece falls by itself, so the two apps are sometimes a row apart when they are compared. Where React draws lots an
 unknown number of times (another cover for the puzzle), the pieces themselves are left out of the comparison.
@@ -80,10 +84,19 @@ Measured on each area alone, before they were put together, on a busy machine.
 | Opening the ledger the first time | 369 ms | 78 ms |
 | Opening the year in review the first time | 385 ms | 83 ms |
 | A day chosen in the ledger | **10 ms** | 13 ms |
+| Opening a book (files answered after 60 ms) | 384 ms | 300 ms |
+| Turning a page | 48 ms | 15 ms |
+| Jumping to another chapter | **118 ms** | 126 ms |
+| Larger letters in a book | 122 ms | 22 ms |
 | The list of accounts in administration | **faster** | 20 to 30% slower |
 
 ## Different on purpose
 
+- Links that lead out of a book are taken from its page. React leaves them for the browser to block.
+- A book's page shows before its pictures have loaded, then settles.
+- A sentence that occurs twice is marked where it is being read; React may mark the first one.
+- Archives that unpack to more than 200 times their size are refused (files over 4 MB).
+- After a fault in the app an open book stays shut, so that it cannot fail again and again.
 - Folio and Orrery ask for no frames while nothing moves. React runs both with every frame of the screen, Folio until it is paused.
 - The demo answers in the server's place from one file, so the rest of the app does not know of it.
 - Two clicks before the page could change send a request once. React sends it twice.
@@ -101,14 +114,15 @@ Measured on each area alone, before they were put together, on a busy machine.
 - Fingers, dragging, screen readers, other keyboards and languages.
 - Real sound: the tests play generated files, and nobody has listened to the volume boost.
 - The phone settings page is compared by its elements, not by its look.
-- Share videos of the year in review were never made in a test. The question before a book is aligned again is written,
-  but nothing opens it yet.
+- Share videos of the year in review were never made in a test.
+- Books as shops sell them: the reader was tried with made-up ones and the demo's Alice. A page with tens of thousands of
+  nested elements freezes it for about 20 seconds, as in React.
 
 ## Not ported
 
-- The readers (EPUB, following along) and the desk view.
+- The desk view, the turning page's animation, and books kept on the phone for reading.
 - Receiving gifts, which only the phone apps do, and chapter notes on a book's page.
-- The demo's year in review, and its reader.
+- The demo's year in review.
 - The list of purchases at Audible, its activity panel and the choice of accounts.
 - Reordering Up Next by dragging; "Move earlier" does the same.
 - The phone apps' own layout, of which only the tabs for games and settings are here, and what else they do differently: downloads, files from the phone, sharing through the phone, CarPlay and the back bar.

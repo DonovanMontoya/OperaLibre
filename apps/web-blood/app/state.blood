@@ -48,6 +48,7 @@ struct App {
     audible: Audible = Audible {}
     parts: Parts = Parts {}
     games: Games = Games {}
+    reading: Reading = Reading {}
 }
 
 @derive(Copy)
@@ -90,6 +91,7 @@ enum Msg {
     Imports(ImportMsg)
     Audible(AudibleMsg)
     Games(GamesMsg)
+    Reader(ReaderMsg)
     /// This part of the program is here, or could not be had.
     Part(Part)
 }
@@ -103,7 +105,7 @@ fn handle(mut a: App, mut p: dom.Page<Msg>, move m: Msg, h: dom.Heard) {
     a.still = false
     // The server no longer knows this sign-in. At the door a wrong password is an answer like any other, and what a sound
     // file answers says nothing about the sign-in.
-    if h.status == 401 && !a.may_be_refused(m) && !(m is .Settings(.AliasIn) | .Player(.Probed(_))) { a.signed_out(mut p); return }
+    if h.status == 401 && !a.may_be_refused(m) && !(m is .Settings(.AliasIn) | .Player(.Probed(_)) | .Reader(.Text(_)) | .Reader(.Taken)) { a.signed_out(mut p); return }
     if a.waits(mut p, m, h) { return }
     match m {
         .Status => a.got_status(mut p, h)
@@ -125,9 +127,11 @@ fn handle(mut a: App, mut p: dom.Page<Msg>, move m: Msg, h: dom.Heard) {
         .Later(.Unplay) => a.ask_done(.Unplay, false)
         .Games(x) => { a.at_games(mut p, x, h); if a.still { return } }
         .Part(x) => a.part_came(mut p, x, h)
+        .Reader(.Toggle) | .Reader(.TogglePlaying) | .Reader(.Close) | .Reader(.Reload) => if m is .Reader(r) { a.at_reading(mut p, r) }
+        .Reader(r) => { a.at_reader(mut p, r, h); if a.still { return } }
         _ => a.at_rooms(mut p, m, h)
     }
-    if a.phase == Phase.Ready && a.user is .Some { if a.has(.Rooms) { a.settle_rooms(mut p) }; if a.has(.Games) { a.settle_games(mut p) }; a.settle_shell(mut p) }
+    if a.phase == Phase.Ready && a.user is .Some { if a.has(.Rooms) { a.settle_rooms(mut p) }; if a.has(.Games) { a.settle_games(mut p) }; a.settle_shell(mut p); if a.has(.Reader) { a.settle_reader(mut p) } }
 }
 
 fn draw(a: App, mut v: dom.View<Msg>) {

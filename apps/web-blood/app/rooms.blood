@@ -47,12 +47,13 @@ priv fn App.refresh_stores(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
 
 /// Where in the page something of the rooms is drawn.
 @derive(Copy, Eq)
-enum Corner { Resync, Ledger, Windows, Settings, Store, StoreSettings }
+enum Corner { SyncTools, Resync, Ledger, Windows, Settings, Store, StoreSettings }
 
 @inline(never)
 fn App.draw_room(a: App, mut v: dom.View<Msg>, r: Corner) {
     match r {
         .Resync => a.draw_resync(mut v)
+        .SyncTools => a.draw_sync_tools(mut v)
         .Ledger => a.draw_ledger(mut v)
         .Windows => a.draw_windows(mut v)
         .Settings => a.draw_settings(mut v)

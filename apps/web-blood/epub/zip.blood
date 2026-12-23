@@ -1,0 +1,123 @@
+/// The list of files in a ZIP archive, read from pieces of it. The archive itself stays with the browser.
+namespace epub
+
+/// No file larger than this is unpacked, and no book that says it holds more than that is opened.
+pub const MEMBER_MOST: u64 = 64 * 1024 * 1024
+const ALL_MOST: u64 = 256 * 1024 * 1024
+/// Pictures of one book that may be unpacked at a time.
+pub const HELD_MOST: u64 = 128 * 1024 * 1024
+const MEMBERS_MOST: u64 = 50000
+/// Text packs to a tenth, rarely to a fiftieth. What is large and packs far better was made to fill memory.
+const RATIO_MOST: u64 = 200
+const RATIO_FROM: u64 = 4 * 1024 * 1024
+/// How much of the end of a file holds the note on where its list is.
+pub const TAIL: u64 = 65557 + 76
+
+pub struct Member { pub name: str, pub packed: bool, pub at: u64, pub length: u64, pub size: u64 }
+/// Where the list of files is.
+@derive(Copy)
+pub struct Listing { pub at: u64, pub length: u64, pub count: u64 }
+
+@inline(never)
+priv fn two(d: [u8], at: u64) -> u64 { d[at].to_u64() | (d[at + 1].to_u64() << 8) }
+priv fn four(d: [u8], at: u64) -> u64 { two(d, at) | (two(d, at + 2) << 16) }
+priv fn eight(d: [u8], at: u64) -> u64 { four(d, at) | (four(d, at + 4) << 32) }
+
+/// Reads the end of an archive of `whole` bytes.
+pub fn find_listing(tail: [u8], whole: u64) -> Listing fails { Broken } {
+    if tail.len() < 22 || whole < tail.len() { fail broken("EPUB ZIP archive is truncated") }
+    let i = tail.len() - 22
+    while true {
+        if four(tail, i) == 0x06054b50 && i + 22 + two(tail, i + 20) == tail.len() { break }
+        if i == 0 { fail broken("EPUB ZIP archive is missing central directory") }
+        i -= 1
+    }
+    let l = Listing { at: four(tail, i + 16), length: four(tail, i + 12), count: two(tail, i + 10) }
+    // A large archive has the numbers in a second note before this one.
+    if (l.count == 0xffff || l.length == 0xffffffff || l.at == 0xffffffff) && i >= 20 && four(tail, i - 20) == 0x07064b50 {
+        let (at, from) = (eight(tail, i - 12), whole - tail.len())
+        if at >= from && at - from <= tail.len() - std.num.min(tail.len(), 56) && tail.len() >= 56 && four(tail, at - from) == 0x06064b50 {
+            let k = at - from
+            l = Listing { at: eight(tail, k + 48), length: eight(tail, k + 40), count: eight(tail, k + 32) }
+        }
+    }
+    if l.count > MEMBERS_MOST || l.length > whole || l.at > whole - l.length { fail broken("EPUB central directory is out of bounds") }
+    l
+}
+
+/// What JavaScript's TextDecoder makes of a name.
+@inline(never)
+fn words(d: [u8]) -> str { std.text.from_utf8_lossy(d) }
+
+/// Reads the list of files.
+pub fn read_listing(d: [u8], count: u64) -> Vec<Member> fails { Broken } {
+    let out: Vec<Member> = []
+    let (at, total) = (0u64, 0u64)
+    for _ in 0..count {
+        if d.len() < 46 || at > d.len() - 46 { break }
+        if four(d, at) != 0x02014b50 { fail broken("Invalid ZIP central directory entry") }
+        let (method, length, size, place) = (two(d, at + 10), four(d, at + 20), four(d, at + 24), four(d, at + 42))
+        let (from, more) = (at + 46, at + 46 + two(d, at + 28))
+        let after = more + two(d, at + 30)
+        let next = after + two(d, at + 32)
+        if next > d.len() { fail broken("Truncated ZIP central directory entry") }
+        if size == 0xffffffff || length == 0xffffffff || place == 0xffffffff {
+            let k = more
+            while k + 4 <= after {
+                let (kind, n) = (two(d, k), two(d, k + 2))
+                k += 4
+                if k + n > after { break }
+                if kind == 1 {
+                    let c = k
+                    if size == 0xffffffff && c + 8 <= k + n { size = eight(d, c); c += 8 }
+                    if length == 0xffffffff && c + 8 <= k + n { length = eight(d, c); c += 8 }
+                    if place == 0xffffffff && c + 8 <= k + n { place = eight(d, c) }
+                    break
+                }
+                k += n
+            }
+        }
+        if method == 0 && length != size { fail broken("Stored ZIP entry size mismatch") }
+        if size > ALL_MOST || total + size > ALL_MOST { fail Broken { why: "This EPUB exceeds the 256 MiB unpacked archive size limit.", large: true } }
+        total += size
+        let name = words(d[from..more])
+        if is_inside(name) && (method == 0 || method == 8) { out.push(Member { name, packed: method == 8, at: place, length, size }) }
+        at = next
+    }
+    out
+}
+
+/// Whether a name is that of a file and stays within the book.
+priv fn is_inside(name: str) -> bool {
+    if name.len() == 0 || name.ends_with("/") { return false }
+    for i in 0..name.len() { if name.byte(i) == '\\' || name.byte(i) < 32 { return false } }
+    for part in rules.pieces(name, '/') { if part == ".." { return false } }
+    true
+}
+
+/// Refuses a file that is too large to unpack, before anything of it is touched.
+pub fn Member.fits(m: Member) fails { Broken } {
+    if m.size > MEMBER_MOST || m.length > MEMBER_MOST { fail Broken { why: "An EPUB entry exceeds the 64 MiB offline size limit.", large: true } }
+    if m.size > RATIO_FROM && m.size / RATIO_MOST > m.length { fail Broken { why: "A file in this EPUB unpacks to far more than a book holds.", large: true } }
+}
+
+/// Where a file's bytes begin, from the 30 bytes at `at`, in an archive of `whole` bytes.
+pub fn Member.begins(m: Member, head: [u8], whole: u64) -> u64 fails { Broken } {
+    if head.len() < 30 || four(head, 0) != 0x04034b50 { fail broken("Invalid ZIP local header for ${m.name}") }
+    let from = m.at + 30 + two(head, 26) + two(head, 28)
+    if from > whole || m.length > whole - from { fail broken("Truncated ZIP entry data for ${m.name}") }
+    from
+}
+
+/// The file for a path, which may be written with percent signs. Of two with one name the last counts.
+pub fn member_of(all: [Member], path: str) -> Option<u64> {
+    let from: u64 = 0
+    while from < path.len() && path.byte(from) == '/' { from += 1 }
+    let raw = path[from..path.len()].clone()
+    let i = all.len()
+    while i > 0 { i -= 1; if all[i].name == raw { return .Some(i) } }
+    let plain = rules.decoded(raw)
+    i = all.len()
+    while i > 0 { i -= 1; if all[i].name == plain { return .Some(i) } }
+    .None
+}

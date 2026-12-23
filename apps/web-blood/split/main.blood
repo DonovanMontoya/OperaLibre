@@ -1,4 +1,5 @@
-/// split PROGRAM PARTS OUT: writes OUT/app.wasm and OUT/app-NAME.wasm for each part.
+/// split PROGRAM PARTS OUT [names]: writes OUT/app.wasm and OUT/app-NAME.wasm for each part. With `names` it also writes
+/// OUT/app.txt and so on: the size and name of every function in it, in their order.
 namespace split
 
 struct Usage {}
@@ -6,7 +7,7 @@ struct Usage {}
 priv fn run() needs { std.sys.Fs, std.sys.Env } fails { Unfit, Usage, std.sys.IoError } {
     let args: Vec<str> = []
     while std.sys.Env.arg(args.len()) is .Some(a) { args.push(a.clone()) }
-    if args.len() != 3 { fail Usage {} }
+    if args.len() != 3 && args.len() != 4 { fail Usage {} }
     let p = read_program(std.sys.Fs.read(args[0])?)?
     let parts = read_parts(std.text.from_utf8_lossy(std.sys.Fs.read(args[1])?))?
     let s = p.share(parts)?
@@ -15,6 +16,7 @@ priv fn run() needs { std.sys.Fs, std.sys.Env } fails { Unfit, Usage, std.sys.Io
         let name = if k == 0 { "app" } else { "app-${parts[k - 1].name}" }
         let bytes = p.write_share(s, l, k.to_u8() + 1)?
         std.sys.Fs.write("${args[2]}/$name.wasm", bytes)?
+        if args.len() == 4 { std.sys.Fs.write("${args[2]}/$name.txt", std.bytes.of_str(p.names_in(s, k.to_u8() + 1)))? }
     }
 }
 

@@ -148,12 +148,14 @@ priv fn action_face(mut v: dom.View<Msg>, small: bool, i: Icon, short: str, long
 
 priv fn gift_action(mut v: dom.View<Msg>) { v.el("button", "book-action-item") { mut v => plain(mut v, .Gift(.Open)); v.attr("aria-haspopup", "dialog"); icon(mut v, icon_gift(), 18, true); v.words("span", "", "Gift this book") } }
 
-priv fn App.read_action(_a: App, mut v: dom.View<Msg>, b: rules.Book, small: bool) {
+priv fn App.read_action(a: App, mut v: dom.View<Msg>, b: rules.Book, small: bool) {
     let text = b.reading_file is .Some
     if text || has_extras(b) {
-        v.el("button", "${if small { "book-action" } else { "download-btn" }} book-action-read ") { mut v =>
-            v.attr("aria-pressed", "false"); v.attr("aria-label", "Open ${if text { "read along" } else { "extras" }} for ${b.title}"); v.attr("title", if text { "Open ebook reader" } else { "Open extras" })
-            plain(mut v, .Later(.Reader))
+        let open = a.reading.open
+        let word = if open { "Close" } else { "Open" }
+        v.el("button", "${if small { "book-action" } else { "download-btn" }} book-action-read ${if open { "active" } else { "" }}") { mut v =>
+            v.attr("aria-pressed", yes_no(open)); v.attr("aria-label", "$word ${if text { "read along" } else { "extras" }} for ${b.title}"); v.attr("title", if text { "$word ebook reader" } else { "$word extras" })
+            plain(mut v, .Reader(.Toggle))
             if text { action_face(mut v, small, icon_book_open(), "Read along", "Read along") } else { action_face(mut v, small, icon_images(), "Extras", "Extras") }
         }
     } else if small { v.el("span", "book-action book-action-read is-unavailable") { mut v => action_face(mut v, true, icon_book_open(), "No ebook", "") } }
@@ -362,7 +364,7 @@ priv fn App.draw_invite(a: App, mut v: dom.View<Msg>, b: rules.Book) {
             v.words("strong", "", if !text { "Extras included with this book" } else if extras { "Read along with the ebook — extras included" } else { "Read along with the ebook" })
             v.words("span", "", if text { reading_words(a, b) } else { extra_words(b) })
         }
-        v.el("button", "download-btn active") { mut v => plain(mut v, .Later(.Reader)); icon(mut v, if text { icon_book_open() } else { icon_images() }, 13, true); v.words("span", "", if text { "Open reader" } else { "View extras" }) }
+        v.el("button", "download-btn active") { mut v => plain(mut v, .Reader(.Toggle)); icon(mut v, if text { icon_book_open() } else { icon_images() }, 13, true); v.words("span", "", if text { "Open reader" } else { "View extras" }) }
     }
 }
 priv fn reading_words(a: App, b: rules.Book) -> str {
@@ -454,7 +456,7 @@ priv fn App.draw_details(a: App, mut v: dom.View<Msg>, at: u64, over: bool) {
         }
     }
     if a.is_demo() { a.draw_credits_of_demo(mut v) }
-    a.draw_invite(mut v, b)
+    if a.reading.open { v.skip() } else { a.draw_invite(mut v, b) }
     if here && a.now_playing() { a.draw_transport(mut v) } else { v.el("div", "book-preview-actions") { mut v =>
         v.el("button", "round-button primary") { mut v => v.attr("aria-label", "Play ${b.title}"); plain(mut v, .Player(.Play(at.to_u32()))); filled(mut v, icon_play(), 30) }
         let left = time_left(b)

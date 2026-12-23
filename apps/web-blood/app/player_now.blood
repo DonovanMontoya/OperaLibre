@@ -117,7 +117,7 @@ priv fn App.draw_utilities(a: App, mut v: dom.View<Msg>, b: rules.Book) {
         v.el("button", "") { mut v => plain(mut v, .Player(.Open(.Details))); icon(mut v, icon_bookmark(), 16, true); v.text(" Details") }
         v.el("button", "") { mut v => plain(mut v, .Player(.Open(.Chapters))); icon(mut v, icon_list_music(), 16, true); v.text(" Chapters") }
         if a.can_pop() { a.draw_pop_button(mut v, false) } else { v.skip() }
-        if b.reading_file is .Some { v.el("button", "") { mut v => v.attrs("class=native-now-read |aria-pressed=false"); plain(mut v, .Later(.Reader)); icon(mut v, icon_book_open(), 16, true); v.text(" Read along") } }
+        if b.reading_file is .Some { v.el("button", "") { mut v => v.attr("class", if a.reading.open { "native-now-read active" } else { "native-now-read " }); v.attr("aria-pressed", yes_no(a.reading.open)); plain(mut v, .Reader(.TogglePlaying)); icon(mut v, icon_book_open(), 16, true); v.text(" Read along") } }
     }
 }
 
@@ -299,6 +299,7 @@ fn App.draw_mini_player(a: App, mut v: dom.View<Msg>) {
             if c.chapter is .Some { chapter_button(mut v, "mini-chapter", false, c, a.has_next(c), 17, "2", "", true) } else { v.skip() }
             a.draw_pop_button(mut v, true)
         }
+        a.draw_reader_tools(mut v)
     }
 }
 

@@ -54,8 +54,8 @@ fn App.apply_colors(a: App, mut p: dom.Page<Msg>) {
     if c > 0 { root(mut p, "data-color-vision", .Some(COLOR_CHOICES[c].0)) } else { root(mut p, "data-color-vision", .None) }
     root(mut p, "data-stronger-cues", if a.stronger_cues() { .Some("") } else { .None })
 }
-priv fn App.color_choice(a: App) -> u64 { let s = a.stored(COLORS) ?? ""; for i in 0..COLOR_CHOICES.len() { if COLOR_CHOICES[i].0 == s { return i } }; 0 }
-priv fn App.stronger_cues(a: App) -> bool { a.stored(CUES) == Option<str>.Some("true") }
+fn App.color_choice(a: App) -> u64 { let s = a.stored(COLORS) ?? ""; for i in 0..COLOR_CHOICES.len() { if COLOR_CHOICES[i].0 == s { return i } }; 0 }
+fn App.stronger_cues(a: App) -> bool { a.stored(CUES) == Option<str>.Some("true") }
 
 fn App.close_menu(mut a: App, mut p: dom.Page<Msg>) {
     for w in a.menu.watches { p.stop(w) }

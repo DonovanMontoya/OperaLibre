@@ -35,7 +35,7 @@ const shown = hide => { const skip = new Set(hide.flatMap(h => [...document.quer
   return `<html${outer}>${[...root.childNodes].map(w).join("")}${beside}`; };
 const quiet = ([ms, limit]) => new Promise(done => { const from = performance.now(); let t = setTimeout(end, ms); const most = setTimeout(end, limit), eye = new MutationObserver(() => { clearTimeout(t); t = setTimeout(end, ms); }); function end() { if (performance.now() - from < limit && (globalThis.$asking || document.documentElement.dataset.webShelfResize || !document.querySelector("main:not(.startup-shell)") || [...document.images].some(x => !x.complete) || document.getAnimations().some(x => x.playState === "running" && x.effect.getComputedTiming().endTime !== Infinity))) { t = setTimeout(end, ms); return; } clearTimeout(t); clearTimeout(most); eye.disconnect(); done(); } eye.observe(document, { subtree: true, childList: true, attributes: true, characterData: true }); });
 export const browser = await chromium.launch({ executablePath: exe, args: ["--blink-settings=lazyLoadEnabled=false"] }); const DEFAULTS = { "GET /api/health": [200, { ok: true, ready: true, serverId: "srv-1" }] }, waiting = [];
-// `calm` asks for less motion, `hide` leaves elements out, `ignore` requests, and `count` compares how often each is made.
+// `unkept` names what is stored that may differ. `also` tells more about a page, to be compared after every step. `calm` asks for less motion, `hide` leaves elements out, `ignore` requests, and `count` compares how often each is made.
 let nth = 0; const [part, parts] = (process.env.PART ?? "1/1").split("/").map(Number);
 export function scenario(name, o) { if (nth++ % parts === part - 1 && (!process.env.ONLY || new RegExp(process.env.ONLY).test(name))) waiting.push([name, o]); }
 // With sound the clock runs, so what belongs to it may differ by a moment: times, bars and places. All else must be the same.
@@ -68,16 +68,16 @@ function alike(out, name, both, leave, diary) {
   const lists = both.map(({ s, clean }) => { const m = {}, last = {}, before = {}; for (const [method, url, body, auth, type] of s.asked) { if (url.includes("/cover") || leave.some(l => l.test(url))) continue; const x = body ? JSON.parse(body) : null; if (x?.recording) { const o = last[url], r = x.recording; last[url] = r; } const l = m[clean(`${method} ${url}`)] ??= [], sent = JSON.stringify([body, auth]), to = method + url; if (before[to] === sent) continue; before[to] = sent; l.push([auth, type, x]); } return m; });
   for (const k of [...new Set(lists.flatMap(l => Object.keys(l)))].sort()) { const [a, b] = lists.map(l => settledList(k, l[k] ?? [], diary)), once = k.startsWith("GET") && !/progress|clips|rating/.test(k); check(out, `${name}: ${k}`, once ? !a.length === !b.length : alikeValue(a, b), `\n  ${apart(a, b).join("\n  ")}`); }
 }
-async function alikeKept(out, name, both) {
+async function alikeKept(out, name, both, unkept) {
   const [a, b] = await Promise.all(both.map(({ p, clean }) => p.evaluate(async () => { const db = await new Promise((g, b) => { const r = indexedDB.open("operalibre-offline"); r.onsuccess = () => g(r.result); r.onerror = b; }), s = db.transaction("data").objectStore("data"), ask = r => new Promise(g => { r.onsuccess = () => g(r.result); }), keys = await ask(s.getAllKeys()), all = await ask(s.getAll()); return JSON.stringify([Object.fromEntries(Object.entries(localStorage)), Object.fromEntries(keys.map((k, i) => [k, all[i]]).filter(x => x[0].includes(":progress:")))]); }).then(clean).then(JSON.parse)));
-  for (const [i, what] of ["storage", "database"].entries()) for (const k of [...new Set([...Object.keys(a[i]), ...Object.keys(b[i])])].sort()) { const v = [a, b].map(x => { const s = x[i][k]; try { return typeof s === "string" ? JSON.parse(s) : s; } catch { return s; } }); check(out, `${name}: keeps ${what} ${decodeURIComponent(k)}`, alikeValue(...v), `\n  ${apart(...v).join("\n  ")}`); }
+  for (const [i, what] of ["storage", "database"].entries()) for (const k of [...new Set([...Object.keys(a[i]), ...Object.keys(b[i])])].sort()) { if (unkept?.test(k)) continue; const v = [a, b].map(x => { const s = x[i][k]; try { return typeof s === "string" ? JSON.parse(s) : s; } catch { return s; } }); check(out, `${name}: keeps ${what} ${decodeURIComponent(k)}`, alikeValue(...v), `\n  ${apart(...v).join("\n  ")}`); }
 }
-async function run(name, { api = {}, store = {}, steps = [], width = 1200, height = 800, calm = true, hide = [], ignore = [], count = false, settle = 4, rated = false, diary = false, sound = false, init = null }, out) {
+async function run(name, { api = {}, store = {}, steps = [], width = 1200, height = 800, calm = true, hide = [], ignore = [], count = false, settle = 4, rated = false, diary = false, sound = false, init = null, also = null, unkept = null }, out) {
   const leave = [...LATER.filter(x => !rated || !String(x).includes("rating")), ...ignore]; for (const x of leave) left_out.add(String(x));
   const both = await Promise.all([react, blood].map(async dist => {
     const s = await serve(dist, { ...DEFAULTS, ...(typeof api === "function" ? api() : api) }), c = await browser.newContext({ viewport: { width, height }, reducedMotion: calm ? "reduce" : "no-preference" }), p = await c.newPage(), wrong = [];
-    p.on("pageerror", e => wrong.push(String(e))); p.setDefaultTimeout(sound ? 2500 : 4000); const clean = x => x.replaceAll(s.url, "ORIGIN").replace(/operalibre-[0-9a-f]{8}/g, "operalibre-KEY");
-    await p.addInitScript(o => { const real = fetch; globalThis.$asking = 0; globalThis.fetch = async (...x) => { $asking++; try { return await real(...x); } finally { setTimeout(() => $asking--, 20); } }; if (!localStorage.getItem("seeded")) { for (const [k, v] of Object.entries(o)) localStorage.setItem(k, v.replaceAll("ORIGIN", location.origin)); localStorage.setItem("seeded", "1"); } }, store);
+    p.on("pageerror", e => wrong.push(String(e))); /* A fault inside the app: it is caught, and the page loaded again. */ p.on("console", m => m.type() === "error" && /RuntimeError|wasm/.test(m.text()) && wrong.push((m.args()[0]?.toString() ?? m.text()).slice(0, 1500))); p.setDefaultTimeout(sound ? 2500 : 4000); const clean = x => x.replaceAll(s.url, "ORIGIN").replace(/operalibre-[0-9a-f]{8}/g, "operalibre-KEY");
+    await p.addInitScript(o => { if (self !== top) return; const real = fetch; globalThis.$asking = 0; globalThis.fetch = async (...x) => { $asking++; try { return await real(...x); } finally { setTimeout(() => $asking--, 20); } }; if (!localStorage.getItem("seeded")) { for (const [k, v] of Object.entries(o)) localStorage.setItem(k, v.replaceAll("ORIGIN", location.origin)); localStorage.setItem("seeded", "1"); } }, store);
     if (init) await p.addInitScript(init);
     await p.goto(s.url); return { p, s, c, clean, wrong };
   }));
@@ -86,7 +86,7 @@ async function run(name, { api = {}, store = {}, steps = [], width = 1200, heigh
       if (act) await act(p).catch(e => wrong.push(`${label}: ${e.message.split("\n")[0]}`));
       // Once nothing has changed for a while. A page that is being loaded again cannot be asked, so that is tried until it can.
       let last = ""; for (let i = 0; i < 40 && !last; i++) last = await p.evaluate(quiet, [settle * 40, sound ? 1200 : 9000]).then(() => p.evaluate(shown, hide)).catch(() => p.waitForTimeout(50));
-      return clean(last);
+      return clean(last + (also ? `\n${await also(p).catch(e => `cannot be asked: ${e.message.split("\n")[0]}`)}` : ""));
     }));
     if (sound) { sounded(out, `${name}: ${label}`, got, await Promise.all(both.map(({ p, clean }) => p.evaluate(heard).then(x => clean(JSON.stringify(x))).catch(() => "null")))); continue; }
     const [a, b] = got.map(x => x.split("\n")), at = a.findIndex((x, i) => x !== b[i]) < 0 ? a.length : a.findIndex((x, i) => x !== b[i]);
@@ -94,7 +94,7 @@ async function run(name, { api = {}, store = {}, steps = [], width = 1200, heigh
     if (shots) for (const [i, k] of ["react", "blood"].entries()) await both[i].p.screenshot({ path: path.join(shots, `${name} ${label} ${k}.png`.replaceAll(" ", "-")) });
   }
   if (sound) await Promise.all(both.map(({ p }) => p.waitForTimeout(1700)));
-  if (sound) { alike(out, name, both, leave, diary); await alikeKept(out, name, both); } else {
+  if (sound) { alike(out, name, both, leave, diary); await alikeKept(out, name, both, unkept); } else {
   // Which requests are made, not in what order: several go out at once. A browser sends one again when the line drops.
   const list = both.map(({ s, clean }) => { const all = s.asked.filter(x => !x[1].includes("/cover") && !leave.some(l => l.test(x[1]))).map(x => clean(JSON.stringify(x))).sort(); return JSON.stringify(count ? all : [...new Set(all)]); });
   check(out, `${name}: asks the same of the server`, list[0] === list[1], `\n  React ${list[0]}\n  Blood ${list[1]}`);
@@ -109,5 +109,5 @@ export const known = { "operalibre.serverUrl": "ORIGIN", "operalibre.serverIdent
 export async function done() {
   const outs = waiting.map(() => []); let next = 0;
   await Promise.all(Array.from({ length: +(process.env.AT_ONCE ?? 7) }, async () => { while (next < waiting.length) { const i = next++, from = Date.now(); await run(...waiting[i], outs[i]).catch(e => check(outs[i], `${waiting[i][0]}: runs`, false, e.message)); if (process.env.TIMES) console.log(`${Date.now() - from} ms`, waiting[i][0]); } }));
-  for (const o of outs) console.log(o.join("\n")); await browser.close(); if (left_out.size) console.log("requests left out:", [...left_out].join(" ")); console.log(`${good} ok, ${bad} failed`); process.exit(bad ? 1 : 0);
+  for (const o of outs) console.log(o.join("\n")); await browser.close(); if (left_out.size) console.log("requests left out:", [...left_out].join(" ")); console.log(`${good} ok, ${bad} failed`); process.exit(bad || process.exitCode ? 1 : 0);
 }

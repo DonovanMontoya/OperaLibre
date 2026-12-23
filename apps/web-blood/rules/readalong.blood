@@ -190,7 +190,7 @@ pub fn read_sync_map(text: [u8]) -> Option<SyncMap> {
 }
 
 /// `decodeURIComponent(s)`, or s itself where that fails.
-priv fn decoded(s: str) -> str {
+pub fn decoded(s: str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len())
     let b: [u8] = s
     let i: u64 = 0
