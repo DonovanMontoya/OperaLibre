@@ -6,11 +6,7 @@ import type { EpubBook, EpubSection } from "./book.ts";
 import { cfiFromElement, cfiFromRange, isCfiString, rangeFromCfi } from "./cfi.ts";
 
 export interface RenditionOptions {
-  width?: string | number;
-  height?: string | number;
-  flow?: "paginated";
   spread?: "none" | "always";
-  manager?: "default";
 }
 
 export interface DisplayedLocation {
@@ -35,7 +31,6 @@ export interface EpubContents {
   document: Document;
   window: Window;
   cfiBase: string;
-  sectionIndex: number;
   cfiFromRange(range: Range): string;
   range(cfi: string): Range;
 }
@@ -130,7 +125,7 @@ export class EpubThemes {
     this.onUpdate();
   }
 
-  override(name: string, value: string, _priority?: boolean): void {
+  override(name: string, value: string): void {
     this.overrides.set(name, value);
     this.onUpdate();
   }
@@ -204,13 +199,6 @@ export class EpubAnnotations {
       this.onRedraw();
     }
   }
-
-  clear(): void {
-    for (const k of Object.keys(this._annotations)) {
-      delete this._annotations[k];
-    }
-    this.onRedraw();
-  }
 }
 
 interface LayoutMetrics {
@@ -232,7 +220,7 @@ export interface RenditionManagerView {
 
 export class EpubRendition {
   readonly book: EpubBook;
-  readonly settings: { spread: "none" | "always"; flow: "paginated" };
+  readonly settings: { spread: "none" | "always" };
   readonly q = new EpubQueue();
   readonly themes: EpubThemes;
   readonly annotations: EpubAnnotations;
@@ -276,8 +264,7 @@ export class EpubRendition {
     this.book = book;
     this.host = host;
     this.settings = {
-      spread: options.spread ?? "none",
-      flow: "paginated"
+      spread: options.spread ?? "none"
     };
 
     this.container = document.createElement("div");
@@ -346,10 +333,6 @@ export class EpubRendition {
 
   getContents(): EpubContents[] {
     return this.currentContents ? [this.currentContents] : [];
-  }
-
-  views(): Array<Record<string, never>> {
-    return [];
   }
 
   currentLocation(): EpubLocation | undefined {
@@ -577,7 +560,6 @@ export class EpubRendition {
       document: loadedDoc,
       window: loadedWin,
       cfiBase: section.cfiBase,
-      sectionIndex: section.index,
       cfiFromRange: (range: Range) => cfiFromRange(range, section.cfiBase),
       range: (cfi: string) => {
         const r = rangeFromCfi(cfi, loadedDoc);

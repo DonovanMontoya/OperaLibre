@@ -908,13 +908,7 @@ export function EpubReadalong({
         }
         restrictEpubContent(book, prepared.archive && typeof source === "string" ? source : undefined);
 
-        rendition = book.renderTo(viewerRef.current, {
-          width: "100%",
-          height: "100%",
-          flow: "paginated",
-          spread: "none",
-          manager: "default"
-        });
+        rendition = book.renderTo(viewerRef.current, { spread: "none" });
 
         // Keep touch from scrolling the chapter document itself; navigation
         // is by page turn only. The chapter is its own document, so it needs
