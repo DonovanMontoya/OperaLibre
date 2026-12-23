@@ -25,8 +25,8 @@ pub shareable service Outside {
 
 pub layer Outside.Live(settings: OutsideSettings): Outside needs { VolumeSys, Jobs, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     fn settings() -> OutsideSettings { settings.clone() }
-    fn ask(path: str, token: str, json: Option<str>, most: u64) -> Heard fails { OutsideError } { provide { http.DnsLookup, http.tls.Live } { ask_once(settings, path, token, json, most)? } }
-    fn save(url: str, file: str, most: u64, room: str, reserve: u64, job: str) -> u64 fails { OutsideError } { provide { http.DnsLookup, http.tls.Live } { save_from(settings, url, file, most, room, reserve, job)? } }
+    fn ask(path: str, token: str, json: Option<str>, most: u64) -> Heard fails { OutsideError } { provide { http.DnsLookup, http.tls.Live } { provide { OneName } { ask_once(settings, path, token, json, most)? } } }
+    fn save(url: str, file: str, most: u64, room: str, reserve: u64, job: str) -> u64 fails { OutsideError } { provide { http.DnsLookup, http.tls.Live } { provide { OneName } { save_from(settings, url, file, most, room, reserve, job)? } } }
 }
 
 priv fn limits_of(s: OutsideSettings) -> http.StreamConfig { http.StreamConfig { allow_http: s.stand_in, allow_private_ips: s.stand_in } }

@@ -30,9 +30,9 @@ pub shareable service Gifts {
 
 pub layer Gifts.Live(settings: GiftSettings): Gifts needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     fn settings() -> GiftSettings { settings.clone() }
-    fn ask_broker(origin: str, path: str, secret: str, json: str) -> Option<u16> { provide { http.DnsLookup, http.tls.Live } { post_to_broker(settings.stand_in, "$origin$path", secret, json) } }
-    fn tell_broker(origin: str, path: str, secret: str, json: str) -> Option<(u16, str)> { provide { http.DnsLookup, http.tls.Live } { broker_answer(settings.stand_in, "$origin$path", secret, json, 15) } }
-    fn ask_cloudflare(method: http.Method, url: str, token: str, kind: str, body: str, seconds: u64) -> Heard fails { OutsideError } { provide { http.DnsLookup, http.tls.Live } { send_to_cloudflare(settings.cloudflare is .Some(_), method, url, token, kind, body, seconds)? } }
+    fn ask_broker(origin: str, path: str, secret: str, json: str) -> Option<u16> { provide { http.DnsLookup, http.tls.Live } { provide { OneName } { post_to_broker(settings.stand_in, "$origin$path", secret, json) } } }
+    fn tell_broker(origin: str, path: str, secret: str, json: str) -> Option<(u16, str)> { provide { http.DnsLookup, http.tls.Live } { provide { OneName } { broker_answer(settings.stand_in, "$origin$path", secret, json, 15) } } }
+    fn ask_cloudflare(method: http.Method, url: str, token: str, kind: str, body: str, seconds: u64) -> Heard fails { OutsideError } { provide { http.DnsLookup, http.tls.Live } { provide { OneName } { send_to_cloudflare(settings.cloudflare is .Some(_), method, url, token, kind, body, seconds)? } } }
 }
 
 priv fn post_to_broker(stand_in: bool, url: str, secret: str, json: str) -> Option<u16> needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } {

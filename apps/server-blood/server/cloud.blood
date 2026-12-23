@@ -25,7 +25,7 @@ pub shareable service Cloud {
 /// `address` is OpenAI's, or in tests a stand-in on this machine.
 pub layer Cloud.Live(address: str, stand_in: bool): Cloud needs { Store, Syncs, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     fn key() -> Option<str> { cloud_key() }
-    fn hear(job: str, key: str, path: str, language: Option<str>) -> Vec<readalong.HeardWord> fails { Trouble, Paused } { provide { http.DnsLookup, http.tls.Live } { ask_cloud(address, stand_in, job, key, path, language)? } }
+    fn hear(job: str, key: str, path: str, language: Option<str>) -> Vec<readalong.HeardWord> fails { Trouble, Paused } { provide { http.DnsLookup, http.tls.Live } { provide { OneName } { ask_cloud(address, stand_in, job, key, path, language)? } } }
 }
 
 priv fn cloud_key() -> Option<str> needs { Store } {

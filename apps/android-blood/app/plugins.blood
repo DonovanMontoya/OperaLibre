@@ -1,0 +1,370 @@
+/// The small plugins: the app itself, vibration, rotation, icons, notifications, sharing and picking files.
+namespace app
+
+pub fn plugin_call(a: Asked) -> Reply needs { Inside } {
+    let r = try { match a.plugin {
+        "Filesystem" => file_call(a),
+        "BackgroundDownloads" => download_call(a),
+        "App" => app_call(a)?,
+        "Haptics" => haptic_call(a)?,
+        "ScreenOrientation" => turn_call(a)?,
+        "AppIcon" => icon_call(a),
+        "StatusBar" => { if a.method == "setStyle" { on_main(19, Java.string(a.text("style") ?? "DEFAULT")) }; Reply.Done("") }
+        "LocalNotifications" => notice_call(a)?,
+        "Share" => share_call(a)?,
+        "FilePicker" => pick_call(a)?,
+        "LibroDevice" => libro_call(a),
+        "GiftImport" => gift_call(a),
+        _ => no("unable to find plugin : ${a.plugin}"),
+    } }
+    match r { .Ok(x) => x, .Err(_) => no("Android could not do this.") }
+}
+
+fn app_call(a: Asked) -> Reply needs { Inside } fails { JavaError } {
+    match a.method {
+        "getInfo" => {
+            let pm = Java.call(context(), "getPackageManager", "()Landroid/content/pm/PackageManager;", [])?
+            let p = Java.call(pm, "getPackageInfo", "(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;", [t(told(context(), "getPackageName")), .I(0)])?
+            let j = Json.new()
+            j.put("name", "OperaLibre")
+            j.put("id", told(context(), "getPackageName"))
+            j.put("build", "${Java.int(p, "getLongVersionCode", "()J", [])?}")
+            j.put("version", text_field(p, "android/content/pm/PackageInfo", "versionName")?)
+            .Done(j.done())
+        }
+        "getLaunchUrl" => { let l = mem { mut m => m.launch.clone() }; if l is .Some(u) { let j = Json.new(); j.put("url", u); .Done(j.done()) } else { .Done("") } }
+        "getState" => { let j = Json.new(); j.flag("isActive", mem { mut m => m.active }); .Done(j.done()) }
+        "minimizeApp" => { let _ = Java.int(activity(), "moveTaskToBack", "(Z)Z", [.Z(true)])?; .Done("") }
+        "exitApp" => { let _ = Java.call(activity(), "finish", "()V", [])?; .Done("") }
+        _ => no("not implemented"),
+    }
+}
+
+fn haptic_call(a: Asked) -> Reply needs { Inside } fails { JavaError } {
+    // How long and how strong: silence, then the pulse.
+    let (times, strengths): (Vec<i64>, Vec<i64>) = match a.method {
+        "vibrate" => ([0, std.num.clamp(a.whole("duration") ?? 300, 1i64, 10000i64)], [0, 255]),
+        "impact" => match a.text("style") ?? "" { "LIGHT" => ([0, 50], [0, 110]), "MEDIUM" => ([0, 43], [0, 180]), _ => ([0, 60], [0, 255]) },
+        "notification" => match a.text("type") ?? "" { "WARNING" => ([0, 30, 40, 30, 50, 60], [255, 255, 255, 255, 255, 255]), "ERROR" => ([0, 27, 45, 50], [0, 120, 0, 250]), _ => ([0, 35, 65, 21], [0, 250, 0, 180]) },
+        "selectionStart" => { mem { mut m => m.selecting = true }; return .Done("") }
+        "selectionEnd" => { mem { mut m => m.selecting = false }; return .Done("") }
+        _ => { if !(mem { mut m => m.selecting }) { return .Done("") }; ([0, 100], [0, 100]) }
+    }
+    let v = Java.call(context(), "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", [t("vibrator")])?
+    let e = Java.on("android/os/VibrationEffect", "createWaveform", "([J[II)Landroid/os/VibrationEffect;", [o(longs(times)?), o(ints(strengths)?), .I(-1)])?
+    let _ = Java.call(v, "vibrate", "(Landroid/os/VibrationEffect;)V", [o(e)])?
+    .Done("")
+}
+
+fn turn_call(a: Asked) -> Reply needs { Inside } fails { JavaError } {
+    let lock = "setRequestedOrientation"
+    match a.method {
+        "orientation" => { let j = Json.new(); j.put("type", orientation()?); .Done(j.done()) }
+        "lock" => {
+            let .Some(w) = a.text("orientation") else { return no("Input option 'orientation' must be provided.") }
+            let n: i32 = match w { "any" => -1, "landscape" | "landscape-primary" => 0, "landscape-secondary" => 8, "portrait-secondary" => 9, _ => 1 }
+            let _ = Java.call(activity(), lock, "(I)V", [.I(n)])?
+            .Done("")
+        }
+        _ => { let _ = Java.call(activity(), lock, "(I)V", [.I(-1)])?; .Done("") }
+    }
+}
+
+priv const ICONS: [str; 8] = ["Classic", "Midnight", "Fern", "Marigold", "Porcelain", "Plum", "Lagoon", "Graphite"]
+
+fn icon_call(a: Asked) -> Reply needs { Inside } {
+    let r: Result<Reply, JavaError> = try {
+        let pm = Java.call(context(), "getPackageManager", "()Landroid/content/pm/PackageManager;", [])?
+        let names: Vec<Obj> = []
+        for n in ICONS { let p = told(context(), "getPackageName"); names.push(Java.make("android/content/ComponentName", "(Ljava/lang/String;Ljava/lang/String;)V", [t(p), t("$p.Launcher$n")])?) }
+        let on: Vec<bool> = []
+        for i in 0..8u64 { let s = Java.int(pm, "getComponentEnabledSetting", "(Landroid/content/ComponentName;)I", [o(names[i])])?; on.push(s == 1 || (s == 0 && i == 0)) }
+        if a.method == "current" { for i in 0..8u64 { if on[i] { return named_icon(ICONS[i]) } }; return no("No launcher icon enabled") }
+        let want = a.text("name") ?? ""
+        let at: Option<u64> = .None
+        for i in 0..8u64 { if ICONS[i] == want { at = .Some(i) } }
+        let .Some(w) = at else { return no("Unknown icon") }
+        if sdk() >= 33 {
+            // All at once, so the launcher never sees none or two.
+            let list = Java.make("java/util/ArrayList", "()V", [])?
+            for i in 0..8u64 { let s = Java.make("android/content/pm/PackageManager$$ComponentEnabledSetting", "(Landroid/content/ComponentName;II)V", [o(names[i]), .I(if i == w { 1 } else { 2 }), .I(1)])?; let _ = Java.int(list, "add", "(Ljava/lang/Object;)Z", [o(s)])? }
+            let _ = Java.call(pm, "setComponentEnabledSettings", "(Ljava/util/List;)V", [o(list)])?
+        } else {
+            let set = "(Landroid/content/ComponentName;II)V"
+            let _ = Java.call(pm, "setComponentEnabledSetting", set, [o(names[w]), .I(1), .I(1)])?
+            for i in 0..8u64 { if i != w && on[i] { let _ = Java.call(pm, "setComponentEnabledSetting", set, [o(names[i]), .I(2), .I(1)])? } }
+        }
+        named_icon(want)
+    }
+    match r { .Ok(x) => x, .Err(_) => no("Could not change launcher icon") }
+}
+priv fn named_icon(n: str) -> Reply { let j = Json.new(); j.put("name", n); Reply.Done(j.done()) }
+
+fn notices_on() -> bool needs { Inside } { let r: Option<i64> = try { Java.int(manager()?, "areNotificationsEnabled", "()Z", [])? }; r is .Some(1) }
+
+fn notice_call(a: Asked) -> Reply needs { Inside } fails { JavaError } {
+    match a.method {
+        "createChannel" => {
+            let .Some(id) = a.text("id") else { return Reply.No { why: "Channel missing identifier", code: "OS-PLUG-LCNT-0011" } }
+            let .Some(name) = a.text("name") else { return Reply.No { why: "Channel missing name", code: "OS-PLUG-LCNT-0012" } }
+            channel(id, name, a.text("description") ?? "", (a.whole("importance") ?? 3).to_i32())?
+            .Done("")
+        }
+        "areEnabled" => { let j = Json.new(); j.flag("value", notices_on()); .Done(j.done()) }
+        "checkPermissions" => display(false)?,
+        "requestPermissions" => {
+            if sdk() < 33 || notices_on() { return display(true)? }
+            let n = wait_for(a, "")
+            let _ = Java.call(activity(), "requestPermissions", "([Ljava/lang/String;I)V", [o(list_of("java/lang/String", [Java.string("android.permission.POST_NOTIFICATIONS")])?), .I(n.to_i32())])?
+            .Later
+        }
+        _ => {
+            if !notices_on() { return Reply.No { why: "Notifications not enabled on this device", code: "OS-PLUG-LCNT-0007" } }
+            let c = std.json.Cursor.new(a.given)
+            let ids = ""
+            let r: Option<bool> = try {
+                let all = c.field("notifications")?
+                while true {
+                    let next = all.next_elem()?
+                    let .Some(n) = next else { break }
+                    let id = n.i64_or("id", 1)?
+                    let b = builder(n.str_or("channelId", "default")?, n.str_or("title", "")?, n.str_or("body", "")?, 17301659)?
+                    let r = "Landroid/app/Notification$$Builder;"
+                    let _ = Java.call(b, "setAutoCancel", "(Z)$r", [.Z(true)])?
+                    let i = opener(id.to_i32())?
+                    if !i.is_none() { let _ = Java.call(b, "setContentIntent", "(Landroid/app/PendingIntent;)$r", [o(i)])? }
+                    let _ = Java.call(manager()?, "notify", "(ILandroid/app/Notification;)V", [.I(id.to_i32()), o(Java.call(b, "build", "()Landroid/app/Notification;", [])?)])?
+                    ids.push("${if ids.len() > 0 { "," } else { "" }}{\"id\":$id}")
+                }
+                true
+            }
+            if r is .None { return no("Notifications could not be read.") }
+            .Done("{\"notifications\":[$ids]}")
+        }
+    }
+}
+
+/// What the person decided about notifications, in Capacitor's four words.
+fn display(asked: bool) -> Reply needs { Inside } fails { JavaError } {
+    let word = if notices_on() { "granted" } else if sdk() < 33 || asked { "denied" } else {
+        let why = Java.int(activity(), "shouldShowRequestPermissionRationale", "(Ljava/lang/String;)Z", [t("android.permission.POST_NOTIFICATIONS")])? == 1
+        let before = Java.call(context(), "getSharedPreferences", "(Ljava/lang/String;I)Landroid/content/SharedPreferences;", [t("PluginPermStates"), .I(0)])?
+        let kept = Java.text(Java.call(before, "getString", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", [t("android.permission.POST_NOTIFICATIONS"), o(Obj.none())])?)
+        if why { "prompt-with-rationale" } else if kept.len() > 0 { kept } else { "prompt" }
+    }
+    let j = Json.new()
+    j.put("display", word)
+    Reply.Done(j.done())
+}
+
+pub fn permitted(code: i64) needs { Inside } {
+    let .Some(w) = waited(code) else { return }
+    let r = try {
+        if !notices_on() {
+            // Android does not tell later that it was refused for good, so it is noted where the plugin before noted it.
+            let before = Java.call(context(), "getSharedPreferences", "(Ljava/lang/String;I)Landroid/content/SharedPreferences;", [t("PluginPermStates"), .I(0)])?
+            let why = Java.int(activity(), "shouldShowRequestPermissionRationale", "(Ljava/lang/String;)Z", [t("android.permission.POST_NOTIFICATIONS")])? == 1
+            let e = Java.call(before, "edit", "()Landroid/content/SharedPreferences$$Editor;", [])?
+            let _ = Java.call(e, "putString", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/SharedPreferences$$Editor;", [t("android.permission.POST_NOTIFICATIONS"), t(if why { "prompt-with-rationale" } else { "denied" })])?
+            let _ = Java.call(e, "apply", "()V", [])?
+        }
+        display(true)?
+    }
+    answer(w.asked, match r { .Ok(x) => x, .Err(_) => no("Android could not do this.") }, false)
+}
+
+// Sharing. Other apps get one file at a time, by an address only they may read.
+
+priv fn shared_name(path: str) -> Option<str> needs { Inside } {
+    let p = places()
+    let real: Option<str> = try std.sys.Fs.resolve(path)
+    let root: Option<str> = try std.sys.Fs.resolve(p.cache)
+    let .Some(r) = real else { return .None }
+    let .Some(c) = root else { return .None }
+    if r.starts_with("$c/") { .Some(r[c.len() + 1..].clone()) } else { .None }
+}
+
+pub fn file_type(name: str) -> str needs { Java } {
+    let dot = name.len()
+    while dot > 0 && name.byte(dot - 1) != '.' { dot -= 1 }
+    let r: Option<Obj> = if dot == 0 { .None } else { try { let m = Java.on("android/webkit/MimeTypeMap", "getSingleton", "()Landroid/webkit/MimeTypeMap;", [])?; Java.call(m, "getMimeTypeFromExtension", "(Ljava/lang/String;)Ljava/lang/String;", [t(std.text.ascii_lower_str(name[dot..].clone()))])? } }
+    let x = Java.text(r ?? Obj.none())
+    if x.len() > 0 { x } else { "application/octet-stream" }
+}
+
+priv fn lent(uri: Obj) -> Option<str> needs { Inside } {
+    if context().is_none() { return .None }
+    let path = told(uri, "getPath")
+    let start = "/my_cache_images/"
+    if !path.starts_with(start) { return .None }
+    let p = places()
+    let full = "${p.cache}/${path[start.len()..]}"
+    if shared_name(full) is .Some(_) { .Some(full) } else { .None }
+}
+
+pub fn open_shared(uri: Obj) -> Obj needs { Inside } fails { JavaError } {
+    let .Some(p) = lent(uri) else { return Obj.none() }
+    Java.on("android/os/ParcelFileDescriptor", "open", "(Ljava/io/File;I)Landroid/os/ParcelFileDescriptor;", [o(Java.make("java/io/File", "(Ljava/lang/String;)V", [t(p)])?), .I(268435456)])?
+}
+
+pub fn file_row(uri: Obj, columns: Obj) -> Obj needs { Inside } fails { JavaError } {
+    let .Some(p) = lent(uri) else { return Obj.none() }
+    let want: Vec<str> = []
+    if columns.is_none() { want = ["_display_name", "_size"] } else { for i in 0..length_of(columns) { let n = Java.text(item_of(columns, i)?); if n == "_display_name" || n == "_size" { want.push(n) } } }
+    let c = Java.make("android/database/MatrixCursor", "([Ljava/lang/String;)V", [o(list_of("java/lang/String", [Java.string(n) for n in want])?)])?
+    let row: Vec<Obj> = []
+    for n in want { row.push(if n == "_size" { Java.on("java/lang/Long", "valueOf", "(J)Ljava/lang/Long;", [.L((downloads.length(p) ?? 0).to_i64())])? } else { Java.string(told(uri, "getLastPathSegment")) }) }
+    let _ = Java.call(c, "addRow", "([Ljava/lang/Object;)V", [o(list_of("java/lang/Object", row)?)])?
+    c
+}
+
+fn share_call(a: Asked) -> Reply needs { Inside } fails { JavaError } {
+    if a.method == "canShare" { return .Done("{\"value\":true}") }
+    if (mem { mut m => m.sharing }) { return no("Can't share while sharing is in progress") }
+    let text = a.text("text")
+    let url = a.text("url")
+    let files = a.texts("files")
+    if text is .None && url is .None && files.len() == 0 { return no("Must provide a URL or Message or files") }
+    if url is .Some(u) { if u.starts_with("file:") { files.push(u.clone()) } else if !u.starts_with("http") { return no("Unsupported url") } }
+    let i = Java.make("android/content/Intent", "(Ljava/lang/String;)V", [t(if files.len() > 1 { "android.intent.action.SEND_MULTIPLE" } else { "android.intent.action.SEND" })])?
+    let extra = "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;"
+    let typed = "(Ljava/lang/String;)Landroid/content/Intent;"
+    let words = text ?? ""
+    if url is .Some(u) { if u.starts_with("http") { words = if words.len() > 0 { "$words $u" } else { u.clone() } } }
+    if words.len() > 0 { let _ = Java.call(i, "putExtra", extra, [t("android.intent.extra.TEXT"), t(words)])?; let _ = Java.call(i, "setType", typed, [t("text/plain")])? }
+    let _ = Java.call(i, "putExtra", extra, [t("android.intent.extra.SUBJECT"), t(a.text("title") ?? "")])?
+    if files.len() > 0 {
+        let uris = Java.make("java/util/ArrayList", "()V", [])?
+        let one = Obj.none()
+        for f in files {
+            if !f.starts_with("file:") { return no("only file urls are supported") }
+            let plain = downloads.decoded(if f.starts_with("file://") { f[7..].clone() } else { f[5..].clone() }) ?? ""
+            let .Some(n) = shared_name(plain) else { return no("This file cannot be shared.") }
+            one = Java.on("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", [t("content://com.operalibre.mobile.fileprovider/my_cache_images/${uri_of(n)[7..]}")])?
+            let _ = Java.int(uris, "add", "(Ljava/lang/Object;)Z", [o(one)])?
+        }
+        let _ = Java.call(i, "setType", typed, [t(if files.len() > 1 { "*/*" } else { file_type(files[0]) })])?
+        if files.len() == 1 {
+            let _ = Java.call(i, "putExtra", "(Ljava/lang/String;Landroid/os/Parcelable;)Landroid/content/Intent;", [t("android.intent.extra.STREAM"), o(one)])?
+            let _ = Java.call(i, "setClipData", "(Landroid/content/ClipData;)V", [o(Java.on("android/content/ClipData", "newRawUri", "(Ljava/lang/CharSequence;Landroid/net/Uri;)Landroid/content/ClipData;", [t(""), o(one)])?)])?
+        } else { let _ = Java.call(i, "putParcelableArrayListExtra", "(Ljava/lang/String;Ljava/util/ArrayList;)Landroid/content/Intent;", [t("android.intent.extra.STREAM"), o(uris)])? }
+        let _ = Java.call(i, "addFlags", "(I)Landroid/content/Intent;", [.I(1)])?
+    }
+    // Android tells our own receiver, and nobody else, which app was chosen.
+    let told_by = Java.make("android/content/Intent", "(Ljava/lang/String;)V", [t("com.operalibre.mobile.SHARED")])?
+    let _ = Java.call(told_by, "setClass", "(Landroid/content/Context;Ljava/lang/Class;)Landroid/content/Intent;", [o(context()), o(Java.class("com/operalibre/mobile/News")?)])?
+    let pi = Java.on("android/app/PendingIntent", "getBroadcast", "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;", [o(context()), .I(0), o(told_by), .I(if sdk() >= 31 { 167772160 } else { 134217728 })])?
+    let chooser = Java.on("android/content/Intent", "createChooser", "(Landroid/content/Intent;Ljava/lang/CharSequence;Landroid/content/IntentSender;)Landroid/content/Intent;", [o(i), t(a.text("dialogTitle") ?? "Share"), o(Java.call(pi, "getIntentSender", "()Landroid/content/IntentSender;", [])?)])?
+    mem { mut m => { m.sharing = true; m.left = false; m.chosen = "" } }
+    let n = wait_for(a, "")
+    let r = try Java.call(activity(), "startActivityForResult", "(Landroid/content/Intent;I)V", [o(chooser), .I(n.to_i32())])
+    if r is .Err(e) { let _ = waited(n); mem { mut m => m.sharing = false }; fail e }
+    .Later
+}
+
+pub fn share_went(intent: Obj) needs { Inside } {
+    let r: Option<str> = try { let c = Java.call(intent, "getParcelableExtra", "(Ljava/lang/String;)Landroid/os/Parcelable;", [t("android.intent.extra.CHOSEN_COMPONENT")])?; told(c, "getPackageName") }
+    if r is .Some(p) { mem { mut m => m.chosen = p.clone() } }
+}
+
+pub fn shared_back(good: bool) -> Reply needs { Inside } {
+    let (left, to) = mem { mut m => { m.sharing = false; (m.left, m.chosen.clone()) } }
+    // The chooser never says that it went well; leaving the app for another does.
+    if !good && !left { return no("Share canceled") }
+    let j = Json.new()
+    j.put("activityType", to)
+    Reply.Done(j.done())
+}
+
+fn pick_call(a: Asked) -> Reply needs { Inside } fails { JavaError } {
+    if a.method == "copyFile" { return copy_picked(a) }
+    let i = Java.make("android/content/Intent", "(Ljava/lang/String;)V", [t("android.intent.action.GET_CONTENT")])?
+    let _ = Java.call(i, "setType", "(Ljava/lang/String;)Landroid/content/Intent;", [t("*/*")])?
+    let _ = Java.call(i, "addCategory", "(Ljava/lang/String;)Landroid/content/Intent;", [t("android.intent.category.OPENABLE")])?
+    let _ = Java.call(i, "putExtra", "(Ljava/lang/String;Z)Landroid/content/Intent;", [t("android.intent.extra.ALLOW_MULTIPLE"), .Z((a.whole("limit") ?? 0) == 0)])?
+    let types = a.texts("types")
+    if types.contains("text/csv") { types.push("text/comma-separated-values") }
+    if types.len() > 0 { let _ = Java.call(i, "putExtra", "(Ljava/lang/String;[Ljava/lang/String;)Landroid/content/Intent;", [t("android.intent.extra.MIME_TYPES"), o(list_of("java/lang/String", [Java.string(n) for n in types])?)])? }
+    let n = wait_for(a, "")
+    let _ = Java.call(activity(), "startActivityForResult", "(Landroid/content/Intent;I)V", [o(i), .I(n.to_i32())])?
+    .Later
+}
+
+priv fn one_of(uri: Obj, column: str) -> Obj needs { Inside } {
+    let r: Option<Obj> = try {
+        let c = Java.call(resolver()?, "query", "(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;", [o(uri), o(Obj.none()), o(Obj.none()), o(Obj.none()), o(Obj.none())])?
+        if c.is_none() { return Obj.none() }
+        let at = Java.int(c, "getColumnIndex", "(Ljava/lang/String;)I", [t(column)])?
+        let v = if at >= 0 && Java.int(c, "moveToFirst", "()Z", [])? == 1 { Java.call(c, "getString", "(I)Ljava/lang/String;", [.I(at.to_i32())])? } else { Obj.none() }
+        let _ = Java.call(c, "close", "()V", [])?
+        v
+    }
+    r ?? Obj.none()
+}
+priv fn resolver() -> Obj needs { Java, Mem, std.sys.Clock } fails { JavaError } { Java.call(context(), "getContentResolver", "()Landroid/content/ContentResolver;", [])? }
+
+pub fn picked(good: bool, intent: Obj) -> Reply needs { Inside } {
+    if !good { return no("pickFiles canceled.") }
+    let r: Result<str, JavaError> = try {
+        let rows = ""
+        for u in files_in(intent)? {
+            Java.open_frame()
+            let j = Json.new()
+            let name = Java.text(one_of(u, "_display_name"))
+            j.put("path", told(u, "toString"))
+            j.put("name", if name.len() > 0 { name } else { told(u, "getLastPathSegment") })
+            let size: Option<i64> = try std.num.parse_i64(Java.text(one_of(u, "_size")))
+            j.num("size", size ?? 0)
+            let when: Option<i64> = try std.num.parse_i64(Java.text(one_of(u, "last_modified")))
+            if when is .Some(w) { j.num("modifiedAt", w) }
+            let kind: Option<Obj> = try Java.call(resolver()?, "getType", "(Landroid/net/Uri;)Ljava/lang/String;", [o(u)])
+            let mime = Java.text(kind ?? Obj.none())
+            if mime.len() > 0 { j.put("mimeType", mime) }
+            if rows.len() > 0 { rows.push(",") }
+            rows.push(j.done())
+            Java.close_frame()
+        }
+        rows
+    }
+    match r { .Ok(rows) => .Done("{\"files\":[$rows]}"), .Err(_) => no("pickFiles failed.") }
+}
+
+/// Copies a picked file into the app's own folders. What another app hands over is never trusted to be as long as it says.
+priv fn copy_picked(a: Asked) -> Reply needs { Inside } {
+    let .Some(from) = a.text("from") else { return no("from must be provided.") }
+    let .Some(to) = a.text("to") else { return no("to must be provided.") }
+    let dest = try { downloads.destination(places(), to)? } catch { downloads.Refused { .. } => return no("copyFile failed.") }
+    if !(a.flag("overwrite") ?? true) && downloads.length(dest) is .Some(_) { return no("File already exists.") }
+    if from.starts_with("file:") {
+        // Tracks unpacked from a bought book, on their way into the library: one of our own files.
+        try { let own = downloads.destination(places(), from)?; let _ = std.sys.Fs.copy_file(own, "$dest.part")?; std.sys.Fs.rename("$dest.part", dest)? } catch { _ => { downloads.drop_file("$dest.part"); return no("copyFile failed.") } }
+        return .Done("")
+    }
+    let stream: Option<Obj> = if from.starts_with("content:") { content(from) } else { .None }
+    let .Some(s) = stream else { return no("copyFile failed.") }
+    let part = "$dest.part"
+    let r = try pour(s, part, dest)
+    let _ = try Java.call(s, "close", "()V", [])
+    if r is .Err(e) { downloads.drop_file(part); return no(if e is .Full { "There is not enough free storage for this file." } else { "copyFile failed." }) }
+    if (try std.sys.Fs.rename(part, dest)) is .Err(_) { return no("copyFile failed.") }
+    .Done("")
+}
+priv enum Copying { Full, Broken }
+priv fn pour(s: Obj, part: str, dest: str) needs { Inside } fails { Copying } {
+    try {
+        let fd = std.sys.Fs.open(part, .ReadWriteCreateTrunc)?
+        defer std.sys.close_quiet(move fd)
+        let buffer = Java.array(Vec.filled(262144, 0u8))
+        while true {
+            let n = Java.int(s, "read", "([B)I", [o(buffer)])?
+            if n < 0 { break }
+            if n == 0 { continue }
+            if (Volume.room(places_of(dest)) ?? std.u64.MAX) < downloads.RESERVE { fail Copying.Full }
+            Java.open_frame()
+            let b = Java.bytes(buffer)
+            Java.close_frame()
+            std.sys.Fs.write_all(fd, b.view_of()[..n.to_u64()])?
+        }
+    } catch { Copying.Full => fail Copying.Full, _ => fail Copying.Broken }
+}
+priv fn places_of(path: str) -> str { let up: Option<str> = try std.path.parent(path); up ?? "/" }

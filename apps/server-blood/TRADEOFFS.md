@@ -235,6 +235,8 @@ The phone and Mac apps. The web app has its own list, `apps/web-blood/TRADEOFFS.
 | 2026-12-23 | Chapter ids differed from Rust's for chapters that start on a whole second. The test hid it by leaving ids out | Made alike, and `verify_library.py` now checks them |
 | 2026-12-23 | Descriptions from edits and side files were cut after 16 KiB, which Rust does only for tags in audio files | Only those are cut |
 | 2026-12-23 | A database from an older version was refused: bsqlite's `query` does not answer `PRAGMA table_info` in any form | The column is asked for instead, `verify_legacy.py` |
+| 2026-12-23 | Requests to Libro.fm, OpenAI, GitHub, Cloudflare and the model for notes carried two `User-Agent` lines, Blood's and ours. No test saw it, because they read headers into a dictionary | `server/one_name.blood` takes Blood's out. `verify_names.py` looks at the bytes that arrive over real TLS |
+| 2026-12-23 | Nobody had let the server run for long | `verify_soak.py`, 40 minutes: 98,667 requests, none wrong, 40 to 60 MB of memory, once 74 |
 | 2026-12-22 | The setting that returns freed memory was undone by Blood's own start-up code: 512 MB after heavy use | Set after it, 125 MB |
 | 2026-12-22 | Grouping editions compared every book with every other | Looked up instead, part of the faster first scan |
 | 2026-12-22 | The sessions page copied every edition group | It no longer does |

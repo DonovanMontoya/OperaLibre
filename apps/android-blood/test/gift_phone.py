@@ -1,0 +1,24 @@
+"""gift_phone.py BLOOD-GIFTS.apk   a gift received through the bridge, on a build with gifts switched on: chunks, a reload, a kill, the record, and the unpacked book."""
+import sys, os, io, hashlib, zipfile, random; sys.path.insert(0, os.path.dirname(__file__)); from phone import *
+count = 0
+def ok(c, what, *more):
+    global count
+    if not c: print('FAILED', what, *more); print(adb('logcat', '-d', '-b', 'crash')[-2000:]); raise SystemExit(1)
+    count += 1; print('ok', what)
+sha = lambda b: hashlib.sha256(b).hexdigest(); ID = 'gift_from_test_01'; r = random.Random(7); audio = r.randbytes(2_300_000); meta = json.dumps({'version': 1, 'title': 'Geschenk 📚'}, ensure_ascii=False).encode()
+b = io.BytesIO(); z = zipfile.ZipFile(b, 'w', zipfile.ZIP_STORED); z.writestr('می\u200cخواهم 📚.m4b', audio); z.writestr('metadata.json', meta, zipfile.ZIP_DEFLATED); z.close(); Z = b.getvalue(); G = 'GiftImport'
+assets = [{'name': 'می\u200cخواهم 📚.m4b', 'size': len(audio), 'sha256': sha(audio), 'kind': 'audio'}, {'name': 'metadata.json', 'size': len(meta), 'sha256': sha(meta), 'kind': 'metadata'}]
+adb('uninstall', APP, check=False); install(sys.argv[1]); start(); p = Page(40); time.sleep(4); p = Page(20)
+def send(p, lease, at, end):
+    while at < end: n = p.plugin(G, 'appendArchive', giftId=ID, lease=lease, offset=at, data=base64.b64encode(Z[at:min(end, at + 65536)]).decode()); at = n['offset']
+    return at
+g = p.plugin(G, 'acquireArchive', giftId=ID, create=True, maximumSize=len(Z)); ok(g.get('offset') == 0 and len(g['lease']) == 43, 'lease', g); half = send(p, g['lease'], 0, 1_000_000); ok(half == 1_000_000, 'half of it')
+ok(p.plugin(G, 'acquireArchive', giftId=ID, create=False, maximumSize=len(Z)).get('error', {}).get('message') == 'Gift staging lease unavailable.', 'only one may write')
+claim = {'payload': json.dumps({'room': 'room____________', 'role': 'recipient', 'nonce': 'current_________', 'expiresAt': 2000000000}), 'signature': 'a' * 64}; state = json.dumps({'version': 1, 'broker': 'https://gifts.example', 'token': 't' * 40, 'signingKey': 'A' * 43, 'archive': {'giftId': ID, 'room': 'room____________', 'size': len(Z), 'sha256': sha(Z), 'expiresAt': 2000000000}, 'current': claim})
+ok(p.plugin(G, 'loadRecoveryState', giftId=ID) == {'state': None}, 'no record yet'); ok(p.plugin(G, 'compareAndSwapRecoveryState', giftId=ID, previous=None, next=state) == {'swapped': True}, 'record'); ok('error' in p.plugin(G, 'compareAndSwapRecoveryState', giftId=ID, next=state), 'previous must be said')
+p.js("(setTimeout(()=>location.reload(),50),1)"); time.sleep(3); p = Page(30); ok('error' in p.plugin(G, 'appendArchive', giftId=ID, lease=g['lease'], offset=half, data='AQ=='), 'a reloaded page lost its lease'); g = p.plugin(G, 'acquireArchive', giftId=ID, create=False, maximumSize=len(Z)); ok(g.get('offset') == half and g['prefixSha256'] == sha(Z[:half]), 'and takes a new one where it was', g)
+send(p, g['lease'], half, half + 300_000); inside('kill -9 ' + pid()); time.sleep(1); start(); p = Page(40); ok(p.plugin(G, 'loadRecoveryState', giftId=ID) == {'state': state}, 'record after a kill'); g = p.plugin(G, 'acquireArchive', giftId=ID, create=False, maximumSize=len(Z)); ok(g.get('offset') == half + 300_000 and g['prefixSha256'] == sha(Z[:half + 300_000]), 'bytes after a kill', g)
+ok(send(p, g['lease'], half + 300_000, len(Z)) == len(Z), 'all of it'); ok('error' in p.plugin(G, 'extract', giftId=ID, assets=assets), 'not while it is being received'); ok(p.plugin(G, 'verifyArchive', giftId=ID, lease=g['lease'], size=len(Z), sha256=sha(Z)) is None, 'verified'); ok(p.plugin(G, 'releaseArchive', giftId=ID, lease=g['lease']) is None, 'released')
+bad = [dict(assets[0], sha256='0' * 64), assets[1]]; ok(p.plugin(G, 'extract', giftId=ID, assets=bad).get('error', {}).get('message') == 'Gift import could not be completed.', 'wrong hash'); ok('.zip' in inside('ls -A files/gift-incoming') and 'gift-' + ID not in inside('ls files/device-library'), 'archive kept, nothing published')
+e = p.plugin(G, 'extract', giftId=ID, assets=assets); ok(e == {'directory': 'device-library/gift-' + ID, 'metadataJson': meta.decode()}, 'unpacked', e); ok(sha(audio) in inside('sha256sum files/device-library/gift-%s/*.m4b' % ID), 'contents'); ok(p.plugin(G, 'extract', giftId=ID, assets=assets) == e, 'the same again'); left = inside('ls -A files/gift-incoming files/device-library'); ok('.zip' not in left and '.json' not in left and 'staging-m' not in left and '.gift-staging' not in left, 'nothing left', left)
+ok(p.js("fetch(Capacitor.convertFileSrc((await Capacitor.nativePromise('Filesystem','getUri',{path:'%s/%s',directory:'DATA'})).uri)).then(async r=>(await r.arrayBuffer()).byteLength)" % (e['directory'], assets[0]['name'])) == len(audio), 'the page can play it'); print('%d checks passed' % count)

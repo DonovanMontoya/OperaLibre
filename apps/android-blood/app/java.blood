@@ -1,0 +1,179 @@
+/// Calling Android. Names and signatures are written as javap prints them; every Java exception comes back as a failure.
+namespace app
+
+pub struct JavaError { pub why: str }
+
+@derive(Copy)
+pub struct Obj { raw: u64 }
+pub fn Obj.none() -> Obj { Obj { raw: 0 } }
+pub fn Obj.is_none(o: Obj) -> bool { o.raw == 0 }
+
+@derive(Copy)
+pub enum Val { O(Obj), I(i32), L(i64), Z(bool), D(f64), F(f32) }
+
+pub service Java {
+    fn call(o: Obj, name: str, sig: str, args: Vec<Val>) -> Obj fails { JavaError };
+    fn int(o: Obj, name: str, sig: str, args: Vec<Val>) -> i64 fails { JavaError };
+    fn on(cls: str, name: str, sig: str, args: Vec<Val>) -> Obj fails { JavaError };
+    fn int_on(cls: str, name: str, sig: str, args: Vec<Val>) -> i64 fails { JavaError };
+    fn make(cls: str, sig: str, args: Vec<Val>) -> Obj fails { JavaError };
+    fn class(name: str) -> Obj fails { JavaError };
+    fn text(o: Obj) -> str;
+    fn string(s: str) -> Obj;
+    fn bytes(o: Obj) -> Vec<u8>;
+    fn array(b: [u8]) -> Obj;
+    /// A reference that outlives this call. It is never given back unless `free` is called.
+    fn keep(o: Obj) -> Obj;
+    fn free(o: Obj);
+    /// What is made between these two is given back at once: for work that never returns to Java.
+    fn open_frame();
+    fn close_frame();
+}
+
+priv fn raw_args(args: Vec<Val>) -> Vec<jni.JValue> needs { std.Unsafe } {
+    let out: Vec<jni.JValue> = []
+    for a in args { out.push(match a {
+        .O(o) => jni.JValue.from_obj(jni.JObject.from_raw(o.raw)), .I(n) => jni.JValue.from_i32(n), .L(n) => jni.JValue.from_i64(n),
+        .Z(b) => jni.JValue.from_bool(b), .D(d) => jni.JValue.from_f64(d), .F(f) => jni.JValue.from_f32(f),
+    }) }
+    out
+}
+
+priv fn lost(e: jni.JniError) -> JavaError { JavaError { why: "Android did not answer." } }
+
+/// Turns a waiting exception into a failure. Its text can hold an address, so it is only for the caller to judge.
+priv fn settle(env: jni.JniEnv) needs { std.Unsafe, jni.JniCall } fails { JavaError } {
+    let waiting = try { jni.exception_check(env)? } catch { e => fail lost(e) }
+    if !waiting { return }
+    let why = try {
+        let x = jni.exception_occurred(env)?
+        jni.exception_clear(env)?
+        let m = jni.get_method_id(env, jni.get_object_class(env, x)?, "toString", "()Ljava/lang/String;")?
+        let s = jni.call_object_method_a(env, x, m, [])?
+        if jni.exception_check(env)? { jni.exception_clear(env)?; "" } else { read_text(env, s.raw()) }
+    } catch { _ => "" }
+    fail JavaError { why }
+}
+
+priv fn read_bytes(env: jni.JniEnv, raw: u64) -> Vec<u8> needs { std.Unsafe, jni.JniCall } {
+    if raw == 0 { return [] }
+    try {
+        let a = jni.JByteArray.from_raw(raw)
+        let n = jni.get_array_length(env, a)?
+        let out: Vec<u8> = Vec.filled(n.to_u64(), 0u8)
+        jni.get_byte_array_region(env, a, 0, mut out)?
+        out
+    } catch { _ => [] }
+}
+
+/// JNI's own text calls use an odd form of UTF-8 that cannot carry emoji, so text always travels as plain bytes.
+priv fn read_text(env: jni.JniEnv, raw: u64) -> str needs { std.Unsafe, jni.JniCall } {
+    if raw == 0 { return "" }
+    let b = try {
+        let o = jni.JObject.from_raw(raw)
+        let m = jni.get_method_id(env, jni.find_class(env, "java/lang/String")?, "getBytes", "(Ljava/lang/String;)[B")?
+        let utf = jni.new_string_utf(env, "UTF-8")?
+        jni.call_object_method_a(env, o, m, [jni.JValue.from_obj(utf.as_object())])?.raw()
+    } catch { _ => 0u64 }
+    std.text.from_utf8_lossy(read_bytes(env, b))
+}
+
+priv fn new_array(env: jni.JniEnv, b: [u8]) -> u64 needs { std.Unsafe, jni.JniCall } {
+    try { let a = jni.new_byte_array(env, b.len().to_i32())?; jni.set_byte_array_region(env, a, 0, b)?; a.raw() } catch { _ => 0u64 }
+}
+
+priv fn new_text(env: jni.JniEnv, s: str) -> u64 needs { std.Unsafe, jni.JniCall } {
+    try {
+        let c = jni.find_class(env, "java/lang/String")?
+        let m = jni.get_method_id(env, c, "<init>", "([BLjava/lang/String;)V")?
+        let utf = jni.new_string_utf(env, "UTF-8")?
+        jni.new_object_a(env, c, m, [jni.JValue.from_obj(jni.JObject.from_raw(new_array(env, s))), jni.JValue.from_obj(utf.as_object())])?.raw()
+    } catch { _ => 0u64 }
+}
+
+/// What a signature says comes back: the letter after the closing bracket.
+priv fn answer_kind(sig: str) -> u8 { let at = std.text.find_byte_in(sig, 0, sig.len(), ')'); if at + 1 < sig.len() { sig.byte(at + 1) } else { 'V' } }
+
+priv fn invoke(env: jni.JniEnv, o: u64, cls: Option<str>, name: str, sig: str, args: Vec<Val>) -> i64 needs { std.Unsafe, jni.JniCall } fails { JavaError } {
+    let a = raw_args(args)
+    let r: Result<i64, jni.JniError> = try {
+        if cls is .Some(n) {
+            let c = jni.find_class(env, n)?
+            let m = jni.get_static_method_id(env, c, name, sig)?
+            match answer_kind(sig) {
+                'V' => { jni.call_static_void_method_a(env, c, m, a)?; 0i64 }
+                'Z' => if jni.call_static_boolean_method_a(env, c, m, a)? { 1i64 } else { 0i64 },
+                'I' => jni.call_static_int_method_a(env, c, m, a)?.to_i64(),
+                'J' => jni.call_static_long_method_a(env, c, m, a)?,
+                _ => jni.call_static_object_method_a(env, c, m, a)?.raw().to_i64(),
+            }
+        } else {
+            let t = jni.JObject.from_raw(o)
+            let m = jni.get_method_id(env, jni.get_object_class(env, t)?, name, sig)?
+            match answer_kind(sig) {
+                'V' => { jni.call_void_method_a(env, t, m, a)?; 0i64 }
+                'Z' => if jni.call_boolean_method_a(env, t, m, a)? { 1i64 } else { 0i64 },
+                'I' => jni.call_int_method_a(env, t, m, a)?.to_i64(),
+                'J' => jni.call_long_method_a(env, t, m, a)?,
+                _ => jni.call_object_method_a(env, t, m, a)?.raw().to_i64(),
+            }
+        }
+    }
+    settle(env)?
+    match r { .Ok(n) => n, .Err(e) => fail lost(e) }
+}
+
+pub layer Java.Live(env: jni.JniEnv): Java needs { std.Unsafe, jni.JniCall } {
+    fn call(o: Obj, name: str, sig: str, args: Vec<Val>) -> Obj fails { JavaError } { Obj { raw: invoke(env, o.raw, .None, name, sig, args)?.to_u64() } }
+    fn int(o: Obj, name: str, sig: str, args: Vec<Val>) -> i64 fails { JavaError } { invoke(env, o.raw, .None, name, sig, args)? }
+    fn on(cls: str, name: str, sig: str, args: Vec<Val>) -> Obj fails { JavaError } { Obj { raw: invoke(env, 0, .Some(cls.clone()), name, sig, args)?.to_u64() } }
+    fn int_on(cls: str, name: str, sig: str, args: Vec<Val>) -> i64 fails { JavaError } { invoke(env, 0, .Some(cls.clone()), name, sig, args)? }
+    fn make(cls: str, sig: str, args: Vec<Val>) -> Obj fails { JavaError } {
+        let a = raw_args(args)
+        let r: Result<u64, jni.JniError> = try { let c = jni.find_class(env, cls)?; let m = jni.get_method_id(env, c, "<init>", sig)?; jni.new_object_a(env, c, m, a)?.raw() }
+        settle(env)?
+        match r { .Ok(n) => Obj { raw: n }, .Err(e) => fail lost(e) }
+    }
+    fn class(name: str) -> Obj fails { JavaError } {
+        let r: Result<u64, jni.JniError> = try { jni.find_class(env, name)?.raw() }
+        settle(env)?
+        match r { .Ok(n) => Obj { raw: n }, .Err(e) => fail lost(e) }
+    }
+    fn text(o: Obj) -> str { read_text(env, o.raw) }
+    fn string(s: str) -> Obj { Obj { raw: new_text(env, s) } }
+    fn bytes(o: Obj) -> Vec<u8> { read_bytes(env, o.raw) }
+    fn array(b: [u8]) -> Obj { Obj { raw: new_array(env, b) } }
+    fn keep(o: Obj) -> Obj { if o.raw == 0 { return o }; try { Obj { raw: jni.GlobalRef.into_raw(jni.new_global_ref(env, jni.JObject.from_raw(o.raw))?) } } catch { _ => Obj.none() } }
+    fn free(o: Obj) { if o.raw != 0 { let _ = try jni.delete_global_ref(env, jni.GlobalRef.from_raw(o.raw)) } }
+    fn open_frame() { let _ = try jni.push_local_frame(env, 64) }
+    fn close_frame() { let _ = try jni.pop_local_frame(env, jni.JObject.null()) }
+}
+
+// Short forms, because nearly every line below calls Android.
+pub fn o(x: Obj) -> Val { .O(x) }
+pub fn t(s: str) -> Val needs { Java } { .O(Java.string(s)) }
+/// A text or null.
+pub fn told(o: Obj, name: str) -> str needs { Java } { let r: Option<Obj> = try Java.call(o, name, "()Ljava/lang/String;", []); if r is .Some(x) { Java.text(x) } else { "" } }
+/// The number of a constant such as `android/os/Build$VERSION.SDK_INT`, read through reflection.
+pub fn constant(cls: str, name: str) -> i64 needs { Java } {
+    try { let f = Java.call(Java.class(cls)?, "getField", "(Ljava/lang/String;)Ljava/lang/reflect/Field;", [t(name)])?; Java.int(f, "getInt", "(Ljava/lang/Object;)I", [o(Obj.none())])? } catch { JavaError { .. } => 0 }
+}
+pub fn list_of(cls: str, items: Vec<Obj>) -> Obj needs { Java } fails { JavaError } {
+    let a = Java.on("java/lang/reflect/Array", "newInstance", "(Ljava/lang/Class;I)Ljava/lang/Object;", [o(Java.class(cls)?), .I(items.len().to_i32())])?
+    for i in 0..items.len() { let _ = Java.on("java/lang/reflect/Array", "set", "(Ljava/lang/Object;ILjava/lang/Object;)V", [o(a), .I(i.to_i32()), o(items[i])])? }
+    a
+}
+pub fn longs(items: Vec<i64>) -> Obj needs { Java } fails { JavaError } {
+    let a = Java.on("java/util/stream/LongStream", "range", "(JJ)Ljava/util/stream/LongStream;", [.L(0), .L(items.len().to_i64())])?
+    let r = Java.call(a, "toArray", "()[J", [])?
+    for i in 0..items.len() { let _ = Java.on("java/lang/reflect/Array", "setLong", "(Ljava/lang/Object;IJ)V", [o(r), .I(i.to_i32()), .L(items[i])])? }
+    r
+}
+pub fn ints(items: Vec<i64>) -> Obj needs { Java } fails { JavaError } {
+    let a = Java.on("java/util/stream/IntStream", "range", "(II)Ljava/util/stream/IntStream;", [.I(0), .I(items.len().to_i32())])?
+    let r = Java.call(a, "toArray", "()[I", [])?
+    for i in 0..items.len() { let _ = Java.on("java/lang/reflect/Array", "setInt", "(Ljava/lang/Object;II)V", [o(r), .I(i.to_i32()), .I(items[i].to_i32())])? }
+    r
+}
+pub fn length_of(a: Obj) -> i64 needs { Java } { let r: Option<i64> = try Java.int_on("java/lang/reflect/Array", "getLength", "(Ljava/lang/Object;)I", [o(a)]); r ?? 0 }
+pub fn item_of(a: Obj, i: i64) -> Obj needs { Java } fails { JavaError } { Java.on("java/lang/reflect/Array", "get", "(Ljava/lang/Object;I)Ljava/lang/Object;", [o(a), .I(i.to_i32())])? }

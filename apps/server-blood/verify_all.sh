@@ -31,6 +31,7 @@ run legacy python3 verify_legacy.py "$1" "$O/server" "$O/legacy"
 run export python3 verify_export.py "$1" "$O/server" "$O/export"
 run zones python3 verify_zones.py "$O/probe"
 run https python3 verify_https.py "$O/webprobe" "$O/https"
+run names unshare -rm python3 verify_names.py "$O/server" "$O/names"
 run media python3 -I verify_media.py "$O/server" "$O/media"
 for n in "${!job[@]}"; do wait "${job[$n]}" || bad=1; done
 # These watch the clock or the processes, so each has the machine to itself.

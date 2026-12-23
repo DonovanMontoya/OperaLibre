@@ -17,7 +17,7 @@ pub shareable service Teller { priv fn ask(p: NotesProvider, q: NoteQuestion) ->
 
 /// `anthropic` is Anthropic's address, or in tests a stand-in on this machine.
 pub layer Teller.Live(anthropic: str): Teller needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
-    fn ask(p: NotesProvider, q: NoteQuestion) -> Told { provide { http.DnsLookup, http.tls.Live } { ask_model(anthropic, p, q) } }
+    fn ask(p: NotesProvider, q: NoteQuestion) -> Told { provide { http.DnsLookup, http.tls.Live } { provide { OneName } { ask_model(anthropic, p, q) } } }
 }
 
 priv fn note_prompt(q: NoteQuestion) -> str {

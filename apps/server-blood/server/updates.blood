@@ -128,14 +128,14 @@ pub layer Updates.Live(s: UpdateSettings): Updates needs { VolumeSys, std.sys.Fs
     fn manifest(nightly: bool, component: str, installed: Option<Release>) -> Manifest fails { NoUpdate } {
         let url = s.source.feed(nightly)
         for _ in 0..MOST_HOPS {
-            let raw = provide { http.DnsLookup, http.tls.Live } { fetch_small(s.source, url)? }
+            let raw = provide { http.DnsLookup, http.tls.Live } { provide { OneName } { fetch_small(s.source, url)? } }
             let m = keys.with { mut n => n += 1; checked_manifest(s, raw)? }
             let .Some(next) = m.elsewhere(component, installed) else { return m }
             url = next
         }
         fail no_update("The update manifest redirected too many times.")
     }
-    fn fetch(p: Package, file: str, most: u64) fails { NoUpdate } { provide { http.DnsLookup, http.tls.Live } { fetch_package(s.source, p, file, most)? } }
+    fn fetch(p: Package, file: str, most: u64) fails { NoUpdate } { provide { http.DnsLookup, http.tls.Live } { provide { OneName } { fetch_package(s.source, p, file, most)? } } }
     fn known_server(nightly: bool) -> Option<ServerNews> { let t = now_ns(); state.with { n => if n.server is .Some(h) { if h.nightly == nightly && t - std.num.min(h.at, t) < NEWS_NS { return .Some(h.news.clone()) } }; Option<ServerNews>.None } }
     fn know_server(nightly: bool, n: ServerNews) { let at = now_ns(); state.with { mut x => x.server = .Some(HeldServer { at, nightly, news: n.clone() }) } }
     fn known_web(nightly: bool, asked: Option<str>) -> Option<WebNews> { let t = now_ns(); state.with { n => if n.web is .Some(h) { if h.nightly == nightly && h.asked == asked && t - std.num.min(h.at, t) < NEWS_NS { return .Some(h.news.clone()) } }; Option<WebNews>.None } }

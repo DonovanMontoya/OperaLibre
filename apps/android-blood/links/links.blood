@@ -1,0 +1,29 @@
+namespace links
+
+@repr(C)
+priv struct Raw { words: [u64; 18] }
+@repr(C)
+priv struct VolumeStat { bsize: u64, frsize: u64, blocks: u64, bfree: u64, bavail: u64, files: u64, ffree: u64, favail: u64, fsid: u64, flag: u64, namemax: u64, a: u64, b: u64, c: u64 }
+
+pub shareable extern service Calls {
+    fn lstat(path: std.ffi.CStr, mut out: Raw) -> i32 fails { std.os.Errno } = "lstat";
+    fn statvfs(path: std.ffi.CStr, mut out: VolumeStat) -> i32 fails { std.os.Errno } = "statvfs";
+}
+
+pub layer boxes.Links.Live: boxes.Links needs { Calls } {
+    fn count(path: str) -> u64 {
+        let r = Raw { words: [0u64; 18] }
+        try {
+            provide { std.mem.Arena } { let _ = Calls.lstat(std.ffi.CStr.from_str(path)?, mut r)? }
+            // The number of names is a half word on ARM and a whole one on Intel, both in the third word.
+            if std.os.host_cpu() is .Aarch64 { r.words[2] >> 32 } else { r.words[2] }
+        } catch { _ => 0u64 }
+    }
+}
+
+/// Free bytes for an ordinary app where a path is.
+pub fn room(path: str) -> Option<u64> needs { Calls } {
+    let s = VolumeStat { bsize: 0, frsize: 0, blocks: 0, bfree: 0, bavail: 0, files: 0, ffree: 0, favail: 0, fsid: 0, flag: 0, namemax: 0, a: 0, b: 0, c: 0 }
+    try { provide { std.mem.Arena } { let _ = Calls.statvfs(std.ffi.CStr.from_str(path)?, mut s)? }; Option.Some(s.bavail * s.frsize) } catch { _ => .None }
+}
+pub layer boxes.Room.At(path: str): boxes.Room needs { Calls } { fn free() -> Option<u64> { room(path) } }

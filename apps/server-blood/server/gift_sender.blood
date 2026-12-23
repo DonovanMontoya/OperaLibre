@@ -85,7 +85,7 @@ pub fn send_gift_alone() -> u8 needs { std.tasks.Tasks, std.sys.TlsRoots, std.sy
     spent.zeroize()
     if t.seed.len() != 32 || t.key.len() != 32 { return 1 }
     let w = Lookout { stopped: std.sync.Atomic.new(false), newest: std.sync.Atomic.new(0), refused: std.sync.Atomic.new(false), sending: std.sync.Atomic.new(false), over: std.sync.Atomic.new(false), trying: std.sync.Atomic.new(0) }
-    let done = provide { http.DnsLookup, http.tls.Live } {
+    let done = provide { http.DnsLookup, http.tls.Live } { provide { OneName } {
         scope {
             let parent = fork { stop_with_parent(w) }
             let generations = fork { watch_generations(t, w) }
@@ -99,7 +99,7 @@ pub fn send_gift_alone() -> u8 needs { std.tasks.Tasks, std.sys.TlsRoots, std.sy
             std.tasks.Task.join_ok(move leave)
             done
         }
-    }
+    } }
     if done { 0 } else { 1 }
 }
 

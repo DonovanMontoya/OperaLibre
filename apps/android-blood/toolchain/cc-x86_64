@@ -1,0 +1,18 @@
+#!/bin/sh
+# The C compiler Blood asks for when it builds for Android. It stands in for the NDK, which is not on this machine:
+# clang and ld.lld are the ones we have, and Android's own libraries are empty ones that only name the functions
+# (see stand-in.sh). For x86_64 it turns what Blood made for ordinary Linux into a library for the emulator.
+here=$(cd "$(dirname "$0")" && pwd); clang=$HOME/.local/opt/blood-clang-19/bin/clang
+abi=x86_64; out=$here/out/$abi
+[ "$1" = --version ] && exec "$clang" --version
+link=; ll=; next=
+for a in "$@"; do case $a in -shared) link=1;; *.ll) ll=$a;; esac; done
+extra=; [ "$abi" = arm64-v8a ] && extra=-mno-outline-atomics
+if [ "$abi" = x86_64 ]; then
+    if [ -n "$ll" ]; then
+        sed -i -e 's/^target triple = .*/target triple = "x86_64-unknown-linux-android28"/' -e 's/@__errno_location/@__errno/g' "$ll"
+    fi
+    for a in "$@"; do shift; case $a in --target=*) a=--target=x86_64-unknown-linux-android28;; esac; set -- "$@" "$a"; done
+fi
+[ -z "$link" ] && exec "$clang" $extra "$@"
+exec "$clang" "$@" --ld-path="$HOME/.local/opt/blood-clang-19/bin/ld.lld" -nostdlib -L"$out" "$out/begin.o" "$out/support.o" -Wl,-z,max-page-size=16384 -lc -lm -ldl
