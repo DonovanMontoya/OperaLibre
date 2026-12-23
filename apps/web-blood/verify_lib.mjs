@@ -6,11 +6,13 @@ const TYPES = { html: "text/html", js: "text/javascript", css: "text/css", wasm:
 let good = 0, bad = 0; const check = (n, ok, note = "") => { ok ? good++ : bad++; console.log(ok ? "ok  " : "FAIL", n, ok ? "" : note); };
 // One server per app and scenario. `api` answers "METHOD /path" with [status, body] or a function of the request.
 async function serve(dist, api) {
+  // Only files that are there now, by the address each one has: a request never becomes a path.
+  const files = new Map(fs.readdirSync(dist, { recursive: true, withFileTypes: true }).filter(e => e.isFile()).map(e => path.join(e.parentPath, e.name)).map(f => ["/" + path.relative(dist, f).split(path.sep).join("/"), f]));
   const asked = [], s = http.createServer((q, r) => { let b = ""; q.on("data", d => b += d).on("end", () => {
-    const u = q.url.split("?")[0], f = path.join(dist, u === "/" ? "index.html" : u);
-    if (!u.startsWith("/api/") && fs.existsSync(f)) { r.writeHead(200, { "content-type": TYPES[f.split(".").pop()] ?? "text/plain" }); return r.end(fs.readFileSync(f)); }
+    const u = q.url.split("?")[0], f = files.get(u === "/" ? "/index.html" : u);
+    if (!u.startsWith("/api/") && f) { r.writeHead(200, { "content-type": TYPES[f.split(".").pop()] ?? "text/plain" }); return r.end(fs.readFileSync(f)); }
     asked.push([q.method, q.url, b, q.headers.authorization ?? null, q.headers["content-type"] ?? null]);
-    let x = api[`${q.method} ${u}`] ?? [404, { message: "Not here" }]; if (typeof x === "function") x = x({ body: b ? JSON.parse(b) : null, url: q.url }); if (x === "drop") return q.socket.destroy();
+    let x = Object.entries(api).find(([k]) => k === `${q.method} ${u}`)?.[1] ?? [404, { message: "Not here" }]; if (typeof x === "function") x = x({ body: b ? JSON.parse(b) : null, url: q.url }); if (x === "drop") return q.socket.destroy();
     r.writeHead(x[0], { "content-type": "application/json" }); r.end(typeof x[1] === "string" ? x[1] : JSON.stringify(x[1])); }); });
   await new Promise(done => s.listen(0, "127.0.0.1", done)); return { asked, url: `http://127.0.0.1:${s.address().port}`, stop: () => { s.closeAllConnections(); s.close(); } };
 }

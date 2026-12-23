@@ -9,3 +9,7 @@ publish = false
 [dependencies]
 operalibre-alignment = { path = "../../../server/crates/alignment", features = ["test-fixtures"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+
+[lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"

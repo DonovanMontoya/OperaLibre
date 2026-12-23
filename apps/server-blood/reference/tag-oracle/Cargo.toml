@@ -9,3 +9,7 @@ publish = false
 [dependencies]
 lofty = "=0.25.4"
 serde_json = "1"
+
+[lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
