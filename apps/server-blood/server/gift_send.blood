@@ -10,7 +10,7 @@ priv const MOST_GIFTS: u64 = 256
 priv const NO_RETENTION: str = "Private sender retention could not be prepared."
 
 /// Turn this off and nothing is sent or offered any more, while gifts already made can still be taken back and cleaned up.
-priv const GIFTS_CAN_GO: bool = true
+priv const GIFTS_CAN_GO: bool = false
 
 /// A file that goes into a gift, and what it was when it went in.
 priv struct Given { id: str, kind: str, name: str, path: str, size: u64, sha256: str }
