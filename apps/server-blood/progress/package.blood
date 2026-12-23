@@ -1,0 +1,5 @@
+/// Decides what a reported listening position does to the stored one.
+Package {
+    name: "progress"
+    caps: []
+}

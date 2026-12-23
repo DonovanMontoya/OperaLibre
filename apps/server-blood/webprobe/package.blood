@@ -1,0 +1,6 @@
+/// Fetches addresses with the client the server uses, to test how it treats certificates.
+Package {
+    name: "webprobe"
+    entry: "webprobe.main"
+    deps: [Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }, Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+}

@@ -1,0 +1,167 @@
+/// Putting a new folder in the place of an old one, keeping the old one, and tidying what was kept earlier. The layout
+/// of `update-backups` and its rules are the Rust server's and its updater's (`apps/shared/update_backups.rs`).
+namespace operalibre
+
+/// Why files could not be put in place.
+pub struct NotInstalled { pub why: str }
+priv fn not_installed(why: str) -> NotInstalled { NotInstalled { why: why.clone() } }
+
+/// Left by a rollback that did not finish. A copy that holds one of these is never removed.
+priv const RECOVERY: [str; 5] = ["data", "restore-required", "restore-pending", "failed-data", "failed-data.partial"]
+
+priv fn lies_there(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.lstat(path)) is .Ok(_) }
+
+/// Swaps two folders in one step, so that at no moment one is missing. Not every file system can.
+priv fn trade_places(a: str, b: str) -> bool needs { VolumeSys } { try { provide { std.mem.Arena } { VolumeSys.renameat2(-100, std.ffi.CStr.from_str(a)?, -100, std.ffi.CStr.from_str(b)?, 2)? == 0 } } catch { _ => false } }
+
+priv fn copy_plain_file(from: str, to: str) needs { VolumeSys, std.sys.Fs } fails { std.sys.IoError } {
+    let source = std.sys.Fs.open(from, .ReadNonBlockNoFollow)?
+    defer std.sys.close_quiet(move source)
+    let out = std.sys.Fs.open(to, .CreateNew)?
+    defer std.sys.close_quiet(move out)
+    let piece = std.bytes.Bytes.with_capacity(MOVE_PIECE)
+    let at: u64 = 0
+    loop {
+        let n = read_piece(source, at, MOVE_PIECE, mut piece)?
+        if n == 0 { break }
+        std.sys.Fs.write_all(out, piece)?
+        at += n
+    }
+    if std.sys.Fs.size(out)? != std.sys.Fs.size(source)? { fail std.sys.IoError { kind: .UnexpectedEof, path: from.clone() } }
+    same_mode(from, to)
+}
+
+/// Has everything below `path` on the disk, with one request instead of one for each of thousands of files.
+priv fn settle_disk(path: str) needs { VolumeSys, std.sys.Fs } {
+    let .Ok(fd) = move (try std.sys.Fs.open(path, .Read)) else { return }
+    let _ = VolumeSys.syncfs(std.os.Fd.borrow(fd).raw_fd())
+    std.sys.close_quiet(move fd)
+}
+
+/// Copies a folder to another disk. Only plain files and folders.
+priv fn copy_folder(from: str, to: str) needs { VolumeSys, std.sys.Fs } fails { NotInstalled } {
+    try {
+        std.sys.Fs.make_dir_all(to)?
+        for e in std.sys.Fs.list(from)? {
+            let (a, b) = ("$from/${e.name}", "$to/${e.name}")
+            if e.kind == std.sys.FileKind.Dir { copy_folder(a, b)? } else if e.kind == std.sys.FileKind.File { copy_plain_file(a, b)? } else { fail not_installed("$a is a link or a special file, which cannot be kept") }
+        }
+    } catch { std.sys.IoError { kind, path } => fail not_installed("$path: ${kind.message()}"), NotInstalled { why } => fail NotInstalled { why } }
+}
+
+/// Moves a folder, by copying it when it goes to another disk.
+priv fn take_along(from: str, to: str) needs { VolumeSys, std.sys.Fs } fails { NotInstalled } {
+    let r = try std.sys.Fs.rename(from, to)
+    if r is .Err(e) {
+        if e.kind != (std.sys.IoKind.Other { code: std.os.EXDEV }) { fail not_installed("$to: ${e.kind.message()}") }
+        let copied = try copy_folder(from, to)
+        if copied is .Err(x) { let _ = try std.sys.Fs.remove_tree(to); fail not_installed(x.why) }
+        // Before the only other copy goes.
+        settle_disk(to)
+        let _ = try std.sys.Fs.remove_tree(from)
+    }
+}
+
+/// A folder of its own for what is about to be replaced. Never one from before.
+priv fn new_keep(backup: str) needs { std.sys.Fs } fails { NotInstalled } {
+    try { std.sys.Fs.make_dir_all(std.path.parent(backup) ?? "/")?; std.sys.Fs.create_dir_mode(backup, 493)? } catch { std.sys.IoError { kind, .. } => fail not_installed("Could not make a folder for the previous version in $backup: ${kind.message()}") }
+}
+
+/// Puts the folder `source` where `place` is and keeps what was there as `backup/name`. `what` words the failures.
+///
+/// The old folder is moved, not copied, so it takes no more room and is exactly what it was. After any failure the old
+/// version is in its place again, or the message says where it is.
+pub fn swap_in(source: str, place: str, backup: str, name: str, what: str) needs { VolumeSys, std.sys.Fs, std.sys.Stdio } fails { NotInstalled } {
+    new_keep(backup)?
+    let around = std.path.parent(place) ?? "/"
+    let staged = "$around/.operalibre-new-${library.file_name(backup)}"
+    let old = lies_there(place)
+    try {
+        try { std.sys.Fs.make_dir_all(around)? } catch { std.sys.IoError { kind, .. } => fail not_installed("Could not stage the new $what: ${kind.message()}") }
+        if (try take_along(source, staged)) is .Err(e) { fail not_installed("Could not stage the new $what: ${e.why}") }
+        // A power cut right after the change must not leave empty files in use.
+        settle_disk(staged)
+        let traded = old && trade_places(staged, place)
+        if traded {
+            // `staged` is the old version now.
+            if (try take_along(staged, "$backup/$name")) is .Err(e) {
+                let back = trade_places(staged, place)
+                fail not_installed("Could not keep the previous $what, so ${if back { "it stays in use" } else { "it was left at $staged" }}: ${e.why}")
+            }
+        } else {
+            if old { if (try take_along(place, "$backup/$name")) is .Err(e) { fail not_installed("Could not move the installed $what aside: ${e.why}") } }
+            if (try std.sys.Fs.rename(staged, place)) is .Err(e) {
+                if !old { fail not_installed("Could not install the $what: ${e.kind.message()}") }
+                if (try take_along("$backup/$name", place)) is .Err(x) { fail not_installed("Could not install the $what (${e.kind.message()}) and could not put the previous version back (${x.why}). It is at $backup/$name.") }
+                fail not_installed("Could not install the $what; the previous version was put back: ${e.kind.message()}")
+            }
+        }
+    } catch { NotInstalled { why } => {
+        if !why.contains(staged) { let _ = try std.sys.Fs.remove_tree(staged) }
+        // Goes only while it is empty.
+        let _ = try std.sys.Fs.remove(backup)
+        fail NotInstalled { why }
+    } }
+    let _ = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(around))
+    finish_keep(backup)
+}
+
+/// Takes a folder out of use and keeps it as `backup/name`.
+pub fn put_away(place: str, backup: str, name: str) needs { VolumeSys, std.sys.Fs, std.sys.Stdio } fails { NotInstalled } {
+    new_keep(backup)?
+    if (try take_along(place, "$backup/$name")) is .Err(e) {
+        let _ = try std.sys.Fs.remove(backup)
+        fail not_installed("Could not back up the sync runtime; installation retained: ${e.why}")
+    }
+    finish_keep(backup)
+}
+
+// What was kept.
+
+priv fn finish_keep(backup: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let all = std.path.parent(backup) ?? "/"
+    try {
+        // A first installation replaced nothing. Its empty folder must not push out the last useful one.
+        if std.sys.Fs.list(backup)?.len() == 0 { std.sys.Fs.remove(backup)? } else {
+            let fd = std.sys.Fs.open("$backup/.completed", .CreateNew)?
+            defer std.sys.close_quiet(move fd)
+            std.sys.Fs.sync(fd, .Stable)?
+        }
+        tidy_kept(all)?
+    } catch { std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("operalibre: could not finish tidying update backups: $path: ${kind.message()}") }
+}
+
+/// What a kept folder is of, and when, going by its name.
+priv fn kept_name(name: str) -> Option<(u64, u64)> {
+    let (kind, digits) = if name.ends_with("-frontend") { (1u64, name[..name.len() - 9].clone()) } else if name.ends_with("-readalong-sync") { (2u64, name[..name.len() - 15].clone()) } else { (0u64, name.clone()) }
+    if digits.len() == 0 { return .None }
+    for i in 0..digits.len() { if digits.byte(i) < '0' || digits.byte(i) > '9' { return .None } }
+    let n: Option<u64> = try std.num.parse_u64(digits)
+    let .Some(when) = n else { return .None }
+    .Some((kind, when))
+}
+
+/// Whether a kept folder may go: a real folder, marked as finished, with nothing in it a rollback still needs. When any
+/// of that cannot be told it stays.
+priv fn may_go(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.lstat(path)?.kind != std.sys.FileKind.Dir { return false }
+    for name in RECOVERY {
+        let s = try std.sys.Fs.lstat("$path/$name")
+        match s { .Ok(_) => return false, .Err(e) => if e.kind != std.sys.IoKind.NotFound { fail std.sys.IoError { kind: e.kind, path: e.path.clone() } } }
+    }
+    let done = try std.sys.Fs.lstat("$path/.completed")
+    match done { .Ok(s) => s.kind == std.sys.FileKind.File, .Err(e) => if e.kind == std.sys.IoKind.NotFound { false } else { fail std.sys.IoError { kind: e.kind, path: e.path.clone() } } }
+}
+
+/// Leaves only the newest finished copy of each kind.
+pub fn tidy_kept(all: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let newest: Vec<u64> = [0, 0, 0]
+    let found: Vec<(u64, u64, str)> = []
+    for e in std.sys.Fs.list(all)? {
+        let .Some(k) = kept_name(e.name) else { continue }
+        if !may_go("$all/${e.name}")? { continue }
+        newest[k.0] = std.num.max(newest[k.0], k.1)
+        found.push((k.0, k.1, "$all/${e.name}"))
+    }
+    for f in found { if f.1 < newest[f.0] && may_go(f.2)? { std.sys.Fs.remove_tree(f.2)? } }
+}

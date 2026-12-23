@@ -1,0 +1,386 @@
+/// Moving the library to another folder: every file is copied, read back and compared before anything points at the
+/// copy, and the old folder stays. The server keeps answering meanwhile. At the end only the request handler
+/// starts anew with the new folder; connections, and files being streamed, belong to another process and go on.
+namespace operalibre
+
+pub struct MoveSettings {
+    /// The settings file, and what it said when this process began.
+    pub file: str
+    pub text: str
+    pub root: str
+    pub data: str
+    pub web: Option<str>
+    /// Lives as long as the connections do, so that a new handler can tell how the move ended.
+    pub note: str
+    pub reserve: u64
+}
+
+pub enum MoveState { Idle, Moving { to: str, done: u64, total: u64 }, Complete(str), Failed(str) }
+
+pub shareable service Mover {
+    fn settings() -> MoveSettings;
+    fn state() -> MoveState;
+    fn is_moving() -> bool;
+    /// Starts a move. False when one is under way.
+    fn begin(to: str) -> bool;
+    fn progress(done: u64, total: u64);
+    fn end(s: MoveState);
+    /// Counts requests that change files in the library. False once a move has begun.
+    fn enter() -> bool;
+    fn leave();
+    fn writers() -> u64;
+}
+
+pub struct MoverState { state: MoveState, writers: u64 }
+pub fn mover_start(to: Option<str>) -> MoverState {
+    MoverState { state: if to is .Some(t) { .Complete(t.clone()) } else { .Idle }, writers: 0 }
+}
+
+/// `was` is where the handler before this one moved the library to.
+pub layer Mover.Live(s: MoveSettings, move first: MoverState): Mover {
+    let now: std.sync.Mutex<MoverState> = std.sync.Mutex.new(move first)
+    fn settings() -> MoveSettings { s.clone() }
+    fn state() -> MoveState { now.with { m => m.state.clone() } }
+    fn is_moving() -> bool { now.with { m => m.state is .Moving { .. } } }
+    fn begin(to: str) -> bool { now.with { mut m => if m.state is .Moving { .. } { false } else { m.state = .Moving { to: to.clone(), done: 0, total: 0 }; true } } }
+    fn progress(done: u64, total: u64) { now.with { mut m => if m.state is .Moving { to, .. } { m.state = .Moving { to: to.clone(), done, total } } } }
+    fn end(e: MoveState) { now.with { mut m => m.state = e.clone() } }
+    fn enter() -> bool { now.with { mut m => if m.state is .Moving { .. } { false } else { m.writers += 1; true } } }
+    fn leave() { now.with { mut m => if m.writers > 0 { m.writers -= 1 } } }
+    fn writers() -> u64 { now.with { m => m.writers } }
+}
+
+priv fn move_shown() -> str needs { Mover } {
+    let rest = match Mover.state() {
+        .Idle => "\"state\":\"idle\"",
+        .Moving { to, done, total } => "\"state\":\"moving\",\"destination\":${std.json.encode(to)},\"completedBytes\":$done,\"totalBytes\":$total",
+        .Complete(to) => "\"state\":\"complete\",\"destination\":${std.json.encode(to)}",
+        .Failed(why) => "\"state\":\"failed\",\"message\":${std.json.encode(why)}",
+    }
+    "{\"libraryRoot\":${std.json.encode(Mover.settings().root)},$rest}"
+}
+
+@derive(std.Json)
+priv struct MoveWish { destination: str, @std.Json(default: true) confirmed: bool }
+
+pub fn mover_route(req: Req, me: User, path: str) -> Option<Answer> needs { Mover, VolumeSys, std.sys.Fs } fails { Refused } {
+    let m = req.head.method
+    let get = m == http.Method.Get || m == http.Method.Head
+    let post = m == http.Method.Post
+    if !(path == "/api/library/migration" && (get || post)) && !(path == "/api/library/migration/validate" && post) { return .None }
+    if !me.is_owner { fail stop_with(403, "Owner access is required.") }
+    if get { return .Some(json_answer(200, move_shown(), req)) }
+    let w = read_body<MoveWish>(req)?
+    if path.ends_with("/validate") { return .Some(json_answer(200, "{\"destination\":${std.json.encode(move_target(w.destination)?)}}", req)) }
+    if !w.confirmed { fail stop_with(400, "Confirm the library move first.") }
+    if Mover.is_moving() { fail stop_with(409, "A library move is in progress.") }
+    let to = move_target(w.destination)?
+    if !Mover.begin(to) { fail stop_with(409, "A library move is in progress.") }
+    .Some(json_answer(202, move_shown(), req))
+}
+
+/// A reason not to move, or why moving failed.
+priv struct Stuck { why: str }
+
+/// Whether `a` is `b` or lies in it.
+priv fn lies_in(a: str, b: str) -> bool { a == b || a.starts_with("$b/") || b == "/" }
+
+/// The real place of a folder that may not exist yet, as far as its parents do.
+priv fn real_place(path: str) -> str needs { std.sys.Fs } {
+    let (at, rest) = (path.clone(), "")
+    loop {
+        let real: Option<str> = try std.sys.Fs.resolve(at)
+        if real is .Some(r) { return "$r$rest" }
+        let up = std.path.parent(at) ?? "/"
+        if up == at || at.len() <= up.len() { return path.clone() }
+        rest = "${at[(if up == "/" { 0u64 } else { up.len() })..]}$rest"
+        at = up
+    }
+}
+
+/// Where the library would go, if it can go there.
+priv fn checked_target(s: MoveSettings, asked: str) -> str needs { std.sys.Fs } fails { Stuck } {
+    let source = try { std.sys.Fs.resolve(s.root)? } catch { std.sys.IoError { kind, .. } => fail Stuck { why: "Opening the configured library folder: ${system_words(kind)}" } }
+    let data = try { std.sys.Fs.resolve(s.data)? } catch { std.sys.IoError { kind, .. } => fail Stuck { why: system_words(kind) } }
+    let want = asked.clone()
+    while want.len() > 1 && want.ends_with("/") { want = want[..want.len() - 1].clone() }
+    let there = try std.sys.Fs.lstat(want)
+    let to = ""
+    match there {
+        .Ok(st) => {
+            if st.kind != std.sys.FileKind.Dir { fail Stuck { why: "The destination must be a directory" } }
+            to = std.sys.Fs.resolve(want) ?? want
+        },
+        .Err(e) => {
+            if e.kind != std.sys.IoKind.NotFound { fail Stuck { why: system_words(e.kind) } }
+            let name = library.file_name(want)
+            if name.len() == 0 || name == ".." || name == "." { fail Stuck { why: "Missing destination folder name" } }
+            let up = std.path.parent(want) ?? "/"
+            // Resolving alone would let a folder pass that is not there.
+            if (try std.sys.Fs.lstat(up)) is .Err(e) { fail Stuck { why: "The destination parent folder must exist: ${system_words(e.kind)}" } }
+            let base = try { std.sys.Fs.resolve(up)? } catch { std.sys.IoError { kind, .. } => fail Stuck { why: "The destination parent folder must exist: ${system_words(kind)}" } }
+            to = if base == "/" { "/$name" } else { "$base/$name" }
+        },
+    }
+    if lies_in(to, source) || lies_in(source, to) { fail Stuck { why: "The source and destination folders must be separate" } }
+    let config = real_place(s.file)
+    if lies_in(data, source) || lies_in(data, to) || lies_in(to, data) || lies_in(config, source) || lies_in(config, to) { fail Stuck { why: "Keep server.config and the server data directory separate from the library migration" } }
+    if s.web is .Some(w) { let web = real_place(w); if lies_in(to, web) || lies_in(web, to) { fail Stuck { why: "Choose a folder outside the server's web files." } } }
+    to
+}
+
+priv fn move_target(asked: str) -> str needs { Mover, VolumeSys, std.sys.Fs } fails { Refused } {
+    let s = Mover.settings()
+    if !asked.starts_with("/") { fail stop_with(400, "Enter an absolute folder path on the server.") }
+    if settings_text(s.file) != s.text { fail stop_with(400, "The server configuration has changed. Restart before moving the library.") }
+    try {
+        let to = checked_target(s, asked)?
+        let there = std.sys.Fs.exists(to) ?? false
+        let probe = "${if there { to.clone() } else { std.path.parent(to) ?? "/" }}/.operalibre-move-test"
+        match move (try std.sys.Fs.open(probe, .Truncate)) {
+            .Ok(fd) => { std.sys.close_quiet(move fd); drop_file(probe) },
+            .Err(e) => fail Stuck { why: "The destination folder must be writable: ${system_words(e.kind)}" },
+        }
+        let need: u64 = 0
+        let mine = entries_of(s.root)?
+        for e in mine { need += e.size }
+        if there { for e in entries_of(to)? {
+            let ours = for m in mine { if m.path == e.path { break m.folder == e.folder && m.size == e.size } } else { false }
+            if !ours { fail Stuck { why: "Unexpected entry in destination: ${e.path}" } }
+            need -= std.num.min(need, e.size)
+        } }
+        // Better to say so now than after hours of copying.
+        let room = free_space(if there { to } else { std.path.parent(to) ?? "/" }) ?? 18446744073709551615
+        if room < need || room - need < s.reserve { fail Stuck { why: "The destination does not have enough free space for the library." } }
+        let _ = settings_with("", to)?
+        return to
+    } catch { Stuck { why } => fail stop_with(400, why) }
+}
+
+priv fn settings_text(file: str) -> str needs { std.sys.Fs } { let t: Option<str> = try std.sys.Fs.read_text(file); t ?? "" }
+
+/// The settings with the library elsewhere, everything else as it was.
+priv fn settings_with(text: str, to: str) -> str fails { Stuck } {
+    if to.contains("\n") || to.contains("\r") || library.trimmed(to) != to { fail Stuck { why: "The destination path cannot be represented in server.config" } }
+    let end = if text.contains("\r\n") { "\r\n" } else { "\n" }
+    let out = ""
+    let set = false
+    let lines = text.split("\n")
+    for i in 0..lines.len() {
+        let last = i + 1 == lines.len()
+        if last && lines[i].len() == 0 { break }
+        let l = lines[i]
+        let eq = std.text.find_byte_in(l, 0, l.len(), '=')
+        let key = std.text.ascii_lower_str(l[..eq].trim().clone()).replace("-", "_")
+        if eq < l.len() && (key == "library_root" || key == "audiobook_library") { if !set { out.push("library_root = $to$end"); set = true }; continue }
+        out.push(l)
+        if !last { out.push("\n") }
+    }
+    if !set {
+        if out.len() > 0 && !out.ends_with("\n") { out.push(end) }
+        out.push("library_root = $to$end")
+    }
+    let read: Option<Map<str, str>> = try parse_config(out)
+    if read is .Some(m) { if m.get_cloned("library_root") == Option<str>.Some(to.clone()) { return out } }
+    fail Stuck { why: "The destination cannot be represented in server.config" }
+}
+
+// Copying.
+
+/// One file or folder, by its path below the root. Parents come before what is in them.
+@derive(Eq)
+priv struct MoveEntry { path: str, folder: bool, size: u64, modified: i64 }
+
+priv fn entries_of(root: str) -> Vec<MoveEntry> needs { std.sys.Fs } fails { Stuck } {
+    let out: Vec<MoveEntry> = []
+    let open: Vec<str> = [""]
+    while open.len() > 0 {
+        let dir = open[open.len() - 1].clone()
+        open.truncate(open.len() - 1)
+        let all = try { std.sys.Fs.list("$root$dir")? } catch { std.sys.IoError { kind, .. } => fail Stuck { why: "$root$dir: ${system_words(kind)}" } }
+        for e in all {
+            let path = "$dir/${e.name}"
+            if e.kind != std.sys.FileKind.Dir && e.kind != std.sys.FileKind.File { fail Stuck { why: "Cannot migrate a link or special file: $root$path" } }
+            let s = try { std.sys.Fs.lstat("$root$path")? } catch { std.sys.IoError { kind, .. } => fail Stuck { why: "$root$path: ${system_words(kind)}" } }
+            let folder = e.kind == std.sys.FileKind.Dir
+            out.push(MoveEntry { path: path[1..].clone(), folder, size: if folder { 0 } else { s.len }, modified: if folder { 0 } else { s.modified.ns } })
+            if folder { open.push(path) }
+        }
+    }
+    let keyed: Vec<(str, u64)> = [(out[i].path.replace("/", "\u{1}"), i) for i in 0..out.len()]
+    keyed.sort_by { a, b => a.0.cmp(b.0) }
+    [out[k.1].clone() for k in keyed]
+}
+
+priv struct MoveCount { done: u64, total: u64, shown: u64 }
+priv fn MoveCount.add(mut t: MoveCount, n: u64) needs { Mover, std.sys.Clock } {
+    t.done += n
+    let now = std.sys.Clock.now()
+    if t.done >= t.total || now - std.num.min(t.shown, now) >= 200000000 { t.shown = now; Mover.progress(t.done, t.total) }
+}
+
+priv const MOVE_PIECE: u64 = 1048576
+priv const KERNEL_PIECE: u64 = 8388608
+
+/// Compares two open files to their ends. `twice` counts both readings, when one of them was not a copy just made.
+priv fn compare_files(a: std.os.Fd, b: std.os.Fd, mut t: MoveCount, twice: bool) -> bool needs { Mover, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let at: u64 = 0
+    let (x, y) = (std.bytes.Bytes.with_capacity(MOVE_PIECE), std.bytes.Bytes.with_capacity(MOVE_PIECE))
+    loop {
+        let n = read_piece(a, at, MOVE_PIECE, mut x)?
+        if read_piece(b, at, MOVE_PIECE, mut y)? != n || !std.bytes.eq(x.view_of(), y.view_of()) { return false }
+        if n == 0 { return true }
+        at += n
+        t.add(if twice { n * 2 } else { n })
+    }
+}
+
+priv fn opened(path: str) -> std.os.Fd needs { std.sys.Fs } fails { Stuck } {
+    match move (try std.sys.Fs.open(path, .ReadNonBlockNoFollow)) { .Ok(f) => move f, .Err(e) => fail Stuck { why: "$path: ${system_words(e.kind)}" } }
+}
+
+/// Copies one file, or checks the copy that is already there.
+priv fn move_file(from: str, to: str, name: str, there: bool, mut t: MoveCount) needs { Mover, VolumeSys, std.sys.Fs, std.sys.Clock } fails { Stuck } {
+    let source = opened(from)?
+    defer std.sys.close_quiet(move source)
+    if there {
+        let copy = opened(to)?
+        defer std.sys.close_quiet(move copy)
+        let same = try { compare_files(source, copy, mut t, true)? } catch { std.sys.IoError { kind, .. } => fail Stuck { why: "Verifying $to: ${system_words(kind)}" } }
+        if !same { fail Stuck { why: "Verifying $to: File contents differ" } }
+        return
+    }
+    let staged = "${std.path.parent(to) ?? ""}/.operalibre-move-part"
+    drop_file(staged)
+    errdefer drop_file(staged)
+    try {
+        let out = std.sys.Fs.open(staged, .CreateNew)?
+        defer std.sys.close_quiet(move out)
+        let (a, b) = (std.os.Fd.borrow(source).raw_fd(), std.os.Fd.borrow(out).raw_fd())
+        let piece = std.bytes.Bytes.new()
+        let at: u64 = 0
+        let direct = true
+        loop {
+            let n: u64 = 0
+            // The kernel copies by itself where it can. It says so with the first piece when it cannot.
+            if direct { match (try VolumeSys.copy_file_range(a, .None, b, .None, KERNEL_PIECE, 0)) { .Ok(k) => { n = std.num.max(k, 0).to_u64() }, .Err(_) => { direct = false } } }
+            // Some file systems answer 0 instead, so the end is always found by reading.
+            if n == 0 {
+                n = read_piece(source, at, MOVE_PIECE, mut piece)?
+                if n == 0 { break }
+                direct = false
+                let done: u64 = 0
+                while done < n { done += std.sys.Fs.write_at(out, at + done, piece.view_of()[done..])? }
+            }
+            // Its way to the disk begins now, while the next piece is copied.
+            let _ = VolumeSys.sync_file_range(b, at.to_i64(), n.to_i64(), 2)
+            at += n
+            t.add(n)
+        }
+        let s = std.sys.Fs.stat_fd(source)?
+        let when = std.os.Timespec { sec: s.modified.ns / 1000000000, nsec: s.modified.ns % 1000000000 }
+        give_mode(staged, s.mode.to_u32() & 511)
+        give_time(staged, when)
+        std.sys.Fs.sync(out, .Stable)?
+        let back = std.sys.Fs.open(staged, .ReadNonBlockNoFollow)?
+        defer std.sys.close_quiet(move back)
+        if !compare_files(source, back, mut t, false)? { fail Stuck { why: "Verifying $to: File contents differ" } }
+        // Linking fails when something has appeared there meanwhile; renaming would replace it.
+        std.sys.Fs.link_os(std.path.OsPath.from_str(staged), std.path.OsPath.from_str(to))?
+        std.sys.Fs.remove(staged)?
+    } catch { std.sys.IoError { kind, .. } => fail Stuck { why: "Copying $name: ${system_words(kind)}" }, Stuck { why } => fail Stuck { why } }
+}
+
+priv fn move_library(source: str, to: str) needs { Mover, VolumeSys, std.sys.Fs, std.sys.Clock } fails { Stuck } {
+    let all = entries_of(source)?
+    let fresh = !(std.sys.Fs.exists(to) ?? false)
+    if fresh { if (try std.sys.Fs.create_dir_mode(to, 448)) is .Err(e) { fail Stuck { why: "Creating $to: ${system_words(e.kind)}" } } }
+    let there: Map<str, bool> = Map.new()
+    for e in entries_of(to)? { there.insert(e.path.clone(), e.folder) }
+    // A copy that was cut short can go on. Nothing else may be there, and nothing is replaced.
+    let known: Map<str, bool> = Map.new()
+    for e in all { known.insert(e.path.clone(), e.folder) }
+    for e in entries_of(to)? { if known.get_cloned(e.path) != Option<bool>.Some(e.folder) && library.file_name(e.path) != ".operalibre-move-part" { fail Stuck { why: "Unexpected entry in destination: ${e.path}" } } }
+    let t = MoveCount { done: 0, total: 0, shown: 0 }
+    for e in all { t.total += e.size * 2 }
+    t.add(0)
+    let made: Vec<str> = []
+    for e in all {
+        let have = there.contains(e.path)
+        if e.folder {
+            if have { continue }
+            // Closed to others until everything is in it.
+            if (try std.sys.Fs.create_dir_mode("$to/${e.path}", 448)) is .Err(x) { fail Stuck { why: "Creating $to/${e.path}: ${system_words(x.kind)}" } }
+            made.push(e.path.clone())
+        } else { move_file("$source/${e.path}", "$to/${e.path}", e.path, have, mut t)? }
+    }
+    if entries_of(source)? != all { fail Stuck { why: "Library contents changed during migration" } }
+    let after = entries_of(to)?
+    if after.len() != all.len() || !(for i in 0..all.len() { if after[i].path != all[i].path || after[i].folder != all[i].folder || after[i].size != all[i].size { break false } } else { true }) { fail Stuck { why: "Library contents changed during migration" } }
+    // Deepest first, or a folder could be closed before what is in it is done.
+    let i = made.len()
+    while i > 0 { i -= 1; same_mode("$source/${made[i]}", "$to/${made[i]}") }
+    for e in all { if e.folder { let _ = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("$to/${e.path}")) } }
+    if fresh { same_mode(source, to) }
+    let _ = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(to))
+    let _ = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(std.path.parent(to) ?? "/"))
+}
+
+priv fn give_mode(path: str, mode: u32) needs { VolumeSys } { try { provide { std.mem.Arena } { let _ = VolumeSys.chmod(std.ffi.CStr.from_str(path)?, mode)? } } catch { _ => () } }
+priv fn give_time(path: str, when: std.os.Timespec) needs { VolumeSys } { try { provide { std.mem.Arena } { let _ = VolumeSys.utimensat(-100, std.ffi.CStr.from_str(path)?, std.os.FileTimes { access: when, modified: when }, 0)? } } catch { _ => () } }
+priv fn same_mode(from: str, to: str) needs { VolumeSys, std.sys.Fs } { if (try std.sys.Fs.lstat(from)) is .Ok(s) { give_mode(to, s.mode.to_u32() & 511) } }
+
+/// Copies, checks and then points the settings at the copy.
+pub fn move_and_publish(s: MoveSettings, to: str) needs { Mover, VolumeSys, std.sys.Fs, std.sys.Clock } fails { Stuck } {
+    let source = std.sys.Fs.resolve(s.root) ?? s.root
+    let there = std.sys.Fs.exists(s.file) ?? false
+    let new = settings_with(s.text, to)?
+    move_library(source, to)?
+    if settings_text(s.file) != s.text || (std.sys.Fs.exists(s.file) ?? false) != there { fail Stuck { why: "server.config changed during migration. Retry with the current configuration." } }
+    let file = std.sys.Fs.resolve(s.file) ?? s.file
+    let mode = if (try std.sys.Fs.lstat(file)) is .Ok(x) { Option<u32>.Some(x.mode.to_u32() & 511) } else { Option<u32>.None }
+    if (try std.sys.Fs.write_atomic(file, new)) is .Err(e) { fail Stuck { why: "server.config could not be written: ${system_words(e.kind)}" } }
+    if mode is .Some(m) { give_mode(file, m) }
+}
+
+/// Waits for a move to be asked for, does it, and has this process start anew.
+pub fn keep_moving() needs { Mover, Updates, Jobs, Syncs, Notes, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    while !std.tasks.scope_cancelled() {
+        std.sys.Clock.sleep(std.time.millis(20))
+        let .Moving { to, .. } = Mover.state() else { continue }
+        // Nothing new starts, and what works on the library's files may finish first.
+        Jobs.freeze(true)
+        Syncs.freeze(true)
+        Notes.freeze(true)
+        std.sys.Clock.sleep(std.time.millis(20))
+        while Mover.writers() > 0 || Jobs.running() > 0 || Syncs.is_running() || Notes.is_working("") { if std.tasks.scope_cancelled() { return }; std.sys.Clock.sleep(std.time.millis(20)) }
+        let s = Mover.settings()
+        let r = try move_and_publish(s, to)
+        if r is .Err(e) {
+            Mover.end(.Failed(e.why.clone()))
+            Jobs.freeze(false)
+            Syncs.freeze(false)
+            Notes.freeze(false)
+            continue
+        }
+        let _ = try std.sys.Fs.write_atomic(s.note, to)
+        std.sys.Stdio.eprintln("operalibre: the library is now in $to. Check your books before removing the original folder at ${s.root}")
+        // Requests being answered may finish. The next ones wait for the new handler.
+        let finished = std.sys.Clock.now()
+        while Updates.working() > 0 && std.sys.Clock.now() - finished < 1000000000 { std.sys.Clock.sleep(std.time.millis(2)) }
+        // The last answer still has to leave this process.
+        std.sys.Clock.sleep(std.time.millis(20))
+        std.sys.Process.exit(0)
+    }
+}
+
+/// `--migrate-library FOLDER`: the same move with the server stopped.
+pub fn move_offline(s: MoveSettings, to: str) -> u8 needs { Mover, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    try {
+        let place = checked_target(s, if to.starts_with("/") { to } else { "${std.sys.Fs.resolve(".") ?? "."}/$to" })?
+        std.sys.Stdio.eprintln("Copying and verifying ${s.root} in $place")
+        move_and_publish(s, place)?
+        std.sys.Stdio.eprintln("Library migrated to $place. Check your books before removing the original folder at ${s.root}.")
+        0
+    } catch { Stuck { why } => { std.sys.Stdio.eprintln("operalibre: $why"); 1 } }
+}

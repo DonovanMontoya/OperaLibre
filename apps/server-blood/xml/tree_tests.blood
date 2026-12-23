@@ -1,0 +1,61 @@
+namespace xml
+
+priv fn key() -> std.crypto.SipKey { std.crypto.SipKey.from_bytes([7u8; 16]) }
+priv fn why(s: str) -> str { try { let _ = parse(s.clone(), key())?; "" } catch { Fault { why } => why.clone() } }
+
+test "a page and where everything in it stands" {
+    let s = "<?xml version='1.0'?>\n<!-- a --><html xmlns=\"u\" xml:lang='en'><body id='b&#38;c'>One <i>t&amp;wo</i> th<![CDATA[r<e]]>e</body></html>\n"
+    let d = parse(s.clone(), key()) catch { Fault { .. } => { assert false; return } }
+    let root = d.root()
+    assert d.name(root) == "html"
+    let body = d.child(root, "body")
+    assert (d.attr(body, "id") ?? "") == "b&c"
+    assert d.attr(root, "lang") is .None
+    let one = d.first_child(body)
+    let i = d.next(one)
+    assert d.text(one) == "One " && d.name(i) == "i" && d.text(d.first_child(i)) == "t&wo"
+    let last = d.next(i)
+    assert d.text(last) == " thr<ee" && d.next(last) == 0
+    assert s[d.start(i)..d.end(i)] == "<i>t&amp;wo</i>"
+    assert s[d.start(last)..d.end(last)] == " th"
+    assert d.past(body) == d.len() && d.parent(last) == body
+}
+
+test "line ends and references" {
+    let d = parse("<a b='x\r\ny\tz&#10;'>1\r\n2\r3&#13;\r\n4\r</a>", key()) catch { Fault { .. } => { assert false; return } }
+    assert (d.attr(1, "b") ?? "") == "x y z\n"
+    assert d.text(2) == "1\n2\n3\r\n4\n"
+}
+
+test "refusals say what roxmltree says" {
+    assert why("") == "the document does not have a root node"
+    assert why("<a>") == "the root node was opened but never closed"
+    assert why("<a></b>") == "expected 'a' tag, not 'b' at 1:4"
+    assert why("<a>\n é&nbsp;</a>") == "unknown entity reference 'nbsp' at 2:3"
+    assert why("<a>&</a>") == "malformed entity reference at 1:4"
+    assert why("<a b=1/>") == "expected a quote not '1' at 1:6"
+    assert why("<a b='1'c='2'/>") == "expected a whitespace not 'c' at 1:9"
+    assert why("<a b='1' b='2'/>") == "attribute 'b' at 1:10 is already defined"
+    assert why("<a b='<'/>") == "expected ''' not '<' at 1:7"
+    assert why("<x:a/>") == "an unknown namespace prefix 'x' at 1:2"
+    assert why("<!DOCTYPE a><a/>") == "XML with DTD detected"
+    assert why("<a><!-- a -- b --></a>") == "comment at 1:4 contains '--'"
+    assert why("<a>]]></a>") == "']]>' at 1:7 is not allowed inside a character data"
+    assert why("<a>\u{1}</a>") == "a non-XML character '\\u{1}' found at 1:4"
+    assert why("<a/><b/>") == "unknown token at 1:5"
+    assert why("<a ") == "unexpected end of stream"
+    assert why("<a:b:c/>") == "invalid name token at 1:2"
+}
+
+test "namespaces end with the element that binds them" {
+    assert why("<a><b xmlns:p='1'><p:c p:d=''/></b><p:c/></a>") == "an unknown namespace prefix 'p' at 1:37"
+    assert why("<a xmlns:p='1'><b xmlns:p='2'/><p:c/></a>") == ""
+    assert why("<a xmlns:p='1' xmlns:q='1' p:x='' q:x=''/>") == "attribute 'x' at 1:35 is already defined"
+    assert why("<a xmlns:p='1' xmlns:p='1'/>") == "namespace 'p' at 1:16 is already defined"
+}
+
+test "deep nesting is refused rather than followed" {
+    let s = ""
+    for _ in 0..100000 { s.push("<b>") }
+    assert why(s) == "elements are nested too deeply"
+}

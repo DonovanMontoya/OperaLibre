@@ -1,0 +1,469 @@
+/// Audible accounts: signing in through Libation's own terminal prompt, and the pages that manage them.
+/// The password never passes through here. The browser gets Amazon's address, and what it ends on is typed
+/// into Libation.
+namespace operalibre
+
+priv const LOGIN_SECONDS: u64 = 600
+priv const FIRST_WORD_SECONDS: u64 = 30
+priv const MARKETS: [str; 9] = ["us", "uk", "ca", "de", "fr", "au", "jp", "in", "es"]
+
+priv fn is_store_host(host: str) -> bool {
+    let h = if host.starts_with("www.") { host[4..].clone() } else { host.clone() }
+    for brand in ["amazon.", "audible."] {
+        if !h.starts_with(brand) { continue }
+        for end in ["com", "co.uk", "ca", "de", "fr", "com.au", "co.jp", "in", "es"] { if h[brand.len()..] == end { return true } }
+    }
+    false
+}
+
+/// An address from Amazon or Audible, in its usual form.
+pub fn store_address(raw: str) -> str fails { Refused } {
+    let t = library.trimmed(raw)
+    let (n, control) = (0u64, false)
+    for c in t.chars() { n += 1; if c < 32 || (c >= 127 && c < 160) { control = true } }
+    if n == 0 || n > 16384 { fail stop_with(400, "Paste the complete final Audible sign-in URL.") }
+    // It is typed into a terminal, where a line break would be another answer.
+    if control { fail stop_with(400, "The Audible response must be a valid URL.") }
+    let .Some(u) = https_url(t) else {
+        let colon = std.text.find_byte_in(t, 0, t.len(), ':')
+        fail stop_with(400, if colon > 0 && colon + 1 < t.len() && !std.text.eq_ignore_ascii_case(t[..colon].clone(), "https") && !t[..colon].contains(" ") && !t[..colon].contains("/") { "The response URL must be an HTTPS Amazon or Audible address." } else { "The Audible response must be a valid URL." })
+    }
+    if !is_store_host(u.host) { fail stop_with(400, "The response URL must be an HTTPS Amazon or Audible address.") }
+    u.text
+}
+
+/// The sign-in address in what Libation printed.
+priv fn address_in(s: str) -> Option<str> {
+    for word in s.replace("\r", " ").replace("\n", " ").replace("\t", " ").split(" ") {
+        let (from, to) = (0u64, word.len())
+        while from < to && is_wrapping(word.byte(from)) { from += 1 }
+        while to > from && is_wrapping(word.byte(to - 1)) { to -= 1 }
+        let t = word[from..to].clone()
+        if https_url(t) is .Some(u) { if is_store_host(u.host) { return .Some(t) } }
+    }
+    .None
+}
+
+priv fn is_wrapping(b: u8) -> bool { b == 39 || b == '"' || b == '(' || b == ')' || b == '<' || b == '>' || b == ',' }
+
+priv fn how_it_ended(e: std.sys.Exit) -> str { match e { .Code { code } => if code == 0 { "Success" } else { "Exited with code $code" }, .Signal { number } => "Terminated by signal $number", .Unknown => "Unknown" } }
+
+priv struct SignInFailed { why: str }
+
+/// Takes in what the terminal says for at most `ms`. False once it has closed.
+priv fn listen(t: Terminal, mut said: str, ms: i32) -> bool needs { std.os.Libc } {
+    let more = std.bytes.Bytes.new()
+    let open = t.read(mut more, ms)
+    said.push(std.text.from_utf8_lossy(more))
+    if said.len() > 131072 { said = tail(said, 131072) }
+    open
+}
+
+/// One sign-in, start to end. Answers what Libation said when it succeeded.
+priv fn sign_in_with(mut t: Terminal) -> str needs { Libation, std.sys.ProcSys, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { SignInFailed } {
+    let said = ""
+    let began = std.sys.Clock.now()
+    let url = loop {
+        if address_in(said) is .Some(u) { break u }
+        if std.sys.Clock.now() - began > FIRST_WORD_SECONDS * 1000000000 { fail SignInFailed { why: "Libation did not provide an Audible sign-in URL in time." } }
+        if Libation.login_wanted().1 { fail SignInFailed { why: "The Libation login request was cancelled." } }
+        if !listen(t, mut said, 200) {
+            // The terminal closes a moment before the program is gone.
+            let end = Terminal.ended(mut t)
+            for _ in 0..50 { if end is .Some(_) { break }; std.sys.Clock.sleep(std.time.millis(10)); end = Terminal.ended(mut t) }
+            fail SignInFailed { why: "Libation exited before providing a sign-in URL${if end is .Some(e) { " (${how_it_ended(e)})" } else { "" }}: ${without_links(said)}" }
+        }
+    }
+    let good = try { store_address(url)? } catch { Refused { .. } => fail SignInFailed { why: "Libation returned an unsupported sign-in address." } }
+    Libation.login_set("url", good)
+    let waiting = std.sys.Clock.now()
+    let answer = loop {
+        let (reply, stop) = Libation.login_wanted()
+        if reply is .Some(r) { break r.clone() }
+        if stop || std.sys.Clock.now() - waiting > LOGIN_SECONDS * 1000000000 || std.tasks.scope_cancelled() { fail SignInFailed { why: "The Libation login session expired or was cancelled." } }
+        if !listen(t, mut said, 100) { std.sys.Clock.sleep(std.time.millis(50)) }
+    }
+    if !t.write("$answer\r\n") { fail SignInFailed { why: "Could not submit the Audible response to Libation." } }
+    let sent = std.sys.Clock.now()
+    loop {
+        let open = listen(t, mut said, 50)
+        if Terminal.ended(mut t) is .Some(end) {
+            while open { open = listen(t, mut said, 50) && std.sys.Clock.now() - sent < 90000000000 }
+            let words = without_links(said)
+            if (end == std.sys.Exit.Code { code: 0 }) { return words }
+            fail SignInFailed { why: if words.len() > 0 { words } else { "Libation login exited with status ${how_it_ended(end)}." } }
+        }
+        if std.sys.Clock.now() - sent > 85000000000 { fail SignInFailed { why: "Libation did not finish sign-in. Try again or connect this account in Libation on the server." } }
+        if !open { std.sys.Clock.sleep(std.time.millis(50)) }
+    }
+}
+
+/// Runs the terminal for whoever is signing in. The job lock was taken for it, and is given back once Libation
+/// has stopped writing.
+pub fn keep_signing_in() needs { Libation, Store, TerminalSys, std.sys.ProcSys, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
+    while !std.tasks.scope_cancelled() {
+        let .Some(ask) = Libation.login_take() else { std.sys.Clock.sleep(std.time.millis(50)); continue }
+        let set = Libation.settings()
+        let (stage, word) = match move (try open_terminal(set.cli ?? "", ask.args, environment(set.env, [(FULL_REGIONS.clone(), "0")]))) {
+            .Err(e) => ("failed", e.why.clone()),
+            .Ok(t) => {
+                let r = try sign_in_with(mut t)
+                Terminal.close(move t)
+                if r is .Ok(words) { ("done", words.clone()) } else if r is .Err(e) { ("failed", e.why.clone()) } else { ("failed", "") }
+            },
+        }
+        Libation.give("job")
+        // Nobody finished or cancelled it, so its time ran out.
+        if Libation.session() is .Some(s) { if s.profile == ask.profile && stage == "failed" && Libation.login_wanted().0 is .None { Libation.set_session(.None); login_failed(s.profile, "The Audible sign-in session expired.") } }
+        Libation.login_set(stage, word)
+    }
+}
+
+// Folders.
+
+priv fn private_folder(path: str) needs { Packing, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(path)?
+    Packing.copy_mode(448, path)
+}
+
+/// Only this server's user may read what Libation keeps for an account.
+priv fn lock_down(dir: str) needs { Packing, std.sys.Fs } {
+    Packing.copy_mode(448, dir)
+    for e in std.sys.Fs.list(dir) ?? [] { if e.kind == std.sys.FileKind.Dir { lock_down("$dir/${e.name}") } else if e.kind == std.sys.FileKind.File { Packing.copy_mode(384, "$dir/${e.name}") } }
+}
+
+/// Makes an account's folder, and settings that point Libation at the library. Settings already there stay.
+pub fn prepare_profile(dir: str, root: str) needs { Packing, std.sys.Fs } fails { StoreError } {
+    try {
+        private_folder(dir)?
+        private_folder("$dir/InProgress")?
+        let file = "$dir/Settings.json"
+        let settings = std.json.object()
+        let (books, busy) = (true, true)
+        if std.sys.Fs.exists(file)? {
+            let old = try { std.json.decode<std.json.Value>(std.sys.Fs.read_text(file)?)? } catch { _ => fail StoreError { message: "The managed Libation Settings.json is invalid" } }
+            match old {
+                .Object { keys, values } => for i in 0..keys.len() {
+                    let filled = if values.get(i) is .Str { value } { library.trimmed(value).len() > 0 } else { false }
+                    if keys.get(i) == "Books" { if !filled { continue }; books = false }
+                    if keys.get(i) == "InProgress" { if !filled { continue }; busy = false }
+                    settings.push(keys.get(i), values.get(i))
+                },
+                _ => fail StoreError { message: "The managed Libation Settings.json is invalid" },
+            }
+        }
+        if books { settings.push("Books", .Str { value: root.clone() }) }
+        if busy { settings.push("InProgress", .Str { value: "$dir/InProgress" }) }
+        if books || busy { std.sys.Fs.write_atomic(file, std.json.encode(std.json.ObjectBuilder.finish(move settings)))? }
+        lock_down(dir)
+    } catch { std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" }, _ => ? }
+}
+
+/// Readies the folders of every account, and clears what an earlier process left half downloaded.
+pub fn prepare_libation() needs { Libation, Packing, Store, VolumeSys, std.sys.Fs, std.sys.Stdio } {
+    let s = Libation.settings()
+    let _ = try private_folder(s.accounts)
+    end_leftover(s.accounts)
+    for e in std.sys.Fs.list(s.root) ?? [] { if e.kind == std.sys.FileKind.Dir && e.name.starts_with(STAGING_PREFIX) { let _ = try std.sys.Fs.remove_tree("${s.root}/${e.name}") } }
+    for e in std.sys.Fs.list(s.accounts) ?? [] { if e.name.starts_with(".export-") { let _ = try std.sys.Fs.remove("${s.accounts}/${e.name}") } }
+    for a in logins() ?? [] { if (try prepare_profile("${s.accounts}/${a.id}", s.root)) is .Err(e) { std.sys.Stdio.eprintln("operalibre: an Audible account's folder is not usable: ${e.message}") } }
+}
+
+priv fn other_logins(all: Vec<AudibleLogin>, id: str) -> Vec<AudibleLogin> { [a.clone() for a in all if a.id != id] }
+
+// Status.
+
+@derive(std.Json)
+priv struct LoginShown { @std.Json(rename_all: "camelCase") session_id: str, profile_id: str, login_url: str, expires_at: u64 }
+
+@derive(std.Json)
+priv struct LibStatus {
+    @std.Json(rename_all: "camelCase") enabled: bool
+    cli_path: Option<str>
+    libation_files_dir: Option<str>
+    library_root: str
+    accounts: Vec<LibAccount>
+    authenticated: bool
+    message: Option<str>
+    auto_refresh_hours: Option<u64>
+    manual_refreshes_per_hour: u64
+    last_successful_refresh: Option<u64>
+    auto_import_account_ids: Vec<str>
+    pending_login: Option<LoginShown>
+}
+
+priv fn as_listed(a: AudibleLogin) -> LibAccount {
+    LibAccount { id: a.id.clone(), account_id: a.account_id.clone(), name: .Some(a.label.clone()), locale: a.locale.clone(), scan_library: true, authenticated: a.authenticated, managed: true, connection_state: a.connection_state.clone() ?? "needs_sign_in", last_successful_auth: a.last_successful_auth.clone(), last_successful_refresh: a.last_successful_refresh.clone(), last_error: a.last_error.clone(), added_by: .Some(a.added_by.clone()), added_at: .Some(a.added_at.clone()) }
+}
+
+/// Asks Libation whether each account is still signed in, and stores what changed.
+priv fn probe(all: Vec<AudibleLogin>) -> Vec<LibAccount> needs { Libation, Store, std.sys.Stdio } {
+    let out: Vec<LibAccount> = []
+    for a in all {
+        let state = a.connection_state ?? "needs_sign_in"
+        let (on, now, why) = (false, "error", Option<str>.None)
+        let r = try list_accounts(managed(a))
+        if r is .Ok(rows) {
+            let signed = for x in rows { if std.text.eq_ignore_ascii_case(x.account_id, a.account_id) && std.text.eq_ignore_ascii_case(x.locale, a.locale) && x.authenticated { break true } } else { false }
+            // A failed scan stays visible although the sign-in is good.
+            let broken = signed && state == "error" && a.last_error is .Some(_)
+            on = signed && !broken
+            now = if broken { "error" } else if signed { "connected" } else { "needs_sign_in" }
+            why = if broken { a.last_error.clone() } else if signed { .None } else { .Some("This Audible account needs to be signed in again.") }
+        } else if r is .Err(e) { why = .Some(e.why.clone()) }
+        if on != a.authenticated || now != state || why != a.last_error {
+            let w = try change_login(a.id) { mut x => { x.authenticated = on; x.connection_state = .Some(now.clone()); x.last_error = why.clone() } }
+            if w is .Err(e) { std.sys.Stdio.eprintln("operalibre: an Audible account's state was not stored: ${e.message}") }
+        }
+        let shown = as_listed(a)
+        shown.authenticated = on
+        shown.connection_state = now
+        shown.last_error = if why is .Some(_) { why } else { a.last_error.clone() }
+        out.push(shown)
+    }
+    out
+}
+
+pub fn may_finish(me: User, s: LoginSession) -> bool { me.is_owner || s.by == me.id }
+
+pub fn libation_status(me: User) -> str needs { Libation, Store, std.sys.Stdio } fails { StoreError } {
+    let s = Libation.settings()
+    let record = lib_record()?
+    let session = Libation.session()
+    let ids = record.auto_imports.keys()
+    ids.sort_by { a, b => a.cmp(b) }
+    let out = LibStatus {
+        enabled: s.cli is .Some(_), cli_path: s.cli.clone(), libation_files_dir: s.files.clone(), library_root: s.root.clone(), accounts: [], authenticated: false, message: .Some(NO_LIBATION.clone()),
+        auto_refresh_hours: s.hours, manual_refreshes_per_hour: s.per_hour, last_successful_refresh: record.last_successful_scan, auto_import_account_ids: ids, pending_login: .None,
+    }
+    // Every administrator sees that an account is signing in, but only who started it, or an owner, can go on with it.
+    if session is .Some(l) { if may_finish(me, l) { out.pending_login = .Some(LoginShown { session_id: l.id.clone(), profile_id: l.profile.clone(), login_url: l.url.clone(), expires_at: l.expires }) } }
+    if s.cli is .None { return std.json.encode(out) }
+    let own = logins()?
+    if Libation.grab("job") {
+        defer Libation.give("job")
+        out.accounts = probe(own)
+        if s.files is .Some(_) || own.len() == 0 {
+            let r = try list_accounts(shared_profile())
+            if r is .Ok(rows) { for a in rows { out.accounts.push(a.clone()) } } else if r is .Err(e) { if out.accounts.len() == 0 {
+                out.accounts.push(LibAccount { id: "legacy", account_id: "Existing Libation profile", name: .Some("Existing Libation profile"), locale: "", scan_library: true, authenticated: false, managed: false, connection_state: "error", last_successful_auth: .None, last_successful_refresh: .None, last_error: .Some(e.why.clone()), added_by: .None, added_at: .None })
+            } }
+        }
+        Libation.set_seen(out.accounts)
+    } else {
+        // Busy: show accounts as last seen, so a page opened during a sign-in can go on with it.
+        for a in own { out.accounts.push(as_listed(a)) }
+        for a in Libation.seen() { if !a.managed { out.accounts.push(a.clone()) } }
+        if session is .Some(l) { for i in 0..out.accounts.len() { if out.accounts[i].id == l.profile { out.accounts[i].authenticated = false; out.accounts[i].connection_state = "signing_in"; out.accounts[i].last_error = .None } } }
+    }
+    let bad: u64 = 0
+    for a in out.accounts { if !a.authenticated { bad += 1 } }
+    out.authenticated = out.accounts.len() > 0 && bad == 0
+    out.message = if out.accounts.len() == 0 { .Some("No Libation accounts are configured. Administrators can add an Audible account here.") } else if bad > 0 { .Some("$bad Audible account${if bad == 1 { "" } else { "s" }} need${if bad == 1 { "s" } else { "" }} attention.") } else { .None }
+    std.json.encode(out)
+}
+
+// Routes.
+
+@derive(std.Json)
+priv struct LoginBegin {
+    @std.Json(rename_all: "camelCase", default: true) profile_id: Option<str>
+    label: str
+    account_id: str
+    locale: str
+}
+
+priv fn label_of(raw: str) -> str fails { Refused } {
+    let t = library.trimmed(raw)
+    let n: u64 = 0
+    for _ in t.chars() { n += 1 }
+    if n == 0 || n > 80 { fail stop_with(400, "Account label must be between 1 and 80 characters.") }
+    t
+}
+
+pub fn begin_sign_in(req: Req, me: User) -> Answer needs { Libation, Packing, Store, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError, std.os.Errno } {
+    let b = read_body<LoginBegin>(req)?
+    let s = Libation.settings()
+    if s.cli is .None { fail stop_with(400, "Libation CLI was not found. Configure libation_cli_path before adding an Audible account.") }
+    let label = label_of(b.label)?
+    let account = library.trimmed(b.account_id)
+    let locale = std.text.ascii_lower_str(library.trimmed(b.locale))
+    // A dash in front or a space could pass for another option on Libation's command line.
+    let (n, odd) = (0u64, account.starts_with("-"))
+    for c in account.chars() { n += 1; if library.is_space(c) || c < 32 || (c >= 127 && c < 160) { odd = true } }
+    if n == 0 || n > 320 || odd { fail stop_with(400, "Enter a valid Audible account email or login id.") }
+    if !(for m in MARKETS { if m == locale { break true } } else { false }) { fail stop_with(400, "Choose a supported Audible marketplace: us, uk, ca, de, fr, au, jp, in, or es.") }
+    if !hold("job", 2) { fail stop_with(409, "Libation is busy. Try signing in after the current operation finishes.") }
+    let mine = true
+    defer { if mine { Libation.give("job") } }
+    let profile = ""
+    let files: Option<str> = .None
+    if b.profile_id is .Some(id) { if id.starts_with("legacy-") {
+        let .Some(p) = find_profile(id)? else { fail stop_with(404, "Audible account not found.") }
+        let rows = try { list_accounts(p)? } catch { NoList { why, ran, .. } => fail stop_with(if ran { 502 } else { 500 }, why) }
+        if !(for a in rows { if a.id == id && std.text.eq_ignore_ascii_case(a.account_id, account) && a.locale == locale { break true } } else { false }) { fail stop_with(400, "Reconnect the existing account with its original login and marketplace.") }
+        Libation.set_seen(rows)
+        profile = p.id.clone()
+        files = p.files.clone()
+    } } else {
+        for a in list_accounts(shared_profile()) ?? [] { if std.text.eq_ignore_ascii_case(a.account_id, account) && a.locale == locale { fail stop_with(409, "That account is already connected in Libation. Use Reconnect on its existing entry.") } }
+    }
+    if profile.len() == 0 {
+        let fresh = stable_id("libation-account:$account:$locale:${new_session_token()?}")
+        let now = "${unix_now()}"
+        profile = change_doc<AudibleLogins, str>("libation-accounts") { mut d =>
+            for a in d.accounts { if std.text.eq_ignore_ascii_case(a.account_id, account) && a.locale == locale && b.profile_id != Option<str>.Some(a.id.clone()) { fail stop_with(409, if b.profile_id is .Some(_) { "That Audible account and marketplace are already configured." } else { "That Audible account and marketplace are already configured. Use Reconnect on the existing account." }) } }
+            if b.profile_id is .Some(id) {
+                let at = for i in 0..d.accounts.len() { if d.accounts[i].id == id { break i } } else { fail stop_with(404, "Audible account not found.") }
+                d.accounts[at].label = label.clone()
+                d.accounts[at].account_id = account.clone()
+                d.accounts[at].locale = locale.clone()
+                d.accounts[at].authenticated = false
+                d.accounts[at].connection_state = .Some("signing_in")
+                d.accounts[at].last_error = .None
+                id.clone()
+            } else {
+                d.accounts.push(AudibleLogin { id: fresh.clone(), label: label.clone(), account_id: account.clone(), locale: locale.clone(), added_by: me.username.clone(), added_at: now.clone(), connection_state: .Some("signing_in"), authenticated: false, last_successful_auth: .None, last_successful_refresh: .None, last_error: .None })
+                fresh.clone()
+            }
+        }?
+        let dir = "${s.accounts}/$profile"
+        if (try prepare_profile(dir, s.root)) is .Err(e) { login_failed(profile, e.message); fail StoreError { message: e.message.clone() } }
+        files = .Some(dir)
+    }
+    let args: Vec<str> = ["login-external", "--account", account, "--locale", locale]
+    if files is .Some(f) { args.push("--libationFiles"); args.push(f.clone()) }
+    mine = false
+    Libation.login_ask(LoginAsk { args, profile: profile.clone() })
+    let began = std.sys.Clock.now()
+    let (stage, word) = loop {
+        let (stage, word) = Libation.login_see()
+        if stage != "starting" { break (stage, word) }
+        if std.sys.Clock.now() - began > (FIRST_WORD_SECONDS + 5) * 1000000000 { Libation.login_stop(); break ("failed", "Libation did not return a sign-in URL in time.") }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    if stage != "url" { login_failed(profile, word); fail stop_with(502, word) }
+    let shown = LoginShown { session_id: new_session_token()?, profile_id: profile.clone(), login_url: word.clone(), expires_at: unix_now() + LOGIN_SECONDS }
+    Libation.set_session(.Some(LoginSession { id: shown.session_id.clone(), profile, by: me.id.clone(), created: b.profile_id is .None, url: word, expires: shown.expires_at }))
+    json_answer(200, std.json.encode(shown), req)
+}
+
+/// The sign-in `id` names, taken off the desk. Only who started it or an owner may: another administrator could
+/// otherwise attach their own Audible account to it.
+priv fn take_session(me: User, id: str) -> Option<LoginSession> needs { Libation } fails { Refused } {
+    let .Some(s) = Libation.session() else { return .None }
+    if s.id != id { return .None }
+    if !may_finish(me, s) { fail stop_with(403, "Only the administrator who started this Audible sign-in, or an owner, can finish or cancel it.") }
+    Libation.set_session(.None)
+    .Some(s)
+}
+
+@derive(std.Json)
+priv struct LoginAnswer { @std.Json(rename_all: "camelCase") response_url: str }
+
+pub fn finish_sign_in(req: Req, me: User, id: str) -> Answer needs { Libation, Packing, Jobs, Store, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError, std.os.Errno } {
+    let url = store_address(read_body<LoginAnswer>(req)?.response_url)?
+    let .Some(s) = take_session(me, id)? else { fail stop_with(404, "Audible sign-in session not found or expired.") }
+    if unix_now() > s.expires { login_failed(s.profile, "The Audible sign-in session expired."); fail stop_with(400, "The Audible sign-in session expired.") }
+    Libation.login_reply(url)
+    let began = std.sys.Clock.now()
+    let (stage, word) = loop {
+        let (stage, word) = Libation.login_see()
+        if stage != "url" { break (stage, word) }
+        if std.sys.Clock.now() - began > 90000000000 { break ("failed", "Libation did not finish the Audible sign-in in time.") }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    if stage != "done" { login_failed(s.profile, word); fail stop_with(502, word) }
+    if s.profile.starts_with("legacy-") {
+        let all = Libation.seen()
+        for i in 0..all.len() { if all[i].id == s.profile { all[i].authenticated = true; all[i].connection_state = "connected"; all[i].last_error = .None } }
+        Libation.set_seen(all)
+    } else {
+        lock_down("${Libation.settings().accounts}/${s.profile}")
+        let now = "${unix_now()}"
+        change_login(s.profile) { mut a => { a.authenticated = true; a.connection_state = .Some("connected"); a.last_successful_auth = .Some(now.clone()); a.last_error = .None } }?
+    }
+    Libation.forget_exports()
+    let _ = Jobs.add(LIB_SYNC, .None, "", new_job_id()?)
+    json_answer(200, libation_status(me)?, req)
+}
+
+pub fn cancel_sign_in(req: Req, me: User, id: str) -> Answer needs { Libation, Store, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Refused, StoreError } {
+    if take_session(me, id)? is .Some(s) {
+        Libation.login_stop()
+        let began = std.sys.Clock.now()
+        while Libation.login_see().0 == "url" && std.sys.Clock.now() - began < 5000000000 { std.sys.Clock.sleep(std.time.millis(20)) }
+        // One that only existed for this sign-in leaves nothing behind.
+        if s.created {
+            change_doc<AudibleLogins, ()>("libation-accounts") { mut d => d.accounts = other_logins(d.accounts, s.profile) }?
+            let _ = try std.sys.Fs.remove_tree("${Libation.settings().accounts}/${s.profile}")
+        } else { login_failed(s.profile, "Sign-in was cancelled.") }
+    }
+    answer(204, "", "", req)
+}
+
+@derive(std.Json)
+priv struct NewLabel { label: str }
+
+pub fn rename_login(req: Req, me: User, id: str) -> Answer needs { Libation, Store, std.sys.Stdio } fails { Refused, StoreError } {
+    let label = label_of(read_body<NewLabel>(req)?.label)?
+    change_doc<AudibleLogins, ()>("libation-accounts") { mut d =>
+        let at = for i in 0..d.accounts.len() { if d.accounts[i].id == id { break i } } else { fail stop_with(404, "Audible account not found.") }
+        d.accounts[at].label = label.clone()
+    }?
+    Libation.forget_exports()
+    json_answer(200, libation_status(me)?, req)
+}
+
+pub fn remove_login(req: Req, me: User, id: str) -> Answer needs { Libation, Jobs, Store, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
+    if !me.is_owner { fail stop_with(403, "Owner access is required.") }
+    if !hold("accounts", 60) { fail stop_with(503, "Libation is busy. Try again shortly.") }
+    defer Libation.give("accounts")
+    if Libation.session() is .Some(s) { if s.profile == id { fail stop_with(409, "Cancel or finish this account's sign-in before removing it.") } }
+    for r in lib_requests()? { if r.profile_id == Option<str>.Some(id.clone()) && (r.status == "pending" || r.status == "approved") { fail stop_with(409, "Resolve pending download requests for this Audible account before removing it.") } }
+    let busy = for p in lib_record()?.pending_downloads { if p.profile_id == Option<str>.Some(id.clone()) { break true } } else { false }
+    for j in Jobs.all() { if (j.status == "queued" || j.status == "running") && (j.target_id ?? "").starts_with("$id:") { busy = true } }
+    if busy { fail stop_with(409, "Finish this account's queued downloads before disconnecting it.") }
+    if !Libation.grab("job") { fail stop_with(409, "Libation is busy. Disconnect after the current operation finishes.") }
+    defer Libation.give("job")
+    change_doc<LibRecord, ()>("libation-refreshes") { mut d => { let _ = d.auto_imports.remove(id) } }?
+    change_doc<AudibleLogins, ()>("libation-accounts") { mut d =>
+        let before = d.accounts.len()
+        d.accounts = other_logins(d.accounts, id)
+        if d.accounts.len() == before { fail stop_with(404, "Audible account not found.") }
+    }?
+    let plain = id.len() > 0
+    for i in 0..id.len() { let c = id.byte(i); if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') { plain = false } }
+    let dir = "${Libation.settings().accounts}/$id"
+    if plain && (std.sys.Fs.exists(dir) ?? false) { try { std.sys.Fs.remove_tree(dir)? } catch { std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" } } }
+    answer(204, "", "", req)
+}
+
+@derive(std.Json)
+priv struct SetupCheck { id: str, label: str, ready: bool, message: str }
+
+pub fn libation_setup(req: Req) -> Answer needs { Libation, Packing, std.sys.Fs, std.sys.Random } fails { std.os.Errno } {
+    let s = Libation.settings()
+    let free = Libation.grab("job")
+    defer { if free { Libation.give("job") } }
+    let found = s.cli is .Some(_)
+    let checks: Vec<SetupCheck> = [SetupCheck { id: "installed", label: "Libation installed", ready: found, message: if found { "Libation was found on this server." } else { "Run the OperaLibre installer with --libation on the server, or set libation_cli_path and restart." } }]
+    let (can, words) = if !free { (false, "Libation is working. Check again when the current operation finishes.") } else if !found { (false, "Install Libation to check browser sign-in support.") } else {
+        try {
+            let r = Libation.run(s.files, ["--help"], 5, .None)?
+            let t = r.text()
+            if !r.ok { (false, without_links(t)) } else if t.contains("login-external") && t.contains("list-accounts") { (true, "This Libation supports browser sign-in.") } else { (false, "Update Libation for browser sign-in. Existing connections can still be used.") }
+        } catch { CliError { why } => (false, why) }
+    }
+    checks.push(SetupCheck { id: "sign_in", label: "Browser sign-in available", ready: can, message: words })
+    if s.files is .Some(dir) {
+        let good = for name in ["AccountsSettings.json", "Settings.json"] { let v = try { Option<std.json.Value>.Some(std.json.decode<std.json.Value>(std.sys.Fs.read_text("$dir/$name")?)?) } catch { _ => Option<std.json.Value>.None }; if v is .None { break false } } else { true }
+        checks.push(SetupCheck { id: "settings", label: "Existing Libation settings", ready: good, message: if good { "The existing settings folder is readable." } else { "Point libation_files_dir at the folder containing AccountsSettings.json and Settings.json, then restart." } })
+    }
+    let trial = "${s.root}/.operalibre-libation-check-${new_session_token()?}"
+    let made = try std.sys.Fs.write(trial, [])
+    let _ = try std.sys.Fs.remove(trial)
+    let roomy = (Packing.room(s.root) ?? 0) > s.reserve + 67108864
+    checks.push(SetupCheck { id: "storage", label: "Library storage", ready: made is .Ok(_) && roomy, message: if made is .Err(e) { "Check the server's library permissions: ${e.kind.message()}" } else if roomy { "The library is writable and has space above the download reserve." } else { "Free up space on the server's library drive before importing books." } })
+    json_answer(200, "{\"checks\":${std.json.encode(checks)},\"canSignIn\":$can,\"busy\":${!free}}", req)
+}

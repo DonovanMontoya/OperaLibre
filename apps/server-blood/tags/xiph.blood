@@ -1,0 +1,127 @@
+/// FLAC, Ogg Vorbis and Opus, which share one comment format.
+namespace tags
+
+/// `NAME=value` comments after a vendor string. Comments without a known name are dropped.
+priv fn read_comments(d: [u8], mut found: Found) fails { Damaged } {
+    let vendor = le32(d, 0)?
+    if vendor > d.len() { fail Damaged {} }
+    let at = 4 + vendor
+    let count = le32(d, at)?
+    if count > MAX_ITEMS { fail Damaged {} }
+    at += 4
+    let encoder = false
+    for _ in 0..count {
+        let len = le32(d, at)?
+        at += 4
+        if len > d.len() - at { fail Damaged {} }
+        let entry = std.text.from_utf8_lossy(d[at..at + len])
+        at += len
+        let eq = std.text.find_byte_in(entry, 0, entry.len(), '=')
+        if eq == entry.len() { continue }
+        let name = std.text.ascii_lower_str(entry[..eq].clone())
+        let value = entry[eq + 1..].clone()
+        if name == "metadata_block_picture" {
+            if (try std.enc.base64_decode_vec(value, .Standard)).ok() is .Some(block) { read_picture(block, mut found) }
+        } else if mapped(VORBIS_KEYS, name) is .Some(key) {
+            if key == "EncoderSoftware" { encoder = true }
+            found.add(key, value)
+        }
+    }
+    if !encoder { found.add("EncoderSoftware", std.text.from_utf8_lossy(d[4..4 + vendor])) }
+}
+
+/// A FLAC picture block. A broken one is skipped, not fatal.
+priv fn read_picture(d: [u8], mut found: Found) {
+    let parsed = try {
+        let kind = be32(d, 0)?
+        let at = 8 + be32(d, 4)?
+        at += 4 + be32(d, at)? + 16
+        let len = be32(d, at)?
+        if d.len() - at - 4 < len { fail Damaged {} }
+        found.pictures.push(Picture { front: kind == 3, data: d[at + 4..at + 4 + len].to_vec() })
+    }
+    let _ = parsed
+}
+
+pub fn read_flac(input: Input, start: u64, mut found: Found) needs { std.sys.Fs } fails { Damaged } {
+    let at = start + 4
+    let total: u64 = 0
+    let comments = false
+    for _ in 0..MAX_ITEMS {
+        let head = input.bytes(at, 4)?
+        let kind = head.view_of()[0] & 127
+        let last = head.view_of()[0] >= 128
+        let size = be32(head, 0)? & 0xffffff
+        total += size + 4
+        if total > TAG_BYTES { fail Damaged {} }
+        if kind == 0 || kind == 4 || kind == 6 {
+            let block = input.bytes(at + 4, size)?
+            if kind == 0 {
+                let info = be32(block, 10)?
+                let rate = info >> 12
+                let samples = ((info & 15) << 32) | be32(block, 14)?
+                if rate > 0 { found.millis = samples * 1000 / rate }
+            } else if kind == 4 {
+                if !comments { read_comments(block, mut found)? }
+                comments = true
+            } else { read_picture(block, mut found) }
+        }
+        at += size + 4
+        if last { return }
+    }
+    fail Damaged {}
+}
+
+/// Position of the last page's header, searched for in the file's tail.
+priv fn last_position(input: Input) -> u64 needs { std.sys.Fs } fails { Damaged } {
+    let span = std.num.min(input.len, 131072)
+    let tail = input.bytes(input.len - span, span)?
+    let d = tail.view_of()
+    let at = d.len()
+    while at >= 14 {
+        at -= 1
+        if has(d, at, b"OggS") && d.len() - at >= 27 { return le64(d, at + 6)? }
+    }
+    fail Damaged {}
+}
+
+pub fn read_ogg(input: Input, mut found: Found) needs { std.sys.Fs } fails { Damaged } {
+    let at: u64 = 0
+    let packets: Vec<std.bytes.Bytes> = []
+    let packet = std.bytes.Bytes.new()
+    let first: u64 = 0
+    while at < input.len && packets.len() < 2 {
+        let head = input.bytes(at, 27)?
+        if !has(head, 0, b"OggS") { fail Damaged {} }
+        if at == 0 { first = le64(head, 6)? }
+        let lacing = input.bytes(at + 27, head.view_of()[26].to_u64())?
+        let size: u64 = 0
+        for n in lacing.view_of() { size += n.to_u64() }
+        let page = input.bytes(at + 27 + lacing.len(), size)?
+        let p: u64 = 0
+        for n in lacing.view_of() {
+            if packet.len() + n.to_u64() > TAG_BYTES { fail Damaged {} }
+            packet.push_bytes(page.view_of()[p..p + n.to_u64()])
+            p += n.to_u64()
+            if n < 255 && packets.len() < 2 {
+                packets.push(packet.clone())
+                packet.clear()
+            }
+        }
+        at += 27 + lacing.len() + size
+    }
+    if packets.len() < 2 { fail Damaged {} }
+    let opus = has(packets[0], 0, b"OpusHead")
+    if !opus && !has(packets[0], 0, b"\x01vorbis") { fail Damaged {} }
+    if opus && !has(packets[1], 0, b"OpusTags") { fail Damaged {} }
+    if !opus && !has(packets[1], 0, b"\x03vorbis") { fail Damaged {} }
+    read_comments(packets[1].view_of()[if opus { 8u64 } else { 7u64 }..], mut found)?
+    let position = last_position(input)?
+    let samples = if position > first { position - first } else { 0 }
+    let rate: u64 = 48000
+    if opus {
+        let skip = packets[0].view_of()[10].to_u64() | (packets[0].view_of()[11].to_u64() << 8)
+        samples = if samples > skip { samples - skip } else { 0 }
+    } else { rate = le32(packets[0], 12)? }
+    if rate > 0 && samples < std.u64.MAX / 2000 { found.millis = rounded(samples * 1000, rate) }
+}

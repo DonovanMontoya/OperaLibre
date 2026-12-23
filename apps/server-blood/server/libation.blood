@@ -1,0 +1,682 @@
+/// Audible purchases through Libation, a program its owner installs beside the server. Sign-ins and keys
+/// stay in Libation's own folders; this runs its command line and reads what it exports.
+namespace operalibre
+
+pub const NO_LIBATION: str = "Libation CLI was not found. Set libation_cli_path in server.config or put libationcli on PATH."
+pub const STAGING_PREFIX: str = ".operalibre-libation-"
+/// How long one export serves every reader's page before Libation is asked again.
+priv const FRESH_NS: u64 = 60000000000
+/// Room for what is written between two looks at the disk.
+priv const HEADROOM: u64 = 67108864
+
+pub struct LibSettings {
+    pub cli: Option<str>
+    pub files: Option<str>
+    pub root: str
+    /// `.None` when it never refreshes by itself.
+    pub hours: Option<u64>
+    pub per_hour: u64
+    /// Where accounts added here keep their own Libation folder each.
+    pub accounts: str
+    pub limit: Option<u64>
+    pub reserve: u64
+    pub env: Vec<str>
+}
+
+/// One set of Libation files: the owner's existing one, or that of an account added here.
+@derive(std.Json)
+pub struct Profile { pub id: str, pub name: str, pub account: Option<str>, pub managed: bool, pub files: Option<str> }
+
+@derive(std.Json)
+pub struct AudibleLogin {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub label: str
+    pub account_id: str
+    pub locale: str
+    pub added_by: str
+    pub added_at: str
+    @std.Json(default: true) pub connection_state: Option<str>
+    @std.Json(default: true) pub authenticated: bool
+    @std.Json(default: true) pub last_successful_auth: Option<str>
+    @std.Json(default: true) pub last_successful_refresh: Option<str>
+    @std.Json(default: true) pub last_error: Option<str>
+}
+
+@derive(std.Json)
+pub struct AudibleLogins { @std.Json(default: true) pub accounts: Vec<AudibleLogin> }
+
+/// What a shared set of files listed right after one account was scanned. Libation keeps one owner per title.
+@derive(std.Json)
+pub struct Ownership {
+    @std.Json(rename_all: "camelCase") pub account_id: str
+    pub locale: str
+    pub asins: Vec<str>
+    @std.Json(default: true, omit_empty: false) pub purchased_asins: Option<Vec<str>>
+}
+
+@derive(std.Json)
+pub struct AutoImport { @std.Json(rename_all: "camelCase") pub enabled_by: str, pub seen_asins: Vec<str> }
+
+@derive(std.Json)
+pub struct PendingDownload {
+    @std.Json(rename_all: "camelCase") pub id: str
+    @std.Json(default: true) pub initiated_by: Option<str>
+    @std.Json(default: true) pub job_id: Option<str>
+    @std.Json(default: true) pub profile_id: Option<str>
+    pub asin: str
+    @std.Json(default: true) pub grant_to_user: Option<str>
+}
+
+@derive(std.Json)
+pub struct LibRecord {
+    @std.Json(rename_all: "camelCase", default: true) pub last_successful_scan: Option<u64>
+    @std.Json(default: true) pub manual_refreshes: Map<str, Vec<u64>>
+    @std.Json(default: true) pub legacy_ownership: Map<str, Ownership>
+    @std.Json(default: true) pub auto_imports: Map<str, AutoImport>
+    @std.Json(default: true) pub pending_downloads: Vec<PendingDownload>
+    @std.Json(default: true) pub bulk_download_pending: bool
+    @std.Json(default: true) pub bulk_download_job_id: Option<str>
+}
+
+@derive(std.Json)
+pub struct LibAccount {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub account_id: str
+    pub name: Option<str>
+    pub locale: str
+    pub scan_library: bool
+    pub authenticated: bool
+    pub managed: bool
+    pub connection_state: str
+    pub last_successful_auth: Option<str>
+    pub last_successful_refresh: Option<str>
+    pub last_error: Option<str>
+    pub added_by: Option<str>
+    pub added_at: Option<str>
+}
+
+@derive(std.Json)
+pub struct LibBook {
+    @std.Json(rename_all: "camelCase") pub catalog_id: str
+    pub profile_id: str
+    pub profile_name: str
+    pub account_id: Option<str>
+    pub asin: str
+    pub title: str
+    pub subtitle: Option<str>
+    pub authors: Option<str>
+    pub narrators: Option<str>
+    pub length_minutes: Option<i64>
+    pub description: Option<str>
+    pub publisher: Option<str>
+    pub book_status: Option<str>
+    pub pdf_status: Option<str>
+    pub content_type: Option<str>
+    pub locale: Option<str>
+    pub last_downloaded: Option<str>
+    pub is_audible_plus: bool
+    pub cover_art_url: Option<str>
+    pub local_book_id: Option<str>
+}
+
+/// How one run of Libation ended.
+pub struct Ran { pub ok: bool, pub code: Option<i64>, pub out: str, pub err: str, pub ended: str }
+
+/// Libation could not be started, or was stopped by this server.
+pub struct CliError { pub why: str }
+
+pub fn Ran.text(r: Ran) -> str { let t = library.trimmed("${r.out}${r.err}"); if t.len() == 0 { "Libation exited with status ${r.ended}" } else { t } }
+
+pub struct Exported { pub labels: Map<str, str>, pub books: Vec<LibBook> }
+priv struct KeptExport { at: u64, stale: bool, what: Exported }
+
+pub struct LoginAsk { pub args: Vec<str>, pub profile: str }
+
+/// A sign-in someone is in the middle of.
+pub struct LoginSession { pub id: str, pub profile: str, pub by: str, pub created: bool, pub url: str, pub expires: u64 }
+
+priv struct LoginDesk { ask: Option<LoginAsk>, stage: str, word: str, reply: Option<str>, stop: bool, session: Option<LoginSession> }
+
+/// A reader who gets a book once the job it waits for is done, or at once.
+pub struct GrantAsk { pub job: str, pub after: Option<str>, pub profile: Profile, pub asin: str, pub user: str, pub book: Option<str> }
+
+/// Something stored that changes when jobs end: a `pending` download, a `request`, or the `bulk` download.
+@derive(Eq)
+pub struct Watch { pub what: str, pub id: str, pub jobs: Vec<str> }
+
+pub shareable service Libation {
+    fn settings() -> LibSettings;
+    /// Takes the lock `name` if it is free. `job` is held by whatever is using Libation.
+    fn grab(name: str) -> bool;
+    fn give(name: str);
+    /// Runs Libation. With `staging`, stops it when that folder outgrows the limits. `seconds` 0 means no limit.
+    fn run(files: Option<str>, args: Vec<str>, seconds: u64, staging: Option<str>) -> Ran fails { CliError };
+    /// Ends whatever is running, before this process goes.
+    fn stop();
+    fn exported(profile: str, any_age: bool) -> Option<Exported>;
+    fn remember(profile: str, what: Exported);
+    /// Something changed what Libation would report.
+    fn forget_exports();
+    /// Accounts as last listed, for while Libation is busy.
+    fn seen() -> Vec<LibAccount>;
+    fn set_seen(all: Vec<LibAccount>);
+    /// The sign-in desk: requests ask, one task runs the terminal.
+    fn login_ask(ask: LoginAsk);
+    fn login_take() -> Option<LoginAsk>;
+    fn login_set(stage: str, word: str);
+    fn login_see() -> (str, str);
+    fn login_reply(url: str);
+    fn login_stop();
+    fn login_wanted() -> (Option<str>, bool);
+    fn session() -> Option<LoginSession>;
+    fn set_session(s: Option<LoginSession>);
+    fn add_grant(g: GrantAsk);
+    fn grants() -> Vec<GrantAsk>;
+    fn end_grant(job: str);
+    fn add_watch(w: Watch);
+    fn watches() -> Vec<Watch>;
+    fn end_watch(w: Watch);
+}
+
+priv fn no_locks() -> Set<str> { Set.new() }
+priv fn no_exports() -> Map<str, KeptExport> { Map.new() }
+priv fn no_grants() -> Vec<GrantAsk> { [] }
+priv fn no_watches() -> Vec<Watch> { [] }
+priv fn no_accounts() -> Vec<LibAccount> { [] }
+priv fn empty_desk() -> LoginDesk { LoginDesk { ask: .None, stage: "", word: "", reply: .None, stop: false, session: .None } }
+
+pub layer Libation.Live(settings: LibSettings): Libation needs { VolumeSys, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let locks: std.sync.Mutex<Set<str>> = std.sync.Mutex.new(no_locks())
+    let exports: std.sync.Mutex<Map<str, KeptExport>> = std.sync.Mutex.new(no_exports())
+    let accounts: std.sync.Mutex<Vec<LibAccount>> = std.sync.Mutex.new(no_accounts())
+    let desk: std.sync.Mutex<LoginDesk> = std.sync.Mutex.new(empty_desk())
+    let running: std.sync.Atomic<u32> = std.sync.Atomic.new(0u32)
+    let asks: std.sync.Mutex<Vec<GrantAsk>> = std.sync.Mutex.new(no_grants())
+    let watched: std.sync.Mutex<Vec<Watch>> = std.sync.Mutex.new(no_watches())
+
+    fn settings() -> LibSettings { settings.clone() }
+    fn grab(name: str) -> bool { locks.with { mut l => if l.contains(name) { false } else { l.insert(name.clone()); true } } }
+    fn give(name: str) { locks.with { mut l => { let _ = l.remove(name) } } }
+    fn run(files: Option<str>, args: Vec<str>, seconds: u64, staging: Option<str>) -> Ran fails { CliError } { run_cli(settings, running, files, args, seconds, staging)? }
+    fn stop() { let pid = running.load(std.sync.Ordering.Acquire); if pid > 1 { let _ = VolumeSys.kill(0 - pid.to_i32(), 9) } }
+    fn exported(profile: str, any_age: bool) -> Option<Exported> { exports.with { m => if m.get_view(profile) is .Some(k) { if any_age || (!k.stale && std.sys.Clock.now() - k.at < FRESH_NS) { Option<Exported>.Some(k.what.clone()) } else { Option<Exported>.None } } else { Option<Exported>.None } } }
+    fn remember(profile: str, what: Exported) { exports.with { mut m => m.insert(profile.clone(), KeptExport { at: std.sys.Clock.now(), stale: false, what: what.clone() }) } }
+    // Kept, but only for when Libation is too busy to be asked again.
+    fn forget_exports() { exports.with { mut m => for p in m.keys() { if m.get_cloned(p) is .Some(k) { m.insert(p.clone(), KeptExport { at: k.at, stale: true, what: k.what.clone() }) } } } }
+    fn seen() -> Vec<LibAccount> { accounts.with { a => a.clone() } }
+    fn set_seen(all: Vec<LibAccount>) { accounts.with { mut a => a = all.clone() } }
+    fn login_ask(ask: LoginAsk) { desk.with { mut d => { d.ask = .Some(ask.clone()); d.stage = "starting"; d.word = ""; d.reply = .None; d.stop = false } } }
+    fn login_take() -> Option<LoginAsk> { desk.with { mut d => { let a = d.ask.clone(); d.ask = .None; a } } }
+    fn login_set(stage: str, word: str) { desk.with { mut d => { d.stage = stage.clone(); d.word = word.clone() } } }
+    fn login_see() -> (str, str) { desk.with { d => (d.stage.clone(), d.word.clone()) } }
+    fn login_reply(url: str) { desk.with { mut d => d.reply = .Some(url.clone()) } }
+    fn login_stop() { desk.with { mut d => d.stop = true } }
+    fn login_wanted() -> (Option<str>, bool) { desk.with { d => (d.reply.clone(), d.stop) } }
+    fn session() -> Option<LoginSession> { desk.with { d => d.session.clone() } }
+    fn set_session(s: Option<LoginSession>) { desk.with { mut d => d.session = s.clone() } }
+    fn add_grant(g: GrantAsk) { asks.with { mut a => a.push(g.clone()) } }
+    fn grants() -> Vec<GrantAsk> { asks.with { a => a.clone() } }
+    fn end_grant(job: str) { asks.with { mut a => a.retain { g => g.job != job } } }
+    fn add_watch(w: Watch) { watched.with { mut a => a.push(w.clone()) } }
+    fn watches() -> Vec<Watch> { watched.with { a => a.clone() } }
+    fn end_watch(w: Watch) { watched.with { mut a => a.retain { o => o != w } } }
+}
+
+/// The server's environment, with `more` in place of what it names.
+priv fn environment(base: Vec<str>, more: Vec<(str, str)>) -> Vec<str> {
+    let out: Vec<str> = [e.clone() for e in base if !(for m in more { if e.starts_with("${m.0}=") { break true } } else { false })]
+    for m in more { out.push("${m.0}=${m.1}") }
+    out
+}
+
+/// This server's environment as `NAME=value` lines.
+pub fn own_environment() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for b in std.os.environ_bytes() {
+        let line = std.text.from_utf8_lossy(b)
+        let at = std.text.find_byte_in(line, 0, line.len(), '=')
+        if at > 0 && at < line.len() { out.push(line) }
+    }
+    out
+}
+
+/// Libation needs its region data, which .NET leaves out when this says so.
+priv const FULL_REGIONS: str = "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"
+
+priv fn run_cli(s: LibSettings, running: std.sync.Atomic<u32>, files: Option<str>, args: Vec<str>, seconds: u64, staging: Option<str>) -> Ran needs { VolumeSys, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { CliError } {
+    let .Some(cli) = s.cli else { fail CliError { why: "Libation CLI is not configured" } }
+    let c = std.sys.command(cli)
+    for a in args { std.sys.arg(mut c, a) }
+    if files is .Some(f) { for a in ["--libationFiles", f.clone()] { std.sys.arg(mut c, a) } }
+    let more: Vec<(str, str)> = [(FULL_REGIONS.clone(), "0")]
+    if staging is .Some(dir) {
+        // .NET otherwise leaves sockets in the temporary folder, which is checked for odd files.
+        more.push(("DOTNET_EnableDiagnostics", "0"))
+        for name in ["TMPDIR", "TMP", "TEMP"] { more.push((name.clone(), "$dir/temporary")) }
+    }
+    c.env = .Some(environment(s.env, more))
+    let note = "${s.accounts}/.running"
+    try {
+        let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })?
+        let pid = std.sys.IoChild.pid(child)
+        running.store(pid, std.sync.Ordering.Release)
+        defer running.store(0u32, std.sync.Ordering.Release)
+        // If this process dies, the next one ends what it left running.
+        let _ = try std.sys.Fs.write(note, std.slice.to_vec("$pid ${started_at(pid)}"))
+        defer { let _ = try std.sys.Fs.remove(note) }
+        let waited = try wait_for(s, mut child, seconds, staging)
+        if waited is .Err(e) {
+            std.sys.IoChild.abort(move child)
+            fail CliError { why: e.why.clone() }
+        }
+        let o = std.sys.IoChild.close(move child)?
+        // Helpers it started may still be writing.
+        if staging is .Some(_) { let _ = VolumeSys.kill(0 - pid.to_i32(), 9) }
+        let code: Option<i64> = if o.status is .Code { code } { .Some(code.to_i64()) } else { .None }
+        let how = match o.status { .Code { code } => "exit status: $code", .Signal { number } => "signal: $number", .Unknown => "unknown" }
+        Ran { ok: code == Option<i64>.Some(0), code, out: o.stdout, err: o.stderr, ended: how }
+    } catch { std.sys.IoError { kind, .. } => fail CliError { why: kind.message() }, CliError { why } => fail CliError { why } }
+}
+
+priv fn wait_for(s: LibSettings, mut child: std.sys.IoChild, seconds: u64, staging: Option<str>) needs { VolumeSys, std.sys.Fs, std.sys.Clock } fails { CliError } {
+    let began = std.sys.Clock.now()
+    loop {
+        let ended = try { std.sys.IoChild.wait_within(mut child, 100000000)? } catch { std.sys.IoError { kind, .. } => fail CliError { why: kind.message() } }
+        if ended is .Some(_) { return }
+        if staging is .Some(dir) { check_staging(s, dir)? }
+        if seconds > 0 && std.sys.Clock.now() - began > seconds * 1000000000 { fail CliError { why: "Libation did not respond. Check its installation and system dependencies." } }
+    }
+}
+
+/// When a process began, in the kernel's own count, so a reused number is not mistaken for it.
+priv fn started_at(pid: u32) -> str needs { std.sys.Fs } {
+    // Files there claim to be empty, so they are read without asking their size.
+    let some = std.bytes.Bytes.new()
+    try {
+        let fd = std.sys.Fs.open("/proc/$pid/stat", .Read)?
+        defer std.sys.close_quiet(move fd)
+        let _ = std.sys.Fs.read_at(fd, 0, 4096, mut some)?
+    } catch { std.sys.IoError { .. } => () }
+    let line = std.text.from_utf8_lossy(some)
+    let words = line.split(") ")
+    let rest = words[words.len() - 1].split(" ")
+    if rest.len() > 19 { rest[19].clone() } else { "" }
+}
+
+/// Ends a Libation run that an earlier process of this server left behind when it died.
+pub fn end_leftover(accounts: str) needs { VolumeSys, std.sys.Fs } {
+    let note = "$accounts/.running"
+    let words = (std.sys.Fs.read_text(note) ?? "").trim().clone().split(" ")
+    let _ = try std.sys.Fs.remove(note)
+    if words.len() != 2 || words[1].len() == 0 { return }
+    let n: Option<u64> = try std.num.parse_u64(words[0])
+    if n is .Some(pid) { if pid > 1 && pid < 2147483647 && started_at(pid.to_u32()) == words[1] { let _ = VolumeSys.kill(0 - pid.to_i32(), 9) } }
+}
+
+/// Fails when a download is about to fill the disk or has outgrown what an upload may be.
+pub fn check_staging(s: LibSettings, dir: str) needs { VolumeSys, std.sys.Fs } fails { CliError } {
+    if !((free_space(dir) ?? 0) > s.reserve + HEADROOM) { fail CliError { why: "Libation download stopped: insufficient free space to preserve min_download_free_gib" } }
+    let bytes = staged_bytes(dir, 0)?
+    if s.limit is .Some(most) { if bytes > most { fail CliError { why: "Libation download stopped: title exceeds max_upload_gib (including temporary files)" } } }
+}
+
+priv fn staged_bytes(dir: str, depth: u64) -> u64 needs { std.sys.Fs } fails { CliError } {
+    let sum: u64 = 0
+    if depth > 64 { fail CliError { why: "Libation output is nested too deeply" } }
+    // Files come and go while it decrypts, so one that is missing now is no fault.
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if e.kind == std.sys.FileKind.Dir { sum += staged_bytes("$dir/${e.name}", depth + 1)? } else if e.kind == std.sys.FileKind.File { if (try std.sys.Fs.lstat("$dir/${e.name}")) is .Ok(st) { sum += st.len } } else if (try std.sys.Fs.lstat("$dir/${e.name}")) is .Ok(st) { if st.kind != std.sys.FileKind.File { fail CliError { why: "Libation output contains a link or special file" } } }
+    }
+    sum
+}
+
+/// Waits for a lock, at most `seconds`.
+pub fn hold(name: str, seconds: u64) -> bool needs { Libation, std.sys.Clock } {
+    let began = std.sys.Clock.now()
+    while !Libation.grab(name) {
+        if std.tasks.scope_cancelled() || std.sys.Clock.now() - began >= seconds * 1000000000 { return false }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    true
+}
+
+// Stored records.
+
+/// Changes one stored document. When another request changed it meanwhile, `change` runs again on the new one.
+pub fn change_doc<T: std.Json, R>(name: str, change: |mut T| -> R fails E) -> R needs { Store } fails { StoreError, E } {
+    loop {
+        let rows = Store.rows("SELECT payload FROM documents WHERE name = ?1", [text(name)])?
+        let old: Option<str> = if rows.is_empty() { .None } else { .Some(cell_text(rows, 0, 0)) }
+        // Every field of these records may be missing, so an empty object is a new record.
+        let doc = try { std.json.decode<T>(old ?? "{}")? } catch { std.json.Bad { .. } => fail StoreError { message: "the stored $name cannot be read" } }
+        let out = change(mut doc)?
+        let json = std.json.encode(doc)
+        if old == Option<str>.Some(json.clone()) { return out }
+        let done = if old is .Some(s) { Store.write([Statement { text: "UPDATE documents SET payload = ?2 WHERE name = ?1 AND payload = ?3", values: [text(name), text(json), text(s)] }])? } else { Store.write([Statement { text: "INSERT INTO documents (name, payload) VALUES (?1, ?2) ON CONFLICT (name) DO NOTHING", values: [text(name), text(json)] }])? }
+        if done > 0 { return out }
+    }
+}
+
+pub fn no_logins() -> AudibleLogins { AudibleLogins { accounts: [] } }
+pub fn no_record() -> LibRecord { LibRecord { last_successful_scan: .None, manual_refreshes: Map.new(), legacy_ownership: Map.new(), auto_imports: Map.new(), pending_downloads: [], bulk_download_pending: false, bulk_download_job_id: .None } }
+pub fn logins() -> Vec<AudibleLogin> needs { Store } fails { StoreError } { (document<AudibleLogins>("libation-accounts")? ?? no_logins()).accounts }
+pub fn lib_record() -> LibRecord needs { Store } fails { StoreError } { document<LibRecord>("libation-refreshes")? ?? no_record() }
+
+/// Changes one account's stored health, if it is still there.
+pub fn change_login(id: str, change: |mut AudibleLogin| -> ()) needs { Store } fails { StoreError } {
+    change_doc<AudibleLogins, ()>("libation-accounts") { mut d => for i in 0..d.accounts.len() { if d.accounts[i].id == id { change(mut d.accounts[i]) } } }?
+}
+
+/// Sign-in addresses and prompts are left out of what is stored and shown.
+pub fn without_links(s: str) -> str {
+    let kept: Vec<str> = [l.trim_end().clone() for l in s.split("\n") if !l.contains("https://") && !l.starts_with("Paste URL:")]
+    library.trimmed(std.text.join(kept, "\n"))
+}
+
+pub fn login_failed(id: str, why: str) needs { Store, std.sys.Stdio } {
+    let words = without_links(why)
+    let r = try change_login(id) { mut a => { a.authenticated = false; a.connection_state = .Some("needs_sign_in"); a.last_error = .Some(words.clone()) } }
+    if r is .Err(e) { std.sys.Stdio.eprintln("operalibre: an Audible account's state was not stored: ${e.message}") }
+}
+
+pub fn scan_failed(id: str, why: str) needs { Store, std.sys.Stdio } {
+    let words = without_links(why)
+    let r = try change_login(id) { mut a => { a.connection_state = .Some("error"); a.last_error = .Some(words.clone()) } }
+    if r is .Err(e) { std.sys.Stdio.eprintln("operalibre: an Audible account's state was not stored: ${e.message}") }
+}
+
+pub fn login_refreshed(id: str) needs { Store, std.sys.Clock, std.sys.Stdio } {
+    let now = "${unix_now()}"
+    let r = try change_login(id) { mut a => { a.authenticated = true; a.connection_state = .Some("connected"); a.last_successful_refresh = .Some(now.clone()); a.last_error = .None } }
+    if r is .Err(e) { std.sys.Stdio.eprintln("operalibre: an Audible account's state was not stored: ${e.message}") }
+}
+
+// Accounts and libraries as Libation reports them.
+
+pub fn managed(a: AudibleLogin) -> Profile needs { Libation } { Profile { id: a.id.clone(), name: a.label.clone(), account: .Some(a.account_id.clone()), managed: true, files: .Some("${Libation.settings().accounts}/${a.id}") } }
+
+pub fn shared_profile() -> Profile needs { Libation } { Profile { id: "legacy", name: "Existing Libation accounts", account: .None, managed: false, files: Libation.settings().files } }
+
+pub fn all_profiles() -> Vec<Profile> needs { Libation, Store } fails { StoreError } {
+    let own = [managed(a) for a in logins()?]
+    if Libation.settings().files is .Some(_) || own.len() == 0 {
+        let all: Vec<Profile> = [shared_profile()]
+        for p in own { all.push(p.clone()) }
+        return all
+    }
+    own
+}
+
+pub fn find_profile(id: str) -> Option<Profile> needs { Libation, Store } fails { StoreError } {
+    if id == "legacy" { return if Libation.settings().cli is .Some(_) { .Some(shared_profile()) } else { .None } }
+    if id.starts_with("legacy-") {
+        let shared = shared_profile()
+        for a in list_accounts(shared) ?? [] { if a.id == id { return .Some(Profile { id: a.id.clone(), name: a.name.clone() ?? "Audible account", account: .Some(a.account_id.clone()), managed: false, files: shared.files.clone() }) } }
+        return .None
+    }
+    for a in logins()? { if a.id == id { return .Some(managed(a)) } }
+    .None
+}
+
+priv fn is_yes(s: str) -> bool { let t = s.trim().clone(); std.text.eq_ignore_ascii_case(t, "yes") || std.text.eq_ignore_ascii_case(t, "true") }
+
+priv fn worded(s: str) -> Option<str> { let t = library.trimmed(s); if t.len() == 0 { .None } else { .Some(t) } }
+
+priv fn shared_id(account: str, locale: str) -> str { "legacy-${stable_id("$account:$locale")}" }
+
+/// Why accounts could not be listed. `ran` when Libation did run and said no.
+pub struct NoList { pub why: str, pub ran: bool, pub code: Option<i64> }
+
+pub fn list_accounts(p: Profile) -> Vec<LibAccount> needs { Libation } fails { NoList } {
+    let r = try { Libation.run(p.files, ["list-accounts", "--bare"], 0, .None)? } catch { CliError { why } => fail NoList { why, ran: false, code: .None } }
+    if !r.ok { fail NoList { why: r.text(), ran: true, code: r.code } }
+    let out: Vec<LibAccount> = []
+    for line in r.out.lines() {
+        let c = line.split("\t")
+        if c.len() < 5 { continue }
+        let (account, locale, on) = (library.trimmed(c[0]), library.trimmed(c[2]), is_yes(c[4]))
+        out.push(LibAccount { id: shared_id(account, locale), account_id: account, name: worded(c[1]), locale, scan_library: is_yes(c[3]), authenticated: on, managed: false, connection_state: if on { "connected" } else { "needs_sign_in" }, last_successful_auth: .None, last_successful_refresh: .None, last_error: .None, added_by: .None, added_at: .None })
+    }
+    out
+}
+
+/// A library could not be exported. `ran` when Libation did run and said no, which is not this server's fault.
+pub struct NoExport { pub why: str, pub ran: bool }
+
+pub fn NoExport.refusal(e: NoExport) -> Refused { if e.ran { stop_with(502, e.why) } else { stop_with(500, e.why) } }
+
+/// A field under any of its names, as text. Fails when it is something else.
+priv fn field_text(v: std.json.Value, names: [str]) -> Option<str> fails { NoExport } {
+    for n in names { match member(v, n) { .None => (), .Some(.Null) => (), .Some(.Str { value }) => return .Some(value), _ => fail NoExport { why: "Libation's export has an unexpected \"$n\"", ran: false } } }
+    .None
+}
+
+pub fn cover_id_ok(s: str) -> bool {
+    if s.len() == 0 || s.len() > 200 { return false }
+    for i in 0..s.len() { let b = s.byte(i); if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '+') { break false } } else { true }
+}
+
+priv fn cover_address(s: Option<str>) -> Option<str> { if s is .Some(raw) { let t = library.trimmed(raw); if cover_id_ok(t) { .Some("/api/libation/covers/$t") } else { .None } } else { .None } }
+
+priv fn exported_book(p: Profile, v: std.json.Value) -> Option<LibBook> fails { NoExport } {
+    let account = field_text(v, ["Account", "AccountId"])?
+    let id = field_text(v, ["Audible Product Id", "AudibleProductId"])?
+    let title = field_text(v, ["Title"])?
+    let more = [field_text(v, n)? ?? "" for n in [["Subtitle", "Subtitle"], ["Authors", "AuthorNames"], ["Narrators", "NarratorNames"], ["Description", "Description"], ["Publisher", "Publisher"], ["Book Liberated Status", "BookStatus"], ["PDF Liberated Status", "PdfStatus"], ["Content Type", "ContentType"], ["Locale", "Locale"], ["Last Downloaded", "LastDownloaded"]]]
+    let small = field_text(v, ["Cover Id", "PictureId"])?
+    let large = field_text(v, ["Cover Id Large", "PictureLarge"])?
+    let length: Option<i64> = .None
+    match member(v, "Length In Minutes") ?? member(v, "LengthInMinutes") ?? std.json.Value.Null {
+        .Null => (),
+        .Number { value } => { let n: Option<i64> = try std.num.parse_i64(value.text); if n is .None { fail NoExport { why: "Libation's export has an unexpected length", ran: false } }; length = n },
+        _ => fail NoExport { why: "Libation's export has an unexpected length", ran: false },
+    }
+    let plus = match member(v, "Is Audible Plus?") ?? member(v, "IsAudiblePlus") ?? std.json.Value.Null { .Null => false, .Bool { value } => value, _ => fail NoExport { why: "Libation's export has an unexpected Audible Plus mark", ran: false } }
+    let .Some(asin) = worded(id ?? "") else { return .None }
+    let locale = worded(more[8])
+    let named = worded(account ?? "")
+    if p.managed { if p.account is .Some(a) { named = .Some(a.clone()) } }
+    let profile = if p.managed { p.id.clone() } else if named is .Some(a) { shared_id(a, locale ?? "") } else { p.id.clone() }
+    let cover = cover_address(large)
+    if cover is .None { cover = cover_address(small) }
+    .Some(LibBook {
+        catalog_id: "$profile:$asin", profile_name: if p.managed { p.name.clone() } else { named.clone() ?? p.name.clone() }, profile_id: profile, account_id: named, asin, title: title ?? "Untitled",
+        subtitle: worded(more[0]), authors: worded(more[1]), narrators: worded(more[2]), length_minutes: length, description: worded(more[3]), publisher: worded(more[4]),
+        book_status: worded(more[5]), pdf_status: worded(more[6]), content_type: worded(more[7]), locale, last_downloaded: worded(more[9]), is_audible_plus: plus, cover_art_url: cover, local_book_id: .None,
+    })
+}
+
+/// Everything Libation lists for one set of files. The caller holds the job lock.
+pub fn export_books(p: Profile) -> Vec<LibBook> needs { Libation, std.sys.Fs, std.sys.Random } fails { NoExport } {
+    let path = try { "${Libation.settings().accounts}/.export-${new_session_token()?}.json" } catch { std.os.Errno { .. } => fail NoExport { why: "no randomness", ran: false } }
+    defer { let _ = try std.sys.Fs.remove(path) }
+    let r = try { Libation.run(p.files, ["export", "--path", path.clone(), "--json"], 0, .None)? } catch { CliError { why } => fail NoExport { why, ran: false } }
+    if !r.ok { fail NoExport { why: r.text(), ran: true } }
+    let whole = try { std.json.decode<std.json.Value>(std.sys.Fs.read_text(path)?)? } catch { _ => fail NoExport { why: "Libation's export could not be read", ran: false } }
+    let out: Vec<LibBook> = []
+    match whole {
+        .List { items } => for i in 0..items.len() {
+            let one = items.get(i).clone()
+            if one is .Object { .. } {} else { fail NoExport { why: "Libation's export is not a list of books", ran: false } }
+            if exported_book(p, one)? is .Some(b) { out.push(b.clone()) }
+        },
+        _ => fail NoExport { why: "Libation's export is not a list of books", ran: false },
+    }
+    out
+}
+
+/// Exports and keeps the result with the account names the listing shows.
+pub fn export_kept(p: Profile, mut labels: Map<str, str>) -> Vec<LibBook> needs { Libation, std.sys.Fs, std.sys.Random } fails { NoExport } {
+    if p.managed { labels.insert(p.id.clone(), p.name.clone()) } else { for a in list_accounts(p) ?? [] { labels.insert(a.id.clone(), a.name.clone() ?? a.account_id.clone()) } }
+    let books = export_books(p)?
+    Libation.remember(p.id, Exported { labels: labels.clone(), books: books.clone() })
+    books
+}
+
+/// Bought, rather than borrowed from the Plus catalogue or a podcast.
+pub fn is_purchase(b: LibBook) -> bool { !b.is_audible_plus && (if b.content_type is .Some(k) { std.text.eq_ignore_ascii_case(k, "Product") } else { true }) }
+
+/// Adds the rows of owners Libation no longer names, from what each account's last scan listed.
+pub fn restore_owners(mut books: Vec<LibBook>, owned: Map<str, Ownership>, labels: Map<str, str>) {
+    let by_place: Map<str, u64> = Map.new()
+    let by_id: Map<str, u64> = Map.new()
+    let present: Set<str> = Set.new()
+    for i in 0..books.len() {
+        present.insert(books[i].catalog_id.clone())
+        if !books[i].profile_id.starts_with("legacy-") { continue }
+        let id = std.text.upper(books[i].asin)
+        by_place.insert("$id:${std.text.ascii_lower_str(books[i].locale ?? "")}", i)
+        by_id.insert(id, i)
+    }
+    let profiles = owned.keys()
+    profiles.sort_by { a, b => a.cmp(b) }
+    for p in profiles {
+        if !labels.contains(p) { continue }
+        let .Some(row) = owned.get_cloned(p) else { continue }
+        for asin in row.asins {
+            let key = "$p:$asin"
+            if present.contains(key) { continue }
+            present.insert(key.clone())
+            let id = std.text.upper(asin)
+            let at = by_place.get_cloned("$id:${std.text.ascii_lower_str(row.locale)}") ?? by_id.get_cloned(id) ?? books.len()
+            if at == books.len() { continue }
+            let b = books[at].clone()
+            b.catalog_id = key
+            b.profile_id = p.clone()
+            b.profile_name = row.account_id.clone()
+            b.account_id = .Some(row.account_id.clone())
+            b.locale = worded(row.locale)
+            books.push(b)
+        }
+    }
+}
+
+// Which books are here already.
+
+priv struct Local { id: str, asin: Option<str>, whole: str, main: str, cover: bool }
+
+/// A title up to its subtitle or edition note.
+priv fn main_part(t: str) -> str {
+    let end = t.len()
+    for mark in [":", " (", " [", " - ", " – ", " — "] { end = std.num.min(end, t.find(mark) ?? t.len()) }
+    t[..end].clone()
+}
+
+priv fn locals() -> Vec<Local> needs { Catalogue } {
+    let shelf = Catalogue.shelf()
+    let out: Vec<Local> = shelf.with { all => locals_of(all) }
+    std.sync.Shared.release(move shelf)
+    out
+}
+
+priv fn locals_of(all: Vec<Shelved>) -> Vec<Local> {
+    let out: Vec<Local> = []
+    for b in all { let k = apply_edits(b.book, b.edits); out.push(Local { id: b.id.clone(), asin: k.asin.clone(), whole: library.match_key(k.title), main: library.match_key(main_part(k.title)), cover: b.cover is .Some(_) }) }
+    out
+}
+
+/// The book here a title already is: by id, else by name. `Dune: Book One` and `Dune (Unabridged)` are `Dune`;
+/// `Dune Messiah` is not.
+priv fn match_local(all: Vec<Local>, b: LibBook) -> Option<Local> {
+    if library.asin(b.asin) is .Some(id) { for l in all { if l.asin == Option<str>.Some(id.clone()) { return .Some(l.clone()) } } }
+    let whole = library.match_key(b.title)
+    if whole.len() == 0 { return .None }
+    let main = library.match_key(main_part(b.title))
+    let sub = library.match_key(b.subtitle ?? "")
+    for l in all { if l.whole.len() > 0 && (l.whole == whole || (sub.len() > 0 && l.whole == "$whole $sub")) { return .Some(l.clone()) } }
+    let long = whole != main || sub.len() > 0
+    for l in all { if main.len() > 0 && l.main == main && (l.whole != l.main) != long { return .Some(l.clone()) } }
+    .None
+}
+
+/// A reader waits this long for Libation before an older listing will do.
+priv const PATIENCE: u64 = 3
+
+/// Every purchase the listener may see here. Long downloads hold Libation for hours, so a page asked for
+/// meanwhile shows the last listing.
+pub fn libation_books(me: User) -> Vec<LibBook> needs { Libation, Store, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError } {
+    if Libation.settings().cli is .None { fail stop_with(400, NO_LIBATION) }
+    let books: Vec<LibBook> = []
+    let labels: Map<str, str> = Map.new()
+    let left: Vec<Profile> = []
+    for p in all_profiles()? {
+        if Libation.exported(p.id, false) is .Some(e) { for k in e.labels.keys() { labels.insert(k.clone(), e.labels.get_cloned(k) ?? "") }; for b in e.books { books.push(b.clone()) } } else { left.push(p.clone()) }
+    }
+    let failed: Option<NoExport> = .None
+    if left.len() > 0 {
+        let known = books.len() > 0 || (for p in left { if Libation.exported(p.id, true) is .Some(_) { break true } } else { false })
+        let held = hold("job", if known { PATIENCE } else { 60 })
+        defer { if held { Libation.give("job") } }
+        if !held && !known { fail stop_with(503, "Libation is busy. Try again after the current operation finishes.") }
+        for p in left {
+            // Another request may have filled this in while this one waited.
+            if Libation.exported(p.id, !held) is .Some(e) { for k in e.labels.keys() { labels.insert(k.clone(), e.labels.get_cloned(k) ?? "") }; for b in e.books { books.push(b.clone()) }; continue }
+            // Never listed before, and Libation is busy: it shows up once it can be asked.
+            if !held { continue }
+            let r = try export_kept(p, mut labels)
+            if r is .Ok(some) { for b in some { books.push(b.clone()) } } else if r is .Err(e) { if failed is .None { failed = .Some(e.clone()) } }
+        }
+    }
+    if books.len() == 0 { if failed is .Some(e) { fail e.refusal() } }
+    restore_owners(mut books, lib_record()?.legacy_ownership, labels)
+    let here = locals()
+    let boss = is_admin(me)
+    for i in 0..books.len() {
+        // An unnamed account is called by its sign-in address, which readers have no business seeing.
+        let named = labels.get_cloned(books[i].profile_id)
+        let shown = named ?? books[i].profile_name
+        books[i].profile_name = if !boss && books[i].account_id == Option<str>.Some(shown.clone()) { "Audible account" } else { shown }
+        if !boss { books[i].account_id = .None }
+        if match_local(here, books[i]) is .Some(l) {
+            if boss || me.may_open(l.id) { books[i].local_book_id = .Some(l.id.clone()); if l.cover { books[i].cover_art_url = .Some("/api/books/${l.id}/cover") } }
+        }
+    }
+    books
+}
+
+/// The title the listing shows for an id, or `.None`. An approver decides by it, so it never comes from whoever
+/// asks. Does not wait for a busy Libation.
+pub fn listed_title(p: Profile, asin: str) -> Option<str> needs { Libation, Store, std.sys.Fs, std.sys.Random } fails { Refused, StoreError } {
+    let source = if p.managed { p.clone() } else { let s = shared_profile(); s.files = p.files.clone(); s }
+    let e = if Libation.exported(source.id, false) is .Some(kept) { kept } else if Libation.grab("job") {
+        defer Libation.give("job")
+        if Libation.exported(source.id, false) is .Some(kept) { kept } else {
+            let labels: Map<str, str> = Map.new()
+            let books = try { export_kept(source, mut labels)? } catch { NoExport { why, ran } => fail NoExport { why, ran }.refusal() }
+            Exported { labels, books }
+        }
+    } else if Libation.exported(source.id, true) is .Some(kept) { kept } else { fail stop_with(503, "Libation is busy. Try requesting this title again after the current operation finishes.") }
+    let books = e.books.clone()
+    if !p.managed { restore_owners(mut books, lib_record()?.legacy_ownership, e.labels) }
+    for b in books { if std.text.eq_ignore_ascii_case(b.asin, asin) && (p.id == "legacy" || b.profile_id == p.id) { return .Some(b.title.clone()) } }
+    .None
+}
+
+/// Cover pictures Libation keeps, or Amazon's own when it has none.
+pub fn libation_cover(req: Req, id: str) -> Answer needs { Libation, Store, std.sys.Fs } fails { Refused, StoreError } {
+    if !cover_id_ok(id) { fail stop_with(404, "Libation cover art not found") }
+    let s = Libation.settings()
+    let dirs: Vec<str> = []
+    if s.files is .Some(f) { dirs.push(f.clone()) }
+    for a in logins()? { dirs.push("${s.accounts}/${a.id}") }
+    let sizes: Vec<str> = if req.query().split("&").contains("size=thumb") { ["_300x300", "_500x500", "Native", "_80x80"] } else { ["Native", "_500x500", "_300x300", "_80x80"] }
+    let cache = "cache-control: private, no-cache\r\n"
+    for d in dirs { for size in sizes {
+        let path = "$d/Images/$id$size.jpg"
+        let real_path = std.sys.Fs.resolve(path) ?? ""
+        if real_path.len() == 0 { continue }
+        let .Ok(fd) = move (try std.sys.Fs.open(real_path, .ReadNonBlockNoFollow)) else { continue }
+        let st = try std.sys.Fs.stat_fd(fd)
+        let good = if st is .Ok(x) { x.kind == std.sys.FileKind.File && x.len > 0 && x.modified.ns >= 0 } else { false }
+        if !good { std.sys.close_quiet(move fd); continue }
+        let (len, ns) = if st is .Ok(x) { (x.len, x.modified.ns.to_u64()) } else { (0u64, 0u64) }
+        let tag = "\""
+        push_hex(mut tag, len)
+        tag.push("-")
+        push_hex(mut tag, ns)
+        tag.push("\"")
+        if req.has_tag(tag) { std.sys.close_quiet(move fd); return answer(304, "etag: $tag\r\n$cache", "", req) }
+        return whole_file(move fd, real_path, "content-type: image/jpeg\r\netag: $tag\r\n$cache", req)
+    } }
+    answer(307, "location: https://images-na.ssl-images-amazon.com/images/I/$id._SL300_.jpg\r\n$cache", "", req)
+}

@@ -1,0 +1,75 @@
+/// Files as HTTP answers: containment, media types, validators and ranges.
+namespace operalibre
+
+/// `.m4b` and friends get the registered container type; players rely on it.
+pub fn media_type(path: str) -> str {
+    let dot = path.len()
+    while dot > 0 && path.byte(dot - 1) != '.' && path.byte(dot - 1) != '/' { dot -= 1 }
+    if dot == 0 || path.byte(dot - 1) != '.' { return "application/octet-stream" }
+    let suffix = path[dot..].clone()
+    let ext = std.text.ascii_lower_str(suffix)
+    if ext == "m4a" || ext == "m4b" || ext == "mp4" { return "audio/mp4" }
+    std.mime.from_extension(ext) ?? "application/octet-stream"
+}
+
+/// Opens `path` only when it is a regular file, not a link, strictly inside `root`.
+pub fn open_contained(path: str, root: str) -> Option<std.os.Fd> needs { std.sys.Fs } {
+    try {
+        let real = std.sys.Fs.resolve(path)?
+        let base = std.sys.Fs.resolve(root)?
+        if !real.starts_with("$base/") || std.sys.Fs.lstat(path)?.kind != std.sys.FileKind.File { return .None }
+        let fd = std.sys.Fs.open(real, .ReadNonBlockNoFollow)?
+        errdefer std.sys.close_quiet(move fd)
+        let opened = std.sys.Fs.stat_fd(fd)?
+        // The path may have been swapped between the check and the open.
+        let again = std.sys.Fs.stat(real)?
+        if opened.kind != std.sys.FileKind.File || opened.file_id() != again.file_id() || std.sys.Fs.resolve(path)? != real {
+            std.sys.close_quiet(move fd)
+            return .None
+        }
+        .Some(move fd)
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Answers with an open file, honoring `Range` and `If-Range`. Takes the descriptor either way.
+pub fn file_answer(move file: std.os.Fd, path: str, req: Req) -> Answer needs { std.sys.Fs } {
+    let .Some(stat) = (try std.sys.Fs.stat_fd(file)).ok() else {
+        std.sys.close_quiet(move file)
+        return error_answer(500, "Internal server error.", req)
+    }
+    ranged(move file, stat.len, resume_etag(stat.len, stat.modified.ns, 0), media_type(path), "cache-control: private\r\n", path, req)
+}
+
+/// `size` bytes of an open file of type `kind`, or the part a range asks for. `more` are header
+/// lines of the caller's.
+pub fn ranged(move file: std.os.Fd, size: u64, tag: Option<str>, kind: str, more: str, path: str, req: Req) -> Answer needs { std.sys.Fs } {
+    let range: ByteRange = .Unsupported
+    if req.header("range") is .Some(asked) {
+        if if_range_allows(req.header("if-range"), tag) { range = parse_byte_range(asked, size) }
+    }
+    if range == ByteRange.Unsatisfiable {
+        std.sys.close_quiet(move file)
+        return answer(416, "content-range: bytes */$size\r\n", "", req)
+    }
+    let lines = "accept-ranges: bytes\r\ncontent-type: $kind\r\n$more"
+    if size == 0 {
+        std.sys.close_quiet(move file)
+        return answer(200, lines, "", req)
+    }
+    if tag is .Some(value) { lines.push("etag: $value\r\n") }
+    let start: u64 = 0
+    let end = size
+    let status: u16 = 200
+    if range is .Satisfiable(from, to) {
+        start = from
+        end = to + 1
+        status = 206
+        lines.push("content-range: bytes $from-$to/$size\r\n")
+    }
+    let bytes = head_bytes(status, end - start, lines, req.head.keep_alive)
+    if req.head.method == http.Method.Head {
+        std.sys.close_quiet(move file)
+        return Answer { bytes: move bytes, file: .None, keep: req.head.keep_alive }
+    }
+    Answer { bytes: move bytes, file: .Some(FileBody { fd: move file, path: path.clone(), at: start, end }), keep: req.head.keep_alive }
+}

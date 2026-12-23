@@ -1,0 +1,31 @@
+namespace xml
+
+priv fn bare(s: str) -> str { try { without_type(s.clone())? } catch { Fault { why, broken } => if broken { "broken" } else { why.clone() } } }
+
+test "a document type goes and names become characters" {
+    let page = "<?xml version='1.0'?><!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.1//EN\" \"http://x/>\"><p title='&nbsp;&amp;'>a&eacute;&lt;<!-- &nbsp; --><![CDATA[&nbsp;]]>&bogus;&#65;</p>"
+    assert bare(page) == "<?xml version='1.0'?><p title='\u{a0}&amp;'>a\u{e9}&lt;<!-- &nbsp; --><![CDATA[&nbsp;]]>&bogus;&#65;</p>"
+    assert bare("<p>&nbsp;</p>") == "<p>&nbsp;</p>"
+}
+
+test "refusals say what quick-xml says" {
+    assert bare("<!DOCTYPE a [<!ENTITY b '>'>]><a/>") == "Custom EPUB DTDs are unsupported."
+    assert bare("<!DOCTYPE a [<!ENTITY b '>") == "syntax error: DOCTYPE not closed: `>` not found before end of input"
+    assert bare("<!DOCTYPE a><a>&b</a>") == "ill-formed document: entity or character reference not closed: `;` not found before end of input"
+    assert bare("<!DOCTYPE a><a></b>") == "ill-formed document: expected `</a>`, but `</b>` was found"
+    assert bare("<!DOCTYPE a></b>") == "ill-formed document: close tag `</b>` does not match any open tag"
+    assert bare("<!DOCTYPE a><a b='>") == "syntax error: attribute value not closed: `'` not found before end of input"
+    assert bare("<!DOCTYPE a><!-- ") == "syntax error: comment not closed: `-->` not found before end of input"
+    assert bare("<!DOCTYPE a><!x>") == "syntax error: unknown or missed symbol in markup"
+    assert bare("<!DOCTYPE a><?xml ") == "syntax error: XML declaration not closed: `?>` not found before end of input"
+    assert bare("<!DOCTYPE  >") == "ill-formed document: `<!DOCTYPE>` declaration does not contain a name of a document type"
+}
+
+test "escaping drops what XML cannot hold" {
+    assert escape("a<b> & \"c\" 'd'\u{1}\u{fffe}\té") == "a&lt;b&gt; &amp; &quot;c&quot; &apos;d&apos;\té"
+}
+
+test "names come from the whole table" {
+    assert (html_entity("nbsp") ?? "") == "\u{a0}" && (html_entity("zwnj") ?? "") == "\u{200c}" && (html_entity("AMP") ?? "") == "&" && (html_entity("oelig") ?? "") == "œ" && (html_entity("Omega") ?? "") == "Ω" && (html_entity("scaron") ?? "") == "š" && (html_entity("fjlig") ?? "") == "fj"
+    assert html_entity("amp") is .None && html_entity("") is .None && html_entity("nbs") is .None && html_entity("a;b") is .None
+}

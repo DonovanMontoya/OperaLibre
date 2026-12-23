@@ -1,0 +1,125 @@
+/// Asking a language model for the notes on one chapter: Anthropic, or any service that speaks OpenAI's way, also
+/// one on the owner's own network. The wording is the Rust server's, so both get the same notes.
+namespace operalibre
+
+priv const NOTE_RULES: str = "You write chapter notes for someone listening to an audiobook. They read them to remember where they are, or to decide whether to revisit a chapter, so accuracy matters more than style.\n\nWrite four things about the chapter you are given:\n- synopsis: one or two sentences a listener could read before hearing the chapter without anything being spoiled. Say what the chapter sets up or who it follows. Never reveal outcomes, deaths, twists, reveals, or how a conflict resolves.\n- summary: a full account of what happens in the chapter, in the order it happens, in one to three paragraphs. Spoilers for this chapter are expected here, but say nothing about later chapters.\n- people: the characters who appear or matter in this chapter, each as \"Name: who they are and what they do here\".\n- terms: places, objects, organizations, or invented words the chapter introduces or relies on, each as \"Term: what it is\". Leave it empty when there are none.\n\nFront and back matter, such as credits, a dedication, or acknowledgements, gets a one-line synopsis and summary saying what it is, and empty lists.\n\nUse only what the chapter text and the earlier summaries say; do not draw on outside knowledge of the book, which could spoil later chapters."
+priv const NOTE_CAVEAT: str = "The chapter text is an automatic transcript of the narration, so it has no paragraphing and may misspell names. Spell each name the way the earlier summaries do, or else the most plausible way."
+
+priv struct NoteQuestion { book: str, author: Option<str>, chapter: str, number: u64, count: u64, source: str, text: str, prior: Vec<(str, str)>, again: bool }
+
+@derive(std.Json)
+priv struct WrittenNote { synopsis: str, summary: str, @std.Json(default: true) people: Vec<str>, @std.Json(default: true) terms: Vec<str> }
+
+/// `Provider` ends the run; the others only pass over a chapter.
+priv enum Told { Written(WrittenNote), Provider(str), Invalid(str), Refused(str) }
+
+pub shareable service Teller { priv fn ask(p: NotesProvider, q: NoteQuestion) -> Told; }
+
+/// `anthropic` is Anthropic's address, or in tests a stand-in on this machine.
+pub layer Teller.Live(anthropic: str): Teller needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    fn ask(p: NotesProvider, q: NoteQuestion) -> Told { provide { http.DnsLookup, http.tls.Live } { ask_model(anthropic, p, q) } }
+}
+
+priv fn note_prompt(q: NoteQuestion) -> str {
+    let out = "Book: ${q.book}${if q.author is .Some(a) { " by $a" } else { "" }}\nChapter ${q.number} of ${q.count}: ${q.chapter}\n"
+    if q.source == "transcript" { out.push("\n$NOTE_CAVEAT\n") }
+    if q.prior.len() > 0 {
+        out.push("\n<earlier_summaries>\n")
+        for p in q.prior { out.push("<chapter title=\"${p.0}\">\n${p.1}\n</chapter>\n") }
+        out.push("</earlier_summaries>\n")
+    }
+    out.push("\n<chapter_text>\n${q.text}\n</chapter_text>\n\nWrite the notes for this chapter as JSON.")
+    if q.again { out.push("\nReturn only one JSON object for the chapter above. Use nonempty strings for synopsis and summary, and arrays of strings for people and terms. Use [] for empty lists. Keep the notes concise.") }
+    out
+}
+
+/// Models that take the service's own fallback when a safety check declines a request, which a long novel can set off.
+priv fn has_fallback(model: str) -> bool { for m in ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"] { if m == model { break true } } else { false } }
+
+priv fn model_body(p: NotesProvider, q: NoteQuestion) -> str {
+    let (model, prompt) = (std.json.encode(p.model), std.json.encode(note_prompt(q)))
+    if p.kind == "anthropic" {
+        return "{\"model\":$model,\"max_tokens\":16000,\"system\":${std.json.encode(NOTE_RULES)},\"messages\":[{\"role\":\"user\",\"content\":$prompt}],\"output_config\":{\"format\":{\"type\":\"json_schema\",\"schema\":{\"type\":\"object\",\"properties\":{\"synopsis\":{\"type\":\"string\"},\"summary\":{\"type\":\"string\"},\"people\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"terms\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"synopsis\",\"summary\",\"people\",\"terms\"],\"additionalProperties\":false}}}${if has_fallback(p.model) { ",\"fallbacks\":\"default\"" } else { "" }}}"
+    }
+    let rules = std.json.encode("$NOTE_RULES\n\nReply with a JSON object with exactly these keys: synopsis (string), summary (string), people (array of strings), terms (array of strings).")
+    "{\"model\":$model,\"messages\":[{\"role\":\"system\",\"content\":$rules},{\"role\":\"user\",\"content\":$prompt}],\"response_format\":{\"type\":\"json_object\"}}"
+}
+
+priv fn inside(v: std.json.Value, names: Vec<str>) -> Option<std.json.Value> {
+    let at = v.clone()
+    for n in names { let next = member(at, n); let .Some(x) = next else { return .None }; at = x.clone() }
+    .Some(at)
+}
+
+priv fn provider_fault(status: u16, body: str) -> str {
+    let lead = if status == 401 || status == 403 { "The model provider did not accept the API key." } else if status == 404 { "The model provider does not know that model or address." } else if status == 429 { "The model provider is rate limiting this key. Try again later." } else if status >= 500 { "The model provider had a problem. Try again later." } else { "The model provider refused the request." }
+    let v: Option<std.json.Value> = try std.json.decode<std.json.Value>(body)
+    if v is .Some(x) { if text_of(inside(x, ["error", "message"])) is .Some(m) { return "$lead ($m)" } }
+    lead
+}
+
+priv fn ask_model(anthropic: str, p: NotesProvider, q: NoteQuestion) -> Told needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let claude = p.kind == "anthropic"
+    let url = if claude { anthropic.clone() } else { "${p.base_url ?? ""}/chat/completions" }
+    // The owner names this address, and a model at home is usually on a private one without a certificate.
+    let near = !claude || !url.starts_with("https:")
+    let stream = try {
+        let r = http.ClientRequest.with_header(http.ClientRequest.post(url), "user-agent", "operalibre")?
+        if claude {
+            r = http.ClientRequest.with_header(move r, "x-api-key", p.api_key ?? "")?
+            r = http.ClientRequest.with_header(move r, "anthropic-version", "2026-10-21")?
+            if has_fallback(p.model) { r = http.ClientRequest.with_header(move r, "anthropic-beta", "server-side-fallback-2026-07-01")? }
+        } else if p.api_key is .Some(k) { r = http.ClientRequest.with_bearer(move r, k)? }
+        r = http.ClientRequest.with_json_body(move r, model_body(p, q))
+        r = http.ClientRequest.with_timeout(move r, http.ClientTimeout { connect_ms: 30000, headers_ms: 600000, total_ms: 600000, idle_ms: 600000 })
+        http.HttpStream.open(r, http.StreamConfig { allow_http: near, allow_private_ips: near })?
+    } catch { _ => return .Provider("Could not reach the model provider.") }
+    let status = stream.status()
+    let got = try read_whole(mut stream, 2097152)
+    http.HttpStream.close(move stream)
+    let body = match got { .Ok(b) => b.clone(), .Err(_) => return .Provider("The model provider reply was too large or interrupted.") }
+    if status < 200 || status >= 300 { return .Provider(provider_fault(status, body)) }
+    let v: Option<std.json.Value> = try std.json.decode<std.json.Value>(body)
+    let .Some(reply) = v else { return .Invalid("The model provider's reply was not JSON.") }
+    if member(reply, "error") is .Some(e) { if e is .Null {} else { return .Provider(provider_fault(status, body)) } }
+    if claude { claude_note(reply) } else { other_note(reply) }
+}
+
+priv fn declined() -> Told { .Refused("The model declined to write notes for this chapter.") }
+priv fn cut_off() -> Told { .Invalid("The model's notes for this chapter were cut off.") }
+
+priv fn claude_note(v: std.json.Value) -> Told {
+    let why = text_of(member(v, "stop_reason")) ?? ""
+    if why == "refusal" { return declined() }
+    if why == "max_tokens" { return cut_off() }
+    let said = ""
+    if member(v, "content") is .Some(.List { items }) { for i in 0..items.len() { let b = items.get(i).clone();  if (text_of(member(b, "type")) ?? "") == "text" { said.push(text_of(member(b, "text")) ?? "") } } }
+    note_in(said)
+}
+
+priv fn other_note(v: std.json.Value) -> Told {
+    let first: Option<std.json.Value> = .None
+    if member(v, "choices") is .Some(.List { items }) { for i in 0..items.len() { let c = items.get(i).clone();  if first is .None { first = .Some(c.clone()) } } }
+    let c = first ?? std.json.Value.Null
+    let why = text_of(member(c, "finish_reason")) ?? ""
+    if why == "content_filter" || library.trimmed(text_of(inside(c, ["message", "refusal"])) ?? "").len() > 0 { return declined() }
+    if why == "length" { return cut_off() }
+    let .Some(said) = text_of(inside(c, ["message", "content"])) else { return .Invalid("The model's reply had no notes in it.") }
+    note_in(said)
+}
+
+/// The notes in a reply. Small models sometimes wrap them in other text.
+priv fn note_in(raw: str) -> Told {
+    let s = library.trimmed(raw)
+    let (from, to) = (std.text.find_byte_in(s, 0, s.len(), '{'), s.len())
+    while to > 0 && s.byte(to - 1) != '}' { to -= 1 }
+    let body = if to > 0 && from < to - 1 { s[from..to].clone() } else { s.clone() }
+    let n: Option<WrittenNote> = try std.json.decode<WrittenNote>(body)
+    let .Some(w) = n else { return .Invalid("The model's reply was not the notes it was asked for.") }
+    let long = for x in w.people { if x.len() > 4096 { break true } } else { for x in w.terms { if x.len() > 4096 { break true } } else { false } }
+    if long || w.synopsis.len() > 16384 || w.summary.len() > 131072 || w.people.len() > 60 || w.terms.len() > 60 { return .Invalid("The model returned notes exceeding the size limits.") }
+    if library.trimmed(w.summary).len() == 0 { return .Invalid("The model wrote an empty summary.") }
+    .Written(WrittenNote { synopsis: library.trimmed(w.synopsis), summary: library.trimmed(w.summary), people: without_empty(w.people), terms: without_empty(w.terms) })
+}
+
+priv fn without_empty(all: Vec<str>) -> Vec<str> { let out: Vec<str> = []; for x in all { let t = library.trimmed(x); if t.len() > 0 { out.push(t) } }; out }

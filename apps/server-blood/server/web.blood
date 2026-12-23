@@ -1,0 +1,200 @@
+/// The built web app, and the headers every answer carries.
+namespace operalibre
+
+priv const SECURITY: str = "x-content-type-options: nosniff\r\nx-frame-options: SAMEORIGIN\r\nreferrer-policy: no-referrer\r\npermissions-policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()\r\ncontent-security-policy: default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https:; media-src 'self' data: blob: http: https:; connect-src 'self' http: https:; frame-src 'self' data: blob:; worker-src 'self' blob:; form-action 'self'\r\n"
+
+pub struct WebSettings {
+    /// Behind a TLS proxy, so browsers may be told to insist on HTTPS.
+    pub https: bool = false
+    pub root: Option<str> = .None
+    /// Tells this installation from any other at the same address.
+    pub server_id: str = ""
+    /// The data folder, where extracted covers are kept.
+    pub data: str = ""
+    pub mode: str = ""
+}
+
+/// Whether a page at `origin` may read this server's answers: an official app, or one the owner named.
+priv fn may_read(origin: str) -> bool needs { Accounts } {
+    for app in APP_ORIGINS { if app == origin { return true } }
+    Accounts.origin_allowed(origin)
+}
+
+/// Cross-origin permission for this request. The apps are other origins and need it.
+priv fn cors_lines(req: Req) -> str needs { Accounts } {
+    let out = "vary: origin, access-control-request-method, access-control-request-headers\r\naccess-control-allow-credentials: true\r\n"
+    if req.header("origin") is .Some(origin) { if may_read(origin) { out.push("access-control-allow-origin: $origin\r\n") } }
+    out
+}
+
+/// Answers a browser asking whether it may send a cross-origin request.
+pub fn preflight(req: Req) -> Option<Answer> {
+    if req.head.method != http.Method.Options { return .None }
+    let .Some(method) = req.header("access-control-request-method") else { return .None }
+    let lines = "access-control-allow-methods: $method\r\naccess-control-max-age: 600\r\n"
+    if req.header("access-control-request-headers") is .Some(names) { lines.push("access-control-allow-headers: $names\r\n") }
+    .Some(answer(200, lines, "", req))
+}
+
+/// Text shorter than this gains nothing from being packed.
+pub const WORTH_PACKING: u64 = 1024
+
+priv fn is_text(own: str) -> bool {
+    for l in own.split("\r\n") {
+        if !l.starts_with("content-type: ") { continue }
+        let kind = l[14..].clone().split(";")[0].trim().clone()
+        return kind.starts_with("text/") || kind == "image/svg+xml" || kind == "application/json" || kind == "application/xml" || kind == "application/xhtml+xml" || kind == "application/atom+xml" || kind == "application/javascript" || kind == "application/manifest+json"
+    }
+    false
+}
+
+/// A text answer packed with gzip, when the client takes it and it is long enough to matter. Files are left
+/// alone: the web app's have packed copies beside them, and audio is packed already.
+priv fn squeezed(whole: std.bytes.Bytes, req: Req) -> Option<std.bytes.Bytes> {
+    let d = whole.view_of()
+    let head = find_in(d, 0, "\r\n\r\n") + 4
+    if d.len() < head + WORTH_PACKING || req.head.method == http.Method.Head { return .None }
+    let own = std.text.from_utf8_lossy(d[..head])
+    if own.contains("\r\ncontent-encoding:") || own.starts_with("HTTP/1.1 206") || !is_text(own) { return .None }
+    let out = std.bytes.Bytes.new()
+    let packs = accepts(req, "gzip")
+    let small: Vec<u8> = if packs { std.compress.gzip.compress_level(d[head..], 1) } else { [] }
+    for l in own.split("\r\n") {
+        if l.len() == 0 { continue }
+        if packs && l.starts_with("content-length:") { out.push_str("content-length: ${small.len()}\r\ncontent-encoding: gzip\r\n") } else { out.push_str(l); out.push_str("\r\n") }
+    }
+    // Caches must not hand a packed copy to a client that cannot unpack it.
+    out.push_str("vary: accept-encoding\r\n\r\n")
+    out.push_bytes(if packs { small.view_of() } else { d[head..] })
+    .Some(move out)
+}
+
+/// Adds the headers every answer carries, right after the status line.
+pub fn dress(move a: Answer, req: Req, settings: WebSettings) -> Answer needs { Accounts } {
+    // Not an answer for the client.
+    if a.go { return move a }
+    let Answer { bytes, file, keep, body, .. } = move a
+    let small: Option<std.bytes.Bytes> = if file is .None && body is .None { squeezed(bytes, req) } else { .None }
+    if move small is .Some(less) { bytes = move less }
+    let d = bytes.view_of()
+    let line = std.bytes.find_byte(d, 0, d.len(), '\n') + 1
+    let out = std.bytes.Bytes.with_capacity(d.len() + 1200)
+    out.push_bytes(d[..line])
+    let own = std.text.from_utf8_lossy(d[..std.num.min(find_in(d, 0, "\r\n\r\n") + 2, d.len())])
+    for l in SECURITY.split("\r\n") {
+        let name = l[..std.text.find_byte_in(l, 0, l.len(), ':')].clone()
+        if name.len() > 0 && !own.contains("\r\n$name:") {
+            out.push_str(l)
+            out.push_str("\r\n")
+        }
+    }
+    if settings.https { out.push_str("strict-transport-security: max-age=63072000\r\n") }
+    out.push_str(cors_lines(req))
+    if req.head.method != http.Method.Options { out.push_str("access-control-expose-headers: etag,retry-after,x-next-cursor\r\n") }
+    out.push_bytes(d[line..])
+    Answer { bytes: move out, file: move file, keep, body: move body }
+}
+
+priv fn hex_digit(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { .Some(b - '0') } else if b >= 'a' && b <= 'f' { .Some(b - 'a' + 10) } else if b >= 'A' && b <= 'F' { .Some(b - 'A' + 10) } else { .None }
+}
+
+/// `%20` and friends decoded, or `.None` when the result is not text.
+pub fn percent_decoded(s: str) -> Option<str> {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let at: u64 = 0
+    while at < s.len() {
+        if s.byte(at) == '%' && at + 2 < s.len() {
+            if hex_digit(s.byte(at + 1)) is .Some(high) {
+                if hex_digit(s.byte(at + 2)) is .Some(low) {
+                    out.push_byte(high * 16 + low)
+                    at += 3
+                    continue
+                }
+            }
+        }
+        out.push_byte(s.byte(at))
+        at += 1
+    }
+    try { .Some(out.to_str()?) } catch { std.Malformed { .. } => .None }
+}
+
+/// Whether `Accept-Encoding` lists `name` without refusing it.
+pub fn accepts(req: Req, name: str) -> bool {
+    let .Some(value) = req.header("accept-encoding") else { return false }
+    for part in value.split(",") {
+        let words = part.trim().clone().split(";")
+        if std.text.eq_ignore_ascii_case(words[0].trim().clone(), name) { return words.len() == 1 || !words[1].trim().clone().starts_with("q=0") || words[1].trim().clone().starts_with("q=0.") }
+    }
+    false
+}
+
+/// `Tue, 22 Dec 2026 21:05:00 GMT`
+priv fn http_date(ns: i64) -> str {
+    let line = http.date_header(std.time.Timestamp { ns })
+    std.text.from_utf8_lossy(line[6..35])
+}
+
+/// Vite names files under `/assets/` by their contents, so those never change. Everything else
+/// keeps its name across updates and is checked each time.
+priv fn cache_line(path: str, page: bool) -> str {
+    if page { return "cache-control: no-cache\r\n" }
+    if path.starts_with("/assets/") { "cache-control: public, max-age=31536000, immutable\r\n" } else if path.starts_with("/fonts/") { "cache-control: public, max-age=604800\r\n" } else { "cache-control: no-cache\r\n" }
+}
+
+/// A file of the web app. Paths the app routes itself get its page; a missing chunk is a 404, so
+/// an old tab fails cleanly instead of running HTML as a script.
+pub fn web_file(root: str, req: Req) -> Answer needs { std.sys.Fs } {
+    let raw = req.path()
+    let .Some(path) = percent_decoded(raw) else { return answer(404, "", "", req) }
+    let lower = std.text.ascii_lower_str(path)
+    let asset = path.starts_with("/assets/")
+    if lower.ends_with(".br") || lower.ends_with(".gz") { return answer(404, if asset { "cache-control: no-store\r\n" } else { "" }, "", req) }
+    // A path that climbs out names no file here; it gets the app's page like any unknown one.
+    let plain = !path.contains("\0") && !path.contains("..")
+    let name = if path.ends_with("/") { "index.html" } else { path[1..].clone() }
+    if plain { match move web_answer(root, name, path, req) { .Some(found) => return move found, .None => () } }
+    if asset { return answer(404, "cache-control: no-store\r\n", "", req) }
+    match move web_answer(root, "index.html", path, req) { .Some(found) => return move found, .None => () }
+    answer(404, "", "", req)
+}
+
+priv fn web_answer(root: str, name: str, path: str, req: Req) -> Option<Answer> needs { std.sys.Fs } {
+    let plain = "$root/$name"
+    let .Some(original) = open_contained(plain, root) else { return .None }
+    let modified: i64 = 0
+    if (try std.sys.Fs.stat_fd(original)).ok() is .Some(s) { modified = s.modified.ns }
+    let kind = media_type(name)
+    let page = kind.starts_with("text/html")
+    let lines = "content-type: $kind\r\n${cache_line(path, page)}last-modified: ${http_date(modified)}\r\n"
+    if req.header("if-modified-since") is .Some(since) {
+        if http.parse_date(since) is .Some(t) {
+            if modified / 1000000000 <= t.ns / 1000000000 {
+                std.sys.close_quiet(move original)
+                return .Some(answer(304, "last-modified: ${http_date(modified)}\r\n", "", req))
+            }
+        }
+    }
+    // The build writes compressed copies beside its text files.
+    for pair in [("br", ".br"), ("gzip", ".gz")] {
+        if !accepts(req, pair.0) { continue }
+        match move open_contained("$plain${pair.1}", root) {
+            .Some(small) => {
+                std.sys.close_quiet(move original)
+                return .Some(whole_file(move small, "$plain${pair.1}", "${lines}content-encoding: ${pair.0}\r\nvary: accept-encoding\r\n", req))
+            },
+            .None => (),
+        }
+    }
+    .Some(whole_file(move original, plain, lines, req))
+}
+
+priv fn whole_file(move fd: std.os.Fd, path: str, lines: str, req: Req) -> Answer needs { std.sys.Fs } {
+    let size = std.sys.Fs.size(fd) ?? 0
+    let bytes = head_bytes(200, size, lines, req.head.keep_alive)
+    if size == 0 || req.head.method == http.Method.Head {
+        std.sys.close_quiet(move fd)
+        return Answer { bytes: move bytes, file: .None, keep: req.head.keep_alive }
+    }
+    Answer { bytes: move bytes, file: .Some(FileBody { fd: move fd, path: path.clone(), at: 0, end: size }), keep: req.head.keep_alive }
+}

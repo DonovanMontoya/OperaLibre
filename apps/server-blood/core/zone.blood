@@ -1,0 +1,193 @@
+/// Time zones, read from the system's own files (TZif, RFC 9636), for times of day an administrator chose.
+namespace operalibre
+
+pub struct BadZone {}
+
+/// When a zone's clock changes: every change up to some year, and after that a rule that repeats.
+pub struct Zone { priv times: Vec<i64>, priv offsets: Vec<i64>, priv first: i64, priv rule: Option<Rule> }
+
+/// `CET-1CEST,M3.5.0,M10.5.0/3`
+priv struct Rule { standard: i64, summer: Option<(i64, Turn, Turn)> }
+
+/// A day in the year and a time on it, in seconds, that may lie outside that day.
+priv struct Turn { kind: u8, month: i64, week: i64, day: i64, at: i64 }
+
+/// Whether `name` could be a zone of the database, and nothing that leads elsewhere.
+pub fn is_zone_name(name: str) -> bool {
+    if name.len() == 0 || name.len() > 64 || name.contains("..") || name.starts_with("/") || name.starts_with("posix") || name.starts_with("right/") || name == "localtime" || name == "Factory" { return false }
+    for i in 0..name.len() { let c = name.byte(i); if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '/' || c == '_' || c == '-' || c == '+') { return false } }
+    true
+}
+
+priv fn big_endian(d: [u8], at: u64, n: u64) -> i64 fails { BadZone } {
+    if at + n > d.len { fail BadZone {} }
+    let v: u64 = 0
+    for i in 0..n { v = (v << 8) | d[at + i].to_u64() }
+    if n == 4 && v >= 2147483648 { v.to_i64() - 4294967296 } else if n == 8 && v >= 9223372036854775808 { 0 - (18446744073709551615 - v).to_i64() - 1 } else { v.to_i64() }
+}
+
+/// Reads a zone's file.
+pub fn read_zone(d: [u8]) -> Zone fails { BadZone } {
+    if d.len < 44 || d[0] != 'T' || d[1] != 'Z' || d[2] != 'i' || d[3] != 'f' { fail BadZone {} }
+    // The first half has 32-bit times for old readers; from version 2 on a 64-bit half and the rule follow it.
+    let at: u64 = 0
+    let wide = d[4] >= '2'
+    if wide { at = 44 + block_length(d, 0, 4)? }
+    let size: u64 = if wide { 8 } else { 4 }
+    let (count, kinds) = ((big_endian(d, at + 32, 4)?).to_u64(), (big_endian(d, at + 36, 4)?).to_u64())
+    let end = at + 44 + block_length(d, at, size)?
+    if count > 10000 || kinds == 0 || kinds > 256 || end > d.len { fail BadZone {} }
+    let from = at + 44
+    let types = from + count * size + count
+    let offset_of: Vec<i64> = [big_endian(d, types + k * 6, 4)? for k in 0..kinds]
+    let out = Zone { times: [], offsets: [], first: offset_of[0], rule: .None }
+    for i in 0..count {
+        let k = d[from + count * size + i].to_u64()
+        if k >= kinds { fail BadZone {} }
+        out.times.push(big_endian(d, from + i * size, size)?)
+        out.offsets.push(offset_of[k])
+    }
+    if wide && end + 1 < d.len && d[end] == '\n' {
+        let stop = end + 1
+        while stop < d.len && d[stop] != '\n' { stop += 1 }
+        let text = std.text.from_utf8_lossy(d[end + 1..stop])
+        if text.len() > 0 { out.rule = .Some(read_rule(text)?) }
+    }
+    out
+}
+
+priv fn block_length(d: [u8], at: u64, size: u64) -> u64 fails { BadZone } {
+    let n: Vec<u64> = []
+    for i in 0..6u64 { let v = big_endian(d, at + 20 + i * 4, 4)?; if v < 0 || v > 1000000 { fail BadZone {} }; n.push(v.to_u64()) }
+    n[3] * size + n[3] + n[4] * 6 + n[5] + n[2] * (size + 4) + n[1] + n[0]
+}
+
+/// Reads a rule from left to right.
+priv struct Reader { text: str, at: u64 }
+
+priv fn Reader.peek(r: Reader) -> u8 { if r.at < r.text.len() { r.text.byte(r.at) } else { 0u8 } }
+priv fn Reader.eat(mut r: Reader, c: u8) -> bool { if r.peek() == c { r.at += 1; true } else { false } }
+priv fn Reader.number(mut r: Reader) -> i64 fails { BadZone } {
+    let (n, from) = (0i64, r.at)
+    while r.peek() >= '0' && r.peek() <= '9' && r.at < from + 4 { n = n * 10 + (r.peek() - '0').to_i64(); r.at += 1 }
+    if r.at == from { fail BadZone {} }
+    n
+}
+priv fn Reader.name(mut r: Reader) fails { BadZone } {
+    let from = r.at
+    if r.eat('<') { while r.peek() != '>' { if r.at >= r.text.len() { fail BadZone {} }; r.at += 1 }; r.at += 1; return }
+    while (r.peek() >= 'a' && r.peek() <= 'z') || (r.peek() >= 'A' && r.peek() <= 'Z') { r.at += 1 }
+    if r.at < from + 3 { fail BadZone {} }
+}
+/// `[+-]hh[:mm[:ss]]` in seconds.
+priv fn Reader.clock(mut r: Reader) -> i64 fails { BadZone } {
+    let minus = r.eat('-')
+    if !minus { let _ = r.eat('+') }
+    let n = r.number()? * 3600
+    if r.eat(':') { n += r.number()? * 60; if r.eat(':') { n += r.number()? } }
+    if minus { 0 - n } else { n }
+}
+priv fn Reader.turn(mut r: Reader) -> Turn fails { BadZone } {
+    let t = Turn { kind: r.peek(), month: 1, week: 1, day: 0, at: 7200 }
+    if r.eat('M') {
+        t.month = r.number()?
+        if !r.eat('.') { fail BadZone {} }
+        t.week = r.number()?
+        if !r.eat('.') { fail BadZone {} }
+        t.day = r.number()?
+        if t.month < 1 || t.month > 12 || t.week < 1 || t.week > 5 || t.day > 6 { fail BadZone {} }
+    } else {
+        let _ = r.eat('J')
+        t.day = r.number()?
+    }
+    if r.eat('/') { t.at = r.clock()? }
+    t
+}
+
+priv fn read_rule(text: str) -> Rule fails { BadZone } {
+    let r = Reader { text: text.clone(), at: 0 }
+    r.name()?
+    // Written the other way round: what to add to local time.
+    let standard = 0 - r.clock()?
+    if r.at == text.len() { return Rule { standard, summer: .None } }
+    r.name()?
+    let summer = standard + 3600
+    if r.peek() != ',' { summer = 0 - r.clock()? }
+    if !r.eat(',') { fail BadZone {} }
+    let begins = r.turn()?
+    if !r.eat(',') { fail BadZone {} }
+    Rule { standard, summer: .Some((summer, begins, r.turn()?)) }
+}
+
+/// Days from 1970-01-01 to a date.
+pub fn days_from(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = (if y >= 0 { y } else { y - 399 }) / 400
+    let of_era = y - era * 400
+    let of_year = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1
+    era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719468
+}
+
+priv fn year_of(days: i64) -> i64 {
+    let z = days + 719468
+    let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+    let e = z - era * 146097
+    let y = (e - e / 1460 + e / 36524 - e / 146096) / 365
+    let left = e - (365 * y + y / 4 - y / 100)
+    y + era * 400 + (if left >= 306 { 1 } else { 0 })
+}
+
+/// Seconds a day has at midnight, rounding down, also before 1970.
+pub fn day_of(seconds: i64) -> i64 { if seconds >= 0 { seconds / 86400 } else { (seconds - 86399) / 86400 } }
+
+priv fn is_leap(y: i64) -> bool { (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 }
+
+/// When a turn falls in `year`, in local time as it was before the turn.
+priv fn Turn.in_year(t: Turn, year: i64) -> i64 {
+    let day = if t.kind == 'M' {
+        let first = days_from(year, t.month, 1)
+        // 1970-01-01 was a Thursday.
+        let weekday = ((first + 4) % 7 + 7) % 7
+        let d = first + (t.day - weekday + 7) % 7 + (t.week - 1) * 7
+        let next = if t.month == 12 { days_from(year + 1, 1, 1) } else { days_from(year, t.month + 1, 1) }
+        while d >= next { d -= 7 }
+        d
+    } else if t.kind == 'J' {
+        // 29 February is never counted.
+        days_from(year, 1, 1) + t.day - 1 + (if is_leap(year) && t.day >= 60 { 1 } else { 0 })
+    } else { days_from(year, 1, 1) + t.day }
+    day * 86400 + t.at
+}
+
+/// How far local time is ahead of UTC at a moment, in seconds.
+pub fn Zone.offset_at(z: Zone, when: i64) -> i64 {
+    let (lo, hi) = (0u64, z.times.len())
+    while lo < hi { let mid = (lo + hi) / 2; if z.times[mid] <= when { lo = mid + 1 } else { hi = mid } }
+    if lo < z.times.len() { return if lo == 0 { z.first } else { z.offsets[lo - 1] } }
+    let .Some(r) = z.rule else { return if lo == 0 { z.first } else { z.offsets[lo - 1] } }
+    let .Some(s) = r.summer else { return r.standard }
+    let year = year_of(day_of(when + r.standard))
+    let (begins, ends) = (s.1.in_year(year) - r.standard, s.2.in_year(year) - s.0)
+    let in_summer = if begins < ends { when >= begins && when < ends } else { when >= begins || when < ends }
+    if in_summer { s.0 } else { r.standard }
+}
+
+/// The first moment local clocks show this time. `.None` when they skip it.
+pub fn Zone.moment(z: Zone, local: i64) -> Option<i64> {
+    let found: Option<i64> = .None
+    // Whatever applies at that time was in force within a day and a half on either side.
+    for probe in [local - 129600, local - 43200, local, local + 43200, local + 129600] {
+        let t = local - z.offset_at(probe)
+        if z.offset_at(t) != local - t { continue }
+        if found is .Some(f) { if f <= t { continue } }
+        found = .Some(t)
+    }
+    found
+}
+
+/// The moment local clocks show `minute` of the day on a day counted from 1970. When clocks skip it, the first
+/// minute after the skip.
+pub fn Zone.on_day(z: Zone, day: i64, minute: i64) -> Option<i64> {
+    for late in 0..181i64 { let t = z.moment(day * 86400 + (minute + late) * 60); if t is .Some(_) { return t } }
+    .None
+}

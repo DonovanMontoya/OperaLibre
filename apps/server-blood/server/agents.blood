@@ -1,0 +1,919 @@
+/// Read-only access for AI assistants: the tokens listeners give them, and the Model Context Protocol
+/// endpoint those tokens open. Nothing here changes a book, a place or an account.
+namespace operalibre
+
+priv const ASSISTANTS_OFF: str = "AI assistants are not turned on for this server."
+priv const SECRET_PREFIX: str = "olagent_"
+priv const MOST_ASSISTANTS: u64 = 10
+priv const LONGEST_ASSISTANT_NAME: u64 = 64
+/// Last use is stored at most this often, so a busy assistant is not a stream of writes.
+priv const LAST_USED_MS: u64 = 600000
+priv const SCOPES: [str; 5] = ["library", "progress", "history", "text", "getBooks"]
+priv const PROTOCOLS: [str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+/// The release this server matches, as `apps/server/Cargo.toml` has it.
+pub const VERSION: str = "0.5.9"
+priv const NO_BOOK: str = "No book with that id. Use search_library to find one."
+
+@derive(std.Json)
+priv struct Assistant {
+    @std.Json(rename_all: "camelCase") id: str
+    user_id: str
+    name: str
+    scopes: Vec<str>
+    token_hash: str
+    created_at_ms: u64
+    @std.Json(default: true, omit_empty: true) last_used_at_ms: Option<u64>
+}
+
+@derive(std.Json)
+priv struct AssistantList {
+    @std.Json(default: true) enabled: bool
+    @std.Json(default: true) tokens: Vec<Assistant>
+}
+
+/// The stored list, with the exact text it came from.
+priv struct StoredList { text: Option<str>, list: AssistantList }
+
+priv fn stored_assistants() -> StoredList needs { Store } fails { StoreError } {
+    let rows = Store.rows("SELECT payload FROM documents WHERE name = 'agent-tokens'", [])?
+    if rows.is_empty() { return StoredList { text: .None, list: AssistantList { enabled: false, tokens: [] } } }
+    let kept = cell_text(rows, 0, 0)
+    let list = try { std.json.decode<AssistantList>(kept)? } catch { std.json.Bad { .. } => fail StoreError { message: "the stored agent-tokens cannot be read" } }
+    StoredList { text: .Some(kept), list }
+}
+
+priv fn assistants() -> AssistantList needs { Store } fails { StoreError } { stored_assistants()?.list }
+
+/// Stores a changed list, unless someone else changed it first or `session` has ended. The caller then
+/// reads it again: bsqlite has no `json_each`, so the change cannot be made inside the database.
+priv fn swap_assistants(before: StoredList, after: AssistantList, session: Option<str>) -> bool needs { Store } fails { StoreError } {
+    let json = as_json(after)
+    let .Some(old) = before.text else {
+        return Store.write([Statement { text: "INSERT INTO documents (name, payload) VALUES ('agent-tokens', ?1) ON CONFLICT (name) DO NOTHING", values: [text(json)] }])? > 0
+    }
+    if json == old { return true }
+    let values: Vec<bsqlite.OwnedVal> = [text(json), text(old)]
+    let and = if session is .Some(id) { values.push(text(id)); " AND EXISTS (SELECT 1 FROM sessions WHERE token = ?3)" } else { "" }
+    Store.write([Statement { text: "UPDATE documents SET payload = ?1 WHERE name = 'agent-tokens' AND payload = ?2$and", values }])? > 0
+}
+
+priv fn as_json<T: std.Json>(v: T) -> str { std.json.encode(v) }
+
+/// Adds one member to an object being written. `value` is JSON already.
+priv fn member_of(mut out: str, name: str, value: str) { out.push(if out.len() == 0 { "{\"$name\":$value" } else { ",\"$name\":$value" }) }
+
+priv fn list(items: Vec<str>) -> str {
+    let out = "["
+    for i in 0..items.len() { if i > 0 { out.push(",") }; out.push(items[i]) }
+    out.push("]")
+    out
+}
+
+/// Disconnects every assistant an account has: it is gone, or someone else reset its password.
+pub fn drop_assistants_of(user: str) needs { Store } fails { StoreError } {
+    while true {
+        let s = stored_assistants()?
+        let next = s.list.clone()
+        next.tokens.retain { t => t.user_id != user }
+        if next.tokens.len() == s.list.tokens.len() || swap_assistants(s, next, .None)? { return }
+    }
+}
+
+priv fn shown_assistant(t: Assistant) -> str {
+    let out = ""
+    member_of(mut out, "id", as_json(t.id))
+    member_of(mut out, "name", as_json(t.name))
+    member_of(mut out, "scopes", as_json(t.scopes))
+    member_of(mut out, "createdAt", as_json(rfc3339(t.created_at_ms / 1000)))
+    member_of(mut out, "lastUsedAt", if t.last_used_at_ms is .Some(at) { as_json(rfc3339(at / 1000)) } else { "null" })
+    "$out}"
+}
+
+/// Counts only: who connected what is each listener's own business.
+priv fn access_answer(req: Req) -> Answer needs { Store } fails { StoreError } {
+    let s = assistants()?
+    let people: Vec<str> = []
+    for t in s.tokens { if !people.contains(t.user_id) { people.push(t.user_id.clone()) } }
+    json_answer(200, "{\"enabled\":${s.enabled},\"assistants\":${s.tokens.len()},\"listeners\":${people.len()}}", req)
+}
+
+@derive(std.Json)
+priv struct Switch { enabled: bool }
+
+@derive(std.Json)
+priv struct NewAssistant { name: str, scopes: Vec<str> }
+
+priv fn add_assistant(req: Req, caller: Caller) -> Answer needs { Store, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    let n = read_body<NewAssistant>(req)?
+    let whole: Option<std.json.Value> = try std.json.decode_value_bytes(req.body(), std.json.MAX_DEPTH)
+    match whole ?? std.json.Value.Null {
+        .Object { keys, .. } => for i in 0..keys.len() { if keys.get(i) != "name" && keys.get(i) != "scopes" { fail stop_with(422, "The request body does not fit this route.") } },
+        _ => (),
+    }
+    let name = library.trimmed(n.name)
+    if name.len() == 0 { fail stop_with(400, "Give the agent a name.") }
+    let (length, control) = (0u64, false)
+    for c in name.chars() { length += 1; if c < 32 || (c >= 127 && c < 160) { control = true } }
+    if length > LONGEST_ASSISTANT_NAME || control { fail stop_with(400, "An agent name is at most ${LONGEST_ASSISTANT_NAME} characters on one line.") }
+    let scopes: Vec<str> = []
+    for s in SCOPES { if n.scopes.contains(s) { scopes.push(s.clone()) } }
+    for s in n.scopes { if !scopes.contains(s) { fail stop_with(400, "That access level is not recognized.") } }
+    if scopes.len() == 0 { fail stop_with(400, "Choose at least one thing the agent may read.") }
+    let secret = "$SECRET_PREFIX${new_session_token()?}"
+    let t = Assistant { id: new_short_id()?, user_id: caller.user.id.clone(), name, scopes, token_hash: assistant_key(secret), created_at_ms: unix_millis(), last_used_at_ms: .None }
+    while true {
+        let s = stored_assistants()?
+        if !s.list.enabled { fail stop_with(404, ASSISTANTS_OFF) }
+        // A session ended while this ran connects nothing.
+        if Store.rows("SELECT 1 FROM sessions WHERE token = ?1", [text(caller.session)])?.is_empty() { fail stop_with(401, "Sign in again before connecting an agent.") }
+        let own: u64 = 0
+        for o in s.list.tokens { if o.user_id == t.user_id { own += 1 } }
+        if own >= MOST_ASSISTANTS { fail stop_with(409, "You can connect at most ${MOST_ASSISTANTS} agents. Remove one first.") }
+        let next = s.list.clone()
+        next.tokens.push(t.clone())
+        if swap_assistants(s, next, .Some(caller.session.clone()))? { break }
+    }
+    answer(200, "content-type: application/json\r\ncache-control: no-store\r\n", "{\"token\":${as_json(secret)},\"agentToken\":${shown_assistant(t)}}", req)
+}
+
+/// The switch in Administration and each listener's own list. `.None` when `path` is neither.
+pub fn assistants_route(req: Req, caller: Caller, path: str) -> Option<Answer> needs { Maps, Store, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    let method = req.head.method
+    let get = method == http.Method.Get || method == http.Method.Head
+    let me = caller.user
+    if path == "/api/experimental-features/agent-access" && get {
+        if !is_admin(me) { fail stop_with(403, "Administrator access is required.") }
+        return .Some(access_answer(req)?)
+    }
+    if path == "/api/experimental-features/agent-access/enabled" && method == http.Method.Put {
+        if !me.is_owner { fail stop_with(403, "Owner access is required.") }
+        let on = read_body<Switch>(req)?.enabled
+        while true {
+            let s = stored_assistants()?
+            let next = s.list.clone()
+            next.enabled = on
+            if swap_assistants(s, next, .None)? { break }
+        }
+        return .Some(access_answer(req)?)
+    }
+    if path == "/api/me/agent-tokens" && get {
+        let s = assistants()?
+        // The app hides its card on a 404.
+        if !s.enabled { fail stop_with(404, ASSISTANTS_OFF) }
+        let own: Vec<Assistant> = [t.clone() for t in s.tokens if t.user_id == me.id]
+        own.sort_by { a, b => b.created_at_ms.cmp(a.created_at_ms) }
+        return .Some(json_answer(200, list([shown_assistant(t) for t in own]), req))
+    }
+    if path == "/api/me/agent-tokens" && method == http.Method.Post { return .Some(add_assistant(req, caller)?) }
+    if path.starts_with("/api/me/agent-tokens/") && method == http.Method.Delete {
+        let id = path[21..].clone()
+        while true {
+            let s = stored_assistants()?
+            let next = s.list.clone()
+            next.tokens.retain { t => t.id != id || t.user_id != me.id }
+            if next.tokens.len() == s.list.tokens.len() { fail stop_with(404, "Agent not found.") }
+            if swap_assistants(s, next, .None)? { break }
+        }
+        return .Some(answer(204, "", "", req))
+    }
+    .None
+}
+
+// The endpoint. Every tool is a quick read, so each request gets one plain JSON answer: no stream, no session.
+
+/// A mistake the assistant can read and recover from.
+priv struct ToolError { message: str }
+
+/// The listener an assistant acts for, and what it may read.
+priv struct Agent { user: User, scopes: Vec<str> }
+
+priv fn Agent.sees_progress(a: Agent) -> bool { a.scopes.contains("progress") }
+
+priv fn unknown_assistant(message: str, req: Req) -> Answer {
+    answer(401, "content-type: application/json\r\nwww-authenticate: Bearer realm=\"OperaLibre agent access\"\r\n", "{\"message\":${as_json(message)}}", req)
+}
+
+priv fn rpc(id: str, part: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,$part}" }
+
+priv fn rpc_error(id: str, code: i64, message: str) -> str { rpc(id, "\"error\":{\"code\":$code,\"message\":${as_json(message)}}") }
+
+priv fn member(v: std.json.Value, name: str) -> Option<std.json.Value> { try v.get(name) }
+
+priv fn text_of(v: Option<std.json.Value>) -> Option<str> { if v is .Some(.Str { value }) { .Some(value.clone()) } else { .None } }
+
+/// Accepts a token in `Authorization: Bearer` and nothing else: no cookie, so a browser cannot be steered
+/// into calling it, and no query token, so the secret never lands in a URL.
+pub fn assistant_endpoint(req: Req) -> Answer needs { Addon, Maps, Libation, Store, History, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { StoreError } {
+    let s = stored_assistants()?
+    if !s.list.enabled { return error_answer(403, ASSISTANTS_OFF, req) }
+    let secret = bearer(req) ?? ""
+    if !secret.starts_with(SECRET_PREFIX) { return unknown_assistant("Agent access needs an agent token from Settings, sent as Authorization: Bearer.", req) }
+    let key = assistant_key(secret)
+    let found = for t in s.list.tokens { if t.token_hash == key { break Option<Assistant>.Some(t.clone()) } } else { Option<Assistant>.None }
+    let .Some(t) = found else { return unknown_assistant("This agent token was removed or is not valid.", req) }
+    let people = users_where("WHERE id = ?1", [text(t.user_id)])?
+    if people.is_empty() { return unknown_assistant("This agent token was removed or is not valid.", req) }
+    let now = unix_millis()
+    let stale = if t.last_used_at_ms is .Some(at) { now >= at + LAST_USED_MS } else { true }
+    if stale {
+        try {
+            // When another request got there first, that one is as good a last use.
+            let next = s.list.clone()
+            for i in 0..next.tokens.len() { if next.tokens[i].id == t.id { next.tokens[i].last_used_at_ms = .Some(now) } }
+            let _ = swap_assistants(s, next, .None)?
+        } catch { StoreError { message } => std.sys.Stdio.eprintln("operalibre: an assistant's last use was not recorded: $message") }
+    }
+    if req.head.method != http.Method.Post { return answer(405, "allow: POST\r\n", "", req) }
+    let me = people[0].clone()
+    // Other listeners' places are never part of an answer.
+    me.share_progress = false
+    answer_assistant(Agent { user: me, scopes: t.scopes }, req)
+}
+
+priv fn answer_assistant(a: Agent, req: Req) -> Answer needs { Addon, Maps, Libation, Store, History, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let parsed: Option<std.json.Value> = try std.json.decode_value_bytes(req.body(), std.json.MAX_DEPTH)
+    let .Some(message) = parsed else { return json_answer(400, rpc_error("null", -32700, "Parse error"), req) }
+    if message is .Object { .. } {} else { return json_answer(400, rpc_error("null", -32600, "Send one JSON-RPC message per request."), req) }
+    // Notifications and responses carry no id and expect no answer.
+    let .Some(raw) = member(message, "id") else { return answer(202, "", "", req) }
+    let .Some(method) = text_of(member(message, "method")) else { return answer(202, "", "", req) }
+    let id = as_json(raw)
+    let params = member(message, "params") ?? std.json.Value.Null
+    let reply = if method == "initialize" {
+        let asked = text_of(member(params, "protocolVersion")) ?? ""
+        let version = for p in PROTOCOLS { if p == asked { break asked.clone() } } else { PROTOCOLS[0].clone() }
+        rpc(id, "\"result\":{\"protocolVersion\":${as_json(version)},\"capabilities\":{\"tools\":{\"listChanged\":false}},\"serverInfo\":{\"name\":\"operalibre\",\"title\":\"OperaLibre\",\"version\":\"$VERSION\"},\"instructions\":$TOLD}")
+    } else if method == "ping" { rpc(id, "\"result\":{}") } else if method == "tools/list" {
+        rpc(id, "\"result\":{\"tools\":${list([if a.sees_progress() || t.blind == "" { t.text.clone() } else { t.blind.clone() } for t in tool_texts() if a.scopes.contains(t.scope)])}}")
+    } else if method == "tools/call" {
+        let name = text_of(member(params, "name")) ?? ""
+        let known = for t in tool_texts() { if t.name == name && a.scopes.contains(t.scope) { break true } } else { false }
+        if known { rpc(id, "\"result\":${tool_result(a, name, member(params, "arguments") ?? std.json.Value.Null)}") } else { rpc_error(id, -32602, "Unknown tool, or one this agent may not use.") }
+    } else { rpc_error(id, -32601, "Method not found") }
+    json_answer(200, reply, req)
+}
+
+priv fn tool_result(a: Agent, name: str, given: std.json.Value) -> str needs { Addon, Maps, Libation, Store, History, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let failed = try {
+        let found = use_tool(a, name, given)?
+        // The text copy is for clients from before structured results.
+        return "{\"content\":[{\"type\":\"text\",\"text\":${as_json(found)}}],\"structuredContent\":$found,\"isError\":false}"
+    } catch {
+        ToolError { message } => message,
+        StoreError { message } => {
+            // The cause is the owner's to read, not something to send to an assistant's provider.
+            std.sys.Stdio.eprintln("operalibre: the $name tool failed: $message")
+            "The server could not answer that. Try again later."
+        },
+    }
+    "{\"content\":[{\"type\":\"text\",\"text\":${as_json(failed)}}],\"isError\":true}"
+}
+
+priv fn use_tool(a: Agent, name: str, given: std.json.Value) -> str needs { Addon, Maps, Libation, Store, History, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { ToolError, StoreError } {
+    match name {
+        "search_library" => search_library(a, given)?,
+        "get_book" => get_book(a, given)?,
+        "get_series_progress" => series_tool(a, given)?,
+        "get_currently_listening" => listening_now(a, given)?,
+        "get_listening_sessions" => sessions_tool(a, given)?,
+        "get_finished_books" => finished_tool(a, given)?,
+        "get_listening_stats" => as_json(stats_of(a.user, minutes_asked(given), false)?),
+        "get_achievements" => achievements_tool(a, given)?,
+        "get_text_so_far" => text_so_far(a, given)?,
+        "get_chapter_notes" => notes_tool(a, given)?,
+        "find_store_books" => store_books(a, given)?,
+        _ => bring_book(a, given)?,
+    }
+}
+
+/// One purchase, from either store.
+priv struct StoreBook { audible: bool, id: str, account: Option<str>, title: str, subtitle: Option<str>, about: Option<str>, author: Option<str>, narrator: Option<str>, series: Option<str>, place: Option<str>, seconds: Option<f64>, here: Option<str>, plus: bool }
+
+/// What a listener bought. `libro` is whether they connected Libro.fm; `trouble` names stores that could not be read.
+priv struct Bought { books: Vec<StoreBook>, libro: bool, trouble: Vec<str> }
+
+/// A listener's purchases. Why a store could not be read goes to the log: it can carry Libation's own output,
+/// which is the owner's to read.
+priv fn purchases(a: Agent, audible: bool, libro: bool) -> Bought needs { Libation, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let out = Bought { books: [], libro: false, trouble: [] }
+    if audible && Libation.settings().cli is .Some(_) {
+        // A title two accounts share is listed once; either can bring it.
+        try { for b in once_each(libation_books(a.user)?) {
+            out.books.push(StoreBook { audible: true, id: b.asin.clone(), account: .Some(b.profile_id.clone()), title: b.title.clone(), subtitle: b.subtitle.clone(), about: b.description.clone(), author: b.authors.clone(), narrator: b.narrators.clone(), series: .None, place: .None, seconds: if b.length_minutes is .Some(n) { .Some(n.to_f64() * 60.0) } else { .None }, here: b.local_book_id.clone(), plus: b.is_audible_plus })
+        } } catch {
+            Refused { message, .. } => out.trouble.push(not_read("Audible", message)),
+            StoreError { message } => out.trouble.push(not_read("Audible", message)),
+        }
+    }
+    if libro {
+        try {
+            let all = libro_accounts(a.user.id)?
+            out.libro = all.len() > 0
+            for p in libro_purchases(a.user, all) {
+                let i = p.book.info()
+                out.books.push(StoreBook { audible: false, id: p.book.isbn.clone(), account: .None, title: p.book.title.clone(), subtitle: .None, about: .Some(p.book.description.clone()), author: names_of(p.book.authors), narrator: names_of(i.narrators), series: p.book.series.clone(), place: p.book.place(), seconds: i.duration, here: p.here.clone(), plus: false })
+            }
+        } catch { StoreError { message } => out.trouble.push(not_read("Libro.fm", message)) }
+    }
+    out
+}
+
+priv fn names_of(all: Vec<str>) -> Option<str> { if all.len() > 0 { .Some(std.text.join(all, ", ")) } else { .None } }
+
+priv fn not_read(store: str, why: str) -> str needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("operalibre: $store purchases could not be listed for an assistant: $why")
+    "$store purchases could not be read just now; the listener can check Get books."
+}
+
+/// Enough of a store's blurb to judge a book by, as plain text.
+priv fn blurb(raw: Option<str>) -> Option<str> {
+    // Spaced tags keep two paragraphs from running together.
+    let t = library.clean((raw ?? "").replace(">", "> "))
+    if t.len() == 0 { return .None }
+    let (n, at, space) = (0u64, 0u64, 0u64)
+    for c in t.chars() {
+        if n == 300 { return .Some("${if space > 0 { t[..space].clone() } else { t[..at].clone() }}…") }
+        if c == 32 { space = at }
+        n += 1
+        at += library.char_len(c)
+    }
+    .Some(t)
+}
+
+priv fn once_each(all: Vec<LibBook>) -> Vec<LibBook> {
+    let seen: Set<str> = Set.new()
+    let out: Vec<LibBook> = []
+    for b in all { let k = std.text.ascii_upper_str(b.asin); if !seen.contains(k) { seen.insert(k); out.push(b.clone()) } }
+    out
+}
+
+/// What the listener bought elsewhere.
+priv fn store_books(a: Agent, given: std.json.Value) -> str needs { Libation, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { ToolError, StoreError } {
+    settled()?
+    let query = folded(given, "query")
+    let all_of_them = if member(given, "includeOnServer") is .Some(.Bool { value }) { value } else { false }
+    let limit = at_least_one(count(given, "limit", 25, 100))
+    let offset = count(given, "offset", 0, 18446744073709551615)
+    let on = Libation.settings().cli is .Some(_)
+    let bought = purchases(a, true, true)
+    let books = bought.books.clone()
+    books.retain { b => all_of_them || b.here is .None }
+    if query is .Some(q) { books.retain { b => has(.Some(b.title.clone()), q) || has(b.author, q) || has(b.narrator, q) || has(b.series, q) } }
+    let asked: Map<str, (str, str)> = Map.new()
+    if on && !is_direct(a.user) { for r in lib_requests()? {
+        if r.user_id != a.user.id { continue }
+        let k = std.text.ascii_upper_str(r.asin)
+        let newer = if asked.get_cloned(k) is .Some(old) { r.requested_at > old.0 } else { true }
+        if newer { asked.insert(k, (r.requested_at.clone(), r.status.clone())) }
+    } }
+    let rows: Vec<str> = []
+    if offset < books.len() { for i in offset..std.num.min(books.len(), offset + limit) {
+        let b = books[i]
+        let out = ""
+        member_of(mut out, "store", if b.audible { "\"audible\"" } else { "\"libroFm\"" })
+        member_of(mut out, "id", as_json(b.id))
+        member_of(mut out, "accountId", as_json(b.account))
+        member_of(mut out, "title", as_json(b.title))
+        member_of(mut out, "subtitle", as_json(b.subtitle))
+        member_of(mut out, "description", as_json(blurb(b.about)))
+        member_of(mut out, "author", as_json(b.author))
+        member_of(mut out, "narrator", as_json(b.narrator))
+        member_of(mut out, "series", as_json(b.series))
+        member_of(mut out, "seriesPosition", as_json(b.place))
+        member_of(mut out, "durationHours", if b.seconds is .Some(n) { as_json(rounded(n / 3600.0)) } else { "null" })
+        member_of(mut out, "audiblePlus", "${b.plus}")
+        member_of(mut out, "onServerBookId", as_json(b.here))
+        member_of(mut out, "requestStatus", if b.audible { as_json(status_of(asked, b.id)) } else { "null" })
+        rows.push("$out}")
+    } }
+    "{\"audible\":\"${if !on { "notSetUp" } else if is_direct(a.user) { "add" } else { "askOwner" }}\",\"libroFm\":\"${if bought.libro { "add" } else { "notConnected" }}\",\"unavailable\":${std.json.encode(bought.trouble)},\"total\":${books.len()},\"offset\":$offset,\"books\":${list(rows)}}"
+}
+
+priv fn status_of(asked: Map<str, (str, str)>, id: str) -> Option<str> { if asked.get_cloned(std.text.ascii_upper_str(id)) is .Some(r) { .Some(r.1.clone()) } else { .None } }
+
+/// Checks a purchase and sends the listener to Get books. An assistant never starts a download: what a store
+/// says about a book is not to be trusted with that.
+priv fn bring_book(a: Agent, given: std.json.Value) -> str needs { Libation, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { ToolError } {
+    let store = text_of(member(given, "store")) ?? ""
+    if store != "audible" && store != "libroFm" { fail ToolError { message: "store must be audible or libroFm." } }
+    let .Some(id) = words_given(given, "id") else { fail ToolError { message: "id is required." } }
+    let account = words_given(given, "accountId")
+    if store == "audible" && Libation.settings().cli is .None { fail ToolError { message: "Audible downloads are not set up on this server." } }
+    settled()?
+    let bought = purchases(a, store == "audible", store == "libroFm")
+    for b in bought.books {
+        if !std.text.eq_ignore_ascii_case(b.id, id) || (b.audible && account is .Some(_) && account != b.account) { continue }
+        if b.here is .Some(here) { return "{\"result\":\"alreadyOnServer\",\"bookId\":${as_json(here)},\"title\":${as_json(b.title)}}" }
+        return "{\"result\":\"requiresUserAction\",\"title\":${as_json(b.title)},\"message\":\"Open Get books in OperaLibre and choose Add or Request for this title. No download or request has been started.\"}"
+    }
+    fail ToolError { message: "The listener does not own that book in that store. Use find_store_books for an id.${if bought.trouble.len() > 0 { " ${std.text.join(bought.trouble, " ")}" } else { "" }}" }
+}
+
+// What a tool was asked.
+
+priv fn words_given(v: std.json.Value, name: str) -> Option<str> {
+    let .Some(s) = text_of(member(v, name)) else { return .None }
+    let t = library.trimmed(s)
+    if t.len() == 0 { .None } else { .Some(t) }
+}
+
+priv fn folded(v: std.json.Value, name: str) -> Option<str> { if words_given(v, name) is .Some(s) { .Some(std.text.lower(s)) } else { .None } }
+
+priv fn count(v: std.json.Value, name: str, usual: u64, most: u64) -> u64 {
+    let n: Option<u64> = if member(v, name) is .Some(.Number { value }) { try std.num.parse_u64(value.text) } else { .None }
+    std.num.min(n ?? usual, most)
+}
+
+priv fn at_least_one(n: u64) -> u64 { std.num.max(n, 1) }
+
+priv fn asked_book(v: std.json.Value) -> str fails { ToolError } {
+    let .Some(id) = words_given(v, "bookId") else { fail ToolError { message: "bookId is required." } }
+    id
+}
+
+priv fn since_given(v: std.json.Value) -> Option<str> fails { ToolError } {
+    let .Some(day) = words_given(v, "since") else { return .None }
+    if history.days_of(day) is .None { fail ToolError { message: "since must be a day written YYYY-MM-DD." } }
+    .Some(day)
+}
+
+priv fn minutes_asked(v: std.json.Value) -> Option<i32> {
+    let n: Option<i64> = if member(v, "tzOffsetMinutes") is .Some(.Number { value }) { try std.num.parse_i64(value.text) } else { .None }
+    let .Some(m) = n else { return .None }
+    if m > 100000 || m < -100000 { .None } else { .Some(m.to_i32()) }
+}
+
+// Books as a tool sees them.
+
+priv struct Held { b: Shelved, k: library.Book, tags: Vec<BookTag>, at: Option<progress.Standing> }
+
+priv fn Held.status(h: Held) -> str { if h.at is .Some(s) { s.status.clone() } else { "notStarted" } }
+
+/// When the listener was last in it, or 0.
+priv fn Held.heard_at(h: Held) -> u64 { if h.at is .Some(s) { progress.stamp_millis(s.updated_at) } else { 0 } }
+
+priv fn held(b: Shelved) -> Held { Held { k: apply_edits(b.book, b.edits), tags: shown_tags(b.edits), at: .None, b: b.clone() } }
+
+priv fn settled() needs { Catalogue } fails { ToolError } { if !Catalogue.ready() { fail ToolError { message: "The server could not answer that. Try again later." } } }
+
+priv fn visible_to(a: Agent) -> Vec<Held> needs { Catalogue } fails { ToolError } {
+    settled()?
+    [held(b.clone()) for b in Catalogue.all() if a.user.may_open(b.id)]
+}
+
+priv fn place(a: Agent, mut books: Vec<Held>) needs { Store, History } fails { StoreError } {
+    if books.len() == 0 { return }
+    let l = listener(a.user, .None)?
+    for i in 0..books.len() { books[i].at = l.own(books[i].b) }
+}
+
+/// A book the listener may not open answers exactly as a missing one does.
+priv fn one_held(a: Agent, id: str, placed: bool) -> Held needs { Store, History, Catalogue } fails { ToolError, StoreError } {
+    if !a.user.may_open(id) { fail ToolError { message: NO_BOOK } }
+    let .Some(b) = Catalogue.find(id) else { fail ToolError { message: NO_BOOK } }
+    let h = held(b)
+    if placed { h.at = listener(a.user, .Some(id.clone()))?.own(h.b) }
+    h
+}
+
+priv fn rounded(n: f64) -> f64 { (n * 10.0).round() / 10.0 }
+priv fn hours(seconds: Option<f64>) -> str { if seconds is .Some(s) { as_json(rounded(s / 3600.0)) } else { "null" } }
+priv fn minutes(seconds: f64) -> str { as_json(rounded(seconds / 60.0)) }
+
+priv fn has(hay: Option<str>, needle: str) -> bool { if hay is .Some(h) { std.text.lower(h).contains(needle) } else { false } }
+priv fn any_has(hay: Vec<str>, needle: str) -> bool { for h in hay { if std.text.lower(h).contains(needle) { break true } } else { false } }
+priv fn tag_has(h: Held, needle: str) -> bool { for t in h.tags { if std.text.lower(t.name).contains(needle) { break true } } else { false } }
+
+/// An object left open, so a tool can add to it.
+priv fn summary(a: Agent, h: Held) -> str {
+    let k = h.k
+    let out = ""
+    member_of(mut out, "id", as_json(h.b.id))
+    member_of(mut out, "title", as_json(k.title))
+    member_of(mut out, "author", as_json(k.author))
+    member_of(mut out, "narrator", as_json(k.narrator))
+    member_of(mut out, "series", as_json(k.metadata.series))
+    member_of(mut out, "seriesPosition", as_json(k.metadata.series_position))
+    member_of(mut out, "genres", as_json(k.metadata.genres))
+    member_of(mut out, "publishedDate", as_json(k.metadata.published_date))
+    member_of(mut out, "durationHours", hours(k.seconds))
+    member_of(mut out, "recapAvailable", if h.b.extras.map is .Some(_) { "true" } else { "false" })
+    if a.sees_progress() {
+        member_of(mut out, "status", as_json(h.status()))
+        let (percent, last) = ("null", "null")
+        if h.at is .Some(s) {
+            if s.percent is .Some(p) { percent = as_json(rounded(p)) }
+            last = as_json(rfc3339(progress.stamp_millis(s.updated_at) / 1000))
+        }
+        member_of(mut out, "percentComplete", percent)
+        member_of(mut out, "lastListenedAt", last)
+    }
+    out
+}
+
+priv fn put_position(mut out: str, s: progress.Standing) {
+    member_of(mut out, "positionMinutes", minutes(s.position))
+    member_of(mut out, "remainingHours", hours(s.remaining))
+}
+
+/// How many chapters have started by `seconds`.
+priv fn started(chapters: Vec<library.Chapter>, seconds: f64) -> u64 {
+    let n: u64 = 0
+    while n < chapters.len() && chapters[n].start_seconds <= seconds { n += 1 }
+    n
+}
+
+priv fn search_library(a: Agent, given: std.json.Value) -> str needs { Store, History, Catalogue } fails { ToolError, StoreError } {
+    let status = words_given(given, "status")
+    if status is .Some(s) {
+        if !a.sees_progress() { fail ToolError { message: "This agent may not see listening progress, so it cannot filter by status." } }
+        if s != "notStarted" && s != "inProgress" && s != "finished" { fail ToolError { message: "status must be notStarted, inProgress, or finished." } }
+    }
+    let books = visible_to(a)?
+    if folded(given, "query") is .Some(q) { books.retain { h => std.text.lower(h.k.title).contains(q) || has(h.k.author, q) || has(h.k.narrator, q) || has(h.k.metadata.series, q) || any_has(h.k.metadata.genres, q) || tag_has(h, q) } }
+    if folded(given, "author") is .Some(q) { books.retain { h => has(h.k.author, q) } }
+    if folded(given, "series") is .Some(q) { books.retain { h => has(h.k.metadata.series, q) || tag_has(h, q) } }
+    if folded(given, "genre") is .Some(q) { books.retain { h => any_has(h.k.metadata.genres, q) } }
+    if a.sees_progress() { place(a, mut books)? }
+    if status is .Some(s) { books.retain { h => h.status() == s } }
+    let limit = at_least_one(count(given, "limit", 25, 100))
+    let offset = count(given, "offset", 0, 18446744073709551615)
+    let page: Vec<str> = []
+    if offset < books.len() { for i in offset..std.num.min(books.len(), offset + limit) { page.push("${summary(a, books[i])}}") } }
+    "{\"total\":${books.len()},\"offset\":$offset,\"books\":${list(page)}}"
+}
+
+priv fn get_book(a: Agent, given: std.json.Value) -> str needs { Store, History, Catalogue } fails { ToolError, StoreError } {
+    let h = one_held(a, asked_book(given)?, a.sees_progress())?
+    let k = h.k
+    let out = summary(a, h)
+    member_of(mut out, "subtitle", as_json(k.metadata.subtitle))
+    member_of(mut out, "description", as_json(k.metadata.description))
+    member_of(mut out, "publisher", as_json(k.metadata.publisher))
+    member_of(mut out, "language", as_json(k.metadata.language))
+    member_of(mut out, "asin", as_json(k.asin))
+    member_of(mut out, "tags", as_json(h.tags))
+    member_of(mut out, "chapterCount", "${k.chapters.len()}")
+    // Titles are listed only as far as the listener has got: one like "The Betrayal" is a spoiler too.
+    // Only finishing a book on purpose unlocks all of them, since a long book also counts as finished
+    // a few minutes before its end.
+    let reached: u64 = 0
+    if h.at is .Some(s) {
+        reached = if (s.finished ?? false) { k.chapters.len() } else { started(k.chapters, s.position) }
+        put_position(mut out, s)
+    }
+    member_of(mut out, "chapters", list(["{\"index\":$i,\"title\":${as_json(k.chapters[i].title)},\"startMinutes\":${minutes(k.chapters[i].start_seconds)}}" for i in 0..reached]))
+    "$out}"
+}
+
+priv fn listening_now(a: Agent, given: std.json.Value) -> str needs { Store, History, Catalogue } fails { ToolError, StoreError } {
+    let books = visible_to(a)?
+    place(a, mut books)?
+    books.retain { h => h.status() == "inProgress" }
+    books.sort_by { x, y => y.heard_at().cmp(x.heard_at()) }
+    books.truncate(at_least_one(count(given, "limit", 10, 50)))
+    let rows: Vec<str> = []
+    for h in books {
+        let out = summary(a, h)
+        if h.at is .Some(s) {
+            let n = started(h.k.chapters, s.position)
+            member_of(mut out, "currentChapter", if n > 0 { as_json(h.k.chapters[n - 1].title) } else { "null" })
+            put_position(mut out, s)
+        }
+        rows.push("$out}")
+    }
+    "{\"books\":${list(rows)}}"
+}
+
+priv fn percent_of(seconds: f64, whole: Option<f64>) -> str {
+    let .Some(w) = whole else { return "null" }
+    if w > 0.0 { as_json(rounded(std.num.min(std.num.max(seconds / w * 100.0, 0.0), 100.0))) } else { "null" }
+}
+
+/// A book in a sitting is named by the library while the listener can still see it, and otherwise by how
+/// it was when they finished it. One they never finished and can no longer see stays an id.
+priv struct Named { title: Option<str>, author: Option<str>, seconds: Option<f64> }
+
+priv fn sessions_tool(a: Agent, given: std.json.Value) -> str needs { History, Catalogue } fails { ToolError } {
+    let page = Page { limit: at_least_one(count(given, "limit", 50, 500)), since: since_given(given)? }
+    let names: Map<str, Named> = Map.new()
+    for c in History.log().completions { if c.user_id == a.user.id { names.insert(c.book_id.clone(), Named { title: .Some(c.snapshot.title.clone()), author: c.snapshot.author.clone(), seconds: .None }) } }
+    for b in Catalogue.all() {
+        if !a.user.may_open(b.id) { continue }
+        let k = apply_edits(b.book, b.edits)
+        names.insert(b.id.clone(), Named { title: .Some(k.title), author: k.author, seconds: k.seconds })
+    }
+    let rows: Vec<str> = []
+    for s in sessions_of(a.user, page) {
+        let n = names.get_cloned(s.book_id) ?? Named { title: .None, author: .None, seconds: .None }
+        let out = ""
+        member_of(mut out, "bookId", as_json(s.book_id))
+        member_of(mut out, "title", as_json(n.title))
+        member_of(mut out, "author", as_json(n.author))
+        member_of(mut out, "day", as_json(s.started_on))
+        member_of(mut out, "startedAt", as_json(rfc3339(s.started_at_ms / 1000)))
+        member_of(mut out, "endedAt", as_json(rfc3339(s.ended_at_ms / 1000)))
+        member_of(mut out, "minutesListened", minutes(s.listened_seconds))
+        member_of(mut out, "fromPercent", percent_of(s.start_position_seconds, n.seconds))
+        member_of(mut out, "toPercent", percent_of(s.end_position_seconds, n.seconds))
+        member_of(mut out, "speed", as_json(s.speed))
+        member_of(mut out, "client", as_json(s.client))
+        rows.push("$out}")
+    }
+    "{\"sessions\":${list(rows)}}"
+}
+
+priv fn finished_tool(a: Agent, given: std.json.Value) -> str needs { History } fails { ToolError } {
+    let page = Page { limit: at_least_one(count(given, "limit", 100, 1000)), since: since_given(given)? }
+    let rows: Vec<str> = []
+    for c in completions_of(a.user, page) {
+        let k = c.snapshot
+        let out = ""
+        member_of(mut out, "bookId", as_json(c.book_id))
+        member_of(mut out, "title", as_json(k.title))
+        member_of(mut out, "author", as_json(k.author))
+        member_of(mut out, "narrator", as_json(k.narrator))
+        member_of(mut out, "series", as_json(k.series))
+        member_of(mut out, "seriesPosition", as_json(k.series_position))
+        member_of(mut out, "genres", as_json(k.genres))
+        member_of(mut out, "publishedDate", as_json(k.published_date))
+        member_of(mut out, "durationHours", hours(k.duration_seconds))
+        member_of(mut out, "finishedOn", as_json(c.finished_on))
+        member_of(mut out, "markedFinished", "${c.source == "marked"}")
+        rows.push("$out}")
+    }
+    "{\"finished\":${list(rows)}}"
+}
+
+// Achievements, as `readingAchievements` in apps/web/src/readingAchievements.ts and the Rust server count
+// them. Change them together.
+
+priv struct Tally { count: u64, book: u64 }
+
+/// How many finished books share each label, most first, with the last book carrying it.
+priv fn tally(labels: Vec<Vec<str>>) -> Vec<Tally> {
+    let index: Map<str, u64> = Map.new()
+    let out: Vec<Tally> = []
+    for i in 0..labels.len() {
+        let seen: Vec<str> = []
+        for raw in labels[i] {
+            let label = std.text.lower(library.trimmed(raw))
+            if label.len() == 0 || seen.contains(label) { continue }
+            seen.push(label.clone())
+            if index.get_cloned(label) is .Some(at) { out[at].count += 1; out[at].book = i } else {
+                index.insert(label, out.len())
+                out.push(Tally { count: 1, book: i })
+            }
+        }
+    }
+    out.sort_by { a, b => b.count.cmp(a.count) }
+    out
+}
+
+priv fn as_list(s: Option<str>) -> Vec<str> { if s is .Some(v) { [v.clone()] } else { [] } }
+
+priv struct Awards { rows: Vec<str>, earned: u64 }
+
+priv fn Awards.add(mut w: Awards, id: str, title: str, about: str, kind: str, now: f64, target: u64, unit: str, book: Option<Held>) {
+    let n = std.num.max(now, 0.0)
+    let done = n >= target.to_f64()
+    if done { w.earned += 1 }
+    let out = ""
+    member_of(mut out, "id", as_json(id))
+    member_of(mut out, "title", as_json(title))
+    member_of(mut out, "description", as_json(about))
+    member_of(mut out, "category", as_json(kind))
+    member_of(mut out, "current", as_json(rounded(n)))
+    member_of(mut out, "target", "$target")
+    member_of(mut out, "unit", as_json(unit))
+    member_of(mut out, "earned", "$done")
+    member_of(mut out, "book", if book is .Some(h) { "{\"id\":${as_json(h.b.id)},\"title\":${as_json(h.k.title)}}" } else { "null" })
+    w.rows.push("$out}")
+}
+
+priv fn achievements_tool(a: Agent, given: std.json.Value) -> str needs { Store, History, Catalogue, std.sys.Clock } fails { ToolError, StoreError } {
+    let done = visible_to(a)?
+    place(a, mut done)?
+    done.retain { h => h.status() == "finished" }
+    let stats = stats_of(a.user, minutes_asked(given), false)?
+    let longest: Option<Held> = .None
+    let most: f64 = 0.0
+    for h in done { let s = std.num.max(h.k.seconds ?? 0.0, 0.0); if longest is .None || s > most { most = s; longest = .Some(h.clone()) } }
+    let authors = tally([as_list(h.k.author) for h in done])
+    let narrators = tally([as_list(h.k.narrator) for h in done])
+    let series = tally([as_list(h.k.metadata.series) for h in done])
+    let genres = tally([h.k.metadata.genres.clone() for h in done])
+    let w = Awards { rows: [], earned: 0 }
+    let milestones: Vec<(u64, str)> = [(1, "The first of many"), (10, "Shelf made"), (25, "Well read"), (100, "Living library")]
+    for (n, title) in milestones { w.add("finished-$n", title, if n == 1 { "Finish your first book." } else { "Finish $n books." }, "Milestones", done.len().to_f64(), n, "books", .None) }
+    let epics: Vec<(u64, str)> = [(24, "A day in another world"), (48, "The long way home"), (72, "Epic endurance")]
+    for (n, title) in epics { w.add("epic-$n", title, "Finish a book at least $n hours long. Original runtime, at any playback speed.", "Milestones", most / 3600.0, n, "hours", longest.clone()) }
+    w.add("authors", "Literary passport", "Finish books by 5 different authors.", "Exploration", authors.len().to_f64(), 5, "authors", .None)
+    w.add("genres", "Beyond your borders", "Finish books spanning 5 different genres.", "Exploration", genres.len().to_f64(), 5, "genres", .None)
+    let loyal: Vec<(str, str, str, Vec<Tally>)> = [
+        ("author-loyalty", "An old friend", "Finish 3 books by the same author.", authors),
+        ("narrator-loyalty", "A familiar voice", "Finish 3 books with the same narrator credit.", narrators),
+        ("series", "Deep in the saga", "Finish 3 books in one series.", series),
+    ]
+    for (id, title, about, groups) in loyal {
+        let (n, book) = if groups.len() > 0 { (groups[0].count.to_f64(), Option<Held>.Some(done[groups[0].book].clone())) } else { (0.0f64, Option<Held>.None) }
+        w.add(id, title, about, "Exploration", n, 3, "books", book)
+    }
+    let runs: Vec<(u64, str)> = [(7, "A week of worlds"), (30, "Part of the day"), (100, "Unbroken thread")]
+    for (n, title) in runs { w.add("streak-$n", title, "Listen on $n consecutive days. Uses your longest recorded streak.", "Rituals", stats.longest_streak_days.to_f64(), n, "days", .None) }
+    let spent: Vec<(u64, str)> = [(24, "Time well spent"), (100, "Centurion"), (500, "A life in stories")]
+    for (n, title) in spent { w.add("listening-$n", title, "Log $n hours of measured listening.", "Rituals", stats.total_hours_read, n, "hours", .None) }
+    "{\"earned\":${w.earned},\"total\":${w.rows.len()},\"achievements\":${list(w.rows)}}"
+}
+
+// Series.
+
+priv fn in_number(b: u8) -> bool { (b >= '0' && b <= '9') || b == '.' }
+
+/// A place in a series as a number to order by. Anything without one sorts last.
+priv fn order_of(h: Held) -> Option<f64> {
+    let .Some(s) = h.k.metadata.series_position else { return .None }
+    let from: u64 = 0
+    while from < s.len() && !in_number(s.byte(from)) { from += 1 }
+    let to = from
+    let dots: u64 = 0
+    while to < s.len() && in_number(s.byte(to)) { if s.byte(to) == '.' { dots += 1 }; to += 1 }
+    if dots > 1 || to - from == dots { return .None }
+    // Rust reads `7.` and `.5` as numbers; the zeros make them ones here too.
+    try std.num.parse_f64("0${s[from..to]}${if s.byte(to - 1) == '.' { "0" } else { "" }}")
+}
+
+priv struct Saga { name: str, books: Vec<Held> }
+
+priv fn Saga.count(s: Saga, status: str) -> u64 { let n: u64 = 0; for h in s.books { if h.status() == status { n += 1 } }; n }
+
+/// When the listener was last in any of its books they have started.
+priv fn Saga.last(s: Saga) -> u64 { let n: u64 = 0; for h in s.books { if h.status() != "notStarted" { n = std.num.max(n, h.heard_at()) } }; n }
+
+/// The book in progress, or else the first unfinished one after the last finished one.
+priv fn Saga.next(s: Saga) -> Option<u64> {
+    for i in 0..s.books.len() { if s.books[i].status() == "inProgress" { return .Some(i) } }
+    let after: u64 = 0
+    for i in 0..s.books.len() { if s.books[i].status() == "finished" { after = i + 1 } }
+    if after == 0 || after == s.books.len() { .None } else { .Some(after) }
+}
+
+/// Whole-number places below the highest one that no book here holds.
+priv fn Saga.missing(s: Saga) -> Vec<u64> {
+    let have: Vec<u64> = []
+    let top: u64 = 0
+    for h in s.books { if order_of(h) is .Some(n) { if n >= 1.0 && n <= 1000.0 && n.floor() == n { have.push(n.to_u64()); top = std.num.max(top, n.to_u64()) } } }
+    [n for n in 1..std.num.max(top, 1) if !have.contains(n)]
+}
+
+priv fn series_tool(a: Agent, given: std.json.Value) -> str needs { Store, History, Catalogue } fails { ToolError, StoreError } {
+    let books = visible_to(a)?
+    books.retain { h => library.trimmed(h.k.metadata.series ?? "").len() > 0 }
+    let shown = a.sees_progress()
+    if shown { place(a, mut books)? }
+    let index: Map<str, u64> = Map.new()
+    let all: Vec<Saga> = []
+    for h in books {
+        let name = library.trimmed(h.k.metadata.series ?? "")
+        let key = std.text.lower(name)
+        if index.get_cloned(key) is .Some(at) { all[at].books.push(h.clone()) } else {
+            index.insert(key, all.len())
+            all.push(Saga { name, books: [h.clone()] })
+        }
+    }
+    if folded(given, "series") is .Some(q) { all.retain { s => std.text.lower(s.name).contains(q) } }
+    for i in 0..all.len() {
+        all[i].books.sort_by { x, y =>
+            let (p, q) = (order_of(x), order_of(y))
+            let (m, n) = (p ?? 1.0e300, q ?? 1.0e300)
+            if m < n { Ordering.Less } else if m > n { Ordering.Greater } else { x.k.title.cmp(y.k.title) }
+        }
+    }
+    if shown { all.sort_by { x, y => y.last().cmp(x.last()) } } else { all.sort_by { x, y => std.text.lower(x.name).cmp(std.text.lower(y.name)) } }
+    let total = all.len()
+    all.truncate(at_least_one(count(given, "limit", 25, 100)))
+    let rows: Vec<str> = []
+    for s in all {
+        let out = ""
+        member_of(mut out, "name", as_json(s.name))
+        member_of(mut out, "books", list(["{\"id\":${as_json(h.b.id)},\"title\":${as_json(h.k.title)},\"position\":${as_json(h.k.metadata.series_position)}${if shown { ",\"status\":\"${h.status()}\"" } else { "" }}}" for h in s.books]))
+        member_of(mut out, "missingPositions", as_json(s.missing()))
+        if shown {
+            member_of(mut out, "finished", "${s.count("finished")}")
+            member_of(mut out, "inProgress", "${s.count("inProgress")}")
+            member_of(mut out, "next", if s.next() is .Some(i) { "{\"id\":${as_json(s.books[i].b.id)},\"title\":${as_json(s.books[i].k.title)}}" } else { "null" })
+        }
+        rows.push("$out}")
+    }
+    "{\"total\":$total,\"series\":${list(rows)}}"
+}
+
+/// The last `most` characters of `s`, from the start of a word, and whether anything was cut.
+priv fn last_part(s: str, most: u64) -> (str, bool) {
+    let n: u64 = 0
+    for _ in std.text.chars(s) { n += 1 }
+    if n <= most { return (s.clone(), false) }
+    let (seen, at, cut) = (0u64, 0u64, 0u64)
+    let found = false
+    for c in std.text.chars(s) {
+        if seen == n - most { cut = at }
+        if seen >= n - most && std.text.is_whitespace(std.text.Char(c)) { cut = at; found = true; break }
+        seen += 1
+        at += library.char_len(c)
+    }
+    if !found { return (s[cut..].clone(), true) }
+    for c in std.text.chars(s[cut..]) { if !std.text.is_whitespace(std.text.Char(c)) { break }; cut += library.char_len(c) }
+    (s[cut..].clone(), true)
+}
+
+/// The book's words up to where the listener is, and never one further.
+priv fn text_so_far(a: Agent, given: std.json.Value) -> str needs { Addon, std.sys.Fs, Maps, Store, History, Catalogue } fails { ToolError, StoreError } {
+    let h = one_held(a, asked_book(given)?, true)?
+    let begun = if h.at is .Some(s) { s.status == "finished" || s.position > 0.0 } else { false }
+    if !begun { fail ToolError { message: "The listener has not started this book yet." } }
+    let .Some(at) = h.at else { fail ToolError { message: "The listener has not started this book yet." } }
+    let through = if at.finished == Option<bool>.Some(true) { std.f64.INFINITY } else { at.position }
+    let known: Vec<readalong.Fragment> = []
+    if h.b.extras.map is .Some(m) {
+        let .Some(all) = map_sentences(m, MOST_RECAPPED) else { fail StoreError { message: "the sync map could not be read, or is too large for a recap" } }
+        known = all
+    } else {
+        // Without the book's own text, what this server transcribed for chapter notes serves.
+        known = transcript_text(Addon.settings().data, h.b.id, through)
+        if known.len() == 0 { fail ToolError { message: if library.reading_copy(h.b.extras.files) is .Some(_) {
+            "This book has its text but no follow-along map yet, so OperaLibre cannot tell exactly where the listener is in it. An administrator can create the map from the book's page."
+        } else {
+            "This book has no text on the server, so there is nothing to recap from. An administrator can transcribe it by making chapter notes, if that experiment is on."
+        } } }
+    }
+    let parts = grouped_text(h.k, known, through)
+    if parts.len() == 0 { fail ToolError { message: "The listener has not reached the first sentence of the text yet." } }
+    let pick = parts.len() - 1
+    if member(given, "chapter") is .Some(.Number { value }) { let n: Option<u64> = try std.num.parse_u64(value.text); if n is .Some(want) {
+        pick = for i in 0..parts.len() { if parts[i].index == want { break i } } else { fail ToolError { message: "That chapter has no text the listener has heard yet. Use an index from the chapters list." } }
+    } }
+    let p = parts[pick].clone()
+    let (words, cut) = last_part(p.text, std.num.max(count(given, "maxCharacters", 30000, 200000), 1000))
+    let out = ""
+    member_of(mut out, "bookId", as_json(h.b.id))
+    member_of(mut out, "title", as_json(h.k.title))
+    member_of(mut out, "author", as_json(h.k.author))
+    member_of(mut out, "finished", as_json(at.status == "finished"))
+    // Where the text stops already hints at the position; the figures are for assistants that may see progress.
+    member_of(mut out, "positionMinutes", if a.sees_progress() && !through.is_infinite() { minutes(at.position) } else { "null" })
+    member_of(mut out, "percentComplete", if at.percent is .Some(n) && a.sees_progress() { as_json(rounded(n)) } else { "null" })
+    let rows: Vec<str> = []
+    for c in parts {
+        let n: u64 = 0
+        for _ in std.text.chars(c.text) { n += 1 }
+        rows.push("{\"index\":${c.index},\"title\":${as_json(c.title)},\"characters\":$n,\"heardInFull\":${c.complete}}")
+    }
+    member_of(mut out, "chapters", list(rows))
+    member_of(mut out, "chapter", "{\"index\":${p.index},\"title\":${as_json(p.title)},\"heardInFull\":${p.complete},\"truncatedFromStart\":$cut,\"text\":${as_json(words)}}")
+    "$out}"
+}
+
+/// Notes on the chapters a listener has reached; on later ones only when they ask to be spoiled.
+priv fn notes_tool(a: Agent, given: std.json.Value) -> str needs { Store, History, Catalogue } fails { ToolError, StoreError } {
+    let h = one_held(a, asked_book(given)?, true)?
+    if !notes_settings().enabled { fail ToolError { message: "Chapter notes are not turned on for this server." } }
+    let spoil = member(given, "includeSpoilers") is .Some(.Bool { value: true })
+    let only: Option<u64> = if member(given, "chapter") is .Some(.Number { value }) { try std.num.parse_u64(value.text) } else { .None }
+    let found = try { notes_of(h.b.id)? } catch { StoreError { .. } => .None }
+    let notes = found ?? BookNotes { chapters: [], updated_at: "" }
+    if notes.chapters.len() == 0 { fail ToolError { message: "This book has no chapter notes yet. An administrator can make them from the book's page." } }
+    let through = if h.at is .Some(s) { if s.finished == Option<bool>.Some(true) { std.f64.INFINITY } else { s.position } } else { 0.0 }
+    let ahead: u64 = 0
+    let rows: Vec<str> = []
+    let written = false
+    for n in notes.chapters {
+        if n.summary is .Some(_) { written = true }
+        if only is .Some(i) { if n.index != i { continue } }
+        let end = n.end_seconds ?? std.f64.INFINITY
+        let place = if end <= through { "heard" } else if n.start_seconds < through { "current" } else { "ahead" }
+        if place == "ahead" && !spoil { ahead += 1; continue }
+        let out = ""
+        member_of(mut out, "index", "${n.index}")
+        member_of(mut out, "title", as_json(n.title))
+        member_of(mut out, "listener", as_json(place))
+        member_of(mut out, "source", as_json(n.source))
+        member_of(mut out, "synopsis", as_json(n.synopsis))
+        if place == "current" && !spoil { member_of(mut out, "summaryWithheld", as_json("The listener is partway through this chapter.")) } else {
+            member_of(mut out, "summary", as_json(n.summary))
+            member_of(mut out, "people", as_json(n.people))
+            member_of(mut out, "terms", as_json(n.terms))
+            if place != "heard" { member_of(mut out, "spoiler", "true") }
+        }
+        if n.text_truncated is .Some(_) { member_of(mut out, "writtenFromPartOfChapter", "true") }
+        rows.push("$out}")
+    }
+    if rows.len() == 0 && only is .Some(_) { fail ToolError { message: if ahead > 0 { "That chapter is past the listener's position. Pass includeSpoilers only if they ask to be spoiled." } else { "That chapter has no notes. Use an index this tool lists." } } }
+    let out = ""
+    member_of(mut out, "bookId", as_json(h.b.id))
+    member_of(mut out, "title", as_json(h.k.title))
+    member_of(mut out, "author", as_json(h.k.author))
+    member_of(mut out, "chapters", list(rows))
+    member_of(mut out, "chaptersAhead", "$ahead")
+    member_of(mut out, "note", if written { "null" } else { as_json("These chapters were transcribed but no summaries were written. get_text_so_far returns the transcript up to the listener's position, for you to recap.") })
+    "$out}"
+}

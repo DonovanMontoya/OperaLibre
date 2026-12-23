@@ -1,0 +1,148 @@
+/// Requests this server makes itself, always over HTTPS with the certificate checked. Used for Libro.fm only.
+/// The encryption is Blood's own, which nobody has audited yet.
+namespace operalibre
+
+pub struct OutsideSettings {
+    /// Where Libro.fm's service is. Tests put a stand-in on this machine here.
+    pub root: str
+    pub stand_in: bool
+    /// How long a download in the watched folder must stay the same, and how often it is looked at.
+    pub settle: u64
+    pub every: u64
+}
+
+pub struct Heard { pub status: u16, pub body: str }
+
+pub enum OutsideError { Unreached, Interrupted, TooLarge, NoRoom, Refused { status: u16, why: str }, Disk { why: str } }
+
+pub shareable service Outside {
+    fn settings() -> OutsideSettings;
+    /// One request to Libro.fm's service, never following a redirect. `json` makes it a POST.
+    fn ask(path: str, token: str, json: Option<str>, most: u64) -> Heard fails { OutsideError };
+    /// Downloads a signed address Libro.fm gave to `file`, at most `most` bytes. Answers how many it was.
+    fn save(url: str, file: str, most: u64, room: str, reserve: u64, job: str) -> u64 fails { OutsideError };
+}
+
+pub layer Outside.Live(settings: OutsideSettings): Outside needs { VolumeSys, Jobs, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    fn settings() -> OutsideSettings { settings.clone() }
+    fn ask(path: str, token: str, json: Option<str>, most: u64) -> Heard fails { OutsideError } { provide { http.DnsLookup, http.tls.Live } { ask_once(settings, path, token, json, most)? } }
+    fn save(url: str, file: str, most: u64, room: str, reserve: u64, job: str) -> u64 fails { OutsideError } { provide { http.DnsLookup, http.tls.Live } { save_from(settings, url, file, most, room, reserve, job)? } }
+}
+
+priv fn limits_of(s: OutsideSettings) -> http.StreamConfig { http.StreamConfig { allow_http: s.stand_in, allow_private_ips: s.stand_in } }
+
+priv fn ask_once(s: OutsideSettings, path: str, token: str, json: Option<str>, most: u64) -> Heard needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { OutsideError } {
+    let url = "${s.root}$path"
+    let stream = try {
+        // Libro.fm's service only answers what looks like its own app.
+        let r = if json is .Some(_) { http.ClientRequest.post(url) } else { http.ClientRequest.get(url) }
+        r = http.ClientRequest.with_header(move r, "accept", "application/json")?
+        r = http.ClientRequest.with_header(move r, "user-agent", "okhttp/5.3.2")?
+        r = http.ClientRequest.with_header(move r, "x-librofm-appver", "7.34.8")?
+        if token.len() > 0 { r = http.ClientRequest.with_bearer(move r, token)? }
+        if json is .Some(j) { r = http.ClientRequest.with_json_body(move r, j) }
+        r = http.ClientRequest.with_timeout(move r, http.ClientTimeout { connect_ms: 20000, headers_ms: 20000, total_ms: 20000, idle_ms: 20000 })
+        http.HttpStream.open(r, limits_of(s))?
+    } catch { _ => fail OutsideError.Unreached }
+    let out = try read_whole(mut stream, most)
+    let status = stream.status()
+    http.HttpStream.close(move stream)
+    match out { .Ok(body) => Heard { status, body: body.clone() }, .Err(e) => fail e.clone() }
+}
+
+priv fn read_whole(mut s: http.HttpStream, most: u64) -> str needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { OutsideError } {
+    let all = std.bytes.Bytes.new()
+    loop {
+        let more = try { s.next_chunk()? } catch { _ => fail OutsideError.Interrupted }
+        let .Some(c) = more else { break }
+        if all.len() + c.len() > most { fail OutsideError.TooLarge }
+        all.push_bytes(c.view_of())
+    }
+    std.text.from_utf8_lossy(all)
+}
+
+/// Whether a download may come from there: Libro.fm, or the storage it signs addresses for.
+pub fn download_address(raw: str, s: OutsideSettings) -> str fails { OutsideError } {
+    if s.stand_in && raw.starts_with(s.root) {
+        let path = std.text.find_byte_in(raw, s.root.len(), raw.len(), '?')
+        return "${s.root}${settled_path(raw[s.root.len()..path].clone())[1..]}${raw[path..]}"
+    }
+    let .Some(u) = https_url(raw) else { fail OutsideError.Refused { status: 502, why: if raw.contains("://") && !raw.starts_with("https:") { "Libro.fm returned an unsupported download host." } else { "Libro.fm returned an invalid download address." } } }
+    let known = u.host == "libro.fm" || u.host.ends_with(".libro.fm") || u.host.ends_with(".amazonaws.com") || u.host.ends_with(".cloudfront.net")
+    // A name, password or port of its own would show between the two slashes and the path.
+    if !known || !u.text.starts_with("https://${u.host}/") { fail OutsideError.Refused { status: 502, why: "Libro.fm returned an unsupported download host." } }
+    u.text
+}
+
+/// Whether an address says how it is reached, like `https:`.
+priv fn has_scheme(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let letter = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+        if b == ':' { return i > 0 }
+        if !letter && (i == 0 || !((b >= '0' && b <= '9') || b == '+' || b == '-' || b == '.')) { return false }
+    }
+    false
+}
+
+/// Where a redirect leads, seen from the address that gave it.
+priv fn led_to(from: str, to: str) -> str {
+    if has_scheme(to) { return to.clone() }
+    let start = (from.find("://") ?? 0) + 3
+    let slash = std.text.find_byte_in(from, start, from.len(), '/')
+    if to.starts_with("//") { return "${from[..start - 2]}$to" }
+    if to.starts_with("/") { return "${from[..slash]}$to" }
+    let end = std.text.find_byte_in(from, slash, from.len(), '?')
+    if to.starts_with("?") { return "${from[..end]}$to" }
+    while end > slash && from.byte(end - 1) != '/' { end -= 1 }
+    "${from[..end]}$to"
+}
+
+priv const REACH: str = "The Libro.fm download could not be reached."
+
+priv fn save_from(s: OutsideSettings, raw: str, file: str, most: u64, room: str, reserve: u64, job: str) -> u64 needs { VolumeSys, Jobs, http.Tls, http.HostLookup, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { OutsideError } {
+    let url = download_address(raw, s)?
+    for _ in 0..5 {
+        // Each hop is a new connection to a public address, and none of them sees the listener's token.
+        let r = http.ClientRequest.with_timeout(http.ClientRequest.get(url), http.ClientTimeout { connect_ms: 20000, headers_ms: 60000, total_ms: 3600000, idle_ms: 60000 })
+        let stream = try { http.HttpStream.open(r, limits_of(s))? } catch { _ => fail OutsideError.Refused { status: 502, why: REACH } }
+        let status = stream.status()
+        if status >= 300 && status < 400 {
+            let next = stream.header("location")
+            http.HttpStream.close(move stream)
+            let .Some(to) = next else { fail OutsideError.Refused { status: 502, why: "Invalid download redirect." } }
+            url = download_address(led_to(url, to), s)?
+            continue
+        }
+        let r: Result<u64, OutsideError> = if status >= 200 && status < 300 { try write_down(mut stream, file, most, room, reserve, job) } else { Result.Err(OutsideError.Refused { status: 502, why: "Libro.fm could not download this file. Refresh your library and try again." }) }
+        http.HttpStream.close(move stream)
+        match r { .Ok(n) => return n, .Err(e) => fail e.clone() }
+    }
+    fail OutsideError.Refused { status: 502, why: "Too many download redirects." }
+}
+
+priv fn write_down(mut s: http.HttpStream, file: str, most: u64, room: str, reserve: u64, job: str) -> u64 needs { VolumeSys, Jobs, http.Tls, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { OutsideError } {
+    let length: Option<u64> = if s.header("content-length") is .Some(h) { try std.num.parse_u64(h) } else { .None }
+    if length is .Some(n) { if n > most { fail OutsideError.TooLarge } }
+    let fd = try { std.sys.Fs.open(file, .CreateNew)? } catch { std.sys.IoError { kind, .. } => fail OutsideError.Disk { why: kind.message() } }
+    defer std.sys.close_quiet(move fd)
+    let (done, shown) = (0u64, 0u64)
+    loop {
+        let more = try { s.next_chunk()? } catch { _ => fail OutsideError.Interrupted }
+        let .Some(c) = more else { break }
+        if done + c.len() > most { fail OutsideError.TooLarge }
+        if (free_space(room) ?? 0) < reserve + c.len() { fail OutsideError.NoRoom }
+        try { std.sys.Fs.write_all(fd, c.view_of())? } catch { std.sys.IoError { kind, .. } => fail OutsideError.Disk { why: kind.message() } }
+        done += c.len()
+        if done / 1048576 > shown {
+            shown = done / 1048576
+            let p = doing("Downloading · $shown MiB")
+            if length is .Some(n) { p.fraction = .Some(std.num.min(done.to_f64() / n.to_f64(), 1.0)) }
+            Jobs.step(job, p)
+        }
+    }
+    let whole = if length is .Some(n) { n == done } else { true }
+    if done == 0 || !whole { fail OutsideError.Refused { status: 502, why: "The download was incomplete. Try again." } }
+    if (try std.sys.Fs.sync(fd, .Stable)) is .Err(e) { fail OutsideError.Disk { why: e.kind.message() } }
+    done
+}

@@ -1,0 +1,213 @@
+/// `server.config`: `key = value` lines, with environment variables filling what the file leaves
+/// out. The keys, defaults and rules are the Rust server's, so one file works for both.
+namespace operalibre
+
+pub const GIB: u64 = 1073741824
+priv const KEYS: [str; 24] = [
+    "deployment_mode", "require_setup_token", "host", "port", "max_upload_gib", "max_book_download_gib",
+    "max_concurrent_book_downloads", "download_temp_dir", "min_download_free_gib", "library_root", "audiobook_library",
+    "data_dir", "progress_file", "users_file", "activity_file", "metadata_overrides_file", "libation_cli_path",
+    "libation_files_dir", "libation_auto_refresh_hours", "libation_reader_refreshes_per_hour", "alignment_cli_path",
+    "ffmpeg_path", "ffprobe_path", "web_dist_dir",
+]
+
+@derive(Copy, Eq, Show)
+pub enum Deployment { Local, Lan, Proxy }
+
+pub struct Config {
+    pub mode: Deployment
+    /// First-run setup asks for a one-time token from the server's log.
+    pub setup_token: bool
+    pub host: str
+    pub port: u16
+    /// `.None` for no limit.
+    pub max_upload: Option<u64>
+    pub max_download: Option<u64>
+    pub downloads_at_once: u64
+    pub download_dir: str
+    pub download_reserve: u64
+    pub library: str
+    pub data: str
+    pub ffmpeg: Option<str>
+    pub ffprobe: Option<str>
+    pub origins: Vec<str>
+    pub web: Option<str>
+    pub libation: Option<str>
+    pub libation_files: Option<str>
+    pub libation_hours: u64
+    pub libation_per_hour: u64
+    pub aligner: Option<str>
+    /// Where versions before the database kept their data.
+    pub old_progress: str
+    pub old_users: str
+    pub old_activity: str
+    pub old_edits: str
+}
+
+pub struct ConfigError { pub message: str }
+
+priv fn wrong(message: str) -> ConfigError { ConfigError { message: message.clone() } }
+
+/// Cookies need HTTPS everywhere but on a trusted network over plain HTTP.
+pub fn Deployment.secure_cookies(d: Deployment) -> bool { d != Deployment.Lan }
+
+pub fn Deployment.allows_remote_setup(d: Deployment) -> bool { d != Deployment.Local }
+
+priv fn unquoted(s: str) -> str {
+    if s.len() >= 2 && s.byte(0) == s.byte(s.len() - 1) && (s.byte(0) == '"' || s.byte(0) == 39) { s[1..s.len() - 1].clone() } else { s.clone() }
+}
+
+/// The settings in a file's text. An unknown key is an error, so a typo is not silently ignored.
+pub fn parse_config(contents: str) -> Map<str, str> fails { ConfigError } {
+    let out: Map<str, str> = Map.new()
+    let n: u64 = 0
+    for raw in contents.lines() {
+        n += 1
+        let line = raw.trim()
+        if line.len() == 0 || line.starts_with("#") { continue }
+        let eq = std.text.find_byte_in(line, 0, line.len(), '=')
+        if eq == line.len() { fail wrong("Invalid server.config line $n: expected `key = value`.") }
+        let key = std.text.ascii_lower_str(line[..eq].trim().clone()).replace("-", "_")
+        if key.len() == 0 { fail wrong("Invalid server.config line $n: setting name is empty.") }
+        let known = for k in KEYS { if k == key { break true } } else { key == "allowed_origins" }
+        if !known { fail wrong("Unknown server.config setting `$key` on line $n.") }
+        out.insert(key, unquoted(line[eq + 1..].trim().clone()))
+    }
+    out
+}
+
+priv fn given(values: Map<str, str>, key: str) -> Option<str> {
+    let .Some(v) = values.get_cloned(key) else { return .None }
+    let s = v.trim().clone()
+    if s.len() == 0 { .None } else { .Some(s) }
+}
+
+priv fn number_of(values: Map<str, str>, key: str) -> Option<u64> fails { ConfigError } {
+    let .Some(raw) = given(values, key) else { return .None }
+    if decimal(raw) is .Some(n) { return .Some(n) }
+    fail wrong("Invalid server.config `$key` value `$raw`: expected a whole number")
+}
+
+priv fn gib_limit(values: Map<str, str>, key: str, otherwise: u64) -> Option<u64> fails { ConfigError } {
+    let n = number_of(values, key)? ?? otherwise
+    if n == 0 { return .None }
+    if n > std.u64.MAX / GIB { fail wrong("Invalid server.config `$key` value `$n`: size overflows bytes") }
+    .Some(n * GIB)
+}
+
+/// An IPv4 or IPv6 literal, and whether it only answers this machine.
+priv fn loopback(host: str) -> Option<bool> {
+    if host.contains(":") {
+        for i in 0..host.len() {
+            let b = host.byte(i)
+            if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') || b == ':' || b == '.') { return .None }
+        }
+        return .Some(host == "::1")
+    }
+    let parts = host.split(".")
+    if parts.len() != 4 { return .None }
+    for p in parts {
+        let .Some(n) = decimal(p) else { return .None }
+        if n > 255 || p.starts_with("+") || (p.len() > 1 && p.starts_with("0")) { return .None }
+    }
+    .Some(parts[0] == "127")
+}
+
+priv fn mode_and_host(mode: Option<str>, host: Option<str>) -> (Deployment, str) fails { ConfigError } {
+    let chosen: Deployment = .Local
+    if mode is .Some(raw) {
+        let m = std.text.ascii_lower_str(raw)
+        chosen = if m == "local" { .Local } else if m == "lan" { .Lan } else if m == "proxy" { .Proxy } else { fail wrong("Invalid deployment_mode `$raw`: expected `local`, `lan`, or `proxy`.") }
+    } else if host is .Some(h) {
+        // An address others can reach means the owner wants it reached.
+        if loopback(h) == Option<bool>.Some(false) { chosen = .Lan }
+    }
+    let address = if host is .Some(h) { h.clone() } else if chosen == Deployment.Lan { "0.0.0.0" } else { "127.0.0.1" }
+    let .Some(local) = loopback(address) else { fail wrong("Invalid server host `$address`: use a numeric IP address") }
+    if chosen != Deployment.Lan && !local {
+        let name = if chosen == Deployment.Proxy { "proxy" } else { "local" }
+        fail wrong("deployment_mode = $name requires a loopback host such as 127.0.0.1; use deployment_mode = lan for a direct trusted-network listener")
+    }
+    (chosen, address)
+}
+
+/// `https://reader.example` in one spelling, so every check compares the same text.
+priv fn origins_of(raw: str) -> Vec<str> fails { ConfigError } {
+    let out: Vec<str> = []
+    for part in raw.split(",") {
+        let o = part.trim().clone()
+        while o.ends_with("/") { o = o[..o.len() - 1].clone() }
+        if o.len() == 0 { continue }
+        let at = std.text.find(o, "://") ?? 0
+        if at == 0 || at + 3 >= o.len() { fail wrong("Invalid allowed_origins entry `$o`: an origin needs a scheme and a host, such as https://reader.example") }
+        let rest = o[at + 3..].clone()
+        if rest.contains("/") || rest.contains("?") || rest.contains("#") { fail wrong("Invalid allowed_origins entry `$o`: an origin has no path or query") }
+        let same = std.text.ascii_lower_str(o)
+        if !out.contains(same) { out.push(same) }
+    }
+    out
+}
+
+/// Settings from a parsed file and the environment. Relative paths are the config file's.
+pub fn build_config(values: Map<str, str>, dir: str, cwd: str, env: str -> Option<str> from { env }) -> Config fails { ConfigError } {
+    let data = path_of(values, dir, "data_dir") ?? filled_env(env("OPERALIBRE_DATA_DIR")) ?? "$cwd/data"
+    let library = path_of(values, dir, "library_root") ?? path_of(values, dir, "audiobook_library") ?? filled_env(env("OPERALIBRE_LIBRARY")) ?? "$cwd/library"
+    let (mode, host) = mode_and_host(either(given(values, "deployment_mode"), env("OPERALIBRE_DEPLOYMENT_MODE")), either(given(values, "host"), env("HOST")))?
+    let ask = either(given(values, "require_setup_token"), env("OPERALIBRE_REQUIRE_SETUP_TOKEN"))
+    let token = if ask is .Some(raw) { yes_or_no(raw)? } else { false }
+    let port: u64 = 4920
+    if given(values, "port") is .Some(raw) { port = port_of(raw)? } else if filled_env(env("PORT")) is .Some(raw) { port = port_of(raw)? }
+    let at_once = number_of(values, "max_concurrent_book_downloads")? ?? 1
+    if at_once < 1 || at_once > 32 { fail wrong("Invalid server.config `max_concurrent_book_downloads` value `$at_once`: expected 1 through 32") }
+    let reserve = number_of(values, "min_download_free_gib")? ?? 2
+    if reserve > std.u64.MAX / GIB { fail wrong("Invalid server.config `min_download_free_gib` value `$reserve`: size overflows bytes") }
+    let place = data.clone()
+    Config {
+        mode, setup_token: token || mode == Deployment.Proxy, host, port: port.to_u16(),
+        max_upload: gib_limit(values, "max_upload_gib", 20)?,
+        max_download: gib_limit(values, "max_book_download_gib", 25)?,
+        downloads_at_once: at_once,
+        download_dir: path_of(values, dir, "download_temp_dir") ?? filled_env(env("OPERALIBRE_DOWNLOAD_TEMP_DIR")) ?? "$data/download-temp",
+        download_reserve: reserve * GIB,
+        library, data,
+        ffmpeg: either(path_of(values, dir, "ffmpeg_path"), env("OPERALIBRE_FFMPEG_PATH")),
+        ffprobe: either(path_of(values, dir, "ffprobe_path"), env("OPERALIBRE_FFPROBE_PATH")),
+        origins: origins_of(given(values, "allowed_origins") ?? filled_env(env("OPERALIBRE_ALLOWED_ORIGINS")) ?? "")?,
+        web: either(path_of(values, dir, "web_dist_dir"), env("OPERALIBRE_WEB_DIST_DIR")),
+        libation: either(path_of(values, dir, "libation_cli_path"), env("LIBATION_CLI_PATH")),
+        libation_files: either(path_of(values, dir, "libation_files_dir"), env("LIBATION_FILES_DIR")),
+        libation_hours: number_of(values, "libation_auto_refresh_hours")? ?? 24,
+        libation_per_hour: number_of(values, "libation_reader_refreshes_per_hour")? ?? 3,
+        aligner: either(path_of(values, dir, "alignment_cli_path"), env("OPERALIBRE_ALIGNMENT_CLI_PATH")),
+        old_progress: path_of(values, dir, "progress_file") ?? filled_env(env("OPERALIBRE_PROGRESS_FILE")) ?? "$place/progress.json",
+        old_users: path_of(values, dir, "users_file") ?? filled_env(env("OPERALIBRE_USERS_FILE")) ?? "$place/users.json",
+        old_activity: path_of(values, dir, "activity_file") ?? filled_env(env("OPERALIBRE_ACTIVITY_FILE")) ?? "$place/activity.json",
+        old_edits: path_of(values, dir, "metadata_overrides_file") ?? filled_env(env("OPERALIBRE_METADATA_OVERRIDES_FILE")) ?? "$place/metadata-overrides.json",
+    }
+}
+
+priv fn path_of(values: Map<str, str>, dir: str, key: str) -> Option<str> {
+    let .Some(p) = given(values, key) else { return .None }
+    .Some(if p.starts_with("/") { p } else { "$dir/$p" })
+}
+
+priv fn filled_env(v: Option<str>) -> Option<str> {
+    let .Some(raw) = v else { return .None }
+    let s = raw.trim().clone()
+    if s.len() == 0 { .None } else { .Some(s) }
+}
+
+/// The file's value, or the environment's when the file has none.
+priv fn either(file: Option<str>, env: Option<str>) -> Option<str> { if file is .Some(_) { file.clone() } else { filled_env(env) } }
+
+priv fn port_of(raw: str) -> u64 fails { ConfigError } {
+    if decimal(raw) is .Some(n) { if n <= 65535 { return n } }
+    fail wrong("Invalid port `$raw`: expected 0 through 65535")
+}
+
+priv fn yes_or_no(raw: str) -> bool fails { ConfigError } {
+    let v = std.text.ascii_lower_str(raw)
+    if v == "true" || v == "yes" || v == "on" || v == "1" { return true }
+    if v == "false" || v == "no" || v == "off" || v == "0" { return false }
+    fail wrong("Invalid `require_setup_token` value `$raw`: expected `true` or `false`.")
+}

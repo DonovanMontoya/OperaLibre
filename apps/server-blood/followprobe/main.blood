@@ -1,0 +1,169 @@
+namespace followprobe
+
+@derive(std.Json)
+priv struct Titled { title: str, section: u64 }
+@derive(std.Json)
+priv struct Said { text: str, from: f64, to: f64 }
+@derive(std.Json)
+priv struct Page { href: str, text: str }
+
+@derive(std.Json)
+priv struct Case {
+    sections: Vec<Page>
+    @std.Json(default: true) titles: Option<Vec<str>>
+    @std.Json(default: true) toc: Vec<Titled>
+    @std.Json(default: true) heard: Vec<Said>
+    @std.Json(default: true) clip: Vec<Said>
+    @std.Json(default: true) a: u64
+    @std.Json(default: true) b: u64
+    @std.Json(default: true) x: f64
+    @std.Json(default: true) y: f64
+    @std.Json(default: true) heading: str
+    @std.Json(default: true) timeline: str
+    /// Print how long each step takes instead of what it answers.
+    @std.Json(default: true) timed: bool
+}
+
+priv fn js<T: std.Json>(v: T) -> str { std.json.encode(v) }
+priv fn words(v: Vec<Said>) -> Vec<readalong.HeardWord> { [readalong.HeardWord { text: w.text.clone(), from: w.from, to: w.to } for w in v] }
+/// Writes a value straight into the answer; an answer has hundreds of thousands of them.
+priv fn put<T: std.Json>(mut out: std.bytes.Bytes, before: str, v: T) {
+    out.push_str(before)
+    let text: [u8; 64] = [0u8; 64]
+    let n: u64 = 0
+    std.Json.to_json(v, mut text, mut n)
+    if n <= 64 { out.push_bytes(text[..n]) } else { out.push_str(js(v)) }
+}
+priv fn heard(v: Vec<readalong.HeardWord>) -> str {
+    let out = std.bytes.Bytes.with_capacity(v.len() * 32 + 2)
+    out.push_str("[")
+    for i in 0..v.len() { put(mut out, if i > 0 { ",[" } else { "[" }, v[i].text); put(mut out, ",", v[i].from); put(mut out, ",", v[i].to); out.push_str("]") }
+    out.push_str("]")
+    std.text.from_utf8_lossy(out)
+}
+priv fn script(s: readalong.Script) -> str { "[${js(s.text)},[${std.text.join(["[${js(p.href)},${p.from},${p.to}]" for p in s.parts], ",")}]]" }
+priv fn tree(v: Vec<readalong.Entry>) -> str { let out = std.bytes.Bytes.new(); put_tree(mut out, v); std.text.from_utf8_lossy(out) }
+priv fn put_tree(mut out: std.bytes.Bytes, v: Vec<readalong.Entry>) {
+    out.push_str("[")
+    for i in 0..v.len() {
+        put(mut out, if i > 0 { ",[" } else { "[" }, v[i].kind)
+        put(mut out, ",", v[i].text)
+        put(mut out, ",", v[i].from)
+        put(mut out, ",", v[i].to)
+        put(mut out, ",", v[i].starts)
+        put(mut out, ",", v[i].ends)
+        out.push_str(",")
+        put_tree(mut out, v[i].parts)
+        out.push_str("]")
+    }
+    out.push_str("]")
+}
+priv fn stretch(s: readalong.Stretch) -> str { "[${s.from},${s.to},${js(s.start)},${js(s.end)}]" }
+priv fn label(t: str) -> str {
+    let l = readalong.read_label(t)
+    let number = if l.number is .Some(n) { "Some($n)" } else { "None" }
+    let leaf = if l.leaf is .Some(s) { "Some(\"$s\")" } else { "None" }
+    js("ParsedLabel { number: $number, series: \"${l.series}\", key: \"${l.key}\", leaf: $leaf }")
+}
+
+priv fn titled(c: Case, titles: Vec<str>, sections: Vec<library.Section>) -> str {
+    let toc = [library.Contents { title: t.title.clone(), section: t.section } for t in c.toc]
+    let all = titles.clone()
+    for t in c.toc { all.push(t.title.clone()) }
+    let tracks = try { "[${std.text.join(["[${p.track},${p.from},${p.to}]" for p in readalong.track_parts(titles, toc, sections.len())?], ",")}]" } catch { readalong.NoMatch { why } => js(why) }
+    let chapters = try { "[${std.text.join(["[${p.chapter},${p.chapter_end},${p.from},${p.to}]" for p in readalong.chapter_parts(titles, toc, sections)?], ",")}]" } catch { readalong.NoMatch { why } => js(why) }
+    "{\"labels\":[${std.text.join([label(t) for t in all], ",")}],\"tracks\":$tracks,\"chapters\":$chapters}"
+}
+
+priv fn spoken(c: Case, sections: Vec<library.Section>) -> str {
+    let (w, clip) = (words(c.heard), words(c.clip))
+    let t = readalong.script_of(sections)
+    let out = "{\"script\":${script(t)}"
+    let n = t.clone(); n.add_heading(c.heading); out.push(",\"headed\":${script(n)}")
+    n = t.clone(); let k = n.keep_opening(w); out.push(",\"leading\":[$k,${script(n)}]")
+    n = t.clone(); let k = n.keep_asides(w); let q = n.keep_closing(w); out.push(",\"extra\":[$k,$q,${script(n)}]")
+    n = t.clone(); let k = n.blank_unspoken(w); out.push(",\"masked\":[$k,${script(n)}]")
+    out.push(",\"window\":${script(t.window(c.a, c.b))},\"ends\":${js(t.spoken_until(w))},\"href\":[${js(t.href(c.a))},${js(t.href(c.b))}],\"skip\":[${readalong.after_blanks(t.text, c.a)},${readalong.byte_at(t.text, c.b)}]")
+    let runs = readalong.runs_in_text(w, t.text)
+    out.push(",\"retry\":[${readalong.needs_retry(w, t.text)},${readalong.anchor_count(w, t.text)},${readalong.misses_opening(w, t.text)},${readalong.misses_ending(w, t.text)},${js(readalong.slow_start(w, t.text))},[${runs.0},${runs.1}]]")
+    out.push(",\"gaps\":[${std.text.join([stretch(g) for g in readalong.skipped_passages(t, w)], ",")}],\"unheard\":[${std.text.join(["[${js(g.0)},${js(g.1)}]" for g in readalong.unclear_openings(t, w)], ",")}],\"splice\":${heard(readalong.with_clip(w, c.x, c.y, clip))}")
+    out.push(",\"recover\":${if readalong.find_again(w, t.text, c.a, c.y) is .Some(s) { stretch(s) } else { "null" }}")
+    let f = readalong.fit_window(w, t.text, c.a, c.b, c.y)
+    out.push(",\"anchor\":[${js(f.lead_in)},${if f.end is .Some(e) { "[${js(e.0)},${e.1}]" } else { "null" }}]")
+    let read: Option<Vec<readalong.Entry>> = try { .Some(readalong.read_timeline(c.timeline)?) } catch { _ => .None }
+    let .Some(given) = read else { out.push(",\"timeline\":\"bad\"}"); return out }
+    let e = given.clone()
+    out.push(",\"words\":${heard(readalong.heard_words(e))},\"raw\":${js(readalong.fragments_of(e, t, c.x))}")
+    readalong.time_short_sentences(mut e, t.text, w); out.push(",\"zero\":${tree(e)}")
+    readalong.settle_starts(mut e, t.text, w); out.push(",\"starts\":${tree(e)}")
+    readalong.settle_clocks(mut e, t.text, w); out.push(",\"clocks\":${tree(e)},\"fragments\":${js(readalong.fragments_of(e, t, c.x))}}")
+    out
+}
+
+/// The shortest time each step took, in the order they first ran.
+priv struct Times { names: Vec<str>, best: Vec<u64>, began: u64 }
+
+priv fn Times.start(mut t: Times) { t.began = std.perf.now_ns() }
+
+priv fn Times.stop(mut t: Times, name: str) {
+    let took = std.perf.now_ns() - t.began
+    for i in 0..t.names.len() { if t.names[i] == name { t.best[i] = std.num.min(t.best[i], took); return } }
+    t.names.push(name.clone())
+    t.best.push(took)
+}
+
+/// Milliseconds for each step of matching, best of five. Reading the case is not counted.
+priv fn timed(c: Case, sections: Vec<library.Section>) -> str {
+    let (w, clip) = (words(c.heard), words(c.clip))
+    let t = Times { names: [], best: [], began: 0 }
+    let kept: u64 = 0
+    for _ in 0..5 {
+        t.start(); let s = readalong.script_of(sections); t.stop("script_of")
+        let n = s.clone(); t.start(); n.add_heading(c.heading); t.stop("add_heading")
+        n = s.clone(); t.start(); kept += n.keep_opening(w); t.stop("keep_opening")
+        n = s.clone(); t.start(); kept += n.keep_asides(w); t.stop("keep_asides")
+        t.start(); kept += n.keep_closing(w); t.stop("keep_closing")
+        n = s.clone(); t.start(); kept += n.blank_unspoken(w); t.stop("blank_unspoken")
+        t.start(); kept += s.window(c.a, c.b).parts.len(); t.stop("window")
+        t.start(); if s.spoken_until(w) is .Some(_) { kept += 1 }; t.stop("spoken_until")
+        t.start(); kept += readalong.after_blanks(s.text, c.a); t.stop("after_blanks")
+        t.start(); kept += readalong.byte_at(s.text, c.b); t.stop("byte_at")
+        t.start(); if readalong.needs_retry(w, s.text) { kept += 1 }; t.stop("needs_retry")
+        t.start(); kept += readalong.anchor_count(w, s.text); t.stop("anchor_count")
+        t.start(); if readalong.misses_opening(w, s.text) { kept += 1 }; t.stop("misses_opening")
+        t.start(); if readalong.misses_ending(w, s.text) { kept += 1 }; t.stop("misses_ending")
+        t.start(); if readalong.slow_start(w, s.text) is .Some(_) { kept += 1 }; t.stop("slow_start")
+        t.start(); kept += readalong.runs_in_text(w, s.text).1; t.stop("runs_in_text")
+        t.start(); kept += readalong.skipped_passages(s, w).len(); t.stop("skipped_passages")
+        t.start(); kept += readalong.unclear_openings(s, w).len(); t.stop("unclear_openings")
+        t.start(); kept += readalong.with_clip(w, c.x, c.y, clip).len(); t.stop("with_clip")
+        t.start(); if readalong.find_again(w, s.text, c.a, c.y) is .Some(_) { kept += 1 }; t.stop("find_again")
+        t.start(); if readalong.fit_window(w, s.text, c.a, c.b, c.y).end is .Some(_) { kept += 1 }; t.stop("fit_window")
+        t.start(); let read: Option<Vec<readalong.Entry>> = try { .Some(readalong.read_timeline(c.timeline)?) } catch { _ => .None }; t.stop("read_timeline")
+        let .Some(e) = read else { continue }
+        t.start(); kept += readalong.heard_words(e).len(); t.stop("heard_words")
+        t.start(); kept += readalong.fragments_of(e, s, c.x).len(); t.stop("fragments_raw")
+        t.start(); readalong.time_short_sentences(mut e, s.text, w); t.stop("time_short")
+        t.start(); readalong.settle_starts(mut e, s.text, w); t.stop("settle_starts")
+        t.start(); readalong.settle_clocks(mut e, s.text, w); t.stop("settle_clocks")
+        t.start(); kept += readalong.fragments_of(e, s, c.x).len(); t.stop("fragments_of")
+    }
+    let lines = ["${t.names[i]} 0 ${js(t.best[i].to_f64() / 1000000.0)}" for i in 0..t.names.len()]
+    // Printed so that no step can be left out as useless.
+    lines.push("kept $kept 0")
+    std.text.join(lines, "\n")
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        let input = std.bytes.Bytes.new()
+        while std.sys.Stdio.read_in(mut input)? > 0 {}
+        for line in input.to_str()?.split("\n") {
+            if line.len() == 0 { continue }
+            let c = std.json.decode<Case>(line)?
+            let sections = [library.Section { href: s.href.clone(), text: s.text.clone() } for s in c.sections]
+            std.sys.Stdio.write_out("${if c.timed { timed(c, sections) } else if c.titles is .Some(t) { titled(c, t, sections) } else { spoken(c, sections) }}\n")?
+        }
+        0
+    } catch { _ => 1 }
+}

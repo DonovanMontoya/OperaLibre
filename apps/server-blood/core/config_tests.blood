@@ -1,0 +1,57 @@
+namespace operalibre
+
+priv fn config(text: str) -> Config fails { ConfigError } { build_config(parse_config(text)?, "/srv/app", "/cwd", { _ => Option<str>.None })? }
+
+priv fn refused(text: str) -> bool { (try config(text)) is .Err(_) }
+
+test "an empty file gives safe defaults" {
+    let c = config("")?
+    assert c.mode == Deployment.Local && c.host == "127.0.0.1" && c.port == 4920
+    assert c.library == "/cwd/library" && c.data == "/cwd/data" && c.download_dir == "/cwd/data/download-temp"
+    assert c.max_upload == Option<u64>.Some(20 * GIB) && c.max_download == Option<u64>.Some(25 * GIB)
+    assert c.mode.secure_cookies() && !c.setup_token && c.origins.len() == 0
+}
+
+test "values are trimmed, unquoted and resolved beside the file" {
+    let c = config("# note\n Library-Root = \"my books\" \ndata_dir='/var/x'\nport = 80\nmax_upload_gib = 0\n")?
+    assert c.library == "/srv/app/my books" && c.data == "/var/x" && c.port == 80 && c.max_upload is .None
+}
+
+test "mistakes are refused, not ignored" {
+    assert refused("libary_root = x")
+    assert refused("just words")
+    assert refused("= x")
+    assert refused("port = 70000")
+    assert refused("port = x")
+    assert refused("deployment_mode = wan")
+    assert refused("host = example.com")
+    assert refused("require_setup_token = maybe")
+    assert refused("max_concurrent_book_downloads = 33")
+    assert refused("max_upload_gib = 99999999999")
+    assert refused("allowed_origins = https://a.example/path")
+    assert refused("allowed_origins = a.example")
+}
+
+test "only lan mode listens beyond this machine" {
+    assert refused("deployment_mode = local\nhost = 0.0.0.0")
+    assert refused("deployment_mode = proxy\nhost = 192.168.1.2")
+    assert config("host = 192.168.1.2")?.mode == Deployment.Lan
+    assert config("deployment_mode = lan")?.host == "0.0.0.0"
+    assert !config("deployment_mode = lan")?.mode.secure_cookies()
+}
+
+test "proxy mode always asks for the setup token" {
+    assert config("deployment_mode = proxy\nrequire_setup_token = false")?.setup_token
+    assert config("deployment_mode = lan\nrequire_setup_token = yes")?.setup_token
+}
+
+test "origins are kept in one spelling" {
+    let c = config("allowed_origins = https://Reader.Example/, https://reader.example ,http://a:8080")?
+    assert c.origins.len() == 2 && c.origins[0] == "https://reader.example" && c.origins[1] == "http://a:8080"
+}
+
+test "the file wins over the environment" {
+    let values = parse_config("port = 81")?
+    let c = build_config(values, "/a", "/b", { k => if k == "PORT" { Option<str>.Some("90") } else if k == "OPERALIBRE_LIBRARY" { Option<str>.Some("/env") } else { Option<str>.None } })?
+    assert c.port == 81 && c.library == "/env"
+}

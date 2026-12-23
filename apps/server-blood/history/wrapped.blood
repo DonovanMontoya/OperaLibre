@@ -1,0 +1,542 @@
+/// A listener's year, added up. Day totals come from the daily log, as on the profile; books, hours
+/// and speed come from sittings. The rules are the Rust server's.
+namespace history
+
+priv const TOP: u64 = 5
+priv const DAY_MS: u64 = 86400000
+
+/// A book as this listener knows it: from the library, or as it was when they finished it.
+pub struct Known {
+    pub title: str
+    pub author: Option<str>
+    pub narrator: Option<str>
+    pub genres: Vec<str>
+    pub cover: Option<str>
+    pub seconds: Option<f64>
+    pub series: Option<str>
+    pub place: Option<str>
+}
+
+pub struct InSeries { pub book: str, pub series: str, pub place: f64, pub asin: Option<str> }
+
+/// What the listener said and did beyond listening.
+pub struct Signals {
+    pub ratings: Map<str, (str, u64)>
+    pub clips: Map<str, u64>
+    pub series: Vec<InSeries>
+    /// Audible ids asked for, and when.
+    pub requests: Vec<(str, u64)>
+}
+
+pub struct YearInput {
+    pub year: i64
+    pub years: Vec<i64>
+    pub days: Vec<Day>
+    pub sessions: Vec<Session>
+    pub finishes: Vec<Finish>
+    pub books: Map<str, Known>
+    pub work_of: Map<str, str>
+    pub signals: Signals
+}
+
+@derive(std.Json)
+pub struct YearBook {
+    @std.Json(rename_all: "camelCase") pub book_id: str
+    pub title: str
+    @std.Json(omit_empty: true) pub author: Option<str>
+    @std.Json(omit_empty: true) pub narrator: Option<str>
+    @std.Json(omit_empty: true) pub cover_art_url: Option<str>
+    pub seconds: f64
+    pub sessions: u64
+    pub finished: bool
+}
+
+@derive(std.Json)
+pub struct PullBook {
+    @std.Json(rename_all: "camelCase", flatten: true) pub book: YearBook
+    pub days: i64
+    pub active_days: u64
+    pub heard_seconds: f64
+    @std.Json(omit_empty: true) pub finished_on: Option<str>
+    @std.Json(omit_empty: true) pub rating: Option<str>
+    pub clips: u64
+    pub sequel: bool
+}
+
+@derive(std.Json)
+pub struct FastFinish {
+    @std.Json(rename_all: "camelCase") pub book_id: str
+    pub title: str
+    @std.Json(omit_empty: true) pub author: Option<str>
+    @std.Json(omit_empty: true) pub cover_art_url: Option<str>
+    pub duration_seconds: f64
+    pub days: i64
+    pub finished_on: str
+}
+
+@derive(std.Json)
+pub struct Named { pub name: str, pub seconds: f64, pub books: u64 }
+
+@derive(std.Json)
+pub struct Themed { pub theme: str, pub seconds: f64, pub books: u64 }
+
+@derive(std.Json)
+pub struct YearFinish {
+    @std.Json(rename_all: "camelCase") pub book_id: str
+    pub title: str
+    @std.Json(omit_empty: true) pub author: Option<str>
+    @std.Json(omit_empty: true) pub cover_art_url: Option<str>
+    pub finished_on: str
+    @std.Json(omit_empty: true) pub duration_seconds: Option<f64>
+}
+
+@derive(std.Json)
+pub struct YearDay { pub date: str, pub seconds: f64 }
+
+@derive(std.Json)
+pub struct Sitting {
+    @std.Json(rename_all: "camelCase") pub book_id: str
+    pub title: str
+    pub date: str
+    pub seconds: f64
+}
+
+@derive(std.Json)
+pub struct Speed {
+    @std.Json(rename_all: "camelCase") pub average: f64
+    pub saved_seconds: f64
+    pub measured_seconds: f64
+}
+
+@derive(std.Json)
+pub struct Year {
+    @std.Json(rename_all: "camelCase") pub year: i64
+    pub available_years: Vec<i64>
+    @std.Json(omit_empty: true) pub first_day: Option<str>
+    @std.Json(omit_empty: true) pub details_since: Option<str>
+    pub total_seconds: f64
+    pub active_days: u64
+    pub longest_streak_days: u64
+    @std.Json(omit_empty: true) pub biggest_day: Option<YearDay>
+    pub month_seconds: Vec<f64>
+    pub weekday_seconds: Vec<f64>
+    pub hour_seconds: Vec<f64>
+    pub session_count: u64
+    @std.Json(omit_empty: true) pub longest_session: Option<Sitting>
+    @std.Json(omit_empty: true) pub first_listen: Option<Sitting>
+    pub distinct_books: u64
+    pub distinct_authors: u64
+    pub top_books: Vec<YearBook>
+    pub pull_books: Vec<PullBook>
+    @std.Json(omit_empty: true) pub fastest_finish: Option<FastFinish>
+    pub top_authors: Vec<Named>
+    pub top_narrators: Vec<Named>
+    pub top_genres: Vec<Named>
+    pub genre_themes: Vec<Themed>
+    pub finished: Vec<YearFinish>
+    pub rereads: u64
+    @std.Json(omit_empty: true) pub speed: Option<Speed>
+}
+
+/// The number in `s[from..to]`, when it is all digits.
+priv fn digits(s: str, from: u64, to: u64) -> Option<i64> {
+    if s.len() < to { return .None }
+    let n: i64 = 0
+    for i in from..to {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return .None }
+        n = n * 10 + (b - '0').to_i64()
+    }
+    .Some(n)
+}
+
+pub fn year_of(date: str) -> Option<i64> { digits(date, 0, 4) }
+
+priv fn in_year(date: str, year: i64) -> bool { year_of(date) == .Some(year) }
+
+priv fn words(s: str) -> str {
+    let out = ""
+    for w in s.replace("\t", " ").split(" ") { if w.trim().len() > 0 { out.push(if out.len() > 0 { " " } else { "" }); out.push(w.trim()) } }
+    out
+}
+
+/// A series name without regard to case and spacing.
+pub fn series_key(name: str) -> Option<str> {
+    let k = std.text.lower(words(name))
+    if k.len() > 0 { .Some(k) } else { .None }
+}
+
+/// The number in a place such as `4`, `3.5` or `Book 2`.
+pub fn series_number(place: str) -> Option<f64> {
+    let from = for i in 0..place.len() { let b = place.byte(i); if b >= '0' && b <= '9' { break i } } else { place.len() }
+    let to = from
+    while to < place.len() && ((place.byte(to) >= '0' && place.byte(to) <= '9') || place.byte(to) == '.') { to += 1 }
+    while to > from && place.byte(to - 1) == '.' { to -= 1 }
+    if to == from { return .None }
+    try std.num.parse_f64(place[from..to].clone())
+}
+
+/// Years with any history, newest first.
+pub fn years_with(days: Vec<Day>, sessions: Vec<Session>, finishes: Vec<Finish>) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for d in days { if d.seconds > 0.0 { if year_of(d.date) is .Some(y) { if !out.contains(y) { out.push(y) } } } }
+    for s in sessions { if year_of(s.started_on) is .Some(y) { if !out.contains(y) { out.push(y) } } }
+    for f in finishes { if year_of(f.finished_on) is .Some(y) { if !out.contains(y) { out.push(y) } } }
+    out.sort_by { a, b => b.cmp(a) }
+    out
+}
+
+/// Lowercase words between single spaces, with one at each end.
+priv fn genre_words(tag: str) -> str {
+    let spaced = ""
+    let low = std.text.lower(tag)
+    for c in std.text.chars(low) {
+        let kept = ""
+        std.text.push_char(mut kept, c)
+        spaced.push(if std.text.is_alphanumeric(c) || kept == "-" { kept } else { " " })
+    }
+    let out = " "
+    for w in spaced.split(" ") { if w.len() > 0 { out.push(w); out.push(" ") } }
+    out
+}
+
+priv fn tag_themes(tag: str, table: Vec<(str, Vec<str>)>) -> Vec<(str, f64)> {
+    let w = genre_words(tag)
+    // Shelves nearly every book in them carries say less than a specific tag.
+    if w == " science fiction fantasy " { return [("scifi", 0.25), ("fantasy", 0.25)] }
+    if w == " mystery thriller suspense " { return [("mystery", 0.5)] }
+    if w == " comedy humor " { return [("comedy", 0.5)] }
+    for t in table { for k in t.1 { if w.contains(" $k") { return [(t.0.clone(), 1.0)] } } }
+    []
+}
+
+/// How a book's time divides between themes, adding up to one.
+priv fn theme_shares(genres: Vec<str>, table: Vec<(str, Vec<str>)>) -> Vec<(str, f64)> {
+    let out: Vec<(str, f64)> = []
+    let total: f64 = 0.0
+    for g in genres {
+        for t in tag_themes(g, table) {
+            total += t.1
+            let at = for i in 0..out.len() { if out[i].0 == t.0 { break i } } else { out.len() }
+            if at < out.len() { out[at].1 += t.1 } else { out.push(t.clone()) }
+        }
+    }
+    [(o.0.clone(), o.1 / total) for o in out]
+}
+
+priv struct Tally { seconds: f64, books: Vec<str> }
+
+priv fn credit(mut to: Map<str, Tally>, name: str, seconds: f64, work: str) {
+    let t = to.get_cloned(name) ?? Tally { seconds: 0.0, books: [] }
+    t.seconds += seconds
+    if !t.books.contains(work) { t.books.push(work.clone()) }
+    to.insert(name.clone(), t)
+}
+
+/// Descending, then by the tie-break given.
+priv fn most(a: f64, b: f64, tie: Ordering) -> Ordering { if a > b { .Less } else if a < b { .Greater } else { tie } }
+
+priv fn ranked(m: Map<str, Tally>) -> Vec<Named> {
+    let out: Vec<Named> = []
+    for k in m.keys() { if m.get_cloned(k) is .Some(t) { if k.trim().len() > 0 && t.seconds > 0.0 { out.push(Named { name: k.clone(), seconds: t.seconds, books: t.books.len() }) } } }
+    out.sort_by { a, b => most(a.seconds, b.seconds, a.name.cmp(b.name)) }
+    out.truncate(TOP)
+    out
+}
+
+/// Splits a sitting at each multiple of `step` seconds of the listener's clock: (slice start, share).
+/// A sitting that did not move, or ran longer than a day, stays whole.
+priv fn slices(s: Session, step: i64) -> Vec<(i64, f64)> {
+    let shift = s.tz_offset_minutes * 60
+    let start = (s.started_at_ms / 1000).to_i64() + shift
+    let end = (s.ended_at_ms / 1000).to_i64() + shift
+    if end <= start || end - start > 86400 { return [(start, s.listened_seconds)] }
+    let out: Vec<(i64, f64)> = []
+    let at = start
+    while at < end {
+        let next = std.num.min((floor_div(at, step) + 1) * step, end)
+        out.push((at, s.listened_seconds * (next - at).to_f64() / (end - start).to_f64()))
+        at = next
+    }
+    out
+}
+
+/// One read of one work: the sittings since it was last finished, up to this year's finish.
+priv struct Read {
+    work: str
+    days: i64
+    heard: f64
+    finish: Option<Finish>
+    revisited: bool
+    progress: Option<f64>
+    length: f64
+    by_day: Vec<(i64, f64)>
+    first: i64
+    last: i64
+}
+
+priv fn Read.on(r: Read, day: i64) -> f64 { for d in r.by_day { if d.0 == day { break d.1 } } else { 0.0 } }
+
+priv fn YearInput.work(y: YearInput, book: str) -> str { y.work_of.get_cloned(book) ?? book.clone() }
+
+/// Adds to the day's entry, keeping days in order.
+priv fn add_day(mut to: Vec<(i64, f64)>, day: i64, seconds: f64) {
+    let at = for i in 0..to.len() { if to[i].0 >= day { break i } } else { to.len() }
+    if at < to.len() { if to[at].0 == day { to[at].1 += seconds; return } }
+    to.push((day, seconds))
+    to.sort_by { a, b => a.0.cmp(b.0) }
+}
+
+priv fn read_of(y: YearInput, work: str, book: YearBook, rows: Vec<Session>, finishes: Vec<Finish>) -> Option<Read> {
+    let closing = for f in finishes { if in_year(f.finished_on, y.year) { break Option<Finish>.Some(f.clone()) } } else { Option<Finish>.None }
+    let end = if closing is .Some(f) { f.finished_at_ms } else { rows[rows.len() - 1].started_at_ms }
+    let since: Option<u64> = .None
+    for f in finishes { if f.finished_at_ms < end { since = .Some(std.num.max(since ?? 0, f.finished_at_ms)) } }
+    let revisited = since is .Some(_)
+    if closing is .Some(c) { for f in finishes { if in_year(f.finished_on, y.year) && f.finished_on != c.finished_on { revisited = true } } }
+    let run: Vec<Session> = [r.clone() for r in rows if r.started_at_ms <= end && (if since is .Some(s) { r.started_at_ms > s } else { true })]
+    if !(for r in run { if in_year(r.started_on, y.year) { break true } } else { false }) { return .None }
+    let heard: f64 = 0.0
+    let by_day: Vec<(i64, f64)> = []
+    let reached: Map<str, f64> = Map.new()
+    for r in run {
+        heard += r.listened_seconds
+        reached.insert(r.book_id.clone(), std.num.max(reached.get_cloned(r.book_id) ?? 0.0, r.end_position_seconds))
+        let .Some(first) = days_of(r.started_on) else { continue }
+        let parts = slices(r, 86400)
+        for p in parts { add_day(mut by_day, first + floor_div(p.0, 86400) - floor_div(parts[0].0, 86400), p.1) }
+    }
+    if by_day.len() == 0 { return .None }
+    let first = by_day[0].0
+    let last = by_day[by_day.len() - 1].0
+    if closing is .Some(c) { if days_of(c.finished_on) is .Some(d) { last = std.num.max(last, d) } }
+    let progress: Option<f64> = .None
+    for b in reached.keys() {
+        let .Some(k) = y.books.get_cloned(b) else { continue }
+        let length = k.seconds ?? 0.0
+        if length > 0.0 { progress = .Some(std.num.max(progress ?? 0.0, std.num.min((reached.get_cloned(b) ?? 0.0) / length, 1.0))) }
+    }
+    let known = if y.books.get_cloned(book.book_id) is .Some(k) { k.seconds ?? 0.0 } else { 0.0 }
+    // A finish marked by hand after a few chapters is not a finish.
+    let finish: Option<Finish> = if closing is .Some(c) { if c.source == "reached" || (progress ?? 0.0) >= 0.9 { .Some(c.clone()) } else { .None } } else { .None }
+    .Some(Read { work: work.clone(), days: last - first + 1, heard, finish, revisited, progress, length: if known > 0.0 { known } else { heard }, by_day, first, last })
+}
+
+/// An unfinished book that lost most of the days it was going alongside another.
+priv fn set_aside(r: Read, all: Vec<Read>) -> bool {
+    if r.finish is .Some(_) { return false }
+    let theirs: Vec<(i64, f64)> = []
+    for o in all {
+        if o.work == r.work { continue }
+        let (from, to) = (std.num.max(r.first, o.first), std.num.min(r.last, o.last))
+        for d in o.by_day { if d.0 >= from && d.0 <= to { note_best(mut theirs, d.0, d.1) } }
+        for d in r.by_day { if d.0 >= from && d.0 <= to { note_best(mut theirs, d.0, 0.0) } }
+    }
+    let (won, lost) = (0u64, 0u64)
+    for d in theirs {
+        let mine = r.on(d.0)
+        if mine > d.1 { won += 1 } else if d.1 > mine { lost += 1 }
+    }
+    won + lost >= 3 && lost > won
+}
+
+priv fn note_best(mut to: Vec<(i64, f64)>, day: i64, seconds: f64) {
+    for i in 0..to.len() { if to[i].0 == day { to[i].1 = std.num.max(to[i].1, seconds); return } }
+    to.push((day, seconds))
+}
+
+/// Whether they started or asked for the next in the series within a week of finishing.
+priv fn went_on(y: YearInput, r: Read, book: YearBook) -> bool {
+    let .Some(f) = r.finish else { return false }
+    let .Some(k) = y.books.get_cloned(book.book_id) else { return false }
+    let .Some(series) = series_key(k.series ?? "") else { return false }
+    let .Some(place) = series_number(k.place ?? "") else { return false }
+    let from = f.finished_at_ms
+    let to = from + 7 * DAY_MS
+    for n in y.signals.series {
+        if n.series != series || n.place <= place || n.place > place + 1.0 { continue }
+        for s in y.sessions { if s.book_id == n.book && s.started_at_ms >= from && s.started_at_ms <= to { return true } }
+        if n.asin is .Some(known) { for q in y.signals.requests { if q.1 >= from && q.1 <= to && std.text.eq_ignore_ascii_case(known, q.0) { return true } } }
+    }
+    false
+}
+
+priv struct Scored { score: f64, tier: u64, work: str, book: PullBook }
+
+/// The books with the most pull, and the quickest finish. Pull is hours a day from first sitting to
+/// finish, drawn toward the listener's usual pace so one big evening does not outrank a full week.
+priv fn pull_books(y: YearInput, works: Map<str, YearBook>) -> (Vec<PullBook>, Option<FastFinish>) {
+    let sittings: Map<str, Vec<Session>> = Map.new()
+    for s in y.sessions {
+        if s.listened_seconds <= 0.0 || (year_of(s.started_on) ?? 99999) > y.year { continue }
+        let w = y.work(s.book_id)
+        let rows = sittings.get_cloned(w) ?? []
+        rows.push(s.clone())
+        sittings.insert(w, rows)
+    }
+    let ends: Map<str, Vec<Finish>> = Map.new()
+    for f in y.finishes {
+        let w = y.work(f.book_id)
+        let rows = ends.get_cloned(w) ?? []
+        rows.push(f.clone())
+        ends.insert(w, rows)
+    }
+    let reads: Vec<Read> = []
+    let names = works.keys()
+    names.sort_by { a, b => a.cmp(b) }
+    for w in names {
+        let .Some(book) = works.get_cloned(w) else { continue }
+        let .Some(rows) = sittings.get_cloned(w) else { continue }
+        rows.sort_by { a, b => a.started_at_ms.cmp(b.started_at_ms) }
+        let done = ends.get_cloned(w) ?? []
+        done.sort_by { a, b => a.finished_at_ms.cmp(b.finished_at_ms) }
+        if read_of(y, w, book, rows, done) is .Some(r) { reads.push(r) }
+    }
+    let quickest: Option<FastFinish> = .None
+    let best: (f64, i64) = (0.0, 0)
+    for r in reads {
+        let .Some(f) = r.finish else { continue }
+        if r.length < 7200.0 { continue }
+        let rate = r.length / r.days.to_f64()
+        // Reads are in key order, so the first of equals stays.
+        if quickest is .Some(_) && (rate < best.0 || (rate == best.0 && r.days >= best.1)) { continue }
+        let .Some(b) = works.get_cloned(r.work) else { continue }
+        best = (rate, r.days)
+        quickest = .Some(FastFinish { book_id: b.book_id, title: b.title, author: b.author, cover_art_url: b.cover_art_url, duration_seconds: r.length, days: r.days, finished_on: f.finished_on.clone() })
+    }
+    let kept: Vec<Read> = [r.clone() for r in reads if r.heard >= 3600.0 && !set_aside(r, reads) && (r.finish is .Some(_) || (r.progress ?? 0.0) >= 0.5)]
+    if kept.len() < 3 { return ([], quickest) }
+
+    // Ratings and clips belong to the work, whichever edition they were given in.
+    let ratings: Map<str, (str, u64)> = Map.new()
+    for b in y.signals.ratings.keys() {
+        let .Some(given) = y.signals.ratings.get_cloned(b) else { continue }
+        let w = y.work(b)
+        let newer = if ratings.get_cloned(w) is .Some(old) { given.1 > old.1 } else { true }
+        if newer { ratings.insert(w, given) }
+    }
+    let clips: Map<str, u64> = Map.new()
+    for b in y.signals.clips.keys() { let w = y.work(b); clips.insert(w.clone(), (clips.get_cloned(w) ?? 0) + (y.signals.clips.get_cloned(b) ?? 0)) }
+    let (heard, days) = (0.0f64, 0.0f64)
+    for r in kept { heard += r.heard; days += r.days.to_f64() }
+    let usual = heard / std.num.max(days, 1.0)
+    let scored: Vec<Scored> = []
+    for r in kept {
+        let .Some(book) = works.get_cloned(r.work) else { continue }
+        let rating: Option<str> = if ratings.get_cloned(r.work) is .Some(g) { .Some(g.0) } else { .None }
+        let saved = clips.get_cloned(r.work) ?? 0
+        let sequel = went_on(y, r, book)
+        let score = (r.heard + 3.0 * usual) / (r.days.to_f64() + 3.0)
+        if r.finish is .Some(_) { score *= 1.1 }
+        if r.revisited { score *= 1.1 }
+        if rating == Option<str>.Some("liked") { score *= 1.2 }
+        for _ in 0..std.num.min(saved, 3) { score *= 1.15 }
+        if sequel { score *= 1.15 }
+        scored.push(Scored {
+            score, tier: if rating == Option<str>.Some("loved") { 2 } else if rating == Option<str>.Some("fine") { 0 } else { 1 }, work: r.work.clone(),
+            book: PullBook { book, days: r.days, active_days: r.by_day.len(), heard_seconds: r.heard, finished_on: if r.finish is .Some(f) { .Some(f.finished_on.clone()) } else { .None }, rating, clips: saved, sequel },
+        })
+    }
+    scored.sort_by { a, b => if a.tier != b.tier { b.tier.cmp(a.tier) } else { most(a.score, b.score, a.work.cmp(b.work)) } }
+    scored.truncate(10)
+    ([s.book.clone() for s in scored], quickest)
+}
+
+pub fn build_year(y: YearInput) -> Year {
+    let days: Vec<Day> = [d.clone() for d in y.days if in_year(d.date, y.year) && d.seconds > 0.0]
+    days.sort_by { a, b => a.date.cmp(b.date) }
+    let (total, active) = (0.0f64, 0u64)
+    let months: Vec<f64> = [0.0 for _ in 0..12u64]
+    let weekdays: Vec<f64> = [0.0 for _ in 0..7u64]
+    let biggest: Option<YearDay> = .None
+    for d in days {
+        total += d.seconds
+        if d.seconds > ACTIVE_SECONDS { active += 1 }
+        if d.seconds > (if biggest is .Some(b) { b.seconds } else { 0.0 }) { biggest = .Some(YearDay { date: d.date.clone(), seconds: d.seconds }) }
+        if digits(d.date, 5, 7) is .Some(m) { if m >= 1 && m <= 12 { months[(m - 1).to_u64()] += d.seconds } }
+        if days_of(d.date) is .Some(n) { weekdays[(n + 3 - floor_div(n + 3, 7) * 7).to_u64()] += d.seconds }
+    }
+    let (_, longest) = streaks(days, 0)
+
+    let rows: Vec<Session> = [s.clone() for s in y.sessions if in_year(s.started_on, y.year) && s.listened_seconds > 0.0]
+    rows.sort_by { a, b => a.started_at_ms.cmp(b.started_at_ms) }
+    let hours: Vec<f64> = [0.0 for _ in 0..24u64]
+    let table = theme_words()
+    let (authors, narrators, genres, themes): (Map<str, Tally>, Map<str, Tally>, Map<str, Tally>, Map<str, Tally>) = (Map.new(), Map.new(), Map.new(), Map.new())
+    let shares: Map<str, Vec<(str, f64)>> = Map.new()
+    let works: Map<str, YearBook> = Map.new()
+    let editions: Map<str, Map<str, f64>> = Map.new()
+    let (audio, wall) = (0.0f64, 0.0f64)
+    let (long, first): (Option<Sitting>, Option<Sitting>) = (.None, .None)
+    let since: Option<str> = .None
+    for s in rows {
+        if since is .Some(d) { if s.started_on < d { since = .Some(s.started_on.clone()) } } else { since = .Some(s.started_on.clone()) }
+        for p in slices(s, 3600) { hours[((p.0 - floor_div(p.0, 86400) * 86400) / 3600).to_u64()] += p.1 }
+        if s.speed is .Some(v) { if v >= 0.25 && v <= 4.0 { audio += s.listened_seconds; wall += s.listened_seconds / v } }
+        let .Some(k) = y.books.get_cloned(s.book_id) else { continue }
+        let w = y.work(s.book_id)
+        let seen = editions.get_cloned(w) ?? Map.new()
+        seen.insert(s.book_id.clone(), (seen.get_cloned(s.book_id) ?? 0.0) + s.listened_seconds)
+        editions.insert(w.clone(), seen)
+        let sum = works.get_cloned(w) ?? YearBook { book_id: "", title: "", author: .None, narrator: .None, cover_art_url: .None, seconds: 0.0, sessions: 0, finished: false }
+        sum.seconds += s.listened_seconds
+        sum.sessions += 1
+        works.insert(w.clone(), sum)
+        if k.author is .Some(a) { credit(mut authors, a.trim().clone(), s.listened_seconds, w) }
+        if k.narrator is .Some(a) { credit(mut narrators, a.trim().clone(), s.listened_seconds, w) }
+        for g in k.genres { credit(mut genres, g.trim().clone(), s.listened_seconds, w) }
+        if shares.get_view(s.book_id) is .None { shares.insert(s.book_id.clone(), theme_shares(k.genres, table)) }
+        for t in shares.get_cloned(s.book_id) ?? [] { credit(mut themes, t.0, s.listened_seconds * t.1, w) }
+        let told = Sitting { book_id: s.book_id.clone(), title: k.title.clone(), date: s.started_on.clone(), seconds: s.listened_seconds }
+        if first is .None { first = .Some(told.clone()) }
+        if s.listened_seconds > (if long is .Some(l) { l.seconds } else { 0.0 }) { long = .Some(told) }
+    }
+
+    let ends: Vec<Finish> = [f.clone() for f in y.finishes if in_year(f.finished_on, y.year)]
+    ends.sort_by { a, b => a.finished_at_ms.cmp(b.finished_at_ms) }
+    let (seen_days, done, finished): (Map<str, bool>, Map<str, bool>, Vec<YearFinish>) = (Map.new(), Map.new(), [])
+    let again: u64 = 0
+    for f in ends {
+        if since is .Some(d) { if f.finished_on < d { since = .Some(f.finished_on.clone()) } } else { since = .Some(f.finished_on.clone()) }
+        let w = y.work(f.book_id)
+        // A second finish on the same day is one finish recorded twice.
+        if seen_days.get_view("$w ${f.finished_on}") is .Some(_) { continue }
+        seen_days.insert("$w ${f.finished_on}", true)
+        if done.get_view(w) is .Some(_) { again += 1; continue }
+        done.insert(w, true)
+        let k = y.books.get_cloned(f.book_id)
+        let (title, author, cover, seconds) = (f.snapshot.title.clone(), f.snapshot.author.clone(), Option<str>.None, f.snapshot.duration_seconds)
+        if k is .Some(b) {
+            title = b.title.clone()
+            if b.author is .Some(_) { author = b.author.clone() }
+            cover = b.cover.clone()
+            if b.seconds is .Some(_) { seconds = b.seconds }
+        }
+        finished.push(YearFinish { book_id: f.book_id.clone(), title, author, cover_art_url: cover, finished_on: f.finished_on.clone(), duration_seconds: seconds })
+    }
+
+    let distinct = works.len()
+    for w in works.keys() {
+        // The edition heard most speaks for the work; the lower id settles a tie.
+        let (id, most_heard) = ("", -1.0f64)
+        let own = editions.get_cloned(w) ?? Map.new()
+        for b in own.keys() { let n = own.get_cloned(b) ?? 0.0; if n > most_heard || (n == most_heard && b < id) { id = b.clone(); most_heard = n } }
+        let .Some(k) = y.books.get_cloned(id) else { continue }
+        let .Some(b) = works.get_cloned(w) else { continue }
+        works.insert(w.clone(), YearBook { book_id: id, title: k.title, author: k.author, narrator: k.narrator, cover_art_url: k.cover, seconds: b.seconds, sessions: b.sessions, finished: done.get_view(w) is .Some(_) })
+    }
+    let (pull, quickest) = pull_books(y, works)
+    let top: Vec<YearBook> = works.values()
+    top.sort_by { a, b => most(a.seconds, b.seconds, a.title.cmp(b.title)) }
+    top.truncate(TOP)
+    let themed: Vec<Themed> = []
+    for t in table { if themes.get_cloned(t.0) is .Some(n) { if n.seconds > 0.0 { themed.push(Themed { theme: t.0.clone(), seconds: n.seconds, books: n.books.len() }) } } }
+    themed.sort_by { a, b => most(a.seconds, b.seconds, .Equal) }
+    Year {
+        year: y.year, available_years: y.years.clone(), first_day: if days.len() > 0 { .Some(days[0].date.clone()) } else { .None }, details_since: since,
+        total_seconds: total, active_days: active, longest_streak_days: longest, biggest_day: biggest, month_seconds: months, weekday_seconds: weekdays, hour_seconds: hours,
+        session_count: rows.len(), longest_session: long, first_listen: first, distinct_books: distinct, distinct_authors: authors.len(), top_books: top, pull_books: pull,
+        fastest_finish: quickest, top_authors: ranked(authors), top_narrators: ranked(narrators), top_genres: ranked(genres), genre_themes: themed, finished, rereads: again,
+        speed: if audio >= 60.0 && wall > 0.0 { .Some(Speed { average: audio / wall, saved_seconds: audio - wall, measured_seconds: audio }) } else { .None },
+    }
+}

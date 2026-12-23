@@ -1,0 +1,453 @@
+/// Work ffmpeg does for the server, measuring loudness and cutting clips, and the compact form of MP4 streams.
+/// Without ffmpeg books simply carry no measurements and clips cannot be saved as audio.
+namespace operalibre
+
+pub struct Tools { pub ffmpeg: str, pub ffprobe: Option<str>, pub nice: Option<str> }
+
+/// Files only, and only the formats the library holds, so a playlist posing as audio cannot reach further.
+priv const TRACK_INPUT: [str; 4] = ["-protocol_whitelist", "file", "-format_whitelist", "aac,aiff,flac,mov,mp3,ogg,wav"]
+priv const CLIP_SECONDS: i64 = 75
+priv const MEASURE_SECONDS: i64 = 120
+
+/// `Fs.stat` describes a link itself, and programs are often installed as links.
+priv fn is_program(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?.kind == std.sys.FileKind.File } catch { std.sys.IoError { .. } => false } }
+
+priv fn on_path(name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    for dir in (std.sys.Env.var("PATH") ?? "").split(":") { if dir.len() > 0 && is_program("$dir/$name") { return .Some("$dir/$name") } }
+    .None
+}
+
+pub fn any_on_path(names: Vec<str>) -> Option<str> needs { std.sys.Fs, std.sys.Env } { for n in names { let p = on_path(n); if p is .Some(_) { return p } }; .None }
+
+pub fn find_tools(ffmpeg: Option<str>, ffprobe: Option<str>) -> Option<Tools> needs { std.sys.Fs, std.sys.Env } {
+    let main = if ffmpeg is .Some(p) { if is_program(p) { Option<str>.Some(p.clone()) } else { on_path("ffmpeg") } } else { on_path("ffmpeg") }
+    let .Some(tool) = main else { return .None }
+    let beside = "${std.path.parent(tool) ?? "."}/ffprobe"
+    let probe = if ffprobe is .Some(p) { if is_program(p) { Option<str>.Some(p.clone()) } else { Option<str>.None } } else { Option<str>.None }
+    if probe is .None { probe = if is_program(beside) { .Some(beside) } else { on_path("ffprobe") } }
+    .Some(Tools { ffmpeg: tool, ffprobe: probe, nice: on_path("nice") })
+}
+
+// Loudness.
+
+/// A stored analysis. Without measurements the book was read but nothing usable came back.
+pub struct Analysed { pub print: str, pub found: Option<sound.Measured> }
+
+/// Current analyses by book.
+priv fn analyses() -> Map<str, Analysed> needs { Store } fails { StoreError } {
+    let rows = Store.rows("SELECT book_id, fingerprint, integrated_lufs, true_peak_dbtp, track_spread_lu, channel_balance_db FROM audio_analysis WHERE analyzer_version = ?1", [number(sound.ANALYZER)])?
+    let out: Map<str, Analysed> = Map.new()
+    for i in 0..rows.len() {
+        let found: Option<sound.Measured> = if cell_real(rows, i, 2) is .Some(l) { .Some(sound.Measured { lufs: l, peak: cell_real(rows, i, 3), spread: cell_real(rows, i, 4), balance: cell_real(rows, i, 5) }) } else { .None }
+        out.insert(cell_text(rows, i, 0), Analysed { print: cell_text(rows, i, 1), found })
+    }
+    out
+}
+
+priv fn keep_analysis(book: str, a: Analysed, sampled: f64) needs { Store, std.sys.Clock } fails { StoreError } {
+    let lufs: Option<f64> = .None
+    let (peak, spread, balance) = (lufs, lufs, lufs)
+    if a.found is .Some(m) { lufs = .Some(m.lufs); peak = m.peak; spread = m.spread; balance = m.balance }
+    let _ = Store.write([Statement {
+        text: "INSERT INTO audio_analysis (book_id, fingerprint, analyzer_version, analyzed_at, sampled_seconds, integrated_lufs, true_peak_dbtp, track_spread_lu, channel_balance_db) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT (book_id) DO UPDATE SET fingerprint = excluded.fingerprint, analyzer_version = excluded.analyzer_version, analyzed_at = excluded.analyzed_at, sampled_seconds = excluded.sampled_seconds, integrated_lufs = excluded.integrated_lufs, true_peak_dbtp = excluded.true_peak_dbtp, track_spread_lu = excluded.track_spread_lu, channel_balance_db = excluded.channel_balance_db",
+        values: [text(book), text(a.print), number(sound.ANALYZER), number(unix_now().to_i64()), real(sampled), maybe_real(lufs), maybe_real(peak), maybe_real(spread), maybe_real(balance)],
+    }])?
+}
+
+priv fn seconds_text(n: f64) -> str { std.text.fmt_f64_fixed_ties_even(n, 3) }
+
+/// ffmpeg could not be started at all.
+priv struct NoTool { why: str }
+
+/// Decodes one stretch to nowhere and reads the levels from the log. `.None` when ffmpeg cannot read it.
+priv fn measure(t: Tools, path: str, s: sound.Stretch) -> Option<sound.Report> needs { std.sys.Process } fails { NoTool } {
+    // Playback and scans come first.
+    let c = std.sys.command(t.nice ?? t.ffmpeg)
+    if t.nice is .Some(_) { for a in ["-n", "19", t.ffmpeg.clone()] { std.sys.arg(mut c, a) } }
+    for a in ["-nostdin", "-hide_banner", "-nostats", "-threads", "1", "-ss", seconds_text(s.from), "-t", seconds_text(s.seconds)] { std.sys.arg(mut c, a) }
+    for a in TRACK_INPUT { std.sys.arg(mut c, a) }
+    for a in ["-i", path.clone(), "-map", "0:a:0", "-vn", "-sn", "-dn", "-af", "ebur128=peak=true:framelog=verbose,astats", "-f", "null", "-"] { std.sys.arg(mut c, a) }
+    c.stdout = std.sys.Stream.Null
+    std.sys.timeout(mut c, (MEASURE_SECONDS * 1000000000).to_u64())
+    let out = try { std.sys.Process.run_status(c)? } catch { std.sys.IoError { kind, .. } => {
+        if kind == std.sys.IoKind.TimedOut { return .None }
+        fail NoTool { why: kind.message() }
+    } }
+    if out.timed_out || !(out.status == std.sys.Exit.Code { code: 0 }) { return .None }
+    sound.read_report(out.stderr)
+}
+
+/// Measures a few stretches side by side.
+priv fn measure_some(t: Tools, paths: Vec<str>, some: Vec<sound.Stretch>) -> Vec<Option<sound.Report>> needs { std.sys.Process, std.tasks.Tasks } fails { NoTool } {
+    if some.len() == 1 { return [measure(t, paths[some[0].track], some[0])?] }
+    scope {
+        let other = fork { measure(t, paths[some[1].track], some[1])? }
+        let first = try measure(t, paths[some[0].track], some[0])
+        let second = std.tasks.Task.join(move other)
+        let a = first?
+        match second { .Ok(b) => [a, b], .Err(_) => fail NoTool { why: "a measurement ended early" } }
+    }
+}
+
+/// Measures every book whose audio changed since it was last measured, `at_once` stretches together: one on
+/// a small machine, two where there are cores to spare.
+priv fn measure_library(t: Tools, at_once: u64) needs { Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { StoreError, NoTool } {
+    let books = Catalogue.all()
+    let rows = Store.rows("SELECT book_id FROM audio_analysis", [])?
+    let gone: Vec<Statement> = []
+    for i in 0..rows.len() {
+        let id = cell_text(rows, i, 0)
+        if for b in books { if b.id == id { break false } } else { true } { gone.push(Statement { text: "DELETE FROM audio_analysis WHERE book_id = ?1", values: [text(id)] }) }
+    }
+    if gone.len() > 0 { let _ = Store.write(gone)? }
+    for b in books {
+        if b.measured || b.paths.len() == 0 { continue }
+        let lengths: Vec<Option<f64>> = [p.seconds for p in b.shape.tracks]
+        let heard: Vec<sound.Heard> = []
+        let sampled: f64 = 0.0
+        let there = true
+        let stretches = sound.plan(lengths)
+        let i: u64 = 0
+        while i < stretches.len() && there {
+            if std.tasks.scope_cancelled() { return }
+            let some: Vec<sound.Stretch> = [stretches[k].clone() for k in i..std.num.min(i + at_once, stretches.len())]
+            i += some.len()
+            let reports = measure_some(t, b.paths, some)?
+            for k in 0..some.len() {
+                let s = some[k].clone()
+                if reports[k] is .Some(x) { sampled += s.seconds; heard.push(sound.Heard { at: s, report: x.clone() }) } else if !(std.sys.Fs.exists(b.paths[s.track]) ?? false) { there = false }
+            }
+        }
+        // A file that is missing for now is tried again; one that cannot be decoded is not.
+        if !there { continue }
+        let a = Analysed { print: b.book.print.clone(), found: sound.summarize(heard, lengths) }
+        keep_analysis(b.id, a, sampled)?
+        Catalogue.measured(b.id, a)
+    }
+}
+
+/// Measures after each scan.
+pub fn keep_measuring(tools: Option<Tools>) needs { Rest, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } {
+    let .Some(t) = tools else { return }
+    let seen: u64 = 0
+    while !std.tasks.scope_cancelled() {
+        let now = Catalogue.scans()
+        if now == seen { std.sys.Clock.sleep(std.time.millis(500)); continue }
+        if !Rest.begin("loudness") { std.sys.Clock.sleep(std.time.seconds(5)); continue }
+        seen = now
+        try { measure_library(t, if std.os.cpu_count() >= 8 { 2 } else { 1 })? } catch {
+            NoTool { why } => std.sys.Stdio.eprintln("operalibre: loudness analysis stopped: $why"),
+            StoreError { message } => std.sys.Stdio.eprintln("operalibre: could not store a loudness analysis: $message"),
+        }
+        Rest.end("loudness")
+    }
+}
+
+// Clips as audio.
+
+priv struct Cut { path: str, from: f64, seconds: f64 }
+
+/// Splits a stretch of the whole book across the tracks it touches.
+priv fn cuts(b: Shelved, start: f64, end: f64) -> Vec<Cut> {
+    let out: Vec<Cut> = []
+    let at: f64 = 0.0
+    for i in 0..b.shape.tracks.len() {
+        let length = b.shape.tracks[i].seconds ?? 0.0
+        if !(length > 0.0) || length.is_infinite() {
+            // Nothing after a track of unknown length can be placed, so the rest comes from this one.
+            let from = std.num.max(start - at, 0.0)
+            if end > at { out.push(Cut { path: b.paths[i].clone(), from, seconds: end - at - from }) }
+            return out
+        }
+        let (from, to) = (std.num.max(start, at), std.num.min(end, at + length))
+        // A shared boundary is not a stretch.
+        if to - from > 0.01 { out.push(Cut { path: b.paths[i].clone(), from: from - at, seconds: to - from }) }
+        if at + length >= end { break }
+        at += length
+    }
+    out
+}
+
+priv fn two(v: u64) -> str { if v < 10 { "0$v" } else { "$v" } }
+
+priv fn clip_moment(seconds: f64) -> str {
+    let n = std.num.max(seconds, 0.0).to_u64()
+    let (h, m, s) = (n / 3600, n % 3600 / 60, n % 60)
+    if h > 0 { "${h}h${two(m)}m${two(s)}s" } else { "${m}m${two(s)}s" }
+}
+
+priv fn clip_name(s: str) -> str {
+    let safe = safe_name(s)
+    let (n, at) = (0u64, 0u64)
+    for c in std.text.chars(safe) { if n == 120 { break }; n += 1; let one = ""; std.text.push_char(mut one, c); at += one.len() }
+    safe[..at].clone()
+}
+
+/// One clip as an AAC file, cut from the tracks it crosses.
+pub fn clip_audio(req: Req, root: str, user: User, book_id: str, b: Option<Shelved>, id: str, limits: FileLimits) -> Answer needs { Store, Packing, std.sys.Fs, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    let .Some(tools) = Packing.tools() else { fail stop_with(404, "This server cannot export clip audio because ffmpeg is not installed.") }
+    let .Some(clip) = find_clip(user.id, id)? else { fail stop_with(404, "Clip not found") }
+    if clip.book_id != book_id { fail stop_with(404, "Clip not found") }
+    let .Some(book) = b else { fail stop_with(404, "Book not found") }
+    let parts = cuts(book, clip.start_seconds, clip.end_seconds)
+    if parts.len() == 0 { fail stop_with(404, "This clip is outside the book's audio.") }
+    let k = apply_edits(book.book, book.edits)
+    let moment = clip_moment(clip.start_seconds)
+    // Waiting could outlast the request and encode for nobody.
+    if !Packing.start_cut() { fail stop_with(503, "Another clip is being prepared. Try again in a moment.") }
+    defer Packing.end_cut()
+    let c = std.sys.command(tools.ffmpeg)
+    for a in ["-nostdin", "-hide_banner", "-loglevel", "error", "-y"] { std.sys.arg(mut c, a) }
+    for p in parts {
+        // The containment check streaming makes, so a link planted in the library cannot be read out this way.
+        match move open_contained(p.path, root) { .Some(fd) => std.sys.close_quiet(move fd), .None => fail stop_with(404, "Media file not found") }
+        let real_path = try { std.sys.Fs.resolve(p.path)? } catch { std.sys.IoError { .. } => fail stop_with(404, "Media file not found") }
+        // Seeking before the input decodes only what is kept.
+        for a in ["-ss", seconds_text(p.from), "-t", seconds_text(p.seconds)] { std.sys.arg(mut c, a) }
+        for a in TRACK_INPUT { std.sys.arg(mut c, a) }
+        for a in ["-i", real_path] { std.sys.arg(mut c, a) }
+    }
+    if parts.len() == 1 { for a in ["-map", "0:a:0"] { std.sys.arg(mut c, a) } } else {
+        let joined = ""
+        for i in 0..parts.len() { joined.push("[$i:a:0]") }
+        for a in ["-filter_complex", "${joined}concat=n=${parts.len()}:v=0:a=1[clip]", "-map", "[clip]"] { std.sys.arg(mut c, a) }
+    }
+    // The book's own tags and chapters describe the whole recording.
+    for a in ["-map_metadata", "-1", "-map_chapters", "-1", "-metadata", "title=${clip.title ?? "${k.title} at $moment"}", "-metadata", "album=${k.title}"] { std.sys.arg(mut c, a) }
+    if k.author is .Some(a) { for x in ["-metadata", "artist=$a"] { std.sys.arg(mut c, x) } }
+    let path = "${limits.folder}/${ARCHIVE_PREFIX}clip-${new_session_token()?}.m4a"
+    for a in ["-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", path.clone()] { std.sys.arg(mut c, a) }
+    c.stdout = std.sys.Stream.Null
+    std.sys.timeout(mut c, (CLIP_SECONDS * 1000000000).to_u64())
+    try {
+        errdefer { let _ = try std.sys.Fs.remove(path) }
+        let out = try { Packing.run(c)? } catch { std.sys.IoError { kind, .. } => {
+            if kind == std.sys.IoKind.TimedOut { fail late() }
+            fail StoreError { message: "could not start ffmpeg: ${kind.message()}" }
+        } }
+        if out.timed_out { fail late() }
+        if !(out.status == std.sys.Exit.Code { code: 0 }) { fail StoreError { message: "ffmpeg could not export the clip: ${out.stderr.trim()}" } }
+        let end = std.sys.Fs.stat(path)?.len
+        let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        let name = clip_name("${k.title} - ${clip.title ?? moment}")
+        let bytes = head_bytes(200, end, "content-type: audio/mp4\r\ncache-control: private, no-store\r\n${attachment(name, "m4a")}", req.head.keep_alive)
+        if req.head.method == http.Method.Head {
+            std.sys.close_quiet(move file)
+            std.sys.Fs.remove(path)?
+            return Answer { bytes: move bytes, file: .None, keep: req.head.keep_alive }
+        }
+        Answer { bytes: move bytes, file: .Some(FileBody { fd: move file, path: path.clone(), at: 0, end, temporary: true }), keep: req.head.keep_alive }
+    } catch { std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" }, _ => ? }
+}
+
+priv fn late() -> Refused { stop_with(503, "The server took too long to prepare this clip. Try again.") }
+
+// Compact streams.
+
+/// Finds the two boxes that matter. `.None` for anything but one ordinary file that starts with its index.
+priv fn plan_front(fd: std.os.Fd, size: u64) -> Option<sound.Plan> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let p = sound.Plan { from: 0, end: 0, media: 0, media_end: 0 }
+    let head = std.bytes.Bytes.with_capacity(16)
+    let at: u64 = 0
+    for _ in 0..4096 {
+        if at == size { return if p.end > 0 && p.media_end > 0 { .Some(p) } else { .None } }
+        head.clear()
+        let _ = std.sys.Fs.read_at(fd, at, 16, mut head)?
+        let .Some(b) = sound.box_at(head.view_of(), at, size) else { return .None }
+        match b.kind {
+            "ftyp" | "free" | "skip" => (),
+            "moov" => {
+                if p.end > 0 || p.media_end > 0 || b.head != 8 || b.end > sound.MOST_FRONT { return .None }
+                p.from = at
+                p.end = b.end
+            },
+            "mdat" => {
+                if p.media_end > 0 { return .None }
+                p.media = at + b.head
+                p.media_end = b.end
+            },
+            _ => return .None,
+        }
+        at = b.end
+    }
+    .None
+}
+
+pub fn make_front(fd: std.os.Fd, size: u64) -> Option<sound.Front> needs { std.sys.Fs } {
+    try {
+        let .Some(p) = plan_front(fd, size)? else { return .None }
+        let source = std.bytes.Bytes.with_capacity(p.end)
+        while source.len() < p.end { if std.sys.Fs.read_at(fd, source.len(), p.end - source.len(), mut source)? == 0 { return .None } }
+        sound.compact(source.view_of(), p)
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+/// The front for `key`, made now if need be and left last in `all`.
+pub fn front_of(mut all: Vec<Fronted>, key: str, fd: std.os.Fd, size: u64) -> Option<(u64, u64)> needs { std.sys.Fs } {
+    for i in 0..all.len() {
+        if all[i].key != key { continue }
+        let f = all[i].clone()
+        let _ = try all.remove(i)
+        let answer: Option<(u64, u64)> = if f.removed > 0 { .Some((f.removed, f.bytes.len())) } else { .None }
+        all.push(f)
+        return answer
+    }
+    let f = Fronted { key: key.clone(), removed: 0, bytes: std.bytes.Bytes.new() }
+    if make_front(fd, size) is .Some(made) { f.removed = made.removed; f.bytes.push_bytes(made.bytes.view_of()) }
+    let held = f.bytes.len()
+    for o in all { held += o.bytes.len() }
+    while all.len() > 0 && (all.len() >= 64 || held > sound.MOST_FRONT) { held -= all[0].bytes.len(); let _ = try all.remove(0) }
+    let answer: Option<(u64, u64)> = if f.removed > 0 { .Some((f.removed, f.bytes.len())) } else { .None }
+    all.push(f)
+    answer
+}
+
+/// A track with its smaller front, or as it is when that would not help. Takes the descriptor either way.
+pub fn compact_answer(move file: std.os.Fd, path: str, req: Req) -> Answer needs { Packing, std.sys.Fs } {
+    let .Some(stat) = (try std.sys.Fs.stat_fd(file)).ok() else {
+        std.sys.close_quiet(move file)
+        return error_answer(500, "Internal server error.", req)
+    }
+    let .Some(id) = stat.file_id() else { return file_answer(move file, path, req) }
+    let key = "${id.dev} ${id.low} ${id.high} ${stat.len} ${stat.modified.ns} ${stat.changed.ns}"
+    let .Some((removed, front)) = Packing.front(key, file, stat.len) else { return file_answer(move file, path, req) }
+    let size = stat.len - removed
+    let tag = resume_etag(stat.len, stat.modified.ns, removed)
+    let a = ranged(move file, size, tag, media_type(path), "cache-control: private\r\n", path, req)
+    let Answer { bytes, file: body, keep, go, .. } = move a
+    match move body {
+        .Some(f) => {
+            let FileBody { fd, path: from, at, end, temporary } = move f
+            // What the front does not cover comes from the file, further on by what was removed.
+            let stop = std.num.min(end, front)
+            if at < stop && !Packing.front_piece(key, fd, stat.len, at, stop, mut bytes) {
+                std.sys.close_quiet(move fd)
+                return error_answer(500, "Internal server error.", req)
+            }
+            Answer { bytes: move bytes, file: .Some(FileBody { fd: move fd, path: from, at: std.num.max(at, front) + removed, end: std.num.max(end, front) + removed, temporary }), keep, go }
+        },
+        .None => Answer { bytes: move bytes, file: .None, keep, go },
+    }
+}
+
+// Packet streams, which the phone apps read in small pieces.
+
+/// A view already made, or that a file has none.
+priv struct PacketView { key: str, made: Option<sound.Packets> }
+
+priv fn no_views() -> Vec<PacketView> { [] }
+
+/// `Length` is the whole view's.
+pub enum PacketRead { Unavailable, Outside, Broken, Length(u64) }
+
+priv fn make_view(fd: std.os.Fd, size: u64) -> Option<sound.Packets> needs { std.sys.Fs } {
+    try {
+        let .Some(p) = plan_front(fd, size)? else { return .None }
+        let (first, moov) = (std.bytes.Bytes.with_capacity(1024), std.bytes.Bytes.with_capacity(p.end - p.from))
+        let _ = std.sys.Fs.read_at(fd, 0, 8, mut first)?
+        let .Some(b) = sound.box_at(first.view_of(), 0, size) else { return .None }
+        if b.kind != "ftyp" || b.end > 1024 { return .None }
+        while first.len() < b.end { if std.sys.Fs.read_at(fd, first.len(), b.end - first.len(), mut first)? == 0 { return .None } }
+        while moov.len() < p.end - p.from { if std.sys.Fs.read_at(fd, p.from + moov.len(), p.end - p.from - moov.len(), mut moov)? == 0 { return .None } }
+        sound.packets(first.view_of(), moov.view_of(), p.media, p.media_end)
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+priv fn PacketView.cost(v: PacketView) -> u64 { if v.made is .Some(p) { p.cost() } else { 0 } }
+
+/// Reads through the view for `key`, made now if need be. Views of long books are large, so few are kept.
+pub fn read_packets(mut all: Vec<PacketView>, key: str, fd: std.os.Fd, size: u64, from: u64, count: u64, mut out: std.bytes.Bytes) -> PacketRead needs { std.sys.Fs } {
+    let at = for i in 0..all.len() { if all[i].key == key { break i } } else { all.len() }
+    if at == all.len() {
+        let v = PacketView { key: key.clone(), made: make_view(fd, size) }
+        let held = v.cost()
+        for o in all { held += o.cost() }
+        while all.len() > 0 && (all.len() >= 64 || held > 67108864) { held -= all[0].cost(); let _ = try all.remove(0) }
+        all.push(v)
+        at = all.len() - 1
+    }
+    if all[at].made is .Some(p) { read_view(p, fd, from, count, mut out) } else { .Unavailable }
+}
+
+priv fn read_view(p: sound.Packets, fd: std.os.Fd, from: u64, count: u64, mut out: std.bytes.Bytes) -> PacketRead needs { std.sys.Fs } {
+    if from > p.length { return .Outside }
+    let n = if count == 0 { std.num.min(p.length, 16384) } else { count }
+    if n > p.length - from { return .Outside }
+    let piece = std.bytes.Bytes.with_capacity(65536)
+    for q in p.read(from, n, mut out) {
+        piece.clear()
+        while piece.len() < q.n { if (std.sys.Fs.read_at(fd, q.from + piece.len(), q.n - piece.len(), mut piece) ?? 0) == 0 { return .Broken } }
+        let d = piece.view_of()
+        for i in 0..q.n { out.set(q.to + i, d[i]) }
+    }
+    .Length(p.length)
+}
+
+/// What `packet-stream` was asked: `.None` for anything the route does not know.
+priv struct PacketAsk { op: str, offset: Option<u64>, count: Option<u64>, revision: Option<str> }
+
+priv fn packet_ask(req: Req) -> PacketAsk fails { Refused } {
+    let a = PacketAsk { op: "", offset: .None, count: .None, revision: .None }
+    let seen: Vec<str> = []
+    let wrong = stop_with(400, "The query does not fit this route.")
+    for pair in req.query().split("&") {
+        if pair.len() == 0 { continue }
+        let cut = std.text.find_byte_in(pair, 0, pair.len(), '=')
+        let name = pair[..cut].clone()
+        let value = if cut < pair.len() { percent_decoded(pair[cut + 1..].clone().replace("+", " ")) ?? "" } else { "" }
+        if seen.contains(name) { fail wrong }
+        seen.push(name.clone())
+        match name {
+            "op" => a.op = value,
+            "revision" => a.revision = .Some(value),
+            "token" => (),
+            "offset" | "count" => {
+                let n: Option<u64> = try std.num.parse_u64(value)
+                if n is .None { fail wrong }
+                if name == "offset" { a.offset = n } else { a.count = n }
+            },
+            _ => fail wrong,
+        }
+    }
+    if !seen.contains("op") { fail wrong }
+    a
+}
+
+pub fn packet_stream(req: Req, root: str, user: User, book: str, track: str) -> Answer needs { Catalogue, Packing, std.sys.Fs } fails { Refused, StoreError } {
+    let a = packet_ask(req)?
+    if !user.may_open(book) { fail stop_with(404, "Book not found") }
+    let whole = a.op == "bootstrap"
+    let known = whole || (a.op == "range" && a.offset is .Some(_) && a.revision is .Some(_) && (a.count ?? 0) > 0 && (a.count ?? 0) <= 65536)
+    if !known || (a.revision ?? "").len() > 128 { fail stop_with(400, "Invalid packet audio request") }
+    let .Some(b) = Catalogue.find(book) else { fail stop_with(404, "Book not found") }
+    let i = for k in 0..b.track_ids.len() { if b.track_ids[k] == track { break k } } else { fail stop_with(404, "Track not found") }
+    let .Some(fd) = open_contained(b.paths[i], root) else { fail stop_with(404, "Media file not found") }
+    defer std.sys.close_quiet(move fd)
+    let gone = stop_with(404, "Packet audio is unavailable for this track")
+    let stat = try { std.sys.Fs.stat_fd(fd)? } catch { std.sys.IoError { .. } => fail gone }
+    let .Some(id) = stat.file_id() else { fail gone }
+    let key = "${id.dev} ${id.low} ${id.high} ${stat.len} ${stat.modified.ns} ${stat.changed.ns}"
+    // Says which version of the file a piece came from, so pieces of two are never joined.
+    let mark = ""
+    for x in std.crypto.sha1(key) { if mark.len() < 16 { std.text.push_hex_u64(mut mark, x.to_u64(), 2) } }
+    let data = std.bytes.Bytes.new()
+    let got = Packing.packets(key, fd, stat.len, if whole { 0 } else { a.offset ?? 0 }, if whole { 0 } else { a.count ?? 0 }, mut data)
+    if got is .Unavailable { fail gone }
+    if !whole && a.revision != Option<str>.Some(mark.clone()) { fail stop_with(409, "Audio source changed") }
+    if got is .Outside { fail stop_with(400, "Invalid audio range") }
+    if got is .Broken { if whole { fail StoreError { message: "could not read ${b.paths[i]}" } } else { fail stop_with(400, "Invalid audio range") } }
+    let again = try std.sys.Fs.stat_fd(fd)
+    if again is .Ok(s) { if s.len != stat.len || s.modified.ns != stat.modified.ns || s.changed.ns != stat.changed.ns { fail stop_with(409, "Audio source changed") } }
+    let kind = "application/octet-stream"
+    if whole {
+        kind = "application/json"
+        let length = if got is .Length(n) { n } else { 0 }
+        let text = "{\"length\":$length,\"revision\":\"$mark\",\"data\":\"${std.enc.base64_str(data.view_of(), .Standard)}\"}"
+        data.clear()
+        data.push_str(text)
+    }
+    let small = std.compress.gzip.compress_level(data.view_of(), 1)
+    let bytes = head_bytes(200, small.len(), "content-type: $kind\r\ncontent-encoding: gzip\r\ncache-control: private, no-store\r\n", req.head.keep_alive)
+    if req.head.method != http.Method.Head { bytes.push_bytes(small.view_of()) }
+    Answer { bytes: move bytes, file: .None, keep: req.head.keep_alive }
+}

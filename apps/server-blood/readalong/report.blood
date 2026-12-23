@@ -1,0 +1,317 @@
+/// Grading how well a map follows its book, chapter by chapter. The rules and the stored form are the Rust
+/// server's, so either server can read the other's reports.
+namespace readalong
+
+priv const GOOD_COVERAGE: f64 = 0.95
+priv const GOOD_GAPS: f64 = 0.05
+priv const FAIR_COVERAGE: f64 = 0.8
+priv const FAIR_GAPS: f64 = 0.2
+/// Title cards and back matter shorter than this do not set a book's grade.
+priv const SHORTEST: f64 = 120.0
+priv const GRADES: [str; 4] = ["good", "review", "poor", "failed"]
+priv const CAUSES: [str; 10] = ["runtime-crash", "noisy-audio", "chapter-mismatch", "language-mismatch", "edition-mismatch", "runtime-missing", "audio-unreadable", "timeout", "language-guess", "unknown"]
+
+@derive(std.Json)
+pub struct Gap { @std.Json(rename_all: "camelCase") pub start_seconds: f64, pub end_seconds: f64 }
+
+/// A chapter as a job or a diagnosis names it.
+@derive(std.Json)
+pub struct NamedChapter { pub index: u64, pub label: str, @std.Json(default: true, omit_empty: true) pub cause: Option<str> }
+
+@derive(std.Json)
+pub struct Fix {
+    pub kind: str
+    @std.Json(default: true, omit_empty: true) pub action: Option<str>
+    @std.Json(default: true) pub attempted: bool
+    /// Only ever stored when true.
+    @std.Json(default: true, omit_empty: true) pub applied: Option<bool>
+}
+
+@derive(std.Json)
+pub struct Evidence {
+    @std.Json(rename_all: "camelCase", default: true, omit_empty: true) pub heard_language: Option<str>
+    @std.Json(default: true, omit_empty: true) pub labelled_language: Option<str>
+    @std.Json(default: true, omit_empty: true) pub matching_chapter: Option<NamedChapter>
+    @std.Json(default: true, omit_empty: true) pub recognized_words: Option<u64>
+    @std.Json(default: true, omit_empty: true) pub words_in_text: Option<f64>
+    @std.Json(default: true, omit_empty: true) pub windows: Option<u64>
+    @std.Json(default: true, omit_empty: true) pub unanchored_windows: Option<u64>
+    @std.Json(default: true, omit_empty: true) pub recognition_retries: Option<u64>
+}
+
+@derive(std.Json)
+pub struct Diagnosis { pub cause: str, pub evidence: Evidence, pub fix: Fix }
+
+@derive(std.Json)
+pub struct ChapterReport {
+    @std.Json(rename_all: "camelCase") pub index: u64
+    pub label: str
+    pub start_seconds: f64
+    pub end_seconds: f64
+    pub text_coverage: f64
+    pub gap_seconds: f64
+    pub skipped_text: u64
+    pub status: str
+    @std.Json(default: true, omit_empty: true) pub error: Option<str>
+    @std.Json(default: true, omit_empty: true) pub error_detail: Option<str>
+    @std.Json(default: true, omit_empty: true) pub diagnosis: Option<Diagnosis>
+    /// Worked out again whenever a report is read.
+    @std.Json(default: true) pub grade: Option<str>
+}
+
+@derive(std.Json)
+pub struct Report {
+    @std.Json(rename_all: "camelCase", default: true) pub map_generated_at: Option<str>
+    pub map_size: u64
+    pub map_digest: str
+    pub graded: str
+    @std.Json(default: true) pub grade: Option<str>
+    pub chapters: Vec<ChapterReport>
+}
+
+priv fn rank(grade: str) -> u64 { for i in 0..4 { if GRADES[i] == grade { break i } } else { 0u64 } }
+
+pub fn ChapterReport.graded(c: ChapterReport) -> Option<str> {
+    if c.status == "empty" { return .None }
+    if c.status != "aligned" { return .Some("failed") }
+    let length = c.end_seconds - c.start_seconds
+    let gaps = if length > 0.0 { c.gap_seconds / length } else { 0.0 }
+    .Some(if c.text_coverage >= GOOD_COVERAGE && gaps <= GOOD_GAPS { "good" } else if c.text_coverage >= FAIR_COVERAGE && gaps <= FAIR_GAPS { "review" } else { "poor" })
+}
+
+pub fn Report.regrade(mut r: Report) {
+    let (worst, long): (Option<str>, Option<str>) = (.None, .None)
+    for i in 0..r.chapters.len() {
+        let g = r.chapters[i].graded()
+        r.chapters[i].grade = g.clone()
+        let .Some(n) = g else { continue }
+        if worst is .None || rank(n) > rank(worst ?? "good") { worst = .Some(n.clone()) }
+        if n != "failed" && !(r.chapters[i].end_seconds - r.chapters[i].start_seconds >= SHORTEST) { continue }
+        if long is .None || rank(n) > rank(long ?? "good") { long = .Some(n.clone()) }
+    }
+    r.grade = if long is .Some(_) { long } else { worst }
+}
+
+/// Chapters that are less than good.
+pub fn Report.flagged(r: Report) -> u64 {
+    let n: u64 = 0
+    for c in r.chapters { if rank(c.grade ?? "good") > 0 { n += 1 } }
+    n
+}
+
+pub fn Report.about(r: Report, f: MapFacts) -> bool { r.map_generated_at == f.made && r.map_size == f.size && r.map_digest == f.digest }
+
+priv fn one_of(names: [str], v: Option<str>) -> bool { let .Some(s) = v else { return true }; for n in names { if n == s { break true } } else { false } }
+
+/// Reads a stored report. `.None` when it is not one.
+pub fn read_report(text: str) -> Option<Report> {
+    let r = try { std.json.decode<Report>(text)? } catch { std.json.Bad { .. } => return .None }
+    if r.graded != "run" && r.graded != "estimate" { return .None }
+    for c in r.chapters {
+        if !one_of(["aligned", "empty", "failed", "kept-previous"], .Some(c.status.clone())) { return .None }
+        if c.diagnosis is .Some(d) {
+            if !one_of(CAUSES, .Some(d.cause.clone())) || !one_of(["auto", "suggested", "none"], .Some(d.fix.kind.clone())) || !one_of(["retry-other-model", "larger-model", "match-other-chapter", "resync-language"], d.fix.action.clone()) { return .None }
+            if d.evidence.matching_chapter is .Some(m) { if !one_of(CAUSES, m.cause.clone()) { return .None } }
+        }
+    }
+    r.regrade()
+    .Some(r)
+}
+
+/// How much text there is, not counting blanks.
+pub fn ink(text: str) -> u64 {
+    let n: u64 = 0
+    for c in std.text.chars(text) { if !std.text.is_whitespace(std.text.Char(c)) { n += units_of(c) } }
+    n
+}
+
+/// A chapter's place in the book and how much text it should show. The end is infinite when unknown.
+pub struct Span { pub label: str, pub from: f64, pub to: f64, pub ink: u64, pub skipped: u64, pub error: Option<str> }
+
+pub fn spans_of(book: library.Epub, tracks: Vec<Audio>, scopes: Vec<Scope>) -> Vec<Span> {
+    let out: Vec<Span> = []
+    for s in scopes {
+        let n: u64 = 0
+        for i in s.from..s.to { n += ink(book.sections[i].text) }
+        let to = if s.length(tracks) is .Some(l) { s.offset + l } else { std.f64.INFINITY }
+        out.push(Span { label: s.label.clone(), from: s.offset, to, ink: n, skipped: 0, error: .None })
+    }
+    out
+}
+
+/// Spans in order of time, to find the one a moment is in.
+priv fn in_time(spans: Vec<Span>) -> Vec<u64> {
+    let order: Vec<(f64, u64)> = [(spans[i].from, i) for i in 0..spans.len()]
+    order.sort_by { a, b => if a.0 < b.0 { Ordering.Less } else if a.0 > b.0 { Ordering.Greater } else { Ordering.Equal } }
+    [o.1 for o in order]
+}
+
+/// The last span to start by `t`.
+priv fn span_at(spans: Vec<Span>, order: Vec<u64>, t: f64) -> Option<u64> {
+    let (lo, hi) = (0u64, order.len())
+    while lo < hi { let mid = (lo + hi) / 2; if spans[order[mid]].from <= t { lo = mid + 1 } else { hi = mid } }
+    if lo == 0 { .None } else { .Some(order[lo - 1]) }
+}
+
+priv fn finite(x: f64) -> bool { !x.is_nan() && !x.is_infinite() }
+
+/// Gaps in order, with those that touch joined.
+pub fn joined_gaps(gaps: Vec<Gap>) -> Vec<Gap> {
+    let sorted = [g.clone() for g in gaps if finite(g.start_seconds) && finite(g.end_seconds) && g.end_seconds > g.start_seconds]
+    sorted.sort_by { a, b => if a.start_seconds < b.start_seconds { Ordering.Less } else if a.start_seconds > b.start_seconds { Ordering.Greater } else { Ordering.Equal } }
+    let out: Vec<Gap> = []
+    for g in sorted {
+        let last = out.len()
+        if last > 0 { if g.start_seconds <= out[last - 1].end_seconds { out[last - 1].end_seconds = std.num.max(out[last - 1].end_seconds, g.end_seconds); continue } }
+        out.push(g.clone())
+    }
+    out
+}
+
+/// When a sentence is shown, and how much text it has.
+pub struct Shown { pub from: f64, pub to: f64, pub ink: u64 }
+
+pub fn grade_chapters(spans: Vec<Span>, shown: Vec<Shown>, gaps: Vec<Gap>) -> Vec<ChapterReport> {
+    let order = in_time(spans)
+    let matched: Vec<u64> = [0u64 for _ in spans]
+    let last: Vec<f64> = [0.0 - std.f64.INFINITY for _ in spans]
+    for s in shown {
+        let .Some(i) = span_at(spans, order, s.from) else { continue }
+        if s.from < spans[i].to { matched[i] += s.ink; last[i] = std.num.max(last[i], s.to) }
+    }
+    let all = joined_gaps(gaps)
+    let out: Vec<ChapterReport> = []
+    for i in 0..spans.len() {
+        let s = spans[i]
+        let end = s.to
+        if !finite(end) {
+            end = last[i]
+            for g in all { if g.start_seconds >= s.from { end = std.num.max(end, g.end_seconds) } }
+            end = std.num.max(end, s.from)
+        }
+        let quiet: f64 = 0.0
+        for g in all { quiet += std.num.max(std.num.min(g.end_seconds, end) - std.num.max(g.start_seconds, s.from), 0.0) }
+        let expected = if s.ink > s.skipped { s.ink - s.skipped } else { 0u64 }
+        let first: Option<str> = .None
+        if s.error is .Some(e) { first = .Some(e.split("\n")[0].clone()) }
+        out.push(ChapterReport {
+            index: i, label: s.label.clone(), start_seconds: s.from, end_seconds: end,
+            text_coverage: if expected == 0 { 1.0 } else { std.num.min(matched[i].to_f64() / expected.to_f64(), 1.0) },
+            gap_seconds: std.num.min(quiet, end - s.from), skipped_text: s.skipped,
+            status: if s.ink == 0 { "empty" } else if s.error is .None { "aligned" } else if matched[i] > 0 { "kept-previous" } else { "failed" },
+            error_detail: if s.error == first { .None } else { s.error.clone() }, error: first, diagnosis: .None, grade: .None,
+        })
+    }
+    out
+}
+
+/// The parts of a map grading needs.
+@derive(std.Json)
+priv struct GradedMap {
+    @std.Json(rename_all: "camelCase") fragments: Vec<GradedPiece>
+    @std.Json(default: true) recovery_gaps: Vec<Gap>
+}
+
+@derive(std.Json)
+priv struct GradedPiece { @std.Json(rename_all: "camelCase") start_seconds: f64, end_seconds: f64, href: str, text: str }
+
+/// `s` without white space, and how many units that is.
+priv fn without_blanks(s: str) -> (str, u64) {
+    let b: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(b.len)
+    let (at, from) = (0u64, 0u64)
+    while at < b.len {
+        let c = b[at]
+        if c > ' ' && c < 128 { at += 1; continue }
+        let d = std.text.decode_char(s, at)
+        if std.text.is_whitespace(d.c) { out.push_bytes(b[from..at]); from = at + d.len }
+        at += d.len
+    }
+    out.push_bytes(b[from..])
+    let kept = std.text.from_utf8_lossy(out)
+    let n = units(kept)
+    (kept, n)
+}
+
+priv fn unspaced(s: str) -> str { let (kept, _) = without_blanks(s); kept }
+
+/// Where `want` starts in `s` at or after `from`, or the length of `s`.
+priv fn found_from(s: str, from: u64, want: str) -> u64 {
+    let at = from
+    while at + want.len() <= s.len() {
+        at = std.text.find_byte_in(s, at, s.len(), want.byte(0))
+        if at + want.len() > s.len() { break }
+        // By bytes: a match can only begin and end between characters, but a miss may not.
+        if for i in 1..want.len() { if s.byte(at + i) != want.byte(i) { break false } } else { true } { return at }
+        at += 1
+    }
+    s.len()
+}
+
+/// Finds the sentences of a map in the book it is of.
+priv struct Finder { spans: Vec<Span>, order: Vec<u64>, scopes: Vec<Scope>, hrefs: Vec<str>, texts: Vec<str>, near: Vec<u64>, shown: Vec<Shown> }
+
+/// Counts a sentence when the book has it at that place.
+priv fn Finder.meet(mut f: Finder, from: f64, to: f64, href: str, text: str) {
+    let .Some(i) = span_at(f.spans, f.order, from) else { return }
+    if !(from < f.spans[i].to) { return }
+    let (words, n) = without_blanks(text)
+    if words.len() == 0 { return }
+    for k in f.scopes[i].from..f.scopes[i].to {
+        if f.hrefs[k] != href { continue }
+        let at = found_from(f.texts[k], f.near[k], words)
+        if at == f.texts[k].len() && f.near[k] > 0 { at = found_from(f.texts[k], 0, words) }
+        if at < f.texts[k].len() { f.near[k] = at; f.shown.push(Shown { from, to, ink: n }); return }
+    }
+}
+
+/// What grading a book by a map starts from. `.None` when the book cannot be divided.
+priv fn finder_for(book: library.Epub, tracks: Vec<Audio>) -> Option<Finder> {
+    let plan = try { plan_of(book, tracks, true)? } catch { NoMatch { .. } => return .None }
+    let spans = spans_of(book, tracks, plan.scopes)
+    let order = in_time(spans)
+    // Sentences come in reading order, so the next one is nearly always just after the last.
+    .Some(Finder { spans, order, scopes: plan.scopes.clone(), hrefs: [s.href.clone() for s in book.sections], texts: [unspaced(s.text) for s in book.sections], near: [0u64 for _ in book.sections], shown: [] })
+}
+
+/// The report. A book that cannot be divided gets an empty one, so that it is not read again until the map changes.
+priv fn report_of(f: Option<Finder>, gaps: Vec<Gap>, about: MapFacts) -> Report {
+    let r = Report { map_generated_at: about.made.clone(), map_size: about.size, map_digest: about.digest.clone(), graded: "estimate", grade: .None, chapters: [] }
+    if f is .Some(x) { r.chapters = grade_chapters(x.spans, x.shown, gaps); r.regrade() }
+    r
+}
+
+/// Grades a map nobody kept notes on. Only sentences the book has at that place count.
+pub fn estimate(book: library.Epub, tracks: Vec<Audio>, map: str, about: MapFacts) -> Report fails { std.json.Bad } {
+    let m = std.json.decode<GradedMap>(map)?
+    let .Some(f) = finder_for(book, tracks) else { return report_of(.None, [], about) }
+    for p in m.fragments { f.meet(p.start_seconds, p.end_seconds, p.href, p.text) }
+    report_of(.Some(move f), m.recovery_gaps, about)
+}
+
+/// Grades the open map `fd` the same, holding a part of it at a time.
+pub fn estimate_file(book: library.Epub, tracks: Vec<Audio>, fd: std.os.Fd, about: MapFacts) -> Report needs { std.sys.Fs } fails { std.json.Bad } {
+    let part = std.bytes.Bytes.new()
+    let .Some(c) = cut_file(fd, about.size) else {
+        // In an unusual form, or no map.
+        if !read_part(fd, 0, about.size, mut part) { fail odd(0) }
+        let text: Option<str> = try std.text.from_utf8_slice(part.view_of())
+        return if text is .Some(t) { estimate(book, tracks, t, about)? } else { fail odd(0) }
+    }
+    let .Some(f) = finder_for(book, tracks) else { return report_of(.None, [], about) }
+    let p = c.pieces
+    let (base, end) = (0u64, 0u64)
+    for i in 0..p.len() {
+        if p[i].to.to_u64() > end {
+            base = p[i].from.to_u64()
+            end = std.num.min(std.num.max(base + WINDOW, p[i].to.to_u64()), about.size)
+            if !read_part(fd, base, end, mut part) { fail odd(base) }
+        }
+        let (from, to, text) = sentence_at(part, base, p[i])?
+        f.meet(from, to, c.places[p[i].place.to_u64()].href, text)
+    }
+    report_of(.Some(move f), c.gaps, about)
+}
+
+/// `en` from `en-GB`.
+pub fn primary_language(code: str) -> str { std.text.ascii_lower_str(library.trimmed(code.replace("_", "-").split("-")[0].clone())) }

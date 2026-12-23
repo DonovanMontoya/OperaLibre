@@ -1,0 +1,693 @@
+/// HTTP/1.1 connections on event loops. Blood's own streaming replies are chunked and close the
+/// connection, so seeking in audio needs this layer: exact lengths, ranges and keep-alive.
+///
+/// A loop owns its sockets whether they are idle, waiting on a handler or half sent, so a paused
+/// player costs a descriptor and never a worker. Handlers run on workers and see no sockets.
+namespace operalibre
+
+pub const MAX_HEAD: u64 = 32768
+/// Bodies kept in memory. Uploads stream through their own route.
+pub const MAX_BODY: u64 = 2097152
+pub const MAX_COVER: u64 = 8388608
+pub const LOOPS: u64 = 4
+pub const WORKERS_PER_LOOP: u64 = 8
+priv const HEAD_TIMEOUT_NS: u64 = 30000000000
+priv const IDLE_TIMEOUT_NS: u64 = 75000000000
+priv const SWEEP_NS: u64 = 1000000000
+priv const SEND_CHUNK: u64 = 1048576
+/// Bytes one connection may send before the loop turns to the next one.
+priv const TURN_BYTES: u64 = 4194304
+/// How long a refused upload may go on sending before it is cut off.
+priv const LINGER_NS: u64 = 5000000000
+/// The largest buffer a connection keeps between answers.
+priv const KEEP_BUFFER: u64 = 65536
+priv const LISTENER: u64 = 4611686018427387904
+/// Marks the stream to the handler among a connection's events.
+priv const ANSWERS: u64 = 2305843009213693952
+/// A request up to this size is written to the handler without waiting for it to read.
+priv const DIRECT: u64 = 65536
+
+/// One complete request: its bytes, parsed head and buffered body.
+pub struct Req {
+    pub rx: std.bytes.Bytes
+    pub head: http.RequestHead
+    pub body_at: u64
+    pub body_len: u64
+    /// The IPv4 address that connected, in host byte order.
+    /// The other end's address.
+    pub peer: str
+    /// Whether this only asks if a large body, not read yet, is welcome.
+    pub asking: bool = false
+    /// The file a large body was put in.
+    pub spool: Option<str> = .None
+}
+
+/// The bytes `at..end` of an open file.
+pub linear struct FileBody {
+    pub fd: std.os.Fd
+    pub path: str
+    pub at: u64
+    pub end: u64
+    /// Whether the file is only for this answer and goes once it is open.
+    pub temporary: bool = false
+}
+
+pub linear struct Answer {
+    pub bytes: std.bytes.Bytes
+    pub file: Option<FileBody>
+    pub keep: bool
+    /// Says to take in the request's body, at the path in `bytes`.
+    pub go: bool = false
+    /// What follows `bytes`, when it is too large to copy behind them.
+    pub body: Option<std.bytes.Bytes> = .None
+}
+
+/// Turns requests into answers. Runs on many workers at once.
+pub shareable service Handler {
+    fn handle(req: Req) -> Answer;
+}
+
+/// A large body on its way to disk.
+priv linear struct Spool { fd: std.os.Fd, path: str, left: u64 }
+
+/// Drops a body that will not be used, with the folder made for it.
+priv fn Spool.discard(move s: Spool) needs { std.sys.Fs } {
+    let Spool { fd, path, .. } = move s
+    std.sys.close_quiet(move fd)
+    let dir = std.path.parent(path) ?? ""
+    if dir.contains("/$UPLOAD_PREFIX") { let _ = try std.sys.Fs.remove_tree(dir) }
+}
+
+/// Work that may wait, for a worker: a request no stream was free for or whose first try was lost, or an
+/// answer whose file has to be opened.
+priv enum Job { Ask { slot: u64, req: Req, lost: bool }, Open { slot: u64, answer: std.bytes.Bytes } }
+priv linear struct Done { slot: u64, answer: Answer }
+
+priv linear struct Conn {
+    fd: std.os.Fd
+    peer: str
+    rx: std.bytes.Bytes
+    /// Request bytes the running or last answer consumed.
+    used: u64
+    tx: std.bytes.Bytes
+    tx_at: u64
+    file: Option<FileBody>
+    keep: bool
+    busy: bool
+    /// The stream its request went out on, the request, and what came back so far.
+    link: Option<Link>
+    asked: Option<Req>
+    reply: std.bytes.Bytes
+    sending: bool
+    /// Whether the request being read was already told to go on.
+    invited: bool
+    /// Set while a large body is being asked about, then while it arrives.
+    asking: bool
+    spool: Option<Spool>
+    /// Nothing more is answered; what the client still sends is dropped so that it reads the refusal.
+    lingering: bool
+    /// When an idle or incomplete request is given up; 0 for never.
+    deadline: u64
+}
+
+priv enum Step { Wait, Work, Close, Again }
+
+pub fn FileBody.close(move f: FileBody) needs { std.sys.Fs } {
+    let FileBody { fd, .. } = move f
+    std.sys.close_quiet(move fd)
+}
+
+pub fn Answer.close(move a: Answer) needs { std.sys.Fs } {
+    let Answer { file, .. } = move a
+    match move file { .Some(f) => FileBody.close(move f), .None => () }
+}
+
+priv fn Conn.close(move c: Conn) needs { std.sys.Fs, std.sys.Net } {
+    let Conn { fd, file, spool, link, .. } = move c
+    match move link { .Some(l) => Link.close(move l), .None => () }
+    match move spool { .Some(s) => Spool.discard(move s), .None => () }
+    match move file { .Some(f) => FileBody.close(move f), .None => () }
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Replaces the file being sent, closing the old one.
+priv fn Conn.set_file(mut c: Conn, move file: Option<FileBody>) needs { std.sys.Fs } {
+    match move std.mem.replace(mut c.file, move file) { .Some(old) => FileBody.close(move old), .None => () }
+}
+
+priv fn Conn.set_link(mut c: Conn, move link: Link) needs { std.sys.Net } {
+    match move std.mem.replace(mut c.link, .Some(move link)) { .Some(old) => Link.close(move old), .None => () }
+}
+
+priv fn Conn.set_spool(mut c: Conn, move s: Spool) needs { std.sys.Fs } {
+    match move std.mem.replace(mut c.spool, .Some(move s)) { .Some(old) => Spool.discard(move old), .None => () }
+}
+
+priv fn retry(e: std.sys.IoError) -> bool {
+    e.kind is .WouldBlock || e.kind == std.sys.IoKind.Other { code: std.os.EINTR }
+}
+
+/// Index just past the blank line, or 0 while the head is incomplete.
+pub fn head_end(rx: [u8]) -> u64 {
+    for at in 3..rx.len() {
+        if rx[at] == '\n' && rx[at - 1] == '\r' && rx[at - 2] == '\n' && rx[at - 3] == '\r' { return at + 1 }
+    }
+    0
+}
+
+/// Queues a refusal that ends the connection.
+priv fn refuse(mut c: Conn, status: u16, message: str) {
+    c.tx = refusal(status, message)
+    c.tx_at = 0
+    c.keep = false
+    c.sending = true
+}
+
+/// Reads what the socket holds.
+priv fn fill(mut c: Conn) -> Step needs { std.sys.Net } {
+    let room = MAX_HEAD + MAX_COVER + 65536 - c.rx.len()
+    if room == 0 { return .Close }
+    try {
+        if std.sys.Net.recv_upto(c.fd, mut c.rx, std.num.min(room, 65536))? == 0 { .Close } else { .Again }
+    } catch { e => if retry(e) { .Wait } else { .Close } }
+}
+
+/// Finds one whole request at the front of `rx`.
+priv fn next_request(mut c: Conn) -> Option<Req> {
+    let end = head_end(c.rx)
+    if end == 0 {
+        if c.rx.len() >= MAX_HEAD { refuse(mut c, 431, "Request headers are too large") }
+        return .None
+    }
+    let head = try { http.parse_head(c.rx, end, http.ConnLimits { max_head: MAX_HEAD, max_headers: 100 })? } catch {
+        http.Rejected { status, .. } => {
+            refuse(mut c, status, "Bad request")
+            return .None
+        }
+    }
+    if head.chunked {
+        refuse(mut c, 411, "A content length is required")
+        return .None
+    }
+    let from = head.target.off.to_u64()
+    let bulk = is_bulk(head.method, std.text.from_utf8_lossy(c.rx.view_of()[from..from + head.path_len.to_u64()])) && head.content_length > 0
+    if bulk && !c.asking {
+        let first = std.bytes.Bytes.with_capacity(end)
+        first.push_bytes(c.rx.view_of()[..end])
+        c.asking = true
+        return .Some(Req { rx: move first, head, body_at: end, body_len: head.content_length, peer: c.peer.clone(), asking: true })
+    }
+    let target = c.rx.view_of()[from..from + head.path_len.to_u64()]
+    let cover = head.method == http.Method.Post && target.len() > 6 && std.text.from_utf8_lossy(target).ends_with("/cover")
+    if head.content_length > (if cover { MAX_COVER + 65536 } else { MAX_BODY }) {
+        refuse(mut c, 413, "Request body is too large")
+        c.lingering = true
+        return .None
+    }
+    let total = end + head.content_length
+    if c.rx.len() < total {
+        if head.expect_continue && c.rx.len() == end && !c.invited {
+            c.invited = true
+            c.tx.push_str("HTTP/1.1 100 Continue\r\n\r\n")
+            c.sending = true
+        }
+        return .None
+    }
+    let rx = std.bytes.Bytes.with_capacity(total)
+    rx.push_bytes(c.rx.view_of()[..total])
+    c.used = total
+    c.invited = false
+    .Some(Req { rx: move rx, head, body_at: end, body_len: head.content_length, peer: c.peer.clone() })
+}
+
+/// Uploads too large for memory. They are asked about first, so nobody can fill the disk unasked.
+pub fn is_bulk(method: http.Method, path: str) -> bool { method == http.Method.Post && (path == "/api/library/upload" || path == "/api/admin/backup" || (path.starts_with("/api/books/") && path.ends_with("/ebook"))) }
+
+/// Moves a large body to its file as it arrives. `Work` once all of it is there.
+priv fn pump(mut c: Conn, mut s: Spool, now: u64) -> Step needs { std.sys.Fs, std.sys.Net } {
+    let piece = std.bytes.Bytes.with_capacity(SEND_CHUNK)
+    let moved: u64 = 0
+    while s.left > 0 {
+        if moved >= TURN_BYTES { return .Wait }
+        piece.clear()
+        let got: Option<u64> = try { .Some(std.sys.Net.recv_upto(c.fd, mut piece, std.num.min(s.left, SEND_CHUNK))?) } catch { e => if retry(e) { return .Wait } else { .None } }
+        let n = got ?? 0
+        if n == 0 { return .Close }
+        c.deadline = now + IDLE_TIMEOUT_NS
+        if (try std.sys.Fs.write_all(s.fd, piece)).is_err() { return .Close }
+        s.left -= n
+        moved += n
+    }
+    .Work
+}
+
+/// The request for the handler once its body is on disk.
+priv fn spooled(mut c: Conn, path: str) -> Option<Req> {
+    let end = head_end(c.rx)
+    let head = try { http.parse_head(c.rx, end, http.ConnLimits { max_head: MAX_HEAD, max_headers: 100 })? } catch { http.Rejected { .. } => return .None }
+    let first = std.bytes.Bytes.with_capacity(end)
+    first.push_bytes(c.rx.view_of()[..end])
+    c.used = end
+    c.asking = false
+    .Some(Req { rx: move first, head, body_at: end, body_len: 0, peer: c.peer.clone(), spool: .Some(path.clone()) })
+}
+
+/// Sends until the socket is full, the turn is spent or the answer is out.
+priv fn flush(mut c: Conn) -> Step needs { std.sys.Fs, std.sys.Net } {
+    let turn: u64 = 0
+    try {
+        while c.tx_at < c.tx.len() { c.tx_at += std.sys.Net.send_from(c.fd, c.tx, c.tx_at)? }
+        if c.file is .Some(f) {
+            while f.at + turn < f.end {
+                if turn >= TURN_BYTES { break }
+                let sent = std.sys.Net.sendfile(c.fd, f.fd, f.at + turn, std.num.min(f.end - f.at - turn, SEND_CHUNK))?
+                // The file shrank, so the promised length cannot be met.
+                if sent == 0 { return .Close }
+                turn += sent
+            }
+        }
+    } catch { e => {
+        if !retry(e) { return .Close }
+        advance(mut c, turn)
+        return .Wait
+    } }
+    advance(mut c, turn)
+    if c.file is .Some(_) { .Wait } else { .Again }
+}
+
+/// Records `sent` file bytes and drops the file once it is finished.
+priv fn advance(mut c: Conn, sent: u64) needs { std.sys.Fs } {
+    match move std.mem.replace(mut c.file, .None) {
+        .Some(f) => {
+            let FileBody { fd, path, at, end, .. } = move f
+            if at + sent >= end { std.sys.close_quiet(move fd) } else { Conn.set_file(mut c, .Some(FileBody { fd: move fd, path, at: at + sent, end })) }
+        },
+        .None => (),
+    }
+}
+
+/// Moves a connection as far as it can go. `Work` leaves one request in `out`.
+priv fn drive(mut c: Conn, mut out: Option<Req>, now: u64) -> Step needs { std.sys.Fs, std.sys.Net } {
+    loop {
+        if c.sending {
+            match flush(mut c) { .Again => (), step => return step }
+            // An idle connection does not hold on to the listing it was sent.
+            if c.tx.len() > KEEP_BUFFER { c.tx = std.bytes.Bytes.new() } else { c.tx.clear() }
+            c.tx_at = 0
+            c.sending = false
+            if c.lingering {
+                if (try std.sys.Net.shutdown_write(c.fd)).is_err() { return .Close }
+                c.rx.clear()
+                c.deadline = now + LINGER_NS
+                continue
+            }
+            if !c.keep { return .Close }
+            c.rx.consume(c.used)
+            c.used = 0
+            c.deadline = now + IDLE_TIMEOUT_NS
+            // The next request is seldom here yet, and the poller says when it is.
+            if c.rx.len() == 0 {
+                c.rx = std.bytes.Bytes.new()
+                return .Wait
+            }
+        }
+        if c.lingering {
+            c.rx.clear()
+            match fill(mut c) { .Again => continue, step => return step }
+        }
+        if c.spool is .Some(_) {
+            match move std.mem.replace(mut c.spool, .None) {
+                .Some(s) => {
+                    let step = pump(mut c, mut s, now)
+                    if step is .Work {
+                        out = spooled(mut c, s.path)
+                        let Spool { fd, .. } = move s
+                        std.sys.close_quiet(move fd)
+                        if out is .None { return .Close }
+                        c.busy = true
+                        c.deadline = 0
+                        return .Work
+                    }
+                    Conn.set_spool(mut c, move s)
+                    return step
+                },
+                .None => (),
+            }
+        }
+        if c.rx.len() > 0 {
+            out = next_request(mut c)
+            if out is .Some(_) {
+                c.busy = true
+                c.deadline = 0
+                return .Work
+            }
+            if c.sending { continue }
+        }
+        let empty = c.rx.len() == 0
+        match fill(mut c) { .Again => (), step => return step }
+        if empty { c.deadline = now + HEAD_TIMEOUT_NS }
+    }
+}
+
+priv fn now_ns() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
+
+priv linear struct Loop {
+    poll: std.sys.Poller
+    conns: Vec<Option<Conn>>
+    free: Vec<u64>
+}
+
+/// Seats a connection in an empty slot.
+priv fn Loop.put(mut l: Loop, slot: u64, move c: Conn) needs { std.sys.Fs, std.sys.Net } {
+    match move std.mem.replace(mut l.conns[slot], .Some(move c)) { .Some(old) => Conn.close(move old), .None => () }
+}
+
+priv fn token(slot: u64) -> std.sys.Token { std.sys.Token { raw: slot } }
+
+/// Steps one connection and arms the poller for whatever it waits on next.
+priv fn turn(mut l: Loop, jobs: std.sync.Channel<Job>, slot: u64) needs { Relay, Links, Gone, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let .Some(c) = std.mem.replace(mut l.conns[slot], .None) else { return }
+    if c.busy {
+        Loop.put(mut l, slot, move c)
+        return
+    }
+    let req: Option<Req> = .None
+    let step = drive(mut c, mut req, now_ns())
+    let raw = std.os.Fd.borrow(c.fd).raw_fd()
+    let armed = match step {
+        .Close => false,
+        .Work => (try std.sys.Poll.deregister(mut l.poll, raw)).is_ok(),
+        _ => (try std.sys.Poll.modify(mut l.poll, raw, token(slot), std.sys.Interest.of(if c.sending { .Writable } else { .Readable }))).is_ok(),
+    }
+    if !armed {
+        let _ = try std.sys.Poll.deregister(mut l.poll, raw)
+        Conn.close(move c)
+        l.free.push(slot)
+        return
+    }
+    Loop.put(mut l, slot, move c)
+    match move req {
+        .Some(r) => ask(mut l, jobs, slot, r),
+        .None => (),
+    }
+}
+
+/// Sends a request to the handler. The loop does it itself when it can, which saves waking two threads.
+priv fn ask(mut l: Loop, jobs: std.sync.Channel<Job>, slot: u64, req: Req) needs { Relay, Links, Gone, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    Relay.begin()
+    while req.rx.len() <= DIRECT {
+        let .Some(link) = Links.take_free() else { break }
+        // One that closed while idle did not get the request.
+        if Gone.has(link.pid) || (try send_request(link.fd, req)).is_err() {
+            Link.close(move link)
+            continue
+        }
+        if (try std.sys.Poll.register(mut l.poll, std.os.Fd.borrow(link.fd).raw_fd(), token(slot | ANSWERS), std.sys.Interest.of(.Readable))).is_err() {
+            Link.close(move link)
+            let _ = jobs.send(Job.Ask { slot, req: req.clone(), lost: true })
+            return
+        }
+        match move std.mem.replace(mut l.conns[slot], .None) {
+            .Some(c) => {
+                Conn.set_link(mut c, move link)
+                c.asked = .Some(req.clone())
+                c.reply = std.bytes.Bytes.with_capacity(FIRST_READ)
+                Loop.put(mut l, slot, move c)
+            },
+            .None => Link.close(move link),
+        }
+        return
+    }
+    let _ = jobs.send(Job.Ask { slot, req: req.clone(), lost: false })
+}
+
+/// Takes in what the handler has answered so far. Called only when something is there, so it never waits.
+priv fn hear(mut l: Loop, jobs: std.sync.Channel<Job>, slot: u64) needs { Relay, Links, Gone, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let .Some(c) = std.mem.replace(mut l.conns[slot], .None) else { return }
+    let .Some(link) = std.mem.replace(mut c.link, .None) else {
+        Loop.put(mut l, slot, move c)
+        return
+    }
+    let size: Option<u64> = try {
+        let known = answer_length(c.reply)?
+        let most = if known is .Some(n) { std.num.min(n - c.reply.len(), SEND_CHUNK) } else { FIRST_READ - c.reply.len() }
+        if std.sys.Net.recv_upto(link.fd, mut c.reply, most)? == 0 { .None } else { .Some(answer_length(c.reply)? ?? std.u64.MAX) }
+    } catch { _ => .None }
+    if size is .Some(n) {
+        if c.reply.len() < n {
+            // Room for all of it, so that a long answer is not moved again and again as it grows.
+            if n != std.u64.MAX && c.reply.len() <= FIRST_READ && n > FIRST_READ {
+                let whole = std.bytes.Bytes.with_capacity(n)
+                whole.push_bytes(c.reply)
+                c.reply = move whole
+            }
+            Conn.set_link(mut c, move link)
+            Loop.put(mut l, slot, move c)
+            return
+        }
+    }
+    let _ = try std.sys.Poll.deregister(mut l.poll, std.os.Fd.borrow(link.fd).raw_fd())
+    let asked = std.mem.replace(mut c.asked, .None)
+    let reply = std.mem.replace(mut c.reply, std.bytes.Bytes.new())
+    if size is .None {
+        // The handler ended. Its other streams close a moment later; none of them is worth trying.
+        Gone.add(link.pid)
+        Link.close(move link)
+        Loop.put(mut l, slot, move c)
+        if asked is .Some(req) { let _ = jobs.send(Job.Ask { slot, req: req.clone(), lost: true }) }
+        return
+    }
+    offer(move link)
+    if plain_answer(reply) is .Some(keep) {
+        Relay.end()
+        // Sent from where it was received.
+        c.tx = move reply
+        c.tx_at = ANSWER_HEAD
+        start_sending(mut l, jobs, slot, move c, keep)
+        return
+    }
+    Loop.put(mut l, slot, move c)
+    let _ = jobs.send(Job.Open { slot, answer: move reply })
+}
+
+/// Starts sending the answer in `tx`.
+priv fn start_sending(mut l: Loop, jobs: std.sync.Channel<Job>, slot: u64, move c: Conn, keep: bool) needs { Relay, Links, Gone, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let fd = std.os.Fd.borrow(c.fd).raw_fd()
+    c.keep = keep
+    if c.asking {
+        c.keep = false
+        c.lingering = true
+    }
+    c.busy = false
+    c.sending = true
+    Loop.put(mut l, slot, move c)
+    let _ = try std.sys.Poll.register(mut l.poll, fd, token(slot), std.sys.Interest.of(.Writable))
+    turn(mut l, jobs, slot)
+}
+
+/// The address at the other end, or an empty one when it is already gone.
+priv fn peer_of(fd: std.os.Fd) -> str needs { std.os.Libc } {
+    let from = std.os.SockAddrIn { len: 0u8, family: 0u8, port: 0u16, addr: 0u32, zero: [0u8; 120] }
+    let size = std.os.SockLen { len: 128 }
+    try {
+        std.os.Libc.getpeername(std.os.Fd.borrow(fd).raw_fd(), mut from, mut size)?
+        plain_address(std.os.sockaddr_decode(from, size.len)?.ip().text())
+    } catch { std.os.Errno { .. } => "" }
+}
+
+priv fn accept_all(mut l: Loop, jobs: std.sync.Channel<Job>, listener: std.os.Fd) needs { Relay, Links, Gone, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    for _ in 0..64u64 {
+        let .Some(fd) = (try std.sys.Net.accept_nonblocking(listener)).ok() else { return }
+        let slot = if l.free.len() > 0 { l.free.pop() ?? 0 } else {
+            l.conns.push_linear(.None)
+            l.conns.len() - 1
+        }
+        if (try std.sys.Poll.register(mut l.poll, std.os.Fd.borrow(fd).raw_fd(), token(slot), std.sys.Interest.of(.Readable))).is_err() {
+            std.sys.Net.close_quiet(move fd)
+            l.free.push(slot)
+            continue
+        }
+        let peer = peer_of(fd)
+        Loop.put(mut l, slot, Conn {
+            peer,
+            fd: move fd, rx: std.bytes.Bytes.new(), used: 0, tx: std.bytes.Bytes.new(), tx_at: 0, file: .None,
+            keep: true, busy: false, link: .None, asked: .None, reply: std.bytes.Bytes.new(), sending: false, invited: false, asking: false, spool: .None, lingering: false, deadline: now_ns() + HEAD_TIMEOUT_NS,
+        })
+        turn(mut l, jobs, slot)
+    }
+}
+
+priv fn finish_job(job: Job) -> (u64, Answer) needs { Relay, std.sys.Fs } {
+    match job {
+        .Ask { slot, req, lost } => (slot, Relay.handle(req, lost)),
+        .Open { slot, answer } => match move (try unpack(answer)) {
+            .Ok(found) => (slot, move found),
+            // The file changed or went between being chosen and being opened.
+            .Err(_) => (slot, Answer { bytes: refusal(500, "Internal server error."), file: .None, keep: false }),
+        },
+    }
+}
+
+priv fn worker(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, waker: std.sys.Waker) needs { Relay, std.sys.Fs } {
+    loop {
+        let .Some(job) = (try jobs.recv()).ok() else { return }
+        let (slot, answer) = move finish_job(job)
+        match move done.send(Done { slot, answer: move answer }) {
+            .Ok(_) => waker.wake(),
+            .Err(e) => drop_unsent(move e),
+        }
+    }
+}
+
+priv fn drop_unsent(move e: std.sync.SendError<Done>) needs { std.sys.Fs } {
+    match move e {
+        .Full { item } => Done.close(move item),
+        .Closed { item } => Done.close(move item),
+    }
+}
+
+priv fn Done.close(move d: Done) needs { std.sys.Fs } {
+    let Done { answer, .. } = move d
+    Answer.close(move answer)
+}
+
+/// Opens the file for a body that was let in and moves what already arrived into it.
+priv fn start_spool(mut c: Conn, path: str, now: u64) needs { std.sys.Fs } {
+    c.busy = false
+    let end = head_end(c.rx)
+    let expected = false
+    let left = try {
+        let head = http.parse_head(c.rx, end, http.ConnLimits { max_head: MAX_HEAD, max_headers: 100 })?
+        expected = head.expect_continue
+        head.content_length
+    } catch { http.Rejected { .. } => 0u64 }
+    match move (try std.sys.Fs.open(path, .CreateNew)) {
+        .Ok(fd) => {
+            let early = std.num.min(c.rx.len() - end, left)
+            let wrote = (try std.sys.Fs.write_all(fd, c.rx.view_of()[end..end + early])).is_ok()
+            let kept = std.bytes.Bytes.with_capacity(end)
+            kept.push_bytes(c.rx.view_of()[..end])
+            kept.push_bytes(c.rx.view_of()[end + early..])
+            c.rx = move kept
+            let s = Spool { fd: move fd, path: path.clone(), left: left - early }
+            if wrote {
+                Conn.set_spool(mut c, move s)
+                c.deadline = now + IDLE_TIMEOUT_NS
+                if expected && early == 0 {
+                    c.tx.clear()
+                    c.tx.push_str("HTTP/1.1 100 Continue\r\n\r\n")
+                    c.tx_at = 0
+                    c.sending = true
+                }
+                return
+            }
+            Spool.discard(move s)
+        },
+        .Err(_) => (),
+    }
+    refuse(mut c, 500, "Internal server error.")
+    c.lingering = true
+}
+
+/// Gives a finished answer to its connection and starts sending it.
+priv fn deliver(mut l: Loop, jobs: std.sync.Channel<Job>, move d: Done) needs { Relay, Links, Gone, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let Done { slot, answer } = move d
+    Relay.end()
+    match move std.mem.replace(mut l.conns[slot], .None) {
+        .Some(c) => {
+            if answer.go {
+                let path = std.text.from_utf8_lossy(answer.bytes)
+                Answer.close(move answer)
+                start_spool(mut c, path, now_ns())
+                let fd = std.os.Fd.borrow(c.fd).raw_fd()
+                let out = c.sending
+                Loop.put(mut l, slot, move c)
+                let _ = try std.sys.Poll.register(mut l.poll, fd, token(slot), std.sys.Interest.of(if out { .Writable } else { .Readable }))
+                turn(mut l, jobs, slot)
+                return
+            }
+            let Answer { bytes, file, keep, .. } = move answer
+            c.tx = move bytes
+            c.tx_at = 0
+            Conn.set_file(mut c, move file)
+            start_sending(mut l, jobs, slot, move c, keep)
+        },
+        .None => Answer.close(move answer),
+    }
+}
+
+/// Closes connections that never finished a request or sat idle too long.
+priv fn sweep(mut l: Loop, now: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    for slot in 0..l.conns.len() {
+        let expired = if l.conns[slot] is .Some(c) { !c.sending && c.deadline != 0 && c.deadline < now } else { false }
+        if !expired { continue }
+        match move std.mem.replace(mut l.conns[slot], .None) {
+            .Some(c) => {
+                let _ = try std.sys.Poll.deregister(mut l.poll, std.os.Fd.borrow(c.fd).raw_fd())
+                Conn.close(move c)
+                l.free.push(slot)
+            },
+            .None => (),
+        }
+    }
+}
+
+priv fn event_loop(mut l: Loop, listener: std.os.Fd, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>) needs { Relay, Links, Gone, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let events: Vec<std.sys.PollEvent> = []
+    let swept = now_ns()
+    loop {
+        let _ = std.sys.Poll.wait(mut l.poll, mut events, .Some(SWEEP_NS))?
+        for e in events {
+            if e.token.raw == LISTENER { accept_all(mut l, jobs, listener) } else if e.token == std.sys.WAKE_TOKEN { () } else if e.token.raw & ANSWERS != 0 { hear(mut l, jobs, e.token.raw - ANSWERS) } else { turn(mut l, jobs, e.token.raw) }
+        }
+        loop {
+            match move done.try_recv() { .Ok(d) => deliver(mut l, jobs, move d), .Err(_) => break }
+        }
+        let now = now_ns()
+        if now - swept >= SWEEP_NS {
+            sweep(mut l, now)
+            swept = now
+        }
+        if std.tasks.scope_cancelled() { return }
+    }
+}
+
+priv fn run_loop(listener: std.os.Fd) needs { Relay, Links, Gone, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    let waker = std.sys.Poller.waker(mut poll, std.sys.WAKE_TOKEN)?
+    defer std.sys.Waker.release(move waker)
+    std.sys.Poll.register(mut poll, std.os.Fd.borrow(listener).raw_fd(), token(LISTENER), std.sys.Interest.of(.Readable))?
+    let jobs = std.sync.Channel.new<Job>(0)
+    defer std.sync.Channel.release(move jobs)
+    let done = std.sync.Channel.new<Done>(0)
+    defer close_done(move done)
+    let l = Loop { poll: move poll, conns: Vec.new_linear<Option<Conn>>(), free: [] }
+    defer Loop.close(move l)
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..WORKERS_PER_LOOP { tasks.push_linear(fork { worker(jobs, done, waker) }) }
+        let ended = try event_loop(mut l, listener, jobs, done)
+        jobs.close()
+        Vec.drain_with(move tasks) { move task => std.tasks.Task.join_ok(move task) }
+        ended?
+    }
+}
+
+priv fn close_done(move done: std.sync.Channel<Done>) needs { std.sys.Fs } {
+    std.sync.Channel.close_drain(move done) { move d => Done.close(move d) }
+}
+
+priv fn Loop.close(move l: Loop) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    let Loop { poll, conns, .. } = move l
+    let _ = try std.sys.Poll.close(mut poll)
+    Vec.drain_with(move conns) { move slot => match move slot { .Some(c) => Conn.close(move c), .None => () } }
+}
+
+/// Serves `listener` until the loops fail. The listener must not block.
+pub fn serve(listener: std.os.Fd) needs { Relay, Links, Gone, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.sys.IoError>>()
+        for _ in 0..LOOPS { tasks.push_linear(fork { run_loop(listener)? }) }
+        Vec.drain_with(move tasks) { move task => let _ = std.tasks.Task.join(move task) }
+    }
+}

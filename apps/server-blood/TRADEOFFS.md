@@ -1,0 +1,222 @@
+# Trade-offs, weak spots and gaps in the Blood port
+
+Kept up to date with every part that is ported. When something here is fixed, move it to "Settled" with
+the evidence. "Rust" is the server in `apps/server`.
+
+## Speed and size
+
+`compare_speed.py`, 1,500 books (about 3,500 files), optimised Rust build, a laptop with 16 GB, 2026-12-23.
+One client on the same machine; differences under about 20% are noise.
+
+| | Rust | Blood | Better |
+|---|---|---|---|
+| First start and scan | 0.60 s | 0.49 s | Blood |
+| Later start | 0.59 s | 0.37 s | Blood |
+| Memory after the scan | 58 MB | 65 MB | about even |
+| Memory after heavy use | 136 MB | 127 MB | about even |
+| Health check | 0.22 ms | 0.26 ms | about even |
+| One book | 0.52 ms | 0.49 ms | about even |
+| Whole listing | 48 to 119 ms | 53 to 117 ms | Rust, by about 10% in 3 of 4 runs |
+| Whole listing, packed, asked again | 83 ms, 385 KB | 1.0 ms, 386 KB | Blood |
+| Unchanged listing (304) | 0.36 to 0.78 ms | 0.33 to 0.64 ms | Blood, slightly, in 4 of 4 runs on a busy machine |
+| Save a place | 0.73 to 1.62 ms | 0.81 to 1.79 ms | Rust, by about 10% in 4 of 4 runs |
+| Rescan, nothing changed | 449 ms | 361 ms | Blood |
+| Stats page | 0.67 ms | 0.46 ms | Blood |
+| Small requests, 32 at once | 4,440/s | 4,600/s | about even |
+| Listing, 8 at once | 1.5 ms | 5.8 ms | Rust, see below |
+| Stream 400 MB | 0.14 s | 0.12 s | about even |
+| Move a library of 500 MB, in use (one run) | 5.4 s | 2.6 s | Blood |
+| The same, not in use (median of 12) | 1.7 s | 1.6 s | even; single runs vary from 0.7 to 3 s |
+| Program | 33 MB | 14 MB | Blood |
+
+"Listing, 8 at once" is not a fair race: Rust answers most of those with 429, Blood answers them all.
+
+## Trade-offs made on purpose
+
+- **A Blood server only takes packages listed as `server-blood`.** The release
+  scripts make such packages (`package_release.mjs --kind blood`) and refuse one listed as `server`, which a Rust
+  server would install. No release has one yet, and the release workflow does not build one. See `UPDATES.md`.
+- **Updates are fetched over Blood's own TLS,** with the limits named below for Libro.fm, and without the proxy
+  settings Rust honours.
+- **Streams still playing are cut about 2 seconds after an update begins.** Rust gives them up to 30.
+- **A read-along sync that is running starts its current chapter again after an update.**
+- **Requests cross between two processes.** Blood cannot catch a trap, so request code runs apart from the
+  connections. A crash costs one request, not the server. Small requests now go straight from the
+  connection loop to the handler, so the price is no longer measurable.
+- **A handler crash clears failed sign-in counts and the job list.** Both live in its memory.
+- **Freed memory goes back to the system every 20 seconds.** Without that, 32 worker threads kept 2.2 GB.
+- **gzip only.** Rust also offers Brotli and zstd. Packed listings are kept, so they are packed better than other
+  answers.
+- **Two listings are built at a time; more wait their turn,** up to 30 seconds, and then get 503. Rust answers 429 at
+  once. Each one that waits holds a handler thread.
+- **Sign-ins are remembered until something is written.** A change another program makes to the database is only
+  noticed after the server's own next write.
+- **The scan's crash note is not synced to disk.** It survives a crash, not a power cut. A power cut only
+  means a file is parsed again.
+- **Tokens are changed by comparing and swapping one document,** because bsqlite has no `json_each`.
+- **PDFs are sized by estimate,** and ones packed with LZW or ASCII85 count as unreadable.
+- **One worker does all Libation work, in the order asked.** Rust starts a task per job and they queue for one
+  lock. The order is clearer here; nothing runs at the same time either way.
+- **Audible sign-in uses a small terminal module written here** (`server/terminal.blood`). Blood's own terminal
+  package holds C code, which its compiler refuses to build with a Clang installed in a home folder. Linux only.
+- **Libro.fm is reached over Blood's own TLS, which nobody has audited.** A listener's Libro.fm password and
+  sign-in token travel over it. It checks certificates and names (`verify_https.py`), speaks TLS 1.3 only, does
+  not check whether a certificate was revoked, and connects over IPv4 only. Rust uses rustls.
+- **Downloads from Libro.fm say `User-Agent: blood`.** Blood's client always sends one. Rust sends none there.
+- **A queued Libro.fm import reads the account again when its turn comes.** Disconnecting first stops it; Rust
+  goes on with the sign-in it had.
+- **At most three Libro.fm imports download at once** on the whole server, or fewer if the owner allows fewer.
+- **Background work that crashes three times in a row rests for ten minutes** (`server/rest.blood`). It covers the
+  watched folder, loudness, Libation jobs and granting access. Other background work is not covered: it either
+  starts only when someone asks, or is very small.
+- **Read-along maps are kept in memory ready to send.** The last two maps opened stay written out sentence by
+  sentence. Later chapters come faster than from Rust; the first one is slower and it takes about twice the memory.
+- **A known address with the wrong method answers 404,** not 405 as Rust does. No client is known to depend on it.
+- **Read-along maps are made by the same add-on as Rust uses** (a Node program with speech models), run from outside
+  like ffmpeg. Only the server around it is in Blood.
+- **Saved syncs do not carry over between the two servers' checkpoints.** The queue and schedules do. Rust ties a
+  checkpoint to its own source code; here `RUN_REVISION` in `server/runner.blood` must be raised by hand.
+- **A checkpoint trusts a file's size, times and place on disk** instead of reading every audio file again, which
+  is faster on long books. Copying a library to another disk in the middle of a sync starts that book over.
+- **A crash in any request restarts a running sync at its current chapter.** Finished chapters are kept. A sync
+  that is running at three crashes in a row is given up, so that the queue goes on.
+- **OpenAI is sent up to seven pieces at once,** then waits for all of them. Rust keeps a steady seven under way.
+  A pause waits for requests that are under way; Rust drops them.
+- **OpenAI is reached over Blood's own TLS,** as Libro.fm is, with the same limits.
+- **Time zones are read from `/usr/share/zoneinfo`.** Rust carries its own copy. Without that folder a nightly sweep
+  cannot be set.
+- **Moving the library ends with a new request handler.** Connections and files being streamed go on, but what lives
+  only in the handler's memory starts empty: finished jobs, failed sign-ins, an Audible sign-in under way. Rust
+  swaps the folder inside the running process.
+- **While the library moves, uploads and other changes to it get "A library move is in progress".** Rust lets them
+  wait until the move is over, which can be hours.
+- **A model for chapter notes is reached over plain HTTP when the owner gives such an address,** as in Rust, since
+  models at home seldom have a certificate.
+- **Only the places of a map's sentences are held in memory;** each chapter is read from the file. Later chapters take
+  about 1 ms longer than when everything was held, and still less than in Rust.
+- **A whole map's tag is SHA-256, Rust's is SHA-1,** so a client that switches servers fetches it once more.
+- **ffmpeg does the audio work,** as it does for Rust. There is no MP3 or AAC decoder in Blood.
+
+## Where Rust is still better
+
+- **Installing the read-along add-on:** 200 MB takes 0.7 s in Rust and 0.8 to 1.7 s here, partly because the new files
+  are on the disk before they are used.
+- **Damaged or unusual archives:** some ZIPs and signing keys that Rust accepts are refused. ZIP names not marked as
+  UTF-8 come out differently.
+| What | Can Blood match it? |
+|---|---|
+| Web files without packed copies beside them are packed on the way out | Yes, not done. Normal builds have the copies |
+| A fault in background work ends only that work, with nothing else interrupted | Partly. Blood's handler restarts up to three times, then that work is paused. Next: run it in a process of its own |
+| A download is not written to disk first | No, and neither does it here: a book or EPUB download is a second copy on disk while it is made. Next: answers made of several files |
+| E-books and web pages beside a book are packed on the way out | Yes, done for maps only |
+| Starts a finished download's follow-up at once | Close. Blood looks every 50 ms |
+
+## Where Blood is better
+
+- **Updating the web app or the add-on:** the old and the new folder trade places in one step, so no page finds its
+  files missing. The old one is moved, not copied. Removing the add-on takes 0.05 s, in Rust 1.2 s.
+- **An updater that gives up at once does not take the server down.** Rust stops anyway.
+- **Too little room on the disk is reported before a download,** and what a failed one left is removed.
+- **Matching a book to its narration:** 57,000 words take 0.17 to 0.18 s, in Rust 1.0 to 1.1 s. (Measured before the merge, against optimised Rust.)
+- **Large sync maps (22 MB):** the first chapter takes 46 to 97 ms, in Rust 112 to 138; the whole map unpacked 15 to
+  19 ms, in Rust 46 to 55; packed 107 to 138 ms, in Rust 818 to 1,077. Without words both take about 50 ms.
+- **Going back to an older version (`--export-json`):** all ten files are written before any old one is replaced. Rust
+  replaces them one by one. Both write the same files, and each starts from the other's (`verify_legacy.py`).
+- **Changing servers loses nothing.** `script/test_release_upgrade.py` passes with real packages in all 24 scenarios:
+  Blood to Blood, Rust to Blood and Blood to Rust, each also going back, with failed starts, with and without the web
+  app. Places, settings, clips, edits, accounts and files are kept.
+- Starts on an IPv6 `host`. Rust stops with "invalid socket address syntax".
+- A listing that was rebuilt but came out the same still answers 304. Rust sends it again.
+- Tells caches that packed and plain answers differ (`Vary: Accept-Encoding`). Rust does not.
+- Reads some damaged MP4 files that Rust rejects.
+- Converted MP4 files are synced to disk before they replace the original. Rust's are not.
+- While a long Audible download runs, readers still get their last purchase list after 3 seconds. Rust keeps them
+  waiting until the download ends or the request times out.
+- A Libation run left behind by a crash is found and ended at the next start. Rust leaves it running.
+- An archive from Libro.fm is unpacked in steps: 700 MB out of a 696 KB archive took 51 to 56 MB of memory in all. (Rust
+  also writes in steps; it was not measured.)
+- A book as a read-along EPUB: 0.45 s against 0.73 s with 384 MB of audio, and a third of the added memory. One chapter
+  with about 3,000 elements inside one another ends the whole Rust server; here it is answered or refused at once.
+- The same EPUB has the right characters. Rust has 444 HTML names wrong (`&oelig;` vanishes, `&Omega;` becomes `:`),
+  damages pages that start with a byte order mark and a document type, and refuses EPUBs packed by the `zip` program.
+- A crash while reading a file is remembered, and the file is skipped after two.
+- With a 22 MB map: later chapters 2 to 3 ms (Rust 6), its index 0.7 ms (12), without word times 23 ms (44),
+  packed 141 ms (789, though Rust's is 13% smaller), graded after 0.95 s (1.48).
+- A map is checked in pieces during a scan and only its few details are kept. (Rust does the same.) One that
+  crashes the reader twice is left alone.
+
+- Refuses a library move at once when the new disk has too little room. Rust finds out while copying.
+- Map making starts the next window's recognition while the current one is aligned, as Rust does, and never reads
+  whole audio files just to recognise a book after a pause.
+
+## Not tested well
+
+- **Updates:** nothing has been fetched from the real github.com. Rollback was tested with stand-in programs, not with
+  a Blood build that changes the database. A power cut, a full disk, the real add-on package and an installation under
+  systemd are untested. Network and archive failures are compared with Rust by status code only.
+- **Real clients.** Only the web app has been tried, once, before the last several parts. No iPhone or
+  Android app, and no Audiobookshelf or OPDS app, has talked to this server. Packet streams are only
+  checked by script.
+- **Real libraries.** All test audio is made by ffmpeg or damaged on purpose. `verify_library.py` and the
+  speed test use small files; nothing larger than 400 MB, and no library above 1,500 books.
+- **Time.** Nothing has run longer than a few minutes, so slow leaks would not show.
+- **Speed in the normal checks.** `verify_all.sh` does not run `compare_speed.py`, and small test libraries
+  hid a scan that took 33 seconds until 2026-12-22.
+- **Two things at once.** Uploads, edits, scans, restores and conversions are mostly tested one at a time.
+- **A hung handler** (alive but stuck) is not noticed or restarted, and not tested.
+- **A full disk, a read-only disk or a power cut** during a write is not tested.
+- **Measuring loudness two at a time** only happens with 8 or more cores; the single path has no test here.
+- **Security.** Blood's cryptography has not been audited, and nobody has attacked this server. Keep it
+  off the internet.
+- **Other systems.** Linux on x86-64 only.
+- **Libation** is only tested against a made-up one (`fake_libation.py`). No real Audible account, sign-in page
+  or download has been tried, and the 100 and 1,000 download limits and the 10 minute sign-in limit are not
+  reached in tests.
+- **Libro.fm** is only tested against a made-up one, over plain HTTP and with a Rust copy patched to use it. No real
+  account has signed in and no real purchase was downloaded. The encryption is tested apart from it, by
+  `verify_https.py`, and against libro.fm's front page. The 20 second and one hour time limits, 200 pages and
+  20,000 books are not reached.
+- **The watched folder** waits 3 seconds in tests instead of 60. Network drives were not tried.
+- **Read-along maps** in tests are made up (`verify_sync.py`), with silent audio. No map from a real book was used,
+  no app has read along with this server, and each map is small except in one speed test run by hand.
+- **Making read-along maps** is tested against stand-ins (`fake_aligner.py`), never with the real add-on, real speech
+  or a graphics card. Time limits (two hours, ten minutes) are not reached. OpenAI is a stand-in too.
+- **Read-along matching** (`readalong/`) equals Rust's over 6,000 made-up cases, but never saw real speech.
+- **A map that is a bare JSON list** is taken for a map by Rust's scan and refused here. Neither can be read along.
+- **Chapter notes** are tested against a made-up model, over plain HTTP. No real model has written any here, and the
+  prompts are only checked to be the same as Rust's.
+- **Read-along EPUBs** over 4 GB, in KOReader itself, or with a client that stalls halfway.
+- **Moving the library** was tried with half a gigabyte, on one disk. A disk that fills up, disappears or lies about
+  what it wrote was not.
+- **bsqlite** against a database another program is writing to, beyond the one start-up case.
+- **A port that a server just stopped still holds** is now tried for three seconds. Before, a start right after a stop
+  could fail (seen once in `verify_updates.py`). Written after the last test run, not tested yet.
+- **Link-time optimisation** (`--lto full`) made the server larger and not measurably faster. The runs were too noisy to
+  rule out a small gain.
+- **A map overwritten in place while it is being read** answers 500. No test does that.
+
+## Not tested at all, because not ported
+
+Book gifts (being written) and the phone and Mac apps. The web app has its own list, `apps/web-blood/TRADEOFFS.md`.
+
+## Settled
+
+| Found | What it was | Fixed |
+|---|---|---|
+| 2026-12-23 | A database from an older version was refused: bsqlite's `query` does not answer `PRAGMA table_info` in any form | The column is asked for instead, `verify_legacy.py` |
+| 2026-12-22 | The setting that returns freed memory was undone by Blood's own start-up code: 512 MB after heavy use | Set after it, 125 MB |
+| 2026-12-22 | Grouping editions compared every book with every other | Looked up instead, part of the faster first scan |
+| 2026-12-22 | The sessions page copied every edition group | It no longer does |
+| 2026-12-22 | A place and its listening time were two writes, so a crash between them lost the time | One transaction |
+| 2026-12-22 | Grading a map trapped when a search stopped inside a multi-byte letter | Compared by bytes. Found by `verify_sync.py`; the server stayed up because the work was paused |
+| 2026-12-22 | Lowercasing `İ` differs between Blood and Rust, which changed 2,889 matching answers | Handled in `readalong/words.blood`. Blood's own `lower` still differs, also where titles are compared |
+| 2026-12-22 | A fault in background work restarted the request handler without end: 407 times in one test run | Paused after three, the rest keeps working, `verify_crash.py` |
+| 2026-12-22 | The watched folder's first look could trap, because the clock was read before the time it was compared with | Read in the right order |
+| 2026-12-22 | Packed tracks in a Libro.fm archive were refused as damaged | The decoder now gets the ending it waits for |
+| 2026-12-22 | Every scanned file waited for a disk sync: 33 s for 1,500 books | Now 0.9 s |
+| 2026-12-22 | Each request copied the whole library: listing 229 ms, "unchanged" 178 ms, 2.2 GB | 32 ms, 0.4 ms, 487 MB |
+| 2026-12-22 | Failed sign-ins counted per IPv6 address, so changing address allowed more guesses | Counted per /64, as in Rust |
+| 2026-12-22 | ffmpeg installed as a link was not found | Links are followed |
+| 2026-12-22 | No compression, no listing pages, no IPv6 | Added, `verify_delivery.py` |
+| 2026-12-22 | Ratings showed on the wrong edition after relinking, from a speed-up made the same day | Caught by `verify_history.py`, fixed |
+| 2026-12-22 | A password reset that lost a race still signed the listener out | Only after the change is stored |

@@ -1,0 +1,464 @@
+/// Large files in and out: uploads read from disk as forms, and books packed as ZIP archives.
+/// Nothing here holds a whole file in memory.
+namespace operalibre
+
+pub const UPLOAD_PREFIX: str = ".operalibre-upload-"
+pub const ARCHIVE_PREFIX: str = "operalibre-"
+priv const PIECE: u64 = 262144
+priv const MAX_FILES: u64 = 1000
+priv const GIB_BYTES: u64 = 1073741824
+
+/// The system's `struct statvfs` on 64-bit Linux.
+@repr(C)
+pub struct VolumeStat { bsize: u64, frsize: u64, blocks: u64, bfree: u64, bavail: u64, files: u64, ffree: u64, favail: u64, fsid: u64, flag: u64, namemax: u64, a: u64, b: u64, c: u64 }
+
+@target(os: "linux")
+pub shareable extern service VolumeSys { fn statvfs(path: std.ffi.CStr, mut out: VolumeStat) -> i32 fails { std.os.Errno } = "statvfs"; fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod"; fn utimensat(folder: i32, path: std.ffi.CStr, times: std.os.FileTimes, flags: i32) -> i32 fails { std.os.Errno } = "utimensat"; fn mallopt(what: i32, value: i32) -> i32 = "mallopt"; fn malloc_trim(keep: u64) -> i32 = "malloc_trim"; fn kill(pid: i32, signal: i32) -> i32 = "kill"; fn copy_file_range(from: i32, from_at: Option<std.ffi.Ptr<i64>>, to: i32, to_at: Option<std.ffi.Ptr<i64>>, len: u64, flags: u32) -> i64 fails { std.os.Errno } = "copy_file_range"; fn sync_file_range(fd: i32, at: i64, len: i64, how: u32) -> i32 = "sync_file_range"; fn renameat2(from_folder: i32, from: std.ffi.CStr, to_folder: i32, to: std.ffi.CStr, how: u32) -> i32 fails { std.os.Errno } = "renameat2"; fn syncfs(fd: i32) -> i32 = "syncfs"; }
+
+
+/// Has the C library give large blocks back to the system when they are freed. By default each of the
+/// many worker threads keeps the largest it ever used, which added up to a gigabyte for a big library.
+pub fn return_memory() needs { VolumeSys } {
+    // Blood changes the same settings itself, once, when the first large block is asked for. Ask for one now, so
+    // that it does not undo these later.
+    let first = std.bytes.Bytes.with_capacity(1048576)
+    first.push_byte(0)
+    let _ = first.len().black_box()
+    // The size past which a block is its own mapping, how much free memory to keep, and how many heaps.
+    let settings: Vec<(i32, i32)> = [(-3, 262144), (-1, 8388608), (-8, 4)]
+    for (what, value) in settings { let _ = VolumeSys.mallopt(what, value) }
+}
+
+/// Hands back what is free now. Small pieces stay with the thread that used them until this is asked for.
+pub fn give_back() needs { VolumeSys } { let _ = VolumeSys.malloc_trim(0) }
+
+/// Bytes an ordinary user may still write to the volume holding `path`.
+priv fn free_space(path: str) -> Option<u64> needs { VolumeSys } {
+    let s = VolumeStat { bsize: 0, frsize: 0, blocks: 0, bfree: 0, bavail: 0, files: 0, ffree: 0, favail: 0, fsid: 0, flag: 0, namemax: 0, a: 0, b: 0, c: 0 }
+    try {
+        provide { std.mem.Arena } { let _ = VolumeSys.statvfs(std.ffi.CStr.from_str(path)?, mut s)? }
+        .Some(s.bavail * s.frsize)
+    } catch { _ => .None }
+}
+
+/// Slow work for one request: archives and clips, counted so a small server is not asked for too many at
+/// once, and the programs and results they need.
+pub shareable service Packing {
+    fn begin() -> bool;
+    fn end();
+    /// Room left on the volume holding `path`.
+    fn room(path: str) -> Option<u64>;
+    fn tools() -> Option<Tools>;
+    /// Gives a file the permissions another had.
+    fn copy_mode(mode: u32, path: str);
+    /// Reads from the phone app's view of the open file `fd`.
+    fn packets(key: str, fd: std.os.Fd, size: u64, from: u64, count: u64, mut out: std.bytes.Bytes) -> PacketRead;
+    /// One clip is cut at a time.
+    fn start_cut() -> bool;
+    fn end_cut();
+    fn run(c: std.sys.Command) -> std.sys.Output fails { std.sys.IoError };
+    /// What a compact stream of the open file `fd` leaves out and how long its front is. `.None` when it has none.
+    fn front(key: str, fd: std.os.Fd, size: u64) -> Option<(u64, u64)>;
+    /// Adds part of that front to `out`. False when the file no longer gives one.
+    fn front_piece(key: str, fd: std.os.Fd, size: u64, from: u64, to: u64, mut out: std.bytes.Bytes) -> bool;
+}
+
+/// A compact front already made, or that a file has none.
+priv struct Fronted { key: str, removed: u64, bytes: std.bytes.Bytes }
+
+priv fn no_fronts() -> Vec<Fronted> { [] }
+
+pub layer Packing.Live(most: u64, tools: Option<Tools>): Packing needs { VolumeSys, std.sys.Process, std.sys.Fs } {
+    let views: std.sync.Mutex<Vec<PacketView>> = std.sync.Mutex.new(no_views())
+    let cutting: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    let fronts: std.sync.Mutex<Vec<Fronted>> = std.sync.Mutex.new(no_fronts())
+    let now: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+    fn begin() -> bool { now.with { mut n => if n >= most { false } else { n += 1; true } } }
+    fn end() { now.with { mut n => n -= 1 } }
+    fn room(path: str) -> Option<u64> { free_space(path) }
+    fn tools() -> Option<Tools> { tools.clone() }
+    fn copy_mode(mode: u32, path: str) { try { provide { std.mem.Arena } { let _ = VolumeSys.chmod(std.ffi.CStr.from_str(path)?, mode)? } } catch { _ => () } }
+    fn packets(key: str, fd: std.os.Fd, size: u64, from: u64, count: u64, mut out: std.bytes.Bytes) -> PacketRead { views.with { mut all => read_packets(mut all, key, fd, size, from, count, mut out) } }
+    fn start_cut() -> bool { !cutting.swap(true, std.sync.Ordering.AcqRel) }
+    fn end_cut() { cutting.store(false, std.sync.Ordering.Release) }
+    fn run(c: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } { std.sys.Process.run_status(c)? }
+    fn front(key: str, fd: std.os.Fd, size: u64) -> Option<(u64, u64)> {
+        // Held while one is made, so many requests for a book do not each read its whole index.
+        fronts.with { mut all => front_of(mut all, key, fd, size) }
+    }
+    fn front_piece(key: str, fd: std.os.Fd, size: u64, from: u64, to: u64, mut out: std.bytes.Bytes) -> bool {
+        fronts.with { mut all =>
+            if front_of(mut all, key, fd, size) is .Some((_, length)) { if to <= length { out.push_bytes(all[all.len() - 1].bytes.view_of()[from..to]); true } else { false } } else { false }
+        }
+    }
+}
+
+/// Whether `c` is one of the characters file systems or browsers reject in names.
+priv fn is_unsafe(b: u8, slash: bool) -> bool {
+    b < 32 || b == 127 || b == '\\' || b == ':' || b == '*' || b == '?' || b == '"' || b == '<' || b == '>' || b == '|' || (slash && b == '/')
+}
+
+priv fn replaced(s: str, slash: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        // U+0080 to U+009F are control characters too.
+        if s.byte(i) == 194 && i + 1 < s.len() && s.byte(i + 1) < 160 {
+            out.push_byte('_')
+            i += 2
+            continue
+        }
+        out.push_byte(if is_unsafe(s.byte(i), slash) { '_' } else { s.byte(i) })
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// A client's name made safe to use as one.
+pub fn safe_name(s: str) -> str {
+    let t = replaced(s, true).trim().clone()
+    let (from, to) = (0u64, t.len())
+    while from < to && t.byte(from) == '.' { from += 1 }
+    while to > from && t.byte(to - 1) == '.' { to -= 1 }
+    if from == to { "audiobook" } else { t[from..to].clone() }
+}
+
+priv fn entry_name(s: str, mut used: Map<str, bool>) -> str {
+    let t = replaced(s, false)
+    let from: u64 = 0
+    while from < t.len() && t.byte(from) == '/' { from += 1 }
+    let name = if from == t.len() { "track" } else { t[from..].clone() }
+    let dot = name.len()
+    while dot > 0 && name.byte(dot - 1) != '.' { dot -= 1 }
+    let (stem, tail) = if dot == 0 || dot == name.len() { (if dot == 0 { name.clone() } else { name[..dot - 1].clone() }, "") } else { (name[..dot - 1].clone(), name[dot - 1..].clone()) }
+    let tried = name
+    let n: u64 = 2
+    // Different names can become the same once made safe.
+    while used.get_view(tried) is .Some(_) { tried = "$stem ($n)$tail"; n += 1 }
+    used.insert(tried.clone(), true)
+    tried
+}
+
+priv fn put16(mut b: std.bytes.Bytes, n: u64) { b.push_u16_le(n.to_u16()) }
+priv fn put32(mut b: std.bytes.Bytes, n: u64) { b.push_u32_le(n.to_u32()) }
+
+priv struct Packed { name: str, crc: u32, size: u64, at: u64 }
+
+/// The header before a stored file. Sizes go in the ZIP64 field, so no file is too large.
+priv fn local_head(p: Packed) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    put32(mut b, 67324752); put16(mut b, 45); put16(mut b, 2048); put16(mut b, 0); put16(mut b, 0); put16(mut b, 33)
+    put32(mut b, p.crc.to_u64()); put32(mut b, 4294967295); put32(mut b, 4294967295)
+    put16(mut b, p.name.len()); put16(mut b, 20)
+    b.push_str(p.name)
+    put16(mut b, 1); put16(mut b, 16); b.push_u64_le(p.size); b.push_u64_le(p.size)
+    b
+}
+
+/// The index at the end of an archive.
+priv fn directory(files: Vec<Packed>, at: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for p in files {
+        put32(mut b, 33639248); put16(mut b, 813); put16(mut b, 45); put16(mut b, 2048); put16(mut b, 0); put16(mut b, 0); put16(mut b, 33)
+        put32(mut b, p.crc.to_u64()); put32(mut b, 4294967295); put32(mut b, 4294967295)
+        put16(mut b, p.name.len()); put16(mut b, 28); put16(mut b, 0); put16(mut b, 0); put16(mut b, 0)
+        // A regular file its owner can read and write.
+        put32(mut b, 2175008768); put32(mut b, 4294967295)
+        b.push_str(p.name)
+        put16(mut b, 1); put16(mut b, 24); b.push_u64_le(p.size); b.push_u64_le(p.size); b.push_u64_le(p.at)
+    }
+    let size = b.len()
+    put32(mut b, 101075792); b.push_u64_le(44); put16(mut b, 45); put16(mut b, 45); put32(mut b, 0); put32(mut b, 0)
+    b.push_u64_le(files.len()); b.push_u64_le(files.len()); b.push_u64_le(size); b.push_u64_le(at)
+    put32(mut b, 117853008); put32(mut b, 0); b.push_u64_le(at + size); put32(mut b, 1)
+    put32(mut b, 101010256); put16(mut b, 0); put16(mut b, 0); put16(mut b, 65535); put16(mut b, 65535); put32(mut b, 4294967295); put32(mut b, 4294967295); put16(mut b, 0)
+    b
+}
+
+priv fn read_piece(fd: std.os.Fd, at: u64, most: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    into.clear()
+    std.sys.Fs.read_at(fd, at, std.num.min(most, PIECE), mut into)?
+}
+
+/// Copies one track into the archive and fills in its header.
+priv fn pack_file(out: std.os.Fd, from: std.os.Fd, name: str, at: u64) -> Packed needs { std.sys.Fs } fails { std.sys.IoError } {
+    let p = Packed { name: name.clone(), crc: 0, size: 0, at }
+    std.sys.Fs.write_all(out, local_head(p))?
+    let piece = std.bytes.Bytes.with_capacity(PIECE)
+    loop {
+        let got = read_piece(from, p.size, PIECE, mut piece)?
+        if got == 0 { break }
+        p.crc = std.hash.crc32_from(p.crc, piece)
+        std.sys.Fs.write_all(out, piece)?
+        p.size += got
+    }
+    let head = local_head(p)
+    let done: u64 = 0
+    while done < head.len() { done += std.sys.Fs.write_at(out, at + done, head.view_of()[done..])? }
+    p
+}
+
+priv fn pack(path: str, root: str, b: Shelved) needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let out = std.sys.Fs.open(path, .ReadWriteCreateNew)?
+    defer std.sys.close_quiet(move out)
+    let used: Map<str, bool> = Map.new()
+    let files: Vec<Packed> = []
+    let at: u64 = 0
+    for i in 0..b.paths.len() {
+        match move open_contained(b.paths[i], root) {
+            .Some(from) => {
+                defer std.sys.close_quiet(move from)
+                let p = pack_file(out, from, entry_name(library.file_name(b.paths[i]), mut used), at)?
+                at += 30 + p.name.len() + 20 + p.size
+                files.push(p)
+            },
+            .None => fail stop_with(500, "Internal server error."),
+        }
+    }
+    std.sys.Fs.write_all(out, directory(files, at))?
+}
+
+priv fn attachment(name: str, kind: str) -> str {
+    let (plain, coded) = ("", "")
+    for c in std.text.chars(name) {
+        let one = ""
+        std.text.push_char(mut one, c)
+        plain.push(if one.len() == 1 && one != "\"" { one } else { "_" })
+    }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let kept = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '!' || b == '#' || b == '$' || b == '&' || b == '+' || b == '-' || b == '.' || b == '^' || b == '_' || b == '`' || b == '|' || b == '~'
+        if kept { coded.push(name[i..i + 1]) } else {
+            coded.push("%")
+            for d in [b / 16, b % 16] { let n = d.to_u64(); coded.push("0123456789ABCDEF"[n..n + 1]) }
+        }
+    }
+    "content-disposition: attachment; filename=\"$plain.$kind\"; filename*=UTF-8''$coded.$kind\r\n"
+}
+
+/// A whole book as one ZIP. The connection process deletes the archive as soon as it has it open.
+pub fn download_book(req: Req, root: str, b: Shelved, limits: FileLimits) -> Answer needs { Packing, std.sys.Fs, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    if b.paths.len() == 0 { fail stop_with(404, "No tracks available for download") }
+    if !Packing.begin() { fail stop_with(429, "The configured number of book archives are already being prepared or downloaded. Try again shortly.") }
+    defer Packing.end()
+    try {
+        let size: u64 = 0
+        for p in b.paths { size += std.sys.Fs.stat(p)?.len }
+        if limits.download is .Some(most) { if size > most { fail stop_with(413, "Book downloads are limited to ${most / GIB_BYTES} GiB.") } }
+        let free = Packing.room(limits.folder) ?? 0
+        if free < limits.reserve || free - limits.reserve < size {
+            fail stop_with(507, "Not enough archive space: this download needs ${(size + GIB_BYTES - 1) / GIB_BYTES} GiB while preserving the configured ${limits.reserve / GIB_BYTES} GiB free-space reserve.")
+        }
+        let path = "${limits.folder}/$ARCHIVE_PREFIX${new_session_token()?}.zip"
+        errdefer { let _ = try std.sys.Fs.remove(path) }
+        pack(path, root, b)?
+        let title = apply_edits(b.book, b.edits).title
+        let end = std.sys.Fs.stat(path)?.len
+        let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        let bytes = head_bytes(200, end, "content-type: application/zip\r\ncache-control: private\r\n${attachment(safe_name(title), "zip")}", req.head.keep_alive)
+        if req.head.method == http.Method.Head {
+            std.sys.close_quiet(move file)
+            std.sys.Fs.remove(path)?
+            return Answer { bytes: move bytes, file: .None, keep: req.head.keep_alive }
+        }
+        Answer { bytes: move bytes, file: .Some(FileBody { fd: move file, path, at: 0, end, temporary: true }), keep: req.head.keep_alive }
+    } catch { std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" }, _ => ? }
+}
+
+pub struct FileLimits {
+    pub upload: Option<u64>
+    pub download: Option<u64>
+    pub folder: str
+    pub reserve: u64
+}
+
+/// Clears what an earlier process left half done. Runs before any request does.
+pub fn sweep_unfinished(root: str, folder: str, data: str) needs { std.sys.Fs } {
+    for at in [root.clone(), data.clone()] { for e in std.sys.Fs.list(at) ?? [] { if e.name.starts_with(UPLOAD_PREFIX) && e.kind == std.sys.FileKind.Dir { let _ = try std.sys.Fs.remove_tree("$at/${e.name}") } } }
+    for e in std.sys.Fs.list(folder) ?? [] { if e.name.starts_with(ARCHIVE_PREFIX) && (e.name.ends_with(".zip") || e.name.ends_with(".m4a")) { let _ = try std.sys.Fs.remove("$folder/${e.name}") } }
+}
+
+/// Whether an upload may start, asked before any of it is read. Answers where to put it.
+pub fn admit_upload(req: Req, root: str, me: User, limits: FileLimits) -> Answer needs { std.sys.Fs, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    if !is_admin(me) { fail stop_with(403, "Administrator access is required.") }
+    if form_boundary(req.header("content-type") ?? "") is .None { return answer(400, "content-type: text/plain; charset=utf-8\r\n", "Invalid `boundary` for `multipart/form-data` request", req) }
+    // The form around the files is small; its own limit is checked once it is read.
+    if limits.upload is .Some(most) { if req.body_len > most && req.body_len - most > 16777216 { fail stop_with(413, "Audiobook uploads are limited to ${most / GIB_BYTES} GiB.") } }
+    try {
+        std.sys.Fs.make_dir_all(root)?
+    } catch { std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" } }
+    let_in(root)?
+}
+
+/// Makes a hidden folder in `where` for a body and tells the connection process to fill it.
+pub fn let_in(where: str) -> Answer needs { std.sys.Fs, std.sys.Random } fails { StoreError, std.os.Errno } {
+    let dir = "$where/$UPLOAD_PREFIX${new_session_token()?}"
+    try { std.sys.Fs.create_dir_mode(dir, 511)? } catch { std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" } }
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("$dir/.body")
+    Answer { bytes: move bytes, file: .None, keep: false, go: true }
+}
+
+/// A form being read from disk through a window.
+pub struct Window { bytes: std.bytes.Bytes, at: u64, size: u64 }
+
+pub fn Window.fill(mut w: Window, fd: std.os.Fd) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let from = w.at + w.bytes.len()
+    if from >= w.size { return }
+    let more = std.bytes.Bytes.with_capacity(PIECE)
+    if read_piece(fd, from, w.size - from, mut more)? > 0 { w.bytes.push_bytes(more) }
+}
+
+pub fn Window.drop(mut w: Window, n: u64) {
+    w.bytes.consume(n)
+    w.at += n
+}
+
+/// Whether the window holds the rest of the form.
+pub fn Window.is_last(w: Window) -> bool { w.at + w.bytes.len() >= w.size }
+
+priv fn torn() -> Refused { stop_with(400, "The audiobook upload could not be read.") }
+
+/// Moves one part's contents to `out`, or drops them, and stops after the boundary. Answers its size.
+priv fn take_part(mut w: Window, fd: std.os.Fd, mark: str, out: Option<std.os.Fd>, most: u64, over: Refused) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let size: u64 = 0
+    loop {
+        let d = w.bytes.view_of()
+        let end = find_in(d, 0, mark)
+        // The boundary may be cut in half by the window's edge.
+        let sure = if end < d.len() { end } else if d.len() >= mark.len() { d.len() - (mark.len() - 1) } else { 0 }
+        let found = end < d.len()
+        size += sure
+        if size > most { fail over.clone() }
+        if out is .Some(to) { if sure > 0 { std.sys.Fs.write_all(to, d[..sure])? } }
+        if !found && w.is_last() { fail torn() }
+        w.drop(if found { sure + mark.len() } else { sure })
+        if found { return size }
+        w.fill(fd)?
+    }
+}
+
+/// The upload's files in place under `dir`, and the book's name.
+priv fn unpack_upload(req: Req, body: std.os.Fd, dir: str, root: str, limits: FileLimits) -> str needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let .Some(boundary) = form_boundary(req.header("content-type") ?? "") else { fail torn() }
+    let w = Window { bytes: std.bytes.Bytes.new(), at: 0, size: std.sys.Fs.size(body)? }
+    w.fill(body)?
+    let opening = "--$boundary"
+    if !matches_at(w.bytes, 0, opening) { fail torn() }
+    w.drop(opening.len())
+    let mark = "\r\n--$boundary"
+    let name: Option<str> = .None
+    let seen: Map<str, bool> = Map.new()
+    let left = limits.upload ?? std.u64.MAX
+    let sheets: Vec<str> = []
+    let audio: Map<str, str> = Map.new()
+    loop {
+        while w.bytes.len() < MAX_PART_HEAD + 8 && !w.is_last() { w.fill(body)? }
+        if matches_at(w.bytes, 0, "--") { break }
+        if !matches_at(w.bytes, 0, "\r\n") { fail torn() }
+        let end = find_in(w.bytes, 2, "\r\n\r\n")
+        if end == w.bytes.len() || end > MAX_PART_HEAD { fail torn() }
+        let (field, file) = part_names(std.text.from_utf8_lossy(w.bytes.view_of()[2..end]))
+        w.drop(end + 4)
+        if field == Option<str>.Some("bookName") {
+            name = .Some(book_name(mut w, body, mark, root)?)
+        } else if field == Option<str>.Some("files") {
+            if seen.len() >= MAX_FILES { fail stop_with(400, "An audiobook can contain at most $MAX_FILES files.") }
+            let .Some(given) = file else { fail stop_with(400, "Every upload must have a file name.") }
+            let safe = safe_name(given)
+            if safe.len() > 255 { fail stop_with(400, "The file name '$safe' is too long.") }
+            let cue = library.is_cue(safe)
+            if !cue && !library.is_audio(safe) { fail stop_with(400, "'$safe' is not a supported audiobook file.") }
+            if seen.get_view(std.text.lower(safe)) is .Some(_) { fail stop_with(400, "The upload contains more than one file named '$safe'.") }
+            seen.insert(std.text.lower(safe), true)
+            let fd = std.sys.Fs.open("$dir/$safe", .CreateNew)?
+            let out: Option<std.os.Fd> = .Some(move fd)
+            defer close_maybe(move out)
+            let small = cue && left > library.MAX_CUE
+            let over = if small { "CUE sheets are limited to 1 MiB." } else { "Audiobook uploads are limited to ${(limits.upload ?? 0) / GIB_BYTES} GiB." }
+            let size = take_part(mut w, body, mark, out, if small { library.MAX_CUE } else { left }, stop_with(413, over))?
+            if size == 0 { fail stop_with(400, "'$safe' is empty and cannot be added to the library.") }
+            left -= size
+            if cue { sheets.push(safe) } else { audio.insert(given, safe) }
+        } else {
+            let none: Option<std.os.Fd> = .None
+            defer close_maybe(move none)
+            let _ = take_part(mut w, body, mark, none, std.u64.MAX, torn())?
+        }
+    }
+    if audio.len() == 0 { fail stop_with(400, "Choose at least one supported audiobook file to upload.") }
+    let .Some(n) = name else { fail stop_with(400, "Book name is required.") }
+    for s in sheets { check_cue(dir, s, audio)? }
+    n
+}
+
+/// Makes sure an uploaded sheet fits the audio sent with it, under the names that was saved as.
+priv fn check_cue(dir: str, sheet: str, audio: Map<str, str>) needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let path = "$dir/$sheet"
+    let changed: Map<str, str> = Map.new()
+    for given in audio.keys() { if audio.get_cloned(given) is .Some(now) { if now != given { changed.insert(given.clone(), now) } } }
+    try {
+        let text = library.load_cue(path)?
+        let fixed = if changed.len() > 0 { library.renamed_cue(text, changed)? } else { text.clone() }
+        let files = library.read_cue(fixed)?
+        for name in files.keys() {
+            if !audio.values().contains(name) { fail stop_with(400, "'$sheet' names '$name'. Choose the matching audio file or correct the FILE line.") }
+            let chapters = files.get_cloned(name) ?? []
+            if !library.close_cue(mut chapters, library.length_of("$dir/$name")) { fail library.BadCue { why: "Chapter starts must be before the end of the audio" } }
+        }
+        if fixed != text { std.sys.Fs.write_atomic(path, fixed)? }
+    } catch { library.BadCue { why } => fail stop_with(400, "Could not use '$sheet': $why."), _ => ? }
+}
+
+priv fn close_maybe(move fd: Option<std.os.Fd>) needs { std.sys.Fs } { match move fd { .Some(f) => std.sys.close_quiet(move f), .None => () } }
+
+/// Reads the short text field that names the book.
+priv fn book_name(mut w: Window, body: std.os.Fd, mark: str, root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    while w.bytes.len() < 1024 + mark.len() && !w.is_last() { w.fill(body)? }
+    let end = find_in(w.bytes, 0, mark)
+    if end == w.bytes.len() && w.is_last() { fail torn() }
+    if end > 1024 { fail stop_with(400, "Book name is too long.") }
+    let raw = try { std.text.from_utf8_slice(w.bytes.view_of()[..end])? } catch { std.Malformed { .. } => fail stop_with(400, "Book name must be valid UTF-8.") }
+    w.drop(end + mark.len())
+    let t = raw.trim().clone()
+    let count: u64 = 0
+    for _ in std.text.chars(t) { count += 1 }
+    if count == 0 || count > 200 { fail stop_with(400, "Book name must be between 1 and 200 characters.") }
+    let safe = safe_name(t)
+    if safe.len() > 240 { fail stop_with(400, "Book name is too long.") }
+    if std.sys.Fs.exists("$root/$safe")? { fail taken(safe) }
+    safe
+}
+
+priv fn taken(name: str) -> Refused { stop_with(409, "A library folder named '$name' already exists. Choose another book name.") }
+
+/// Turns a received upload into a book. Until the last step it sits in a folder no scan looks at.
+pub fn finish_upload(req: Req, root: str, me: User, limits: FileLimits) -> Answer needs { Catalogue, Store, History, std.sys.Fs } fails { Refused, StoreError } {
+    if !is_admin(me) { fail stop_with(403, "Administrator access is required.") }
+    let body = req.spool ?? ""
+    let dir = std.path.parent(body) ?? ""
+    if !dir.starts_with("$root/$UPLOAD_PREFIX") { fail torn() }
+    try {
+        errdefer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let fd = std.sys.Fs.open(body, .ReadNonBlockNoFollow)?
+        defer std.sys.close_quiet(move fd)
+        let name = unpack_upload(req, fd, dir, root, limits)?
+        std.sys.Fs.remove(body)?
+        if std.sys.Fs.exists("$root/$name")? { fail taken(name) }
+        std.sys.Fs.rename(dir, "$root/$name")?
+    } catch { std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" }, _ => ? }
+    let _ = Catalogue.rescan()?
+    every_book(req, me)?
+}
+
+/// The library with every detail, as the routes that change it answer.
+pub fn every_book(req: Req, me: User) -> Answer needs { Catalogue, Store, History } fails { StoreError } {
+    let who = listener(me, .None)?
+    let out = "["
+    for b in Catalogue.all() {
+        if out.len() > 1 { out.push(",") }
+        out.push(who.dress(b, b.full()))
+    }
+    out.push("]")
+    json_answer(200, out, req)
+}

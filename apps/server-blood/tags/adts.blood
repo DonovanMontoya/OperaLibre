@@ -1,0 +1,81 @@
+/// Raw AAC (`.aac`): frames one after another, with no index. The length comes from the average
+/// bitrate.
+namespace tags
+
+/// How much of a long recording is averaged.
+priv const LOOKED_AT: u64 = 67108864
+priv const HZ: [u64; 15] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350, 0, 0]
+
+/// A window over the file that moves forward.
+priv struct Frames { bytes: std.bytes.Bytes, at: u64 }
+
+/// Makes `n` bytes at `at` available. False past the end of the file.
+priv fn Frames.reach(mut f: Frames, input: Input, at: u64, n: u64) -> bool needs { std.sys.Fs } {
+    if at >= f.at && at + n <= f.at + f.bytes.len() { return true }
+    if at > input.len || n > input.len - at { return false }
+    let block = try { input.bytes(at, std.num.min(input.len - at, 262144))? } catch { Damaged {} => return false }
+    f.bytes = move block
+    f.at = at
+    true
+}
+
+priv fn Frames.byte(f: Frames, at: u64) -> u8 { f.bytes.view_of()[at - f.at] }
+
+/// Where the next two bytes that may start a frame are, or `.None`.
+priv fn Frames.sync(mut f: Frames, input: Input, from: u64, until: u64) -> Option<u64> needs { std.sys.Fs } {
+    let at = from
+    while at + 1 < until && f.reach(input, at, 2) {
+        if f.byte(at) == 255 && f.byte(at + 1) >= 224 { return .Some(at) }
+        at += 1
+    }
+    .None
+}
+
+priv struct Adts { kbps: u64, next: u64 }
+
+/// The next frame that another one like it follows.
+priv fn Frames.next(mut f: Frames, input: Input, from: u64) -> Option<Adts> needs { std.sys.Fs } fails { Damaged } {
+    let at = from
+    loop {
+        let .Some(start) = f.sync(input, at, input.len) else { return .None }
+        if !f.reach(input, start, 7) { fail Damaged {} }
+        let (b1, b2, b3) = (f.byte(start + 1), f.byte(start + 2), f.byte(start + 3))
+        let index = (b2 >> 2) & 15
+        if index == 15 { fail Damaged {} }
+        let len = ((b3 & 3).to_u64() << 11) | (f.byte(start + 4).to_u64() << 3) | (f.byte(start + 5) >> 5).to_u64()
+        let head: u64 = if b1 & 1 == 0 { 9 } else { 7 }
+        let after = start + std.num.max(len, head)
+        if !f.reach(input, after, 4) { return .None }
+        // The same in everything up to the bits that change from frame to frame.
+        if f.byte(after) == 255 && f.byte(after + 1) == b1 && f.byte(after + 2) == b2 && f.byte(after + 3) & 0xe0 == b3 & 0xe0 {
+            return .Some(Adts { kbps: len * HZ[index.to_u64()] / 1024 * 8 / 1024, next: start + len })
+        }
+        at = after
+    }
+}
+
+/// Whether the audio at `at` is raw AAC rather than MPEG: they start alike.
+pub fn is_adts(input: Input, at: u64) -> bool needs { std.sys.Fs } {
+    let f = Frames { bytes: std.bytes.Bytes.new(), at: 0 }
+    let .Some(start) = f.sync(input, at, at + 1024) else { return false }
+    if at == 0 && start != 0 { return false }
+    f.byte(start + 1) & 22 == 16
+}
+
+/// `size` is how many bytes of the file are not tags.
+pub fn read_adts(input: Input, start: u64, size: u64, mut found: Found) needs { std.sys.Fs } fails { Damaged } {
+    let f = Frames { bytes: std.bytes.Bytes.new(), at: 0 }
+    let .Some(first) = f.next(input, start)? else { fail Damaged {} }
+    if first.kbps == 0 { fail Damaged {} }
+    let (sum, count) = (first.kbps, 1u64)
+    let at = first.next
+    while at - start < LOOKED_AT {
+        let .Some(more) = f.next(input, at)? else { break }
+        sum += more.kbps
+        count += 1
+        // A frame that claims no length must not stop the walk where it is.
+        at = std.num.max(more.next, at + 1)
+    }
+    let kbps = sum / count
+    if kbps > 0 { found.millis = size * 8 / kbps }
+}

@@ -1,0 +1,200 @@
+/// Reads what a sync map says about itself without holding the map. A map can be hundreds of megabytes, and
+/// a scan looks at every one, so this goes through the file in pieces and keeps four short values.
+namespace readalong
+
+/// Newer than this and a map need not be made again.
+pub const MAP_REVISION: u64 = 1
+
+/// What identifies a map and says whether it is of use.
+@derive(Eq)
+pub struct MapFacts {
+    pub precision: Option<str>
+    pub generator: Option<str>
+    pub revision: u64
+    pub made: Option<str>
+    pub size: u64
+    pub digest: str
+}
+
+pub fn MapFacts.is_by_sentence(f: MapFacts) -> bool { (f.precision ?? "sentence") == "sentence" }
+pub fn MapFacts.is_outdated(f: MapFacts, generated: bool) -> bool { (generated || (f.generator ?? "") == "echogarden") && f.revision < MAP_REVISION }
+
+priv enum Step { Value, FirstItem, FirstKey, Key, Colon, After, Text, Escape, Hex, Number, Word, End }
+
+priv const LONGEST: u64 = 65536
+
+/// A JSON checker fed piece by piece. It remembers the wanted values of the outermost object.
+priv struct Scan {
+    step: Step
+    /// Containers around this place, true for objects.
+    around: Vec<bool>
+    is_key: bool
+    /// Hex digits of an escape still to come.
+    hex: u64
+    /// Where in a number this is: 0 after the sign, 1 a leading zero, 2 whole digits, 3 after the point,
+    /// 4 decimals, 5 after the e, 6 after its sign, 7 its digits.
+    part: u64
+    word: str
+    /// What is being kept, when something is.
+    keeping: bool
+    kept: std.bytes.Bytes
+    key: str
+    found: Map<str, str>
+    bad: bool
+}
+
+priv fn is_wanted(key: str) -> bool { key == "precision" || key == "generator" || key == "mappingRevision" || key == "generatedAt" }
+
+priv fn Scan.new() -> Scan {
+    Scan { step: .Value, around: [], is_key: false, hex: 0, part: 0, word: "", keeping: false, kept: std.bytes.Bytes.new(), key: "", found: Map.new(), bad: false }
+}
+
+/// A value just ended.
+priv fn Scan.ended(mut s: Scan) {
+    if s.around.len() == 1 && s.key.len() > 0 {
+        if s.found.contains(s.key) { s.bad = true }
+        s.found.insert(s.key.clone(), std.text.from_utf8_lossy(s.kept))
+        s.key = ""
+    }
+    s.keeping = false
+    s.step = if s.around.len() == 0 { .End } else { .After }
+}
+
+priv fn Scan.closed(mut s: Scan, object: bool) {
+    if s.around.len() == 0 { s.bad = true; return }
+    if s.around[s.around.len() - 1] != object { s.bad = true; return }
+    s.around.truncate(s.around.len() - 1)
+    s.ended()
+}
+
+priv fn Scan.begins(mut s: Scan, c: u8) {
+    s.keeping = s.around.len() == 1 && s.key.len() > 0
+    // A map is an object.
+    if s.around.len() == 0 && c != '{' { s.bad = true; return }
+    if s.keeping { s.kept.clear() }
+    if c == '"' { s.is_key = false; s.step = .Text; if s.keeping { s.kept.push_byte(c) } }
+    else if c == '{' || c == '[' {
+        // None of the kept values is a list or an object.
+        if s.keeping { s.bad = true; return }
+        s.around.push(c == '{')
+        s.step = if c == '{' { .FirstKey } else { .FirstItem }
+    }
+    else if c == '-' || (c >= '0' && c <= '9') { s.part = if c == '-' { 0 } else if c == '0' { 1 } else { 2 }; s.step = .Number; if s.keeping { s.kept.push_byte(c) } }
+    else if c == 't' || c == 'f' || c == 'n' { s.word = if c == 't' { "rue" } else if c == 'f' { "alse" } else { "ull" }; s.step = .Word; if s.keeping { s.kept.push_byte(c) } }
+    else { s.bad = true }
+}
+
+priv fn Scan.number(mut s: Scan, c: u8) -> bool {
+    let digit = c >= '0' && c <= '9'
+    let e = c == 'e' || c == 'E'
+    let next: u64 = match s.part {
+        0 => if c == '0' { 1 } else if digit { 2 } else { 9 },
+        1 => if c == '.' { 3 } else if e { 5 } else if digit { 9 } else { 8 },
+        2 => if digit { 2 } else if c == '.' { 3 } else if e { 5 } else { 8 },
+        3 => if digit { 4 } else { 9 },
+        4 => if digit { 4 } else if e { 5 } else { 8 },
+        5 => if digit { 7 } else if c == '+' || c == '-' { 6 } else { 9 },
+        6 => if digit { 7 } else { 9 },
+        _ => if digit { 7 } else { 8 },
+    }
+    if next == 9 { s.bad = true; return true }
+    if next == 8 { s.ended(); return false }
+    s.part = next
+    if s.keeping { s.kept.push_byte(c) }
+    true
+}
+
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\r' || c == '\t' }
+
+priv fn Scan.feed(mut s: Scan, piece: [u8]) {
+    let i: u64 = 0
+    while i < piece.len {
+        if s.bad { return }
+        let c = piece[i]
+        match s.step {
+            .Text => {
+                if s.keeping || s.is_key {
+                    if s.kept.len() > LONGEST { s.bad = true; return }
+                    s.kept.push_byte(c)
+                } else {
+                    // Most of a map is text nobody asked for.
+                    while i < piece.len && piece[i] != '"' && piece[i] != '\\' && piece[i] >= 32 { i += 1 }
+                    if i == piece.len { return }
+                    c = piece[i]
+                }
+                if c == '\\' { s.step = .Escape } else if c < 32 { s.bad = true } else if c == '"' {
+                    if s.is_key {
+                        s.is_key = false
+                        s.step = .Colon
+                        s.key = ""
+                        if s.around.len() == 1 {
+                            let k = try { std.json.decode<str>(std.text.from_utf8_lossy(s.kept))? } catch { std.json.Bad { .. } => "" }
+                            if is_wanted(k) { s.key = k }
+                        }
+                    } else { s.ended() }
+                }
+            },
+            .Escape => {
+                if s.keeping || s.is_key { s.kept.push_byte(c) }
+                if c == 'u' { s.hex = 4; s.step = .Hex } else if c == '"' || c == '\\' || c == '/' || c == 'b' || c == 'f' || c == 'n' || c == 'r' || c == 't' { s.step = .Text } else { s.bad = true }
+            },
+            .Hex => {
+                if s.keeping || s.is_key { s.kept.push_byte(c) }
+                if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) { s.bad = true }
+                s.hex -= 1
+                if s.hex == 0 { s.step = .Text }
+            },
+            .Number => if !s.number(c) { continue },
+            .Word => {
+                if s.word.byte(0) != c { s.bad = true; return }
+                if s.keeping { s.kept.push_byte(c) }
+                s.word = s.word[1..].clone()
+                if s.word.len() == 0 { s.ended() }
+            },
+            _ => if !is_space(c) {
+                match s.step {
+                    .Value => s.begins(c),
+                    .FirstItem => if c == ']' { s.closed(false) } else { s.begins(c) },
+                    .FirstKey => if c == '}' { s.closed(true) } else if c == '"' { s.is_key = true; s.kept.clear(); s.kept.push_byte(c); s.step = .Text } else { s.bad = true },
+                    .Key => if c == '"' { s.is_key = true; s.kept.clear(); s.kept.push_byte(c); s.step = .Text } else { s.bad = true },
+                    .Colon => if c == ':' { s.step = .Value } else { s.bad = true },
+                    .After => if c == ',' { s.step = if s.around[s.around.len() - 1] { .Key } else { .Value } } else if c == '}' { s.closed(true) } else if c == ']' { s.closed(false) } else { s.bad = true },
+                    _ => s.bad = true,
+                }
+            },
+        }
+        i += 1
+    }
+}
+
+/// Bytes as lowercase hex.
+pub fn hex_text(b: [u8]) -> str { hex_of(b) }
+
+priv fn hex_of(b: [u8]) -> str { let out = ""; for i in 0..b.len { std.text.push_hex_u64(mut out, b[i].to_u64(), 2) }; out }
+
+/// Reads the file once from its start. `.None` for anything that is not a map.
+pub fn map_facts(fd: std.os.Fd) -> Option<MapFacts> needs { std.sys.Fs } {
+    let s = Scan.new()
+    let sum = std.crypto.Sha256.new()
+    let piece = std.bytes.Bytes.with_capacity(262144)
+    let size: u64 = 0
+    loop {
+        piece.clear()
+        let .Ok(got) = (try std.sys.Fs.read_at(fd, size, 262144, mut piece)) else { return .None }
+        if got == 0 { break }
+        sum.update(piece.view_of())
+        s.feed(piece.view_of())
+        if s.bad { return .None }
+        size += got
+    }
+    if !(s.step is .End) { return .None }
+    try {
+        .Some(MapFacts {
+            precision: std.json.decode<Option<str>>(s.found.get_cloned("precision") ?? "null")?,
+            generator: std.json.decode<Option<str>>(s.found.get_cloned("generator") ?? "null")?,
+            revision: std.json.decode<u32>(s.found.get_cloned("mappingRevision") ?? "0")?.to_u64(),
+            made: std.json.decode<Option<str>>(s.found.get_cloned("generatedAt") ?? "null")?,
+            size, digest: hex_of(sum.finish()),
+        })
+    } catch { std.json.Bad { .. } => .None }
+}

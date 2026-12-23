@@ -1,0 +1,307 @@
+/// Books waiting to be synced, one at a time, in a queue that outlives a restart. It is kept in the file the
+/// Rust server uses, so either can go on with the other's.
+namespace operalibre
+
+pub const SYNC_KIND: str = "sync-generate"
+priv const WAITING: str = "Waiting for the sync queue"
+
+/// `fresh` is false while a job from before a restart, or one just resumed, has not been looked at yet.
+priv struct SyncRow { job: JobStatus, fresh: bool }
+
+/// Places in the queue, and the programs a sync has running, which must not outlive this process.
+priv struct SyncState { rows: Vec<SyncRow>, last: u64, running: Vec<u32> }
+
+pub shareable service Syncs {
+    fn all() -> Vec<JobStatus>;
+    fn look(id: str) -> Option<JobStatus>;
+    /// The unfinished sync of a book.
+    fn of(book: str) -> Option<JobStatus>;
+    /// Whether anything is queued or running, so that the add-on may not change.
+    fn busy() -> bool;
+    /// Adds syncs of these books and stores the queue. Books that have one are passed over. Answers how many were added.
+    fn add(books: Vec<str>, chapters: Vec<readalong.NamedChapter>, ids: Vec<str>) -> u64 fails { StoreError };
+    fn control(id: str, action: str) -> JobStatus fails { Refused, StoreError };
+    fn remove(id: str) fails { Refused, StoreError };
+    /// Jobs from before a restart or a pause that wait to be looked at.
+    fn unseen() -> Vec<JobStatus>;
+    fn seen(id: str);
+    /// The next one in the queue, now running.
+    fn take() -> Option<JobStatus>;
+    fn freeze(on: bool);
+    fn is_running() -> bool;
+    fn say(id: str, words: str);
+    fn step(id: str, p: JobProgress);
+    fn wants_pause(id: str) -> bool;
+    /// Pauses it here if someone asked. False when nobody did.
+    fn pause_here(id: str) -> bool fails { StoreError };
+    fn finish(id: str, ok: bool, error: Option<str>, about: SyncEnd);
+    /// Forgets all but the newest result of each book. Only once schedules know them.
+    fn tidy();
+    /// Reads the stored queue at the start.
+    fn restore();
+    fn began(pid: u32);
+    fn ended(pid: u32);
+    /// Ends every program a sync has running.
+    fn stop();
+}
+
+/// What a finished sync says besides its outcome.
+pub struct SyncEnd { pub failed: Vec<readalong.NamedChapter>, pub cause: Option<str>, pub heard: Option<str> }
+
+priv fn no_syncs() -> SyncState { SyncState { rows: [], last: 0, running: [] } }
+
+priv fn is_unfinished(j: JobStatus) -> bool { j.status == "queued" || j.status == "running" || j.status == "paused" }
+/// A position given by hand comes first; without one the time it was asked for counts.
+priv fn JobStatus.order(j: JobStatus) -> u64 { j.queue_position ?? j.asked_at() }
+
+priv fn SyncState.at(s: SyncState, id: str) -> Option<u64> { for i in 0..s.rows.len() { if s.rows[i].job.id == id { break Option<u64>.Some(i) } } else { .None } }
+
+/// Queued jobs in the order they will run.
+priv fn SyncState.line(s: SyncState) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = [(r.job.order(), r.job.id.clone()) for r in s.rows if r.job.status == "queued"]
+    out.sort()
+    out
+}
+
+priv fn SyncState.after_all(s: SyncState) -> u64 { let n: u64 = 0; for r in s.rows { n = std.num.max(n, r.job.order()) }; if n == std.u64.MAX { n } else { n + 1 } }
+
+priv fn SyncState.store(s: SyncState, file: str) needs { std.sys.Fs } fails { StoreError } {
+    if (try std.sys.Fs.write_atomic(file, std.json.encode([r.job.clone() for r in s.rows]))) is .Err(_) { fail StoreError { message: "the sync queue could not be stored" } }
+}
+
+/// Stores the queue, or puts it back as it was.
+priv fn SyncState.store_or(mut s: SyncState, file: str, old: Vec<SyncRow>) needs { std.sys.Fs } fails { StoreError } {
+    if (try s.store(file)) is .Err(e) { s.rows = old.clone(); fail StoreError { message: e.message.clone() } }
+}
+
+priv fn SyncState.forget_old(mut s: SyncState) {
+    let i = s.rows.len()
+    // The newest are last.
+    let n: u64 = 0
+    while i > 0 {
+        i -= 1
+        if is_unfinished(s.rows[i].job) { continue }
+        n += 1
+        let book = s.rows[i].job.target_id.clone()
+        let newer = for k in i + 1..s.rows.len() { if !is_unfinished(s.rows[k].job) && s.rows[k].job.target_id == book { break true } } else { false }
+        if newer || n > MOST_JOBS { let _ = try s.rows.remove(i) }
+    }
+}
+
+priv fn SyncState.control(mut s: SyncState, id: str, action: str) fails { Refused } {
+    let .Some(i) = s.at(id) else { fail stop_with(404, "Sync job not found") }
+    let state = s.rows[i].job.status.clone()
+    if (action == "up" || action == "down") && state == "queued" {
+        let line = s.line()
+        let here = for k in 0..line.len() { if line[k].1 == id { break k } } else { 0u64 }
+        let there = if action == "up" { if here > 0 { here - 1 } else { here } } else if here + 1 < line.len() { here + 1 } else { here }
+        let other = line[there].1.clone()
+        line[there].1 = id.clone()
+        line[here].1 = other
+        for k in 0..line.len() { if s.at(line[k].1) is .Some(n) { s.rows[n].job.queue_position = .Some(k) } }
+    } else if action == "pause" && (state == "queued" || state == "running") {
+        s.rows[i].job.pause_requested = true
+        if state == "queued" { s.rows[i].job.status = "paused"; s.rows[i].fresh = true }
+    } else if action == "resume" && state == "paused" {
+        let place = s.after_all()
+        s.rows[i].job.pause_requested = false
+        s.rows[i].job.status = "queued"
+        s.rows[i].job.queue_position = .Some(place)
+        s.rows[i].job.progress = .Some(doing("Waiting to resume from saved progress"))
+        s.rows[i].fresh = false
+    } else if action == "up" || action == "down" || action == "pause" || action == "resume" { fail stop_with(409, "The sync has changed state. Refresh and try again.") } else { fail stop_with(400, "Unknown sync queue action.") }
+}
+
+priv fn read_queue(file: str) -> Vec<SyncRow> needs { std.sys.Fs, std.sys.Stdio } {
+    if !(std.sys.Fs.exists(file) ?? false) { return [] }
+    let jobs = try { std.json.decode<Vec<JobStatus>>(std.sys.Fs.read_text(file)?)? } catch { _ => {
+        let (kept, n) = ("$file.unreadable", 0u64)
+        while std.sys.Fs.exists(kept) ?? false { n += 1; kept = "$file.unreadable.$n" }
+        let _ = try std.sys.Fs.rename(file, kept)
+        std.sys.Stdio.eprintln("operalibre: the read-along queue could not be read; it was kept as $kept and starts empty")
+        return []
+    } }
+    let out: Vec<SyncRow> = []
+    for old in jobs {
+        if old.kind != SYNC_KIND { continue }
+        let j = old.clone()
+        if j.status == "queued" || j.status == "running" {
+            j.status = if j.pause_requested { "paused" } else { "queued" }
+            j.running_at = .None
+            j.progress = .Some(doing(if j.pause_requested { "Paused; saved sections available after restart" } else { "Recovered after restart; waiting to resume" }))
+        }
+        out.push(SyncRow { fresh: j.status != "queued", job: j })
+    }
+    out.sort_by { a, b => a.job.asked_at().cmp(b.job.asked_at()) }
+    out
+}
+
+priv fn queue_file(data: str) -> str { "$data/sync-jobs.json" }
+
+pub layer Syncs.Live(data: str): Syncs needs { VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let state: std.sync.Mutex<SyncState> = std.sync.Mutex.new(no_syncs())
+    let still: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+
+    fn all() -> Vec<JobStatus> { state.with { s => [r.job.clone() for r in s.rows] } }
+    fn look(id: str) -> Option<JobStatus> { state.with { s => if s.at(id) is .Some(i) { Option<JobStatus>.Some(s.rows[i].job.clone()) } else { Option<JobStatus>.None } } }
+    fn of(book: str) -> Option<JobStatus> { state.with { s => for r in s.rows { if is_unfinished(r.job) && r.job.target_id == Option<str>.Some(book.clone()) { break Option<JobStatus>.Some(r.job.clone()) } } else { Option<JobStatus>.None } } }
+    fn busy() -> bool { state.with { s => for r in s.rows { if r.job.status == "running" || (r.job.status == "queued" && r.fresh) { break true } } else { false } } }
+    fn add(books: Vec<str>, chapters: Vec<readalong.NamedChapter>, ids: Vec<str>) -> u64 fails { StoreError } {
+        state.with { mut s =>
+            let old = s.rows.clone()
+            let n: u64 = 0
+            for i in 0..books.len() {
+                let there = for r in s.rows { if is_unfinished(r.job) && r.job.target_id == Option<str>.Some(books[i].clone()) { break true } } else { false }
+                if there { continue }
+                // Never the same moment twice, so the order is certain.
+                let now = std.num.max(unix_millis(), s.last + 1)
+                let place = std.num.max(s.after_all(), now + 1)
+                s.last = now
+                s.rows.push(SyncRow { fresh: true, job: JobStatus { queue_position: if books.len() == 1 { .Some(place) } else { .None }, pause_requested: false, id: ids[i].clone(), kind: SYNC_KIND, target_id: .Some(books[i].clone()), status: "queued", started_at: "$now", running_at: .None, finished_at: .None, exit_code: .None, output: "", error: .None, progress: .Some(doing(WAITING)), chapters: chapters.clone(), failed_chapters: [], cause: .None, heard_language: .None } })
+                n += 1
+            }
+            s.store_or(queue_file(data), old)?
+            n
+        }
+    }
+    fn control(id: str, action: str) -> JobStatus fails { Refused, StoreError } {
+        state.with { mut s =>
+            let old = s.rows.clone()
+            s.control(id, action)?
+            s.store_or(queue_file(data), old)?
+            let .Some(i) = s.at(id) else { fail stop_with(404, "Sync job not found") }
+            s.rows[i].job.clone()
+        }
+    }
+    fn remove(id: str) fails { Refused, StoreError } {
+        state.with { mut s =>
+            let .Some(i) = s.at(id) else { fail stop_with(404, "Sync job not found") }
+            if s.rows[i].job.status == "running" { fail stop_with(409, "Only queued, paused, or finished syncs can be removed.") }
+            let old = s.rows.clone()
+            let _ = try s.rows.remove(i)
+            s.store_or(queue_file(data), old)?
+        }
+    }
+    fn unseen() -> Vec<JobStatus> { state.with { s => { let out: Vec<SyncRow> = [r.clone() for r in s.rows if !r.fresh && r.job.status == "queued"]; out.sort_by { a, b => a.job.order().cmp(b.job.order()) }; [r.job.clone() for r in out] } } }
+    fn seen(id: str) { state.with { mut s => if s.at(id) is .Some(i) { s.rows[i].fresh = true; s.rows[i].job.progress = .Some(doing(WAITING)) } } }
+    fn freeze(on: bool) { still.store(on, std.sync.Ordering.Release) }
+    fn is_running() -> bool { state.with { s => for r in s.rows { if r.job.status == "running" { break true } } else { false } } }
+    fn take() -> Option<JobStatus> {
+        state.with { mut s =>
+            if still.load(std.sync.Ordering.Acquire) { return .None }
+            let line = s.line()
+            if line.len() == 0 { return .None }
+            let .Some(i) = s.at(line[0].1) else { return .None }
+            if !s.rows[i].fresh { return .None }
+            s.rows[i].job.status = "running"
+            s.rows[i].job.running_at = .Some("${unix_millis()}")
+            Option<JobStatus>.Some(s.rows[i].job.clone())
+        }
+    }
+    fn say(id: str, words: str) { state.with { mut s => if s.at(id) is .Some(i) { s.rows[i].job.output = tail("${s.rows[i].job.output}$words", MOST_OUTPUT) } } }
+    fn step(id: str, p: JobProgress) { state.with { mut s => if s.at(id) is .Some(i) { s.rows[i].job.progress = .Some(p.clone()) } } }
+    fn wants_pause(id: str) -> bool { state.with { s => if s.at(id) is .Some(i) { s.rows[i].job.pause_requested } else { false } } }
+    fn pause_here(id: str) -> bool fails { StoreError } {
+        state.with { mut s =>
+            let .Some(i) = s.at(id) else { return false }
+            if !s.rows[i].job.pause_requested { return false }
+            let old = s.rows.clone()
+            s.rows[i].job.status = "paused"
+            if s.rows[i].job.progress is .Some(p) { let q = p.clone(); q.step = "Paused; completed sections saved"; s.rows[i].job.progress = .Some(q) }
+            s.store_or(queue_file(data), old)?
+            true
+        }
+    }
+    fn finish(id: str, ok: bool, error: Option<str>, about: SyncEnd) {
+        state.with { mut s =>
+            let .Some(i) = s.at(id) else { return }
+            s.rows[i].fresh = true
+            s.rows[i].job.status = if ok { "completed" } else { "failed" }
+            s.rows[i].job.finished_at = .Some("${unix_millis()}")
+            s.rows[i].job.exit_code = if ok { .Some(0i64) } else { .None }
+            s.rows[i].job.cause = about.cause.clone()
+            if !ok && about.cause is .None { if error is .Some(e) { s.rows[i].job.cause = .Some(readalong.cause_of(e)) } }
+            s.rows[i].job.heard_language = about.heard.clone()
+            s.rows[i].job.failed_chapters = about.failed.clone()
+            s.rows[i].job.error = error.clone()
+            s.rows[i].job.progress = .None
+            if (try s.store(queue_file(data))) is .Err(e) { std.sys.Stdio.eprintln("operalibre: ${e.message}") }
+        }
+    }
+    fn tidy() { state.with { mut s => { s.forget_old(); if (try s.store(queue_file(data))) is .Err(e) { std.sys.Stdio.eprintln("operalibre: ${e.message}") } } } }
+    fn restore() { let rows = read_queue(queue_file(data)); state.with { mut s => { s.rows = rows.clone(); for r in s.rows { s.last = std.num.max(s.last, r.job.asked_at()) } } } }
+    fn began(pid: u32) { state.with { mut s => s.running.push(pid) } }
+    fn ended(pid: u32) { state.with { mut s => s.running.retain { p => p != pid } } }
+    fn stop() { let left = state.with { s => s.running.clone() }; for p in left { let _ = VolumeSys.kill(0 - p.to_i32(), 9) } }
+}
+
+// Asking for syncs.
+
+priv fn needs_runtime() -> Runtime needs { Addon, std.sys.Fs } fails { Refused } {
+    let .Some(r) = sync_runtime() else { fail stop_with(400, "Follow-along sync generation is not enabled. An owner can install and enable it under Administration → Experimental features.") }
+    r
+}
+
+/// A book with what a sync needs, or why it has not.
+pub fn syncable(id: str) -> Shelved needs { Catalogue } fails { Refused } {
+    let .Some(b) = Catalogue.find(id) else { fail stop_with(404, "Book not found") }
+    if epub_of(b) is .None { fail stop_with(400, "Sync generation needs an EPUB readalong companion for this book.") }
+    if b.paths.len() == 0 { fail stop_with(400, "This book has no audio tracks.") }
+    b
+}
+
+/// Queues one book. Answers the job's id, an unfinished one when there is one.
+pub fn ask_sync(id: str, chapters: Vec<readalong.NamedChapter>) -> str needs { Syncs, Addon, Catalogue, std.sys.Fs, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    let _ = needs_runtime()?
+    let _ = syncable(id)?
+    let job = new_job_id()?
+    if Syncs.add([id.clone()], chapters, [job.clone()])? > 0 { return job }
+    let .Some(old) = Syncs.of(id) else { return job }
+    let covered = old.chapters.len() == 0 || (chapters.len() > 0 && (for c in chapters { if !(for o in old.chapters { if o.index == c.index { break true } } else { false }) { break false } } else { true }))
+    if !covered { fail stop_with(409, "This book already has chapters waiting to re-run. Let them finish, or remove them from the queue, first.") }
+    old.id
+}
+
+/// Queues many books at once. Answers how many were added.
+pub fn ask_syncs(ids: Vec<str>) -> u64 needs { Syncs, Addon, std.sys.Fs, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    if ids.len() == 0 { return 0 }
+    if sync_runtime() is .None { fail stop_with(400, "Follow-along sync generation is not enabled.") }
+    Syncs.add(ids, [], [new_job_id()? for _ in ids])?
+}
+
+@derive(std.Json)
+priv struct SyncWish { @std.Json(default: true) chapters: Option<Vec<u64>> }
+
+pub fn post_sync(req: Req, root: str, data: str, me: User, id: str) -> Answer needs { Syncs, Addon, Catalogue, std.sys.Fs, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    if !is_admin(me) { fail stop_with(403, "Administrator access is required.") }
+    let wish = if req.body_len == 0 { SyncWish { chapters: .None } } else { read_body<SyncWish>(req)? }
+    let named: Vec<readalong.NamedChapter> = []
+    if wish.chapters is .Some(some) {
+        if some.len() == 0 { fail stop_with(400, "Choose at least one chapter to re-run.") }
+        let runtime = needs_runtime()?
+        named = chosen_chapters(syncable(id)?, runtime, root, data, some)?
+    }
+    json_answer(200, "{\"jobId\":\"${ask_sync(id, named)?}\"}", req)
+}
+
+@derive(std.Json)
+priv struct SyncControl { action: str }
+
+/// Where a sync keeps what it has done so far.
+pub fn checkpoint_path(data: str, job: str) -> str { "$data/sync-checkpoints/$job.json" }
+
+pub fn sync_job_route(req: Req, data: str, me: User, id: str) -> Option<Answer> needs { Syncs, Libation, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
+    let method = req.head.method
+    if method == http.Method.Delete {
+        require_admin(me)?
+        if !hold(SCHEDULES, 30) { fail stop_with(503, "Sync schedules are being changed. Try again in a moment.") }
+        defer Libation.give(SCHEDULES)
+        note_results(data)?
+        Syncs.remove(id)?
+        if is_plain_name(id) { let _ = try std.sys.Fs.remove(checkpoint_path(data, id)) }
+        return .Some(answer(204, "", "", req))
+    }
+    if method != http.Method.Patch { return .None }
+    require_admin(me)?
+    .Some(json_answer(200, std.json.encode(Syncs.control(id, read_body<SyncControl>(req)?.action)?), req))
+}

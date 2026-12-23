@@ -1,0 +1,210 @@
+/// The program that listens to a book and times its text: where it is, and whether the owner lets it run. It is
+/// the same add-on the Rust server uses.
+namespace operalibre
+
+pub struct AddonSettings {
+    /// Named in server.config, which is always on.
+    pub manual: Option<str>
+    /// Found on the path at the start.
+    pub on_path: Option<str>
+    /// Where an installed add-on would be.
+    pub root: str
+    pub data: str
+    /// ffmpeg, for when the add-on has none of its own.
+    pub ffmpeg: Option<str>
+}
+
+/// What to run.
+pub struct Runtime { pub cli: str, pub args: Vec<str>, pub ffmpeg: Option<str>, pub recognizer: Option<str> }
+
+@derive(std.Json)
+priv struct Switches {
+    @std.Json(rename_all: "camelCase", default: true) readalong_sync_enabled: bool
+    @std.Json(default: true) path_runtime_disabled: bool
+    /// Whether recognition may use the graphics card.
+    @std.Json(default: true) recognition_gpu: bool
+}
+
+@derive(std.Json)
+priv struct AddonFacts {
+    @std.Json(rename_all: "camelCase") schema_version: u64
+    id: str
+    version: str
+    platform: str
+    protocol_version: u64
+    cli: str
+    @std.Json(default: true) cli_args: Vec<str>
+    @std.Json(default: true) ffmpeg: Option<str>
+    @std.Json(default: true) recognizer: Option<str>
+}
+
+pub struct Installed { facts: AddonFacts, runtime: Runtime }
+
+pub shareable service Addon { fn settings() -> AddonSettings; }
+pub layer Addon.Live(s: AddonSettings): Addon { fn settings() -> AddonSettings { s.clone() } }
+
+priv fn switches(data: str) -> Switches needs { std.sys.Fs } {
+    try { std.json.decode<Switches>(std.sys.Fs.read_text("$data/experimental-features.json")?)? } catch { _ => Switches { readalong_sync_enabled: false, path_runtime_disabled: false, recognition_gpu: false } }
+}
+
+priv fn keep_switches(data: str, s: Switches) needs { std.sys.Fs } fails { StoreError } {
+    if (try std.sys.Fs.write_atomic("$data/experimental-features.json", std.json.encode(s))) is .Err(_) { fail StoreError { message: "Could not save experimental feature settings" } }
+}
+
+/// A path below the add-on's folder. `.None` for one that leads out of it.
+priv fn member_path(root: str, name: str) -> Option<str> {
+    if name.len() == 0 || name.starts_with("/") { return .None }
+    for p in name.split("/") { if p == "" || p == "." || p == ".." { return .None } }
+    .Some("$root/$name")
+}
+
+/// The add-on in `root`, or what is wrong with it. `version` is the one a package has to be.
+pub fn checked_addon(root: str, version: Option<str>) -> Installed needs { std.sys.Fs } fails { NoUpdate } {
+    let f = try { std.json.decode<AddonFacts>(std.sys.Fs.read_text("$root/ADDON.json")?)? } catch { _ => fail no_update("The sync add-on package has no ADDON.json manifest that can be read.") }
+    let v = plain_version(f.version)
+    if f.schema_version != 1 || f.id != "readalong-sync" || f.protocol_version != 1 || f.platform != "linux-x64" || (version is .Some(_) && version != Option<str>.Some(v.clone())) { fail no_update("The sync add-on package metadata does not match this server or release.") }
+    if read_release(v) is .None { fail no_update("The installed sync add-on version is invalid") }
+    let unsafe_path = "The sync add-on manifest contains an unsafe path."
+    let .Some(cli) = member_path(root, f.cli) else { fail no_update(unsafe_path) }
+    if !is_program(cli) { fail no_update("The installed sync add-on is missing its command-line program.") }
+    let args: Vec<str> = []
+    for a in f.cli_args { let .Some(p) = member_path(root, a) else { fail no_update(unsafe_path) }; if !is_program(p) { fail no_update("The installed sync add-on is missing a command-line program component.") }; args.push(p) }
+    let ffmpeg: Option<str> = .None
+    if f.ffmpeg is .Some(n) { let .Some(p) = member_path(root, n) else { fail no_update(unsafe_path) }; if !is_program(p) { fail no_update("The installed sync add-on is missing ffmpeg.") }; ffmpeg = .Some(p) }
+    let recognizer: Option<str> = .None
+    // Without its recognizer the add-on still works, with whisper.
+    if f.recognizer is .Some(n) { let .Some(p) = member_path(root, n) else { fail no_update(unsafe_path) }; if is_program(p) { recognizer = .Some(p) } }
+    Installed { facts: f.clone(), runtime: Runtime { cli, args, ffmpeg, recognizer } }
+}
+
+priv fn installed_addon(root: str) -> Option<Installed> needs { std.sys.Fs } { try checked_addon(root, .None) }
+
+/// The program found outside the add-on, if it is still there, and whether it was named in server.config.
+priv fn outside_addon(s: AddonSettings) -> Option<(str, bool)> needs { std.sys.Fs } {
+    if s.manual is .Some(p) { return if is_program(p) { .Some((p.clone(), true)) } else { .None } }
+    if s.on_path is .Some(p) { return if is_program(p) { .Some((p.clone(), false)) } else { .None } }
+    .None
+}
+
+/// What would run a sync now. `.None` when it is off or missing.
+pub fn sync_runtime() -> Option<Runtime> needs { Addon, std.sys.Fs } {
+    let s = Addon.settings()
+    let found = if outside_addon(s) is .Some(o) {
+        if !o.1 && switches(s.data).path_runtime_disabled { return .None }
+        Runtime { cli: o.0.clone(), args: [], ffmpeg: .None, recognizer: .None }
+    } else {
+        if !switches(s.data).readalong_sync_enabled { return .None }
+        let .Some(i) = installed_addon(s.root) else { return .None }
+        i.runtime
+    }
+    if found.ffmpeg is .None { found.ffmpeg = s.ffmpeg.clone() }
+    .Some(found)
+}
+
+pub fn wants_gpu() -> bool needs { Addon, std.sys.Fs } { switches(Addon.settings().data).recognition_gpu }
+
+@derive(std.Json)
+pub struct AddonShown {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub installed: bool
+    pub enabled: bool
+    pub managed: bool
+    pub can_toggle: bool
+    pub installed_version: Option<str>
+    pub latest_version: Option<str>
+    pub update_available: bool
+    pub can_install: bool
+    pub package_bytes: Option<u64>
+    pub release_url: Option<str>
+    pub cli_path: Option<str>
+    pub message: Option<str>
+}
+
+priv fn addon_shown(refresh: bool) -> str needs { Updates, Addon, std.sys.Fs, std.sys.Process } {
+    let s = Addon.settings()
+    let w = switches(s.data)
+    let out = AddonShown { id: "readalong-sync", installed: true, enabled: true, managed: false, can_toggle: false, installed_version: .None, latest_version: .None, update_available: false, can_install: false, package_bytes: .None, release_url: .None, cli_path: .None, message: .None }
+    if outside_addon(s) is .Some(o) {
+        out.cli_path = .Some(o.0.clone())
+        out.can_toggle = !o.1
+        out.enabled = o.1 || !w.path_runtime_disabled
+        out.message = .Some(if o.1 { "This generator is configured manually in server.config and is always enabled." } else { "Using echogarden found on the server's PATH." })
+        return std.json.encode(out)
+    }
+    if !refresh { if Updates.known_addon() is .Some(k) { return std.json.encode(k) } }
+    let have = installed_addon(s.root)
+    out.installed = have is .Some(_)
+    out.enabled = out.installed && w.readalong_sync_enabled
+    out.managed = true
+    out.can_toggle = true
+    if have is .Some(i) { out.installed_version = .Some(i.facts.version.clone()); out.cli_path = .Some(i.runtime.cli.clone()) }
+    offer_addon(mut out)
+    Updates.know_addon(out)
+    std.json.encode(out)
+}
+
+priv fn gpu_shown() -> str needs { Addon, std.sys.Fs } {
+    let s = Addon.settings()
+    let able = outside_addon(s) is .None && (std.sys.Fs.exists("/proc/driver/nvidia/version") ?? false)
+    if able { able = if installed_addon(s.root) is .Some(i) { i.runtime.recognizer is .Some(_) } else { false } }
+    "{\"supported\":$able,\"enabled\":${switches(s.data).recognition_gpu}}"
+}
+
+@derive(std.Json)
+priv struct SwitchChange { enabled: bool }
+
+/// The add-on's page in Administration. `.None` when `path` is not part of it.
+pub fn addon_route(req: Req, me: User, path: str) -> Option<Answer> needs { Updates, Mover, Addon, Syncs, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Refused, StoreError } {
+    let base = "/api/experimental-features/readalong-sync"
+    let get = req.head.method == http.Method.Get || req.head.method == http.Method.Head
+    let put = req.head.method == http.Method.Put
+    if path == "/api/alignment/status" {
+        if !get { return .None }
+        let r = sync_runtime()
+        let cli: Option<str> = .None
+        if r is .Some(x) { if is_admin(me) { cli = .Some(x.cli.clone()) } }
+        return .Some(tagged_json("{\"enabled\":${r is .Some(_)},\"cliPath\":${std.json.encode(cli)}}", req))
+    }
+    if get && (path == base || path == "$base/gpu") {
+        require_admin(me)?
+        return .Some(json_answer(200, if path == base { addon_shown(wants_fresh(req)?) } else { gpu_shown() }, req))
+    }
+    if (path == "$base/install" && req.head.method == http.Method.Post) || (path == base && req.head.method == http.Method.Delete) { return .Some(change_addon(req, me, path == base)?) }
+    if !put || (path != "$base/enabled" && path != "$base/gpu") { return .None }
+    if !me.is_owner { fail stop_with(403, "Owner access is required.") }
+    let on = read_body<SwitchChange>(req)?.enabled
+    let s = Addon.settings()
+    let gpu = path == "$base/gpu"
+    let late = if gpu { "Wait for queued and running sync jobs to finish before changing the graphics card setting." } else { "Could not change the sync add-on: Wait for queued and running sync jobs to finish before changing the add-on." }
+    if Syncs.busy() { fail stop_with(400, late) }
+    let w = switches(s.data)
+    if gpu { w.recognition_gpu = on } else if outside_addon(s) is .Some(o) {
+        if o.1 { fail stop_with(400, "Could not change the sync add-on: The generator configured in server.config is always enabled.") }
+        w.path_runtime_disabled = !on
+    } else {
+        if installed_addon(s.root) is .None { fail stop_with(400, "Could not change the sync add-on: The follow-along sync add-on is not installed.") }
+        w.readalong_sync_enabled = on
+    }
+    keep_switches(s.data, w)?
+    if !gpu { Updates.forget() }
+    .Some(json_answer(200, if gpu { gpu_shown() } else { addon_shown(false) }, req))
+}
+
+/// Installs the newest add-on in the place of the one there, or takes it away. The old one is kept.
+priv fn change_addon(req: Req, me: User, remove: bool) -> Answer needs { Updates, Mover, Addon, Syncs, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Refused, StoreError } {
+    if !me.is_owner { fail stop_with(403, "Owner access is required.") }
+    let words = if remove { "Could not remove the sync add-on" } else { "Could not install the sync add-on" }
+    if remove { for j in Syncs.all() { if j.status == "queued" || j.status == "running" { fail stop_with(409, "A follow-along sync job is running. Wait for it to finish before removing the add-on.") } } }
+    if Mover.is_moving() { fail stop_with(409, "A library move is in progress.") }
+    if !Updates.claim(false) { fail stop_with(400, "$words: Another OperaLibre package is already being installed.") }
+    defer Updates.give()
+    // Books may still be added to the queue. They wait until this is done.
+    Syncs.freeze(true)
+    defer { if !Mover.is_moving() { Syncs.freeze(false) } }
+    if Syncs.busy() { fail stop_with(400, "$words: Wait for queued and running sync jobs to finish before changing the add-on.") }
+    let r = if remove { try remove_addon() } else { try install_addon() }
+    if r is .Err(e) { fail stop_with(400, "$words: ${e.why}") }
+    if remove { let s = Addon.settings(); let w = switches(s.data); w.readalong_sync_enabled = false; keep_switches(s.data, w)? }
+    Updates.forget()
+    json_answer(200, addon_shown(true), req)
+}

@@ -1,0 +1,402 @@
+/// Cutting a map into sentences without holding it. One pass over the file checks all of it and keeps where each
+/// sentence lies; a chapter is then read from the file again and written the way the Rust server writes one. That
+/// server decodes numbers and text and writes them anew, so blanks go, `1.50` becomes `1.5` and escapes that are
+/// not needed are undone. What it would write unchanged is copied as it stands.
+///
+/// Only maps whose sentences name their fields in the usual order are cut this way. Any other is refused here, and
+/// the caller decodes it, writes it out in the usual order and cuts that.
+namespace readalong
+
+/// A chapter of the e-book as the map names it.
+pub struct CutPlace { pub href: str, pub from: f64, pub to: f64, pub count: u64 }
+
+/// Where a sentence lies in the file: from its opening brace to after its closing one. Its words' times are the
+/// list from `words` on, or there are none when that is `to`. `settled` says that every number in the list would be
+/// written again as it stands.
+@derive(Copy)
+pub struct Piece { pub from: u32, pub to: u32, pub words: u32, pub place: u32, pub settled: bool }
+
+pub struct Cut {
+    pub version: u32
+    pub revision: u32 = 0
+    pub generator: Option<str> = .None
+    pub made: Option<str> = .None
+    pub precision: Option<str> = .None
+    pub gaps: Vec<Gap> = []
+    pub places: Vec<CutPlace> = []
+    pub pieces: Vec<Piece> = []
+}
+
+/// The longest map that can be cut: places are kept in 32 bits.
+pub const MOST_CUT: u64 = 4294967295
+priv const WINDOW: u64 = 1048576
+
+@cold
+priv fn odd(at: u64) -> std.json.Bad { std.json.Bad { at, field: .None, expected: "a map in the usual form", found: .Other } }
+
+/// A reader of one sentence, which also writes it when `writes`. Bytes from `kept` to `at` are still to be copied.
+/// `settled` until a number is met that has to be written anew.
+priv struct Walk { at: u64, kept: u64, writes: bool, settled: bool = true }
+
+@inline(always)
+priv fn Walk.flush(mut w: Walk, b: [u8], mut out: std.bytes.Bytes, to: u64) { if w.writes && to > w.kept { out.push_bytes(b[w.kept..to]) } }
+
+/// Leaves out the blanks here.
+@inline(always)
+priv fn Walk.blanks(mut w: Walk, b: [u8], mut out: std.bytes.Bytes) {
+    if w.at < b.len && b[w.at] > ' ' { return }
+    w.flush(b, mut out, w.at)
+    w.at = std.json.skip_ws(b, w.at)
+    w.kept = w.at
+}
+
+@inline(always)
+priv fn Walk.mark(mut w: Walk, b: [u8], mut out: std.bytes.Bytes, want: u8) fails { std.json.Bad } {
+    w.blanks(b, mut out)
+    if w.at >= b.len || b[w.at] != want { fail odd(w.at) }
+    w.at += 1
+}
+
+/// A field's name with its quotes, and the colon after it.
+@inline(always)
+priv fn Walk.field(mut w: Walk, b: [u8], mut out: std.bytes.Bytes, name: str) fails { std.json.Bad } {
+    w.blanks(b, mut out)
+    if b.len - w.at < name.len() { fail odd(w.at) }
+    if !std.bytes.eq(b[w.at..w.at + name.len()], name) { fail odd(w.at) }
+    w.at += name.len()
+    w.mark(b, mut out, ':')?
+}
+
+@inline(always)
+priv fn is_digit_byte(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// Passes a number, which may be too large for a double when it is not settled. Answers whether it is certain that decoding and writing it again changes nothing: it has a
+/// point, no exponent, no needless zeros and at most 15 digits, which a double always gives back.
+@overflow(wrap)
+priv fn pass_number(b: [u8], mut at: u64) -> bool fails { std.json.Bad } {
+    let n = b.len
+    let i = at
+    if i < n && b[i] == '-' { i += 1 }
+    let first = i
+    while i < n && is_digit_byte(b[i]) { i += 1 }
+    let whole = i - first
+    if whole == 0 || (whole > 1 && b[first] == '0') { fail odd(at) }
+    if i >= n { fail odd(at) }
+    let settled = false
+    if b[i] == '.' {
+        i += 1
+        let point = i
+        while i < n && is_digit_byte(b[i]) { i += 1 }
+        let part = i - point
+        if part == 0 || i >= n { fail odd(at) }
+        settled = whole + part <= 15 && (b[i - 1] != '0' || part == 1)
+        // Very small numbers are written with an exponent.
+        if settled && b[first] == '0' && part > 5 { settled = b[point] != '0' || b[point + 1] != '0' || b[point + 2] != '0' || b[point + 3] != '0' || b[point + 4] != '0' }
+    }
+    if b[i] | 32 == 'e' {
+        settled = false
+        i += 1
+        if i < n && (b[i] == '+' || b[i] == '-') { i += 1 }
+        let power = i
+        while i < n && is_digit_byte(b[i]) { i += 1 }
+        if i == power { fail odd(at) }
+    }
+    at = i
+    settled
+}
+
+/// Passes a number of seconds and answers it, writing it anew where that changes it.
+@inline(always)
+priv fn Walk.moment(mut w: Walk, b: [u8], mut out: std.bytes.Bytes) -> f64 fails { std.json.Bad } {
+    w.blanks(b, mut out)
+    let from = w.at
+    let v: f64 = std.Json.from_json_at(b, mut w.at, 0)?
+    let at = from
+    if pass_number(b, mut at)? { return v }
+    w.anew(b, mut out, from, v)
+    v
+}
+
+priv fn Walk.anew(mut w: Walk, b: [u8], mut out: std.bytes.Bytes, from: u64, v: f64) {
+    w.settled = false
+    if !w.writes { return }
+    w.flush(b, mut out, from)
+    let text: [u8; 32] = [0u8; 32]
+    let n: u64 = 0
+    std.json.put_f64(mut text, mut n, v)
+    out.push_bytes(text[..n])
+    w.kept = w.at
+}
+
+/// The same for a word's, of which there are many and most need no decoding.
+@inline(always)
+priv fn Walk.seconds(mut w: Walk, b: [u8], mut out: std.bytes.Bytes) fails { std.json.Bad } {
+    w.blanks(b, mut out)
+    let from = w.at
+    if pass_number(b, mut w.at)? { return }
+    let at = from
+    let v: f64 = std.Json.from_json_at(b, mut at, 0)?
+    w.anew(b, mut out, from, v)
+}
+
+/// Passes a whole number of 32 bits, which can only be written one way.
+@inline(always) @overflow(wrap)
+priv fn Walk.whole(mut w: Walk, b: [u8], mut out: std.bytes.Bytes) fails { std.json.Bad } {
+    w.blanks(b, mut out)
+    let from = w.at
+    let v: u64 = 0
+    while w.at < b.len && is_digit_byte(b[w.at]) && w.at - from < 11 { v = v * 10 + (b[w.at] - '0').to_u64(); w.at += 1 }
+    if w.at == from || v > 4294967295 || (b[from] == '0' && w.at - from > 1) { fail odd(from) }
+}
+
+/// Passes a text, writing it anew when it has escapes. Answers where it began.
+@inline(always)
+priv fn Walk.text(mut w: Walk, b: [u8], mut out: std.bytes.Bytes) -> u64 fails { std.json.Bad } {
+    w.blanks(b, mut out)
+    let from = w.at
+    let .Some(span) = std.json.scan_string_span(b, from, .Reject) else { fail odd(from) }
+    w.at = span.end
+    if span.has_escape && w.writes {
+        w.flush(b, mut out, from)
+        let at = from
+        std.json.push_str(mut out, std.json.get_str(b, mut at)?)
+        w.kept = w.at
+    }
+    from
+}
+
+/// What a sentence says about itself: its time, and where its `href`, text and words are.
+@derive(Copy)
+priv struct Told { from: f64, to: f64, href: u64, href_end: u64, text: u64, words: u64, settled: bool }
+
+/// Passes a sentence up to the end of its text.
+priv fn Walk.opening(mut w: Walk, b: [u8], mut out: std.bytes.Bytes) -> Told fails { std.json.Bad } {
+    w.mark(b, mut out, '{')?
+    w.field(b, mut out, "\"startSeconds\"")?
+    let from = w.moment(b, mut out)?
+    w.mark(b, mut out, ',')?
+    w.field(b, mut out, "\"endSeconds\"")?
+    let to = w.moment(b, mut out)?
+    w.mark(b, mut out, ',')?
+    w.field(b, mut out, "\"href\"")?
+    let href = w.text(b, mut out)?
+    let href_end = w.at
+    w.mark(b, mut out, ',')?
+    w.field(b, mut out, "\"text\"")?
+    let text = w.text(b, mut out)?
+    w.flush(b, mut out, w.at)
+    Told { from, to, href, href_end, text, words: 0, settled: true }
+}
+
+/// Passes the list of words' times at `w`.
+priv fn Walk.times(mut w: Walk, b: [u8], mut out: std.bytes.Bytes) fails { std.json.Bad } {
+    w.mark(b, mut out, '[')?
+    loop {
+        w.mark(b, mut out, '[')?
+        w.seconds(b, mut out)?
+        w.mark(b, mut out, ',')?
+        w.seconds(b, mut out)?
+        w.mark(b, mut out, ',')?
+        w.whole(b, mut out)?
+        w.mark(b, mut out, ',')?
+        w.whole(b, mut out)?
+        w.mark(b, mut out, ']')?
+        w.blanks(b, mut out)
+        if w.at >= b.len || b[w.at] != ',' { break }
+        w.at += 1
+    }
+    w.mark(b, mut out, ']')?
+    w.flush(b, mut out, w.at)
+}
+
+/// Checks the sentence at `w`, all of it, and writes nothing.
+priv fn Walk.sentence(mut w: Walk, b: [u8], mut none: std.bytes.Bytes) -> Told fails { std.json.Bad } {
+    let told = w.opening(b, mut none)?
+    w.blanks(b, mut none)
+    if w.at < b.len && b[w.at] == ',' {
+        w.at += 1
+        w.field(b, mut none, "\"words\"")?
+        w.blanks(b, mut none)
+        let list = w.at
+        w.mark(b, mut none, '[')?
+        w.blanks(b, mut none)
+        // An empty list is written as none.
+        if w.at < b.len && b[w.at] == ']' { w.at += 1 } else {
+            w.at = list
+            w.settled = true
+            w.times(b, mut none)?
+            told.words = list
+            told.settled = w.settled
+        }
+    }
+    w.mark(b, mut none, '}')?
+    if told.words == 0 { told.words = w.at }
+    told
+}
+
+/// Copies a list of numbers without its blanks.
+@overflow(wrap)
+priv fn push_unspaced(b: [u8], mut out: std.bytes.Bytes) {
+    let n = out.len()
+    out.resize(n + b.len, 0)
+    let to = out.slice_mut(n, n + b.len)
+    let k: u64 = 0
+    for i in 0..b.len {
+        to[k] = b[i]
+        k += if b[i] > ' ' { 1u64 } else { 0 }
+    }
+    out.truncate(n + k)
+}
+
+/// Writes a sentence that was cut from what `b` holds from place `base` of the file on, with `bare` without its
+/// words' times. Answers when it begins and ends.
+pub fn push_sentence(b: [u8], base: u64, p: Piece, bare: bool, mut out: std.bytes.Bytes) -> (f64, f64) fails { std.json.Bad } {
+    let from = p.from.to_u64() - base
+    let w = Walk { at: from, kept: from, writes: true }
+    let t = w.opening(b, mut out)?
+    if !bare && p.words != p.to {
+        out.push_str(",\"words\":")
+        let (list, end) = (p.words.to_u64() - base, p.to.to_u64() - base)
+        if p.settled {
+            // To the closing brace, whatever blanks there are before it.
+            push_unspaced(b[list..end], mut out)
+            return (t.from, t.to)
+        }
+        let words = Walk { at: list, kept: list, writes: true }
+        words.times(b, mut out)?
+    }
+    out.push_str("}")
+    (t.from, t.to)
+}
+
+/// When a sentence begins and ends, and its text. `b` is what the file holds from place `base` on.
+priv fn sentence_at(b: [u8], base: u64, p: Piece) -> (f64, f64, str) fails { std.json.Bad } {
+    let none = std.bytes.Bytes.new()
+    let w = Walk { at: p.from.to_u64() - base, kept: 0, writes: false }
+    let t = w.opening(b, mut none)?
+    let at = t.text
+    (t.from, t.to, std.json.get_str(b, mut at)?)
+}
+
+/// Reads the part of a file from `from` to `to`, all of it. Answers whether that worked.
+pub fn read_part(fd: std.os.Fd, from: u64, to: u64, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
+    out.clear()
+    while out.len() < to - from { if ((try std.sys.Fs.read_at(fd, from + out.len(), to - from - out.len(), mut out)).ok() ?? 0u64) == 0 { return false } }
+    true
+}
+
+priv enum Stage { Open, Name, After, Sentence, Close }
+
+/// A map being cut. `seen` has a bit for each field met.
+priv struct Cutter { cut: Cut, stage: Stage, first: bool, seen: u64, last: str, last_place: u32, by_href: Map<str, u32>, none: std.bytes.Bytes }
+
+priv fn Cutter.new() -> Cutter { Cutter { cut: Cut { version: 0 }, stage: .Open, first: true, seen: 0, last: "", last_place: 0, by_href: Map.new(), none: std.bytes.Bytes.new() } }
+
+/// Whether what ends at `at` is known to end there: more of the file could still follow at the end of a window.
+priv fn settled(b: [u8], at: u64, ended: bool) fails { std.json.Bad } { if at >= b.len && !ended { fail odd(at) } }
+
+/// Takes one step from `at` and moves it on. `b` begins at `base` in the file and goes to its end when `ended`. A
+/// step that fails has changed nothing, so it can be tried again with more of the file.
+priv fn Cutter.step(mut c: Cutter, b: [u8], base: u64, ended: bool, mut at: u64) fails { std.json.Bad } {
+    let i = std.json.skip_ws(b, at)
+    match c.stage {
+        .Open => { if i >= b.len || b[i] != '{' { fail odd(i) }; c.stage = .Name; at = i + 1 },
+        .Close => { if i < b.len || !ended { fail odd(i) }; at = i },
+        .After => {
+            if i >= b.len || (b[i] != ',' && b[i] != '}') { fail odd(i) }
+            c.stage = if b[i] == ',' { .Name } else { .Close }
+            at = i + 1
+        },
+        .Sentence => {
+            if i >= b.len { fail odd(i) }
+            if b[i] == ']' { c.stage = .After; at = i + 1; return }
+            if !c.first { if b[i] != ',' { fail odd(i) }; i = std.json.skip_ws(b, i + 1) }
+            let w = Walk { at: i, kept: i, writes: false }
+            let t = w.sentence(b, mut c.none)?
+            c.keep(b, base, i, w.at, t)?
+            c.first = false
+            at = w.at
+        },
+        .Name => at = c.named(b, i, ended)?,
+    }
+}
+
+priv fn Cutter.named(mut c: Cutter, b: [u8], from: u64, ended: bool) -> u64 fails { std.json.Bad } {
+    let w = Walk { at: from, kept: from, writes: false }
+    let .Some(span) = std.json.scan_string_span(b, from, .Reject) else { fail odd(from) }
+    if span.has_escape { fail odd(from) }
+    let name = b[from + 1..span.end - 1]
+    w.at = span.end
+    w.mark(b, mut c.none, ':')?
+    let at = w.at
+    let bit: u64 = if std.bytes.eq(name, "version") { 1 } else if std.bytes.eq(name, "mappingRevision") { 2 } else if std.bytes.eq(name, "generator") { 4 } else if std.bytes.eq(name, "generatedAt") { 8 } else if std.bytes.eq(name, "precision") { 16 } else if std.bytes.eq(name, "fragments") { 32 } else if std.bytes.eq(name, "recoveryGaps") { 64 } else { 0 }
+    if c.seen & bit != 0 { fail odd(from) }
+    match bit {
+        1 | 2 => { let v: u32 = std.Json.from_json_at(b, mut at, 1)?; settled(b, at, ended)?; if bit == 1 { c.cut.version = v } else { c.cut.revision = v } },
+        4 | 8 | 16 => { let v: Option<str> = std.Json.from_json_at(b, mut at, 1)?; settled(b, at, ended)?; if bit == 4 { c.cut.generator = v } else if bit == 8 { c.cut.made = v } else { c.cut.precision = v } },
+        32 => { w.mark(b, mut c.none, '[')?; c.seen |= bit; c.stage = .Sentence; return w.at },
+        64 => { let v: Vec<Gap> = std.Json.from_json_at(b, mut at, 1)?; settled(b, at, ended)?; c.cut.gaps = v },
+        _ => { std.json.skip_value_at(b, mut at, 1)?; settled(b, at, ended)? },
+    }
+    c.seen |= bit
+    c.stage = .After
+    at
+}
+
+/// Notes the sentence from `from` to `to`.
+priv fn Cutter.keep(mut c: Cutter, b: [u8], base: u64, from: u64, to: u64, t: Told) fails { std.json.Bad } {
+    let raw = b[t.href..t.href_end]
+    // One chapter's sentences nearly always stand together.
+    if c.cut.pieces.len() == 0 || !std.bytes.eq(raw, c.last) {
+        let q = t.href
+        let href = std.json.get_str(b, mut q)?
+        if c.by_href.get_cloned(href) is .Some(i) { c.last_place = i } else {
+            c.last_place = c.cut.places.len().to_u32()
+            c.by_href.insert(href.clone(), c.last_place)
+            c.cut.places.push(CutPlace { href, from: t.from, to: t.to, count: 0 })
+        }
+        c.last = std.text.from_utf8_lossy(raw)
+    }
+    let i = c.last_place.to_u64()
+    c.cut.places[i].from = std.num.min(c.cut.places[i].from, t.from)
+    c.cut.places[i].to = std.num.max(c.cut.places[i].to, t.to)
+    c.cut.places[i].count += 1
+    c.cut.pieces.push(Piece { from: (base + from).to_u32(), to: (base + to).to_u32(), words: (base + t.words).to_u32(), place: c.last_place, settled: t.settled })
+}
+
+/// Takes steps until one fails. Answers whether the whole map is cut.
+priv fn Cutter.run(mut c: Cutter, b: [u8], base: u64, ended: bool, mut at: u64) -> bool {
+    try { loop {
+        let closing = c.stage is .Close
+        c.step(b, base, ended, mut at)?
+        // A map without a version or sentences is none.
+        if closing { return c.seen & 33 == 33 }
+    } } catch { std.json.Bad { .. } => false }
+}
+
+/// Cuts a map that is in memory.
+pub fn cut_text(text: str) -> Option<Cut> {
+    if text.len() > MOST_CUT { return .None }
+    let c = Cutter.new()
+    let at: u64 = 0
+    if c.run(text, 0, true, mut at) { .Some(move c.cut) } else { .None }
+}
+
+/// Cuts the open map of `size` bytes. `.None` when it is not one in the usual form or cannot be read.
+pub fn cut_file(fd: std.os.Fd, size: u64) -> Option<Cut> needs { std.sys.Fs } {
+    if size > MOST_CUT { return .None }
+    let c = Cutter.new()
+    let b = std.bytes.Bytes.with_capacity(std.num.min(size, WINDOW) + 1)
+    let (base, at, window) = (0u64, 0u64, WINDOW)
+    loop {
+        // What is done with makes room; when that is nothing, one sentence needs a larger window.
+        if at > 0 { b.consume(at); base += at; at = 0 } else if b.len() == window { window *= 2 }
+        while b.len() < window && base + b.len() < size {
+            let .Ok(got) = (try std.sys.Fs.read_at(fd, base + b.len(), std.num.min(window - b.len(), size - base - b.len()), mut b)) else { return .None }
+            if got == 0 { return .None }
+        }
+        let ended = base + b.len() == size
+        if c.run(b.view_of(), base, ended, mut at) { return .Some(move c.cut) }
+        if ended { return .None }
+    }
+}

@@ -1,0 +1,808 @@
+/// The work Libation does: refreshing, downloading, and handing books to the readers who asked. One worker runs
+/// it in order, since Libation can only be used by one at a time.
+namespace operalibre
+
+pub const LIB_SYNC: str = "libation-sync"
+priv const LIB_ONE: str = "libation-liberate"
+priv const LIB_ALL: str = "libation-liberate-all"
+priv const LIB_GRANT: str = "libation-access-grant"
+priv const WEEK: u64 = 604800
+priv const MOST_WAITING: u64 = 1000
+priv const MOST_EACH: u64 = 100
+
+@derive(std.Json)
+pub struct LibRequest {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub user_id: str
+    pub username: str
+    pub asin: str
+    @std.Json(default: true) pub profile_id: Option<str>
+    @std.Json(default: true) pub profile_name: Option<str>
+    @std.Json(default: true) pub catalog_id: Option<str>
+    pub title: str
+    pub status: str
+    pub requested_at: str
+    @std.Json(default: true) pub decided_at: Option<str>
+    @std.Json(default: true) pub decided_by: Option<str>
+    @std.Json(default: true) pub job_id: Option<str>
+}
+
+@derive(std.Json)
+pub struct LibRequests { @std.Json(default: true) pub requests: Vec<LibRequest> }
+
+pub fn lib_requests() -> Vec<LibRequest> needs { Store } fails { StoreError } { (document<LibRequests>("libation-requests")? ?? LibRequests { requests: [] }).requests }
+
+@derive(std.Json)
+priv struct DownloadAsk { profile: Profile, asin: str }
+
+pub fn is_direct(u: User) -> bool { u.is_owner || u.libation_access == "direct" }
+
+/// The book carrying an Audible id.
+pub fn book_with(asin: str) -> Option<str> needs { Catalogue } {
+    let shelf = Catalogue.shelf()
+    let found = shelf.with { all => for b in all { if apply_edits(b.book, b.edits).asin is .Some(a) { if std.text.eq_ignore_ascii_case(a, asin) { break Option<str>.Some(b.id.clone()) } } } else { Option<str>.None } }
+    std.sync.Shared.release(move shelf)
+    found
+}
+
+// What each account owns, in a set of files several share.
+
+priv fn lists(row: Ownership, asin: str) -> bool { for a in row.asins { if std.text.eq_ignore_ascii_case(a, asin) { break true } } else { false } }
+
+priv fn note_owned(mut row: Ownership, b: LibBook) {
+    if lists(row, b.asin) { return }
+    if is_purchase(b) { let had = row.purchased_asins.clone() ?? []; had.push(b.asin.clone()); row.purchased_asins = .Some(had) }
+    row.asins.push(b.asin.clone())
+}
+
+priv fn save_owned(found: Map<str, Ownership>) needs { Store } fails { StoreError } {
+    change_doc<LibRecord, ()>("libation-refreshes") { mut d => for k in found.keys() { if found.get_cloned(k) is .Some(row) { d.legacy_ownership.insert(k.clone(), row) } } }?
+}
+
+/// What Libation lists right after scanning one account, before the next scan moves shared titles.
+priv fn owned_now(p: Profile, account: str, all: Vec<LibAccount>) -> Map<str, Ownership> needs { Libation, std.sys.Fs, std.sys.Random } fails { NoExport } {
+    let out: Map<str, Ownership> = Map.new()
+    for a in all { if std.text.eq_ignore_ascii_case(a.account_id, account) { out.insert(a.id.clone(), Ownership { account_id: a.account_id.clone(), locale: a.locale.clone(), asins: [], purchased_asins: .Some([]) }) } }
+    for b in export_books(p)? { if out.get_cloned(b.profile_id) is .Some(row) { let r = row.clone(); note_owned(mut r, b); out.insert(b.profile_id.clone(), r) } }
+    out
+}
+
+/// Remembers owners recorded before the first separate scan, which would replace them.
+priv fn save_first_owners(p: Profile) needs { Libation, Store, std.sys.Fs, std.sys.Random } fails { NoExport } {
+    let known = try { lib_record()?.legacy_ownership } catch { StoreError { message } => fail NoExport { why: message, ran: false } }
+    let out: Map<str, Ownership> = Map.new()
+    for b in export_books(p)? {
+        if !b.profile_id.starts_with("legacy-") || known.contains(b.profile_id) { continue }
+        let .Some(account) = b.account_id else { continue }
+        let row = out.get_cloned(b.profile_id) ?? Ownership { account_id: account.clone(), locale: b.locale.clone() ?? "", asins: [], purchased_asins: .Some([]) }
+        note_owned(mut row, b)
+        out.insert(b.profile_id.clone(), row)
+    }
+    if out.len() > 0 { try { save_owned(out)? } catch { StoreError { message } => fail NoExport { why: message, ran: false } } }
+}
+
+/// Makes sure the chosen account owns a title, and remembers it.
+priv fn confirm_owner(p: Profile, account: str, asin: str) needs { Libation, Store, std.sys.Fs, std.sys.Random } fails { CliError, StoreError } {
+    let all = try { list_accounts(p)? } catch { NoList { why, ran, .. } => fail CliError { why: if ran { "Could not list Audible accounts after scanning." } else { why } } }
+    let found = try { owned_now(p, account, all)? } catch { NoExport { why, .. } => fail CliError { why } }
+    if found.len() == 0 { fail CliError { why: "Could not identify the selected Audible account." } }
+    let owns = if found.get_cloned(p.id) is .Some(row) { lists(row, asin) } else { false }
+    if !owns { fail CliError { why: "$asin was not found in the selected Audible account's library." } }
+    save_owned(found)?
+    Libation.forget_exports()
+}
+
+/// Whether an account owns a title. A download opens the matching book to its reader, so naming any id must not.
+priv fn owns_title(p: Profile, asin: str) -> bool needs { Libation, Store, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { CliError, StoreError } {
+    let shared = !p.managed && p.account is .Some(_)
+    if !shared { if Libation.exported(p.id, false) is .Some(e) { return is_listed(e.books, p, asin) } }
+    if !hold("job", WEEK) { fail CliError { why: "The server stopped." } }
+    defer Libation.give("job")
+    if !shared {
+        if Libation.exported(p.id, false) is .Some(e) { return is_listed(e.books, p, asin) }
+        return is_listed(try { export_books(p)? } catch { NoExport { why, .. } => fail CliError { why } }, p, asin)
+    }
+    let account = p.account ?? ""
+    try { save_first_owners(p)? } catch { NoExport { why, .. } => fail CliError { why } }
+    // What was listed before can outlive a returned purchase, so the account is scanned again first.
+    let r = Libation.run(p.files, ["scan", account.clone()], 0, .None)?
+    if !r.ok { fail CliError { why: r.text() } }
+    Libation.forget_exports()
+    if !is_listed(try { export_books(p)? } catch { NoExport { why, .. } => fail CliError { why } }, p, asin) { return false }
+    confirm_owner(p, account, asin)?
+    true
+}
+
+priv fn is_listed(all: Vec<LibBook>, p: Profile, asin: str) -> bool { for b in all { if std.text.eq_ignore_ascii_case(b.asin, asin) && (p.id == "legacy" || b.profile_id == p.id) { break true } } else { false } }
+
+// Downloading one title.
+
+/// Whether there is audio anywhere under `dir`. Fails when part of it cannot be read.
+priv fn holds_audio(dir: str, depth: u64) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found = false
+    for e in std.sys.Fs.list(dir)? {
+        if library.is_ignored(e.name, e.kind == std.sys.FileKind.Dir) { continue }
+        if e.kind == std.sys.FileKind.Dir && depth < 64 { if holds_audio("$dir/${e.name}", depth + 1)? { found = true } } else if e.kind == std.sys.FileKind.File && library.is_audio(e.name) { found = true }
+    }
+    found
+}
+
+priv fn here_already() -> Ran { Ran { ok: true, code: .Some(0), out: "Audible title is already imported.\n", err: "", ended: "exit status: 0" } }
+
+/// Has Libation download into a hidden folder in the library, then moves the finished title in with one rename,
+/// so a scan sees all of it or nothing.
+priv fn fetch_title(p: Profile, raw: str) -> Ran needs { Libation, Catalogue, VolumeSys, std.sys.Fs, std.sys.Random } fails { CliError } {
+    let s = Libation.settings()
+    if book_with(raw) is .Some(_) { return here_already() }
+    let .Some(asin) = library.asin(raw) else { fail CliError { why: "Invalid Audible ASIN" } }
+    let home = "${s.root}/Audible [$asin]"
+    try {
+        if std.sys.Fs.exists(home)? { if (try { holds_audio(home, 0)? } catch { std.sys.IoError { .. } => fail CliError { why: "Could not inspect previous Audible import" } }) { return here_already() } }
+        let mark = new_session_token()?
+        let dir = "${s.root}/$STAGING_PREFIX$mark"
+        std.sys.Fs.create_dir_mode(dir, 448)?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        std.sys.Fs.make_dir_all("$dir/books")?
+        std.sys.Fs.make_dir_all("$dir/temporary")?
+        check_staging(s, dir)?
+        // An earlier try can have marked it downloaded in Libation. What counts is whether it is here.
+        let r = Libation.run(p.files, ["liberate", "--force", "--id", asin, "--override", "InProgress=$dir/temporary", "--override", "MoveMoovToBeginning=true", "--override", "Books=$dir/books"], 0, .Some(dir.clone()))?
+        if r.ok {
+            check_staging(s, dir)?
+            if (try { holds_audio("$dir/books", 0)? } catch { std.sys.IoError { .. } => fail CliError { why: "Could not inspect Libation output" } }) {
+                std.sys.Fs.make_dir_all(home)?
+                std.sys.Fs.rename("$dir/books", "$home/import-$mark")?
+            }
+        }
+        r
+    } catch { std.sys.IoError { kind, .. } => fail CliError { why: kind.message() }, std.os.Errno { .. } => fail CliError { why: "no randomness" }, CliError { why } => fail CliError { why } }
+}
+
+/// Libation can end well after Audible refused a title. Its own words beat blaming the scan.
+priv fn why_missing(r: Ran, asin: str) -> str {
+    let t = std.text.ascii_lower_str(r.text())
+    if t.contains("customerthrottled") || t.contains("being throttled") { "Audible is throttling the account and denied the content license for $asin. Check the Libation job output and wait before retrying." } else if t.contains("content license denied") || t.contains("content license was denied") { "Audible denied the content license for $asin. Check the Libation job output for the reason and verify that the selected account can access this title." } else { "Libation finished, but $asin was not found in the OperaLibre library after rescanning. Check the Libation job output for a failed or skipped download." }
+}
+
+priv struct Missed { code: Option<i64>, why: str }
+
+/// One account's try at a title.
+priv fn try_account(job: str, p: Profile, asin: str) -> Option<i64> needs { Libation, Jobs, Catalogue, Store, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Missed } {
+    let none: Option<i64> = .None
+    if p.account is .Some(account) { if !p.managed {
+        try { save_first_owners(p)? } catch { NoExport { why, .. } => fail Missed { code: none, why: "Could not preserve existing Audible ownership: $why" } }
+        let mine = for b in export_books(p) ?? [] { if std.text.eq_ignore_ascii_case(b.asin, asin) && b.profile_id == p.id { break true } } else { false }
+        if !mine {
+            Jobs.say(job, "Scanning ${p.name} before downloading $asin.\n")
+            let r = try { Libation.run(p.files, ["scan", account.clone()], 0, .None)? } catch { CliError { why } => fail Missed { code: none, why: "Could not scan ${p.name} before downloading $asin: $why" } }
+            Jobs.say(job, r.text())
+            if !r.ok { fail Missed { code: r.code, why: "Could not scan ${p.name} before downloading $asin." } }
+        }
+        try { confirm_owner(p, account, asin)? } catch { CliError { why } => fail Missed { code: none, why: "Could not confirm ${p.name} owns $asin: $why" }, StoreError { message } => fail Missed { code: none, why: "Could not confirm ${p.name} owns $asin: $message" } }
+    } }
+    let got = try fetch_title(p, asin)
+    Libation.forget_exports()
+    if got is .Err(e) { if p.managed { scan_failed(p.id, e.why) }; fail Missed { code: none, why: e.why.clone() } }
+    let .Ok(r) = got else { fail Missed { code: none, why: "" } }
+    Jobs.say(job, r.text())
+    if !r.ok { if p.managed { scan_failed(p.id, r.text()) }; fail Missed { code: r.code, why: "Libation liberation failed." } }
+    if (try Catalogue.rescan()) is .Err(e) { fail Missed { code: r.code, why: "Download completed, but local rescan failed: ${e.message}" } }
+    if book_with(asin) is .None { fail Missed { code: r.code, why: why_missing(r, asin) } }
+    if p.managed { login_refreshed(p.id) }
+    r.code
+}
+
+/// Downloads through the asked account, then through any other that owns the title.
+priv fn run_download(job: str, ask: DownloadAsk) needs { Libation, Jobs, Catalogue, Store, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { StoreError } {
+    let owners: Vec<str> = []
+    for p in all_profiles()? { for b in export_books(p) ?? [] { if std.text.eq_ignore_ascii_case(b.asin, ask.asin) && !owners.contains(b.profile_id) { owners.push(b.profile_id.clone()) } } }
+    let owned = lib_record()?.legacy_ownership
+    for id in owned.keys() { if owned.get_cloned(id) is .Some(row) { if lists(row, ask.asin) && !owners.contains(id) { owners.push(id.clone()) } } }
+    owners.sort_by { a, b => a.cmp(b) }
+    let turns: Vec<Profile> = [ask.profile.clone()]
+    // An account that does not own it must not get it from one that does.
+    if owners.contains(ask.profile.id) { for id in owners { if id != ask.profile.id { if find_profile(id)? is .Some(p) { turns.push(p.clone()) } } } }
+    let failures: Vec<str> = []
+    let code: Option<i64> = .None
+    for p in turns {
+        Jobs.say(job, "Trying Libation liberation for ${ask.asin} from ${p.name}.\n")
+        let r = try try_account(job, p, ask.asin)
+        if r is .Ok(c) { Jobs.finish(job, true, c, .None); return }
+        if r is .Err(e) { let line = "${p.name}: ${e.why}"; Jobs.say(job, "$line\n"); failures.push(line); code = e.code }
+    }
+    Jobs.finish(job, false, code, .Some(std.text.join(failures, "\n")))
+}
+
+// Refreshing.
+
+priv struct ScanTry { account: Option<str>, ran: Option<Ran>, why: str, owned: Option<Map<str, Ownership>> }
+
+priv fn scan_once(p: Profile, args: Vec<str>) -> ScanTry needs { Libation } {
+    let r = try Libation.run(p.files, args, 0, .None)
+    if r is .Ok(x) { return ScanTry { account: .None, ran: .Some(x.clone()), why: "", owned: .None } }
+    ScanTry { account: .None, ran: .None, why: if r is .Err(e) { e.why.clone() } else { "" }, owned: .None }
+}
+
+/// The accounts of a shared set of files that take part in scans, each once.
+priv fn scanned(all: Vec<LibAccount>) -> Vec<LibAccount> {
+    let seen: Vec<str> = []
+    let out: Vec<LibAccount> = []
+    for a in all { let k = std.text.lower(a.account_id); if a.scan_library && !seen.contains(k) { seen.push(k); out.push(a.clone()) } }
+    out
+}
+
+/// Scans the accounts in a shared set of files one by one: together, one expired sign-in would stop them all.
+priv fn scan_profile(p: Profile) -> Vec<ScanTry> needs { Libation, std.sys.Fs, std.sys.Random } {
+    let all: Vec<LibAccount> = if p.managed { [] } else { list_accounts(p) ?? [] }
+    let some = scanned(all)
+    if some.len() == 0 { return [scan_once(p, ["scan"])] }
+    let out: Vec<ScanTry> = []
+    for a in some {
+        let t = scan_once(p, ["scan", a.account_id.clone()])
+        t.account = .Some(a.name.clone() ?? a.account_id.clone())
+        let good = if t.ran is .Some(r) { r.ok } else { false }
+        if good { let o = try owned_now(p, a.account_id, all); if o is .Ok(m) { t.owned = .Some(m.clone()) } else if o is .Err(e) { t.ran = .None; t.why = e.why.clone() } }
+        out.push(t)
+    }
+    out
+}
+
+priv fn run_sync(job: str) needs { Libation, Jobs, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { StoreError } {
+    Jobs.say(job, "Starting Libation library scan.\n")
+    let failures: Vec<str> = []
+    let done: Vec<str> = []
+    let code: Option<i64> = .Some(0)
+    for p in all_profiles()? {
+        Jobs.say(job, "\nChecking ${p.name}.\n")
+        if !p.managed { let r = try save_first_owners(p); if r is .Err(e) { failures.push("Could not preserve existing ${p.name} ownership: ${e.why}") } }
+        for t in scan_profile(p) {
+            let name = t.account ?? p.name
+            if t.account is .Some(a) { Jobs.say(job, "Scanning $a.\n") }
+            if t.ran is .Some(r) {
+                Jobs.say(job, r.text())
+                if r.ok {
+                    if p.managed { done.push(p.id.clone()); login_refreshed(p.id) }
+                    if t.owned is .Some(m) {
+                        for k in m.keys() { done.push(k.clone()) }
+                        if (try save_owned(m)) is .Err(e) { failures.push("Could not save $name ownership: ${e.message}") }
+                    }
+                } else {
+                    code = r.code
+                    if p.managed { login_failed(p.id, r.text()) }
+                    failures.push("$name could not be refreshed.")
+                }
+            } else {
+                code = .None
+                if p.managed { login_failed(p.id, t.why) }
+                failures.push("$name: ${t.why}")
+            }
+        }
+    }
+    let r = try queue_new_purchases(done)
+    if r is .Err(e) { failures.push("Automatic imports: ${e.why}") }
+    Libation.forget_exports()
+    if failures.len() == 0 { note_scan() }
+    Jobs.finish(job, failures.len() == 0, code, if failures.len() == 0 { .None } else { .Some(std.text.join(failures, " ")) })
+}
+
+priv fn note_scan() needs { Store, std.sys.Clock, std.sys.Stdio } {
+    let now = unix_now()
+    if (try change_doc<LibRecord, ()>("libation-refreshes") { mut d => d.last_successful_scan = .Some(now) }) is .Err(e) { std.sys.Stdio.eprintln("operalibre: an Audible refresh was not recorded: ${e.message}") }
+}
+
+/// Downloads what accounts with automatic imports bought since they were switched on.
+priv fn queue_new_purchases(done: Vec<str>) needs { Libation, Jobs, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { CliError } { try { find_new_purchases(done)? } catch { StoreError { message } => fail CliError { why: message }, CliError { why } => fail CliError { why } } }
+
+priv fn find_new_purchases(done: Vec<str>) needs { Libation, Jobs, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { CliError, StoreError } {
+    let record = lib_record()?
+    let on: Vec<str> = []
+    for id in record.auto_imports.keys() {
+        let .Some(a) = record.auto_imports.get_cloned(id) else { continue }
+        // Whoever switched it on must still be allowed to.
+        let who = users_where("WHERE id = ?1", [text(a.enabled_by)])?
+        if done.contains(id) && who.len() > 0 && is_admin(who[0]) && is_direct(who[0]) { on.push(id.clone()) }
+    }
+    if on.len() == 0 { return }
+    let failures: Vec<str> = []
+    let bought: Vec<(str, str)> = []
+    for p in all_profiles()? {
+        if !p.managed || !on.contains(p.id) { continue }
+        let r = try export_books(p)
+        if r is .Ok(all) { for b in all { if is_purchase(b) { bought.push((b.profile_id.clone(), b.asin.clone())) } } } else if r is .Err(e) { failures.push(e.why.clone()) }
+    }
+    let owned = lib_record()?.legacy_ownership
+    for id in on { if owned.get_cloned(id) is .Some(row) { for a in row.purchased_asins ?? [] { bought.push((id.clone(), a.clone())) } } }
+    let marks: Vec<str> = []
+    for _ in bought { marks.push(try { new_session_token()? } catch { _ => fail CliError { why: "no randomness" } }) }
+    // What was seen and what is to be done are stored together, before any download starts.
+    let fresh = change_doc<LibRecord, Vec<PendingDownload>>("libation-refreshes") { mut d =>
+        let out: Vec<PendingDownload> = []
+        for i in 0..bought.len() {
+            let (id, asin) = bought[i].clone()
+            let .Some(a) = d.auto_imports.get_cloned(id) else { continue }
+            if a.seen_asins.contains(asin) { continue }
+            let now = a.clone()
+            now.seen_asins.push(asin.clone())
+            d.auto_imports.insert(id.clone(), now)
+            out.push(PendingDownload { id: marks[i].clone(), initiated_by: .Some(a.enabled_by.clone()), job_id: .None, profile_id: .Some(id), asin, grant_to_user: .None })
+        }
+        for p in out { d.pending_downloads.push(p.clone()) }
+        out
+    }?
+    for p in fresh { if (try dispatch(p, true)) is .Err(e) { failures.push(e.message.clone()) } }
+    if failures.len() > 0 { fail CliError { why: std.text.join(failures, " ") } }
+}
+
+/// Everything not here yet, from every account.
+priv fn run_all(job: str) needs { Libation, Jobs, Catalogue, Store, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { StoreError } {
+    Jobs.say(job, "Starting Libation library scan before downloading all books.\n")
+    let failures: Vec<str> = []
+    let code: Option<i64> = .Some(0)
+    for p in all_profiles()? {
+        Jobs.say(job, "\nScanning ${p.name}.\n")
+        if !p.managed {
+            let r = try save_first_owners(p)
+            if r is .Err(e) { failures.push("Could not preserve existing ${p.name} ownership: ${e.why}") }
+            let l = try list_accounts(p)
+            if l is .Err(e) { code = e.code; if e.ran { Jobs.say(job, e.why); failures.push("Could not list ${p.name} accounts") } else { failures.push("Could not list ${p.name} accounts: ${e.why}") }; continue }
+            let .Ok(all) = l else { continue }
+            let some = scanned(all)
+            if some.len() == 0 { failures.push("No enabled Audible accounts in ${p.name}"); continue }
+            // Each account's titles are fetched before the next scan changes who Libation says owns them.
+            for a in some {
+                let name = a.name.clone() ?? a.account_id.clone()
+                Jobs.say(job, "Scanning $name.\n")
+                let t = scan_once(p, ["scan", a.account_id.clone()])
+                let .Some(r) = t.ran else { code = .None; failures.push("$name scan failed: ${t.why}"); continue }
+                Jobs.say(job, r.text())
+                if !r.ok { code = r.code; failures.push("$name scan failed"); continue }
+                let o = try owned_now(p, a.account_id, all)
+                if o is .Err(e) { failures.push("Could not read $name library: ${e.why}"); continue }
+                let .Ok(m) = o else { continue }
+                let ids: Vec<str> = []
+                for k in m.keys() { if m.get_cloned(k) is .Some(row) { for x in row.asins { if library.asin(x) is .Some(id) { if !ids.contains(id) { ids.push(id.clone()) } } } } }
+                ids.sort_by { x, y => x.cmp(y) }
+                if (try save_owned(m)) is .Err(e) { failures.push("Could not save $name ownership: ${e.message}"); continue }
+                Jobs.say(job, "Downloading remaining books from $name.\n")
+                fetch_many(job, p, name, ids, mut failures, mut code)
+            }
+            continue
+        }
+        let any = false
+        for t in scan_profile(p) {
+            let .Some(r) = t.ran else { code = .None; failures.push("${p.name} scan failed: ${t.why}"); continue }
+            Jobs.say(job, r.text())
+            if r.ok { any = true; login_refreshed(p.id) } else { code = r.code; failures.push("${p.name} scan failed") }
+        }
+        if !any { continue }
+        Jobs.say(job, "Downloading remaining books from ${p.name}.\n")
+        let l = try export_books(p)
+        if l is .Err(e) { failures.push("Could not read ${p.name} library: ${e.why}"); continue }
+        if l is .Ok(books) { fetch_many(job, p, p.name, [b.asin.clone() for b in books], mut failures, mut code) }
+    }
+    Libation.forget_exports()
+    if (try Catalogue.rescan()) is .Err(e) { failures.push("Local library rescan failed: ${e.message}") }
+    if failures.len() == 0 { note_scan() }
+    Jobs.finish(job, failures.len() == 0, code, if failures.len() == 0 { .None } else { .Some(std.text.join(failures, ". ")) })
+}
+
+priv fn fetch_many(job: str, p: Profile, name: str, ids: Vec<str>, mut failures: Vec<str>, mut code: Option<i64>) needs { Libation, Jobs, Catalogue, VolumeSys, std.sys.Fs, std.sys.Random } {
+    for id in ids {
+        let r = try fetch_title(p, id)
+        if r is .Ok(x) { Jobs.say(job, x.text()); if !x.ok { code = x.code; failures.push("$name download failed") } } else if r is .Err(e) { code = .None; failures.push("$name download failed: ${e.why}") }
+    }
+}
+
+/// Runs waiting jobs in the order they were asked for.
+pub fn keep_libation_busy() needs { Rest, Libation, Jobs, Catalogue, Store, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let kinds: Vec<str> = [LIB_SYNC.clone(), LIB_ONE.clone(), LIB_ALL.clone()]
+    while !std.tasks.scope_cancelled() {
+        let next = Jobs.waiting(kinds)
+        let .Some(kind) = next else { std.sys.Clock.sleep(std.time.millis(50)); continue }
+        if !Catalogue.ready() || !hold("job", 1) { std.sys.Clock.sleep(std.time.millis(100)); continue }
+        if Jobs.take(kind) is .Some((id, asked)) {
+            if !Rest.begin(kind) { Jobs.finish(id, false, .None, .Some(RESTING.clone())); Libation.give("job"); continue }
+            let r = if kind == LIB_SYNC { try run_sync(id) } else if kind == LIB_ALL { try run_all(id) } else {
+                let ask: Option<DownloadAsk> = try std.json.decode<DownloadAsk>(asked)
+                if ask is .Some(a) { try run_download(id, a) } else { std.Result<(), StoreError>.Err(StoreError { message: "The download was not understood." }) }
+            }
+            if r is .Err(e) { Jobs.finish(id, false, .None, .Some(e.message.clone())) }
+            Rest.end(kind)
+        }
+        Libation.give("job")
+    }
+}
+
+// Asking for downloads.
+
+/// The account an older client meant when it named none. Only possible when one sign-in exists.
+priv fn settle_profile(p: Profile, asin: str) -> Profile needs { Libation, std.sys.Fs, std.sys.Random } fails { Refused } {
+    if p.id != "legacy" { return p.clone() }
+    let all = try { list_accounts(p)? } catch { NoList { why, .. } => fail stop_with(502, why) }
+    if all.len() == 0 { return p.clone() }
+    for a in all { if !std.text.eq_ignore_ascii_case(a.account_id, all[0].account_id) { fail stop_with(400, "Choose an Audible account to download this title.") } }
+    let at: u64 = 0
+    if all.len() > 1 {
+        // One sign-in in several countries: the one that lists the title.
+        let books = try { export_books(p)? } catch { NoExport { why, ran } => fail NoExport { why, ran }.refusal() }
+        at = for i in 0..all.len() { if for b in books { if std.text.eq_ignore_ascii_case(b.asin, asin) && b.profile_id == all[i].id { break true } } else { false } { break i } } else { 0 }
+    }
+    Profile { id: all[at].id.clone(), name: all[at].name.clone() ?? "Audible account", account: .Some(all[at].account_id.clone()), managed: false, files: p.files.clone() }
+}
+
+/// Starts a download, and what follows for the reader it is for. Answers the job to show and the download's own.
+priv fn begin_download(profile: Option<str>, asin: str, user: Option<str>) -> (str, str) needs { Libation, Jobs, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError } {
+    if Libation.settings().cli is .None { fail stop_with(400, NO_LIBATION) }
+    if !hold("accounts", 60) { fail stop_with(503, "Libation is busy. Try again shortly.") }
+    defer Libation.give("accounts")
+    let found = if profile is .Some(id) { find_profile(id)? } else { let all = all_profiles()?; if all.len() > 0 { Option<Profile>.Some(all[0].clone()) } else { fail stop_with(400, "No Audible accounts are configured.") } }
+    let .Some(first) = found else { fail stop_with(404, "Audible account not found.") }
+    let p = settle_profile(first, asin)?
+    let target: Option<str> = .Some("${p.id}:$asin")
+    let ids = try { [new_job_id()?, new_job_id()?] } catch { _ => fail StoreError { message: "no randomness" } }
+    if user is .Some(u) { if Catalogue.ready() { if book_with(asin) is .Some(book) {
+        // It is here already. Confirming that the account owns it can take a while, so that is a job too.
+        Jobs.add_alone(LIB_GRANT, target, ids[0], true)
+        Libation.add_grant(GrantAsk { job: ids[0].clone(), after: .None, profile: p, asin: asin.clone(), user: u.clone(), book: .Some(book.clone()) })
+        return (ids[0].clone(), ids[0].clone())
+    } } }
+    let job = Jobs.add(LIB_ONE, target, std.json.encode(DownloadAsk { profile: p.clone(), asin: asin.clone() }), ids[0])
+    let .Some(u) = user else { return (job.clone(), job) }
+    // Readers can share a download. Each has an outcome of their own, so none is told yes too early.
+    Jobs.add_alone(LIB_GRANT, target, ids[1], false)
+    Libation.add_grant(GrantAsk { job: ids[1].clone(), after: .Some(job.clone()), profile: p, asin: asin.clone(), user: u.clone(), book: .None })
+    (ids[1].clone(), job)
+}
+
+/// The same with one way to fail. Status 500 stands for a fault of this server, not told to clients.
+priv fn try_begin(profile: Option<str>, asin: str, user: Option<str>) -> (str, str) needs { Libation, Jobs, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    try { begin_download(profile, asin, user)? } catch { StoreError { message } => fail stop_with(500, message), Refused { status, message } => fail stop_with(status, message) }
+}
+
+/// Starts a stored download. When it cannot start, `report` leaves a failed job to show for it.
+priv fn dispatch(p: PendingDownload, report: bool) -> (str, str) needs { Libation, Jobs, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let r = try try_begin(p.profile_id, p.asin, p.grant_to_user)
+    if r is .Ok(jobs) {
+        let _ = try change_doc<LibRecord, ()>("libation-refreshes") { mut d => for i in 0..d.pending_downloads.len() { if d.pending_downloads[i].id == p.id { d.pending_downloads[i].job_id = .Some(jobs.0.clone()) } } }
+        Libation.add_watch(Watch { what: "pending", id: p.id.clone(), jobs: [jobs.1.clone(), jobs.0.clone()] })
+        return jobs.clone()
+    }
+    let refused = if r is .Err(e) { e.clone() } else { stop_with(500, "") }
+    if report {
+        let id = new_job_id() ?? ""
+        let target: Option<str> = if p.profile_id is .Some(x) { .Some("$x:${p.asin}") } else { .None }
+        Jobs.add_alone(LIB_ONE, target, id, true)
+        Jobs.finish(id, false, .None, .Some(refused.message.clone()))
+    }
+    if (try end_pending(p.id)) is .Err(e) { fail stop_with(500, e.message) }
+    fail refused
+}
+
+priv fn end_pending(id: str) needs { Store } fails { StoreError } { change_doc<LibRecord, ()>("libation-refreshes") { mut d => d.pending_downloads = [p.clone() for p in d.pending_downloads if p.id != id] }? }
+
+/// Stores the wish before starting it, so a restart does not lose it. Asking twice joins the first.
+priv fn start_download(profile: Option<str>, asin: str, user: Option<str>, by: str) -> str needs { Libation, Jobs, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError } {
+    let p = PendingDownload { id: try { new_session_token()? } catch { _ => fail StoreError { message: "no randomness" } }, initiated_by: .Some(by.clone()), job_id: .None, profile_id: profile.clone(), asin: asin.clone(), grant_to_user: user.clone() }
+    let known = change_doc<LibRecord, Option<str>>("libation-refreshes") { mut d =>
+        let mine: u64 = 0
+        for o in d.pending_downloads {
+            if o.profile_id == p.profile_id && std.text.eq_ignore_ascii_case(o.asin, p.asin) && o.grant_to_user == p.grant_to_user && o.initiated_by == p.initiated_by {
+                let .Some(job) = o.job_id else { fail stop_with(409, "This download is being queued. Try again shortly.") }
+                return .Some(job.clone())
+            }
+            let who = if o.initiated_by is .Some(_) { o.initiated_by.clone() } else { o.grant_to_user.clone() }
+            if who == p.initiated_by { mine += 1 }
+        }
+        if d.pending_downloads.len() >= MOST_WAITING || mine >= MOST_EACH { fail stop_with(429, "Too many unfinished Libation downloads. Try again after queued downloads finish.") }
+        d.pending_downloads.push(p.clone())
+        Option<str>.None
+    }?
+    if known is .Some(job) {
+        if Jobs.look(job) is .None { fail stop_with(409, "This download is awaiting recovery. Try again shortly.") }
+        return job.clone()
+    }
+    try { dispatch(p, false)?.0 } catch { Refused { status, message } => { if status == 500 { fail StoreError { message } }; fail stop_with(status, message) } }
+}
+
+// What waits for jobs.
+
+priv fn is_over(job: str) -> bool needs { Jobs } { if Jobs.look(job) is .Some(j) { j.0 != "queued" && j.0 != "running" } else { true } }
+
+priv fn give_book(user: str, book: str) needs { Store } fails { CliError, StoreError } {
+    if Store.rows("SELECT 1 FROM users WHERE id = ?1", [text(user)])?.is_empty() { fail CliError { why: "User not found." } }
+    let _ = Store.write([Statement { text: "INSERT OR IGNORE INTO book_access (user_id, book_id) SELECT id, ?2 FROM users WHERE id = ?1 AND restricted != 0", values: [text(user), text(book)] }])?
+}
+
+priv fn grant_now(g: GrantAsk) needs { Libation, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { CliError } { try { open_book(g)? } catch { StoreError { message } => fail CliError { why: message }, CliError { why } => fail CliError { why } } }
+
+priv fn open_book(g: GrantAsk) needs { Libation, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { CliError, StoreError } {
+    let .Some(book) = (if g.book is .Some(b) { Option<str>.Some(b.clone()) } else { book_with(g.asin) }) else { fail CliError { why: "${g.asin} was not found in the OperaLibre library." } }
+    if !owns_title(g.profile, g.asin)? { fail CliError { why: "${g.asin} is not in the ${g.profile.name} Audible library." } }
+    give_book(g.user, book)?
+}
+
+/// Opens finished downloads to their readers.
+pub fn keep_granting() needs { Rest, Libation, Jobs, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    while !std.tasks.scope_cancelled() {
+        for g in Libation.grants() {
+            if g.after is .Some(d) {
+                if !is_over(d) { continue }
+                let j = Jobs.look(d) ?? ("failed", Option<str>.None)
+                if j.0 != "completed" { Jobs.finish(g.job, false, .None, .Some(j.1 ?? "Libation download failed before access could be granted.")); Libation.end_grant(g.job); continue }
+                Jobs.begin(g.job)
+            }
+            let error: Option<str> = .Some(RESTING.clone())
+            if Rest.begin("access") {
+                let r = try grant_now(g)
+                error = if r is .Err(e) { .Some(e.why.clone()) } else { .None }
+                Rest.end("access")
+            }
+            Jobs.finish(g.job, error is .None, .None, error)
+            Libation.end_grant(g.job)
+        }
+        for w in Libation.watches() {
+            if !(for j in w.jobs { if !is_over(j) { break false } } else { true }) { continue }
+            let last = w.jobs[w.jobs.len() - 1].clone()
+            let good = (Jobs.look(last) ?? ("failed", Option<str>.None)).0 == "completed"
+            let _ = if w.what == "pending" { try end_pending(w.id) } else if w.what == "bulk" { try change_doc<LibRecord, ()>("libation-refreshes") { mut d => if d.bulk_download_job_id == Option<str>.Some(last.clone()) { d.bulk_download_pending = false; d.bulk_download_job_id = .None } } } else { try end_request(w.id, last, good) }
+            Libation.end_watch(w)
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+priv fn end_request(id: str, job: str, good: bool) needs { Store } fails { StoreError } {
+    change_doc<LibRequests, ()>("libation-requests") { mut d => for i in 0..d.requests.len() { if d.requests[i].id == id && d.requests[i].status == "approved" && d.requests[i].job_id == Option<str>.Some(job.clone()) { d.requests[i].status = if good { "completed" } else { "failed" } } } }?
+}
+
+/// Takes up again what an earlier run of the server left unfinished, then refreshes on schedule.
+pub fn keep_refreshing() needs { Rest, Libation, Jobs, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let s = Libation.settings()
+    let stuck = for r in lib_requests() ?? [] { if r.status == "approved" && r.job_id is .Some(_) { break true } } else { false }
+    if stuck { let _ = try change_doc<LibRequests, ()>("libation-requests") { mut d => for i in 0..d.requests.len() { if d.requests[i].status == "approved" { d.requests[i].job_id = .None } } } }
+    while !Catalogue.ready() { if std.tasks.scope_cancelled() { return }; std.sys.Clock.sleep(std.time.millis(200)) }
+    // What was asked for is kept while Libation is away.
+    if s.cli is .None { return }
+    if Rest.begin("unfinished-downloads") {
+        take_up_again()
+        Rest.end("unfinished-downloads")
+    }
+    if std.tasks.scope_cancelled() { return }
+    let .Some(hours) = s.hours else { return }
+    let every = hours * 3600
+    let pause = std.num.min(every, 900)
+    // Each failure doubles the wait, up to the interval itself.
+    let (failures, tried) = (0u64, Option<u64>.None)
+    while !std.tasks.scope_cancelled() {
+        let last = (lib_record() ?? no_record()).last_successful_scan
+        let due = if last is .Some(t) { unix_now() >= t + every } else { true }
+        let wait = std.num.min(pause << std.num.min(failures, 20), every)
+        let rested = if tried is .Some(t) { std.sys.Clock.now() - t >= wait * 1000000000 } else { true }
+        if due && rested {
+            let id = new_job_id() ?? ""
+            if Jobs.add(LIB_SYNC, .None, "", id) == id {
+                tried = .Some(std.sys.Clock.now())
+                while !is_over(id) { if std.tasks.scope_cancelled() { return }; std.sys.Clock.sleep(std.time.millis(200)) }
+                failures = if (Jobs.look(id) ?? ("failed", Option<str>.None)).0 == "completed" { 0 } else { failures + 1 }
+            }
+        }
+        for _ in 0..pause { if std.tasks.scope_cancelled() { return }; std.sys.Clock.sleep(std.time.seconds(1)) }
+    }
+}
+
+// Routes.
+
+priv fn job_answer(id: str, req: Req) -> Answer { json_answer(200, "{\"jobId\":${std.json.encode(id)}}", req) }
+
+pub fn start_all() -> str needs { Libation, Jobs, Store, std.sys.Random } fails { Refused, StoreError } {
+    if Libation.settings().cli is .None { fail stop_with(400, NO_LIBATION) }
+    let id = try { new_job_id()? } catch { _ => fail StoreError { message: "no randomness" } }
+    let job = Jobs.add(LIB_ALL, .None, "", id)
+    if job == id {
+        change_doc<LibRecord, ()>("libation-refreshes") { mut d => { d.bulk_download_pending = true; d.bulk_download_job_id = .Some(id.clone()) } }?
+        Libation.add_watch(Watch { what: "bulk", id: "", jobs: [id.clone()] })
+    }
+    job
+}
+
+/// A refresh someone asked for. Readers get a few an hour; joining one under way is free.
+priv fn ask_refresh(me: User) -> str needs { Libation, Jobs, Store, std.sys.Clock, std.sys.Random } fails { Refused, StoreError } {
+    if Libation.settings().cli is .None { fail stop_with(400, NO_LIBATION) }
+    let id = try { new_job_id()? } catch { _ => fail StoreError { message: "no randomness" } }
+    if is_admin(me) { return Jobs.add(LIB_SYNC, .None, "", id) }
+    if !hold("refresh", 30) { fail stop_with(503, "Try again in a moment.") }
+    defer Libation.give("refresh")
+    if Jobs.active(LIB_SYNC) is .Some(job) { return job }
+    let most = Libation.settings().per_hour
+    let now = unix_now()
+    if most > 0 {
+        change_doc<LibRecord, ()>("libation-refreshes") { mut d =>
+            for u in d.manual_refreshes.keys() {
+                let left: Vec<u64> = [t for t in d.manual_refreshes.get_cloned(u) ?? [] if now < t + 3600]
+                if left.len() > 0 { d.manual_refreshes.insert(u.clone(), left) } else { let _ = d.manual_refreshes.remove(u) }
+            }
+            let mine = d.manual_refreshes.get_cloned(me.id) ?? []
+            if mine.len() >= most {
+                let minutes = (3600 - (if now > mine[0] { now - mine[0] } else { 0 }) + 59) / 60
+                fail stop_with(429, "You have used all $most Audible refreshes for this hour. Try again in $minutes minute${if minutes == 1 { "" } else { "s" }}.")
+            }
+            mine.push(now)
+            d.manual_refreshes.insert(me.id.clone(), mine)
+        }?
+    }
+    Jobs.add(LIB_SYNC, .None, "", id)
+}
+
+@derive(std.Json)
+priv struct AskBook { @std.Json(rename_all: "camelCase", default: true) profile_id: Option<str> }
+
+/// A reader's wish for a book, which someone with the right to approve decides.
+priv fn ask_for_book(req: Req, me: User, raw: str) -> Answer needs { Libation, Jobs, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    let b = read_body<AskBook>(req)?
+    if is_direct(me) { fail stop_with(400, "This account can start Libation downloads without an approval request.") }
+    if Libation.settings().cli is .None { fail stop_with(400, "Libation is not configured on this server.") }
+    let .Some(asin) = library.asin(raw) else { fail stop_with(400, "Invalid Audible product id.") }
+    let (r, fresh) = add_request(me, b.profile_id ?? "legacy", asin)?
+    if fresh {
+        let _ = Store.write([Statement {
+            text: "INSERT INTO listening_events (user_id, id, kind, book_id, at_ms, tz_offset_minutes, detail) SELECT ?1, ?2, 'bookRequested', NULL, ?3, 0, ?4 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?1)",
+            values: [text(me.id), text(new_session_token()?), number(unix_millis().to_i64()), text("{\"kind\":\"bookRequested\",\"asin\":${std.json.encode(r.asin)},\"title\":${std.json.encode(r.title)}}")],
+        }])?
+    }
+    if r.status == "approved" && r.job_id is .None { return json_answer(200, std.json.encode(attach_request(r)?), req) }
+    json_answer(200, std.json.encode(r), req)
+}
+
+priv fn add_request(me: User, profile: str, asin: str) -> (LibRequest, bool) needs { Libation, Store, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError } {
+    if !hold("accounts", 60) { fail stop_with(503, "Libation is busy. Try again shortly.") }
+    defer Libation.give("accounts")
+    let .Some(first) = find_profile(profile)? else { fail stop_with(404, "Audible account not found.") }
+    let p = settle_profile(first, asin)?
+    let .Some(title) = listed_title(p, asin)? else { fail stop_with(404, "This title is not in the selected Audible library.") }
+    let now = "${unix_now()}"
+    change_doc<LibRequests, (LibRequest, bool)>("libation-requests") { mut d =>
+        let (at, waiting) = (d.requests.len(), 0u64)
+        for i in 0..d.requests.len() {
+            let r = d.requests[i]
+            if r.user_id != me.id { continue }
+            if r.status == "pending" { waiting += 1 }
+            if r.asin == asin && (r.profile_id ?? "legacy") == p.id && (r.status == "pending" || r.status == "approved" || (r.status == "failed" && r.decided_by is .Some(_))) { at = i }
+        }
+        if at < d.requests.len() {
+            // Approved once, a failed download can be tried again without asking again.
+            if d.requests[at].status == "failed" { d.requests[at].status = "approved"; d.requests[at].job_id = .None }
+            return (d.requests[at].clone(), false)
+        }
+        if waiting >= MOST_EACH { fail stop_with(429, "This reader has too many pending Libation requests.") }
+        while d.requests.len() >= MOST_WAITING {
+            let old = d.requests.len()
+            for i in 0..d.requests.len() { if d.requests[i].status != "pending" && d.requests[i].status != "approved" { if old == d.requests.len() || d.requests[i].requested_at < d.requests[old].requested_at { old = i } } }
+            if old == d.requests.len() { fail stop_with(429, "The Libation request queue is full.") }
+            let _ = try d.requests.remove(old)
+        }
+        let r = LibRequest { id: stable_id("libation-request:${me.id}:${p.id}:$asin:$now"), user_id: me.id.clone(), username: me.username.clone(), asin: asin.clone(), profile_id: .Some(p.id.clone()), profile_name: .Some(p.name.clone()), catalog_id: .Some("${p.id}:$asin"), title: title.clone(), status: "pending", requested_at: now.clone(), decided_at: .None, decided_by: .None, job_id: .None }
+        d.requests.push(r.clone())
+        (r, true)
+    }?
+}
+
+/// Starts the download of an approved request.
+priv fn attach_request(r: LibRequest) -> LibRequest needs { Libation, Jobs, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError } {
+    let begun = try try_begin(r.profile_id, r.asin, .Some(r.user_id.clone()))
+    if begun is .Err(_) { let _ = try change_doc<LibRequests, ()>("libation-requests") { mut d => for i in 0..d.requests.len() { if d.requests[i].id == r.id { d.requests[i].status = "failed"; d.requests[i].job_id = .None } } } }
+    let job = if begun is .Ok(j) { j.0.clone() } else if begun is .Err(e) { if e.status == 500 { fail StoreError { message: e.message.clone() } }; fail e.clone() } else { "" }
+    let now = change_doc<LibRequests, LibRequest>("libation-requests") { mut d =>
+        let at = for i in 0..d.requests.len() { if d.requests[i].id == r.id { break i } } else { fail stop_with(404, "Download request not found.") }
+        d.requests[at].job_id = .Some(job.clone())
+        d.requests[at].clone()
+    }?
+    Libation.add_watch(Watch { what: "request", id: r.id.clone(), jobs: [job] })
+    now
+}
+
+@derive(std.Json)
+priv struct Decision { approved: bool }
+
+priv fn decide_request(req: Req, me: User, id: str) -> Answer needs { Libation, Jobs, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError } {
+    if !may_approve(me) { fail stop_with(403, "Permission to approve Libation requests is required.") }
+    let yes = read_body<Decision>(req)?.approved
+    if yes && Libation.settings().cli is .None { fail stop_with(400, "Libation is not configured on this server.") }
+    let now = "${unix_now()}"
+    let r = change_doc<LibRequests, LibRequest>("libation-requests") { mut d =>
+        let at = for i in 0..d.requests.len() { if d.requests[i].id == id { break i } } else { fail stop_with(404, "Download request not found.") }
+        if d.requests[at].user_id == me.id { fail stop_with(403, "A requester cannot decide their own Libation request.") }
+        if d.requests[at].status != "pending" { fail stop_with(409, "This download request has already been decided.") }
+        d.requests[at].status = if yes { "approved" } else { "rejected" }
+        d.requests[at].decided_at = .Some(now.clone())
+        d.requests[at].decided_by = .Some(me.username.clone())
+        d.requests[at].clone()
+    }?
+    json_answer(200, std.json.encode(if yes { attach_request(r)? } else { r }), req)
+}
+
+pub fn may_approve(me: User) -> bool { me.is_owner || (is_admin(me) && me.can_approve) }
+
+priv fn list_requests(req: Req, me: User) -> Answer needs { Store } fails { StoreError } {
+    let rows = lib_requests()?
+    rows.retain { r => may_approve(me) || r.user_id == me.id }
+    rows.sort_by { a, b => if (a.status == "pending") != (b.status == "pending") { if a.status == "pending" { Ordering.Less } else { Ordering.Greater } } else { b.requested_at.cmp(a.requested_at) } }
+    json_answer(200, std.json.encode(rows), req)
+}
+
+priv fn direct_download(req: Req, me: User, profile: Option<str>, raw: str) -> Answer needs { Libation, Jobs, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError } {
+    let .Some(asin) = library.asin(raw) else { fail stop_with(400, "Invalid Audible product id.") }
+    if !is_direct(me) { fail stop_with(403, "This account must request approval for Libation downloads.") }
+    let reader: Option<str> = if is_admin(me) { .None } else { .Some(me.id.clone()) }
+    job_answer(start_download(profile, asin, reader, me.id)?, req)
+}
+
+/// Switches automatic imports of one account's new purchases. What it owns now counts as seen.
+priv fn set_auto_import(req: Req, me: User, id: str) -> Answer needs { Libation, Store, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError } {
+    let on = read_body<Switch>(req)?.enabled
+    if !is_direct(me) { fail stop_with(403, "Direct download permission is required to manage automatic imports.") }
+    if !on {
+        change_doc<LibRecord, ()>("libation-refreshes") { mut d => { let _ = d.auto_imports.remove(id) } }?
+        return json_answer(200, libation_status(me)?, req)
+    }
+    if !Libation.grab("job") { fail stop_with(409, "Libation is busy. Try enabling automatic imports after the current operation finishes.") }
+    let held = true
+    defer { if held { Libation.give("job") } }
+    let .Some(p) = find_profile(id)? else { fail stop_with(404, "Audible account not found.") }
+    if p.id == "legacy" { fail stop_with(400, "Choose an individual Audible account.") }
+    let books = try { export_books(p)? } catch { NoExport { why, ran } => fail NoExport { why, ran }.refusal() }
+    let (now, seen): (Vec<str>, Vec<str>) = ([], [])
+    for b in books { if b.profile_id == id { now.push(b.asin.clone()); if is_purchase(b) && !seen.contains(b.asin) { seen.push(b.asin.clone()) } } }
+    // Older records only say what was owned. Those count as seen too, rather than all arriving at once.
+    if lib_record()?.legacy_ownership.get_cloned(id) is .Some(row) { for a in row.purchased_asins ?? row.asins { if !now.contains(a) && !seen.contains(a) { seen.push(a.clone()) } } }
+    change_doc<LibRecord, ()>("libation-refreshes") { mut d => if !d.auto_imports.contains(id) { d.auto_imports.insert(id.clone(), AutoImport { enabled_by: me.id.clone(), seen_asins: seen.clone() }) } }?
+    Libation.give("job")
+    held = false
+    json_answer(200, libation_status(me)?, req)
+}
+
+/// Everything under `/api/libation/`. `.None` when `path` is not one of them.
+pub fn libation_route(req: Req, me: User, path: str) -> Option<Answer> needs { Libation, Packing, Jobs, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError, std.os.Errno } {
+    let m = req.head.method
+    let get = m == http.Method.Get || m == http.Method.Head
+    let (post, put, del) = (m == http.Method.Post, m == http.Method.Put, m == http.Method.Delete)
+    let p = [percent_decoded(x) ?? "" for x in path[14..].clone().split("/")]
+    let n = p.len()
+    if n == 1 && get {
+        match p[0] {
+            "access" => { let s = Libation.settings(); return .Some(json_answer(200, "{\"enabled\":${s.cli is .Some(_)},\"libationAccess\":\"${if is_direct(me) { "direct" } else { "approval" }}\",\"autoRefreshHours\":${std.json.encode(s.hours)},\"manualRefreshesPerHour\":${s.per_hour}}", req)) },
+            "requests" => return .Some(list_requests(req, me)?),
+            "books" => return .Some(tagged_json(std.json.encode(libation_books(me)?), req)),
+            "status" => { require_admin(me)?; return .Some(tagged_json(libation_status(me)?, req)) },
+            "setup" => { require_admin(me)?; return .Some(libation_setup(req)?) },
+            _ => (),
+        }
+    }
+    if n == 2 && p[0] == "covers" && get { return .Some(libation_cover(req, p[1])?) }
+    if n == 1 && p[0] == "sync" && post { return .Some(job_answer(ask_refresh(me)?, req)) }
+    if n == 1 && p[0] == "liberate-all" && post {
+        require_admin(me)?
+        if !is_direct(me) { fail stop_with(403, "This administrator must request approval for Libation downloads.") }
+        return .Some(job_answer(start_all()?, req))
+    }
+    if n == 2 && p[0] == "requests" && post { return .Some(ask_for_book(req, me, p[1])?) }
+    if n == 3 && p[0] == "requests" && p[2] == "decision" && put { return .Some(decide_request(req, me, p[1])?) }
+    if n == 3 && p[0] == "books" && p[2] == "liberate" && post { return .Some(direct_download(req, me, .None, p[1])?) }
+    if p[0] != "accounts" { return .None }
+    if n == 5 && p[2] == "books" && p[4] == "liberate" && post { return .Some(direct_download(req, me, .Some(p[1].clone()), p[3])?) }
+    if n == 3 && p[1] == "login" && p[2] == "start" && post { require_admin(me)?; return .Some(begin_sign_in(req, me)?) }
+    if n == 3 && p[1] == "login" && del { require_admin(me)?; return .Some(cancel_sign_in(req, me, p[2])?) }
+    if n == 4 && p[1] == "login" && p[3] == "complete" && post { require_admin(me)?; return .Some(finish_sign_in(req, me, p[2])?) }
+    if n == 3 && p[2] == "auto-import" && put { require_admin(me)?; return .Some(set_auto_import(req, me, p[1])?) }
+    if n == 2 && put { require_admin(me)?; return .Some(rename_login(req, me, p[1])?) }
+    if n == 2 && del { return .Some(remove_login(req, me, p[1])?) }
+    .None
+}
+
+priv fn take_up_again() needs { Libation, Jobs, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    for p in (lib_record() ?? no_record()).pending_downloads {
+        let r = try dispatch(p, true)
+        if r is .Ok(jobs) { while !is_over(jobs.1) || !is_over(jobs.0) { if std.tasks.scope_cancelled() { return }; std.sys.Clock.sleep(std.time.millis(100)) } } else { std.sys.Stdio.eprintln("operalibre: an Audible download could not be taken up again") }
+    }
+    for r in lib_requests() ?? [] { if r.status == "approved" { let again: Option<LibRequest> = try attach_request(r); if again is .None { std.sys.Stdio.eprintln("operalibre: an approved Audible request could not be taken up again") } } }
+    if (lib_record() ?? no_record()).bulk_download_pending { let _: Option<str> = try start_all() }
+}

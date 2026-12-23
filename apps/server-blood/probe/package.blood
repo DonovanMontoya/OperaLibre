@@ -1,0 +1,6 @@
+/// Lines in, lines out, for comparison with the Rust server's own crates.
+Package {
+    name: "probe"
+    entry: "probe.main"
+    deps: [Dep { name: "core", caps: [.Random] }]
+}

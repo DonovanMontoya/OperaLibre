@@ -1,0 +1,108 @@
+/// The processes that keep the server up. The first one only waits, so nothing can trap in it. It
+/// starts the front, which owns every connection, and the front starts the request handler, which
+/// runs everything else. Whichever dies is started again by the one above it.
+///
+/// Each child holds a pipe from its parent and leaves when that closes, so none is orphaned.
+namespace operalibre
+
+priv const FRONT: str = "serve-connections"
+priv const HANDLER: str = "handle-requests"
+/// A process that ran this long has recovered.
+priv const STEADY_NS: u64 = 60000000000
+
+pub enum Role { Keeper, Migrate(str), Export, Front, Handler { address: str, again: bool }, Unknown }
+
+pub fn role() -> Role needs { std.sys.Env } {
+    let .Some(name) = std.sys.Env.arg(0) else { return .Keeper }
+    if name == "--export-json" { return .Export }
+    if name == "--migrate-library" { if std.sys.Env.arg(1) is .Some(to) { if to.len() > 0 && std.sys.Env.arg(2) is .None { return .Migrate(to.clone()) } }; return .Unknown }
+    if name == FRONT { return .Front }
+    if name == HANDLER { if std.sys.Env.arg(1) is .Some(address) { return .Handler { address: address.clone(), again: std.sys.Env.arg(2) is .Some(_) } } }
+    .Unknown
+}
+
+priv fn start(args: Vec<str>, first_line: str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(std.sys.Process.self_path()?)
+    cmd.args = args.clone()
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: false })?
+    errdefer std.sys.IoChild.abort(move child)
+    if first_line.len() > 0 { std.sys.IoChild.write_all(mut child, "$first_line\n")? }
+    child
+}
+
+priv fn describe(e: std.sys.Exit) -> str {
+    match e {
+        .Code { code } => if code == 101 { "a trap" } else { "exit code $code" },
+        .Signal { number } => "signal $number",
+        .Unknown => "an unknown cause",
+    }
+}
+
+/// No wait for the first few failures, then longer ones, so a process that cannot start does not spin.
+priv fn pause(failures: u64) needs { std.sys.Clock } {
+    if failures > 3 { std.sys.Clock.sleep(std.time.millis(std.num.min(5000u64, 100u64 << std.num.min(failures - 3, 6)).to_i64())) }
+}
+
+/// Runs the front until it stops by itself.
+pub fn keep_front() -> u8 needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let failures: u64 = 0
+    loop {
+        let began = std.sys.Clock.now()
+        let child = start([FRONT], "")?
+        let ended = std.sys.IoChild.wait(move child)?
+        // The front exits by itself only when it cannot start, and has said why.
+        if ended is .Code { code } { if code != 101 { return code } }
+        failures = if std.sys.Clock.now() - began > STEADY_NS { 1 } else { failures + 1 }
+        std.sys.Stdio.eprintln("operalibre: the connection process stopped (${describe(ended)}); starting it again")
+        pause(failures)
+    }
+}
+
+/// Runs the request handler for as long as the front lives. Fails only if it never came up.
+pub fn keep_handler(address: str, setup: str, up: std.sync.Atomic<bool>, linked: std.sync.Atomic<bool>) -> u8 needs { Links, Gone, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let failures: u64 = 0
+    let args: Vec<str> = [HANDLER, address.clone()]
+    loop {
+        linked.store(false, std.sync.Ordering.Release)
+        let child = start(args, setup)?
+        let pid = std.sys.IoChild.pid(child).to_i32()
+        Gone.remove(pid)
+        let ended = std.sys.IoChild.wait(move child)?
+        Gone.add(pid)
+        Links.forget(pid)
+        // An updater waits for all of it to stop. What is being sent gets a moment more.
+        if std.sys.Fs.exists(leave_note(std.path.parent(address) ?? "")) ?? false { std.sys.Clock.sleep(std.time.seconds(2)); return 0 }
+        if ended is .Code { code } { if code != 101 && !up.load(std.sync.Ordering.Acquire) { return code } }
+        // One that got as far as taking requests can be replaced at once.
+        failures = if linked.load(std.sync.Ordering.Acquire) { 0 } else { failures + 1 }
+        std.sys.Stdio.eprintln("operalibre: the request handler stopped (${describe(ended)}); starting it again")
+        pause(failures)
+        args = [HANDLER, address.clone(), "again"]
+    }
+}
+
+/// Passes each stream a handler opens to the workers.
+pub fn accept_links(listener: std.os.Fd, up: std.sync.Atomic<bool>, linked: std.sync.Atomic<bool>) needs { Links, Gone, std.os.Libc, std.sys.Net } fails { std.os.Errno } {
+    while !std.tasks.scope_cancelled() {
+        let fd = std.os.unix_accept(listener)?
+        let peer = try std.os.unix_peer(fd)
+        let pid = if peer is .Ok(p) { p.pid() ?? 0 } else { 0 }
+        offer(Link { fd: move fd, pid })
+        linked.store(true, std.sync.Ordering.Release)
+        up.store(true, std.sync.Ordering.Release)
+    }
+}
+
+/// Leaves when the parent's pipe closes.
+pub fn leave_with_parent(folder: str, last: || -> () from { last }) needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } {
+    let rest = std.bytes.Bytes.new()
+    loop {
+        rest.clear()
+        let got = (try std.sys.Stdio.read_in(mut rest)).ok() ?? 0u64
+        if got == 0 { break }
+    }
+    last()
+    // The last one out clears the socket the two processes met at.
+    if folder.len() > 0 { let _ = try std.sys.Fs.remove_tree(folder) }
+    std.sys.Process.exit(0)
+}

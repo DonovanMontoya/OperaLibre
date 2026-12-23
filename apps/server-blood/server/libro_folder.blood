@@ -1,0 +1,358 @@
+/// A folder the owner saves Libro.fm downloads to. Finished ones are copied into the library; the originals are
+/// never touched.
+namespace operalibre
+
+priv const FOLDER_JOB: str = "libro-import"
+priv const MARKER: str = ".operalibre-libro.json"
+priv const MOST_SEEN: u64 = 5000
+
+@derive(std.Json)
+priv struct Receipt { @std.Json(rename_all: "camelCase") signature: str, destination: str, imported_at: str }
+
+@derive(std.Json)
+priv struct FolderSettings { @std.Json(default: true) folder: Option<str>, @std.Json(default: true) imported: Map<str, Receipt> }
+
+@derive(std.Json)
+pub struct FolderItem { @std.Json(rename_all: "camelCase") name: str, status: str, detail: str, imported_at: Option<str> }
+
+@derive(std.Json)
+pub struct FolderState { @std.Json(rename_all: "camelCase") items: Vec<FolderItem>, last_checked: Option<str>, error: Option<str> }
+
+/// What the last look at the folder found, and since when each download has stayed the same.
+pub shareable service Watched {
+    fn state() -> FolderState;
+    fn set(s: FolderState);
+    fn fail_with(error: Option<str>);
+    /// Since when `key` has had this signature.
+    fn since(key: str, signature: str) -> u64;
+    fn forget(key: str);
+    fn keep_only(keys: Vec<str>);
+}
+
+priv fn nothing_seen() -> Map<str, (str, u64)> { Map.new() }
+priv fn no_state() -> FolderState { FolderState { items: [], last_checked: .None, error: .None } }
+
+pub layer Watched.Live(): Watched needs { std.sys.Clock } {
+    let now: std.sync.Mutex<FolderState> = std.sync.Mutex.new(no_state())
+    let seen: std.sync.Mutex<Map<str, (str, u64)>> = std.sync.Mutex.new(nothing_seen())
+    fn state() -> FolderState { now.with { s => s.clone() } }
+    fn set(s: FolderState) { now.with { mut o => o = s.clone() } }
+    fn fail_with(error: Option<str>) { now.with { mut o => o.error = error.clone() } }
+    fn since(key: str, signature: str) -> u64 {
+        seen.with { mut m =>
+            if m.get_cloned(key) is .Some(o) { if o.0 == signature { return o.1 } }
+            let t = std.sys.Clock.now()
+            m.insert(key.clone(), (signature.clone(), t))
+            t
+        }
+    }
+    fn forget(key: str) { seen.with { mut m => { let _ = m.remove(key) } } }
+    fn keep_only(keys: Vec<str>) { seen.with { mut m => for k in m.keys() { if !keys.contains(k) { let _ = m.remove(k) } } } }
+}
+
+priv struct FolderFail { why: str }
+
+priv fn settings_file() -> str needs { Libation } { "${libro_folder()}/libro-import.config.json" }
+
+priv fn folder_settings() -> FolderSettings needs { Libation, std.sys.Fs } fails { StoreError } {
+    let file = settings_file()
+    try {
+        if !std.sys.Fs.exists(file)? { return FolderSettings { folder: .None, imported: Map.new() } }
+        std.json.decode<FolderSettings>(std.sys.Fs.read_text(file)?)?
+    } catch { _ => fail StoreError { message: "the Libro.fm folder settings cannot be read" } }
+}
+
+priv fn keep_folder(s: FolderSettings) needs { Libation, Packing, std.sys.Fs } fails { StoreError } {
+    let file = settings_file()
+    try { std.sys.Fs.write_atomic(file, std.json.encode(s))?; Packing.copy_mode(384, file) } catch { std.sys.IoError { kind, .. } => fail StoreError { message: "the Libro.fm folder settings: ${kind.message()}" } }
+}
+
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.lstat(std.sys.Fs.resolve(path)?)?.kind == std.sys.FileKind.Dir } catch { _ => false } }
+
+priv fn receipt_items(s: FolderSettings, seen: Vec<str>, here: str) -> Vec<FolderItem> needs { Libation, std.sys.Fs } {
+    let root = Libation.settings().root
+    let keys = s.imported.keys()
+    keys.sort_by { a, b => a.cmp(b) }
+    let out: Vec<FolderItem> = []
+    for k in keys {
+        if seen.contains(k) { continue }
+        let .Some(r) = s.imported.get_cloned(k) else { continue }
+        let there = is_folder("$root/${r.destination}")
+        out.push(FolderItem { name: r.destination.clone(), status: if there { "imported" } else { "missing" }, detail: if there { here.clone() } else { MISSING.clone() }, imported_at: .Some(r.imported_at.clone()) })
+    }
+    out
+}
+
+priv const MISSING: str = "The imported library folder is missing. Upload the book manually to restore it."
+
+pub fn watched_page(req: Req) -> Answer needs { Libation, Watched, Jobs, std.sys.Fs } fails { StoreError } {
+    let s = folder_settings()?
+    let now = Watched.state()
+    // What was imported before stays visible after a restart, also while watching is off.
+    if now.last_checked is .None && now.items.len() == 0 { now.items = receipt_items(s, [], "Previously imported into your library.") }
+    let job: Option<JobStatus> = .None
+    for j in Jobs.all() { if j.kind == FOLDER_JOB { job = .Some(j.clone()); break } }
+    let body = std.json.encode(now)
+    json_answer(200, "{\"folder\":${std.json.encode(s.folder)},${body[1..body.len() - 1]},\"job\":${std.json.encode(job)}}", req)
+}
+
+/// The folder in its real place, if it may be watched: not one inside or around the library or the server's data.
+priv fn allowed_folder(raw: str) -> str needs { Libation, std.sys.Fs } fails { FolderFail } {
+    try {
+        let at = std.sys.Fs.resolve(raw)?
+        if std.sys.Fs.lstat(at)?.kind != std.sys.FileKind.Dir { fail FolderFail { why: "Choose a folder, not a file." } }
+        for near in [Libation.settings().root, libro_folder()] {
+            std.sys.Fs.make_dir_all(near)?
+            let other = std.sys.Fs.resolve(near)?
+            if at == other || at.starts_with("$other/") || other.starts_with("$at/") || at == "/" { fail FolderFail { why: "Choose a dedicated import folder outside the library and server data folders." } }
+        }
+        let _ = std.sys.Fs.list(at)?
+        at
+    } catch { std.sys.IoError { kind, .. } => fail FolderFail { why: kind.message() }, FolderFail { why } => fail FolderFail { why } }
+}
+
+@derive(std.Json)
+priv struct FolderChoice { @std.Json(default: true) folder: Option<str> }
+
+pub fn choose_folder(req: Req, me: User) -> Answer needs { Libation, Watched, Packing, Jobs, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    if !me.is_owner { fail stop_with(403, "Owner access is required.") }
+    let raw = library.trimmed(read_body<FolderChoice>(req)?.folder ?? "")
+    if !hold("libro-folder", 80) { fail stop_with(503, "The import folder is being checked. Try again shortly.") }
+    let held = true
+    defer { if held { Libation.give("libro-folder") } }
+    let s = folder_settings()?
+    s.folder = .None
+    if raw.len() > 0 {
+        if !raw.starts_with("/") { fail stop_with(400, "Enter an absolute folder path on the OperaLibre server.") }
+        s.folder = .Some(try { allowed_folder(raw)? } catch { FolderFail { why } => fail stop_with(400, why) })
+    }
+    keep_folder(s)?
+    Watched.keep_only([])
+    Watched.set(no_state())
+    Libation.give("libro-folder")
+    held = false
+    let _ = Jobs.add(FOLDER_JOB, .None, "", new_job_id()?)
+    watched_page(req)?
+}
+
+pub fn scan_folder_now(req: Req) -> Answer needs { Libation, Jobs, std.sys.Fs, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    if folder_settings()?.folder is .None { fail stop_with(400, "Choose a Libro.fm import folder first.") }
+    job_answer(Jobs.add(FOLDER_JOB, .None, "", new_job_id()?), req)
+}
+
+// Looking.
+
+/// Something in the folder that may be a book.
+priv struct Offer { source: str, name: str, files: Vec<str>, signature: str, issue: Option<str> }
+
+priv fn is_track(name: str) -> bool { let l = std.text.ascii_lower_str(name); (l.ends_with(".m4b") || l.ends_with(".mp3")) && l.len() > 4 && !l.starts_with(".m4b") && !l.starts_with(".mp3") }
+
+/// Changes when a file is added, removed, renamed, resized or touched.
+priv fn signature_of(files: Vec<str>) -> str needs { std.sys.Fs } fails { FolderFail } {
+    let h = std.crypto.Sha256.new()
+    for f in files {
+        let s = try { std.sys.Fs.lstat(f)? } catch { std.sys.IoError { kind, .. } => fail FolderFail { why: kind.message() } }
+        if s.kind != std.sys.FileKind.File { fail FolderFail { why: "A download changed while checking it." } }
+        h.update(f)
+        let n = std.bytes.Bytes.new()
+        n.push_u64_le(s.len)
+        // The time counts in 128 bits, as older servers wrote it.
+        n.push_u64_le(if s.modified.ns > 0 { s.modified.ns.to_u64() } else { 0 })
+        n.push_u64_le(0)
+        h.update(n.view_of())
+    }
+    let out = ""
+    for b in h.finish() { std.text.push_hex_u64(mut out, b.to_u64(), 2) }
+    out
+}
+
+priv fn look_into(path: str, kind: std.sys.FileKind, name: str, depth: u64, mut files: Vec<str>, mut issue: Option<str>, mut count: u64) needs { std.sys.Fs } fails { FolderFail } {
+    if count >= MOST_SEEN || depth > 64 { fail FolderFail { why: "Too many files in ${library.file_name(path)}. Split downloads into separate book folders." } }
+    count += 1
+    if kind == std.sys.FileKind.Symlink { issue = .Some("Remove symbolic links from this download before importing."); return }
+    if kind == std.sys.FileKind.Dir {
+        for e in try { std.sys.Fs.list(path)? } catch { std.sys.IoError { kind, .. } => fail FolderFail { why: kind.message() } } { look_into("$path/${e.name}", e.kind, e.name, depth + 1, mut files, mut issue, mut count)? }
+        return
+    }
+    if kind != std.sys.FileKind.File { return }
+    let l = std.text.ascii_lower_str(name)
+    if is_track(name) { files.push(path.clone()) } else if l.ends_with(".zip") || l.ends_with(".part") || l.ends_with(".crdownload") || l.ends_with(".download") { issue = .Some("Finish downloading and extract ZIPs outside the watched folder, then place the complete book folder here.") }
+}
+
+priv fn offer_at(source: str, kind: std.sys.FileKind) -> Offer needs { std.sys.Fs } fails { FolderFail } {
+    let last = library.file_name(source)
+    let name = if kind == std.sys.FileKind.Dir { last } else { library.stem(last) }
+    let files: Vec<str> = []
+    let issue: Option<str> = if std.text.ascii_lower_str(name).ends_with(".download") { .Some("Finish downloading before moving this book into the watched folder.") } else { .None }
+    let count: u64 = 0
+    look_into(source, kind, last, 0, mut files, mut issue, mut count)?
+    files.sort_by { a, b => path_order(a).cmp(path_order(b)) }
+    if files.len() > 1 && (for f in files { if std.text.ascii_lower_str(f).ends_with(".m4b") { break true } } else { false }) { issue = .Some("Use one M4B per book, or all its MP3 tracks. Keep alternative formats in separate folders outside the watched folder.") }
+    if files.len() == 0 && issue is .None { issue = .Some("Place an M4B or extracted MP3 tracks in this book folder.") }
+    if files.len() > LIBRO_FILES { issue = .Some("This book has too many tracks to import.") }
+    let signature = signature_of(files)?
+    Offer { source: source.clone(), name, files, signature, issue }
+}
+
+priv fn offers_in(folder: str) -> Vec<Offer> needs { std.sys.Fs } fails { FolderFail } {
+    let all = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { kind, .. } => fail FolderFail { why: kind.message() } }
+    if all.len() > MOST_SEEN { fail FolderFail { why: "The import folder contains too many entries." } }
+    let out: Vec<Offer> = []
+    for e in all {
+        if e.name.starts_with(".") || e.kind == std.sys.FileKind.Symlink { continue }
+        if e.kind == std.sys.FileKind.Dir || is_track(e.name) || std.text.ascii_lower_str(e.name).ends_with(".zip") { out.push(offer_at("$folder/${e.name}", e.kind)?) }
+    }
+    out.sort_by { a, b => a.name.cmp(b.name) }
+    out
+}
+
+/// Copies a finished download into the library, checking before, during and after that it does not change.
+priv fn bring_in(o: Offer, folder: str) -> Receipt needs { Libation, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { FolderFail } {
+    let s = Libation.settings()
+    let name = safe_name(o.name)
+    if name.starts_with(".") || name.len() > 200 { fail FolderFail { why: "Rename this download to a shorter book title." } }
+    let home = "${s.root}/$name"
+    let r = Receipt { signature: o.signature.clone(), destination: name, imported_at: "${unix_millis()}" }
+    try {
+        if std.sys.Fs.exists(home)? {
+            // Moved in just before a crash, or before the receipt could be stored.
+            let before: Option<Receipt> = try { .Some(std.json.decode<Receipt>(std.sys.Fs.read_text("$home/$MARKER")?)?) } catch { _ => .None }
+            if before is .Some(b) { if b.signature == r.signature { return b.clone() } }
+            fail FolderFail { why: "A library folder with this name already exists. Review the existing book; nothing was overwritten." }
+        }
+        if signature_of(o.files)? != o.signature { fail FolderFail { why: "The download is still changing. It will be checked again." } }
+        let total: u64 = 0
+        for f in o.files { total += std.sys.Fs.lstat(f)?.len }
+        if s.limit is .Some(most) { if total > most { fail FolderFail { why: "This book exceeds the server's upload size limit." } } }
+        if (free_space(s.root) ?? 0) < s.reserve + total { fail FolderFail { why: "Not enough free space to import this book." } }
+        let dir = "${s.root}/$UPLOAD_PREFIX${new_session_token()?}"
+        std.sys.Fs.create_dir_mode(dir, 448)?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let names: Vec<str> = []
+        for f in o.files {
+            let n = library.file_name(f)
+            let k = std.text.lower(n)
+            if names.contains(k) { fail FolderFail { why: "Tracks in different subfolders have the same name. Combine and rename them before importing." } }
+            names.push(k)
+            copy_track(f, folder, "$dir/$n")?
+        }
+        // A track added to the folder meanwhile.
+        let now = offer_at(o.source, std.sys.Fs.lstat(o.source)?.kind)?
+        if now.signature != o.signature || now.issue is .Some(_) { fail FolderFail { why: "The download changed during import. It will be checked again." } }
+        std.sys.Fs.write_atomic("$dir/$MARKER", std.json.encode(r))?
+        if std.sys.Fs.exists(home)? { fail FolderFail { why: "A library folder with this name already exists." } }
+        std.sys.Fs.rename(dir, home)?
+    } catch { FolderFail { why } => fail FolderFail { why }, std.sys.IoError { kind, .. } => fail FolderFail { why: kind.message() }, std.os.Errno { .. } => fail FolderFail { why: "no randomness" } }
+    r
+}
+
+priv fn copy_track(from: str, folder: str, to: str) needs { std.sys.Fs } fails { FolderFail } {
+    try {
+        let .Some(fd) = open_contained(from, folder) else { fail FolderFail { why: "A track is not a file in the import folder." } }
+        defer std.sys.close_quiet(move fd)
+        let before = std.sys.Fs.stat_fd(fd)?
+        if before.len == 0 { fail FolderFail { why: "A track is empty. Finish downloading before importing." } }
+        let out = std.sys.Fs.open(to, .CreateNew)?
+        defer std.sys.close_quiet(move out)
+        let piece = std.bytes.Bytes.with_capacity(PIECE)
+        let done: u64 = 0
+        while done <= before.len {
+            let got = read_piece(fd, done, PIECE, mut piece)?
+            if got == 0 { break }
+            std.sys.Fs.write_all(out, piece)?
+            done += got
+        }
+        if done != before.len || std.sys.Fs.stat_fd(fd)?.modified.ns != before.modified.ns { fail FolderFail { why: "A track changed while importing. It will be checked again." } }
+        std.sys.Fs.sync(out, .Stable)?
+    } catch { FolderFail { why } => fail FolderFail { why }, std.sys.IoError { kind, .. } => fail FolderFail { why: kind.message() } }
+    if library.length_of(to) is .None { fail FolderFail { why: "A track is not readable audio. Download it again." } }
+}
+
+/// How long a download has looked the same, in nanoseconds.
+priv fn unchanged_for(o: Offer) -> u64 needs { Watched, std.sys.Clock } {
+    // Asked first: the first sight of a download is noted as now, which must not be later than the clock read below.
+    let since = Watched.since(o.source, o.signature)
+    std.sys.Clock.now() - since
+}
+
+priv fn look_once(job: str) needs { Libation, Outside, Watched, Packing, Jobs, Catalogue, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { FolderFail } {
+    if !hold("libro-folder", 604800) { return }
+    defer Libation.give("libro-folder")
+    let s = try { folder_settings()? } catch { StoreError { message } => fail FolderFail { why: message } }
+    let .Some(chosen) = s.folder else { return }
+    let folder = allowed_folder(chosen)?
+    let root = Libation.settings().root
+    let wait = Outside.settings().settle * 1000000000
+    let offers = offers_in(folder)?
+    let items: Vec<FolderItem> = []
+    let seen: Vec<str> = []
+    let brought = false
+    for i in 0..offers.len() {
+        let o = offers[i].clone()
+        seen.push(o.source.clone())
+        let p = doing("Checking ${o.name}")
+        p.completed = .Some(i)
+        p.total = .Some(offers.len())
+        Jobs.step(job, p)
+        let item = FolderItem { name: o.name.clone(), status: "waiting", detail: "Waiting for the download to stay unchanged for 60 seconds.", imported_at: .None }
+        if s.imported.get_cloned(o.source) is .Some(r) {
+            item.imported_at = .Some(r.imported_at.clone())
+            let (status, detail) = if r.signature != o.signature { ("review", "The source changed after import. Review it before uploading a replacement manually.") } else if is_folder("$root/${r.destination}") { ("imported", "Already imported. Your original download is kept.") } else { ("missing", MISSING.clone()) }
+            item.status = status
+            item.detail = detail
+        } else if o.issue is .Some(why) {
+            Watched.forget(o.source)
+            item.status = "review"
+            item.detail = why.clone()
+        } else if unchanged_for(o) >= wait {
+            if s.imported.len() >= MOST_SEEN { fail FolderFail { why: "Import history is full. Use manual uploads for additional books." } }
+            let r = try bring_in(o, folder)
+            if r is .Ok(done) {
+                item.status = "imported"
+                item.detail = "Imported into your library. Your original download is kept."
+                item.imported_at = .Some(done.imported_at.clone())
+                s.imported.insert(o.source.clone(), done.clone())
+                brought = true
+                try { keep_folder(s)? } catch { StoreError { message } => fail FolderFail { why: message } }
+            } else if r is .Err(e) { item.status = "review"; item.detail = e.why.clone() }
+        }
+        items.push(item)
+        let now = Watched.state()
+        now.items = items.clone()
+        Watched.set(now)
+    }
+    Watched.keep_only(seen)
+    for i in receipt_items(s, seen, "Imported. The original download is no longer in the watched folder.") { items.push(i.clone()) }
+    let real_root = std.sys.Fs.resolve(root) ?? root
+    let known = books_by_folder()
+    let missing = for k in s.imported.keys() { if s.imported.get_cloned(k) is .Some(r) { if is_folder("$root/${r.destination}") && !known.contains("$real_root/${r.destination}") { break true } } } else { false }
+    if brought || missing {
+        Jobs.step(job, doing("Adding imported books to your library"))
+        if (try Catalogue.rescan()) is .Err(e) { fail FolderFail { why: e.message } }
+    }
+    Watched.set(FolderState { items, last_checked: .Some("${unix_millis()}"), error: .None })
+}
+
+/// Looks at the folder every so often, and when asked.
+pub fn keep_watching_folder() needs { Rest, Libation, Outside, Watched, Packing, Jobs, Catalogue, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    while !Catalogue.ready() { if std.tasks.scope_cancelled() { return }; std.sys.Clock.sleep(std.time.millis(100)) }
+    let last: Option<u64> = .None
+    while !std.tasks.scope_cancelled() {
+        let due = if last is .Some(t) { std.sys.Clock.now() - t >= Outside.settings().every * 1000000000 } else { true }
+        if due {
+            last = .Some(std.sys.Clock.now())
+            let s = try folder_settings()
+            if s is .Ok(x) { if x.folder is .Some(_) { let _ = Jobs.add(FOLDER_JOB, .None, "", new_job_id() ?? "") } } else if s is .Err(e) { Watched.fail_with(.Some(e.message.clone())) }
+        }
+        if Jobs.take(FOLDER_JOB) is .Some((id, _)) {
+            let error: Option<str> = .Some(RESTING.clone())
+            if Rest.begin(FOLDER_JOB) {
+                let r = try look_once(id)
+                error = if r is .Err(e) { .Some(e.why.clone()) } else { .None }
+                Rest.end(FOLDER_JOB)
+            }
+            Watched.fail_with(error)
+            Jobs.finish(id, error is .None, .None, error)
+        } else { std.sys.Clock.sleep(std.time.millis(100)) }
+    }
+}

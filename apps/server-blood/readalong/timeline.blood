@@ -1,0 +1,408 @@
+/// The aligner's timeline of a stretch of audio, corrected by what was heard, and the sentences for a reader.
+namespace readalong
+
+pub struct Entry { pub kind: str, pub text: str, pub from: f64, pub to: f64, pub starts: Option<u64>, pub ends: Option<u64>, pub parts: Vec<Entry> }
+
+pub struct BadTimeline { pub why: str }
+
+/// When a word is spoken, and its place and length in the sentence in UTF-16 units. Written as a list of four.
+pub struct Timing { pub from: f64, pub to: f64, pub at: u64, pub length: u64 }
+
+priv fn mark(bytes: [u8], mut at: u64, want: u8) fails { std.json.Bad } {
+    let here = std.json.skip_ws(bytes, at)
+    if here >= bytes.len || bytes[here] != want { fail std.json.Bad { at: here, field: .None, expected: "a word's times", found: .Other } }
+    at = here + 1
+}
+
+impl std.Json for Timing {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "[")
+        std.Json.to_json(x.from, mut out, mut at)
+        std.json.put(mut out, mut at, ",")
+        std.Json.to_json(x.to, mut out, mut at)
+        std.json.put(mut out, mut at, ",")
+        std.Json.to_json(x.at, mut out, mut at)
+        std.json.put(mut out, mut at, ",")
+        std.Json.to_json(x.length, mut out, mut at)
+        std.json.put(mut out, mut at, "]")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Timing fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Timing fails { std.json.Bad } {
+        mark(bytes, mut at, '[')?
+        let from: f64 = std.Json.from_json_at(bytes, mut at, 0)?
+        mark(bytes, mut at, ',')?
+        let to: f64 = std.Json.from_json_at(bytes, mut at, 0)?
+        mark(bytes, mut at, ',')?
+        let place: u64 = std.Json.from_json_at(bytes, mut at, 0)?
+        mark(bytes, mut at, ',')?
+        let length: u64 = std.Json.from_json_at(bytes, mut at, 0)?
+        mark(bytes, mut at, ']')?
+        Timing { from, to, at: place, length }
+    }
+    fn absent() -> Timing fails { std.json.Bad } { fail std.json.Bad { at: 0, field: .None, expected: "a word's times", found: .Missing } }
+}
+
+/// A sentence with its time in the book.
+@derive(std.Json)
+pub struct Fragment {
+    @std.Json(rename_all: "camelCase") pub start_seconds: f64
+    pub end_seconds: f64
+    pub href: str
+    pub text: str
+    @std.Json(default: true, omit_empty: true) pub words: Vec<Timing>
+}
+
+priv fn bad() -> BadTimeline { BadTimeline { why: "the aligner's answer could not be read" } }
+
+/// The entries of a list the reader stands before. Every field is taken as the Rust server takes it: a field
+/// given twice, or one of the wrong kind, spoils the whole answer.
+priv fn read_entries(mut p: std.json.Pull, mut spare: std.bytes.Bytes) -> Vec<Entry> fails { std.json.Bad } {
+    let out: Vec<Entry> = []
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(_) { out.push(read_entry(mut p, mut spare)?) }
+    out
+}
+
+priv fn is_absent(p: std.json.Pull) -> bool fails { std.json.Bad } { p.peek_kind()? == std.json.Kind.Null }
+
+priv fn read_place(mut p: std.json.Pull) -> Option<u64> fails { std.json.Bad } {
+    if is_absent(p)? { p.read_null()?; return .None }
+    .Some(p.read_u64()?)
+}
+
+/// A bit for each field an entry can have, 0 for anything else.
+priv fn field_of(k: [u8]) -> u64 {
+    match k.len {
+        4 => if std.bytes.eq(k, "text") { 2 } else if std.bytes.eq(k, "type") { 1 } else { 0 },
+        7 => if std.bytes.eq(k, "endTime") { 8 } else { 0 },
+        8 => if std.bytes.eq(k, "timeline") { 64 } else { 0 },
+        9 => if std.bytes.eq(k, "startTime") { 4 } else { 0 },
+        14 => if std.bytes.eq(k, "endOffsetUtf16") { 32 } else { 0 },
+        16 => if std.bytes.eq(k, "startOffsetUtf16") { 16 } else { 0 },
+        _ => 0,
+    }
+}
+
+priv fn read_entry(mut p: std.json.Pull, mut spare: std.bytes.Bytes) -> Entry fails { std.json.Bad } {
+    let e = Entry { kind: "", text: "", from: 0.0, to: 0.0, starts: .None, ends: .None, parts: [] }
+    let seen: u64 = 0
+    p.enter_object()?
+    loop {
+        let field: u64 = 0
+        {
+            let .Some(k) = p.next_field_key_bytes(mut spare)? else { break }
+            field = field_of(k)
+        }
+        if seen & field != 0 { fail std.json.Bad { at: p.offset(), field: .None, expected: "each field once", found: .Str } }
+        seen |= field
+        match field {
+            1 => e.kind = p.read_str()?,
+            2 => e.text = p.read_str()?,
+            4 => e.from = p.read_f64()?,
+            8 => e.to = p.read_f64()?,
+            16 => e.starts = read_place(mut p)?,
+            32 => e.ends = read_place(mut p)?,
+            64 => if is_absent(p)? { p.read_null()? } else { e.parts = read_entries(mut p, mut spare)? },
+            _ => p.skip_value()?,
+        }
+    }
+    if seen & 1 == 0 { fail std.json.Bad { at: p.offset(), field: .None, expected: "an entry with a type", found: .Close } }
+    e
+}
+
+priv fn read_answer(json: str) -> Vec<Entry> fails { std.json.Bad } {
+    let p = std.json.Pull.with_surrogates(json, .Reject)
+    let out: Option<Vec<Entry>> = .None
+    let spare = std.bytes.Bytes.new()
+    if p.peek_kind()? == std.json.Kind.Object {
+        p.enter_object()?
+        loop {
+            let wanted = false
+            { let .Some(k) = p.next_field_key_bytes(mut spare)? else { break }; wanted = std.bytes.eq(k, "timeline") }
+            if !wanted { p.skip_value()?; continue }
+            if out is .Some(_) { fail std.json.Bad { at: p.offset(), field: .None, expected: "one timeline", found: .Str } }
+            out = .Some(read_entries(mut p, mut spare)?)
+        }
+    } else { out = .Some(read_entries(mut p, mut spare)?) }
+    if p.at_end() { if move out is .Some(entries) { return move entries } }
+    fail std.json.Bad { at: p.offset(), field: .None, expected: "a timeline and nothing after it", found: .End }
+}
+
+/// A list of entries, or an object that holds one.
+pub fn read_timeline(json: str) -> Vec<Entry> fails { BadTimeline } { try { read_answer(json)? } catch { std.json.Bad { .. } => fail bad() } }
+
+pub fn heard_words(entries: Vec<Entry>) -> Vec<HeardWord> {
+    let out: Vec<HeardWord> = Vec.with_capacity(count_words(entries))
+    collect_heard(entries, mut out)
+    out
+}
+
+priv fn count_words(entries: Vec<Entry>) -> u64 {
+    let n: u64 = 0
+    for i in 0..entries.len() { n += if entries[i].kind == "word" { 1 } else { count_words(entries[i].parts) } }
+    n
+}
+
+priv fn collect_heard(entries: Vec<Entry>, mut out: Vec<HeardWord>) {
+    for i in 0..entries.len() {
+        if entries[i].kind != "word" { collect_heard(entries[i].parts, mut out); continue }
+        let text = bare_word(entries[i].text)
+        if text.len() > 0 { out.push(HeardWord { text, from: entries[i].from, to: entries[i].to }) }
+    }
+}
+
+/// Where in the script an entry is: its own word for it, or its parts'.
+priv fn Entry.place(e: Entry) -> (Option<u64>, Option<u64>) {
+    if e.starts is .Some(_) || e.ends is .Some(_) { return (e.starts, e.ends) }
+    let (from, to) = (Option<u64>.None, Option<u64>.None)
+    for i in 0..e.parts.len() {
+        let p = e.parts[i].place()
+        if from is .None { from = p.0 }
+        if p.1 is .Some(_) { to = p.1 }
+    }
+    (from, to)
+}
+
+/// Gives sentences of one word that the aligner gave no time the time they were heard at.
+pub fn time_short_sentences(mut entries: Vec<Entry>, text: str, heard: Vec<HeardWord>) {
+    if !has_still(entries) { return }
+    let b = both_whole(heard, text)
+    let book = Table.of(b.book, ANCHOR)
+    let spoken = Table.of(b.said, ANCHOR)
+    time_short(mut entries, mut b, heard, book, spoken)
+}
+
+/// Whether a sentence takes no time, which is rare.
+priv fn has_still(entries: Vec<Entry>) -> bool {
+    for i in 0..entries.len() { if if entries[i].kind == "sentence" { entries[i].to == entries[i].from } else { has_still(entries[i].parts) } { return true } }
+    false
+}
+
+priv fn time_short(mut entries: Vec<Entry>, mut b: Both, heard: Vec<HeardWord>, book: Table, spoken: Table) {
+    for i in 0..entries.len() {
+        if entries[i].kind != "sentence" { time_short(mut entries[i].parts, mut b, heard, book, spoken); continue }
+        if entries[i].to != entries[i].from || spaced_words(entries[i].text).len() != 1 { continue }
+        let .Some(at) = entries[i].place().0 else { continue }
+        let token = bare_word(entries[i].text)
+        let .Some(index) = b.word_before(at) else { continue }
+        if at >= b.spots[index].to || b.names.known(entries[i].text) != b.book[index] { continue }
+        let (found, unsure) = (NOWHERE, false)
+        for start in (if index >= ANCHOR - 1 { index - (ANCHOR - 1) } else { 0 })..index + 1 {
+            if start >= book.hashes.len() || !book.is_once(b.book, start) { continue }
+            let a = only_place(spoken.look(b.said, b.book, start, book.hashes[start]))
+            if a == NOWHERE { continue }
+            let here = a + index - start
+            if found != NOWHERE && found != here { unsure = true; break }
+            found = here
+        }
+        if found == NOWHERE || unsure { continue }
+        let w = heard[found]
+        if !clock_is_sound(w) || (w.from - entries[i].from).abs() > 2.0 { continue }
+        entries[i].from = w.from
+        entries[i].to = w.to
+        for q in 0..entries[i].parts.len() {
+            if entries[i].parts[q].kind != "word" || bare_word(entries[i].parts[q].text) != token { continue }
+            entries[i].parts[q].from = w.from
+            entries[i].parts[q].to = w.to
+        }
+    }
+}
+
+priv fn is_a_bit_late(d: f64) -> bool { d >= 0.25 && d <= 1.0 }
+
+/// Moves sentences the aligner begins a little late to when their first word was heard.
+pub fn settle_starts(mut entries: Vec<Entry>, text: str, heard: Vec<HeardWord>) {
+    let b = both_whole(heard, text)
+    let spoken = b.spoken(heard)
+    let before: f64 = 0.0
+    settle(mut entries, mut b, spoken, heard, mut before)
+}
+
+priv fn settle(mut entries: Vec<Entry>, mut b: Both, spoken: Vec<u64>, heard: Vec<HeardWord>, mut before: f64) {
+    for i in 0..entries.len() {
+        if entries[i].kind != "sentence" { settle(mut entries[i].parts, mut b, spoken, heard, mut before); continue }
+        let previous = before
+        before = entries[i].to
+        let .Some(at) = entries[i].place().0 else { continue }
+        let .Some(index) = b.word_before(at) else { continue }
+        if b.spots[index].from != at || spoken[index] == NOWHERE { continue }
+        let w = heard[spoken[index]]
+        if !is_a_bit_late(entries[i].from - w.from) || w.to > entries[i].to { continue }
+        let start = std.num.max(w.from, previous)
+        entries[i].from = start
+        let k = index
+        for q in 0..entries[i].parts.len() {
+            if entries[i].parts[q].kind != "word" { continue }
+            if k >= spoken.len() || spoken[k] == NOWHERE { break }
+            let s = heard[spoken[k]]
+            if !is_a_bit_late(entries[i].parts[q].from - s.from) || b.names.known(entries[i].parts[q].text) != b.book[k] { break }
+            let from = std.num.max(s.from, start)
+            let to = std.num.min(entries[i].parts[q].to, s.to)
+            if to <= from { break }
+            entries[i].parts[q].from = from
+            entries[i].parts[q].to = to
+            k += 1
+        }
+    }
+}
+
+/// A word's time, and the word heard for it or `NOWHERE`.
+priv struct Clock { from: f64, to: f64, heard: u64 }
+
+priv fn collect_clocks(entries: Vec<Entry>, mut b: Both, spoken: Vec<u64>, mut out: Vec<Clock>) {
+    for i in 0..entries.len() {
+        if entries[i].kind != "word" { collect_clocks(entries[i].parts, mut b, spoken, mut out); continue }
+        let c = Clock { from: entries[i].from, to: entries[i].to, heard: NOWHERE }
+        if entries[i].place().0 is .Some(at) { if b.word_before(at) is .Some(k) { if spoken[k] != NOWHERE && at < b.spots[k].to { if b.names.known(entries[i].text) == b.book[k] { c.heard = spoken[k] } } } }
+        out.push(c)
+    }
+}
+
+/// Puts the new times back and lets everything above a word span its parts.
+priv fn put_clocks(mut entries: Vec<Entry>, clocks: Vec<Clock>, mut at: u64) {
+    for i in 0..entries.len() {
+        if entries[i].kind == "word" { entries[i].from = clocks[at].from; entries[i].to = clocks[at].to; at += 1; continue }
+        put_clocks(mut entries[i].parts, clocks, mut at)
+        let n = entries[i].parts.len()
+        if n > 0 { let (from, to) = (entries[i].parts[0].from, entries[i].parts[n - 1].to); entries[i].from = from; entries[i].to = to }
+    }
+}
+
+priv fn apart(a: f64, b: f64, c: f64, d: f64) -> f64 { std.num.max((a - c).abs(), (b - d).abs()) }
+
+/// Times stretches of words that drifted from what was heard by what was heard.
+pub fn settle_clocks(mut entries: Vec<Entry>, text: str, heard: Vec<HeardWord>) {
+    let b = both_whole(heard, text)
+    let spoken = b.spoken(heard)
+    let all: Vec<Clock> = Vec.with_capacity(b.book.len())
+    collect_clocks(entries, mut b, spoken, mut all)
+    // A better time for each word, where there is one.
+    let better: Vec<Option<(f64, f64)>> = Vec.with_capacity(all.len())
+    for i in 0..all.len() {
+        let p: Option<(f64, f64)> = .None
+        if all[i].heard != NOWHERE { let w = heard[all[i].heard]; if apart(all[i].from, all[i].to, w.from, w.to) <= 2.0 { p = .Some((w.from, w.to)) } }
+        better.push(p)
+    }
+    let i: u64 = 0
+    while i < all.len() {
+        if better[i] is .None { i += 1; continue }
+        let start = i
+        let drifts = false
+        while i < all.len() {
+            let .Some(p) = better[i] else { break }
+            if apart(all[i].from, all[i].to, p.0, p.1) >= 0.25 { drifts = true }
+            i += 1
+        }
+        if !drifts { for q in start..i { better[q] = .None } }
+    }
+    // Words must still follow each other.
+    loop {
+        let wrong: Vec<u64> = []
+        for i in 1..std.num.max(all.len(), 1) {
+            let left = if better[i - 1] is .Some(p) { p.0 } else { all[i - 1].from }
+            let right = if better[i] is .Some(p) { p.0 } else { all[i].from }
+            if left < right { continue }
+            if better[i - 1] is .Some(_) { wrong.push(i - 1) }
+            if better[i] is .Some(_) { wrong.push(i) }
+        }
+        if wrong.len() == 0 { break }
+        for q in wrong { better[q] = .None }
+    }
+    let changed = false
+    let starts: Vec<f64> = Vec.with_capacity(all.len())
+    for i in 0..all.len() { starts.push(if better[i] is .Some(p) { p.0 } else { all[i].from }) }
+    for i in 0..all.len() {
+        if better[i] is .Some(p) { all[i].from = p.0; all[i].to = p.1; changed = true }
+        if i + 1 == all.len() { continue }
+        if (better[i] is .Some(_) || better[i + 1] is .Some(_)) && starts[i + 1] > all[i].from { all[i].to = std.num.min(all[i].to, starts[i + 1]) }
+    }
+    let at: u64 = 0
+    if changed { put_clocks(mut entries, all, mut at) }
+}
+
+priv fn has_sentence(entries: Vec<Entry>) -> bool {
+    for i in 0..entries.len() { if entries[i].kind == "sentence" || has_sentence(entries[i].parts) { return true } }
+    false
+}
+
+/// Where the search for the next sentence goes on, in bytes and units.
+priv struct Finger { byte: u64, unit: u64 }
+
+priv fn Finger.find(mut f: Finger, text: str, want: str) -> Option<u64> {
+    let at = std.text.find_sub_in(text, f.byte, text.len(), want)
+    if at is .None { at = std.text.find_sub_in(text, 0, text.len(), want) }
+    let .Some(found) = at else { return .None }
+    if found < f.byte { f.byte = 0; f.unit = 0 }
+    let unit = f.unit + units(text[f.byte..found])
+    f.byte = found + want.len()
+    f.unit = unit + units(want)
+    .Some(unit)
+}
+
+priv fn rounded_to(n: f64, steps: f64) -> f64 { (n * steps).round() / steps }
+
+/// The sentences that belong to the book, with their times moved by `later`.
+pub fn fragments_of(entries: Vec<Entry>, s: Script, later: f64) -> Vec<Fragment> {
+    let out: Vec<Fragment> = []
+    let f = Finger { byte: 0, unit: 0 }
+    gather(entries, s, later, !has_sentence(entries), mut f, mut out)
+    out
+}
+
+/// `s` with one space between words and none around them.
+priv fn single_spaced(s: str) -> str {
+    let b: [u8] = s
+    // An aligner's sentence nearly always is that already.
+    let blank = true
+    let plain = for i in 0..b.len {
+        let c = b[i]
+        if c == ' ' { if blank { break false }; blank = true } else if c < ' ' || c == 194 || (c >= 225 && c <= 227) { break false } else { blank = false }
+    } else { !blank || b.len == 0 }
+    if plain { s.clone() } else { std.text.join(spaced_words(s), " ") }
+}
+
+priv fn gather(entries: Vec<Entry>, s: Script, later: f64, any: bool, mut f: Finger, mut out: Vec<Fragment>) {
+    for i in 0..entries.len() {
+        if !any && entries[i].kind != "sentence" { gather(entries[i].parts, s, later, any, mut f, mut out); continue }
+        if entries[i].to <= entries[i].from { continue }
+        let text = single_spaced(entries[i].text)
+        if text.len() == 0 { continue }
+        let href: Option<str> = if entries[i].place().0 is .Some(at) { s.href(at) } else { .None }
+        if href is .None { if f.find(s.text, text) is .Some(at) { href = s.href(at) } }
+        let .Some(h) = href else { continue }
+        if h.len() == 0 { continue }
+        let words: Vec<Timing> = []
+        let place = Finger { byte: 0, unit: 0 }
+        gather_words(entries[i].parts, text, later, mut place, mut words)
+        out.push(Fragment { start_seconds: rounded_to(later + entries[i].from, 10000.0), end_seconds: rounded_to(later + entries[i].to, 10000.0), href: h, text, words })
+    }
+}
+
+priv fn is_at(text: str, at: u64, want: str) -> bool {
+    let b: [u8] = text
+    let w: [u8] = want
+    if b.len - at < w.len { return false }
+    std.bytes.eq(b[at..at + w.len], w)
+}
+
+priv fn gather_words(parts: Vec<Entry>, text: str, later: f64, mut f: Finger, mut out: Vec<Timing>) {
+    for i in 0..parts.len() {
+        if parts[i].kind != "word" { gather_words(parts[i].parts, text, later, mut f, mut out); continue }
+        if parts[i].to <= parts[i].from { continue }
+        let (a, z) = inner(parts[i].text)
+        if a == z { continue }
+        let want = parts[i].text[a..z]
+        // Usually the next word, right here or after a space.
+        let at = f.byte
+        if at < text.len() { if text.byte(at) == ' ' && want.byte(0) != ' ' { at += 1 } }
+        if !is_at(text, at, want) {
+            let .Some(found) = std.text.find_sub_in(text, f.byte, text.len(), want) else { continue }
+            at = found
+        }
+        let unit = f.unit + units(text[f.byte..at])
+        let n = units(want)
+        out.push(Timing { from: rounded_to(later + parts[i].from, 1000.0), to: rounded_to(later + parts[i].to, 1000.0), at: unit, length: n })
+        f.unit = unit + n
+        f.byte = at + want.len()
+    }
+}

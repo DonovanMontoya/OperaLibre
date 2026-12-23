@@ -1,0 +1,6 @@
+/// Prints what a scan makes of each document named on standard input.
+Package {
+    name: "docprobe"
+    entry: "docprobe.main"
+    deps: [Dep { name: "library", caps: [.Fs, .Random] }]
+}

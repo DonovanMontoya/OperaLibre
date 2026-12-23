@@ -1,0 +1,5 @@
+/// What listeners did: which editions are the same work, sittings, finishes and totals.
+Package {
+    name: "history"
+    caps: []
+}

@@ -1,0 +1,268 @@
+/// The programs a sync runs: ffmpeg to cut audio, the aligner, and the add-on's recognizer, which stays loaded for
+/// a whole book. All end when the sync is paused, runs out of time, or this process ends.
+///
+/// The wording of a failure is read again by `readalong.cause_of`, so it has to stay as it is.
+namespace operalibre
+
+/// Something a sync cannot get past.
+pub struct Trouble { pub why: str }
+/// An administrator asked for a pause.
+pub struct Paused {}
+
+priv const COMMAND_SECONDS: u64 = 7200
+priv const CUT_SECONDS: u64 = 600
+priv const REPLY: str = "@operalibre-recognizer "
+/// A larger model that is only used now and then leaves after this long without work. It holds 1.5 GB.
+priv const IDLE_SECONDS: u64 = 30
+priv const TICK: u64 = 100000000
+
+/// Where a sync works, and with what.
+pub struct Bench { pub job: str, pub run: Runtime, pub folder: str, pub env: Vec<str>, pub ahead: bool }
+
+priv enum Ending { NotStarted(str), Late, Paused, Done { ok: bool, how: str, err: str } }
+
+priv fn system_words(k: std.sys.IoKind) -> str { if k == std.sys.IoKind.NotFound { "No such file or directory (os error 2)" } else if k == std.sys.IoKind.Denied { "Permission denied (os error 13)" } else { k.message() } }
+
+priv fn exit_words(e: std.sys.Exit) -> (bool, str) {
+    match e {
+        .Code { code } => (code == 0, "exit status: $code"),
+        .Signal { number } => (false, "signal: $number${match number { 4 => " (SIGILL)", 6 => " (SIGABRT)", 7 => " (SIGBUS)", 8 => " (SIGFPE)", 9 => " (SIGKILL)", 11 => " (SIGSEGV)", 15 => " (SIGTERM)", _ => "" }}"),
+        .Unknown => (false, "unknown"),
+    }
+}
+
+/// The last dozen lines, which is where programs say what went wrong.
+priv fn last_lines(s: str) -> str {
+    let all = s.replace("\r\n", "\n").split("\n")
+    if all.len() > 0 && all[all.len() - 1].len() == 0 { all.truncate(all.len() - 1) }
+    std.text.join([all[i].clone() for i in (if all.len() > 12 { all.len() - 12 } else { 0u64 })..all.len()], "\n")
+}
+
+/// The environment, with the add-on's own ffmpeg found first.
+priv fn Bench.environment(b: Bench) -> Vec<str> {
+    let .Some(f) = b.run.ffmpeg else { return b.env.clone() }
+    let old: str = ""
+    for e in b.env { if e.starts_with("PATH=") { old = ":${e[5..]}" } }
+    environment(b.env, [("PATH", "${std.path.parent(f) ?? "."}$old")])
+}
+
+/// Notes a program beside its work, so that the next process can end it if this one dies.
+priv fn Bench.note(b: Bench, pid: u32) needs { Syncs, std.sys.Fs } {
+    Syncs.began(pid)
+    let .Ok(fd) = move (try std.sys.Fs.open("${b.folder}/.pid-$pid", .Truncate)) else { return }
+    let _ = try std.sys.Fs.write_all(fd, started_at(pid))
+    std.sys.close_quiet(move fd)
+}
+priv fn Bench.forget(b: Bench, pid: u32) needs { Syncs, std.sys.Fs } { Syncs.ended(pid); let _ = try std.sys.Fs.remove("${b.folder}/.pid-$pid") }
+
+priv fn run_tool(b: Bench, program: str, args: Vec<str>, seconds: u64) -> Ending needs { VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let c = std.sys.command(program)
+    for a in args { std.sys.arg(mut c, a) }
+    c.env = .Some(b.environment())
+    match move (try std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Capture, own_group: true, reset_sigpipe: true })) {
+        .Err(e) => .NotStarted(system_words(e.kind)),
+        .Ok(child) => {
+            let pid = std.sys.IoChild.pid(child)
+            b.note(pid)
+            defer b.forget(pid)
+            let began = std.sys.Clock.now()
+            loop {
+                let state = try std.sys.IoChild.wait_within(mut child, TICK)
+                if state is .Err(e) { let why = e.kind.message(); std.sys.IoChild.abort(move child); return .NotStarted(why) }
+                if state is .Ok(over) { if over is .Some(_) { break } }
+                let paused = Syncs.wants_pause(b.job)
+                if paused || std.sys.Clock.now() - began > seconds * 1000000000 {
+                    std.sys.IoChild.abort(move child)
+                    return if paused { .Paused } else { .Late }
+                }
+            }
+            match move (try std.sys.IoChild.close(move child)) {
+                .Ok(o) => { let (ok, how) = exit_words(o.status); Ending.Done { ok, how, err: if ok { "" } else { last_lines(o.stderr) } } },
+                .Err(e) => .NotStarted(e.kind.message()),
+            }
+        },
+    }
+}
+
+/// Runs the aligner's program. `what` names the step in a failure.
+pub fn Bench.tool(b: Bench, script: Vec<str>, args: Vec<str>, what: str) needs { VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Trouble, Paused } {
+    let all = script.clone()
+    for a in args { all.push(a.clone()) }
+    all.push("--overwrite")
+    match run_tool(b, b.run.cli, all, COMMAND_SECONDS) {
+        .NotStarted(why) => fail Trouble { why: "Failed to run alignment CLI: $why" },
+        .Late => fail Trouble { why: "$what exceeded the two-hour command timeout." },
+        .Paused => fail Paused {},
+        .Done { ok, how, err } => if !ok { fail Trouble { why: "$what failed with status $how:\n$err" } },
+    }
+}
+
+/// What a program wrote, which is then removed.
+pub fn take_output(path: str, what: str) -> str needs { std.sys.Fs } fails { Trouble } {
+    if !(std.sys.Fs.exists(path) ?? true) { fail Trouble { why: "$what stopped without writing a result. The alignment runtime may have crashed." } }
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let _ = try std.sys.Fs.remove(path)
+    let .Some(t) = text else { fail Trouble { why: "$what wrote a result that could not be read." } }
+    t
+}
+
+/// Cuts a stretch of audio into the form speech tools want.
+pub fn Bench.cut(b: Bench, ffmpeg: str, source: str, from: f64, to: f64, name: str) -> str needs { VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Trouble, Paused } {
+    let out = "${b.folder}/audio-$name.wav"
+    let args: Vec<str> = ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-ss", seconds_text(from)]
+    for a in TRACK_INPUT { args.push(a.clone()) }
+    for a in ["-i", source.clone(), "-t", seconds_text(to - from), "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", out.clone()] { args.push(a.clone()) }
+    match run_tool(b, ffmpeg, args, CUT_SECONDS) {
+        .NotStarted(why) => fail Trouble { why: "Failed to run ffmpeg for chapter audio: $why" },
+        .Late => fail Trouble { why: "FFmpeg audio extraction timed out after 600.0 seconds." },
+        .Paused => fail Paused {},
+        .Done { ok, how, err } => if !ok { fail Trouble { why: "ffmpeg failed to extract chapter audio with status $how:\n$err" } },
+    }
+    out
+}
+
+pub fn drop_file(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(path) }
+
+// The add-on's recognizer.
+
+/// One recognizer with its model loaded, and what it wrote that is not a whole line yet.
+priv linear struct Voice { child: Option<std.sys.IoChild>, line: std.bytes.Bytes }
+
+priv enum Reply { Heard, Refused(str), Gone { ok: bool, how: str }, Late, Paused, NotStarted(str) }
+
+pub const VOICES: [str; 3] = ["parakeet-tdt-110m", "parakeet-tdt-0.6b-v2", "parakeet-tdt-0.6b-v2-gpu"]
+/// Which of the add-on's models this is. Any other name is one of whisper's.
+pub fn voice_of(model: str) -> Option<u64> { for i in 0..3 { if VOICES[i] == model { break Option<u64>.Some(i) } } else { .None } }
+
+/// A place for each model, so that two can work at the same time and none is loaded twice.
+pub shareable service Voices {
+    priv fn ask(b: Bench, script: str, voice: u64, leads: bool, audio: str, out: str) -> Reply;
+    fn rest(b: Bench);
+}
+
+priv fn no_voice() -> Voice { Voice { child: .None, line: std.bytes.Bytes.new() } }
+
+priv fn Voice.put(mut v: Voice, move c: std.sys.IoChild) needs { std.sys.Process } {
+    match move std.mem.replace(mut v.child, .Some(move c)) { .Some(old) => std.sys.IoChild.abort(move old), .None => () }
+}
+
+priv fn Voice.end(mut v: Voice, b: Bench) needs { Syncs, std.sys.Fs, std.sys.Process } {
+    match move std.mem.replace(mut v.child, .None) { .Some(c) => { let pid = std.sys.IoChild.pid(c); std.sys.IoChild.abort(move c); b.forget(pid) }, .None => () }
+    v.line.clear()
+}
+
+priv fn close_voice(move m: std.sync.Mutex<Voice>) needs { std.sys.Process } {
+    let Voice { child, .. } = move std.sync.Mutex.into_inner(move m)
+    match move child { .Some(c) => std.sys.IoChild.abort(move c), .None => () }
+}
+
+pub layer Voices.Live(): Voices needs { VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let small: std.sync.Mutex<Voice> = std.sync.Mutex.new(no_voice())
+    defer close_voice(move small)
+    let large: std.sync.Mutex<Voice> = std.sync.Mutex.new(no_voice())
+    defer close_voice(move large)
+    let card: std.sync.Mutex<Voice> = std.sync.Mutex.new(no_voice())
+    defer close_voice(move card)
+    fn ask(b: Bench, script: str, voice: u64, leads: bool, audio: str, out: str) -> Reply {
+        if voice == 0 { small.with { mut v => v.ask(b, script, voice, leads, audio, out) } } else if voice == 1 { large.with { mut v => v.ask(b, script, voice, leads, audio, out) } } else { card.with { mut v => v.ask(b, script, voice, leads, audio, out) } }
+    }
+    fn rest(b: Bench) { small.with { mut v => v.end(b) }; large.with { mut v => v.end(b) }; card.with { mut v => v.end(b) } }
+}
+
+/// Starts the recognizer when it is not there or has left.
+priv fn Voice.wake(mut v: Voice, b: Bench, script: str, voice: u64, leads: bool) needs { Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Trouble } {
+    let gone = true
+    match move std.mem.replace(mut v.child, .None) {
+        .Some(c) => {
+            if (try std.sys.IoChild.try_wait(mut c)) is .Ok(state) { gone = state is .Some(_) }
+            v.put(move c)
+        },
+        .None => (),
+    }
+    if !gone { return }
+    v.end(b)
+    let c = std.sys.command(b.run.cli)
+    for a in [script.clone(), "serve", "--model=${VOICES[voice]}"] { std.sys.arg(mut c, a) }
+    if !leads { std.sys.arg(mut c, "--idle=$IDLE_SECONDS") }
+    c.env = .Some(b.environment())
+    match move (try std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .File { path: "${b.folder}/recognizer-${VOICES[voice]}.log" }, own_group: true, reset_sigpipe: true })) {
+        .Ok(child) => { b.note(std.sys.IoChild.pid(child)); v.put(move child) },
+        .Err(e) => fail Trouble { why: system_words(e.kind) },
+    }
+}
+
+@derive(std.Json)
+priv struct VoiceAnswer { ok: bool, @std.Json(default: true) error: str }
+
+/// Has a stretch recognized. The speech runtime prints to the same stream, so other lines are passed over.
+priv fn Voice.ask(mut v: Voice, b: Bench, script: str, voice: u64, leads: bool, audio: str, out: str) -> Reply needs { VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if (try v.wake(b, script, voice, leads)) is .Err(e) { return .NotStarted(e.why.clone()) }
+    let r = Reply.NotStarted("it is not running")
+    match move std.mem.replace(mut v.child, .None) {
+        .Some(c) => { r = answer_of(mut c, mut v.line, b, audio, out); v.put(move c) },
+        .None => (),
+    }
+    match r { .Heard => (), .Refused(_) => (), _ => v.end(b) }
+    r
+}
+
+priv fn answer_of(mut c: std.sys.IoChild, mut said: std.bytes.Bytes, b: Bench, audio: str, out: str) -> Reply needs { VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let request = "{\"audio\":${std.json.encode(audio)},\"output\":${std.json.encode(out)}}\n"
+    let sent = (try std.sys.IoChild.write_all(mut c, request)).is_ok()
+    let began = std.sys.Clock.now()
+    while sent {
+        while said.len() > 0 {
+            let end = find_in(said, 0, "\n")
+            if end >= said.len() { break }
+            let line = std.text.from_utf8_lossy(said.view_of()[..end])
+            let rest = std.bytes.Bytes.new()
+            rest.push_bytes(said.view_of()[end + 1..])
+            said = move rest
+            if !line.starts_with(REPLY) { continue }
+            let a = try { std.json.decode<VoiceAnswer>(line[REPLY.len()..].clone())? } catch { std.json.Bad { .. } => return .Refused("its answer could not be read") }
+            return if a.ok { .Heard } else { .Refused(a.error) }
+        }
+        let got = try std.sys.IoChild.read_stdout_within(mut c, mut said, TICK)
+        if got is .Err(e) { if e.kind != std.sys.IoKind.TimedOut { break } }
+        if got is .Ok(n) { if n == 0 { break } }
+        if Syncs.wants_pause(b.job) { return .Paused }
+        if std.sys.Clock.now() - began > COMMAND_SECONDS * 1000000000 { return .Late }
+    }
+    // It ended, or is about to.
+    let state = try std.sys.IoChild.wait_within(mut c, 2000000000)
+    if state is .Ok(over) { if over is .Some(e) { let (ok, how) = exit_words(e); return Reply.Gone { ok, how } } }
+    Reply.Gone { ok: false, how: "signal: 9 (SIGKILL)" }
+}
+
+/// Has the add-on's recognizer write what it hears to `out`.
+pub fn Bench.hear_with(b: Bench, script: str, voice: u64, leads: bool, audio: str, out: str) needs { Voices, std.sys.Fs } fails { Trouble, Paused } {
+    // One that leaves just as it is asked ends cleanly without an answer. The next one is asked instead, once.
+    for _ in 0..2 {
+        match Voices.ask(b, script, voice, leads, audio, out) {
+            .Heard => return,
+            .Refused(why) => fail Trouble { why: "Speech recognition failed:\n$why" },
+            .Late => fail Trouble { why: "Speech recognition exceeded the two-hour command timeout." },
+            .Paused => fail Paused {},
+            .NotStarted(why) => fail Trouble { why: "Failed to run alignment CLI: $why" },
+            .Gone { ok, how } => if !ok {
+                let said: Option<str> = try std.sys.Fs.read_text("${b.folder}/recognizer-${VOICES[voice]}.log")
+                fail Trouble { why: "Speech recognition failed with status $how:\n${last_lines(said ?? "")}" }
+            },
+        }
+    }
+    fail Trouble { why: "Speech recognition stopped without writing a result. The alignment runtime may have crashed." }
+}
+
+/// Ends what syncs of an earlier process left running, and removes their folders.
+pub fn clear_benches(base: str) needs { VolumeSys, std.sys.Fs } {
+    for e in std.sys.Fs.list(base) ?? [] {
+        if e.kind != std.sys.FileKind.Dir || !e.name.starts_with("run-") { continue }
+        for f in std.sys.Fs.list("$base/${e.name}") ?? [] {
+            if !f.name.starts_with(".pid-") { continue }
+            let n: Option<u64> = try std.num.parse_u64(f.name[5..].clone())
+            let was: Option<str> = try std.sys.Fs.read_text("$base/${e.name}/${f.name}")
+            if n is .Some(pid) { if pid > 1 && pid < 2147483647 && (was ?? "").len() > 0 && started_at(pid.to_u32()) == (was ?? "") { let _ = VolumeSys.kill(0 - pid.to_i32(), 9) } }
+        }
+        let _ = try std.sys.Fs.remove_tree("$base/${e.name}")
+    }
+}

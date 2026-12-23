@@ -1,0 +1,112 @@
+/// A smaller front for an ordinary MP4 file, for listeners who asked to save data: 16-bit sample sizes and
+/// no cover art. Timing, text and the encoded audio keep their bytes, and the file itself is never changed.
+/// Anything unusual is refused and streams as it is.
+namespace sound
+
+pub const MOST_FRONT: u64 = 33554432
+
+pub struct Front { pub bytes: std.bytes.Bytes, pub removed: u64 }
+
+/// Where a file's `moov` and `mdat` boxes are.
+pub struct Plan { pub from: u64, pub end: u64, pub media: u64, pub media_end: u64 }
+
+/// One top-level box, as read from 16 bytes at `at` (fewer at the end of the file).
+pub struct Box { pub kind: str, pub end: u64, pub head: u64 }
+
+pub fn box_at(d: [u8], at: u64, size: u64) -> Option<Box> {
+    if d.len < 8 || at > size { return .None }
+    let short = be32(d, 0)
+    let head: u64 = if short == 1 { 16 } else { 8 }
+    if head > d.len { return .None }
+    let n = if short == 1 { (be32(d, 8) << 32) | be32(d, 12) } else if short == 0 { size - at } else { short }
+    if n < head || n > size - at { return .None }
+    .Some(Box { kind: std.text.from_utf8_lossy(d[4..8]), end: at + n, head })
+}
+
+priv fn be32(d: [u8], at: u64) -> u64 { (d[at].to_u64() << 24) | (d[at + 1].to_u64() << 16) | (d[at + 2].to_u64() << 8) | d[at + 3].to_u64() }
+
+priv fn push32(mut out: std.bytes.Bytes, n: u64) { for s in [24u64, 16, 8, 0] { out.push_byte(((n >> s) & 255).to_u8()) } }
+
+priv fn patch32(mut out: std.bytes.Bytes, at: u64, n: u64) { out.put_u32_be(at, n.to_u32()) }
+
+/// A box of a kind that cannot be moved, or bytes that are not boxes.
+priv struct Odd {}
+
+priv struct Offsets { at: u64, wide: bool }
+
+priv fn copy_boxes(d: [u8], from: u64, to: u64, mut out: std.bytes.Bytes, mut tables: Vec<Offsets>, depth: u64, in_list: bool) fails { Odd } {
+    if depth > 8 { fail Odd {} }
+    let at = from
+    while at < to {
+        if to - at < 8 { fail Odd {} }
+        let size = be32(d, at)
+        if size < 8 || size > to - at { fail Odd {} }
+        let kind = std.text.from_utf8_lossy(d[at + 4..at + 8])
+        let end = at + size
+        let start = out.len()
+        match kind {
+            "moov" | "trak" | "mdia" | "minf" | "stbl" | "udta" | "meta" | "ilst" => {
+                let head: u64 = if kind == "meta" { 12 } else { 8 }
+                if size < head { fail Odd {} }
+                out.push_bytes(d[at..at + head])
+                copy_boxes(d, at + head, end, mut out, mut tables, depth + 1, kind == "ilst")?
+                let n = out.len() - start
+                patch32(mut out, start, n)
+            },
+            "mvex" | "cmov" | "saio" | "sinf" | "iloc" | "uuid" => fail Odd {},
+            "stsz" => copy_sizes(d, at, size, mut out)?,
+            "stco" | "co64" => {
+                let wide = kind == "co64"
+                if size < 16 || be32(d, at + 8) != 0 || size != 16 + be32(d, at + 12) * (if wide { 8 } else { 4 }) { fail Odd {} }
+                tables.push(Offsets { at: start, wide })
+                out.push_bytes(d[at..end])
+            },
+            _ => if kind != "covr" || !in_list { out.push_bytes(d[at..end]) },
+        }
+        at = end
+    }
+}
+
+/// AAC packets nearly always fit 16 bits, and the compact table keeps their count and order.
+priv fn copy_sizes(d: [u8], at: u64, size: u64, mut out: std.bytes.Bytes) fails { Odd } {
+    if size < 20 || be32(d, at + 8) != 0 { fail Odd {} }
+    let n = be32(d, at + 16)
+    if be32(d, at + 12) != 0 {
+        if size != 20 { fail Odd {} }
+        out.push_bytes(d[at..at + size])
+        return
+    }
+    if size != 20 + n * 4 { fail Odd {} }
+    let fits = for i in 0..n { if d[at + 20 + i * 4] != 0 || d[at + 21 + i * 4] != 0 { break false } } else { n > 0 }
+    if !fits {
+        out.push_bytes(d[at..at + size])
+        return
+    }
+    push32(mut out, 20 + n * 2)
+    out.push_str("stz2")
+    push32(mut out, 0)
+    push32(mut out, 16)
+    push32(mut out, n)
+    for i in 0..n { out.push_byte(d[at + 22 + i * 4]); out.push_byte(d[at + 23 + i * 4]) }
+}
+
+/// `source` is the file up to the end of `moov`. `.None` when nothing would be saved or the layout is unusual.
+pub fn compact(source: [u8], p: Plan) -> Option<Front> {
+    let out = std.bytes.Bytes.with_capacity(source.len)
+    out.push_bytes(source[..p.from])
+    let tables: Vec<Offsets> = []
+    if (try copy_boxes(source, p.from, p.end, mut out, mut tables, 0, false)) is .Err(_) { return .None }
+    if out.len() >= p.end { return .None }
+    let removed = p.end - out.len()
+    for t in tables {
+        let n = be32(out.view_of(), t.at + 12)
+        for i in 0..n {
+            let at = t.at + 16 + i * (if t.wide { 8 } else { 4 })
+            let old = if t.wide { (be32(out.view_of(), at) << 32) | be32(out.view_of(), at + 4) } else { be32(out.view_of(), at) }
+            if old < p.media || old >= p.media_end || old < removed { return .None }
+            let now = old - removed
+            if t.wide { patch32(mut out, at, now >> 32); patch32(mut out, at + 4, now & 4294967295) } else { patch32(mut out, at, now) }
+        }
+    }
+    .Some(Front { bytes: move out, removed })
+}

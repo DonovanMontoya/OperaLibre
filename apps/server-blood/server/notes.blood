@@ -1,0 +1,618 @@
+/// Chapter notes: for each chapter a synopsis without spoilers, a full summary, and the people and terms in it. Off
+/// until the owner turns them on. They start from the book's words, from its read-along map or, without one, from
+/// a transcript made here. A language model the owner chooses writes them, and only then does text leave this
+/// server. Without a model the transcripts stay, for an assistant to read as far as the listener is.
+namespace operalibre
+
+priv const NOTES_SETTINGS: str = "chapter-notes-settings"
+priv const NOTES_NAME: str = "chapter-notes:"
+priv const NOTES_OFF: str = "Chapter notes are not turned on for this server."
+priv const NOTES_WINDOW: f64 = 600.0
+/// Far more than a chapter needs, and well inside what models take. A longer one is cut and its note says so.
+priv const MOST_CHAPTER: u64 = 600000
+/// Summaries of the chapters just before, so names and threads carry over.
+priv const PRIOR: u64 = 3
+priv const NOTES_MODEL: str = "claude-opus-5-5"
+
+@derive(std.Json)
+priv struct NotesProvider {
+    @std.Json(rename_all: "camelCase") kind: str
+    model: str
+    @std.Json(default: true, omit_empty: true) base_url: Option<str>
+    /// Never sent back to a client.
+    @std.Json(default: true, omit_empty: true) api_key: Option<str>
+}
+
+@derive(std.Json)
+priv struct NotesSettings { @std.Json(default: true) enabled: bool, @std.Json(default: true, omit_empty: true) provider: Option<NotesProvider> }
+
+/// A note as it is stored. The hash is of the text it was written from, so that unchanged chapters are not written again.
+@derive(std.Json)
+priv struct ChapterNote {
+    @std.Json(rename_all: "camelCase") index: u64
+    title: str
+    start_seconds: f64
+    @std.Json(default: true) end_seconds: Option<f64>
+    source: str
+    characters_of_text: u64
+    @std.Json(default: true, omit_empty: true) synopsis: Option<str>
+    @std.Json(default: true, omit_empty: true) summary: Option<str>
+    @std.Json(default: true, omit_empty: true) people: Vec<str>
+    @std.Json(default: true, omit_empty: true) terms: Vec<str>
+    @std.Json(default: true, omit_empty: true) model: Option<str>
+    /// Only ever stored when true.
+    @std.Json(default: true, omit_empty: true) text_truncated: Option<bool>
+    @std.Json(default: true, omit_empty: true) stored_text_hash: str
+}
+
+@derive(std.Json)
+priv struct BookNotes { @std.Json(rename_all: "camelCase") chapters: Vec<ChapterNote>, @std.Json(default: true) updated_at: str }
+
+@derive(std.Json)
+priv struct SpokenSpan { @std.Json(rename_all: "camelCase") start_seconds: f64, end_seconds: f64, text: str }
+
+@derive(std.Json)
+priv struct SavedTranscript { @std.Json(rename_all: "camelCase") start_seconds: f64, end_seconds: f64, spans: Vec<SpokenSpan> }
+
+/// One book being written about, or how that ended.
+priv struct NotesRun { id: str, book: str, mode: str, state: str, step: str, done: u64, total: u64, error: Option<str>, begun: bool, cancelled: bool }
+
+pub struct NotesAddress { pub anthropic: str }
+
+pub shareable service Notes {
+    priv fn look(book: str) -> Option<NotesRun>;
+    /// Adds a book, unless it is already being written about.
+    fn add(book: str, total: u64, mode: str, id: str) -> bool;
+    priv fn take() -> Option<NotesRun>;
+    fn freeze(on: bool);
+    fn step(id: str, words: str);
+    fn reached(id: str, n: u64);
+    fn is_off(id: str) -> bool;
+    /// Ends a run. With no state it is forgotten.
+    fn close(id: str, state: str, error: Option<str>);
+    fn cancel_all();
+    /// Forgets a book, stopping its run. Answers the run that has to end first.
+    fn forget(book: str) -> Option<str>;
+    /// Whether this run, or with no id any run, is at work.
+    fn is_working(id: str) -> bool;
+    fn address() -> NotesAddress;
+}
+
+priv struct NotesState { runs: Vec<NotesRun>, working: str }
+priv fn no_notes() -> NotesState { NotesState { runs: [], working: "" } }
+priv fn NotesState.at(s: NotesState, id: str) -> Option<u64> { for i in 0..s.runs.len() { if s.runs[i].id == id { break Option<u64>.Some(i) } } else { .None } }
+
+pub layer Notes.Live(where: NotesAddress): Notes {
+    let state: std.sync.Mutex<NotesState> = std.sync.Mutex.new(no_notes())
+    let still: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    fn look(book: str) -> Option<NotesRun> { state.with { s => for r in s.runs { if r.book == book { break Option<NotesRun>.Some(r.clone()) } } else { Option<NotesRun>.None } } }
+    fn add(book: str, total: u64, mode: str, id: str) -> bool {
+        state.with { mut s =>
+            for r in s.runs { if r.book == book && r.state == "running" { return false } }
+            s.runs.retain { r => r.book != book }
+            s.runs.push(NotesRun { id: id.clone(), book: book.clone(), mode: mode.clone(), state: "running", step: "Waiting for other books to finish", done: 0, total, error: .None, begun: false, cancelled: false })
+            true
+        }
+    }
+    fn freeze(on: bool) { still.store(on, std.sync.Ordering.Release) }
+    fn take() -> Option<NotesRun> {
+        state.with { mut s =>
+            if still.load(std.sync.Ordering.Acquire) { return .None }
+            for i in 0..s.runs.len() { if s.runs[i].state == "running" && !s.runs[i].begun { s.runs[i].begun = true; s.working = s.runs[i].id.clone(); return .Some(s.runs[i].clone()) } }
+            Option<NotesRun>.None
+        }
+    }
+    fn step(id: str, words: str) { state.with { mut s => if s.at(id) is .Some(i) { s.runs[i].step = words.clone() } } }
+    fn reached(id: str, n: u64) { state.with { mut s => if s.at(id) is .Some(i) { s.runs[i].done = n } } }
+    fn is_off(id: str) -> bool { state.with { s => if s.at(id) is .Some(i) { s.runs[i].cancelled } else { true } } }
+    fn close(id: str, how: str, error: Option<str>) {
+        state.with { mut s =>
+            s.working = ""
+            let .Some(i) = s.at(id) else { return }
+            if how == "" { s.runs.retain { r => r.id != id } } else { s.runs[i].state = how.clone(); s.runs[i].error = error.clone() }
+        }
+    }
+    fn cancel_all() { state.with { mut s => for i in 0..s.runs.len() { s.runs[i].cancelled = true } } }
+    fn forget(book: str) -> Option<str> {
+        state.with { mut s =>
+            let held: Option<str> = .None
+            for r in s.runs { if r.book == book && s.working == r.id { held = .Some(r.id.clone()) } }
+            s.runs.retain { r => r.book != book }
+            held
+        }
+    }
+    fn is_working(id: str) -> bool { state.with { s => if id == "" { s.working != "" } else { s.working == id } } }
+    fn address() -> NotesAddress { where.clone() }
+}
+
+// What is stored.
+
+priv fn notes_settings() -> NotesSettings needs { Store } {
+    let s = try { document<NotesSettings>(NOTES_SETTINGS)? } catch { _ => .None }
+    if s is .Some(x) { x.clone() } else { NotesSettings { enabled: false, provider: .None } }
+}
+
+priv fn notes_of(book: str) -> Option<BookNotes> needs { Store } fails { StoreError } { document<BookNotes>("$NOTES_NAME$book")? }
+
+/// Notes as clients see them, without the hashes.
+priv fn shown_notes(all: Vec<ChapterNote>) -> str {
+    let out = all.clone()
+    for i in 0..out.len() { out[i].stored_text_hash = "" }
+    std.json.encode(out)
+}
+
+priv fn transcripts_of(data: str, book: str) -> str { "$data/chapter-transcripts/${readalong.hex_text(std.crypto.sha256(book))}" }
+
+priv fn saved_transcript(path: str) -> Option<SavedTranscript> needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(path) ?? false) { return .None }
+    try { .Some(std.json.decode<SavedTranscript>(std.sys.Fs.read_text(path)?)?) } catch { _ => .None }
+}
+
+/// What was transcribed of a book's chapters that begin before `through`, as sentences of a map.
+pub fn transcript_text(data: str, book: str, through: f64) -> Vec<readalong.Fragment> needs { Store, std.sys.Fs } {
+    let out: Vec<readalong.Fragment> = []
+    if !notes_settings().enabled { return out }
+    let notes = try { notes_of(book)? } catch { StoreError { .. } => .None }
+    let .Some(n) = notes else { return out }
+    for c in n.chapters {
+        if c.source != "transcript" || !(c.start_seconds < through) { continue }
+        if saved_transcript("${transcripts_of(data, book)}/${c.index}.json") is .Some(t) { for s in t.spans { out.push(readalong.Fragment { start_seconds: s.start_seconds, end_seconds: s.end_seconds, href: "transcript", text: s.text.clone(), words: [] }) } }
+    }
+    out
+}
+
+// The owner's page.
+
+/// Whether this server can transcribe, and with what.
+priv fn transcriber() -> Option<Runtime> needs { Addon, std.sys.Fs } { let r = sync_runtime(); if r is .Some(x) { if x.ffmpeg is .Some(_) { return r } }; .None }
+
+priv fn notes_status(me: User) -> str needs { Store, Addon, std.sys.Fs } {
+    let s = notes_settings()
+    let provider = ""
+    if s.provider is .Some(p) { if is_admin(me) { provider = ",\"provider\":{\"kind\":\"${p.kind}\",\"model\":${std.json.encode(p.model)},\"baseUrl\":${std.json.encode(p.base_url)},\"hasApiKey\":${p.api_key is .Some(_)}}" } }
+    "{\"enabled\":${s.enabled}$provider,\"transcriptionAvailable\":${s.enabled && transcriber() is .Some(_)},\"canGenerate\":${s.enabled && is_admin(me)}}"
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ProviderWish {
+    @std.Json(rename_all: "camelCase") kind: str
+    @std.Json(default: true) model: Option<str>
+    @std.Json(default: true) base_url: Option<str>
+    /// Left out keeps the saved key; empty removes it.
+    @std.Json(default: true) api_key: Option<str>
+}
+
+priv fn has_control(s: str) -> bool { for c in std.text.chars(s) { if c < 32 || (c >= 127 && c < 160) { break true } } else { false } }
+
+/// The address of a server and its origin, or `.None` when it is no http address.
+pub fn server_address(raw: str) -> Option<(str, str)> {
+    let colon = std.text.find_byte_in(raw, 0, raw.len(), ':')
+    let scheme = std.text.ascii_lower_str(raw[..colon].clone())
+    if (scheme != "http" && scheme != "https") || colon == raw.len() { return .None }
+    let at = colon + 1
+    while at < raw.len() && (raw.byte(at) == '/' || raw.byte(at) == '\\') { at += 1 }
+    let end = at
+    while end < raw.len() && raw.byte(end) != '/' && raw.byte(end) != '?' && raw.byte(end) != '#' && raw.byte(end) != '\\' { end += 1 }
+    let authority = raw[at..end].clone()
+    let user = ""
+    for i in 0..authority.len() { if authority.byte(i) == '@' { user = authority[..i + 1].clone() } }
+    let host = std.text.ascii_lower_str(authority[user.len()..].clone())
+    let port = ""
+    let last = host.len()
+    while last > 0 && host.byte(last - 1) >= '0' && host.byte(last - 1) <= '9' { last -= 1 }
+    if last > 0 && host.byte(last - 1) == ':' { port = host[last..].clone(); host = host[..last - 1].clone() }
+    if host.len() == 0 { return .None }
+    for i in 0..host.len() { let b = host.byte(i); if b <= 32 || b >= 127 || b == '<' || b == '>' || b == '^' || b == '|' || b == '%' || b == '#' || b == '\\' || (b == ':' && !host.starts_with("[")) { return .None } }
+    let n: Option<u64> = if port.len() > 0 { try std.num.parse_u64(port) } else { .None }
+    if port.len() > 0 && (n ?? 70000) > 65535 { return .None }
+    let usual = n is .None || n == Option<u64>.Some(if scheme == "http" { 80 } else { 443 })
+    let place = "$host${if usual { "" } else { ":${n ?? 0}" }}"
+    let rest = raw[end..].clone()
+    let cut = 0u64
+    while cut < rest.len() && rest.byte(cut) != '?' && rest.byte(cut) != '#' { cut += 1 }
+    let path = if cut > 0 { settled_path(rest[1..cut].clone()) } else { "/" }
+    let whole = "$scheme://$user$place$path${rest[cut..]}"
+    while whole.ends_with("/") { whole = whole[..whole.len() - 1].clone() }
+    .Some((whole, "$scheme://$place"))
+}
+
+priv fn put_provider(req: Req) needs { Store } fails { Refused, StoreError } {
+    let w = read_body<ProviderWish>(req)?
+    let compatible = w.kind == "openAiCompatible"
+    if !compatible && w.kind != "anthropic" { fail stop_with(422, "The request body does not fit this route.") }
+    let s = notes_settings()
+    let before: Option<NotesProvider> = .None
+    if s.provider is .Some(p) { if p.kind == w.kind { before = .Some(p.clone()) } }
+    let model = library.trimmed(w.model ?? "")
+    if model.len() == 0 { if compatible { fail stop_with(400, "Name the model to use.") }; model = NOTES_MODEL.clone() }
+    let n: u64 = 0
+    for _ in std.text.chars(model) { n += 1 }
+    if n > 200 || has_control(model) { fail stop_with(400, "That model name is not valid.") }
+    let (base, origin): (Option<str>, str) = (.None, "")
+    if compatible {
+        let raw = library.trimmed(w.base_url ?? "")
+        if raw.len() == 0 { fail stop_with(400, "Give the endpoint's address.") }
+        let .Some(a) = server_address(raw) else { fail stop_with(400, "The endpoint must be an http:// or https:// address.") }
+        base = .Some(a.0.clone())
+        origin = a.1.clone()
+    }
+    let key: Option<str> = .None
+    if w.api_key is .Some(k) {
+        let t = library.trimmed(k)
+        if has_control(t) || t.len() > 1000 { fail stop_with(400, "That API key is not valid.") }
+        if t.len() > 0 { key = .Some(t) }
+    } else if before is .Some(p) {
+        // A saved key goes only to the server it was entered for.
+        let old = if p.base_url is .Some(u) { if server_address(u) is .Some(a) { a.1.clone() } else { "" } } else { "" }
+        if p.api_key is .Some(_) && old != origin { fail stop_with(400, "Enter the API key again when changing the endpoint's address. The previous endpoint's key is not sent to a new address.") }
+        key = p.api_key.clone()
+    }
+    if !compatible && key is .None { fail stop_with(400, "Paste an Anthropic API key.") }
+    s.provider = .Some(NotesProvider { kind: w.kind.clone(), model, base_url: base, api_key: key })
+    keep_document(NOTES_SETTINGS, std.json.encode(s))?
+}
+
+/// The experiment's page. `.None` when `path` is not part of it.
+pub fn notes_route(req: Req, data: str, me: User, path: str) -> Option<Answer> needs { Notes, Store, Addon, Libation, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
+    let base = "/api/experimental-features/chapter-notes"
+    let m = req.head.method
+    let get = m == http.Method.Get || m == http.Method.Head
+    let put = m == http.Method.Put
+    if path == base && get { return .Some(json_answer(200, notes_status(me), req)) }
+    if path == "$base/enabled" && put {
+        if !me.is_owner { fail stop_with(403, "Owner access is required.") }
+        let on = read_body<SwitchChange>(req)?.enabled
+        let s = notes_settings()
+        s.enabled = on
+        keep_document(NOTES_SETTINGS, std.json.encode(s))?
+        // What is under way stops at its next chapter. Saved notes stay for when this comes back.
+        if !on { Notes.cancel_all() }
+        return .Some(json_answer(200, notes_status(me), req))
+    }
+    let provider = path == "$base/provider" && (put || m == http.Method.Delete)
+    let schedule = path == "$base/schedule" && (put || get)
+    if !provider && !schedule { return .None }
+    if !notes_settings().enabled { fail stop_with(404, NOTES_OFF) }
+    if !me.is_owner { fail stop_with(403, "Owner access is required.") }
+    if schedule {
+        if get { return .Some(json_answer(200, std.json.encode(notes_plan(data)?), req)) }
+        return .Some(json_answer(200, std.json.encode(put_notes_plan(req, data)?), req))
+    }
+    if put { put_provider(req)? } else {
+        let s = notes_settings()
+        s.provider = .None
+        keep_document(NOTES_SETTINGS, std.json.encode(s))?
+    }
+    .Some(json_answer(200, notes_status(me), req))
+}
+
+// A book's page.
+
+priv fn book_notes(book: str) -> str needs { Notes, Store } {
+    // The run first: one that just ended has already stored its last chapter.
+    let run = Notes.look(book)
+    let notes = try { notes_of(book)? } catch { StoreError { .. } => .None }
+    let state = "null"
+    if run is .Some(r) { state = "{\"state\":\"${r.state}\",\"step\":${std.json.encode(r.step)},\"completed\":${r.done},\"total\":${r.total}${if r.error is .Some(e) { ",\"error\":${std.json.encode(e)}" } else { "" }}}" }
+    let (chapters, when) = ("[]", "null")
+    if notes is .Some(n) { chapters = shown_notes(n.chapters); when = std.json.encode(n.updated_at) }
+    "{\"bookId\":\"$book\",\"chapters\":$chapters,\"updatedAt\":$when,\"generation\":$state}"
+}
+
+/// `chapter-notes` under a book. `mode` is what follows it. `.None` for a method it does not have.
+pub fn book_notes_route(req: Req, data: str, me: User, id: str, mode: Option<str>) -> Option<Answer> needs { Notes, Store, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    let m = req.head.method
+    let get = m == http.Method.Get || m == http.Method.Head
+    let post = m == http.Method.Post
+    if !(post || (mode is .None && (get || m == http.Method.Delete))) { return .None }
+    if !notes_settings().enabled { fail stop_with(404, NOTES_OFF) }
+    let how = mode ?? "refresh"
+    if mode is .Some(x) { if x != "missing" && x != "regenerate" { fail stop_with(400, "Unknown way to make notes.") } }
+    if !get { require_admin(me)? }
+    if !me.may_open(id) { fail stop_with(404, "Book not found") }
+    let .Some(b) = Catalogue.find(id) else { fail stop_with(404, "Book not found") }
+    if m == http.Method.Delete {
+        // A run in the middle of a chapter may write once more.
+        if Notes.forget(id) is .Some(run) { while Notes.is_working(run) { std.sys.Clock.sleep(std.time.millis(50)) } }
+        let _ = Store.write([Statement { text: "DELETE FROM documents WHERE name = ?1", values: [text("$NOTES_NAME$id")] }])?
+        let folder = transcripts_of(data, id)
+        if std.sys.Fs.exists(folder) ?? false { if (try std.sys.Fs.remove_tree(folder)) is .Err(_) { fail StoreError { message: "saved transcripts could not be removed" } } }
+        return .Some(answer(204, "", "", req))
+    }
+    if post { if !Notes.add(id, std.num.max(b.book.chapters.len(), 1), how, new_job_id()?) { fail stop_with(409, "Notes for this book are already being made.") } }
+    let body = book_notes(id)
+    .Some(if get { tagged_json(body, req) } else { json_answer(200, body, req) })
+}
+
+// Writing.
+
+/// The whole run ends here, for this reason or because someone stopped it.
+priv struct NotesEnd { why: Option<str> }
+
+priv struct NotesChapter { index: u64, title: str, from: f64, to: Option<f64>, words: Option<str> }
+
+priv fn chapters_to_note(k: library.Book, all: Vec<readalong.Fragment>) -> Vec<NotesChapter> {
+    let out: Vec<NotesChapter> = [NotesChapter { index: i, title: k.chapters[i].title.clone(), from: k.chapters[i].start_seconds, to: chapter_stop(k, i), words: .None } for i in 0..k.chapters.len()]
+    if out.len() == 0 { out.push(NotesChapter { index: 0, title: k.title.clone(), from: 0.0, to: k.seconds, words: .None }) }
+    if all.len() > 0 { for h in grouped_text(k, all, std.f64.INFINITY) { for i in 0..out.len() { if out[i].index == h.index && library.trimmed(h.text).len() > 0 { out[i].words = .Some(h.text.clone()) } } } }
+    out
+}
+
+/// The audio between two moments of the book, in windows, each with its file and where it falls in the book.
+priv fn windows_of(b: Shelved, from: f64, to: f64) -> Vec<(str, f64, f64, f64)> {
+    let out: Vec<(str, f64, f64, f64)> = []
+    let start: f64 = 0.0
+    for i in 0..b.paths.len() {
+        let .Some(n) = b.book.tracks[i].duration_seconds else { return [] }
+        let at = std.num.max(from, start)
+        let end = std.num.min(to, start + n)
+        while end - at > 0.5 {
+            let stop = std.num.min(at + NOTES_WINDOW, end)
+            out.push((b.paths[i].clone(), at - start, stop - start, at))
+            at = stop
+        }
+        start += n
+    }
+    out
+}
+
+priv fn entries_named(all: Vec<readalong.Entry>, kind: str, mut out: Vec<readalong.Entry>) { for e in all { if e.kind == kind { out.push(e.clone()) } else { entries_named(e.parts, kind, mut out) } } }
+
+/// Sentences as recognition gave them, or segments, or all words as one.
+priv fn spans_heard(all: Vec<readalong.Entry>, later: f64) -> Vec<SpokenSpan> {
+    let found: Vec<readalong.Entry> = []
+    entries_named(all, "sentence", mut found)
+    if found.len() == 0 { entries_named(all, "segment", mut found) }
+    if found.len() == 0 {
+        let words = readalong.heard_words(all)
+        if words.len() == 0 { return [] }
+        entries_named(all, "word", mut found)
+        return [SpokenSpan { start_seconds: later + words[0].from, end_seconds: later + words[words.len() - 1].to, text: std.text.join([library.trimmed(e.text) for e in found], " ") }]
+    }
+    let out: Vec<SpokenSpan> = []
+    for e in found { let t = std.text.join(readalong.spaced_words(e.text), " "); if t.len() > 0 { out.push(SpokenSpan { start_seconds: later + e.from, end_seconds: later + e.to, text: t }) } }
+    out
+}
+
+/// Transcribes one chapter, or finds the transcript an earlier run left.
+priv fn chapter_words(b: Shelved, data: str, bench: Bench, id: str, c: NotesChapter, end: f64, label: str, model: str, language: Option<str>) -> str needs { Notes, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { NotesEnd } {
+    let path = "${transcripts_of(data, b.id)}/${c.index}.json"
+    let saved: Option<SavedTranscript> = .None
+    if saved_transcript(path) is .Some(t) { if t.start_seconds == c.from && t.end_seconds == end { saved = .Some(t.clone()) } }
+    if saved is .None {
+        let parts = windows_of(b, c.from, end)
+        let t = SavedTranscript { start_seconds: c.from, end_seconds: end, spans: [] }
+        for i in 0..parts.len() {
+            if Notes.is_off(id) { fail NotesEnd { why: .None } }
+            Notes.step(id, "Transcribing $label${if parts.len() > 1 { " (part ${i + 1} of ${parts.len()})" } else { "" }}")
+            let p = parts[i]
+            try {
+                let audio = bench.cut(bench.run.ffmpeg ?? "", p.0, p.1, p.2, "piece-$i")?
+                let out = "${bench.folder}/piece-$i.json"
+                let args: Vec<str> = ["transcribe", audio.clone(), out.clone(), "--engine=whisper", "--whisper.model=$model"]
+                if language is .Some(l) { args.push("--language=$l") }
+                bench.tool(bench.run.args, args, "Speech recognition")?
+                let heard = readalong.read_timeline(take_output(out, "Speech recognition")?)?
+                drop_file(audio)
+                for s in spans_heard(heard, p.3) { t.spans.push(s.clone()) }
+            } catch {
+                Trouble { why } => fail NotesEnd { why: .Some("Could not transcribe ${c.title}: $why") },
+                readalong.BadTimeline { why } => fail NotesEnd { why: .Some("Could not transcribe ${c.title}: $why") },
+                Paused {} => fail NotesEnd { why: .None },
+            }
+        }
+        // Before the note that relies on it.
+        if (try std.sys.Fs.make_dir_all(transcripts_of(data, b.id))) is .Err(_) || (try std.sys.Fs.write_atomic(path, std.json.encode(t))) is .Err(_) { fail NotesEnd { why: .Some("Internal server error.") } }
+        saved = .Some(t)
+    }
+    let .Some(t) = saved else { return "" }
+    std.text.join([s.text.clone() for s in t.spans], " ")
+}
+
+/// Writes about one book. Answers what to tell when some chapters were passed over.
+priv fn write_book(r: NotesRun, root: str, data: str, env: Vec<str>) -> Option<str> needs { Notes, Teller, Maps, Store, Catalogue, Addon, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { NotesEnd, StoreError } {
+    if Notes.is_off(r.id) { fail NotesEnd { why: .None } }
+    let s = notes_settings()
+    if !s.enabled || (r.mode == "scheduled" && s.provider is .None) { fail NotesEnd { why: .None } }
+    let .Some(b) = Catalogue.find(r.book) else { fail NotesEnd { why: .Some("Book not found") } }
+    let k = apply_edits(b.book, b.edits)
+    let known: Vec<readalong.Fragment> = if b.extras.map is .Some(m) { map_sentences(m, MOST_GRADED) ?? [] } else { [] }
+    let plans = chapters_to_note(k, known)
+    let notes = notes_of(b.id)? ?? BookNotes { chapters: [], updated_at: "" }
+    // Notes on chapters the book no longer has would mislead.
+    notes.chapters.retain { n => for p in plans { if p.index == n.index && p.title == n.title && p.from == n.start_seconds { break true } } else { false } }
+    let keeps = r.mode == "scheduled" || r.mode == "missing" || s.provider is .None
+    let kept: Vec<u64> = [n.index for n in notes.chapters if n.summary is .Some(_) && keeps]
+    let mute = [p.index for p in plans if p.words is .None]
+    let tools: Option<Runtime> = if (for i in mute { if !kept.contains(i) { break true } } else { false }) { transcriber() } else { .None }
+    if tools is .None && mute.len() == plans.len() && !(for i in mute { if !kept.contains(i) { break false } } else { true }) { fail NotesEnd { why: .Some("This book has no follow-along map, and transcribing it needs the follow-along add-on. An owner can install it under Administration → Experiments.") } }
+    let chosen = b.edits.sync_language.clone()
+    if chosen is .None { chosen = k.metadata.language.clone() }
+    let code = if chosen is .Some(l) { readalong.two_letters(l) } else { "" }
+    let model = if code == "en" { "base.en" } else { "base" }
+    let folder = "$data/sync-work/run-notes-${r.id}"
+    if (try std.sys.Fs.make_dir_all(folder)) is .Err(_) { fail NotesEnd { why: .Some("Could not create a work folder") } }
+    defer { let _ = try std.sys.Fs.remove_tree(folder) }
+    let bench = Bench { job: "notes-${r.id}", run: if tools is .Some(t) { t.clone() } else { Runtime { cli: "", args: [], ffmpeg: .None, recognizer: .None } }, folder: folder.clone(), env: env.clone(), ahead: false }
+    let (missed, first) = (0u64, "")
+    let prior: Vec<(str, str)> = []
+    for i in 0..plans.len() {
+        if Notes.is_off(r.id) { fail NotesEnd { why: .None } }
+        let p = plans[i]
+        if i > 0 { for n in notes.chapters { if n.index == plans[i - 1].index { if n.summary is .Some(x) { prior.push((plans[i - 1].title.clone(), x.clone())) } } } }
+        if prior.len() > PRIOR { let _ = try prior.remove(0) }
+        if kept.contains(p.index) { Notes.reached(r.id, i + 1); continue }
+        let label = "Chapter ${i + 1} of ${plans.len()}: ${p.title}"
+        let (words, source) = ("", "ebook")
+        if p.words is .Some(w) { words = w.clone() } else {
+            source = "transcript"
+            if tools is .None { continue }
+            let .Some(end) = p.to else { continue }
+            words = chapter_words(b, data, bench, r.id, p, end, label, model, if code.len() > 0 { .Some(code.clone()) } else { .None })?
+        }
+        if library.trimmed(words).len() == 0 { continue }
+        let hash = readalong.hex_text(std.crypto.sha256(words))
+        let at: Option<u64> = .None
+        for n in 0..notes.chapters.len() { if notes.chapters[n].index == p.index { at = .Some(n) } }
+        let current = if at is .Some(n) { let old = notes.chapters[n]; old.stored_text_hash == hash && (if s.provider is .Some(x) { old.summary is .Some(_) && old.model == Option<str>.Some(x.model.clone()) } else { true }) } else { false }
+        if !current || r.mode == "regenerate" {
+            let size: u64 = 0
+            for _ in std.text.chars(words) { size += 1 }
+            let note = ChapterNote { index: p.index, title: p.title.clone(), start_seconds: p.from, end_seconds: p.to, source: source.clone(), characters_of_text: size, synopsis: .None, summary: .None, people: [], terms: [], model: .None, text_truncated: .None, stored_text_hash: hash }
+            if s.provider is .Some(x) {
+                if Notes.is_off(r.id) { fail NotesEnd { why: .None } }
+                Notes.step(r.id, "Writing notes for $label")
+                let q = NoteQuestion { book: k.title.clone(), author: k.author.clone(), chapter: p.title.clone(), number: i + 1, count: plans.len(), source, text: if size > MOST_CHAPTER { first_letters(words, MOST_CHAPTER) } else { words }, prior: prior.clone(), again: false }
+                let told = Teller.ask(x, q)
+                if told is .Invalid(_) {
+                    // Without the earlier summaries, and told once more what is wanted.
+                    Notes.step(r.id, "Retrying notes for $label")
+                    if Notes.is_off(r.id) { fail NotesEnd { why: .None } }
+                    q.prior = []
+                    q.again = true
+                    told = Teller.ask(x, q)
+                }
+                match told {
+                    .Provider(why) => fail NotesEnd { why: .Some(why.clone()) },
+                    .Invalid(why) => { if missed == 0 { first = "Chapter ${i + 1}: $why" }; missed += 1; continue },
+                    .Refused(why) => { if missed == 0 { first = "Chapter ${i + 1}: $why" }; missed += 1; continue },
+                    .Written(w) => {
+                        note.synopsis = .Some(w.synopsis.clone())
+                        note.summary = .Some(w.summary.clone())
+                        note.people = w.people.clone()
+                        note.terms = w.terms.clone()
+                        note.model = .Some(x.model.clone())
+                        if size > MOST_CHAPTER { note.text_truncated = .Some(true) }
+                    },
+                }
+            }
+            if at is .Some(n) { notes.chapters[n] = note } else { notes.chapters.push(note) }
+            notes.chapters.sort_by { x, y => x.index.cmp(y.index) }
+            notes.updated_at = rfc3339(unix_now())
+            // Chapter by chapter, so that nothing already paid for is lost.
+            keep_document("$NOTES_NAME${b.id}", std.json.encode(notes))?
+        }
+        Notes.reached(r.id, i + 1)
+    }
+    if missed == 0 { return .None }
+    .Some(if missed > 1 { "$first Skipped $missed chapters in total." } else { first })
+}
+
+priv fn first_letters(s: str, most: u64) -> str {
+    let (n, at) = (0u64, 0u64)
+    for c in std.text.chars(s) { if n == most { break }; n += 1; at += library.char_len(c) }
+    s[..at].clone()
+}
+
+/// Writes about one book at a time: transcribing is the heaviest thing a home server does.
+pub fn keep_noting(root: str, data: str, env: Vec<str>) needs { Rest, Notes, Teller, Maps, Store, Catalogue, Addon, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    while !std.tasks.scope_cancelled() {
+        std.sys.Clock.sleep(std.time.millis(200))
+        if !Catalogue.ready() { continue }
+        let .Some(r) = Notes.take() else { continue }
+        try { if write_book(r, root, data, env)? is .Some(why) { Notes.close(r.id, "partial", .Some(why)) } else { Notes.close(r.id, "", .None) } } catch {
+            NotesEnd { why } => if why is .Some(w) { Notes.close(r.id, "failed", .Some(w.clone())) } else { Notes.close(r.id, "", .None) },
+            StoreError { message } => { std.sys.Stdio.eprintln("operalibre: chapter notes stopped: $message"); Notes.close(r.id, "failed", .Some("Internal server error.")) },
+        }
+    }
+}
+
+// The schedule.
+
+@derive(std.Json)
+priv struct NotesPlan {
+    @std.Json(rename_all: "camelCase") enabled: bool
+    local_time: str
+    time_zone: str
+    books_per_run: u64
+    @std.Json(default: true) next_run_at: Option<u64>
+    @std.Json(default: true) last_queued: Option<u64>
+    @std.Json(default: true) last_error: Option<str>
+    /// The last book chosen, so that one that keeps failing does not hold up the rest.
+    @std.Json(default: true) cursor: Option<str>
+}
+
+@derive(std.Json)
+priv struct NotesPlanWish { @std.Json(rename_all: "camelCase") enabled: bool, local_time: str, time_zone: str, books_per_run: u64 }
+
+priv const NOTES_PLAN: str = "notes-schedule"
+priv fn notes_plan(data: str) -> NotesPlan needs { std.sys.Fs } fails { StoreError } { read_kept<NotesPlan>("$data/chapter-notes-schedule.json", "{\"enabled\":false,\"localTime\":\"02:00\",\"timeZone\":\"\",\"booksPerRun\":2}")? }
+priv fn keep_notes_plan(data: str, p: NotesPlan) needs { std.sys.Fs } fails { StoreError } { keep("$data/chapter-notes-schedule.json", p)? }
+
+priv fn put_notes_plan(req: Req, data: str) -> NotesPlan needs { Store, Libation, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
+    let w = read_body<NotesPlanWish>(req)?
+    if !hold(NOTES_PLAN, 30) { fail stop_with(503, "The schedule is being changed. Try again in a moment.") }
+    defer Libation.give(NOTES_PLAN)
+    if w.books_per_run < 1 || w.books_per_run > 100 { fail stop_with(400, "Choose between 1 and 100 books per run.") }
+    if w.enabled && notes_settings().provider is .None { fail stop_with(400, "Save a model before scheduling chapter notes.") }
+    let r = night_rule(w.local_time, w.time_zone)?
+    let now = unix_millis()
+    let next = next_night(r, r.day(now), now)?
+    let p = notes_plan(data)?
+    // Saving the same rule while it is due must not skip that run.
+    if !w.enabled { p.next_run_at = .None } else if p.next_run_at is .None || !p.enabled || w.local_time != p.local_time || w.time_zone != p.time_zone { p.next_run_at = .Some(next); p.last_error = .None }
+    p.enabled = w.enabled
+    p.local_time = w.local_time.clone()
+    p.time_zone = w.time_zone.clone()
+    p.books_per_run = w.books_per_run
+    keep_notes_plan(data, p)?
+    p
+}
+
+/// Whether every chapter of a book has a summary.
+priv fn is_written(id: str, chapters: u64) -> bool needs { Store } fails { StoreError } {
+    let n = try { notes_of(id)? } catch { StoreError { .. } => .None }
+    let .Some(notes) = n else { return false }
+    for i in 0..std.num.max(chapters, 1) { if !(for c in notes.chapters { if c.index == i && c.summary is .Some(_) { break true } } else { false }) { return false } }
+    true
+}
+
+priv fn look_at_notes(data: str) needs { Notes, Store, Catalogue, Addon, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    let p = notes_plan(data)?
+    let .Some(due) = p.next_run_at else { return }
+    let now = unix_millis()
+    if !p.enabled || now < due || !Catalogue.ready() { return }
+    let r = night_rule(p.local_time, p.time_zone)?
+    p.next_run_at = .Some(next_night(r, std.num.max(r.day(due) + 1, r.day(now)), now)?)
+    let s = notes_settings()
+    p.last_queued = .None
+    p.last_error = if !s.enabled || s.provider is .None { .Some("Turn on Chapter Notes and save a model to run the schedule.") } else if now - due > LATEST_MS { .Some("The server missed the scheduled run by more than 15 minutes.") } else { .None }
+    if p.last_error is .Some(_) { keep_notes_plan(data, p)?; return }
+    let able = transcriber() is .Some(_)
+    let books = books_where { b => b.extras.map is .Some(_) || (able && b.paths.len() > 0 && all_timed(b.book)) }
+    let line: Vec<(str, u64)> = [(b.id.clone(), std.num.max(b.book.chapters.len(), 1)) for b in books]
+    line.sort()
+    let last = p.cursor ?? ""
+    let (front, back): (Vec<(str, u64)>, Vec<(str, u64)>) = ([], [])
+    for x in line { if last.len() > 0 && !(x.0 > last) { back.push(x.clone()) } else { front.push(x.clone()) } }
+    for x in back { front.push(x.clone()) }
+    let chosen: Vec<(str, u64)> = []
+    for x in front {
+        if chosen.len() == p.books_per_run { break }
+        let busy = if Notes.look(x.0) is .Some(run) { run.state == "running" } else { false }
+        if !busy && !is_written(x.0, x.1)? { chosen.push(x.clone()) }
+    }
+    if chosen.len() > 0 { p.cursor = .Some(chosen[chosen.len() - 1].0.clone()) }
+    // Before starting any, so that a restart does not start them again.
+    keep_notes_plan(data, p)?
+    for x in chosen { let _ = Notes.add(x.0, x.1, "scheduled", new_job_id()?) }
+    p.last_queued = .Some(chosen.len())
+    keep_notes_plan(data, p)?
+}
+
+priv fn all_timed(b: library.Book) -> bool { for t in b.tracks { if t.duration_seconds is .None { break false } } else { true } }
+
+pub fn keep_notes_schedule(data: str, every: u64) needs { Notes, Store, Libation, Catalogue, Addon, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    while !std.tasks.scope_cancelled() {
+        if hold(NOTES_PLAN, 10) {
+            try { look_at_notes(data)? } catch {
+                Refused { message, .. } => std.sys.Stdio.eprintln("operalibre: could not process the chapter notes schedule: $message"),
+                StoreError { message } => std.sys.Stdio.eprintln("operalibre: could not process the chapter notes schedule: $message"),
+                _ => (),
+            }
+            Libation.give(NOTES_PLAN)
+        }
+        for _ in 0..every { if std.tasks.scope_cancelled() { return }; std.sys.Clock.sleep(std.time.seconds(1)) }
+    }
+}

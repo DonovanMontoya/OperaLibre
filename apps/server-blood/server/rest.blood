@@ -1,0 +1,47 @@
+/// Keeps background work that crashes every time from taking the request handler down again and again.
+///
+/// Blood cannot catch a trap, so a fault in background work ends the whole handler. Work that starts by itself
+/// notes when it begins and when it ends. Work that was going on at three deaths in a row then rests, and is
+/// tried once more after each rest. Three, because a request may have caused one of them.
+namespace operalibre
+
+pub const RESTING: str = "This work stopped the server three times in a row, so it is paused. It is tried again every ten minutes."
+priv const MOST_DEATHS: u64 = 3
+
+pub shareable service Rest {
+    /// Notes that `work` begins. False while it has to rest.
+    fn begin(work: str) -> bool;
+    fn end(work: str);
+}
+
+/// `folder` lives as long as the connections do, so the notes outlive a handler but not a restart of the server.
+/// `fault` names work that traps, or with a `-` at its end what such names begin with, for tests, which also rests for less long.
+pub layer Rest.Live(folder: str, fault: str): Rest needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    fn begin(work: str) -> bool {
+        let note = "$folder/at-$work"
+        let (deaths, when) = noted(note)
+        let rest: u64 = if fault.len() > 0 { 6 } else { 600 }
+        if deaths >= MOST_DEATHS && unix_now() < when + rest { return false }
+        if deaths == MOST_DEATHS { std.sys.Stdio.eprintln("operalibre: trying \"$work\" again after a rest") }
+        jot_down(note, "${deaths + 1} ${unix_now()}")
+        if fault == work || (fault.ends_with("-") && work.starts_with(fault)) { assert false }
+        true
+    }
+    fn end(work: str) { let _ = try std.sys.Fs.remove("$folder/at-$work") }
+}
+
+/// How often this work was going on when the handler died, and when it last began.
+priv fn noted(note: str) -> (u64, u64) needs { std.sys.Fs } {
+    try {
+        let w = std.sys.Fs.read_text(note)?.split(" ")
+        if w.len() != 2 { return (0, 0) }
+        (std.num.parse_u64(w[0])?, std.num.parse_u64(w[1])?)
+    } catch { _ => (0, 0) }
+}
+
+/// Not synced: it has to outlive this process, not a power cut.
+priv fn jot_down(note: str, what: str) needs { std.sys.Fs } {
+    let .Ok(fd) = move (try std.sys.Fs.open(note, .Truncate)) else { return }
+    let _ = try std.sys.Fs.write_all(fd, what)
+    std.sys.close_quiet(move fd)
+}

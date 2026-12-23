@@ -1,0 +1,50 @@
+/// Dividing a book into stretches of audio and the text read in each.
+namespace readalong
+
+pub struct Audio { pub title: str, pub seconds: Option<f64>, pub chapters: Vec<library.Chapter> }
+
+/// A stretch of audio and the sections `from` up to `to` read in it. `range` is set when it is part of a track.
+pub struct Scope { pub track: u64, pub from: u64, pub to: u64, pub range: Option<(f64, f64)>, pub offset: f64, pub label: str }
+
+pub struct Plan { pub scopes: Vec<Scope>, pub note: Option<str> }
+
+pub fn plan_of(book: library.Epub, tracks: Vec<Audio>, slicing: bool) -> Plan fails { NoMatch } {
+    if tracks.len() == 1 {
+        return try { let s = by_chapter(tracks[0], book, slicing)?; Plan { note: .Some("Matched ${s.len()} embedded audio chapters; aligning each independently."), scopes: s } } catch {
+            NoMatch { why } => Plan { note: .Some("Using whole-track alignment: $why"), scopes: [Scope { track: 0, from: 0, to: book.sections.len(), range: .None, offset: 0.0, label: tracks[0].title.clone() }] },
+        }
+    }
+    let starts: Vec<f64> = []
+    let at: f64 = 0.0
+    for i in 0..tracks.len() {
+        starts.push(at)
+        if i + 1 == tracks.len() { break }
+        let .Some(n) = tracks[i].seconds else { fail NoMatch { why: "Track `${tracks[i].title}` has no known duration; cannot compute book positions." } }
+        at += n
+    }
+    let parts = track_parts([t.title.clone() for t in tracks], book.toc, book.sections.len())?
+    Plan { note: .None, scopes: [Scope { track: p.track, from: p.from, to: p.to, range: .None, offset: starts[p.track], label: tracks[p.track].title.clone() } for p in parts] }
+}
+
+priv fn by_chapter(track: Audio, book: library.Epub, slicing: bool) -> Vec<Scope> fails { NoMatch } {
+    if !slicing { fail NoMatch { why: "ffmpeg is unavailable for embedded-chapter slicing." } }
+    let c = track.chapters
+    let out: Vec<Scope> = []
+    for p in chapter_parts([x.title.clone() for x in c], book.toc, book.sections)? {
+        let start = c[p.chapter].start_seconds
+        let known = c[p.chapter_end - 1].end_seconds
+        if known is .None && p.chapter_end < c.len() { known = .Some(c[p.chapter_end].start_seconds) }
+        if known is .None { known = track.seconds }
+        let .Some(end) = known else { fail NoMatch { why: "Chapter `${c[p.chapter].title}` has no usable end time." } }
+        if start.is_nan() || start.is_infinite() || end.is_nan() || end.is_infinite() || start < 0.0 || end <= start { fail NoMatch { why: "Chapter `${c[p.chapter].title}` has an invalid audio time range." } }
+        out.push(Scope { track: 0, from: p.from, to: p.to, range: .Some((start, end)), offset: start, label: c[p.chapter].title.clone() })
+    }
+    out
+}
+
+/// How long the audio of a scope is, when that is known.
+pub fn Scope.length(s: Scope, tracks: Vec<Audio>) -> Option<f64> {
+    if s.range is .Some(r) { return if r.1 > r.0 { .Some(r.1 - r.0) } else { .None } }
+    let n = tracks[s.track].seconds ?? 0.0
+    if n > 0.0 { .Some(n) } else { .None }
+}

@@ -1,0 +1,476 @@
+/// E-books as archives: reading one file at a time, and writing a new archive in one pass. What counts as
+/// damaged, and the words for it, follow the `zip` crate of the Rust server, version 9.
+///
+/// Files of the old archive go into the new one as they are packed, without being unpacked.
+namespace operalibre
+
+priv const FOUR_GIB: u64 = 4294967295
+/// The `zip` crate holds more than this. No e-book does.
+priv const MOST_MEMBERS: u64 = 262144
+priv const PAGE_437: str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}"
+
+/// One file of an archive.
+pub struct Member {
+    pub name: str
+    /// What it is found by. A name that is not UTF-8 is never asked for, but must differ from the others.
+    key: str
+    crc: u32
+    packed: u64
+    pub size: u64
+    head: u64
+    data: u64
+    method: u64
+    flags: u64
+    /// Date and time as DOS packs them.
+    when: u64
+    system: u64
+    attributes: u64
+}
+
+/// An archive that was opened and whose files lie apart from one another.
+pub struct OldBook { pub members: Vec<Member>, by_key: std.SecureMap<str, u64>, list: u64 }
+
+/// Why an e-book cannot be exported. `broken` is for what is the server's fault, not the book's.
+pub struct Unfit { pub why: str, pub broken: bool = false }
+
+priv fn unfit(why: str) -> Unfit { Unfit { why: why.clone() } }
+priv fn bad_archive(why: str) -> Unfit { Unfit { why: "invalid Zip archive: $why" } }
+priv fn odd_archive(why: str) -> Unfit { Unfit { why: "unsupported Zip archive: $why" } }
+
+/// Up to `n` bytes at `at`; fewer only at the end of the file.
+priv fn bytes_at(fd: std.os.Fd, at: u64, n: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Unfit } {
+    let out = std.bytes.Bytes.with_capacity(n)
+    while out.len() < n {
+        let got = try { std.sys.Fs.read_at(fd, at + out.len(), n - out.len(), mut out)? } catch { std.sys.IoError { kind, .. } => fail Unfit { why: "i/o error: ${kind.message()}" } }
+        if got == 0 { break }
+    }
+    out
+}
+
+/// A number of `count` bytes. Bytes that are not there count as nothing, so callers check lengths first.
+priv fn little(d: [u8], at: u64, count: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..count { if at + i < d.len() { n = n | (d[at + i].to_u64() << (i * 8)) } }
+    n
+}
+
+priv fn from_437(d: [u8]) -> str {
+    let high: Vec<str> = []
+    for c in std.text.chars(PAGE_437) { let one = ""; std.text.push_char(mut one, c); high.push(one) }
+    let out = ""
+    for i in 0..d.len() { let b = d[i]; if b < 128 { std.text.push_byte(mut out, b) } else { out.push(high.get_cloned((b - 128).to_u64()) ?? "?") } }
+    out
+}
+
+/// Where the list of files starts, how many there are, and how far everything is shifted.
+priv struct ListAt { start: u64, count: u64, shift: u64 }
+
+/// Reads the end record at `at`. `scan` looks for the list further on when it is not where the record says.
+priv fn end_record(fd: std.os.Fd, len: u64, at: u64, scan: bool) -> ListAt needs { std.sys.Fs } fails { Unfit } {
+    let d = bytes_at(fd, at, 22)?
+    if d.len() < 22 { fail bad_archive("Unexpected end of zip::format::blocks::Zip32CDEBlock") }
+    let (disk, list_disk, here, count) = (little(d, 4, 2), little(d, 6, 2), little(d, 8, 2), little(d, 10, 2))
+    let (size, from) = (little(d, 12, 4), little(d, 16, 4))
+    if at + 22 + little(d, 20, 2) > len { fail bad_archive("EOCD comment exceeds file boundary") }
+    if (count == 65535 || size == FOUR_GIB || from == FOUR_GIB) && at >= 20 {
+        let l = bytes_at(fd, at - 20, 20)?
+        if little(l, 0, 4) == 117853008 { return large_end(fd, at - 20, little(l, 4, 4), little(l, 8, 8), little(l, 16, 4), scan)? }
+    }
+    if disk != list_disk && count == 0 && from <= at { fail odd_archive("Support for multi-disk files is not implemented") }
+    if count == 0 { if from > at { fail bad_archive("Invalid CDFH offset in EOCD") }; return ListAt { start: at, count: here, shift: at - from } }
+    if from >= at { fail bad_archive("Invalid CDFH offset in EOCD") }
+    let start = if scan { first_mark(fd, from, at, "PK\x01\x02")? } else if from + 4 <= at && little(bytes_at(fd, from, 4)?, 0, 4) == 33639248 { Option<u64>.Some(from) } else { Option<u64>.None }
+    let .Some(s) = start else { fail bad_archive("No CDFH found") }
+    if disk != list_disk { fail odd_archive("Support for multi-disk files is not implemented") }
+    ListAt { start: s, count: here, shift: s - from }
+}
+
+/// The end record of an archive with very many or very large files. `locator` is where its locator is.
+priv fn large_end(fd: std.os.Fd, locator: u64, list_disk: u64, from: u64, disks: u64, scan: bool) -> ListAt needs { std.sys.Fs } fails { Unfit } {
+    if from >= locator { fail bad_archive("Invalid EOCD64 Locator CD offset") }
+    if disks > 1 { fail bad_archive("Multi-disk ZIP files are not supported") }
+    let at = from
+    let why = "Could not find EOCD64"
+    while at < locator {
+        if scan { let .Some(n) = first_mark(fd, at, locator, "PK\x06\x06")? else { break }; at = n }
+        let d = bytes_at(fd, at, 56)?
+        if d.len() < 56 || little(d, 0, 4) != 101075792 { break }
+        let (size, here, count, start) = (little(d, 4, 8), little(d, 24, 8), little(d, 32, 8), little(d, 48, 8))
+        let fits = size < locator && size + 12 + at == locator && little(d, 20, 4) == list_disk && count <= at / 46 && start <= at - count * 46
+        if fits {
+            if here > count { fail bad_archive("ZIP64 footer indicates more files on this disk than in the whole archive") }
+            if little(d, 16, 4) != list_disk { fail odd_archive("Support for multi-disk files is not implemented") }
+            return ListAt { start: start + (at - from), count, shift: at - from }
+        }
+        if !scan { break }
+        why = "Invalid EOCD64: inconsistent number of files"
+        at += 4
+    }
+    fail bad_archive(why)
+}
+
+/// Where the four bytes `mark` are first found in `from..to` of the file.
+priv fn first_mark(fd: std.os.Fd, from: u64, to: u64, mark: str) -> Option<u64> needs { std.sys.Fs } fails { Unfit } {
+    let at = from
+    while at + 4 <= to {
+        let d = bytes_at(fd, at, std.num.min(PIECE, to - at))?
+        if d.len() < 4 { break }
+        let i = std.bytes.find(d.view_of(), 0, d.len(), mark)
+        if i < d.len() { return .Some(at + i) }
+        at += d.len() - 3
+    }
+    .None
+}
+
+/// Opens an archive the way the Rust server does: first believing its offsets, then allowing for bytes in front.
+pub fn open_epub(fd: std.os.Fd, len: u64, key: std.crypto.SipKey) -> OldBook needs { std.sys.Fs } fails { Unfit } {
+    let found = try listed_members(fd, len, false, key)
+    let b = if found is .Ok(_) { found? } else { listed_members(fd, len, true, key)? }
+    b
+}
+
+priv fn listed_members(fd: std.os.Fd, len: u64, scan: bool, key: std.crypto.SipKey) -> OldBook needs { std.sys.Fs } fails { Unfit } {
+    let most: u64 = 65572
+    let base = if len > most { len - most } else { 0 }
+    let tail = bytes_at(fd, base, len - base)?
+    let t: [u8] = tail.view_of()
+    let (first, last) = (Option<Unfit>.None, Option<Unfit>.None)
+    let i = t.len()
+    while i >= 4 {
+        i -= 1
+        if !(t[i - 3] == 'P' && t[i - 2] == 'K' && t[i - 1] == 5 && t[i] == 6) { continue }
+        // Of the end records that lead nowhere the last one read says why; one whose list is damaged says more.
+        let at = try end_record(fd, len, base + i - 3, scan)
+        if at is .Ok(l) {
+            let read = try read_list(fd, len, l, key)
+            if read is .Ok(_) { return read? }
+            if read is .Err(e) { last = .Some(Unfit { why: e.why.clone() }) }
+        } else if at is .Err(e) { first = .Some(Unfit { why: e.why.clone() }) }
+    }
+    if last is .Some(e) { fail Unfit { why: e.why.clone() } }
+    if first is .Some(e) { fail Unfit { why: e.why.clone() } }
+    fail bad_archive("Could not find EOCD")
+}
+
+priv fn read_list(fd: std.os.Fd, len: u64, l: ListAt, key: std.crypto.SipKey) -> OldBook needs { std.sys.Fs } fails { Unfit } {
+    if l.count > MOST_MEMBERS { fail odd_archive("Oversized central directory") }
+    let b = OldBook { members: [], by_key: std.SecureMap.with_key(key), list: l.start }
+    // The list is read in pieces, each entry whole.
+    let d = std.bytes.Bytes.new()
+    let (at, p) = (l.start, 0u64)
+    // What is wrong with one entry is said only when all of them can be read.
+    let wrong: Option<Unfit> = .None
+    for i in 0..l.count {
+        if d.len() - p < 46 { at += p; d = bytes_at(fd, at, PIECE)?; p = 0 }
+        if d.len() - p < 46 { fail bad_archive("Unexpected end of zip::format::blocks::ZipCentralEntryBlock") }
+        if little(d, p, 4) != 33639248 { fail bad_archive("Invalid Central Directory header") }
+        let (n, more, note) = (little(d, p + 28, 2), little(d, p + 30, 2), little(d, p + 32, 2))
+        let whole = 46 + n + more + note
+        if d.len() - p < whole { at += p; d = bytes_at(fd, at, PIECE)?; p = 0 }
+        if d.len() < whole { fail if i + 1 < l.count { bad_archive("Unexpected end of zip::format::blocks::ZipCentralEntryBlock") } else { bad_archive("Variable-length field extends beyond file boundary") } }
+        let read = try zip_member(d.view_of()[p..p + whole], n, more)
+        if read is .Err(e) { if wrong is .None { wrong = .Some(Unfit { why: e.why.clone() }) }; p += whole; continue }
+        let m = read?
+        // Past the end of the file there is no header, which shows when it is read.
+        m.head = if l.shift >= len || m.head > len - l.shift { len } else { m.head + l.shift }
+        p += whole
+        // A second file of one name takes the place of the first.
+        if b.by_key.get_cloned_str(m.key) is .Some(old) { b.members[old] = m } else {
+            b.by_key.insert(m.key.clone(), b.members.len())
+            b.members.push(m)
+        }
+    }
+    if wrong is .Some(e) { fail Unfit { why: e.why.clone() } }
+    b
+}
+
+priv fn zip_member(d: [u8], n: u64, more: u64) -> Member fails { Unfit } {
+    let raw: [u8] = d[46..46 + n]
+    let m = Member { name: "", key: "", crc: little(d, 16, 4).to_u32(), packed: little(d, 20, 4), size: little(d, 24, 4), head: little(d, 42, 4), data: 0, method: little(d, 10, 2), flags: little(d, 8, 2), when: little(d, 12, 4), system: little(d, 5, 1), attributes: little(d, 38, 4) }
+    let given = raw.to_vec()
+    let sum = std.hash.crc32_from(0, raw)
+    let e = 46 + n
+    let end = e + more
+    while end - e >= 4 {
+        let (id, size) = (little(d, e, 2), little(d, e + 2, 2))
+        let v = e + 4
+        if size > end - v { fail bad_archive(if id == 1 { "ZIP64 extra field truncated" } else { "Extra field content truncated" }) }
+        if id == 1 {
+            // Only values too large for their usual place are here.
+            let q = v
+            for which in 0..3u64 {
+                let now = if which == 0 { m.size } else if which == 1 { m.packed } else { m.head }
+                if now != FOUR_GIB { continue }
+                if q + 8 > v + size { fail bad_archive("ZIP64 extra field truncated") }
+                let big = little(d, q, 8)
+                if which == 0 { m.size = big } else if which == 1 { m.packed = big } else { m.head = big }
+                q += 8
+            }
+        } else if id == 0x7075 {
+            if size < 5 { fail bad_archive("Unicode extra field is too small") }
+            if little(d, v + 1, 4) == sum.to_u64() && (try std.bytes.validate_utf8(d[v + 5..v + size])).is_ok() { given = d[v + 5..v + size].to_vec() }
+        } else if id == 0x5455 && size == 0 { fail bad_archive("Extended timestamp field is empty") } else if id == 0x000a && size != 32 { fail odd_archive("NTFS extra field has an unsupported length") }
+        e = v + size
+    }
+    let text: Option<str> = try { .Some(std.text.from_utf8_slice(given)?) } catch { std.Malformed { .. } => .None }
+    if text is .Some(t) { m.name = t.clone(); m.key = t.clone() } else { m.name = from_437(given); m.key = "\0${m.name}" }
+    m
+}
+
+pub fn OldBook.find(b: OldBook, name: str) -> Option<u64> { b.by_key.get_cloned_str(name) }
+
+/// Finds where each file's contents start, and refuses files that share bytes: such an archive can hold
+/// far more than its size.
+pub fn OldBook.settle(mut b: OldBook, fd: std.os.Fd) needs { std.sys.Fs } fails { Unfit } {
+    let spans: Vec<(u64, u64)> = Vec.with_capacity(b.members.len())
+    for i in 0..b.members.len() {
+        let at = b.members[i].head
+        let d = bytes_at(fd, at, 30)?
+        if d.len() < 30 { fail bad_archive("Unexpected end of zip::format::blocks::ZipLocalEntryBlock") }
+        if little(d, 0, 4) != 67324752 { fail bad_archive("Invalid local file header") }
+        b.members[i].data = at + 30 + little(d, 26, 2) + little(d, 28, 2)
+        if b.members[i].packed > std.u64.MAX - b.members[i].data { fail bad_archive("File data end offset overflows u64") }
+        spans.push((at, b.members[i].data + b.members[i].packed))
+    }
+    spans.sort_by { x, y => if x.0 != y.0 { x.0.cmp(y.0) } else { x.1.cmp(y.1) } }
+    for i in 0..spans.len() {
+        let next = if i + 1 < spans.len() { spans[i + 1].0 } else { b.list }
+        if spans[i].1 > next || spans[i].1 > b.list { fail unfit("EPUB archive entries overlap.") }
+    }
+}
+
+/// Refuses what the Rust server cannot open: files under a password or packed some other way.
+pub fn Member.check(m: Member) fails { Unfit } {
+    if m.flags & 1 != 0 { fail odd_archive("Password required to decrypt file") }
+    if m.method != 0 && m.method != 8 { fail Unfit { why: "compression method not supported: ${m.method}" } }
+}
+
+/// The text of the file `name`, taken off what may still be read. Its document type, if any, is gone.
+pub fn OldBook.text(b: OldBook, fd: std.os.Fd, name: str, mut left: u64) -> str needs { std.sys.Fs } fails { Unfit, xml.Fault } {
+    let missing = "Missing EPUB member $name."
+    let .Some(i) = b.find(name) else { fail Unfit { why: missing } }
+    let m: view Member = b.members[i]
+    if (try m.check()).is_err() { fail Unfit { why: missing } }
+    let most = std.num.min(left, 8388608u64)
+    if m.size > most { fail unfit("EPUB text exceeds the reading limit.") }
+    // Nothing packs to much more than itself, so a claim to the contrary is not followed.
+    let packed = bytes_at(fd, m.data, std.num.min(m.packed, most + 1048576))?
+    let plain: Vec<u8> = if m.method == 0 { packed.view_of().to_vec() } else { [] }
+    if m.method != 0 {
+        try { let _ = std.compress.deflate.inflate_into(packed.view_of(), std.compress.deflate.Options { max_out: m.size, max_blocks: std.u64.MAX }, mut plain)? } catch {
+            std.compress.deflate.Error.OutputTooLarge => fail unfit("File is larger than its declared uncompressed size"),
+            _ => fail unfit("corrupt deflate stream"),
+        }
+    }
+    if plain.len() > m.size { fail unfit("File is larger than its declared uncompressed size") }
+    if std.hash.crc32_from(0, plain) != m.crc { fail unfit("Invalid checksum") }
+    left -= plain.len()
+    let text = try { std.text.from_utf8(plain)? } catch { std.Malformed { .. } => fail unfit("stream did not contain valid UTF-8") }
+    xml.without_type(move text)?
+}
+
+// Writing.
+
+/// `wide` says that its sizes have eight bytes each, whatever they turn out to be.
+priv struct Entry { wide: bool, name: str, crc: u32, packed: u64, size: u64, at: u64, method: u64, when: u64, system: u64, attributes: u64 }
+
+/// A new archive. Everything is written at a place of its own, because another program may add to the file.
+pub struct NewBook { fd: view std.os.Fd, at: u64, files: Vec<Entry>, names: std.SecureMap<str, bool>, scratch: std.compress.deflate.CompressScratch }
+
+pub fn new_book(fd: std.os.Fd, key: std.crypto.SipKey) -> NewBook from { fd } { NewBook { fd, at: 0, files: [], names: std.SecureMap.with_key(key), scratch: std.compress.deflate.CompressScratch.new() } }
+
+priv fn Entry.large(k: Entry) -> bool { k.wide || k.size >= FOUR_GIB || k.packed >= FOUR_GIB }
+
+/// The header in front of a file's contents.
+priv fn Entry.header(k: Entry) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    put32(mut b, 67324752)
+    put16(mut b, if k.large() { 45 } else { 20 })
+    put16(mut b, if is_ascii_name(k.name) { 0 } else { 2048 })
+    put16(mut b, k.method)
+    put32(mut b, k.when)
+    put32(mut b, k.crc.to_u64())
+    put32(mut b, if k.large() { FOUR_GIB } else { k.packed })
+    put32(mut b, if k.large() { FOUR_GIB } else { k.size })
+    put16(mut b, k.name.len())
+    put16(mut b, if k.large() { 20 } else { 0 })
+    b.push_str(k.name)
+    if k.large() { put16(mut b, 1); put16(mut b, 16); b.push_u64_le(k.size); b.push_u64_le(k.packed) }
+    b
+}
+
+/// Midnight on 1 January 1980, the first moment DOS knows.
+priv const NO_TIME: u64 = 2162688
+
+/// Whether a date and time packed as DOS does exist.
+priv fn is_moment(when: u64) -> bool {
+    let (year, month, day) = (1980 + (when >> 25), (when >> 21) & 15, (when >> 16) & 31)
+    let most: u64 = if month == 2 { if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 29 } else { 28 } } else if month == 4 || month == 6 || month == 9 || month == 11 { 30 } else { 31 }
+    month >= 1 && month <= 12 && day >= 1 && day <= most && ((when >> 11) & 31) < 24 && ((when >> 5) & 63) < 60 && (when & 31) < 30
+}
+
+priv fn is_ascii_name(s: str) -> bool { for i in 0..s.len() { if s.byte(i) >= 128 { return false } }; true }
+
+priv fn NewBook.put(mut n: NewBook, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    n.at += std.sys.Fs.write_at(n.fd, n.at, bytes)?
+}
+
+/// Writes the header of `k` and notes the file for the list at the end.
+priv fn NewBook.begin(mut n: NewBook, k: Entry) needs { std.sys.Fs } fails { std.sys.IoError, Unfit } {
+    if k.name.len() + (if k.large() { 50u64 } else { 30u64 }) >= 65535 { fail bad_archive("ZipLocalBlock + filename + extra fields must be less than 64KiB when combined") }
+    if n.names.contains_str(k.name) { fail bad_archive("Duplicate filename: \"${k.name}\"") }
+    n.names.insert(k.name.clone(), true)
+    n.put(k.header())?
+    n.files.push(k.clone())
+}
+
+/// A name, no contents yet, and the rest as the Rust server has it: no time, and a file its owner can write.
+priv fn plain_file(name: str, method: u64, at: u64) -> Entry { Entry { wide: false, name: name.clone(), crc: 0, packed: 0, size: 0, at, method, when: NO_TIME, system: 3, attributes: 2175008768 } }
+
+/// Adds a file, packed unless `method` is 0.
+pub fn NewBook.add(mut n: NewBook, name: str, contents: str, method: u64) needs { std.sys.Fs } fails { std.sys.IoError, Unfit } {
+    let k = plain_file(name, method, n.at)
+    k.crc = std.hash.crc32_from(0, contents)
+    k.size = contents.len()
+    if method == 0 { k.packed = k.size; n.begin(k)?; n.put(contents)?; return }
+    let packed: Vec<u8> = []
+    let _ = std.compress.deflate.deflate_with_scratch_into(contents, mut n.scratch, mut packed)
+    k.packed = packed.len()
+    n.begin(k)?
+    n.put(packed)?
+}
+
+/// Takes over a file of the old archive as it is packed.
+pub fn NewBook.carry(mut n: NewBook, fd: std.os.Fd, m: Member, mut piece: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError, Unfit } {
+    n.begin(Entry { wide: false, name: m.name.clone(), crc: m.crc, packed: m.packed, size: m.size, at: n.at, method: m.method, when: if is_moment(m.when) { m.when } else { NO_TIME }, system: m.system, attributes: m.attributes })?
+    let done: u64 = 0
+    while done < m.packed {
+        let got = read_piece(fd, m.data + done, m.packed - done, mut piece)?
+        if got == 0 { fail Unfit { why: "the archive is cut short", broken: true } }
+        n.put(piece.view_of())?
+        done += got
+    }
+}
+
+priv fn bare_hex(x: str) -> str { let i: u64 = 0; while i + 1 < x.len() && x.byte(i) == '0' { i += 1 }; x[i..].clone() }
+
+/// Copies a track of `size` bytes in. False when the file is of another size by now.
+pub fn NewBook.track(mut n: NewBook, name: str, from: std.os.Fd, size: u64, mut piece: std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Unfit } {
+    let k = plain_file(name, 0, n.at)
+    k.size = size
+    k.packed = size
+    n.begin(k)?
+    let (done, sum) = (0u64, 0u32)
+    while done < size {
+        let got = read_piece(from, done, size - done, mut piece)?
+        if got == 0 { return false }
+        sum = std.hash.crc32_from(sum, piece)
+        n.put(piece.view_of())?
+        done += got
+    }
+    piece.clear()
+    if std.sys.Fs.read_at(from, size, 1, mut piece)? > 0 { return false }
+    k.crc = sum
+    n.amend(k)?
+    true
+}
+
+/// Writes the header of the last file again, now that its contents are known.
+priv fn NewBook.amend(mut n: NewBook, k: Entry) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = std.sys.Fs.write_at(n.fd, k.at, k.header().view_of())?
+    n.files[n.files.len() - 1] = k.clone()
+}
+
+/// Starts a file that another program writes. `finish_track` takes stock of it.
+pub fn NewBook.start_track(mut n: NewBook, name: str, most: u64) needs { std.sys.Fs } fails { std.sys.IoError, Unfit } {
+    let k = plain_file(name, 0, n.at)
+    k.wide = most >= FOUR_GIB
+    n.begin(k)?
+}
+
+/// Reads what the other program added to the end, up to `most` bytes, and completes the header. False when there is more.
+pub fn NewBook.finish_track(mut n: NewBook, most: u64, mut piece: std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let size = std.sys.Fs.size(n.fd)? - n.at
+    if size > most { return false }
+    let (done, sum) = (0u64, 0u32)
+    while done < size {
+        let got = read_piece(n.fd, n.at + done, size - done, mut piece)?
+        if got == 0 { return false }
+        sum = std.hash.crc32_from(sum, piece)
+        done += got
+    }
+    n.at += size
+    let k = n.files[n.files.len() - 1].clone()
+    k.crc = sum
+    k.size = size
+    k.packed = size
+    n.amend(k)?
+    true
+}
+
+/// Writes the list of files. Answers how long the archive is.
+pub fn NewBook.finish(mut n: NewBook) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.new()
+    for k in n.files {
+        let far = k.at >= FOUR_GIB
+        let more: u64 = if k.large() || far { 4 + (if k.large() { 16u64 } else { 0u64 }) + (if far { 8u64 } else { 0u64 }) } else { 0 }
+        put32(mut b, 33639248)
+        put16(mut b, k.system * 256 + (if more > 0 { 45u64 } else { 20u64 }))
+        put16(mut b, if more > 0 { 45 } else { 20 })
+        put16(mut b, if is_ascii_name(k.name) { 0 } else { 2048 })
+        put16(mut b, k.method)
+        put32(mut b, k.when)
+        put32(mut b, k.crc.to_u64())
+        put32(mut b, if k.large() { FOUR_GIB } else { k.packed })
+        put32(mut b, if k.large() { FOUR_GIB } else { k.size })
+        put16(mut b, k.name.len()); put16(mut b, more); put16(mut b, 0); put16(mut b, 0); put16(mut b, 0)
+        put32(mut b, k.attributes)
+        put32(mut b, if far { FOUR_GIB } else { k.at })
+        b.push_str(k.name)
+        if more > 0 { put16(mut b, 1); put16(mut b, more - 4) }
+        if k.large() { b.push_u64_le(k.size); b.push_u64_le(k.packed) }
+        if far { b.push_u64_le(k.at) }
+    }
+    let (count, size, at) = (n.files.len(), b.len(), n.at)
+    let large = count >= 65535 || size >= FOUR_GIB || at >= FOUR_GIB
+    if large {
+        put32(mut b, 101075792); b.push_u64_le(44); put16(mut b, 45); put16(mut b, 45); put32(mut b, 0); put32(mut b, 0)
+        b.push_u64_le(count); b.push_u64_le(count); b.push_u64_le(size); b.push_u64_le(at)
+        put32(mut b, 117853008); put32(mut b, 0); b.push_u64_le(at + size); put32(mut b, 1)
+    }
+    put32(mut b, 101010256); put16(mut b, 0); put16(mut b, 0)
+    put16(mut b, std.num.min(count, 65535u64)); put16(mut b, std.num.min(count, 65535u64)); put32(mut b, std.num.min(size, FOUR_GIB)); put32(mut b, std.num.min(at, FOUR_GIB)); put16(mut b, 0)
+    n.put(b.view_of())?
+    n.at
+}
+
+/// Whether a file stays inside the folder its archive is unpacked to, on Windows too, and is no link.
+pub fn Member.is_safe(m: Member) -> bool {
+    if m.name.contains("\0") { return false }
+    let mode = m.attributes >> 16
+    // On DOS the upper half says nothing.
+    if m.system != 0 && m.attributes != 0 && mode & 0xa000 == 0xa000 { return false }
+    // After this prefix a slash is part of a name, and a name that holds one means different things to different programs.
+    let exact = m.name.starts_with("\\\\?\\")
+    if exact && m.name.contains("/") { return false }
+    let s = m.name.replace("\\", "/")
+    let at: u64 = 0
+    if exact {
+        at = next_slash(s, 4)
+        if s[4..at] == "UNC" { at = next_slash(s, next_slash(s, at + 1) + 1) }
+    } else if s.starts_with("//") {
+        // The name of another computer and of its folder, when both are there.
+        let first = next_slash(s, 2)
+        let second = next_slash(s, first + 1)
+        if first > 2 && second > first + 1 { at = second }
+    } else if s.len() > 1 { if s.byte(1) == ':' && ((s.byte(0) >= 'a' && s.byte(0) <= 'z') || (s.byte(0) >= 'A' && s.byte(0) <= 'Z')) { at = 2 } }
+    let depth: u64 = 0
+    for p in s[at..].clone().split("/") {
+        if p == "" || p == "." { continue }
+        if p == ".." { if depth == 0 { return false }; depth -= 1 } else { depth += 1 }
+    }
+    true
+}
+
+/// Where the next slash at or after `from` is, or the end.
+priv fn next_slash(s: str, from: u64) -> u64 { if from >= s.len() { s.len() } else { std.text.find_byte_in(s, from, s.len(), '/') } }

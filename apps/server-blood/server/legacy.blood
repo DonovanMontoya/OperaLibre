@@ -1,0 +1,169 @@
+/// Installations from before the database kept their data in JSON files. The first start with a database reads them
+/// in, in one go: until everything is stored the files stay the truth, and the next start tries again. They are
+/// copied first and left where they are, but for the sessions, whose tokens could be used by whoever finds them.
+namespace operalibre
+
+priv const IMPORTED: str = "json-import-complete"
+/// An estimate older versions put before the first day they counted.
+priv const BASELINE: str = "__operalibre_position_baseline__"
+
+/// What a file holds, or `usual` when there is none or it is empty.
+priv fn old_file<T: std.Json>(path: str, usual: str) -> T needs { std.sys.Fs } fails { StoreError } {
+    if !(std.sys.Fs.exists(path) ?? true) { return try { std.json.decode<T>(usual)? } catch { std.json.Bad { .. } => fail StoreError { message: path.clone() } } }
+    let found: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(t) = found else { fail StoreError { message: "$path cannot be read" } }
+    try { std.json.decode<T>(if t.trim().len() == 0 { usual } else { t })? } catch { std.json.Bad { .. } => fail StoreError { message: "$path is damaged; repair it or move it away, then start the server again" } }
+}
+
+/// The listener and the book in `user:ID:book:ID`.
+priv fn key_parts(key: str) -> Option<(str, str)> {
+    if !key.starts_with("user:") { return .None }
+    let rest = key[5..].clone()
+    let found: Option<u64> = try rest.find(":book:")
+    let .Some(at) = found else { return .None }
+    let who = rest[..at].clone()
+    let book = rest[at + 6..].clone()
+    .Some((who, book))
+}
+
+priv fn place_json(p: PlaceFields, book: str) -> Raw { let s = saved_of(p); s.book_id = book.clone(); Raw { json: s.json() } }
+
+@derive(std.Json)
+priv struct OldVolume { @std.Json(rename_all: "camelCase") volume_gain: f64 }
+
+/// Accounts from before there were owners: someone has to be one.
+priv fn with_owner(mut u: BackupUsers) {
+    if u.permissions_version >= 1 { return }
+    for i in 0..u.users.len() { if u.users[i].is_admin { u.users[i].libation_access = .Some("direct"); u.users[i].can_approve_libation_requests = true } }
+    if !(for x in u.users { if x.is_owner { break true } } else { false }) && u.users.len() > 0 {
+        let i = for k in 0..u.users.len() { if u.users[k].is_admin { break k } } else { 0u64 }
+        u.users[i].is_admin = true
+        u.users[i].is_owner = true
+        u.users[i].libation_access = .Some("direct")
+        u.users[i].can_approve_libation_requests = true
+    }
+    u.permissions_version = 1
+}
+
+priv fn old_data(c: Config) -> BackupData needs { std.sys.Fs, std.sys.Stdio } fails { StoreError } {
+    let users = old_file<BackupUsers>(c.old_users, "{}")?
+    with_owner(mut users)
+    let d = BackupData { users, sessions: Map.new(), progress: [], progress_backups: [], book_settings: [], clips: [], ratings: [], listening_events: [], activity: Map.new(), documents: Map.new() }
+    let places = old_file<Map<str, PlaceFields>>(c.old_progress, "{}")?
+    for k in places.keys() {
+        let .Some(at) = key_parts(k) else { std.sys.Stdio.eprintln("operalibre: an old listening place named `$k` was left out"); continue }
+        if places.get_cloned(k) is .Some(p) { d.progress.push(BackupPlace { user_id: at.0.clone(), book_id: at.1.clone(), progress: place_json(p, at.1) }) }
+    }
+    let older = old_file<Map<str, Vec<PlaceFields>>>(old_backups(c), "{}")?
+    for k in older.keys() {
+        let .Some(at) = key_parts(k) else { continue }
+        // When each was kept was not noted; when it was last changed is the nearest there is.
+        for p in older.get_cloned(k) ?? [] { d.progress_backups.push(BackupOldPlace { user_id: at.0.clone(), book_id: at.1.clone(), backed_up_at: p.updated_at.clone(), progress: place_json(p, at.1) }) }
+    }
+    let volumes = old_file<Map<str, OldVolume>>("${c.data}/book-settings.json", "{}")?
+    for k in volumes.keys() { if key_parts(k) is .Some(at) { if volumes.get_cloned(k) is .Some(v) { d.book_settings.push(BackupVolume { user_id: at.0.clone(), book_id: at.1.clone(), volume_gain: v.volume_gain, manual: .None, auto_volume: .None }) } } }
+    // The files held the tokens themselves. Only what a token is looked up by is kept.
+    let sessions = old_file<Map<str, BackupSession>>("${c.data}/sessions.json", "{}")?
+    for token in sessions.keys() { if sessions.get_cloned(token) is .Some(s) { d.sessions.insert(session_id(token), BackupSession { user_id: s.user_id.clone(), created_at: s.created_at, media_token_hash: media_lookup_key(media_token(token)) }) } }
+    d.activity = old_file<Map<str, Map<str, f64>>>(c.old_activity, "{}")?
+    for u in d.activity.keys() { if d.activity.get_cloned(u) is .Some(days) { let _ = days.remove(BASELINE); d.activity.insert(u.clone(), days) } }
+    for f in [("metadata-overrides", c.old_edits.clone()), ("libation-requests", "${c.data}/libation-requests.json"), ("libation-refreshes", "${c.data}/libation-refreshes.json"), ("libation-accounts", "${c.data}/libation-accounts.json")] {
+        if !(std.sys.Fs.exists(f.1) ?? false) { continue }
+        d.documents.insert(f.0.clone(), old_file<Raw>(f.1, "{}")?)
+    }
+    try { let _ = typed<Map<str, Edits>>(d, "metadata-overrides")?; let _ = typed<LibRequests>(d, "libation-requests")?; let _ = typed<LibRecord>(d, "libation-refreshes")?; check_accounts(d)? } catch { Refused { message, .. } => fail StoreError { message: "the older version's files cannot be taken over: $message" } }
+    d.documents.insert(IMPORTED.clone(), Raw { json: "true" })
+    d
+}
+
+priv fn old_backups(c: Config) -> str { let p = c.old_progress; if p.ends_with(".json") { "${p[..p.len() - 5]}.backups.json" } else { "$p.backups.json" } }
+
+/// The old files, sessions last.
+priv fn old_paths(c: Config) -> Vec<str> {
+    let out: Vec<str> = [c.old_progress.clone(), old_backups(c), "${c.data}/book-settings.json", c.old_users.clone(), c.old_activity.clone(), c.old_edits.clone()]
+    for n in ["libation-requests", "libation-refreshes", "libation-accounts", "sessions"] { out.push("${c.data}/$n.json") }
+    out
+}
+
+/// Whether the database is the result of a finished import.
+priv fn was_imported(path: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = open_patiently(path)?
+    defer bsqlite.Database.close(move db)
+    let rows = try { db.query_params("SELECT payload FROM documents WHERE name = ?1", [text(IMPORTED)])? } catch { e => fail StoreError { message: bsqlite.error_text(e) } }
+    !rows.is_empty() && cell_text(rows, 0, 0) == "true"
+}
+
+/// Brings an older installation's files into a new database, when there are any and it was not done yet.
+pub fn take_over(c: Config, path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { StoreError } {
+    let there = std.sys.Fs.exists(path) ?? false
+    let files = [p.clone() for p in old_paths(c) if std.sys.Fs.exists(p) ?? false]
+    if files.len() == 0 { return }
+    let done = there && was_imported(path)?
+    if !done {
+        let kept = "${c.data}/backup-pre-sqlite"
+        try {
+            if !std.sys.Fs.exists(kept)? { std.sys.Fs.create_dir_mode(kept, 448)? }
+            // The sessions file is not copied: it holds tokens that work.
+            for p in files { if !p.ends_with("/sessions.json") { std.sys.Fs.write_atomic("$kept/${library.file_name(p)}", std.sys.Fs.read(p)?)? } }
+        } catch { _ => fail StoreError { message: "the older version's files could not be copied to $kept" } }
+        let part = "${c.data}/operalibre.importing"
+        for end in ["", "-wal", "-shm"] { drop_file("$part$end") }
+        let d = old_data(c)?
+        let steps = try { replace_all(d, d.sessions, true)? } catch { Refused { message, .. } => fail StoreError { message: "the older version's files cannot be taken over: $message" } }
+        let db = open_patiently(part)?
+        let wrote = try write_all(mut db, steps)
+        let _ = try db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+        bsqlite.Database.close(move db)
+        if wrote is .Err(e) { for end in ["", "-wal", "-shm"] { drop_file("$part$end") }; fail StoreError { message: "the older version's files could not be stored: ${bsqlite.error_text(e)}" } }
+        // Only now does the database replace the files.
+        for end in ["", "-wal", "-shm"] { drop_file("$path$end") }
+        for end in ["-wal", "-shm"] { drop_file("$part$end") }
+        if (try std.sys.Fs.rename(part, path)) is .Err(_) { fail StoreError { message: "$path could not be put in place" } }
+        std.sys.Stdio.eprintln("operalibre: took over the data of an older version: ${d.users.users.len()} accounts and ${d.progress.len()} listening places. Its files are still there, and copied to $kept.")
+    }
+    drop_file("${c.data}/sessions.json")
+    drop_file("${c.data}/backup-pre-sqlite/sessions.json")
+}
+
+/// With no accounts yet, places and days left by an earlier installation belong to nobody.
+pub fn drop_orphans(c: Config) needs { std.sys.Fs } { drop_file(c.old_progress); drop_file(c.old_activity) }
+
+// The way back.
+
+/// A file for the owner's eyes only, on the disk but not in its place yet.
+priv fn lay_ready(path: str, json: str) needs { std.sys.Fs } fails { StoreError } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$path.tmp-export"), .Truncate, 384)?
+        defer std.sys.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.json.format_pretty(json)?)?
+        std.sys.Fs.sync(fd, .Stable)?
+    } catch { std.sys.IoError { kind, .. } => fail StoreError { message: "$path could not be written: ${kind.message()}" }, _ => fail StoreError { message: "$path could not be written" } }
+}
+
+@derive(std.Json)
+priv struct NewVolume { @std.Json(rename_all: "camelCase") volume_gain: f64 }
+priv fn listening_key(who: str, book: str) -> str { "user:$who:book:$book" }
+
+/// Writes the database back out as the files an older version reads, for going back to one. Says how much it was.
+/// None of the old files is replaced before all the new ones are written.
+pub fn write_old_files(c: Config) -> u64 needs { Store, History, std.sys.Fs } fails { StoreError } {
+    let d = read_data()?
+    let places: Map<str, Raw> = Map.new()
+    for p in d.progress { places.insert(listening_key(p.user_id, p.book_id), p.progress.clone()) }
+    let older: Map<str, Vec<Raw>> = Map.new()
+    for p in d.progress_backups { let k = listening_key(p.user_id, p.book_id); let all = older.get_cloned(k) ?? []; all.push(p.progress.clone()); older.insert(k, all) }
+    let volumes: Map<str, NewVolume> = Map.new()
+    for v in d.book_settings { volumes.insert(listening_key(v.user_id, v.book_id), NewVolume { volume_gain: v.volume_gain }) }
+    let files: Vec<(str, str)> = [
+        (c.old_progress.clone(), std.json.encode(places)), (old_backups(c), std.json.encode(older)), ("${c.data}/book-settings.json", std.json.encode(volumes)),
+        (c.old_users.clone(), std.json.encode(d.users)), ("${c.data}/sessions.json", std.json.encode(d.sessions)), (c.old_activity.clone(), std.json.encode(d.activity)),
+    ]
+    for (name, path) in [("metadata-overrides", c.old_edits.clone()), ("libation-requests", "${c.data}/libation-requests.json"), ("libation-refreshes", "${c.data}/libation-refreshes.json"), ("libation-accounts", "${c.data}/libation-accounts.json")] {
+        files.push((path.clone(), if d.documents.get_cloned(name) is .Some(x) { x.json.clone() } else { "{}" }))
+    }
+    let done = try { for f in files { lay_ready(f.0, f.1)? } }
+    if done is .Err(e) { for f in files { drop_file("${f.0}.tmp-export") }; fail StoreError { message: e.message.clone() } }
+    for f in files { if (try std.sys.Fs.rename("${f.0}.tmp-export", f.0)) is .Err(e) { fail StoreError { message: "${f.0} could not be put in place: ${e.kind.message()}" } } }
+    d.progress.len() + d.progress_backups.len() + d.book_settings.len() + d.users.users.len() + d.sessions.len() + 4
+}

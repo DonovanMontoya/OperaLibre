@@ -1,0 +1,158 @@
+/// Reads what an audio file says about itself: tags, cover, length and chapters. Every size in a
+/// file is untrusted, so each read is bounded and a damaged file answers `.None`.
+///
+/// Field names and conversions follow the `lofty` crate, which the Rust server uses.
+namespace tags
+
+/// A tag over this is skipped whole, so it has to fit full-resolution artwork.
+pub const TAG_BYTES: u64 = 33554432
+pub const CONTAINER_BYTES: u64 = 67108864
+pub const MAX_ITEMS: u64 = 10000
+
+/// One field, named as `lofty` names it (`TrackTitle`).
+@derive(Eq, Show)
+pub struct Item {
+    pub key: str
+    pub value: str
+    pub description: str = ""
+}
+
+pub struct Picture {
+    pub front: bool
+    pub data: Vec<u8>
+    /// Everything else an ID3 tag says about it. A picture repeated exactly counts once.
+    pub label: str = ""
+}
+
+pub struct Chapter {
+    pub title: str
+    pub start: f64
+    pub end: Option<f64>
+    pub source: str
+}
+
+pub struct Found {
+    pub items: Vec<Item>
+    pub pictures: Vec<Picture>
+    pub millis: u64
+    pub chapters: Vec<Chapter>
+}
+
+/// The file being read, and its length.
+pub struct Input {
+    pub fd: view std.os.Fd
+    pub len: u64
+}
+
+/// Why a file was given up on.
+@derive(Copy)
+pub struct Damaged {}
+
+pub fn Found.new() -> Found { Found { items: [], pictures: [], millis: 0, chapters: [] } }
+
+pub fn Found.add(mut f: Found, key: str, value: str) { f.items.push(Item { key: key.clone(), value: value.clone() }) }
+
+/// Sets a field that may appear once.
+pub fn Found.set(mut f: Found, key: str, value: str) {
+    f.items.retain { item => item.key != key }
+    f.add(key, value)
+}
+
+/// Exactly `len` bytes at `at`.
+pub fn Input.bytes(i: Input, at: u64, len: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Damaged } {
+    if at > i.len || len > i.len - at || len > CONTAINER_BYTES { fail Damaged {} }
+    let out = std.bytes.Bytes.with_capacity(len)
+    let got = try { std.sys.Fs.read_at(i.fd, at, len, mut out)? } catch { std.sys.IoError { .. } => fail Damaged {} }
+    if got != len { fail Damaged {} }
+    out
+}
+
+pub fn be16(d: [u8], at: u64) -> u64 fails { Damaged } {
+    if d.len() < 2 || at > d.len() - 2 { fail Damaged {} }
+    (d[at].to_u64() << 8) | d[at + 1].to_u64()
+}
+
+pub fn be32(d: [u8], at: u64) -> u64 fails { Damaged } {
+    if d.len() < 4 || at > d.len() - 4 { fail Damaged {} }
+    (d[at].to_u64() << 24) | (d[at + 1].to_u64() << 16) | (d[at + 2].to_u64() << 8) | d[at + 3].to_u64()
+}
+
+pub fn be64(d: [u8], at: u64) -> u64 fails { Damaged } { (be32(d, at)? << 32) | be32(d, at + 4)? }
+
+pub fn le32(d: [u8], at: u64) -> u64 fails { Damaged } {
+    if d.len() < 4 || at > d.len() - 4 { fail Damaged {} }
+    d[at].to_u64() | (d[at + 1].to_u64() << 8) | (d[at + 2].to_u64() << 16) | (d[at + 3].to_u64() << 24)
+}
+
+pub fn le64(d: [u8], at: u64) -> u64 fails { Damaged } { le32(d, at)? | (le32(d, at + 4)? << 32) }
+
+/// Whether `d` holds `want` at `at`.
+pub fn has(d: [u8], at: u64, want: [u8]) -> bool {
+    if d.len() < want.len() || at > d.len() - want.len() { return false }
+    for i in 0..want.len() { if d[at + i] != want[i] { return false } }
+    true
+}
+
+/// `n / d`, rounded to nearest.
+pub fn rounded(n: u64, d: u64) -> u64 { (n + (d >> 1)) / d }
+
+pub fn latin1(d: [u8]) -> str {
+    let out = ""
+    for b in d { std.text.push_char(mut out, std.text.Char(b.to_u32())) }
+    out
+}
+
+/// UTF-16 without its byte order mark. Unpaired surrogates become U+FFFD.
+pub fn utf16(d: [u8], big: bool) -> str {
+    let marked = std.bytes.Bytes.with_capacity(d.len() + 2)
+    marked.push_bytes(if big { b"\xfe\xff" } else { b"\xff\xfe" })
+    marked.push_bytes(d[..d.len() - d.len() % 2])
+    m4b.title(marked) ?? ""
+}
+
+/// Tags, length and chapters of the file open as `fd`, or `.None` when it is not audio this
+/// server reads or is damaged.
+pub fn read(fd: std.os.Fd, len: u64) -> Option<Found> needs { std.sys.Fs } {
+    try {
+        let input = Input { fd, len }
+        let head = input.bytes(0, std.num.min(len, 12))?
+        let found = Found.new()
+        if has(head, 4, b"ftyp") {
+            read_mp4(input, mut found)?
+            return .Some(found)
+        }
+        if has(head, 0, b"RIFF") || has(head, 0, b"FORM") {
+            read_iff(input, has(head, 0, b"FORM"), mut found)?
+            return .Some(found)
+        }
+        let at = read_id3(input, mut found)?
+        let next = input.bytes(at, std.num.min(len - at, 4))?
+        if has(next, 0, b"fLaC") {
+            // A FLAC file's own comments win over an ID3 tag someone put in front.
+            found.items = []
+            found.pictures = []
+            found.chapters = []
+            read_flac(input, at, mut found)?
+        } else if has(next, 0, b"OggS") {
+            read_ogg(input, mut found)?
+        } else {
+            // A tag of another kind may stand between ID3 tags and the audio.
+            let front = Found.new()
+            at = read_ape_front(input, at, at == 0, mut front)?
+            let plain = at == 0 || front.items.len() > 0
+            let old = read_id3v1(input, plain, mut found)?
+            if is_adts(input, at) {
+                found.chapters = []
+                // As the crate counts it: the tags' contents without their own 10-byte headers.
+                read_adts(input, at, input.len - at + 10 * id3_count(input)? - (if old { 128u64 } else { 0u64 }), mut found)?
+            } else {
+                let last = Found.new()
+                let end = read_ape_back(input, input.len - (if old { 128u64 } else { 0u64 }), plain, mut last)?
+                // An ID3 tag of either kind comes first, then the one at the end.
+                if plain && !old { found.items = if last.items.len() > 0 { last.items } else { front.items } }
+                read_mpeg_length(input, at, end, mut found)?
+            }
+        }
+        .Some(found)
+    } catch { Damaged {} => .None }
+}

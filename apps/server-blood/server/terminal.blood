@@ -1,0 +1,89 @@
+/// A program run as if someone sat at a terminal, for one that will only talk to a person. Uses the system's
+/// own pseudo-terminals through the C library.
+namespace operalibre
+
+@repr(C)
+pub struct SlaveName { bytes: [u8; 64] }
+
+@repr(C)
+pub struct ScreenSize { rows: u16, columns: u16, x: u16, y: u16 }
+
+@target(os: "linux")
+pub shareable extern service TerminalSys {
+    fn unlockpt(master: i32) -> i32 = "unlockpt";
+    fn ptsname_r(master: i32, mut into: SlaveName, size: u64) -> i32 = "ptsname_r";
+    fn ioctl(fd: i32, what: u64, mut size: ScreenSize) -> i32 = "ioctl";
+}
+
+priv const SET_SIZE: u64 = 21524
+
+/// The program and this side of its terminal.
+pub linear struct Terminal { master: std.os.Fd, pid: i32, ended: Option<std.sys.Exit> }
+
+pub struct NoTerminal { pub why: str }
+
+/// Starts `program` in a session of its own, with the terminal as its only input and output.
+pub fn open_terminal(program: str, args: Vec<str>, env: Vec<str>) -> Terminal needs { TerminalSys, std.sys.ProcSys, std.sys.Fs } fails { NoTerminal } {
+    let master = try { std.sys.Fs.open("/dev/ptmx", .ReadWrite)? } catch { std.sys.IoError { kind, .. } => fail NoTerminal { why: "Could not open a terminal for Libation login: ${kind.message()}" } }
+    errdefer std.sys.close_quiet(move master)
+    let raw = std.os.Fd.borrow(master).raw_fd()
+    let name = SlaveName { bytes: [0; 64] }
+    if TerminalSys.unlockpt(raw) != 0 || TerminalSys.ptsname_r(raw, mut name, 64) != 0 { fail NoTerminal { why: "Could not open a terminal for Libation login" } }
+    // Wide, so an address is not broken over lines.
+    let size = ScreenSize { rows: 24, columns: 160, x: 0, y: 0 }
+    let _ = TerminalSys.ioctl(raw, SET_SIZE, mut size)
+    let end: u64 = 0
+    while end < 63 && name.bytes[end] != 0 { end += 1 }
+    let slave = std.text.from_utf8_lossy(name.bytes[..end])
+    let actions = std.sys.SpawnActions { words: [0; 12] }
+    let attrs = std.sys.SpawnAttrs { words: [0; 48] }
+    let _ = std.sys.ProcSys.actions_init(mut actions)
+    defer { let _ = std.sys.ProcSys.actions_destroy(mut actions) }
+    let _ = std.sys.ProcSys.attrs_init(mut attrs)
+    defer { let _ = std.sys.ProcSys.attrs_destroy(mut attrs) }
+    // The first terminal a new session opens becomes the one it is controlled from.
+    let ready = std.sys.ProcSys.attrs_flags(mut attrs, std.sys.SPAWN_SETSID) == 0 && std.sys.ProcSys.actions_open(mut actions, 0, slave, 2, 0) == 0 && std.sys.ProcSys.actions_dup(mut actions, 0, 1) == 0 && std.sys.ProcSys.actions_dup(mut actions, 0, 2) == 0
+    if !ready { fail NoTerminal { why: "Could not start Libation login" } }
+    let pid = std.sys.SpawnPid { value: 0 }
+    let line: Vec<str> = [program.clone()]
+    for a in args { line.push(a.clone()) }
+    let code = try { std.sys.ProcSys.spawn_attrs(mut pid, program, .Some(actions), .Some(attrs), line, env)? } catch { std.os.Errno { code } => code }
+    if code != 0 { fail NoTerminal { why: "Could not start Libation login: error $code" } }
+    Terminal { master: move master, pid: pid.value, ended: .None }
+}
+
+/// How the program ended, or `.None` while it runs.
+pub fn Terminal.ended(mut t: Terminal) -> Option<std.sys.Exit> needs { std.sys.ProcSys } {
+    if t.ended is .None {
+        let status = std.sys.SpawnStatus { value: 0 }
+        let got = try { std.sys.ProcSys.wait(t.pid, mut status, 1)? } catch { std.os.Errno { .. } => 0i32 }
+        if got == t.pid { t.ended = .Some(std.sys.wait_exit(status.value)) }
+    }
+    t.ended
+}
+
+/// Ends the program and everything it started, and closes the terminal.
+pub fn Terminal.close(move t: Terminal) needs { std.sys.ProcSys, std.sys.Fs } {
+    let over = t.ended() is .Some(_)
+    let Terminal { master, pid, .. } = move t
+    let _ = std.sys.ProcSys.kill(0 - pid, 9)
+    if !over {
+        let status = std.sys.SpawnStatus { value: 0 }
+        let _ = try std.sys.ProcSys.wait(pid, mut status, 0)
+    }
+    std.sys.close_quiet(move master)
+}
+
+/// Adds what the program printed within `ms` to `into`. False once nothing more can come.
+pub fn Terminal.read(t: Terminal, mut into: std.bytes.Bytes, ms: i32) -> bool needs { std.os.Libc } {
+    try {
+        let watch = std.os.poll_batch_fd(std.os.Fd.borrow(t.master), 1)
+        if std.os.Libc.poll(mut watch, std.ffi.CNfds.from_u64(1), ms)? == 0 { return true }
+        let some: [u8; 4096] = [0; 4096]
+        let n = std.os.read(t.master, mut some)?
+        into.push_bytes(some[..n])
+        n > 0
+    } catch { std.os.Errno { code } => code == 4 || code == 11 }
+}
+
+pub fn Terminal.write(t: Terminal, words: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.write_all(t.master, words)).is_ok() }

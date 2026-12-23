@@ -1,0 +1,185 @@
+/// What a chapter's title says: a number, what kind of number, and the words.
+namespace readalong
+
+pub struct Label { pub number: Option<u64>, pub series: str, pub key: str, pub leaf: Option<str> }
+
+/// Lowercase letters and digits with single spaces between.
+pub fn plain_key(s: str) -> str {
+    let out = ""
+    let gap = true
+    for c in std.text.chars(std.text.lower(s)) {
+        if c == 8217 || c == 39 { continue }
+        if c == '&' { if !gap { out.push(" ") }; out.push("and "); gap = true; continue }
+        if (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) { std.text.push_char(mut out, std.text.Char(c)); gap = false } else if !gap { out.push(" "); gap = true }
+    }
+    std.text.trim(out)
+}
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+priv fn is_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+/// A number that fits 32 bits.
+priv fn small_number(digits: str) -> Option<u64> {
+    let n: u64 = 0
+    for i in 0..digits.len() { n = n * 10 + (digits.byte(i) - '0').to_u64(); if n > 4294967295 { return .None } }
+    .Some(n)
+}
+
+/// How long the mark at `at` between a number and a title is: a point, colon, bracket or dash. 0 when there is none.
+priv fn mark_at(s: str, at: u64) -> u64 {
+    if at >= s.len() { return 0 }
+    let b = s.byte(at)
+    if b == '.' || b == ':' || b == ')' || b == '-' { return 1 }
+    if at + 3 <= s.len() && b == 226 && s.byte(at + 1) == 128 && (s.byte(at + 2) == 147 || s.byte(at + 2) == 148) { 3 } else { 0 }
+}
+
+priv fn past_blanks(s: str, at: u64) -> u64 {
+    let n = at
+    for c in std.text.chars(s[at..]) { if !std.text.is_whitespace(std.text.Char(c)) { break }; n += library.char_len(c) }
+    n
+}
+
+priv fn past_marks(s: str, at: u64) -> u64 {
+    let n = at
+    while mark_at(s, n) > 0 { n += mark_at(s, n) }
+    n
+}
+
+/// The rest of a title after its number: blanks, marks and blanks again left out.
+priv fn title_from(s: str, at: u64) -> str { s[past_blanks(s, past_marks(s, past_blanks(s, at)))..].clone() }
+
+/// The last place `want` is in `s`.
+priv fn last_place(s: str, want: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    let from: u64 = 0
+    while std.text.find_sub_in(s, from, s.len(), want) is .Some(at) { found = .Some(at); from = at + 1 }
+    found
+}
+
+pub fn read_label(value: str) -> Label {
+    let low = std.text.ascii_lower_str(value)
+    let colon = last_place(value, ":")
+    let leaf: Option<str> = if colon is .Some(c) { .Some(plain_key(value[c + 1..].clone())) } else { .None }
+    let chapter = std.text.find_sub_in(low, 0, low.len(), "chapter ")
+    if chapter is .None {
+        if series_number(value) is .Some(n) {
+            return Label { number: .Some(n.number), series: n.series, key: plain_key("${value[..n.from]} ${value[n.to..]}"), leaf }
+        }
+        if last_place(low, "interlude ") is .Some(at) { if at == 0 || !(is_letter(low.byte(at - 1)) || is_digit(low.byte(at - 1))) { if number_at(value, at + 10) is .Some(n) {
+            let rest = past_blanks(value, n.1)
+            if rest == value.len() || mark_at(value, rest) > 0 { return Label { number: .Some(n.0), series: "i", key: plain_key(title_from(value, rest)), leaf } }
+        } } }
+    }
+    let number: Option<u64> = .None
+    let rest = value.clone()
+    let word: Option<u64> = if chapter is .Some(at) { .Some(at + 8) } else if low.starts_with("ch. ") { .Some(4) } else if low.starts_with("ch ") { .Some(3) } else { .None }
+    if word is .Some(at) {
+        if number_at(value, at) is .Some(n) { number = .Some(n.0); rest = title_from(value, n.1) }
+    } else {
+        let start = past_blanks(value, 0)
+        if number_at(value, start) is .Some(n) {
+            let next = past_blanks(value, n.1)
+            if next == value.len() { number = .Some(n.0); rest = "" } else if is_digit(value.byte(start)) && next > n.1 { number = .Some(n.0); rest = title_from(value, n.1) } else if mark_at(value, next) > 0 {
+                number = .Some(n.0)
+                rest = value[past_blanks(value, next + mark_at(value, next))..].clone()
+            }
+        }
+    }
+    if number is .None { if colon is .Some(c) { if number_at(value, past_blanks(value, c + 1)) is .Some(n) {
+        let next = past_blanks(value, n.1)
+        if mark_at(value, next) > 0 { number = .Some(n.0); rest = value[past_blanks(value, next + mark_at(value, next))..].clone() }
+    } } }
+    let low_rest = std.text.ascii_lower_str(rest)
+    if low_rest.starts_with("interlude ") || low_rest.starts_with("interlude:") { rest = rest[past_blanks(rest, 10)..].clone() }
+    let series = ""
+    if number is .None && low.starts_with("part ") { if number_at(value, 5) is .Some(n) {
+        let next = past_blanks(value, n.1)
+        if next == value.len() || mark_at(value, next) > 0 { number = .Some(n.0); series = "part"; rest = title_from(value, next) }
+    } }
+    Label { number, series, key: plain_key(rest), leaf }
+}
+
+pub struct Numbered { pub series: str, pub number: u64, pub from: u64, pub to: u64 }
+
+/// A number like `I-3`: up to three letters, a dash and digits.
+pub fn series_number(s: str) -> Option<Numbered> {
+    let i: u64 = 0
+    while i < s.len() {
+        if !is_letter(s.byte(i)) { i += 1; continue }
+        let from = i
+        while i < s.len() && is_letter(s.byte(i)) { i += 1 }
+        let alone = from == 0 || !(is_letter(s.byte(from - 1)) || is_digit(s.byte(from - 1)))
+        if i - from <= 3 && alone && i < s.len() && s.byte(i) == '-' {
+            let to = i + 1
+            while to < s.len() && is_digit(s.byte(to)) { to += 1 }
+            if to > i + 1 && (to == s.len() || !(is_letter(s.byte(to)) || is_digit(s.byte(to)))) {
+                if small_number(s[i + 1..to].clone()) is .Some(n) { return .Some(Numbered { series: std.text.ascii_lower_str(s[from..i].clone()), number: n, from, to }) }
+            }
+        }
+        while i < s.len() && (is_letter(s.byte(i)) || is_digit(s.byte(i))) { i += 1 }
+    }
+    .None
+}
+
+/// Where the letters from `at` end; dashes count when `dashes`.
+priv fn word_end(s: str, at: u64, dashes: bool) -> u64 {
+    let n = at
+    for c in std.text.chars(s[at..]) { if !(std.text.is_alphabetic(std.text.Char(c)) || (dashes && c == '-')) { break }; n += library.char_len(c) }
+    n
+}
+
+/// The number written at `at` in digits, Roman numerals or English words, and where it ends.
+priv fn number_at(s: str, at: u64) -> Option<(u64, u64)> {
+    let to = at
+    while to < s.len() && is_digit(s.byte(to)) { to += 1 }
+    if to > at { return if small_number(s[at..to].clone()) is .Some(n) { .Some((n, to)) } else { .None } }
+    let end = word_end(s, at, true)
+    if end == at { return .None }
+    let word = s[at..end].clone()
+    if roman_number(word) is .Some(n) { return .Some((n, end)) }
+    let low = std.text.ascii_lower_str(word)
+    if end < s.len() && s.byte(end) == ' ' {
+        let last = word_end(s, end + 1, false)
+        if last > end + 1 { if spelled_number("$low-${std.text.ascii_lower_str(s[end + 1..last].clone())}") is .Some(n) { return .Some((n, last)) } }
+    }
+    if spelled_number(low) is .Some(n) { .Some((n, end)) } else { .None }
+}
+
+priv const ROMAN: [(u64, str); 13] = [(1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")]
+
+/// Up to 200, written the usual way.
+pub fn roman_number(s: str) -> Option<u64> {
+    if s.len() == 0 || s.len() > 16 { return .None }
+    let (at, total) = (0u64, 0u64)
+    for r in ROMAN { while s[at..].starts_with(r.1) { total += r.0; at += r.1.len() } }
+    if at < s.len() || total == 0 || total > 200 { return .None }
+    let (again, left) = ("", total)
+    for r in ROMAN { while left >= r.0 { again.push(r.1); left -= r.0 } }
+    if again == s { .Some(total) } else { .None }
+}
+
+priv const ONES: [str; 20] = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+priv const TENS: [str; 8] = ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+
+priv fn spelled_number(s: str) -> Option<u64> {
+    for i in 0..ONES.len() { if ONES[i] == s { return .Some(i) } }
+    let dash = std.text.find_byte_in(s, 0, s.len(), '-')
+    let tens = for i in 0..TENS.len() { if TENS[i] == s[..dash] { break i * 10 + 20 } } else { return .None }
+    if dash == s.len() { return .Some(tens) }
+    for i in 1..10u64 { if ONES[i] == s[dash + 1..] { return .Some(tens + i) } }
+    .None
+}
+
+priv fn is_leaf(leaf: Option<str>, key: str) -> bool { if leaf is .Some(l) { l.len() > 0 && l == key } else { false } }
+
+/// How well two titles agree. 70 and up counts as the same chapter.
+pub fn label_score(a: Label, b: Label) -> u64 {
+    let n: u64 = if a.number is .Some(_) && a.number == b.number && a.series == b.series { 100 } else { 0 }
+    if a.key.len() == 0 || b.key.len() == 0 { return n }
+    if a.key == b.key || is_leaf(a.leaf, b.key) || is_leaf(b.leaf, a.key) || (b.key.len() >= 8 && a.key.ends_with(" ${b.key}")) { return n + 80 }
+    if a.key.contains(b.key) || b.key.contains(a.key) { return n + 45 }
+    let known = a.key.split(" ")
+    let shared: u64 = 0
+    for w in b.key.split(" ") { if w.len() > 3 && known.contains(w) { shared += 1 } }
+    n + std.num.min(shared * 10, 35)
+}

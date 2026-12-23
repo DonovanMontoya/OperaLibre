@@ -1,0 +1,197 @@
+/// WAV and AIFF: chunks with a name, a size and contents.
+namespace tags
+
+priv const RIFF_KEYS: [(str, str); 21] = [
+    ("iprd", "AlbumTitle"), ("inam", "TrackTitle"), ("iart", "TrackArtist"), ("iwri", "Writer"), ("imus", "Composer"), ("ipro", "Producer"), ("iprt", "TrackNumber"),
+    ("itrk", "TrackNumber"), ("ifrm", "TrackTotal"), ("irtd", "Popularimeter"), ("icrd", "RecordingDate"), ("tlen", "Length"), ("isrf", "OriginalMediaType"), ("itch", "EncodedBy"),
+    ("isft", "EncoderSoftware"), ("ignr", "Genre"), ("icop", "CopyrightMessage"), ("icmt", "Comment"), ("ilng", "Language"), ("icnt", "ReleaseCountry"), ("", ""),
+]
+
+priv fn le16(d: [u8], at: u64) -> u64 fails { Damaged } {
+    if d.len() < 2 || at > d.len() - 2 { fail Damaged {} }
+    d[at].to_u64() | (d[at + 1].to_u64() << 8)
+}
+
+/// Printable, with spaces only at the end.
+priv fn is_chunk_name(d: [u8]) -> bool {
+    let spaced = false
+    for b in d {
+        if b == 32 { spaced = true } else if spaced || b < 32 || b > 126 { return false }
+    }
+    true
+}
+
+/// Text that has to be UTF-8, without the zeros that end it.
+priv fn chunk_text(d: [u8]) -> Option<str> {
+    let end = d.len()
+    while end > 0 && d[end - 1] == 0 { end -= 1 }
+    try { .Some(std.text.from_utf8_slice(d[..end])?) } catch { std.Malformed { .. } => .None }
+}
+
+/// The fields of a `LIST INFO` chunk. One that is not UTF-8 is skipped.
+priv fn read_info(d: [u8], mut into: Vec<Item>) fails { Damaged } {
+    let at: u64 = 0
+    while d.len() - at >= 8 {
+        if !is_chunk_name(d[at..at + 4]) { return }
+        let size = le32(d, at + 4)?
+        if size > d.len() - at - 8 { return }
+        let name = latin1(d[at..at + 4])
+        if chunk_text(d[at + 8..at + 8 + size]) is .Some(s) {
+            let from: u64 = 0
+            while from < s.len() && s.byte(from) == 0 { from += 1 }
+            if name.len() > 0 { if mapped(RIFF_KEYS, name) is .Some(key) { into.push(Item { key, value: s[from..].clone() }) } }
+        }
+        at += 8 + size
+        // Some encoders forget the byte that pads an odd size.
+        if size % 2 == 1 && at < d.len() {
+            let kept = d[at] != 0 && d.len() - at > 4 && is_chunk_name(d[at..at + 4])
+            if !kept { at += 1 }
+        }
+    }
+}
+
+/// `a`'s length when it carries `rate` samples a second.
+priv fn wav_millis(fmt: [u8], counted: u64, stored: u64) -> u64 fails { Damaged } {
+    if fmt.len() < 16 || stored == 0 { fail Damaged {} }
+    let kind = le16(fmt, 0)?
+    let channels = le16(fmt, 2)? & 255
+    let rate = le32(fmt, 4)?
+    let speed = le32(fmt, 8)?
+    let bits = le16(fmt, 14)?
+    if kind == 0xfffe {
+        if fmt.len() < 40 { fail Damaged {} }
+        kind = le16(fmt, 24)?
+    }
+    if channels == 0 || bits % 8 != 0 { fail Damaged {} }
+    let plain = kind == 1 || kind == 3
+    if !plain && counted == 0 { fail Damaged {} }
+    let samples = if bits > 0 && (counted == 0 || plain) { stored / (channels * (bits / 8)) } else { counted }
+    if rate > 0 && samples > 0 { rounded(samples * 1000, rate) } else if speed > 0 { rounded(stored * 1000, speed) } else { 0 }
+}
+
+/// The sample rate AIFF writes as an 80-bit float.
+priv fn aiff_rate(d: [u8], at: u64) -> u64 fails { Damaged } {
+    let head = be16(d, at)?
+    let fraction = be64(d, at + 2)?
+    if head >= 32767 { fail Damaged {} }
+    if fraction == 0 { return 0 }
+    let power = (head + 65536 - 15360) & 4095
+    let value = std.f64.from_bits((power << 52) | ((fraction & 0x7fffffffffffffff) >> 11))
+    if !(value >= 0.0) || value.is_infinite() { fail Damaged {} }
+    if value >= 4294967295.0 { 4294967295 } else { (value + 0.5).to_u64() }
+}
+
+priv fn aiff_millis(comm: [u8], stored: u64, packed: bool) -> u64 fails { Damaged } {
+    if stored == 0 || comm.len() < 18 || be16(comm, 0)? == 0 { fail Damaged {} }
+    let frames = be32(comm, 2)?
+    let rate = aiff_rate(comm, 8)?
+    if packed && comm.len() >= 23 {
+        let known = for k in ["NONE", "ACE2", "ACE8", "MAC3", "MAC6", "sowt", "fl32", "fl64", "alaw", "ulaw", "ULAW", "ALAW", "FL32"] { if has(comm, 18, k) { break true } } else { false }
+        let size = comm[22].to_u64()
+        if !known { if comm.len() < 23 + size || chunk_text(comm[23..23 + size]) is .None { fail Damaged {} } }
+    }
+    if rate > 0 && frames > 0 { (frames.to_f64() * 1000.0 / rate.to_f64()).to_u64() } else { 0 }
+}
+
+/// Reads a WAV, or an AIFF when `big`.
+pub fn read_iff(input: Input, big: bool, mut found: Found) needs { std.sys.Fs } fails { Damaged } {
+    let form = input.bytes(8, 4)?
+    let packed = has(form, 0, "AIFC")
+    if !(if big { packed || has(form, 0, "AIFF") } else { has(form, 0, "WAVE") }) { fail Damaged {} }
+    let (at, kept) = (12u64, 0u64)
+    let (stored, counted) = (0u64, 0u64)
+    let about = std.bytes.Bytes.new()
+    let frames: Vec<Frame> = []
+    let tagged = false
+    let info: Vec<Item> = []
+    let named: [Option<str>; 3] = [.None, .None, .None]
+    let notes: Vec<str> = []
+    let comments: Vec<str> = []
+    let stopped = false
+    for _ in 0..100000u64 {
+        if at >= input.len { break }
+        let head = input.bytes(at, 8)?
+        let size = if big { be32(head, 4)? } else { le32(head, 4)? }
+        if size > input.len - at - 8 { fail Damaged {} }
+        let sound = has(head, 0, "data") || has(head, 0, "SSND")
+        if !is_chunk_name(head.view_of()[..4]) { stopped = true }
+        if sound {
+            if !stopped { if big { if has(head, 0, "SSND") { stored = size } } else if stored == 0 && has(head, 0, "data") { stored = size } }
+        } else {
+            kept += size + 8
+            if kept > TAG_BYTES { fail Damaged {} }
+            let block = input.bytes(at + 8, size)?
+            let d = block.view_of()
+            if stopped { () } else if has(head, 0, "ID3 ") || has(head, 0, "id3 ") {
+                if size >= 10 {
+                    if !has(d, 0, b"ID3") { fail Damaged {} }
+                    let len = synchsafe(d, 6)? + 10
+                    if len > size { fail Damaged {} }
+                    read_tag(d[..len], !tagged, mut frames, mut found)?
+                    tagged = true
+                }
+            } else if big {
+                let slot: u64 = if has(head, 0, "NAME") { 0 } else if has(head, 0, "AUTH") { 1 } else if has(head, 0, "(c) ") { 2 } else { 3 }
+                if has(head, 0, "COMM") && about.len() == 0 { if size < 18 { fail Damaged {} }; about.push_bytes(d) }
+                if slot < 3 { if named[slot] is .None {
+                    let .Some(s) = chunk_text(d) else { fail Damaged {} }
+                    named[slot] = .Some(s)
+                } }
+                if has(head, 0, "ANNO") {
+                    let .Some(s) = chunk_text(d) else { fail Damaged {} }
+                    notes.push(s)
+                }
+                if has(head, 0, "COMT") && comments.len() == 0 && size >= 2 {
+                    let p: u64 = 2
+                    for _ in 0..be16(d, 0)? {
+                        let len = be16(d, p + 6)?
+                        if len > d.len() - p - 8 { fail Damaged {} }
+                        let .Some(s) = chunk_text(d[p + 8..p + 8 + len]) else { fail Damaged {} }
+                        comments.push(s)
+                        p += 8 + len
+                    }
+                }
+            } else {
+                if has(head, 0, "fmt ") && about.len() == 0 { about.push_bytes(d) }
+                if has(head, 0, "fact") && counted == 0 { counted = le32(d, 0)? }
+                if has(head, 0, "LIST") {
+                    if size < 4 { fail Damaged {} }
+                    if has(d, 0, "INFO") { read_info(d[4..], mut info)? }
+                }
+            }
+        }
+        at += 8 + size + size % 2
+    }
+    found.millis = if big { aiff_millis(about, stored, packed)? } else { wav_millis(about, counted, stored)? }
+    // Only MP3 files carry chapters this way.
+    found.chapters = []
+    if tagged { for f in frames { add_fields(f, mut found) } } else {
+        for i in info { found.items.push(i.clone()) }
+        for i in 0..3u64 { if named[i] is .Some(s) { found.add(["TrackTitle", "TrackArtist", "CopyrightMessage"][i], s) } }
+        for s in notes { found.add("Comment", s) }
+        for s in comments { found.add("Comment", s) }
+    }
+}
+
+/// The 128-byte tag old MP3 tools put at the end. Answers whether there is one, adding its fields
+/// when `wanted`.
+pub fn read_id3v1(input: Input, wanted: bool, mut found: Found) -> bool needs { std.sys.Fs } fails { Damaged } {
+    if input.len < 128 { return false }
+    let tag = input.bytes(input.len - 128, 128)?
+    if !has(tag, 0, b"TAG") { return false }
+    if !wanted { return true }
+    let d = tag.view_of()
+    let numbered = d[125] == 0 && d[126] != 0
+    let year = latin1(d[93..97])
+    for part in [("TrackTitle", 3u64, 33u64), ("TrackArtist", 33, 63), ("AlbumTitle", 63, 93), ("Year", 93, 97), ("Comment", 97, if numbered { 126 } else { 127 })] {
+        if part.0 == "Year" {
+            if digits(year) { found.add("Year", "${std.num.parse_u64(year) ?? 0}") }
+            continue
+        }
+        let end = std.bytes.find_byte(d, part.1, part.2, 0)
+        if end > part.1 { found.add(part.0, latin1(d[part.1..end])) }
+    }
+    if numbered { found.add("TrackNumber", "${d[126]}") }
+    if d[127].to_u64() < GENRES.len() { found.add("Genre", GENRES[d[127].to_u64()]) }
+    true
+}

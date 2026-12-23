@@ -1,0 +1,5 @@
+/// Audio tags, cover art, length and chapters.
+Package {
+    name: "tags"
+    caps: [.Fs]
+}

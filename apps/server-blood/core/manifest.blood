@@ -1,0 +1,272 @@
+/// The signed file that says which releases there are. The contract is docs/update-manifest.md, and the rules are the
+/// Rust server's (`update_manifest.rs`): what it refuses is refused here. Nothing in a file is used before a trusted
+/// key's signature over it was checked. What this version does not know is passed over, so that later releases can add to it.
+namespace operalibre
+
+pub const RELEASES: str = "https://github.com/DonovanMontoya/OperaLibre/releases/"
+/// The keys this build starts from: `rootKeys` in release/update-trust.json. The second only signs new keys.
+pub const ROOT_KEYS: [str; 2] = ["FhUko6re8/stEbHmAlnNv3+SwIzMSXNMUpPVl8BVifk=", "ZRqn6x4T1s5YydV/orpMeF1Ec4VgpLXq7EUgAFIn0Ns="]
+pub const MOST_MANIFEST: u64 = 1048576
+/// Redirects and bridges followed before giving up, which also ends a loop.
+pub const MOST_HOPS: u64 = 8
+
+pub struct Untrusted { pub why: str }
+priv fn untrusted(why: str) -> Untrusted { Untrusted { why: why.clone() } }
+
+@derive(std.Json)
+pub struct Signed {
+    pub payload: str
+    @std.Json(default: true) pub signatures: Vec<Signature>
+    @std.Json(default: true, omit_empty: true) pub roots: Vec<Signed>
+}
+
+@derive(std.Json)
+pub struct Signature { pub keyid: str, pub sig: str }
+
+/// The key changes an installation has accepted, as they are stored. The Rust server reads the same file.
+@derive(std.Json)
+pub struct KeptRoots { @std.Json(default: true) pub rotations: Vec<Signed> }
+
+@derive(std.Json)
+priv struct RootFacts { @std.Json(rename: "type") kind: str, version: u64, threshold: u64, keys: Vec<RootKeyFacts> }
+@derive(std.Json)
+priv struct RootKeyFacts { @std.Json(rename_all: "camelCase") keyid: str, public_key: str }
+
+priv struct HeldKey { id: str, key: [u8; 32] }
+
+/// The keys that count now, and the signed changes that led here from the built-in ones.
+pub struct Root { pub version: u64, threshold: u64, keys: Vec<HeldKey>, pub rotations: Vec<Signed> }
+
+@derive(Eq)
+pub struct Compatibility { pub database_schema: i64, pub storage_version: u32 }
+/// The number as it is written: Rust refuses `-0` here and takes other negative ones.
+@derive(std.Json)
+priv struct CompatibilityFacts { @std.Json(rename_all: "camelCase", raw: true) database_schema: str, storage_version: u32 }
+
+/// Shown when a manifest has nothing an installation can use.
+@derive(std.Json)
+pub struct Notice { pub message: str, @std.Json(default: true) pub url: Option<str> }
+
+/// Sends installations older than `below` to the last release that can still update them.
+@derive(std.Json)
+pub struct Bridge { @std.Json(default: true) pub component: Option<str>, pub below: str, pub manifest: str }
+
+@derive(std.Json)
+pub struct Package {
+    @std.Json(rename_all: "camelCase") pub component: str
+    pub platform: str
+    pub version: str
+    pub url: str
+    pub sha256: str
+    pub size: u64
+    pub format: str
+    /// The folder the archive unpacks to.
+    pub root: str
+    @std.Json(default: true) pub protocol: Option<u32>
+}
+
+@derive(std.Json)
+pub struct Manifest {
+    @std.Json(rename_all: "camelCase", rename: "type") kind: str
+    schema: u64
+    pub version: str
+    @std.Json(default: true) data_compatibility: Option<CompatibilityFacts>
+    @std.Json(default: true) pub stable_version: Option<str>
+    @std.Json(default: true) pub published: Option<str>
+    pub release_url: str
+    @std.Json(default: true) pub notes: Option<str>
+    @std.Json(default: true) pub notice: Option<Notice>
+    @std.Json(default: true) pub redirect: Option<str>
+    @std.Json(default: true) pub bridges: Vec<Bridge>
+    @std.Json(default: true) pub packages: Vec<Package>
+}
+
+/// What data the release's server reads and writes. `.None` also when the number is none.
+pub fn Manifest.compatibility(m: Manifest) -> Option<Compatibility> {
+    let .Some(f) = m.data_compatibility else { return .None }
+    let n: Option<i64> = try std.num.parse_i64(f.database_schema)
+    let .Some(schema) = n else { return .None }
+    if f.database_schema.starts_with("-0") { .None } else { .Some(Compatibility { database_schema: schema, storage_version: f.storage_version }) }
+}
+
+/// JSON that is whole, with no half of a character pair in it. The library would put a stand-in there and go on.
+priv fn is_sound(json: [u8]) -> bool { try { let p = std.json.Pull.with_surrogates(json, .Reject); p.skip_value()?; p.at_end() } catch { std.json.Bad { .. } => false } }
+
+// Keys.
+
+priv const FIELD: str = "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed"
+priv const CURVE_D: str = "52036cee2b6ffe738cc740797779e89800700a4d4141d8ab75eb4dca135978a3"
+/// Heights of the points of order eight. With 0, 1 and -1 these are all the points too weak to sign with.
+priv const WEAK: [str; 2] = ["7a03ac9277fdc74ec6cc392cfa53202a0f67100d760b3cba4fd84d3d706a17c7", "05fc536d880238b13933c6d305acdfd5f098eff289f4c345b027b2c28f95e826"]
+
+priv fn big(hex: str) -> std.bigint.BigInt { try { std.bigint.BigInt.parse_radix(hex, 16)? } catch { _ => std.bigint.BigInt.zero() } }
+priv fn within(x: std.bigint.BigInt, p: std.bigint.BigInt) -> std.bigint.BigInt {
+    let r = try { std.bigint.BigInt.rem(x, p)? } catch { std.DivByZero { .. } => std.bigint.BigInt.zero() }
+    if r.is_neg() { r.add(p) } else { r }
+}
+
+/// Whether 32 bytes are a point on the curve that is not one of the weak ones. The library only tells that a signature
+/// did not fit, and Rust drops a whole key change when one key in it is no key.
+priv fn is_signing_key(raw: [u8; 32]) -> bool {
+    let hex = ""
+    for i in 0..32u64 { let b = raw[31 - i]; std.text.push_hex_u64(mut hex, (if i == 0 { b & 127 } else { b }).to_u64(), 2) }
+    let p = big(FIELD)
+    let y = within(big(hex), p)
+    let one = std.bigint.BigInt.one()
+    if y.is_zero() || y == one || y == p.sub(one) { return false }
+    for w in WEAK { let q = big(w); if y == q || y == p.sub(q) { return false } }
+    // x² = (y² - 1) / (dy² + 1) has an answer when the product of the two is a square.
+    let yy = within(y.mul(y), p)
+    let v = within(yy.mul(big(CURVE_D)).add(one), p)
+    let base = within(yy.sub(one).mul(v), p)
+    let power = p.shr(1)
+    let out = one.clone()
+    let i = power.bit_len()
+    while i > 0 {
+        i -= 1
+        out = within(out.mul(out), p)
+        if (power.shr(i).to_u64_wrapping() & 1) == 1 { out = within(out.mul(base), p) }
+    }
+    out == std.bigint.BigInt.one()
+}
+
+priv fn read_key(text: str) -> HeldKey fails { Untrusted } {
+    let raw: [u8; 32] = [0; 32]
+    let n = try { std.enc.base64_decode_into(text, .Standard, mut raw)? } catch { std.Malformed { .. } => 0u64 }
+    if n != 32 { fail untrusted("An update root key is not a 32-byte base64 key.") }
+    if !is_signing_key(raw) { fail untrusted("An update root key is not a valid Ed25519 key.") }
+    let id = ""
+    let sum = std.crypto.sha256(raw)
+    for i in 0..8u64 { std.text.push_hex_u64(mut id, sum[i].to_u64(), 2) }
+    HeldKey { id, key: raw }
+}
+
+pub fn root_of(version: u64, threshold: u64, keys: Vec<str>) -> Root fails { Untrusted } {
+    let held: Vec<HeldKey> = []
+    for k in keys { held.push(read_key(k)?) }
+    if threshold == 0 || threshold > held.len() { fail untrusted("The update root has an invalid signature threshold.") }
+    Root { version, threshold, keys: held, rotations: [] }
+}
+
+/// Whether enough different keys of this root signed `s` as a `kind`, so that a key change never passes for a manifest.
+priv fn Root.signed(r: Root, s: Signed, kind: str) -> bool {
+    let message = std.bytes.Bytes.with_capacity(s.payload.len() + 64)
+    message.push_str("operalibre-signed-v1\n$kind\n")
+    message.push_str(s.payload)
+    let found: Vec<str> = []
+    for g in s.signatures {
+        let at = for i in 0..r.keys.len() { if r.keys[i].id == g.keyid { break i } } else { r.keys.len() }
+        if at == r.keys.len() || (for f in found { if f == g.keyid { break true } } else { false }) { continue }
+        let raw: [u8; 64] = [0; 64]
+        let n = try { std.enc.base64_decode_into(g.sig.trim(), .Standard, mut raw)? } catch { std.Malformed { .. } => 0u64 }
+        if n == 64 && (std.crypto.ed25519_verify_bytes(r.keys[at].key, message.view_of(), raw) is .Valid) { found.push(g.keyid.clone()) }
+    }
+    found.len() >= r.threshold
+}
+
+/// Follows each key change that comes right after this root. It has to be signed by the old keys and by its own, so
+/// neither a stolen old key nor a new key alone can take over.
+pub fn Root.follow(r: Root, changes: Vec<Signed>) -> Root {
+    let now = r.clone()
+    for c in changes {
+        let read: Option<RootFacts> = try std.json.decode<RootFacts>(c.payload)
+        let .Some(f) = read else { continue }
+        // The signature is looked at before the keys, which take longer to check.
+        if f.kind != "root" || f.version != now.version + 1 || !now.signed(c, "root") { continue }
+        let made: Option<Root> = try root_of(f.version, f.threshold, [k.public_key.clone() for k in f.keys])
+        let .Some(next) = made else { continue }
+        let named = for i in 0..f.keys.len() { if f.keys[i].keyid != next.keys[i].id { break false } } else { true }
+        if !named || !next.signed(c, "root") { continue }
+        next.rotations = now.rotations.clone()
+        next.rotations.push(Signed { payload: c.payload.clone(), signatures: c.signatures.clone(), roots: [] })
+        now = next
+    }
+    now
+}
+
+/// The manifest in a signed file. `root` moves on to the keys it was signed with, and only when it was.
+pub fn open_manifest(bytes: [u8], mut root: Root) -> Manifest fails { Untrusted } {
+    let whole = try { std.json.decode<Signed>(std.text.from_utf8_slice(bytes)?)? } catch { _ => fail untrusted("The update manifest is not valid JSON.") }
+    let next = root.follow(whole.roots)
+    if !next.signed(whole, "manifest") { fail untrusted("The update manifest is not signed by a trusted OperaLibre release key.") }
+    root = next
+    let m = try { std.json.decode<Manifest>(whole.payload)? } catch { _ => fail untrusted("The update manifest payload is not valid.") }
+    // Half a character pair counts only in what is read here. What this version does not know is passed over.
+    let halved = !is_sound(whole.payload) && std.json.encode(m).contains("\u{FFFD}")
+    if halved || (m.data_compatibility is .Some(_) && m.compatibility() is .None) { fail untrusted("The update manifest payload is not valid.") }
+    if m.kind != "manifest" { fail untrusted("The signed update file is not a manifest.") }
+    if m.schema != 1 { fail untrusted("The update manifest uses schema ${m.schema}, which this version cannot read.") }
+    if read_release(m.version) is .None { fail untrusted("The update manifest has an invalid version.") }
+    m
+}
+
+// What is in it.
+
+priv fn is_folder_name(name: str) -> bool { name.len() > 0 && !name.starts_with(".") && !name.contains("/") && !name.contains("\\") && !name.contains(":") }
+
+priv fn is_digest(s: str) -> bool {
+    if s.len() != 64 { return false }
+    for i in 0..64u64 { let b = s.byte(i); if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) { return false } }
+    true
+}
+
+/// Whether a file may be fetched from there. `stand_in` is a release server on this machine, for tests only.
+pub fn may_fetch(url: str, stand_in: str) -> bool { url.starts_with("https://") || (stand_in.len() > 0 && url.starts_with(stand_in)) }
+
+priv fn Package.fits(p: Package, stand_in: str) -> bool {
+    (p.format == "zip" || p.format == "tar.gz") && may_fetch(p.url, stand_in) && p.size > 0 && is_digest(p.sha256) && read_release(p.version) is .Some(_) && is_folder_name(p.root)
+}
+
+/// The first package of this kind that can be used here. `protocol` limits it to one version of an add-on's interface.
+pub fn Manifest.package(m: Manifest, component: str, platform: str, protocol: Option<u32>, stand_in: str) -> Option<Package> {
+    for p in m.packages {
+        let speaks = if protocol is .Some(n) { (p.protocol ?? 1) == n } else { true }
+        if p.component == component && (p.platform == "any" || (platform.len() > 0 && p.platform == platform)) && speaks && p.fits(stand_in) { return .Some(p.clone()) }
+    }
+    .None
+}
+
+/// Where this installation has to look instead, if anywhere.
+pub fn Manifest.elsewhere(m: Manifest, component: str, installed: Option<Release>) -> Option<str> {
+    if m.redirect is .Some(to) { return .Some(to.clone()) }
+    let .Some(mine) = installed else { return .None }
+    for b in m.bridges {
+        if (b.component ?? component) != component { continue }
+        if read_release(b.below) is .Some(below) { if mine.order(below) < 0 { return .Some(b.manifest.clone()) } }
+    }
+    .None
+}
+
+pub fn Manifest.words(m: Manifest) -> Option<str> {
+    let .Some(n) = m.notice else { return .None }
+    .Some(if n.url is .Some(u) { "${n.message} $u" } else { n.message.clone() })
+}
+
+/// Release notes at most 4,000 characters long.
+pub fn Manifest.short_notes(m: Manifest) -> Option<str> {
+    let .Some(raw) = m.notes else { return .None }
+    let s = raw.trim().clone()
+    let (seen, i) = (0u64, 0u64)
+    while i < s.len() {
+        // Every character has one byte that does not carry on another.
+        if s.byte(i) & 192 != 128 { if seen == 4000 { return .Some("${s[..i]}…") }; seen += 1 }
+        i += 1
+    }
+    .Some(s)
+}
+
+/// Why this release must not be installed over `current`, or `.None` when it may.
+pub fn Manifest.misfit(m: Manifest, current: Release, target: Release, nightly: bool, mine: Compatibility) -> Option<str> {
+    if target.is_nightly() != nightly || (!nightly && target.pre.len() > 0) || target.text() != m.version { return .Some("The release does not belong to the selected update channel.") }
+    if !nightly && target.order(current) >= 0 { return .None }
+    let same = if m.compatibility() is .Some(c) { c == mine } else { false }
+    if !same { return .Some("This release cannot safely use this server's data. Stay on the current build until a compatible release is available.") }
+    if !nightly { return .None }
+    let .Some(back) = m.stable_version else { return .Some("This nightly has no verified stable return version.") }
+    let .Some(stable) = read_release(back) else { return .Some("Invalid semantic version.") }
+    if stable.pre.len() > 0 || stable.order(target) >= 0 { return .Some("This nightly has an invalid stable return version.") }
+    .None
+}
+
+/// Whether `target` is news: newer, or what the owner asked for by choosing the other channel.
+pub fn is_update(current: Release, target: Release, nightly: bool) -> bool { target.order(current) > 0 || (current.is_nightly() != nightly && !(target == current)) }

@@ -1,0 +1,432 @@
+/// The whole server's data as one JSON file, and putting such a file back. The format is the Rust
+/// server's, so either can restore the other's.
+namespace operalibre
+
+pub const MAX_BACKUP: u64 = 268435456
+priv const KIND: str = "operalibre-server-backup"
+
+/// JSON kept exactly as written.
+@derive(std.Json)
+@std.Json(transparent)
+pub struct Raw { @std.Json(raw: true) pub json: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Backup {
+    @std.Json(rename_all: "camelCase") kind: str
+    format_version: u64
+    database_schema_version: i64
+    created_at: str
+    data: BackupData
+    library_identities: library.Identities
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct BackupData {
+    @std.Json(rename_all: "camelCase") users: BackupUsers
+    sessions: Map<str, BackupSession>
+    progress: Vec<BackupPlace>
+    progress_backups: Vec<BackupOldPlace>
+    book_settings: Vec<BackupVolume>
+    @std.Json(default: true, omit_empty: true) clips: Vec<BackupClip>
+    @std.Json(default: true, omit_empty: true) ratings: Vec<BackupRating>
+    @std.Json(default: true, omit_empty: true) listening_events: Vec<BackupEvent>
+    activity: Map<str, Map<str, f64>>
+    documents: Map<str, Raw>
+}
+
+@derive(std.Json)
+priv struct BackupUsers { @std.Json(default: true) permissions_version: u64, @std.Json(default: true) users: Vec<BackupUser> }
+
+@derive(std.Json)
+priv struct BackupUser {
+    @std.Json(rename_all: "camelCase") id: str
+    username: str
+    password_hash: str
+    is_admin: bool
+    @std.Json(default: true) is_owner: bool
+    @std.Json(default: true) can_approve_libation_requests: bool
+    @std.Json(default: true, omit_empty: true) allowed_book_ids: Option<Raw>
+    @std.Json(default: true) libation_access: Option<str>
+    @std.Json(default: true) share_progress: Option<bool>
+    @std.Json(default: true, omit_empty: true) announce_finishes: Option<bool>
+    @std.Json(default: true, omit_empty: true) notify_finishes: Option<bool>
+    @std.Json(default: true, omit_empty: true) avatar: Option<str>
+    created_at: str
+}
+
+@derive(std.Json)
+priv struct BackupSession { user_id: str, created_at: i64, @std.Json(default: true) media_token_hash: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct BackupPlace { @std.Json(rename_all: "camelCase") user_id: str, book_id: str, progress: Raw }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct BackupOldPlace { @std.Json(rename_all: "camelCase") user_id: str, book_id: str, backed_up_at: str, progress: Raw }
+
+@derive(std.Json)
+priv struct PlaceFields {
+    @std.Json(rename_all: "camelCase") book_id: str
+    track_id: str
+    position_seconds: f64
+    @std.Json(default: true) book_position_seconds: f64
+    @std.Json(default: true) duration_seconds: Option<f64>
+    updated_at: str
+    @std.Json(default: true) finished_override: Option<bool>
+    @std.Json(default: true) recording: Option<progress.Recording>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct BackupVolume {
+    @std.Json(rename_all: "camelCase") user_id: str
+    book_id: str
+    volume_gain: f64
+    @std.Json(default: true) manual: Option<bool>
+    @std.Json(default: true) auto_volume: Option<bool>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct BackupClip { @std.Json(rename_all: "camelCase") user_id: str, clip: ClipRow }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ClipRow {
+    @std.Json(rename_all: "camelCase") id: str
+    book_id: str
+    start_seconds: f64
+    end_seconds: f64
+    @std.Json(default: true) title: Option<str>
+    @std.Json(default: true) note: Option<str>
+    created_at: str
+    updated_at: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct BackupRating {
+    @std.Json(rename_all: "camelCase") user_id: str
+    book_id: str
+    @std.Json(default: true, omit_empty: true) work_id: Option<str>
+    rating: str
+    rated_at_ms: u64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct BackupEvent {
+    @std.Json(rename_all: "camelCase") user_id: str
+    id: str
+    @std.Json(default: true, omit_empty: true) book_id: Option<str>
+    at_ms: u64
+    tz_offset_minutes: i64
+    detail: Raw
+}
+
+@derive(std.Json)
+priv struct EventFields {
+    @std.Json(rename_all: "camelCase") kind: str
+    @std.Json(default: true) minutes: Option<f64>
+    @std.Json(default: true) from_seconds: Option<f64>
+    @std.Json(default: true) to_seconds: Option<f64>
+    @std.Json(default: true) source: Option<str>
+    @std.Json(default: true) reason: Option<str>
+    @std.Json(default: true) asin: Option<str>
+    @std.Json(default: true) title: Option<str>
+}
+
+/// The kind of a stored event, or `.None` when this version does not know it.
+priv fn event_kind(detail: str) -> Option<str> {
+    let read: Option<EventFields> = try { .Some(std.json.decode<EventFields>(detail)?) } catch { std.json.Bad { .. } => .None }
+    let .Some(e) = read else { return .None }
+    let known = if e.kind == "sleepTimerExtended" { e.minutes is .Some(_) }
+        else if e.kind == "skipForward" { e.from_seconds is .Some(_) && e.to_seconds is .Some(_) && one_of(e.source ?? "", ["button", "scrub", "chapter", "readAlong", "other"]) }
+        else if e.kind == "sessionEnded" { one_of(e.reason ?? "", ["paused", "sleepTimer", "bookEnd", "closed", "unknown"]) }
+        else if e.kind == "bookRequested" { e.asin is .Some(_) && e.title is .Some(_) }
+        else { e.kind == "giftSent" }
+    if known { .Some(e.kind.clone()) } else { .None }
+}
+
+priv fn read_place(json: str) -> Option<PlaceFields> { try { .Some(std.json.decode<PlaceFields>(json)?) } catch { std.json.Bad { .. } => .None } }
+
+priv fn saved_of(p: PlaceFields) -> progress.Saved {
+    progress.Saved {
+        book_id: p.book_id.clone(), track_id: p.track_id.clone(), position: p.position_seconds, book_position: p.book_position_seconds, seconds: p.duration_seconds,
+        updated_at: p.updated_at.clone(), finished: p.finished_override, recording: p.recording.clone(),
+    }
+}
+
+/// Reads everything in one go, so the parts agree with each other.
+priv fn read_data() -> BackupData needs { Store, History } fails { StoreError } {
+    let t = Store.snapshot([
+        "${USER_COLUMNS}ORDER BY created_at, rowid", "SELECT user_id, book_id FROM book_access", "SELECT token, user_id, created_at, media_token FROM sessions",
+        "${COLUMNS_WITH_USER}ORDER BY user_id, book_id", "SELECT user_id, book_id, backed_up_at, payload FROM progress_backups ORDER BY rowid",
+        "SELECT user_id, book_id, volume_gain, manual, auto_volume FROM book_settings ORDER BY user_id, book_id",
+        "SELECT id, book_id, start_seconds, end_seconds, title, note, created_at, updated_at, user_id FROM clips ORDER BY user_id, book_id, start_seconds, id",
+        "SELECT user_id, book_id, work_id, rating, rated_at FROM book_ratings ORDER BY user_id, book_id",
+        "SELECT user_id, id, book_id, at_ms, tz_offset_minutes, detail FROM listening_events ORDER BY user_id, at_ms, id",
+        "SELECT user_id, day, seconds FROM activity", "SELECT name, payload FROM documents ORDER BY name",
+    ])?
+    let documents: Map<str, Raw> = Map.new()
+    for i in 0..t[10].len() { documents.insert(cell_text(t[10], i, 0), Raw { json: cell_text(t[10], i, 1) }) }
+    let avatars: Map<str, str> = if documents.get_cloned("users-avatars") is .Some(d) { try { std.json.decode<Map<str, str>>(d.json)? } catch { std.json.Bad { .. } => Map.new() } } else { Map.new() }
+    let version: u64 = 0
+    if documents.get_cloned("users-permissions-version") is .Some(d) { version = (try std.num.parse_u64(d.json.trim())).ok() ?? 0 }
+    // Sittings still going on belong in the copy too.
+    documents.insert("reading-history", Raw { json: std.json.encode(History.with_open()) })
+
+    let users: Vec<BackupUser> = []
+    for i in 0..t[0].len() {
+        let id = cell_text(t[0], i, 0)
+        let allowed: Option<Raw> = .None
+        if cell_flag(t[0], i, 11) {
+            let ids: Vec<str> = [cell_text(t[1], g, 1) for g in 0..t[1].len() if cell_text(t[1], g, 0) == id]
+            allowed = .Some(Raw { json: std.json.encode(ids) })
+        }
+        users.push(BackupUser {
+            avatar: avatars.get_cloned(id), id, username: cell_text(t[0], i, 1), password_hash: cell_text(t[0], i, 2), is_admin: cell_flag(t[0], i, 3), is_owner: cell_flag(t[0], i, 4),
+            can_approve_libation_requests: cell_flag(t[0], i, 5), allowed_book_ids: allowed, libation_access: .Some(cell_text(t[0], i, 6)), share_progress: .Some(cell_flag(t[0], i, 7)),
+            announce_finishes: if cell_flag(t[0], i, 8) { .None } else { .Some(false) }, notify_finishes: if cell_flag(t[0], i, 9) { .None } else { .Some(false) }, created_at: cell_text(t[0], i, 10),
+        })
+    }
+    let sessions: Map<str, BackupSession> = Map.new()
+    for i in 0..t[2].len() {
+        let (id, media) = (cell_text(t[2], i, 0), cell_text(t[2], i, 3))
+        sessions.insert(id.clone(), BackupSession { user_id: cell_text(t[2], i, 1), created_at: cell_number(t[2], i, 2), media_token_hash: if media == id { "" } else { media } })
+    }
+    let activity: Map<str, Map<str, f64>> = Map.new()
+    for i in 0..t[9].len() {
+        let user = cell_text(t[9], i, 0)
+        let days = activity.get_cloned(user) ?? Map.new()
+        days.insert(cell_text(t[9], i, 1), cell_real(t[9], i, 2) ?? 0.0)
+        activity.insert(user, days)
+    }
+    let events: Vec<BackupEvent> = []
+    for i in 0..t[8].len() {
+        let detail = cell_text(t[8], i, 5)
+        // One from a newer version is left out rather than failing the whole copy.
+        if event_kind(detail) is .None { continue }
+        events.push(BackupEvent { user_id: cell_text(t[8], i, 0), id: cell_text(t[8], i, 1), book_id: cell_maybe(t[8], i, 2), at_ms: std.num.max(cell_number(t[8], i, 3), 0).to_u64(), tz_offset_minutes: cell_number(t[8], i, 4), detail: Raw { json: detail } })
+    }
+    BackupData {
+        users: BackupUsers { permissions_version: version, users }, sessions,
+        progress: [BackupPlace { user_id: cell_text(t[3], i, 8), book_id: cell_text(t[3], i, 0), progress: Raw { json: saved_row(t[3], i).json() } } for i in 0..t[3].len()],
+        progress_backups: [BackupOldPlace { user_id: cell_text(t[4], i, 0), book_id: cell_text(t[4], i, 1), backed_up_at: cell_text(t[4], i, 2), progress: Raw { json: cell_text(t[4], i, 3) } } for i in 0..t[4].len()],
+        book_settings: [BackupVolume { user_id: cell_text(t[5], i, 0), book_id: cell_text(t[5], i, 1), volume_gain: cell_real(t[5], i, 2) ?? 1.0, manual: .Some(cell_flag(t[5], i, 3)), auto_volume: .Some(cell_flag(t[5], i, 4)) } for i in 0..t[5].len()],
+        clips: [BackupClip { user_id: cell_text(t[6], i, 8), clip: clip_copy(clip_row(t[6], i)) } for i in 0..t[6].len()],
+        ratings: [BackupRating { user_id: cell_text(t[7], i, 0), book_id: cell_text(t[7], i, 1), work_id: cell_maybe(t[7], i, 2), rating: cell_text(t[7], i, 3), rated_at_ms: std.num.max(cell_number(t[7], i, 4), 0).to_u64() } for i in 0..t[7].len() if is_rating(cell_text(t[7], i, 3))],
+        listening_events: events, activity, documents,
+    }
+}
+
+priv fn clip_copy(c: Clip) -> ClipRow { ClipRow { id: c.id.clone(), book_id: c.book_id.clone(), start_seconds: c.start_seconds, end_seconds: c.end_seconds, title: c.title.clone(), note: c.note.clone(), created_at: c.created_at.clone(), updated_at: c.updated_at.clone() } }
+
+priv fn build_backup(data: str) -> Backup needs { Store, History, std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let file = "$data/library-identities.json"
+    let ids = try { if std.sys.Fs.exists(file)? { std.json.decode<library.Identities>(std.sys.Fs.read_text(file)?)? } else { library.Identities.new() } } catch { _ => fail StoreError { message: "$file cannot be read" } }
+    Backup { kind: KIND.clone(), format_version: 1, database_schema_version: SCHEMA_VERSION, created_at: rfc3339(unix_now()), data: read_data()?, library_identities: ids }
+}
+
+/// Indented, for people who open the file.
+priv fn printed(b: Backup) -> str fails { StoreError } { try { std.json.format_pretty(std.json.encode(b))? } catch { std.json.Bad { .. } => fail StoreError { message: "the backup could not be written" } } }
+
+pub fn export_backup(req: Req, data: str, me: User) -> Answer needs { Store, History, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
+    if !me.is_owner { fail stop_with(403, "Owner access is required.") }
+    answer(200, "content-type: application/json\r\ncache-control: no-store\r\ncontent-disposition: attachment; filename=\"operalibre-backup-${unix_now()}.json\"\r\n", printed(build_backup(data)?)?, req)
+}
+
+/// Whether a backup may be sent, asked before any of it is read.
+pub fn admit_backup(req: Req, data: str, me: User) -> Answer needs { std.sys.Fs, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    if !me.is_owner { fail stop_with(403, "Owner access is required.") }
+    let kind = (req.header("content-type") ?? "").split(";")[0].trim().clone()
+    if !std.text.eq_ignore_ascii_case(kind, "application/json") { fail stop_with(415, "Send the backup as JSON.") }
+    if req.body_len > MAX_BACKUP { fail stop_with(413, "Backups are limited to 256 MiB.") }
+    let_in(data)?
+}
+
+priv fn put(sql: str, values: Vec<bsqlite.OwnedVal>) -> Statement { Statement { text: sql.clone(), values: values.clone() } }
+
+priv fn maybe_real(n: Option<f64>) -> bsqlite.OwnedVal { if n is .Some(v) { real(v) } else { bsqlite.OwnedVal.Null } }
+
+priv fn broken(why: str) -> Refused { stop_with(400, "The backup could not be restored: $why") }
+
+/// Everything that replaces the database's contents with `d`. Sessions are the caller's choice: a
+/// deliberate restore signs everyone else out, forgets assistants' tokens and lets devices start
+/// their position records afresh; undoing one keeps them all.
+priv fn replace_all(d: BackupData, sessions: Map<str, BackupSession>, undo: bool) -> Vec<Statement> fails { Refused } {
+    let out: Vec<Statement> = [put("DELETE FROM $t", []) for t in ["book_access", "sessions", "progress", "progress_backups", "book_settings", "clips", "book_ratings", "listening_events", "activity", "users", "documents"]]
+    let avatars: Map<str, str> = Map.new()
+    for u in d.users.users {
+        if u.avatar is .Some(a) { avatars.insert(u.id.clone(), a.clone()) }
+        out.push(put("INSERT INTO users (id, username, password_hash, is_admin, is_owner, can_approve_libation_requests, libation_access, share_progress, announce_finishes, notify_finishes, created_at, restricted) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)", [
+            text(u.id), text(u.username), text(u.password_hash), flag(u.is_admin), flag(u.is_owner), flag(u.can_approve_libation_requests), text(u.libation_access ?? "approval"),
+            flag(u.share_progress ?? true), flag(u.announce_finishes ?? true), flag(u.notify_finishes ?? true), text(u.created_at), flag(u.allowed_book_ids is .Some(_)),
+        ]))
+        if u.allowed_book_ids is .Some(raw) {
+            let ids = try { std.json.decode<Vec<str>>(raw.json)? } catch { std.json.Bad { .. } => fail broken("an account's books are not a list") }
+            for g in grants(u.id, ids) { out.push(g.clone()) }
+        }
+    }
+    for id in sessions.keys() {
+        let .Some(s) = sessions.get_cloned(id) else { continue }
+        out.push(put("INSERT INTO sessions (token, user_id, created_at, media_token) VALUES (?1, ?2, ?3, ?4)", [text(id), text(s.user_id), number(s.created_at), text(if s.media_token_hash.len() > 0 { s.media_token_hash } else { id.clone() })]))
+    }
+    for u in d.activity.keys() {
+        let days = d.activity.get_cloned(u) ?? Map.new()
+        for day in days.keys() { out.push(put("INSERT INTO activity (user_id, day, seconds) VALUES (?1, ?2, ?3)", [text(u), text(day), real(days.get_cloned(day) ?? 0.0)])) }
+    }
+    for r in d.progress {
+        let .Some(p) = read_place(r.progress.json) else { fail broken("a progress record is damaged") }
+        if p.book_id != r.book_id { fail broken("a progress record has mismatched book IDs") }
+        let kept: Option<str> = if undo && p.recording is .Some(rec) { .Some(rec.json()) } else { .None }
+        out.push(put("INSERT INTO progress (user_id, book_id, track_id, position_seconds, book_position_seconds, duration_seconds, updated_at, finished_override, recording) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", [
+            text(r.user_id), text(r.book_id), text(p.track_id), real(p.position_seconds), real(p.book_position_seconds), maybe_real(p.duration_seconds), text(p.updated_at),
+            if p.finished_override is .Some(f) { flag(f) } else { bsqlite.OwnedVal.Null }, maybe(kept),
+        ]))
+    }
+    for r in d.progress_backups {
+        let .Some(p) = read_place(r.progress.json) else { fail broken("a progress backup is damaged") }
+        if p.book_id != r.book_id { fail broken("a progress backup has mismatched book IDs") }
+        out.push(put("INSERT INTO progress_backups (user_id, book_id, backed_up_at, payload) VALUES (?1, ?2, ?3, ?4)", [text(r.user_id), text(r.book_id), text(r.backed_up_at), text(saved_of(p).json())]))
+    }
+    for r in d.book_settings { out.push(put("INSERT INTO book_settings (user_id, book_id, volume_gain, manual, auto_volume) VALUES (?1, ?2, ?3, ?4, ?5)", [text(r.user_id), text(r.book_id), real(r.volume_gain), flag(r.manual ?? true), flag(r.auto_volume ?? true)])) }
+    for r in d.clips {
+        let c = r.clip.clone()
+        out.push(put("INSERT INTO clips (user_id, id, book_id, start_seconds, end_seconds, title, note, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", [text(r.user_id), text(c.id), text(c.book_id), real(c.start_seconds), real(c.end_seconds), maybe(c.title), maybe(c.note), text(c.created_at), text(c.updated_at)]))
+    }
+    for r in d.ratings { out.push(put("INSERT INTO book_ratings (user_id, book_id, work_id, rating, rated_at) VALUES (?1, ?2, ?3, ?4, ?5)", [text(r.user_id), text(r.book_id), maybe(r.work_id), text(r.rating), number(r.rated_at_ms.to_i64())])) }
+    for r in d.listening_events {
+        let kind = event_kind(r.detail.json) ?? ""
+        out.push(put("INSERT INTO listening_events (user_id, id, kind, book_id, at_ms, tz_offset_minutes, detail) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", [text(r.user_id), text(r.id), text(kind), maybe(r.book_id), number(r.at_ms.to_i64()), number(r.tz_offset_minutes), text(r.detail.json)]))
+    }
+    let documents = d.documents.clone()
+    if documents.get_view("users-permissions-version") is .None { documents.insert("users-permissions-version", Raw { json: "${d.users.permissions_version}" }) }
+    if documents.get_view("users-avatars") is .None { documents.insert("users-avatars", Raw { json: std.json.encode(avatars) }) }
+    for name in documents.keys() {
+        let .Some(doc) = documents.get_cloned(name) else { continue }
+        let json = doc.json
+        if name == "agent-tokens" && !undo { json = "{\"enabled\":${assistants_on(json)},\"tokens\":[]}" }
+        out.push(put("INSERT INTO documents (name, payload) VALUES (?1, ?2)", [text(name), text(json)]))
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct Assistants { @std.Json(default: true) enabled: bool }
+
+priv fn assistants_on(json: str) -> bool { try { std.json.decode<Assistants>(json)?.enabled } catch { std.json.Bad { .. } => false } }
+
+@derive(std.Json)
+priv struct AudibleAccounts { @std.Json(default: true) accounts: Vec<AudibleAccount> }
+
+@derive(std.Json)
+priv struct AudibleAccount { id: str }
+
+/// Account ids become folder names, so a crafted one must not get in.
+priv fn check_accounts(d: BackupData) fails { Refused } {
+    let .Some(doc) = d.documents.get_cloned("libation-accounts") else { return }
+    let all = try { std.json.decode<AudibleAccounts>(doc.json)? } catch { std.json.Bad { .. } => fail broken("its Audible accounts are damaged") }
+    for a in all.accounts {
+        let plain = a.id.len() > 0
+        for i in 0..a.id.len() { let b = a.id.byte(i); if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_') { plain = false } }
+        if !plain { fail broken("the backup contains an invalid Audible account id") }
+    }
+}
+
+priv fn typed<T: std.Json>(d: BackupData, name: str) -> Option<T> fails { Refused } {
+    let .Some(doc) = d.documents.get_cloned(name) else { return .None }
+    try { .Some(std.json.decode<T>(doc.json)?) } catch { std.json.Bad { .. } => fail broken("its $name is damaged") }
+}
+
+priv fn check_header(b: Backup) fails { Refused } {
+    if b.kind != KIND { fail stop_with(400, "This is not an OperaLibre server backup.") }
+    if b.format_version > 1 || b.database_schema_version > SCHEMA_VERSION { fail stop_with(400, "This backup was created by a newer OperaLibre server. Update this server before restoring it.") }
+    if b.format_version != 1 { fail stop_with(400, "This backup format is not supported.") }
+    if b.library_identities.version > library.FORMAT { fail stop_with(400, "This backup uses a newer library identity format. Update this server before restoring it.") }
+    if !(for u in b.data.users.users { if u.is_owner { break true } } else { false }) { fail stop_with(400, "The backup has no owner account and would lock the server administration page.") }
+}
+
+/// What the JSON reader alone would let through. These are the same failures as a wrong shape.
+priv fn check_shape(d: BackupData) fails { Refused } {
+    let misfit = stop_with(422, "The request body does not fit this route.")
+    for u in d.users.users { if !one_of(u.libation_access ?? "approval", ["direct", "approval"]) { fail misfit } }
+    for r in d.ratings { if !is_rating(r.rating) { fail misfit } }
+    for e in d.listening_events { if event_kind(e.detail.json) is .None { fail misfit } }
+    for p in d.progress { if read_place(p.progress.json) is .None { fail misfit } }
+    for p in d.progress_backups { if read_place(p.progress.json) is .None { fail misfit } }
+}
+
+pub fn import_backup(req: Req, data: str, caller: Caller) -> Answer needs { Store, History, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    if !caller.user.is_owner { fail stop_with(403, "Owner access is required.") }
+    let .Some(body) = req.spool else { fail stop_with(400, "The request body does not fit this route.") }
+    let dir = std.path.parent(body) ?? ""
+    if !dir.starts_with("$data/$UPLOAD_PREFIX") { fail stop_with(400, "The request body does not fit this route.") }
+    let json: Option<str> = try { .Some(std.sys.Fs.read_text(body)?) } catch { _ => .None }
+    let _ = try std.sys.Fs.remove_tree(dir)
+    let .Some(whole) = json else { fail stop_with(400, "The request body does not fit this route.") }
+    let b = try { std.json.decode<Backup>(whole)? } catch { std.json.Bad { .. } => fail stop_with(if (try std.json.format_pretty(whole)).is_ok() { 422 } else { 400 }, "The request body does not fit this route.") }
+    check_shape(b.data)?
+    check_header(b)?
+    check_accounts(b.data)?
+    let log = typed<history.Log>(b.data, "reading-history")? ?? history.Log { sessions: [], completions: [], finish_seen: Map.new() }
+    let works = typed<history.Works>(b.data, "works")? ?? history.Works { works: [], suggestions: [] }
+    let _ = typed<Map<str, Edits>>(b.data, "metadata-overrides")?
+
+    // What is there now is kept beside the database, whatever happens next.
+    let before = build_backup(data)?
+    let suffix = ""
+    for x in std.sys.Random.bytes(8)? { std.text.push_hex_u64(mut suffix, x.to_u64(), 2) }
+    let name = "pre-restore-${unix_now()}-$suffix.operalibre-backup.json"
+    let shelf = "$data/restore-backups"
+    try {
+        if !std.sys.Fs.exists(shelf)? { std.sys.Fs.create_dir_mode(shelf, 448)? }
+        std.sys.Fs.write_atomic("$shelf/$name", printed(before)?)?
+    } catch { std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" }, _ => ? }
+
+    // Only the session doing this stays signed in, and only if its account is in the backup.
+    let kept: Map<str, BackupSession> = Map.new()
+    if before.data.sessions.get_cloned(caller.session) is .Some(s) { if (for u in b.data.users.users { if u.id == s.user_id { break true } } else { false }) { kept.insert(caller.session.clone(), s) } }
+    let retained = kept.len() > 0
+    let steps = replace_all(b.data, kept, false)?
+    let undo = replace_all(before.data, before.data.sessions, true)?
+    match Catalogue.replace(steps, undo, std.json.encode(b.library_identities), works, log) {
+        .Done => (),
+        .Unchanged(why) => fail broken(why),
+        .Undone => fail stop_with(500, "Could not restore the library identity index; the database was returned to its previous state."),
+        .Stuck => fail stop_with(500, "Could not restore the library identity index, and automatic database rollback also failed. Use $name from the restore-backups directory."),
+    }
+    let scanned = (try Catalogue.rescan()).is_ok()
+    let warning = if scanned { "" } else { ",\"warning\":\"Server data was restored, but the audiobook library could not be rescanned. Check that the library is available, then run Rescan library.\"" }
+    json_answer(200, "{\"restoredAt\":\"${rfc3339(unix_now())}\",\"safetyBackup\":\"$name\",\"accounts\":${b.data.users.users.len()},\"progressRecords\":${b.data.progress.len()},\"readingSessions\":${log.sessions.len()},\"completions\":${log.completions.len()},\"sessionRetained\":$retained$warning}", req)
+}
+
+/// How replacing everything went.
+pub enum Replaced { Done, Unchanged(str), Undone, Stuck }
+
+/// Deletes a book's files. Everything listeners have on it stays, for if it comes back.
+pub fn delete_book(req: Req, root: str, me: User, id: str) -> Answer needs { Store, History, Catalogue, std.sys.Fs } fails { Refused, StoreError } {
+    if !is_admin(me) { fail stop_with(403, "Administrator access is required.") }
+    let .Some(b) = Catalogue.find(id) else { fail stop_with(404, "Book not found") }
+    if b.paths.len() == 0 { fail stop_with(404, "Book not found") }
+    try {
+        let base = std.sys.Fs.resolve(root)?
+        let folder = std.path.parent(b.paths[0]) ?? base
+        let path = if folder == base { b.paths[0].clone() } else { folder }
+        for o in Catalogue.all() {
+            // A stray track beside book folders makes their parent a book too.
+            if o.id != id && o.paths.len() > 0 { if o.paths[0].starts_with("$path/") && (std.path.parent(o.paths[0]) ?? "") != path { fail stop_with(409, "This book's folder also holds other books. Move them out before deleting it.") } }
+        }
+        let real = std.sys.Fs.resolve(path)?
+        if !real.starts_with("$base/") { fail stop_with(403, "The book path is outside the managed library.") }
+        let kind = std.sys.Fs.stat(real)?.kind
+        let gone = if kind == std.sys.FileKind.Dir { try std.sys.Fs.remove_tree(real) } else if kind == std.sys.FileKind.File { try std.sys.Fs.remove(real) } else { fail stop_with(400, "The downloaded book is not a regular file or folder.") }
+        // Even a removal that failed half way must stop the book being shown as whole.
+        let _ = Catalogue.rescan()?
+        gone?
+    } catch { std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" }, _ => ? }
+    every_book(req, me)?
+}

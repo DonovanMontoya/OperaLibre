@@ -1,0 +1,86 @@
+"""Drive a running Blood server over raw HTTP and check media responses against the file bytes.
+Usage: python3 -I verify_media.py SERVER_BINARY SCRATCH_DIR"""
+import http.client, json, os, shutil, pathlib, random, subprocess, sys, threading, time, hashlib, socket
+# All a server under test may find on its path. With the rest there, it once ran the Libation installed on this machine.
+import atexit as _a, os as _o, shutil as _s, tempfile as _t
+MEDIA = _t.mkdtemp(prefix="opl-media."); _a.register(_s.rmtree, MEDIA, True); [_o.symlink(_s.which(q), f"{MEDIA}/{q}") for q in ("ffmpeg", "ffprobe") if _s.which(q)]
+exe, work = sys.argv[1], pathlib.Path(sys.argv[2]); lib = work / "library"; lib.mkdir(parents=True, exist_ok=True)
+r = random.Random(7); data = r.randbytes(5_000_001); (lib / "book.m4b").write_bytes(data); (lib / "empty.mp3").write_bytes(b"")
+(lib / "Disc 1").mkdir(exist_ok=True); (work / "secret.txt").write_text("secret")
+for n, t in (("link.m4b", lib / "book.m4b"), ("out.m4b", work / "secret.txt")):
+    if not (lib / n).is_symlink(): (lib / n).symlink_to(t)
+shutil.rmtree(work / "media-data", ignore_errors=True)
+(work / "server.config").write_text(f"port = 0\nlibrary_root = {lib}\ndata_dir = {work / 'media-data'}\n")
+p = subprocess.Popen([exe], env={"PATH": MEDIA, "HOME": str(work), "OPERALIBRE_SERVER_CONFIG": str(work / "server.config")}, stderr=subprocess.PIPE, text=True)
+port = int(p.stderr.readline().rsplit(":", 1)[1]); good = bad = 0
+def check(name, ok, note=""):
+    global good, bad; good += bool(ok); bad += not ok
+    if not ok: print("FAIL", name, note)
+TOKEN = ""
+def get(path, headers={}, method="GET", c=None):
+    headers = {"Authorization": f"Bearer {TOKEN}", **headers}
+    k = c or http.client.HTTPConnection("127.0.0.1", port, timeout=20); k.request(method, path, headers=headers)
+    x = k.getresponse(); b = x.read()
+    if not c: k.close()
+    return x, b
+try:
+    k = http.client.HTTPConnection("127.0.0.1", port, timeout=20); k.request("POST", "/api/auth/setup", json.dumps({"username": "a", "password": "correct horse battery"}), {"Content-Type": "application/json"}); TOKEN = json.loads(k.getresponse().read())["token"]; k.close()
+    k = http.client.HTTPConnection("127.0.0.1", port, timeout=20); k.request("GET", "/media/book.m4b"); check("media needs a session", k.getresponse().status == 401); k.close()
+    n = len(data); st = os.stat(lib / "book.m4b"); tag = f'"{n:x}-{st.st_mtime_ns:x}-0"'
+    x, b = get("/media/book.m4b")
+    check("whole file", x.status == 200 and b == data and x.getheader("content-type") == "audio/mp4" and x.getheader("accept-ranges") == "bytes" and x.getheader("etag") == tag, str(x.getheaders()))
+    x, b = get("/media/book.m4b", method="HEAD"); check("HEAD", x.status == 200 and x.getheader("content-length") == str(n) and b == b"")
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+    for i in range(400):
+        a = r.randrange(n); z = min(n - 1, a + r.choice([0, 1, 100, 65535, 300000])); kind = i % 3
+        h = [f"bytes={a}-{z}", f"bytes={a}-", f"bytes=-{n-a}"][kind]; e = z if kind == 0 else n - 1
+        if kind and n - a > 400000: continue
+        x, b = get("/media/book.m4b", {"Range": h}, c=c)
+        check(h, x.status == 206 and b == data[a:e+1] and x.getheader("content-range") == f"bytes {a}-{e}/{n}", f"{x.status} {x.getheaders()}")
+    for h, want in ((f"bytes={n}-", 416), ("bytes=-0", 416), ("bytes=5-2", 200), ("bytes=0-1,4-5", 200), ("items=0-1", 200)):
+        x, b = get("/media/book.m4b", {"Range": h}, c=c); check(h, x.status == want and (b == data if want == 200 else x.getheader("content-range") == f"bytes */{n}"), str(x.status))
+    for v, want in ((tag, 206), ('"other"', 200), ("W/" + tag, 200)):
+        x, b = get("/media/book.m4b", {"Range": "bytes=0-9", "If-Range": v}, c=c); check(f"If-Range {v}", x.status == want, str(x.status))
+    c.close()
+    x, b = get("/media/empty.mp3"); check("empty file", x.status == 200 and b == b"" and x.getheader("content-length") == "0")
+    x, b = get("/media/empty.mp3", {"Range": "bytes=0-"}); check("range of empty file", x.status == 416)
+    for bad_path in ("/media/link.m4b", "/media/out.m4b", "/media/../secret.txt", "/media/", "/media/Disc%201", "/media/none.mp3", "/nope"):
+        x, b = get(bad_path); check(bad_path, x.status == 404 and b"secret" not in b, str(x.status))
+    x, b = get("/media/book.m4b", method="POST"); check("POST", x.status == 404)
+    s = socket.create_connection(("127.0.0.1", port)); s.sendall(b"GET /api/health HTTP/1.1\r\nHost: a\r\n\r\n" * 3); time.sleep(.3)
+    check("pipelined requests", s.recv(65536).count(b"HTTP/1.1 200") == 3); s.close()
+    s = socket.create_connection(("127.0.0.1", port)); s.sendall(b"GET / HTTP/1.1\r\nX: " + b"a" * 40000); s.settimeout(5)
+    try: got = s.recv(100)
+    except ConnectionResetError: got = b"431 reset"
+    check("oversized head", b"431" in got, repr(got)); s.close()
+    for _ in range(30): s = socket.create_connection(("127.0.0.1", port)); s.sendall(f"GET /media/book.m4b HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer {TOKEN}\r\n\r\n".encode()); s.recv(10); s.close()
+    ok = []; t0 = time.time()
+    def stream():
+        for _ in range(5): ok.append(get("/media/book.m4b")[1] == data)
+    ts = [threading.Thread(target=stream) for _ in range(40)]; [t.start() for t in ts]; [t.join() for t in ts]; dt = time.time() - t0
+    check("40 parallel streams", len(ok) == 200 and all(ok)); print(f"200 full downloads over 40 clients: {200*n/dt/1e6:.0f} MB/s")
+    idle = [socket.create_connection(("127.0.0.1", port)) for _ in range(40)]; time.sleep(.3)
+    try: x, b = get("/api/health"); check("40 idle clients do not block others", x.status == 200)
+    except Exception as e: check("40 idle clients do not block others", False, repr(e))
+    extra = [socket.create_connection(("127.0.0.1", port)) for _ in range(60)]; time.sleep(.3)
+    try:
+        k = http.client.HTTPConnection("127.0.0.1", port, timeout=5); k.request("GET", "/api/health"); check("100 idle clients do not block others", k.getresponse().status == 200)
+    except Exception as e: check("100 idle clients do not block others", False, repr(e))
+    [s.close() for s in idle + extra]
+    paused = []
+    for _ in range(400):
+        s = socket.create_connection(("127.0.0.1", port)); s.sendall(f"GET /media/book.m4b HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer {TOKEN}\r\n\r\n".encode()); paused.append(s)
+    time.sleep(1); cpu = lambda: sum(map(int, open(f"/proc/{p.pid}/stat").read().rsplit(")", 1)[1].split()[11:13]))
+    c0 = cpu(); t0 = time.time(); x, b = get("/media/book.m4b"); took = time.time() - t0; time.sleep(2); used = (cpu() - c0) / os.sysconf("SC_CLK_TCK")
+    check("400 paused players do not block others", b == data and took < 1, f"{took:.2f}s"); check("paused players cost no CPU", used < 0.3, f"{used:.2f}s in 2s")
+    got = b""
+    while len(got) < n: 
+        part = paused[0].recv(1 << 20)
+        if not part: break
+        got += part
+    check("a paused player resumes intact", got.split(b"\r\n\r\n", 1)[1] == data[:len(got.split(b"\r\n\r\n", 1)[1])] and len(got) >= n)
+    [s.close() for s in paused]; time.sleep(.5)
+    fds = len(os.listdir(f"/proc/{p.pid}/fd")); time.sleep(.5); fds = len(os.listdir(f"/proc/{p.pid}/fd")); check("no leaked descriptors", fds < 30, str(fds))
+    check("still running", p.poll() is None)
+finally: p.kill(); p.wait()
+print(f"{good} ok, {bad} failed"); sys.exit(bad > 0)

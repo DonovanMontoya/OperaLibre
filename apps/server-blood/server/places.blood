@@ -1,0 +1,250 @@
+/// Listening places and volume over HTTP, and what they add to a book.
+namespace operalibre
+
+priv const COLUMNS: str = "SELECT book_id, track_id, position_seconds, book_position_seconds, duration_seconds, updated_at, finished_override, recording FROM progress "
+
+priv fn cell_real(rows: bsqlite.RowSet, row: u64, column: u64) -> Option<f64> {
+    let .Some(v) = rows.cell(row, column) else { return .None }
+    if v.as_f64() is .Some(n) { return .Some(n) }
+    if v.as_i64() is .Some(n) { .Some(n.to_f64()) } else { .None }
+}
+
+priv fn saved_row(rows: bsqlite.RowSet, i: u64) -> progress.Saved {
+    let finished: Option<bool> = .None
+    if rows.cell(i, 6) is .Some(v) { if v.as_i64() is .Some(n) { finished = .Some(n != 0) } }
+    let kept = cell_text(rows, i, 7)
+    let recording: Option<progress.Recording> = if kept.len() == 0 { .None } else { try { .Some(std.json.decode<progress.Recording>(kept)?) } catch { std.json.Bad { .. } => .None } }
+    progress.Saved {
+        book_id: cell_text(rows, i, 0), track_id: cell_text(rows, i, 1), position: cell_real(rows, i, 2) ?? 0.0, book_position: cell_real(rows, i, 3) ?? 0.0,
+        seconds: cell_real(rows, i, 4), updated_at: cell_text(rows, i, 5), finished, recording,
+    }
+}
+
+priv const COLUMNS_WITH_USER: str = "SELECT book_id, track_id, position_seconds, book_position_seconds, duration_seconds, updated_at, finished_override, recording, user_id FROM progress "
+
+pub fn real(n: f64) -> bsqlite.OwnedVal { bsqlite.OwnedVal.Real(n) }
+
+/// Reads, decides and writes as one step, inside a transaction the caller holds.
+pub fn change_place(mut db: bsqlite.Database, user: str, book: str, change: progress.Change, now: u64) -> (Option<progress.Saved>, progress.Saved) needs { std.sys.Fs } fails { bsqlite.Error, StoreError } {
+    let rows = db.query_params("${COLUMNS}WHERE user_id = ?1 AND book_id = ?2", [text(user), text(book)])?
+    let previous: Option<progress.Saved> = if rows.is_empty() { .None } else { .Some(saved_row(rows, 0)) }
+    match progress.decide(change, previous) {
+        .Keep => {
+            if previous is .Some(p) { return (previous.clone(), p.clone()) }
+            fail StoreError { message: "progress was kept without a stored position" }
+        },
+        .Store { saved, backup } => {
+            if previous is .Some(p) {
+                if progress.stamp_millis(p.updated_at) == std.u64.MAX { fail StoreError { message: "stored playback revision exceeds the supported clock range" } }
+                if backup {
+                    let _ = db.exec_params("INSERT INTO progress_backups (user_id, book_id, backed_up_at, payload) VALUES (?1, ?2, ?3, ?4)", [text(user), text(book), text("$now"), text(p.json())])?
+                    let _ = db.exec_params("DELETE FROM progress_backups WHERE user_id = ?1 AND book_id = ?2 AND rowid NOT IN (SELECT rowid FROM progress_backups WHERE user_id = ?1 AND book_id = ?2 ORDER BY rowid DESC LIMIT 20)", [text(user), text(book)])?
+                }
+            }
+            let _ = db.exec_params(
+                "INSERT INTO progress (user_id, book_id, track_id, position_seconds, book_position_seconds, duration_seconds, updated_at, finished_override, recording) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT (user_id, book_id) DO UPDATE SET track_id = excluded.track_id, position_seconds = excluded.position_seconds, book_position_seconds = excluded.book_position_seconds, duration_seconds = excluded.duration_seconds, updated_at = excluded.updated_at, finished_override = excluded.finished_override, recording = excluded.recording",
+                [
+                    text(user), text(book), text(saved.track_id), real(saved.position), real(saved.book_position),
+                    if saved.seconds is .Some(s) { real(s) } else { bsqlite.OwnedVal.Null }, text(saved.updated_at),
+                    if saved.finished is .Some(f) { flag(f) } else { bsqlite.OwnedVal.Null },
+                    if saved.recording is .Some(r) { text(r.json()) } else { bsqlite.OwnedVal.Null },
+                ],
+            )?
+            (previous.clone(), saved.clone())
+        },
+    }
+}
+
+/// JSON of the wrong shape is 422; anything that is not JSON is 400.
+pub fn read_body<T: std.Json>(req: Req) -> T fails { Refused } {
+    let body = std.text.from_utf8_lossy(req.body())
+    try { std.json.decode<T>(body)? } catch { std.json.Bad { .. } => {
+        let status: u16 = if (try std.json.format_pretty(body)).is_ok() { 422 } else { 400 }
+        fail Refused { status, message: "The request body does not fit this route." }
+    } }
+}
+
+/// Whether the body's object names `field` at all, even as null.
+pub fn has_field(req: Req, field: str) -> bool {
+    let whole = try { Option<std.json.Value>.Some(std.json.decode<std.json.Value>(std.text.from_utf8_lossy(req.body()))?) } catch { _ => .None }
+    if whole is .Some(v) { (try v.get(field)).is_ok() } else { false }
+}
+
+pub fn unix_millis() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1000000).to_u64() }
+
+/// The listener's own calendar day. An offset no real zone has counts as UTC.
+priv fn today(offset: Option<i32>) -> str needs { std.sys.Clock } {
+    let minutes = if offset is .Some(m) { if m >= -720 && m <= 840 { m.to_i64() } else { 0i64 } } else { 0i64 }
+    let stamp = std.time.format_rfc3339(std.time.Timestamp { ns: (unix_now().to_i64() + minutes * 60) * 1000000000 })
+    stamp[..10].clone()
+}
+
+pub fn put_progress(req: Req, user: User, book: Shelved) -> Answer needs { Store, History, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError } {
+    let c = read_body<progress.Checkpoint>(req)?
+    if c.recording is .Some(r) { if !r.is_valid() { fail Refused { status: 400, message: "Invalid progress recording identifier or sequence." } } }
+    require_track(book, c.track_id)?
+    let now = unix_millis()
+    let (previous, saved, seconds) = Store.note_place(user.id, book.id, Played { shape: book.shape.clone(), change: .Report { shape: book.shape.clone(), checkpoint: c.clone(), now }, sought: c.intentional_seek, day: today(c.tz_offset_minutes) }, now / 1000)?
+    note_progress(user, book, c, previous, saved, seconds)
+    let body = saved.json()
+    body = "${body[..body.len() - 1]},\"accepted\":${progress.accepted(book.shape, c, previous, saved)}}"
+    json_answer(200, body, req)
+}
+
+priv fn require_track(book: Shelved, id: str) fails { Refused } {
+    for t in book.shape.tracks { if t.id == id { return } }
+    fail Refused { status: 404, message: "Track not found" }
+}
+
+priv const ADD_LISTENING: str = "INSERT INTO activity (user_id, day, seconds) SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?1) ON CONFLICT (user_id, day) DO UPDATE SET seconds = seconds + excluded.seconds"
+
+priv fn add_listening(user: str, day: str, seconds: f64) needs { Store } fails { StoreError } {
+    let _ = Store.write([Statement {
+        text: ADD_LISTENING,
+        values: [text(user), text(day), real(seconds)],
+    }])?
+}
+
+pub fn get_progress(req: Req, user: User, book: str, shelved: Option<Shelved>) -> Answer needs { Store } fails { StoreError } {
+    let rows = Store.rows("${COLUMNS}WHERE user_id = ?1 AND book_id = ?2", [text(user.id), text(book)])?
+    if rows.is_empty() { return tagged_json("null", req) }
+    let saved = saved_row(rows, 0)
+    // A book that left the library keeps its place for when it returns.
+    tagged_json(if shelved is .Some(b) { b.shape.enrich(saved).json() } else { saved.json() }, req)
+}
+
+pub fn put_completion(req: Req, user: User, book: Shelved) -> Answer needs { Store, History, std.sys.Clock, std.sys.Random } fails { Refused, StoreError } {
+    let u = read_body<progress.Completion>(req)?
+    if book.shape.tracks.len() == 0 { fail Refused { status: 400, message: "This book has no playable tracks." } }
+    if u.track_id is .Some(id) && u.position_seconds is .Some(_) { require_track(book, id)? } else if u.track_id is .Some(_) || u.position_seconds is .Some(_) {
+        fail Refused { status: 400, message: "Completion position requires both trackId and positionSeconds." }
+    }
+    let now = unix_millis()
+    let (previous, saved) = Store.change_place(user.id, book.id, .Finish { shape: book.shape.clone(), update: u.clone(), now }, now / 1000)?
+    if u.track_id is .Some(_) && u.finished && !was_at_end(book, previous) { let _ = try note_finish(user, book, sane_offset(u.tz_offset_minutes)) }
+    json_answer(200, book.shape.standing(saved).json(), req)
+}
+
+@derive(std.Json)
+priv struct VolumeUpdate { @std.Json(rename_all: "camelCase") volume_gain: f64 }
+
+@derive(std.Json)
+priv struct AutoUpdate { enabled: bool }
+
+/// Half to sixteen times; anything that is not a number is the file's own level.
+priv fn gain_in_range(g: f64) -> f64 { if g.is_nan() || g.is_infinite() { 1.0 } else { std.num.min(std.num.max(g, 0.5), 16.0) } }
+
+pub fn put_volume(req: Req, user: User, book: Shelved) -> Answer needs { Store, History } fails { Refused, StoreError } {
+    let gain = gain_in_range(read_body<VolumeUpdate>(req)?.volume_gain)
+    let _ = Store.write([Statement {
+        text: "INSERT INTO book_settings (user_id, book_id, volume_gain, manual) VALUES (?1, ?2, ?3, 1) ON CONFLICT (user_id, book_id) DO UPDATE SET volume_gain = excluded.volume_gain, manual = 1",
+        values: [text(user.id), text(book.id), real(gain)],
+    }])?
+    one_book(req, user, book)?
+}
+
+pub fn put_auto_volume(req: Req, user: User, book: Shelved) -> Answer needs { Store, History } fails { Refused, StoreError } {
+    let on = read_body<AutoUpdate>(req)?.enabled
+    let sql = if on { "DELETE FROM book_settings WHERE user_id = ?1 AND book_id = ?2" } else {
+        "INSERT INTO book_settings (user_id, book_id, volume_gain, manual, auto_volume) VALUES (?1, ?2, 1.0, 0, 0) ON CONFLICT (user_id, book_id) DO UPDATE SET auto_volume = 0"
+    }
+    let _ = Store.write([Statement { text: sql, values: [text(user.id), text(book.id)] }])?
+    one_book(req, user, book)?
+}
+
+/// Everything about one listener, and those who share with them, that books show.
+pub struct Listener {
+    id: str
+    places: Map<str, Map<str, progress.Saved>>
+    done: FinishedWorks
+    ratings: Ratings
+    volumes: Map<str, (Option<f64>, bool)>
+    sharers: Vec<Sharer>
+}
+
+priv struct Sharer { id: str, name: str }
+
+priv fn places_of(user: str, only: Option<str>) -> Map<str, progress.Saved> needs { Store } fails { StoreError } {
+    let rows = if only is .Some(b) { Store.rows("${COLUMNS}WHERE user_id = ?1 AND book_id = ?2", [text(user), text(b)])? } else { Store.rows("${COLUMNS}WHERE user_id = ?1", [text(user)])? }
+    let out: Map<str, progress.Saved> = Map.new()
+    for i in 0..rows.len() { let s = saved_row(rows, i); out.insert(s.book_id.clone(), s) }
+    out
+}
+
+/// Loads one book's worth when `only` names it, so a book page does not read a whole history.
+pub fn listener(user: User, only: Option<str>) -> Listener needs { Store, History } fails { StoreError } {
+    let volumes: Map<str, (Option<f64>, bool)> = Map.new()
+    let rows = Store.rows("SELECT book_id, volume_gain, manual, auto_volume FROM book_settings WHERE user_id = ?1", [text(user.id)])?
+    for i in 0..rows.len() {
+        let gain: Option<f64> = if cell_flag(rows, i, 2) { .Some(gain_in_range(cell_real(rows, i, 1) ?? 1.0)) } else { .None }
+        volumes.insert(cell_text(rows, i, 0), (gain, cell_flag(rows, i, 3)))
+    }
+    let sharers: Vec<Sharer> = []
+    let places: Map<str, Map<str, progress.Saved>> = Map.new()
+    // Finishes carry over from other editions, so those places matter too.
+    let (works, log) = if only is .Some(b) { History.about(b) } else { (History.works(), History.log()) }
+    let near = if only is .Some(b) { if works.of(b) is .Some(i) { works.works[i].book_ids.len() > 1 } else { false } } else { true }
+    let some: Option<str> = if near { .None } else { only.clone() }
+    places.insert(user.id.clone(), places_of(user.id, some)?)
+    if user.share_progress {
+        let others = Store.rows("SELECT id, username FROM users WHERE share_progress != 0 AND id != ?1 ORDER BY created_at, rowid", [text(user.id)])?
+        for i in 0..others.len() {
+            let id = cell_text(others, i, 0)
+            places.insert(id.clone(), places_of(id, some)?)
+            sharers.push(Sharer { name: cell_text(others, i, 1), id })
+        }
+    }
+    let done = finished_works(works, log, places)
+    let ratings = ratings_of([s.id.clone() for s in sharers], done.works())?
+    Listener { id: user.id.clone(), places, done, ratings, volumes, sharers }
+}
+
+priv struct Shown { rank: u64, percent: f64, json: str }
+
+priv fn Listener.standing(l: Listener, book: Shelved, user: str) -> Option<progress.Standing> {
+    let saved: Option<progress.Saved> = if l.places.get_view(user) is .Some(own) { own.get_cloned(book.id) } else { .None }
+    l.done.standing(book, user, saved)
+}
+
+/// The listener's own standing in a book.
+pub fn Listener.own(l: Listener, book: Shelved) -> Option<progress.Standing> { l.standing(book, l.id) }
+
+/// Finishes a book's JSON with what this listener sees on it.
+pub fn Listener.dress(l: Listener, book: Shelved, base: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(base.len() + 512)
+    out.push_str(base)
+    l.finish(book, mut out)
+    std.text.from_utf8_lossy(out)
+}
+
+/// The same for a book whose JSON was just added to `out`.
+pub fn Listener.finish(l: Listener, book: Shelved, mut out: std.bytes.Bytes) {
+    let own = if l.standing(book, l.id) is .Some(s) { s.json() } else { "null" }
+    let shown: Vec<Shown> = []
+    for o in l.sharers {
+        if l.standing(book, o.id) is .Some(at) {
+            if at.status == "notStarted" { continue }
+            shown.push(Shown {
+                rank: if at.status == "finished" { 0 } else { 1 }, percent: at.percent ?? 0.0,
+                json: "{\"userId\":${std.json.encode(o.id)},\"username\":${std.json.encode(o.name)},\"status\":${std.json.encode(at.status)},\"percentComplete\":${std.json.encode(at.percent)},\"updatedAt\":${std.json.encode(at.updated_at)}${if l.ratings.of(o.id, book.id, l.done.work_of) is .Some(r) { ",\"rating\":\"$r\"" } else { "" }}}",
+            })
+        }
+    }
+    shown.sort_by { a, b => if a.rank != b.rank { a.rank.cmp(b.rank) } else if a.percent > b.percent { Ordering.Less } else if a.percent < b.percent { Ordering.Greater } else { Ordering.Equal } }
+    let shared = ""
+    for s in shown { shared.push(if shared.len() == 0 { "" } else { "," }); shared.push(s.json) }
+    if shared.len() > 0 { shared = ",\"sharedProgress\":[$shared]" }
+    let (gain, auto) = l.volumes.get_cloned(book.id) ?? (Option<f64>.None, true)
+    let source = if gain is .Some(_) { "manual" } else { "default" }
+    let heard = ""
+    if book.sound is .Some(v) {
+        heard = ",\"audioAnalysis\":${std.json.encode(v)}"
+        // The listener's own setting always wins.
+        if gain is .None && auto && v.suggested_gain != 1.0 { gain = .Some(v.suggested_gain); source = "auto" }
+    }
+    out.push_str(",\"progress\":$own$shared,\"volumeGain\":${std.json.encode(gain ?? 1.0)},\"volumeGainSource\":\"$source\",\"autoVolume\":$auto$heard}")
+}
+
+pub fn one_book(req: Req, user: User, book: Shelved) -> Answer needs { Store, History } fails { StoreError } {
+    json_answer(200, listener(user, .Some(book.id.clone()))?.dress(book, book.full()), req)
+}

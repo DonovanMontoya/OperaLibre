@@ -1,0 +1,29 @@
+/// Where updates come from, and what stands in for that in tests.
+namespace operalibre
+
+pub struct UpdateSource {
+    /// The project's releases, ending in a slash.
+    pub base: str
+    /// The same when it is a stand-in on this machine, otherwise empty.
+    pub stand_in: str
+    pub keys: Vec<str>
+    pub version: str
+    /// Nothing is fetched at all.
+    pub offline: bool
+}
+
+/// The variables count only when faults are on, and then nothing but a stand-in on this machine is asked, so that no
+/// test reaches the real releases and no ordinary start can be pointed elsewhere or given other keys.
+pub fn update_source(faults: bool, version: str, get: |str| -> Option<str>) -> UpdateSource {
+    if !faults { return UpdateSource { base: RELEASES, stand_in: "", keys: [k.clone() for k in ROOT_KEYS], version: version.clone(), offline: false } }
+    let at = get("OPERALIBRE_TEST_UPDATES") ?? ""
+    let near = at.starts_with("http://127.0.0.1:") && at.ends_with("/") && !at.contains("@")
+    let keys = get("OPERALIBRE_TEST_UPDATE_KEYS") ?? ""
+    UpdateSource {
+        base: if near { at.clone() } else { RELEASES.clone() }, stand_in: if near { at } else { "" },
+        keys: if near && keys.len() > 0 { keys.split(",") } else { [k.clone() for k in ROOT_KEYS] },
+        version: get("OPERALIBRE_TEST_VERSION") ?? version.clone(), offline: !near,
+    }
+}
+
+pub fn UpdateSource.feed(s: UpdateSource, nightly: bool) -> str { "${s.base}${if nightly { "download/nightly" } else { "latest/download" }}/operalibre-manifest-v1.json" }
