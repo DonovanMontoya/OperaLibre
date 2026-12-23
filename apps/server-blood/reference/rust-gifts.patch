@@ -1,0 +1,66 @@
+diff -ruN a/apps/server/src/share_boot.rs b/apps/server/src/share_boot.rs
+--- a/apps/server/src/share_boot.rs	2026-12-22 16:05:27.000000000 -0500
++++ b/apps/server/src/share_boot.rs	2026-12-23 00:17:32.332516516 -0500
+@@ -3,7 +3,7 @@
+ use super::*;
+ 
+ const BOOT_LIFETIME: Duration = Duration::from_secs(crate::share::GIFT_MAX_LIFETIME_SECONDS);
+-const RETRY_INTERVAL: Duration = Duration::from_secs(30);
++const RETRY_INTERVAL: Duration = Duration::from_secs(1);
+ 
+ pub(crate) fn start_boot_recovery(
+     state: AppState,
+diff -ruN a/apps/server/src/share_sender_recovery.rs b/apps/server/src/share_sender_recovery.rs
+--- a/apps/server/src/share_sender_recovery.rs	2026-12-22 16:05:27.000000000 -0500
++++ b/apps/server/src/share_sender_recovery.rs	2026-12-23 00:17:32.333170833 -0500
+@@ -102,8 +102,7 @@
+ fn origin(value: &str) -> anyhow::Result<()> {
+     let url = reqwest::Url::parse(value)?;
+     let secure = url.scheme() == "https";
+-    #[cfg(test)]
+-    let secure = secure || (url.scheme() == "http" && url.host_str() == Some("127.0.0.1"));
++    let secure = secure || (std::env::var_os("OPERALIBRE_TEST_FAULTS").is_some() && url.scheme() == "http" && url.host_str() == Some("127.0.0.1"));
+     anyhow::ensure!(
+         secure
+             && url.host_str().is_some()
+diff -ruN a/apps/server/src/share_setup.rs b/apps/server/src/share_setup.rs
+--- a/apps/server/src/share_setup.rs	2026-12-22 16:05:27.000000000 -0500
++++ b/apps/server/src/share_setup.rs	2026-12-23 00:17:32.331929217 -0500
+@@ -273,7 +273,7 @@
+             "Confirm an owner-controlled HTTPS broker origin.",
+         ));
+     }
+-    let broker = crate::share_broker::BrokerClient::new(&input.broker_origin).map_err(|_| {
++    let broker = configured_broker(&input.broker_origin).map_err(|_| {
+         ApiError::bad_request("The broker must be an HTTPS origin without credentials or a path.")
+     })?;
+     let broker_origin = broker.origin().origin().ascii_serialization();
+@@ -485,7 +485,7 @@
+     let config = load(&state)
+         .await?
+         .ok_or_else(|| ApiError::service_unavailable("No gift broker is configured."))?;
+-    let broker = crate::share_broker::BrokerClient::new(&config.broker_origin)
++    let broker = configured_broker(&config.broker_origin)
+         .map_err(|_| ApiError::service_unavailable("Gift broker configuration is invalid."))?;
+     // This is an explicit owner action. A saved setup alone makes no request.
+     let report =
+@@ -606,8 +606,8 @@
+ fn configured_broker(origin: &str) -> anyhow::Result<crate::share_broker::BrokerClient> {
+     // A local HTTP adapter is available only in the test executable. Released
+     // server binaries still require the exact owner-configured HTTPS origin.
+-    #[cfg(test)]
+-    if let Ok(url) = reqwest::Url::parse(origin)
++    if std::env::var_os("OPERALIBRE_TEST_FAULTS").is_some()
++        && let Ok(url) = reqwest::Url::parse(origin)
+         && url.scheme() == "http"
+         && url.host_str() == Some("127.0.0.1")
+         && url.path() == "/"
+@@ -654,7 +654,7 @@
+     let config = load(&state)
+         .await?
+         .ok_or_else(|| ApiError::service_unavailable("No gift broker is configured."))?;
+-    let broker = crate::share_broker::BrokerClient::new(&config.broker_origin)
++    let broker = configured_broker(&config.broker_origin)
+         .map_err(|_| ApiError::service_unavailable("Gift broker configuration is invalid."))?;
+     let abandoned = crate::share::abandon_retained_senders(&state, &broker).await?;
+     let cleanup =

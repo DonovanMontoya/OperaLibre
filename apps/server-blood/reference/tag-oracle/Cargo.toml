@@ -1,0 +1,11 @@
+[package]
+name = "tag-oracle"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+lofty = "=0.25.4"
+serde_json = "1"

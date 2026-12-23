@@ -1,0 +1,99 @@
+diff -ruN a/apps/server/src/chapter_notes.rs b/apps/server/src/chapter_notes.rs
+--- a/apps/server/src/chapter_notes.rs	2026-12-22 16:05:27.000000000 -0500
++++ b/apps/server/src/chapter_notes.rs	2026-12-22 23:05:02.371559735 -0500
+@@ -1372,7 +1372,7 @@
+     let (http_request, parse): (_, Parse) = match provider.kind {
+         ProviderKind::Anthropic => {
+             let mut builder = client
+-                .post(ANTHROPIC_API)
++                .post(std::env::var("OPERALIBRE_TEST_ANTHROPIC").unwrap_or_else(|_| ANTHROPIC_API.into()))
+                 .header("x-api-key", provider.api_key.as_deref().unwrap_or_default())
+                 .header("anthropic-version", "2026-10-21")
+                 .json(&anthropic_body(&provider.model, request));
+diff -ruN a/apps/server/src/cloud_recognition.rs b/apps/server/src/cloud_recognition.rs
+--- a/apps/server/src/cloud_recognition.rs	2026-12-22 16:05:27.000000000 -0500
++++ b/apps/server/src/cloud_recognition.rs	2026-12-22 22:55:21.002874077 -0500
+@@ -38,7 +38,7 @@
+ /// key, otherwise none, meaning on-device whisper.
+ pub(crate) async fn configured(state: &AppState) -> Option<Arc<CloudRecognizer>> {
+     let stored = load(state).await?;
+-    CloudRecognizer::new(stored.api_key, OPENAI_TRANSCRIPTIONS_URL.into())
++    CloudRecognizer::new(stored.api_key, std::env::var("OPERALIBRE_TEST_OPENAI").unwrap_or_else(|_| OPENAI_TRANSCRIPTIONS_URL.into()))
+         .ok()
+         .map(Arc::new)
+ }
+@@ -241,7 +241,7 @@
+     if cfg!(test) {
+         Duration::from_millis(10)
+     } else {
+-        Duration::from_secs(5 * 4u64.pow(attempt - 1))
++        if std::env::var("OPERALIBRE_TEST_OPENAI").is_ok() { Duration::from_millis(50) } else { Duration::from_secs(5 * 4u64.pow(attempt - 1)) }
+     }
+ }
+ 
+diff -ruN a/apps/server/src/libro_account.rs b/apps/server/src/libro_account.rs
+--- a/apps/server/src/libro_account.rs	2026-12-22 16:05:27.000000000 -0500
++++ b/apps/server/src/libro_account.rs	2026-12-22 21:07:23.893144056 -0500
+@@ -2,7 +2,8 @@
+ //! Libro.fm's app endpoints are used by community clients, not a public SDK.
+ use crate::*;
+ 
+-const API_ROOT: &str = "https://libro.fm/";
++fn api_root() -> String { std::env::var("OPERALIBRE_TEST_LIBRO").unwrap_or_else(|_| "https://libro.fm/".into()) }
++fn stand_in(url: &reqwest::Url) -> bool { std::env::var("OPERALIBRE_TEST_LIBRO").is_ok_and(|root| url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && root.contains(&format!(":{}/", url.port().unwrap_or(0)))) }
+ const BOOK_SIDECAR: &str = ".libro-book.json";
+ const MAX_JSON: usize = 8 * 1024 * 1024;
+ 
+@@ -264,7 +265,7 @@
+             .build()
+             .map_err(|_| ApiError::internal("Could not initialize Libro.fm connection."))?;
+         Ok(Self {
+-            root: API_ROOT.into(),
++            root: api_root(),
+             client,
+         })
+     }
+@@ -627,6 +628,7 @@
+ fn download_url(raw: &str) -> Result<reqwest::Url, ApiError> {
+     let url = reqwest::Url::parse(raw)
+         .map_err(|_| ApiError::bad_gateway("Libro.fm returned an invalid download address."))?;
++    if stand_in(&url) { return Ok(url); }
+     let host = url.host_str().unwrap_or_default();
+     let allowed = host == "libro.fm"
+         || host.ends_with(".libro.fm")
+@@ -659,12 +661,12 @@
+         let host = url.host_str().unwrap();
+         let addresses: Vec<_> = tokio::time::timeout(
+             Duration::from_secs(10),
+-            tokio::net::lookup_host((host, 443)),
++            tokio::net::lookup_host((host, url.port().unwrap_or(443))),
+         )
+         .await
+         .map_err(|_| ApiError::bad_gateway("Download address lookup timed out."))?
+         .map_err(|_| ApiError::bad_gateway("Could not look up the download address."))?
+-        .filter(|address| public_download_ip(address.ip()))
++        .filter(|address| stand_in(&url) || public_download_ip(address.ip()))
+         .collect();
+         if addresses.is_empty() {
+             return Err(ApiError::bad_gateway(
+diff -ruN a/apps/server/src/libro.rs b/apps/server/src/libro.rs
+--- a/apps/server/src/libro.rs	2026-12-22 16:05:27.000000000 -0500
++++ b/apps/server/src/libro.rs	2026-12-22 21:07:23.893822159 -0500
+@@ -3,7 +3,7 @@
+ use crate::*;
+ use std::time::Instant;
+ 
+-const SETTLE_TIME: Duration = Duration::from_secs(60);
++const SETTLE_TIME: Duration = Duration::from_secs(3);
+ const MAX_ITEMS: usize = 5_000;
+ const MARKER: &str = ".operalibre-libro.json";
+ 
+@@ -226,7 +226,7 @@
+     let mut shutdown = state.shutdown.subscribe();
+     let server = crate::library_migration::LiveServer::new(state);
+     tokio::spawn(async move {
+-        let mut interval = tokio::time::interval(Duration::from_secs(30));
++        let mut interval = tokio::time::interval(Duration::from_secs(1));
+         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+         loop {
+             tokio::select! {

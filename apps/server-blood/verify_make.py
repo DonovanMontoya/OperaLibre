@@ -265,7 +265,9 @@ if len(sys.argv) > 5:
     for q in ("ok", "busy", "401", "400", "429", "odd", "none"):
         mood["mode"] = q; [posts[k].clear() for k in posts]; ts = some if q == "ok" else some[:3]; j = go(ts); compare(f"OpenAI, {q}", ts, j); x, y = (collections.Counter(posts[k]) for k in ("rust", "blood"))
         if q in ("ok", "busy", "none"): check(f"OpenAI was asked the same, {sum(y.values())} times", x == y, (list((x - y).elements())[:3], list((y - x).elements())[:3]))
-    mood["mode"] = "slow"; [s.ask("POST", gen(easy[5])(s)) for s in servers]; [s.wait(lambda j: "windows" in j[easy[5]]["output"]) for s in servers]; same("turning it off meanwhile", "DELETE", C); j = [s.wait() for s in servers]; x = [(v := j[i][easy[5]])["status"] for i in (0, 1)]; check(f"a sync stops sending ({x[1]})", x[0] == x[1], [j[i][easy[5]]["error"] for i in (0, 1)])
+    mood["mode"] = "slow"; off = []
+    for s in servers: s.ask("POST", gen(easy[5])(s)); s.wait(lambda j: "windows" in j[easy[5]]["output"]); off.append(s.ask("DELETE", C if isinstance(C, str) else C(s))[0])  # one after the other: a server that waits for the other may be done by then
+    check(f"turning it off meanwhile {off}", off[0] == off[1] == 200, off); j = [s.wait() for s in servers]; x = [(v := j[i][easy[5]])["status"] for i in (0, 1)]; check(f"a sync stops sending ({x[1]})", x[0] == x[1], [j[i][easy[5]]["error"] for i in (0, 1)])
 print("      blood log:", *[(work / k / "log").read_text()[-900:] for k in ("blood", "blood-app", "blood-cloud") if (work / k / "log").exists() and "trap" in (work / k / "log").read_text()] or ["no traps"])
 # A sync that takes the server down each time is given up, and the rest goes on.
 for s in servers: s.stop()
