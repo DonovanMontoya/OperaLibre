@@ -1,0 +1,30 @@
+/// Requests to the server.
+namespace app
+
+
+@derive(std.Json)
+struct Request { method: str, url: str, token: Option<str> = .None, body: Option<str> = .None, timeout: u64 = 30000, credentials: str = "include" }
+/// The server's own words when it refuses.
+@derive(std.Json)
+struct Refusal { message: Option<str> = .None }
+
+fn App.ask(a: App, mut p: dom.Page<Msg>, method: str, path: str, body: Option<str>, move then: Msg) { a.ask_within(mut p, method, path, body, 30000, move then) }
+
+fn App.ask_within(a: App, mut p: dom.Page<Msg>, method: str, path: str, body: Option<str>, timeout: u64, move then: Msg) {
+    let r = Request { method: method.clone(), url: "${a.base()}$path", token: a.token(), body: body.clone(), timeout }
+    let _ = p.ask("fetch", std.json.encode(r), .Some(then))
+}
+
+/// Where requests go.
+fn App.base(a: App) -> str { let u = a.server_url(); if u == a.env.origin { "" } else { u } }
+
+fn went_well(h: dom.Heard) -> bool { h.status >= 200 && h.status < 300 }
+/// The server could not be reached. A proxy that says so counts too.
+fn no_server(h: dom.Heard) -> bool { h.status == 0 || h.status == 502 || h.status == 503 || h.status == 504 }
+
+/// What to tell the user about an answer that is no success. Answer 0 brings the browser's own words.
+fn said(h: dom.Heard, otherwise: str) -> str {
+    if h.status == 0 { return if h.text.len() > 0 { h.text.clone() } else { otherwise.clone() } }
+    if (try std.json.decode<Refusal>(h.text)) is .Ok(r) { if r.message is .Some(m) { return m.clone() } }
+    "Request failed: ${h.status}"
+}

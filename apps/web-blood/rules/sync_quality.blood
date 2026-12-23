@@ -1,0 +1,156 @@
+/// How well read-alongs came out, and what to say when one did not.
+namespace rules
+
+/// 0 for good up to 3 for failed. A grade only a newer server knows counts as one to review.
+priv fn grade_rank(grade: str) -> u64 { match grade { "good" => 0, "poor" => 2, "failed" => 3, _ => 1 } }
+
+pub fn grade_label(grade: str) -> str { match grade_rank(grade) { 0 => "Good", 1 => "Review", 2 => "Poor", _ => "Failed" } }
+
+/// The end of the class `admin-sync-job-state-*`.
+pub fn grade_tone(grade: str) -> str { match grade_rank(grade) { 0 => "done", 1 => "queued", _ => "failed" } }
+
+priv fn Book.sync_grade(b: Book) -> (u64, f64) { if b.sync_file is .Some(s) { if s.quality is .Some(q) { return (grade_rank(q.grade), q.flagged) } }; (0, 0.0) }
+
+pub fn Book.needs_attention(b: Book) -> bool { b.sync_grade().0 >= 2 }
+
+/// The places of the books to look at first, worst first, and of the others.
+pub fn group_synced(books: [Book]) -> (Vec<u64>, Vec<u64>) {
+    let (bad, good) = (Vec.new<u64>(), Vec.new<u64>())
+    for i in 0..books.len() { if books[i].needs_attention() { bad.push(i) } else { good.push(i) } }
+    let order = order_of(bad.len(), { a, b =>
+        let (x, y) = (books[bad[a]].sync_grade(), books[bad[b]].sync_grade())
+        if x.0 != y.0 { y.0.cmp(x.0) } else if x.1 != y.1 { compare_numbers(y.1, x.1) } else { compare_text(books[bad[a]].title, books[bad[b]].title) }
+    })
+    ([bad[k] for k in order], good)
+}
+
+/// The worst chapters first, then in the book's order; those without text last. Answers places in the list.
+pub fn sort_sync_chapters(chapters: [SyncChapter]) -> Vec<u64> {
+    order_of(chapters.len(), { a, b =>
+        let x = chapters[a]
+        let y = chapters[b]
+        let (p, q) = (chapter_rank(x), chapter_rank(y))
+        if p != q { q.cmp(p) } else if p > 1 && x.text_coverage != y.text_coverage { compare_numbers(x.text_coverage, y.text_coverage) } else { compare_numbers(x.index, y.index) }
+    })
+}
+/// One more than the grade's, so that a chapter without one is below them all.
+priv fn chapter_rank(c: SyncChapter) -> u64 { if said(c.grade) { grade_rank(or_empty(c.grade)) + 1 } else { 0 } }
+
+/// Rounded down, so that a chapter with any text missing never says 100%.
+pub fn coverage_percent(share: f64) -> str { "${number(floor(between(0.0, share, 1.0) * 100.0 + 0.000000001))}%" }
+
+/// A chapter without text has nothing to align.
+pub fn SyncChapter.can_rerun(c: SyncChapter) -> bool { c.grade is .Some(_) && or_empty(c.grade) != "good" }
+
+/// What happened, why, and what to do about it.
+pub fn cause_words(cause: str) -> (str, str, str) {
+    match cause {
+        "runtime-crash" => ("The speech recognizer crashed.", "The alignment add-on stopped partway through without an answer.", "You can run it again or leave it; crashes like this often don’t repeat."),
+        "noisy-audio" => ("The narration was hard to make out.", "Speech recognition couldn’t follow much of this audio, as happens with music, sound effects, or a noisy recording.", "Listen to check it. The highlight holds its place where it can’t follow."),
+        "chapter-mismatch" => ("This audio belongs to another chapter.", "What the narrator says matches a different chapter’s text better than this one’s.", "Check the audiobook’s chapter markers."),
+        "language-mismatch" => ("The narration is in a different language.", "The narrator isn’t speaking the language this book is set to, so speech recognition heard the wrong words.", "Re-sync it in the language you hear."),
+        "edition-mismatch" => ("This EPUB may be a different edition.", "The narrator is clear, but most of what they say isn’t in this text.", "Try an EPUB of the same edition as the audiobook."),
+        "runtime-missing" => ("The sync add-on couldn’t start.", "OperaLibre couldn’t run the alignment add-on or ffmpeg.", "Reinstall Follow along under Administration → Experimental features, then sync again."),
+        "audio-unreadable" => ("The audio couldn’t be read.", "ffmpeg couldn’t extract this stretch of audio, which usually means the file is damaged or in an unusual format.", "Check that the file plays, then sync again."),
+        "timeout" => ("Alignment took too long.", "A step ran past its time limit and was stopped, usually because the server was busy or short of memory.", "Try again when the server is less busy."),
+        "language-guess" => ("The aligner misread the text’s language.", "The alignment add-on guessed the wrong language for this text.", "Run it again. If it keeps happening, check the language set in the EPUB."),
+        _ => ("Sync stopped unexpectedly.", "OperaLibre couldn’t finish aligning this.", "Try again. If it keeps stopping, the technical details say where."),
+    }
+}
+
+/// A problem in plain words. `notes` say what was measured or tried, `detail` is the bare error.
+@derive(Eq, std.Json)
+pub struct SyncProblem {
+    @std.Json(rename_all: "camelCase") pub title: str
+    pub explanation: str
+    pub action: str
+    pub notes: Vec<str>
+    pub detail: Option<str>
+    /// A language to offer the book to be synced in.
+    pub resync_language: Option<str>
+}
+
+priv fn problem_of(cause: str) -> SyncProblem { let w = cause_words(cause); SyncProblem { title: w.0.clone(), explanation: w.1.clone(), action: w.2.clone(), notes: [], detail: .None, resync_language: .None } }
+
+/// A failed job. `language_name` says a language's code in the reader's own words, which only the browser knows.
+pub fn Job.problem(j: Job, language_name: |str| -> str) -> Option<SyncProblem> {
+    if j.status != "failed" { return .None }
+    let p = problem_of(or_empty(j.cause))
+    if or_empty(j.cause) == "language-mismatch" { p.resync_language = j.heard_language.clone() }
+    if said(p.resync_language) { p.notes.push("It sounds like ${language_name(or_empty(p.resync_language))}.") }
+    p.detail = j.error.clone()
+    .Some(p)
+}
+
+/// What OperaLibre did about it by itself.
+priv fn SyncDiagnosis.fix_note(d: SyncDiagnosis) -> str {
+    if !d.attempted { return "" }
+    let other = if d.matching_chapter is .Some(m) { m.clone() } else { "another chapter" }
+    match or_empty(d.action) {
+        "retry-other-model" => if d.applied { "OperaLibre retried it with a different model, which worked." } else { "OperaLibre retried it with a different model, which crashed too." },
+        "larger-model" => if d.applied { "A larger speech model did better, so its timing is used." } else { "OperaLibre tried a larger speech model, which did no better." },
+        "match-other-chapter" => if d.applied { "Fixed: OperaLibre aligned this audio with the text of $other." } else { "Aligning it with the text of $other did no better." },
+        _ => "",
+    }
+}
+
+/// A chapter's problem, or none when it went well.
+pub fn SyncChapter.problem(c: SyncChapter, language_name: |str| -> str) -> Option<SyncProblem> {
+    let (kept, failed) = (c.status == "kept-previous", c.status == "failed")
+    if c.diagnosis is .None && !kept && !failed { return .None }
+    let p = problem_of(if c.diagnosis is .Some(d) { d.cause.clone() } else { "" })
+    p.detail = if c.error_detail is .Some(_) { c.error_detail.clone() } else { c.error.clone() }
+    let tried = ""
+    if c.diagnosis is .Some(d) {
+        tried = d.fix_note()
+        if or_empty(d.action) == "resync-language" { p.resync_language = d.heard_language.clone() }
+        // A fix that worked takes the place of advice for a problem that is gone.
+        if d.applied && tried.len() > 0 { p.action = ""; p.notes.push(tried); return .Some(p) }
+        let noisy = d.cause == "noisy-audio"
+        if d.cause == "language-mismatch" && said(d.heard_language) && said(d.labelled_language) { p.notes.push("Heard ${language_name(or_empty(d.heard_language))}; this book is set to ${language_name(or_empty(d.labelled_language))}.") }
+        if d.cause == "chapter-mismatch" { if d.matching_chapter is .Some(m) { p.notes.push("It matches the text of $m.") } }
+        if noisy || d.cause == "edition-mismatch" { if d.words_in_text is .Some(n) { p.notes.push("${number(round(n * 100.0))}% of what was heard is in this chapter’s text.") } }
+        if noisy && (d.windows ?? 0.0) != 0.0 && (d.unanchored_windows ?? 0.0) != 0.0 { p.notes.push("${number(d.unanchored_windows ?? 0.0)} of ${number(d.windows ?? 0.0)} stretches had no clear match.") }
+    }
+    if kept { p.notes.push("Earlier timing was kept.") }
+    if failed { p.notes.push("It is left unhighlighted.") }
+    if tried.len() > 0 { p.notes.push(tried) }
+    .Some(p)
+}
+
+/// "Chapter 3", "Chapter 3 and Chapter 7", or "Chapter 3, Chapter 7 and 4 more".
+pub fn chapter_names(chapters: [JobChapter]) -> str { let l = [c.label.clone() for c in chapters]; some_names(l) }
+
+priv fn some_names(l: [str]) -> str {
+    let n = l.len()
+    if n == 0 { return "" }
+    if n == 1 { return l[0].clone() }
+    if n == 2 { return "${l[0]} and ${l[1]}" }
+    "${l[0]}, ${l[1]} and ${if n == 3 { l[2].clone() } else { "${whole(n - 2)} more" }}"
+}
+
+/// Which chapters a job re-runs; none for a whole book.
+pub fn Job.scope(j: Job, title: str) -> Option<str> {
+    if j.chapters.len() == 0 { return .None }
+    let names = chapter_names(j.chapters)
+    .Some(if j.status == "completed" || j.status == "failed" { "Re-run of $names" } else { "Re-running $names of $title" })
+}
+
+/// What a finished sync has to say about chapters it could not align.
+pub fn Job.attention(j: Job) -> Option<str> {
+    let n = j.failed_chapters.len()
+    if j.status != "completed" || n == 0 { return .None }
+    let told = false
+    for c in j.failed_chapters { if said(c.cause) { told = true } }
+    let labels: Vec<str> = []
+    for c in j.failed_chapters {
+        let l = c.label.clone()
+        if told {
+            // The cause's title within a sentence: a small first letter and no full stop.
+            let t = cause_words(or_empty(c.cause)).0.clone()
+            l.push(" ("); l.push(plain_lower(t[0u64..1].clone())); l.push(t[1u64..t.len() - 1]); l.push(")")
+        }
+        labels.push(l)
+    }
+    .Some("Completed · ${whole(n)} ${if n == 1 { "chapter needs" } else { "chapters need" }} attention: ${some_names(labels)}")
+}

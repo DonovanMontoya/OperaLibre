@@ -1,0 +1,196 @@
+/// The screens before the library: choosing a server, claiming a new one and signing in.
+namespace app
+
+const SETUP_GUIDE: str = "https://donovanmontoya.github.io/OperaLibre/getting-started.html"
+const PRIVACY: str = "https://donovanmontoya.github.io/OperaLibre/privacy-policy.html"
+const LONGEST_WORD: str = "1024"
+
+struct Door {
+    url: str = ""
+    name: str = ""
+    word: str = ""
+    again: str = ""
+    token: str = ""
+    busy: bool = false
+    error: str = ""
+    token_required: bool = false
+    local_only: bool = false
+}
+
+@derive(Copy)
+enum DoorMsg { Url, Name, Word, Again, Token, Connect, Reached, SignIn, SignedIn, ChangeServer, Demo }
+
+@derive(std.Json)
+struct Health { @std.Json(rename_all: "camelCase") server_id: Option<str> = .None }
+@derive(std.Json)
+struct SignedIn { token: str, user: User }
+@derive(std.Json)
+struct SignIn { @std.Json(rename_all: "camelCase") username: str, password: str, @std.Json(omit_empty: true) setup_token: Option<str> = .None }
+
+fn App.fresh_door(a: App) -> Door { Door { url: a.server_url() } }
+
+fn App.at_door(mut a: App, mut p: dom.Page<Msg>, m: DoorMsg, h: dom.Heard) {
+    match m {
+        .Url => a.door.url = h.text.clone()
+        .Name => a.door.name = h.text.clone()
+        .Word => a.door.word = h.text.clone()
+        .Again => a.door.again = h.text.clone()
+        .Token => a.door.token = std.text.trim(h.text).clone()
+        .Connect => {
+            a.door.busy = true
+            a.door.error = ""
+            let url = normal_address(a.door.url)
+            let r = Request { method: "GET", url: "${if url == a.env.origin { "" } else { url }}/api/health", timeout: 8000, credentials: "same-origin" }
+            let _ = p.ask("fetch", std.json.encode(r), .Some(.Door(.Reached)))
+        }
+        .Reached => {
+            a.door.busy = false
+            if !went_well(h) { a.door.error = if h.status == 0 { said(h, "Could not reach that server.") } else { "Server responded ${h.status}." }; return }
+            let id: Option<Health> = try std.json.decode<Health>(h.text)
+            let url = normal_address(a.door.url)
+            a.keep(mut p, SERVER_URL, url)
+            a.keep(mut p, SERVER_TYPE, "operalibre")
+            a.keep(mut p, SERVER_IDENTITY, url)
+            if id is .Some(x) { if x.server_id is .Some(s) { a.keep(mut p, SERVER_ID, std.text.trim(s).clone()) } }
+            a.go(.Loading)
+            a.check(mut p)
+        }
+        .SignIn => {
+            a.door.error = ""
+            let setup = a.phase == Phase.Setup
+            if setup && a.door.word != a.door.again { a.door.error = "Passwords do not match."; return }
+            if setup && a.door.local_only { a.door.error = "Complete first-run setup from a browser on the server machine."; return }
+            a.door.busy = true
+            let s = SignIn { username: a.door.name.clone(), password: a.door.word.clone(), setup_token: if setup && a.door.token_required { .Some(a.door.token.clone()) } else { .None } }
+            a.ask(mut p, "POST", if setup { "/api/auth/setup" } else { "/api/auth/login" }, .Some(std.json.encode(s)), .Door(.SignedIn))
+        }
+        .SignedIn => {
+            a.door.busy = false
+            let got: Option<SignedIn> = if went_well(h) { try std.json.decode<SignedIn>(h.text) } else { .None }
+            if got is .Some(s) {
+                a.session = .Some(s.token.clone())
+                a.enter(mut p, s.user)
+            } else { a.door.error = said(h, "Something went wrong.") }
+        }
+        .Demo => { a.keep(mut p, DEMO_MODE, "true"); a.go(.Ready) }
+        .ChangeServer => {
+            a.session = .None
+            a.forget(mut p, SERVER_URL)
+            a.go(.Server)
+        }
+    }
+}
+
+fn shelf_mark(mut v: dom.View<Msg>) { v.el("span", "connect-mark") { mut v => v.attr("aria-hidden", "true"); for _ in 0..3u64 { v.bare("i", "") } } }
+fn brand(mut v: dom.View<Msg>) { v.el("div", "connect-brand") { mut v => shelf_mark(mut v); v.words("span", "connect-wordmark", "OperaLibre") } }
+fn privacy_link(mut v: dom.View<Msg>) {
+    v.el("a", "privacy-policy-link") { mut v =>
+        v.attr("href", PRIVACY); v.attr("target", "_blank"); v.attr("rel", "noopener noreferrer")
+        v.text("Privacy policy ")
+        icon(mut v, icon_external_link(), 13, true)
+    }
+}
+priv fn fault(mut v: dom.View<Msg>, error: str) { if error.len() > 0 { v.el("p", "auth-error") { mut v => v.attr("role", "alert"); v.text(error) } } }
+
+fn App.server_setup(a: App, mut v: dom.View<Msg>) {
+    let d = a.door
+    v.el("main", "auth-shell") { mut v => v.el("div", "connect-page") { mut v =>
+        v.el("div", "connect-intro") { mut v => brand(mut v); v.words("h1", "", "Connect your library") }
+        v.el("div", "connect-ways") { mut v =>
+            v.el("form", "connect-form") { mut v =>
+                v.on("submit.prevent", .Door(.Connect))
+                v.el("label", "") { mut v =>
+                    v.words("span", "", "OperaLibre server address")
+                    v.el("input", "") { mut v =>
+                        v.attr("type", "text"); v.attr("inputmode", "url"); v.attr("autocomplete", "off"); v.attr("autocapitalize", "off"); v.attr("autocorrect", "off"); v.attr("spellcheck", "false")
+                        v.attr("placeholder", "http://localhost:4920"); v.flag("required", true); v.value(d.url); v.focus_first()
+                        v.on("input", .Door(.Url))
+                    }
+                }
+                v.el("p", "connect-hint") { mut v =>
+                    v.text("Usually "); v.words("code", "", "localhost:4920"); v.text(" on the server itself, or its HTTPS name from elsewhere.")
+                }
+                fault(mut v, d.error)
+                v.el("button", "auth-submit") { mut v =>
+                    v.attr("type", "submit"); v.flag("disabled", d.busy || std.text.trim(d.url).len() == 0)
+                    v.text(if d.busy { "Connecting…" } else { "Connect" })
+                }
+            }
+            v.el("div", "connect-or") { mut v => v.words("span", "", "or") }
+            v.el("button", "connect-offline") { mut v =>
+                v.attr("type", "button"); v.flag("disabled", d.busy); v.on("click", .Door(.Demo))
+                v.el("span", "connect-offline-icon") { mut v => v.attr("aria-hidden", "true"); icon(mut v, icon_book_open(), 20, true) }
+                v.el("span", "") { mut v =>
+                    v.words("strong", "", "Explore the on-device demo")
+                    v.words("small", "", "Alice’s Adventures in Wonderland, with public-domain audio and ebook (USA). No server or sign-in.")
+                }
+                icon(mut v, icon_chevron_right(), 18, true)
+            }
+            v.el("div", "connect-more") { mut v =>
+                privacy_link(mut v)
+                v.el("a", "") { mut v =>
+                    v.attr("href", SETUP_GUIDE); v.attr("target", "_blank"); v.attr("rel", "noreferrer")
+                    v.text("Server setup guide ")
+                    icon(mut v, icon_external_link(), 11, true)
+                }
+            }
+        }
+    } }
+}
+
+priv fn asked(mut v: dom.View<Msg>, label: str, kind: str, value: str, complete: str, longest: str, shortest: bool, first: bool, m: DoorMsg) {
+    v.el("label", "") { mut v =>
+        v.words("span", "", label)
+        v.el("input", "") { mut v =>
+            if kind.len() > 0 { v.attr("type", kind) }
+            v.attr("autocomplete", complete)
+            v.flag("required", true)
+            if shortest { v.attr("minlength", "12") }
+            if longest.len() > 0 { v.attr("maxlength", longest) }
+            v.value(value)
+            if first { v.focus_first() }
+            v.on("input", .Door(m))
+        }
+    }
+}
+
+fn App.auth_gate(a: App, mut v: dom.View<Msg>) {
+    let address = a.server_url()
+    let d = a.door
+    let setup = a.phase == Phase.Setup
+    v.el("main", "auth-shell") { mut v => v.el("form", "auth-card") { mut v =>
+        v.on("submit.prevent", .Door(.SignIn))
+        v.el("div", "auth-intro") { mut v =>
+            v.el("span", "eyebrow") { mut v => icon(mut v, if setup { icon_shield_check() } else { icon_log_in() }, 13, true); v.text(if setup { " First-run setup" } else { " Sign in" }) }
+            v.words("h1", "", if setup { "Claim this library" } else { "Welcome back" })
+            v.words("p", "", if !setup { "Sign in to track your audiobook progress." } else if d.local_only { "This server uses local setup. Open OperaLibre on the server machine to create its first owner." } else { "Create the first owner account. You can add administrators and readers later." })
+        }
+        v.el("div", "auth-fields") { mut v =>
+            asked(mut v, "Username", "", d.name, "username", "", false, true, .Name)
+            asked(mut v, "Password", "password", d.word, if setup { "new-password" } else { "current-password" }, LONGEST_WORD, setup, false, .Word)
+            if setup { asked(mut v, "Confirm password", "password", d.again, "new-password", LONGEST_WORD, true, false, .Again) }
+            if setup && d.token_required {
+                asked(mut v, "One-time setup token", "", d.token, "one-time-code", "256", false, false, .Token)
+                v.el("p", "auth-server-meta") { mut v => v.text("Find this 30-minute token in the server console or "); v.words("code", "", "data/server.log"); v.text(".") }
+            }
+            fault(mut v, d.error)
+            v.el("button", "auth-submit") { mut v =>
+                v.attr("type", "submit"); v.flag("disabled", d.busy || (setup && d.local_only))
+                v.text(if d.busy { "Working…" } else if setup { "Create owner" } else { "Sign in" })
+            }
+            v.el("p", "auth-server-meta") { mut v =>
+                v.text("Connected to "); v.words("code", "", address)
+                v.el("button", "auth-linklike") { mut v => v.attr("type", "button"); v.on("click", .Door(.ChangeServer)); v.text("Change server") }
+            }
+            v.el("p", "auth-server-meta") { mut v => privacy_link(mut v) }
+        }
+    } }
+}
+
+/// Stands in until the rules for addresses are merged.
+priv fn normal_address(s: str) -> str {
+    let t = std.text.trim(s)
+    let v = if t.starts_with("http://") || t.starts_with("https://") { t.clone() } else { "http://$t" }
+    while v.ends_with("/") { v = v[..v.len() - 1].clone() }
+    v
+}

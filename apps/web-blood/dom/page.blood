@@ -1,0 +1,283 @@
+/// Keeps the browser's page like the last drawing, with as few changes as it takes.
+namespace dom
+
+// What the host is told to do. Numbers are written seven bits at a time, text as its length and bytes.
+// host/host.js has the same list.
+const DO_CREATE: u8 = 1
+const DO_TEXT: u8 = 2
+const DO_SAY: u8 = 3
+const DO_ATTR: u8 = 4
+const DO_DROP_ATTR: u8 = 5
+const DO_PROP: u8 = 6
+const DO_LISTEN: u8 = 7
+const DO_PUT: u8 = 8
+const DO_REMOVE: u8 = 9
+const DO_ASK: u8 = 10
+
+priv fn put(mut out: std.bytes.Bytes, n: u32) {
+    let x = n
+    while x > 127 { out.push_byte((x & 127 | 128).to_u8()); x >>= 7 }
+    out.push_byte(x.to_u8())
+}
+priv fn put_str(mut out: std.bytes.Bytes, s: str) { put(mut out, s.len().to_u32()); out.push_str(s) }
+priv fn put_text(mut out: std.bytes.Bytes, s: [u8]) { put(mut out, s.len().to_u32()); out.push_bytes(s) }
+
+/// What came with an event or an answer. Numbers that do not belong to it are 0.
+pub struct Heard {
+    /// Milliseconds since 1970.
+    pub now: f64 = 0.0
+    /// Where the pointer is within the element, and how large that is.
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub w: f64 = 0.0
+    pub h: f64 = 0.0
+    /// 1 shift, 2 control, 4 alt, 8 command, and 16 when the event began on the element itself.
+    pub mods: u32 = 0
+    /// A field's text, a pressed key or an answer's body.
+    pub text: str = ""
+    /// An answer's status; 0 when there was none.
+    pub status: u32 = 0
+}
+
+pub struct Waiting<M> { id: u32, then: M, stays: bool }
+
+/// Things to ask of the browser. The answer to one comes back as its message.
+pub struct Asks<M> { priv out: std.bytes.Bytes, priv next: u32 = 1, priv waiting: Vec<Waiting<M>> }
+
+/// Asks for `what`, which host.js knows by name, with its details as JSON. `then` is sent with the answer. Returns the
+/// number to `stop` it by, or 0 when no answer is awaited.
+pub fn Asks.ask<M>(mut a: Asks<M>, what: str, details: str, move then: Option<M>) -> u32 { a.put_ask(what, details, move then, false) }
+
+/// Asks for something that keeps happening, such as `window` with the event `focus`. `then` is sent every time until `stop`.
+pub fn Asks.watch<M>(mut a: Asks<M>, what: str, details: str, move then: M) -> u32 { a.put_ask(what, details, .Some(move then), true) }
+
+/// Ends a watch, a timer or a request. Nothing more comes from it. A number that is over already does nothing.
+pub fn Asks.stop<M: std.Storable>(mut a: Asks<M>, id: u32) {
+    let left: Vec<Waiting<M>> = []
+    let known = false
+    let all = std.mem.replace(mut a.waiting, left)
+    for w in move all { if w.id == id { known = true } else { a.waiting.push(move w) } }
+    if known { let _ = a.put_ask("stop", "$id", .None, false) }
+}
+
+pub fn Asks.put_ask<M>(mut a: Asks<M>, what: str, details: str, move then: Option<M>, stays: bool) -> u32 {
+    a.out.push_byte(DO_ASK)
+    let id: u32 = 0
+    match move then { .Some(m) => { id = a.next; a.next += 1; a.waiting.push(Waiting { id, then: move m, stays }) }, .None => () }
+    put(mut a.out, id)
+    put_str(mut a.out, what)
+    put_str(mut a.out, details)
+    id
+}
+
+/// A page in the browser.
+pub struct Page<M> {
+    priv shown: Tree<M>
+    priv spare: Tree<M>
+    priv asks: Asks<M>
+    /// Where each element is in `shown`, by its number.
+    priv at: Vec<u32>
+    priv free: Vec<u32>
+}
+
+pub fn Page.new<M>() -> Page<M> { Page { shown: Tree.new<M>(), spare: Tree.new<M>(), asks: Asks { out: std.bytes.Bytes.new(), waiting: [] }, at: [0], free: [] } }
+
+priv fn Page.number<M>(mut p: Page<M>) -> u32 {
+    if p.free.len() > 0 {
+        let id = p.free[p.free.len() - 1]
+        p.free.truncate(p.free.len() - 1)
+        return id
+    }
+    p.at.push(0)
+    p.at.len().to_u32() - 1
+}
+
+priv fn role_op(r: Role) -> u8 { match r { .Attr => DO_ATTR, .Prop | .First => DO_PROP, .Event => DO_LISTEN } }
+
+priv fn Page.give<M>(mut p: Page<M>, t: Tree<M>, id: u32, a: Attr) {
+    p.asks.out.push_byte(role_op(a.role))
+    put(mut p.asks.out, id)
+    put_text(mut p.asks.out, t.bytes(a.name))
+    if a.role != Role.Event { put_text(mut p.asks.out, t.bytes(a.value)) }
+}
+
+/// Makes the node `i` of the new drawing and all in it, at the end of `parent` or before `next`.
+priv fn Page.make<M>(mut p: Page<M>, mut t: Tree<M>, i: u64, parent: u32, next: u32) {
+    let id = p.number()
+    t.nodes[i].id = id
+    p.at[id.to_u64()] = i.to_u32()
+    let text = t.nodes[i].what == What.Text
+    p.asks.out.push_byte(if text { DO_TEXT } else { DO_CREATE })
+    put(mut p.asks.out, id)
+    put_text(mut p.asks.out, t.bytes(t.nodes[i].name))
+    for a in t.nodes[i].attrs.to_u64()..t.nodes[i].attrs_end.to_u64() { p.give(t, id, t.attrs[a]) }
+    let c = i + 1
+    while c < t.nodes[i].end.to_u64() { p.make(mut t, c, id, 0); c = t.nodes[c].end.to_u64() }
+    p.place(parent, id, next)
+}
+
+priv fn Page.place<M>(mut p: Page<M>, parent: u32, id: u32, next: u32) {
+    p.asks.out.push_byte(DO_PUT)
+    put(mut p.asks.out, parent)
+    put(mut p.asks.out, id)
+    put(mut p.asks.out, next)
+}
+
+priv fn Page.drop<M>(mut p: Page<M>, old: Tree<M>, i: u64) {
+    p.asks.out.push_byte(DO_REMOVE)
+    put(mut p.asks.out, old.nodes[i].id)
+    let n = old.nodes[i].end.to_u64() - i
+    put(mut p.asks.out, n.to_u32())
+    for k in i..i + n { if k > i { put(mut p.asks.out, old.nodes[k].id) }; p.free.push(old.nodes[k].id) }
+}
+
+priv fn alike<M>(old: Tree<M>, o: u64, new: Tree<M>, n: u64) -> bool {
+    let (a, b) = (old.nodes[o], new.nodes[n])
+    a.key == b.key && a.what == b.what && (a.what == What.Text || old.bytes(a.name) == new.bytes(b.name))
+}
+
+/// Finds an attribute with the same name and role.
+priv fn same_attr<M>(t: Tree<M>, i: u64, other: Tree<M>, a: Attr) -> Option<Attr> {
+    for k in t.nodes[i].attrs.to_u64()..t.nodes[i].attrs_end.to_u64() {
+        let x = t.attrs[k]
+        if x.role == a.role && t.bytes(x.name) == other.bytes(a.name) { return .Some(x) }
+    }
+    .None
+}
+
+priv fn Page.change<M>(mut p: Page<M>, old: Tree<M>, o: u64, mut new: Tree<M>, n: u64) {
+    let id = old.nodes[o].id
+    new.nodes[n].id = id
+    p.at[id.to_u64()] = n.to_u32()
+    if new.nodes[n].what == What.Text {
+        if old.bytes(old.nodes[o].name) != new.bytes(new.nodes[n].name) {
+            p.asks.out.push_byte(DO_SAY)
+            put(mut p.asks.out, id)
+            put_text(mut p.asks.out, new.bytes(new.nodes[n].name))
+        }
+        return
+    }
+    for k in new.nodes[n].attrs.to_u64()..new.nodes[n].attrs_end.to_u64() {
+        let a = new.attrs[k]
+        let before = same_attr(old, o, new, a)
+        // What is typed in a field changes without the page knowing, so what it should hold is always said again.
+        let same = if before is .Some(x) { a.role == Role.First || a.role != Role.Prop && old.bytes(x.value) == new.bytes(a.value) } else { false }
+        if !same && a.role != Role.First { p.give(new, id, a) }
+    }
+    for k in old.nodes[o].attrs.to_u64()..old.nodes[o].attrs_end.to_u64() {
+        let a = old.attrs[k]
+        // A listener that stays behind finds no message and does nothing.
+        if a.role == Role.Attr && same_attr(new, n, old, a) is .None {
+            p.asks.out.push_byte(DO_DROP_ATTR)
+            put(mut p.asks.out, id)
+            put_text(mut p.asks.out, old.bytes(a.name))
+        }
+        if a.role == Role.Prop && same_attr(new, n, old, a) is .None { p.give(old, id, Attr { value: Span {}, ..a }) }
+    }
+    p.children(old, o + 1, old.nodes[o].end.to_u64(), mut new, n + 1, new.nodes[n].end.to_u64(), id)
+}
+
+priv const NEW: u32 = 4294967295
+
+/// The most of `from` that already stand in order: `true` for those that can stay where they are.
+priv fn staying(from: Vec<u32>) -> Vec<bool> {
+    let keep: Vec<bool> = [false for _ in 0..from.len()]
+    let ends: Vec<u64> = []
+    let before: Vec<u64> = [0 for _ in 0..from.len()]
+    for i in 0..from.len() {
+        if from[i] == NEW { continue }
+        let (low, high) = (0u64, ends.len())
+        while low < high { let m = (low + high) / 2; if from[ends[m]] < from[i] { low = m + 1 } else { high = m } }
+        before[i] = if low == 0 { from.len() } else { ends[low - 1] }
+        if low == ends.len() { ends.push(i) } else { ends[low] = i }
+    }
+    if ends.len() == 0 { return keep }
+    let i = ends[ends.len() - 1]
+    while i < from.len() { keep[i] = true; i = before[i] }
+    keep
+}
+
+priv fn Page.children<M>(mut p: Page<M>, old: Tree<M>, o0: u64, o1: u64, mut new: Tree<M>, n0: u64, n1: u64, parent: u32) {
+    let (o, n) = (o0, n0)
+    // Most of the time nothing moved.
+    while o < o1 && n < n1 && alike(old, o, new, n) {
+        p.change(old, o, mut new, n)
+        o = old.nodes[o].end.to_u64()
+        n = new.nodes[n].end.to_u64()
+    }
+    if o == o1 { while n < n1 { p.make(mut new, n, parent, 0); n = new.nodes[n].end.to_u64() }; return }
+    if n == n1 { while o < o1 { p.drop(old, o); o = old.nodes[o].end.to_u64() }; return }
+    let olds: Vec<u64> = []
+    let by_key: Map<u64, u64> = Map.new()
+    while o < o1 { by_key.insert(old.nodes[o].key, olds.len()); olds.push(o); o = old.nodes[o].end.to_u64() }
+    let used: Vec<bool> = [false for _ in 0..olds.len()]
+    let (news, from) = (Vec.new<u64>(), Vec.new<u32>())
+    while n < n1 {
+        let hit = NEW
+        if by_key.get_cloned(new.nodes[n].key) is .Some(k) { if !used[k] && alike(old, olds[k], new, n) { used[k] = true; hit = k.to_u32() } }
+        news.push(n)
+        from.push(hit)
+        n = new.nodes[n].end.to_u64()
+    }
+    for k in 0..olds.len() { if !used[k] { p.drop(old, olds[k]) } }
+    let keep = staying(from)
+    let next: u32 = 0
+    let i = news.len()
+    while i > 0 {
+        i -= 1
+        if from[i] == NEW { p.make(mut new, news[i], parent, next) } else {
+            p.change(old, olds[from[i].to_u64()], mut new, news[i])
+            if !keep[i] { p.place(parent, new.nodes[news[i]].id, next) }
+        }
+        next = new.nodes[news[i]].id
+    }
+}
+
+/// Draws the page again and notes what changed. The browser calls the element it all goes in 0.
+pub fn Page.draw<M: std.Storable>(mut p: Page<M>, paint: |mut View<M>| -> ()) {
+    let t = std.mem.replace(mut p.spare, Tree.new<M>())
+    t.clear()
+    let v = View { tree: move t }
+    paint(mut v)
+    let new = move v.tree
+    let old = std.mem.replace(mut p.shown, Tree.new<M>())
+    p.children(old, 0, old.nodes.len(), mut new, 0, new.nodes.len(), 0)
+    p.shown = move new
+    p.spare = move old
+}
+
+/// The message for `event` on the element `id`, if it still has one.
+pub fn Page.sent<M: std.Clone>(p: Page<M>, id: u32, event: str) -> Option<M> {
+    if id.to_u64() >= p.at.len() { return .None }
+    let i = p.at[id.to_u64()].to_u64()
+    if i >= p.shown.nodes.len() || p.shown.nodes[i].id != id { return .None }
+    for k in p.shown.nodes[i].attrs.to_u64()..p.shown.nodes[i].attrs_end.to_u64() {
+        let a = p.shown.attrs[k]
+        if a.role == Role.Event && std.text.from_utf8_lossy(p.shown.bytes(a.name)) == event { return .Some(p.shown.sends[a.sends.to_u64()].clone()) }
+    }
+    .None
+}
+
+/// The message waiting for the answer `id`.
+pub fn Page.answered<M: std.Clone>(mut p: Page<M>, id: u32) -> Option<M> {
+    for i in 0..p.asks.waiting.len() {
+        if p.asks.waiting[i].id != id { continue }
+        let m = p.asks.waiting[i].then.clone()
+        if !p.asks.waiting[i].stays { let _ = try p.asks.waiting.swap_remove(i) }
+        return .Some(move m)
+    }
+    .None
+}
+
+pub fn Page.ask<M>(mut p: Page<M>, what: str, details: str, move then: Option<M>) -> u32 { p.asks.ask(what, details, move then) }
+pub fn Page.watch<M>(mut p: Page<M>, what: str, details: str, move then: M) -> u32 { p.asks.watch(what, details, move then) }
+pub fn Page.stop<M: std.Storable>(mut p: Page<M>, id: u32) { p.asks.stop(id) }
+
+/// What the host has to do, written into `to`. Answers how much there is; nothing is lost when it does not fit.
+pub fn Page.take<M>(mut p: Page<M>, mut to: [u8]) -> u32 {
+    let n = p.asks.out.len()
+    if to.len() < n { return n.to_u32() }
+    for i in 0..n { to[i] = p.asks.out.view_of()[i] }
+    p.asks.out.clear()
+    n.to_u32()
+}

@@ -1,0 +1,31 @@
+/// Where a book sits for its reader, and the short words for it.
+namespace rules
+
+/// In shelf order: what is under way, then what waits, then what is done.
+@derive(Copy, Eq)
+pub enum ReadingStatus { InProgress, NotStarted, Finished }
+
+/// A book without a record, or with a word this app does not know, has not been started.
+pub fn Book.reading_status(b: Book) -> ReadingStatus {
+    let .Some(p) = b.progress else { return .NotStarted }
+    if p.status == "inProgress" { .InProgress } else if p.status == "finished" { .Finished } else { .NotStarted }
+}
+
+pub fn ReadingStatus.label(s: ReadingStatus) -> str { match s { .InProgress => "Reading", .NotStarted => "Not started", .Finished => "Finished" } }
+
+pub fn ReadingStatus.rank(s: ReadingStatus) -> i64 { match s { .InProgress => 0, .NotStarted => 1, .Finished => 2 } }
+
+/// A whole percentage that is never 0 or 100: who has begun is reading, and who is at 99.6 has not finished.
+priv fn part_read(percent: f64) -> str { "${number(least(99.0, most(1.0, round(percent))))}%" }
+
+/// The dense shelf's chip. Nothing for a book not begun: that is the default, so saying it wastes the width.
+pub fn Book.compact_progress(b: Book) -> Option<str> {
+    match b.reading_status() {
+        .NotStarted => .None,
+        .Finished => .Some("Finished"),
+        .InProgress => if b.progress is .Some(p) { if p.percent_complete is .Some(n) { .Some(part_read(n)) } else { .Some("Started") } } else { .None },
+    }
+}
+
+/// Below nought when `a` belongs before `b`; callers break the tie.
+pub fn compare_reading_status(a: Book, b: Book) -> i64 { a.reading_status().rank() - b.reading_status().rank() }

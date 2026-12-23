@@ -1,0 +1,182 @@
+/// A page as a tree of elements, drawn again from the state after everything that happens.
+namespace dom
+
+@derive(Copy)
+pub struct Span { at: u32 = 0, len: u32 = 0 }
+
+@derive(Copy, Eq)
+pub enum What { Element, Text }
+
+pub struct Node {
+    what: What
+    /// The element's name, or the text.
+    name: Span
+    /// Tells siblings apart, so that one that moves keeps its focus and scroll position.
+    key: u64
+    attrs: u32
+    attrs_end: u32
+    /// The node after this one and everything in it.
+    end: u32
+    /// What the browser's side calls it.
+    id: u32 = 0
+}
+
+@derive(Copy, Eq)
+pub enum Role {
+    Attr
+    Prop
+    /// Set once, when the element is made.
+    First
+    Event
+}
+@derive(Copy)
+pub struct Attr { role: Role, name: Span, value: Span, sends: u32 = 0 }
+
+/// One drawing of the page.
+pub struct Tree<M> {
+    nodes: Vec<Node>
+    attrs: Vec<Attr>
+    text: std.bytes.Bytes
+    sends: Vec<M>
+}
+
+pub fn Tree.new<M>() -> Tree<M> { Tree { nodes: [], attrs: [], text: std.bytes.Bytes.new(), sends: [] } }
+pub fn Tree.clear<M>(mut t: Tree<M>) { t.nodes.clear(); t.attrs.clear(); t.text.clear(); t.sends.clear() }
+pub fn Tree.keep<M>(mut t: Tree<M>, s: str) -> Span {
+    let at = t.text.len().to_u32()
+    t.text.push_str(s)
+    Span { at, len: s.len().to_u32() }
+}
+pub fn Tree.bytes<M>(t: Tree<M>, s: Span) -> [u8] from { t } { t.text.view_of()[s.at.to_u64()..s.at.to_u64() + s.len.to_u64()] }
+
+/// Takes down what a page looks like. Attributes belong to the element opened last and come before its children.
+pub struct View<M> {
+    priv tree: Tree<M>
+    /// Names the siblings that have no key by their place among each other.
+    priv place: u64 = 0
+}
+
+priv fn mix(a: u64, b: u64) -> u64 {
+    let x = a.wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(b)
+    (x ^ (x >> 29)).wrapping_mul(0xBF58476D1CE4E5B9)
+}
+priv fn hashed(s: str) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for i in 0..s.len() { h = (h ^ s.byte(i).to_u64()).wrapping_mul(0x100000001b3) }
+    h
+}
+
+priv fn View.start<M>(mut v: View<M>, tag: str, key: u64) -> u64 {
+    let at = v.tree.nodes.len()
+    let name = v.tree.keep(tag)
+    let a = v.tree.attrs.len().to_u32()
+    v.tree.nodes.push(Node { what: .Element, name, key, attrs: a, attrs_end: a, end: 0 })
+    at
+}
+
+priv fn View.inside<M>(mut v: View<M>, at: u64, body: |mut View<M>| -> ()) {
+    let outer = v.place
+    v.place = 0
+    body(mut v)
+    v.place = outer
+    v.tree.nodes[at].end = v.tree.nodes.len().to_u32()
+}
+
+/// An element with this class, holding what `body` draws.
+pub fn View.el<M>(mut v: View<M>, tag: str, class: str, body: |mut View<M>| -> ()) {
+    v.place += 1
+    let at = v.start(tag, v.place)
+    if class.len() > 0 { v.attr("class", class) }
+    v.inside(at, body)
+}
+
+/// The same for one of many that can move, come and go. `key` is its name among its siblings.
+pub fn View.one_of<M>(mut v: View<M>, tag: str, class: str, key: str, body: |mut View<M>| -> ()) {
+    let at = v.start(tag, hashed(key) | (1u64 << 63))
+    if class.len() > 0 { v.attr("class", class) }
+    v.inside(at, body)
+}
+
+/// An element that only holds text.
+pub fn View.words<M>(mut v: View<M>, tag: str, class: str, text: str) { v.el(tag, class) { mut v => v.text(text) } }
+
+/// An element with nothing in it.
+pub fn View.bare<M>(mut v: View<M>, tag: str, class: str) { v.el(tag, class) { mut _v => () } }
+
+pub fn View.text<M>(mut v: View<M>, s: str) {
+    if s.len() == 0 { return }
+    v.place += 1
+    let name = v.tree.keep(s)
+    let a = v.tree.attrs.len().to_u32()
+    let end = v.tree.nodes.len().to_u32() + 1
+    v.tree.nodes.push(Node { what: .Text, name, key: v.place, attrs: a, attrs_end: a, end })
+}
+
+priv fn View.set<M>(mut v: View<M>, role: Role, name: str, value: str, sends: u32) {
+    let (n, x) = (v.tree.keep(name), v.tree.keep(value))
+    v.tree.attrs.push(Attr { role, name: n, value: x, sends })
+    let last = v.tree.nodes.len() - 1
+    v.tree.nodes[last].attrs_end = v.tree.attrs.len().to_u32()
+}
+
+pub fn View.attr<M>(mut v: View<M>, name: str, value: str) { v.set(.Attr, name, value, 0) }
+/// An attribute that is there or not.
+pub fn View.flag<M>(mut v: View<M>, name: str, on: bool) { if on { v.set(.Attr, name, "", 0) } }
+/// What a field holds. Only set in the browser when the page says something else than what is typed there.
+pub fn View.value<M>(mut v: View<M>, value: str) { v.set(.Prop, "value", value, 0) }
+pub fn View.checked<M>(mut v: View<M>, on: bool) { v.set(.Prop, "checked", if on { "1" } else { "" }, 0) }
+
+/// Moves the keyboard here when the element appears.
+pub fn View.focus_first<M>(mut v: View<M>) { v.set(.First, "focus", "", 0) }
+
+/// Sends `msg` when `event` happens here. The name may end in `.stop`, which keeps it from the elements around this one,
+/// or `.prevent`, which keeps the browser from doing what it would.
+pub fn View.on<M>(mut v: View<M>, event: str, move msg: M) {
+    let at = v.tree.sends.len().to_u32()
+    v.tree.sends.push(move msg)
+    v.set(.Event, event, "", at)
+}
+
+priv fn push_safe(mut out: std.bytes.Bytes, s: [u8], quoted: bool) {
+    for b in s {
+        if b == '&' { out.push_str("&amp;") } else if b == '<' { out.push_str("&lt;") } else if b == '>' { out.push_str("&gt;") } else if quoted && b == '"' { out.push_str("&quot;") } else { out.push_byte(b) }
+    }
+}
+
+priv const EMPTY: [str; 9] = ["input", "img", "br", "hr", "meta", "link", "source", "track", "wbr"]
+
+/// Writes a drawing as HTML, for tests that compare it with the other web app.
+pub fn html<M>(move v: View<M>) -> str {
+    let out = std.bytes.Bytes.new()
+    let open: Vec<(u32, Span)> = []
+    let t = move v.tree
+    for i in 0..t.nodes.len() + 1 {
+        while open.len() > 0 && open[open.len() - 1].0.to_u64() <= i {
+            out.push_str("</")
+            out.push_bytes(t.bytes(open[open.len() - 1].1))
+            out.push_str(">")
+            open.truncate(open.len() - 1)
+        }
+        if i == t.nodes.len() { break }
+        let n = t.nodes[i]
+        if n.what == What.Text { push_safe(mut out, t.bytes(n.name), false); continue }
+        out.push_str("<")
+        out.push_bytes(t.bytes(n.name))
+        for a in n.attrs.to_u64()..n.attrs_end.to_u64() {
+            let x = t.attrs[a]
+            if x.role == Role.Event || x.role == Role.First || (x.role == Role.Prop && x.value.len == 0) { continue }
+            out.push_str(" ")
+            out.push_bytes(t.bytes(x.name))
+            out.push_str("=\"")
+            if !(x.role == Role.Prop && t.bytes(x.name) == b"checked") { push_safe(mut out, t.bytes(x.value), true) }
+            out.push_str("\"")
+        }
+        out.push_str(">")
+        let name = std.text.from_utf8_lossy(t.bytes(n.name))
+        let none = for e in EMPTY { if name == e { break true } } else { false }
+        if !none { open.push((n.end, n.name)) }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+pub fn blank<M>() -> View<M> { View { tree: Tree.new<M>() } }

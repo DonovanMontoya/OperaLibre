@@ -1,0 +1,6 @@
+/// All groups in one module: what they share is there once.
+namespace rulesize.all
+@export("use_all")
+pub fn use_all(text: [u8], which: u32, x: f64, y: f64, group: u32) -> f64 {
+    match group { 1 => rulesize.one.use_one(text, which, x, y), 2 => rulesize.two.use_two(text, which, x, y).to_f64(), 3 => rulesize.three.use_three(text, which, x, y).to_f64(), 4 => rulesize.four.use_four(text, which, x, y).to_f64(), _ => rulesize.five.use_five(text, which, x, y).to_f64() }
+}

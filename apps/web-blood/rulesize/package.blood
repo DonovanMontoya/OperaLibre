@@ -1,0 +1,2 @@
+/// Small WebAssembly modules, one for each group, to see how many bytes a group adds.
+Package { name: "rulesize", deps: [Dep { name: "rules" }], ffi: Ffi { symbols: ["use_*"] } }

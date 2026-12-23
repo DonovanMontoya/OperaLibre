@@ -1,0 +1,6 @@
+/// The app's own rules, without a browser: no services, no clock and no storage. Such values are arguments.
+Package {
+    name: "rules"
+    caps: []
+    deps: [Dep { name: "m4b" }]
+}

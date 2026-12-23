@@ -1,0 +1,255 @@
+/// The year in review: what the server measured, which slides it can carry and their words.
+namespace rules
+
+/// A book of the year. The same fields serve the lists by hours, by pull and by finish; what a list lacks stays empty.
+@derive(Eq, std.Json)
+pub struct YearBook {
+    @std.Json(rename_all: "camelCase") pub book_id: str = ""
+    pub title: str = ""
+    pub author: Option<str>
+    pub narrator: Option<str>
+    pub cover_art_url: Option<str>
+    pub seconds: f64 = 0.0
+    pub sessions: f64 = 0.0
+    pub finished: bool = false
+    /// Days from the first sitting to the finish or the last one, and those with any listening.
+    pub days: f64 = 0.0
+    pub active_days: f64 = 0.0
+    pub heard_seconds: f64 = 0.0
+    pub duration_seconds: f64 = 0.0
+    pub finished_on: Option<str>
+    pub rating: Option<str>
+    pub clips: f64 = 0.0
+    /// Went straight on to the next in its series.
+    pub sequel: bool = false
+}
+
+@derive(Eq, std.Json)
+pub struct YearName { pub name: str = "", pub seconds: f64 = 0.0, pub books: f64 = 0.0 }
+
+pub struct Year {
+    pub year: f64
+    pub first_day: Option<str>
+    pub details_since: Option<str>
+    pub total_seconds: f64
+    pub active_days: f64
+    pub longest_streak: f64
+    pub month_seconds: Vec<f64>
+    pub weekday_seconds: Vec<f64>
+    pub hour_seconds: Vec<f64>
+    pub sessions: f64
+    pub top_books: Vec<YearBook>
+    /// Most pull first; empty on older servers and when too few qualify.
+    pub pull_books: Vec<YearBook>
+    pub fastest: Option<YearBook>
+    pub top_authors: Vec<YearName>
+    pub top_narrators: Vec<YearName>
+    pub top_genres: Vec<YearName>
+    pub themes: Vec<YearName>
+    pub finished: Vec<YearBook>
+    /// The average speed and the seconds it saved.
+    pub speed: Option<(f64, f64)>
+}
+
+priv fn read_year_book(mut r: Reader) -> YearBook {
+    let b = YearBook { author: .None, narrator: .None, cover_art_url: .None, finished_on: .None, rating: .None }
+    if r.object() { while r.key() is .Some(k) { match k {
+        "bookId" => b.book_id = r.text(), "title" => b.title = r.text(), "author" => b.author = r.maybe_text(), "narrator" => b.narrator = r.maybe_text(), "coverArtUrl" => b.cover_art_url = r.maybe_text(), "seconds" => b.seconds = r.number(), "sessions" => b.sessions = r.number(),
+        "finished" => b.finished = r.maybe_flag() ?? false, "days" => b.days = r.number(), "activeDays" => b.active_days = r.number(), "heardSeconds" => b.heard_seconds = r.number(), "durationSeconds" => b.duration_seconds = r.number(), "finishedOn" => b.finished_on = r.maybe_text(),
+        "rating" => b.rating = r.maybe_text(), "clips" => b.clips = r.number(), "sequel" => b.sequel = r.maybe_flag() ?? false, _ => r.skip(),
+    } } }
+    b
+}
+priv fn read_year_books(mut r: Reader) -> Vec<YearBook> { let out: Vec<YearBook> = []; if r.list() { while r.more() { out.push(read_year_book(mut r)) } }; out }
+priv fn read_year_names(mut r: Reader) -> Vec<YearName> {
+    let out: Vec<YearName> = []
+    if r.list() { while r.more() { let n = YearName {}; if r.object() { while r.key() is .Some(k) { match k { "name" | "theme" => n.name = r.text(), "seconds" => n.seconds = r.number(), "books" => n.books = r.number(), _ => r.skip() } } }; out.push(n) } }
+    out
+}
+priv fn read_numbers(mut r: Reader) -> Vec<f64> { let out: Vec<f64> = []; if r.list() { while r.more() { out.push(r.number()) } }; out }
+
+pub fn read_year(text: [u8]) -> Option<Year> {
+    let r = Reader.new(text)
+    if !r.object() { return .None }
+    let y = Year { year: 0.0, first_day: .None, details_since: .None, total_seconds: 0.0, active_days: 0.0, longest_streak: 0.0, month_seconds: [], weekday_seconds: [], hour_seconds: [], sessions: 0.0, top_books: [], pull_books: [], fastest: .None, top_authors: [], top_narrators: [], top_genres: [], themes: [], finished: [], speed: .None }
+    while r.key() is .Some(k) { match k {
+        "year" => y.year = r.number(), "firstDay" => y.first_day = r.maybe_text(), "detailsSince" => y.details_since = r.maybe_text(), "totalSeconds" => y.total_seconds = r.number(), "activeDays" => y.active_days = r.number(), "longestStreakDays" => y.longest_streak = r.number(),
+        "monthSeconds" => y.month_seconds = read_numbers(mut r), "weekdaySeconds" => y.weekday_seconds = read_numbers(mut r), "hourSeconds" => y.hour_seconds = read_numbers(mut r), "sessionCount" => y.sessions = r.number(), "topBooks" => y.top_books = read_year_books(mut r), "pullBooks" => y.pull_books = read_year_books(mut r),
+        "fastestFinish" => { if r.kind() == "object" { y.fastest = .Some(read_year_book(mut r)) } else { r.skip() } }, "topAuthors" => y.top_authors = read_year_names(mut r), "topNarrators" => y.top_narrators = read_year_names(mut r), "topGenres" => y.top_genres = read_year_names(mut r),
+        "genreThemes" => y.themes = read_year_names(mut r), "finished" => y.finished = read_year_books(mut r),
+        "speed" => { if r.object() { let s = (0.0f64, 0.0f64); while r.key() is .Some(f) { match f { "average" => s.0 = r.number(), "savedSeconds" => s.1 = r.number(), _ => r.skip() } }; y.speed = .Some(s) } }, _ => r.skip(),
+    } }
+    if r.ends() { .Some(y) } else { .None }
+}
+
+/// The scenes in the order the shader numbers them.
+pub const SCENES: [str; 14] = ["nebula", "tunnel", "cover", "blobs", "rays", "horizon", "cells", "warp", "aurora", "fog", "hearts", "rain", "map", "confetti"]
+/// Three colours for each palette: deep, middle and bright.
+pub const PALETTES: [(str, u32, u32, u32); 17] = [
+    ("ember", 0x1a0610, 0xe2412e, 0xffc857), ("lagoon", 0x03141f, 0x0f8b8d, 0xc6ff7a), ("orchid", 0x12051f, 0xb4369c, 0xffd1e8), ("citrus", 0x1d1200, 0xff7b00, 0xfff15c), ("ink", 0x050816, 0x3047ff, 0x9ef0ff), ("moss", 0x07140a, 0x3f9b3a, 0xf4e04d),
+    ("dusk", 0x160b1e, 0xff5d73, 0x7ce0ff), ("neon", 0x05030f, 0x7b2cff, 0x2de2e6), ("emerald", 0x030a16, 0x17a67f, 0xf5d76e), ("blood", 0x050203, 0x8a0b12, 0xe8e0d0), ("rose", 0x1a0510, 0xe0447a, 0xffd6e0), ("noir", 0x03050a, 0x2c3e66, 0xf2c14e),
+    ("sepia", 0x140c05, 0x8a5a2b, 0xf1d9a8), ("candy", 0x16062c, 0xff4fa3, 0xffe14d), ("canyon", 0x0e0401, 0x6e2205, 0xf29a45), ("plum", 0x0b0812, 0x54417f, 0xe8d9c4), ("blueprint", 0x020b17, 0x144391, 0xbfe0ff),
+]
+/// A colour for a stylesheet.
+pub fn colour_words(c: u32) -> str { "rgb(${whole(((c >> 16) & 255).to_u64())} ${whole(((c >> 8) & 255).to_u64())} ${whole((c & 255).to_u64())})" }
+
+/// Themes: name, title, a line, scene and palette.
+pub const THEMES: [(str, str, str, str, str); 10] = [
+    ("scifi", "Science fiction", "Other worlds, other futures.", "warp", "neon"), ("fantasy", "Fantasy", "Maps at the front, magic by the end.", "aurora", "emerald"), ("horror", "Horror", "You listened with the lights on. Probably.", "fog", "blood"),
+    ("romance", "Romance", "Slow burns, longing looks and happy endings.", "hearts", "rose"), ("mystery", "Mystery & thrillers", "Clues, suspects and one more chapter.", "rain", "noir"), ("history", "History", "The past, told well.", "map", "sepia"),
+    ("comedy", "Comedy", "Laughing out loud in public, earbuds in.", "confetti", "candy"), ("adventure", "Adventure", "Quests, chases and close calls.", "rays", "canyon"), ("literary", "Literary fiction", "Sentences worth slowing down for.", "nebula", "plum"),
+    ("nonfiction", "Nonfiction", "You listened to learn.", "cells", "blueprint"),
+]
+
+/// The theme of the year by its place in `THEMES`, once ten minutes went to it.
+pub fn Year.theme(y: Year) -> Option<u64> {
+    for t in y.themes { if t.seconds >= 600.0 { for i in 0..10u64 { if THEMES[i].0 == t.name { return .Some(i) } } } }
+    .None
+}
+
+pub fn Year.top_genre(y: Year) -> Option<str> { if y.theme() is .Some(i) { .Some(THEMES[i].1.clone()) } else if y.top_genres.len() > 0 { .Some(y.top_genres[0].name.clone()) } else { .None } }
+
+priv fn total(v: [f64]) -> f64 { let n = 0.0f64; for x in v { n += x }; n }
+/// The first place of the largest.
+priv fn peak(v: [f64]) -> u64 { let at: u64 = 0; for i in 1..std.num.max(v.len(), 1) { if v[i] > v[at] { at = i } }; at }
+
+/// A year worth telling has at least a minute, a sitting or a finished book.
+pub fn Year.has_any(y: Year) -> bool { y.total_seconds >= 60.0 || y.sessions > 0.0 || y.finished.len() > 0 }
+
+@derive(Eq, std.Json)
+pub struct Slide { pub kind: str, pub scene: str, pub palette: str, pub duration: f64, pub theme: Option<str> }
+
+priv fn show(mut all: Vec<Slide>, kind: str, scene: str, palette: str, ms: f64) { all.push(Slide { kind: kind.clone(), scene: scene.clone(), palette: palette.clone(), duration: ms, theme: .None }) }
+
+/// The slides this year can fill. One built on a single figure looks like a fault, so it is left out.
+pub fn Year.slides(y: Year) -> Vec<Slide> {
+    let all: Vec<Slide> = []
+    if !y.has_any() { show(mut all, "intro", "nebula", "ink", 4500.0); show(mut all, "empty", "blobs", "dusk", 9000.0); return all }
+    show(mut all, "intro", "nebula", "ember", 5000.0)
+    if y.total_seconds >= 60.0 { show(mut all, "minutes", "tunnel", "citrus", 7000.0) }
+    if y.best_book() is .Some(_) { show(mut all, "topBook", "cover", "orchid", 8000.0) }
+    if y.pull_books.len() >= 3 { show(mut all, "pullBooks", "rays", "orchid", 9000.0) }
+    if y.top_books.len() >= 3 { show(mut all, "topBooks", "cells", "lagoon", 8000.0) }
+    if y.has_fast_finish() { show(mut all, "fastest", "warp", "citrus", 7000.0) }
+    if y.top_authors.len() > 0 { show(mut all, "author", "blobs", "dusk", 7000.0) }
+    if y.top_narrators.len() > 0 { if y.top_authors.len() == 0 || y.top_authors[0].name != y.top_narrators[0].name { show(mut all, "narrator", "nebula", "moss", 7000.0) } }
+    if y.theme() is .Some(i) { all.push(Slide { kind: "genres", scene: THEMES[i].3.clone(), palette: THEMES[i].4.clone(), duration: 9000.0, theme: .Some(THEMES[i].0.clone()) }) } else if y.top_genres.len() >= 2 { show(mut all, "genres", "cells", "orchid", 7000.0) }
+    if y.sessions >= 3.0 && total(y.hour_seconds) > 0.0 { show(mut all, "clock", "rays", "ink", 8000.0) }
+    if y.active_days >= 2.0 { show(mut all, "rhythm", "horizon", "ember", 8000.0) }
+    if y.speed is .Some(s) { if s.1.abs() >= 600.0 { show(mut all, "speed", "tunnel", "lagoon", 7000.0) } }
+    if y.finished.len() > 0 { show(mut all, "finished", "cover", "citrus", 9000.0) }
+    show(mut all, "summary", "nebula", "dusk", 15000.0)
+    all
+}
+
+/// The book the year is told around: the one with the most pull, or without such a ranking the one with the most hours.
+pub fn Year.best_book(y: Year) -> Option<YearBook> { let l = y.ranked(); if l.len() > 0 { .Some(l[0].clone()) } else { .None } }
+pub fn Year.ranked(y: Year) -> [YearBook] { if y.pull_books.len() > 0 { y.pull_books } else { y.top_books } }
+pub fn best_book_kicker(by_pull: bool) -> str { if by_pull { "The one you couldn't put down" } else { "Your most-played book" } }
+
+priv fn counted(n: f64, word: str) -> str { count_label(n, word, .None) }
+
+/// What says more than hours: "Loved it", "3 clips", "Then the sequel". A thumbs down is nothing to celebrate.
+priv fn YearBook.praise(b: YearBook) -> Vec<str> {
+    let out: Vec<str> = []
+    let r = or_empty(b.rating)
+    if r == "loved" { out.push("Loved it") } else if r == "liked" { out.push("Liked it") }
+    if b.clips != 0.0 { out.push(counted(b.clips, "clip")) }
+    if b.sequel { out.push("Then the sequel") }
+    out
+}
+
+pub fn YearBook.stats(b: YearBook, by_pull: bool) -> Vec<str> {
+    if !by_pull { let out: Vec<str> = [length_words(b.seconds), counted(b.sessions, "sitting")]; if b.finished { out.push("Finished") }; return out }
+    let out = b.praise()
+    if b.days <= 1.0 { out.push("${length_words(b.heard_seconds)} in one day") } else { out.push("${length_words(b.heard_seconds)} over ${counted(b.days, "day")}"); out.push("played ${number(b.active_days)} of ${number(b.days)} days") }
+    if said(b.finished_on) { out.push("Finished") }
+    out
+}
+
+/// One line under a book in the list by pull.
+pub fn YearBook.pull_line(b: YearBook) -> str {
+    let out = "${length_words(b.heard_seconds)} ${if b.days <= 1.0 { "in one day" } else { "over ${counted(b.days, "day")}" }}"
+    for p in b.praise() { out.push(" · "); out.push(p) }
+    out
+}
+
+/// A quick finish has a slide of its own unless it is the book of the year already.
+pub fn Year.has_fast_finish(y: Year) -> bool {
+    let .Some(f) = y.fastest else { return false }
+    if f.days > 7.0 { return false }
+    if y.best_book() is .Some(b) { b.book_id != f.book_id } else { true }
+}
+pub fn YearBook.fast_line(b: YearBook) -> str { "${length_words(b.duration_seconds)} of book in ${if b.days <= 1.0 { "a single day" } else { counted(b.days, "day") }}." }
+
+/// The part of the day with the most listening: its name, a line and its busiest hour.
+pub fn listener_kind(hours: [f64]) -> Option<(str, str, u64)> {
+    if !(total(hours) > 0.0) { return .None }
+    let (best, most_seconds) = (0u64, -1.0f64)
+    // Each part begins at one hour and lasts some; the first runs past midnight.
+    for p in 0..4u64 {
+        let (from, count) = match p { 0 => (22u64, 7u64), 1 => (5u64, 4u64), 2 => (9u64, 8u64), _ => (17u64, 5u64) }
+        let n = 0.0f64
+        for i in 0..count { let h = (from + i) % 24; if h < hours.len() { n += hours[h] } }
+        if n > most_seconds { best = p; most_seconds = n }
+    }
+    let (name, line) = match best {
+        0 => ("Night Owl", "Most of your listening happened after 10 pm."), 1 => ("Early Riser", "You pressed play before most people's alarms."),
+        2 => ("Daytime Drifter", "Books kept you company through the working day."), _ => ("Evening Unwinder", "Dinner done, chapter on. Evenings were yours."),
+    }
+    .Some((name, line, peak(hours)))
+}
+
+pub fn hour_words(hour: u64) -> str { "${whole(if hour % 12 == 0 { 12 } else { hour % 12 })} ${if hour < 12 { "am" } else { "pm" }}" }
+
+priv const LONG_MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+priv const WEEKDAYS: [str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+pub fn best_weekday(days: [f64]) -> Option<str> { if total(days) > 0.0 && days.len() <= 7 { .Some(WEEKDAYS[peak(days)].clone()) } else { .None } }
+pub fn best_month(months: [f64]) -> Option<str> { if total(months) > 0.0 && months.len() <= 12 { .Some(LONG_MONTHS[peak(months)].clone()) } else { .None } }
+
+/// "3 hr 20 min", "45 min" or "1 hr".
+pub fn length_words(seconds: f64) -> str {
+    let minutes = most(0.0, round(seconds / 60.0))
+    if minutes < 60.0 { return "${number(minutes)} min" }
+    let left = rest(minutes, 60.0)
+    let out = "${number(floor(minutes / 60.0))} hr"
+    if left > 0.0 { out.push(" "); push_number(mut out, left); out.push(" min") }
+    out
+}
+
+/// Something as long as the year's listening, to make the number felt.
+pub fn length_compared(seconds: f64) -> Option<str> {
+    let hours = seconds / 3600.0
+    if hours < 1.0 { return .None }
+    if hours / 24.0 >= 2.0 { return .Some("That's ${fixed(hours / 24.0, 1)} full days with something in your ears.") }
+    if hours >= 14.0 { return .Some("That's longer than a flight from London to Tokyo.") }
+    let films = floor(hours / 2.0)
+    .Some(if films >= 1.0 { "About ${number(films)} feature film${if films == 1.0 { "" } else { "s" }} worth of story." } else { "A proper sitting. Not bad at all." })
+}
+
+/// A day as a number of days since 1970.
+priv fn day_number(day: Option<str>) -> Option<i64> { if day is .Some(d) { let ms = parse_date("${d}T00:00:00", 0.0); if ms.is_finite() { .Some((ms / 86400000.0).to_i64()) } else { .None } } else { .None } }
+
+/// "since May 22", for a day of this year after its first week.
+priv fn since_words(day: Option<str>, year: f64) -> Option<str> {
+    if !or_empty(day).starts_with(number(year)) { return .None }
+    let .Some(n) = day_number(day) else { return .None }
+    let (_, m, d) = date_of(n)
+    if m == 1 && d <= 7 { return .None }
+    .Some("since ${LONG_MONTHS[m.to_u64() - 1][0u64..3]} ${whole(d.to_u64())}")
+}
+pub fn Year.measured_since(y: Year) -> Option<str> { since_words(y.first_day, y.year) }
+
+/// Said when books were noted more than a week later than days, so that a short list does not look like a fault.
+pub fn Year.details_note(y: Year) -> Option<str> {
+    let .Some(since) = since_words(y.details_since, y.year) else { return .None }
+    if said(y.first_day) { let .Some(first) = day_number(y.first_day) else { return .Some("Book-by-book details are recorded $since.") }; if (day_number(y.details_since) ?? 0) - first <= 7 { return .None } }
+    .Some("Book-by-book details are recorded $since.")
+}
+
+/// Which finished books the wall shows, from one on, and how many more its last tile counts.
+pub fn finished_wall(count: u64, limit: u64) -> (u64, u64) { if count <= limit { (0, 0) } else { let more = count - (std.num.max(limit, 1) - 1); (more, more) } }
+
+/// "July 19".
+pub fn short_date(day: str) -> str { let .Some(n) = day_number(.Some(day.clone())) else { return day.clone() }; let (_, m, d) = date_of(n); "${LONG_MONTHS[m.to_u64() - 1]} ${whole(d.to_u64())}" }

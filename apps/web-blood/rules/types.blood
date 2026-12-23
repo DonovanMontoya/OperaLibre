@@ -1,0 +1,313 @@
+/// What the server's JSON answers hold, as far as the app looks at it. Choices stay texts, so a word from a newer server
+/// never makes a whole answer unreadable, and every number is an f64 as in JavaScript.
+namespace rules
+
+@derive(std.Json, Eq)
+pub struct Chapter {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub title: str = ""
+    pub track_id: str = ""
+    pub track_index: f64 = 0.0
+    pub start_seconds: f64 = 0.0
+    pub end_seconds: Option<f64>
+    pub source: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct MetadataField { pub key: str, pub value: str, pub description: Option<str> }
+
+@derive(std.Json, Eq)
+pub struct Metadata {
+    @std.Json(rename_all: "camelCase", omit_empty: true) pub album: Option<str>
+    @std.Json(omit_empty: true) pub subtitle: Option<str>
+    @std.Json(omit_empty: true) pub publisher: Option<str>
+    @std.Json(omit_empty: true) pub published_date: Option<str>
+    @std.Json(omit_empty: true) pub description: Option<str>
+    @std.Json(omit_empty: true) pub language: Option<str>
+    @std.Json(omit_empty: true) pub series: Option<str>
+    @std.Json(omit_empty: true) pub series_position: Option<str>
+    @std.Json(omit_empty: true) pub genres: Vec<str>
+    @std.Json(omit_empty: true) pub raw_fields: Vec<MetadataField>
+}
+
+@derive(std.Json, Eq)
+pub struct Track {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub title: str = ""
+    pub file_name: str = ""
+    pub index: f64 = 0.0
+    pub duration_seconds: Option<f64>
+    pub stream_url: str = ""
+    @std.Json(omit_empty: true) pub download_url: Option<str>
+    @std.Json(omit_empty: true) pub chapters: Vec<Chapter>
+    @std.Json(omit_empty: true) pub metadata: Option<Metadata>
+    @std.Json(omit_empty: true) pub local_file_path: Option<str>
+}
+
+@derive(std.Json, Eq)
+pub struct BookTag { pub name: str, pub position: Option<str> }
+
+@derive(std.Json, Eq)
+pub struct ReadingFile {
+    @std.Json(rename_all: "camelCase") pub id: str = ""
+    pub file_name: str = ""
+    pub extension: str = ""
+    pub content_type: str = ""
+    pub url: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct CompanionFile {
+    @std.Json(rename_all: "camelCase") pub id: str = ""
+    pub file_name: str = ""
+    pub extension: str = ""
+    pub content_type: str = ""
+    pub url: str = ""
+    /// "book", "supplement" or "image".
+    pub kind: str = ""
+    pub size_bytes: f64 = 0.0
+    @std.Json(omit_empty: true) pub local_file_path: Option<str>
+    @std.Json(omit_empty: true) pub page_count: Option<f64>
+    @std.Json(omit_empty: true) pub image_count: Option<f64>
+    @std.Json(omit_empty: true) pub text_characters: Option<f64>
+    @std.Json(omit_empty: true) pub unreadable: Option<bool>
+}
+
+/// "good", "review", "poor" or "failed", and how many chapters are below good.
+@derive(std.Json, Eq)
+pub struct SyncQuality { pub grade: str, pub flagged: f64 = 0.0 }
+
+@derive(std.Json, Eq)
+pub struct SyncFile {
+    @std.Json(rename_all: "camelCase", omit_empty: true) pub readalong_export_url: Option<str>
+    @std.Json(omit_empty: true) pub outdated: Option<bool>
+    pub file_name: str = ""
+    pub source: str = ""
+    pub url: str = ""
+    @std.Json(omit_empty: true) pub quality: Option<SyncQuality>
+}
+
+@derive(std.Json, Eq)
+pub struct SharedProgress {
+    @std.Json(rename_all: "camelCase") pub user_id: str = ""
+    pub username: str = ""
+    pub status: str = ""
+    pub percent_complete: Option<f64>
+    pub updated_at: str = ""
+    @std.Json(omit_empty: true) pub rating: Option<str>
+}
+
+@derive(std.Json, Eq)
+pub struct AudioAnalysis {
+    @std.Json(rename_all: "camelCase") pub integrated_lufs: f64 = 0.0
+    pub true_peak_dbtp: f64 = 0.0
+    @std.Json(omit_empty: true) pub track_spread_lu: Option<f64>
+    @std.Json(omit_empty: true) pub channel_imbalance_db: Option<f64>
+    @std.Json(omit_empty: true) pub louder_channel: Option<str>
+    pub flags: Vec<str> = []
+    pub suggested_gain: f64 = 1.0
+}
+
+/// Where a listener is in a book, as the shelf shows it.
+@derive(std.Json, Eq)
+pub struct BookProgress {
+    @std.Json(rename_all: "camelCase") pub status: str
+    /// The listener's own word on being finished; without one the position decides.
+    @std.Json(omit_empty: true) pub finished_override: Option<bool>
+    pub book_position_seconds: f64 = 0.0
+    pub duration_seconds: Option<f64>
+    pub remaining_seconds: Option<f64>
+    pub percent_complete: Option<f64>
+    pub updated_at: str = ""
+    /// Only on a summary made here. As JSON text, since "none known" (null) and "this came from the server" (absent) differ.
+    @std.Json(raw: true, omit_empty: true) pub server_updated_at: str
+    @std.Json(omit_empty: true) pub base_updated_at: Option<str>
+}
+
+@derive(std.Json, Eq)
+pub struct Book {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub title: str = ""
+    pub author: Option<str>
+    pub narrator: Option<str>
+    pub duration_seconds: Option<f64>
+    pub track_count: f64 = 0.0
+    pub cover_art_url: Option<str>
+    pub cover_art_content_type: Option<str>
+    @std.Json(omit_empty: true) pub has_cover_override: Option<bool>
+    pub description: Option<str>
+    pub genres: Vec<str> = []
+    pub tags: Vec<BookTag> = []
+    pub published_date: Option<str>
+    pub asin: Option<str>
+    pub added_at: str = ""
+    pub reading_file: Option<ReadingFile>
+    @std.Json(omit_empty: true) pub companions: Option<Vec<CompanionFile>>
+    pub sync_file: Option<SyncFile>
+    pub chapters: Vec<Chapter> = []
+    pub metadata: Metadata = Metadata.empty()
+    pub tracks: Vec<Track> = []
+    pub progress: Option<BookProgress>
+    @std.Json(omit_empty: true) pub shared_progress: Vec<SharedProgress>
+    /// "server" or "device". A book of the server may have a copy on the device too.
+    @std.Json(omit_empty: true) pub source: str
+    @std.Json(omit_empty: true) pub device_book_id: Option<str>
+    @std.Json(omit_empty: true) pub local_cover_path: Option<str>
+    /// A gifted book's own map; the gift code reads it.
+    @std.Json(raw: true, omit_empty: true) pub local_sync_map: str
+    @std.Json(omit_empty: true) pub volume_gain: Option<f64>
+    @std.Json(omit_empty: true) pub volume_gain_source: Option<str>
+    @std.Json(omit_empty: true) pub auto_volume: Option<bool>
+    @std.Json(omit_empty: true) pub audio_analysis: Option<AudioAnalysis>
+}
+
+pub fn Metadata.empty() -> Metadata {
+    Metadata { album: .None, subtitle: .None, publisher: .None, published_date: .None, description: .None, language: .None, series: .None, series_position: .None, genres: [], raw_fields: [] }
+}
+
+/// Which edit of which device a place is, so that a device's own reports never count as a rival's.
+@derive(std.Json, Eq)
+pub struct Recording {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub sequence: f64
+    @std.Json(omit_empty: true) pub edit_id: Option<str>
+    @std.Json(omit_empty: true) pub parent_edit_id: Option<str>
+    @std.Json(omit_empty: true) pub branch_id: Option<str>
+    @std.Json(omit_empty: true) pub prior_branches: Option<Map<str, f64>>
+    @std.Json(omit_empty: true) pub deliberate: Option<bool>
+}
+
+/// A place in a book, as the server and the device's own journal keep it.
+@derive(std.Json, Eq)
+pub struct Progress {
+    @std.Json(rename_all: "camelCase") pub book_id: str
+    pub track_id: str
+    pub position_seconds: f64
+    pub book_position_seconds: f64
+    pub duration_seconds: Option<f64>
+    pub updated_at: str
+    /// Only on the answer to a save; false when the server kept its own.
+    @std.Json(omit_empty: true) pub accepted: Option<bool>
+    @std.Json(omit_empty: true) pub recording: Option<Recording>
+    /// "pending" or "synced". This and the rest never leave the device.
+    @std.Json(omit_empty: true) pub sync_status: Option<str>
+    @std.Json(omit_empty: true) pub base_updated_at: Option<str>
+    @std.Json(omit_empty: true) pub acknowledged_updated_at: Option<str>
+    @std.Json(omit_empty: true) pub local_updated_at: Option<str>
+    @std.Json(omit_empty: true) pub local_recording_id: Option<str>
+    @std.Json(omit_empty: true) pub local_writer_id: Option<str>
+    @std.Json(omit_empty: true) pub finished_override: Option<bool>
+}
+
+/// One stretch of a book somebody saved, on the book's clock.
+@derive(std.Json, Eq)
+pub struct Clip {
+    @std.Json(rename_all: "camelCase") pub id: str = ""
+    pub book_id: str = ""
+    pub start_seconds: f64 = 0.0
+    pub end_seconds: f64 = 0.0
+    pub title: Option<str>
+    pub note: Option<str>
+    pub created_at: str = ""
+    pub updated_at: str = ""
+    /// Saved here and still to reach the server.
+    @std.Json(omit_empty: true) pub pending: Option<bool>
+    /// A deletion still to reach it.
+    @std.Json(omit_empty: true) pub deleted: Option<bool>
+}
+
+@derive(std.Json, Eq)
+pub struct FinishEvent { @std.Json(rename_all: "camelCase") pub id: str = "", pub user_id: str = "", pub username: str = "", pub book_id: str = "", pub book_title: str = "", pub finished_at: str = "", pub unseen: bool = false }
+
+/// A chapter a sync job re-runs, or could not align.
+@derive(std.Json, Eq)
+pub struct JobChapter { pub index: f64 = 0.0, pub label: str = "", @std.Json(omit_empty: true) pub cause: Option<str> }
+
+/// Work the server does in the background.
+@derive(std.Json, Eq)
+pub struct Job {
+    @std.Json(rename_all: "camelCase") pub id: str = ""
+    pub kind: str = ""
+    pub target_id: Option<str>
+    pub status: str = ""
+    pub started_at: str = ""
+    pub running_at: Option<str>
+    pub queue_position: Option<f64>
+    pub pause_requested: bool = false
+    pub finished_at: Option<str>
+    pub exit_code: Option<f64>
+    pub output: str = ""
+    pub error: Option<str>
+    /// What it says it is doing, and from 0 to 1 how far it is.
+    pub step: Option<str>
+    pub fraction: Option<f64>
+    pub chapters: Vec<JobChapter> = []
+    pub failed_chapters: Vec<JobChapter> = []
+    pub cause: Option<str>
+    pub heard_language: Option<str>
+}
+
+/// A book bought at Audible, in one account.
+@derive(std.Json, Eq)
+pub struct LibationBook {
+    @std.Json(rename_all: "camelCase") pub catalog_id: str = ""
+    pub profile_id: str = ""
+    pub profile_name: str = ""
+    pub account_id: Option<str>
+    pub asin: str = ""
+    pub title: str = ""
+    pub subtitle: Option<str>
+    pub authors: Option<str>
+    pub narrators: Option<str>
+    pub length_minutes: Option<f64>
+    pub description: Option<str>
+    pub publisher: Option<str>
+    pub book_status: Option<str>
+    pub pdf_status: Option<str>
+    pub content_type: Option<str>
+    pub locale: Option<str>
+    pub last_downloaded: Option<str>
+    pub is_audible_plus: bool = false
+    pub cover_art_url: Option<str>
+    pub local_book_id: Option<str>
+}
+
+/// A book bought at Libro.fm.
+@derive(std.Json, Eq)
+pub struct LibroPurchase { pub isbn: str = "", pub title: str = "", pub authors: Vec<str> = [], pub cover_url: Option<str>, pub narrators: Vec<str> = [], pub duration: Option<f64>, pub description: str = "" }
+
+/// How one chapter's read-along came out.
+@derive(std.Json, Eq)
+pub struct SyncChapter {
+    @std.Json(rename_all: "camelCase") pub index: f64 = 0.0
+    pub label: str = ""
+    pub start_seconds: f64 = 0.0
+    pub end_seconds: f64 = 0.0
+    pub text_coverage: f64 = 0.0
+    pub gap_seconds: f64 = 0.0
+    pub skipped_text: f64 = 0.0
+    pub status: str = ""
+    pub error: Option<str>
+    pub error_detail: Option<str>
+    pub diagnosis: Option<SyncDiagnosis>
+    pub grade: Option<str>
+}
+
+/// Why it went wrong, what was measured and what was tried.
+@derive(std.Json, Eq)
+pub struct SyncDiagnosis {
+    pub cause: str = ""
+    pub heard_language: Option<str>
+    pub labelled_language: Option<str>
+    pub matching_chapter: Option<str>
+    pub words_in_text: Option<f64>
+    pub windows: Option<f64>
+    pub unanchored_windows: Option<f64>
+    pub action: Option<str>
+    pub attempted: bool = false
+    pub applied: bool = false
+}
+
+/// The server's notes on one chapter.
+@derive(std.Json, Eq)
+pub struct ChapterNote { pub index: f64 = 0.0, pub title: str = "", pub start_seconds: f64 = 0.0, pub summary: Option<str> }

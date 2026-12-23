@@ -1,0 +1,237 @@
+/// Group 1: places, volume, speed, timers and playback.
+namespace ruleprobe
+
+priv fn work(w: rules.GainWork, s: rules.GainSync) -> str { "[${json(w)},${json(s.pending)},${json(s.owed)}]" }
+
+/// Steps of one volume queue: [op, book, gain or outcome].
+priv fn gain_script(a: Args) -> str fails { std.json.Bad } {
+    let s = rules.GainSync.new(a.j<Map<str, f64>>(0)?)
+    let out: Vec<str> = [work(rules.GainWork { send: [], store: false }, s)]
+    let steps = a.j<Vec<std.json.Value>>(1)?
+    for v in steps {
+        let b = Args { all: v.clone() }
+        let op = b.s(0)
+        let w = if op == "write" { s.write(b.s(1), b.n(2)) } else if op == "retry" { s.retry() } else {
+            s.settled(b.s(1), b.n(2), if op == "stored" { .Stored } else if op == "nowhere" { .Unconfirmable } else { .Failed })
+        }
+        out.push(work(w, s))
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+priv fn event(e: rules.ListeningEvent) -> str {
+    match e {
+        .SleepTimerExtended { minutes } => "{\"kind\":\"sleepTimerExtended\",\"minutes\":${num(minutes)}}",
+        .SkipForward { from, to, source } => "{\"kind\":\"skipForward\",\"fromSeconds\":${num(from)},\"toSeconds\":${num(to)},\"source\":${json(source)}}",
+        .SessionEnded { reason } => "{\"kind\":\"sessionEnded\",\"reason\":${json(reason)}}",
+    }
+}
+
+priv fn listening_script(a: Args) -> str fails { std.json.Bad } {
+    let l = rules.Listening.new()
+    let out: Vec<str> = []
+    let steps = a.j<Vec<std.json.Value>>(0)?
+    for v in steps {
+        let b = Args { all: v.clone() }
+        let (op, now) = (b.s(0), b.n(1))
+        let did: Vec<rules.EventStep> = []
+        if op == "update" { did = l.update(b.s(2), b.b(3), b.n(4), now) } else if op == "explain" { l.explain_stop(b.s(2), now) } else if op == "skip" { did = l.skip_to(b.s(2), b.n(3), b.s(4)) } else if op == "sleep" { did = l.sleep_timer_set(b.n(2), b.b(3), now) } else if op == "closing" { did = l.closing(now) } else { did = l.timer(if b.s(2) == "skip" { .Skip } else { .Stop }, now) }
+        let said: Vec<str> = []
+        for d in did {
+            said.push(match d {
+                .Send { book, event: e, closing } => "[\"send\",${json(book)},${event(e)},$closing]",
+                .SetTimer { timer, ms } => "[\"set\",\"${if timer == .Skip { "skip" } else { "stop" }}\",${num(ms)}]",
+                .ClearTimer { timer } => "[\"clear\",\"${if timer == .Skip { "skip" } else { "stop" }}\"]",
+            })
+        }
+        out.push("[${std.text.join(said, ",")}]")
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+priv fn report(r: Option<rules.Report>) -> str {
+    let .Some(x) = r else { return "null" }
+    match x { .Start { track, position } => "[\"start\",${json(track)},${num(position)}]", .Stop { track, position } => "[\"stop\",${json(track)},${num(position)}]", .Other { job } => "[\"other\",$job]" }
+}
+
+/// Steps through the three queues that let one thing happen at a time.
+priv fn queue_script(a: Args) -> str fails { std.json.Bad } {
+    let (r, k, t) = (rules.Reporter.new(), rules.KeyedQueue.new(), rules.Transitions.new())
+    let out: Vec<str> = []
+    let steps = a.j<Vec<std.json.Value>>(0)?
+    for v in steps {
+        let b = Args { all: v.clone() }
+        let op = b.s(0)
+        let turn: Option<rules.Turn> = .None
+        out.push(if op == "start" { report(r.add(.Start { track: b.s(1), position: b.n(2) })) } else if op == "stop" { report(r.add(.Stop { track: b.s(1), position: b.n(2) })) } else if op == "other" { report(r.add(.Other { job: b.n(1).to_u64() })) }
+            else if op == "sent" { report(r.done(b.b(1))) } else if op == "add" { if k.add(b.s(1), b.n(2).to_u64()) { num(b.n(2)) } else { "null" } } else if op == "done" { if k.done(b.s(1)) is .Some(n) { "$n" } else { "null" } }
+            else { turn = if op == "change" { t.add(b.n(1).to_u64()) } else { t.done() }; if turn is .Some(w) { match w { .Drain { change } => "[\"drain\",$change]", .Stop { change } => "[\"stop\",$change]" } } else { "null" } })
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// Steps of one page's edits. Each adds a place to a list, and later steps name places by their number in it.
+priv fn writer_script(a: Args) -> str fails { std.json.Bad } {
+    let w = rules.Writer.new(a.s(0))
+    let all: Vec<Option<rules.Progress>> = []
+    let out: Vec<str> = []
+    let steps = a.j<Vec<std.json.Value>>(1)?
+    for v in steps {
+        let b = Args { all: v.clone() }
+        let op = b.s(0)
+        let p: Option<rules.Progress> = if b.on(1) is .Some(i) { all[i.to_u64()].clone() } else { .None }
+        let q: Option<rules.Progress> = if b.on(2) is .Some(i) { all[i.to_u64()].clone() } else { .None }
+        let r: Option<rules.Progress> = if b.on(3) is .Some(i) { all[i.to_u64()].clone() } else { .None }
+        let next: Option<rules.Progress> = .None
+        if op == "given" { next = b.place(1) } else if op == "identify" { if p is .Some(x) { next = .Some(w.identify(x, b.s(4))) } } else if op == "edit" { if p is .Some(x) { next = .Some(w.edit(x, q, b.os(3), b.b(5), b.s(4))) } }
+            else if op == "accept" { if p is .Some(x) { let y = x.clone(); y.accepted = .Some(true); y.updated_at = "1783894099"; next = .Some(y) } }
+            else if op == "synced" { if p is .Some(x) { next = .Some(rules.synced(x, b.s(3), q)) } } else if op == "rebase" { if p is .Some(x) { if q is .Some(y) { if r is .Some(z) { next = .Some(w.rebase(x, y, z, b.s(4))) } } } }
+        out.push("[${place_text(next)},${w.is_other(next)}]")
+        all.push(next.clone())
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+fn one(f: str, a: Args) -> Option<str> fails { std.json.Bad } {
+    .Some(match f {
+        "anyNumber" | "number" => json(rules.number(a.n(0))),
+        "anyText" | "toNumber" => num(rules.to_number(a.s(0))),
+        "readJson" => { let t = a.s(0); let (r, o) = (rules.Reader.new(t), rules.Out.new()); again(mut r, mut o); if r.ends() { o.done() } else { "{\"$\":\"not JSON\"}" } },
+        "fixed" => json(rules.fixed(a.n(0), a.n(1).to_u64())),
+        "round" => num(rules.round(a.n(0))),
+        "lower" => json(rules.lower(a.s(0))),
+        "upper" => json(rules.upper(a.s(0))),
+        "trim" => json(rules.trim(a.s(0)).to_owned()),
+        "percent" => json(rules.percent(a.s(0))),
+        "isoDate" => json(rules.iso_date(a.n(0))),
+        "parseDate" => num(rules.parse_date(a.s(0), 0.0)),
+        "formatTime" => json(rules.format_time(a.on(0))),
+        "countLabel" => json(rules.count_label(a.n(0), a.s(1), a.os(2))),
+        "formatFileSize" => json(rules.format_file_size(a.n(0))),
+        "formatLibationMessage" => json(rules.libation_message(a.os(0), a.os(1), a.s(2))),
+        "bookSubtitle" => json(a.book(0)?.subtitle()),
+        "currentTrackIndex" => "${a.book(0)?.track_at(a.s(1))}",
+        "trackOffsetSeconds" => num(a.book(0)?.track_start(a.n(1).to_u64())),
+        "durationFromTracks" => num(a.book(0)?.length_of_tracks()),
+        "formatMinutes" => json(rules.format_minutes(a.on(0))),
+        "formatElapsed" => json(rules.format_elapsed(a.os(0), a.os(1), a.n(2))),
+        "formatDurationLabel" => json(rules.duration_label(a.on(0))),
+        "bookProgressLabel" => json(a.book(0)?.progress_label()),
+        "readingStatus" => "[${json(a.book(0)?.reading_status().label())},${a.book(0)?.reading_status().rank()}]",
+        "compactProgressLabel" => json(a.book(0)?.compact_progress()),
+        "compareReadingStatus" => "${rules.compare_reading_status(a.book(0)?, a.book(1)?)}",
+        "readerStatusLabel" => json(a.shared(0)[0].status_label()),
+        "summarizeSharedProgress" => json(rules.summarize_shared(a.shared(0))),
+        "buildChapterSegments" => json(rules.chapter_segments(a.chapters(0), a.n(1))),
+        "chapterAtBookPosition" => json(rules.chapter_at(rules.chapter_segments(a.chapters(0), a.n(1)), a.n(2))),
+        "playedPastChapterEnd" => json(rules.played_past_chapter(rules.chapter_segments(a.chapters(0), a.n(1)), a.n(2), a.n(3))),
+        "bookVolumeStorageKey" => json(rules.volume_key(a.s(0), a.s(1))),
+        "unsyncedBookGainStorageKey" => json(rules.unsynced_volume_key(a.s(0), a.s(1))),
+        "normalizeBookGainDb" => num(rules.plain_gain_db(a.n(0))),
+        "normalizeBookGain" => num(rules.plain_gain(a.n(0))),
+        "bookGainFromDb" => num(rules.gain_of_db(a.n(0))),
+        "bookGainToDb" => num(rules.db_of_gain(a.n(0))),
+        "formatBookGainDb" => json(rules.gain_label(a.n(0))),
+        "readBookGains" => json(rules.read_gains(a.os(0), false)),
+        "readUnsyncedBookGains" => json(rules.read_gains(a.os(0), true)),
+        "writeBookGains" => json(rules.write_gains(a.j<Map<str, f64>>(0)?, false)),
+        "writeUnsyncedBookGains" => json(rules.write_gains(a.j<Map<str, f64>>(0)?, true)),
+        "mergeServerBookGains" => {
+            let (local, pending) = (a.j<Map<str, f64>>(0)?, a.j<Map<str, f64>>(2)?)
+            let changed = rules.merge_gains(mut local, a.books(1)?, mut pending)
+            "[${if changed { json(local) } else { "null" }},${json(pending)}]"
+        },
+        "gainScript" => gain_script(a)?,
+        "resolveBookGain" => json(rules.volume_state(a.on(0), a.b(1), a.on(2))),
+        "withAutoVolume" => json(a.book(0)?.with_auto_volume(a.b(1))),
+        "describeAutoVolume" => json(a.book(0)?.auto_volume_status().describe()),
+        "audioIssues" => json(rules.audio_issues(a.analysis(0))),
+        "normalizePlaybackSpeed" => num(rules.plain_speed(a.n(0))),
+        "formatPlaybackSpeed" => json(rules.speed_label(a.n(0))),
+        "PLAYBACK_SPEED_VALUES" => nums(rules.all_speeds()),
+        "readPlaybackSpeed" => num(rules.read_speed(a.os(0))),
+        "listeningSeconds" => num(rules.listening_seconds(a.n(0), a.n(1))),
+        "normalizeSleepTimerMinutes" => onum(if a.os(0) is .Some(t) { rules.typed_sleep_minutes(t) } else { rules.sleep_minutes(a.n(0)) }),
+        "formatSleepTimerMinutes" => json(rules.sleep_label(a.n(0))),
+        "mergeCustomSleepTimer" => nums(rules.keep_sleep_timer(a.numbers(0), a.n(1))),
+        "sleepTimerChoices" => nums(rules.sleep_choices(a.numbers(0))),
+        "readCustomSleepTimers" => nums(rules.read_sleep_timers(a.os(0))),
+        "writeCustomSleepTimers" => json(rules.write_sleep_timers(a.numbers(0))),
+        "playbackReportPosition" => onum(rules.report_position(a.s(0), a.os(1), a.n(2), a.n(3))),
+        "queueScript" => queue_script(a)?,
+        "ownsPendingPlay" => json(rules.owns_pending_play(a.os(0), a.n(1), a.n(2), a.os(3))),
+        "playbackEventOwnsPendingPlay" => json(rules.event_owns_pending_play(a.b(0), a.os(1), a.os(2))),
+        "playbackIntentBelongsToBook" => json(rules.play_intent_is_for(a.b(0), a.os(1), a.os(2), a.b(3))),
+        "streamFailureMessage" => json(rules.stream_failure(if a.on(0) is .Some(n) { .Some(n.to_u32()) } else { .None })),
+        "localFirst" => json(rules.local_first(a.os(0), a.s(1))),
+        "buildNativeQueue" => {
+            let b = a.book(0)?
+            json(rules.native_queue(b, a.n(1).to_u64(), rules.chapter_segments(b.chapters, a.n(2)), a.j<Vec<rules.Source>>(3)?))
+        },
+        "canPublishNativeQueue" => json(rules.can_publish_queue(a.j<Vec<rules.Source>>(0)?, a.b(1))),
+        "nativeQueueIdentity" => json(rules.queue_identity(a.os(0), a.os(1), a.b(2), a.b(3))),
+        "nativeQueueIdentityAfterRestore" => json(rules.queue_identity_after_restore(a.b(0), a.os(1), a.os(2), a.os(3), a.b(4), a.b(5))),
+        "playbackRestoreBookAfterAction" => json(rules.restored_book_after(a.os(0), a.os(1), a.b(2))),
+        "nativeQueueIsReady" => json(rules.queue_is_ready(a.b(0), a.os(1), a.os(2))),
+        "nativeQueueRefreshShouldResume" => json(rules.queue_refresh_resumes(a.b(0), a.b(1), a.os(2), a.os(3))),
+        "listeningScript" => listening_script(a)?,
+        _ => return places(f, a)?,
+    })
+}
+
+priv fn places(f: str, a: Args) -> Option<str> fails { std.json.Bad } {
+    .Some(match f {
+        "serverStorageKey" => json(rules.server_storage_key(a.s(0), a.s(1))),
+        "checkpointKey" => json(rules.checkpoint_key(a.s(0), a.s(1), a.s(2))),
+        "readProgressCheckpoint" => place_text(rules.read_checkpoint(a.os(0), a.s(1))),
+        "progressTimestamp" => num(rules.progress_timestamp(a.s(0))),
+        "resolveBookId" => json(rules.book_to_open(a.books(0)?, a.os(1), a.os(2))),
+        "resolveActivePlaybackBookId" => json(rules.book_to_play(a.books(0)?, a.os(1), a.b(2))),
+        "progressFromBookSummary" => place_text(rules.progress_of_summary(a.s(0), a.summary(1))),
+        "shouldResumeSavedPosition" => json(rules.resumes(a.summary(0))),
+        "serverRevisionFromSummary" => json(if a.summary(0) is .Some(p) { p.server_revision() } else { Option<str>.None }),
+        "freshestProgress" => place_text(rules.freshest(a.places(0))),
+        "writerScript" => writer_script(a)?,
+        "adoptedProgressBaseline" => place_text(rules.adopted(a.place(0), a.b(1), a.s(2))),
+        "progressNeedsSync" => json(rules.needs_sync(a.place(0), a.os(1))),
+        "progressAfterSave" => json(rules.answer_wins(a.place(0), a.place(1))),
+        "adoptableServerProgress" => json(rules.adopts_server(a.place(0), a.place(1))),
+        "saveWasOverruled" => json(rules.overruled(a.whole_place(0)?, a.whole_place(1)?)),
+        "shouldFlagIntentionalRegression" => json(rules.lifts_reset_guard(a.on(0), a.on(1))),
+        "endedShortOfTrack" => json(rules.ended_short(a.n(0), a.on(1), a.on(2) ?? 60.0)),
+        "isSuspectProgressReset" => json(rules.suspect_reset(a.place(0), a.place(1))),
+        "resolveProgressLocation" => json(rules.place_in_tracks(a.tracks(0), a.place(1))),
+        "resolveBookPosition" => json(rules.place_on_clock(a.tracks(0), a.n(1))),
+        "summarizeBookProgress" => json(rules.summarize_progress(a.on(0), a.tracks(1), a.place(2))),
+        "normalizedBookTitle" => json(rules.plain_title(a.s(0))),
+        "normalizedAsin" => json(rules.plain_asin(a.os(0))),
+        "deviceBookMatchesServer" => json(a.book(0)?.is_copy_of(a.book(1)?)),
+        "splitRoundedHours" => { let h = rules.split_hours(a.n(0)); "{\"whole\":${json(rules.number(h.0))},\"minutes\":${num(h.1)}}" },
+        _ => return .None,
+    })
+}
+
+fn place_text(p: Option<rules.Progress>) -> str { let .Some(q) = p else { return "null" }; let o = rules.Out.new(); q.write(mut o); o.done() }
+
+/// Reads any JSON and writes it again.
+priv fn again(mut r: rules.Reader, mut o: rules.Out) {
+    match r.kind() {
+        "text" => o.text(r.text()), "number" => if r.maybe_number() is .Some(n) { o.number(n) } else { o.null() }, "flag" => o.flag(r.maybe_flag() ?? false),
+        "object" => { if r.object() { o.open('{'); while r.key() is .Some(k) { o.key(k); again(mut r, mut o) }; o.close('}') } },
+        "list" => { if r.list() { o.open('['); while r.more() { again(mut r, mut o) }; o.close(']') } },
+        _ => { r.skip(); o.null() },
+    }
+}
+
+// Books and places are read as the app reads them.
+fn Args.text(a: Args, i: u64) -> str { if a.all.at_view(i) is .Some(v) { v.encode() } else { "null" } }
+fn Args.book(a: Args, i: u64) -> rules.Book fails { std.json.Bad } { let t = a.text(i); let r = rules.Reader.new(t); let b = rules.read_book(mut r); if !r.ends() { fail std.json.Bad { at: 0, field: .None, expected: "", found: .Other } }; b }
+fn Args.books(a: Args, i: u64) -> Vec<rules.Book> fails { std.json.Bad } { let .Some(b) = rules.read_library(a.text(i)) else { fail std.json.Bad { at: 0, field: .None, expected: "", found: .Other } }; b }
+fn Args.place(a: Args, i: u64) -> Option<rules.Progress> { let t = a.text(i); let r = rules.Reader.new(t); rules.read_progress(mut r) }
+fn Args.whole_place(a: Args, i: u64) -> rules.Progress fails { std.json.Bad } { let .Some(p) = a.place(i) else { fail std.json.Bad { at: 0, field: .None, expected: "", found: .Other } }; p }
+fn Args.places(a: Args, i: u64) -> Vec<Option<rules.Progress>> { let t = a.text(i); let r = rules.Reader.new(t); let out: Vec<Option<rules.Progress>> = []; if r.list() { while r.more() { out.push(rules.read_progress(mut r)) } }; out }
+fn Args.summary(a: Args, i: u64) -> Option<rules.BookProgress> { let t = a.text(i); let r = rules.Reader.new(t); rules.read_summary(mut r) }
+fn Args.tracks(a: Args, i: u64) -> Vec<rules.Track> { let t = a.text(i); let r = rules.Reader.new(t); rules.read_tracks(mut r) }
+fn Args.chapters(a: Args, i: u64) -> Vec<rules.Chapter> { let t = a.text(i); let r = rules.Reader.new(t); rules.read_chapters(mut r) }
+fn Args.shared(a: Args, i: u64) -> Vec<rules.SharedProgress> { let t = a.text(i); let t2 = if t.starts_with("{") && !t.starts_with("{\"$\"") { "[$t]" } else { t }; let r = rules.Reader.new(t2); rules.read_shared(mut r) }
+fn Args.analysis(a: Args, i: u64) -> Option<rules.AudioAnalysis> { let t = a.text(i); let r = rules.Reader.new(t); rules.read_analysis(mut r) }

@@ -1,0 +1,95 @@
+/// Tells the server which track plays, in the right order.
+namespace rules
+
+/// The place to report: a chosen one counts until the player has got there.
+pub fn report_position(track: str, seek_track: Option<str>, seek: f64, clock: f64) -> Option<f64> {
+    let at = clock
+    if seek_track is .Some(t) { if t == track { at = seek } }
+    if at.is_finite() { .Some(most(0.0, at)) } else { .None }
+}
+
+@derive(Eq)
+pub enum Report {
+    Start { track: str, position: f64 }
+    Stop { track: str, position: f64 }
+    /// Other work that waits its turn, by the caller's number.
+    Other { job: u64 }
+}
+
+/// One report at a time, so a slow start cannot arrive after its stop. Every call answers what to send now, if anything.
+pub struct Reporter { active: str, running: Option<Report>, waiting: Vec<Report> }
+
+pub fn Reporter.new() -> Reporter { Reporter { active: "", running: .None, waiting: [] } }
+
+pub fn Reporter.add(mut r: Reporter, move what: Report) -> Option<Report> {
+    r.waiting.push(move what)
+    if r.running is .Some(_) { .None } else { r.next() }
+}
+
+/// The running report ended. A start that failed can be tried again.
+pub fn Reporter.done(mut r: Reporter, worked: bool) -> Option<Report> {
+    if worked { if r.running is .Some(w) { if w is .Start { track, .. } { r.active = track.clone() } } }
+    r.running = .None
+    r.next()
+}
+
+priv fn Reporter.next(mut r: Reporter) -> Option<Report> {
+    let skipped: u64 = 0
+    let found: Option<Report> = .None
+    for w in r.waiting {
+        skipped += 1
+        let needed = match w { .Start { track, .. } => track != r.active, .Stop { track, .. } => track == r.active && track.len() > 0, .Other { .. } => true }
+        if needed { found = .Some(w.clone()); break }
+    }
+    r.waiting = r.waiting.slice(skipped, r.waiting.len())
+    if found is .Some(f) { if f is .Stop { .. } { r.active = "" } }
+    r.running = found.clone()
+    found
+}
+
+/// Between two tracks: first the last place is saved (`Drain`), then the old track is reported stopped, one change after
+/// another and whatever fails. Kept apart from the reports, which the saving itself still needs.
+@derive(Copy, Eq)
+pub enum Turn { Drain { change: u64 }, Stop { change: u64 } }
+
+pub struct Transitions { running: Option<Turn>, waiting: Vec<u64> }
+
+pub fn Transitions.new() -> Transitions { Transitions { running: .None, waiting: [] } }
+
+pub fn Transitions.add(mut t: Transitions, change: u64) -> Option<Turn> {
+    if t.running is .Some(_) { t.waiting.push(change); return .None }
+    t.running = .Some(.Drain { change })
+    t.running
+}
+
+pub fn Transitions.done(mut t: Transitions) -> Option<Turn> {
+    let was = t.running
+    t.running = .None
+    if was is .Some(w) { if w is .Drain { change } { t.running = .Some(.Stop { change }); return t.running } }
+    if t.waiting.len() > 0 {
+        t.running = .Some(.Drain { change: t.waiting[0] })
+        t.waiting = t.waiting.slice(1, t.waiting.len())
+    }
+    t.running
+}
+
+/// A late answer to "play" may only touch the request it belongs to.
+pub fn owns_pending_play(book: Option<str>, generation: f64, now_generation: f64, pending_book: Option<str>) -> bool { generation == now_generation && book == pending_book }
+
+/// The player's events about an old book must not end a newer book's request.
+pub fn event_owns_pending_play(pending: bool, pending_book: Option<str>, playing_book: Option<str>) -> bool { !pending || pending_book == playing_book }
+
+pub fn play_intent_is_for(pending: bool, pending_book: Option<str>, playing_book: Option<str>, queued: bool) -> bool {
+    event_owns_pending_play(pending, pending_book, playing_book) && (pending || queued)
+}
+
+/// Why the player refused a stream. It says "not supported" for a missing file too, so the app asks the server for the
+/// first byte; `status` is that answer, or none if even asking failed.
+pub fn stream_failure(status: Option<u32>) -> str {
+    let .Some(n) = status else { return "This audio track could not be loaded." }
+    if n >= 200 && n < 300 { return "This audio format is not supported on this device." }
+    if n == 401 { return "The server did not accept this session for audio. Reload the page, or sign in again." }
+    if n == 403 { return "This account no longer has access to this audiobook." }
+    if n == 404 { return "The server no longer has this audio file. Reload the page to refresh the library." }
+    "The audiobook server could not send this track (error ${whole(n.to_u64())})."
+}

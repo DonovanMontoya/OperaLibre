@@ -1,0 +1,158 @@
+/// The pages of the reader: where the narrator is on them, what a finger asks for, how large the letters are, and the
+/// text of a page made fit to search.
+namespace rules
+
+/// How many letters JavaScript counts.
+pub fn units(s: str) -> u64 { let n: u64 = 0; for c in s.chars() { n += if c > 0xFFFF { 2 } else { 1 } }; n }
+
+/// The letter of a sentence to keep in sight, as JavaScript counts them, so that a page turns within a long one.
+pub fn narrated_letter(f: Sentence, seconds: f64, lead: f64) -> f64 {
+    let at = seconds + (if lead.is_finite() { most(0.0, lead) } else { 0.0 })
+    if !at.is_finite() || at <= f.start { return 0.0 }
+    let length = units(f.text).to_f64()
+    let found: Option<f64> = .None
+    for w in f.words {
+        if !(w[0].is_finite() && w[1].is_finite() && w[1] > w[0] && is_whole(w[2]) && is_whole(w[3]) && w[2] >= 0.0 && w[3] > 0.0 && w[2] + w[3] <= length) { continue }
+        // The last word stays through a pause.
+        if w[0] > at { if found is .None { found = .Some(w[2]) }; break }
+        found = .Some(w[2])
+    }
+    if found is .Some(n) { return n }
+    // Older maps have no words. The share of the time gone by is near enough to the share of the text.
+    let time = f.end - f.start
+    if !(time > 0.0) { return 0.0 }
+    let goal = least(length - 1.0, floor(between(0.0, (at - f.start) / time, 1.0) * length))
+    let (n, last, blank) = (0.0f64, 0.0f64, true)
+    for c in f.text.chars() {
+        if is_blank(c) { blank = true } else { if blank { if n > goal { break }; last = n }; blank = false }
+        n += if c > 0xFFFF { 2.0 } else { 1.0 }
+    }
+    last
+}
+
+@derive(Copy, Eq)
+pub enum PageGesture { None, Next, Prev, Tap }
+
+/// Only the outer margin turns a page; the rest is for tapping sentences.
+pub fn edge_turn(x: f64, width: f64) -> PageGesture {
+    if !x.is_finite() || !width.is_finite() || width <= 0.0 || x < 0.0 || x > width { return .None }
+    let edge = least(80.0, width * 0.15)
+    if x < edge { .Prev } else if x > width - edge { .Next } else { .None }
+}
+
+/// What a finger that came down and went up again asked for. The thumb of a holding hand moves in a bow, so the way it
+/// mostly went decides; a short quick flick counts, a slow short drift does not.
+pub fn page_gesture(dx: f64, dy: f64, ms: f64) -> PageGesture {
+    let (across, down) = (dx.abs(), dy.abs())
+    if across <= 12.0 && down <= 12.0 { return if ms <= 600.0 { .Tap } else { .None } }
+    if across < down * 1.15 { return .None }
+    let flick = across >= 18.0 && across / most(ms, 1.0) >= 0.35
+    if across < 36.0 && !flick { return .None }
+    if dx < 0.0 { .Next } else { .Prev }
+}
+
+/// Letters have a size for each surface and each way of holding it. A phone that does not fold counts as open.
+pub fn font_bucket(closed: bool, landscape: bool) -> str { "${if closed { "closed" } else { "open" }}.${if landscape { "landscape" } else { "portrait" }}" }
+
+/// Where to look for the size, newest way of keeping it first.
+pub fn font_keys(closed: bool, landscape: bool) -> Vec<str> {
+    let out: Vec<str> = ["operalibre.readerFontScale.${font_bucket(closed, landscape)}", "operalibre.readerFontScale.${if closed { "closed" } else { "open" }}"]
+    if !closed { out.push("operalibre.readerFontScale") }
+    out
+}
+/// The size in percent from the first of those that holds anything.
+pub fn font_scale(stored: Option<str>) -> f64 { let n = if stored is .Some(s) { to_number(s) } else { 0.0 }; if n >= 50.0 && n <= 300.0 { n } else { 100.0 } }
+
+/// A page's text in small letters, blanks as one space, and for each letter where it came from.
+pub struct PageText { pub text: str, places: Vec<Place3> }
+@derive(Copy)
+priv struct Place3 { byte: u32, node: u32, letter: u32 }
+
+/// `nodes` are the texts of the page in order.
+pub fn page_text(nodes: [str]) -> PageText {
+    let (p, blank) = (PageText { text: "", places: [] }, true)
+    for i in 0..nodes.len() {
+        let letter: u32 = 0
+        for c in nodes[i].chars() {
+            let here = Place3 { byte: p.text.len().to_u32(), node: i.to_u32(), letter }
+            letter += if c > 0xFFFF { 2 } else { 1 }
+            if c == 0xAD { continue }
+            if is_blank(c) { if blank { continue }; p.text.push(" "); blank = true } else { push_small(mut p.text, c); blank = false }
+            p.places.push(here)
+        }
+    }
+    p
+}
+priv fn push_small(mut out: str, c: std.text.Char) { if c == 0x130 { out.push("i\u{307}") } else { std.text.push_char(mut out, std.text.lower_char(c)) } }
+
+/// A sentence made the same way, so that it is found in a `PageText`.
+pub fn page_needle(s: str) -> str { let p = page_text([s.clone()]); if p.text.ends_with(" ") { p.text[0u64..p.text.len() - 1].clone() } else { p.text.clone() } }
+
+/// The letter that byte `at` belongs to.
+priv fn PageText.place(p: PageText, at: u64) -> u64 {
+    let (low, high) = (0u64, p.places.len())
+    while low < high { let mid = (low + high) / 2; if p.places[mid].byte.to_u64() <= at { low = mid + 1 } else { high = mid } }
+    low - 1
+}
+
+/// A stretch of a page by its texts and the letters in them, and where to search on.
+@derive(Copy, Eq, std.Json)
+pub struct PageRange { pub node: u64, pub letter: u64, pub end_node: u64, pub end_letter: u64, pub next: u64 }
+
+/// The next place of `needle` from byte `from` on, or its first.
+pub fn PageText.find(p: PageText, needle: str, from: u64) -> Option<PageRange> {
+    if needle.len() == 0 { return .None }
+    let at = find_text(p.text, needle, from) ?? find_text(p.text, needle, 0) ?? p.text.len()
+    if at == p.text.len() { return .None }
+    let (a, b) = (p.places[p.place(at)], p.places[p.place(at + needle.len() - 1)])
+    .Some(PageRange { node: a.node.to_u64(), letter: a.letter.to_u64(), end_node: b.node.to_u64(), end_letter: b.letter.to_u64() + 1, next: at + needle.len() })
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct SentenceRange { pub index: u64, pub start: u64, pub end: u64 }
+
+/// Where the sentences of a page are in its text, by place. Looked for in order, so a repeated one finds its own.
+pub fn PageText.sentences(p: PageText, all: [Sentence], href: str) -> Vec<SentenceRange> {
+    let (out, from) = (Vec.new<SentenceRange>(), 0u64)
+    for i in 0..all.len() {
+        if !same_page(href, all[i].href) { continue }
+        let needle = page_needle(all[i].text)
+        if needle.len() == 0 { continue }
+        let at = find_text(p.text, needle, from) ?? find_text(p.text, needle, 0) ?? p.text.len()
+        if at == p.text.len() { continue }
+        from = at + needle.len()
+        out.push(SentenceRange { index: i, start: at, end: from })
+    }
+    [out[i] for i in order_of(out.len(), { a, b => out[a].start.cmp(out[b].start) })]
+}
+
+/// The sentence a tap belongs to: the last that begins at or before it.
+pub fn sentence_of_tap(all: [SentenceRange], at: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    for s in all { if s.start > at { break }; best = .Some(s.index) }
+    best
+}
+
+/// The byte of the page's text for a letter of one of its nodes, or the last before it.
+pub fn PageText.at(p: PageText, node: u64, letter: u64) -> Option<u64> {
+    let last: Option<u64> = .None
+    for x in p.places { if x.node.to_u64() == node { last = .Some(x.byte.to_u64()); if x.letter.to_u64() >= letter { break } } }
+    last
+}
+
+/// One file inside a book on the server, with the media sign-in kept. None for a path that leaves the book.
+pub fn epub_entry(source: WebUrl, path: str) -> Option<str> {
+    let member = decoded(if path.starts_with("/") { path[1u64..path.len()].clone() } else { path.clone() })
+    if has_text(member, "\\") { return .None }
+    let out = source.path.clone()
+    out.push("/entries")
+    for part in pieces(member, '/') { if part == ".." { return .None }; out.push("/"); out.push(escaped(part, "!\"#$%&'()*+,/:;<=>?@[\\]^`{|}")) }
+    .Some("${source.origin()}$out${source.query}")
+}
+
+/// Whether the server can hand out a book's files one by one.
+pub fn streams_epub(source: WebUrl) -> bool {
+    let parts = pieces(source.path, '/')
+    let n = parts.len()
+    n >= 6 && parts[n - 5] == "api" && parts[n - 4] == "books" && parts[n - 3].len() > 0 && parts[n - 2] == "companions" && parts[n - 1].len() > 0
+}

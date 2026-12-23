@@ -1,0 +1,59 @@
+/// A list of different texts, each found again by its number. Lighter in the browser than a Map for every kind of value.
+namespace rules
+
+pub struct Names { all: Vec<str>, slots: Vec<u32> }
+
+pub fn Names.new() -> Names { Names { all: [], slots: [] } }
+
+pub fn Names.name(n: Names, i: u64) -> view str { n.all[i] }
+
+pub fn Names.len(n: Names) -> u64 { n.all.len() }
+
+@overflow(wrap)
+priv fn hash_of(s: str) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    let bytes: [u8] = s
+    for b in bytes { h = (h ^ b.to_u64()) * 0x100000001b3 }
+    h ^ (h >> 29)
+}
+
+/// The slot a text stands in, or the empty one it would take. There is always an empty one.
+priv fn Names.slot(n: Names, s: str) -> u64 {
+    let last = n.slots.len() - 1
+    let i = hash_of(s) & last
+    while n.slots[i] > 0 && n.all[n.slots[i].to_u64() - 1] != s { i = (i + 1) & last }
+    i
+}
+
+pub fn Names.find(n: Names, s: str) -> Option<u64> {
+    if n.all.len() == 0 { return .None }
+    let k = n.slots[n.slot(s)]
+    if k == 0 { .None } else { .Some(k.to_u64() - 1) }
+}
+
+/// Its number, and whether it is new.
+pub fn Names.add(mut n: Names, s: str) -> (u64, bool) {
+    if n.all.len() * 2 >= n.slots.len() {
+        n.slots = [0u32 for _ in 0..std.num.max(n.slots.len() * 2, 16)]
+        for i in 0..n.all.len() { let at = n.slot(n.all[i]); n.slots[at] = i.to_u32() + 1 }
+    }
+    let at = n.slot(s)
+    if n.slots[at] > 0 { return (n.slots[at].to_u64() - 1, false) }
+    n.all.push(s.clone())
+    n.slots[at] = n.all.len().to_u32()
+    (n.all.len() - 1, true)
+}
+
+/// Which places in a list share a name, in their order.
+pub struct Groups { names: Names, first: Vec<u32>, last: Vec<u32>, next: Vec<u32> }
+
+pub fn Groups.new(places: u64) -> Groups { Groups { names: Names.new(), first: [], last: [], next: [std.u32.MAX for _ in 0..places] } }
+
+/// A place belongs to one name of these groups at most.
+pub fn Groups.add(mut g: Groups, name: str, place: u64) {
+    let (i, new) = g.names.add(name)
+    if new { g.first.push(place.to_u32()); g.last.push(place.to_u32()) } else { g.next[g.last[i].to_u64()] = place.to_u32(); g.last[i] = place.to_u32() }
+}
+
+pub fn Groups.first_of(g: Groups, name: str) -> Option<u64> { if g.names.find(name) is .Some(i) { .Some(g.first[i].to_u64()) } else { .None } }
+pub fn Groups.after(g: Groups, place: u64) -> Option<u64> { let n = g.next[place]; if n == std.u32.MAX { .None } else { .Some(n.to_u64()) } }

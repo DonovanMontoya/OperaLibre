@@ -1,0 +1,5 @@
+/// Describes a page as a tree and works out what has to change in the browser.
+Package {
+    name: "dom"
+    caps: []
+}

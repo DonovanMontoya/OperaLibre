@@ -1,0 +1,238 @@
+/// Books bought elsewhere: Audible through Libation, and Libro.fm.
+namespace rules
+
+/// One Audible book with every account that owns it, by their places in the listing. The first gives the facts.
+@derive(Eq, std.Json)
+pub struct AudibleBook { pub book: u64, pub accounts: Vec<u64>, pub local_book_id: Option<str> }
+
+pub fn group_audible(books: [LibationBook]) -> Vec<AudibleBook> {
+    let (names, out) = (Names.new(), Vec.new<AudibleBook>())
+    for i in 0..books.len() {
+        let (at, new) = names.add(upper(books[i].asin))
+        if new { out.push(AudibleBook { book: i, accounts: [i], local_book_id: books[i].local_book_id.clone() }); continue }
+        let known = false
+        for a in out[at].accounts { if books[a].profile_id == books[i].profile_id { known = true } }
+        if !known { out[at].accounts.push(i) }
+        if out[at].local_book_id is .None { out[at].local_book_id = books[i].local_book_id.clone() }
+    }
+    out
+}
+
+pub fn audible_status(local_book: Option<str>, status: Option<str>) -> Option<str> {
+    if said(local_book) { return .Some("In library") }
+    match plain_lower(or_empty(status)) { "notliberated" => .Some("Not downloaded"), "liberated" => .Some("Downloaded"), _ => .None }
+}
+
+/// What the details page says of a purchase that may not be on the server yet.
+@derive(Eq, std.Json)
+pub struct StoreFacts {
+    @std.Json(rename_all: "camelCase") pub store: str
+    pub title: str
+    pub subtitle: Option<str>
+    pub author: Option<str>
+    pub narrator: Option<str>
+    pub runtime_seconds: Option<f64>
+    pub publisher: Option<str>
+    /// "ISBN" or "ASIN".
+    pub number_kind: str
+    pub number: str
+    pub accounts: Vec<str>
+    pub description: Option<str>
+}
+
+priv fn some_text(s: str) -> Option<str> { let t = trim(s).to_owned(); if t.len() > 0 { .Some(t) } else { .None } }
+
+priv fn store_text(html: Option<str>, title: str) -> Option<str> {
+    let .Some(h) = html else { return .None }
+    let t = catalog_text(h)
+    if t.len() == 0 || lower(t) == facet_key(title) { .None } else { .Some(t) }
+}
+
+priv fn all_names(names: [str]) -> Option<str> {
+    let out = ""
+    for n in names { let t = trim(n).to_owned(); if t.len() > 0 { if out.len() > 0 { out.push(", ") }; out.push(t) } }
+    some_text(out)
+}
+
+pub fn LibroPurchase.facts(b: LibroPurchase, account: Option<str>) -> StoreFacts {
+    StoreFacts {
+        store: "Libro.fm", title: b.title.clone(), subtitle: .None, author: all_names(b.authors), narrator: all_names(b.narrators), runtime_seconds: b.duration, publisher: .None, number_kind: "ISBN", number: b.isbn.clone(),
+        accounts: if said(account) { [or_empty(account)] } else { [] }, description: store_text(.Some(b.description.clone()), b.title),
+    }
+}
+
+/// `accounts` are the names to show, one for each owning account.
+pub fn LibationBook.facts(b: LibationBook, accounts: Vec<str>) -> StoreFacts {
+    StoreFacts {
+        store: "Audible", title: b.title.clone(), subtitle: some_text(or_empty(b.subtitle)), author: some_text(or_empty(b.authors)), narrator: some_text(or_empty(b.narrators)), runtime_seconds: if b.length_minutes is .Some(n) { .Some(n * 60.0) } else { .None },
+        publisher: some_text(or_empty(b.publisher)), number_kind: "ASIN", number: b.asin.clone(), accounts: accounts.clone(), description: store_text(b.description, b.title),
+    }
+}
+
+/// Which Libro.fm accounts to refresh: all, or the one just connected, so that others whose sign-in may have ended are
+/// left in peace. None when that one is not there.
+pub fn libro_accounts_to_refresh(emails: [str], email: Option<str>) -> Option<Vec<u64>> {
+    let .Some(e) = email else { return .Some([i for i in 0..emails.len()]) }
+    let want = facet_key(e)
+    let out = [i for i in 0..emails.len() if lower(emails[i]) == want]
+    if out.len() > 0 { .Some(out) } else { .None }
+}
+
+/// Whether one of the patterns, parted by "|", is somewhere in a text of small letters. "." is any character, "?" makes
+/// the one before it optional and "*" repeats it; a backslash takes the next one as it is. Characters are bytes, which is all these messages need.
+fn is_like(s: [u8], patterns: str) -> bool {
+    let from: u64 = 0
+    for i in 0..patterns.len() + 1 {
+        if i < patterns.len() && patterns.byte(i) != '|' { continue }
+        for at in 0..s.len() + 1 { if fits(s, at, patterns, from, i) { return true } }
+        from = i + 1
+    }
+    false
+}
+
+priv fn fits(s: [u8], from: u64, p: str, start: u64, end: u64) -> bool {
+    let (at, k) = (from, start)
+    while k < end {
+        let plain = p.byte(k) == '\\'
+        if plain { k += 1 }
+        let b = p.byte(k)
+        let next: u8 = if k + 1 < end { p.byte(k + 1) } else { 0 }
+        let here = at < s.len() && (if b == '.' && !plain { s[at] != '\n' && s[at] != '\r' } else { s[at] == b })
+        if next == '*' {
+            if fits(s, at, p, k + 2, end) { return true }
+            if !here { return false }
+            at += 1
+            continue
+        }
+        if next == '?' { if here { if fits(s, at + 1, p, k + 2, end) { return true } }; k += 2; continue }
+        if !here { return false }
+        at += 1
+        k += 1
+    }
+    true
+}
+
+/// What to do about a message from Libation.
+pub fn libation_help(detail: str) -> str {
+    let s = plain_lower(detail)
+    if is_like(s, "already connected|already configured") { return "This account is already connected. Use Reconnect on its existing entry." }
+    if is_like(s, "update libation|install libation to check") { return "Install or update Libation on the server to use browser sign-in. Existing Libation connections can still be used." }
+    if is_like(s, "icu|invariant culture|globalization") { return "Libation needs the ICU system dependency. Run the OperaLibre installer with --libation on the server to check it." }
+    if is_like(s, "insufficient free space|no space left|disk full|min_download_free_gib") { return "Free up space on the server's library drive, then retry. The download stopped to protect the storage reserve." }
+    if is_like(s, "max_upload_gib|exceeds.*limit|over.*budget") { return "This book exceeds the server's import size limit, including temporary files. Adjust max_upload_gib on the server before retrying." }
+    if is_like(s, "cannot find settings|accountssettings|settings\\.json|settings.*missing") { return "Check Libation's settings folder on the server. It must contain AccountsSettings.json and Settings.json. Update libation_files_dir and restart if needed." }
+    if is_like(s, "not configured|cli.*not found") { return "Set up Libation on the server with the OperaLibre installer's --libation option, then restart OperaLibre." }
+    if is_like(s, "permission denied|access.*denied|read.only") { return "Check that OperaLibre can read Libation's settings and write to the library folder on the server, then retry." }
+    if is_like(s, "busy|libation is working|another.*job|current.*operation") { return "Libation is working on another operation. Wait for it to finish, then retry." }
+    if is_like(s, "expired|cancelled|canceled") { return "The sign-in ended before it finished. Start a new sign-in when you're ready." }
+    if is_like(s, "sign.in|signed in|log.?in|authentication|unauthorized|invalid.*token") { return "Reconnect this Audible account and try again. You can also sign in through Libation on the server." }
+    if is_like(s, "timed? ?out|in time|did not respond|network|connection refused|fetch|unreachable") { return "Check that the server is online and can reach Audible, then retry. Check the account status before starting another sign-in." }
+    "The operation could not finish. Check the account and setup status, then retry. Details are available below."
+}
+
+/// Whether what was pasted after signing in is an address of Amazon's or Audible's.
+pub fn is_audible_answer(text: str) -> bool {
+    for i in 0..text.len() { let b = text.byte(i); if b < 32 || b == 127 { return false } }
+    let .Some(u) = web_url(trim(text).to_owned(), "") else { return false }
+    if !u.secure { return false }
+    let h = if u.host.starts_with("www.") { u.host[4u64..u.host.len()].clone() } else { u.host.clone() }
+    let shop = if h.starts_with("amazon.") { 7u64 } else if h.starts_with("audible.") { 8u64 } else { return false }
+    match h[shop..h.len()].clone() { "com" | "co.uk" | "ca" | "de" | "fr" | "com.au" | "co.jp" | "in" | "es" => true, _ => false }
+}
+
+/// How far Libation is, as the server tells it.
+pub struct LibationState { pub enabled: bool, pub login_open: bool, pub authenticated: bool, pub accounts: Vec<(str, bool)> }
+
+pub fn read_libation_state(mut r: Reader) -> Option<LibationState> {
+    if !r.object() { return .None }
+    let s = LibationState { enabled: false, login_open: false, authenticated: false, accounts: [] }
+    while r.key() is .Some(k) { match k {
+        "enabled" => s.enabled = r.maybe_flag() ?? false, "authenticated" => s.authenticated = r.maybe_flag() ?? false, "pendingLogin" => { s.login_open = r.kind() == "object"; r.skip() },
+        "accounts" => { if r.list() { while r.more() {
+            let a = ("", false)
+            if r.object() { while r.key() is .Some(f) { match f { "connectionState" => a.0 = r.text(), "authenticated" => a.1 = r.maybe_flag() ?? false, _ => r.skip() } } }
+            s.accounts.push(a)
+        } } },
+        _ => r.skip(),
+    } }
+    .Some(s)
+}
+
+/// Whether a refresh should have Libation ask Audible: not without a signed-in account, during a sign-in, or twice.
+pub fn can_check_audible(state: Option<LibationState>, running: bool) -> bool {
+    let .Some(s) = state else { return false }
+    if !s.enabled || running || s.login_open { return false }
+    let any = false
+    for a in s.accounts { if a.0 == "signing_in" { return false }; if a.1 { any = true } }
+    // Readers are told only whether anybody is signed in.
+    if s.accounts.len() == 0 { s.authenticated } else { any }
+}
+
+pub fn is_libation_adding(here: bool, waiting: bool, failed: bool) -> bool { !here && waiting && !failed }
+
+priv fn plain_port(u: WebUrl) -> bool { u.port.len() == 0 || u.port == "443" }
+
+/// A cover address of Libro.fm's, always over https, or none.
+pub fn libro_cover(raw: Option<str>) -> Option<str> {
+    let .Some(s) = raw else { return .None }
+    let t = trim(s).to_owned()
+    if t.len() == 0 { return .None }
+    let .Some(u) = web_url(t, "libro.fm") else { return .None }
+    u.secure = true
+    if u.signed || !plain_port(u) { return .None }
+    u.port = ""
+    .Some(u.text())
+}
+
+/// A download address on the hosts Libro.fm uses, or why not.
+pub fn libro_download(raw: Option<str>) -> Result<str, str> {
+    let .Some(s) = raw else { return .Err("Libro.fm returned an invalid download address.") }
+    if web_url(s, "") is .Some(u) {
+        let ours = u.host == "libro.fm" || u.host.ends_with(".libro.fm") || u.host.ends_with(".amazonaws.com") || u.host.ends_with(".cloudfront.net")
+        if u.secure && !u.signed && plain_port(u) && ours { return .Ok(u.text()) }
+    }
+    .Err("Libro.fm returned an unsupported download address.")
+}
+
+pub struct LibroPage { pub pages: f64, pub books: Vec<LibroPurchase> }
+
+/// One page of a Libro.fm library, or what is wrong with it. Messages name kinds and lengths, never what stood there:
+/// that may be somebody's address.
+pub fn read_libro_page(text: [u8]) -> Result<LibroPage, str> {
+    let r = Reader.new(text)
+    let (pages, books, why, listed) = (NAN, Vec.new<LibroPurchase>(), "", false)
+    if r.object() { while r.key() is .Some(k) {
+        if k == "total_pages" { pages = r.maybe_number() ?? NAN } else if k == "audiobooks" && r.kind() == "list" {
+            listed = true
+            books.clear()
+            why = ""
+            if r.list() { while r.more() { read_libro_book(mut r, mut books, mut why) } }
+        } else { r.skip() }
+    } }
+    if !r.ends() || !listed || !is_whole(pages) || pages < 0.0 || pages > 200.0 { return .Err("Libro.fm returned an unexpected library response.") }
+    if why.len() > 0 { return .Err("Libro.fm returned an unexpected book record (${whole(books.len() + 1)}: $why).") }
+    .Ok(LibroPage { pages, books })
+}
+
+priv fn js_kind(kind: str) -> str { match kind { "text" => "string", "list" => "array", "flag" => "boolean", "" => "undefined", _ => kind.clone() } }
+
+/// Reads one book, unless one before it was wrong.
+priv fn read_libro_book(mut r: Reader, mut books: Vec<LibroPurchase>, mut why: str) {
+    if why.len() > 0 { r.skip(); return }
+    if r.kind() != "object" { why = "record is ${js_kind(r.kind())}"; r.skip(); return }
+    let b = LibroPurchase { cover_url: .None, duration: .None }
+    let (isbn_kind, title_kind, isbn) = ("", "", Option<str>.None)
+    if r.object() { while r.key() is .Some(k) { match k {
+        "isbn" => { isbn_kind = r.kind(); isbn = if isbn_kind == "number" { let n = r.maybe_number() ?? NAN; if is_whole(n) && n >= 0.0 { .Some(number(n)) } else { .None } } else { r.maybe_text() } },
+        "title" => { title_kind = r.kind(); b.title = r.text() }, "authors" => b.authors = r.texts(), "cover_url" => b.cover_url = libro_cover(r.maybe_text()), "description" => b.description = r.text(),
+        "audiobook_info" => { b.narrators = []; b.duration = .None; if r.object() { while r.key() is .Some(f) { match f { "narrators" => b.narrators = r.texts(), "duration" => b.duration = r.maybe_number(), _ => r.skip() } } } },
+        _ => r.skip(),
+    } } }
+    let .Some(n) = isbn else { why = "ISBN is ${js_kind(isbn_kind)}"; return }
+    let (plain, count) = (n.len() > 0, 0u64)
+    for c in n.chars() { count += if c > 0xFFFF { 2 } else { 1 }; if !(c == 'X' || (c >= '0' && c <= '9')) { plain = false } }
+    if !plain || count < 10 || count > 13 { why = "ISBN format: ${whole(count)} characters, ${if plain { "digits/X only" } else { "other characters" }}"; return }
+    if title_kind != "text" { why = "title is ${js_kind(title_kind)}"; return }
+    b.isbn = n
+    books.push(b)
+}

@@ -1,0 +1,58 @@
+namespace ruleprobe
+
+/// The arguments of one call. {"$":"NaN"} and the like stand for what JSON cannot say.
+struct Args { all: std.json.Value }
+
+fn json<T: std.Json>(x: T) -> str { std.json.encode(x) }
+fn num(x: f64) -> str { if x.is_finite() { rules.number(x) } else { "{\"$\":\"${rules.number(x)}\"}" } }
+fn nums(v: [f64]) -> str { "[${std.text.join([num(x) for x in v], ",")}]" }
+fn onum(x: Option<f64>) -> str { if x is .Some(n) { num(n) } else { "null" } }
+
+fn read_number(v: std.json.Value) -> Option<f64> {
+    if v.is_number() { return v.as_f64() }
+    if v.get_view("$") is .Some(t) { if t.as_str_view() is .Some(s) { if s != "undefined" { return .Some(rules.to_number(s.to_owned())) } } }
+    .None
+}
+fn Args.on(a: Args, i: u64) -> Option<f64> { if a.all.at_view(i) is .Some(v) { read_number(v) } else { .None } }
+fn Args.n(a: Args, i: u64) -> f64 { a.on(i) ?? rules.NAN }
+fn Args.os(a: Args, i: u64) -> Option<str> { if a.all.at_view(i) is .Some(v) { v.as_str() } else { .None } }
+fn Args.s(a: Args, i: u64) -> str { a.os(i) ?? "" }
+fn Args.b(a: Args, i: u64) -> bool { if a.all.at_view(i) is .Some(v) { v.as_bool() ?? false } else { false } }
+/// One argument as a type of the rules. An undefined one is as good as null.
+fn Args.j<T: std.Json>(a: Args, i: u64) -> T fails { std.json.Bad } {
+    if a.all.at_view(i) is .Some(v) { if v.get_view("$") is .None { return std.json.decode<T>(v.encode())? } }
+    std.json.decode<T>("null")?
+}
+fn Args.numbers(a: Args, i: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if a.all.at_view(i) is .Some(v) { for k in 0..v.len() { if v.at_view(k) is .Some(x) { out.push(read_number(x) ?? rules.NAN) } } }
+    out
+}
+
+@derive(std.Json)
+struct Call { f: str, a: std.json.Value }
+
+priv fn answer(line: str) -> str {
+    try {
+        let c = std.json.decode<Call>(line)?
+        let a = Args { all: c.a.clone() }
+        if one(c.f, a)? is .Some(s) { return s }
+        if two(c.f, a)? is .Some(s) { return s }
+        if three(c.f, a)? is .Some(s) { return s }
+        if four(c.f, a)? is .Some(s) { return s }
+        if five(c.f, a)? is .Some(s) { return s }
+        "{\"$\":\"unknown\"}"
+    } catch { std.json.Bad { .. } => "{\"$\":\"unreadable\"}" }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        let input = std.bytes.Bytes.new()
+        while std.sys.Stdio.read_in(mut input)? > 0 {}
+        for line in input.to_str()?.split("\n") {
+            if line.len() == 0 { continue }
+            std.sys.Stdio.write_out("${answer(line)}\n")?
+        }
+        0
+    } catch { _ => 1 }
+}

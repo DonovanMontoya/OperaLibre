@@ -1,0 +1,69 @@
+/// The whole state of the app, and what can happen to it.
+namespace app
+
+@derive(std.Json)
+struct User {
+    @std.Json(rename_all: "camelCase")
+    id: str
+    username: str
+    is_admin: bool = false
+    is_owner: bool = false
+}
+
+@derive(Copy, Eq)
+enum Phase { Loading, Server, Setup, Login, Ready }
+
+struct App {
+    env: Env
+    now: f64 = 0.0
+    phase: Phase = .Loading
+    user: Option<User> = .None
+    door: Door = Door {}
+    /// This page's sign-in, where one is kept as a token.
+    session: Option<str> = .None
+}
+
+@derive(Copy)
+enum Msg {
+    Status
+    Door(DoorMsg)
+}
+
+fn handle(mut a: App, mut p: dom.Page<Msg>, move m: Msg, h: dom.Heard) {
+    match m {
+        .Status => a.got_status(mut p, h)
+        .Door(d) => a.at_door(mut p, d, h)
+    }
+}
+
+fn draw(a: App, mut v: dom.View<Msg>) {
+    match a.phase {
+        .Loading => opening(mut v)
+        .Server => a.server_setup(mut v)
+        .Setup | .Login => a.auth_gate(mut v)
+        .Ready => v.words("main", "", "Signed in as ${if a.user is .Some(u) { u.username.clone() } else { "" }}")
+    }
+}
+
+fn icon(mut v: dom.View<Msg>, i: Icon, size: u64, hidden: bool) {
+    v.el("svg", "") { mut v =>
+        let s = "$size"
+        v.attr("xmlns", "http://www.w3.org/2000/svg")
+        v.attr("width", s)
+        v.attr("height", s)
+        v.attr("viewBox", "0 0 24 24")
+        v.attr("fill", "none")
+        v.attr("stroke", "currentColor")
+        v.attr("stroke-width", "2")
+        v.attr("stroke-linecap", "round")
+        v.attr("stroke-linejoin", "round")
+        v.attr("class", i.class)
+        if hidden { v.attr("aria-hidden", "true") }
+        for shape in i.inside.split("~") {
+            let parts = shape.split("|")
+            v.el(parts[0], "") { mut v =>
+                for k in 1..parts.len() { let kv: Option<std.text.Pair> = try std.text.split_once(parts[k], "="); if kv is .Some(x) { v.attr(x.before, x.after) } }
+            }
+        }
+    }
+}

@@ -1,0 +1,1 @@
+Package { name: "app", caps: [], deps: [Dep { name: "dom" }], ffi: Ffi { symbols: ["page_*"] } }

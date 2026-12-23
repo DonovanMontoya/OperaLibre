@@ -1,0 +1,15 @@
+/// The games, on top of `wire`.
+namespace rulesize.five
+@export("use_five")
+pub fn use_five(text: [u8], which: u32, x: f64, y: f64) -> u64 {
+    if which == 1000 { return rulesize.wire.use_wire(text).to_u64() }
+    let c = rules.Chance { seed: which }
+    let at = x.to_u64()
+    match which {
+        0 => { let b = rules.new_match_board(mut c); b.swap(at % 49, 3); b.collapse(b.lines(), mut c); (if b.has_move() { 1 } else { 0 }) + b.cells[at % 49].to_u64() },
+        1 => { let s = rules.deal_stacks(rules.shelf_colours(at), mut c); s.shift(at, 2); (if s.has_move() { 1 } else { 0 }) + s.done_count() + (match s.solve(at) { .Moves { moves } => moves.len(), _ => 0 }) },
+        2 => { let t = rules.mix_slide(4, mut c); let k = rules.slide_of_key(t, 4, std.text.from_utf8_lossy(text)) ?? at; if rules.slide(mut t, 4, k) { 1 } else { 0 } },
+        3 => { let f = rules.read_folio(text, mut c); if f.shift(1, 0) || f.turn(1) || f.set_aside(mut c) { return 1 }; if f.drop(mut c) is .Some(l) { return l.points.to_u64() }; f.write().len() + rules.fall_ms(x).to_u64() + rules.Folio.new(x, mut c).queued },
+        _ => { let o = rules.read_orrery(text, mut c); if o.drop(x, mut c) { let _ = o.swap() }; o.step(y).len() + o.landing(x, 1).to_u64() + o.write().len() + (if o.is_settled() { 1 } else { 0 }) + rules.Orrery.new(x, y, mut c).current },
+    }
+}

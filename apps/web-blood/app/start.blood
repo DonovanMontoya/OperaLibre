@@ -1,0 +1,106 @@
+/// Opening the app: which server, and whether someone is signed in.
+namespace app
+
+const SERVER_URL: str = "operalibre.serverUrl"
+const SERVER_IDENTITY: str = "operalibre.serverIdentityUrl"
+const SERVER_ID: str = "operalibre.serverId"
+const SERVER_TYPE: str = "operalibre.serverType"
+const CREDENTIALS: str = "operalibre.credentials.v2"
+const DEMO_MODE: str = "operalibre.demoMode"
+const ALIASES: str = "operalibre.serverAliases"
+const CACHED_USER: str = "operalibre.offlineUser"
+
+@derive(std.Json)
+struct Status {
+    @std.Json(rename_all: "camelCase")
+    setup_required: bool
+    setup_token_required: bool = false
+    setup_local_only: bool = false
+    user: Option<User> = .None
+    media_token: Option<str> = .None
+}
+
+/// The address the app talks to.
+fn App.server_url(a: App) -> str { if a.stored(SERVER_URL) is .Some(u) { if u.len() > 0 { return u.clone() } }; a.default_url() }
+/// Where the server most likely is: a page comes from it, except in development.
+fn App.default_url(a: App) -> str {
+    if a.env.is_native() { return "" }
+    if a.env.port == "5173" { return "${if a.env.protocol == "https:" { "https:" } else { "http:" }}//${if a.env.hostname.len() > 0 { a.env.hostname.clone() } else { "localhost" }}:4920" }
+    a.env.origin.clone()
+}
+fn App.token(a: App) -> Option<str> { a.session.clone() }
+
+/// Names this server in the keys of what is kept for it.
+fn App.server_key(a: App) -> str {
+    // An address is ASCII once it is normal, so its bytes are what JavaScript counts too.
+    let value = "operalibre:${std.text.ascii_lower_str(a.stored(SERVER_IDENTITY) ?? a.server_url())}"
+    let h: u32 = 0x811c9dc5
+    for i in 0..value.len() { h = (h ^ value.byte(i).to_u32()).wrapping_mul(0x01000193) }
+    "operalibre-${std.text.fmt_hex_u64(h.to_u64(), 8)}"
+}
+fn App.scoped(a: App, key: str) -> str { "${a.server_key()}:$key" }
+fn App.remember_user(mut a: App, mut p: dom.Page<Msg>, u: User) { let k = a.scoped(CACHED_USER); a.keep(mut p, k, std.json.encode(u)) }
+fn App.cached_user(a: App) -> Option<User> {
+    let .Some(s) = a.stored(a.scoped(CACHED_USER)) else { return .None }
+    let u: Option<User> = try std.json.decode<User>(s)
+    u
+}
+
+fn start(mut a: App, mut p: dom.Page<Msg>) {
+    // Set again on connecting. A type left by an app that knew more kinds of server means nothing here.
+    a.forget(mut p, SERVER_TYPE)
+    if a.stored(CREDENTIALS) is .None { a.keep(mut p, CREDENTIALS, "{}") }
+    if (a.stored(SERVER_URL) ?? "").len() == 0 { a.phase = .Server; a.door = a.fresh_door(); return }
+    // A launch should not sit behind a request. The answer still comes, and ends this when the server says so.
+    if a.cached_user() is .Some(u) { a.user = .Some(u); a.phase = .Ready }
+    a.check(mut p)
+}
+
+fn App.check(a: App, mut p: dom.Page<Msg>) { a.ask_within(mut p, "GET", "/api/auth/status", .None, 8000, .Status) }
+
+fn App.got_status(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    let got: Option<Status> = if went_well(h) { try std.json.decode<Status>(h.text) } else { .None }
+    let .Some(s) = got else {
+        // No answer, or none that makes sense: what was there last time is better than a closed door.
+        a.user = a.cached_user()
+        a.go(if a.user is .Some { Phase.Ready } else { Phase.Login })
+        return
+    }
+    if s.setup_required {
+        a.go(.Setup)
+        a.door.token_required = s.setup_token_required
+        a.door.local_only = s.setup_local_only
+    } else if s.user is .Some(u) { a.enter(mut p, u) } else {
+        let k = a.scoped(CACHED_USER)
+        a.forget(mut p, k)
+        a.go(.Login)
+    }
+}
+
+fn App.enter(mut a: App, mut p: dom.Page<Msg>, u: User) {
+    a.remember_user(mut p, u)
+    a.user = .Some(u.clone())
+    a.go(.Ready)
+}
+
+fn App.go(mut a: App, to: Phase) {
+    if a.phase == to { return }
+    a.phase = to
+    a.door = a.fresh_door()
+}
+
+fn opening(mut v: dom.View<Msg>) {
+    v.el("main", "auth-shell startup-shell") { mut v => v.el("div", "startup-loader") { mut v =>
+        v.attr("role", "status")
+        v.attr("aria-live", "polite")
+        v.attr("aria-label", "Opening OperaLibre")
+        v.el("div", "startup-mark") { mut v =>
+            v.attr("aria-hidden", "true")
+            for side in ["left", "center", "right"] { v.el("span", "startup-book startup-book-$side") { mut v => v.bare("i", "") } }
+            v.bare("span", "startup-sweep")
+        }
+        v.el("div", "startup-title") { mut v => v.attr("aria-hidden", "true"); v.words("span", "", "Opera"); v.words("em", "", "Libre") }
+        v.words("span", "startup-caption", "Opening the library")
+        v.el("span", "startup-progress") { mut v => v.attr("aria-hidden", "true"); v.bare("i", "") }
+    } }
+}

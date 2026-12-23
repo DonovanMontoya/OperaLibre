@@ -1,0 +1,96 @@
+/// Group 4: tags of sound files, the reader, read-along, achievements and the year.
+namespace ruleprobe
+
+priv fn sentence(a: Args, i: u64) -> rules.SyncMap fails { std.json.Bad } { let .Some(m) = rules.read_sync_map(std.bytes.of_str(a.text(i))) else { fail std.json.Bad { at: 0, field: .None, expected: "", found: .Other } }; m }
+priv fn year(a: Args) -> rules.Year fails { std.json.Bad } { let .Some(y) = rules.read_year(std.bytes.of_str(a.text(0))) else { fail std.json.Bad { at: 0, field: .None, expected: "", found: .Other } }; y }
+priv fn list_of(a: Args, i: u64) -> Vec<str> { let t = a.text(i); let r = rules.Reader.new(t); r.texts() }
+priv fn gesture(g: rules.PageGesture) -> str { match g { .None => "null", .Next => "\"next\"", .Prev => "\"prev\"", .Tap => "\"tap\"" } }
+priv fn index(i: Option<u64>) -> str { if i is .Some(n) { "$n" } else { "-1" } }
+priv fn compared(a: Args, i: u64) -> Option<i64> { if a.on(i) is .Some(n) { .Some(n.to_i64()) } else { .None } }
+priv fn mode(m: Option<rules.FollowMode>) -> str { if m is .Some(x) { match x { .Sentence => "\"sentence\"", .Unsynced => "\"unsynced\"", .Text => "\"text\"" } } else { "null" } }
+
+/// Reads a file given in hexadecimal; the read numbered `fails` does not work.
+priv fn tags(a: Args) -> str {
+    let hex: str = a.s(0)
+    let file = Vec.with_capacity<u8>(hex.len() / 2)
+    for i in 0..hex.len() / 2 { file.push(nibble(hex.byte(i * 2)) * 16 + nibble(hex.byte(i * 2 + 1))) }
+    let r = rules.TagReader.new(if a.b(1) { .Some(file.len()) } else { .None })
+    let step: rules.TagStep = rules.TagStep.Read { offset: 0, length: 16 }
+    let (reads, fails, asked) = (0u64, a.on(2) ?? 1000000.0, 0u64)
+    while step is .Read { offset, length } {
+        reads += 1
+        asked += length
+        if reads.to_f64() == fails { step = r.unread(); continue }
+        let from = std.num.min(offset, file.len())
+        step = r.fed(file.view_of()[from..std.num.min(from + length, file.len())])
+    }
+    match step { .Done => "[\"done\",${json(r.tags)},$reads,$asked]", .Nothing => "[\"nothing\",null,$reads,$asked]", _ => "[\"failed\",null,$reads,$asked]" }
+}
+priv fn nibble(b: u8) -> u8 { if b >= 'a' { b - 'a' + 10 } else { b - '0' } }
+
+fn four(f: str, a: Args) -> Option<str> fails { std.json.Bad } {
+    .Some(match f {
+        "tags" => tags(a),
+        "parseReadalongLabel" => { let l = rules.read_label(a.s(0)); "{\"number\":${onum(l.number)},\"series\":${json(l.series)},\"key\":${json(l.key)}}" },
+        "readalongMatchScore" => num(rules.label_score(rules.read_label(a.s(0)), rules.read_label(a.s(1)))),
+        "normalizeReadalongText" => json(rules.plain_words(a.s(0))),
+        "hrefsMatch" => json(rules.same_page(a.s(0), a.s(1))),
+        "inSyncRecoveryGap" => json(rules.in_gap(sentence(a, 0)?.gaps, a.n(1))),
+        "findActiveFragmentIndex" => { let m = sentence(a, 0)?; index(rules.sentence_at(m.sentences, a.n(1), a.n(2), m.gaps)) },
+        "shouldTurnToIllustration" => json(rules.turns_to_picture(a.s(0), a.b(1), a.b(2), a.s(3), a.on(4), a.b(5))),
+        "normalizeSyncNeedle" => json(rules.page_needle(a.s(0))),
+        "syncMapPrecision" => json(sentence(a, 0)?.is_followed()),
+        "readAlongMode" => mode(a.book(0)?.follow_mode(if a.on(1) is .Some(n) { .Some(n > 0.0) } else { .None }, a.b(2))),
+        "groupCompanions" => { let b = a.book(0)?; let g = b.companion_groups(); "[${json(g.text)},${json(g.extras)},${json(g.pictures)},${g.only_file},${b.has_extras()}]" },
+        "companionOpenUrl" => json(rules.may_open(a.s(0), a.b(1), a.s(2))),
+        "describeCompanion" => { let c = a.j<rules.CompanionFile>(0)?; "[${json(c.describe())},${json(c.kind_label())}]" },
+        "readerStorageKey" => json(rules.reader_key(a.s(0), a.s(1), a.s(2))),
+        "anchorAfterRelocation" => { let p = rules.place_after_page(a.os(0), a.os(1), a.os(2), rules.on_page(compared(a, 3), compared(a, 4)), a.b(5)); "[${json(p.0)},${p.1}]" },
+        "narrationTextOffset" => num(rules.narrated_letter(sentence(a, 0)?.sentences[0], a.n(1), a.n(2))),
+        "pageTurnAtEdge" => gesture(rules.edge_turn(a.n(0), a.n(1))),
+        "classifyPageGesture" => gesture(rules.page_gesture(a.n(0), a.n(1), a.n(2))),
+        "readerFontScaleBucket" => json(rules.font_bucket(a.b(0), a.b(1))),
+        "readStoredFontScale" => { let keys = rules.font_keys(a.b(0), a.b(1)); let held: Option<str> = .None; let all = a.j<Map<str, str>>(2)?; for k in keys { if held is .None { held = all.lookup(k) } }; num(rules.font_scale(held)) },
+        "pageText" => {
+            let p = rules.page_text(list_of(a, 0))
+            let m = sentence(a, 1)?
+            let all = p.sentences(m.sentences, a.s(2))
+            "[${json(p.text)},${json(p.find(rules.page_needle(a.s(3)), 0))},${json([s.index for s in all])},${index(rules.sentence_of_tap(all, if all.len() > 1 { all[1].start } else { 0 }))}]"
+        },
+        "epubEntryUrl" => json(if rules.web_url(a.s(0), "") is .Some(u) { rules.epub_entry(u, a.s(1)) } else { Option<str>.None }),
+        "supportsStreamingEpub" => json(if rules.web_url(a.s(0), "") is .Some(u) { rules.streams_epub(u) } else { false }),
+        "readingAchievements" => json(rules.achievements(a.books(0)?, a.n(1), a.n(2), a.b(3))),
+        "readingRivalries" => json(rules.rivalries(a.books(0)?, a.s(1), a.b(2))),
+        "wrappedSlides" => json(year(a)?.slides()),
+        "wrappedWords" => {
+            let y = year(a)?
+            let by_pull = y.pull_books.len() > 0
+            let b = y.best_book()
+            let o = rules.Out.new()
+            o.open('['); o.raw(json(y.top_genre())); o.raw(json(if b is .Some(x) { x.stats(by_pull) } else { Vec.new<str>() })); o.raw(json([x.pull_line() for x in y.pull_books])); o.raw(json(y.measured_since())); o.raw(json(y.details_note())); o.raw(json(if y.fastest is .Some(x) { x.fast_line() } else { "" }))
+            let k = rules.listener_kind(y.hour_seconds)
+            o.raw(if k is .Some(x) { "[${json(x.0)},${json(x.1)},${x.2}]" } else { "null" }); o.raw(json(rules.best_weekday(y.weekday_seconds))); o.raw(json(rules.best_month(y.month_seconds)))
+            let w = rules.finished_wall(y.finished.len(), 4); o.raw("[${w.0},${w.1}]")
+            o.close(']'); o.done()
+        },
+        "hourLabel" => json(rules.hour_words(a.n(0).to_u64())),
+        "durationLabel" => json(rules.length_words(a.n(0))),
+        "minutesComparison" => json(rules.length_compared(a.n(0))),
+        "shortDate" => json(rules.short_date(a.s(0))),
+        "wholeNumber" => json(rules.grouped(rules.round(a.n(0)))),
+        "companion" => {
+            let (step, out, status) = (rules.companion_start(a.b(0)), "", if a.on(2) is .Some(n) { Option<u32>.Some(n.to_u32()) } else { Option<u32>.None })
+            while true { match step {
+                .ReadCopy { fetch_next } => { out.push("read "); step = rules.companion_copy_read(a.b(1), fetch_next) }, .Fetch => { out.push("fetch "); step = rules.companion_fetched(status) },
+                .Use => { out.push("copy"); break }, .Save => { out.push("save"); break }, .Fail => { out.push("fail"); break },
+            } }
+            json(out)
+        },
+        "followWords" => { let v: Vec<str> = []; for m in [rules.FollowMode.Sentence, rules.FollowMode.Unsynced, rules.FollowMode.Text] { let w = m.words(); v.push("[${json(w.0)},${json(w.1)}]") }; "[${std.text.join(v, ",")}]" },
+        "indexPositionForCaret" => index(rules.page_text(list_of(a, 0)).at(a.n(1).to_u64(), a.n(2).to_u64())),
+        "repeatedNarratedPageTurn" => { let last: Option<rules.PageTurn> = if a.os(0) is .Some(t) { .Some(rules.PageTurn { to: t, from: a.s(1), layout: a.n(2) }) } else { .None }; json(last == Option<rules.PageTurn>.Some(rules.PageTurn { to: a.s(3), from: a.s(4), layout: a.n(5) })) },
+        "PALETTES" => { let v = ["[${json(p.0)},${json(rules.colour_words(p.1))},${json(rules.colour_words(p.2))},${json(rules.colour_words(p.3))}]" for p in rules.PALETTES]; "[${std.text.join(v, ",")}]" },
+        "GENRE_THEMES" => { let v = ["[${json(p.0)},${json(p.1)},${json(p.2)},${json(p.3)},${json(p.4)}]" for p in rules.THEMES]; "[${std.text.join(v, ",")}]" },
+        _ => return .None,
+    })
+}

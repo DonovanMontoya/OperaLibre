@@ -1,0 +1,204 @@
+/// Folio: falling blocks at a pace that leaves room for a story. A well of 10 by 18, all seven pieces before any comes
+/// twice, and generous turns at the walls.
+namespace rules
+
+pub const WELL_COLS: i64 = 10
+pub const WELL_ROWS: i64 = 18
+/// The pieces by number: I, O, T, S, Z, J and L. Their colour on the board is one more.
+pub const PIECE_NAMES: str = "IOTSZJL"
+
+/// Each piece in its four turns as the bits of a square of 4 by 4, the first row lowest.
+priv const TURNS: [[u16; 4]; 7] = [
+    [0x00F0, 0x4444, 0x0F00, 0x2222], [0x0066, 0x0066, 0x0066, 0x0066], [0x0072, 0x0262, 0x0270, 0x0232], [0x0036, 0x0462, 0x0360, 0x0231], [0x0063, 0x0264, 0x0630, 0x0132], [0x0071, 0x0226, 0x0470, 0x0322], [0x0074, 0x0622, 0x0170, 0x0223],
+]
+
+@derive(Copy, Eq, std.Json)
+pub struct Piece { pub kind: u8, pub rot: i64, pub row: i64, pub col: i64 }
+
+@derive(Copy, Eq)
+pub struct Folio {
+    /// 0 for empty, else a piece's colour, row by row from the top.
+    pub board: [u8; 180]
+    pub active: Piece
+    pub hold: Option<u8>
+    pub can_hold: bool
+    /// The pieces to come; `queued` says how many of these count.
+    pub queue: [u8; 14]
+    pub queued: u64
+    pub score: f64
+    pub best: f64
+    pub lines: f64
+    pub level: f64
+    pub combo: f64
+    pub over: bool
+}
+
+/// The four cells of a piece as row and column.
+pub fn Piece.cells(p: Piece) -> [(i64, i64); 4] {
+    let (bits, out, n) = (TURNS[p.kind.to_u64()][(((p.rot % 4) + 4) % 4).to_u64()], [(0i64, 0i64); 4], 0u64)
+    for i in 0..16u16 { if (bits >> i) & 1 == 1 { out[n] = (p.row + (i / 4).to_i64(), p.col + (i % 4).to_i64()); n += 1 } }
+    out
+}
+
+pub fn Folio.fits(f: Folio, p: Piece) -> bool {
+    for c in p.cells() { if c.1 < 0 || c.1 >= WELL_COLS || c.0 >= WELL_ROWS { return false }; if c.0 >= 0 { if f.board[(c.0 * WELL_COLS + c.1).to_u64()] != 0 { return false } } }
+    true
+}
+
+/// Keeps at least seven pieces in sight.
+priv fn Folio.fill(mut f: Folio, mut c: Chance) {
+    while f.queued < 7 {
+        let bag: Vec<u8> = [0, 1, 2, 3, 4, 5, 6]
+        mix_up(mut bag, mut c)
+        for k in bag { f.queue[f.queued] = k; f.queued += 1 }
+    }
+}
+priv fn Folio.draw(mut f: Folio, mut c: Chance) -> Piece {
+    f.fill(mut c)
+    let k = f.queue[0]
+    for i in 1..f.queued { f.queue[i - 1] = f.queue[i] }
+    f.queued -= 1
+    f.queue[f.queued] = 0
+    fresh_piece(k)
+}
+priv fn fresh_piece(kind: u8) -> Piece { Piece { kind, rot: 0, row: if kind == 0 { -1 } else { 0 }, col: 3 } }
+
+/// How long a row takes to fall, in milliseconds.
+pub fn fall_ms(level: f64) -> f64 { most(240.0, 860.0 - (most(1.0, level) - 1.0) * 55.0) }
+
+pub fn Folio.new(best: f64, mut c: Chance) -> Folio {
+    let f = Folio { board: [0u8; 180], active: fresh_piece(0), hold: .None, can_hold: true, queue: [0u8; 14], queued: 0, score: 0.0, best: most(0.0, floor(best)), lines: 0.0, level: 1.0, combo: 0.0, over: false }
+    f.active = f.draw(mut c)
+    f
+}
+
+/// Where the piece would land.
+pub fn Folio.landing(f: Folio) -> i64 { let p = f.active; while f.fits(Piece { row: p.row + 1, ..p }) { p.row += 1 }; p.row }
+
+/// Moves the piece if there is room.
+pub fn Folio.shift(mut f: Folio, rows: i64, cols: i64) -> bool {
+    let p = Piece { row: f.active.row + rows, col: f.active.col + cols, ..f.active }
+    if f.over || !f.fits(p) { return false }
+    f.active = p
+    true
+}
+
+priv const LONG_KICKS: [(i64, i64); 8] = [(0, 0), (0, -1), (0, 1), (0, -2), (0, 2), (-1, 0), (-2, 0), (0, 0)]
+priv const KICKS: [(i64, i64); 8] = [(0, 0), (0, -1), (0, 1), (-1, 0), (-1, -1), (-1, 1), (0, -2), (0, 2)]
+
+/// Turns it, a little aside or up where a wall or block is in the way.
+pub fn Folio.turn(mut f: Folio, by: i64) -> bool {
+    if f.over { return false }
+    for k in (if f.active.kind == 0 { LONG_KICKS } else { KICKS }) {
+        let p = Piece { kind: f.active.kind, rot: ((f.active.rot + by) % 4 + 4) % 4, row: f.active.row + k.0, col: f.active.col + k.1 }
+        if f.fits(p) { f.active = p; return true }
+    }
+    false
+}
+
+/// Puts the piece aside for later, once for each piece that falls.
+pub fn Folio.set_aside(mut f: Folio, mut c: Chance) -> bool {
+    if f.over || !f.can_hold { return false }
+    let old = f
+    let next = if f.hold is .Some(k) { fresh_piece(k) } else { f.draw(mut c) }
+    if !f.fits(next) { f = old; return false }
+    f.hold = .Some(old.active.kind)
+    f.active = next
+    f.can_hold = false
+    true
+}
+
+/// What a landing brought: the full rows, one bit each, and the points.
+@derive(Copy, Eq)
+pub struct Landing { pub rows: u32, pub points: f64 }
+
+pub fn Folio.land(mut f: Folio, bonus: f64, mut c: Chance) -> Landing {
+    let top = false
+    for x in f.active.cells() { if x.0 < 0 { top = true } else if x.0 < WELL_ROWS && x.1 >= 0 && x.1 < WELL_COLS { f.board[(x.0 * WELL_COLS + x.1).to_u64()] = f.active.kind + 1 } }
+    let (rows, count, to) = (0u32, 0.0f64, 18u64)
+    // From the bottom up, full rows out and the others down.
+    for k in 0..18u64 {
+        let row = 17 - k
+        let full = true
+        for col in 0..10u64 { if f.board[row * 10 + col] == 0 { full = false; break } }
+        if full { rows = rows | (1u32 << row.to_u32()); count += 1.0; continue }
+        to -= 1
+        if to != row { for col in 0..10u64 { f.board[to * 10 + col] = f.board[row * 10 + col] } }
+    }
+    for i in 0..to * 10 { f.board[i] = 0 }
+    f.combo = if count > 0.0 { f.combo + 1.0 } else { 0.0 }
+    let line = [0.0f64, 100.0, 300.0, 500.0, 800.0][count.to_u64()]
+    let points = line * f.level + (if f.combo > 1.0 { (f.combo - 1.0) * 50.0 * f.level } else { 0.0 }) + bonus
+    f.score += points
+    f.best = most(f.best, f.score)
+    f.lines += count
+    f.level = 1.0 + floor(f.lines / 10.0)
+    f.can_hold = true
+    f.active = f.draw(mut c)
+    f.over = top || !f.fits(f.active)
+    Landing { rows, points }
+}
+
+/// Lets it fall at once, for two points a row.
+pub fn Folio.drop(mut f: Folio, mut c: Chance) -> Option<Landing> {
+    if f.over { return .None }
+    let row = f.landing()
+    let far = most(0.0, (row - f.active.row).to_f64())
+    f.active.row = row
+    .Some(f.land(far * 2.0, mut c))
+}
+
+priv fn piece_number(s: str) -> Option<u8> { if s.len() == 1 { for i in 0..7u64 { if PIECE_NAMES.byte(i) == s.byte(0) { return .Some(i.to_u8()) } } }; .None }
+priv fn piece_name(k: u8) -> str { PIECE_NAMES[k.to_u64()..k.to_u64() + 1].clone() }
+
+/// A game to go on with, as the TypeScript app stored it too. Anything unsound begins a new one but keeps the best score.
+pub fn read_folio(text: [u8], mut c: Chance) -> Folio {
+    let r = Reader.new(text)
+    let f = Folio { board: [0u8; 180], active: fresh_piece(0), hold: .None, can_hold: true, queue: [0u8; 14], queued: 0, score: 0.0, best: 0.0, lines: 0.0, level: 1.0, combo: 0.0, over: false }
+    let (cells, active, over, sound, waiting, listed) = (0u64, Option<Piece>.None, false, true, Vec.new<u8>(), true)
+    if r.object() { while r.key() is .Some(k) { match k {
+        "bestScore" => f.best = saved_score(mut r), "score" => f.score = saved_score(mut r), "gameOver" => { over = r.kind() != "null" && r.maybe_flag() != Option<bool>.Some(false) }, "canHold" => f.can_hold = r.maybe_flag() ?? true,
+        "lines" => f.lines = saved_count(mut r), "combo" => f.combo = saved_count(mut r), "hold" => f.hold = piece_number(r.text()),
+        "board" => { let rows: u64 = 0; if r.list() { while r.more() {
+            let n: u64 = 0
+            if r.list() { while r.more() { let x = r.maybe_number() ?? -1.0; if is_whole(x) && x >= 0.0 && x <= 7.0 { if cells < 180 { f.board[cells] = x.to_u8() }; cells += 1 } else { sound = false }; n += 1 } }
+            if n != 10 { sound = false }
+            rows += 1
+        } }; if rows != 18 { sound = false } },
+        "queue" => { listed = r.kind() == "list"; if r.list() { while r.more() { if piece_number(r.text()) is .Some(p) { waiting.push(p) } else { listed = false } } } },
+        "active" => { if r.object() {
+            let (kind, rot, row, col) = (Option<u8>.None, NAN, NAN, NAN)
+            while r.key() is .Some(a) { match a { "kind" => kind = piece_number(r.text()), "rot" => rot = r.maybe_number() ?? NAN, "row" => row = r.maybe_number() ?? NAN, "col" => col = r.maybe_number() ?? NAN, _ => r.skip() } }
+            if kind is .Some(p) { if is_whole(rot) && is_whole(row) && is_whole(col) && row.abs() < 1000.0 && col.abs() < 1000.0 { active = .Some(Piece { kind: p, rot: ((rot.to_i64() % 4) + 4) % 4, row: row.to_i64(), col: col.to_i64() }) } }
+        } },
+        _ => r.skip(),
+    } } }
+    if !r.ends() { return Folio.new(0.0, mut c) }
+    if !sound || cells != 180 || over { return Folio.new(f.best, mut c) }
+    if listed { for p in waiting { if f.queued < 14 { f.queue[f.queued] = p; f.queued += 1 } } }
+    f.fill(mut c)
+    f.active = fresh_piece(f.queue[0])
+    if active is .Some(p) { if f.fits(p) { f.active = p } }
+    if !f.fits(f.active) { return Folio.new(f.best, mut c) }
+    f.best = most(f.best, f.score)
+    f.level = 1.0 + floor(f.lines / 10.0)
+    f
+}
+priv fn saved_score(mut r: Reader) -> f64 { let n = r.maybe_number() ?? 0.0; if n.is_finite() && n > 0.0 { floor(n) } else { 0.0 } }
+priv fn saved_count(mut r: Reader) -> f64 { let n = r.maybe_number() ?? 0.0; if is_whole(n) && n > 0.0 { n } else { 0.0 } }
+
+pub fn Folio.write(f: Folio) -> str {
+    let o = Out.new()
+    o.open('{')
+    o.key("board"); o.open('[')
+    for row in 0..18u64 { o.open('['); for col in 0..10u64 { o.number(f.board[row * 10 + col].to_f64()) }; o.close(']') }
+    o.close(']')
+    o.key("active"); o.open('{'); o.field("kind", piece_name(f.active.kind)); o.field_number("rot", f.active.rot.to_f64()); o.field_number("row", f.active.row.to_f64()); o.field_number("col", f.active.col.to_f64()); o.close('}')
+    o.field_or_null("hold", if f.hold is .Some(k) { .Some(piece_name(k)) } else { .None })
+    o.key("canHold"); o.flag(f.can_hold)
+    o.key("queue"); o.open('['); for i in 0..f.queued { o.text(piece_name(f.queue[i])) }; o.close(']')
+    o.field_number("score", f.score); o.field_number("bestScore", f.best); o.field_number("lines", f.lines); o.field_number("level", f.level); o.field_number("combo", f.combo)
+    o.key("gameOver"); o.flag(f.over)
+    o.close('}')
+    o.done()
+}

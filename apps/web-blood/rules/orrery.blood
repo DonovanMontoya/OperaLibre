@@ -1,0 +1,302 @@
+/// Orrery: heavenly bodies fall into a well, and two alike become the next larger. A small world of round, rolling
+/// bodies, moved in steps of a 120th of a second so that it runs the same on every screen.
+namespace rules
+
+/// Name, radius, points, colour, light, rim and the sign on it: colour is never the only mark.
+pub const BODIES: [(str, f64, f64, str, str, str, str); 10] = [
+    ("Spark", 13.0, 2.0, "#d9b977", "#fff4d6", "#8b6930", "dot"), ("Ember", 17.5, 4.0, "#c25b49", "#f0a18e", "#752c21", "spark"), ("Pebble", 22.5, 8.0, "#5a8c6e", "#a8d4b7", "#2c4f3b", "band"), ("Crescent", 28.0, 16.0, "#4b7b91", "#9ecae0", "#264656", "crescent"),
+    ("Copper", 34.0, 32.0, "#b5743c", "#e8b580", "#683c19", "cross"), ("Pearl", 40.5, 64.0, "#c7beb2", "#faf6ee", "#6f675d", "crater"), ("Amber", 47.5, 128.0, "#c79234", "#f5d487", "#744f14", "stripes"), ("Indigo", 55.0, 256.0, "#545694", "#a1a4e0", "#2b2d5c", "compass"),
+    ("Saturn", 63.0, 512.0, "#874f78", "#d49ec5", "#4d2543", "ring"), ("Sun", 72.0, 1024.0, "#d9a43b", "#fff2bd", "#875b12", "sun"),
+]
+priv const RADIUS: [f64; 10] = [13.0, 17.5, 22.5, 28.0, 34.0, 40.5, 47.5, 55.0, 63.0, 72.0]
+
+pub const WORLD_WIDTH: f64 = 400.0
+pub const WORLD_HEIGHT: f64 = 352.0
+pub const WELL_LEFT: f64 = 18.0
+pub const WELL_RIGHT: f64 = 382.0
+pub const WELL_BOTTOM: f64 = 342.0
+pub const RIM_Y: f64 = 78.0
+pub const DROP_Y: f64 = 38.0
+pub const OVERFLOW_LIMIT: f64 = 2.8
+priv const NOVA_BONUS: f64 = 2500.0
+
+priv const STEP: f64 = 0.008333333333333333
+priv const PULL: f64 = 1750.0
+/// e^(-0.22 * STEP) and e^(-1.1 * STEP).
+priv const DRAG: f64 = 0.9981683461956866
+priv const SPIN_DRAG: f64 = 0.9908752191401066
+priv const BOUNCE: f64 = 0.16
+priv const BOUNCE_SPEED: f64 = 65.0
+/// How long a body counts as falling after its drop.
+priv const GRACE: f64 = 1.15
+
+@derive(Copy, Eq, std.Json)
+pub struct Orb { pub id: f64, pub tier: u64, pub x: f64, pub y: f64, pub vx: f64, pub vy: f64, pub angle: f64, pub omega: f64, pub age: f64, pub pop: f64 }
+
+@derive(Copy, Eq, std.Json)
+pub struct Merge { pub x: f64, pub y: f64, pub tier: u64, pub nova: bool, pub points: f64, pub combo: f64 }
+
+pub struct Orrery {
+    pub orbs: Vec<Orb>
+    pub next_id: f64
+    pub current: u64
+    pub next: u64
+    pub can_swap: bool
+    pub score: f64
+    pub best: f64
+    pub highest: u64
+    pub combo: f64
+    pub combo_left: f64
+    pub overflow: f64
+    pub over: bool
+    pub waiting: f64
+}
+
+/// One of the five smallest, the smaller the likelier; the larger of them once they have been seen.
+priv fn pick_body(mut c: Chance, highest: u64) -> u64 {
+    let weights = [30.0f64, 27.0, 21.0, 14.0, 8.0]
+    let pool = std.num.min(5, std.num.max(3, highest + 1))
+    let sum = 0.0f64
+    for i in 0..pool { sum += weights[i] }
+    let at = c.next() * sum
+    for i in 0..pool { at -= weights[i]; if at <= 0.0 { return i } }
+    0
+}
+
+pub fn drop_x(x: f64, tier: u64) -> f64 { let r = RADIUS[std.num.min(tier, 9)]; most(WELL_LEFT + r + 3.0, least(WELL_RIGHT - r - 3.0, x)) }
+
+/// Where a body let go at `x` first touches something, so that the line of aim ends there.
+pub fn Orrery.landing(o: Orrery, x: f64, tier: u64) -> f64 {
+    let r = RADIUS[std.num.min(tier, 9)]
+    let y = WELL_BOTTOM - r
+    for b in o.orbs {
+        let (both, dx) = (r + RADIUS[b.tier], (x - b.x).abs())
+        if dx >= both { continue }
+        let at = b.y - std.f64.sqrt(both * both - dx * dx)
+        if at >= DROP_Y && at < y { y = at }
+    }
+    y
+}
+
+pub fn Orrery.new(best: f64, highest: f64, mut c: Chance) -> Orrery {
+    let current = pick_body(mut c, 0)
+    Orrery { orbs: [], next_id: 1.0, current, next: pick_body(mut c, 0), can_swap: true, score: 0.0, best: most(0.0, floor(best)), highest: if highest.is_nan() { 0 } else { between(0.0, floor(highest), 9.0).to_u64() }, combo: 0.0, combo_left: 0.0, overflow: 0.0, over: false, waiting: 0.0 }
+}
+
+pub fn Orrery.write(o: Orrery) -> str {
+    let w = Out.new()
+    w.open('{')
+    w.key("orbs"); w.open('[')
+    if !o.over { for b in o.orbs { w.open('{'); w.field_number("tier", b.tier.to_f64()); w.field_number("x", round(b.x * 10.0) / 10.0); w.field_number("y", round(b.y * 10.0) / 10.0); w.field_number("angle", round(b.angle * 100.0) / 100.0); w.close('}') } }
+    w.close(']')
+    w.field_number("currentTier", o.current.to_f64()); w.field_number("nextTier", o.next.to_f64()); w.key("canSwap"); w.flag(o.can_swap)
+    w.field_number("score", if o.over { 0.0 } else { o.score }); w.field_number("bestScore", o.best); w.field_number("highestTier", o.highest.to_f64())
+    w.close('}')
+    w.done()
+}
+
+priv fn saved_tier(mut r: Reader, limit: f64) -> Option<u64> { let n = r.maybe_number() ?? -1.0; if is_whole(n) && n >= 0.0 && n < limit { .Some(n.to_u64()) } else { .None } }
+
+/// A game to go on with. Bodies that make no sense are left out, the others put back inside the well.
+pub fn read_orrery(text: [u8], mut c: Chance) -> Orrery {
+    let r = Reader.new(text)
+    let o = Orrery { orbs: [], next_id: 1.0, current: 0, next: 0, can_swap: true, score: 0.0, best: 0.0, highest: 0, combo: 0.0, combo_left: 0.0, overflow: 0.0, over: false, waiting: 0.0 }
+    let (current, next, seen) = (Option<u64>.None, Option<u64>.None, 0u64)
+    if !r.object() { return Orrery.new(0.0, 0.0, mut c) }
+    while r.key() is .Some(k) { match k {
+        "bestScore" => o.best = saved_score(mut r), "score" => o.score = saved_score(mut r), "highestTier" => o.highest = saved_tier(mut r, 10.0) ?? 0, "canSwap" => o.can_swap = r.maybe_flag() ?? true,
+        "currentTier" => current = saved_tier(mut r, 5.0), "nextTier" => next = saved_tier(mut r, 5.0),
+        "orbs" => { if r.list() { while r.more() {
+            let (tier, x, y, angle) = (Option<u64>.None, NAN, NAN, 0.0f64)
+            if r.object() { while r.key() is .Some(f) { match f { "tier" => tier = saved_tier(mut r, 10.0), "x" => x = r.maybe_number() ?? NAN, "y" => y = r.maybe_number() ?? NAN, "angle" => angle = r.maybe_number() ?? 0.0, _ => r.skip() } } }
+            seen += 1
+            if seen > 64 || !x.is_finite() || !y.is_finite() { continue }
+            if tier is .Some(t) {
+                let s = RADIUS[t]
+                let at = most(DROP_Y, least(WELL_BOTTOM - s, y))
+                o.orbs.push(Orb { id: o.next_id, tier: t, x: most(WELL_LEFT + s, least(WELL_RIGHT - s, x)), y: at, vx: 0.0, vy: 0.0, angle, omega: 0.0, age: if at <= DROP_Y + 6.0 { 0.0 } else { GRACE + 1.0 }, pop: 0.0 })
+                o.next_id += 1.0
+            }
+        } } },
+        _ => r.skip(),
+    } }
+    if !r.ends() { return Orrery.new(0.0, 0.0, mut c) }
+    o.current = if current is .Some(t) { t } else { pick_body(mut c, o.highest) }
+    o.next = if next is .Some(t) { t } else { pick_body(mut c, o.highest) }
+    o.best = most(o.best, o.score)
+    for b in o.orbs { o.highest = std.num.max(o.highest, b.tier) }
+    o
+}
+
+pub fn Orrery.swap(mut o: Orrery) -> bool {
+    if o.over || !o.can_swap { return false }
+    let x = o.current
+    o.current = o.next
+    o.next = x
+    o.can_swap = false
+    true
+}
+
+/// Lets the body in hand go.
+pub fn Orrery.drop(mut o: Orrery, x: f64, mut c: Chance) -> bool {
+    if o.over { return false }
+    let tier = o.current
+    o.orbs.push(Orb { id: o.next_id, tier, x: drop_x(x, tier), y: DROP_Y, vx: (c.next() - 0.5) * 3.0, vy: 0.0, angle: 0.0, omega: 0.0, age: 0.0, pop: 0.25 })
+    o.next_id += 1.0
+    o.current = o.next
+    o.next = pick_body(mut c, o.highest)
+    o.can_swap = true
+    o.highest = std.num.max(o.highest, tier)
+    true
+}
+
+priv fn Orb.is_slower(b: Orb, speed: f64) -> bool { b.vx * b.vx + b.vy * b.vy < speed * speed }
+
+pub fn Orrery.is_settled(o: Orrery) -> bool { for b in o.orbs { if !(b.is_slower(10.0) && b.omega.abs() < 0.2 && b.age > 0.45) { return false } }; true }
+
+/// A push at a wall: turns the speed `into` it round and lets the body roll along it. Answers the change of the speed
+/// into it, along it, and of the spin.
+priv fn wall_push(into: f64, along: f64, weight: f64, mass: f64, grip: f64, r: f64) -> (f64, f64, f64) {
+    let (light, turning) = (1.0 / mass, 2.0 / (mass * r * r))
+    let push = -(1.0 + (if into > BOUNCE_SPEED { BOUNCE } else { 0.0 })) * into / light
+    let limit = push.abs() * grip + weight * grip
+    let roll = most(-limit, least(limit, -along / (light + r * r * turning)))
+    (push * light, roll * light, roll * r * turning)
+}
+
+priv fn Orb.hold_in(mut b: Orb, moving: bool) {
+    let r = RADIUS[b.tier]
+    let mass = r * r
+    if b.y + r > WELL_BOTTOM {
+        b.y = WELL_BOTTOM - r
+        if moving && b.vy > 0.0 { let p = wall_push(b.vy, b.vx - b.omega * r, PULL * STEP * mass, mass, 0.42, r); b.vy += p.0; b.vx += p.1; b.omega -= p.2 }
+    }
+    if b.x - r < WELL_LEFT {
+        b.x = WELL_LEFT + r
+        if moving && b.vx < 0.0 { let p = wall_push(-b.vx, b.vy + b.omega * r, 0.0, mass, 0.26, r); b.vx -= p.0; b.vy += p.1; b.omega += p.2 }
+    }
+    if b.x + r > WELL_RIGHT {
+        b.x = WELL_RIGHT - r
+        if moving && b.vx > 0.0 { let p = wall_push(b.vx, b.vy - b.omega * r, 0.0, mass, 0.26, r); b.vx += p.0; b.vy += p.1; b.omega -= p.2 }
+    }
+}
+
+/// Two bodies that touch become one, or a burst when they were suns.
+priv fn Orrery.merge(mut o: Orrery, mut events: Vec<Merge>) {
+    let n = o.orbs.len()
+    let gone = 0u64
+    let taken: Vec<bool> = [false for _ in 0..n]
+    let born: Vec<Orb> = []
+    for i in 0..n {
+        if taken[i] { continue }
+        let a = o.orbs[i]
+        for k in i + 1..n {
+            let b = o.orbs[k]
+            if taken[k] || a.tier != b.tier { continue }
+            let (dx, dy, near) = (b.x - a.x, b.y - a.y, RADIUS[a.tier] + RADIUS[b.tier] + 1.2)
+            if dx * dx + dy * dy > near * near { continue }
+            taken[i] = true
+            taken[k] = true
+            gone += 2
+            let (x, y, nova) = ((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, a.tier >= 9)
+            o.combo = if o.combo_left > 0.0 { o.combo + 1.0 } else { 1.0 }
+            o.combo_left = 1.25
+            let points = round((if nova { NOVA_BONUS } else { BODIES[a.tier + 1].2 }) * (1.0 + (o.combo - 1.0) * 0.35))
+            o.score += points
+            o.best = most(o.best, o.score)
+            let tier = if nova { a.tier } else { a.tier + 1 }
+            if !nova {
+                let r = RADIUS[tier]
+                born.push(Orb { id: o.next_id, tier, x: most(WELL_LEFT + r, least(WELL_RIGHT - r, x)), y: least(WELL_BOTTOM - r, y), vx: (a.vx + b.vx) * 0.35, vy: least((a.vy + b.vy) * 0.35, 0.0), angle: (a.angle + b.angle) * 0.5, omega: (a.omega + b.omega) * 0.3, age: most(a.age, b.age), pop: 1.0 })
+                o.next_id += 1.0
+                o.highest = std.num.max(o.highest, tier)
+            }
+            events.push(Merge { x, y, tier, nova, points, combo: o.combo })
+            break
+        }
+    }
+    if gone == 0 { return }
+    let to: u64 = 0
+    for i in 0..n { if !taken[i] { o.orbs[to] = o.orbs[i]; to += 1 } }
+    o.orbs.truncate(to)
+    for b in born { o.orbs.push(b) }
+}
+
+/// Pushes two bodies apart that overlap, with the grip that makes them roll on each other.
+priv fn part_pair(mut a: Orb, mut b: Orb, first: bool) {
+    let (ra, rb) = (RADIUS[a.tier], RADIUS[b.tier])
+    let (dx, dy, near) = (b.x - a.x, b.y - a.y, ra + rb)
+    let far = dx * dx + dy * dy
+    if far >= near * near { return }
+    let apart = std.f64.sqrt(far)
+    let (nx, ny) = if apart > 0.0001 { (dx / apart, dy / apart) } else { (0.0f64, -1.0f64) }
+    let (ma, mb) = (ra * ra, rb * rb)
+    let (la, lb, ta, tb) = (1.0 / ma, 1.0 / mb, 2.0 / (ma * ra * ra), 2.0 / (mb * rb * rb))
+    let light = la + lb
+    let gap = most(near - apart - 0.04, 0.0) * 0.65 / light
+    a.x -= nx * gap * la
+    a.y -= ny * gap * la
+    b.x += nx * gap * lb
+    b.y += ny * gap * lb
+    let speed = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny
+    if !(speed < 0.0) { return }
+    let push = -(1.0 + (if first && -speed > BOUNCE_SPEED { BOUNCE } else { 0.0 })) * speed / light
+    a.vx -= push * nx * la
+    a.vy -= push * ny * la
+    b.vx += push * nx * lb
+    b.vy += push * ny * lb
+    let (sx, sy) = (-ny, nx)
+    let slip = (b.vx - a.vx) * sx + (b.vy - a.vy) * sy - b.omega * rb - a.omega * ra
+    let limit = push * 0.24
+    let roll = most(-limit, least(limit, -slip / (light + ra * ra * ta + rb * rb * tb)))
+    a.vx -= roll * sx * la
+    a.vy -= roll * sy * la
+    a.omega -= roll * ra * ta
+    b.vx += roll * sx * lb
+    b.vy += roll * sy * lb
+    b.omega -= roll * rb * tb
+}
+
+priv fn Orrery.step_once(mut o: Orrery, mut events: Vec<Merge>) {
+    if o.combo_left > 0.0 { o.combo_left = most(0.0, o.combo_left - STEP); if o.combo_left == 0.0 { o.combo = 0.0 } }
+    for b in mut o.orbs {
+        b.age += STEP
+        if b.pop > 0.0 { b.pop = most(0.0, b.pop - STEP * 5.5) }
+        b.vy += PULL * STEP
+        b.vx = b.vx * DRAG
+        b.vy = b.vy * DRAG
+        b.omega = b.omega * SPIN_DRAG
+        b.x += b.vx * STEP
+        b.y += b.vy * STEP
+        b.angle += b.omega * STEP
+    }
+    // Before anything is pushed, so that the neighbours settle round the new body.
+    o.merge(mut events)
+    let n = o.orbs.len()
+    for turn in 0..8u64 {
+        for i in 0..n {
+            let a = o.orbs[i]
+            for k in i + 1..n { let b = o.orbs[k]; part_pair(mut a, mut b, turn == 0); o.orbs[k] = b }
+            a.hold_in(turn < 2)
+            o.orbs[i] = a
+        }
+    }
+    let high = false
+    for b in mut o.orbs {
+        // What hardly moves comes to rest.
+        if b.age > 0.35 && b.is_slower(4.5) && b.omega.abs() < 0.08 { b.vx = b.vx * 0.82; b.vy = b.vy * 0.82; b.omega = b.omega * 0.8 }
+        if b.age > GRACE && b.y - RADIUS[b.tier] < RIM_Y && b.is_slower(110.0) { high = true }
+    }
+    if high { o.overflow += STEP; if o.overflow >= OVERFLOW_LIMIT { o.over = true } } else { o.overflow = most(0.0, o.overflow - STEP * 2.0) }
+}
+
+/// Moves the world on by some seconds, at most a twentieth, and tells what merged.
+pub fn Orrery.step(mut o: Orrery, seconds: f64) -> Vec<Merge> {
+    let events: Vec<Merge> = []
+    let dt = between(0.0, seconds, 0.05)
+    if o.over || !(dt > 0.0) { return events }
+    o.waiting += dt
+    let steps: u64 = 0
+    while o.waiting >= STEP && steps < 8 && !o.over { o.step_once(mut events); o.waiting -= STEP; steps += 1 }
+    events
+}
