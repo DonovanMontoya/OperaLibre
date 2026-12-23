@@ -621,8 +621,8 @@ priv fn convert_track(t: Reel, root: str, archive: str, mut out: NewBook, name: 
     done.status == std.sys.Exit.Code { code: 0 } && out.finish_track(t.most, mut piece)?
 }
 
-/// Writes the whole archive to `path`. Answers its length.
-priv fn write_export(path: str, root: str, book: std.os.Fd, size: u64, m: CueMap, reels: Vec<Reel>) -> u64 needs { Packing, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Unfit, xml.Fault, std.sys.IoError, StoreError, std.os.Errno } {
+/// Writes the archive to `path` and answers its length. With `apart` its tracks stay where they are and are named instead.
+priv fn write_export(path: str, apart: bool, root: str, book: std.os.Fd, size: u64, m: CueMap, reels: Vec<Reel>) -> (u64, Vec<Apart>) needs { Packing, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, Unfit, xml.Fault, std.sys.IoError, StoreError, std.os.Errno } {
     let file = std.sys.Fs.open(path, .ReadWriteCreateNew)?
     defer std.sys.close_quiet(move file)
     let key = std.crypto.SipKey.random()?
@@ -637,12 +637,33 @@ priv fn write_export(path: str, root: str, book: std.os.Fd, size: u64, m: CueMap
                 defer std.sys.close_quiet(move fd)
                 if t.sound == Sound.Convert {
                     if !convert_track(t, root, path, mut out, name, mut piece)? { fail StoreError { message: "Could not convert this audiobook track to MP3." } }
+                } else if apart {
+                    let s = std.sys.Fs.stat_fd(fd)?
+                    if s.len != t.most { fail StoreError { message: "Audio changed during export." } }
+                    let mark = file_mark(s)
+                    let crc = Packing.sum(t.path, mark) ?? read_sum(fd, t.path, mark, s.len)?
+                    out.leave_apart(name, Apart { at: 0, size: s.len, path: std.sys.Fs.resolve(t.path)?, dev: s.dev, inode: s.inode }, crc)?
                 } else if !out.track(name, fd, t.most, mut piece)? { fail StoreError { message: "Audio changed during export." } }
             },
             .None => fail StoreError { message: "${t.path}: is not in the library" },
         }
     }
-    out.finish()?
+    let length = out.finish()?
+    (length, out.apart)
+}
+
+/// An archive as parts: what is in its own file, and between that its tracks.
+priv fn parts_of(length: u64, apart: Vec<Apart>) -> Vec<SentPart> {
+    let out: Vec<SentPart> = []
+    let (done, skipped) = (0u64, 0u64)
+    for t in apart {
+        out.push(SentPart { before: std.bytes.Bytes.new(), path: "", dev: 0, inode: 0, at: done, end: t.at - skipped })
+        out.push(SentPart { before: std.bytes.Bytes.new(), path: t.path.clone(), dev: t.dev, inode: t.inode, at: 0, end: t.size })
+        done = t.at - skipped
+        skipped += t.size
+    }
+    out.push(SentPart { before: std.bytes.Bytes.new(), path: "", dev: 0, inode: 0, at: done, end: length - skipped })
+    out
 }
 
 /// The book as an EPUB with its audio in it.
@@ -666,12 +687,15 @@ pub fn export_readalong(req: Req, root: str, data: str, b: Shelved, limits: File
             reels[i].most = if reels[i].sound == Sound.Convert { std.num.min(length, std.u64.MAX / 64) * 16 + 65536 } else { held }
             bytes = std.num.min(bytes, std.u64.MAX / 2) + std.num.min(std.num.max(held, reels[i].most), std.u64.MAX / 2)
         }
-        check_room(bytes, limits)?
+        check_size(bytes, limits)?
+        // Tracks that need no converting are sent from the library. The rest of the archive needs little room.
+        let apart = !(for t in reels { if t.sound == Sound.Convert { break true } } else { false })
+        check_room(if apart { size + map_size } else { bytes }, limits)?
         if map_size > MOST_MAP { fail stop_with(413, "The sync map exceeds the 64 MiB export limit.") }
         let cues = read_cues(map)?
         let path = "${limits.folder}/$ARCHIVE_PREFIX${new_session_token()?}.zip"
         errdefer { let _ = try std.sys.Fs.remove(path) }
-        let end = try { write_export(path, root, old, size, cues, reels)? } catch {
+        let (end, tracks) = try { write_export(path, apart, root, old, size, cues, reels)? } catch {
             Unfit { why, broken } => if broken { fail StoreError { message: why.clone() } } else { fail stop_with(400, "Could not export read-along EPUB: $why") },
             xml.Fault { why, broken } => if broken { fail StoreError { message: why.clone() } } else { fail stop_with(400, "Could not export read-along EPUB: $why") },
             _ => ?,
@@ -684,13 +708,16 @@ pub fn export_readalong(req: Req, root: str, data: str, b: Shelved, limits: File
             std.sys.Fs.remove(path)?
             return Answer { bytes: move head, file: .None, keep: req.head.keep_alive }
         }
-        Answer { bytes: move head, file: .Some(FileBody { fd: move file, path, at: 0, end, temporary: true }), keep: req.head.keep_alive }
+        Answer { bytes: move head, file: .Some(FileBody { fd: move file, path, at: 0, end, temporary: true }), keep: req.head.keep_alive, pieces: if tracks.len() > 0 { parts_of(end, tracks) } else { [] } }
     } catch { std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" }, _ => ? }
 }
 
 /// Refuses an archive of `size` bytes that is over the owner's limit or would fill the disk.
-priv fn check_room(size: u64, limits: FileLimits) needs { Packing } fails { Refused } {
+priv fn check_size(size: u64, limits: FileLimits) fails { Refused } {
     if limits.download is .Some(most) { if size > most { fail stop_with(413, "Book downloads are limited to ${most / GIB_BYTES} GiB.") } }
+}
+
+priv fn check_room(size: u64, limits: FileLimits) needs { Packing } fails { Refused } {
     let free = Packing.room(limits.folder) ?? 0
     if free < limits.reserve || free - limits.reserve < size { fail stop_with(507, "Not enough archive space: this download needs ${size / GIB_BYTES + (if size % GIB_BYTES > 0 { 1u64 } else { 0u64 })} GiB while preserving the configured ${limits.reserve / GIB_BYTES} GiB free-space reserve.") }
 }

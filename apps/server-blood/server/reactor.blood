@@ -53,7 +53,7 @@ pub linear struct FileBody {
 }
 
 /// A part of an answer made of several files: bytes, then `at..end` of a file, which has to be the one `dev` and `inode`
-/// name. Without a path it is only bytes.
+/// name. Without a path that is the file that came with the answer, which is already gone from its folder.
 pub struct SentPart { pub before: std.bytes.Bytes, pub path: str, pub dev: u64, pub inode: u64, pub at: u64, pub end: u64 }
 
 pub linear struct Answer {
@@ -64,7 +64,8 @@ pub linear struct Answer {
     pub go: bool = false
     /// What follows `bytes`, when it is too large to copy behind them.
     pub body: Option<std.bytes.Bytes> = .None
-    /// What follows when the answer is made of several files. Each is opened when its turn comes.
+    /// What follows when the answer is made of several files. Each is opened when its turn comes. `file` is then the
+    /// one made for the answer, if there is one, and only sent where a part says so.
     pub pieces: Vec<SentPart> = []
 }
 
@@ -101,6 +102,8 @@ priv linear struct Conn {
     /// What comes after the file, and how much of that was begun.
     pieces: Vec<SentPart>
     begun: u64
+    /// The file made for an answer of several parts.
+    held: Option<FileBody>
     keep: bool
     busy: bool
     /// The stream its request went out on, the request, and what came back so far.
@@ -132,7 +135,8 @@ pub fn Answer.close(move a: Answer) needs { std.sys.Fs } {
 }
 
 priv fn Conn.close(move c: Conn) needs { std.sys.Fs, std.sys.Net } {
-    let Conn { fd, file, spool, link, .. } = move c
+    let Conn { fd, file, spool, link, held, .. } = move c
+    match move held { .Some(f) => FileBody.close(move f), .None => () }
     match move link { .Some(l) => Link.close(move l), .None => () }
     match move spool { .Some(s) => Spool.discard(move s), .None => () }
     match move file { .Some(f) => FileBody.close(move f), .None => () }
@@ -285,6 +289,7 @@ priv fn flush(mut c: Conn) -> Step needs { std.sys.Fs, std.sys.Net } {
     if c.begun < c.pieces.len() { return if next_piece(mut c) { .Wait } else { .Close } }
     c.pieces = []
     c.begun = 0
+    match move std.mem.replace(mut c.held, .None) { .Some(f) => FileBody.close(move f), .None => () }
     .Again
 }
 
@@ -293,7 +298,12 @@ priv fn next_piece(mut c: Conn) -> bool needs { std.sys.Fs } {
     let p = c.pieces[c.begun].clone()
     c.begun += 1
     if p.at < p.end {
-        let .Some(fd) = open_same(p.path, std.sys.FileId { dev: p.dev, low: p.inode }) else { return false }
+        let opened = if p.path.len() > 0 { open_same(p.path, std.sys.FileId { dev: p.dev, low: p.inode }) } else if c.held is .Some(f) {
+            // Opened anew by its number, since it has no name any more.
+            let again: Option<std.os.Fd> = try std.sys.Fs.open("/proc/self/fd/${std.os.Fd.borrow(f.fd).raw_fd()}", .Read)
+            move again
+        } else { Option<std.os.Fd>.None }
+        let .Some(fd) = move opened else { return false }
         Conn.set_file(mut c, .Some(FileBody { fd: move fd, path: p.path.clone(), at: p.at, end: p.end }))
     }
     c.tx = p.before
@@ -536,7 +546,7 @@ priv fn accept_all(mut l: Loop, jobs: std.sync.Channel<Job>, listener: std.os.Fd
         let peer = peer_of(fd)
         Loop.put(mut l, slot, Conn {
             peer,
-            fd: move fd, rx: std.bytes.Bytes.new(), used: 0, tx: std.bytes.Bytes.new(), tx_at: 0, file: .None, pieces: [], begun: 0,
+            fd: move fd, rx: std.bytes.Bytes.new(), used: 0, tx: std.bytes.Bytes.new(), tx_at: 0, file: .None, pieces: [], begun: 0, held: .None,
             keep: true, busy: false, link: .None, asked: .None, reply: std.bytes.Bytes.new(), sending: false, invited: false, asking: false, spool: .None, lingering: false, deadline: now_ns() + HEAD_TIMEOUT_NS,
         })
         turn(mut l, jobs, slot)
@@ -637,7 +647,9 @@ priv fn deliver(mut l: Loop, jobs: std.sync.Channel<Job>, move d: Done) needs { 
             c.begun = 0
             c.tx = move bytes
             c.tx_at = 0
-            Conn.set_file(mut c, move file)
+            if c.pieces.len() > 0 {
+                match move std.mem.replace(mut c.held, move file) { .Some(old) => FileBody.close(move old), .None => () }
+            } else { Conn.set_file(mut c, move file) }
             start_sending(mut l, jobs, slot, move c, keep)
         },
         .None => Answer.close(move answer),

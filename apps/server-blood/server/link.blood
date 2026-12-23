@@ -158,7 +158,7 @@ priv fn take_pieces(from: std.bytes.Bytes, start: u64) -> Vec<SentPart> needs { 
         let (first, name) = (take_u64(from, i), take_u64(from, i + 8))
         if first > MOST_PIECES || name > MOST_PIECES || from.len() - i - 48 < first + name { fail Lost { during: "answer" } }
         let p = SentPart { before: part(from, i + 48, i + 48 + first), path: std.text.from_utf8_lossy(from.view_of()[i + 48 + first..i + 48 + first + name]), dev: take_u64(from, i + 16), inode: take_u64(from, i + 24), at: take_u64(from, i + 32), end: take_u64(from, i + 40) }
-        if p.at < p.end {
+        if p.at < p.end && p.path.len() > 0 {
             let now: Option<std.sys.Stat> = try std.sys.Fs.lstat(p.path)
             let same = if now is .Some(s) { s.dev == p.dev && s.inode == p.inode && s.len >= p.end } else { false }
             if !same { fail Lost { during: "file" } }
@@ -203,7 +203,16 @@ pub fn unpack(head: std.bytes.Bytes) -> Answer needs { std.sys.Fs } fails { Lost
     let marks = take_u64(head, 0)
     let keep = marks & 1 != 0
     if early == head.len() { return Answer { bytes: move bytes, file: .None, keep, go: marks & 2 != 0 } }
-    if marks & 8 != 0 { return Answer { bytes: move bytes, file: .None, keep, pieces: take_pieces(head, early)? } }
+    if marks & 8 != 0 {
+        let pieces = take_pieces(head, early)?
+        if marks & 4 == 0 { return Answer { bytes: move bytes, file: .None, keep, pieces } }
+        // The first one names the file made for this answer.
+        let own = pieces[0].clone()
+        let opened = open_same(own.path, std.sys.FileId { dev: own.dev, low: own.inode })
+        if library.file_name(own.path).starts_with(ARCHIVE_PREFIX) { let _ = try std.sys.Fs.remove(own.path) }
+        let .Some(file) = move opened else { fail Lost { during: "file" } }
+        return Answer { bytes: move bytes, file: .Some(FileBody { fd: move file, path: own.path.clone(), at: 0, end: 0 }), keep, pieces: [pieces[i].clone() for i in 1..pieces.len()] }
+    }
     let path = std.text.from_utf8_lossy(head.view_of()[early..])
     let id = std.sys.FileId { dev: take_u64(head, 40), low: take_u64(head, 48) }
     let opened = open_same(path, id)
@@ -373,9 +382,21 @@ pub fn serve_link(fd: std.os.Fd, faults: Faults) needs { Handler, std.sys.Net, s
             },
             .Some(body) => {
                 let FileBody { fd: opened, path, at, end: stop, .. } = move body
+                let several = pieces.len() > 0
                 let stat = try std.sys.Fs.stat_fd(opened)
                 std.sys.close_quiet(move opened)
                 let .Ok(s) = stat else { fail Lost { during: "file" } }
+                if several {
+                    let list = std.bytes.Bytes.new()
+                    put_pieces(mut list, [SentPart { before: std.bytes.Bytes.new(), path: path.clone(), dev: s.dev, inode: s.inode, at: 0, end: 0 }])
+                    put_pieces(mut list, pieces)
+                    put_u64(mut out, list.len())
+                    for _ in 0..4u64 { put_u64(mut out, 0) }
+                    out.push_bytes(bytes)
+                    out.push_bytes(list)
+                    transmit(fd, out)?
+                    continue
+                }
                 put_u64(mut out, path.len())
                 put_u64(mut out, at)
                 put_u64(mut out, stop)

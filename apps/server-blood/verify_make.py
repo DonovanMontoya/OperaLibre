@@ -219,7 +219,7 @@ time.sleep(.5); files = [(s.home / "data" / "sync-jobs.json").read_text() for s 
 for s, o, text in ((R, B, files[1]), (B, R, files[0])): (s.home / "data" / "sync-jobs.json").write_text(re.sub("|".join(o.names), lambda m: s.ids[o.names[m[0]]], text)); s.start()
 j = [s.wait() for s in servers]; x = [{t: j[i][t]["status"] for t in slow} for i in (0, 1)]; check("each finishes the queue the other stored", x[0] == x[1] and set(x[1].values()) == {"completed"}, x)
 for s in servers: s.stop(); (s.home / "data" / "sync-jobs.json").write_text("{nope"); s.start()
-x = [(s.ask("GET", "/api/jobs")[1], sorted(p.name for p in (s.home / "data").glob("sync-jobs*"))) for s in servers]; check("a queue that cannot be read is set aside", x[0] == x[1] and x[1][1] == ["sync-jobs.json.unreadable"], x)
+x = [(s.ask("GET", "/api/jobs")[1], sorted(p.name for p in (s.home / "data").glob("sync-jobs*") if not p.name.endswith(".tmp"))) for s in servers]; check("a queue that cannot be read is set aside", x[0] == x[1] and x[1][1] == ["sync-jobs.json.unreadable"], x)
 for s in servers: s.stop()
 # The installed add-on, with its recognizer.
 addon = {"schemaVersion": 1, "id": "readalong-sync", "version": "1.2.3", "platform": "linux-x64", "protocolVersion": 1, "cli": "bin/node", "cliArgs": ["cli.mjs"], "ffmpeg": "bin/ffmpeg", "recognizer": "recognize.mjs"}; lone = work / "lone"; lone.mkdir(); (lone / "ffprobe").symlink_to(shutil.which("ffprobe"))

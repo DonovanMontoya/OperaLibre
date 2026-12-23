@@ -113,7 +113,6 @@ One client on the same machine; differences under about 20% are noise.
 |---|---|
 | Web files without packed copies beside them are packed on the way out | Yes, not done. Normal builds have the copies |
 | A fault in background work ends only that work, with nothing else interrupted | Partly. Blood's handler restarts up to three times, then that work is paused. Next: run it in a process of its own |
-| Nothing, but it can be better: an EPUB with narration is written to disk before it is sent, in both | Yes. Next: send it as book downloads are |
 | E-books and web pages beside a book are packed on the way out | Yes, done for maps only |
 | Starts a finished download's follow-up at once | Close. Blood looks every 50 ms |
 
@@ -123,6 +122,9 @@ One client on the same machine; differences under about 20% are noise.
   as soon as each file has been read once for its checksum, and can go on where it was cut off. Rust writes the whole
   archive to disk first, refuses when there is no room, and always starts anew. Memory stays at 38 MB for all three
   processes over 25 downloads of 90 MB.
+- **Exporting a book as an EPUB with its narration (384 MB of audio):** 0.44 s, in Rust 0.94 s, and 21 MB on the disk
+  meanwhile instead of 405, because the audio is sent from the library. Tracks that have to be converted are still
+  written to disk first.
 - **What can be given of a book of 40 tracks:** 1.5 ms, in Rust 2.4 ms.
 - **Updating the web app or the add-on:** the old and the new folder trade places in one step, so no page finds its
   files missing. The old one is moved, not copied. Removing the add-on takes 0.05 s, in Rust 1.2 s.

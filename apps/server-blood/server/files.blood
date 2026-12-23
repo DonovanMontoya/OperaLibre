@@ -202,7 +202,7 @@ priv fn pack(root: str, b: Shelved, sums: bool) -> (Vec<SentPart>, str) needs { 
         let .Some(from) = open_contained(p, root) else { fail stop_with(500, "Internal server error.") }
         defer std.sys.close_quiet(move from)
         let s = std.sys.Fs.stat_fd(from)?
-        let mark = "${s.len} ${s.modified.ns} ${s.dev} ${s.inode}"
+        let mark = file_mark(s)
         let one = Packed { name: entry_name(library.file_name(p), mut used), crc: 0, size: s.len, at }
         if sums { one.crc = Packing.sum(p, mark) ?? read_sum(from, p, mark, s.len)? }
         same.update("$mark ${one.name}\n")
@@ -218,6 +218,9 @@ priv fn pack(root: str, b: Shelved, sums: bool) -> (Vec<SentPart>, str) needs { 
     (out, tag)
 }
 
+/// What stays the same as long as a file is not written.
+priv fn file_mark(s: std.sys.Stat) -> str { "${s.len} ${s.modified.ns} ${s.dev} ${s.inode}" }
+
 priv fn read_sum(from: std.os.Fd, path: str, mark: str, size: u64) -> u32 needs { Packing, std.sys.Fs } fails { std.sys.IoError, Refused } {
     let piece = std.bytes.Bytes.with_capacity(PIECE)
     let (crc, at): (u32, u64) = (0, 0)
@@ -228,7 +231,7 @@ priv fn read_sum(from: std.os.Fd, path: str, mark: str, size: u64) -> u32 needs 
         at += got
     }
     let now = std.sys.Fs.stat_fd(from)?
-    if at != size || "${now.len} ${now.modified.ns} ${now.dev} ${now.inode}" != mark { fail stop_with(500, "Internal server error.") }
+    if at != size || file_mark(now) != mark { fail stop_with(500, "Internal server error.") }
     Packing.note_sum(path, mark, crc)
     crc
 }

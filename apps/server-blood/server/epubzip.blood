@@ -274,10 +274,14 @@ pub fn OldBook.text(b: OldBook, fd: std.os.Fd, name: str, mut left: u64) -> str 
 /// `wide` says that its sizes have eight bytes each, whatever they turn out to be.
 priv struct Entry { wide: bool, name: str, crc: u32, packed: u64, size: u64, at: u64, method: u64, when: u64, system: u64, attributes: u64 }
 
-/// A new archive. Everything is written at a place of its own, because another program may add to the file.
-pub struct NewBook { fd: view std.os.Fd, at: u64, files: Vec<Entry>, names: std.SecureMap<str, bool>, scratch: std.compress.deflate.CompressScratch }
+/// A track that stays out of the archive's own file, and where in the archive it belongs.
+pub struct Apart { pub at: u64, pub size: u64, pub path: str, pub dev: u64, pub inode: u64 }
 
-pub fn new_book(fd: std.os.Fd, key: std.crypto.SipKey) -> NewBook from { fd } { NewBook { fd, at: 0, files: [], names: std.SecureMap.with_key(key), scratch: std.compress.deflate.CompressScratch.new() } }
+/// A new archive. Everything is written at a place of its own, because another program may add to the file. Tracks in
+/// `apart` are counted in `at` but not in the file.
+pub struct NewBook { fd: view std.os.Fd, at: u64, pub apart: Vec<Apart>, missing: u64, files: Vec<Entry>, names: std.SecureMap<str, bool>, scratch: std.compress.deflate.CompressScratch }
+
+pub fn new_book(fd: std.os.Fd, key: std.crypto.SipKey) -> NewBook from { fd } { NewBook { fd, at: 0, apart: [], missing: 0, files: [], names: std.SecureMap.with_key(key), scratch: std.compress.deflate.CompressScratch.new() } }
 
 priv fn Entry.large(k: Entry) -> bool { k.wide || k.size >= FOUR_GIB || k.packed >= FOUR_GIB }
 
@@ -312,7 +316,7 @@ priv fn is_moment(when: u64) -> bool {
 priv fn is_ascii_name(s: str) -> bool { for i in 0..s.len() { if s.byte(i) >= 128 { return false } }; true }
 
 priv fn NewBook.put(mut n: NewBook, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
-    n.at += std.sys.Fs.write_at(n.fd, n.at, bytes)?
+    n.at += std.sys.Fs.write_at(n.fd, n.at - n.missing, bytes)?
 }
 
 /// Writes the header of `k` and notes the file for the list at the end.
@@ -375,9 +379,21 @@ pub fn NewBook.track(mut n: NewBook, name: str, from: std.os.Fd, size: u64, mut 
     true
 }
 
+/// Gives a track its place without copying it. `crc` is its checksum.
+pub fn NewBook.leave_apart(mut n: NewBook, name: str, t: Apart, crc: u32) needs { std.sys.Fs } fails { std.sys.IoError, Unfit } {
+    let k = plain_file(name, 0, n.at)
+    k.size = t.size
+    k.packed = t.size
+    k.crc = crc
+    n.begin(k)?
+    n.apart.push(Apart { at: n.at, size: t.size, path: t.path.clone(), dev: t.dev, inode: t.inode })
+    n.at += t.size
+    n.missing += t.size
+}
+
 /// Writes the header of the last file again, now that its contents are known.
 priv fn NewBook.amend(mut n: NewBook, k: Entry) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let _ = std.sys.Fs.write_at(n.fd, k.at, k.header().view_of())?
+    let _ = std.sys.Fs.write_at(n.fd, k.at - n.missing, k.header().view_of())?
     n.files[n.files.len() - 1] = k.clone()
 }
 
@@ -390,11 +406,11 @@ pub fn NewBook.start_track(mut n: NewBook, name: str, most: u64) needs { std.sys
 
 /// Reads what the other program added to the end, up to `most` bytes, and completes the header. False when there is more.
 pub fn NewBook.finish_track(mut n: NewBook, most: u64, mut piece: std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    let size = std.sys.Fs.size(n.fd)? - n.at
+    let size = std.sys.Fs.size(n.fd)? + n.missing - n.at
     if size > most { return false }
     let (done, sum) = (0u64, 0u32)
     while done < size {
-        let got = read_piece(n.fd, n.at + done, size - done, mut piece)?
+        let got = read_piece(n.fd, n.at - n.missing + done, size - done, mut piece)?
         if got == 0 { return false }
         sum = std.hash.crc32_from(sum, piece)
         done += got
