@@ -1,7 +1,7 @@
 /// The routes.
 namespace operalibre
 
-pub layer Handler.Live(root: str, web: WebSettings, limits: FileLimits): Handler needs { Gifts, Trial, Updates, std.sys.Process, Mover, VolumeSys, Notes, Syncs, Addon, Maps, Store, Libation, Outside, Watched, Jobs, Packing, History, Accounts, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+pub layer Handler.Live(root: str, web: WebSettings, limits: FileLimits): Handler needs { Gifts, Senders, Trial, Updates, std.sys.Process, Mover, VolumeSys, Notes, Syncs, Addon, Maps, Store, Libation, Outside, Watched, Jobs, Packing, History, Accounts, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     fn handle(req: Req) -> Answer {
         Updates.enter()
         defer Updates.leave()
@@ -40,7 +40,7 @@ priv fn restored(move a: Answer) -> Answer needs { Libation } {
     move a
 }
 
-priv fn route(root: str, web: WebSettings, limits: FileLimits, req: Req) -> Answer needs { Gifts, Trial, Updates, std.sys.Process, Mover, VolumeSys, Notes, Syncs, Addon, Maps, Store, Libation, Outside, Watched, Jobs, Packing, History, Accounts, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError, std.os.Errno, std.crypto.Argon2Error } {
+priv fn route(root: str, web: WebSettings, limits: FileLimits, req: Req) -> Answer needs { Gifts, Senders, Trial, Updates, std.sys.Process, Mover, VolumeSys, Notes, Syncs, Addon, Maps, Store, Libation, Outside, Watched, Jobs, Packing, History, Accounts, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError, std.os.Errno, std.crypto.Argon2Error } {
     match move preflight(req) { .Some(found) => return move found, .None => () }
     let path = req.path()
     let get = req.head.method == http.Method.Get || req.head.method == http.Method.Head

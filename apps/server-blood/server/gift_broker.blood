@@ -9,6 +9,10 @@ pub struct GiftSettings {
     /// Whether HTTPS ends at a proxy in front of this server.
     pub proxied: bool
     pub most: u64
+    /// Where archives are made, how much room to leave there, and how many gifts may be sent at once.
+    pub folder: str
+    pub reserve: u64
+    pub at_once: u64
     /// Tests put Cloudflare on this machine and may use a broker without HTTPS here.
     pub cloudflare: Option<str>
     pub stand_in: bool
@@ -18,6 +22,8 @@ pub shareable service Gifts {
     fn settings() -> GiftSettings;
     /// One POST to the broker at `origin`. Answers the status, or `.None` when it could not be reached.
     fn ask_broker(origin: str, path: str, secret: str, json: str) -> Option<u16>;
+    /// The same with the whole answer, and with no secret when that is empty.
+    fn tell_broker(origin: str, path: str, secret: str, json: str) -> Option<(u16, str)>;
     /// One request to Cloudflare. `kind` is what `body` is, or empty without one.
     fn ask_cloudflare(method: http.Method, url: str, token: str, kind: str, body: str, seconds: u64) -> Heard fails { OutsideError };
 }
@@ -25,6 +31,7 @@ pub shareable service Gifts {
 pub layer Gifts.Live(settings: GiftSettings): Gifts needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     fn settings() -> GiftSettings { settings.clone() }
     fn ask_broker(origin: str, path: str, secret: str, json: str) -> Option<u16> { provide { http.DnsLookup, http.tls.Live } { post_to_broker(settings.stand_in, "$origin$path", secret, json) } }
+    fn tell_broker(origin: str, path: str, secret: str, json: str) -> Option<(u16, str)> { provide { http.DnsLookup, http.tls.Live } { broker_answer(settings.stand_in, "$origin$path", secret, json) } }
     fn ask_cloudflare(method: http.Method, url: str, token: str, kind: str, body: str, seconds: u64) -> Heard fails { OutsideError } { provide { http.DnsLookup, http.tls.Live } { send_to_cloudflare(settings.cloudflare is .Some(_), method, url, token, kind, body, seconds)? } }
 }
 
@@ -39,6 +46,22 @@ priv fn post_to_broker(stand_in: bool, url: str, secret: str, json: str) -> Opti
     let status = stream.status()
     http.HttpStream.close(move stream)
     .Some(status)
+}
+
+/// One POST to a broker, with its whole answer. `.None` when it could not be reached or its answer broke off.
+priv fn broker_answer(stand_in: bool, url: str, secret: str, json: str) -> Option<(u16, str)> needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let stream = try {
+        let r = http.ClientRequest.post(url)
+        if secret.len() > 0 { r = http.ClientRequest.with_bearer(move r, secret)? }
+        r = http.ClientRequest.with_json_body(move r, json)
+        r = http.ClientRequest.with_timeout(move r, http.ClientTimeout { connect_ms: 15000, headers_ms: 15000, total_ms: 15000, idle_ms: 15000 })
+        http.HttpStream.open(r, http.StreamConfig { allow_http: stand_in, allow_private_ips: true })?
+    } catch { _ => return .None }
+    let out = try read_whole(mut stream, 163840)
+    let status = stream.status()
+    let grown = stream.header("x-signaling-generation") ?? ""
+    http.HttpStream.close(move stream)
+    match out { .Ok(b) => .Some((status, if grown.len() > 0 && b.len() == 0 { grown.clone() } else { b.clone() })), .Err(_) => .None }
 }
 
 priv fn send_to_cloudflare(stand_in: bool, method: http.Method, url: str, token: str, kind: str, body: str, seconds: u64) -> Heard needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { OutsideError } {
@@ -208,27 +231,32 @@ priv fn install_relay(token: str, given: str) -> gifts.TurnKey needs { Gifts } f
     key
 }
 
+@derive(Copy, Eq)
 pub enum RelayAnswer { Given, Rejected, Failed }
 
 /// Whether Cloudflare still hands out short-lived relay credentials for a saved key.
-priv fn try_relay(k: gifts.TurnKey) -> RelayAnswer needs { Gifts } {
-    let heard = try { Gifts.ask_cloudflare(.Post, cf_url("https://rtc.live.cloudflare.com/v1/turn/keys", "/${k.id}/credentials/generate-ice-servers"), k.token, JSON_KIND, "{\"ttl\":60}", 10)? } catch { _ => return .Failed }
-    if heard.status == 401 || heard.status == 403 || heard.status == 404 { return .Rejected }
-    if heard.status < 200 || heard.status >= 300 { return .Failed }
-    let v = try { std.json.Value.parse(heard.body)? } catch { std.json.Bad { .. } => return .Failed }
-    let .Some(all) = v.get_view("iceServers") else { return .Failed }
-    if !all.is_array() { return .Failed }
+priv fn try_relay(k: gifts.TurnKey) -> RelayAnswer needs { Gifts } { relay_words(k, 60).0 }
+
+/// A name and a password for Cloudflare's relay that end after `seconds`.
+priv fn relay_words(k: gifts.TurnKey, seconds: u64) -> (RelayAnswer, str, str) needs { Gifts } {
+    let no = (RelayAnswer.Failed, "", "")
+    let heard = try { Gifts.ask_cloudflare(.Post, cf_url("https://rtc.live.cloudflare.com/v1/turn/keys", "/${k.id}/credentials/generate-ice-servers"), k.token, JSON_KIND, "{\"ttl\":$seconds}", 10)? } catch { _ => return no }
+    if heard.status == 401 || heard.status == 403 || heard.status == 404 { return (.Rejected, "", "") }
+    if heard.status < 200 || heard.status >= 300 { return no }
+    let v = try { std.json.Value.parse(heard.body)? } catch { std.json.Bad { .. } => return no }
+    let .Some(all) = v.get_view("iceServers") else { return no }
+    if !all.is_array() { return no }
     for i in 0..all.len() {
         let .Some(s) = all.at_view(i) else { continue }
         let .Some(urls) = s.get_view("urls") else { continue }
         let (udp, tls) = (false, false)
         if urls.is_array() { for n in 0..urls.len() { if urls.at_view(n) is .Some(u) { let t = u.as_str() ?? ""; if t == CF_RELAY { udp = true } else if t == CF_RELAY_TLS { tls = true } } } }
         if !udp { continue }
-        for field in ["username", "credential"] {
-            let t = cf_text(s, field) ?? ""
-            if t.len() == 0 || t.len() > 512 || !gifts.is_graphic(t) || std.crypto.ct_eq(t, k.token) { return .Failed }
+        let (user, word) = (cf_text(s, "username") ?? "", cf_text(s, "credential") ?? "")
+        for t in [user.clone(), word.clone()] {
+            if t.len() == 0 || t.len() > 512 || !gifts.is_graphic(t) || std.crypto.ct_eq(t, k.token) { return no }
         }
-        return if tls { .Given } else { .Failed }
+        return if tls { (.Given, user, word) } else { no }
     }
-    .Failed
+    no
 }

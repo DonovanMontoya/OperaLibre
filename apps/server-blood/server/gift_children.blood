@@ -1,0 +1,142 @@
+/// The processes that send gifts, as the request handler sees them: one for each gift under way. They end with it.
+namespace operalibre
+
+/// Crashes one gift may cause before it is left alone.
+priv const MOST_CRASHES: u64 = 3
+
+/// What a gift's process was started for.
+pub struct SendJob {
+    pub digest: str
+    pub room: str
+    pub origin: str
+    pub expires_at: u64
+    /// Its kept record, if gifts are kept over restarts.
+    pub kept: Option<str>
+    /// The archive, when it is only there for this process.
+    pub loose: Option<str>
+    /// The task as the process reads it. Holds keys.
+    priv task: SendTask
+}
+
+priv linear struct Posted { job: SendJob, child: Vec<std.sys.IoChild>, said: std.bytes.Bytes, crashes: u64, stopped: bool }
+
+/// A gift whose process has ended.
+pub struct Ended { pub job: SendJob, pub delivered: bool, pub why: str }
+
+pub shareable service Senders {
+    /// Starts sending. False when no process could be started.
+    fn start(job: SendJob) -> bool;
+    /// Whether a process is still sending this gift.
+    fn is_live(digest: str, room: str) -> bool;
+    /// Whether this server began sending this gift, still going or not.
+    fn knows(digest: str, room: str) -> bool;
+    /// Stops what is being sent for a gift. Its rooms are still known afterwards.
+    fn stop(digest: str);
+    fn stop_all();
+    /// Whether these servers give a public address, and a relayed one. `.None` when that could not be tried.
+    fn try_ways(servers: Vec<SendServer>) -> Option<(bool, bool)>;
+    /// Forgets a room that was cleaned up.
+    fn forget(digest: str, room: str);
+    fn count() -> u64;
+    /// Looks after the processes. Answers those that ended since.
+    fn look() -> Vec<Ended>;
+}
+
+priv fn start_sender(t: SendTask) -> Vec<std.sys.IoChild> needs { std.sys.Process } {
+    let out = Vec.new_linear<std.sys.IoChild>()
+    let .Ok(path) = (try std.sys.Process.self_path()) else { return out }
+    let cmd = std.sys.command(path)
+    cmd.args = [GIFT_SENDER]
+    let .Ok(child) = move (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: false })) else { return out }
+    if (try std.sys.IoChild.write_all(mut child, "${std.json.encode(t)}\n")) is .Err(_) { std.sys.IoChild.abort(move child); return out }
+    out.push_linear(move child)
+    out
+}
+
+priv fn ask_ways(servers: Vec<SendServer>) -> Option<(bool, bool)> needs { std.sys.Process } {
+    let .Ok(path) = (try std.sys.Process.self_path()) else { return .None }
+    let cmd = std.sys.command(path)
+    cmd.args = [GIFT_SENDER, "look"]
+    let .Ok(child) = move (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: false })) else { return .None }
+    let told = (try std.sys.IoChild.write_all(mut child, std.json.encode(servers))) is .Ok(_)
+    std.sys.IoChild.close_stdin(mut child)
+    // It stops by itself after ten seconds. Looking up names may take it longer.
+    let ended = (try std.sys.IoChild.wait_within(mut child, 25000000000)).ok()
+    let done = told && (if ended is .Some(e) { e is .Some(_) } else { false })
+    if !done { std.sys.IoChild.abort(move child); return .None }
+    let .Ok(o) = (try std.sys.IoChild.close(move child)) else { return .None }
+    let said = std.text.from_utf8_lossy(o.stdout)
+    if said.contains("\n") { .Some((said.contains("public"), said.contains("relay"))) } else { .None }
+}
+
+/// The generation a process began with last, and why it ended, from what it said.
+priv fn read_said(said: str) -> (Option<u64>, str) {
+    let (generation, why): (Option<u64>, str) = (.None, "it ended without a word")
+    for l in said.split("\n") {
+        if l.starts_with("generation ") { let n: Option<u64> = try std.num.parse_u64(l[11..]); if n is .Some(_) { generation = n } }
+        if l.starts_with("ended: ") { why = l[7..].clone() }
+    }
+    (generation, why)
+}
+
+/// Looks at one process. `.None` while it goes on.
+priv fn look_at(mut p: Posted) -> Option<(bool, str)> needs { std.sys.Process } {
+    if p.child.len() == 0 { return .None }
+    // Read as it goes, so that it never has to wait for room to say more.
+    while p.said.len() < 65536 { if ((try std.sys.IoChild.read_stdout_within(mut p.child[0], mut p.said, 0)).ok() ?? 0u64) == 0 { break } }
+    let ended = match (try std.sys.IoChild.try_wait(mut p.child[0])) { .Ok(e) => e, .Err(_) => Option<std.sys.Exit>.None }
+    let .Some(e) = ended else { return .None }
+    let .Ok(child) = move (try p.child.pop_linear()) else { return .None }
+    let rest = move (try std.sys.IoChild.close(move child))
+    if rest is .Ok(o) { p.said.push_bytes(o.stdout) }
+    let (generation, why) = read_said(std.text.from_utf8_lossy(p.said))
+    let code: u64 = if e is .Code { code } { code.to_u64() } else { 101 }
+    if code == 0 { return .Some((true, "")) }
+    if code == 101 && !p.stopped && p.crashes < MOST_CRASHES {
+        p.crashes += 1
+        p.said.clear()
+        // The meeting it was in is used up. The next one waits for the recipient to begin again.
+        if generation is .Some(_) { p.job.task.after = generation }
+        let again = start_sender(p.job.task)
+        if move (try again.pop_linear()) is .Ok(c) { p.child.push_linear(move c) }
+        Vec.drain_with(move again) { move c => std.sys.IoChild.abort(move c) }
+        if p.child.len() > 0 { return .None }
+    }
+    .Some((false, if code == 101 { "its process crashed" } else { why }))
+}
+
+priv fn end_posted(move p: Posted) needs { std.sys.Process } { let Posted { child, .. } = move p; Vec.drain_with(move child) { move c => std.sys.IoChild.abort(move c) } }
+priv fn end_all_posted(move all: std.sync.Mutex<Vec<Posted>>) needs { std.sys.Process } { Vec.drain_with(std.sync.Mutex.into_inner(move all)) { move p => end_posted(move p) } }
+
+pub layer Senders.Live: Senders needs { std.sys.Process, std.sys.Clock } {
+    let rows: std.sync.Mutex<Vec<Posted>> = std.sync.Mutex.new(Vec.new_linear<Posted>())
+    defer end_all_posted(move rows)
+    fn start(job: SendJob) -> bool {
+        let child = start_sender(job.task)
+        let fine = child.len() > 0
+        if fine { rows.with { mut all => all.push_linear(Posted { job: job.clone(), child: move child, said: std.bytes.Bytes.new(), crashes: 0, stopped: false }) } } else { Vec.drain_with(move child) { move c => std.sys.IoChild.abort(move c) } }
+        fine
+    }
+    fn is_live(digest: str, room: str) -> bool { rows.with { all => for i in 0..all.len() { if all[i].job.digest == digest && all[i].job.room == room && all[i].child.len() > 0 && !all[i].stopped { break true } } else { false } } }
+    fn knows(digest: str, room: str) -> bool { rows.with { all => for i in 0..all.len() { if all[i].job.digest == digest && all[i].job.room == room { break true } } else { false } } }
+    fn stop(digest: str) { rows.with { mut all => for i in 0..all.len() { if all[i].job.digest == digest { all[i].stopped = true; if all[i].child.len() > 0 { std.sys.IoChild.close_stdin(mut all[i].child[0]) } } } } }
+    fn stop_all() { rows.with { mut all => for i in 0..all.len() { all[i].stopped = true; if all[i].child.len() > 0 { std.sys.IoChild.close_stdin(mut all[i].child[0]) } } } }
+    fn try_ways(servers: Vec<SendServer>) -> Option<(bool, bool)> { ask_ways(servers) }
+    fn forget(digest: str, room: str) { rows.with { mut all => {
+        // One that is still ending is left to `look`.
+        for i in 0..all.len() { if all[i].job.digest == digest && all[i].job.room == room && all[i].child.len() == 0 { all[i].job.expires_at = 0 } }
+    } } }
+    fn count() -> u64 { rows.with { all => { let n: u64 = 0; for i in 0..all.len() { if all[i].child.len() > 0 { n += 1 } }; n } } }
+    fn look() -> Vec<Ended> {
+        let now = unix_now()
+        rows.with { mut all =>
+            let out: Vec<Ended> = []
+            let old = std.mem.replace(mut all, Vec.new_linear<Posted>())
+            Vec.drain_with(move old) { move p => {
+                if look_at(mut p) is .Some((delivered, why)) { out.push(Ended { job: p.job.clone(), delivered, why }) }
+                if p.child.len() > 0 || p.job.expires_at > now { all.push_linear(move p) } else { end_posted(move p) }
+            } }
+            out
+        }
+    }
+}

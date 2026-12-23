@@ -1,0 +1,7 @@
+/// One WebRTC data channel, offered by this side, and nothing else: no audio, no video, no second channel.
+/// `peer.blood` holds the protocols and touches neither a clock nor a socket; `drive.blood` runs one over UDP.
+/// `THREATS.md` says what an attacker can do and what stops it.
+Package {
+    name: "rtc"
+    deps: [Dep { name: "tls", source: .Blood, caps: [.Fs] }]
+}

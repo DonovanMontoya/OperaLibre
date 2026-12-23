@@ -1,8 +1,6 @@
 /// The messages of a gift under way: the preview only its recipient can read, the signed offer to connect, the proof
 /// that the answer came from whoever holds the link, and the frames the book travels in.
-///
-/// No route uses these yet. The book itself goes over WebRTC, which this server does not speak. They are here for
-/// when it does; `gifts_tests.blood` says what they were checked against.
+/// `gifts_tests.blood` says what these were checked against.
 namespace gifts
 
 priv const PREVIEW_MARK: str = "operalibre-gift-preview-v1"

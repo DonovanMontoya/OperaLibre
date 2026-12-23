@@ -1,5 +1,5 @@
 /// Gifts already sent: taking them back, cleaning up after them at the broker, and the copies kept to send on after
-/// a restart. This server starts no gifts yet, but it takes over those a Rust server made.
+/// a restart. Either server takes over what the other made.
 namespace operalibre
 
 priv const GIFTS_DOC: str = "share-invitations"
@@ -21,7 +21,7 @@ priv fn refuse_waiting_rooms() needs { Store, Libation, std.sys.Clock } fails { 
 }
 
 /// `DELETE /api/shares/TOKEN`. Only its sender may take a gift back.
-priv fn revoke_gift(req: Req, me: User, token: str) -> Answer needs { Store, Libation, std.sys.Clock } fails { Refused, StoreError } {
+priv fn revoke_gift(req: Req, me: User, token: str) -> Answer needs { Store, Gifts, Senders, Libation, std.sys.Clock } fails { Refused, StoreError } {
     take_turn(GIFTS_TURN)?
     defer Libation.give(GIFTS_TURN)
     let digest = gifts.token_digest(token)
@@ -31,6 +31,8 @@ priv fn revoke_gift(req: Req, me: User, token: str) -> Answer needs { Store, Lib
         if all[i].sender_user_id != me.id { fail stop_with(403, "You can only revoke your own share links.") }
         all[i].revoked = true
         keep_gifts(all)?
+        Senders.stop(digest)
+        if all[i].broker_rooms.len() > 0 { if gift_setup()? is .Some(s) { let _ = clean_known(s, mut all, [digest.clone()], false); keep_gifts(all)? } }
         if all[i].broker_rooms.len() > 0 { fail stop_with(503, "Share revoked locally, but broker revocation is pending; retry with the owner broker configuration.") }
         return answer(204, "", "", req)
     }
@@ -39,7 +41,7 @@ priv fn revoke_gift(req: Req, me: User, token: str) -> Answer needs { Store, Lib
 
 /// Takes back what `id` sent and may no longer send, after their account changed or went. The change itself stands
 /// whatever happens here.
-pub fn withdraw_gifts(id: str, was_owner: bool) needs { Store, Gifts, Libation, std.sys.Clock, std.sys.Stdio } {
+pub fn withdraw_gifts(id: str, was_owner: bool) needs { Store, Gifts, Senders, Libation, std.sys.Clock, std.sys.Stdio } {
     if !gifts_on() { return }
     if !hold(GIFTS_TURN, 60) { std.sys.Stdio.eprintln("operalibre: gifts were not checked after an account change, because another change to gifts took too long"); return }
     defer Libation.give(GIFTS_TURN)
@@ -47,15 +49,17 @@ pub fn withdraw_gifts(id: str, was_owner: bool) needs { Store, Gifts, Libation, 
         let now = users_where("WHERE id = ?1", [text(id)])?.get_cloned(0)
         let shut = if now is .Some(u) { was_owner && !u.is_owner && readers_may_send() == Option<bool>.Some(false) } else { true }
         let all = gifts_sent()?
-        let (some, waiting) = (false, false)
+        let gone: Vec<str> = []
         for i in 0..all.len() {
             if all[i].sender_user_id != id || all[i].revoked { continue }
             if !shut { if now is .Some(u) { if u.may_open(all[i].manifest.book_id) { continue } } }
             all[i].revoked = true
-            some = true
-            if all[i].broker_rooms.len() > 0 { waiting = true }
+            gone.push(all[i].token_digest.clone())
         }
-        if some { keep_gifts(all)? }
+        if gone.len() == 0 { return }
+        keep_gifts(all)?
+        for d in gone { Senders.stop(d) }
+        let waiting = if gift_setup()? is .Some(s) { let w = clean_known(s, mut all, gone, false); keep_gifts(all)?; w } else { true }
         if waiting { std.sys.Stdio.eprintln("operalibre: gifts were revoked after an account change, but broker cleanup is pending until the owner retries it") }
     } catch { StoreError { message } => std.sys.Stdio.eprintln("operalibre: could not revoke gifts after an account change: $message") }
 }
@@ -83,7 +87,7 @@ priv fn last_tried(g: gifts.Invitation, origin: str) -> u64 {
 pub struct Cleaned { pub completed: u64, pub pending: u64 }
 
 /// Cleans up to sixteen rooms, those tried longest ago first, so that one that never works holds up no other.
-priv fn clean_rooms(s: gifts.Setup) -> Cleaned needs { Store, Gifts, Packing, Libation, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
+priv fn clean_rooms(s: gifts.Setup) -> Cleaned needs { Store, Gifts, Senders, Packing, Libation, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
     take_turn(GIFTS_TURN)?
     defer Libation.give(GIFTS_TURN)
     let out = Cleaned { completed: 0, pending: 0 }
@@ -99,13 +103,13 @@ priv fn clean_rooms(s: gifts.Setup) -> Cleaned needs { Store, Gifts, Packing, Li
         let left: Vec<gifts.Room> = []
         for k in 0..rooms.len() {
             let r = rooms[k].clone()
-            // A gift that could still be sent on keeps its room until someone gives it up.
-            if !all[i].revoked && !r.cleanup_pending && resting.contains("${all[i].token_digest} ${r.origin} ${r.room}") { left.push(r); continue }
+            // A gift that is being sent, or could still be sent on, keeps its room until someone gives it up.
+            if !all[i].revoked && !r.cleanup_pending && (Senders.is_live(all[i].token_digest, r.room) || resting.contains("${all[i].token_digest} ${r.origin} ${r.room}")) { left.push(r); continue }
             if r.origin == s.broker_origin && tried < MOST_CLEANED {
                 tried += 1
                 order = order.saturating_add(1)
                 r.last_cleanup_attempt = .Some(order)
-                if clean_room(s, all[i].token_digest, r) { out.completed += 1; continue }
+                if clean_room(s, all[i].token_digest, r) { Senders.forget(all[i].token_digest, r.room); out.completed += 1; continue }
             }
             out.pending += 1
             left.push(r)
@@ -194,7 +198,7 @@ priv fn drop_finished() needs { Store, Gifts, Packing, Libation, std.sys.Fs, std
 }
 
 /// Gives up every kept gift at this broker. Taking them back is stored before anything else happens.
-priv fn abandon_gifts(origin: str) -> u64 needs { Store, Gifts, Packing, Libation, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
+priv fn abandon_gifts(origin: str) -> u64 needs { Store, Gifts, Senders, Packing, Libation, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
     take_turn(GIFTS_TURN)?
     defer Libation.give(GIFTS_TURN)
     let kept = resting_gifts()?
@@ -209,6 +213,7 @@ priv fn abandon_gifts(origin: str) -> u64 needs { Store, Gifts, Packing, Libatio
         n += 1
     }
     keep_gifts(all)?
+    for d in digests { Senders.stop(d) }
     for i in 0..kept.len() { if kept[i].broker_origin == origin { kept[i].cleanup_only = true } }
     keep_resting(kept)?
     n

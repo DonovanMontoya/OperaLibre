@@ -2,7 +2,7 @@
 # Build the Blood server and compare it with the Rust one. Scratch data goes in a new directory.
 # Usage: [JOBS=3] ./verify_all.sh RUST_SERVER RUST_TAG_ORACLE PATCHED_RUST_SERVER RUST_ALIGN_ORACLE UPDATES_RUST_SERVER LAUNCHER GIFTS_RUST_SERVER (see verify_gifts.py, verify_updates.py, verify_make.py, verify_libro.py and verify_follow.py)
 set -u; cd "$(dirname "$0")"; O=$(mktemp -d /tmp/opl-verify.XXXX); echo "logs in $O"
-blood check && blood build operalibre.main -o "$O/server" && blood build tagprobe.main -o "$O/tagprobe" && blood build docprobe.main -o "$O/docprobe" && blood build webprobe.main -o "$O/webprobe" && blood build probe.main -o "$O/probe" && blood build giftprobe.main -o "$O/giftprobe" && blood build followprobe.main -o "$O/followprobe" || exit 1
+blood check && blood build operalibre.main -o "$O/server" && blood build tagprobe.main -o "$O/tagprobe" && blood build docprobe.main -o "$O/docprobe" && blood build webprobe.main -o "$O/webprobe" && blood build probe.main -o "$O/probe" && blood build giftprobe.main -o "$O/giftprobe" && blood build followprobe.main -o "$O/followprobe" && mkdir "$O/rtc" && blood build rtcprobe.main -o "$O/rtc/rtcprobe" || exit 1
 python3 verify_tags.py "$O/tagprobe" "$2" "$O/tags" > "$O/tags.log" 2>&1 || bad=1
 declare -A job
 run() { name=$1; shift; while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-3}" ]; do sleep .2; done; timeout 1500 "$@" > "$O/$name.log" 2>&1 & job[$name]=$!; }
@@ -41,6 +41,12 @@ alone serving python3 verify_serving.py "$O/server" "$O/serving"
 alone make python3 verify_make.py "$1" "$O/server" "$O/make" 8 "$3"
 alone updates python3 verify_updates.py "$5" "$O/server" "$O/updates" "$6"
 alone gifts python3 verify_gifts.py "$7" "$O/server" "$O/giftprobe" "$O/gifts"
+# These need a second WebRTC peer: CARGO_TARGET_DIR=build/rustpeer cargo build --offline --release --manifest-path rtctest/rustpeer/Cargo.toml
+if [ -x build/rustpeer/release/rustpeer ]; then
+  ln -s "$PWD/build/rustpeer" "$O/rtc/rustpeer"; export RTC_BUILD="$O/rtc"
+  alone rtc python3 verify_rtc.py "$O/rtcdata"
+  alone sending python3 verify_sending.py "$7" "$O/server" "$O/giftprobe" "$O/sending"
+else echo "build/rustpeer is missing: rtc and sending were not tested" | tee "$O/rtc.log" > "$O/sending.log"; bad=1; fi
 alone move python3 verify_move.py "$1" "$O/server" "$O/move"
-for n in tags crash unit accounts admin history year files backup cue ebooks documents shelf agents audio packets delivery libation libro follow sync notes legacy export zones serving make updates gifts move https library progress media; do echo "== $n: $(grep -vE '^ *$' "$O/$n.log" | tail -1 | cut -c1-200)"; grep -A3 '^FAIL' "$O/$n.log" | cut -c1-500 | head -12; done
+for n in tags crash unit accounts admin history year files backup cue ebooks documents shelf agents audio packets delivery libation libro follow sync notes legacy export zones serving make updates gifts rtc sending move https library progress media; do echo "== $n: $(grep -vE '^ *$' "$O/$n.log" | tail -1 | cut -c1-200)"; grep -A3 '^FAIL' "$O/$n.log" | cut -c1-500 | head -12; done
 exit "${bad:-0}"

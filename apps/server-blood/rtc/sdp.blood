@@ -1,0 +1,132 @@
+/// The two descriptions that are exchanged before a connection (SDP, RFC 8866, RFC 8829): ours is written, the other
+/// side's is read. What is read must fit this package's one way of connecting, or it is refused.
+namespace rtc
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Description { @std.Json(rename: "type") kind: str, sdp: str }
+
+pub struct Answer {
+    pub user: str
+    pub password: str
+    pub fingerprint: [u8; 32]
+    pub port: u16
+    /// The longest message it takes.
+    pub most: u64
+    /// Where it may be reached, with the worth it gives each place.
+    pub places: Vec<(Place, u32)>
+}
+
+pub struct BadAnswer { pub why: str }
+
+priv fn kind_name(k: Kind) -> str { match k { .Host => "host", .Reflexive => "srflx", .Relayed => "relay" } }
+
+/// The offer as a browser's `RTCSessionDescription` writes it in JSON, in at most `most` bytes. Candidates that do not
+/// fit are left out, those that say least first, the last of each kind before the others. They still work when left
+/// out, because the other side learns of them from our checks.
+pub fn describe(user: str, password: str, fingerprint: str, session: u64, all: Vec<Candidate>, most: u64) -> Option<str> {
+    let kept = all.clone()
+    loop {
+        let lines = "v=0\r\no=- $session 1 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\na=msid-semantic: WMS\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=sendrecv\r\na=ice-ufrag:$user\r\na=ice-pwd:$password\r\na=fingerprint:sha-256 $fingerprint\r\na=setup:actpass\r\na=sctp-port:5000\r\na=max-message-size:65536\r\n"
+        for c in kept {
+            let base = if c.kind == Kind.Host { "" } else { " raddr ${c.base.ip_text()} rport ${c.base.port}" }
+            lines.push("a=candidate:${c.foundation} 1 udp ${c.priority} ${c.place.ip_text()} ${c.place.port} typ ${kind_name(c.kind)}$base\r\n")
+        }
+        lines.push("a=end-of-candidates\r\n")
+        let out = std.json.encode(Description { kind: "offer", sdp: lines })
+        if out.len() <= most { return .Some(out) }
+        let spare: Option<u64> = .None
+        for k in [Kind.Reflexive, Kind.Relayed, Kind.Host] {
+            if spare is .Some(_) { break }
+            let count: u64 = 0
+            for n in 0..kept.len() { if kept[n].kind == k { count += 1; spare = .Some(n) } }
+            // The first of each kind stays while there is another choice.
+            if count < 2 && k != Kind.Host { spare = .None }
+        }
+        let .Some(n) = spare else {
+            if kept.len() == 0 { return .None }
+            kept.truncate(kept.len() - 1)
+            continue
+        }
+        let _ = try kept.remove(n)
+    }
+}
+
+/// Reads an answer in the same JSON.
+pub fn read_answer(text: str) -> Answer fails { BadAnswer } {
+    if text.len() > 65536 { fail BadAnswer { why: "too long" } }
+    let d = try { std.json.decode<Description>(text)? } catch { _ => fail BadAnswer { why: "not a description" } }
+    if d.kind != "answer" { fail BadAnswer { why: "not an answer" } }
+    let out = Answer { user: "", password: "", fingerprint: [0; 32], port: 5000, most: 65536, places: [] }
+    let (sections, hashed, active): (u64, bool, bool) = (0, false, false)
+    for raw in d.sdp.split("\n") {
+        let line = if raw.ends_with("\r") { raw[..raw.len() - 1].clone() } else { raw.clone() }
+        if line.starts_with("m=") {
+            sections += 1
+            let w = line.split(" ")
+            if sections > 1 || w.len() != 4 || w[0] != "m=application" || w[1] == "0" || w[2] != "UDP/DTLS/SCTP" || w[3] != "webrtc-datachannel" { fail BadAnswer { why: "not one data channel" } }
+        } else if after(line, "a=ice-ufrag:") is .Some(v) { out.user = v }
+        else if after(line, "a=ice-pwd:") is .Some(v) { out.password = v }
+        else if after(line, "a=setup:") is .Some(v) {
+            // It must begin the handshake: this side only knows how to be begun with.
+            if v != "active" { fail BadAnswer { why: "the wrong side of DTLS" } }
+            active = true
+        } else if after(line, "a=fingerprint:") is .Some(v) {
+            let .Some(h) = read_fingerprint(v) else { fail BadAnswer { why: "a fingerprint that is not SHA-256" } }
+            if hashed && h != out.fingerprint { fail BadAnswer { why: "two fingerprints" } }
+            out.fingerprint = h
+            hashed = true
+        } else if after(line, "a=sctp-port:") is .Some(v) {
+            let n = read_number(v, 65535) ?? 0
+            if n == 0 { fail BadAnswer { why: "no SCTP port" } }
+            out.port = n.to_u16()
+        } else if after(line, "a=max-message-size:") is .Some(v) {
+            let .Some(n) = read_number(v, std.u32.MAX.to_u64() * 1024) else { fail BadAnswer { why: "no message size" } }
+            out.most = if n == 0 { std.u32.MAX.to_u64() } else { n }
+        } else if after(line, "a=candidate:") is .Some(v) {
+            if read_candidate(v) is .Some(p) { if out.places.len() < 32 { out.places.push(p) } }
+        }
+    }
+    if sections != 1 || !hashed || !active { fail BadAnswer { why: "not a complete answer" } }
+    if !is_ice_text(out.user, 4) || !is_ice_text(out.password, 22) { fail BadAnswer { why: "no ICE password" } }
+    out
+}
+
+priv fn after(line: str, head: str) -> Option<str> { if line.starts_with(head) { .Some(line[head.len()..].clone()) } else { .None } }
+
+priv fn is_ice_text(s: str, least: u64) -> bool {
+    if s.len() < least || s.len() > 256 { return false }
+    for i in 0..s.len() { let b = s.byte(i); if !(std.text.is_ascii_alnum(b) || b == '+' || b == '/') { return false } }
+    true
+}
+
+priv fn read_number(s: str, most: u64) -> Option<u64> {
+    if s.len() == 0 || s.len() > 15 { return .None }
+    let n: u64 = 0
+    for i in 0..s.len() { let b = s.byte(i); if b < '0' || b > '9' { return .None }; n = n * 10 + (b - '0').to_u64() }
+    if n <= most { .Some(n) } else { .None }
+}
+
+priv fn hex_digit(b: u8) -> Option<u8> { if b >= '0' && b <= '9' { .Some(b - '0') } else if b >= 'a' && b <= 'f' { .Some(b - 'a' + 10) } else if b >= 'A' && b <= 'F' { .Some(b - 'A' + 10) } else { .None } }
+
+/// `sha-256 AB:CD:..`, with 32 pairs.
+priv fn read_fingerprint(v: str) -> Option<[u8; 32]> {
+    let w = v.split(" ")
+    if w.len() != 2 || std.text.ascii_lower_str(w[0]) != "sha-256" || w[1].len() != 95 { return .None }
+    let out: [u8; 32] = [0; 32]
+    for i: u64 in 0..32 {
+        if i > 0 && w[1].byte(3 * i - 1) != ':' { return .None }
+        out[i] = hex_digit(w[1].byte(3 * i))? * 16 + hex_digit(w[1].byte(3 * i + 1))?
+    }
+    .Some(out)
+}
+
+/// An IPv4 address reached by UDP. Others are not wrong, only of no use: this side has IPv4 sockets only, and a name
+/// ending in `.local` belongs to someone who will call here first.
+priv fn read_candidate(v: str) -> Option<(Place, u32)> {
+    let w = v.split(" ")
+    if w.len() < 8 || w[1] != "1" || std.text.ascii_lower_str(w[2]) != "udp" || w[6] != "typ" { return .None }
+    let p = Place { ip: ip_from(w[4])?, port: read_number(w[5], 65535)?.to_u16() }
+    if !p.is_usable() { return .None }
+    .Some((p, read_number(w[3], std.i32.MAX.to_u64())?.to_u32()))
+}

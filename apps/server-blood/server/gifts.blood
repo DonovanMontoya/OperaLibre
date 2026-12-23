@@ -3,9 +3,9 @@
 /// What is what:
 /// - `gifts/`: rules without input or output (setup, stored records, metadata, signed messages).
 /// - `gift_store.blood`: gifts already sent. `gift_broker.blood`: requests to the broker and to Cloudflare, over HTTPS.
-/// - The book's own bytes go from the sending server to the recipient's app over WebRTC. Blood has the cryptography
-///   for that, but not the protocols (ICE, DTLS, SCTP), so this server cannot send: it says so before anything is
-///   stored or sent. No server ever receives a gift; only the app does.
+/// - `gift_send.blood`: making a gift, and sending on what was kept. `gift_children.blood`: the processes that send.
+/// - `gift_sender.blood`: such a process. The book's own bytes go from it to the recipient's app over WebRTC, which
+///   is `rtc/`. No server ever receives a gift; only the app does.
 namespace operalibre
 
 priv const GIFTS_SWITCH: str = "book-gifts-experiment-v1"
@@ -40,20 +40,23 @@ pub fn readers_may_send() -> Option<bool> needs { Store, Gifts } {
     if s is .Some(x) { .Some(x.allow_readers) } else { .None }
 }
 
-/// The app hides its gift button while `canSend` is false, which here it always is.
-priv fn gift_status(req: Req) -> Answer needs { Store, Gifts } {
+/// The app hides its gift button while `canSend` is false.
+priv fn gift_status(req: Req, me: User) -> Answer needs { Store, Gifts } {
     let on = gifts_on()
-    let ready = on && readers_may_send() is .Some(_)
-    json_answer(200, "{\"enabled\":$on,\"configured\":$ready,\"canSend\":false}", req)
+    let readers = if on { readers_may_send() } else { Option<bool>.None }
+    let can = GIFTS_CAN_GO && (if readers is .Some(may) { me.is_owner || may } else { false })
+    json_answer(200, "{\"enabled\":$on,\"configured\":${readers is .Some(_)},\"canSend\":$can}", req)
 }
 
-priv fn switch_gifts(req: Req, me: User) -> Answer needs { Store, Gifts, Libation, std.sys.Clock } fails { Refused, StoreError } {
+priv fn switch_gifts(req: Req, me: User) -> Answer needs { Store, Gifts, Senders, Libation, std.sys.Clock } fails { Refused, StoreError } {
     let want = read_body<GiftSwitch>(req)?
     require_gift_owner(me)?
     take_turn(SETUP_TURN)?
     defer Libation.give(SETUP_TURN)
     keep_document(GIFTS_SWITCH, std.json.encode(want))?
-    gift_status(req)
+    // Links already sent stay as they are and work again once this is turned on.
+    if !want.enabled { Senders.stop_all() }
+    gift_status(req, me)
 }
 
 /// Secrets are only taken over HTTPS that ends at a proxy on this machine, so they never cross a network in the open.
@@ -148,9 +151,9 @@ priv fn install_gifts(req: Req, me: User) -> Answer needs { Store, Gifts, Libati
     keep_setup(req, s)?
 }
 
-/// What the owner's own check finds, in states only. The relay's address and this server's public one are found
-/// while connecting, which this server does not do, so where they are set up it says they were not checked.
-priv fn check_gifts(req: Req, me: User) -> Answer needs { Store, Gifts, Libation, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+/// What the owner's own check finds, in states only: whether the broker takes the secret, and whether the servers for
+/// connecting give what a gift would ask them for.
+priv fn check_gifts(req: Req, me: User) -> Answer needs { Store, Gifts, Senders, Libation, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
     require_gift_owner(me)?
     let s = {
         take_turn(SETUP_TURN)?
@@ -162,10 +165,15 @@ priv fn check_gifts(req: Req, me: User) -> Answer needs { Store, Gifts, Libation
     // An empty cleanup of a room nobody has: refused as malformed, but only after the secret was accepted.
     let code = Gifts.ask_broker(c.broker_origin, "/cleanup/${random_hex(24)?}", c.owner_secret, "{}")
     let broker = if code is .Some(n) { if n == 400 { "ready" } else if n == 401 { "secretRejected" } else { "unexpected" } } else { "unreachable" }
-    let relay = if c.connectivity.has("turn:") { "notChecked" } else { "notConfigured" }
-    if c.connectivity.cloudflare_turn is .Some(k) { relay = match try_relay(k) { .Given => "notChecked", .Rejected => "refused", .Failed => "noAnswer" } }
-    // Without credentials from the relay's provider Rust tries nothing further.
-    let public = if c.connectivity.has("stun:") || relay == "refused" || relay == "noAnswer" { "notChecked" } else { "notConfigured" }
+    let (relay, public) = ("notConfigured", "notConfigured")
+    let given = if c.connectivity.cloudflare_turn is .Some(k) { try_relay(k) } else { RelayAnswer.Given }
+    if given != RelayAnswer.Given { relay = if given == RelayAnswer.Rejected { "refused" } else { "noAnswer" }; public = "notChecked" } else {
+        let ways = ways_of(c, word64(18)?, unix_now() + 60, false)?
+        let (want_relay, want_public) = (c.connectivity.has("turn:") || c.connectivity.cloudflare_turn is .Some(_), c.connectivity.has("stun:"))
+        let found = if !want_relay && !want_public { Option<(bool, bool)>.None } else if ways is .Some(w) { Senders.try_ways(w.mine) } else { Option<(bool, bool)>.None }
+        if want_relay { relay = if found is .Some(f) { if f.1 { "working" } else { "noAnswer" } } else { "notChecked" } }
+        if want_public { public = if found is .Some(f) { if f.0 { "working" } else { "noAnswer" } } else { "notChecked" } }
+    }
     json_answer(200, "{\"broker\":\"$broker\",\"relay\":\"$relay\",\"publicAddress\":\"$public\",\"checkedAt\":${unix_now()}}", req)
 }
 
@@ -173,7 +181,7 @@ priv fn check_gifts(req: Req, me: User) -> Answer needs { Store, Gifts, Libation
 @std.Json(deny_unknown_fields)
 priv struct AbandonWish { @std.Json(rename_all: "camelCase") confirm_abandon: bool }
 
-priv fn tidy_route(req: Req, me: User, what: str) -> Answer needs { Store, Catalogue, Gifts, Packing, Libation, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
+priv fn tidy_route(req: Req, me: User, what: str) -> Answer needs { Store, Catalogue, Gifts, Senders, Packing, Libation, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
     require_gift_owner(me)?
     if what == "abandon" {
         let ask = "Explicit retained-gift abandonment confirmation is required."
@@ -185,6 +193,7 @@ priv fn tidy_route(req: Req, me: User, what: str) -> Answer needs { Store, Catal
     let .Some(s) = gift_setup()? else { fail stop_with(503, NO_BROKER) }
     if what == "recover" {
         if !s.retain_sender_state { fail stop_with(409, "Private sender retention is not enabled.") }
+        if GIFTS_CAN_GO { let r = resume_gifts(s)?; return json_answer(200, "{\"recovered\":${r.recovered},\"alreadyActive\":${r.active},\"pending\":${r.pending}}", req) }
         let (waiting, able) = review_resting(s.broker_origin)?
         if able > 0 { fail stop_with(501, "This server cannot send gifts yet, so $able waiting ${if able == 1 { "gift" } else { "gifts" }} cannot be resumed here. Give them up to clean them up.") }
         return json_answer(200, "{\"recovered\":0,\"alreadyActive\":0,\"pending\":$waiting}", req)
@@ -216,7 +225,7 @@ pub struct GiftItem {
 pub struct GiftList { @std.Json(rename_all: "camelCase") book_id: str, title: str, max_bytes: u64, assets: Vec<GiftItem>, default_selected_asset_ids: Vec<str> }
 
 /// Where gifts may come from: each folder as it is written and as it really is, and folders already looked at.
-priv struct Sources { roots: Vec<(str, str)>, plain: Map<str, bool> }
+pub struct Sources { roots: Vec<(str, str)>, plain: Map<str, bool> }
 
 priv fn Sources.new(roots: Vec<str>) -> Sources needs { std.sys.Fs } {
     let out = Sources { roots: [], plain: Map.new() }
@@ -227,6 +236,13 @@ priv fn Sources.new(roots: Vec<str>) -> Sources needs { std.sys.Fs } {
 /// The size of a file that can be opened without following a link anywhere below its root. Whoever sends the bytes
 /// has to check again on the file they opened.
 priv fn Sources.size_of(mut s: Sources, path: str) -> Option<u64> needs { std.sys.Fs } {
+    let .Some(fd) = s.opened(path) else { return .None }
+    defer std.sys.close_quiet(move fd)
+    if (try std.sys.Fs.stat_fd(fd)) is .Ok(st) { .Some(st.len) } else { .None }
+}
+
+/// The file itself, once it is known to be one.
+pub fn Sources.opened(mut s: Sources, path: str) -> Option<std.os.Fd> needs { std.sys.Fs } {
     for r in s.roots {
         let below = if path.starts_with("${r.1}/") { path[r.1.len()..].clone() } else if path.starts_with("${r.0}/") { path[r.0.len()..].clone() } else { continue }
         let whole = "${r.1}$below"
@@ -235,16 +251,20 @@ priv fn Sources.size_of(mut s: Sources, path: str) -> Option<u64> needs { std.sy
         s.plain.insert(folder, plain)
         if !plain { return .None }
         let fd = match move (try std.sys.Fs.open(whole, .ReadNonBlockNoFollow)) { .Ok(f) => move f, .Err(_) => return .None }
-        defer std.sys.close_quiet(move fd)
-        return if (try std.sys.Fs.stat_fd(fd)) is .Ok(st) { if st.kind == std.sys.FileKind.File { .Some(st.len) } else { .None } } else { .None }
+        let good = if (try std.sys.Fs.stat_fd(fd)) is .Ok(st) { st.kind == std.sys.FileKind.File } else { false }
+        if good { return .Some(move fd) }
+        std.sys.close_quiet(move fd)
+        return .None
     }
     .None
 }
 
+priv fn gift_sources() -> Sources needs { Gifts, std.sys.Fs } { let s = Gifts.settings(); Sources.new([s.root.clone(), "${s.data}/covers", "${s.data}/sync"]) }
+
 /// Everything about `b` that can be given, and why the rest cannot.
 priv fn gift_list(b: Shelved) -> GiftList needs { Gifts, std.sys.Fs } fails { StoreError } {
     let s = Gifts.settings()
-    let from = Sources.new([s.root.clone(), "${s.data}/covers", "${s.data}/sync"])
+    let from = gift_sources()
     let k = try { std.json.decode<gifts.Book>("${b.full()}}")? } catch { std.json.Bad { .. } => fail StoreError { message: "a book's own details cannot be read" } }
     let about = try { gifts.metadata_of(k, [], .None)? } catch { gifts.Unfit {} => fail StoreError { message: "a book's details do not fit in a gift" } }
     let out = GiftList { book_id: b.id.clone(), title: k.title.clone(), max_bytes: s.most, assets: [], default_selected_asset_ids: [] }
@@ -295,15 +315,24 @@ priv struct GiftWish {
     @std.Json(default: true) expires_in_seconds: Option<i64>
 }
 
-/// Answers a request for a gift as far as this server can: with what is wrong with it, or that it cannot send.
+/// Answers a request for a gift while this server does not send: with what is wrong with it, or that it cannot.
 priv fn refuse_gift(req: Req, me: User) -> Answer needs { Store, Catalogue, Gifts, Libation, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
     let w = read_body<GiftWish>(req)?
     if !me.may_open(w.book_id) { fail stop_with(404, "Book not found") }
     let .Some(s) = gift_setup()? else { fail stop_with(503, "The owner has not configured a gift broker.") }
     if !me.is_owner && !s.allow_readers { fail stop_with(403, "The owner has not enabled gifts for readers.") }
+    let b = gift_book(me, w.book_id)?
+    let k = try { std.json.decode<gifts.Book>("${b.full()}}")? } catch { std.json.Bad { .. } => fail StoreError { message: "a book's own details cannot be read" } }
+    let _ = chosen_assets(w, me, b, k)?
+    error_answer(501, CANNOT_SEND, req)
+}
+
+/// The files a request asks for, in the order they are listed in, or what is wrong with it.
+priv fn chosen_assets(w: GiftWish, me: User, b: Shelved, k: gifts.Book) -> Vec<Given> needs { Store, Gifts, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
     if w.personal_message is .Some(m) { let n: u64 = 0; for _ in std.text.chars(m) { n += 1 }; if n > 1000 { fail stop_with(400, "Share message is too long.") } }
     if w.selected_asset_ids.len() == 0 || w.selected_asset_ids.len() > MOST_CHOSEN { fail stop_with(400, "Invalid selected asset count.") }
-    let all = gift_list(gift_book(me, w.book_id)?)?
+    require_room(current_gifts()?, me)?
+    let all = gift_list(b)?
     let (seen, reads, total): (Vec<str>, bool, u64) = ([], false, 0)
     for id in w.selected_asset_ids {
         if seen.contains(id) { fail stop_with(400, "An asset was selected more than once.") }
@@ -317,15 +346,16 @@ priv fn refuse_gift(req: Req, me: User) -> Answer needs { Store, Catalogue, Gift
     }
     if !reads { fail stop_with(400, "Select an ebook or audio to share.") }
     if total > all.max_bytes { fail stop_with(409, "Selected assets changed or exceed the configured limit.") }
-    error_answer(501, CANNOT_SEND, req)
+    // What is told about the book goes last, and always.
+    [Given { id: a.id.clone(), kind: a.kind.clone(), name: a.file_name.clone(), path: item_path(b, k, a), size: a.size_bytes, sha256: "" } for a in all.assets if a.kind != "metadata" && seen.contains(a.id)]
 }
 
 /// Every gift route. `.None` when `path` and the method are not one.
-pub fn gifts_route(req: Req, me: User, path: str) -> Option<Answer> needs { Store, Catalogue, Gifts, Packing, Libation, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+pub fn gifts_route(req: Req, me: User, path: str) -> Option<Answer> needs { Store, Catalogue, Gifts, Senders, Packing, Libation, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { Refused, StoreError, std.os.Errno } {
     let m = req.head.method
     let get = m == http.Method.Get || m == http.Method.Head
     let (post, put, delete) = (m == http.Method.Post, m == http.Method.Put, m == http.Method.Delete)
-    if path == "/api/experimental-features/book-gifts" { return if get { .Some(gift_status(req)) } else { .None } }
+    if path == "/api/experimental-features/book-gifts" { return if get { .Some(gift_status(req, me)) } else { .None } }
     if path == "/api/experimental-features/book-gifts/enabled" { return if put { .Some(switch_gifts(req, me)?) } else { .None } }
     let parts = path.split("/")
     let setup = "/api/admin/shares/config"
@@ -339,7 +369,7 @@ pub fn gifts_route(req: Req, me: User, path: str) -> Option<Answer> needs { Stor
     if !(path == setup && (get || put || delete)) && !tidy && !inventory && !revoke && !create && !install && !check { return .None }
     require_gifts()?
     if inventory { return .Some(json_answer(200, std.json.encode(gift_list(gift_book(me, parts[3])?)?), req)) }
-    if create { return .Some(refuse_gift(req, me)?) }
+    if create { return .Some(if GIFTS_CAN_GO { create_gift(req, me)? } else { refuse_gift(req, me)? }) }
     if revoke {
         let .Some(token) = percent_decoded(parts[3]) else { fail stop_with(400, "The address does not fit this route.") }
         return .Some(revoke_gift(req, me, token)?)
@@ -364,8 +394,8 @@ pub fn sender_changed(req: Req, path: str) -> Option<(str, bool)> needs { Store 
     if who is .Some(u) { .Some((u.id.clone(), u.is_owner)) } else { .None }
 }
 
-/// With automatic recovery on, cleans up after gifts for a day after a start, as long as the owner leaves gifts on.
-pub fn keep_gifts_tidy(every: u64) needs { Store, Catalogue, Gifts, Packing, Libation, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+/// With automatic recovery on, sends on what is kept and cleans up after gifts for a day after a start, as long as the owner leaves gifts on.
+pub fn keep_gifts_tidy(every: u64) needs { Store, Catalogue, Gifts, Senders, Packing, Libation, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     if !gifts_on() { return }
     let began = std.sys.Clock.now()
     while !Catalogue.ready() { if std.tasks.scope_cancelled() { return }; std.sys.Clock.sleep(std.time.millis(100)) }
@@ -376,14 +406,14 @@ pub fn keep_gifts_tidy(every: u64) needs { Store, Catalogue, Gifts, Packing, Lib
     }
 }
 
-priv fn tidy_once() -> bool needs { Store, Catalogue, Gifts, Packing, Libation, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
+priv fn tidy_once() -> bool needs { Store, Catalogue, Gifts, Senders, Packing, Libation, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
     take_turn(SETUP_TURN)?
     defer Libation.give(SETUP_TURN)
     // Asked every time: the owner can turn gifts off meanwhile.
     if !gifts_on() { return false }
     let .Some(s) = gift_setup()? else { return false }
     if !s.auto_recover_senders { return false }
-    let _ = review_resting(s.broker_origin)?
+    if GIFTS_CAN_GO { let _ = resume_gifts(s)? } else { let _ = review_resting(s.broker_origin)? }
     let _ = clean_rooms(s)?
     drop_finished()?
     true

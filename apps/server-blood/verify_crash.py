@@ -132,7 +132,7 @@ check("the connection process comes back too", log and s.ask("GET", "/api/auth/m
 for name, sig in (("stopped", signal.SIGTERM), ("killed", signal.SIGKILL)):
     family = [s.p.pid, s.front, s.handler()]; os.kill(s.p.pid, sig); s.p.wait(); check(f"when {name}, nothing is left running", until(lambda: not any(alive(x) for x in family), 5), [x for x in family if alive(x)])
     s = Server(); 
-s.stop(); check("no socket folders are left", until(lambda: not [d for d in pathlib.Path("/tmp").glob(".operalibre-run*") if (d / "requests").exists() and d.stat().st_mtime > cfg.stat().st_mtime], 5))
+s.stop(); check("no socket folders are left", until(lambda: not [d for d in pathlib.Path("/tmp").glob(".operalibre-run*") if (d / "requests").exists() and d.stat().st_mtime > cfg.stat().st_mtime and not pathlib.Path(f"/proc/{d.name.split(chr(45))[-2]}").exists()], 5))
 
 # A file that kills the reader every time.
 shutil.rmtree(work / "data"); t = time.time(); s = Server(OPERALIBRE_TEST_FAULT_FILE="Book 1/"); s.token = json.loads(until(lambda: (lambda a: a[1] if a[0] == 200 else None)(s.ask("POST", "/api/auth/setup", {"username": "owner", "password": "correct horse battery"}))))["token"]

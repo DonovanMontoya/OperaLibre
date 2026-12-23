@@ -33,9 +33,15 @@ One client on the same machine; differences under about 20% are noise.
 
 ## Trade-offs made on purpose
 
-- **A book gift cannot be sent yet.** The book goes from the server to the other person's phone over WebRTC, which
-  Blood does not have. Asking to send one answers 501 before anything is stored, and the app hides its button. The owner's
-  setup, what can be given, and revoking or cleaning up gifts that a Rust server made all work.
+- **Gifts are sent over a WebRTC written here (`rtc/`).** Neither it nor the P-256 and certificate code it takes from
+  Blood has had an outside review. Each gift is sent by a process of its own, so a fault ends one gift and not the
+  server. `rtc/THREATS.md` says what it is meant to withstand.
+- **One cipher suite and P-256 certificates only** for gifts. Rust takes more. `.local` addresses are not looked up, as in
+  Rust.
+- **The broker is asked every half second,** in Rust every quarter. When it cannot be reached, sending goes on for up to 5
+  seconds; a refusal stops it at once.
+- **When the request handler crashes, gifts being sent stop.** They go on by themselves only if the owner keeps gifts and
+  has automatic recovery on.
 - **A gift broker must be a plain ASCII name or an IPv4 address and speak TLS 1.3.** Rust also takes IPv6 and
   international names. Gifts rely on Blood's own cryptography, which nobody has audited.
 - **A Blood server only takes packages listed as `server-blood`.** The release
@@ -123,6 +129,8 @@ One client on the same machine; differences under about 20% are noise.
 - **Exporting a book as an EPUB with its narration (384 MB of audio):** 0.44 s, in Rust 0.94 s, and 21 MB on the disk
   meanwhile instead of 405, because the audio is sent from the library. Tracks that have to be converted are still
   written to disk first.
+- **Sending a gift of 419 MB:** 62 to 67 MB/s with 6 s of processor time and 3 MB of memory; a small sender on the library
+  Rust uses takes 51 to 62 MB/s, 12 s and 10 MB.
 - **What can be given of a book of 40 tracks:** 1.5 ms, in Rust 2.4 ms.
 - **Updating the web app or the add-on:** the old and the new folder trade places in one step, so no page finds its
   files missing. The old one is moved, not copied. Removing the add-on takes 0.05 s, in Rust 1.2 s.
@@ -164,6 +172,8 @@ One client on the same machine; differences under about 20% are noise.
 
 ## Not tested well
 
+- **Sending gifts:** tested with webrtc-rs and Chromium through a lossy network, a relay and hostile peers. No real phone,
+  home router, public relay or gift over 1.2 GB was tried.
 - **Gifts:** no real broker and no real Cloudflare account was used. The preview and the offer were checked against values
   made in Python, not against Rust's own.
 - **Updates:** nothing has been fetched from the real github.com. Rollback was tested with stand-in programs, not with
@@ -211,7 +221,7 @@ One client on the same machine; differences under about 20% are noise.
 
 ## Not tested at all, because not ported
 
-Sending a book gift, and the phone and Mac apps. The web app has its own list, `apps/web-blood/TRADEOFFS.md`.
+The phone and Mac apps. The web app has its own list, `apps/web-blood/TRADEOFFS.md`.
 
 ## Settled
 

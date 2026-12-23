@@ -1,0 +1,519 @@
+/// Making a gift and sending it, and sending on what an earlier server had begun.
+///
+/// Everything that matters is stored before anything outside is told: the gift itself, then its room at the broker,
+/// then its copy and keys if the owner wants gifts kept. Whatever fails after that takes the gift back again.
+namespace operalibre
+
+priv const MOST_ROOMS: u64 = 32
+priv const MOST_FROM_ONE: u64 = 16
+priv const MOST_GIFTS: u64 = 256
+priv const NO_RETENTION: str = "Private sender retention could not be prepared."
+
+/// Turn this off and nothing is sent or offered any more, while gifts already made can still be taken back and cleaned up.
+priv const GIFTS_CAN_GO: bool = true
+
+/// A file that goes into a gift, and what it was when it went in.
+priv struct Given { id: str, kind: str, name: str, path: str, size: u64, sha256: str }
+
+priv struct Archive { path: str, size: u64, sha256: str, assets: Vec<Given>, cover: Option<Vec<u8>> }
+
+/// Where a listed item's bytes are.
+priv fn item_path(b: Shelved, k: gifts.Book, a: GiftItem) -> str {
+    if a.kind == "cover" { return if b.cover is .Some(c) { c.path.clone() } else { "" } }
+    if a.kind == "alignment" { return if b.extras.map is .Some(m) { m.path.clone() } else { "" } }
+    if a.kind == "ebook" { for i in 0..b.extras.files.len() { if b.extras.files[i].id == a.id { return b.extras.paths[i].clone() } } }
+    for i in 0..k.tracks.len() { if k.tracks[i].id == a.id { return b.paths[i].clone() } }
+    ""
+}
+
+priv fn gift_changed(why: str) -> Refused { stop_with(409, why) }
+
+/// Writes the chosen files and what is told about the book into one ZIP, and hashes each of them and the whole.
+priv fn pack_gift(path: str, chosen: Vec<Given>, about: str, mut from: Sources) -> Archive needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let changed = gift_changed("Selected assets changed or exceed the configured limit.")
+    let out = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384)?
+    defer std.sys.close_quiet(move out)
+    let made = Archive { path: path.clone(), size: 0, sha256: "", assets: [], cover: .None }
+    let files: Vec<Packed> = []
+    let piece = std.bytes.Bytes.with_capacity(PIECE)
+    let at: u64 = 0
+    for i in 0..=chosen.len() {
+        let last = i == chosen.len()
+        let one = Packed { name: if last { "metadata.json" } else { chosen[i].name.clone() }, crc: 0, size: if last { about.len() } else { chosen[i].size }, at }
+        let head = local_head(one)
+        std.sys.Fs.write_all(out, head.view_of())?
+        let hash = std.crypto.Sha256.new()
+        if last {
+            hash.update(about)
+            one.crc = std.hash.crc32(about)
+            std.sys.Fs.write_all(out, about)?
+        } else {
+            let .Some(fd) = from.opened(chosen[i].path) else { fail changed }
+            defer std.sys.close_quiet(move fd)
+            if std.sys.Fs.stat_fd(fd)?.len != one.size { fail changed }
+            let keep = chosen[i].kind == "cover" && one.size <= 4194304
+            let (done, cover): (u64, Vec<u8>) = (0, [])
+            loop {
+                let got = read_piece(fd, done, PIECE, mut piece)?
+                if got == 0 { break }
+                done += got
+                if done > one.size { fail changed }
+                hash.update(piece.view_of())
+                one.crc = std.hash.crc32_from(one.crc, piece)
+                std.sys.Fs.write_all(out, piece.view_of())?
+                if keep { cover.append_copy(piece.view_of().to_vec()) }
+            }
+            if done != one.size { fail changed }
+            if keep { made.cover = .Some(cover) }
+        }
+        // The checksum was not known before the bytes were read. It stands fourteen bytes into the header.
+        let sum = std.bytes.Bytes.new()
+        sum.push_u32_le(one.crc)
+        if std.sys.Fs.write_at(out, one.at + 14, sum.view_of())? != 4 { fail changed }
+        let sha = hexed_hash(hash.finish())
+        made.assets.push(if last { Given { id: "", kind: "metadata", name: one.name.clone(), path: "", size: one.size, sha256: sha } } else { Given { id: chosen[i].id.clone(), kind: chosen[i].kind.clone(), name: one.name.clone(), path: "", size: one.size, sha256: sha } })
+        at += head.len() + one.size
+        files.push(one)
+    }
+    let end = directory(files, at)
+    std.sys.Fs.write_all(out, end.view_of())?
+    made.size = at + end.len()
+    std.sys.Fs.sync(out, .Ordered)?
+    let whole = hash_file(path, made.size)?
+    made.sha256 = whole
+    made
+}
+
+priv fn hexed_hash(d: [u8; 32]) -> str { let out = ""; for b in d { std.text.push_hex_u64(mut out, b.to_u64(), 2) }; out }
+
+/// The hash of a file of ours that has to have this size.
+priv fn hash_file(path: str, size: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.close_quiet(move fd)
+    let odd = gift_changed("Share archive changed during preparation.")
+    let st = std.sys.Fs.stat_fd(fd)?
+    if st.kind != std.sys.FileKind.File || st.len != size { fail odd }
+    let h = std.crypto.Sha256.new()
+    let piece = std.bytes.Bytes.with_capacity(PIECE)
+    let at: u64 = 0
+    loop { let got = read_piece(fd, at, PIECE, mut piece)?; if got == 0 { break }; h.update(piece.view_of()); at += got }
+    if at != size { fail odd }
+    hexed_hash(h.finish())
+}
+
+// The broker.
+
+/// The broker's answer when it agreed.
+priv fn broker_said(s: gifts.Setup, path: str, secret: str, body: str) -> Option<str> needs { Gifts } {
+    let .Some(a) = Gifts.tell_broker(s.broker_origin, path, secret, body) else { return .None }
+    if a.0 >= 200 && a.0 < 300 { .Some(a.1) } else { .None }
+}
+
+@derive(std.Json)
+priv struct IssueWish { @std.Json(rename_all: "camelCase") room: str, role: str, nonce: str, expires_at: u64, @std.Json(omit_empty: true) previous_nonce: Option<str> }
+
+priv fn issue_claim(s: gifts.Setup, room: str, role: str, nonce: str, expires_at: u64, before: Option<str>) -> Option<gifts.Capability> needs { Gifts } {
+    let .Some(said) = broker_said(s, "/issue", s.owner_secret, std.json.encode(IssueWish { room: room.clone(), role: role.clone(), nonce: nonce.clone(), expires_at, previous_nonce: before.clone() })) else { return .None }
+    try { Option<gifts.Capability>.Some(std.json.decode<gifts.Capability>(said)?) } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn session_of(s: gifts.Setup, room: str, c: gifts.Capability) -> Option<u64> needs { Gifts } {
+    let .Some(said) = broker_said(s, "/session/$room", "", std.json.encode(c)) else { return .None }
+    let n = try { Option<u64>.Some(std.json.decode<SessionSaid>(said)?.generation) } catch { std.json.Bad { .. } => .None }
+    if n is .Some(g) { if g <= gifts.MOST_COUNT { n } else { .None } } else { .None }
+}
+
+priv fn word64(n: u64) -> str needs { std.sys.Random } fails { std.os.Errno } { std.enc.base64_str(std.sys.Random.bytes(n)?, .UrlNoPad) }
+
+priv fn random_32() -> [u8; 32] needs { std.sys.Random } fails { std.os.Errno } { tls.array32(std.sys.Random.bytes(32)?) }
+
+priv fn random_16s(n: u64) -> Vec<[u8; 16]> needs { std.sys.Random } fails { std.os.Errno } {
+    let out: Vec<[u8; 16]> = []
+    for _ in 0..n { let b = std.sys.Random.bytes(16)?; let a: [u8; 16] = [0; 16]; for i: u64 in 0..16 { a[i] = b[i] }; out.push(a) }
+    out
+}
+
+/// The servers a sender uses for one gift, and what its recipient is told. Cloudflare gives each side words of its own.
+priv struct Ways { mine: Vec<SendServer>, theirs: gifts.Meeting, relay: Option<(str, str)>, relay_only: bool }
+
+priv fn ways_of(s: gifts.Setup, gift: str, expires_at: u64, fresh: bool) -> Option<Ways> needs { Gifts, std.sys.Clock, std.sys.Random } fails { std.os.Errno } {
+    let c = s.connectivity.clone()
+    let now = unix_now()
+    if expires_at <= now || expires_at > now + gifts.MOST_SECONDS { return .None }
+    let both = try { c.meeting(gift, expires_at, random_16s(2 * c.ice_servers.len())?)? } catch { gifts.Invalid { .. } => return .None, _ => ? }
+    let out = Ways { mine: servers_for(both.0), theirs: both.1.clone(), relay: .None, relay_only: c.require_relay }
+    if c.cloudflare_turn is .Some(k) {
+        let mine = relay_words(k, expires_at - now)
+        if mine.0 != RelayAnswer.Given { return .None }
+        if fresh { let theirs = relay_words(k, expires_at - now); if theirs.0 != RelayAnswer.Given { return .None }; out.relay = .Some((theirs.1.clone(), theirs.2.clone())) }
+        out.mine.push(SendServer { url: CF_RELAY, user: mine.1.clone(), password: mine.2.clone() })
+    }
+    .Some(out)
+}
+
+priv fn servers_for(all: Vec<gifts.MeetingServer>) -> Vec<SendServer> {
+    let out: Vec<SendServer> = []
+    for m in all { for u in m.urls { out.push(SendServer { url: u.clone(), user: (m.username ?? "").clone(), password: (m.credential ?? "").clone() }) } }
+    out
+}
+
+// What the recipient is shown before accepting.
+
+@derive(std.Json)
+priv struct ShownAsset { name: str, kind: str, size: u64, sha256: str }
+@derive(std.Json)
+priv struct ShownCover { @std.Json(rename_all: "camelCase") mime_type: str, data_base64: str, width: u32, height: u32 }
+@derive(std.Json)
+priv struct ShownRelay { username: str, credential: str }
+@derive(std.Json)
+priv struct GiftShown {
+    @std.Json(rename_all: "camelCase") version: u8
+    gift_id: str
+    room: str
+    expires_at: u64
+    archive_size: u64
+    archive_sha256: str
+    sender: str
+    title: str
+    author: Option<str>
+    summary: Option<str>
+    message: Option<str>
+    assets: Vec<ShownAsset>
+    connectivity: gifts.Meeting
+    @std.Json(omit_empty: true) cloudflare_turn: Option<ShownRelay>
+    @std.Json(omit_empty: true) cover: Option<ShownCover>
+}
+
+priv fn letters_in(s: str) -> u64 { let n: u64 = 0; for _ in std.text.chars(s) { n += 1 }; n }
+
+priv fn preview_of(k: gifts.Book, g: gifts.Invitation, a: Archive, gift: str, room: str, expires_at: u64, w: Ways) -> str fails { Refused } {
+    let m = g.manifest.clone()
+    if letters_in(m.sender_display_name) > 128 || library.trimmed(k.title).len() == 0 || letters_in(k.title) > 1024 || letters_in(k.author ?? "") > 1024 || letters_in(k.description ?? "") > 32000 { fail stop_with(500, "Cannot prepare share preview: preview text too large") }
+    let shown = GiftShown {
+        version: 1, gift_id: gift.clone(), room: room.clone(), expires_at, archive_size: a.size, archive_sha256: a.sha256.clone(), sender: m.sender_display_name.clone(), title: k.title.clone(),
+        author: k.author.clone(), summary: k.description.clone(), message: m.personal_message.clone(), assets: [ShownAsset { name: x.name.clone(), kind: x.kind.clone(), size: x.size, sha256: x.sha256.clone() } for x in a.assets],
+        connectivity: w.theirs.clone(), cloudflare_turn: if w.relay is .Some(r) { .Some(ShownRelay { username: r.0.clone(), credential: r.1.clone() }) } else { .None }, cover: .None,
+    }
+    if a.cover is .Some(bytes) { if covers.gift_cover(bytes) is .Some(c) { shown.cover = .Some(ShownCover { mime_type: "image/jpeg", data_base64: std.enc.base64_str(c.jpeg, .Standard), width: c.width, height: c.height }) } }
+    let out = std.json.encode(shown)
+    // A picture must not push out what the recipient has to know.
+    if out.len() > 65536 && shown.cover is .Some(_) { shown.cover = .None; out = std.json.encode(shown) }
+    out
+}
+
+/// Whether the read-along map in a gift belongs to the book in it.
+priv fn map_matches(b: Shelved, k: gifts.Book, map: str, ebook: str, mut from: Sources) -> bool needs { std.sys.Fs } {
+    let length = 0.0f64
+    for t in k.tracks { length += t.duration_seconds ?? 0.0 }
+    let .Some(m) = from.opened(map) else { return false }
+    defer std.sys.close_quiet(move m)
+    let .Some(e) = from.opened(ebook) else { return false }
+    defer std.sys.close_quiet(move e)
+    try {
+        let (ml, el) = (std.sys.Fs.stat_fd(m)?.len, std.sys.Fs.stat_fd(e)?.len)
+        if ml > 16777216 || el > 67108864 { return false }
+        let text = std.bytes.Bytes.with_capacity(ml)
+        while text.len() < ml { if std.sys.Fs.read_at(m, text.len(), ml - text.len(), mut text)? == 0 { return false } }
+        let book = library.read_epub(e, el)?
+        gifts.map_fits(text.to_str()?, [(s.href.clone(), s.text.clone()) for s in book.sections], length)
+    } catch { _ => false }
+}
+
+/// Makes a gift and begins to send it. `POST /api/shares/selected`.
+priv fn create_gift(req: Req, me: User) -> Answer needs { Store, Catalogue, Gifts, Senders, Packing, Libation, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError, std.os.Errno } {
+    let w = read_body<GiftWish>(req)?
+    take_turn(SETUP_TURN)?
+    defer Libation.give(SETUP_TURN)
+    require_gifts()?
+    if !me.may_open(w.book_id) { fail stop_with(404, "Book not found") }
+    let .Some(s) = gift_setup()? else { fail stop_with(503, "The owner has not configured a gift broker.") }
+    if !me.is_owner && !s.allow_readers { fail stop_with(403, "The owner has not enabled gifts for readers.") }
+    if s.retain_sender_state { drop_finished()? }
+    let b = gift_book(me, w.book_id)?
+    let k = try { std.json.decode<gifts.Book>("${b.full()}}")? } catch { std.json.Bad { .. } => fail StoreError { message: "a book's own details cannot be read" } }
+    let chosen = chosen_assets(w, me, b, k)?
+    let from = gift_sources()
+    let mapped = for g in chosen { if g.kind == "alignment" { break true } } else { false }
+    let plan: Option<gifts.Alignment> = .None
+    if mapped {
+        let ebook = for g in chosen { if g.kind == "ebook" { break g.clone() } } else { fail stop_with(400, "Read-along requires the matching EPUB and complete audio set.") }
+        plan = gifts.alignment_of(k, (ebook.id.clone(), ebook.name.clone()))
+        if plan is .None { fail stop_with(400, "Matching read-along contents are unavailable.") }
+        let map = for g in chosen { if g.kind == "alignment" { break g.path.clone() } } else { "" }
+        if !map_matches(b, k, map, ebook.path, mut from) { fail gift_changed("Share contents changed: the read-along map does not match the book.") }
+    }
+    let about = try { gifts.metadata_of(k, w.selected_asset_ids, plan)? } catch { gifts.Unfit {} => fail gift_changed("Selected assets changed or exceed the configured limit.") }
+    if Senders.count() >= Gifts.settings().at_once { fail stop_with(429, "Share transfer capacity is full.") }
+    let archive = make_archive(s, chosen, about, mut from)?
+    // Gone from here once its copy is kept.
+    errdefer { let _ = try std.sys.Fs.remove(archive.path) }
+    let sent = try_to_send(me, w, s, b, k, archive)?
+    note_gift(me, b.id)
+    json_answer(200, std.json.encode(sent), req)
+}
+
+@derive(std.Json)
+priv struct SentGift { @std.Json(rename_all: "camelCase") gift_url: str, expires_at: u64, management_token: str }
+
+priv fn make_archive(s: gifts.Setup, chosen: Vec<Given>, about: str, mut from: Sources) -> Archive needs { Gifts, Packing, std.sys.Fs, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    let g = Gifts.settings()
+    let total = about.len()
+    for c in chosen { total += c.size }
+    if total > g.most { fail gift_changed("Selected assets changed or exceed the configured limit.") }
+    if total + 1048576 > g.most { fail stop_with(413, "Share archive exceeds the configured limit.") }
+    // Written where it will stay, so that a gift that is kept is not copied.
+    let folder = if s.retain_sender_state { resting_folder() } else { g.folder.clone() }
+    try {
+        if !std.sys.Fs.exists(folder)? { std.sys.Fs.make_dir_all(std.path.parent(folder) ?? "/")?; std.sys.Fs.create_dir_mode(folder, if s.retain_sender_state { 448 } else { 493 })? }
+        if (Packing.room(folder) ?? 0) < total + 1048576 + g.reserve { fail stop_with(507, "Not enough space to prepare this share.") }
+        let path = if s.retain_sender_state { "$folder/archive-stage-${random_hex(12)?}" } else { "$folder/$ARCHIVE_PREFIX${new_session_token()?}.zip" }
+        errdefer { let _ = try std.sys.Fs.remove(path) }
+        pack_gift(path, chosen, about, mut from)?
+    } catch { std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" }, _ => ? }
+}
+
+priv fn try_to_send(me: User, w: GiftWish, s: gifts.Setup, b: Shelved, k: gifts.Book, a: Archive) -> SentGift needs { Store, Gifts, Senders, Packing, Libation, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    let now = unix_now()
+    let life = std.num.min(std.num.max(w.expires_in_seconds ?? 900, 60), gifts.MOST_SECONDS.to_i64())
+    let expires_at = now + life.to_u64()
+    let token = new_session_token()?
+    let digest = gifts.token_digest(token)
+    let (room, gift) = (word64(32)?, word64(24)?)
+    let assets = [gifts.Asset { id: if x.kind == "metadata" { "metadata:${b.id}" } else { x.id.clone() }, kind: x.kind.clone(), file_name: x.name.clone(), size_bytes: x.size, sha256: x.sha256.clone() } for x in a.assets]
+    let total: u64 = 0
+    for x in assets { total += x.size_bytes }
+    if library.trimmed(me.username).len() == 0 || k.title.len() == 0 { fail stop_with(400, "Invalid share selection.") }
+    let place = gifts.Room { origin: s.broker_origin.clone(), room: room.clone(), expires_at, reservation_version: 1, cleanup_pending: true, last_cleanup_attempt: .None }
+    let g = gifts.Invitation {
+        token_digest: digest.clone(), sender_user_id: me.id.clone(), created_at: now.to_i64(), expires_at: expires_at.to_i64(), revoked: false, selected_asset_ids: [x.id.clone() for x in assets if x.kind != "metadata"],
+        include_metadata: true, trusted_selection: true, metadata_version: gifts.METADATA_VERSION, broker_rooms: [place],
+        manifest: gifts.Manifest { version: 1, book_id: b.id.clone(), title: k.title.clone(), author: k.author.clone(), description: k.description.clone(), sender_display_name: me.username.clone(), personal_message: w.personal_message.clone(), assets, total_bytes: total },
+    }
+    let .Some(ways) = ways_of(s, gift, expires_at, true)? else { fail stop_with(400, "Could not prepare gift connection settings. Check the relay credentials and try again.") }
+    let (seed, key, nonce) = (random_32()?, random_32()?, random_32()?)
+    let n12: [u8; 12] = [0; 12]
+    for i: u64 in 0..12 { n12[i] = nonce[i] }
+    let sealed = try { gifts.seal_preview(preview_of(k, g, a, gift, room, expires_at, ways)?, seed, key, n12)? } catch { gifts.Invalid { why } => fail stop_with(500, "Cannot encrypt share preview: $why"), _ => ? }
+    add_gift(me, g)?
+    let record = gifts.Retained {
+        server_id: Gifts.settings().server_id, invitation_digest: digest.clone(), sender_user_id: me.id.clone(), book_id: b.id.clone(), broker_origin: s.broker_origin.clone(), room: room.clone(), gift_id: gift.clone(), expires_at,
+        archive_size: a.size, archive_sha256: a.sha256.clone(), signing_seed: std.slice.to_vec(seed), preview_key: std.slice.to_vec(key), producer: .None, pending_producer: .None, cleanup_only: false,
+    }
+    errdefer take_back(s, digest, room)
+    let link = open_and_start(s, g, record, a, ways, sealed)?
+    SentGift { gift_url: link, expires_at, management_token: token }
+}
+
+/// Stores a new gift, if its sender has room for one more.
+priv fn add_gift(me: User, g: gifts.Invitation) needs { Store, Libation, std.sys.Clock } fails { Refused, StoreError } {
+    take_turn(GIFTS_TURN)?
+    defer Libation.give(GIFTS_TURN)
+    let all = current_gifts()?
+    require_room(all, me)?
+    all.push(g.clone())
+    keep_gifts(all)?
+}
+
+/// Without those that are over and have nothing left to clean up.
+priv fn current_gifts() -> Vec<gifts.Invitation> needs { Store, std.sys.Clock } fails { StoreError } {
+    let now = unix_now().to_i64()
+    [g.clone() for g in gifts_sent()? if (g.expires_at > now && !g.revoked) || g.broker_rooms.len() > 0]
+}
+
+priv fn require_room(all: Vec<gifts.Invitation>, me: User) fails { Refused } {
+    let mine: u64 = 0
+    for g in all { if g.sender_user_id == me.id { mine += 1 } }
+    if all.len() >= MOST_GIFTS || mine >= MOST_FROM_ONE { fail stop_with(429, "Too many retained share invitations. Revoke or clean up existing shares before creating another.") }
+}
+
+/// Prepares the room, keeps what has to be kept and starts the process. Answers the link.
+priv fn open_and_start(s: gifts.Setup, g: gifts.Invitation, record: gifts.Retained, a: Archive, ways: Ways, sealed: gifts.SealedPreview) -> str needs { Store, Gifts, Senders, Packing, Libation, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    let (room, digest, expires_at) = (record.room.clone(), g.token_digest.clone(), record.expires_at)
+    let path = a.path.clone()
+    if s.retain_sender_state { path = keep_record(record, a.path)? }
+    let owner = s.owner_secret.clone()
+    let hold_it = "{\"reservationId\":\"${gifts.reservation_id(owner, digest, room)}\",\"expiresAt\":$expires_at}"
+    if broker_said(s, "/reserve/$room", owner, hold_it) is .None { fail stop_with(503, "Broker room reservation failed; cleanup may be pending.") }
+    let .Some(guest) = issue_claim(s, room, "recipient", word64(24)?, expires_at, .None) else { fail stop_with(503, "Could not issue recipient capability.") }
+    if broker_said(s, "/preview-put/$room", owner, "{\"nonce\":\"${sealed.nonce}\",\"ciphertext\":\"${sealed.ciphertext}\",\"expiresAt\":$expires_at}") is .None { fail stop_with(503, "Could not publish share preview.") }
+    let cannot = stop_with(503, "Share session could not start; owner cleanup may be pending.")
+    let .Some(host) = issue_claim(s, room, "producer", word64(24)?, expires_at, .None) else { fail cannot }
+    let r = record.clone()
+    r.producer = .Some(host.clone())
+    if !r.is_valid(r.server_id) { fail cannot }
+    // Stored before it is used: a claim can be made once only.
+    if s.retain_sender_state { change_kept(r.id(), r)? }
+    if broker_said(s, "/claim/$room", "", std.json.encode(host)) is .None { fail cannot }
+    if !Senders.start(send_job(s, r, path, ways, s.retain_sender_state)) { fail cannot }
+    settle_room(digest, room)?
+    let token = std.enc.base64_str(std.json.encode(guest), .UrlNoPad)
+    let origin = s.broker_origin.replace(":", "%3A").replace("/", "%2F")
+    let open_key = std.enc.base64_str(record.preview_key, .UrlNoPad)
+    let check_key = std.enc.base64_str(std.crypto.ed25519_public(tls.array32(record.signing_seed)), .UrlNoPad)
+    "${s.broker_origin}/gift#gift=$token&id=${record.gift_id}&broker=$origin&key=$open_key&signing=$check_key"
+}
+
+priv fn send_job(s: gifts.Setup, r: gifts.Retained, path: str, ways: Ways, kept: bool) -> SendJob needs { Gifts } {
+    SendJob {
+        digest: r.invitation_digest.clone(), room: r.room.clone(), origin: r.broker_origin.clone(), expires_at: r.expires_at, kept: if kept { .Some(r.id()) } else { .None }, loose: if kept { .None } else { .Some(path.clone()) },
+        task: SendTask {
+            origin: r.broker_origin.clone(), stand_in: Gifts.settings().stand_in, room: r.room.clone(), capability: (r.producer ?? gifts.Capability { payload: "", signature: "" }).clone(), archive: path.clone(), size: r.archive_size, sha256: r.archive_sha256.clone(),
+            gift: r.gift_id.clone(), expires_at: r.expires_at, seed: r.signing_seed.clone(), key: r.preview_key.clone(), relay_only: ways.relay_only, servers: ways.mine.clone(), after: .None,
+        },
+    }
+}
+
+/// The room is in use now, so a cleanup must leave it alone while someone sends or could send again.
+priv fn settle_room(digest: str, room: str) needs { Store, Libation, std.sys.Clock } fails { Refused, StoreError } {
+    take_turn(GIFTS_TURN)?
+    defer Libation.give(GIFTS_TURN)
+    let all = gifts_sent()?
+    for i in 0..all.len() { if all[i].token_digest == digest { for n in 0..all[i].broker_rooms.len() { if all[i].broker_rooms[n].room == room { all[i].broker_rooms[n].cleanup_pending = false } } } }
+    keep_gifts(all)?
+}
+
+/// Undoes a gift that could not be sent. What cannot be cleaned up now stays stored for the owner's cleanup.
+priv fn take_back(s: gifts.Setup, digest: str, room: str) needs { Store, Gifts, Senders, Libation, std.sys.Clock } {
+    Senders.stop(digest)
+    if !hold(GIFTS_TURN, 60) { return }
+    defer Libation.give(GIFTS_TURN)
+    try {
+        let all = gifts_sent()?
+        for i in 0..all.len() { if all[i].token_digest == digest { all[i].revoked = true } }
+        keep_gifts(all)?
+        clean_known(s, mut all, [digest.clone()], true)
+        keep_gifts(all)?
+    } catch { StoreError { .. } => () }
+}
+
+/// Cleans the rooms of these gifts, those this server used itself or all of them. Answers whether some are left.
+priv fn clean_known(s: gifts.Setup, mut all: Vec<gifts.Invitation>, digests: Vec<str>, every: bool) -> bool needs { Gifts, Senders } {
+    let left_some = false
+    for i in 0..all.len() {
+        if !digests.contains(all[i].token_digest) { continue }
+        let left: Vec<gifts.Room> = []
+        for r in all[i].broker_rooms {
+            if r.origin == s.broker_origin && (every || Senders.knows(all[i].token_digest, r.room)) && clean_room(s, all[i].token_digest, r) { Senders.forget(all[i].token_digest, r.room) } else { left.push(r.clone()); left_some = true }
+        }
+        all[i].broker_rooms = left
+    }
+    left_some
+}
+
+priv fn note_gift(me: User, book: str) needs { Store, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let done = try {
+        let _ = Store.write([Statement {
+            text: "INSERT INTO listening_events (user_id, id, kind, book_id, at_ms, tz_offset_minutes, detail) SELECT ?1, ?2, 'giftSent', ?3, ?4, 0, '{\"kind\":\"giftSent\"}' WHERE EXISTS (SELECT 1 FROM users WHERE id = ?1)",
+            values: [text(me.id), text(new_session_token()?), text(book), number(unix_millis().to_i64())],
+        }])?
+        true
+    } catch { _ => false }
+    if !done { std.sys.Stdio.eprintln("operalibre: could not record that a gift was sent") }
+}
+
+// Gifts kept over restarts.
+
+/// Keeps a new gift's record and makes its archive the copy that belongs to it. Answers where that is.
+priv fn keep_record(r: gifts.Retained, staged: str) -> str needs { Gifts, Packing, Libation, std.sys.Fs, std.sys.Clock } fails { Refused } {
+    take_turn(GIFTS_TURN)?
+    defer Libation.give(GIFTS_TURN)
+    let all = resting_gifts()?
+    let (mine, total, on_disk) = (0u64, r.archive_size, 0u64)
+    for x in all { if x.sender_user_id == r.sender_user_id { mine += 1 }; total += x.archive_size }
+    for e in std.sys.Fs.list(resting_folder()) ?? [] { if e.name != "index.json" { on_disk += (std.sys.Fs.lstat("${resting_folder()}/${e.name}") ?? { fail stop_with(503, NO_RETENTION) }).len } }
+    let most = Gifts.settings().most
+    if all.len() >= MOST_GIFTS || mine >= MOST_FROM_ONE || total > most || on_disk > most || !r.is_valid(r.server_id) { fail stop_with(503, NO_RETENTION) }
+    let path = "${resting_folder()}/${r.id()}.zip"
+    let moved = try { if std.sys.Fs.exists(path)? { false } else { std.sys.Fs.rename(staged, path)?; true } } catch { _ => false }
+    if !moved { fail stop_with(503, NO_RETENTION) }
+    all.push(r.clone())
+    try { keep_resting(all)? } catch { Refused { .. } => { let _ = try std.sys.Fs.remove(path); fail stop_with(503, NO_RETENTION) } }
+    path
+}
+
+/// Replaces one kept record.
+priv fn change_kept(id: str, r: gifts.Retained) needs { Gifts, Packing, Libation, std.sys.Fs, std.sys.Clock } fails { Refused } {
+    take_turn(GIFTS_TURN)?
+    defer Libation.give(GIFTS_TURN)
+    let all = resting_gifts()?
+    let found = for i in 0..all.len() { if all[i].id() == id { break Option<u64>.Some(i) } } else { .None }
+    let .Some(i) = found else { fail stop_with(503, "Private sender state is gone.") }
+    all[i] = r.clone()
+    keep_resting(all)?
+}
+
+/// Forgets a gift that arrived.
+priv fn drop_kept(id: str) needs { Gifts, Packing, Libation, std.sys.Fs, std.sys.Clock } fails { Refused } {
+    take_turn(GIFTS_TURN)?
+    defer Libation.give(GIFTS_TURN)
+    let all = resting_gifts()?
+    let _ = try std.sys.Fs.remove("${resting_folder()}/$id.zip")
+    all.retain { r => r.id() != id }
+    keep_resting(all)?
+}
+
+/// Takes a gift's place at the broker from the server that sent it before. The new claim is stored before it is used,
+/// and one whose fate is not known is tried again as it is, because the broker may have accepted it.
+priv fn take_place(s: gifts.Setup, mut r: gifts.Retained) -> bool needs { Gifts, Packing, Libation, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, std.os.Errno } {
+    let .Some(now) = r.producer.clone() else { return false }
+    if r.pending_producer is .None {
+        let .Some(_) = session_of(s, r.room, now) else { return false }
+        let .Some(before) = gifts.nonce_of(now) else { return false }
+        let nonce = word64(24)?
+        let .Some(next) = issue_claim(s, r.room, "producer", nonce, r.expires_at, .Some(before.clone())) else { return false }
+        r.pending_producer = .Some(next.clone())
+        if !r.is_valid(r.server_id) || gifts.nonce_of(next) != Option<str>.Some(nonce) || gifts.earlier_nonce_of(next) != Option<str>.Some(before) { r.pending_producer = .None; return false }
+        change_kept(r.id(), r)?
+    }
+    let .Some(next) = r.pending_producer.clone() else { return false }
+    if session_of(s, r.room, next) is .None {
+        let .Some(generation) = session_of(s, r.room, now) else { return false }
+        let ask = std.json.encode(ResumeAsk { payload: now.payload.clone(), signature: now.signature.clone(), next_payload: next.payload.clone(), next_signature: next.signature.clone(), generation })
+        let grown = broker_said(s, "/resume/${r.room}", "", ask) == Option<str>.Some("${generation + 1}")
+        if !grown && session_of(s, r.room, next) is .None { return false }
+    }
+    r.producer = .Some(next)
+    r.pending_producer = .None
+    change_kept(r.id(), r)?
+    true
+}
+
+@derive(std.Json)
+priv struct ResumeAsk { @std.Json(rename_all: "camelCase") payload: str, signature: str, next_payload: str, next_signature: str, generation: u64 }
+
+pub struct Resumed { pub recovered: u64, pub active: u64, pub pending: u64 }
+
+/// Sends on what is kept and may still be sent. The caller has the setup's turn.
+priv fn resume_gifts(s: gifts.Setup) -> Resumed needs { Store, Catalogue, Gifts, Senders, Packing, Libation, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    let _ = review_resting(s.broker_origin)?
+    let out = Resumed { recovered: 0, active: 0, pending: 0 }
+    let kept = { take_turn(GIFTS_TURN)?; defer Libation.give(GIFTS_TURN); resting_gifts()? }
+    let tried: u64 = 0
+    for x in kept {
+        let r = x.clone()
+        if r.broker_origin == s.broker_origin && Senders.is_live(r.invitation_digest, r.room) { out.active += 1; continue }
+        out.pending += 1
+        if r.broker_origin != s.broker_origin || r.cleanup_only || r.expires_at <= unix_now() || r.producer is .None || tried >= MOST_CLEANED { continue }
+        tried += 1
+        if Senders.count() >= Gifts.settings().at_once { continue }
+        let path = "${resting_folder()}/${r.id()}.zip"
+        // The copy lay on a disk for who knows how long.
+        let whole = try { hash_file(path, r.archive_size)? == r.archive_sha256 } catch { _ => false }
+        if !whole { continue }
+        let .Some(ways) = ways_of(s, r.gift_id, r.expires_at, false)? else { continue }
+        if !take_place(s, mut r)? { continue }
+        if Senders.start(send_job(s, r, path, ways, true)) { out.recovered += 1; out.pending -= 1 }
+    }
+    out
+}
+
+/// Looks after the processes that send: what arrived is forgotten, and so is what will not be sent on.
+pub fn keep_senders() needs { Gifts, Senders, Packing, Libation, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    while !std.tasks.scope_cancelled() {
+        for e in Senders.look() {
+            if e.job.loose is .Some(path) { let _ = try std.sys.Fs.remove(path) }
+            if e.delivered { if e.job.kept is .Some(id) { let _ = try drop_kept(id) } } else { std.sys.Stdio.eprintln("operalibre: sending a gift ended: ${e.why}") }
+        }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}

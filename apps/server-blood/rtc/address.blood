@@ -1,0 +1,23 @@
+/// IPv4 addresses with a port. The Rust sender binds IPv4 only, so nothing here reaches further.
+namespace rtc
+
+@derive(Copy, Eq)
+pub struct Place { pub ip: u32, pub port: u16 }
+
+pub fn Place.text(p: Place) -> str { "${p.ip_text()}:${p.port}" }
+pub fn Place.ip_text(p: Place) -> str { std.sys.Ipv4Addr.from_bits(p.ip).text() }
+
+pub fn Place.of(a: std.sys.SocketAddr) -> Option<Place> {
+    if a.ip() is .V4(ip) { .Some(Place { ip: ip.bits(), port: a.port() }) } else { .None }
+}
+
+pub fn Place.socket(p: Place) -> std.sys.SocketAddr { std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(p.ip), p.port) }
+
+/// Whether datagrams may be sent there because a stranger said so: not to nobody, not to a whole network.
+pub fn Place.is_usable(p: Place) -> bool {
+    let first = p.ip >> 24
+    p.port != 0 && first != 0 && first < 224
+}
+
+/// Reads `a.b.c.d`. A name, or an IPv6 address, is not one.
+pub fn ip_from(s: str) -> Option<u32> { try { Option<u32>.Some(std.sys.Ipv4Addr.parse(s)?.bits()) } catch { _ => .None } }

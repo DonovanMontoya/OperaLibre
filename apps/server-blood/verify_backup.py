@@ -101,7 +101,7 @@ for n, b in enumerate(big): u = b["data"]["users"]["users"][0]["id"]; b["data"][
 t0 = time.time(); assert B.ask("POST", "/api/admin/backup", big[0])[0] == 200; long = time.time() - t0; print(f"     a restore of {len(json.dumps(big[0])) // 1024} KB takes {long:.1f} s"); seen = set(); torn = []
 for i in range(90):
     if i >= 30 and len(seen) == 2: break
-    want = big[(i + 1) % 2]; hand = kids(kids(B.p.pid)[0])[0]; w = threading.Thread(target=lambda: B.ask("POST", "/api/admin/backup", want)); w.start(); time.sleep(long * r.uniform(.3, 2.5) * (1 + i / 15))
+    want = big[(i + 1) % 2]; hand = next(x for x in iter(lambda: (kids(kids(B.p.pid)[0]) or [time.sleep(.005)])[0], 0) if x); w = threading.Thread(target=lambda: B.ask("POST", "/api/admin/backup", want)); w.start(); time.sleep(long * r.uniform(.3, 2.5) * (1 + i / 15))
     try: os.kill(hand, signal.SIGKILL)
     except ProcessLookupError: pass
     w.join(); d = sqlite3.connect(B.db, timeout=20); v = d.execute("SELECT seconds, count(*) FROM activity GROUP BY seconds HAVING count(*) > 5").fetchall(); seen.add(v[0][0] if v else None)

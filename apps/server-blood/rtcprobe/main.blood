@@ -1,0 +1,106 @@
+/// `rtcprobe send FILE [ICE_SERVERS_JSON]`: as `rtctest/rustpeer send`, with the same lines in and out.
+namespace rtcprobe
+
+@derive(std.Json)
+priv struct Wish { urls: Vec<str>, @std.Json(default: true) username: Option<str>, @std.Json(default: true) credential: Option<str> }
+@derive(std.Json)
+priv struct Ack { @std.Json(rename: "type") kind: str, @std.Json(default: true) offset: Option<u64>, @std.Json(default: true) sha256: Option<str> }
+
+priv struct Failed { why: str }
+
+priv fn hexed(d: [u8]) -> str { let out = ""; for b in d { std.text.push_hex_u64(mut out, b.to_u64(), 2) }; out }
+
+priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
+
+priv fn frame(offset: u64, last: bool, data: [u8]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(21 + data.len)
+    b.push_byte(7)
+    b.push_str("archive")
+    b.push_u64_be(offset)
+    b.push_byte(if last { 1 } else { 0 })
+    b.push_u32_be(data.len.to_u32())
+    b.push_bytes(data)
+    b
+}
+
+/// Waits until the other side has said something, or it is over.
+priv fn next(mut l: rtc.Link, mut heard: std.VecDeque<rtc.Heard>, limit: u64) -> rtc.Heard needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Failed } {
+    let from = std.sys.Clock.now()
+    loop {
+        if heard.pop_front() is .Some(h) { break h }
+        for h in l.take_heard() { heard.push_back(rtc.Heard { text: h.text, data: h.data.clone() }) }
+        if heard.len() > 0 { continue }
+        if l.over() is .Some(why) { fail Failed { why } }
+        if std.sys.Clock.now() - from > limit * 1000000000 { fail Failed { why: "nothing heard in time" } }
+        l.step(1000000000)
+    }
+}
+
+priv fn put(mut l: rtc.Link, text: bool, data: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Failed } {
+    while !l.send(text, data) { if l.over() is .Some(why) { fail Failed { why } }; l.step(1000000000) }
+}
+
+priv fn transfer(mut l: rtc.Link, path: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Failed, std.sys.IoError, std.json.Bad, std.Malformed } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.close_quiet(move fd)
+    let size = std.sys.Fs.stat_fd(fd)?.len
+    let began = std.sys.Clock.now()
+    let heard = std.VecDeque.new<rtc.Heard>()
+    let waiting = std.VecDeque.new<u64>()
+    let hash = std.crypto.Sha256.new()
+    let at: u64 = 0
+    let buffer = std.bytes.Bytes.with_capacity(16384)
+    while at < size || waiting.len() > 0 {
+        while at < size && waiting.len() < 8 {
+            let want = std.num.min(size - at, 16384)
+            buffer.clear()
+            while buffer.len() < want { if std.sys.Fs.read_at(fd, at + buffer.len(), want - buffer.len(), mut buffer)? == 0 { fail Failed { why: "the file is short" } } }
+            hash.update(buffer.view_of())
+            put(mut l, false, frame(at, false, buffer.view_of()).view_of())?
+            at += want
+            waiting.push_back(at)
+        }
+        let h = next(mut l, mut heard, 60)?
+        let a = std.json.decode<Ack>(std.text.from_utf8_slice(h.data)?)?
+        if !h.text || a.kind != "persisted" || a.offset != waiting.pop_front() { fail Failed { why: "a wrong acknowledgement" } }
+    }
+    put(mut l, false, frame(at, true, b"").view_of())?
+    let sha = hexed(hash.finish())
+    let h = next(mut l, mut heard, 60)?
+    let r = std.json.decode<Ack>(std.text.from_utf8_slice(h.data)?)?
+    if r.kind != "verified" || r.sha256 != Option<str>.Some(sha.clone()) { fail Failed { why: "a wrong receipt" } }
+    put(mut l, true, "{\"type\":\"receipt-confirmed\",\"size\":$size,\"sha256\":\"$sha\"}")?
+    let took = std.sys.Clock.now() - began
+    // The other side closes the channel. Anything else it says is wrong.
+    let end = try { let _ = next(mut l, mut heard, 30)?; "spoke" } catch { Failed { why } => why }
+    say("{\"sent\":$size,\"sha256\":\"$sha\",\"seconds\":${took.to_f64() / 1000000000.0},\"resent\":${l.resent()},\"route\":\"${l.route_kind()}\",\"end\":\"$end\"}")
+}
+
+priv fn read_line() -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let b = std.bytes.Bytes.new()
+    while std.bytes.find_byte(b.view_of(), 0, b.len(), '\n') == b.len() { if std.sys.Stdio.read_in(mut b)? == 0 { break } }
+    b.to_str()?
+}
+
+priv fn run(path: str, wishes: Vec<rtc.ServerWish>, relay: bool, first: Option<u32>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Fs, std.sys.Stdio } fails { Failed, rtc.NoLink, rtc.BadAnswer, std.sys.IoError, std.json.Bad, std.Malformed } {
+    let l = rtc.Link.open(wishes, relay, "operalibre-share", first)?
+    defer rtc.Link.close(move l)
+    let from = std.sys.Clock.now()
+    while !l.is_gathered() && std.sys.Clock.now() - from < 8000000000 { l.step(1000000000) }
+    say(l.offer(4096) ?? "none")
+    l.answer(read_line()?.trim())?
+    while !l.is_open() { if l.over() is .Some(why) { fail Failed { why } }; l.step(1000000000) }
+    transfer(mut l, path)?
+}
+
+pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let wishes: Vec<rtc.ServerWish> = []
+    let given = try { std.json.decode<Vec<Wish>>(std.sys.Env.arg(2) ?? "[]")? } catch { std.json.Bad { .. } => [] }
+    for w in given { for u in w.urls { wishes.push(rtc.ServerWish { url: u.clone(), user: (w.username ?? "").clone(), password: (w.credential ?? "").clone() }) } }
+    let first: Option<u32> = if std.sys.Env.var("FIRST_PIECE") is .Some(n) { try { .Some(std.num.parse_u64(n)?.to_u32()) } catch { _ => .None } } else { .None }
+    let why = try { run(std.sys.Env.arg(1) ?? "", wishes, std.sys.Env.var("RELAY_ONLY") is .Some(_), first)?; "" } catch {
+        Failed { why } => why, rtc.NoLink { why } => why, rtc.BadAnswer { why } => why, _ => "something could not be read"
+    }
+    if why.len() > 0 { say("{\"error\":\"$why\"}"); return 1 }
+    0
+}

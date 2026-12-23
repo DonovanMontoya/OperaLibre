@@ -4,7 +4,7 @@ Usage: python3 verify_gifts.py PATCHED_RUST_SERVER BLOOD_SERVER GIFTPROBE SCRATC
 The Rust server is the one in rust-gifts, which accepts a broker at http://127.0.0.1 and OPERALIBRE_TEST_CLOUDFLARE. Everything
 runs in a network of its own that holds only this machine, so nothing can reach the internet, not even by UDP."""
 import os, sys
-if os.environ.get("OPL_ALONE") != "1": os.environ["OPL_ALONE"] = "1"; os.execvp("unshare", ["unshare", "-rn", "sh", "-c", 'ip link set lo up && ip link add own0 type dummy && ip addr add 10.77.0.1/32 dev own0 && ip link set own0 up && exec "$@"', "sh", sys.executable, *sys.argv])
+if os.environ.get("OPL_ALONE") != "1": os.environ["OPL_ALONE"] = "1"; os.execvp("unshare", ["unshare", "-rn", "sh", "-c", 'ip link set lo up && ip link add own0 type dummy && ip addr add 10.77.0.1/32 dev own0 && ip link set own0 up multicast on && ip route add 224.0.0.0/4 dev own0 && exec "$@"', "sh", sys.executable, *sys.argv])
 import atexit, collections, contextlib, copy, hashlib, hmac, http.client, http.server, json, pathlib, random, re, shutil, socket, sqlite3, subprocess, threading, time, zipfile
 import mutagen.id3 as id3
 rust, blood, probe = map(os.path.abspath, sys.argv[1:4]); work = pathlib.Path(sys.argv[4]).resolve(); work.mkdir(parents=True); r = random.Random(7); good = bad = 0; PW = "correct horse battery"
@@ -196,15 +196,15 @@ check(f"{sum(many.values())} setups, good and bad: {dict(many)}", not wrong and 
 same("setup removed", "DELETE", C); same("removed again", "DELETE", C); same("cleanup without one", "POST", f"{C}/cleanup", {}); same("check without one", "POST", f"{C}/check", {}); same("a gift without one", "POST", "/api/shares/selected", {"bookId": some, "selectedAssetIds": ["x"]})
 [s.put_doc(SETUP, "corrupt private record") for s in servers]; same("a damaged setup", "GET", C); same("a damaged setup and the switch", "GET", SWITCH); same("is not written over", "PUT", C, base); [s.ask("DELETE", C) for s in servers]
 
-# Gifts asked for. Rust makes them; Blood says what is wrong with a request, or that it cannot send.
+# Gifts asked for. Both say alike what is wrong with a request. Rust makes the ones Blood takes over further down;
+# `verify_sending.py` has Blood make and send them.
 [s.put_doc(SETUP, {"version": 1, "brokerOrigin": broker.origin, "ownerSecret": SECRET, "allowReaders": False, "retainSenderState": False, "autoRecoverSenders": False, "connectivity": {}}) for s in servers]
 inv = {t: R.ask("GET", f"/api/books/{i}/gift-inventory")[1] for t, i in ids.items() if t != "Long words"}; every = lambda t: [a["id"] for a in inv[t]["assets"] if a["available"]]; first = lambda t: inv[t]["defaultSelectedAssetIds"][1:]
 def wish(t, a, **k): return {"bookId": ids[t], "selectedAssetIds": a, **k}
 P, T = every("Plain"), every("Tracks"); meta = P[0]; body = lambda t: [a for a in every(t) if not a.startswith("metadata:")]
 for n, w, who in [("nothing chosen", wish("Plain", []), "Ann"), ("chosen twice", wish("Plain", [P[1], P[1]]), "Ann"), ("something unknown", wish("Plain", ["x"]), "Ann"), ("only a cover", wish("Plain", [a for a in P if a.startswith("cover:")]), "Ann"), ("a map without its audio", wish("Tracks", [a for a in T if a.startswith("sync:")] + [T[1]]), "Ann"), ("a map without text", wish("Map alone", [a["id"] for a in inv["Map alone"]["assets"][1:]]), "Ann"),
     ("a long message", wish("Plain", P[1:], personalMessage="é" * 1001), "Ann"), ("too many", wish("Plain", [str(i) for i in range(257)]), "Ann"), ("no such book", {"bookId": "none", "selectedAssetIds": ["x"]}, "Ann"), ("a listener, not allowed", wish("Plain", P[1:]), "Di"), ("a book they may not see", wish("Tracks", T[1:]), "Bo"), ("an unknown field", wish("Plain", P[1:], path="/etc"), "Ann"), ("no body", {}, "Ann")]: same(f"a gift with {n}", "POST", "/api/shares/selected", w, who=who)
-broker.told(); before = B.doc(GIFTS); x = B.ask("POST", "/api/shares/selected", wish("Plain", body("Plain"))); events = sqlite3.connect(B.data / "operalibre.db").execute("SELECT count(*) FROM listening_events").fetchone()[0]
-check("Blood refuses to send, before anything happens", x[0] == 501 and "cannot send gifts yet" in x[1]["message"] and not broker.told() and B.doc(GIFTS) == before and events == 0, x); check("and never says it can", B.ask("GET", SWITCH)[1] == {"enabled": True, "configured": True, "canSend": False} and R.ask("GET", SWITCH)[1]["canSend"])
+check("nothing was asked of the broker for any of those", not broker.told()); same("the switch now says one can send", "GET", SWITCH); same("but not a listener, yet", "GET", SWITCH, who="Di")
 def allow(s, **k): d = s.doc(SETUP); d.update(k); s.put_doc(SETUP, d)
 gifts = {}
 def give(name, t, a, who="Ann", **k):
@@ -256,11 +256,12 @@ pair("torn", torn); [both(f"damaged gifts: {m} {p}", m, p, {"confirmAbandon": Tr
 
 # Only Blood from here: resuming, cleaning up by itself, and a broker that misbehaves.
 [s.stop() for s in servers]; servers = []; broker.rooms = copy.deepcopy(rooms); broker.told(); b = Server("blood", kept, name="alone"); b.keys, b.ids = keys, people
-b.put_doc(SETUP, {**b.doc(SETUP), "retainSenderState": True}); x = b.ask("POST", f"{C}/recover", {}); check("resuming is refused, and asks the broker nothing", x[0] == 501 and "3 waiting gifts" in x[1]["message"] and not broker.told(), x)
-b.ask("DELETE", S + gifts["kept"]); b.ask("PUT", f"/api/users/{people['Bo']}/book-access", {"allowedBookIds": [some]}); x = b.ask("POST", f"{C}/recover", {}); i = json.loads((b.data / "gift-sender-recovery" / "index.json").read_text())["records"]; check("those no longer allowed are marked for cleanup", x[0] == 501 and "1 waiting gift " in x[1]["message"] and sorted(q["cleanupOnly"] for q in i) == [False, True, True], (x, [q["cleanupOnly"] for q in i]))
+b.put_doc(SETUP, {**b.doc(SETUP), "retainSenderState": True}); index = lambda: json.loads((b.data / "gift-sender-recovery" / "index.json").read_text())["records"]; was = index(); x = [b.ask("POST", f"{C}/recover", {}) for _ in range(2)]; now = index()
+check("what is kept is sent on, once", x == [(200, {"recovered": 3, "alreadyActive": 0, "pending": 0}), (200, {"recovered": 0, "alreadyActive": 3, "pending": 0})], x); check("in the place of the server before", all(json.loads(n["producer"]["payload"])["previousNonce"] == json.loads(w["producer"]["payload"])["nonce"] and n["pendingProducer"] is None for w, n in zip(was, now)), now)
+b.ask("DELETE", S + gifts["kept"]); b.ask("PUT", f"/api/users/{people['Bo']}/book-access", {"allowedBookIds": [some]}); x = b.ask("POST", f"{C}/recover", {}); i = index(); check("those no longer allowed are marked for cleanup", x == (200, {"recovered": 0, "alreadyActive": 1, "pending": 2}) and sorted(q["cleanupOnly"] for q in i) == [False, True, True], (x, [q["cleanupOnly"] for q in i]))
 b.put_doc(SETUP, {**b.doc(SETUP), "autoRecoverSenders": True}); b.stop(); broker.told(); b.start(); t = time.time()
 while time.time() - t < 10 and sum(len(g["brokerRooms"]) for g in b.doc(GIFTS)) > 1: time.sleep(.1)
-left = [g for g in b.doc(GIFTS) if g["brokerRooms"]]; check("after a start it cleans up by itself, but for the one that could be resumed", len(left) == 1 and not left[0]["revoked"] and all(a in ("cleanup", "reserve") and o for a, _, o, _ in broker.told()), left)
+left = [g for g in b.doc(GIFTS) if g["brokerRooms"]]; check("after a start it cleans up by itself, but for the one it sends on", len(left) == 1 and not left[0]["revoked"] and {a for a, *_ in broker.told()} <= {"cleanup", "reserve", "issue", "resume"}, left)
 b.ask("PUT", f"{SWITCH}/enabled", {"enabled": False}); time.sleep(1.5); broker.told(); time.sleep(1.5); check("turned off, it asks nothing more", not broker.told()); b.ask("PUT", f"{SWITCH}/enabled", {"enabled": True}); b.stop()
 R2 = Server("rust", b.data, name="again"); R2.keys = keys; x = [R2.ask("GET", C), R2.ask("POST", f"{C}/abandon", {"confirmAbandon": True})]; check("Rust takes what Blood left", x[0][0] == 200 and x[1] == (200, {"abandoned": 1, "completed": 1, "pending": 0}), x); R2.stop()
 b = Server("blood", kept, name="moods"); b.keys = keys; pid = b.processes()
@@ -269,7 +270,7 @@ broker.mood = ""; same_ = lambda q: {k: v for k, v in b.ask("POST", f"{C}/check"
 def states(**k): b.put_doc(SETUP, {**b.doc(SETUP), **k}); x = b.ask("POST", f"{C}/check", {}); return x[1].get("broker"), x[1].get("relay"), x[1].get("publicAddress")
 key = {"relayAllowed": True, "cloudflareTurn": {"id": ACCOUNT, "token": RELAY}}; broker.told(); cloud.reset()
 x = [states(), states(ownerSecret=OTHER), states(ownerSecret=SECRET, connectivity=turn), states(connectivity={"iceServers": [{"urls": ["stun:127.0.0.1:9"]}]}), states(connectivity=key)]; cloud.reject = True; x.append(states()); cloud.reject = False; cloud.special[f"/{ACCOUNT}/credentials/generate-ice-servers"] = (200, b'{"iceServers":[{"urls":7},3]}'); x.append(states()); broker.mood = "down"; x.append(states(connectivity={})); broker.mood = ""; x.append(states(brokerOrigin="http://127.0.0.1:9"))
-n = "notConfigured"; k = "notChecked"; check("the owner's check says what it found and what it did not try", x == [("ready", n, n), ("secretRejected", n, n), ("ready", k, n), ("ready", n, k), ("ready", k, n), ("ready", "refused", k), ("ready", "noAnswer", k), ("unexpected", n, n), ("unreachable", n, n)], x)
+n = "notConfigured"; k = "notChecked"; a = "noAnswer"; check("the owner's check says what it found and what it did not try", x == [("ready", n, n), ("secretRejected", n, n), ("ready", a, n), ("ready", n, a), ("ready", a, n), ("ready", "refused", k), ("ready", "noAnswer", k), ("unexpected", n, n), ("unreachable", n, n)], x)
 check("none of that restarted the server", pid == b.processes() and len(pid) > 1); b.stop()
 
 # Cloudflare.

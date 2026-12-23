@@ -1,0 +1,367 @@
+/// Finding a way to the other side (ICE, RFC 8445) and making sure it still wants what is sent (RFC 7675).
+///
+/// The side that offers is in charge of the choice. Addresses come from this machine, from STUN servers and from
+/// relays (`turn.blood`); the other side's come from its answer, and from checks that carry the right password.
+/// Every table has a limit, and nothing but checks and requests to the owner's servers is sent before a check succeeds.
+namespace rtc
+
+pub const MOST_BASES: u64 = 32
+priv const MOST_PAIRS: u64 = 256
+priv const MOST_REMOTE: u64 = 32
+priv const MOST_CALLERS: u64 = 16
+priv const MS: u64 = 1000000
+priv const SECOND: u64 = 1000000000
+/// How long the first way may take, and how long a way may stay silent before all is over.
+priv const PATIENCE: u64 = 30 * SECOND
+/// Silence after which other ways are tried again.
+priv const DOUBT: u64 = 5 * SECOND
+priv const KEEP_ALIVE: u64 = 2 * SECOND
+
+/// A datagram to send from socket `base`.
+pub struct Sent { pub base: u64, pub to: Place, pub data: Vec<u8> }
+
+@derive(Copy, Eq, std.Show)
+pub enum Kind { Host, Reflexive, Relayed }
+
+@derive(Copy)
+pub struct Candidate { pub kind: Kind, pub place: Place, pub base: Place, pub priority: u32, pub foundation: u32 }
+
+/// A STUN server, or a relay with what it takes to use it.
+pub struct Server { pub place: Place, pub relay: bool, pub user: str, pub password: str }
+
+/// How a datagram leaves: from one of this machine's sockets, perhaps through a relay.
+@derive(Copy, Eq)
+pub struct Route { base: u64, relay: Option<u64> }
+
+priv struct Mapping { base: u64, server: u64, id: [u8; 12], tries: u64, next: u64, done: bool, place: Option<Place> }
+
+priv struct Try { id: [u8; 12], choosing: bool }
+
+priv struct Pair { route: Route, remote: Place, priority: u64, relayed: bool, tries: u64, next: u64, asked: Vec<Try>, worked: u64, called: bool }
+
+pub struct Ice {
+    priv dice: Dice
+    priv bases: Vec<Place>
+    priv servers: Vec<Server>
+    priv relay_only: bool
+    pub user: str
+    pub password: str
+    priv their_user: str
+    priv their_password: str
+    priv tie: u64
+    priv mappings: Vec<Mapping>
+    priv relays: Vec<Relay>
+    priv pairs: Vec<Pair>
+    priv callers: Vec<(Route, Place)>
+    priv began: u64
+    priv chosen: Option<u64>
+    priv chosen_at: u64
+    priv settled: bool
+    priv last_heard: u64
+    priv why: Option<str>
+}
+
+pub fn Ice.new(mut dice: Dice, bases: Vec<Place>, move servers: Vec<Server>, relay_only: bool, now: u64) -> Ice requires bases.len() <= MOST_BASES {
+    let i = Ice {
+        dice: Dice.new(dice.draw()), bases: bases.clone(), servers: [], relay_only, user: dice.word(8), password: dice.word(32), their_user: "", their_password: "",
+        tie: (dice.u32().to_u64() << 32) | dice.u32().to_u64(), mappings: [], relays: [], pairs: [], callers: [], began: 0, chosen: .None, chosen_at: 0, settled: false, last_heard: 0, why: .None,
+    }
+    for s in move servers {
+        let twice = for o in i.servers { if o.place == s.place && o.relay == s.relay { break true } } else { false }
+        if !twice && s.place.is_usable() && i.servers.len() < 8 { i.servers.push(s) }
+    }
+    for b in 0..bases.len() {
+        for n in 0..i.servers.len() {
+            if i.servers[n].relay { if i.relays.len() < MOST_RELAYS { i.relays.push(Relay.new(b, n, now)) } }
+            else if !relay_only { i.mappings.push(Mapping { base: b, server: n, id: i.new_id(), tries: 0, next: now, done: false, place: .None }) }
+        }
+    }
+    i
+}
+
+pub fn Ice.over(i: Ice) -> Option<str> { i.why.clone() }
+
+pub fn Ice.wipe(mut i: Ice) { i.dice.wipe() }
+
+priv fn Ice.new_id(mut i: Ice) -> [u8; 12] {
+    let b = i.dice.draw()
+    let id: [u8; 12] = [0; 12]
+    for k: u64 in 0..12 { id[k] = b[k] }
+    id
+}
+
+/// Whether every server has answered or been given up on.
+pub fn Ice.is_gathered(i: Ice) -> bool {
+    for m in i.mappings { if !m.done { return false } }
+    for r in i.relays { if !r.is_decided() { return false } }
+    true
+}
+
+/// Whether a server said what this machine's address is, even if that is one it has itself.
+pub fn Ice.knows_public(i: Ice) -> bool {
+    for m in i.mappings { if m.place is .Some(_) { return true } }
+    for r in i.relays { if r.mapped is .Some(_) { return true } }
+    false
+}
+
+priv fn priority_of(k: Kind, base: u64) -> u32 {
+    let kind: u32 = match k { .Host => 126, .Reflexive => 100, .Relayed => 0 }
+    (kind << 24) | ((65535 - base.to_u32()) << 8) | 255
+}
+
+/// This side's addresses, the best first.
+pub fn Ice.candidates(i: Ice) -> Vec<Candidate> {
+    let out: Vec<Candidate> = []
+    for n in 0..i.bases.len() { if !i.relay_only { out.push(candidate(.Host, i.bases[n], i.bases[n], n)) } }
+    for m in i.mappings { if m.place is .Some(p) { note_mapped(mut out, p, i.bases[m.base], m.base) } }
+    for r in i.relays { if !i.relay_only { if r.mapped is .Some(p) { note_mapped(mut out, p, i.bases[r.base], r.base) } } }
+    for r in i.relays { if r.relayed is .Some(p) { out.push(candidate(.Relayed, p, r.mapped ?? i.bases[r.base], r.base)) } }
+    out
+}
+
+priv fn note_mapped(mut out: Vec<Candidate>, p: Place, base: Place, n: u64) {
+    for c in out { if c.place == p { return } }
+    out.push(candidate(.Reflexive, p, base, n))
+}
+
+priv fn candidate(kind: Kind, place: Place, base: Place, n: u64) -> Candidate { Candidate { kind, place, base, priority: priority_of(kind, n), foundation: std.hash.crc32("$kind ${base.ip}") } }
+
+/// The other side's name, password and addresses, once its answer has been checked.
+pub fn Ice.answered(mut i: Ice, user: str, password: str, remote: Vec<(Place, u32)>, now: u64) {
+    if i.began != 0 { return }
+    i.their_user = user.clone()
+    i.their_password = password.clone()
+    i.began = now
+    i.last_heard = now
+    for n in 0..std.num.min(remote.len(), MOST_REMOTE) { i.pair_up(remote[n].0, remote[n].1, now) }
+    for c in std.mem.take(mut i.callers) { if i.pair(c.0, c.1, 0x6effffff, now) is .Some(n) { i.pairs[n].called = true } }
+}
+
+/// One pair for each way out of this machine.
+priv fn Ice.pair_up(mut i: Ice, remote: Place, priority: u32, now: u64) {
+    for b in 0..i.bases.len() { if !i.relay_only { let _ = i.pair(Route { base: b, relay: .None }, remote, priority, now) } }
+    for r in 0..i.relays.len() { if i.relays[r].relayed is .Some(_) { let _ = i.pair(Route { base: i.relays[r].base, relay: .Some(r) }, remote, priority, now) } }
+}
+
+/// The pair for this way to `remote`, made if there is room.
+priv fn Ice.pair(mut i: Ice, route: Route, remote: Place, theirs: u32, now: u64) -> Option<u64> {
+    if i.pair_at(route, remote) is .Some(n) { return .Some(n) }
+    if i.pairs.len() >= MOST_PAIRS || !remote.is_usable() { return .None }
+    let relayed = route.relay is .Some(_)
+    let mine = priority_of(if relayed { .Relayed } else { .Host }, route.base)
+    let (low, high) = (std.num.min(mine, theirs).to_u64(), std.num.max(mine, theirs).to_u64())
+    i.pairs.push(Pair { route, remote, priority: (low << 32) + 2 * high + if mine > theirs { 1u64 } else { 0 }, relayed: relayed || theirs < 0x1000000, tries: 0, next: now, asked: [], worked: 0, called: false })
+    .Some(i.pairs.len() - 1)
+}
+
+priv fn Ice.pair_at(i: Ice, route: Route, remote: Place) -> Option<u64> {
+    for n in 0..i.pairs.len() { if i.pairs[n].remote == remote && i.pairs[n].route == route { return .Some(n) } }
+    .None
+}
+
+/// The way data takes now: the chosen pair, or before the choice the best one that worked.
+priv fn Ice.way(i: Ice) -> Option<u64> {
+    if i.chosen is .Some(n) { return .Some(n) }
+    i.best(0)
+}
+
+priv fn Ice.best(i: Ice, since: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    for n in 0..i.pairs.len() {
+        if i.pairs[n].worked <= since { continue }
+        if best is .Some(b) { if i.pairs[b].priority >= i.pairs[n].priority { continue } }
+        best = .Some(n)
+    }
+    best
+}
+
+pub fn Ice.is_connected(i: Ice) -> bool { i.settled }
+
+/// How the data travels, for a log: `direct` or `relayed`.
+pub fn Ice.route_kind(i: Ice) -> str { if i.chosen is .Some(n) { if i.pairs[n].relayed { "relayed" } else { "direct" } } else { "none" } }
+
+/// Sends data the way that works. False when there is none: whoever asked will try again.
+pub fn Ice.send(mut i: Ice, move data: Vec<u8>, mut out: Vec<Sent>) -> bool {
+    let .Some(n) = i.way() else { return false }
+    let (route, remote) = (i.pairs[n].route, i.pairs[n].remote)
+    i.forward(route, remote, move data, mut out)
+}
+
+priv fn Ice.forward(mut i: Ice, route: Route, remote: Place, move data: Vec<u8>, mut out: Vec<Sent>) -> bool {
+    let .Some(r) = route.relay else { out.push(Sent { base: route.base, to: remote, data }); return true }
+    let .Some(wrapped) = i.relays[r].wrap(remote, data) else { return false }
+    out.push(Sent { base: route.base, to: i.servers[i.relays[r].server].place, data: wrapped })
+    true
+}
+
+/// Takes a datagram that came to socket `base`. Answers it when it is neither STUN nor a relay's but from a place
+/// that has passed a check, with any relay's wrapping taken off.
+pub fn Ice.receive(mut i: Ice, now: u64, base: u64, from: Place, d: [u8], mut out: Vec<Sent>) -> Option<Vec<u8>> {
+    if d.len == 0 || base >= i.bases.len() { return .None }
+    for r in 0..i.relays.len() {
+        if i.relays[r].base != base || i.servers[i.relays[r].server].place != from { continue }
+        if i.relays[r].unwrap(d) is .Some(w) { return i.receive_by(now, Route { base, relay: .Some(r) }, w.0, w.1, mut out) }
+        if i.relays[r].take_answer(now, d) { return .None }
+    }
+    if i.take_mapping(base, from, d) || i.relay_only { return .None }
+    i.receive_by(now, Route { base, relay: .None }, from, d, mut out)
+}
+
+priv fn Ice.take_mapping(mut i: Ice, base: u64, from: Place, d: [u8]) -> bool {
+    if i.mappings.len() == 0 || !is_stun(d) { return false }
+    let .Some(m) = Stun.read(d) else { return false }
+    for n in 0..i.mappings.len() {
+        if i.mappings[n].done || i.mappings[n].base != base || i.servers[i.mappings[n].server].place != from || i.mappings[n].id != m.id || i.mappings[n].tries == 0 { continue }
+        if m.kind == BINDING_OK && !m.is_strange() { i.mappings[n].place = m.get_place(d, MAPPED_ADDRESS) }
+        i.mappings[n].done = true
+        return true
+    }
+    false
+}
+
+priv fn Ice.receive_by(mut i: Ice, now: u64, route: Route, from: Place, d: [u8], mut out: Vec<Sent>) -> Option<Vec<u8>> {
+    if d.len == 0 { return .None }
+    if !is_stun(d) {
+        // DTLS, from someone who knew the password.
+        if d[0] < 20 || d[0] > 63 { return .None }
+        let .Some(n) = i.pair_at(route, from) else { return .None }
+        return if i.pairs[n].worked > 0 || i.pairs[n].called { .Some(d.to_vec()) } else { .None }
+    }
+    let .Some(m) = Stun.read(d) else { return .None }
+    if !m.marked || m.is_strange() { return .None }
+    if m.kind == BINDING { i.take_check(now, route, from, m, d, mut out) }
+    else if m.kind == BINDING_OK && i.began != 0 { i.take_success(now, route, from, m, d) }
+    .None
+}
+
+/// A check from the other side. Only its password makes it one.
+priv fn Ice.take_check(mut i: Ice, now: u64, route: Route, from: Place, m: Stun, d: [u8], mut out: Vec<Sent>) {
+    let .Some(name) = m.get(d, USERNAME) else { return }
+    let told = "${i.user}:"
+    if i.began != 0 { told.push(i.their_user) }
+    if name.len < told.len() || (i.began != 0 && name.len != told.len()) || !std.bytes.eq(name[..told.len()], told) || !m.is_from(d, i.password) { return }
+    if m.get(d, CONTROLLING) is .Some(_) {
+        // Whoever answers is not in charge.
+        let no = StunOut.new(BINDING_ERROR, m.id)
+        no.add(ERROR_CODE, [0u8, 0, 4, 87])
+        let _ = i.forward(route, from, no.finish(.Some(i.password), true), mut out)
+        return
+    }
+    let yes = StunOut.new(BINDING_OK, m.id)
+    yes.add_place(MAPPED_ADDRESS, from)
+    let answer = yes.finish(.Some(i.password), true)
+    if i.began == 0 {
+        // It has our offer and we do not have its answer yet. Remember where it is.
+        let known = for c in i.callers { if c.0 == route && c.1 == from { break true } } else { false }
+        if !known && i.callers.len() < MOST_CALLERS && from.is_usable() { i.callers.push((route, from)) }
+        let _ = i.forward(route, from, answer, mut out)
+        return
+    }
+    let .Some(n) = i.pair(route, from, m.get_u32(d, PRIORITY) ?? 0, now) else { return }
+    if !i.pairs[n].called || i.pairs[n].worked == 0 {
+        i.pairs[n].called = true
+        // Its check may have opened the way for ours, but it must not make us send more than it does.
+        if i.pairs[n].next > now + 50 * MS { i.pairs[n].next = now + 50 * MS }
+    }
+    if route.relay is .Some(r) { i.relays[r].reach(from, now) }
+    let _ = i.forward(route, from, answer, mut out)
+}
+
+priv fn Ice.take_success(mut i: Ice, now: u64, route: Route, from: Place, m: Stun, d: [u8]) {
+    let .Some(n) = i.pair_at(route, from) else { return }
+    let found = for t in i.pairs[n].asked { if t.id == m.id { break Option<bool>.Some(t.choosing) } } else { .None }
+    let .Some(choosing) = found else { return }
+    if !m.is_from(d, i.their_password) { return }
+    i.pairs[n].worked = now
+    i.pairs[n].tries = 0
+    i.pairs[n].asked.clear()
+    i.last_heard = now
+    if choosing && i.chosen == Option<u64>.Some(n) { i.settled = true }
+}
+
+priv fn Ice.check(mut i: Ice, n: u64, now: u64, mut out: Vec<Sent>) {
+    let choosing = i.chosen == Option<u64>.Some(n)
+    let id = i.new_id()
+    let q = StunOut.new(BINDING, id)
+    q.add(USERNAME, "${i.their_user}:${i.user}")
+    // What this address would be worth if the other side only learns of it from this check.
+    q.add_u32(PRIORITY, (110u32 << 24) | ((65535 - i.pairs[n].route.base.to_u32()) << 8) | 255)
+    q.add_u64(CONTROLLING, i.tie)
+    if choosing { q.add(USE_CANDIDATE, b"") }
+    let sent = i.forward(i.pairs[n].route, i.pairs[n].remote, q.finish(.Some(i.their_password), true), mut out)
+    let quick = choosing && !i.settled
+    i.pairs[n].next = now + if !sent { 50 * MS } else if quick { 100 * MS } else if i.pairs[n].worked > 0 && now - i.pairs[n].worked < DOUBT { KEEP_ALIVE } else if i.pairs[n].tries < 3 { 200 * MS } else { SECOND }
+    if !sent { return }
+    i.pairs[n].tries += 1
+    if i.pairs[n].asked.len() >= 8 { let _ = try i.pairs[n].asked.remove(0) }
+    i.pairs[n].asked.push(Try { id, choosing })
+}
+
+pub fn Ice.tick(mut i: Ice, now: u64, mut out: Vec<Sent>) {
+    if i.why is .Some(_) { return }
+    for n in 0..i.mappings.len() {
+        if i.mappings[n].done || now < i.mappings[n].next { continue }
+        if i.mappings[n].tries >= 6 { i.mappings[n].done = true; continue }
+        i.mappings[n].next = now + (500 * MS << std.num.min(i.mappings[n].tries, 2))
+        i.mappings[n].tries += 1
+        out.push(Sent { base: i.mappings[n].base, to: i.servers[i.mappings[n].server].place, data: StunOut.new(BINDING, i.mappings[n].id).finish(.None, true) })
+    }
+    for r in 0..i.relays.len() {
+        let id = i.new_id()
+        let s = i.relays[r].server
+        if i.relays[r].tick(now, i.servers[s], id) is .Some(q) { out.push(Sent { base: i.relays[r].base, to: i.servers[s].place, data: q }) }
+    }
+    if i.began == 0 { return }
+    if now - i.last_heard > PATIENCE { i.why = .Some(if i.last_heard == i.began { "no way to the other side was found" } else { "the other side went silent" }); return }
+    i.choose(now)
+    // A few at a time, the best first, so that many addresses do not become a flood.
+    for _ in 0..3u64 {
+        let next: Option<u64> = .None
+        for n in 0..i.pairs.len() {
+            if i.pairs[n].next > now || (i.settled && i.chosen != Option<u64>.Some(n) && !i.in_doubt(now)) { continue }
+            if next is .Some(b) { if i.pairs[b].tries < i.pairs[n].tries || (i.pairs[b].tries == i.pairs[n].tries && i.pairs[b].priority >= i.pairs[n].priority) { continue } }
+            next = .Some(n)
+        }
+        let .Some(n) = next else { break }
+        if i.pairs[n].route.relay is .Some(r) { i.relays[r].reach(i.pairs[n].remote, now) }
+        i.check(n, now, mut out)
+    }
+}
+
+/// Whether the chosen way has been silent for too long to rely on it.
+priv fn Ice.in_doubt(i: Ice, now: u64) -> bool { if i.chosen is .Some(n) { now - i.pairs[n].worked > DOUBT } else { true } }
+
+priv fn Ice.choose(mut i: Ice, now: u64) {
+    if i.chosen is .Some(n) {
+        let late = !i.settled && now - i.chosen_at > 3 * SECOND
+        if !late && !i.in_doubt(now) { return }
+        if late { i.pairs[n].worked = 0; i.chosen = .None; i.settled = false }
+        let .Some(b) = i.best(now - std.num.min(now, 2 * SECOND)) else { return }
+        i.take(b, now)
+        return
+    }
+    let .Some(b) = i.best(0) else { return }
+    let waited = now - i.began
+    // Better ones may still answer, and a relay is the last choice because it costs its owner.
+    let better = for p in i.pairs { if p.priority > i.pairs[b].priority && p.worked == 0 { break true } } else { false }
+    if better && waited < if i.pairs[b].relayed { 2 * SECOND } else { 500 * MS } { return }
+    i.take(b, now)
+}
+
+priv fn Ice.take(mut i: Ice, n: u64, now: u64) {
+    i.chosen = .Some(n)
+    i.chosen_at = now
+    i.settled = false
+    i.pairs[n].next = now
+    i.pairs[n].tries = 0
+}
+
+/// Gives relayed addresses back.
+pub fn Ice.close(mut i: Ice, mut out: Vec<Sent>) {
+    for r in 0..i.relays.len() {
+        let id = i.new_id()
+        let s = i.relays[r].server
+        if i.relays[r].release(i.servers[s], id) is .Some(q) { out.push(Sent { base: i.relays[r].base, to: i.servers[s].place, data: q }) }
+    }
+    i.why = .Some("closed here")
+}

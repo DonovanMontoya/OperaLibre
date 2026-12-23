@@ -1,0 +1,472 @@
+/// The server's side of a DTLS 1.2 handshake (RFC 6347) and what follows. Whoever makes the offer in WebRTC gets this
+/// side, because every browser and webrtc-rs answers as the client.
+///
+/// One way through and no other: ECDHE on P-256, ECDSA certificates on both sides, AES-128-GCM, the extended master
+/// secret, no compression, no resumption and no second handshake. No cookie is asked for, because ICE has already
+/// shown that the other side is at its address. Once it is open, nothing that arrives in the clear can end a connection.
+namespace rtc
+
+priv const CLIENT_HELLO: u8 = 1
+priv const SERVER_HELLO: u8 = 2
+priv const CERTIFICATE: u8 = 11
+priv const SERVER_KEY: u8 = 12
+priv const ASK_CERTIFICATE: u8 = 13
+priv const HELLO_DONE: u8 = 14
+priv const CERTIFICATE_VERIFY: u8 = 15
+priv const CLIENT_KEY: u8 = 16
+priv const FINISHED: u8 = 20
+
+priv const SUITE: u16 = 0xc02b
+priv const P256: u16 = 23
+priv const ECDSA_SHA256: u16 = 0x0403
+/// The longest handshake message read. A browser's first one, with keys for newer versions in it, is under 2 KB.
+priv const MOST_MESSAGE: u64 = 8192
+/// Handshake messages that may be under way at once: all a client ever sends in one go.
+priv const MOST_AHEAD: u64 = 4
+priv const MOST_RESENDS: u64 = 20
+priv const FIRST_WAIT: u64 = 250000000
+priv const LONGEST_WAIT: u64 = 4000000000
+
+@derive(Copy, Eq)
+priv enum Step { Waiting, Hello, Certificate, Key, Verify, Finished, Open, Over }
+
+/// A handshake message whose fragments are still coming.
+priv struct Part { seq: u16, kind: u8, body: Vec<u8>, have: Vec<bool>, missing: u64 }
+
+/// A record of the last flight, kept to be sent again. Each time it gets a new number.
+priv struct Kept { kind: u8, body: Vec<u8>, sealed: bool }
+
+pub struct Dtls {
+    priv id: Identity
+    /// The hash the answer promised for the other side's certificate.
+    priv expected: [u8; 32]
+    priv step: Step
+    priv why: str
+    priv secret: [u8; 32]
+    priv server_random: [u8; 32]
+    priv client_random: [u8; 32]
+    /// Every handshake message so far, as both sides hash them.
+    priv told: std.bytes.Bytes
+    priv next_seq: u16
+    priv parts: Vec<Part>
+    priv peer_key: Vec<u8>
+    priv master: [u8; 48]
+    priv sending: HalfKey
+    priv receiving: HalfKey
+    priv window: Window
+    priv clear_number: u64
+    priv number: u64
+    priv flight: Vec<Kept>
+    priv resends: u64
+    priv resend_at: u64
+    priv resend_wait: u64
+    priv sent_at: u64
+}
+
+/// `dice` gives the secrets of this connection only.
+pub fn Dtls.new(move id: Identity, mut dice: Dice) -> Dtls {
+    Dtls {
+        id: move id, expected: [0; 32], step: .Waiting, why: "", secret: dice.scalar(), server_random: dice.draw(), client_random: [0; 32],
+        told: std.bytes.Bytes.new(), next_seq: 0, parts: [], peer_key: [], master: [0; 48], sending: HalfKey.blank(), receiving: HalfKey.blank(), window: Window.new(),
+        clear_number: 0, number: 0, flight: [], resends: 0, resend_at: 0, resend_wait: FIRST_WAIT, sent_at: 0,
+    }
+}
+
+/// Lets the other side begin, as whoever has the certificate with this hash.
+pub fn Dtls.expect(mut d: Dtls, expected: [u8; 32]) { if d.step == Step.Waiting { d.expected = expected; d.step = .Hello } }
+
+pub fn Dtls.is_open(d: Dtls) -> bool { d.step == Step.Open }
+/// Why it ended, or nothing while it has not.
+pub fn Dtls.over(d: Dtls) -> Option<str> { if d.step == Step.Over { .Some(d.why.clone()) } else { .None } }
+
+/// Forgets every key.
+pub fn Dtls.wipe(mut d: Dtls) {
+    d.id.wipe()
+    std.mem.volatile_zero(mut d.secret)
+    std.mem.volatile_zero(mut d.master)
+    d.sending.wipe()
+    d.receiving.wipe()
+}
+
+/// The expansion TLS 1.2 calls PRF, with SHA-256 (RFC 5246, 5).
+priv fn expand(secret: [u8], label: str, seed: [u8], mut out: [u8]) {
+    let told = std.bytes.Bytes.with_capacity(label.len() + seed.len)
+    told.push_str(label)
+    told.push_bytes(seed)
+    let a = std.crypto.hmac_sha256(secret, told.view_of())
+    let at: u64 = 0
+    while at < out.len {
+        let h = std.crypto.HmacSha256.new(secret)
+        h.update(a)
+        h.update(told.view_of())
+        let block = h.finish()
+        for b in block { if at < out.len { out[at] = b; at += 1 } }
+        std.mem.volatile_zero(mut block)
+        a = std.crypto.hmac_sha256(secret, a)
+    }
+    std.mem.volatile_zero(mut a)
+}
+
+priv fn Dtls.told_hash(d: Dtls) -> [u8; 32] { std.crypto.sha256(d.told.view_of()) }
+
+priv fn push_message(mut out: std.bytes.Bytes, kind: u8, seq: u16, body: [u8]) requires body.len < 65536 {
+    let len = body.len.to_u32()
+    out.push_u32_be((kind.to_u32() << 24) | len)
+    out.push_u16_be(seq)
+    out.push_byte(0)
+    out.push_u16_be(0)
+    out.push_byte(0)
+    out.push_u16_be(len.to_u16())
+    out.push_bytes(body)
+}
+
+/// Adds a handshake message of our own to the flight and to what is hashed.
+priv fn Dtls.tell(mut d: Dtls, kind: u8, seq: u16, body: [u8], sealed: bool) {
+    let m = std.bytes.Bytes.with_capacity(12 + body.len)
+    push_message(mut m, kind, seq, body)
+    d.told.push_bytes(m.view_of())
+    d.flight.push(Kept { kind: HANDSHAKE, body: m.into_vec(), sealed })
+}
+
+/// Sends the whole flight, in one datagram: it is under 1100 bytes, since the certificate is our own.
+priv fn Dtls.send_flight(mut d: Dtls, now: u64, mut out: Vec<Vec<u8>>) {
+    let one = std.bytes.Bytes.with_capacity(1200)
+    for k in d.flight {
+        if k.sealed {
+            let _ = d.sending.seal(mut d.number, k.kind, k.body, mut one)
+        } else {
+            push_header(mut one, k.kind, d.clear_number, k.body.len())
+            one.push_bytes(k.body)
+            d.clear_number += 1
+        }
+    }
+    out.push(one.into_vec())
+    d.sent_at = now
+}
+
+/// Ends the connection for good and tells the other side, in the clear if there are no keys yet.
+priv fn Dtls.fail_with(mut d: Dtls, why: str, code: u8, mut out: Vec<Vec<u8>>) {
+    if d.step == Step.Over { return }
+    d.alert(2, code, mut out)
+    d.step = .Over
+    d.why = why.clone()
+    d.wipe()
+}
+
+priv fn Dtls.alert(mut d: Dtls, level: u8, code: u8, mut out: Vec<Vec<u8>>) {
+    let one = std.bytes.Bytes.with_capacity(64)
+    let body: [u8; 2] = [level, code]
+    let sealed = d.step == Step.Open && d.sending.seal(mut d.number, ALERT, body, mut one)
+    if !sealed {
+        push_header(mut one, ALERT, d.clear_number, 2)
+        one.push_bytes(body)
+        d.clear_number += 1
+    }
+    out.push(one.into_vec())
+}
+
+/// Says goodbye.
+pub fn Dtls.close(mut d: Dtls, mut out: Vec<Vec<u8>>) {
+    if d.step == Step.Over { return }
+    if d.step == Step.Open { d.alert(1, 0, mut out) }
+    d.step = .Over
+    d.why = "closed here"
+    d.wipe()
+}
+
+/// Encrypts `plain` as one datagram. `.None` before the handshake is done and after the end.
+pub fn Dtls.seal(mut d: Dtls, plain: [u8]) -> Option<Vec<u8>> {
+    if d.step != Step.Open { return .None }
+    let one = std.bytes.Bytes.with_capacity(plain.len + RECORD_EXTRA)
+    if d.sending.seal(mut d.number, APPLICATION, plain, mut one) { .Some(one.into_vec()) } else { .None }
+}
+
+/// Sends the last flight again when nothing came of it in time.
+pub fn Dtls.tick(mut d: Dtls, now: u64, mut out: Vec<Vec<u8>>) {
+    if d.resend_at == 0 || now < d.resend_at || d.step == Step.Open || d.step == Step.Over { return }
+    if d.resends >= MOST_RESENDS { d.fail_with("the handshake was not answered", 80, mut out); return }
+    d.resends += 1
+    d.resend_wait = std.num.min(d.resend_wait * 2, LONGEST_WAIT)
+    d.resend_at = now + d.resend_wait
+    d.send_flight(now, mut out)
+}
+
+/// The other side repeated itself, so what was sent last may be lost. Not more often than a real loss would ask for.
+priv fn Dtls.repeat(mut d: Dtls, now: u64, mut out: Vec<Vec<u8>>) {
+    if d.flight.len() == 0 || d.resends >= MOST_RESENDS || now < d.sent_at + 40000000 { return }
+    d.resends += 1
+    d.send_flight(now, mut out)
+}
+
+/// Takes one datagram. What has to be sent goes to `out`, and what the other side sent inside to `inside`.
+pub fn Dtls.receive(mut d: Dtls, now: u64, datagram: [u8], mut out: Vec<Vec<u8>>, mut inside: Vec<Vec<u8>>) {
+    if d.step == Step.Waiting { return }
+    let at: u64 = 0
+    while d.step != Step.Over && datagram.len - at >= RECORD_HEADER {
+        let kind = datagram[at]
+        let version = std.bytes.load_u16_be(datagram, at + 1)
+        let number = std.bytes.load_u64_be(datagram, at + 3)
+        let len = std.bytes.load_u16_be(datagram, at + 11).to_u64()
+        let from = at + RECORD_HEADER
+        if len > datagram.len - from || (version != VERSION && version != 0xfeff) { return }
+        at = from + len
+        let body = datagram[from..at]
+        let epoch = number >> 48
+        if epoch == 0 {
+            // Anyone who can write to this address could have sent it.
+            if kind == HANDSHAKE && d.step != Step.Open { d.fragments(now, body, false, mut out) }
+            continue
+        }
+        if epoch != 1 { continue }
+        let plain = std.bytes.Bytes.with_capacity(len)
+        if !d.receiving.open(mut d.window, kind, number, body, mut plain) { continue }
+        if kind == HANDSHAKE {
+            if d.step == Step.Open { d.late_handshake(now, plain.view_of(), mut out) } else { d.fragments(now, plain.view_of(), true, mut out) }
+        } else if d.step != Step.Open {
+            continue
+        } else if kind == APPLICATION {
+            inside.push(plain.into_vec())
+        } else if kind == ALERT {
+            if plain.len() != 2 { continue }
+            let code = plain.view_of()[1]
+            if code == 0 || plain.view_of()[0] == 2 {
+                d.step = .Over
+                d.why = if code == 0 { "closed by the other side" } else { "alert $code from the other side" }
+                d.wipe()
+            }
+        }
+    }
+}
+
+/// After the handshake only its last message may come again, when our answer to it was lost.
+priv fn Dtls.late_handshake(mut d: Dtls, now: u64, body: [u8], mut out: Vec<Vec<u8>>) {
+    if body.len == 24 && body[0] == FINISHED { d.repeat(now, mut out); return }
+    d.fail_with("a second handshake was asked for", 100, mut out)
+}
+
+/// Takes the handshake fragments in one record and acts on every message that is complete and next.
+priv fn Dtls.fragments(mut d: Dtls, now: u64, body: [u8], sealed: bool, mut out: Vec<Vec<u8>>) {
+    let at: u64 = 0
+    while body.len - at >= 12 {
+        let first = std.bytes.load_u32_be(body, at)
+        let kind = (first >> 24).to_u8()
+        let total = (first & 0xffffff).to_u64()
+        let seq = std.bytes.load_u16_be(body, at + 4)
+        let offset = (std.bytes.load_u32_be(body, at + 6) >> 8).to_u64()
+        let len = (std.bytes.load_u32_be(body, at + 8) & 0xffffff).to_u64()
+        at += 12
+        if len > body.len - at || total > MOST_MESSAGE || offset > total || len > total - offset { return }
+        let piece = body[at..at + len]
+        at += len
+        // The last message is the first one encrypted, and only it.
+        if (kind == FINISHED) != sealed { continue }
+        if seq < d.next_seq { if offset == 0 && seq == 0 { d.repeat(now, mut out) }; continue }
+        if (seq - d.next_seq).to_u64() >= MOST_AHEAD { continue }
+        d.keep(seq, kind, total, offset, piece)
+    }
+    // Each step looks for one message. There are five, so this ends.
+    while d.step != Step.Open && d.step != Step.Over {
+        let found = for i in 0..d.parts.len() { if d.parts[i].seq == d.next_seq && d.parts[i].missing == 0 { break Option<u64>.Some(i) } } else { .None }
+        let .Some(i) = found else { return }
+        let .Ok(p) = move (try d.parts.swap_remove(i)) else { return }
+        d.next_seq += 1
+        d.message(now, p.kind, p.seq, p.body, mut out)
+    }
+}
+
+priv fn Dtls.keep(mut d: Dtls, seq: u16, kind: u8, total: u64, offset: u64, piece: [u8]) {
+    let found = for i in 0..d.parts.len() { if d.parts[i].seq == seq { break Option<u64>.Some(i) } } else { .None }
+    let i = if found is .Some(n) { n } else {
+        // One for each number still allowed, so never more than MOST_AHEAD.
+        d.parts.push(Part { seq, kind, body: std.Vec.filled(total, 0u8), have: std.Vec.filled(total, false), missing: total })
+        d.parts.len() - 1
+    }
+    if d.parts[i].kind != kind || d.parts[i].body.len() != total { return }
+    for k in 0..piece.len {
+        if d.parts[i].have[offset + k] { continue }
+        d.parts[i].have[offset + k] = true
+        d.parts[i].body[offset + k] = piece[k]
+        d.parts[i].missing -= 1
+    }
+}
+
+priv fn Dtls.message(mut d: Dtls, now: u64, kind: u8, seq: u16, body: [u8], mut out: Vec<Vec<u8>>) {
+    let before = d.told_hash()
+    push_message(mut d.told, kind, seq, body)
+    if d.step == Step.Hello && kind == CLIENT_HELLO {
+        let .Some(h) = read_hello(body) else { d.fail_with("the first message is not one this side can answer", 40, mut out); return }
+        d.client_random = h.random
+        d.answer_hello(now, h, mut out)
+        d.step = .Certificate
+    } else if d.step == Step.Certificate && kind == CERTIFICATE {
+        let .Some(der) = first_certificate(body) else { d.fail_with("the other side sent no certificate", 42, mut out); return }
+        if !std.crypto.ct_eq(std.crypto.sha256(der), d.expected) { d.fail_with("the other side's certificate is not the one in its answer", 42, mut out); return }
+        let .Some(key) = public_key(der) else { d.fail_with("the other side's certificate has no P-256 key", 43, mut out); return }
+        d.peer_key = key
+        d.step = .Key
+    } else if d.step == Step.Key && kind == CLIENT_KEY {
+        if !d.agree(body) { d.fail_with("the other side's key is not usable", 47, mut out); return }
+        d.step = .Verify
+    } else if d.step == Step.Verify && kind == CERTIFICATE_VERIFY {
+        if !signed_by(d.peer_key, before, body) { d.fail_with("the other side does not hold its certificate's key", 51, mut out); return }
+        d.step = .Finished
+    } else if d.step == Step.Finished && kind == FINISHED {
+        let want: [u8; 12] = [0; 12]
+        expand(d.master, "client finished", before, mut want)
+        if !std.crypto.ct_eq(want, body) { d.fail_with("the handshake was changed on its way", 51, mut out); return }
+        d.finish(now, mut out)
+    } else { d.fail_with("a handshake message came out of turn", 10, mut out) }
+}
+
+priv struct Hello { random: [u8; 32], renegotiation: bool, points: bool, srtp: Option<u16> }
+
+priv fn list_has(list: [u8], want: u16) -> bool {
+    let at: u64 = 0
+    while at + 2 <= list.len { if std.bytes.load_u16_be(list, at) == want { return true }; at += 2 }
+    false
+}
+
+/// A list of two-byte numbers with its length in front, and nothing after it.
+priv fn numbers(v: [u8]) -> Option<[u8]> from { v } {
+    if v.len < 4 || v.len % 2 != 0 || std.bytes.load_u16_be(v, 0).to_u64() != v.len - 2 { return .None }
+    .Some(v[2..])
+}
+
+/// The first message, if it offers everything needed here.
+priv fn read_hello(b: [u8]) -> Option<Hello> {
+    let r = std.bytes.Reader.new(b)
+    if r.u16_be()? != VERSION { return .None }
+    let random = tls.array32(r.take(32)?)
+    let session = r.u8()?.to_u64()
+    if session > 32 { return .None }
+    r.skip(session)?
+    let cookie = r.u8()?.to_u64()
+    r.skip(cookie)?
+    let n = r.u16_be()?.to_u64()
+    if n % 2 != 0 { return .None }
+    let suites = r.take(n)?.to_vec()
+    if !list_has(suites, SUITE) { return .None }
+    let c = r.u8()?.to_u64()
+    let ways = r.take(c)?.to_vec()
+    let plain = for w in ways { if w == 0 { break true } } else { false }
+    if !plain { return .None }
+    let all = r.u16_be()?.to_u64()
+    if all != r.remaining() { return .None }
+    let out = Hello { random, renegotiation: list_has(suites, 0x00ff), points: false, srtp: .None }
+    let (extended, curve, signs) = (false, false, false)
+    while r.remaining() > 0 {
+        let kind = r.u16_be()?
+        let len = r.u16_be()?.to_u64()
+        let v = r.take(len)?.to_vec()
+        if kind == 23 { if v.len() != 0 { return .None }; extended = true }
+        else if kind == 10 { curve = list_has(numbers(v)?, P256) }
+        else if kind == 13 { signs = list_has(numbers(v)?, ECDSA_SHA256) }
+        else if kind == 11 { out.points = true }
+        else if kind == 0xff01 { if v.len() != 1 || v[0] != 0 { return .None }; out.renegotiation = true }
+        else if kind == 43 { if v.len() < 3 || v.len() % 2 != 1 || !list_has(v.view_of()[1..], VERSION) { return .None } }
+        else if kind == 14 {
+            // Nothing here is ever sent as SRTP. webrtc-rs gives up when its offer of it is not answered.
+            if v.len() < 5 { return .None }
+            let count = std.bytes.load_u16_be(v, 0).to_u64()
+            if count % 2 != 0 || count > v.len() - 3 { return .None }
+            for known in [7u16, 8, 1] { if out.srtp is .None && list_has(v.view_of()[2..2 + count], known) { out.srtp = .Some(known) } }
+        }
+    }
+    if extended && curve && signs { .Some(out) } else { .None }
+}
+
+/// Everything from ServerHello to ServerHelloDone.
+priv fn Dtls.answer_hello(mut d: Dtls, now: u64, h: Hello, mut out: Vec<Vec<u8>>) {
+    let more = std.bytes.Bytes.new()
+    if h.renegotiation { more.push_bytes([0xffu8, 0x01, 0, 1, 0]) }
+    more.push_bytes([0u8, 23, 0, 0])
+    if h.srtp is .Some(profile) {
+        more.push_bytes([0u8, 14, 0, 5, 0, 2])
+        more.push_u16_be(profile)
+        more.push_byte(0)
+    }
+    if h.points { more.push_bytes([0u8, 11, 0, 2, 1, 0]) }
+    let hello = std.bytes.Bytes.new()
+    hello.push_u16_be(VERSION)
+    hello.push_bytes(d.server_random)
+    hello.push_byte(0)
+    hello.push_u16_be(SUITE)
+    hello.push_byte(0)
+    hello.push_u16_be(more.len().to_u16())
+    hello.push_bytes(more.view_of())
+    d.tell(SERVER_HELLO, 0, hello.view_of(), false)
+
+    let mine = std.bytes.Bytes.new()
+    let n = d.id.der.len().to_u32()
+    for size in [n + 3, n] { mine.push_byte((size >> 16).to_u8()); mine.push_u16_be((size & 0xffff).to_u16()) }
+    mine.push_bytes(d.id.der)
+    d.tell(CERTIFICATE, 1, mine.view_of(), false)
+
+    let key = std.bytes.Bytes.new()
+    key.push_byte(3)
+    key.push_u16_be(P256)
+    key.push_byte(65)
+    tls.p256_public(d.secret, mut key)
+    let hash = std.crypto.Sha256.new()
+    hash.update(d.client_random)
+    hash.update(d.server_random)
+    hash.update(key.view_of())
+    let signature = d.id.sign(hash.finish())
+    key.push_u16_be(ECDSA_SHA256)
+    key.push_u16_be(signature.len().to_u16())
+    key.push_bytes(signature)
+    d.tell(SERVER_KEY, 2, key.view_of(), false)
+
+    // One kind of certificate, one kind of signature, no list of authorities.
+    d.tell(ASK_CERTIFICATE, 3, [1u8, 64, 0, 2, 4, 3, 0, 0], false)
+    d.tell(HELLO_DONE, 4, b"", false)
+    d.send_flight(now, mut out)
+    d.resend_at = now + d.resend_wait
+}
+
+/// The first certificate in a Certificate message.
+priv fn first_certificate(b: [u8]) -> Option<[u8]> from { b } {
+    if b.len < 6 { return .None }
+    let all = (std.bytes.load_u32_be(b, 0) >> 8).to_u64()
+    let one = (std.bytes.load_u32_be(b, 2) & 0xffffff).to_u64()
+    if all != b.len - 3 || one > b.len - 6 || one == 0 { return .None }
+    .Some(b[6..6 + one])
+}
+
+/// Makes the keys, bound to every message so far (RFC 7627).
+priv fn Dtls.agree(mut d: Dtls, b: [u8]) -> bool {
+    if b.len != 66 || b[0] != 65 { return false }
+    let shared = move (try tls.p256_shared(d.secret, b[1..]))
+    std.mem.volatile_zero(mut d.secret)
+    let first: [u8; 32] = match move shared { .Ok(s) => { let x = s.expose(); tls.Secret32.wipe(move s); x }, .Err(_) => return false }
+    expand(first, "extended master secret", d.told_hash(), mut d.master)
+    std.mem.volatile_zero(mut first)
+    let seed = std.bytes.Bytes.with_capacity(64)
+    seed.push_bytes(d.server_random)
+    seed.push_bytes(d.client_random)
+    let block: [u8; 40] = [0; 40]
+    expand(d.master, "key expansion", seed.view_of(), mut block)
+    let fine = d.receiving.fill(block[0..16], block[32..36]) && d.sending.fill(block[16..32], block[36..40])
+    std.mem.volatile_zero(mut block)
+    fine
+}
+
+priv fn signed_by(key: Vec<u8>, digest: [u8; 32], b: [u8]) -> bool {
+    if b.len < 4 || std.bytes.load_u16_be(b, 0) != ECDSA_SHA256 || std.bytes.load_u16_be(b, 2).to_u64() != b.len - 4 { return false }
+    try { tls.ecdsa_verify(.P256, key, digest, b[4..])?; true } catch { _ => false }
+}
+
+priv fn Dtls.finish(mut d: Dtls, now: u64, mut out: Vec<Vec<u8>>) {
+    let proof: [u8; 12] = [0; 12]
+    expand(d.master, "server finished", d.told_hash(), mut proof)
+    std.mem.volatile_zero(mut d.master)
+    d.flight.clear()
+    d.flight.push(Kept { kind: CHANGE, body: [1u8], sealed: false })
+    d.tell(FINISHED, 5, proof, true)
+    d.resends = 0
+    d.send_flight(now, mut out)
+    d.resend_at = 0
+    d.step = .Open
+    d.told.clear()
+    d.parts.clear()
+}

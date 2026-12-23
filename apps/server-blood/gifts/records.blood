@@ -118,3 +118,9 @@ pub fn Retained.is_valid(r: Retained, server: str) -> bool {
     let next = if r.pending_producer is .Some(c) { is_sender(c, r.room, r.expires_at) } else { true }
     named && owned && sized && first && next
 }
+
+priv fn claim_of(c: Capability) -> Option<Claim> { try { Option<Claim>.Some(std.json.decode<Claim>(c.payload)?) } catch { std.json.Bad { .. } => .None } }
+/// What makes a claim different from every other.
+pub fn nonce_of(c: Capability) -> Option<str> { if claim_of(c) is .Some(k) { .Some(k.nonce.clone()) } else { .None } }
+/// The claim it follows.
+pub fn earlier_nonce_of(c: Capability) -> Option<str> { if claim_of(c) is .Some(k) { k.previous_nonce.clone() } else { .None } }

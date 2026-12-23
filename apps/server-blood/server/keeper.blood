@@ -12,10 +12,11 @@ priv const HANDLER: str = "handle-requests"
 /// A process that ran this long has recovered.
 priv const STEADY_NS: u64 = 60000000000
 
-pub enum Role { Keeper, Migrate(str), Export, Front, Handler { address: str, again: bool }, Unknown }
+pub enum Role { Keeper, Sender, Migrate(str), Export, Front, Handler { address: str, again: bool }, Unknown }
 
 pub fn role() -> Role needs { std.sys.Env } {
     let .Some(name) = std.sys.Env.arg(0) else { return .Keeper }
+    if name == GIFT_SENDER { return .Sender }
     if name == "--export-json" { return .Export }
     if name == "--migrate-library" { if std.sys.Env.arg(1) is .Some(to) { if to.len() > 0 && std.sys.Env.arg(2) is .None { return .Migrate(to.clone()) } }; return .Unknown }
     if name == FRONT { return .Front }

@@ -1,5 +1,5 @@
 /// The small cover in a gift's preview. Like every cover it is drawn again from its pixels, so nothing else in the
-/// file travels along. No route uses it until this server can send gifts.
+/// file travels along.
 namespace covers
 
 priv const GIFT_FILE: u64 = 4194304
