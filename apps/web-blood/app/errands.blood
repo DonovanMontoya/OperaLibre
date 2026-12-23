@@ -131,6 +131,6 @@ fn App.leave_windows(mut a: App) {
     a.errands.all = []; a.answers = []
     // The rounds go on counting, so that nothing late is taken for an answer to a new page.
     a.admin = Admin { round: a.admin.round + 1 }; a.moving = Move { round: a.moving.round + 1 }; a.labs = Experiments { round: a.labs.round + 1 }; a.monitor = Monitor { round: a.monitor.round + 1 }
-    a.uploads = Uploads {}; a.editor = Editor { round: a.editor.round + 1 }; a.helpers = Assistants { round: a.helpers.round + 1 }; a.kobo = Kobo {}; a.gift = Giving {}; a.gift_owner = GiftOwner {}; a.resync = Resync {}
+    a.uploads = Uploads {}; a.editor = Editor { round: a.editor.round + 1 }; a.helpers = Assistants { round: a.helpers.round + 1 }; a.kobo = Kobo {}; a.gift = Giving {}; a.gift_owner = GiftOwner {}; a.notes = Notes { rounds: a.notes.rounds }; a.resync = Resync {}
     a.libro = Libro { round: a.libro.round + 1 }; a.imports = Imports { round: a.imports.round + 1 }; a.audible = Audible { round: a.audible.round + 1 }
 }

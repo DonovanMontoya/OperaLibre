@@ -1,0 +1,268 @@
+/// Chapter notes on a book's page and on the player's sheet about its book. Summaries of what was not heard yet stay
+/// hidden until somebody asks for them. Both places have a panel of their own.
+namespace app
+
+const NOTES_STATUS: str = "/api/experimental-features/chapter-notes"
+
+struct NotePanel {
+    of: str = ""
+    round: u32 = 0
+    notes: Option<BookNotes> = .None
+    managing: bool = false
+    spoilers: bool = false
+    expanded: bool = false
+    busy: bool = false
+    error: str = ""
+    /// Looks again at notes that are being made.
+    timer: u32 = 0
+}
+struct Notes {
+    known: bool = false
+    on: bool = false
+    may_make: bool = false
+    has_model: bool = false
+    /// Where the question whether this server makes notes failed; the next book asks again.
+    tried: str = ""
+    panels: Vec<NotePanel> = [NotePanel {}, NotePanel {}]
+    rounds: u32 = 0
+}
+struct Note { chapter: rules.ChapterNote, end: Option<f64> = .None, transcript: bool = false, synopsis: str = "", people: Vec<str> = [], terms: Vec<str> = [], model: str = "", cut: bool = false }
+struct Making { state: str = "", step: str = "", error: Option<str> = .None }
+struct BookNotes { chapters: Vec<Note> = [], making: Option<Making> = .None }
+
+/// Which of the two panels, and for the answers also which book it had then.
+@derive(Copy)
+enum NotesMsg { Status, Came(u32, u32), Look(u32, u32), Made(u32, u32), Gone(u32, u32), Left(u32, u32), Manage(u32), Expand(u32), Spoil(u32), Add(u32), Again(u32), SureAgain(u32, u32), Remove(u32), SureRemove(u32, u32) }
+
+const PAGE_NOTES: u32 = 0
+const SHEET_NOTES: u32 = 1
+
+/// Asked once for each account. Only where notes are made does the rest of this have to be here.
+fn App.ask_notes(mut a: App, mut p: dom.Page<Msg>) {
+    if a.notes.known || a.details.of.len() == 0 || a.notes.tried == a.details.of || a.is_demo() { return }
+    a.notes.tried = a.details.of.clone()
+    a.ask(mut p, "GET", NOTES_STATUS, .None, .Notes(.Status))
+}
+fn App.notes_told(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    if h.status == 404 { a.notes.known = true; return }
+    if !went_well(h) { return }
+    a.notes.known = true
+    a.notes.on = flag_in(h.text, "enabled") ?? false
+    a.notes.may_make = flag_in(h.text, "canGenerate") ?? false
+    let r = rules.Reader.new(h.text)
+    a.notes.has_model = false
+    if r.object() { while r.key() is .Some(k) { if k == "provider" { a.notes.has_model = r.kind() == "object" }; r.skip() } }
+    if a.notes.on { a.fetch_part(mut p, .Rooms, false) }
+}
+/// They were switched on or off, or have another model.
+fn App.forget_notes(mut a: App) { a.notes = Notes { rounds: a.notes.rounds } }
+
+priv fn read_note(mut r: rules.Reader) -> Note {
+    let n = Note { chapter: rules.ChapterNote { summary: .None } }
+    if r.object() { while r.key() is .Some(k) { match k {
+        "index" => n.chapter.index = r.number(), "title" => n.chapter.title = r.text(), "startSeconds" => n.chapter.start_seconds = r.number(), "summary" => n.chapter.summary = r.maybe_text(),
+        "endSeconds" => n.end = r.maybe_number(), "source" => n.transcript = r.text() == "transcript", "synopsis" => n.synopsis = r.text(), "model" => n.model = r.text(),
+        "people" => if r.kind() == "list" { n.people = r.texts() } else { r.skip() }, "terms" => if r.kind() == "list" { n.terms = r.texts() } else { r.skip() },
+        "textTruncated" => n.cut = r.maybe_flag() ?? false, _ => r.skip(),
+    } } }
+    n
+}
+priv fn read_notes(text: str) -> BookNotes {
+    let b = BookNotes {}
+    let r = rules.Reader.new(text)
+    if r.object() { while r.key() is .Some(k) { match k {
+        "chapters" => if r.kind() == "list" { if r.list() { while r.more() { b.chapters.push(read_note(mut r)) } } } else { r.skip() },
+        "generation" => if r.kind() == "object" {
+            let m = Making {}
+            if r.object() { while r.key() is .Some(f) { match f { "state" => m.state = r.text(), "step" => m.step = r.text(), "error" => m.error = r.maybe_text(), _ => r.skip() } } }
+            b.making = .Some(m)
+        } else { r.skip() },
+        _ => r.skip(),
+    } } }
+    b
+}
+priv fn BookNotes.running(b: BookNotes) -> bool { if b.making is .Some(m) { m.state == "running" } else { false } }
+priv fn notes_path(book: str) -> str { "/api/books/${rules.percent(book)}/chapter-notes" }
+
+/// Follows the book that each panel is about.
+fn App.settle_notes(mut a: App, mut p: dom.Page<Msg>) {
+    if !a.notes.on { return }
+    for k in 0..2u64 {
+        let of = if k == 0 { if a.details.at is .Some && a.details.seen { a.details.of.clone() } else { "" } } else if a.player.sheet == Sheet.Details { if a.playing_book() is .Some(i) { a.library.books[i].id.clone() } else { "" } } else { "" }
+        if a.book_at(of) is .Some(i) { if a.library.books[i].source == "device" { of = "" } }
+        if a.notes.panels[k].of == of { continue }
+        p.stop(a.notes.panels[k].timer)
+        a.notes.rounds += 1
+        a.notes.panels[k] = NotePanel { of: of.clone(), round: a.notes.rounds }
+        if of.len() > 0 { a.look_at_notes(mut p, k.to_u32(), .Came(k.to_u32(), a.notes.rounds)) }
+    }
+}
+priv fn App.look_at_notes(a: App, mut p: dom.Page<Msg>, k: u32, m: NotesMsg) { let _ = a.ask_kept(mut p, notes_path(a.notes.panels[k.to_u64()].of), .Notes(m)) }
+
+/// The next look at notes in the making, three seconds from now, and none while something else is asked.
+priv fn App.watch_notes(mut a: App, mut p: dom.Page<Msg>, k: u64) {
+    p.stop(a.notes.panels[k].timer)
+    a.notes.panels[k].timer = 0
+    let on = if a.notes.panels[k].notes is .Some(n) { n.running() } else { false }
+    if on && !a.notes.panels[k].busy { a.notes.panels[k].timer = after(mut p, 3000.0, .Notes(.Look(k.to_u32(), a.notes.panels[k].round))) }
+}
+priv fn App.is_now(a: App, k: u32, round: u32) -> bool { a.notes.panels[k.to_u64()].round == round && a.notes.panels[k.to_u64()].of.len() > 0 }
+priv fn App.panel_title(a: App, k: u32) -> str { if a.book_at(a.notes.panels[k.to_u64()].of) is .Some(i) { a.library.books[i].title.clone() } else { "" } }
+
+priv fn App.make_notes(mut a: App, mut p: dom.Page<Msg>, k: u32, all: bool) {
+    let n = k.to_u64()
+    a.notes.panels[n].managing = false; a.notes.panels[n].busy = true; a.notes.panels[n].error = ""
+    a.watch_notes(mut p, n)
+    a.ask(mut p, "POST", "${notes_path(a.notes.panels[n].of)}/${if all { "regenerate" } else { "missing" }}", .Some("{}"), .Notes(.Made(k, a.notes.panels[n].round)))
+}
+
+fn App.at_chapter_notes(mut a: App, mut p: dom.Page<Msg>, m: NotesMsg, h: dom.Heard) {
+    match m {
+        .Status => ()
+        .Came(k, round) => if a.is_now(k, round) {
+            let n = k.to_u64()
+            // What was asked before a change is older than its answer.
+            if a.notes.panels[n].busy { return }
+            let path = notes_path(a.notes.panels[n].of)
+            if a.kept_answer(path, h) is .Some(t) { a.notes.panels[n].notes = .Some(read_notes(t)) }
+            a.watch_notes(mut p, n)
+        }
+        .Look(k, round) => if a.is_now(k, round) { a.look_at_notes(mut p, k, .Came(k, round)) }
+        .Made(k, round) => if a.is_now(k, round) {
+            let n = k.to_u64()
+            a.notes.panels[n].busy = false
+            if went_well(h) { a.notes.panels[n].notes = .Some(read_notes(h.text)) } else { a.notes.panels[n].error = said(h, "Could not start making notes.") }
+            a.watch_notes(mut p, n)
+        }
+        .Gone(k, round) => if a.is_now(k, round) {
+            let n = k.to_u64()
+            if went_well(h) { a.look_at_notes(mut p, k, .Left(k, round)) } else { a.notes.panels[n].busy = false; a.notes.panels[n].error = said(h, "Could not remove the notes."); a.watch_notes(mut p, n) }
+        }
+        .Left(k, round) => if a.is_now(k, round) {
+            let n = k.to_u64()
+            a.notes.panels[n].busy = false
+            let path = notes_path(a.notes.panels[n].of)
+            if a.kept_answer(path, h) is .Some(t) { a.notes.panels[n].notes = .Some(read_notes(t)) } else { a.notes.panels[n].error = said(h, "Could not remove the notes.") }
+            a.watch_notes(mut p, n)
+        }
+        .Manage(k) => a.notes.panels[k.to_u64()].managing = !a.notes.panels[k.to_u64()].managing
+        .Expand(k) => a.notes.panels[k.to_u64()].expanded = !a.notes.panels[k.to_u64()].expanded
+        .Spoil(k) => a.notes.panels[k.to_u64()].spoilers = !a.notes.panels[k.to_u64()].spoilers
+        .Add(k) => a.make_notes(mut p, k, false)
+        .Again(k) => { let _ = p.ask("confirm", one("text", "Regenerate all notes for ${a.panel_title(k)}? Existing notes will be replaced as each chapter finishes."), .Some(.Notes(.SureAgain(k, a.notes.panels[k.to_u64()].round)))) }
+        .SureAgain(k, round) => if h.status == 1 && a.is_now(k, round) { a.make_notes(mut p, k, true) }
+        .Remove(k) => { let _ = p.ask("confirm", one("text", "Remove the chapter notes for ${a.panel_title(k)}?\n\nTranscripts are removed too, so making notes again transcribes the book again."), .Some(.Notes(.SureRemove(k, a.notes.panels[k.to_u64()].round)))) }
+        .SureRemove(k, round) => if h.status == 1 && a.is_now(k, round) {
+            let n = k.to_u64()
+            a.notes.panels[n] = NotePanel { of: a.notes.panels[n].of.clone(), round, notes: a.notes.panels[n].notes.clone(), busy: true, timer: a.notes.panels[n].timer }
+            a.watch_notes(mut p, n)
+            a.ask(mut p, "DELETE", notes_path(a.notes.panels[n].of), .None, .Notes(.Gone(k, round)))
+        }
+    }
+}
+
+@derive(Copy, Eq)
+enum Reached { Heard, Current, Ahead }
+priv fn reached(n: Note, b: rules.Book) -> Reached {
+    let at = 0.0
+    if b.progress is .Some(g) { if g.finished_override == Option<bool>.Some(true) { return .Heard }; at = g.book_position_seconds }
+    if n.end is .Some(e) { if e <= at { return .Heard } }
+    if n.chapter.start_seconds < at { .Current } else { .Ahead }
+}
+
+priv fn quiet(mut v: dom.View<Msg>, m: NotesMsg, off: bool, words: str) { v.el("button", "quiet-button") { mut v => v.flag("disabled", off); plain(mut v, .Notes(m)); v.text(words) } }
+
+priv fn App.add_notes(a: App, mut v: dom.View<Msg>, k: u32, count: u64, missing: u64) {
+    let busy = a.notes.panels[k.to_u64()].busy
+    v.el("button", if count > 0 { "quiet-button chapter-notes-add" } else { "download-btn" }) { mut v =>
+        v.flag("disabled", busy); plain(mut v, .Notes(.Add(k)))
+        if busy { spin(mut v, 13) }
+        v.text(if !a.notes.has_model { "Transcribe" } else if count == 0 { "Build notes" } else { "Add $missing missing ${if missing == 1 { "note" } else { "notes" }}" })
+    }
+}
+
+/// The panel, or nothing where there is nothing to say.
+fn App.draw_chapter_notes(a: App, mut v: dom.View<Msg>, k: u32) {
+    let x = a.notes.panels[k.to_u64()]
+    let .Some(i) = a.book_at(x.of) else { v.skip(); return }
+    let .Some(notes) = x.notes else { v.skip(); return }
+    let made = notes.chapters.len() > 0
+    if !a.notes.on || (!made && !a.notes.may_make) { v.skip(); return }
+    let b = a.library.books[i]
+    let running = notes.running()
+    let told: Vec<rules.ChapterNote> = [n.chapter.clone() for n in notes.chapters]
+    let c = rules.note_coverage(b.title, b.chapters, told)
+    let all = c.slots.len()
+    let may_add = a.notes.may_make && c.missing > 0 && (a.notes.has_model || notes.chapters.len() < all) && !running
+    v.el("section", "chapter-notes") { mut v =>
+        v.attr("aria-label", "Chapter notes")
+        v.el("div", "chapter-notes-head") { mut v =>
+            kicker(mut v, icon_notebook_text(), "Chapter notes")
+            if a.notes.may_make && (made || running) { v.el("button", "quiet-button") { mut v => v.attr("aria-label", "Manage chapter notes"); v.attr("aria-expanded", yes_no(x.managing)); plain(mut v, .Notes(.Manage(k))); icon(mut v, icon_ellipsis(), 19, true) } }
+        }
+        if x.managing && a.notes.may_make { v.el("div", "chapter-notes-management") { mut v =>
+            if a.notes.has_model && c.count > 0 && !running { quiet(mut v, .Again(k), x.busy, "Regenerate all notes…") } else { v.skip() }
+            quiet(mut v, .Remove(k), x.busy, if running { "Stop and delete notes and transcripts…" } else { "Delete notes and transcripts…" })
+        } } else { v.skip() }
+        if c.count > 0 { v.el("div", "chapter-notes-actions") { mut v =>
+            v.el("button", "download-btn") { mut v => v.attr("aria-expanded", yes_no(x.expanded)); plain(mut v, .Notes(.Expand(k))); icon(mut v, icon_chevron_down(), 14, true); v.text(if x.expanded { " Hide notes" } else { " Show notes" }) }
+            if may_add { a.add_notes(mut v, k, c.count, c.missing) } else { v.skip() }
+            if x.expanded { v.el("button", "quiet-button") { mut v => v.attr("aria-pressed", yes_no(x.spoilers)); plain(mut v, .Notes(.Spoil(k))); icon(mut v, if x.spoilers { icon_eye_off() } else { icon_eye() }, 13, true); v.text(if x.spoilers { "Hide spoilers" } else { "Show spoilers" }) } }
+        } } else { v.skip() }
+        let here = for n in c.summaries { if reached(notes.chapters[n], b) == Reached.Current { break notes.chapters[n].chapter.title.clone() } } else { "" }
+        if !x.expanded && here.len() > 0 { v.words("p", "chapter-notes-status", "You are on $here") } else { v.skip() }
+        if x.expanded { v.el("ol", "chapter-notes-list") { mut v => for n in c.summaries { draw_note(mut v, notes.chapters[n], reached(notes.chapters[n], b), x.spoilers) } } } else { v.skip() }
+        v.el("div", "chapter-notes-head") { mut v =>
+            v.attr("role", "status")
+            v.words("strong", "", "${c.count} of $all ${if all == 1 { "chapter" } else { "chapters" }} with notes")
+            let state = if notes.making is .Some(m) { m.state.clone() } else { "" }
+            v.el("span", "chapter-notes-status") { mut v =>
+                if running { v.text("In progress") } else if state == "partial" { v.text("Finished with skipped chapters") } else if state == "failed" { v.text("Stopped") } else if c.missing > 0 { v.text("${c.missing} missing") } else { icon(mut v, icon_check(), 13, true); v.text(" Complete") }
+            }
+        }
+        if c.count > 0 || running { chapter_map(mut v, c.slots) } else { v.skip() }
+        if c.missing > 0 && c.count > 0 { v.words("p", "chapter-notes-status", "Missing ${if c.missing == 1 { "chapter" } else { "chapters" }} ${std.text.join(c.ranges, ", ")}.") } else { v.skip() }
+        if made && c.count == 0 && !running { v.words("p", "chapter-notes-empty", if a.notes.may_make && !a.notes.has_model { "No summaries yet. Choose a model under Experiments to write notes from saved text." } else { "No summaries yet." }) } else { v.skip() }
+        if notes.making is .Some(m) { v.el("p", "chapter-notes-status") { mut v => v.attr("role", if running { "status" } else { "alert" }); v.text(if running { m.step } else { m.error ?? "Could not finish making notes." }) } } else { v.skip() }
+        line(mut v, "chapter-notes-status", "alert", x.error)
+        if c.count == 0 && may_add { v.el("div", "chapter-notes-actions") { mut v => a.add_notes(mut v, k, c.count, c.missing) } }
+    }
+}
+
+priv fn note_list(mut v: dom.View<Msg>, title: str, l: Vec<str>) { if l.len() > 0 { v.words("h4", "", title); v.el("ul", "") { mut v => for s in l { v.words("li", "", s) } } } }
+
+priv fn draw_note(mut v: dom.View<Msg>, n: Note, r: Reached, spoilers: bool) {
+    v.el("li", match r { .Heard => "heard", .Current => "current", .Ahead => "ahead" }) { mut v => v.el("details", "") { mut v =>
+        v.el("summary", "") { mut v =>
+            v.words("strong", "", n.chapter.title)
+            if r == Reached.Current { v.words("em", "", "You are here") }
+            if n.synopsis.len() > 0 { v.words("span", "", n.synopsis) }
+        }
+        if r != Reached.Heard && !spoilers { v.words("p", "chapter-notes-hidden", if r == Reached.Current { "You are partway through this chapter. Show spoilers to read its summary." } else { "You have not reached this chapter. Show spoilers to read its summary." }) } else {
+            v.words("p", "", n.chapter.summary ?? "")
+            note_list(mut v, "People", n.people)
+            note_list(mut v, "Places and terms", n.terms)
+            v.words("p", "chapter-notes-source", "${if n.transcript { "From a transcript of the narration" } else { "From the book's text" }}${if n.model.len() > 0 { " · ${n.model}" } else { "" }}${if n.cut { " · written from the first part of a very long chapter" } else { "" }}")
+        }
+    } }
+}
+
+/// Every chapter as a small square, fifteen in a row.
+priv fn chapter_map(mut v: dom.View<Msg>, slots: Vec<bool>) {
+    v.el("div", "chapter-notes-map") { mut v =>
+        v.attr("aria-hidden", "true")
+        let from = 0u64
+        while from < slots.len() {
+            let to = std.num.min(from + 15, slots.len())
+            v.el("div", "") { mut v =>
+                v.words("span", "", "${from + 1}")
+                v.el("div", "") { mut v =>
+                    v.attr("style", "grid-template-columns: repeat(15, minmax(0px, 1fr));")
+                    for i in from..to { v.el("i", if slots[i] { "saved" } else { "" }) { mut v => v.attr("title", "Chapter ${i + 1} · ${if slots[i] { "Saved" } else { "Missing" }}") } }
+                }
+                v.words("span", "", "$to")
+            }
+            from = to
+        }
+    }
+}

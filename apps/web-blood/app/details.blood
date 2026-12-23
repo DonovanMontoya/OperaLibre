@@ -455,6 +455,7 @@ priv fn App.draw_details(a: App, mut v: dom.View<Msg>, at: u64, over: bool) {
             if long { v.el("button", "book-description-toggle") { mut v => v.attr("aria-controls", "selected-book-description"); v.attr("aria-expanded", yes_no(d.whole_text)); plain(mut v, .Details(.WholeText)); v.text(if d.whole_text { "Less" } else { "More" }) } }
         }
     }
+    a.room(mut v, .Notes)
     if a.is_demo() { a.draw_credits_of_demo(mut v) }
     if a.reading.open { v.skip() } else { a.draw_invite(mut v, b) }
     if here && a.now_playing() { a.draw_transport(mut v) } else { v.el("div", "book-preview-actions") { mut v =>

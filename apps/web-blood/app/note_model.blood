@@ -83,7 +83,7 @@ priv fn App.save_plan(mut a: App, mut p: dom.Page<Msg>, on: bool, time: str, zon
 fn App.notes_done(mut a: App, mut p: dom.Page<Msg>, e: Errand, h: dom.Heard) {
     if e.deed == Deed.NotesModel {
         a.labs.model.busy = false
-        if went_well(h) { a.labs.model.key = ""; a.take_notes(h.text) } else { a.labs.model.error = said(h, e.more) }
+        if went_well(h) { a.labs.model.key = ""; a.take_notes(h.text); a.forget_notes() } else { a.labs.model.error = said(h, e.more) }
         return
     }
     if !a.labs.nightly.open { return }

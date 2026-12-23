@@ -38,9 +38,9 @@ fn part_of(m: Msg) -> Option<Part> {
         .Reader(.Toggle) | .Reader(.TogglePlaying) | .Reader(.Close) | .Reader(.Reload) => .None
         .Reader(_) => .Some(.Reader)
         .Later(.Finish) | .Later(.Unplay) => .None
-        .Purchases(.Status) => .None
+        .Purchases(.Status) | .Notes(.Status) => .None
         .Settings(_) | .Ledger(_) | .Sharing(_) | .Later(_) | .Sure(_) | .Done(_) | .Saved(_) | .Admin(_) | .Server(_) | .Move(_) | .Labs(_) | .Monitor(_) => .Some(.Rooms)
-        .Upload(_) | .Gift(_) | .GiftSetup(_) | .Edit(_) | .Window(_) | .Libro(_) | .Imports(_) | .Audible(_) | .Purchases(_) => .Some(.Rooms)
+        .Upload(_) | .Notes(_) | .Gift(_) | .GiftSetup(_) | .Edit(_) | .Window(_) | .Libro(_) | .Imports(_) | .Audible(_) | .Purchases(_) => .Some(.Rooms)
         _ => .None
     }
 }

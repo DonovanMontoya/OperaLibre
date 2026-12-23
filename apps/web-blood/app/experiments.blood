@@ -212,7 +212,7 @@ fn App.labs_done(mut a: App, mut p: dom.Page<Msg>, e: Errand, h: dom.Heard) {
         }
         .Assistants => if here { a.labs.assistants.busy = false; if good { a.take_assistants(h.text) } else { a.labs.assistants.error = said(h, "Could not change AI assistants.") } }
         .Gifts => if here { a.labs.gifts.busy = false; if good { a.take_gifts(h.text) } else { a.labs.gifts.error = said(h, "Could not change book gifts.") } }
-        .Notes => if here { a.labs.notes.busy = false; if good { a.take_notes(h.text) } else { a.labs.notes.error = said(h, "Could not change chapter notes.") } }
+        .Notes => if here { a.labs.notes.busy = false; if good { a.take_notes(h.text); a.forget_notes() } else { a.labs.notes.error = said(h, "Could not change chapter notes.") } }
         .Recognition | .Graphics => if here { a.recognition_done(e, h) }
         _ => if here { a.notes_done(mut p, e, h) }
     }

@@ -23,6 +23,7 @@ struct App {
     details: Details = Details {}
     covers: Covers = Covers {}
     purchases: Purchases = Purchases {}
+    notes: Notes = Notes {}
     player: Player = Player {}
     settings: Settings = Settings {}
     story: Story = Story {}
@@ -63,6 +64,7 @@ enum Msg {
     Menu(MenuMsg)
     Feed(FeedMsg)
     Details(DetailsMsg)
+    Notes(NotesMsg)
     Cover(CoverMsg)
     Purchases(PurchasesMsg)
     Player(PlayerMsg)
@@ -120,6 +122,7 @@ fn handle(mut a: App, mut p: dom.Page<Msg>, move m: Msg, h: dom.Heard) {
         .Details(d) => a.at_details(mut p, d, h)
         .Cover(c) => a.at_cover(mut p, c, h)
         .Purchases(.Status) => a.stores_told(mut p, h)
+        .Notes(.Status) => a.notes_told(mut p, h)
         .Player(x) => a.at_player(mut p, x, h)
         .Story(s) => { a.at_story(mut p, s, h); if a.still { return } }
         .Verdict(r) => a.at_verdict(mut p, r, h)
@@ -131,7 +134,7 @@ fn handle(mut a: App, mut p: dom.Page<Msg>, move m: Msg, h: dom.Heard) {
         .Reader(r) => { a.at_reader(mut p, r, h); if a.still { return } }
         _ => a.at_rooms(mut p, m, h)
     }
-    if a.phase == Phase.Ready && a.user is .Some { if a.has(.Rooms) { a.settle_rooms(mut p) }; if a.has(.Games) { a.settle_games(mut p) }; a.settle_shell(mut p); if a.has(.Reader) { a.settle_reader(mut p) } }
+    if a.phase == Phase.Ready && a.user is .Some { if a.has(.Rooms) { a.settle_rooms(mut p) }; if a.has(.Games) { a.settle_games(mut p) }; a.settle_shell(mut p); a.ask_notes(mut p); if a.has(.Reader) { a.settle_reader(mut p) } }
 }
 
 fn draw(a: App, mut v: dom.View<Msg>) {

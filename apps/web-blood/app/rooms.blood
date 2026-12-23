@@ -28,6 +28,7 @@ fn App.at_rooms(mut a: App, mut p: dom.Page<Msg>, m: Msg, h: dom.Heard) {
         .GiftSetup(x) => a.at_gift_setup(mut p, x, h)
         .Imports(x) => a.at_imports(mut p, x, h)
         .Audible(x) => a.at_audible(mut p, x, h)
+        .Notes(x) => a.at_chapter_notes(mut p, x, h)
         _ => ()
     }
 }
@@ -38,6 +39,7 @@ fn App.settle_rooms(mut a: App, mut p: dom.Page<Msg>) {
     if a.parts.audible is .Some(h) { let kept = h.clone(); a.parts.audible = .None; a.audible_status_came(mut p, kept) }
     a.settle_windows(mut p)
     a.settle_ledger()
+    a.settle_notes(mut p)
 }
 
 priv fn App.refresh_stores(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
@@ -47,11 +49,13 @@ priv fn App.refresh_stores(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
 
 /// Where in the page something of the rooms is drawn.
 @derive(Copy, Eq)
-enum Corner { SyncTools, Resync, Ledger, Windows, Settings, Store, StoreSettings }
+enum Corner { SyncTools, Resync, Ledger, Windows, Settings, Store, StoreSettings, Notes, SheetNotes }
 
 @inline(never)
 fn App.draw_room(a: App, mut v: dom.View<Msg>, r: Corner) {
     match r {
+        .Notes => a.draw_chapter_notes(mut v, PAGE_NOTES)
+        .SheetNotes => a.draw_chapter_notes(mut v, SHEET_NOTES)
         .Resync => a.draw_resync(mut v)
         .SyncTools => a.draw_sync_tools(mut v)
         .Ledger => a.draw_ledger(mut v)

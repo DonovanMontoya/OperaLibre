@@ -208,6 +208,7 @@ priv fn App.draw_details_sheet(a: App, mut v: dom.View<Msg>) {
                 v.el("div", "details-sheet-tags") { mut v => v.attr("aria-label", "Book metadata"); if publisher.len() > 0 { v.words("span", "", publisher) }; for i in 0..std.num.min(3u64, b.genres.len()) { v.words("span", "", b.genres[i]) } }
             }
             if a.player.about.len() > 0 { v.words("p", "details-sheet-description", a.player.about) }
+            a.room(mut v, .SheetNotes)
             v.el("div", "details-sheet-actions") { mut v =>
                 if b.progress is .Some(g) { if g.status != "notStarted" {
                     v.el("button", "details-sheet-reset") { mut v => v.flag("disabled", busy); plain(mut v, .Player(.Done(.Ask(.Unplay)))); if busy { glyph(mut v, icon_loader_circle(), 15, "2", "spin-icon") } else { icon(mut v, icon_rotate_ccw(), 15, true) }; v.text("Mark unplayed") }
