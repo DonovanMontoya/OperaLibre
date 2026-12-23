@@ -138,11 +138,42 @@ pub fn send_request(fd: std.os.Fd, req: Req) needs { std.sys.Net } fails { Lost 
 /// The numbers an answer starts with.
 pub const ANSWER_HEAD: u64 = 56
 
+/// The longest list of an answer's parts, for a book of some ten thousand files.
+priv const MOST_PIECES: u64 = 16777216
+
+priv fn put_pieces(mut out: std.bytes.Bytes, all: Vec<SentPart>) {
+    for p in all {
+        for n in [p.before.len(), p.path.len(), p.dev, p.inode, p.at, p.end] { put_u64(mut out, n) }
+        out.push_bytes(p.before)
+        out.push_str(p.path)
+    }
+}
+
+/// The parts again. Fails when a file is not the one it was, so that nothing is promised that cannot be sent.
+priv fn take_pieces(from: std.bytes.Bytes, start: u64) -> Vec<SentPart> needs { std.sys.Fs } fails { Lost } {
+    let out: Vec<SentPart> = []
+    let i = start
+    while i < from.len() {
+        if from.len() - i < 48 { fail Lost { during: "answer" } }
+        let (first, name) = (take_u64(from, i), take_u64(from, i + 8))
+        if first > MOST_PIECES || name > MOST_PIECES || from.len() - i - 48 < first + name { fail Lost { during: "answer" } }
+        let p = SentPart { before: part(from, i + 48, i + 48 + first), path: std.text.from_utf8_lossy(from.view_of()[i + 48 + first..i + 48 + first + name]), dev: take_u64(from, i + 16), inode: take_u64(from, i + 24), at: take_u64(from, i + 32), end: take_u64(from, i + 40) }
+        if p.at < p.end {
+            let now: Option<std.sys.Stat> = try std.sys.Fs.lstat(p.path)
+            let same = if now is .Some(s) { s.dev == p.dev && s.inode == p.inode && s.len >= p.end } else { false }
+            if !same { fail Lost { during: "file" } }
+        }
+        out.push(p)
+        i += 48 + first + name
+    }
+    out
+}
+
 /// How long the whole answer is whose first bytes are `got`, once that can be told.
 pub fn answer_length(got: std.bytes.Bytes) -> Option<u64> fails { Lost } {
     if got.len() < ANSWER_HEAD { return .None }
     let (size, name) = (take_u64(got, 8), take_u64(got, 16))
-    if size > LARGEST_ANSWER || name > 65536 { fail Lost { during: "answer" } }
+    if size > LARGEST_ANSWER || name > (if take_u64(got, 0) & 8 != 0 { MOST_PIECES } else { 65536 }) { fail Lost { during: "answer" } }
     .Some(ANSWER_HEAD + size + name)
 }
 
@@ -168,10 +199,11 @@ priv fn receive_answer(fd: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Net } f
 pub fn unpack(head: std.bytes.Bytes) -> Answer needs { std.sys.Fs } fails { Lost } {
     let early = ANSWER_HEAD + take_u64(head, 8)
     let bytes = part(head, ANSWER_HEAD, early)
-    // 1 keeps the connection, 2 lets a body in, 4 marks a file made for this answer.
+    // 1 keeps the connection, 2 lets a body in, 4 marks a file made for this answer, 8 one of several files.
     let marks = take_u64(head, 0)
     let keep = marks & 1 != 0
     if early == head.len() { return Answer { bytes: move bytes, file: .None, keep, go: marks & 2 != 0 } }
+    if marks & 8 != 0 { return Answer { bytes: move bytes, file: .None, keep, pieces: take_pieces(head, early)? } }
     let path = std.text.from_utf8_lossy(head.view_of()[early..])
     let id = std.sys.FileId { dev: take_u64(head, 40), low: take_u64(head, 48) }
     let opened = open_same(path, id)
@@ -324,16 +356,20 @@ pub fn serve_link(fd: std.os.Fd, faults: Faults) needs { Handler, std.sys.Net, s
         let size = if asking { take_u64(head, 24) } else { rx.len() - end }
         let req = Req { rx: move rx, head: parsed, body_at: end, body_len: size, peer, asking, spool: if spool.len() > 0 { .Some(spool) } else { .None } }
         faults.raise(req)
-        let Answer { bytes, file, keep, go, body: rest } = move Handler.handle(req)
+        let Answer { bytes, file, keep, go, body: rest, pieces } = move Handler.handle(req)
         let more = if rest is .Some(r) { r.len() } else { 0u64 }
         let brief = if file is .Some(f) { f.temporary } else { false }
         let out = std.bytes.Bytes.with_capacity(bytes.len() + 512)
-        put_u64(mut out, (if keep { 1u64 } else { 0u64 }) | (if go { 2u64 } else { 0u64 }) | (if brief { 4u64 } else { 0u64 }))
+        put_u64(mut out, (if keep { 1u64 } else { 0u64 }) | (if go { 2u64 } else { 0u64 }) | (if brief { 4u64 } else { 0u64 }) | (if pieces.len() > 0 { 8u64 } else { 0u64 }))
         put_u64(mut out, bytes.len() + more)
         match move file {
             .None => {
-                for _ in 0..5u64 { put_u64(mut out, 0) }
+                let list = std.bytes.Bytes.new()
+                put_pieces(mut list, pieces)
+                put_u64(mut out, list.len())
+                for _ in 0..4u64 { put_u64(mut out, 0) }
                 out.push_bytes(bytes)
+                out.push_bytes(list)
             },
             .Some(body) => {
                 let FileBody { fd: opened, path, at, end: stop, .. } = move body

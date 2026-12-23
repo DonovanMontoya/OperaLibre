@@ -62,11 +62,22 @@ check("same books", list(R.ids) == list(B.ids), (R.ids, B.ids))
 for t in R.ids:
     o = []
     for s in servers:
-        st, h, d = s.ask("GET", f"/api/books/{s.ids[t]}/download"); z = zipfile.ZipFile(io.BytesIO(d)); o.append((st, {k: h.get(k) for k in ("content-type", "content-disposition", "cache-control", "accept-ranges")}, z.testzip(), [(i.filename, i.file_size, i.compress_type, hashlib.sha256(z.read(i)).hexdigest()) for i in z.infolist()])); s.zip = d
+        st, h, d = s.ask("GET", f"/api/books/{s.ids[t]}/download"); z = zipfile.ZipFile(io.BytesIO(d)); o.append((st, {k: h.get(k) for k in ("content-type", "content-disposition", "cache-control")}, z.testzip(), [(i.filename, i.file_size, i.compress_type, hashlib.sha256(z.read(i)).hexdigest()) for i in z.infolist()])); s.zip = d
     check(f"download {t}", o[0] == o[1], [x for x in zip(*o) if x[0] != x[1]])
 (work / "check.zip").write_bytes(B.zip); check("other tools accept the archive", subprocess.run(["unzip", "-tqq", str(work / "check.zip")], capture_output=True).returncode == 0 and subprocess.run([sys.executable, "-I", "-m", "zipfile", "-t", str(work / "check.zip")], capture_output=True).returncode == 0)
 for s in servers: s.o = [s.ask("GET", "/api/books/nope/download")[::2], s.ask("HEAD", f"/api/books/{s.ids['Old']}/download")[0]]
 check("no such book, and HEAD", R.o == B.o, (R.o, B.o)); check("archives are gone once sent", not list((B.home / "tmp").iterdir()), list((B.home / "tmp").iterdir()))
+
+# Sent from the files themselves here, so it can go on where it stopped. Rust writes a copy first and always starts anew.
+def get(u, h={}, m="GET"): c = http.client.HTTPConnection("127.0.0.1", B.port, timeout=120); c.request(m, u, None, {"Authorization": f"Bearer {B.token}", **h}); x = c.getresponse(); d = x.read(); c.close(); return x.status, {k.lower(): v for k, v in x.getheaders()}, d
+for t in B.ids:
+    u = f"/api/books/{B.ids[t]}/download"; st, h, whole = get(u); n = len(whole); cuts = sorted(c for c in ({0, 1, 29, 30, 60, n // 3, n // 2, n - 200, n - 23, n - 1} if n < 9_000_000 else {n // 2, n - 200}) if 0 <= c < n)
+    torn = [c for c in cuts for a, z in ((c, n - 1), (c, min(c + 700, n - 1)), (c, c)) if (lambda x: x[0] != 206 or x[2] != whole[a:z + 1] or x[1].get("content-range") != f"bytes {a}-{z}/{n}")(get(u, {"Range": f"bytes={a}-{z}"}))]
+    check(f"any part of {t}", st == 200 and bool(h.get("etag")) and not torn, torn)
+    same_tag, other = (get(u, {"Range": "bytes=5-9", "If-Range": x}) for x in (h["etag"], '"x"')); check(f"only the same archive of {t} goes on", same_tag[0] == 206 and other[0] == 200 and other[2] == whole, (same_tag[0], other[0]))
+    check(f"past the end of {t}", get(u, {"Range": f"bytes={n}-"})[0] == 416); x = get(u, m="HEAD"); check(f"length of {t} without the archive", x[0] == 200 and int(x[1]["content-length"]) == n, x[1])
+t = "Old"; u = f"/api/books/{B.ids[t]}/download"; f = sorted(p for p in (B.lib / "Old").rglob("*") if p.is_file() and p.suffix in (".mp3", ".m4b", ".m4a"))[0]; keep = f.read_bytes(); old = get(u)[1]["etag"]
+f.write_bytes(keep[:-1] + bytes([keep[-1] ^ 1])); st, h, d = get(u); check("a changed file is read again", st == 200 and h["etag"] != old and zipfile.ZipFile(io.BytesIO(d)).testzip() is None, h); f.write_bytes(keep)
 
 # Only streaming gets these wrong.
 kids = lambda pid: [int(x) for t in pathlib.Path(f"/proc/{pid}/task").iterdir() for x in (t / "children").read_text().split()]
@@ -95,5 +106,5 @@ def up(i): names.append(B.ask("POST", "/api/library/upload", form(("bookName", N
 ts = [threading.Thread(target=up, args=(i,)) for i in range(8)]; [t.start() for t in ts]; [t.join() for t in ts]; check("eight at once, two for each name", sorted(names) == [200] * 4 + [409] * 4 and not staged(), names)
 for kind in ("rust", "blood"):
     s = Server(kind, min_download_free_gib=9_000_000); i = books(s)["Old"]; s.o = s.ask("GET", f"/api/books/{i}/download")[::2]; globals()["full" + kind] = s.o; s.stop()
-check(f"a full disk is refused ({fullrust[0]})", fullrust == fullblood, (fullrust, fullblood))
+check(f"a full disk stops Rust ({fullrust[0]}), but no download here", fullrust[0] == 507 and fullblood[0] == 200 and zipfile.ZipFile(io.BytesIO(fullblood[1])).testzip() is None, (fullrust, fullblood[0]))
 print(f"\n{good} ok, {bad} failed"); sys.exit(bad > 0)

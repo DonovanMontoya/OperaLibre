@@ -1,0 +1,230 @@
+/// The owner's gift setup, and what makes one valid. Nothing here is ever logged; errors never repeat a value.
+namespace gifts
+
+pub const MOST_SECONDS: u64 = 86400
+/// The largest number every reader of these messages counts exactly.
+pub const MOST_COUNT: u64 = 9007199254740991
+pub const MOST_ARCHIVE: u64 = 26843545600
+
+pub struct Invalid { pub why: str }
+
+/// How the two sides of a gift find each other. Holds secrets: clients are only sent `redacted`.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Connectivity {
+    @std.Json(rename_all: "camelCase") pub ice_servers: Vec<IceServer> = []
+    pub relay_allowed: bool = false
+    pub require_relay: bool = false
+    @std.Json(omit_empty: true) pub cloudflare_turn: Option<TurnKey> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct IceServer {
+    @std.Json(rename_all: "camelCase") pub urls: Vec<str>
+    @std.Json(omit_empty: true) pub username: Option<str> = .None
+    @std.Json(omit_empty: true) pub credential: Option<str> = .None
+    /// Shared with the owner's own relay, never with the other side.
+    @std.Json(omit_empty: true) pub turn_rest_secret: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct TurnKey { @std.Json(rename_all: "camelCase") pub id: str, pub token: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Setup {
+    @std.Json(rename_all: "camelCase") pub version: u8
+    pub broker_origin: str
+    pub owner_secret: str
+    pub allow_readers: bool
+    @std.Json(default: true) pub retain_sender_state: bool
+    @std.Json(default: true) pub auto_recover_senders: bool
+    pub connectivity: Connectivity = Connectivity {}
+}
+
+/// Whether every byte of `s` can be seen in print, without spaces.
+pub fn is_graphic(s: str) -> bool { for i in 0..s.len() { let b = s.byte(i); if b < 33 || b > 126 { break false } } else { true } }
+
+/// A room, a gift or a nonce.
+pub fn is_identifier(s: str) -> bool {
+    if s.len() < 16 || s.len() > 128 { return false }
+    for i in 0..s.len() { let b = s.byte(i); if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-') { break false } } else { true }
+}
+
+/// A SHA-256 or an HMAC written as 64 lowercase digits.
+pub fn is_digest(s: str) -> bool {
+    if s.len() != 64 { return false }
+    for i in 0..64u64 { let b = s.byte(i); if !((b >= 'a' && b <= 'f') || (b >= '0' && b <= '9')) { break false } } else { true }
+}
+
+/// Cloudflare's ids for accounts and keys.
+pub fn is_account(s: str) -> bool {
+    if s.len() != 32 { return false }
+    for i in 0..32u64 { let b = s.byte(i); if !((b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') || (b >= '0' && b <= '9')) { break false } } else { true }
+}
+
+pub fn is_owner_secret(s: str) -> bool { s.len() >= 32 && s.len() <= 1024 && is_graphic(s) }
+
+pub fn TurnKey.is_valid(k: TurnKey) -> bool { is_account(k.id) && k.token.len() >= 20 && k.token.len() <= 512 && is_graphic(k.token) }
+
+priv fn invalid() -> Invalid { Invalid { why: "Invalid gift ICE configuration." } }
+
+/// The port `s` names, when it is one.
+priv fn is_port(s: str) -> bool {
+    if s.len() == 0 { return false }
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return false }
+        n = n * 10 + (b - '0').to_u64()
+        if n > 65535 { return false }
+    }
+    n > 0
+}
+
+/// Up to eight groups of four digits, with at most one `::`, and perhaps an IPv4 address at the end.
+priv fn is_ipv6(s: str) -> bool {
+    let halves = s.split("::")
+    if halves.len() > 2 { return false }
+    let groups: u64 = 0
+    for h in 0..halves.len() {
+        if halves[h].len() == 0 { if halves.len() == 1 { return false }; continue }
+        let parts = halves[h].split(":")
+        for i in 0..parts.len() {
+            let p = parts[i].clone()
+            if p.contains(".") {
+                if h + 1 != halves.len() || i + 1 != parts.len() || !is_ipv4(p) { return false }
+                groups += 2
+                continue
+            }
+            if p.len() == 0 || p.len() > 4 { return false }
+            for k in 0..p.len() { let b = p.byte(k); if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) { return false } }
+            groups += 1
+        }
+    }
+    if halves.len() == 2 { groups < 8 } else { groups == 8 }
+}
+
+pub fn is_ipv4(s: str) -> bool {
+    let parts = s.split(".")
+    if parts.len() != 4 { return false }
+    for p in parts {
+        if p.len() == 0 || p.len() > 3 || (p.len() > 1 && p.byte(0) == '0') { return false }
+        let n: u64 = 0
+        for i in 0..p.len() { let b = p.byte(i); if b < '0' || b > '9' { return false }; n = n * 10 + (b - '0').to_u64() }
+        if n > 255 { return false }
+    }
+    true
+}
+
+priv fn is_host(raw: str) -> bool {
+    if raw.len() == 0 || raw.len() > 253 { return false }
+    let end = raw.len()
+    while end > 0 && raw.byte(end - 1) == '.' { end -= 1 }
+    for label in raw[..end].clone().split(".") {
+        if label.len() == 0 || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return false }
+        for i in 0..label.len() { let b = label.byte(i); if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-') { return false } }
+    }
+    true
+}
+
+/// Whether an address names a relay (`turn:`) rather than a `stun:` server. Only UDP: a sender cannot use the
+/// others, so accepting one would quietly break gifts that need it.
+pub fn is_turn(url: str) -> bool fails { Invalid } {
+    if url.len() == 0 || url.len() > 512 || !is_graphic(url) { fail Invalid { why: "Invalid gift ICE URL." } }
+    for bad in ["@", "#", "/", "\\", "%"] { if url.contains(bad) { fail Invalid { why: "Invalid gift ICE URL." } } }
+    let colon = std.text.find_byte_in(url, 0, url.len(), ':')
+    let scheme = url[..colon].clone()
+    if colon == url.len() || (scheme != "stun" && scheme != "turn") { fail invalid() }
+    let turn = scheme == "turn"
+    let rest = url[colon + 1..].clone()
+    let mark = std.text.find_byte_in(rest, 0, rest.len(), '?')
+    if mark < rest.len() && (!turn || rest[mark + 1..].clone() != "transport=udp") { fail Invalid { why: "Unsupported gift ICE transport." } }
+    let place = rest[..mark].clone()
+    let port: Option<str> = .None
+    if place.starts_with("[") {
+        let close = std.text.find_byte_in(place, 0, place.len(), ']')
+        if close == place.len() || !is_ipv6(place[1..close].clone()) { fail invalid() }
+        let after = place[close + 1..].clone()
+        if after.len() > 0 { if !after.starts_with(":") { fail invalid() }; port = .Some(after[1..].clone()) }
+    } else {
+        let at = std.text.find_byte_in(place, 0, place.len(), ':')
+        if !is_host(place[..at].clone()) { fail invalid() }
+        if at < place.len() { port = .Some(place[at + 1..].clone()) }
+    }
+    if port is .Some(p) { if !is_port(p) { fail invalid() } }
+    turn
+}
+
+priv fn is_credential(s: str, most: u64) -> bool { s.len() > 0 && s.len() <= most && is_graphic(s) }
+
+pub fn Connectivity.check(c: Connectivity) fails { Invalid } {
+    if c.ice_servers.len() > 4 { fail invalid() }
+    let seen: Vec<str> = []
+    let relay = false
+    for s in c.ice_servers {
+        if s.urls.len() == 0 || s.urls.len() > 4 { fail invalid() }
+        let first = is_turn(s.urls[0])?
+        for u in s.urls {
+            if is_turn(u)? != first || seen.contains(u) || seen.len() >= 8 { fail invalid() }
+            seen.push(u.clone())
+        }
+        if !first {
+            if s.username is .Some(_) || s.credential is .Some(_) || s.turn_rest_secret is .Some(_) { fail invalid() }
+            continue
+        }
+        relay = true
+        if !c.relay_allowed { fail invalid() }
+        if s.turn_rest_secret is .Some(secret) {
+            if s.username is .Some(_) || s.credential is .Some(_) || secret.len() < 32 || !is_credential(secret, 512) { fail invalid() }
+        } else if !is_credential(s.username ?? "", 256) || !is_credential(s.credential ?? "", 512) { fail invalid() }
+    }
+    if c.require_relay && !(c.relay_allowed && relay) { fail invalid() }
+    if c.cloudflare_turn is .Some(k) { if !k.is_valid() || !c.relay_allowed || relay || c.require_relay { fail invalid() } }
+}
+
+pub fn Connectivity.has(c: Connectivity, scheme: str) -> bool { for s in c.ice_servers { for u in s.urls { if u.starts_with(scheme) { return true } } }; false }
+
+@derive(std.Json)
+priv struct RedactedServer { @std.Json(rename_all: "camelCase") credential_configured: bool, turn_rest_secret_configured: bool, urls: Vec<str>, username_configured: bool }
+
+@derive(std.Json)
+priv struct RedactedConnectivity { @std.Json(rename_all: "camelCase") cloudflare_turn_configured: bool, ice_servers: Vec<RedactedServer>, relay_allowed: bool, require_relay: bool }
+
+@derive(std.Json)
+priv struct SetupView {
+    @std.Json(rename_all: "camelCase") configured: bool
+    broker_origin: Option<str>
+    owner_secret_configured: bool
+    allow_readers: bool
+    retain_sender_state: bool
+    auto_recover_senders: bool
+    production_enabled: bool
+    connectivity: RedactedConnectivity
+}
+
+/// The setup as its owner sees it: which secrets there are, never what they are.
+pub fn setup_view(s: Option<Setup>) -> str {
+    let c = if s is .Some(x) { x.connectivity.clone() } else { Connectivity {} }
+    let shown = RedactedConnectivity {
+        cloudflare_turn_configured: c.cloudflare_turn is .Some(_), relay_allowed: c.relay_allowed, require_relay: c.require_relay,
+        ice_servers: [RedactedServer { credential_configured: i.credential is .Some(_), turn_rest_secret_configured: i.turn_rest_secret is .Some(_), urls: i.urls.clone(), username_configured: i.username is .Some(_) } for i in c.ice_servers],
+    }
+    let out = SetupView { configured: false, broker_origin: .None, owner_secret_configured: false, allow_readers: false, retain_sender_state: false, auto_recover_senders: false, production_enabled: false, connectivity: shown }
+    if s is .Some(x) {
+        out.configured = true
+        out.broker_origin = .Some(x.broker_origin.clone())
+        out.owner_secret_configured = true
+        out.allow_readers = x.allow_readers
+        out.retain_sender_state = x.retain_sender_state
+        out.auto_recover_senders = x.auto_recover_senders
+    }
+    std.json.encode(out)
+}
+
+pub fn Setup.check(s: Setup) fails { Invalid } {
+    if s.version != 1 || !is_owner_secret(s.owner_secret) || (s.auto_recover_senders && !s.retain_sender_state) { fail Invalid { why: "Gift configuration is invalid." } }
+    s.connectivity.check()?
+}

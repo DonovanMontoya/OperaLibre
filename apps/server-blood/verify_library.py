@@ -2,7 +2,7 @@
 re-tag and remove files, rescan, and check that ids survive on both sides alike.
 Run verify_tags.py first: its files are the audio.
 Usage: python3 verify_library.py RUST_SERVER BLOOD_SERVER TAG_FILES_DIR SCRATCH_DIR"""
-import atexit, http.client, json, os, pathlib, random, re, shutil, socket, subprocess, sys, time
+import atexit, collections, hashlib, http.client, json, os, pathlib, random, re, shutil, socket, subprocess, sys, time
 # All a server under test may find on its path. With the rest there, it once ran the Libation installed on this machine.
 import atexit as _a, os as _o, shutil as _s, tempfile as _t
 MEDIA = _t.mkdtemp(prefix="opl-media."); _a.register(_s.rmtree, MEDIA, True); [_o.symlink(_s.which(q), f"{MEDIA}/{q}") for q in ("ffmpeg", "ffprobe") if _s.which(q)]
@@ -81,8 +81,13 @@ class Server:
         except subprocess.TimeoutExpired: self.p.kill(); self.p.wait()
 
 
+CHAPTERS = collections.Counter()
 def plain(b):
     """A book without ids, which are random, or dates, which are now."""
+    # What a chapter is called follows from its track and its start, for both servers alike.
+    for c in [c for t in b["tracks"] for c in t["chapters"]] + [c for c in b["chapters"] if c["source"] == "track-boundary"]:
+        at = repr(float(c["startSeconds"])); at = at[:-2] if at.endswith(".0") else at
+        CHAPTERS[hashlib.sha1(f"{c['trackId']}:{at}".encode()).hexdigest()[:16] == c["id"]] += 1
     ids = {b["id"]: "BOOK", **{t["id"]: f"TRACK{i}" for i, t in enumerate(b["tracks"])}}
     s = json.dumps({k: v for k, v in b.items() if k not in LATER | {"addedAt"}})
     for k, v in ids.items(): s = s.replace(k, v)
@@ -204,5 +209,6 @@ check("Blood keeps the ids Rust made", ids(b4) == ids(a3))
 h = [s.ask("GET", "/api/health") for s in servers]
 check("health says the same", [sorted(x) for x in h][0] == sorted(h[1]) and all(x["ok"] and x["ready"] and not x["scanning"] for x in h), str(h))
 check("each server took over the other's identity", h[0]["serverId"] != h[1]["serverId"] and all(len(x["serverId"]) >= 16 for x in h), str(h))
+check("both servers name chapters alike", CHAPTERS[True] > 100 and not CHAPTERS[False], CHAPTERS)
 print(f"\n{good} ok, {bad} failed")
 sys.exit(bad > 0)

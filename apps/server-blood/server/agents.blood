@@ -328,7 +328,7 @@ priv fn not_read(store: str, why: str) -> str needs { std.sys.Stdio } {
 /// Enough of a store's blurb to judge a book by, as plain text.
 priv fn blurb(raw: Option<str>) -> Option<str> {
     // Spaced tags keep two paragraphs from running together.
-    let t = library.clean((raw ?? "").replace(">", "> "))
+    let t = library.clean_all((raw ?? "").replace(">", "> "))
     if t.len() == 0 { return .None }
     let (n, at, space) = (0u64, 0u64, 0u64)
     for c in t.chars() {

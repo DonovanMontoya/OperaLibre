@@ -131,6 +131,13 @@ priv fn landing(name: [u8]) -> str fails { BadArchive } {
     std.text.join(out, "/")
 }
 
+/// Closes an unpacked file. Its way to the disk begins now, while the next one is unpacked, so that whoever has all of
+/// them written before use finds little left to wait for.
+priv fn landed(move out: std.os.Fd) needs { std.sys.Fs } {
+    let _ = try std.sys.advise_file(std.os.Fd.borrow(out), 0, 0, .DontNeed)
+    std.sys.close_quiet(move out)
+}
+
 /// Opens a file to write below `into`, with the folders it is in.
 priv fn landing_file(into: str, name: str) -> std.os.Fd needs { std.sys.Fs } fails { BadArchive } {
     if name.len() == 0 { fail bad_archive("The update archive contains an unsafe path.") }
@@ -192,7 +199,7 @@ pub fn unpack_tar(file: str, into: str, most: u64) -> Vec<str> needs { std.sys.F
             let mode = tar_number(h, 100, 8)?
             let out = landing_file(into, to)?
             let r = try f.pour(fd, size, out)
-            std.sys.close_quiet(move out)
+            landed(move out)
             r?
             if mode & 73 != 0 { runs.push(to) }
         }
@@ -234,7 +241,7 @@ pub fn unpack_zip(file: str, into: str, most: u64) needs { std.sys.Fs } fails { 
             }
             let out = landing_file(into, to)?
             let r = try z.extract(fd, len, i, out)
-            std.sys.close_quiet(move out)
+            landed(move out)
             r?
         }
     } catch { BadZip { why } => fail bad_archive("The update archive cannot be read: $why."), BadArchive { why } => fail BadArchive { why } }

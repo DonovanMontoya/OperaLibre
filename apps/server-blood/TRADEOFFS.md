@@ -16,7 +16,7 @@ One client on the same machine; differences under about 20% are noise.
 | Memory after heavy use | 136 MB | 127 MB | about even |
 | Health check | 0.22 ms | 0.26 ms | about even |
 | One book | 0.52 ms | 0.49 ms | about even |
-| Whole listing | 48 to 119 ms | 53 to 117 ms | Rust, by about 10% in 3 of 4 runs |
+| Whole listing | 103 ms | 94 ms | about even. Its tag no longer costs a second look at 3 MB |
 | Whole listing, packed, asked again | 83 ms, 385 KB | 1.0 ms, 386 KB | Blood |
 | Unchanged listing (304) | 0.36 to 0.78 ms | 0.33 to 0.64 ms | Blood, slightly, in 4 of 4 runs on a busy machine |
 | Save a place | 0.73 to 1.62 ms | 0.81 to 1.79 ms | Rust, by about 10% in 4 of 4 runs |
@@ -33,6 +33,11 @@ One client on the same machine; differences under about 20% are noise.
 
 ## Trade-offs made on purpose
 
+- **A book gift cannot be sent yet.** The book goes from the server to the other person's phone over WebRTC, which
+  Blood does not have. Asking to send one answers 501 before anything is stored, and the app hides its button. The owner's
+  setup, what can be given, and revoking or cleaning up gifts that a Rust server made all work.
+- **A gift broker must be a plain ASCII name or an IPv4 address and speak TLS 1.3.** Rust also takes IPv6 and
+  international names. Gifts rely on Blood's own cryptography, which nobody has audited.
 - **A Blood server only takes packages listed as `server-blood`.** The release
   scripts make such packages (`package_release.mjs --kind blood`) and refuse one listed as `server`, which a Rust
   server would install. No release has one yet, and the release workflow does not build one. See `UPDATES.md`.
@@ -99,22 +104,30 @@ One client on the same machine; differences under about 20% are noise.
 
 ## Where Rust is still better
 
-- **Installing the read-along add-on:** 200 MB takes 0.7 s in Rust and 0.8 to 1.7 s here, partly because the new files
-  are on the disk before they are used.
+- **Saving a place** is about 10 to 25% slower. Writing one row and committing it takes 84 to 99 µs in bsqlite and 28 µs
+  for a similar row in SQLite. The rest of the request is about even. Closing the gap would take a copy of bsqlite of
+  our own, so it stays.
 - **Damaged or unusual archives:** some ZIPs and signing keys that Rust accepts are refused. ZIP names not marked as
   UTF-8 come out differently.
 | What | Can Blood match it? |
 |---|---|
 | Web files without packed copies beside them are packed on the way out | Yes, not done. Normal builds have the copies |
 | A fault in background work ends only that work, with nothing else interrupted | Partly. Blood's handler restarts up to three times, then that work is paused. Next: run it in a process of its own |
-| A download is not written to disk first | No, and neither does it here: a book or EPUB download is a second copy on disk while it is made. Next: answers made of several files |
+| Nothing, but it can be better: an EPUB with narration is written to disk before it is sent, in both | Yes. Next: send it as book downloads are |
 | E-books and web pages beside a book are packed on the way out | Yes, done for maps only |
 | Starts a finished download's follow-up at once | Close. Blood looks every 50 ms |
 
 ## Where Blood is better
 
+- **Downloading a book needs no second copy.** The ZIP is sent from the book's own files, so it needs no free space, starts
+  as soon as each file has been read once for its checksum, and can go on where it was cut off. Rust writes the whole
+  archive to disk first, refuses when there is no room, and always starts anew. Memory stays at 38 MB for all three
+  processes over 25 downloads of 90 MB.
+- **What can be given of a book of 40 tracks:** 1.5 ms, in Rust 2.4 ms.
 - **Updating the web app or the add-on:** the old and the new folder trade places in one step, so no page finds its
   files missing. The old one is moved, not copied. Removing the add-on takes 0.05 s, in Rust 1.2 s.
+- **Installing the read-along add-on (200 MB):** 1.6 s, in Rust 2.0 s, one run on a busy machine. Unpacked files go to
+  the disk while the next ones are unpacked.
 - **An updater that gives up at once does not take the server down.** Rust stops anyway.
 - **Too little room on the disk is reported before a download,** and what a failed one left is removed.
 - **Matching a book to its narration:** 57,000 words take 0.17 to 0.18 s, in Rust 1.0 to 1.1 s. (Measured before the merge, against optimised Rust.)
@@ -151,6 +164,8 @@ One client on the same machine; differences under about 20% are noise.
 
 ## Not tested well
 
+- **Gifts:** no real broker and no real Cloudflare account was used. The preview and the offer were checked against values
+  made in Python, not against Rust's own.
 - **Updates:** nothing has been fetched from the real github.com. Rollback was tested with stand-in programs, not with
   a Blood build that changes the database. A power cut, a full disk, the real add-on package and an installation under
   systemd are untested. Network and archive failures are compared with Rust by status code only.
@@ -197,12 +212,14 @@ One client on the same machine; differences under about 20% are noise.
 
 ## Not tested at all, because not ported
 
-Book gifts (being written) and the phone and Mac apps. The web app has its own list, `apps/web-blood/TRADEOFFS.md`.
+Sending a book gift, and the phone and Mac apps. The web app has its own list, `apps/web-blood/TRADEOFFS.md`.
 
 ## Settled
 
 | Found | What it was | Fixed |
 |---|---|---|
+| 2026-12-23 | Chapter ids differed from Rust's for chapters that start on a whole second. The test hid it by leaving ids out | Made alike, and `verify_library.py` now checks them |
+| 2026-12-23 | Descriptions from edits and side files were cut after 16 KiB, which Rust does only for tags in audio files | Only those are cut |
 | 2026-12-23 | A database from an older version was refused: bsqlite's `query` does not answer `PRAGMA table_info` in any form | The column is asked for instead, `verify_legacy.py` |
 | 2026-12-22 | The setting that returns freed memory was undone by Blood's own start-up code: 512 MB after heavy use | Set after it, 125 MB |
 | 2026-12-22 | Grouping editions compared every book with every other | Looked up instead, part of the faster first scan |

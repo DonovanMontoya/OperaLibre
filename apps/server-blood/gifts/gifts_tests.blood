@@ -1,0 +1,118 @@
+/// The proof's value and the addresses are from the Rust server's own tests. The signed offer, the preview and the
+/// reservation were made with Python's `cryptography` from Rust's description of them, not by Rust itself.
+namespace gifts
+
+const RELAY_SECRET: str = "private-test-rest-secret-32-bytes-long"
+
+priv fn setup_with(json: str) -> bool { let c = try { std.json.decode<Connectivity>(json)? } catch { _ => return false }; (try c.check()).is_ok() }
+
+priv fn turn_with(url: str) -> bool {
+    let secret = if url.starts_with("stun:") { "" } else { ",\"turnRestSecret\":\"$RELAY_SECRET\"" }
+    setup_with("{\"iceServers\":[{\"urls\":[${std.json.encode(url)}]$secret}],\"relayAllowed\":true}")
+}
+
+test "addresses of connection servers" {
+    for good in ["stun:stun.example", "stun:127.0.0.1:3478", "stun:[::1]:3478", "stun:[2001:db8::1:2]", "stun:[::ffff:1.2.3.4]:1", "stun:host.", "turn:relay.example", "turn:127.0.0.1:3478?transport=udp"] { assert turn_with(good) }
+    for bad in ["", "https://relay.example", "stuns:stun.example:5349", "turns:relay.example:5349", "turn:relay.example?transport=tcp", "turn://relay.example", "turn:user:password@relay.example", "turn:user%40relay.example", "turn:relay.example/path", "turn:relay.example#secret", "turn:relay.example?secret=password", "turn:relay.example?transport=udp&secret=x", "turn:relay.example?transport=udp?transport=tcp", "stun:stun.example?transport=udp", "stun:", "stun:host:0", "stun:host:65536", "stun:host:-1", "stun:host:abc", "stun:host:", "stun:host:12:34", "stun:[not-ipv6]", "stun:[::1]extra", "stun:[1:2:3]", "stun:[1::2::3]", "stun:[:::1]", "stun:[]", "stun:bad_host", "stun:-host", "stun:host..example", "stun: host", "stun:host\n", "STUN:host", "stun:hôst", "stun", ":", "turn:[", "stun:host:99999999999999999999999"] { assert !turn_with(bad) }
+}
+
+test "relays need the owner's word and one kind of secret" {
+    assert setup_with("{}") && setup_with("{\"iceServers\":[{\"urls\":[\"turn:h\"],\"username\":\"u\",\"credential\":\"p\"}],\"relayAllowed\":true}")
+    for bad in [
+        "{\"iceServers\":[{\"urls\":[\"turn:h\"],\"username\":\"u\",\"credential\":\"p\"}]}", "{\"requireRelay\":true}", "{\"relayAllowed\":true,\"requireRelay\":true}",
+        "{\"iceServers\":[{\"urls\":[\"stun:h\"],\"credential\":\"x\"}]}", "{\"iceServers\":[{\"urls\":[]}]}", "{\"iceServers\":[{\"urls\":[\"stun:h\",\"stun:h\"]}]}", "{\"iceServers\":[{\"urls\":[\"stun:h\",\"turn:h\"]}],\"relayAllowed\":true}",
+        "{\"iceServers\":[{\"urls\":[\"turn:h\"],\"turnRestSecret\":\"short\"}],\"relayAllowed\":true}", "{\"iceServers\":[{\"urls\":[\"turn:h\"],\"username\":\"u\",\"turnRestSecret\":\"$RELAY_SECRET\"}],\"relayAllowed\":true}",
+        "{\"iceServers\":[{\"urls\":[\"turn:h\"],\"username\":\"u u\",\"credential\":\"p\"}],\"relayAllowed\":true}", "{\"providerToken\":\"x\"}",
+        "{\"iceServers\":[{\"urls\":[\"stun:a\"]},{\"urls\":[\"stun:b\"]},{\"urls\":[\"stun:c\"]},{\"urls\":[\"stun:d\"]},{\"urls\":[\"stun:e\"]}]}", "{\"iceServers\":[{\"urls\":[\"stun:a\",\"stun:b\",\"stun:c\",\"stun:d\",\"stun:e\"]}]}",
+        "{\"iceServers\":[{\"urls\":[\"stun:a\",\"stun:b\",\"stun:c\"]},{\"urls\":[\"stun:d\",\"stun:e\",\"stun:f\"]},{\"urls\":[\"stun:g\",\"stun:h\",\"stun:i\"]}]}",
+    ] { assert !setup_with(bad) }
+    let key = "\"cloudflareTurn\":{\"id\":\"0123456789abcdef0123456789abcdef\",\"token\":\"private-relay-key-for-fixture\"}"
+    assert setup_with("{\"relayAllowed\":true,$key}") && !setup_with("{$key}") && !setup_with("{\"relayAllowed\":true,\"cloudflareTurn\":{\"id\":\"x\",\"token\":\"private-relay-key-for-fixture\"}}")
+}
+
+test "what the owner sees has no secret in it" {
+    let c = std.json.decode<Connectivity>("{\"iceServers\":[{\"urls\":[\"turn:h\"],\"turnRestSecret\":\"$RELAY_SECRET\"}],\"relayAllowed\":true}")?
+    let s = Setup { version: 1, broker_origin: "https://broker.example", owner_secret: "owner-supplied-test-secret-0123456789", allow_readers: true, retain_sender_state: false, auto_recover_senders: false, connectivity: c }
+    s.check()?
+    let shown = setup_view(.Some(s.clone()))
+    assert !shown.contains(RELAY_SECRET) && !shown.contains("owner-supplied") && shown.contains("\"turnRestSecretConfigured\":true") && shown.contains("\"productionEnabled\":false")
+    let again = std.json.decode<Setup>(std.json.encode(s))?
+    assert again.owner_secret == s.owner_secret && again.connectivity.ice_servers.len() == 1 && !std.json.encode(s).contains("null")
+    assert setup_view(.None).starts_with("{\"configured\":false,\"brokerOrigin\":null,")
+}
+
+test "reservations are bound to the secret, the gift and the room" {
+    assert reservation_id("owner-secret", "digest-one", "room-one") == "IllAf-i_j-1usBDBBD8sBJ-1N-Fu1vrMUi0MmjGZj5c"
+    assert reservation_id("owner-secret", "digest-two", "room-one") != reservation_id("owner-secret", "digest-one", "room-one")
+}
+
+priv fn book() -> Book fails { std.json.Bad } {
+    std.json.decode<Book>("{\"id\":\"b1\",\"title\":\"A \\\"book\\\" — é\",\"author\":null,\"genres\":[\"x\"],\"tags\":[{\"name\":\"t\",\"position\":null}],\"metadata\":{\"publisher\":\"P\",\"rawFields\":[{\"key\":\"private\",\"value\":\"/home/owner\"}]},\"tracks\":[{\"id\":\"t1\",\"title\":\"One\",\"fileName\":\"1.mp3\",\"index\":0,\"durationSeconds\":10,\"streamUrl\":\"/s\",\"chapters\":[]},{\"id\":\"t2\",\"title\":\"Two\\n\",\"fileName\":\"2.mp3\",\"index\":1,\"durationSeconds\":5.25,\"chapters\":[{\"id\":\"c\",\"title\":\"C\",\"startSeconds\":0,\"endSeconds\":null}]}]}")?
+}
+
+test "metadata is written as Rust writes it, with nothing private" {
+    let b = book()?
+    let rest = "\"asin\":null,\"author\":null,\"description\":null,\"genres\":[\"x\"],\"metadata\":{\"album\":null,\"description\":null,\"genres\":[],\"language\":null,\"publishedDate\":null,\"publisher\":\"P\",\"series\":null,\"seriesPosition\":null,\"subtitle\":null},\"narrator\":null,\"publishedDate\":null,\"tags\":[{\"name\":\"t\",\"position\":null}],\"title\":\"A \\\"book\\\" — é\",\"tracks\":"
+    assert metadata_of(b, [], .None)? == "{$rest[],\"version\":1}"
+    assert metadata_of(b, ["t2"], .None)? == "{$rest[{\"chapters\":[{\"endSeconds\":null,\"startSeconds\":0.0,\"title\":\"C\"}],\"durationSeconds\":5.25,\"fileName\":\"2.mp3\",\"index\":0,\"title\":\"Two\\n\"}],\"version\":1}"
+    let .Some(a) = alignment_of(b, ("e", "Book.EPUB")) else { assert false; return }
+    assert metadata_of(b, [], .Some(a))?.starts_with("{\"alignment\":{\"assetName\":\"alignment.sync.json\",\"audioAssetNames\":[\"1.mp3\",\"2.mp3\"],\"ebookAssetName\":\"Book.EPUB\",\"precision\":\"sentence\",\"timeline\":\"book\"},\"asin\"")
+}
+
+priv fn unfit(b: Book) -> bool { (try metadata_of(b, ["t1", "t2"], .None)) is .Err(_) }
+
+test "a book no recipient would take is refused" {
+    let b = book()?
+    assert !unfit(b)
+    let x = b.clone(); x.title = " \t"; assert unfit(x)
+    x = b.clone(); x.title = "a\x07"; assert unfit(x)
+    x = b.clone(); x.tracks[0].duration_seconds = .Some(0.0); assert unfit(x) && alignment_of(x, ("e", "b.epub")) is .None
+    x = b.clone(); x.tracks[0].duration_seconds = .None; assert !unfit(x) && alignment_of(x, ("e", "b.epub")) is .None
+    x = b.clone(); x.tracks[1].chapters[0].start_seconds = 6.0; assert unfit(x) && alignment_of(x, ("e", "b.epub")) is .None
+    x = b.clone(); x.tracks[1].file_name = "1.MP3"; assert alignment_of(x, ("e", "b.epub")) is .None
+    assert alignment_of(b, ("e", "b.pdf")) is .None && alignment_of(b, ("e", "a/b.epub")) is .None
+    assert !is_safe_name("..") && !is_safe_name("a\\b") && !is_safe_name("a\u{85}") && is_safe_name("é.mp3") && !plays(".mp3") && !plays("mp3") && plays("a.M4B")
+}
+
+priv fn thirty_two(b: u8) -> [u8; 32] { [b; 32] }
+
+priv fn meeting() -> Binding { Binding { gift: "gift____________", room: "room____________", expires_at: 200, archive_size: 22, archive_sha256: "a".repeat(64), generation: 2, offset: 4, prefix_sha256: "a".repeat(64), challenge: url64(thirty_two(3)) } }
+
+test "offers are signed for one meeting only" {
+    let b = meeting()
+    let s = sign_offer(b, "v=0\r\na=candidate:1\r\n", thirty_two(1))?
+    assert s.signature == "F_PyhqTLeQdd8w80dveMAQ2DNRVjGfq-HWmBzpRxSypx5qPhUFWMup1w6Q6PPmHT46YOo1R1jz__PGU6DtU7DQ" && sha256_hex(s.payload) == "939cd0f33319e43f086a8ee127a810edb5c46c715960326a77a1024f79d70dce"
+    b.offset = 23
+    assert (try sign_offer(b, "v=0", thirty_two(1))) is .Err(_)
+}
+
+test "previews are signed, then encrypted" {
+    let p = seal_preview("{\"title\":\"A book\"}", thirty_two(1), thirty_two(2), [5; 12])?
+    assert p.nonce == "BQUFBQUFBQUFBQUF" && p.ciphertext == "U3IebNkRWSoEcOPaKth85srTJ61R7f1DQKpoSi_RMXuQjP3E4oiG3h_Boie_xkHfOeIpkNtT9FThZc-6Qs04WruhkGLwVOVMjX8a9M2tArT3UYb48IpKAJCnjr0a95n0kLa-w-2MACevXRWhhRxXpcS_v8Tk0P6_vRRQ4Azjw_cngweEWo5h1xs_ubsnwxbKMtK20f2Mc2iyIL0"
+    assert (try seal_preview("x".repeat(65537), thirty_two(1), thirty_two(2), [5; 12])) is .Err(_)
+}
+
+test "proofs bind both descriptions, the archive and the time" {
+    let b = Binding { gift: "gift____________", room: "room____________", expires_at: 100, archive_size: 100, archive_sha256: "a".repeat(64), generation: 1, offset: 12, prefix_sha256: "b".repeat(64), challenge: "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM" }
+    let tag = std.enc.hex_decode_vec("43818e2473d196a965da58367cc94046519460199ad6ed70b004435feca37fee")?
+    let key = thirty_two(7)
+    assert proves(key, b, "offer", "answer", 90, tag) && !proves(key, b, "offer!", "answer", 90, tag) && !proves(key, b, "offer", "answer!", 90, tag) && !proves(key, b, "offer", "answer", 100, tag)
+    assert !proves(thirty_two(8), b, "offer", "answer", 90, tag) && !proves(key, b, "offer", "answer", 90, tag[..31]) && !proves(key, b, "offer", "answer", 90, "")
+    b.generation = 2
+    assert !proves(key, b, "offer", "answer", 90, tag)
+}
+
+test "frames carry their place and length" {
+    assert std.slice.to_vec(frame("ebook", 42, false, "abc")?.view_of()) == std.slice.to_vec(b"\x05ebook\x00\x00\x00\x00\x00\x00\x00\x2a\x00\x00\x00\x00\x03abc")
+    assert (try frame("", 0, true, "a")) is .Err(_)
+}
+
+test "kept gifts are checked whole" {
+    let claim = "{\\\"room\\\":\\\"room____________\\\",\\\"role\\\":\\\"producer\\\",\\\"nonce\\\":\\\"nonce___________\\\",\\\"expiresAt\\\":200}"
+    let bytes = "[${std.text.join(["7".clone() for _ in 0..32u64], ",")}]"
+    let r = std.json.decode<Retained>("{\"serverId\":\"s\",\"invitationDigest\":\"invitation______\",\"senderUserId\":\"u\",\"bookId\":\"b\",\"brokerOrigin\":\"https://b.example\",\"room\":\"room____________\",\"giftId\":\"gift____________\",\"expiresAt\":200,\"archiveSize\":9,\"archiveSha256\":\"${"a".repeat(64)}\",\"signingSeed\":$bytes,\"previewKey\":$bytes,\"producer\":{\"payload\":\"$claim\",\"signature\":\"${"b".repeat(64)}\"},\"pendingProducer\":null,\"cleanupOnly\":false}")?
+    assert r.is_valid("s") && !r.is_valid("other") && !r.is_valid("")
+    let x = r.clone(); x.expires_at = 201; assert !x.is_valid("s")
+    x = r.clone(); x.room = "../../../../../etc"; assert !x.is_valid("s")
+    x = r.clone(); x.signing_seed = [1]; assert !x.is_valid("s")
+}

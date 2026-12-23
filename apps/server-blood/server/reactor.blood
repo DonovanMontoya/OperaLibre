@@ -52,6 +52,10 @@ pub linear struct FileBody {
     pub temporary: bool = false
 }
 
+/// A part of an answer made of several files: bytes, then `at..end` of a file, which has to be the one `dev` and `inode`
+/// name. Without a path it is only bytes.
+pub struct SentPart { pub before: std.bytes.Bytes, pub path: str, pub dev: u64, pub inode: u64, pub at: u64, pub end: u64 }
+
 pub linear struct Answer {
     pub bytes: std.bytes.Bytes
     pub file: Option<FileBody>
@@ -60,6 +64,8 @@ pub linear struct Answer {
     pub go: bool = false
     /// What follows `bytes`, when it is too large to copy behind them.
     pub body: Option<std.bytes.Bytes> = .None
+    /// What follows when the answer is made of several files. Each is opened when its turn comes.
+    pub pieces: Vec<SentPart> = []
 }
 
 /// Turns requests into answers. Runs on many workers at once.
@@ -92,6 +98,9 @@ priv linear struct Conn {
     tx: std.bytes.Bytes
     tx_at: u64
     file: Option<FileBody>
+    /// What comes after the file, and how much of that was begun.
+    pieces: Vec<SentPart>
+    begun: u64
     keep: bool
     busy: bool
     /// The stream its request went out on, the request, and what came back so far.
@@ -272,7 +281,24 @@ priv fn flush(mut c: Conn) -> Step needs { std.sys.Fs, std.sys.Net } {
         return .Wait
     } }
     advance(mut c, turn)
-    if c.file is .Some(_) { .Wait } else { .Again }
+    if c.file is .Some(_) { return .Wait }
+    if c.begun < c.pieces.len() { return if next_piece(mut c) { .Wait } else { .Close } }
+    c.pieces = []
+    c.begun = 0
+    .Again
+}
+
+/// Gets the next part of an answer ready. False when its file is not the one that was promised.
+priv fn next_piece(mut c: Conn) -> bool needs { std.sys.Fs } {
+    let p = c.pieces[c.begun].clone()
+    c.begun += 1
+    if p.at < p.end {
+        let .Some(fd) = open_same(p.path, std.sys.FileId { dev: p.dev, low: p.inode }) else { return false }
+        Conn.set_file(mut c, .Some(FileBody { fd: move fd, path: p.path.clone(), at: p.at, end: p.end }))
+    }
+    c.tx = p.before
+    c.tx_at = 0
+    true
 }
 
 /// Records `sent` file bytes and drops the file once it is finished.
@@ -510,7 +536,7 @@ priv fn accept_all(mut l: Loop, jobs: std.sync.Channel<Job>, listener: std.os.Fd
         let peer = peer_of(fd)
         Loop.put(mut l, slot, Conn {
             peer,
-            fd: move fd, rx: std.bytes.Bytes.new(), used: 0, tx: std.bytes.Bytes.new(), tx_at: 0, file: .None,
+            fd: move fd, rx: std.bytes.Bytes.new(), used: 0, tx: std.bytes.Bytes.new(), tx_at: 0, file: .None, pieces: [], begun: 0,
             keep: true, busy: false, link: .None, asked: .None, reply: std.bytes.Bytes.new(), sending: false, invited: false, asking: false, spool: .None, lingering: false, deadline: now_ns() + HEAD_TIMEOUT_NS,
         })
         turn(mut l, jobs, slot)
@@ -606,7 +632,9 @@ priv fn deliver(mut l: Loop, jobs: std.sync.Channel<Job>, move d: Done) needs { 
                 turn(mut l, jobs, slot)
                 return
             }
-            let Answer { bytes, file, keep, .. } = move answer
+            let Answer { bytes, file, keep, pieces, .. } = move answer
+            c.pieces = pieces
+            c.begun = 0
             c.tx = move bytes
             c.tx_at = 0
             Conn.set_file(mut c, move file)

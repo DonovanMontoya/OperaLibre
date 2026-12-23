@@ -46,6 +46,9 @@ priv fn free_space(path: str) -> Option<u64> needs { VolumeSys } {
 pub shareable service Packing {
     fn begin() -> bool;
     fn end();
+    /// The checksum of a file that was read before and is still the same, going by `mark`.
+    fn sum(path: str, mark: str) -> Option<u32>;
+    fn note_sum(path: str, mark: str, crc: u32);
     /// Room left on the volume holding `path`.
     fn room(path: str) -> Option<u64>;
     fn tools() -> Option<Tools>;
@@ -66,6 +69,7 @@ pub shareable service Packing {
 /// A compact front already made, or that a file has none.
 priv struct Fronted { key: str, removed: u64, bytes: std.bytes.Bytes }
 
+priv fn no_sums() -> Map<str, (str, u32)> { Map.new() }
 priv fn no_fronts() -> Vec<Fronted> { [] }
 
 pub layer Packing.Live(most: u64, tools: Option<Tools>): Packing needs { VolumeSys, std.sys.Process, std.sys.Fs } {
@@ -73,8 +77,11 @@ pub layer Packing.Live(most: u64, tools: Option<Tools>): Packing needs { VolumeS
     let cutting: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
     let fronts: std.sync.Mutex<Vec<Fronted>> = std.sync.Mutex.new(no_fronts())
     let now: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+    let sums: std.sync.Mutex<Map<str, (str, u32)>> = std.sync.Mutex.new(no_sums())
     fn begin() -> bool { now.with { mut n => if n >= most { false } else { n += 1; true } } }
     fn end() { now.with { mut n => n -= 1 } }
+    fn sum(path: str, mark: str) -> Option<u32> { sums.with { s => if s.get_view(path) is .Some(x) { if x.0 == mark { Option<u32>.Some(x.1) } else { Option<u32>.None } } else { Option<u32>.None } } }
+    fn note_sum(path: str, mark: str, crc: u32) { sums.with { mut s => { let _ = s.insert(path.clone(), (mark.clone(), crc)) } } }
     fn room(path: str) -> Option<u64> { free_space(path) }
     fn tools() -> Option<Tools> { tools.clone() }
     fn copy_mode(mode: u32, path: str) { try { provide { std.mem.Arena } { let _ = VolumeSys.chmod(std.ffi.CStr.from_str(path)?, mode)? } } catch { _ => () } }
@@ -180,42 +187,68 @@ priv fn read_piece(fd: std.os.Fd, at: u64, most: u64, mut into: std.bytes.Bytes)
     std.sys.Fs.read_at(fd, at, std.num.min(most, PIECE), mut into)?
 }
 
-/// Copies one track into the archive and fills in its header.
-priv fn pack_file(out: std.os.Fd, from: std.os.Fd, name: str, at: u64) -> Packed needs { std.sys.Fs } fails { std.sys.IoError } {
-    let p = Packed { name: name.clone(), crc: 0, size: 0, at }
-    std.sys.Fs.write_all(out, local_head(p))?
-    let piece = std.bytes.Bytes.with_capacity(PIECE)
-    loop {
-        let got = read_piece(from, p.size, PIECE, mut piece)?
-        if got == 0 { break }
-        p.crc = std.hash.crc32_from(p.crc, piece)
-        std.sys.Fs.write_all(out, piece)?
-        p.size += got
-    }
-    let head = local_head(p)
-    let done: u64 = 0
-    while done < head.len() { done += std.sys.Fs.write_at(out, at + done, head.view_of()[done..])? }
-    p
-}
-
-priv fn pack(path: str, root: str, b: Shelved) needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
-    let out = std.sys.Fs.open(path, .ReadWriteCreateNew)?
-    defer std.sys.close_quiet(move out)
+/// A book's files as a ZIP that is never written anywhere: what stands before each file, and where the file is. Also
+/// what says whether a second one would be the same.
+///
+/// A ZIP names each file's checksum, so every file is read once for that. It is remembered while the file stays as it is.
+/// Without `sums` they are left out, for when only the length matters.
+priv fn pack(root: str, b: Shelved, sums: bool) -> (Vec<SentPart>, str) needs { Packing, std.sys.Fs } fails { std.sys.IoError, Refused } {
     let used: Map<str, bool> = Map.new()
     let files: Vec<Packed> = []
+    let out: Vec<SentPart> = []
     let at: u64 = 0
-    for i in 0..b.paths.len() {
-        match move open_contained(b.paths[i], root) {
-            .Some(from) => {
-                defer std.sys.close_quiet(move from)
-                let p = pack_file(out, from, entry_name(library.file_name(b.paths[i]), mut used), at)?
-                at += 30 + p.name.len() + 20 + p.size
-                files.push(p)
-            },
-            .None => fail stop_with(500, "Internal server error."),
-        }
+    let same = std.crypto.Sha1.new()
+    for p in b.paths {
+        let .Some(from) = open_contained(p, root) else { fail stop_with(500, "Internal server error.") }
+        defer std.sys.close_quiet(move from)
+        let s = std.sys.Fs.stat_fd(from)?
+        let mark = "${s.len} ${s.modified.ns} ${s.dev} ${s.inode}"
+        let one = Packed { name: entry_name(library.file_name(p), mut used), crc: 0, size: s.len, at }
+        if sums { one.crc = Packing.sum(p, mark) ?? read_sum(from, p, mark, s.len)? }
+        same.update("$mark ${one.name}\n")
+        let head = local_head(one)
+        at += head.len() + s.len
+        out.push(SentPart { before: head, path: std.sys.Fs.resolve(p)?, dev: s.dev, inode: s.inode, at: 0, end: s.len })
+        files.push(one)
     }
-    std.sys.Fs.write_all(out, directory(files, at))?
+    out.push(SentPart { before: directory(files, at), path: "", dev: 0, inode: 0, at: 0, end: 0 })
+    let tag = "\""
+    for x in same.finish() { std.text.push_hex_u64(mut tag, x.to_u64(), 2) }
+    tag.push("\"")
+    (out, tag)
+}
+
+priv fn read_sum(from: std.os.Fd, path: str, mark: str, size: u64) -> u32 needs { Packing, std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let piece = std.bytes.Bytes.with_capacity(PIECE)
+    let (crc, at): (u32, u64) = (0, 0)
+    loop {
+        let got = read_piece(from, at, PIECE, mut piece)?
+        if got == 0 { break }
+        crc = std.hash.crc32_from(crc, piece)
+        at += got
+    }
+    let now = std.sys.Fs.stat_fd(from)?
+    if at != size || "${now.len} ${now.modified.ns} ${now.dev} ${now.inode}" != mark { fail stop_with(500, "Internal server error.") }
+    Packing.note_sum(path, mark, crc)
+    crc
+}
+
+/// Leaves only the bytes `from..to` of what the pieces make up.
+priv fn cut_pieces(all: Vec<SentPart>, from: u64, to: u64) -> Vec<SentPart> {
+    let out: Vec<SentPart> = []
+    let at: u64 = 0
+    for p in all {
+        let (head, size) = (p.before.len(), p.end - p.at)
+        let (a, b) = (std.num.min(std.num.max(from, at) - at, head), std.num.min(std.num.max(to, at) - at, head))
+        let start = at + head
+        let (x, y) = (std.num.min(std.num.max(from, start) - start, size), std.num.min(std.num.max(to, start) - start, size))
+        at = start + size
+        if a == b && x == y { continue }
+        let before = std.bytes.Bytes.with_capacity(b - a)
+        before.push_bytes(p.before.view_of()[a..b])
+        out.push(SentPart { before, path: if x < y { p.path.clone() } else { "" }, dev: p.dev, inode: p.inode, at: if x < y { p.at + x } else { 0 }, end: if x < y { p.at + y } else { 0 } })
+    }
+    out
 }
 
 priv fn attachment(name: str, kind: str) -> str {
@@ -236,8 +269,8 @@ priv fn attachment(name: str, kind: str) -> str {
     "content-disposition: attachment; filename=\"$plain.$kind\"; filename*=UTF-8''$coded.$kind\r\n"
 }
 
-/// A whole book as one ZIP. The connection process deletes the archive as soon as it has it open.
-pub fn download_book(req: Req, root: str, b: Shelved, limits: FileLimits) -> Answer needs { Packing, std.sys.Fs, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+/// A whole book as one ZIP, sent from the files themselves, so it needs no room and can be continued where it stopped.
+pub fn download_book(req: Req, root: str, b: Shelved, limits: FileLimits) -> Answer needs { Packing, std.sys.Fs } fails { Refused, StoreError } {
     if b.paths.len() == 0 { fail stop_with(404, "No tracks available for download") }
     if !Packing.begin() { fail stop_with(429, "The configured number of book archives are already being prepared or downloaded. Try again shortly.") }
     defer Packing.end()
@@ -245,23 +278,18 @@ pub fn download_book(req: Req, root: str, b: Shelved, limits: FileLimits) -> Ans
         let size: u64 = 0
         for p in b.paths { size += std.sys.Fs.stat(p)?.len }
         if limits.download is .Some(most) { if size > most { fail stop_with(413, "Book downloads are limited to ${most / GIB_BYTES} GiB.") } }
-        let free = Packing.room(limits.folder) ?? 0
-        if free < limits.reserve || free - limits.reserve < size {
-            fail stop_with(507, "Not enough archive space: this download needs ${(size + GIB_BYTES - 1) / GIB_BYTES} GiB while preserving the configured ${limits.reserve / GIB_BYTES} GiB free-space reserve.")
+        let asks = req.head.method != http.Method.Head
+        let (all, tag) = pack(root, b, asks)?
+        let whole: u64 = 0
+        for p in all { whole += p.before.len() + p.end - p.at }
+        let lines = "accept-ranges: bytes\r\netag: $tag\r\ncontent-type: application/zip\r\ncache-control: private\r\n${attachment(safe_name(apply_edits(b.book, b.edits).title), "zip")}"
+        let range: ByteRange = .Unsupported
+        if req.header("range") is .Some(asked) { if if_range_allows(req.header("if-range"), .Some(tag)) { range = parse_byte_range(asked, whole) } }
+        match range {
+            .Unsatisfiable => answer(416, "content-range: bytes */$whole\r\n", "", req),
+            .Satisfiable(from, to) => Answer { bytes: head_bytes(206, to + 1 - from, "content-range: bytes $from-$to/$whole\r\n$lines", req.head.keep_alive), file: .None, keep: req.head.keep_alive, pieces: if asks { cut_pieces(all, from, to + 1) } else { [] } },
+            _ => Answer { bytes: head_bytes(200, whole, lines, req.head.keep_alive), file: .None, keep: req.head.keep_alive, pieces: if asks { all } else { [] } },
         }
-        let path = "${limits.folder}/$ARCHIVE_PREFIX${new_session_token()?}.zip"
-        errdefer { let _ = try std.sys.Fs.remove(path) }
-        pack(path, root, b)?
-        let title = apply_edits(b.book, b.edits).title
-        let end = std.sys.Fs.stat(path)?.len
-        let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
-        let bytes = head_bytes(200, end, "content-type: application/zip\r\ncache-control: private\r\n${attachment(safe_name(title), "zip")}", req.head.keep_alive)
-        if req.head.method == http.Method.Head {
-            std.sys.close_quiet(move file)
-            std.sys.Fs.remove(path)?
-            return Answer { bytes: move bytes, file: .None, keep: req.head.keep_alive }
-        }
-        Answer { bytes: move bytes, file: .Some(FileBody { fd: move file, path, at: 0, end, temporary: true }), keep: req.head.keep_alive }
     } catch { std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" }, _ => ? }
 }
 

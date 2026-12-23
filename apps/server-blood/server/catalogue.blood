@@ -16,6 +16,8 @@ pub struct Shelved {
     /// What the library listing sends, but for the listener's own details, which close the object. The longer
     /// form a book's own page gets is made when asked for: it would double what a library takes in memory.
     pub listed: str
+    /// SHA-1 of `listed`, so that a listing's tag needs no second look at megabytes that only a scan changes.
+    mark: [u8; 20]
     pub track_ids: Vec<str>
     pub paths: Vec<str>
     pub extras: Extras
@@ -346,11 +348,12 @@ priv fn shelve(raw: library.Book, edits: Edits, embedded: Option<Cover>, chosen:
     let b = apply_edits(raw, edits)
     let cover = if chosen is .Some(_) { chosen.clone() } else { embedded.clone() }
     let look = look_of(b.id, edits, cover, chosen is .Some(_), extras)
+    let listed = book_json(b, look, listed_summary(b.metadata), listed_tracks(b.tracks))
     Shelved {
         id: b.id.clone(),
         book: raw.clone(), edits: edits.clone(), cover, embedded: embedded.clone(), chosen: chosen is .Some(_),
         shape: progress.Shape { id: b.id.clone(), seconds: b.seconds, tracks: [progress.Part { id: t.id.clone(), seconds: t.duration_seconds } for t in b.tracks] },
-        listed: book_json(b, look, listed_summary(b.metadata), listed_tracks(b.tracks)),
+        mark: std.crypto.sha1(std.bytes.of_str(listed)), listed,
         track_ids: [t.id.clone() for t in b.tracks],
         paths: b.paths.clone(),
         extras: extras.clone(),
@@ -485,7 +488,7 @@ pub fn User.may_open(u: User, book: str) -> bool {
 /// Room for what a listener adds to each book, so that the text seldom has to move as it grows.
 priv const OWN_DETAILS: u64 = 400
 
-priv fn listing(books: Vec<Shelved>, user: User, who: Listener, limit: Option<u64>, cursor: str) -> (std.bytes.Bytes, Option<str>) {
+priv fn listing(books: Vec<Shelved>, user: User, who: Listener, limit: Option<u64>, cursor: str) -> (std.bytes.Bytes, Sent) {
     let from: u64 = if cursor.len() > 0 && user.may_open(cursor) { for i in 0..books.len() { if books[i].id == cursor { break i + 1 } } else { 0 } } else { 0 }
     let next: Option<str> = .None
     let size: u64 = 2
@@ -494,17 +497,25 @@ priv fn listing(books: Vec<Shelved>, user: User, who: Listener, limit: Option<u6
     let body = std.bytes.Bytes.with_capacity(size)
     body.push_str("[")
     let (count, last) = (0u64, from)
+    let sum = std.crypto.Sha1.new()
     for i in from..books.len() {
         if !user.may_open(books[i].id) { continue }
         if count == most { next = .Some(books[last].id.clone()); break }
         if count > 0 { body.push_str(",") }
         body.push_str(books[i].listed)
+        let own = body.len()
         who.finish(books[i], mut body)
+        sum.update(books[i].mark)
+        sum.update(body.view_of()[own..])
         count += 1
         last = i
     }
     body.push_str("]")
-    (move body, next)
+    sum.update(next ?? "")
+    let tag = "\""
+    for b in sum.finish() { std.text.push_hex_u64(mut tag, b.to_u64(), 2) }
+    tag.push("\"")
+    (move body, Sent { tag, next })
 }
 
 priv fn listing_lines(sent: Sent) -> str {
@@ -542,9 +553,8 @@ pub fn list_books(req: Req, user: User) -> Answer needs { Catalogue, Store, Hist
     let who = listener(user, .None)?
     let cursor = if limit is .Some(_) { percent_decoded(req.query_value("cursor") ?? "") ?? "" } else { "" }
     let shelf = Catalogue.shelf()
-    let (body, next) = shelf.with { books => listing(books, user, who, limit, cursor) }
+    let (body, sent) = shelf.with { books => listing(books, user, who, limit, cursor) }
     std.sync.Shared.release(move shelf)
-    let sent = Sent { tag: page_tag(body, next), next }
     if req.has_tag(sent.tag) || body.len() < WORTH_PACKING || req.head.method == http.Method.Head {
         Catalogue.note_listed(key, stamp, sent, [])
         return tagged_page(std.text.from_utf8_lossy(body), sent.tag, sent.next, req)

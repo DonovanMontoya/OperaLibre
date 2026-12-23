@@ -1,0 +1,120 @@
+/// Gifts as they are stored. The names and shapes are the Rust server's, so either server can take over the other's.
+namespace gifts
+
+@derive(std.Json)
+pub struct Asset { @std.Json(rename_all: "camelCase") pub id: str, pub kind: str, pub file_name: str, pub size_bytes: u64, pub sha256: str }
+
+@derive(std.Json)
+pub struct Manifest {
+    @std.Json(rename_all: "camelCase") pub version: u8
+    pub book_id: str
+    pub title: str
+    @std.Json(default: true) pub author: Option<str>
+    @std.Json(default: true) pub description: Option<str>
+    pub sender_display_name: str
+    @std.Json(default: true) pub personal_message: Option<str>
+    pub assets: Vec<Asset>
+    pub total_bytes: u64
+}
+
+/// A meeting place at the broker that still has to be cleaned up.
+@derive(std.Json)
+pub struct Room {
+    @std.Json(rename_all: "camelCase") pub origin: str
+    pub room: str
+    pub expires_at: u64
+    @std.Json(default: true) pub reservation_version: u8
+    @std.Json(default: true) pub cleanup_pending: bool
+    /// Left out of the record until the first attempt.
+    @std.Json(default: true, omit_empty: true) pub last_cleanup_attempt: Option<u64>
+}
+
+@derive(std.Json)
+pub struct Invitation {
+    /// A hash: the token itself is only ever with the sender.
+    @std.Json(rename_all: "camelCase") pub token_digest: str
+    pub manifest: Manifest
+    pub sender_user_id: str
+    pub created_at: i64
+    pub expires_at: i64
+    pub revoked: bool
+    @std.Json(default: true) pub selected_asset_ids: Vec<str>
+    @std.Json(default: true) pub include_metadata: bool
+    @std.Json(default: true) pub trusted_selection: bool
+    @std.Json(default: true) pub metadata_version: u8
+    @std.Json(default: true) pub broker_rooms: Vec<Room>
+}
+
+/// What a broker lets someone do, signed by it.
+@derive(std.Json)
+pub struct Capability { pub payload: str, pub signature: str }
+
+/// A gift kept on disk so that sending can go on after a restart. Holds its keys: never shown or logged.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Retained {
+    @std.Json(rename_all: "camelCase") pub server_id: str
+    pub invitation_digest: str
+    pub sender_user_id: str
+    pub book_id: str
+    pub broker_origin: str
+    pub room: str
+    pub gift_id: str
+    pub expires_at: u64
+    pub archive_size: u64
+    pub archive_sha256: str
+    pub signing_seed: Vec<u8>
+    pub preview_key: Vec<u8>
+    @std.Json(default: true) pub producer: Option<Capability>
+    @std.Json(default: true) pub pending_producer: Option<Capability>
+    @std.Json(default: true) pub cleanup_only: bool
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct RetainedIndex { pub version: u8, pub records: Vec<Retained> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Claim {
+    @std.Json(rename_all: "camelCase") room: str
+    role: str
+    nonce: str
+    expires_at: u64
+    @std.Json(default: true) previous_nonce: Option<str>
+}
+
+priv fn hexed(d: [u8]) -> str {
+    let out = ""
+    for b in d { std.text.push_hex_u64(mut out, b.to_u64(), 2) }
+    out
+}
+
+pub fn sha256_hex(d: [u8]) -> str { hexed(std.crypto.sha256(d)) }
+
+priv fn url64(d: [u8]) -> str { std.enc.base64_str(d, .UrlNoPad) }
+
+pub fn token_digest(token: str) -> str { url64(std.crypto.sha256(token)) }
+
+/// What proves to the broker that a room is this server's to clean up. Made from the owner's secret, so nothing
+/// more has to be stored.
+pub fn reservation_id(secret: str, digest: str, room: str) -> str { url64(std.crypto.hmac_sha256(secret, "operalibre-reservation-v1\0$digest\0$room")) }
+
+priv fn is_sender(c: Capability, room: str, expires: u64) -> bool {
+    if c.payload.len() > 4096 || !is_digest(c.signature) { return false }
+    let k = try { std.json.decode<Claim>(c.payload)? } catch { std.json.Bad { .. } => return false }
+    let earlier = if k.previous_nonce is .Some(p) { is_identifier(p) && p != k.nonce } else { true }
+    k.room == room && k.role == "producer" && is_identifier(k.nonce) && k.expires_at == expires && earlier
+}
+
+pub fn Retained.id(r: Retained) -> str { sha256_hex("${r.server_id}\0${r.invitation_digest}\0${r.room}") }
+
+/// Whether a record is whole and this server's. The broker's address is checked by the caller.
+pub fn Retained.is_valid(r: Retained, server: str) -> bool {
+    let named = r.server_id == server && server.len() > 0 && is_identifier(r.invitation_digest) && is_identifier(r.room) && is_identifier(r.gift_id)
+    let owned = r.sender_user_id.len() > 0 && r.sender_user_id.len() <= 256 && r.book_id.len() > 0 && r.book_id.len() <= 256
+    let sized = r.archive_size > 0 && r.archive_size <= MOST_ARCHIVE && is_digest(r.archive_sha256) && r.expires_at > 0 && r.expires_at <= MOST_COUNT && r.signing_seed.len() == 32 && r.preview_key.len() == 32
+    let first = if r.producer is .Some(c) { is_sender(c, r.room, r.expires_at) } else { true }
+    let next = if r.pending_producer is .Some(c) { is_sender(c, r.room, r.expires_at) } else { true }
+    named && owned && sized && first && next
+}

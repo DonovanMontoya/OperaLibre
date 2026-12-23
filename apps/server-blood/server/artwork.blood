@@ -111,13 +111,13 @@ priv fn save_edits(all: Map<str, Edits>) needs { Store } fails { StoreError } {
     }])?
 }
 
-priv fn cleaned(v: Option<str>) -> Option<str> { if v is .Some(s) { .Some(library.clean(s)) } else { .None } }
+priv fn cleaned(v: Option<str>) -> Option<str> { if v is .Some(s) { .Some(library.clean_all(s)) } else { .None } }
 
 priv fn genre_list(raw: Vec<str>) -> Vec<str> {
     let out: Vec<str> = []
     for g in raw {
         for part in g.replace(",", ";").split(";") {
-            let name = library.clean(part)
+            let name = library.clean_all(part)
             let known = for have in out { if std.text.eq_ignore_ascii_case(have, name) { break true } } else { name.len() == 0 }
             if !known { out.push(name) }
         }
@@ -129,7 +129,7 @@ priv fn tag_list(raw: Vec<BookTag>) -> Vec<BookTag> {
     let seen: Vec<str> = []
     let out: Vec<BookTag> = []
     for t in raw {
-        let name = library.clean(t.name)
+        let name = library.clean_all(t.name)
         let key = std.text.lower(name)
         if name.len() == 0 || seen.contains(key) { continue }
         seen.push(key)
@@ -165,7 +165,7 @@ pub fn shown_tags(e: Edits) -> Vec<BookTag> { tag_list(e.tags ?? []) }
 pub fn put_details(req: Req, user: User, book: Shelved) -> Answer needs { Store, History, Catalogue } fails { Refused, StoreError } {
     if !is_admin(user) { fail stop_with(403, "Administrator access is required.") }
     let r = read_body<EditRequest>(req)?
-    let title = library.clean(r.title)
+    let title = library.clean_all(r.title)
     if title.len() == 0 { fail stop_with(400, "Title is required.") }
     let asin = cleaned(r.asin)
     if asin is .Some(raw) {

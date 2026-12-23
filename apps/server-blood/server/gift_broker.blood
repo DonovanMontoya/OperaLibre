@@ -1,0 +1,234 @@
+/// What gifts ask of other servers: the broker the owner set up, and Cloudflare, where it runs. Every request is
+/// HTTPS, follows no redirect and has a time limit. Nothing here logs an address, a token or an answer.
+namespace operalibre
+
+pub struct GiftSettings {
+    pub root: str
+    pub data: str
+    pub server_id: str
+    /// Whether HTTPS ends at a proxy in front of this server.
+    pub proxied: bool
+    pub most: u64
+    /// Tests put Cloudflare on this machine and may use a broker without HTTPS here.
+    pub cloudflare: Option<str>
+    pub stand_in: bool
+}
+
+pub shareable service Gifts {
+    fn settings() -> GiftSettings;
+    /// One POST to the broker at `origin`. Answers the status, or `.None` when it could not be reached.
+    fn ask_broker(origin: str, path: str, secret: str, json: str) -> Option<u16>;
+    /// One request to Cloudflare. `kind` is what `body` is, or empty without one.
+    fn ask_cloudflare(method: http.Method, url: str, token: str, kind: str, body: str, seconds: u64) -> Heard fails { OutsideError };
+}
+
+pub layer Gifts.Live(settings: GiftSettings): Gifts needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    fn settings() -> GiftSettings { settings.clone() }
+    fn ask_broker(origin: str, path: str, secret: str, json: str) -> Option<u16> { provide { http.DnsLookup, http.tls.Live } { post_to_broker(settings.stand_in, "$origin$path", secret, json) } }
+    fn ask_cloudflare(method: http.Method, url: str, token: str, kind: str, body: str, seconds: u64) -> Heard fails { OutsideError } { provide { http.DnsLookup, http.tls.Live } { send_to_cloudflare(settings.cloudflare is .Some(_), method, url, token, kind, body, seconds)? } }
+}
+
+priv fn post_to_broker(stand_in: bool, url: str, secret: str, json: str) -> Option<u16> needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let stream = try {
+        let r = http.ClientRequest.with_bearer(http.ClientRequest.post(url), secret)?
+        r = http.ClientRequest.with_json_body(move r, json)
+        r = http.ClientRequest.with_timeout(move r, http.ClientTimeout { connect_ms: 15000, headers_ms: 15000, total_ms: 15000, idle_ms: 15000 })
+        // The owner chose this address, and it may well be on their own network.
+        http.HttpStream.open(r, http.StreamConfig { allow_http: stand_in, allow_private_ips: true })?
+    } catch { _ => return .None }
+    let status = stream.status()
+    http.HttpStream.close(move stream)
+    .Some(status)
+}
+
+priv fn send_to_cloudflare(stand_in: bool, method: http.Method, url: str, token: str, kind: str, body: str, seconds: u64) -> Heard needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { OutsideError } {
+    let ms = seconds * 1000
+    let stream = try {
+        let r = http.ClientRequest.with_bearer(http.ClientRequest.new(method, url), token)?
+        r = http.ClientRequest.with_header(move r, "user-agent", "operalibre")?
+        if kind.len() > 0 {
+            r = http.ClientRequest.with_header(move r, "content-type", kind)?
+            r = http.ClientRequest.with_bytes_body(move r, std.slice.to_vec(body))
+        }
+        r = http.ClientRequest.with_timeout(move r, http.ClientTimeout { connect_ms: ms, headers_ms: ms, total_ms: ms, idle_ms: ms })
+        http.HttpStream.open(r, http.StreamConfig { allow_http: stand_in, allow_private_ips: stand_in })?
+    } catch { _ => fail OutsideError.Unreached }
+    let out = try read_whole(mut stream, 2097152)
+    let status = stream.status()
+    http.HttpStream.close(move stream)
+    match out { .Ok(b) => Heard { status, body: b.clone() }, .Err(e) => fail e.clone() }
+}
+
+/// The one form of a broker's address, or `.None` when it is not an HTTPS origin and nothing else.
+priv fn broker_origin(raw: str, stand_in: bool) -> Option<str> {
+    if stand_in && raw.starts_with("http://127.0.0.1:") {
+        let port = raw[17..].clone()
+        if port.ends_with("/") { port = port[..port.len() - 1].clone() }
+        for i in 0..port.len() { if port.byte(i) < '0' || port.byte(i) > '9' { return .None } }
+        return if port.len() > 0 && port.len() < 6 { .Some("http://127.0.0.1:$port") } else { .None }
+    }
+    if !gifts.is_graphic(raw) { return .None }
+    let .Some(u) = https_url(raw) else { return .None }
+    let rest = u.text[8..].clone()
+    if !rest.starts_with(u.host) || !rest.ends_with("/") || rest.len() == u.host.len() { return .None }
+    // Only a port may stand between the host and the slash: a name, a password, a path or a query is refused.
+    let between = rest[u.host.len()..rest.len() - 1].clone()
+    for i in 0..between.len() { let b = between.byte(i); if (i == 0) != (b == ':') || (i > 0 && (b < '0' || b > '9')) { return .None } }
+    // Browsers read a host that ends in a number as an address.
+    let labels = u.host.split(".")
+    let last = labels[labels.len() - 1].clone()
+    let digits = last.len() > 0 && (for i in 0..last.len() { if last.byte(i) < '0' || last.byte(i) > '9' { break false } } else { true })
+    if digits && !gifts.is_ipv4(u.host) { return .None }
+    .Some("https://${rest[..rest.len() - 1]}")
+}
+
+// Cloudflare.
+
+priv const CF_REJECTED: str = "Cloudflare did not accept this token. Create a new one with the link above and paste it again."
+priv const CF_NO_ACCOUNT: str = "Cloudflare could not find that account. Check the Account ID."
+pub const CF_STUN: str = "stun:stun.cloudflare.com:3478"
+priv const CF_RELAY: str = "turn:turn.cloudflare.com:3478?transport=udp"
+priv const CF_RELAY_TLS: str = "turns:turn.cloudflare.com:443?transport=tcp"
+
+priv struct CfMissing {}
+
+priv fn cf_url(base: str, path: str) -> str needs { Gifts } { if Gifts.settings().cloudflare is .Some(a) { "http://$a/client/v4$path" } else { "$base$path" } }
+
+priv fn cf_text(v: std.json.Value, key: str) -> Option<str> { if v.get_view(key) is .Some(x) { x.as_str() } else { .None } }
+
+/// Cloudflare's `result`, or why it refused, in words for the owner that never repeat the token.
+priv fn cf_call(token: str, method: http.Method, path: str, kind: str, body: str) -> std.json.Value needs { Gifts } fails { Refused, CfMissing } {
+    let heard = try { Gifts.ask_cloudflare(method, cf_url("https://api.cloudflare.com/client/v4", path), token, kind, body, 45)? } catch { e => fail stop_with(400, match e {
+        .Interrupted => "The Cloudflare response was interrupted.",
+        .TooLarge => "Cloudflare returned too much data.",
+        _ => "Cloudflare could not be reached. Try again in a moment.",
+    }) }
+    let v = try { std.json.Value.parse(heard.body)? } catch { std.json.Bad { .. } => fail stop_with(400, "Cloudflare returned an unreadable response.") }
+    let fine = if v.get_view("success") is .Some(s) { s.as_bool() == Option<bool>.Some(true) } else { false }
+    if heard.status >= 200 && heard.status < 300 && fine { return try { v.get("result")? } catch { _ => std.json.Value.parse("null") ?? v } }
+    let (code, said) = (0u64, "no details given")
+    if v.get_view("errors") is .Some(all) { if all.at_view(0) is .Some(first) {
+        if first.get_view("code") is .Some(c) { code = c.as_u64() ?? 0 }
+        said = cf_text(first, "message") ?? said
+    } }
+    // 6003 is a malformed Authorization header, 10000 a failed permission check.
+    if heard.status == 401 || heard.status == 403 || code == 6003 || code == 10000 { fail stop_with(400, CF_REJECTED) }
+    if heard.status == 404 { fail CfMissing {} }
+    let short = ""
+    let n: u64 = 0
+    for c in std.text.chars(said) {
+        if c < 32 || (c >= 127 && c < 160) { continue }
+        if n == 200 { break }
+        std.text.push_char(mut short, c)
+        n += 1
+    }
+    fail stop_with(400, "Cloudflare refused the request: $short")
+}
+
+/// The same where a missing thing means the account is wrong.
+priv fn cf_ask(token: str, method: http.Method, path: str, kind: str, body: str) -> std.json.Value needs { Gifts } fails { Refused } {
+    try { cf_call(token, method, path, kind, body)? } catch { CfMissing {} => fail stop_with(400, CF_NO_ACCOUNT), _ => ? }
+}
+
+priv const JSON_KIND: str = "application/json"
+
+priv fn cf_account(token: str, given: str) -> str needs { Gifts } fails { Refused } {
+    if given.len() > 0 {
+        if !gifts.is_account(given) { fail stop_with(400, "A Cloudflare Account ID is 32 letters and digits.") }
+        return std.text.ascii_lower_str(given)
+    }
+    let all = cf_ask(token, .Get, "/accounts?per_page=50", "", "")?
+    let ids: Vec<str> = []
+    if all.is_array() { for i in 0..all.len() { if all.at_view(i) is .Some(a) { if cf_text(a, "id") is .Some(id) { if gifts.is_account(id) { ids.push(id) } } } } }
+    if ids.len() == 0 { fail stop_with(400, "This token cannot see a Cloudflare account. Enter your Account ID as well.") }
+    if ids.len() > 1 { fail stop_with(400, "This token works for more than one Cloudflare account. Enter the Account ID of the one to use.") }
+    ids[0].clone()
+}
+
+priv fn random_hex(bytes: u64) -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let out = ""
+    for b in std.sys.Random.bytes(bytes)? { std.text.push_hex_u64(mut out, b.to_u64(), 2) }
+    out
+}
+
+/// Every Worker of an account is served under one `workers.dev` name. A new account has none, so it gets one.
+priv fn cf_subdomain(token: str, account: str) -> str needs { Gifts, std.sys.Random } fails { Refused, std.os.Errno } {
+    let path = "/accounts/$account/workers/subdomain"
+    let found = try { cf_text(cf_call(token, .Get, path, "", "")?, "subdomain") } catch { CfMissing {} => Option<str>.None, _ => ? }
+    let name = if found is .Some(n) { n.clone() } else {
+        let wish = "operalibre-${random_hex(5)?}"
+        cf_text(cf_ask(token, .Put, path, JSON_KIND, "{\"subdomain\":\"$wish\"}")?, "subdomain") ?? wish
+    }
+    let good = name.len() > 0 && name.len() <= 63
+    for i in 0..name.len() { let b = name.byte(i); if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-') { good = false } }
+    if !good { fail stop_with(400, "Cloudflare returned an unusable workers.dev name for this account.") }
+    name
+}
+
+@derive(std.Json)
+priv struct GiftWorker { @std.Json(rename_all: "camelCase") name: str, compatibility_date: str, modules: Map<str, str> }
+
+pub struct NewBroker { pub origin: str, pub secret: str }
+
+/// Installs or replaces the broker, with new secrets. The broker only gets this server's secret as a hash. Links
+/// made with the old secrets stop working, so the caller first makes sure that no gift is waiting.
+priv fn install_broker(token: str, given: str) -> NewBroker needs { Gifts, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    let w = try { std.json.decode<GiftWorker>(GIFT_WORKER)? } catch { std.json.Bad { .. } => fail StoreError { message: "the built-in gift broker is not valid" } }
+    let account = cf_account(token, given)?
+    let subdomain = cf_subdomain(token, account)?
+    // Storage is declared once: a broker already there carries a mark, and Cloudflare refuses a second declaration.
+    let scripts = cf_ask(token, .Get, "/accounts/$account/workers/scripts", "", "")?
+    let marked = false
+    if scripts.is_array() { for i in 0..scripts.len() { if scripts.at_view(i) is .Some(s) { if cf_text(s, "id") == Option<str>.Some(w.name.clone()) { marked = cf_text(s, "migration_tag") is .Some(_); break } } } }
+    let secret = random_hex(32)?
+    let storage = if marked { "" } else { ",\"migrations\":{\"new_tag\":\"v1\",\"steps\":[{\"new_sqlite_classes\":[\"SecureRoom\"]}]}" }
+    let about = "{\"main_module\":\"index.js\",\"compatibility_date\":\"${w.compatibility_date}\",\"bindings\":[{\"type\":\"durable_object_namespace\",\"name\":\"ROOMS\",\"class_name\":\"SecureRoom\"},{\"type\":\"plain_text\",\"name\":\"EXPERIMENTAL_ENABLED\",\"text\":\"true\"},{\"type\":\"secret_text\",\"name\":\"OWNER_SECRET_DIGEST_HEX\",\"text\":\"${gifts.sha256_hex(secret)}\"},{\"type\":\"secret_text\",\"name\":\"SIGNING_SECRET\",\"text\":\"${random_hex(32)?}\"}]$storage}"
+    let mark = "operalibre-${random_hex(32)?}"
+    let form = worker_part(mark, "metadata", JSON_KIND, about)
+    let names = w.modules.keys()
+    names.sort()
+    for n in names { form.push(worker_part(mark, n, "application/javascript+module", w.modules.get_cloned(n) ?? "")) }
+    form.push("--$mark--\r\n")
+    let script = "/accounts/$account/workers/scripts/${w.name}"
+    let _ = cf_ask(token, .Put, script, "multipart/form-data; boundary=$mark", form)?
+    let _ = cf_ask(token, .Post, "$script/subdomain", JSON_KIND, "{\"enabled\":true,\"previews_enabled\":false}")?
+    NewBroker { origin: "https://${w.name}.$subdomain.workers.dev", secret }
+}
+
+priv fn worker_part(mark: str, name: str, kind: str, text: str) -> str { "--$mark\r\nContent-Disposition: form-data; name=\"$name\"; filename=\"$name\"\r\nContent-Type: $kind\r\n\r\n$text\r\n" }
+
+priv fn install_relay(token: str, given: str) -> gifts.TurnKey needs { Gifts } fails { Refused } {
+    let account = cf_account(token, given)?
+    let k = try { cf_call(token, .Post, "/accounts/$account/calls/turn_keys", JSON_KIND, "{\"name\":\"OperaLibre book gifts\"}")? } catch { _ => fail stop_with(400, "Cloudflare could not create the relay key. Check that the account has Realtime TURN enabled and the token can edit Cloudflare Realtime.") }
+    let again = "Delete the \"OperaLibre book gifts\" key under Realtime > TURN Server and try again."
+    let id = cf_text(k, "uid") ?? ""
+    if !gifts.is_account(id) { fail stop_with(400, "Cloudflare created a relay key but did not return a usable key ID. $again") }
+    let key = gifts.TurnKey { id, token: cf_text(k, "secret") ?? (cf_text(k, "key") ?? "") }
+    if !key.is_valid() || std.crypto.ct_eq(key.token, token) { fail stop_with(400, "Cloudflare created a relay key but did not return its secret. $again") }
+    key
+}
+
+pub enum RelayAnswer { Given, Rejected, Failed }
+
+/// Whether Cloudflare still hands out short-lived relay credentials for a saved key.
+priv fn try_relay(k: gifts.TurnKey) -> RelayAnswer needs { Gifts } {
+    let heard = try { Gifts.ask_cloudflare(.Post, cf_url("https://rtc.live.cloudflare.com/v1/turn/keys", "/${k.id}/credentials/generate-ice-servers"), k.token, JSON_KIND, "{\"ttl\":60}", 10)? } catch { _ => return .Failed }
+    if heard.status == 401 || heard.status == 403 || heard.status == 404 { return .Rejected }
+    if heard.status < 200 || heard.status >= 300 { return .Failed }
+    let v = try { std.json.Value.parse(heard.body)? } catch { std.json.Bad { .. } => return .Failed }
+    let .Some(all) = v.get_view("iceServers") else { return .Failed }
+    if !all.is_array() { return .Failed }
+    for i in 0..all.len() {
+        let .Some(s) = all.at_view(i) else { continue }
+        let .Some(urls) = s.get_view("urls") else { continue }
+        let (udp, tls) = (false, false)
+        if urls.is_array() { for n in 0..urls.len() { if urls.at_view(n) is .Some(u) { let t = u.as_str() ?? ""; if t == CF_RELAY { udp = true } else if t == CF_RELAY_TLS { tls = true } } } }
+        if !udp { continue }
+        for field in ["username", "credential"] {
+            let t = cf_text(s, field) ?? ""
+            if t.len() == 0 || t.len() > 512 || !gifts.is_graphic(t) || std.crypto.ct_eq(t, k.token) { return .Failed }
+        }
+        return if tls { .Given } else { .Failed }
+    }
+    .Failed
+}

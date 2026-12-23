@@ -200,6 +200,14 @@ priv fn first_text(tracks: Vec<TrackInfo>, pick: TrackInfo -> Option<str> from {
     .None
 }
 
+/// A chapter's id, made as the Rust server makes it, so that what a client stored about one still fits after a change of
+/// servers. It writes a whole number of seconds without a fraction.
+priv fn chapter_id(track: str, start: f64) -> str {
+    let at = "$start"
+    if at.ends_with(".0") { at = at[..at.len() - 2].clone() }
+    operalibre.stable_id("$track:$at")
+}
+
 priv fn assemble(f: Folder, id: Resolved, infos: Vec<TrackInfo>, print: str, record: Option<Record>, bought: Option<LibroBook>) -> Book {
     let tracks: Vec<Track> = []
     let seconds: Option<f64> = .Some(0.0)
@@ -209,7 +217,7 @@ priv fn assemble(f: Folder, id: Resolved, infos: Vec<TrackInfo>, print: str, rec
         let chapters: Vec<Chapter> = []
         for c in infos[i].chapters {
             chapters.push(Chapter {
-                id: operalibre.stable_id("$track_id:${c.start}"), title: clean(c.title), track_id: track_id.clone(), track_index: i,
+                id: chapter_id(track_id, c.start), title: clean(c.title), track_id: track_id.clone(), track_index: i,
                 start_seconds: c.start, end_seconds: c.end, source: c.source.clone(),
             })
         }
@@ -266,7 +274,7 @@ priv fn book_chapters(tracks: Vec<Track>) -> Vec<Chapter> {
     for t in tracks {
         if tracks.len() > 1 && !embedded && t.chapters.len() == 0 {
             let end: Option<f64> = if t.duration_seconds is .Some(d) { .Some(offset + d) } else { .None }
-            out.push(Chapter { id: operalibre.stable_id("${t.id}:$offset"), title: t.title.clone(), track_id: t.id.clone(), track_index: t.index, start_seconds: offset, end_seconds: end, source: "track-boundary" })
+            out.push(Chapter { id: chapter_id(t.id, offset), title: t.title.clone(), track_id: t.id.clone(), track_index: t.index, start_seconds: offset, end_seconds: end, source: "track-boundary" })
         }
         for c in t.chapters {
             let moved = c.clone()

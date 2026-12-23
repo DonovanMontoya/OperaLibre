@@ -59,10 +59,3 @@ pub fn opds_books(req: Req, c: Caller) -> Answer needs { Catalogue, std.sys.Cloc
     out.push("</feed>\n")
     feed(out, FEED, req)
 }
-
-/// Features this server does not have yet, reported as the switched-off Rust server reports them,
-/// so the apps hide their controls. `.None` when `path` is not one of them.
-pub fn feature_status(req: Req, me: User, path: str) -> Option<Answer> fails { Refused } {
-    if path == "/api/experimental-features/book-gifts" { return .Some(json_answer(200, "{\"enabled\":false,\"configured\":false,\"canSend\":false}", req)) }
-    .None
-}

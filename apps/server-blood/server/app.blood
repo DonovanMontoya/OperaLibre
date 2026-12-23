@@ -1,7 +1,7 @@
 /// The routes.
 namespace operalibre
 
-pub layer Handler.Live(root: str, web: WebSettings, limits: FileLimits): Handler needs { Trial, Updates, std.sys.Process, Mover, VolumeSys, Notes, Syncs, Addon, Maps, Store, Libation, Outside, Watched, Jobs, Packing, History, Accounts, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+pub layer Handler.Live(root: str, web: WebSettings, limits: FileLimits): Handler needs { Gifts, Trial, Updates, std.sys.Process, Mover, VolumeSys, Notes, Syncs, Addon, Maps, Store, Libation, Outside, Watched, Jobs, Packing, History, Accounts, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     fn handle(req: Req) -> Answer {
         Updates.enter()
         defer Updates.leave()
@@ -14,7 +14,9 @@ pub layer Handler.Live(root: str, web: WebSettings, limits: FileLimits): Handler
             Refused { status, message } => error_answer(status, message, req),
             StoreError { message } => {
                 // The cause stays on the server; clients only learn that it failed.
-                std.sys.Stdio.eprintln("operalibre: ${http.method_name(req.head.method)} ${req.path()} failed: $message")
+                // A gift's address holds the token that takes it back.
+                let shown = if req.path().starts_with("/api/shares/") { "/api/shares/" } else { req.path() }
+                std.sys.Stdio.eprintln("operalibre: ${http.method_name(req.head.method)} $shown failed: $message")
                 error_answer(500, "Internal server error.", req)
             },
             _ => error_answer(500, "Internal server error.", req),
@@ -38,7 +40,7 @@ priv fn restored(move a: Answer) -> Answer needs { Libation } {
     move a
 }
 
-priv fn route(root: str, web: WebSettings, limits: FileLimits, req: Req) -> Answer needs { Trial, Updates, std.sys.Process, Mover, VolumeSys, Notes, Syncs, Addon, Maps, Store, Libation, Outside, Watched, Jobs, Packing, History, Accounts, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError, std.os.Errno, std.crypto.Argon2Error } {
+priv fn route(root: str, web: WebSettings, limits: FileLimits, req: Req) -> Answer needs { Gifts, Trial, Updates, std.sys.Process, Mover, VolumeSys, Notes, Syncs, Addon, Maps, Store, Libation, Outside, Watched, Jobs, Packing, History, Accounts, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError, std.os.Errno, std.crypto.Argon2Error } {
     match move preflight(req) { .Some(found) => return move found, .None => () }
     let path = req.path()
     let get = req.head.method == http.Method.Get || req.head.method == http.Method.Head
@@ -56,13 +58,14 @@ priv fn route(root: str, web: WebSettings, limits: FileLimits, req: Req) -> Answ
     let books = path == "/api/books" || path.starts_with("/api/books/")
     let people = path == "/api/users" || path.starts_with("/api/users/") || path == "/api/me/progress-sharing" || path == "/api/me/avatar"
     let past = path.starts_with("/api/profile/") || path == "/api/works" || path.starts_with("/api/works/") || path.starts_with("/api/activity/") || path == "/api/me/listening-events"
-    let shown = path == "/api/opds" || path == "/api/opds/books" || path == "/api/alignment/status" || path == "/api/library/faststart" || path == "/api/jobs" || path.starts_with("/api/jobs/") || path == "/api/experimental-features/book-gifts"
+    let shown = path == "/api/opds" || path == "/api/opds/books" || path == "/api/alignment/status" || path == "/api/library/faststart" || path == "/api/jobs" || path.starts_with("/api/jobs/")
+    let given = path.starts_with("/api/experimental-features/book-gifts") || path.starts_with("/api/shares/") || path.starts_with("/api/admin/shares/config") || path.ends_with("/gift-inventory")
     let audible = path.starts_with("/api/libation/")
     let libro = path == "/api/libro" || path == "/api/libro/scan" || path == "/api/me/libro" || path.starts_with("/api/me/libro/")
     let syncs = path == "/api/alignment/status" || path.starts_with("/api/experimental-features/readalong-sync") || path.starts_with("/api/sync-jobs/") || path == "/api/sync-schedules" || path.starts_with("/api/sync-schedules/") || path == "/api/sync-sweep" || path == "/api/sync-sweep/run" || path == "/api/metrics" || path == "/api/library/migration" || path == "/api/library/migration/validate" || path.starts_with("/api/experimental-features/chapter-notes")
     let news = path == "/api/update" || path.starts_with("/api/update/") || path == "/api/frontend-update" || path == "/api/frontend-update/install"
     let helpers = path.starts_with("/api/experimental-features/agent-access") || path == "/api/me/agent-tokens" || path.starts_with("/api/me/agent-tokens/")
-    if !people && !news && !syncs && !audible && !libro && !helpers && !past && !shown && !shelf && path != "/api/auth/logout" && path != "/api/auth/me" && path != "/api/library/rescan" && path != "/api/library/upload" && path != "/api/admin/backup" && !books && !path.starts_with("/media/") {
+    if !people && !given && !news && !syncs && !audible && !libro && !helpers && !past && !shown && !shelf && path != "/api/auth/logout" && path != "/api/auth/me" && path != "/api/library/rescan" && path != "/api/library/upload" && path != "/api/admin/backup" && !books && !path.starts_with("/media/") {
         let api = path == "/api" || path.starts_with("/api/") || path.starts_with("/abs/")
         if !api && get { if web.root is .Some(folder) { return web_file(folder, req) } }
         return error_answer(404, "Unknown API route", req)
@@ -95,7 +98,6 @@ priv fn route(root: str, web: WebSettings, limits: FileLimits, req: Req) -> Answ
         if path.starts_with("/api/jobs") { return jobs_route(req, caller.user, path)? }
         if path == "/api/opds" { return opds_root(req, caller) }
         if path == "/api/opds/books" { return opds_books(req, caller) }
-        match move feature_status(req, caller.user, path)? { .Some(found) => return move found, .None => () }
     }
     if libro {
         match move libro_route(req, caller.user, path)? { .Some(found) => return move found, .None => () }
@@ -117,8 +119,18 @@ priv fn route(root: str, web: WebSettings, limits: FileLimits, req: Req) -> Answ
         if path == "/api/works" && get { return works_route(req, caller.user, "")? }
         if (path == "/api/works/link" || path == "/api/works/reject") && post { return works_route(req, caller.user, path[11..].clone())? }
     }
+    if given {
+        match move gifts_route(req, caller.user, path)? { .Some(found) => return move found, .None => () }
+    }
     if people {
-        match move people_route(req, caller)? { .Some(found) => return move found, .None => () }
+        let sender = sender_changed(req, path)
+        match move people_route(req, caller)? {
+            .Some(found) => {
+                if sender is .Some((id, was_owner)) { withdraw_gifts(id, was_owner) }
+                return move found
+            },
+            .None => (),
+        }
     }
     if path == "/api/books" && get { return list_books(req, caller.user)? }
     let copying = path == "/api/admin/backup" && (get || (post && !req.asking))

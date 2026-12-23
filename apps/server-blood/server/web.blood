@@ -73,8 +73,8 @@ priv fn squeezed(whole: std.bytes.Bytes, req: Req) -> Option<std.bytes.Bytes> {
 pub fn dress(move a: Answer, req: Req, settings: WebSettings) -> Answer needs { Accounts } {
     // Not an answer for the client.
     if a.go { return move a }
-    let Answer { bytes, file, keep, body, .. } = move a
-    let small: Option<std.bytes.Bytes> = if file is .None && body is .None { squeezed(bytes, req) } else { .None }
+    let Answer { bytes, file, keep, body, pieces, .. } = move a
+    let small: Option<std.bytes.Bytes> = if file is .None && body is .None && pieces.len() == 0 { squeezed(bytes, req) } else { .None }
     if move small is .Some(less) { bytes = move less }
     let d = bytes.view_of()
     let line = std.bytes.find_byte(d, 0, d.len(), '\n') + 1
@@ -92,7 +92,7 @@ pub fn dress(move a: Answer, req: Req, settings: WebSettings) -> Answer needs { 
     out.push_str(cors_lines(req))
     if req.head.method != http.Method.Options { out.push_str("access-control-expose-headers: etag,retry-after,x-next-cursor\r\n") }
     out.push_bytes(d[line..])
-    Answer { bytes: move out, file: move file, keep, body: move body }
+    Answer { bytes: move out, file: move file, keep, body: move body, pieces }
 }
 
 priv fn hex_digit(b: u8) -> Option<u8> {

@@ -53,7 +53,7 @@ priv fn gather(v: std.json.Value, names: [str], mut out: Vec<std.json.Value>) {
 priv fn text_named(v: std.json.Value, names: [str]) -> Option<str> {
     let own = members(v)
     let first = for m in own { if is_named(m.0, names) { break Option<std.json.Value>.Some(m.1.clone()) } } else { Option<std.json.Value>.None }
-    if first is .Some(.Str { value }) { let t = clean(value); if t.len() > 0 { return .Some(t) } }
+    if first is .Some(.Str { value }) { let t = clean_all(value); if t.len() > 0 { return .Some(t) } }
     for m in own { let t = text_named(m.1, names); if t is .Some(_) { return t } }
     for x in items(v) { let t = text_named(x, names); if t is .Some(_) { return t } }
     .None
@@ -65,8 +65,8 @@ priv fn texts_named(v: std.json.Value, names: [str]) -> Vec<str> {
     let out: Vec<str> = []
     for f in found {
         match f {
-            .Str { value } => out.push(clean(value)),
-            .List { .. } => for x in items(f) { if x is .Str { value } { out.push(clean(value)) } else if text_named(x, ["name", "title"]) is .Some(t) { out.push(t.clone()) } },
+            .Str { value } => out.push(clean_all(value)),
+            .List { .. } => for x in items(f) { if x is .Str { value } { out.push(clean_all(value)) } else if text_named(x, ["name", "title"]) is .Some(t) { out.push(t.clone()) } },
             .Object { .. } => if text_named(f, ["name", "title"]) is .Some(t) { out.push(t.clone()) },
             _ => (),
         }
@@ -93,7 +93,7 @@ priv fn series_in(v: std.json.Value) -> Option<(str, Option<str>)> {
     gather(v, ["series"], mut found)
     let first = for f in found {
         match f {
-            .Str { value } => break Option<(str, Option<str>)>.Some((clean(value), .None)),
+            .Str { value } => break Option<(str, Option<str>)>.Some((clean_all(value), .None)),
             .List { .. } => {
                 let one = for x in items(f) { if text_named(x, names) is .Some(n) { break Option<(str, Option<str>)>.Some((n.clone(), text_named(x, places))) } } else { Option<(str, Option<str>)>.None }
                 if one is .Some(_) { break one }

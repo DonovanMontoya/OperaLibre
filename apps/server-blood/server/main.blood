@@ -199,11 +199,12 @@ priv fn handler(c: Config, address: str, again: bool, faults: Faults, file: str,
     let token = std.sys.Env.var("OPERALIBRE_UPDATE_TRIAL") ?? ""
     let stays = trial_was_kept(c.data, token)
     let outside = OutsideSettings { root: stand_in ?? "https://libro.fm/", stand_in: pretend, settle, every }
+    let giving = GiftSettings { root: c.library.clone(), data: c.data.clone(), server_id: web.server_id.clone(), proxied: c.mode == Deployment.Proxy, most: std.num.min(c.max_download ?? gifts.MOST_ARCHIVE, gifts.MOST_ARCHIVE), cloudflare: if faults.on { std.sys.Env.var("OPERALIBRE_TEST_CLOUDFLARE") } else { Option<str>.None }, stand_in: faults.on }
     if !again { take_over(c, path)? }
     let db = open_ready(path)?
     provide { Store.Live(move db) } {
     let past = stored_history()?
-    provide { History.Live(move past), Accounts.Live(settings, move throttle, dummy), library.Caution.Live("${c.data}/scan-trouble.json", "${c.data}/scan-reading", again, faults.file), Catalogue.Live(c.library, c.data), Packing.Live(c.downloads_at_once, tools), Jobs.Live(), Libation.Live(audible), Outside.Live(outside), Rest.Live(std.path.parent(address) ?? "/tmp", faults.work), Watched.Live(), Maps.Live(c.library, c.data), Addon.Live(addon), Syncs.Live(c.data), Voices.Live(), Mover.Live(relocation, move settled), Notes.Live(NotesAddress { anthropic: model_at.clone() }), Teller.Live(model_at), Cloud.Live(speech, own_speech), Updates.Live(updates), Trial.Live(token, c.data, stays), Handler.Live(c.library, web, limits) } {
+    provide { History.Live(move past), Accounts.Live(settings, move throttle, dummy), library.Caution.Live("${c.data}/scan-trouble.json", "${c.data}/scan-reading", again, faults.file), Catalogue.Live(c.library, c.data), Packing.Live(c.downloads_at_once, tools), Jobs.Live(), Libation.Live(audible), Outside.Live(outside), Gifts.Live(giving), Rest.Live(std.path.parent(address) ?? "/tmp", faults.work), Watched.Live(), Maps.Live(c.library, c.data), Addon.Live(addon), Syncs.Live(c.data), Voices.Live(), Mover.Live(relocation, move settled), Notes.Live(NotesAddress { anthropic: model_at.clone() }), Teller.Live(model_at), Cloud.Live(speech, own_speech), Updates.Live(updates), Trial.Live(token, c.data, stays), Handler.Live(c.library, web, limits) } {
         // During an update's trial both wait for the commit, which does them.
         if stays { prepare_libation(); Syncs.restore() }
         // The token is only useful, and only printed, while no account exists.
@@ -227,6 +228,7 @@ priv fn handler(c: Config, address: str, again: bool, faults: Faults, file: str,
             let refreshing = fork { once_open(); keep_refreshing() }
             let converting = fork { once_open(); keep_converting(c.library, c.download_reserve) }
             let libro = fork { once_open(); keep_libro_fresh() }
+            let giving_up = fork { once_open(); keep_gifts_tidy(if faults.on { 1 } else { 30 }) }
             let watching = fork { once_open(); keep_watching_folder() }
             let buying = fork { once_open(); fetch_purchases(c.downloads_at_once) }
             // Requests held over a restart need the library; on a first start clients may watch the scan.
@@ -253,6 +255,7 @@ priv fn handler(c: Config, address: str, again: bool, faults: Faults, file: str,
             std.tasks.Task.join_ok(move refreshing)
             std.tasks.Task.join_ok(move libro)
             std.tasks.Task.join_ok(move watching)
+            std.tasks.Task.join_ok(move giving_up)
             std.tasks.Task.join_ok(move buying)
         }
     }
