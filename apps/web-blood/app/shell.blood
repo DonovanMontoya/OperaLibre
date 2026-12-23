@@ -1,0 +1,246 @@
+/// The room everything stands in: the library beside the player, or the library alone across the window.
+namespace app
+
+const SHELF_EXPANDED: str = "operalibre.shelfExpanded"
+/// As long as the stylesheet takes to fade a book's page out.
+const FADE_OUT: str = "{\"ms\":160}"
+const PLAYER_PANE: str = ".player-pane"
+
+@derive(Copy, Eq)
+enum Face { Now, Details, Chapters }
+
+/// What a turn of the page brings.
+@derive(Copy, Eq)
+enum Turn { Nothing, Book, Page, Player, Expand, Collapse, CollapseToPlayer }
+
+struct Shell {
+    /// Wide enough for the library to take the window, narrow as a phone, and whether motion is unwelcome.
+    wide: bool = false
+    phone: bool = false
+    calm: bool = false
+    /// The library over the player, where there is no room for both.
+    library_open: bool = false
+    face: Face = .Now
+    expanded_choice: bool = false
+    /// A book's page over the wide shelf is fading out.
+    closing: bool = false
+    fade: u32 = 0
+    /// The book looked at.
+    selected: Option<str> = .None
+    turn: Turn = .Nothing
+    turn_to: str = ""
+    /// The number of what holds the keyboard in a book's page over the shelf.
+    held: u32 = 0
+    arriving: bool = false
+}
+
+@derive(Copy)
+enum ShellMsg { Wide, Phone, Calm, Online, Offline, CloseLibrary, OpenLibrary, Turned, Expand, CloseBook, Faded, ToPlayer, Arrived, Minute, Focus, Me }
+
+fn App.open_home(mut a: App, mut p: dom.Page<Msg>) {
+    a.leave_home(mut p)
+    a.shell.expanded_choice = a.stored(SHELF_EXPANDED) == Option<str>.Some("true")
+    a.shell.selected = a.stored_book("selectedBookId")
+    let _ = p.watch("media", "{\"query\":\"(min-width: 1100px) and (orientation: landscape)\"}", .Shell(.Wide))
+    let _ = p.watch("media", "{\"query\":\"(max-width: 620px)\"}", .Shell(.Phone))
+    let _ = p.watch("media", "{\"query\":\"(prefers-reduced-motion: reduce)\"}", .Shell(.Calm))
+    let _ = p.watch("window", "{\"event\":\"online\"}", .Shell(.Online))
+    let _ = p.watch("window", "{\"event\":\"offline\"}", .Shell(.Offline))
+    let _ = p.watch("window", "{\"event\":\"focus\"}", .Shell(.Focus))
+    let _ = p.watch("window", "{\"event\":\"visibilitychange\",\"on\":\"document\"}", .Shell(.Focus))
+    let _ = p.ask("after", "{\"ms\":60000}", .Some(.Shell(.Minute)))
+    a.open_shelf(mut p)
+    a.open_queue()
+    a.open_menu()
+    a.open_settings(mut p)
+    a.open_invitation(mut p)
+    a.open_feed(mut p)
+    a.open_purchases(mut p)
+    a.open_player(mut p)
+    a.look_at_alignment(mut p, 0.0)
+    a.load(mut p)
+    // Opening them should not wait, unless the person asked to spare data.
+    if !a.env.saves { a.fetch_part(mut p, .Rooms, true) }
+}
+
+/// Forgets everything an account had on the screen, and all that is still on its way.
+fn App.leave_home(mut a: App, mut p: dom.Page<Msg>) {
+    p.stop_all()
+    let drawn = a.shelf.drawn
+    a.shell = Shell {}
+    a.library = Library {}
+    a.shelf = Shelf { drawn }
+    a.queue = UpNext {}
+    a.menu = Menu {}
+    a.feed = Feed {}
+    a.details = Details {}
+    a.covers = Covers {}
+    a.purchases = Purchases {}
+    a.player = Player {}
+    a.leave_settings(mut p)
+    a.leave_windows()
+}
+
+fn App.user_changed(mut a: App, mut p: dom.Page<Msg>, role: bool) {
+    a.feed_follows_user(mut p)
+    if role { a.open_purchases(mut p) }
+}
+
+fn App.can_expand(a: App) -> bool { a.shell.wide && a.library.books.len() > 0 }
+fn App.expanded(a: App) -> bool { a.can_expand() && a.shell.expanded_choice }
+/// A book's page stands over the wide shelf. The reader opens over both, so the page steps aside for it.
+fn App.shelf_book_open(a: App) -> bool { a.expanded() && a.shell.face != Face.Now && !a.reader_open() }
+
+fn App.stored_book(a: App, field: str) -> Option<str> { a.stored(a.book_key(field)) }
+fn App.book_key(a: App, field: str) -> str { "operalibre.appState.${a.server_key()}.${a.user_id()}.$field" }
+
+/// Where the selected book is among the books. Any book is better than none.
+fn App.selected_at(a: App) -> Option<u64> {
+    if a.shell.selected is .Some(id) { for i in 0..a.library.books.len() { if a.library.books[i].id == id { return .Some(i) } } }
+    if a.library.books.len() > 0 { .Some(0) } else { .None }
+}
+
+fn App.at_shell(mut a: App, mut p: dom.Page<Msg>, m: ShellMsg, h: dom.Heard) {
+    match m {
+        .Wide => { let before = a.expanded(); a.shell.wide = h.status == 1; if a.expanded() != before { a.arrange_shelf() } }
+        .Phone => a.shell.phone = h.status == 1
+        .Calm => a.shell.calm = h.status == 1
+        .Online => { a.env.online = true; a.at_library(mut p, .Awake, h); a.covers_again(mut p, h) }
+        .Offline => a.env.online = false
+        .Focus => { a.at_library(mut p, .Awake, h); a.covers_again(mut p, h); a.look_again(mut p, h, false) }
+        .Minute => { let _ = p.ask("after", "{\"ms\":60000}", .Some(.Shell(.Minute))); a.look_again(mut p, h, true) }
+        .Me => if went_well(h) { a.enter(mut p, h.text); a.menu.me_tag = h.tag.clone() }
+        .CloseLibrary => a.shell.library_open = false
+        .OpenLibrary => a.shell.library_open = true
+        .Expand => { let to = !a.expanded(); a.keep(mut p, SHELF_EXPANDED, yes_no(to)); a.turn_page(mut p, if to { .Expand } else { .Collapse }, "") }
+        .ToPlayer => if a.expanded() { a.keep(mut p, SHELF_EXPANDED, "false"); a.turn_page(mut p, .CollapseToPlayer, "") } else { a.turn_page(mut p, .Player, "") }
+        .Turned => a.turned(mut p)
+        .CloseBook => a.close_shelf_book(mut p)
+        .Faded => { a.shell.fade = 0; a.shell.closing = false; a.shell.face = .Now }
+        .Arrived => if a.shell.arriving { a.shell.arriving = false; root(mut p, "data-web-shelf-arrive", .None) }
+    }
+}
+
+/// Coming back to the page, and every minute: is the account as it was, and is there news?
+priv fn App.look_again(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard, minute: bool) {
+    if !seen(h) { return }
+    if minute || a.now - a.menu.asked_me >= 10000.0 {
+        a.menu.asked_me = a.now
+        let etag = a.menu.me_tag.clone()
+        let _ = a.ask_again(mut p, "/api/auth/me", etag, "", .Shell(.Me))
+    }
+    a.look_for_news(mut p, if minute { 0.0 } else { 5000.0 })
+    a.look_at_purchases(mut p, if minute { 0.0 } else { INFINITE })
+    a.look_at_alignment(mut p, if minute { 119000.0 } else { 5000.0 })
+}
+const INFINITE: f64 = 1.0e300
+
+@inline(never)
+fn root(mut p: dom.Page<Msg>, name: str, value: Option<str>) { let _ = p.ask("root", "{\"name\":${quoted(name)},\"value\":${if value is .Some(x) { quoted(x) } else { "null" }}}", .None) }
+
+fn App.turn_page(mut a: App, mut p: dom.Page<Msg>, to: Turn, id: str) {
+    a.shell.turn = to
+    a.shell.turn_to = id.clone()
+    if !a.env.turns || a.shell.calm { a.turned(mut p); return }
+    // From the first turn on, the turn is the only motion; the sections no longer rise in one by one.
+    root(mut p, "data-web-page-turned", .Some(""))
+    let mark = if to == Turn.Expand { "open" } else if to == Turn.Collapse || to == Turn.CollapseToPlayer { "close" } else { "" }
+    if mark.len() > 0 && a.env.webkit {
+        // Safari cannot carry a motion of this size at speed. There the panes settle in by themselves.
+        a.turned(mut p)
+        a.shell.arriving = true
+        root(mut p, "data-web-shelf-arrive", .Some(mark))
+        let _ = p.ask("after", "{\"ms\":600}", .Some(.Shell(.Arrived)))
+        return
+    }
+    let how = if mark.len() > 0 { "{\"mark\":\"$mark\",\"wide\":\".web-shell > .library-pane\",\"named\":\".book-list > .book-leaf .book-row[data-book-id] > .cover-mark\",\"name\":\"data-book-id\"}" } else { "{}" }
+    let _ = p.ask("turn", how, .Some(.Shell(.Turned)))
+}
+
+priv fn App.turned(mut a: App, mut p: dom.Page<Msg>) {
+    let to = a.shell.turn
+    let id = a.shell.turn_to.clone()
+    a.shell.turn = .Nothing
+    match to {
+        .Nothing => return
+        .Book => {
+            a.shell.selected = .Some(id.clone())
+            a.shell.face = if a.player.book == Option<str>.Some(id) { Face.Now } else { Face.Details }
+            a.shell.library_open = false
+        }
+        .Page => { a.shell.selected = .Some(id); a.shell.face = .Details }
+        .Player => { if a.player.book is .Some(b) { a.shell.selected = .Some(b.clone()) }; a.shell.face = .Now }
+        .Expand | .Collapse | .CollapseToPlayer => {
+            a.shell.expanded_choice = to == Turn.Expand
+            if to == Turn.CollapseToPlayer { if a.player.book is .Some(b) { a.shell.selected = .Some(b.clone()) } }
+            a.shell.face = .Now
+            a.arrange_shelf()
+        }
+    }
+    let _ = p.ask("scroll", "{\"on\":\"$PLAYER_PANE\",\"top\":0,\"behavior\":\"auto\"}", .None)
+    let _ = p.ask("scroll", "{\"on\":\"html\",\"top\":0,\"behavior\":\"auto\"}", .None)
+}
+
+/// A book taken from the shelf.
+fn App.select_book(mut a: App, mut p: dom.Page<Msg>, at: u64) {
+    if at >= a.library.books.len() { return }
+    let id = a.library.books[at].id.clone()
+    if a.expanded() { a.shell.selected = .Some(id); a.shell.face = .Details } else { a.turn_page(mut p, .Book, id) }
+}
+/// The same from elsewhere, without a turn of the page.
+fn App.open_book(mut a: App, at: u64) {
+    if at >= a.library.books.len() { return }
+    a.shell.selected = .Some(a.library.books[at].id.clone())
+    a.shell.face = .Details
+}
+
+fn App.close_shelf_book(mut a: App, mut p: dom.Page<Msg>) {
+    if a.shell.closing { return }
+    if a.shell.calm { a.shell.face = .Now; return }
+    a.shell.closing = true
+    a.shell.fade = p.ask("after", FADE_OUT, .Some(.Shell(.Faded)))
+}
+
+/// What follows from whatever just changed.
+fn App.settle_shell(mut a: App, mut p: dom.Page<Msg>) {
+    let open = a.shelf_book_open()
+    if open && a.shell.held == 0 { a.shell.held = p.watch("hold", "{\"on\":\"$PLAYER_PANE\"}", .Shell(.CloseBook)) }
+    if !open && a.shell.held != 0 { p.stop(a.shell.held); a.shell.held = 0 }
+    let key = a.book_key("selectedBookId")
+    if a.shell.selected is .Some(id) { a.keep(mut p, key, id) } else { a.forget(mut p, key) }
+    a.settle_player(mut p)
+    a.settle_shelf(mut p)
+    a.settle_details(mut p)
+    a.settle_verdict(mut p)
+}
+
+fn App.draw_shell(a: App, mut v: dom.View<Msg>) {
+    let wide = a.expanded()
+    let over = a.shelf_book_open()
+    let face = match a.shell.face { .Now => "now", .Details => "details", .Chapters => "chapters" }
+    let class = "shell web-shell player-view-$face${if a.reader_open() { " reader-open" } else { "" }}"
+    if wide {
+        class.push(" shelf-expanded")
+        if a.now_playing() { class.push(" has-mini-player") }
+        if over { class.push(" shelf-book-open"); if a.shell.closing { class.push(" shelf-book-closing") } }
+    }
+    v.el("main", class) { mut v =>
+        a.draw_sound(mut v)
+        classed(mut v, "button", if a.shell.library_open { "library-scrim show" } else { "library-scrim " }) { mut v =>
+            v.attr("aria-label", "Close library")
+            v.attr("aria-hidden", yes_no(!a.shell.library_open))
+            v.attr("tabindex", "-1")
+            plain(mut v, .Shell(.CloseLibrary))
+        }
+        a.draw_pane(mut v)
+        a.draw_player_pane(mut v)
+        if over { v.el("div", "shelf-book-scrim") { mut v => v.attr("aria-hidden", "true"); v.on("click", .Shell(.CloseBook)) } } else { v.skip() }
+        a.draw_reader(mut v)
+        a.draw_mini_player(mut v)
+        a.draw_dialogs(mut v)
+        v.el("div", "sheet-presence") { mut v => v.el("div", "sheet-presence-content") { mut v => a.draw_sheets(mut v) } }
+        a.room(mut v, .Ledger)
+        a.room(mut v, .Windows)
+        a.draw_tabs(mut v)
+    }
+}

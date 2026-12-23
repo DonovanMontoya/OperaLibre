@@ -4,6 +4,12 @@
 set -e; cd "$(dirname "$0")"; mkdir -p "$1/assets"
 cp -r "$2/fonts" "$2/fonts.css" "$2/icons" "$2/manifest.webmanifest" "$2/appearance-boot.js" "$1/"
 sheet=$(grep -o 'assets/index-[^"]*\.css' "$2/index.html" | head -1); cp "$2/$sheet" "$1/assets/app.css"; cp "$2"/assets/*.woff2 "$1/assets/" 2>/dev/null || true
-blood build app.page_open --target wasm32-unknown-unknown --emit cdylib --opt 3 -o "$1/assets/app.wasm"
-cp host/host.js "$1/assets/host.js"
+# For size, a quarter smaller than --opt 3. What few open loads as parts of its own; see parts.txt.
+work=$(mktemp -d); trap 'rm -r "$work"' EXIT
+WASM_LD="${BLOOD_WASM_LD:-wasm-ld}" BLOOD_WASM_LD="$PWD/tools/wasm-ld.sh" blood build app.page_open --target wasm32-unknown-unknown --emit cdylib --opt ${OPT-z} -o "$work/app.wasm"
+blood build split.main --release -o "$work/split"
+"$work/split" "$work/app.wasm" parts.txt "$1/assets"
+sed "s#version: \"dev\"#version: \"$(cat "$2/VERSION.txt" 2>/dev/null || echo dev)\"#" host/host.js > "$1/assets/host.js"
+cp "$2"/assets/Wrapped-*.css "$1/assets/year.css"
+cp host/popout.css host/stage.js host/year.glsl "$1/assets/"
 sed -e 's#<script type="module"[^>]*></script>#<script type="module">import { open } from "./assets/host.js"; open(fetch("./assets/app.wasm"), document.getElementById("root"));</script>#' -e '/modulepreload/d' -e "s#$sheet#assets/app.css#" "$2/index.html" > "$1/index.html"

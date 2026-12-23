@@ -1,0 +1,221 @@
+/// Changing what a book says about itself, and its cover.
+namespace app
+
+@derive(Copy, Eq)
+enum Field { Title, Author, Narrator, Publisher, Series, Place, Date, Genres, Asin, Description }
+
+struct Editor {
+    /// The book, "" while nothing is edited.
+    book: str = ""
+    /// Counts the openings: an answer for an earlier one changes the book but not what is typed now.
+    round: u32 = 0
+    form: rules.MetadataForm = rules.MetadataForm {}
+    saving: bool = false
+    error: str = ""
+    cover: str = ""
+    preview: str = ""
+    restores: bool = false
+    trap: u32 = 0
+    /// Names already used, and the field that suggests them now: 0 the series, then the tags.
+    series: Vec<str> = []
+    tags: Vec<str> = []
+    suggests: Option<u64> = .None
+    active: Option<u64> = .None
+    blur: u32 = 0
+    /// Books whose saving is still under way, also after the form was closed.
+    pending: Vec<str> = []
+}
+
+@derive(Copy)
+enum EditMsg { Close, Set(Field), AddTag, DropTag(u32), TagPlace(u32), Reset, Cover, Preview, Restore, Save, Focused, Reveal, Suggest(u32), Type(u32), Key(u32), Leave, Left, Take(u32, u32), Hold, Listed }
+
+fn App.open_editor(mut a: App, mut p: dom.Page<Msg>, at: u64) {
+    if !a.is_admin() { return }
+    a.close_editor(mut p)
+    a.editor.book = a.library.books[at].id.clone(); a.editor.form = a.library.books[at].form()
+    a.editor.series = rules.used_names(a.library.books, false); a.editor.tags = rules.used_names(a.library.books, true)
+    a.editor.trap = trap(mut p, ".metadata-editor-card", .Edit(.Close))
+}
+fn App.close_editor(mut a: App, mut p: dom.Page<Msg>) {
+    let open = a.editor.book.len() > 0
+    if open { p.stop(a.editor.trap); p.stop(a.editor.blur); do_with(mut p, "drop", "file", "cover") }
+    a.editor = Editor { round: a.editor.round + 1, pending: a.editor.pending.clone() }
+}
+/// The form belongs to the book looked at. When that is another one, it goes.
+fn App.settle_editor(mut a: App, mut p: dom.Page<Msg>) { if a.editor.book.len() > 0 { let same = if a.selected_at() is .Some(i) { a.library.books[i].id == a.editor.book } else { false }; if !same { a.close_editor(mut p) } } }
+
+priv fn App.edited_book(a: App) -> Option<u64> { for i in 0..a.library.books.len() { if a.library.books[i].id == a.editor.book { return .Some(i) } }; .None }
+priv fn App.typed_name(a: App, k: u64) -> str { if k == 0 { a.editor.form.series.clone() } else if k <= a.editor.form.tags.len() { a.editor.form.tags[k - 1].name.clone() } else { "" } }
+priv fn App.set_name(mut a: App, k: u64, s: str) { if k == 0 { a.editor.form.series = s.clone() } else if k <= a.editor.form.tags.len() { a.editor.form.tags[k - 1].name = s.clone() } }
+priv fn App.suggestions(a: App, k: u64) -> Vec<str> { if a.editor.suggests != Option<u64>.Some(k) { return [] }; let s = a.typed_name(k); rules.matching_names(if k == 0 { a.editor.series } else { a.editor.tags }, s) }
+priv fn App.drop_cover(mut a: App, mut p: dom.Page<Msg>) { a.editor.cover = ""; a.editor.preview = ""; do_with(mut p, "drop", "file", "cover") }
+
+fn App.at_edit(mut a: App, mut p: dom.Page<Msg>, m: EditMsg, h: dom.Heard) {
+    if m is .Listed { if h.status == 200 { a.store_listing(mut p, h.tag) }; return }
+    if a.editor.book.len() == 0 { return }
+    match m {
+        .Close => if !a.editor.saving { a.close_editor(mut p) }
+        .Set(f) => { let s = h.text.clone(); match f { .Title => a.editor.form.title = s, .Author => a.editor.form.author = s, .Narrator => a.editor.form.narrator = s, .Publisher => a.editor.form.publisher = s, .Series => a.editor.form.series = s, .Place => a.editor.form.series_position = s, .Date => a.editor.form.published_date = s, .Genres => a.editor.form.genres = s, .Asin => a.editor.form.asin = s, .Description => a.editor.form.description = s } }
+        .AddTag => a.editor.form.tags.push(rules.BookTag { name: "", position: .Some("") })
+        .DropTag(i) => { if i.to_u64() < a.editor.form.tags.len() { let _ = a.editor.form.tags.try_remove(i.to_u64()); a.editor.suggests = .None } }
+        .TagPlace(i) => if i.to_u64() < a.editor.form.tags.len() { a.editor.form.tags[i.to_u64()].position = .Some(h.text.clone()) }
+        .Reset => { if a.edited_book() is .Some(i) { a.editor.form = a.library.books[i].form() }; a.editor.error = ""; a.editor.restores = false; a.drop_cover(mut p) }
+        .Cover => {
+            let all = read_chosen(h.text)
+            if all.len() == 0 { return }
+            a.editor.error = rules.cover_file_error(all[0].name, all[0].size, all[0].kind) ?? ""
+            a.editor.restores = false
+            if a.editor.error.len() > 0 { a.drop_cover(mut p); return }
+            a.editor.cover = all[0].name.clone()
+            let _ = p.ask("url", one("file", "cover"), .Some(.Edit(.Preview)))
+        }
+        .Preview => a.editor.preview = h.text.clone()
+        .Restore => { a.drop_cover(mut p); a.editor.restores = true; a.editor.error = "" }
+        .Save => a.save_info(mut p)
+        .Focused => { let _ = p.ask("reveal", "{\"on\":\".metadata-edit-form\",\"room\":12}", .None); let _ = after(mut p, 100.0, .Edit(.Reveal)) }
+        .Reveal => { let _ = p.ask("reveal", "{\"on\":\".metadata-edit-form\",\"room\":12}", .None) }
+        .Suggest(k) => { p.stop(a.editor.blur); if a.editor.suggests != Option<u64>.Some(k.to_u64()) { a.editor.active = .None }; a.editor.suggests = .Some(k.to_u64()) }
+        .Type(k) => { a.set_name(k.to_u64(), h.text); a.editor.suggests = .Some(k.to_u64()); a.editor.active = .None }
+        .Key(k) => {
+            let l = a.suggestions(k.to_u64())
+            let n = l.len()
+            if n == 0 { return }
+            match h.text {
+                "Escape" => { a.editor.suggests = .None; a.editor.active = .None }
+                "ArrowDown" => a.editor.active = .Some(if a.editor.active is .Some(i) { (i + 1) % n } else { 0 })
+                "ArrowUp" => a.editor.active = .Some(if a.editor.active is .Some(i) { (i + n - 1) % n } else { n - 1 })
+                _ => if a.editor.active is .Some(i) { if i < n { a.set_name(k.to_u64(), l[i]); a.editor.suggests = .None; a.editor.active = .None } }
+            }
+        }
+        // A finger on a suggestion takes the keyboard's place away first, so they stay a moment longer.
+        .Leave => if h.mods & 64 == 0 { p.stop(a.editor.blur); a.editor.blur = after(mut p, 150.0, .Edit(.Left)) }
+        .Left => { a.editor.suggests = .None; a.editor.active = .None }
+        .Take(k, i) => { let l = a.suggestions(k.to_u64()); if i.to_u64() < l.len() { p.stop(a.editor.blur); a.set_name(k.to_u64(), l[i.to_u64()]); a.editor.suggests = .None; a.editor.active = .None } }
+        _ => ()
+    }
+}
+
+priv fn App.save_info(mut a: App, mut p: dom.Page<Msg>) {
+    let id = a.editor.book.clone()
+    if a.editor.pending.contains(id) { if !a.editor.saving { a.editor.error = "A previous save for this book is still in progress. Try again when it finishes." }; return }
+    if rules.trim(a.editor.form.title).len() == 0 { a.editor.error = "Title is required."; return }
+    a.editor.pending.push(id.clone()); a.editor.saving = true; a.editor.error = ""
+    let o = rules.Out.new()
+    a.editor.form.write(mut o)
+    let n = a.note(.SaveInfo, a.editor.round, id, "", "")
+    a.send(mut p, n, "PUT", "/api/books/${rules.percent(id)}/metadata", .Some(o.done()))
+}
+
+fn App.info_saved(mut a: App, mut p: dom.Page<Msg>, e: Errand, h: dom.Heard) {
+    let here = a.editor.round == e.round && a.editor.book == e.at
+    let info = e.deed == Deed.SaveInfo
+    let r = rules.Reader.new(h.text)
+    let error = ""
+    if went_well(h) {
+        let b = rules.read_book(mut r)
+        if b.id != e.at { error = "The server returned a different book. Reload the library and try again." } else {
+            for i in 0..a.library.books.len() { if a.library.books[i].id == e.at { a.library.books[i].take_edit(b, !info) } }
+            a.books_edited(mut p)
+        }
+    } else { error = said(h, if info { "Book info could not be saved." } else { "The cover could not be saved." }) }
+    // The cover goes second, and only from the form it was chosen in: its file is gone with that.
+    if error.len() == 0 && info && here && (a.editor.cover.len() > 0 || a.editor.restores) {
+        let path = "/api/books/${rules.percent(e.at)}/cover"
+        let n = a.note(if a.editor.restores { .DropCover } else { .SaveCover }, e.round, e.at, "", "")
+        if a.editor.restores { a.send(mut p, n, "DELETE", path, .None) } else { a.send_files(mut p, n, path, "[{\"name\":\"file\",\"file\":\"cover\",\"at\":0}]", "", 30000) }
+        return
+    }
+    a.editor.pending = [x.clone() for x in a.editor.pending if x != e.at]
+    // What is kept for a start without a server would still say the old things.
+    if error.len() == 0 || !info { let _ = a.ask_again(mut p, "/api/books", "", "books", .Edit(.Listed)) }
+    if !here { return }
+    a.editor.saving = false
+    if error.len() == 0 { a.close_editor(mut p); return }
+    a.editor.error = if info { error } else { "Book info was saved, but the cover update could not be confirmed. $error Retry Save Info or reload the library to check." }
+}
+
+priv fn info_field(mut v: dom.View<Msg>, name: str, value: str, wide: bool, hint: str, needed: bool, f: Field) {
+    v.el("label", if wide { "wide" } else { "" }) { mut v => v.words("span", "", name); v.el("input", "") { mut v => v.attr("type", "text"); if hint.len() > 0 { v.attr("placeholder", hint) }; v.flag("required", needed); v.value(value); v.on("input", .Edit(.Set(f))) } }
+}
+
+priv fn App.name_field(a: App, mut v: dom.View<Msg>, k: u64, name: str, all: str, hint: str) {
+    let l = a.suggestions(k)
+    let n = l.len()
+    let i = k.to_u32()
+    let now = a.typed_name(k)
+    let active: Option<u64> = if a.editor.active is .Some(x) { if x < n { .Some(x) } else { .None } } else { .None }
+    v.el("div", "metadata-suggestion-field") { mut v =>
+        v.on("focusout", .Edit(.Leave))
+        v.el("input", "") { mut v =>
+            v.attr("type", "text"); if hint.len() > 0 { v.attr("placeholder", hint) }; v.attr("aria-label", name); v.attr("role", "combobox"); v.attr("aria-autocomplete", "list"); v.attr("aria-expanded", yes_no(n > 0))
+            if n > 0 { v.attr("aria-controls", "_r_s${k}_") }
+            if active is .Some(x) { v.attr("aria-activedescendant", "_r_s${k}_-$x") }
+            v.value(now)
+            v.on("input", .Edit(.Type(i))); v.on("focusin", .Edit(.Suggest(i)))
+            // Without suggestions these keys do what they always do; "None" is no key.
+            v.on(if n == 0 { "keydown=None" } else if active is .Some { "keydown.prevent.stop=Escape ArrowDown ArrowUp Enter" } else { "keydown.prevent.stop=Escape ArrowDown ArrowUp" }, .Edit(.Key(i)))
+        }
+        if n > 0 { v.el("div", "metadata-suggestions") { mut v =>
+            v.attr("role", "listbox"); v.attr("id", "_r_s${k}_"); v.attr("aria-label", all)
+            for x in 0..n { let on = active == Option<u64>.Some(x); v.one_of("button", if on { "active" } else { "" }, l[x]) { mut v =>
+                v.attr("role", "option"); v.attr("id", "_r_s${k}_-$x"); v.attr("aria-selected", yes_no(on)); v.on("mousedown.prevent", .Edit(.Hold)); plain(mut v, .Edit(.Take(i, x.to_u32()))); v.text(l[x])
+            } }
+        } }
+    }
+}
+
+fn App.draw_book_editor(a: App, mut v: dom.View<Msg>) {
+    let .Some(at) = a.edited_book() else { return }
+    let d = a.editor
+    let b = a.library.books[at]
+    let f = d.form
+    let saving = d.saving
+    let own = b.has_cover_override == Option<bool>.Some(true)
+    v.el("div", "modal-scrim metadata-editor-scrim") { mut v => v.attr("role", "presentation"); v.el("form", "") { mut v =>
+        dialog_form(mut v, "modal-card metadata-editor-card", "metadata-editor-title", .Edit(.Save)); v.attr("aria-busy", yes_no(saving))
+        v.el("div", "modal-head") { mut v =>
+            v.el("h2", "") { mut v => v.attr("id", "metadata-editor-title"); icon(mut v, icon_pencil(), 18, true); v.text(" Edit book info") }
+            v.el("button", "icon-button") { mut v => v.attr("aria-label", "Close metadata editor"); v.flag("disabled", saving); plain(mut v, .Edit(.Close)); icon(mut v, icon_x(), 16, true) }
+        }
+        v.el("fieldset", "metadata-edit-fields") { mut v => v.flag("disabled", saving); v.el("div", "metadata-edit-form") { mut v =>
+            v.on("focusin", .Edit(.Focused))
+            v.el("div", "metadata-cover-field wide") { mut v =>
+                v.attr("aria-labelledby", "metadata-cover-title")
+                v.el("div", "metadata-cover-preview") { mut v => if d.preview.len() > 0 { v.el("img", "") { mut v => v.attr("src", d.preview); v.attr("alt", "Selected cover preview") } } else { v.skip(); a.cover(mut v, at, true) } }
+                v.el("div", "metadata-cover-controls") { mut v =>
+                    v.el("span", "") { mut v => v.attr("id", "metadata-cover-title"); v.text("Cover art") }
+                    v.el("label", "") { mut v => v.words("span", "", if own { "Replace cover" } else { "Choose cover" }); v.el("input", "") { mut v => v.attr("type", "file"); v.attr("accept", "image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"); v.flag("disabled", saving); v.attr("aria-describedby", "metadata-cover-help"); v.on("change.file-cover.clear", .Edit(.Cover)) } }
+                    v.el("p", "") { mut v => v.attr("id", "metadata-cover-help"); v.text("A JPEG, PNG, or WebP image. "); v.words("small", "", "Up to 8 MiB, 16 megapixels, and 8192 pixels per side.") }
+                    if own && !d.restores { button(mut v, "", saving, .Edit(.Restore)) { mut v => v.text("Restore original cover") } } else { v.skip() }
+                    v.el("p", "") { mut v => v.attr("role", "status"); v.text(if d.restores { "Original cover will be restored when you save." } else if d.cover.len() > 0 { "${d.cover} will replace the cover when you save." } else { "Cover changes apply with Save Info." }) }
+                }
+            }
+            info_field(mut v, "Title", f.title, true, "", true, .Title)
+            info_field(mut v, "Author", f.author, false, "", false, .Author)
+            info_field(mut v, "Narrator", f.narrator, false, "", false, .Narrator)
+            info_field(mut v, "Publisher", f.publisher, false, "", false, .Publisher)
+            v.el("div", "metadata-labeled-field") { mut v => v.words("span", "", "Series"); a.name_field(mut v, 0, "Series", "Existing series", "") }
+            info_field(mut v, "Series number", f.series_position, false, "1", false, .Place)
+            v.el("div", "wide metadata-tags-field") { mut v =>
+                v.el("div", "metadata-tags-heading") { mut v => v.words("span", "", "Tags"); button(mut v, "", false, .Edit(.AddTag)) { mut v => icon(mut v, icon_plus(), 13, true); v.text(" Add tag") } }
+                v.words("p", "", "Use tags for wider worlds or reading orders beyond the book’s immediate series.")
+                for i in 0..f.tags.len() { v.el("div", "metadata-tag-row") { mut v =>
+                    let t = f.tags[i]
+                    let n = i + 1
+                    a.name_field(mut v, n, "Tag $n name", "Existing tags", "Cosmere")
+                    v.el("input", "metadata-tag-position") { mut v => v.attr("type", "text"); v.attr("aria-label", "Tag $n book number"); v.attr("placeholder", "Book # (optional)"); v.value(t.position ?? ""); v.on("input", .Edit(.TagPlace(i.to_u32()))) }
+                    v.el("button", "metadata-tag-remove") { mut v => v.attr("aria-label", if t.name.len() > 0 { "Remove ${t.name}" } else { "Remove tag $n" }); plain(mut v, .Edit(.DropTag(i.to_u32()))); icon(mut v, icon_x(), 15, true) }
+                } }
+            }
+            info_field(mut v, "Published date", f.published_date, false, "YYYY-MM-DD or year", false, .Date)
+            info_field(mut v, "Genres", f.genres, true, "Fantasy, Adventure", false, .Genres)
+            info_field(mut v, "Audible ASIN", f.asin, true, "B012345678", false, .Asin)
+            v.el("label", "wide") { mut v => v.words("span", "", "Description"); v.el("textarea", "") { mut v => v.attr("rows", "7"); v.value(f.description); v.on("input", .Edit(.Set(.Description))) } }
+        } }
+        line(mut v, "metadata-edit-error", "alert", d.error)
+        v.el("div", "metadata-edit-actions") { mut v =>
+            button(mut v, "", saving, .Edit(.Reset)) { mut v => v.text("Reset") }
+            sends(mut v, "", saving) { mut v => v.text(if saving { "Saving..." } else { "Save Info" }) }
+        }
+    } }
+}

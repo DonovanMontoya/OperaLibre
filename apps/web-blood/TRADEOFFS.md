@@ -7,52 +7,98 @@
 The app is Blood compiled to WebAssembly. It draws the page as ordinary HTML elements with React's class names, so
 the existing stylesheets are used unchanged.
 
-- **Some JavaScript stays.** WebAssembly cannot touch a page, so `host/host.js` (5 KB) carries out changes and passes
-  events in. It holds no decisions. Everything a browser offers (sound, storage, files) will need a few lines there.
+- **Some JavaScript stays.** WebAssembly cannot touch a page, so `host/host.js` carries out changes, passes events in and
+  offers what a browser has: sound, storage, files, windows. `host/stage.js` draws and plays the year in review and loads
+  only with it. They decide next to nothing; the exceptions are that a Kobo download that ends short is refused and that
+  the keyboard's place moves only when it was lost.
 - **Blood's own `ui` package is not used.** It paints on a canvas, which would lose the stylesheets, text selection,
   the browser's own form fields and password managers, and could not show a book's HTML.
-- **The whole page is described again after every event** and compared with the last one. For 1,500 books that takes
-  2 to 9 ms a key press.
-- **A crash ends the app until the page is loaded again.** Blood cannot catch one. React shows an error or a blank page.
-  Not handled yet: the host should notice, and load the page again with what was typed kept.
-
-## Compared so far
-
-`verify_start.mjs` drives both apps the same way in a browser and compares the page, what was typed, where the
-keyboard is, what was asked of the server and what was stored.
-
-| 2026-12-23 | React | Blood |
-|---|---|---|
-| Opening, choosing a server, claiming it, signing in | | 37 checks, no difference |
-| Program, unpacked | 1,488 KB (whole app) | 266 KB (these screens and all icons) |
-
-The sizes cannot be compared yet: the Blood app has a small part of the screens.
-
-## Not tested well
-
-- Chromium only. Safari matters most, since the iPhone and Mac apps use it.
-- Events from a finger, dragging, screen readers and other keyboards.
-
-## Not ported
-
-Everything after signing in: shelf, player, readers, downloads, settings, administration, gifts, games, the demo.
-On the start screens: messages about servers that are no longer supported, saved addresses, Jellyfin, and what the
-phone apps do differently. Addresses are only tidied in a simple way until the shared rules are merged.
+- **The whole page is described again after every event** and compared with the last one. Rows of books are skipped when
+  nothing they show has changed.
+- **A fault inside the app loads the page again**, once a minute at most. Blood cannot catch one. React shows an error or
+  a blank page. What was typed is lost.
+- `host/popout.css` is a copy of React's stylesheet for the small player window and has to be kept in step.
 
 ## Size: the largest open problem
 
-Measured 2026-12-23, `--opt z`, without names, packed with Brotli as the web app's files are:
+Measured 2026-12-23, packed with Brotli as the web app's files are:
 
 | | React | Blood |
 |---|---|---|
-| What the first page loads | 207 KB | 189 KB (shelf, book page and sign-in, **no player yet**) |
-| What administration adds | 40 KB | about 160 KB (first draft) |
-| Everything | 369 KB | not known; more than React at this rate |
+| What the first page loads | 207 KB | 346 KB, and 12 KB of script |
+| Settings, administration, stores, dialogs | about 85 KB | 234 KB |
+| Year in review | part of the above | 74 KB, and 10 KB of script and shaders |
 
 - It is not one mistake. Compiled code is larger than JavaScript: clearing one text takes 40 to 60 bytes, and passing a
-  fixed text to a function about 35. Handlers and drawing closures make up three quarters of it.
-- `--opt z` is the smallest; `s` and `2` are 15% larger packed.
-- **Plan:** each large area (administration, year in review, games, readers) becomes a module of its own, loaded when it
-  is opened, as in React. Then short helpers for setting texts, and measuring again.
-- The logic in `rules/` matches the TypeScript in all but 1 of 619,551 calls. Its deliberate differences: names sort in
-  one general order for every reader, dates are always in English, and times without a zone count as UTC.
+  fixed text to a function about 35. Handlers and drawing closures make up a large part of it.
+- **Parts that load later.** Blood has no way to split a program, so `split/`, written in Blood, does it. It reads the
+  linker's list of what every number in the code stands for, takes along what only a part needs, functions and data, and
+  writes each part as a program that shares memory with the first. The parts are named in `parts.txt` by the few functions
+  they are entered by. Without it the first page would load 612 KB.
+- The rooms are fetched when the browser is idle, so that opening them does not wait, but not when the reader asked the
+  browser to spare data. A click on something that is still on its way waits for it. A part of another build cannot be
+  joined to the running app; the page is then loaded again.
+- **Next:** clips, samples and the small player window, about 45 KB.
+
+## Compared with React
+
+The `verify_*.mjs` scripts drive both apps the same way in one browser and compare the page, what was typed, where the
+keyboard is, what was asked of the server and what was stored.
+
+| 2026-12-23, all areas together | Checks | Differences |
+|---|---|---|
+| `verify_start`: choosing a server, claiming it, signing in | 37 | 0 |
+| `verify_shelf`: shelf, search, book page, menu | 469 | 0 |
+| `verify_player`, `verify_player_more`: playing and keeping the place | 1,441 | 0, see below |
+| `verify_settings`: ledger, year in review, settings | 723 | 0 |
+| `verify_admin`: administration, stores, dialogs | 660 | 0 |
+| `verify_parts`: parts that come late, not at all or from another build | 17 | 0 |
+
+The first full run had 13 failures. Five came from a test that looked at the wrong part's memory. The player's eight were a second of
+clock on a busy machine, or React placing the keyboard late, and went away when only those ran; the tests on a phone's
+sheet can still fail now and then for that reason.
+
+The logic in `rules/` matches the TypeScript in all but 1 of 619,551 calls. Its deliberate differences: names sort in one
+general order for every reader, dates are always in English, and times without a zone count as UTC.
+
+## Speed against React, 1,500 books
+
+Measured on each area alone, before they were put together, on a busy machine.
+
+| | React | Blood |
+|---|---|---|
+| A step of the clock while playing, all work | 16.4 ms | 4.0 ms |
+| The same with the wide shelf open | 40.9 ms | 18.4 ms |
+| Opening the ledger the first time | 369 ms | 78 ms |
+| Opening the year in review the first time | 385 ms | 83 ms |
+| A day chosen in the ledger | **10 ms** | 13 ms |
+| The list of accounts in administration | **faster** | 20 to 30% slower |
+
+## Different on purpose
+
+- Two clicks before the page could change send a request once. React sends it twice.
+- The place in a book is with the server before that book is deleted or a backup is restored. React only starts saving it.
+- An edited book costs one more request for the library, so that the copy for a start without a server is right.
+- A late answer about a rating never replaces a newer tap or lands on another book.
+- A chapter chosen in another file while paused is saved at once. React often loses it until Play.
+- Clips of the first book are not fetched before somebody looks at it.
+- Signing out stops an upload that is under way. Closing an Audible sign-in cancels it once, not twice.
+- Pictures that fail are tried again as in React, but only their own rows are drawn again.
+
+## Not tested well
+
+- **Chromium only, and a made-up server.** Safari matters most, since the iPhone and Mac apps use it.
+- Fingers, dragging, screen readers, other keyboards and languages.
+- Real sound: the tests play generated files, and nobody has listened to the volume boost.
+- The phone settings page is compared by its elements, not by its look.
+- Share videos of the year in review were never made in a test. The question before a book is aligned again is written,
+  but nothing opens it yet.
+
+## Not ported
+
+- The readers (EPUB, following along), the games, the demo and the desk view.
+- Sending and receiving gifts, chapter notes on a book's page.
+- The list of purchases at Audible, its activity panel and the choice of accounts.
+- Reordering Up Next by dragging; "Move earlier" does the same.
+- What the phone apps do differently: downloads, files from the phone, sharing through the phone, CarPlay and the back bar.
+- Messages about servers that are no longer supported, and Jellyfin.

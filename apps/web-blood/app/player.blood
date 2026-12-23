@@ -1,0 +1,474 @@
+/// The player: what is loaded, where it stands and what the listener asked of it.
+///
+/// Everything the app knows of the sounding element is in `sound`, which the host tells before every message. A track is
+/// an element of its own, so changing the track or its address starts that afresh. A place that cannot be gone to yet
+/// waits in `seek`, and for as long as it does it is the place, whatever the element's clock says.
+namespace app
+
+const SOUND_ELEMENT: str = ".web-shell > audio"
+/// How long a Play that waits for the stream shows as loading.
+const PLAY_WAITS: str = "{\"ms\":45000}"
+const SAVE_EVERY_MS: f64 = 2000.0
+
+@derive(Copy)
+struct Sound { at: f64 = 0.0, length: f64 = rules.NAN, ready: u32 = 0, paused: bool = true, error: u32 = 0 }
+/// `duration || otherwise`.
+fn Sound.length_or(s: Sound, otherwise: f64) -> f64 { if s.length.is_nan() || s.length == 0.0 { otherwise } else { s.length } }
+
+@derive(Eq)
+struct Seek { track: str, seconds: f64 }
+
+@derive(Copy, Eq)
+enum Sheet { None, Speed, Sleep, Chapters, Details, Clips }
+
+/// One of the four sliders for the place in the chapter (Now Playing, a book's page, the bar below, the small window), while it is held.
+@derive(Copy)
+struct Drag { held: bool = false, value: Option<f64> = .None }
+
+struct Player {
+    /// The book in the player, if there ever was one.
+    book: Option<str> = .None
+    /// Where it was found last.
+    near: u64 = 0
+    playing: bool = false
+    /// Play was asked for, but nothing is heard yet, and for which book.
+    pending: bool = false
+    pending_book: Option<str> = .None
+    pending_timer: u32 = 0
+
+    track: Option<str> = .None
+    seek: Option<Seek> = .None
+    position: f64 = 0.0
+    duration: f64 = 0.0
+    scrub: Option<f64> = .None
+    drags: [Drag; 4] = [Drag {}, Drag {}, Drag {}, Drag {}]
+    sound: Sound = Sound {}
+    /// The element's track and address as last drawn.
+    element: str = ""
+    src: str = ""
+    /// Whether that element is in the page yet. A drawing can be put off, and until then the page still has the last one.
+    drawn: bool = false
+    /// A track whose sound is fetched while the server is asked for the book's place.
+    prepared: Option<str> = .None
+    error: str = ""
+
+    /// Start once the address is known, or once the track has loaded.
+    wants_autoplay: bool = false
+    play_when_loads: bool = false
+    /// The next `play` of the element is the app's own doing and no action of the listener.
+    auto_resume: bool = false
+    /// This session was begun by choosing a place, so nothing is restored.
+    explicit: Option<str> = .None
+    /// Play this book once its place is known.
+    resume_book: Option<str> = .None
+    resume_pending: bool = false
+    /// The book whose place has been restored, and the one still being compared with the server.
+    restored: Option<str> = .None
+    reconciling: Option<str> = .None
+    /// Whether the listener moved the sound since then. Until that, nothing is saved: a place noted again with a new time
+    /// is how an idle device wipes out what was heard on another.
+    touched: bool = false
+    /// Counted up by what the listener does, by every place noted, by a Play taken back and by the end of a session.
+    /// An answer that comes after one of these judges by them whether it still matters.
+    actions: u32 = 0
+    mutations: u32 = 0
+    cancels: u32 = 0
+    sessions: u32 = 0
+
+    keeping: Keeping = Keeping {}
+    /// The chapters of the book in the player.
+    segments: Vec<rules.Segment> = []
+    segments_of: str = ""
+    /// How the picture and the clip ribbon fit their card, as a style.
+    fitted: str = ""
+    fit_scale: f64 = 1.0
+    fit_clips: bool = false
+    fit_beside: bool = false
+    /// For which book, track list and view the rest was last settled.
+    settled_book: str = ""
+    settled_view: str = ""
+    about: str = ""
+    published: str = ""
+
+    speed: f64 = 1.0
+    volume: f64 = 0.9
+    level: Level = Level {}
+    applied: str = ""
+    sheet: Sheet = .None
+    sheet_shown: Sheet = .None
+    sheet_hold: u32 = 0
+    sleep: Sleep = Sleep {}
+    diary: Diary = Diary {}
+    session: Session = Session {}
+    followed: str = ""
+    done: Completion = Completion {}
+    sample: Sample = Sample {}
+    clips: ClipShelf = ClipShelf {}
+    rating: Rating = Rating {}
+    popout: PopOut = PopOut {}
+}
+
+@derive(Copy)
+enum PlayerMsg {
+    /// Play this book, or go on with it.
+    Play(u32)
+    /// Put this one in the player without starting it.
+    Resume(u32)
+    /// Play from this chapter on.
+    Chapter(u32, u32)
+    /// Go to the beginning of this chapter of the playing book.
+    Jump(u32)
+    Preview(u32)
+    Toggle
+    // What the sounding element says.
+    Loaded, Ticked, Started, Sounding, Stopped, Ended, Broke, Promoted, Probed(u32), Refused(u32), Autoplay, PendingLate
+    // The transport.
+    Back, Ahead, Before, Next, SheetChapter(u32), Hold(u32), Drag(u32), Commit(u32), Release(u32), ToPlayer, FullPage
+    Speed, SpeedTo(u32), Volume, Pressed
+    // Keeping the place.
+    Hide, Closing, Wrote(u32), Saved, Fresh(u32), Cached(u32), Restored(u32), Again(u32), Resent(u32), Reconciled(u32), Adopted(u32), AdoptedCache(u32), Records(u32), Replayed(u32), Checked(u32), Finished
+    // Sheets and the sleep timer.
+    Open(Sheet), CloseSheet, Asleep, SleepFor(u32), SleepOff, SleepChapter, SleepCustom, SleepDraft, SleepStart, SleepPick, SleepCancel, SkipDue, StopDue, Told, About
+    Level(LevelMsg), Sample(SampleMsg), Clip(ClipMsg), Rating(RatingMsg), Done(DoneMsg), Pop(PopMsg)
+}
+
+/// Whether there is a player to show.
+fn App.now_playing(a: App) -> bool { a.playing_track() is .Some }
+
+/// Where the player's book is among the books.
+fn App.playing_book(a: App) -> Option<u64> {
+    let .Some(id) = a.player.book else { return .None }
+    // It is asked for many times a message, and hardly ever moves.
+    if a.player.near < a.library.books.len() && a.library.books[a.player.near].id == id { return .Some(a.player.near) }
+    a.book_at(id)
+}
+fn App.book_at(a: App, id: str) -> Option<u64> { for i in 0..a.library.books.len() { if a.library.books[i].id == id { return .Some(i) } }; .None }
+
+/// The book and the track in the player.
+fn App.playing_track(a: App) -> Option<(u64, u64)> {
+    let .Some(i) = a.playing_book() else { return .None }
+    let b = a.library.books[i]
+    if b.tracks.len() == 0 { return .None }
+    let .Some(t) = a.player.track else { return .Some((i, 0)) }
+    for k in 0..b.tracks.len() { if b.tracks[k].id == t { return .Some((i, k)) } }
+    // The files were numbered anew. Falling back on the first track would start the book over.
+    if rules.place_in_tracks(b.tracks, a.last_known(i)) is .Some(x) { return .Some((i, x.track)) }
+    .Some((i, 0))
+}
+fn App.track_id(a: App, at: (u64, u64)) -> str { a.library.books[at.0].tracks[at.1].id.clone() }
+
+/// Whether the book looked at is the one in the player.
+fn App.viewing_playing(a: App) -> bool { if a.selected_at() is .Some(i) { a.playing_book() == Option<u64>.Some(i) } else { false } }
+
+fn App.stream_of(a: App, at: (u64, u64)) -> str {
+    let b = a.library.books[at.0]
+    // Until the place is known, a book of several files does not know its track, and the first one would be fetched for nothing.
+    if b.tracks.len() > 1 && a.player.restored != Option<str>.Some(b.id.clone()) { return "" }
+    a.media_url(b.tracks[at.1].stream_url)
+}
+
+/// All the page shows of the clock, worked out in one place.
+struct Clock {
+    book: u64, track: u64
+    /// On the book's clock, and in whole seconds for what is shown, so that no two labels tick apart.
+    position: f64, length: f64
+    left: Option<f64>, percent: Option<f64>
+    chapter: Option<u64>
+    elapsed: f64, shown: f64, span: f64
+    slider: f64
+}
+fn App.clock(a: App) -> Option<Clock> {
+    let .Some(at) = a.playing_track() else { return .None }
+    let b = a.library.books[at.0]
+    let x = a.player
+    let start = b.track_start(at.1)
+    let length = b.duration_seconds ?? b.length_of_tracks()
+    let position = start + x.position
+    let track_shown = std.f64.floor(rules.most(0.0, x.position))
+    let slider = if x.duration > 0.0 { x.duration } else { b.tracks[at.1].duration_seconds ?? 0.0 }
+    let chapter: Option<u64> = if rules.chapter_at(x.segments, position) is .Some(s) { .Some(s.at) } else { .None }
+    let (elapsed, shown, span) = (x.position, track_shown, rules.most(1.0, slider))
+    if chapter is .Some(k) {
+        let s = x.segments[k]
+        elapsed = rules.most(0.0, position - s.start)
+        shown = rules.most(0.0, start + track_shown - s.start)
+        span = rules.most(1.0, s.end - s.start)
+    }
+    .Some(Clock {
+        book: at.0, track: at.1, position, length, chapter, elapsed, span, slider
+        shown: if x.scrub is .Some(v) { v } else { shown }
+        left: if length > 0.0 { .Some(rules.listening_seconds(length - (start + track_shown), x.speed)) } else { .None }
+        percent: if length > 0.0 { .Some(rules.least(100.0, std.f64.floor(rules.between(0.0, position, length) / length * 100.0))) } else { .None }
+    })
+}
+fn Clock.before(c: Clock) -> bool { c.elapsed > 5.0 || (c.chapter ?? 0) > 0 }
+fn App.has_next(a: App, c: Clock) -> bool { if c.chapter is .Some(k) { k + 1 < a.player.segments.len() } else { false } }
+
+fn App.open_player(mut a: App, mut p: dom.Page<Msg>) {
+    a.player.keeping.writer = rules.Writer.new(a.env.dice.name())
+    a.player.book = a.stored_book("playbackBookId")
+    a.player.speed = rules.read_speed(a.stored(rules.SPEED_KEY))
+    a.player.sleep.kept = rules.read_sleep_timers(a.stored(rules.SLEEP_KEY))
+    a.open_levels()
+    a.open_clips(mut p)
+    a.open_rating()
+    let _ = p.watch("window", "{\"event\":\"visibilitychange\",\"on\":\"document\"}", .Player(.Hide))
+    let _ = p.watch("window", "{\"event\":\"pagehide\"}", .Player(.Closing))
+    let _ = p.watch("session", "{\"on\":[\"play\",\"pause\",\"seekbackward\",\"seekforward\",\"previoustrack\",\"nexttrack\",\"seekto\"]}", .Player(.Pressed))
+}
+
+/// Something about the sounding element: `{"on":...}` with these details.
+fn sound(mut p: dom.Page<Msg>, details: str, then: Option<Msg>) { let _ = p.ask("sound", "{\"on\":\"$SOUND_ELEMENT\",$details}", then) }
+
+fn App.at_player(mut a: App, mut p: dom.Page<Msg>, m: PlayerMsg, h: dom.Heard) {
+    match m {
+        .Play(i) => { if i.to_u64() < a.library.books.len() {
+            if a.shelf_book_open() { a.close_shelf_book(mut p) }
+            a.shell.selected = .Some(a.library.books[i.to_u64()].id.clone())
+            a.shell.library_open = false
+            a.play_book(mut p, i.to_u64())
+        } }
+        .Resume(i) => { if i.to_u64() < a.library.books.len() { a.resume_book(mut p, i.to_u64(), false) } }
+        .Chapter(i, k) => a.jump_to_chapter(mut p, i.to_u64(), k.to_u64())
+        .Jump(k) => if k.to_u64() < a.player.segments.len() { let to = a.player.segments[k.to_u64()].start; a.seek_playing(mut p, to, false, "chapter") }
+        .SheetChapter(k) => a.jump_from_sheet(mut p, k.to_u64())
+        .Preview(i) => a.sample_pressed(mut p, i.to_u64())
+        .Toggle => a.toggle(mut p)
+        .Loaded => a.loaded(mut p)
+        .Promoted => if a.player.sound.error != 0 { sound(mut p, "\"act\":\"load\"", .None) } else if a.player.sound.ready >= 1 { a.player.wants_autoplay = false; a.loaded(mut p) }
+        // Moving a paused sound ticks too, but that is noted where it is done.
+        .Ticked => if a.show_clock() && !a.player.sound.paused && a.now - a.player.keeping.noted >= SAVE_EVERY_MS { a.player.keeping.noted = a.now; a.persist(mut p, .Periodic) }
+        .Started => {
+            // The lock screen can start the sound too, and all listening counts, but for what the app began by itself.
+            let own = a.player.auto_resume
+            a.player.auto_resume = false
+            a.touch(mut p, Touch { interrupts: !own })
+            a.lift(mut p, a.player_gain())
+            a.player.error = ""
+            a.player.playing = true
+        }
+        .Sounding => a.pending_over()
+        .Stopped => { a.player.auto_resume = false; a.player.playing = false; a.persist(mut p, .Now) }
+        .Ended => a.ended(mut p)
+        .Broke => a.broke(mut p)
+        .Probed(n) => if n == a.player.actions && a.player.sound.error != 0 { a.player.error = rules.stream_failure(if h.status == 0 { .None } else { .Some(h.status) }) }
+        .Refused(n) => if h.status == 0 && n == a.player.cancels && a.player.pending && a.player.pending_book == a.player.book { a.player.auto_resume = false; a.set_pending(mut p, false, .None) }
+        .Autoplay => if a.player.wants_autoplay { a.player.wants_autoplay = false; a.start_sound(mut p, .None) }
+        .PendingLate => { a.player.pending_timer = 0; a.cancel_pending(mut p) }
+        .Back => a.seek_by(mut p, -15.0)
+        .Ahead => a.seek_by(mut p, 30.0)
+        .Before => a.restart_or_previous(mut p)
+        .Next => a.next_chapter(mut p)
+        .Hold(k) => a.player.drags[k.to_u64()].held = true
+        .Drag(k) => {
+            let n = rules.to_number(h.text)
+            a.player.drags[k.to_u64()].value = .Some(n)
+            // iOS tells of a tap on the bar only after the finger has gone, and then nothing else will end it.
+            if a.player.drags[k.to_u64()].held { a.player.scrub = .Some(n) } else { a.commit_drag(mut p, k.to_u64()) }
+        }
+        .Commit(k) => a.commit_drag(mut p, k.to_u64())
+        .Release(k) => { a.player.drags[k.to_u64()] = Drag {}; a.player.scrub = .None }
+        .ToPlayer => a.at_shell(mut p, .ToPlayer, h)
+        .FullPage => { a.player.sheet = .None; if a.playing_book() is .Some(i) { a.turn_page(mut p, .Page, a.library.books[i].id.clone()) } }
+        .Speed => a.set_speed(mut p, rules.to_number(h.text))
+        .SpeedTo(k) => a.set_speed(mut p, rules.SPEED_PRESETS[k.to_u64()])
+        .Volume => { let n = rules.to_number(h.text); if n.is_finite() { a.player.volume = rules.between(0.0, n, 1.0) } }
+        .Pressed => a.key_pressed(mut p, h)
+        .Hide => a.page_shown(mut p, h)
+        .Closing => { a.persist(mut p, .Closing); let steps = a.player.diary.listening.closing(a.now); a.tell(mut p, steps) }
+        .Wrote(n) => a.wrote(n, h.status == 1)
+        .Saved => a.saved(mut p, h)
+        .Cached(n) => a.restore_with_cache(mut p, n, h)
+        .Restored(n) => a.restore_with_server(mut p, n, h)
+        .Again(n) => a.restore_ask(mut p, n)
+        .Resent(n) => a.restore_resent(mut p, n, h)
+        .Reconciled(n) => if n == a.player.keeping.restores { a.player.reconciling = .None }
+        .Adopted(n) => a.adopt_with_server(mut p, n, h)
+        .AdoptedCache(n) => a.adopt_with_cache(mut p, n, h)
+        .Records(n) => a.replay_records(mut p, n, h)
+        .Replayed(n) => a.replayed(mut p, n, h)
+        .Fresh(n) => a.fresh_place(mut p, n, h)
+        .Checked(n) => a.sample_checked(mut p, n, h)
+        .Finished => a.completed(mut p, h)
+        .Open(s) => a.open_sheet(mut p, s)
+        .CloseSheet => a.player.sheet = .None
+        .Asleep => a.sleep_tick(mut p)
+        .SleepFor(n) => a.set_sleep(mut p, n.to_f64(), false)
+        .SleepOff => a.set_sleep(mut p, 0.0, false)
+        .SleepChapter => a.set_sleep(mut p, 0.0, true)
+        .SleepCustom => a.player.sleep.custom = !a.player.sleep.custom
+        .SleepCancel => a.player.sleep.custom = false
+        .SleepDraft => a.player.sleep.draft = h.text.clone()
+        .SleepStart => if rules.typed_sleep_minutes(a.player.sleep.draft) is .Some(n) { a.player.sleep.kept = rules.keep_sleep_timer(a.player.sleep.kept, n); let s = rules.write_sleep_timers(a.player.sleep.kept); a.keep(mut p, rules.SLEEP_KEY, s); a.set_sleep(mut p, n, false) }
+        .SleepPick => a.sleep_picked(mut p, h.text)
+        .SkipDue => { a.player.diary.skip_timer = 0; let steps = a.player.diary.listening.timer(.Skip, a.now); a.tell(mut p, steps) }
+        .StopDue => { a.player.diary.stop_timer = 0; let steps = a.player.diary.listening.timer(.Stop, a.now); a.tell(mut p, steps) }
+        .Told => if h.status == 404 && said(h, "") != "Book not found" { a.player.diary.silent = true }
+        .About => if h.text.len() > 0 { a.player.published = h.text.clone() }
+        .Level(l) => a.at_level(mut p, l, h)
+        .Sample(s) => a.at_sample(mut p, s, h)
+        .Clip(c) => a.at_clip(mut p, c, h)
+        .Rating(r) => a.at_rating(mut p, r, h)
+        .Done(d) => a.at_done(mut p, d)
+        .Pop(x) => a.at_popout(mut p, x, h)
+    }
+}
+
+/// Follows everything that happens, wherever it began: another book, another track, another address.
+fn App.settle_player(mut a: App, mut p: dom.Page<Msg>) {
+    a.player.near = a.playing_book() ?? 0
+    let there = if a.playing_book() is .Some(i) { a.library.books[i].id.clone() } else { "" }
+    if there != a.player.settled_book {
+        a.player.settled_book = there.clone()
+        a.settle_segments(mut p)
+        a.begin_restore(mut p)
+    } else if there.len() > 0 { a.find_lost_track() }
+    a.leave_queue(mut p)
+    a.settle_element(mut p)
+    a.apply_seek(mut p)
+    a.settle_level(mut p)
+    a.settle_view(mut p)
+    a.settle_clips(mut p)
+    // What a clip that ended asked for.
+    a.settle_element(mut p)
+    a.apply_seek(mut p)
+    a.settle_sleep(mut p)
+    a.settle_diary(mut p)
+    a.settle_session(mut p)
+    a.settle_rating(mut p)
+    a.settle_sheet(mut p)
+    a.settle_popout(mut p)
+    let key = a.book_key("playbackBookId")
+    if a.player.book is .Some(id) { a.keep(mut p, key, id) } else { a.forget(mut p, key) }
+}
+
+fn App.settle_segments(mut a: App, mut p: dom.Page<Msg>) {
+    a.player.segments = []
+    a.player.about = ""
+    let .Some(i) = a.playing_book() else { return }
+    let b = a.library.books[i]
+    let length = b.duration_seconds ?? b.length_of_tracks()
+    if length > 0.0 { a.player.segments = rules.chapter_segments(b.chapters, length) }
+    a.player.about = b.shown_description() ?? ""
+    let date = rules.trim(b.published_date ?? "").to_owned()
+    a.player.published = rules.shown_date(b.published_date) ?? ""
+    let day = if a.player.published != date { rules.parse_date(date[0u64..10], 0.0) } else { rules.NAN }
+    if day.is_finite() { let _ = p.ask("date", glue3("{\"ms\":", rules.number(day), ",\"dateStyle\":\"medium\",\"timeZone\":\"UTC\"}"), .Some(.Player(.About))) }
+}
+
+/// The list no longer has the track: goes to its place by the book's clock, and stays there.
+priv fn App.find_lost_track(mut a: App) {
+    let .Some(i) = a.playing_book() else { return }
+    let b = a.library.books[i]
+    let .Some(t) = a.player.track else { return }
+    if a.player.restored != Option<str>.Some(b.id.clone()) { return }
+    for x in b.tracks { if x.id == t { return } }
+    let saved = a.last_known(i)
+    let .Some(x) = rules.place_in_tracks(b.tracks, saved) else { return }
+    let bare = if saved is .Some(s) { s.track_id.len() == 0 } else { true }
+    a.player.keeping.baseline = rules.adopted(saved, bare, rules.iso_date(a.now))
+    a.player.play_when_loads = a.player.playing
+    a.go_to_place(i, x)
+}
+
+/// Puts the player on this place of a book it already holds; the sound follows when it can.
+fn App.go_to_place(mut a: App, book: u64, x: rules.Place) {
+    let t = a.library.books[book].tracks[x.track]
+    a.player.track = .Some(t.id.clone())
+    a.player.seek = .Some(Seek { track: t.id.clone(), seconds: x.seconds })
+    a.player.position = x.seconds
+    a.player.duration = t.duration_seconds ?? 0.0
+}
+
+/// A book with a place of its own is in Up Next anyway. Pressing Play is not enough: the sound may never start.
+priv fn App.leave_queue(mut a: App, mut p: dom.Page<Msg>) {
+    let .Some(i) = a.playing_book() else { return }
+    if a.library.books[i].reading_status() == rules.ReadingStatus.InProgress && a.in_queue(i) { a.unqueue(mut p, i) }
+}
+
+/// Another track or address is another sound: nothing of the last one's clock may be taken for its own.
+priv fn App.settle_element(mut a: App, mut p: dom.Page<Msg>) {
+    let (key, src) = ("", "")
+    if a.playing_track() is .Some(at) { key = a.track_id(at); src = a.stream_of(at) }
+    if key == a.player.element && src == a.player.src { return }
+    let promoted = key.len() > 0 && a.player.prepared == Option<str>.Some(key.clone())
+    let new_address = src != a.player.src || key != a.player.element
+    a.player.element = key
+    a.player.src = src
+    a.player.sound = Sound {}
+    a.player.drawn = false
+    a.player.applied = ""
+    if promoted { a.player.prepared = .None; let _ = p.ask("now", "{}", .Some(.Player(.Promoted))) }
+    // It may have loaded, or Play may be taken back, before this comes.
+    if new_address && a.player.src.len() > 0 && a.player.wants_autoplay { let _ = soon(mut p, 0, .Autoplay) }
+}
+
+/// Goes to the place that waits, once the sound is there.
+priv fn App.apply_seek(mut a: App, mut p: dom.Page<Msg>) {
+    let .Some(s) = a.player.seek.clone() else { return }
+    if s.track != a.player.element || !a.player.drawn || a.player.src.len() == 0 || a.player.sound.ready < 1 { return }
+    let to = rules.most(0.0, rules.least(s.seconds, a.player.sound.length_or(s.seconds)))
+    if a.player.sound.at != to { let _ = a.move_sound(mut p, to) }
+    a.player.position = to
+    a.player.seek = .None
+    // A place somebody chose is kept as soon as the sound is there, also while it is paused.
+    if a.is_choice_new() { a.persist(mut p, .Now) }
+    a.play_if_waiting(mut p)
+}
+priv fn App.play_if_waiting(mut a: App, mut p: dom.Page<Msg>) {
+    if !a.player.play_when_loads { return }
+    a.player.play_when_loads = false
+    a.player.wants_autoplay = false
+    if a.player.sound.paused { a.start_sound(mut p, .Some(!a.player.resume_pending)) }
+    a.player.resume_pending = false
+}
+
+/// What the page around the player shows changed.
+priv fn App.settle_view(mut a: App, mut p: dom.Page<Msg>) {
+    let face = match a.shell.face { .Now => "n", .Details => "d", .Chapters => "c" }
+    let view = "$face${a.shell.library_open} ${a.shell.selected ?? ""}"
+    if view != a.player.settled_view { if a.player.settled_view.len() > 0 { a.end_sample() }; a.player.settled_view = view }
+    if a.player.playing || !a.menu.previews { a.end_sample() }
+    // An open chapter list keeps the chapter that is heard in sight.
+    let now = if a.details.chapters_open && a.viewing_playing() && a.clock() is .Some(c) && c.chapter is .Some(k) { a.library.books[c.book].chapters[k].id.clone() } else { "" }
+    if now == a.player.followed { return }
+    a.player.followed = now.clone()
+    if now.len() > 0 { let _ = p.ask("scroll", glue3("{\"on\":\".track-list\",\"to\":", quoted("[data-chapter-id=\"$now\"]"), ",\"behavior\":\"smooth\",\"block\":\"center\",\"painted\":true}"), .None) }
+}
+
+/// The address of a track that is fetched ahead: the first of its book.
+priv fn App.prepared_source(a: App, track: str) -> Option<str> { for b in a.library.books { if b.tracks.len() > 0 && b.tracks[0].id == track { return .Some(a.media_url(b.tracks[0].stream_url)) } }; .None }
+
+/// The element that sounds, and the one that only fetches.
+fn App.draw_sound(a: App, mut v: dom.View<Msg>) {
+    let key = a.player.element.clone()
+    let ready = a.player.prepared.clone()
+    if key.len() > 0 || ready is .None {
+        v.one_of("audio", "", if key.len() > 0 { key.clone() } else { "no-track" }) { mut v =>
+            if a.player.src.len() > 0 { v.attr("src", a.player.src) }
+            v.attr("preload", "metadata")
+            for (e, m) in [("loadedmetadata", PlayerMsg.Loaded), ("timeupdate", PlayerMsg.Ticked), ("play", PlayerMsg.Started), ("playing", PlayerMsg.Sounding), ("pause", PlayerMsg.Stopped), ("ended", PlayerMsg.Ended), ("error", PlayerMsg.Broke)] { v.on(e, .Player(m)) }
+        }
+    }
+    if ready is .Some(t) { if t != key { if a.prepared_source(t) is .Some(u) { v.one_of("audio", "", t) { mut v => v.attr("src", u); v.attr("preload", "metadata") } } } }
+}
+
+/// Sends `then` after so many milliseconds. Answers the number to stop it by.
+@inline(never)
+fn soon(mut p: dom.Page<Msg>, ms: u64, then: PlayerMsg) -> u32 { p.ask("after", "{\"ms\":$ms}", .Some(.Player(then))) }
+
+// Putting texts together in one place; written out where they are used, each of these took a hundred bytes and more.
+@inline(never)
+fn glue(a: str, b: str) -> str { let s = a.clone(); s.push(b); s }
+@inline(never)
+fn glue3(a: str, b: str, c: str) -> str { let s = a.clone(); s.push(b); s.push(c); s }
+@inline(never)
+fn glue4(a: str, b: str, c: str, d: str) -> str { let s = a.clone(); s.push(b); s.push(c); s.push(d); s }
+
+/// An element with fixed attributes ("name=value|name=value") and a text; the same as a button; and a button that is an icon.
+@inline(never)
+fn marked(mut v: dom.View<Msg>, tag: str, class: str, fixed: str, text: str) { v.el(tag, class) { mut v => v.attrs(fixed); v.text(text) } }
+@inline(never)
+fn press(mut v: dom.View<Msg>, class: str, fixed: str, m: Msg, text: str) { v.el("button", class) { mut v => v.attrs(fixed); plain(mut v, m); v.text(text) } }
+@inline(never)
+fn icon_press(mut v: dom.View<Msg>, class: str, label: str, m: Msg, i: Icon, size: u64) { v.el("button", class) { mut v => v.attr("aria-label", label); plain(mut v, m); icon(mut v, i, size, true) } }

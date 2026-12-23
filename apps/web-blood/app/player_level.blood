@@ -1,0 +1,154 @@
+/// How loud a book plays: the listener's own volume, and a level kept for each book.
+namespace app
+
+const GAIN_PRESETS: [u32; 5] = [0, 6, 12, 18, 24]
+
+struct Level {
+    gains: Map<str, f64> = Map.new<str, f64>()
+    sync: rules.GainSync = rules.GainSync.new(Map.new<str, f64>())
+    /// Changes of a book's level go out one at a time, whichever way they were made.
+    lines: rules.KeyedQueue = rules.KeyedQueue.new()
+    jobs: Vec<LevelJob> = []
+    next: u32 = 1
+    /// How often the listener changed each book's level, so that only the newest answer counts.
+    changes: Map<str, f64> = Map.new<str, f64>()
+    /// Whether the sound goes through the browser's mixer, for which element, and how loud.
+    lifted: str = ""
+}
+/// `gain` for a level, else the switch for the automatic one, with what it was before.
+struct LevelJob { number: u32, book: str, gain: Option<f64>, on: bool, change: f64, before: rules.VolumeState }
+
+@derive(Copy)
+enum LevelMsg { Slide, Step(bool), Preset(u32), Auto, Sent(u32), Lifted }
+
+priv fn App.gains_key(a: App) -> str { rules.volume_key(a.server_key(), a.user_id()) }
+priv fn App.owed_key(a: App) -> str { rules.unsynced_volume_key(a.server_key(), a.user_id()) }
+
+fn App.open_levels(mut a: App) {
+    a.player.level.gains = rules.read_gains(a.stored(a.gains_key()), false)
+    a.player.level.sync = rules.GainSync.new(rules.read_gains(a.stored(a.owed_key()), true))
+}
+fn App.gain_of(a: App, book: str) -> f64 { a.player.level.gains.get_cloned(book) ?? 1.0 }
+fn App.player_gain(a: App) -> f64 { if a.playing_book() is .Some(i) { a.gain_of(a.library.books[i].id) } else { 1.0 } }
+
+/// Whether this page can make the sound louder than it is: only a mixer can, only for sound from its own server, and
+/// WebKit's mixer spoils the sound of a media element.
+fn App.can_boost(a: App) -> bool { a.env.tunes && !a.env.webkit && a.server_url() == a.env.origin }
+
+/// Sends the sound through the mixer once a book asks for more than its own level. Others never go there.
+fn App.lift(mut a: App, mut p: dom.Page<Msg>, gain: f64) {
+    if a.player.element.len() == 0 || !a.can_boost() || a.player.src.len() == 0 { return }
+    if a.player.level.lifted != a.player.element { if gain <= 1.0 { return }; a.player.level.lifted = a.player.element.clone(); a.player.applied = "" }
+    let _ = p.ask("lift", "{\"on\":\"$SOUND_ELEMENT\",\"gain\":${rules.number(gain)}}", .Some(.Player(.Level(.Lifted))))
+}
+
+/// Speed and volume of the element, whenever either or the element changed.
+fn App.settle_level(mut a: App, mut p: dom.Page<Msg>) {
+    let gain = a.player_gain()
+    let lifted = a.player.level.lifted == a.player.element
+    let volume = if lifted { a.player.volume } else { a.player.volume * rules.least(1.0, gain) }
+    let name = "${rules.number(volume)} ${rules.number(a.player.speed)} ${if lifted { rules.number(gain) } else { "" }}"
+    if name == a.player.applied { return }
+    a.player.applied = name
+    sound(mut p, glue4("\"rate\":", rules.number(a.player.speed), ",\"volume\":", rules.number(volume)), .None)
+    if lifted { let _ = p.ask("lift", "{\"on\":\"$SOUND_ELEMENT\",\"gain\":${rules.number(gain)}}", .None) }
+}
+
+priv fn App.keep_gains(mut a: App, mut p: dom.Page<Msg>) { let k = a.gains_key(); a.keep(mut p, k, rules.write_gains(a.player.level.gains, false)) }
+priv fn App.set_gain(mut a: App, mut p: dom.Page<Msg>, book: str, gain: f64) {
+    if a.gain_of(book) == gain { return }
+    if gain == 1.0 { let _ = a.player.level.gains.shift_remove(book) } else { a.player.level.gains.insert(book.clone(), gain) }
+    a.keep_gains(mut p)
+}
+
+/// The server listed the library, so its levels come in and what it never heard goes out.
+fn App.levels_listed(mut a: App, mut p: dom.Page<Msg>) {
+    if rules.merge_gains(mut a.player.level.gains, a.library.books, mut a.player.level.sync.pending) { a.keep_gains(mut p) }
+    let work = a.player.level.sync.retry()
+    a.send_gains(mut p, work)
+}
+
+priv fn App.send_gains(mut a: App, mut p: dom.Page<Msg>, work: rules.GainWork) {
+    if work.store {
+        let k = a.owed_key()
+        a.keep(mut p, k, rules.write_gains(a.player.level.sync.owed, true))
+    }
+    for w in work.send { a.level_job(mut p, LevelJob { number: 0, book: w.book.clone(), gain: .Some(w.gain), on: false, change: 0.0, before: rules.volume_state(.None, false, .None) }) }
+}
+priv fn App.level_job(mut a: App, mut p: dom.Page<Msg>, move j: LevelJob) {
+    let n = a.player.level.next
+    a.player.level.next += 1
+    j.number = n
+    let book = j.book.clone()
+    a.player.level.jobs.push(move j)
+    if a.player.level.lines.add(book, n.to_u64()) { a.run_level(mut p, n) }
+}
+priv fn App.run_level(a: App, mut p: dom.Page<Msg>, n: u32) {
+    for j in a.player.level.jobs { if j.number == n {
+        let path = glue("/api/books/", rules.percent(j.book))
+        if j.gain is .Some(g) { a.ask(mut p, "PUT", glue(path, "/volume"), .Some(glue3("{\"volumeGain\":", rules.number(g), "}")), .Player(.Level(.Sent(n)))) } else { a.ask(mut p, "PUT", glue(path, "/auto-volume"), .Some(glue3("{\"enabled\":", yes_no(j.on), "}")), .Player(.Level(.Sent(n)))) }
+        return
+    } }
+}
+
+priv fn App.count_change(mut a: App, book: str) -> f64 { let n = (a.player.level.changes.get_cloned(book) ?? 0.0) + 1.0; a.player.level.changes.insert(book.clone(), n); n }
+
+/// Puts a level into the book and the list the player goes by, and keeps an older listing from undoing it.
+priv fn App.apply_level(mut a: App, mut p: dom.Page<Msg>, book: str, s: rules.VolumeState) {
+    if a.book_at(book) is .Some(i) { a.library.books[i].volume_gain = .Some(s.volume_gain); a.library.books[i].volume_gain_source = .Some(s.volume_gain_source.clone()); a.library.books[i].auto_volume = .Some(s.auto_volume) }
+    let gain = rules.plain_gain(s.volume_gain)
+    a.player.level.sync.pending.insert(book.clone(), gain)
+    a.set_gain(mut p, book, gain)
+    if a.player.book == Option<str>.Some(book.clone()) { a.lift(mut p, gain) }
+}
+
+fn App.level_db(a: App) -> f64 { rules.least(rules.db_of_gain(a.player_gain()), if a.can_boost() { rules.GAIN_DB_MAX } else { 0.0 }) }
+
+priv fn App.set_level(mut a: App, mut p: dom.Page<Msg>, db: f64) {
+    let .Some(i) = a.playing_book() else { return }
+    let id = a.library.books[i].id.clone()
+    let _ = a.count_change(id)
+    let gain = rules.gain_of_db(db)
+    a.set_gain(mut p, id, gain)
+    a.lift(mut p, gain)
+    let work = a.player.level.sync.write(id, gain)
+    a.send_gains(mut p, work)
+    // The level is the listener's own now, and the server will say so too.
+    if a.library.books[i].volume_gain_source is .Some { a.library.books[i].volume_gain = .Some(gain); a.library.books[i].volume_gain_source = .Some("manual") }
+}
+
+fn App.at_level(mut a: App, mut p: dom.Page<Msg>, m: LevelMsg, h: dom.Heard) {
+    let most = if a.can_boost() { rules.GAIN_DB_MAX } else { 0.0 }
+    match m {
+        .Slide => { let n = rules.to_number(h.text); let x = rules.between(rules.GAIN_DB_MIN, n, most); if n.is_finite() && x != a.level_db() { a.set_level(mut p, x) } }
+        .Step(up) => { let x = rules.between(rules.GAIN_DB_MIN, a.level_db() + (if up { 1.0 } else { -1.0 }), most); if x != a.level_db() { a.set_level(mut p, x) } }
+        .Preset(n) => a.set_level(mut p, n.to_f64())
+        .Lifted => if h.status == 0 { a.player.level.lifted = ""; a.player.applied = "" }
+        .Auto => {
+            let .Some(i) = a.playing_book() else { return }
+            let b = a.library.books[i].clone()
+            let on = !(b.auto_volume_status() is .Adjusted { .. })
+            let change = a.count_change(b.id)
+            let before = rules.VolumeState { volume_gain: a.gain_of(b.id), volume_gain_source: b.volume_gain_source.clone() ?? "default", auto_volume: b.auto_volume ?? true }
+            a.apply_level(mut p, b.id, b.with_auto_volume(on))
+            a.level_job(mut p, LevelJob { number: 0, book: b.id.clone(), gain: .None, on, change, before })
+        }
+        .Sent(n) => {
+            let found: Option<LevelJob> = .None
+            for i in 0..a.player.level.jobs.len() { if a.player.level.jobs[i].number == n { found = .Some(a.player.level.jobs[i].clone()); let _ = a.player.level.jobs.try_remove(i); break } }
+            let .Some(j) = found else { return }
+            if a.player.level.lines.done(j.book) is .Some(next) { a.run_level(mut p, next.to_u32()) }
+            if j.gain is .Some(g) {
+                let work = a.player.level.sync.settled(j.book, g, if went_well(h) { rules.GainOutcome.Stored } else if h.status == 404 { rules.GainOutcome.Unconfirmable } else { rules.GainOutcome.Failed })
+                a.send_gains(mut p, work)
+                return
+            }
+            if (a.player.level.changes.get_cloned(j.book) ?? 0.0) != j.change { return }
+            if went_well(h) {
+                let r = rules.Reader.new(h.text)
+                let b = rules.read_book(mut r)
+                a.apply_level(mut p, j.book, rules.VolumeState { volume_gain: b.volume_gain ?? 1.0, volume_gain_source: b.volume_gain_source ?? "default", auto_volume: b.auto_volume ?? j.on })
+            } else { a.apply_level(mut p, j.book, j.before); a.player.error = "The automatic level could not be changed. Check the connection and try again." }
+        }
+    }
+}

@@ -1,0 +1,250 @@
+/// The account menu: who is signed in, their picture, and the choices this device keeps.
+namespace app
+
+const AUTOPLAY: str = "operalibre.continueReading.autoplay"
+const PREVIEWS: str = "operalibre.bookPreviews.enabled"
+const CLIPPING: str = "operalibre.clippingEnabled"
+const COLORS: str = "operalibre.colorVision"
+const CUES: str = "operalibre.strongerVisualCues"
+const EAGERNESS: str = "operalibre.readalong.followAggressiveness"
+
+const COLOR_CHOICES: [(str, str, str); 4] = [
+    ("default", "Default colors", "Original OperaLibre colors."),
+    ("red-green", "Red–green", "For protanopia and deuteranopia."),
+    ("blue-yellow", "Blue–yellow", "For tritanopia."),
+    ("monochrome", "Monochrome", "Neutral accents and status colors."),
+]
+const EAGER_WORDS: [str; 3] = ["Relaxed", "Balanced", "Aggressive"]
+
+struct Menu {
+    open: bool = false
+    watches: Vec<u32> = []
+    /// Choosing a picture; the one being kept shows at once, "" for the initial.
+    choosing: bool = false
+    pending: Option<str> = .None
+    error: str = ""
+    /// Whether the server lets assistants in.
+    assistants: bool = false
+    autoplay: bool = false
+    previews: bool = true
+    clipping: bool = false
+    eagerness: u64 = 0
+    /// When the account was last asked for.
+    asked_me: f64 = 0.0
+    /// The ETag of the last answer about it.
+    me_tag: str = ""
+}
+
+@derive(Copy)
+enum MenuMsg { Toggle, Close, Escape, Choosing, Choose(u32), NoPicture, Chosen, Assistants, Autoplay, Previews, Clipping, Colors, Cues, Eagerness, Open(Later), Leave, Left }
+
+fn App.open_menu(mut a: App) {
+    a.menu.autoplay = a.stored(AUTOPLAY) == Option<str>.Some("true")
+    a.menu.previews = a.stored(PREVIEWS) != Option<str>.Some("false")
+    a.menu.clipping = a.stored(CLIPPING) == Option<str>.Some("1")
+    let n = rules.to_number(a.stored(EAGERNESS) ?? "")
+    a.menu.eagerness = if n == 1.0 { 1 } else if n == 2.0 { 2 } else { 0 }
+}
+
+/// Colours apply to the whole page, also before anybody signed in.
+fn App.apply_colors(a: App, mut p: dom.Page<Msg>) {
+    let c = a.color_choice()
+    if c > 0 { root(mut p, "data-color-vision", .Some(COLOR_CHOICES[c].0)) } else { root(mut p, "data-color-vision", .None) }
+    root(mut p, "data-stronger-cues", if a.stronger_cues() { .Some("") } else { .None })
+}
+priv fn App.color_choice(a: App) -> u64 { let s = a.stored(COLORS) ?? ""; for i in 0..COLOR_CHOICES.len() { if COLOR_CHOICES[i].0 == s { return i } }; 0 }
+priv fn App.stronger_cues(a: App) -> bool { a.stored(CUES) == Option<str>.Some("true") }
+
+fn App.close_menu(mut a: App, mut p: dom.Page<Msg>) {
+    for w in a.menu.watches { p.stop(w) }
+    a.menu.watches = []
+    a.menu.open = false
+}
+
+fn App.at_menu(mut a: App, mut p: dom.Page<Msg>, m: MenuMsg, h: dom.Heard) {
+    match m {
+        .Toggle => {
+            if a.menu.open { a.close_menu(mut p); return }
+            a.menu.open = true
+            a.menu.choosing = false
+            a.menu.pending = .None
+            a.menu.error = ""
+            a.menu.assistants = false
+            a.menu.watches.push(p.watch("window", "{\"event\":\"pointerdown\",\"on\":\"document\",\"outside\":\".user-menu-wrap\"}", .Menu(.Close)))
+            a.menu.watches.push(p.watch("window", "{\"event\":\"keydown=Escape\",\"on\":\"document\"}", .Menu(.Escape)))
+            a.ask(mut p, "GET", "/api/me/agent-tokens", .None, .Menu(.Assistants))
+        }
+        .Close => a.close_menu(mut p)
+        .Escape => { a.close_menu(mut p); let _ = p.ask("focus", "{\"on\":\".user-menu-wrap .account-button\",\"move\":true}", .None) }
+        .Choosing => a.menu.choosing = !a.menu.choosing
+        .Choose(i) => a.choose_picture(mut p, rules.AVATARS[i.to_u64()].0)
+        .NoPicture => a.choose_picture(mut p, "")
+        .Chosen => {
+            a.menu.pending = .None
+            if went_well(h) { a.enter(mut p, h.text) } else { a.menu.error = "Your picture wasn’t saved. Check the connection to your server and try again." }
+        }
+        .Assistants => a.menu.assistants = went_well(h)
+        .Autoplay => { a.menu.autoplay = !a.menu.autoplay; a.keep(mut p, AUTOPLAY, yes_no(a.menu.autoplay)) }
+        .Previews => { a.menu.previews = !a.menu.previews; a.keep(mut p, PREVIEWS, yes_no(a.menu.previews)) }
+        .Clipping => { a.menu.clipping = !a.menu.clipping; a.keep(mut p, CLIPPING, if a.menu.clipping { "1" } else { "0" }); a.buzz(mut p, true) }
+        .Colors => { a.keep(mut p, COLORS, h.text); a.apply_colors(mut p); a.buzz(mut p, false) }
+        .Cues => { a.keep(mut p, CUES, yes_no(!a.stronger_cues())); a.apply_colors(mut p); a.buzz(mut p, false) }
+        .Eagerness => {
+            a.menu.eagerness = match h.text { "1" => 1, "2" => 2, _ => 0 }
+            if a.menu.eagerness == 0 { a.forget(mut p, EAGERNESS) } else { a.keep(mut p, EAGERNESS, "${a.menu.eagerness}") }
+            a.buzz(mut p, true)
+        }
+        .Open(l) => { a.close_menu(mut p); handle(mut a, mut p, .Later(l), h) }
+        .Leave => { a.close_menu(mut p); a.ask(mut p, "POST", "/api/auth/logout", .None, .Menu(.Left)) }
+        // Whatever the server said, the account is gone from here.
+        .Left => { a.shell.selected = .None; a.signed_out(mut p) }
+    }
+}
+
+priv fn App.choose_picture(mut a: App, mut p: dom.Page<Msg>, id: str) {
+    let now = if a.user is .Some(u) { u.avatar.clone() } else { "" }
+    let word = if id.len() > 0 { quoted(id) } else { "null" }
+    if a.menu.pending is .Some || word == now { return }
+    a.menu.pending = .Some(id.clone())
+    a.menu.error = ""
+    a.ask(mut p, "PUT", "/api/me/avatar", .Some("{\"avatar\":$word}"), .Menu(.Chosen))
+}
+
+/// The account's picture, or its initial.
+fn face(mut v: dom.View<Msg>, u: User, id: str) {
+    if rules.avatar_of(.Some(id.clone())) is .Some(i) {
+        v.el("svg", "avatar-art") { mut v =>
+            v.attrs("viewBox=0 0 48 48|fill=#f7edd8"); v.attr("color", rules.AVATARS[i].2); v.attr("aria-hidden", "true")
+            shapes(mut v, "rect|width=48|height=48|fill=currentColor")
+            shapes(mut v, ART[i])
+        }
+        return
+    }
+    let first = rules.initial_of(u.username)
+    v.text(first)
+}
+fn User.picture(u: User) -> str { text_of(u.avatar) }
+
+priv fn item(mut v: dom.View<Msg>, i: Icon, words: str, m: MenuMsg) {
+    v.el("button", "") { mut v => v.attr("role", "menuitem"); plain(mut v, .Menu(m)); icon(mut v, i, 16, true); v.text(" "); v.text(words) }
+}
+
+priv fn switch_row(mut v: dom.View<Msg>, name: str, on: bool, words: str, m: MenuMsg) {
+    v.el("div", "settings-toggle-row") { mut v =>
+        v.el("span", "") { mut v => v.words("strong", "", name); v.words("small", "", words) }
+        v.el("button", "settings-switch") { mut v =>
+            v.attr("role", "switch"); v.attr("aria-checked", yes_no(on)); v.attr("aria-label", name)
+            plain(mut v, .Menu(m))
+            v.el("span", "") { mut v => v.attr("aria-hidden", "true") }
+        }
+    }
+}
+
+priv fn fold(mut v: dom.View<Msg>, class: str, i: Icon, name: str, words: str, body: |mut dom.View<Msg>| -> ()) {
+    v.el("details", class) { mut v =>
+        v.el("summary", "") { mut v =>
+            v.el("span", "") { mut v => v.el("strong", "section-label") { mut v => icon(mut v, i, 13, true); v.text(" "); v.text(name) }; v.words("small", "", words) }
+            icon(mut v, icon_chevron_down(), 16, true)
+        }
+        v.el("div", "behavior-settings-body") { mut v => body(mut v) }
+    }
+}
+
+priv fn App.draw_account(a: App, mut v: dom.View<Msg>, u: User) {
+    let kept = u.picture()
+    let shown = a.menu.pending ?? kept.clone()
+    let chosen = if a.menu.pending is .Some(x) { x.len() > 0 } else { u.avatar.len() > 0 && u.avatar != "null" }
+    v.el("div", "user-menu-account") { mut v =>
+        v.el("div", "user-menu-head") { mut v =>
+            if u.avatar.len() > 0 {
+                v.el("button", "user-menu-portrait") { mut v =>
+                    v.attr("aria-label", "Change picture"); v.attr("aria-expanded", yes_no(a.menu.choosing)); v.attr("aria-controls", "user-menu-pictures")
+                    plain(mut v, .Menu(.Choosing))
+                    face(mut v, u, shown)
+                    v.el("span", "user-menu-portrait-edit") { mut v => v.attr("aria-hidden", "true"); icon(mut v, icon_pencil(), 10, true) }
+                }
+            } else { v.el("span", "user-menu-portrait") { mut v => v.attr("aria-hidden", "true"); face(mut v, u, "") } }
+            v.el("div", "user-menu-id") { mut v => v.words("strong", "", u.username); v.words("span", "", if u.is_owner { "Owner" } else if u.is_admin { "Administrator" } else { "Reader" }) }
+        }
+        if a.menu.choosing {
+            v.el("div", "avatar-picker") { mut v =>
+                v.attr("id", "user-menu-pictures")
+                v.el("div", "avatar-picker-grid") { mut v =>
+                    v.attrs("role=radiogroup|aria-label=Picture")
+                    let all = rules.AVATARS
+                    for i in 0..all.len() {
+                        v.el("button", "avatar-tile") { mut v =>
+                            v.attr("role", "radio"); v.attr("aria-checked", yes_no(shown == all[i].0)); v.attr("aria-label", all[i].1); v.attr("title", all[i].1)
+                            plain(mut v, .Menu(.Choose(i.to_u32())))
+                            face(mut v, u, all[i].0)
+                        }
+                    }
+                }
+                if chosen { v.el("button", "avatar-picker-reset") { mut v => plain(mut v, .Menu(.NoPicture)); v.text("Use my initial instead") } }
+                if a.menu.error.len() > 0 { v.el("p", "avatar-picker-error") { mut v => v.attr("role", "alert"); v.text(a.menu.error) } }
+            }
+        }
+    }
+}
+
+fn App.draw_menu(a: App, mut v: dom.View<Msg>) {
+    let .Some(u) = a.user.clone() else { return }
+    let broken = a.purchases.broken
+    v.el("div", "user-menu") { mut v =>
+        v.attr("role", "menu")
+        a.draw_account(mut v, u)
+        privacy_link(mut v, true)
+        item(mut v, icon_scroll_text(), "Reader's ledger", .Open(.Ledger))
+        if a.menu.assistants { item(mut v, icon_bot(), "AI assistants", .Open(.Assistants)) }
+        if u.is_admin { item(mut v, icon_user_cog(), "Administration", .Open(.Administration)) }
+        if u.is_admin && broken > 0 { v.el("button", "") { mut v => v.attr("role", "menuitem"); plain(mut v, .Purchases(.Accounts)); icon(mut v, icon_alert_circle(), 16, true); v.text(" Audible accounts ($broken)") } }
+        fold(mut v, "behavior-settings user-menu-display", icon_palette(), "Display", "Color vision and visual cues") { mut v => a.draw_colors(mut v) }
+        fold(mut v, "behavior-settings", icon_flask_conical(), "Beta Features", "Optional features to try") { mut v =>
+            switch_row(mut v, "Audio clips", a.menu.clipping, "Save and share private passages. Off by default; remembered on this device. Turning it off keeps saved clips.", .Clipping)
+        }
+        fold(mut v, "behavior-settings", icon_sliders_horizontal(), "Behavior", "Playback, navigation, and reading preferences for this device") { mut v =>
+            switch_row(mut v, "Play when opening a book in progress", a.menu.autoplay, "Start playback when you tap a book you are partway through in Up Next. The play button always starts playback.", .Autoplay)
+            switch_row(mut v, "Audio previews", a.menu.previews, "Show a Preview bar beneath a book’s cover that plays its opening minutes.", .Previews)
+            if a.shelf.follows { a.draw_eagerness(mut v) }
+        }
+        v.el("button", "user-menu-leave") { mut v => v.attr("role", "menuitem"); plain(mut v, .Menu(.Leave)); icon(mut v, icon_log_out(), 16, true); v.text(" Sign out") }
+    }
+}
+
+fn App.draw_colors(a: App, mut v: dom.View<Msg>) {
+    let c = a.color_choice()
+    v.el("div", "settings-toggle-row settings-color-vision-row") { mut v =>
+        v.el("label", "") { mut v =>
+            v.attr("for", "color-vision")
+            v.el("strong", "") { mut v => v.attr("id", "color-vision-label"); v.text("Color vision") }
+            v.el("small", "") { mut v => v.attr("id", "color-vision-help"); v.text("Choose colors that are easier to distinguish. Covers and illustrations keep their original colors.") }
+        }
+        v.el("select", "") { mut v =>
+            v.attrs("id=color-vision|aria-labelledby=color-vision-label|aria-describedby=color-vision-help color-vision-description")
+            v.value(COLOR_CHOICES[c].0)
+            v.on("change", .Menu(.Colors))
+            for i in 0..COLOR_CHOICES.len() { v.el("option", "") { mut v => v.attr("value", COLOR_CHOICES[i].0); v.text(COLOR_CHOICES[i].1) } }
+        }
+        v.el("small", "") { mut v => v.attr("id", "color-vision-description"); v.text(COLOR_CHOICES[c].2) }
+    }
+    switch_row(mut v, "Stronger visual cues", a.stronger_cues(), "Outlines for selected controls, underlined links, patterned progress, and a numbered listening calendar.", .Cues)
+}
+
+/// How far ahead of the voice the marked sentence may be.
+priv fn App.draw_eagerness(a: App, mut v: dom.View<Msg>) {
+    let n = a.menu.eagerness
+    v.el("div", "user-menu-follow-aggressiveness") { mut v =>
+        v.attrs("role=group|aria-labelledby=menu-follow-aggressiveness-label")
+        v.el("div", "") { mut v =>
+            v.el("label", "") { mut v => v.attrs("id=menu-follow-aggressiveness-label|for=menu-follow-aggressiveness"); v.text("Aggressiveness") }
+            v.el("output", "") { mut v => v.attr("for", "menu-follow-aggressiveness"); v.text(EAGER_WORDS[n]) }
+        }
+        v.el("input", "") { mut v =>
+            v.attrs("id=menu-follow-aggressiveness|type=range|min=0|max=2|step=1")
+            v.attr("style", "--scrub-progress: ${n * 50}%;"); v.attr("aria-valuetext", EAGER_WORDS[n])
+            v.value("$n")
+            v.on("input", .Menu(.Eagerness))
+        }
+        v.el("small", "") { mut v => v.text("Current timing "); v.words("span", "", "A little ahead") }
+    }
+}

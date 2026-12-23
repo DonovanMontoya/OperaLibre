@@ -1,0 +1,205 @@
+/// The cards of the settings page.
+namespace app
+
+/// The tab bar of the phone apps. Only its settings page is here; the other tabs lead back to the shelf.
+fn App.draw_tabs(a: App, mut v: dom.View<Msg>) {
+    if !a.env.is_native() { return }
+    let on = a.settings.tab == Tab.Settings
+    v.el("nav", "spine-tabs") { mut v =>
+        v.attr("aria-label", "Primary")
+        for t in [Tab.Shelf, .Settings] {
+            let here = t == a.settings.tab
+            v.el("button", if here { "spine-tab active" } else { "spine-tab " }) { mut v =>
+                if here { v.attr("aria-current", "page") }
+                plain(mut v, .Settings(.Tab(t)))
+                glyph(mut v, if t == Tab.Shelf { icon_library() } else { icon_settings() }, 20, "1.6", "")
+                v.words("span", "", if t == Tab.Shelf { "Shelf" } else { "Settings" })
+            }
+        }
+    }
+    if on { a.room(mut v, .Settings) }
+}
+
+@inline(never)
+priv fn label(mut v: dom.View<Msg>, i: Icon, words: str) { v.el("span", "section-label") { mut v => icon(mut v, i, 13, true); v.text(" "); v.text(words) } }
+/// A row that folds open: a name, a word on how it stands and an arrow.
+@inline(never)
+priv fn summary(mut v: dom.View<Msg>, name: str, words: str) { v.el("summary", "") { mut v => v.el("span", "") { mut v => v.words("strong", "", name); v.words("small", "", words) }; icon(mut v, icon_chevron_down(), 16, true) } }
+@inline(never)
+priv fn action(mut v: dom.View<Msg>, class: str, i: Icon, words: str, off: bool, m: Msg) { v.el("button", class) { mut v => v.flag("disabled", off); plain(mut v, m); icon(mut v, i, 13, true); v.words("span", "", words) } }
+
+fn App.draw_settings(a: App, mut v: dom.View<Msg>) {
+    let .Some(u) = a.user.clone() else { return }
+    v.el("section", "settings-shell") { mut v =>
+        v.attr("aria-label", "Settings")
+        v.el("header", "settings-head") { mut v =>
+            v.el("div", "settings-heading") { mut v => v.el("span", "eyebrow") { mut v => icon(mut v, icon_settings(), 13, true); v.text(" The Study") }; v.words("h1", "", "Settings") }
+            if u.is_admin { v.el("button", "settings-admin-button") { mut v => plain(mut v, .Later(.Administration)); glyph(mut v, icon_user_cog(), 18, "1.6", ""); v.words("span", "", "Administration"); icon(mut v, icon_chevron_right(), 15, true) } }
+        }
+        v.el("div", "settings-cards") { mut v =>
+            v.el("div", "settings-upper") { mut v =>
+                v.attrs("role=region|aria-label=Listening and source settings. Scrolls independently.|tabindex=0")
+                pane_guide(mut v, "Listening & sources")
+                a.draw_speed_card(mut v)
+                a.draw_display_card(mut v)
+                v.el("section", "settings-card") { mut v => fold(mut v, "behavior-settings", icon_flask_conical(), "Beta Features", "Optional features to try") { mut v => setting(mut v, "Audio clips", "", a.menu.clipping, false, false, "Save and share private passages. Off by default; remembered on this device. Turning it off keeps saved clips.", .Menu(.Clipping)) } }
+                a.draw_behavior_card(mut v)
+                a.draw_stores_card(mut v)
+            }
+            v.el("div", "settings-lower") { mut v =>
+                v.attrs("role=region|aria-label=Device and account settings. Scrolls independently.|tabindex=0")
+                pane_guide(mut v, "Device & account")
+                v.el("div", "settings-device-cards") { mut v => a.draw_sharing(mut v, u); draw_device_card(mut v); draw_downloads_card(mut v); a.draw_connection_card(mut v, u) }
+                v.el("footer", "settings-privacy") { mut v => v.attr("aria-label", "Privacy"); privacy_link(mut v, false) }
+            }
+        }
+    }
+}
+priv fn pane_guide(mut v: dom.View<Msg>, words: str) { v.el("div", "settings-pane-guide") { mut v => v.attr("aria-hidden", "true"); v.words("strong", "", words); v.el("span", "") { mut v => icon(mut v, icon_arrow_down(), 12, true); v.text(" Scroll this half") } } }
+
+priv fn App.draw_speed_card(a: App, mut v: dom.View<Msg>) {
+    let x = a.player.speed
+    let words = rules.speed_label(x)
+    v.el("section", "settings-card") { mut v =>
+        label(mut v, icon_gauge(), "Playback")
+        v.el("details", "settings-themes settings-speed") { mut v =>
+            summary(mut v, "Speed", "$words×, for every book on this device")
+            v.el("div", "settings-field") { mut v => v.el("div", "speed-control") { mut v =>
+                v.el("div", "speed-slider-heading") { mut v => v.el("output", "") { mut v => v.attr("aria-live", "polite"); v.text("$words×") }; v.words("span", "", "0.05× steps") }
+                v.el("input", "") { mut v => v.attrs("type=range|min=0.75|max=2|step=0.05|aria-label=Playback speed"); v.attr("aria-valuetext", "$words times${if x == 1.0 { ", normal" } else { "" }}"); v.value(rules.number(x)); v.on("input", .Settings(.Speed)) }
+                v.el("div", "speed-range-labels") { mut v => v.attr("aria-hidden", "true"); v.words("span", "", "0.75×"); v.words("span", "", "2×") }
+                v.el("div", "speed-presets") { mut v => v.attr("aria-label", "Playback speed presets"); for i in 0..6u64 {
+                    let own = rules.SPEED_PRESETS[i]
+                    classed(mut v, "button", if own == x { "selected" } else { "" }) { mut v => v.attr("aria-pressed", yes_no(own == x)); plain(mut v, .Settings(.Preset(i.to_u32()))); v.text("${rules.speed_label(own)}×") }
+                } }
+            } }
+        }
+    }
+}
+
+priv fn theme_column(mut v: dom.View<Msg>, name: str, dark: bool, chosen: u64) {
+    v.el("div", "settings-theme-column") { mut v =>
+        v.attr("role", "radiogroup"); v.attr("aria-label", "$name theme")
+        v.el("span", "settings-theme-heading") { mut v => v.attr("aria-hidden", "true"); v.text(name) }
+        for i in 0..5u64 {
+            let t = if dark { DARK_THEMES[i] } else { LIGHT_THEMES[i] }
+            v.el("button", if i == chosen { "selected" } else { "" }) { mut v =>
+                v.attr("role", "radio"); v.attr("aria-checked", yes_no(i == chosen)); v.attr("data-theme", t.0)
+                plain(mut v, .Settings(if dark { .Dark(i.to_u32()) } else { .Light(i.to_u32()) }))
+                v.el("span", "settings-theme-cloth") { mut v => v.attr("aria-hidden", "true") }
+                v.words("span", "", t.1)
+                if i == chosen { glyph(mut v, icon_check(), 14, "2", "settings-theme-check") }
+            }
+        }
+    }
+}
+
+priv fn App.draw_display_card(a: App, mut v: dom.View<Msg>) {
+    let s = a.settings
+    v.el("section", "settings-card display-settings") { mut v =>
+        label(mut v, icon_smartphone(), "Display")
+        if a.is_ios() {
+            v.el("div", "settings-toggle-row settings-appearance-row") { mut v =>
+                v.el("span", "") { mut v => v.el("strong", "") { mut v => icon(mut v, icon_moon(), 15, true); v.text(" Appearance") }; v.words("small", "", "System follows your device's light or dark theme.") }
+                v.el("div", "settings-mode-toggle") { mut v => v.attrs("role=radiogroup|aria-label=Appearance"); for i in 0..3u64 { v.el("button", if i == s.mode { "selected" } else { "" }) { mut v => v.attr("role", "radio"); v.attr("aria-checked", yes_no(i == s.mode)); plain(mut v, .Settings(.Mode(i.to_u32()))); v.text(MODES[i].1) } } }
+            }
+            v.el("details", "settings-themes") { mut v =>
+                summary(mut v, "Themes", "${LIGHT_THEMES[s.light].1} for light, ${DARK_THEMES[s.dark].1} for dark")
+                v.el("div", "settings-theme-samples") { mut v => theme_column(mut v, "Light", false, s.light); theme_column(mut v, "Dark", true, s.dark) }
+            }
+        }
+        a.draw_app_icon(mut v)
+        a.draw_colors(mut v)
+        if a.can_lock() { setting(mut v, "Rotation lock", "", s.locked, s.locking, false, "Keeps OperaLibre in its current orientation, even when device rotation is on.", .Settings(.Rotate)) }
+        if s.lock_error.len() > 0 { v.words("p", "settings-hint settings-error", s.lock_error) }
+    }
+}
+
+priv fn App.draw_app_icon(a: App, mut v: dom.View<Msg>) {
+    let s = a.settings
+    if s.icon.len() == 0 { if s.icon_error.len() > 0 { v.one_of("small", "", "icon-error") { mut v => v.attr("role", "alert"); v.text(s.icon_error) } }; return }
+    let shown = s.icon.clone()
+    for x in APP_ICONS { if x.0 == s.icon { shown = x.1.clone() } }
+    v.one_of("details", "settings-themes", "icon") { mut v =>
+        summary(mut v, "App icon", shown)
+        v.el("div", "app-icon-grid") { mut v => v.attrs("role=group|aria-label=App icon"); for i in 0..8u64 {
+            let (name, words) = APP_ICONS[i]
+            v.el("button", "") { mut v =>
+                v.attr("aria-pressed", yes_no(name == s.icon)); v.flag("disabled", s.icon_busy)
+                plain(mut v, .Settings(.Icon(i.to_u32())))
+                v.el("span", "") { mut v => v.el("img", "") { mut v => v.attr("src", "/icons/choices/$name.png"); v.attrs("alt=|width=52|height=52") }; if name == s.icon { icon(mut v, icon_check(), 16, true) } }
+                v.text(words)
+            }
+        } }
+        if s.icon_error.len() > 0 { v.el("small", "") { mut v => v.attr("role", "alert"); v.text(s.icon_error) } }
+    }
+}
+
+priv fn App.draw_behavior_card(a: App, mut v: dom.View<Msg>) {
+    let s = a.settings
+    v.el("section", "settings-card") { mut v => fold(mut v, "behavior-settings", icon_sliders_horizontal(), "Behavior", "Playback, navigation, and reading preferences for this device") { mut v =>
+        setting(mut v, "Play when opening a book in progress", "", a.menu.autoplay, false, false, "Start playback when you tap a book you are partway through in Up Next. The play button always starts playback.", .Menu(.Autoplay))
+        setting(mut v, "Remove downloads when finished", "", s.drops, false, false, "Deletes a book's downloaded copy from this device when you finish it. The book stays in your library to stream or download again.", .Settings(.Drops))
+        setting(mut v, "Audio previews", "", a.menu.previews, false, false, "Show a Preview bar beneath a book’s cover that plays its opening minutes.", .Menu(.Previews))
+        setting(mut v, "Receive book gifts", "", s.gifts, false, false, "Experimental. Opens gift links from people who run their own OperaLibre server. Nothing downloads until you accept a gift.", .Settings(.Gifts))
+        setting(mut v, "Games tab", "", s.games, false, false, "Shows optional, on-device games in the app navigation.", .Settings(.Games))
+        setting(mut v, "Page turn animation", "", s.turns, false, false, "Curls the page over like paper when you turn it in the ebook reader.", .Settings(.PageTurn))
+        if a.shelf.follows { a.draw_follow_timing(mut v) }
+    } }
+}
+
+priv fn App.draw_follow_timing(a: App, mut v: dom.View<Msg>) {
+    let n = a.menu.eagerness
+    v.el("div", "settings-follow-group") { mut v =>
+        v.el("div", "settings-toggle-row") { mut v => v.el("span", "") { mut v => v.words("strong", "", "Follow timing"); v.words("small", "", "Press Follow in the ebook to follow the narration. The reader remembers your choice.") } }
+        v.el("div", "follow-aggressiveness") { mut v =>
+            v.el("div", "follow-aggressiveness-heading") { mut v =>
+                v.el("label", "") { mut v => v.attr("for", "follow-aggressiveness"); v.text("Aggressiveness") }
+                v.el("output", "") { mut v => v.attrs("for=follow-aggressiveness|aria-live=polite"); v.text(EAGER_WORDS[n]) }
+            }
+            v.el("input", "") { mut v => v.attrs("id=follow-aggressiveness|type=range|min=0|max=2|step=1"); v.attr("style", "--scrub-progress: ${n * 50}%;"); v.attr("aria-valuetext", EAGER_WORDS[n]); v.value("$n"); v.on("input", .Menu(.Eagerness)) }
+            v.el("div", "follow-aggressiveness-labels") { mut v => v.attr("aria-hidden", "true"); v.words("span", "", "Current timing"); v.words("span", "", "A little ahead") }
+        }
+    }
+}
+
+/// How the shops stand. What is inside each group belongs to the shops' own pages.
+priv fn App.draw_stores_card(a: App, mut v: dom.View<Msg>) {
+    let (broken, count) = (a.purchases.broken, a.purchases.accounts)
+    v.el("section", "settings-card purchase-provider-settings") { mut v =>
+        label(mut v, icon_cloud_download(), "Book stores")
+        v.words("p", "settings-hint", "Connections and download behavior live here. Get books stays focused on finding titles.")
+        v.el("details", "store-settings-group") { mut v => summary(mut v, "Libro.fm", "Account and download settings"); v.bare("div", "store-settings-body") }
+        if a.is_admin() { v.el("details", "store-settings-group") { mut v => summary(mut v, "Audible", if broken > 0 { "$broken account${if broken == 1 { " needs" } else { "s need" }} attention" } else { "$count connected account${if count == 1 { "" } else { "s" }}" }); v.bare("div", "store-settings-body") } }
+    }
+}
+
+/// Files of the device's own come with the phone's shell, so there are none yet and the button waits for it.
+priv fn draw_device_card(mut v: dom.View<Msg>) {
+    v.el("section", "settings-card") { mut v =>
+        label(mut v, icon_folder_open(), "Add files")
+        action(mut v, "download-btn", icon_plus(), "Add audiobook files", false, .Settings(.AddFiles))
+        v.words("p", "settings-hint", "Files you pick are copied into OperaLibre so playback remains available offline.")
+    }
+}
+priv fn draw_downloads_card(mut v: dom.View<Msg>) {
+    v.el("section", "settings-card") { mut v =>
+        label(mut v, icon_download(), "Downloads")
+        v.words("p", "settings-hint", "Copies downloaded from your server for offline listening on this device. Removing a copy keeps the book on your server.")
+        v.words("p", "settings-hint settings-download-empty", "No books are downloaded for offline listening yet.")
+    }
+}
+
+priv fn App.draw_connection_card(a: App, mut v: dom.View<Msg>, u: User) {
+    let address = a.server_url()
+    v.el("section", "settings-card") { mut v =>
+        label(mut v, icon_network(), "Connection")
+        v.el("div", "settings-kv") { mut v => v.words("span", "", "Server"); v.el("span", "settings-value settings-server-value") { mut v => v.words("strong", "", "OperaLibre"); v.words("span", "", address) } }
+        v.el("div", "settings-kv") { mut v => v.words("span", "", "Signed in as"); v.words("span", "settings-value", "${u.username} · ${if u.is_owner { "Owner" } else if u.is_admin { "Administrator" } else { "Reader" }}") }
+        a.draw_aliases(mut v, u)
+        v.el("div", "settings-actions") { mut v =>
+            if u.is_admin { action(mut v, "download-btn", icon_upload(), "Upload audiobook", false, .Later(.Upload)) }
+            action(mut v, "download-btn connection-sign-out", icon_log_out(), "Sign out", false, .Menu(.Leave))
+        }
+    }
+}

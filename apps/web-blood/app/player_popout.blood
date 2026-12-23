@@ -1,0 +1,133 @@
+/// The playing book in a small window of its own. The sound and everything that keeps the place stay in the tab; the
+/// window only shows buttons, which are elements of this page put there.
+namespace app
+
+/// More notches than this would run together into a dotted line.
+const MOST_NOTCHES: u64 = 80
+
+struct PopOut {
+    /// The number of the open window, and whether it can be drawn in.
+    window: u32 = 0
+    ready: bool = false
+    keys: Vec<u32> = []
+    title: str = ""
+    /// Play was pressed there and waits until the server has said whether another device went on.
+    resumes: bool = false
+}
+@derive(Copy)
+enum PopMsg { Toggle, Told, Play, Key, Arrow, Return, Speed }
+
+/// A floating window where the browser has one, else an ordinary one. On a phone that would only be another tab.
+fn App.can_pop(a: App) -> bool { a.env.floats || a.env.fine_pointer }
+
+fn App.settle_popout(mut a: App, mut p: dom.Page<Msg>) {
+    let x = a.player.popout.clone()
+    if x.window == 0 { return }
+    let .Some(c) = a.clock() else { a.close_popout(mut p); return }
+    if !x.ready { return }
+    let b = a.library.books[c.book]
+    let title = glue3(if c.chapter is .Some(k) { b.chapters[k].title.clone() } else { b.tracks[c.track].title.clone() }, " · ", b.title)
+    if title != x.title { a.player.popout.title = title.clone(); let _ = p.ask("title", glue3("{\"to\":", quoted(title), ",\"popout\":true}"), .None) }
+}
+priv fn App.close_popout(mut a: App, mut p: dom.Page<Msg>) {
+    for k in a.player.popout.keys { p.stop(k) }
+    p.stop(a.player.popout.window)
+    a.player.popout = PopOut {}
+}
+
+fn App.at_popout(mut a: App, mut p: dom.Page<Msg>, m: PopMsg, h: dom.Heard) {
+    match m {
+        .Toggle => if a.player.popout.window != 0 { a.close_popout(mut p) } else { a.player.popout.window = p.watch("popout", glue3("{\"floats\":", yes_no(a.env.floats), ",\"width\":320,\"height\":440}"), .Player(.Pop(.Told))) }
+        .Told => if h.status == 1 {
+            a.player.popout.ready = true
+            a.player.popout.keys = [
+                p.watch("window", "{\"event\":\"keydown.free.prevent=Space\",\"on\":\"popout\",\"outside\":\"input,select,textarea,button\"}", .Player(.Pop(.Key)))
+                p.watch("window", "{\"event\":\"keydown.free.prevent=ArrowLeft ArrowRight\",\"on\":\"popout\",\"outside\":\"input,select,textarea\"}", .Player(.Pop(.Arrow)))
+            ]
+        } else { a.close_popout(mut p) }
+        .Play | .Key => {
+            if a.player.playing || a.player.pending { a.toggle(mut p); return }
+            // The tab looks for a newer place when it is seen again. Here it may stay hidden, so that comes first.
+            a.player.popout.resumes = true
+            a.adopt(mut p)
+            if !a.player.keeping.adopting && !a.player.keeping.then.adopt { a.popout_resumes(mut p) }
+        }
+        .Arrow => a.seek_by(mut p, if h.text == "ArrowLeft" { -15.0 } else { 30.0 })
+        .Return => { let _ = p.ask("front", "{}", .None); a.close_popout(mut p) }
+        .Speed => a.set_speed(mut p, a.next_speed())
+    }
+}
+fn App.popout_resumes(mut a: App, mut p: dom.Page<Msg>) {
+    if !a.player.popout.resumes { return }
+    a.player.popout.resumes = false
+    if a.player.playing || a.player.pending { return }
+    // A place that came in is gone to first.
+    if a.player.seek is .Some { a.player.play_when_loads = true; let b = a.player.book.clone(); a.set_pending(mut p, true, b) } else { a.toggle(mut p) }
+}
+/// The next of the usual speeds, and after the fastest the slowest.
+fn App.next_speed(a: App) -> f64 { for x in rules.SPEED_PRESETS { if x > a.player.speed + 0.001 { return x } }; rules.SPEED_PRESETS[0] }
+
+fn App.draw_pop_button(a: App, mut v: dom.View<Msg>, mini: bool) {
+    if !a.can_pop() { return }
+    let open = a.player.popout.ready
+    v.el("button", if mini { "mini-popout" } else { "native-now-popout" }) { mut v =>
+        let words = if open { "Bring the player back" } else { "Pop out player" }
+        if mini { v.attr("aria-label", words); v.attr("title", words) }
+        v.attr("aria-pressed", yes_no(open)); plain(mut v, .Player(.Pop(.Toggle)))
+        icon(mut v, icon_picture_in_picture2(), 16, true)
+        if !mini { v.text(if open { " Bring back" } else { " Pop out" }) }
+    }
+}
+
+fn App.draw_popout(a: App, mut v: dom.View<Msg>) {
+    if !a.player.popout.ready { return }
+    let .Some(c) = a.clock() else { return }
+    let b = a.library.books[c.book]
+    let heading = if c.chapter is .Some(k) { b.chapters[k].title.clone() } else { b.tracks[c.track].title.clone() }
+    let shown = rules.least(c.shown, c.span)
+    let share = if c.length > 0.0 { rules.between(0.0, c.position / c.length, 1.0) } else { 0.0 }
+    let (speed, next) = (rules.speed_label(a.player.speed), rules.speed_label(a.next_speed()))
+    v.el("main", "popout-player") { mut v =>
+        v.first("home", "popout")
+        v.attr("aria-label", glue("Now playing ", b.title))
+        v.el("div", "popout-cover") { mut v => a.cover(mut v, c.book, false) }
+        v.el("div", "popout-body") { mut v =>
+            v.el("div", "popout-copy") { mut v => v.el("h1", "") { mut v => v.attr("title", heading); v.text(heading) }; v.el("p", "") { mut v => v.attr("title", b.title); v.text(b.title) } }
+            v.el("div", "popout-timeline") { mut v =>
+                let label = a.position_label(c)
+                a.scrub_bar(mut v, 3, label, c)
+                v.el("div", "popout-times") { mut v => v.words("span", "", time(shown)); v.words("span", "", glue("−", time(rules.most(0.0, c.span - shown)))) }
+            }
+            v.el("div", "popout-transport") { mut v =>
+                chapter_button(mut v, "popout-chapter", true, c, c.chapter is .Some && c.before(), 16, "1.6", "", true)
+                popout_jump(mut v, true)
+                let (on, waits) = (a.player.playing, a.player.pending)
+                v.el("button", if waits { "popout-play play-pending" } else { "popout-play" }) { mut v =>
+                    v.attr("aria-label", if waits { "Cancel play" } else if on { "Pause" } else { "Play" }); v.attr("aria-busy", yes_no(waits)); plain(mut v, .Player(.Pop(.Play)))
+                    shape(mut v, if on || waits { icon_pause() } else { icon_play() }, 22, "0", "currentColor", "")
+                    if waits { v.el("span", "play-pending-ring") { mut v => v.attr("aria-hidden", "true") } }
+                }
+                popout_jump(mut v, false)
+                chapter_button(mut v, "popout-chapter", false, c, a.has_next(c), 16, "1.6", "", true)
+            }
+            v.el("div", "popout-footer") { mut v =>
+                press(mut v, "popout-speed", "aria-label=Playback speed $speed×, change to $next×", .Player(.Pop(.Speed)), glue(speed, "×"))
+                v.el("button", "popout-return") { mut v => plain(mut v, .Player(.Pop(.Return))); glyph(mut v, icon_corner_down_left(), 14, "1.6", ""); v.words("span", "", "Back to tab") }
+            }
+        }
+        // The whole book along the lower edge, notched where each chapter begins.
+        v.el("div", "popout-foil") { mut v =>
+            v.attr("role", "img"); v.attr("aria-label", glue(rules.number(std.f64.floor(share * 100.0)), "% of the book")); v.attr("style", glue3("--book-share: ", rules.number(share), ";"))
+            v.bare("span", "popout-foil-fill")
+            let s = a.player.segments
+            if c.length > 0.0 && s.len() > 1 && s.len() <= MOST_NOTCHES { for k in 1..s.len() { v.el("span", if s[k].start <= c.position { "popout-foil-notch is-read" } else { "popout-foil-notch" }) { mut v => v.attr("style", glue3("left: ", rules.number(s[k].start / c.length * 100.0), "%;")) } } }
+        }
+    }
+}
+priv fn popout_jump(mut v: dom.View<Msg>, back: bool) {
+    v.el("button", "popout-seek") { mut v =>
+        v.attr("aria-label", if back { "Rewind 15 seconds" } else { "Forward 30 seconds" }); plain(mut v, .Player(if back { .Back } else { .Ahead }))
+        glyph(mut v, if back { icon_rotate_ccw() } else { icon_rotate_cw() }, 24, "1.4", "")
+        marked(mut v, "small", "", "aria-hidden=true", if back { "15" } else { "30" })
+    }
+}

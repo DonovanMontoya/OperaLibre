@@ -1,0 +1,391 @@
+/// Libro.fm: whose accounts are connected, what they bought, and fetching it to the server. The list stands on "Get books"
+/// and in administration; both show the same answers, and only the one in front has windows and choices of its own.
+namespace app
+
+struct LibroBook { account: str = "", isbn: str = "", title: str = "", authors: Vec<str> = [], cover: str = "", narrators: Vec<str> = [], seconds: Option<f64> = .None, description: str = "", here: str = "" }
+struct LibroOwner { email: str = "", nickname: str = "", synced: bool = false }
+struct LibroState { connected: bool = false, email: str = "", synced: bool = false, owners: Vec<LibroOwner> = [], jobs: Vec<rules.Job> = [], books: Vec<LibroBook> = [] }
+
+priv fn read_libro_owner(mut r: rules.Reader) -> LibroOwner { let x = LibroOwner {}; if r.object() { while r.key() is .Some(k) { match k { "email" => x.email = r.text(), "nickname" => x.nickname = r.text(), "syncedAt" => { x.synced = r.kind() != "null"; r.skip() }, _ => r.skip() } } }; x }
+priv fn read_libro_purchase(mut r: rules.Reader) -> LibroBook {
+    let b = LibroBook {}
+    if r.object() { while r.key() is .Some(k) { match k {
+        "accountEmail" => b.account = r.text(), "isbn" => b.isbn = r.text(), "title" => b.title = r.text(), "authors" => b.authors = r.texts(), "cover_url" => b.cover = rules.libro_cover(r.maybe_text()) ?? "", "description" => b.description = r.text(), "localBookId" => b.here = r.text(),
+        "audiobook_info" => { if r.object() { while r.key() is .Some(f) { match f { "narrators" => b.narrators = r.texts(), "duration" => b.seconds = r.maybe_number(), _ => r.skip() } } } }, _ => r.skip(),
+    } } }
+    b
+}
+priv fn read_libro(text: str) -> Option<LibroState> {
+    let r = rules.Reader.new(text)
+    let x = LibroState {}
+    let listed = false
+    if !r.object() { return .None }
+    while r.key() is .Some(k) { match k {
+        "connected" => x.connected = r.maybe_flag() ?? false, "email" => x.email = r.text(), "syncedAt" => { x.synced = r.kind() != "null"; r.skip() }, "jobs" => x.jobs = rules.read_jobs(mut r),
+        "accounts" => { listed = r.kind() == "list"; if r.list() { while r.more() { x.owners.push(read_libro_owner(mut r)) } } }, "books" => { if r.list() { while r.more() { x.books.push(read_libro_purchase(mut r)) } } }, _ => r.skip(),
+    } }
+    if !r.ends() { return .None }
+    if !listed && x.email.len() > 0 { x.owners.push(LibroOwner { email: x.email.clone(), synced: x.synced }) }
+    .Some(x)
+}
+priv fn LibroState.busy(x: LibroState) -> bool { rules.has_active_job(x.jobs) }
+priv fn LibroState.refresh_job(x: LibroState) -> Option<rules.Job> { for j in x.jobs { if j.kind == "libro-refresh" { return .Some(j.clone()) } }; .None }
+/// The job that fetches a book, the first one listed.
+priv fn LibroState.job_of(x: LibroState, isbn: str) -> Option<rules.Job> { for j in x.jobs { if j.kind == "libro-download" && (j.target_id ?? "").ends_with(":$isbn") { return .Some(j.clone()) } }; .None }
+
+struct Libro {
+    open: bool = false
+    /// Counts the times its page was opened or changed sides, for answers that come late.
+    round: u32 = 0
+    /// Shown in administration, over whatever the pane shows.
+    admin: bool = false
+    state: Option<LibroState> = .None
+    asking: bool = false
+    /// Downloads whose book is on the shelf already.
+    taken: Vec<str> = []
+    busy: str = ""
+    error: str = ""
+    poll_error: str = ""
+    email: str = ""
+    word: str = ""
+    owner: str = "all"
+    reconnect: bool = false
+    managing: bool = false
+    trap: u32 = 0
+    editing: str = ""
+    nickname: str = ""
+    details: str = ""
+    details_trap: u32 = 0
+    whole_text: bool = false
+    long_text: bool = false
+    query: str = ""
+    grid: bool = false
+    failed: Vec<str> = []
+    /// What is listed, in order, and what that was worked out for.
+    shown: Vec<u64> = []
+    shown_for: str = "-"
+    edition: u32 = 0
+}
+
+@derive(Copy)
+enum LibroMsg { State, Tick, Visible, Books, After, Manage, Unmanage, Again(u32), New, NotAgain, Email, Word, Connect, Rename(u32), Nick, NickSave, NickCancel, Disconnect(u32), Refresh, Import(u32), OpenBook(u32), Details(u32), CloseDetails, WholeText, TextSize, Owner, Query, Grid(bool), NoCover(u32) }
+
+/// Follows what is on the screen: asks while the list can be seen, and starts its choices afresh when it changes sides.
+fn App.settle_stores(mut a: App, mut p: dom.Page<Msg>) {
+    a.settle_audible(mut p)
+    let admin = a.admin.open && a.admin.section == Section.Imports
+    let want = admin || a.purchases.source == Source.All || a.purchases.source == Source.Libro
+    let was = a.libro.open
+    if want != was || (want && admin != a.libro.admin) {
+        p.stop(a.libro.trap); p.stop(a.libro.details_trap)
+        // The same answers serve both sides; the rest begins anew.
+        a.libro = Libro { open: want, admin, round: a.libro.round + 1, state: if want { a.libro.state.clone() } else { .None }, asking: a.libro.asking && want, taken: a.libro.taken.clone(), edition: a.libro.edition + 1 }
+        if !want { p.stop_where { m => m is .Libro(_) } } else if !was { when_seen_again(mut p, .Libro(.Visible)); a.ask_libro(mut p) }
+    }
+    if want { a.arrange_libro() }
+}
+
+fn App.ask_libro(mut a: App, mut p: dom.Page<Msg>) { if a.libro.asking { return }; a.libro.asking = true; p.stop_where { m => m is .Libro(.Tick) }; a.ask(mut p, "GET", "/api/me/libro", .None, .Libro(.State)) }
+
+priv fn App.libro_needle(a: App) -> str { rules.facet_key(if a.libro.admin { a.libro.query } else { a.shelf.query }) }
+
+priv fn App.arrange_libro(mut a: App) {
+    let .Some(x) = a.libro.state else { a.libro.shown = []; return }
+    if a.libro.owner != "all" { let known = false; for o in x.owners { if o.email == a.libro.owner { known = true } }; if !known { a.libro.owner = "all" } }
+    let needle = a.libro_needle()
+    let sort = if a.libro.admin { Sort.Title } else { a.shelf.sort }
+    let back = !a.libro.admin && a.shelf.reversed
+    let key = "${a.libro.edition}|$back|${sort.word()}|${a.libro.owner}|$needle"
+    if key == a.libro.shown_for { return }
+    let all = Vec.new<u64>()
+    let owner = a.libro.owner.clone()
+    for i in 0..x.books.len() {
+        let b = x.books[i]
+        if owner != "all" && (if b.account.len() > 0 { b.account != owner } else { x.email != owner }) { continue }
+        if needle.len() > 0 && !rules.has_text(rules.lower("${b.title} ${rules.joined(b.authors, " ")} ${rules.joined(b.narrators, " ")} ${b.isbn}"), needle) { continue }
+        all.push(i)
+    }
+    let order = rules.order_of(all.len(), { m, n =>
+        let c = x.books[all[if back { n } else { m }]]
+        let d = x.books[all[if back { m } else { n }]]
+        if sort == Sort.Duration { let s = c.seconds ?? 0.0; let t = d.seconds ?? 0.0; if s == t { .Equal } else if s > t { .Less } else { .Greater } } else if sort == Sort.Author { rules.compare_text(rules.joined(c.authors, ", "), rules.joined(d.authors, ", ")) } else { rules.compare_text(c.title, d.title) }
+    })
+    a.libro.shown = [all[k] for k in order]
+    a.libro.shown_for = key
+}
+
+priv fn App.take_libro(mut a: App, h: dom.Heard) -> bool {
+    let got: Option<LibroState> = if went_well(h) { read_libro(h.text) } else { .None }
+    let .Some(x) = got else { return false }
+    a.libro.state = .Some(x); a.libro.edition += 1
+    true
+}
+priv fn App.libro_book(a: App, i: u32) -> LibroBook { if a.libro.state is .Some(x) { if i.to_u64() < x.books.len() { return x.books[i.to_u64()].clone() } }; LibroBook {} }
+priv fn App.libro_owner(a: App, i: u32) -> LibroOwner { if a.libro.state is .Some(x) { if i.to_u64() < x.owners.len() { return x.owners[i.to_u64()].clone() } }; LibroOwner {} }
+priv fn LibroBook.key(b: LibroBook) -> str { "${b.account}:${b.isbn}" }
+
+/// One change at a time; the lists are read again after it.
+priv fn App.libro_act(mut a: App, mut p: dom.Page<Msg>, key: str, method: str, path: str, body: Option<str>) {
+    if a.libro.busy.len() > 0 { return }
+    a.libro.busy = key.clone(); a.libro.error = ""
+    let n = a.note(.LibroAct, a.libro.round, key, "", "")
+    a.send(mut p, n, method, path, body)
+}
+fn App.libro_done(mut a: App, mut p: dom.Page<Msg>, e: Errand, h: dom.Heard) {
+    if !a.libro.open || e.round != a.libro.round { return }
+    // A password is only here while it is typed and sent, whatever came of it.
+    if e.at == "connect" { a.libro.word = "" }
+    if !went_well(h) { a.libro.busy = ""; a.libro.error = said(h, "Libro.fm could not complete the request."); return }
+    a.ask(mut p, "GET", "/api/me/libro", .None, .Libro(.After))
+}
+
+fn App.at_libro(mut a: App, mut p: dom.Page<Msg>, m: LibroMsg, h: dom.Heard) {
+    if !a.libro.open { return }
+    match m {
+        .Tick | .Visible => if seen(h) { a.ask_libro(mut p) }
+        .State => {
+            a.libro.asking = false
+            if !a.take_libro(h) { a.libro.poll_error = said(h, "Could not load Libro.fm."); let _ = after(mut p, 5000.0, .Libro(.Tick)); return }
+            a.libro.poll_error = ""
+            a.after_libro(mut p)
+        }
+        .After => {
+            let key = a.libro.busy.clone()
+            a.libro.busy = ""
+            if !a.take_libro(h) { a.libro.error = said(h, "Libro.fm could not complete the request."); return }
+            if key == "connect" { a.libro.reconnect = false }
+            if key == "rename" { a.libro.editing = "" }
+            if !a.libro.asking { a.after_libro(mut p) }
+        }
+        .Books => {
+            if !a.take_listing(mut p, h) { a.libro.poll_error = said(h, "Could not load Libro.fm."); let _ = after(mut p, 5000.0, .Libro(.Tick)); return }
+            a.purchases_changed(mut p)
+            for id in a.libro_news() { a.libro.taken.push(id.clone()) }
+            a.wait_for_libro(mut p)
+        }
+        .Manage => { a.libro.managing = true; a.libro.trap = trap(mut p, ".libro-management-dialog", .Libro(.Unmanage)) }
+        .Unmanage => { p.stop(a.libro.trap); a.libro.managing = false; a.libro.reconnect = false; a.libro.editing = ""; a.libro.word = "" }
+        .Again(i) => if a.libro.busy.len() == 0 { a.libro.email = a.libro_owner(i).email; a.libro.word = ""; a.libro.reconnect = true }
+        .New => if a.libro.busy.len() == 0 { a.libro.email = ""; a.libro.word = ""; a.libro.reconnect = true }
+        .NotAgain => { a.libro.reconnect = false; a.libro.word = "" }
+        .Email => a.libro.email = h.text.clone()
+        .Word => a.libro.word = h.text.clone()
+        .Connect => { let o = rules.Out.new(); o.open('{'); o.field("email", a.libro.email); o.field("password", a.libro.word); o.close('}'); a.libro_act(mut p, "connect", "POST", "/api/me/libro", .Some(o.done())) }
+        .Rename(i) => { let o = a.libro_owner(i); a.libro.editing = o.email.clone(); a.libro.nickname = o.nickname.clone() }
+        .Nick => a.libro.nickname = h.text.clone()
+        .NickCancel => a.libro.editing = ""
+        .NickSave => { let o = rules.Out.new(); o.open('{'); o.field("email", a.libro.editing); o.field("nickname", rules.trim(a.libro.nickname).to_owned()); o.close('}'); a.libro_act(mut p, "rename", "PATCH", "/api/me/libro", .Some(o.done())) }
+        .Disconnect(i) => {
+            let to = a.libro_owner(i).email
+            let going = if a.libro.state is .Some(x) { x.busy() } else { true }
+            if to.len() > 0 && !going { a.libro_act(mut p, "disconnect", "DELETE", "/api/me/libro?email=${rules.percent(to)}", .None) }
+        }
+        .Refresh => a.libro_act(mut p, "refresh", "POST", "/api/me/libro/refresh", .None)
+        .Import(i) => {
+            let b = a.libro_book(i)
+            let going = if a.libro.state is .Some(x) { if x.job_of(b.isbn) is .Some(j) { j.is_pending() } else { false } } else { true }
+            if b.isbn.len() > 0 && !going { a.libro_act(mut p, b.isbn, "POST", "/api/me/libro/books/${rules.percent(b.isbn)}/import${if b.account.len() > 0 { "?email=${rules.percent(b.account)}" } else { "" }}", .None) }
+        }
+        .OpenBook(i) => {
+            let id = a.libro_book(i).here
+            p.stop(a.libro.details_trap); a.libro.details = ""
+            for k in 0..a.library.books.len() { if a.library.books[k].id == id { if a.libro.admin { a.close_admin(mut p) } else { a.show_source(.Local) }; a.open_book(k); return } }
+        }
+        .Details(i) => { a.libro.details = a.libro_book(i).key(); a.libro.whole_text = false; a.libro.long_text = false; a.libro.details_trap = trap(mut p, ".store-book-details", .Libro(.CloseDetails)) }
+        .CloseDetails => { p.stop(a.libro.details_trap); a.libro.details = "" }
+        .WholeText => a.libro.whole_text = !a.libro.whole_text
+        .TextSize => if !a.libro.whole_text { a.libro.long_text = h.y > h.h + 1.0 }
+        .Owner => a.libro.owner = h.text.clone()
+        .Query => a.libro.query = h.text.clone()
+        .Grid(on) => a.libro.grid = on
+        .NoCover(i) => { let u = a.libro_book(i).cover; if !a.libro.failed.contains(u) { a.libro.failed.push(u) } }
+    }
+}
+
+/// Downloads that ended since the shelf was last read for them.
+priv fn App.libro_news(a: App) -> Vec<str> { if a.libro.state is .Some(x) { [j.id.clone() for j in x.jobs if j.kind == "libro-download" && j.status == "completed" && !a.libro.taken.contains(j.id)] } else { [] } }
+priv fn App.after_libro(mut a: App, mut p: dom.Page<Msg>) {
+    if a.libro_news().len() > 0 { p.stop_where { m => m is .Libro(.Books) }; let etag = a.library.etag.clone(); let _ = a.ask_again(mut p, "/api/books", etag, "", .Libro(.Books)); return }
+    a.wait_for_libro(mut p)
+}
+priv fn App.wait_for_libro(mut a: App, mut p: dom.Page<Msg>) { p.stop_where { m => m is .Libro(.Tick) }; let going = if a.libro.state is .Some(x) { x.busy() } else { false }; let _ = after(mut p, if going { 2000.0 } else { 15000.0 }, .Libro(.Tick)) }
+
+/// The list as it stands in administration or, `admin` false, on "Get books".
+fn App.draw_libro(a: App, mut v: dom.View<Msg>, admin: bool) {
+    let d = a.libro
+    let front = d.admin == admin
+    let x = d.state.clone() ?? LibroState {}
+    let known = d.state is .Some
+    let busy = d.busy.len() > 0
+    let refresh = x.refresh_job()
+    let loading = if refresh is .Some(j) { j.is_pending() } else { false }
+    let failed = if refresh is .Some(j) { j.status == "failed" } else { false }
+    let managing = front && d.managing
+    v.one_of("section", "libro-catalog", "libro") { mut v =>
+        v.attr("aria-label", "Libro.fm library")
+        if managing { v.attr("aria-hidden", "true") }
+        v.el("header", "libro-catalog-head") { mut v => v.el("div", "libro-connection-row") { mut v =>
+            v.el("div", "libro-connection-copy") { mut v => icon(mut v, icon_key_round(), 16, true); v.el("div", "") { mut v =>
+                v.words("strong", "", "Libro.fm")
+                let n = x.owners.len()
+                v.words("small", "", if d.busy == "connect" { "Connecting…" } else if !known { "Loading connection…" } else if !x.connected { "Connect your account" } else if failed { "Connection needs attention" } else if n == 1 && x.owners[0].nickname.len() > 0 { "${x.owners[0].nickname} · Connected" } else { "$n connected account${many(n.to_f64())}" })
+            } }
+            v.el("div", "libro-sidebar-actions") { mut v =>
+                v.el("button", if x.connected { "" } else { "libro-primary-action" }) { mut v => v.attr("aria-label", if x.connected { "Manage Libro.fm" } else { "Connect Libro.fm" }); v.flag("disabled", !known || busy); plain(mut v, .Libro(.Manage)); v.text(if x.connected { "Manage" } else { "Connect" }) }
+                if x.connected { a.libro_refresh(mut v, loading) }
+            }
+        } }
+        if !managing { a.libro_feedback(mut v, x, failed) } else { v.skip(); v.skip() }
+        if managing { a.draw_libro_management(mut v, x, loading, failed) } else { v.skip() }
+        if !x.connected { return }
+        a.draw_libro_list(mut v, x, admin, front, loading)
+        if front && d.details.len() > 0 { for i in 0..x.books.len() { if x.books[i].key() == d.details { a.draw_libro_details(mut v, x, i); break } } }
+    }
+}
+
+priv fn App.libro_refresh(a: App, mut v: dom.View<Msg>, loading: bool) {
+    let on = loading || a.libro.busy == "refresh"
+    v.el("button", "libro-refresh-action") { mut v =>
+        v.attr("aria-label", "Refresh all accounts"); v.attr("title", "Refresh all accounts"); v.flag("disabled", a.libro.busy.len() > 0 || loading); v.attr("aria-busy", yes_no(on)); plain(mut v, .Libro(.Refresh))
+        busy_icon(mut v, on, icon_refresh_ccw(), 15); v.words("span", "", "Refresh all accounts")
+    }
+}
+priv fn App.libro_feedback(a: App, mut v: dom.View<Msg>, x: LibroState, failed: bool) {
+    line(mut v, "libro-catalog-error", "alert", if a.libro.error.len() > 0 { a.libro.error } else { a.libro.poll_error })
+    if x.connected && failed { v.el("p", "libro-catalog-error") { mut v => v.attr("role", "alert"); let why = if x.refresh_job() is .Some(j) { j.error ?? "" } else { "" }; v.words("span", "", if why.len() > 0 { why } else { "Library refresh failed. Try reconnecting." }) } } else { v.skip() }
+}
+
+priv fn App.draw_libro_management(a: App, mut v: dom.View<Msg>, x: LibroState, loading: bool, failed: bool) {
+    let d = a.libro
+    let busy = d.busy.len() > 0
+    v.one_of("div", "modal-scrim libro-management-scrim", "management") { mut v => v.beside(); v.attr("role", "presentation"); v.el("section", "modal-card libro-catalog libro-management-dialog") { mut v =>
+        v.attr("tabindex", "-1"); v.attr("role", "dialog"); v.attr("aria-modal", "true"); v.attr("aria-labelledby", "libro-management-title")
+        v.el("div", "modal-head") { mut v => v.el("h2", "") { mut v => v.attr("id", "libro-management-title"); v.text("Libro.fm accounts") }; v.el("button", "icon-button") { mut v => v.attr("aria-label", "Close Libro.fm management"); plain(mut v, .Libro(.Unmanage)); icon(mut v, icon_x(), 18, true) } }
+        v.el("div", "libro-management") { mut v =>
+            if x.connected && !d.reconnect {
+                v.el("div", "libro-account-list") { mut v => for i in 0..x.owners.len() { let o = x.owners[i]; v.one_of("article", "", o.email) { mut v =>
+                    v.el("div", "libro-account-identity") { mut v => icon(mut v, icon_key_round(), 16, true); v.el("div", "") { mut v => v.words("strong", "", if o.nickname.len() > 0 { o.nickname } else { o.email }); if o.nickname.len() > 0 { v.words("small", "", o.email) } else { v.skip() }; v.words("small", "", "Connected") } }
+                    if d.editing == o.email { a.draw_nickname(mut v, o, busy) } else { v.one_of("div", "libro-catalog-actions", "actions") { mut v =>
+                        button(mut v, "", busy, .Libro(.Again(i.to_u32()))) { mut v => v.text("Reconnect") }
+                        v.el("button", "") { mut v => v.attr("aria-label", "Rename ${o.email}"); v.flag("disabled", busy); plain(mut v, .Libro(.Rename(i.to_u32()))); v.text("Rename") }
+                        v.el("button", "danger") { mut v => v.attr("aria-label", "Disconnect ${o.email}"); v.flag("disabled", busy || x.busy()); plain(mut v, .Libro(.Disconnect(i.to_u32()))); v.text("Disconnect") }
+                    } }
+                } } }
+                v.el("div", "libro-catalog-actions libro-management-actions") { mut v => button(mut v, "libro-primary-action", busy, .Libro(.New)) { mut v => icon(mut v, icon_plus(), 15, true); v.text(" Add Libro.fm account") }; a.libro_refresh(mut v, loading) }
+            } else { v.skip(); v.skip() }
+            if d.state is .Some && (!x.connected || d.reconnect) { v.el("form", "libro-connect") { mut v =>
+                v.on("submit.prevent", .Libro(.Connect))
+                v.el("label", "") { mut v => v.text("Email"); v.el("input", "") { mut v => v.attr("type", "email"); v.attr("autocomplete", "username"); v.flag("required", true); v.flag("disabled", busy); v.value(d.email); v.on("input", .Libro(.Email)) } }
+                v.el("label", "") { mut v => v.text("Password"); v.el("input", "") { mut v => v.attr("type", "password"); v.attr("autocomplete", "current-password"); v.flag("required", true); v.flag("disabled", busy); v.value(d.word); v.on("input", .Libro(.Word)) } }
+                v.el("div", "libro-catalog-actions") { mut v =>
+                    sends(mut v, "libro-primary-action", busy) { mut v => busy_icon(mut v, d.busy == "connect", icon_key_round(), 15); v.text(" Connect Libro.fm") }
+                    if x.connected { button(mut v, "", busy, .Libro(.NotAgain)) { mut v => v.text("Cancel") } }
+                }
+                v.words("p", "", "Your sign-in is sent to Libro.fm through this server. Only the connection token is saved. Your purchase list is private to your OperaLibre account; imported audio joins this server’s library.")
+            } } else { v.skip() }
+            line(mut v, "", "status", if d.state is .None && d.poll_error.len() == 0 { "Loading your connection…" } else { "" })
+            a.libro_feedback(mut v, x, failed)
+        }
+    } }
+}
+priv fn App.draw_nickname(a: App, mut v: dom.View<Msg>, o: LibroOwner, busy: bool) {
+    v.one_of("form", "libro-nickname", "nickname") { mut v =>
+        v.on("submit.prevent", .Libro(.NickSave))
+        v.el("label", "") { mut v => v.text("Nickname"); v.el("input", "") { mut v => v.attr("aria-label", "Nickname for ${o.email}"); v.attr("maxlength", "80"); v.attr("placeholder", "e.g. Personal"); v.flag("disabled", busy); v.value(a.libro.nickname); v.on("input", .Libro(.Nick)) } }
+        sends(mut v, "", busy || rules.trim(a.libro.nickname) == o.nickname) { mut v => v.text("Save nickname") }
+        button(mut v, "", busy, .Libro(.NickCancel)) { mut v => v.text("Cancel") }
+    }
+}
+
+priv fn App.libro_picture(a: App, mut v: dom.View<Msg>, b: LibroBook, i: u32) {
+    v.el("div", "libro-purchase-cover") { mut v =>
+        v.el("span", "libro-cover-fallback") { mut v => v.attr("aria-hidden", "true"); icon(mut v, icon_book_open(), 28, true); v.words("span", "", b.title) }
+        if b.cover.len() > 0 && !a.libro.failed.contains(b.cover) { v.one_of("img", "", b.cover) { mut v => v.attr("src", b.cover); v.attr("alt", ""); v.attr("loading", "lazy"); v.attr("referrerpolicy", "no-referrer"); v.on("error", .Libro(.NoCover(i))) } }
+    }
+}
+priv fn App.libro_action(a: App, mut v: dom.View<Msg>, b: LibroBook, i: u32, job: Option<rules.Job>) {
+    let going = if job is .Some(j) { j.is_pending() } else { false }
+    if b.here.len() > 0 { v.one_of("button", "", "open") { mut v => v.attr("aria-label", "Open ${b.title}"); plain(mut v, .Libro(.OpenBook(i))); icon(mut v, icon_book_open(), 15, true); v.text(" Open") }; return }
+    v.one_of("button", "", "import") { mut v => v.attr("aria-label", "Import ${b.title}"); v.flag("disabled", a.libro.busy.len() > 0 || going); plain(mut v, .Libro(.Import(i))); busy_icon(mut v, going || a.libro.busy == b.isbn, icon_cloud_download(), 15); v.text(if going { " Adding…" } else { " Import" }) }
+}
+priv fn LibroState.name_of(x: LibroState, b: LibroBook) -> str { let e = if b.account.len() > 0 { b.account.clone() } else { x.email.clone() }; for o in x.owners { if o.email == e && o.nickname.len() > 0 { return o.nickname.clone() } }; e }
+
+priv fn App.draw_libro_list(a: App, mut v: dom.View<Msg>, x: LibroState, admin: bool, front: bool, loading: bool) {
+    let d = a.libro
+    let shown = if front { d.shown.clone() } else { let none: Vec<u64> = []; none }
+    let view = if admin { if front && d.grid { "grid" } else { "list" } } else { a.purchases.view.word() }
+    // On "All stores" one picker is for every store together.
+    if x.owners.len() > 1 && (admin || a.purchases.source == Source.Libro) { v.el("label", "libro-account-filter") { mut v => v.words("span", "purchase-control-label", "Account"); v.el("select", "") { mut v =>
+        v.attr("aria-label", "Libro.fm account"); v.value(d.owner); v.on("change", .Libro(.Owner)); option(mut v, "all", "All Libro.fm accounts")
+        for o in x.owners { option(mut v, o.email, if o.nickname.len() > 0 { o.nickname } else { o.email }) }
+    } } } else { v.skip() }
+    if admin { v.el("label", "libro-catalog-search") { mut v => icon(mut v, icon_search(), 15, true); v.el("input", "") { mut v => v.attr("type", "search"); v.attr("aria-label", "Search Libro.fm purchases"); v.attr("placeholder", "Search your purchases…"); v.value(d.query); v.on("input", .Libro(.Query)) } } } else { v.skip() }
+    v.el("div", "libro-view-toolbar") { mut v =>
+        v.el("p", "libro-catalog-summary") { mut v => v.attr("role", "status"); v.text(if loading { "Loading your Libro.fm library…" } else { "${shown.len()} of ${x.books.len()} purchases" }) }
+        if admin { v.el("div", "libro-view-toggle") { mut v =>
+            v.attr("role", "group"); v.attr("aria-label", "Purchase layout")
+            for g in [true, false] { v.el("button", "") { mut v => v.attr("aria-label", if g { "Cover grid" } else { "Compact list" }); v.attr("aria-pressed", yes_no(d.grid == g)); plain(mut v, .Libro(.Grid(g))); icon(mut v, if g { icon_layout_grid() } else { icon_list() }, 18, true) } }
+        } }
+    }
+    line(mut v, "libro-catalog-empty", "", if shown.len() > 0 || loading { "" } else if a.libro_needle().len() > 0 { "No purchases match your search." } else if x.synced { "No audiobooks found in this account." } else { "Refresh your library to load your purchases." })
+    v.el("ul", "libro-purchases purchase-book-list purchase-book-list--$view libro-purchases--$view") { mut v => for i in shown {
+        let b = x.books[i]
+        let k = i.to_u32()
+        let job = x.job_of(b.isbn)
+        v.one_of("li", "purchase-book-row", b.key()) { mut v =>
+            a.libro_picture(mut v, b, k)
+            v.el("div", "libro-purchase-copy") { mut v =>
+                v.el("h3", "") { mut v => v.el("button", "purchase-book-open") { mut v => v.attr("aria-haspopup", "dialog"); plain(mut v, .Libro(.Details(k))); v.text(b.title) } }
+                v.el("small", "libro-purchase-account") { mut v => v.words("span", "purchase-provider-tag", "Libro.fm"); v.text(" "); v.words("span", "libro-purchase-account-name", x.name_of(b)) }
+                v.words("p", "", rules.joined(b.authors, ", "))
+                v.words("small", "", if b.narrators.len() > 0 { "Narrated by ${rules.joined(b.narrators, ", ")}" } else { b.isbn })
+                if b.here.len() > 0 { v.words("span", "libro-owned-status", "In library") } else { v.skip() }
+                if job is .Some(j) { if j.is_pending() { line(mut v, "", "status", j.step ?? "Queued for import…") } else if j.status == "failed" { line(mut v, "libro-catalog-error", "", j.error ?? "Import failed. Try again.") } }
+            }
+            a.libro_action(mut v, b, k, job)
+        }
+    } }
+}
+
+priv fn App.draw_libro_details(a: App, mut v: dom.View<Msg>, x: LibroState, i: u64) {
+    let b = x.books[i]
+    let d = a.libro
+    let k = i.to_u32()
+    let job = x.job_of(b.isbn)
+    let facts = rules.LibroPurchase { isbn: b.isbn.clone(), title: b.title.clone(), authors: b.authors.clone(), cover_url: .None, narrators: b.narrators.clone(), duration: b.seconds, description: b.description.clone() }.facts(or_none(x.name_of(b)))
+    v.one_of("div", "modal-scrim store-book-scrim", "details") { mut v => v.beside(); v.attr("role", "presentation"); store_page(mut v, facts, d.whole_text, d.long_text, .Libro(.CloseDetails), .Libro(.WholeText), .Libro(.TextSize)) { mut v, part => match part {
+        0 => a.libro_picture(mut v, b, k)
+        1 => a.libro_action(mut v, b, k, job)
+        _ => {
+            if d.error.len() > 0 { line(mut v, "store-book-error", "alert", d.error) } else if job is .Some(j) { if j.is_pending() { line(mut v, "store-book-status", "status", j.step ?? "Queued for import…") } else if j.status == "failed" { line(mut v, "store-book-error", "alert", j.error ?? "Import failed. Try again.") } else { v.skip() } } else { v.skip() }
+            v.words("p", "store-book-hint", if b.here.len() > 0 { "This book is on your server. Open it to start listening." } else { "Not on your server yet. Import it from Libro.fm to listen on every device and keep your place in sync." })
+        }
+    } } }
+}
+
+/// The page of a book in a store. `part` draws its cover (0), what can be done (1) and how that stands (2).
+fn store_page(mut v: dom.View<Msg>, f: rules.StoreFacts, whole: bool, long: bool, close: Msg, more: Msg, size: Msg, part: |mut dom.View<Msg>, u64| -> ()) {
+    v.el("section", "modal-card store-book-details") { mut v =>
+        v.attr("tabindex", "-1"); v.attr("role", "dialog"); v.attr("aria-modal", "true"); v.attr("aria-labelledby", "_r_t_")
+        v.el("button", "icon-button store-book-close") { mut v => v.attr("aria-label", "Close book details"); plain(mut v, close); icon(mut v, icon_x(), 18, true) }
+        v.el("div", "store-book-heading") { mut v =>
+            v.el("div", "store-book-cover") { mut v => part(mut v, 0) }
+            v.el("div", "store-book-meta") { mut v =>
+                v.el("span", "store-book-eyebrow") { mut v => icon(mut v, icon_shopping_bag(), 13, true); v.text(" ${f.store} purchase") }
+                v.el("h2", "") { mut v => v.attr("id", "_r_t_"); v.text(f.title) }
+                line(mut v, "store-book-subtitle", "", f.subtitle ?? "")
+                if f.author is .Some || f.narrator is .Some { v.el("p", "store-book-credits") { mut v => if f.author is .Some(s) { v.words("span", "", s) } else { v.skip() }; if f.narrator is .Some(s) { v.words("span", "", "Narrated by $s") } } }
+            }
+        }
+        v.el("div", "store-book-cta") { mut v => v.el("div", "store-book-action") { mut v => part(mut v, 1) }; part(mut v, 2) }
+        v.el("dl", "store-book-colophon") { mut v =>
+            for x in [("Runtime", rules.duration_label(f.runtime_seconds) ?? ""), ("Publisher", f.publisher.clone() ?? ""), (if f.accounts.len() > 1 { "Accounts" } else { "Account" }, rules.joined(f.accounts, ", ")), (f.number_kind.clone(), f.number.clone())] {
+                if x.1.len() > 0 { v.one_of("div", "", x.0) { mut v => v.words("dt", "", x.0); v.el("dd", "") { mut v => v.attr("title", x.1); v.text(x.1) } } }
+            }
+        }
+        if f.description is .Some(s) { v.el("div", "store-book-description") { mut v =>
+            v.el("p", if whole { "book-description " } else { "book-description clamped" }) { mut v => v.attr("id", "_r_u_"); v.on("size", size); v.text(s) }
+            if long || whole { v.el("button", "book-description-toggle") { mut v => v.attr("aria-controls", "_r_u_"); v.attr("aria-expanded", yes_no(whole)); plain(mut v, more); v.text(if whole { "Less" } else { "More" }) } }
+        } }
+    }
+}

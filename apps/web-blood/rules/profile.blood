@@ -1,0 +1,126 @@
+/// The reader's ledger: what the server counted, what of it is kept, and what a device can tell without it.
+namespace rules
+
+pub struct Day { pub date: str = "", pub minutes: f64 = 0.0 }
+pub struct Recent { pub id: str = "", pub title: str = "", pub cover: str = "", pub hours: f64 = 0.0, pub finished: bool = false, pub updated_at: str = "" }
+pub struct Stats {
+    pub hours: f64 = 0.0
+    pub finished: f64 = 0.0
+    pub streak: f64 = 0.0
+    pub longest_streak: f64 = 0.0
+    pub daily_minutes: f64 = 0.0
+    pub last_listened: str = ""
+    pub narrator: str = ""
+    pub genre: str = ""
+    /// The first day listening was measured.
+    pub measured_from: str = ""
+    pub calendar: Vec<Day> = []
+    pub recent: Vec<Recent> = []
+    /// Whether the fields a kept copy must have were all there and of the right kind.
+    pub sound: bool = false
+}
+
+priv fn read_day(mut r: Reader) -> Day { let d = Day {}; if r.object() { while r.key() is .Some(k) { match k { "date" => d.date = r.text(), "minutes" => d.minutes = r.number(), _ => r.skip() } } }; d }
+priv fn read_recent(mut r: Reader) -> Recent {
+    let b = Recent {}
+    if r.object() { while r.key() is .Some(k) { match k {
+        "id" => b.id = r.text(), "title" => b.title = r.text(), "coverArtUrl" => b.cover = r.text(), "hoursRead" => b.hours = r.number(), "finished" => b.finished = r.maybe_flag() ?? false, "updatedAt" => b.updated_at = r.text(), _ => r.skip(),
+    } } }
+    b
+}
+
+pub fn read_stats(mut r: Reader) -> Stats {
+    let s = Stats {}
+    // One bit for each of the four fields a kept copy cannot do without.
+    let has: u32 = 0
+    if r.object() { while r.key() is .Some(k) { match k {
+        "totalHoursRead" => if r.maybe_number() is .Some(n) { s.hours = n; has |= 1 },
+        "booksFinished" => if r.maybe_number() is .Some(n) { s.finished = n; has |= 2 },
+        "streakCalendar" => if r.list() { has |= 4; while r.more() { s.calendar.push(read_day(mut r)) } },
+        "recentBooks" => if r.list() { has |= 8; while r.more() { s.recent.push(read_recent(mut r)) } },
+        "currentStreakDays" => s.streak = r.number(), "longestStreakDays" => s.longest_streak = r.number(), "avgDailyMinutes" => s.daily_minutes = r.number(), "lastListenedAt" => s.last_listened = r.text(),
+        "favoriteNarrator" => s.narrator = r.text(), "favoriteGenre" => s.genre = r.text(), "measuringSince" => s.measured_from = r.text(), _ => r.skip(),
+    } } }
+    s.sound = has == 15
+    s
+}
+
+pub fn stats_key(server: str, user: str) -> str { "$server:profileStats:$user" }
+
+/// The kept copy and when it was made. One that is damaged counts as none.
+pub fn read_kept_stats(text: str) -> Option<(str, Stats)> {
+    let r = Reader.new(text)
+    let (at, stats) = (Option<str>.None, Stats {})
+    if !r.object() { return .None }
+    while r.key() is .Some(k) { match k { "cachedAt" => at = r.maybe_text(), "stats" => stats = read_stats(mut r), _ => r.skip() } }
+    if !r.ends() || !stats.sound { return .None }
+    if at is .Some(when) { .Some((when, stats)) } else { .None }
+}
+pub fn write_kept_stats(answer: str, at: str) -> str { "{\"cachedAt\":${json_text(at)},\"stats\":${json_again(answer)}}" }
+
+/// The same JSON as a browser writes it after reading it: no blanks, numbers and letters in their usual form. A key that
+/// is a whole number would move to the front there; the server sends none.
+pub fn json_again(text: str) -> str { let r = Reader.new(text); let o = Out.new(); copy_value(mut r, mut o); if r.ends() { o.done() } else { "null" } }
+priv fn copy_value(mut r: Reader, mut o: Out) {
+    match r.kind() {
+        "text" => o.text(r.text()), "number" => o.number(r.number()),
+        "flag" => o.flag(r.maybe_flag() ?? false),
+        "object" => { let _ = r.object(); o.open('{'); while r.key() is .Some(k) { o.key(k); copy_value(mut r, mut o) }; o.close('}') }
+        "list" => { let _ = r.list(); o.open('['); while r.more() { copy_value(mut r, mut o) }; o.close(']') }
+        _ => { r.skip(); o.null() }
+    }
+}
+
+/// What the places saved in books can tell when no server counted: hours in, books finished and those last heard.
+pub fn device_stats(books: [Book]) -> Stats {
+    let s = Stats { sound: true }
+    let begun: Vec<u64> = []
+    let when: Vec<f64> = []
+    for i in 0..books.len() {
+        let status = books[i].reading_status()
+        if status == .Finished { s.finished += 1.0 }
+        if status == .NotStarted { continue }
+        if books[i].progress is .Some(g) {
+            begun.push(i); when.push(updated_ms(g.updated_at))
+            s.hours += most(0.0, g.book_position_seconds)
+        }
+    }
+    s.hours = s.hours / 3600.0
+    let order = order_of(begun.len(), { a, b => if when[a] > when[b] { .Less } else if when[a] < when[b] { .Greater } else { .Equal } })
+    for k in order {
+        let b = books[begun[k]]
+        let .Some(g) = b.progress else { continue }
+        if s.recent.len() == 0 { s.last_listened = g.updated_at.clone() }
+        if s.recent.len() == 8 { break }
+        s.recent.push(Recent { id: b.id.clone(), title: b.title.clone(), cover: or_empty(b.cover_art_url), hours: most(0.0, g.book_position_seconds) / 3600.0, finished: b.reading_status() == .Finished, updated_at: g.updated_at.clone() })
+    }
+    s
+}
+priv fn updated_ms(s: str) -> f64 { if s.len() == 0 { return 0.0 }; let n = to_number(s); if n.is_finite() && n > 0.0 { return if n < 1000000000000.0 { n * 1000.0 } else { n } }; let at = parse_date(s, 0.0); if at.is_finite() { at } else { 0.0 } }
+
+/// "5 min ago". Nothing for a moment that is not known.
+pub fn time_ago(value: str, now: f64) -> Option<str> {
+    if value.len() == 0 { return .None }
+    let ms = progress_timestamp(value)
+    if !ms.is_finite() || ms <= 0.0 { return .None }
+    let ago = most(0.0, floor(now / 1000.0) - floor(ms / 1000.0))
+    let day = 86400.0f64
+    .Some(if ago < 60.0 { "just now" } else if ago < 3600.0 { "${number(floor(ago / 60.0))} min ago" } else if ago < day { "${number(floor(ago / 3600.0))} hr ago" } else if ago < day * 2.0 { "yesterday" }
+        else if ago < day * 30.0 { "${number(floor(ago / day))} days ago" } else if ago < day * 365.0 { "${number(floor(ago / day / 30.0))} months ago" } else { "${number(floor(ago / day / 365.0))} years ago" })
+}
+
+/// How far into a book, worded as a place so that it is not taken for listening time.
+pub fn Recent.how_far(b: Recent) -> str { if b.hours < 0.05 { "Just started" } else if b.hours < 1.0 { "${number(round(b.hours * 60.0))} min in" } else { "${fixed(b.hours, 1)} hrs in" } }
+
+/// A calendar day as milliseconds, or not a number.
+pub fn day_ms(day: str) -> f64 { parse_date("${day}T00:00:00", 0.0) }
+
+/// Whether the year in review is offered at all. Set it to false, and nothing of it shows whatever the date.
+priv const YEAR_OFFERED: bool = true
+/// The year being told, all through December. `zone` is the reader's minutes east of UTC.
+pub fn season_year(now: f64, zone: f64) -> Option<i64> {
+    let (year, month, _) = date_of(floor((now + zone * 60000.0) / 86400000.0).to_i64())
+    if YEAR_OFFERED && month == 12 { .Some(year) } else { .None }
+}
+pub fn invite_key(server: str, user: str, year: i64) -> str { "operalibre.wrapped.invited.$server.$user.$year" }
+

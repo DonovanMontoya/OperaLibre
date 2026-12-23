@@ -29,11 +29,15 @@ pub struct YearName { pub name: str = "", pub seconds: f64 = 0.0, pub books: f64
 
 pub struct Year {
     pub year: f64
+    /// The years there is anything to tell of.
+    pub available: Vec<f64>
     pub first_day: Option<str>
     pub details_since: Option<str>
     pub total_seconds: f64
     pub active_days: f64
     pub longest_streak: f64
+    /// The day with the most listening and how much that was.
+    pub biggest_day: Option<(str, f64)>
     pub month_seconds: Vec<f64>
     pub weekday_seconds: Vec<f64>
     pub hour_seconds: Vec<f64>
@@ -47,6 +51,8 @@ pub struct Year {
     pub top_genres: Vec<YearName>
     pub themes: Vec<YearName>
     pub finished: Vec<YearBook>
+    pub rereads: f64
+    pub distinct_authors: f64
     /// The average speed and the seconds it saved.
     pub speed: Option<(f64, f64)>
 }
@@ -71,9 +77,11 @@ priv fn read_numbers(mut r: Reader) -> Vec<f64> { let out: Vec<f64> = []; if r.l
 pub fn read_year(text: [u8]) -> Option<Year> {
     let r = Reader.new(text)
     if !r.object() { return .None }
-    let y = Year { year: 0.0, first_day: .None, details_since: .None, total_seconds: 0.0, active_days: 0.0, longest_streak: 0.0, month_seconds: [], weekday_seconds: [], hour_seconds: [], sessions: 0.0, top_books: [], pull_books: [], fastest: .None, top_authors: [], top_narrators: [], top_genres: [], themes: [], finished: [], speed: .None }
+    let y = Year { year: 0.0, available: [], biggest_day: .None, rereads: 0.0, distinct_authors: 0.0, first_day: .None, details_since: .None, total_seconds: 0.0, active_days: 0.0, longest_streak: 0.0, month_seconds: [], weekday_seconds: [], hour_seconds: [], sessions: 0.0, top_books: [], pull_books: [], fastest: .None, top_authors: [], top_narrators: [], top_genres: [], themes: [], finished: [], speed: .None }
     while r.key() is .Some(k) { match k {
-        "year" => y.year = r.number(), "firstDay" => y.first_day = r.maybe_text(), "detailsSince" => y.details_since = r.maybe_text(), "totalSeconds" => y.total_seconds = r.number(), "activeDays" => y.active_days = r.number(), "longestStreakDays" => y.longest_streak = r.number(),
+        "year" => y.year = r.number(), "availableYears" => y.available = read_numbers(mut r), "rereads" => y.rereads = r.number(), "distinctAuthors" => y.distinct_authors = r.number(),
+        "biggestDay" => { if r.object() { let d = ("", 0.0f64); while r.key() is .Some(f) { match f { "date" => d.0 = r.text(), "seconds" => d.1 = r.number(), _ => r.skip() } }; y.biggest_day = .Some(d) } },
+        "firstDay" => y.first_day = r.maybe_text(), "detailsSince" => y.details_since = r.maybe_text(), "totalSeconds" => y.total_seconds = r.number(), "activeDays" => y.active_days = r.number(), "longestStreakDays" => y.longest_streak = r.number(),
         "monthSeconds" => y.month_seconds = read_numbers(mut r), "weekdaySeconds" => y.weekday_seconds = read_numbers(mut r), "hourSeconds" => y.hour_seconds = read_numbers(mut r), "sessionCount" => y.sessions = r.number(), "topBooks" => y.top_books = read_year_books(mut r), "pullBooks" => y.pull_books = read_year_books(mut r),
         "fastestFinish" => { if r.kind() == "object" { y.fastest = .Some(read_year_book(mut r)) } else { r.skip() } }, "topAuthors" => y.top_authors = read_year_names(mut r), "topNarrators" => y.top_narrators = read_year_names(mut r), "topGenres" => y.top_genres = read_year_names(mut r),
         "genreThemes" => y.themes = read_year_names(mut r), "finished" => y.finished = read_year_books(mut r),
@@ -91,6 +99,7 @@ pub const PALETTES: [(str, u32, u32, u32); 17] = [
     ("sepia", 0x140c05, 0x8a5a2b, 0xf1d9a8), ("candy", 0x16062c, 0xff4fa3, 0xffe14d), ("canyon", 0x0e0401, 0x6e2205, 0xf29a45), ("plum", 0x0b0812, 0x54417f, 0xe8d9c4), ("blueprint", 0x020b17, 0x144391, 0xbfe0ff),
 ]
 /// A colour for a stylesheet.
+@inline(never)
 pub fn colour_words(c: u32) -> str { "rgb(${whole(((c >> 16) & 255).to_u64())} ${whole(((c >> 8) & 255).to_u64())} ${whole((c & 255).to_u64())})" }
 
 /// Themes: name, title, a line, scene and palette.
@@ -101,7 +110,9 @@ pub const THEMES: [(str, str, str, str, str); 10] = [
     ("nonfiction", "Nonfiction", "You listened to learn.", "cells", "blueprint"),
 ]
 
-/// The theme of the year by its place in `THEMES`, once ten minutes went to it.
+/// The themes that got ten minutes or more, by their places in `THEMES`.
+pub fn Year.themed(y: Year) -> Vec<(u64, YearName)> { let out: Vec<(u64, YearName)> = []; for t in y.themes { if t.seconds >= 600.0 { for i in 0..10u64 { if THEMES[i].0 == t.name { out.push((i, t.clone())) } } } }; out }
+/// The first of them.
 pub fn Year.theme(y: Year) -> Option<u64> {
     for t in y.themes { if t.seconds >= 600.0 { for i in 0..10u64 { if THEMES[i].0 == t.name { return .Some(i) } } } }
     .None
@@ -183,6 +194,7 @@ pub fn Year.has_fast_finish(y: Year) -> bool {
 pub fn YearBook.fast_line(b: YearBook) -> str { "${length_words(b.duration_seconds)} of book in ${if b.days <= 1.0 { "a single day" } else { counted(b.days, "day") }}." }
 
 /// The part of the day with the most listening: its name, a line and its busiest hour.
+@inline(never)
 pub fn listener_kind(hours: [f64]) -> Option<(str, str, u64)> {
     if !(total(hours) > 0.0) { return .None }
     let (best, most_seconds) = (0u64, -1.0f64)
@@ -209,6 +221,7 @@ pub fn best_weekday(days: [f64]) -> Option<str> { if total(days) > 0.0 && days.l
 pub fn best_month(months: [f64]) -> Option<str> { if total(months) > 0.0 && months.len() <= 12 { .Some(LONG_MONTHS[peak(months)].clone()) } else { .None } }
 
 /// "3 hr 20 min", "45 min" or "1 hr".
+@inline(never)
 pub fn length_words(seconds: f64) -> str {
     let minutes = most(0.0, round(seconds / 60.0))
     if minutes < 60.0 { return "${number(minutes)} min" }
@@ -249,7 +262,7 @@ pub fn Year.details_note(y: Year) -> Option<str> {
 }
 
 /// Which finished books the wall shows, from one on, and how many more its last tile counts.
-pub fn finished_wall(count: u64, limit: u64) -> (u64, u64) { if count <= limit { (0, 0) } else { let more = count - (std.num.max(limit, 1) - 1); (more, more) } }
+pub fn finished_wall(count: u64, limit: u64) -> (u64, u64) { if count <= limit { (0, 0) } else { let more = count - (limit - 1); (more, more) } }
 
 /// "July 19".
 pub fn short_date(day: str) -> str { let .Some(n) = day_number(.Some(day.clone())) else { return day.clone() }; let (_, m, d) = date_of(n); "${LONG_MONTHS[m.to_u64() - 1]} ${whole(d.to_u64())}" }

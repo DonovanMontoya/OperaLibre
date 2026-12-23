@@ -1,39 +1,126 @@
 /// The whole state of the app, and what can happen to it.
 namespace app
 
-@derive(std.Json)
-struct User {
-    @std.Json(rename_all: "camelCase")
-    id: str
-    username: str
-    is_admin: bool = false
-    is_owner: bool = false
-}
-
 @derive(Copy, Eq)
 enum Phase { Loading, Server, Setup, Login, Ready }
 
 struct App {
     env: Env
     now: f64 = 0.0
+    /// What just happened changed nothing on the page.
+    still: bool = false
     phase: Phase = .Loading
     user: Option<User> = .None
     door: Door = Door {}
     /// This page's sign-in, where one is kept as a token.
     session: Option<str> = .None
+    shell: Shell = Shell {}
+    library: Library = Library {}
+    shelf: Shelf = Shelf {}
+    queue: UpNext = UpNext {}
+    menu: Menu = Menu {}
+    feed: Feed = Feed {}
+    details: Details = Details {}
+    covers: Covers = Covers {}
+    purchases: Purchases = Purchases {}
+    player: Player = Player {}
+    settings: Settings = Settings {}
+    story: Story = Story {}
+    ledger: Ledger = Ledger {}
+    sharing: Sharing = Sharing {}
+    verdict: Verdict = Verdict {}
+    /// What was asked to change and is not answered yet, and answers that are asked for again and again.
+    errands: Errands = Errands {}
+    answers: Vec<Kept> = []
+    admin: Admin = Admin {}
+    moving: Move = Move {}
+    labs: Experiments = Experiments {}
+    monitor: Monitor = Monitor {}
+    uploads: Uploads = Uploads {}
+    editor: Editor = Editor {}
+    helpers: Assistants = Assistants {}
+    kobo: Kobo = Kobo {}
+    resync: Resync = Resync {}
+    libro: Libro = Libro {}
+    imports: Imports = Imports {}
+    audible: Audible = Audible {}
+    parts: Parts = Parts {}
 }
 
 @derive(Copy)
 enum Msg {
     Status
+    Pinned
     Door(DoorMsg)
+    Shell(ShellMsg)
+    Library(LibraryMsg)
+    Shelf(ShelfMsg)
+    Queue(QueueMsg)
+    Menu(MenuMsg)
+    Feed(FeedMsg)
+    Details(DetailsMsg)
+    Cover(CoverMsg)
+    Purchases(PurchasesMsg)
+    Player(PlayerMsg)
+    Settings(SettingsMsg)
+    Story(StoryMsg)
+    Ledger(LedgerMsg)
+    Sharing(SharingMsg)
+    Verdict(VerdictMsg)
+    Later(Later)
+    /// A yes or no to the question before the change of this number, and the answer to the change itself.
+    Sure(u32)
+    Done(u32)
+    /// The place in the book being heard is with the server, and the change of this number may begin.
+    Saved(u32)
+    Admin(AdminMsg)
+    Server(ServerMsg)
+    Move(MoveMsg)
+    Labs(ExperimentMsg)
+    Monitor(MonitorMsg)
+    Upload(UploadMsg)
+    Edit(EditMsg)
+    Window(WindowMsg)
+    Libro(LibroMsg)
+    Imports(ImportMsg)
+    Audible(AudibleMsg)
+    /// This part of the program is here, or could not be had.
+    Part(Part)
+}
+
+/// Whether a refusal says something about the question and not about the sign-in.
+priv fn App.may_be_refused(a: App, m: Msg) -> bool {
+    match m { .Door(_) | .Labs(.Gifts) | .Labs(.Notes) | .Window(.KoboAnswer) => true, .Done(n) => if a.errand(n) is .Some(e) { e.deed == Deed.Export } else { false }, _ => false }
 }
 
 fn handle(mut a: App, mut p: dom.Page<Msg>, move m: Msg, h: dom.Heard) {
+    a.still = false
+    // The server no longer knows this sign-in. At the door a wrong password is an answer like any other, and what a sound
+    // file answers says nothing about the sign-in.
+    if h.status == 401 && !a.may_be_refused(m) && !(m is .Settings(.AliasIn) | .Player(.Probed(_))) { a.signed_out(mut p); return }
+    if a.waits(mut p, m, h) { return }
     match m {
         .Status => a.got_status(mut p, h)
+        .Pinned => a.got_pin(mut p, h)
         .Door(d) => a.at_door(mut p, d, h)
+        .Shell(s) => a.at_shell(mut p, s, h)
+        .Library(l) => a.at_library(mut p, l, h)
+        .Shelf(s) => a.at_shelf(mut p, s, h)
+        .Queue(q) => a.at_queue(mut p, q, h)
+        .Menu(u) => a.at_menu(mut p, u, h)
+        .Feed(f) => a.at_feed(mut p, f, h)
+        .Details(d) => a.at_details(mut p, d, h)
+        .Cover(c) => a.at_cover(mut p, c, h)
+        .Purchases(.Status) => a.stores_told(mut p, h)
+        .Player(x) => a.at_player(mut p, x, h)
+        .Story(s) => { a.at_story(mut p, s, h); if a.still { return } }
+        .Verdict(r) => a.at_verdict(mut p, r, h)
+        .Later(.Finish) => a.asks_finish(false)
+        .Later(.Unplay) => a.ask_done(.Unplay, false)
+        .Part(x) => a.part_came(mut p, x, h)
+        _ => a.at_rooms(mut p, m, h)
     }
+    if a.phase == Phase.Ready && a.user is .Some { if a.has(.Rooms) { a.settle_rooms(mut p) }; a.settle_shell(mut p) }
 }
 
 fn draw(a: App, mut v: dom.View<Msg>) {
@@ -41,29 +128,6 @@ fn draw(a: App, mut v: dom.View<Msg>) {
         .Loading => opening(mut v)
         .Server => a.server_setup(mut v)
         .Setup | .Login => a.auth_gate(mut v)
-        .Ready => v.words("main", "", "Signed in as ${if a.user is .Some(u) { u.username.clone() } else { "" }}")
-    }
-}
-
-fn icon(mut v: dom.View<Msg>, i: Icon, size: u64, hidden: bool) {
-    v.el("svg", "") { mut v =>
-        let s = "$size"
-        v.attr("xmlns", "http://www.w3.org/2000/svg")
-        v.attr("width", s)
-        v.attr("height", s)
-        v.attr("viewBox", "0 0 24 24")
-        v.attr("fill", "none")
-        v.attr("stroke", "currentColor")
-        v.attr("stroke-width", "2")
-        v.attr("stroke-linecap", "round")
-        v.attr("stroke-linejoin", "round")
-        v.attr("class", i.class)
-        if hidden { v.attr("aria-hidden", "true") }
-        for shape in i.inside.split("~") {
-            let parts = shape.split("|")
-            v.el(parts[0], "") { mut v =>
-                for k in 1..parts.len() { let kv: Option<std.text.Pair> = try std.text.split_once(parts[k], "="); if kv is .Some(x) { v.attr(x.before, x.after) } }
-            }
-        }
+        .Ready => if a.user is .Some { a.draw_shell(mut v); a.draw_rating(mut v); a.draw_popout(mut v); if a.has(.Story) { a.draw_story(mut v) } } else { v.words("main", "", "The demo is not here yet.") }
     }
 }

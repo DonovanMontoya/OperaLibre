@@ -1,0 +1,240 @@
+/// How administration looks: its frame, accounts, requests and books.
+namespace app
+
+fn App.draw_admin(a: App, mut v: dom.View<Msg>) {
+    let s = a.admin.section
+    v.el("section", "admin-shell admin-overlay") { mut v =>
+        v.attr("aria-label", "Administration")
+        v.el("div", "admin-navigation") { mut v =>
+            v.el("header", "admin-head") { mut v =>
+                v.el("div", "") { mut v =>
+                    v.el("span", "eyebrow") { mut v => icon(mut v, icon_shield_check(), 13, true); v.text(" Administration") }
+                    v.words("h1", "", "Library control room")
+                    v.words("p", "", "Manage accounts, permissions, and the books available from this server.")
+                }
+                v.el("button", "icon-button admin-close") { mut v => v.attr("aria-label", "Close administration"); plain(mut v, .Admin(.Close)); icon(mut v, icon_x(), 18, true) }
+            }
+            a.draw_admin_nav(mut v)
+            line(mut v, "admin-message error", "", a.admin.error)
+            if a.admin.notice.len() > 0 { v.el("p", "admin-message success") { mut v => icon(mut v, icon_check(), 14, true); v.text(" "); v.text(a.admin.notice) } }
+        }
+        match s {
+            .Overview => v.one_of("div", "admin-content", "overview") { mut v => a.draw_overview(mut v) }
+            .Users => v.one_of("div", "admin-content admin-user-layout", "users") { mut v => a.draw_users(mut v) }
+            .Requests => v.one_of("div", "admin-content", "requests") { mut v => a.draw_requests(mut v) }
+            .Books => v.one_of("div", "admin-content", "books") { mut v => a.draw_admin_books(mut v); a.draw_fast(mut v) }
+            .Imports => v.one_of("div", "admin-content", "imports") { mut v =>
+                a.draw_libro(mut v, true)
+                v.el("details", "libro-folder-optional") { mut v => v.on("toggle", .Admin(.FolderOpen)); v.words("summary", "", "Optional: import files from a server folder"); if a.admin.folder_open { a.draw_imports(mut v) } }
+            }
+            .Experiments => a.draw_experiments(mut v)
+        }
+    }
+}
+
+priv fn App.draw_admin_nav(a: App, mut v: dom.View<Msg>) {
+    let waiting: u64 = 0
+    for q in a.admin.requests { if q.status == "pending" { waiting += 1 } }
+    let approves = a.can_approve()
+    v.el("nav", "admin-nav") { mut v =>
+        v.attr("aria-label", "Admin sections"); v.on("size", .Admin(.NavSize))
+        for s in [Section.Overview, .Users, .Requests, .Books, .Imports, .Experiments] {
+            if s == Section.Requests && !approves { continue }
+            let on = s == a.admin.section
+            classed(mut v, "button", if on { "selected" } else { "" }) { mut v =>
+                if on { v.attr("aria-current", "page") }
+                plain(mut v, .Admin(.Go(s)))
+                icon(mut v, match s { .Overview => icon_database(), .Users => icon_users(), .Requests => icon_cloud_download(), .Experiments => icon_flask_conical(), .Imports => icon_import(), .Books => icon_book_open() }, 15, true)
+                v.text(match s { .Overview => "Overview", .Users => "Users & access", .Requests => if waiting > 0 { "Requests ($waiting)" } else { "Requests" }, .Experiments => "Experiments", .Imports => "Imports", .Books => "Downloaded books" })
+            }
+        }
+        if a.admin.section == Section.Experiments { v.one_of("div", "experiment-side-slot", "side") { mut v => a.draw_experiment_side(mut v) } }
+    }
+}
+
+priv fn metric(mut v: dom.View<Msg>, name: str, value: str, below: |mut dom.View<Msg>| -> ()) { v.el("article", "") { mut v => v.words("span", "", name); v.words("strong", "", value); v.el("small", "") { mut v => below(mut v) } } }
+
+priv fn App.draw_overview(a: App, mut v: dom.View<Msg>) {
+    let readers = 0u64
+    let admins = 0u64
+    let owners = 0u64
+    let waiting = 0u64
+    let direct = 0u64
+    for c in a.admin.users {
+        if !c.user.is_admin { readers += 1 } else if !c.user.is_owner { admins += 1 }
+        if c.user.is_owner { owners += 1 } else if c.access == "direct" { direct += 1 }
+    }
+    for q in a.admin.requests { if q.status == "pending" { waiting += 1 } }
+    let tracks = 0.0f64
+    let seconds = 0.0f64
+    for b in a.library.books { tracks += b.track_count; seconds += b.duration_seconds ?? 0.0 }
+    let approves = a.can_approve()
+    let owner = a.is_owner()
+    let scanning = a.admin.busy == "rescan"
+    v.el("div", "admin-metrics") { mut v =>
+        metric(mut v, "Accounts", "${a.admin.users.len()}") { mut v => v.text(counted(readers, "reader")); v.text(" · "); v.words("span", "", counted(admins, "admin")); v.text(" · "); v.words("span", "", counted(owners, "owner")) }
+        metric(mut v, "Downloaded books", "${a.library.books.len()}") { mut v => v.text(rules.count_label(tracks, "audio track", .None)); v.text(" on the server") }
+        metric(mut v, "Listening time", "${grouped(rules.round(seconds / 3600.0))}h") { mut v => v.text("available across the collection") }
+        metric(mut v, "Pending requests", if approves { "$waiting" } else { "—" }) { mut v => v.text(counted(direct, "account")); v.text(" can download directly") }
+    }
+    v.el("section", "admin-card admin-quick-actions") { mut v =>
+        v.el("div", "") { mut v => v.words("h2", "", "Library operations"); v.words("p", "", "Add a download to the collection or scan the server folders for changes.") }
+        v.el("div", "") { mut v =>
+            button(mut v, "", false, .Admin(.Upload)) { mut v => icon(mut v, icon_upload(), 15, true); v.text(" Upload audiobook") }
+            button(mut v, "", scanning, .Admin(.Rescan)) { mut v => busy_icon(mut v, scanning, icon_refresh_ccw(), 15); v.text("Rescan library") }
+        }
+    }
+    if owner { a.draw_move(mut v); a.draw_backup(mut v) } else { v.skip(); v.skip() }
+    a.draw_software(mut v)
+}
+
+priv fn refresh(mut v: dom.View<Msg>) { button(mut v, "quiet-button", false, .Admin(.Lists)) { mut v => icon(mut v, icon_refresh_ccw(), 14, true); v.text(" Refresh") } }
+
+priv fn choice_words(mut v: dom.View<Msg>, name: str, more: str) { v.el("span", "") { mut v => v.words("strong", "", name); if more.len() > 0 { v.words("small", "", more) } } }
+
+priv fn App.draw_users(a: App, mut v: dom.View<Msg>) {
+    let owner = a.is_owner()
+    let d = a.admin
+    v.el("section", "admin-card") { mut v =>
+        v.el("div", "admin-section-head admin-accounts-head") { mut v =>
+            v.el("div", "") { mut v => v.words("h2", "", "Accounts"); v.words("p", "", if owner { "Owners can manage administrators. Administrators can manage readers and the library." } else { "Manage reader accounts, passwords, and library access." }) }
+            v.el("button", "quiet-button admin-refresh-users") { mut v => v.attr("aria-label", "Refresh"); plain(mut v, .Admin(.Lists)); icon(mut v, icon_refresh_ccw(), 14, true); v.words("span", "", "Refresh") }
+        }
+        if d.loading { v.el("p", "admin-empty") { mut v => spin(mut v, 16); v.text(" Loading accounts…") } } else {
+            v.el("div", "admin-user-list") { mut v => for i in 0..d.users.len() { a.draw_account_card(mut v, i, owner) } }
+        }
+    }
+    let making = d.busy == "create"
+    v.el("form", "admin-card admin-create-user") { mut v =>
+        v.on("submit.prevent", .Admin(.Create))
+        kicker(mut v, icon_user_plus(), "New account")
+        v.words("h2", "", "Create a user")
+        v.el("label", "") { mut v => v.words("span", "", "Username"); v.el("input", "") { mut v => v.flag("required", true); v.value(d.new_name); v.on("input", .Admin(.NewName)) } }
+        v.el("label", "") { mut v => v.words("span", "", "Temporary password"); v.el("input", "") { mut v => v.attr("type", "password"); v.attr("minlength", "12"); v.attr("maxlength", "1024"); v.flag("required", true); v.value(d.new_word); v.on("input", .Admin(.NewWord)) } }
+        if owner { v.el("label", "") { mut v => v.words("span", "", "Role"); v.el("select", "") { mut v => v.value(d.new_role); v.on("change", .Admin(.NewRole)); option(mut v, "reader", "Reader"); option(mut v, "admin", "Administrator"); option(mut v, "owner", "Owner") } } }
+        else { v.words("p", "admin-empty", "New accounts are created as readers. An owner can promote them later.") }
+        sends(mut v, "", making || rules.trim(d.new_name).len() == 0 || units(d.new_word) < 12) { mut v => busy_icon(mut v, making, icon_user_plus(), 15); v.text(" Create account") }
+    }
+}
+
+priv fn App.draw_account_card(a: App, mut v: dom.View<Msg>, i: u64, owner: bool) {
+    let c = a.admin.users[i]
+    let u = c.user
+    let k = i.to_u32()
+    let busy = a.admin.busy
+    let me = u.id == a.user_id()
+    let all = c.all_books()
+    let still = busy.len() > 0
+    let books = a.library.books.len()
+    let may = owner || !u.is_admin
+    v.one_of("article", "admin-user", u.id) { mut v =>
+        v.el("div", "admin-user-head") { mut v =>
+            v.el("div", "admin-avatar") { mut v => let picture = u.picture(); face(mut v, u, picture) }
+            v.el("div", "") { mut v =>
+                v.words("strong", "", u.username)
+                let what = if u.is_owner { "Owner" } else if u.is_admin { "Administrator" } else if all { "Reader · all books" } else { "Reader · ${if c.allowed is .Some(l) { l.len() } else { 0u64 }} of $books books" }
+                v.words("span", "", if me { "$what · you" } else { what })
+            }
+            v.el("div", "admin-row-actions") { mut v => if !me {
+                button(mut v, "", still || !may || (!owner && c.access == "direct"), .Admin(.Reset(k))) { mut v => icon(mut v, icon_key_round(), 13, true); v.text(" Reset password") }
+                button(mut v, "danger", still || !may, .Admin(.Delete(k))) { mut v => icon(mut v, icon_trash2(), 13, true); v.text(" Delete") }
+            } }
+        }
+        v.el("div", "admin-access") { mut v =>
+            if owner {
+                v.el("div", "admin-libation-access") { mut v =>
+                    choice_words(mut v, "Account role", "")
+                    v.el("select", "") { mut v =>
+                        v.attr("aria-label", "Role for ${u.username}"); v.flag("disabled", me || busy == "role:${u.id}"); v.value(c.role()); v.on("change", .Admin(.Role(k)))
+                        option(mut v, "reader", "Reader"); option(mut v, "admin", "Administrator"); option(mut v, "owner", "Owner")
+                    }
+                }
+            } else { v.skip() }
+            if !u.is_owner {
+                v.el("div", "admin-libation-access") { mut v =>
+                    choice_words(mut v, "Libation downloads", "Choose whether this account can download directly or must request each title.")
+                    v.el("select", "") { mut v =>
+                        v.attr("aria-label", "Libation access for ${u.username}"); v.flag("disabled", busy == "libation-access:${u.id}" || (u.is_admin && !owner)); v.value(c.access); v.on("change", .Admin(.Access(k)))
+                        option(mut v, "approval", "Approval required")
+                        v.el("option", "") { mut v => v.attr("value", "direct"); v.flag("disabled", !owner); v.text(if owner { "Allow direct downloads" } else { "Allow direct downloads (owner only)" }) }
+                    }
+                }
+            } else { v.skip() }
+            if u.is_owner { v.el("div", "admin-all-access") { mut v => choice_words(mut v, "Can approve requests", "Always allowed for owners") } } else if u.is_admin {
+                v.el("label", "admin-all-access") { mut v =>
+                    v.el("input", "") { mut v => v.attr("type", "checkbox"); v.checked(c.approves); v.flag("disabled", !owner || busy == "approval:${u.id}"); v.on("change", .Admin(.Approval(k))) }
+                    choice_words(mut v, "Can approve requests", "May approve or decline per-book Libation download requests")
+                }
+            } else {
+                let saving = busy == "access:${u.id}"
+                v.el("label", "admin-all-access") { mut v =>
+                    v.el("input", "") { mut v => v.attr("type", "checkbox"); v.checked(all); v.flag("disabled", saving); v.on("change", .Admin(.AllBooks(k))) }
+                    choice_words(mut v, "All books", "New downloads are included automatically")
+                }
+                if !all { v.el("div", "admin-book-checks") { mut v =>
+                    for at in a.admin.order { v.one_of("label", "", a.library.books[at].id) { mut v =>
+                        v.el("input", "") { mut v => v.attr("type", "checkbox"); v.checked(at < c.has.len() && c.has[at]); v.flag("disabled", saving); v.on("change", .Admin(.Book(k, at.to_u32()))) }
+                        v.words("span", "", a.library.books[at].title)
+                    } }
+                    if books == 0 { v.words("p", "", "No books are currently downloaded.") }
+                } }
+            }
+        }
+    }
+}
+
+priv fn App.draw_requests(a: App, mut v: dom.View<Msg>) {
+    let still = a.admin.busy.len() > 0
+    v.el("section", "admin-card") { mut v =>
+        v.el("div", "admin-section-head") { mut v => v.el("div", "") { mut v => v.words("h2", "", "Libation requests"); v.words("p", "", "Approve a title to queue its download for the requesting account.") }; refresh(mut v) }
+        v.el("div", "admin-request-list") { mut v =>
+            for i in 0..a.admin.requests.len() {
+                let q = a.admin.requests[i]
+                v.one_of("article", "admin-request ${q.status}", q.id) { mut v =>
+                    v.el("div", "") { mut v => v.words("strong", "", q.title); v.el("span", "") { mut v => v.text(q.username); if q.profile_name.len() > 0 { v.text(" · "); v.text(q.profile_name) }; v.text(" "); v.words("small", "admin-request-asin", q.asin) } }
+                    v.words("span", "admin-request-state", q.status)
+                    if q.status == "pending" && q.user_id != a.user_id() {
+                        v.el("div", "admin-row-actions") { mut v =>
+                            button(mut v, "", still, .Admin(.Decide(i.to_u32(), true))) { mut v => icon(mut v, icon_check(), 13, true); v.text(" Approve") }
+                            button(mut v, "danger", still, .Admin(.Decide(i.to_u32(), false))) { mut v => icon(mut v, icon_x(), 13, true); v.text(" Decline") }
+                        }
+                    } else if q.status == "pending" { v.words("span", "admin-request-state", "Another approver required") }
+                }
+            }
+            if a.admin.requests.len() == 0 { v.words("p", "admin-empty", "No Libation download requests yet.") }
+        }
+    }
+}
+
+priv fn App.draw_admin_books(a: App, mut v: dom.View<Msg>) {
+    let still = a.admin.busy.len() > 0
+    v.el("section", "admin-card") { mut v =>
+        v.el("div", "admin-section-head") { mut v =>
+            v.el("div", "") { mut v => v.words("h2", "", "Downloaded books"); v.words("p", "", "These titles are stored in the OperaLibre library and can be streamed or downloaded by permitted users.") }
+            button(mut v, "", false, .Admin(.Upload)) { mut v => icon(mut v, icon_upload(), 14, true); v.text(" Add book") }
+        }
+        v.el("div", "admin-library-list") { mut v =>
+            for at in a.admin.order {
+                let b = a.library.books[at]
+                let n = if at < a.admin.grants.len() { a.admin.grants[at] } else { 0u64 }
+                v.one_of("div", "admin-library-row", b.id) { mut v =>
+                    v.el("button", "admin-book-open") { mut v =>
+                        plain(mut v, .Admin(.OpenBook(at.to_u32())))
+                        v.el("span", "admin-book-cover") { mut v =>
+                            let source = a.cover_source(b, true)
+                            if source.len() > 0 { v.el("img", "") { mut v => v.attr("src", source); v.attr("loading", "lazy"); v.attr("decoding", "async"); v.attr("alt", "") } } else { icon(mut v, icon_book_open(), 18, true) }
+                        }
+                        v.el("span", "") { mut v => v.words("strong", "", b.title); v.words("small", "", "${b.author ?? "Unknown author"} · ${rules.number(b.track_count)} track${many(b.track_count)}") }
+                        v.el("span", "admin-grant-count") { mut v => v.attr("aria-label", rules.count_label(n.to_f64(), "account with access", .Some("accounts with access"))); icon(mut v, icon_users(), 13, true); v.text(" $n") }
+                    }
+                    v.el("button", "admin-delete-book danger") { mut v =>
+                        v.attr("aria-label", "Delete downloaded copy of ${b.title}"); v.flag("disabled", still); plain(mut v, .Admin(.DeleteBook(at.to_u32())))
+                        busy_icon(mut v, a.admin.busy == "book:${b.id}", icon_trash2(), 14)
+                        v.words("span", "", "Delete copy")
+                    }
+                }
+            }
+            if a.library.books.len() == 0 { v.words("p", "admin-empty", "No downloaded books were found. Upload one or rescan the library.") }
+        }
+    }
+}

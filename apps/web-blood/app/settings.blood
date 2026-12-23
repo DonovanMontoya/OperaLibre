@@ -1,0 +1,213 @@
+/// The settings page of the phone apps, and what the personal pages have in common. In a browser the account menu has
+/// the settings; both change the same values.
+namespace app
+
+const DARK_MODE: str = "operalibre.iosDarkMode"
+const DARK_THEME: str = "operalibre.darkTheme"
+const LIGHT_THEME: str = "operalibre.lightTheme"
+const ROTATION: str = "operalibre.rotationLock"
+const DROP_FINISHED: str = "operalibre.downloads.removeWhenFinished"
+const GIFTS: str = "operalibre.giftReceiving.v1"
+const GAMES: str = "operalibre.games.enabled"
+const PAGE_TURN: str = "operalibre.readerPageTurn"
+
+/// The first of each is how the app looks without a choice, so it is not named on the page.
+const DARK_THEMES: [(str, str); 5] = [("warm", "Warm"), ("graphite", "Graphite"), ("midnight", "Midnight"), ("reading-room", "Reading Room"), ("true-black", "True Black")]
+const LIGHT_THEMES: [(str, str); 5] = [("parchment", "Parchment"), ("linen", "Linen"), ("sage", "Sage"), ("harbor", "Harbor"), ("pure-white", "Pure White")]
+const MODES: [(str, str); 3] = [("light", "Light"), ("dark", "Dark"), ("system", "System")]
+const ORIENTATIONS: [str; 7] = ["natural", "landscape", "portrait", "portrait-primary", "portrait-secondary", "landscape-primary", "landscape-secondary"]
+const APP_ICONS: [(str, str); 8] = [("Classic", "Classic"), ("Midnight", "Midnight"), ("Fern", "Fern"), ("Marigold", "Marigold"), ("Porcelain", "Black on white"), ("Plum", "Plum"), ("Lagoon", "Lagoon"), ("Graphite", "White on black")]
+
+/// The pages of a phone's tab bar that are here.
+@derive(Copy, Eq)
+enum Tab { Shelf, Settings }
+
+struct Settings {
+    tab: Tab = .Shelf
+    /// Whether the device is set to dark.
+    night: bool = false
+    /// How it looks: places in the lists above. `next` waits for the page to dissolve into it.
+    mode: u64 = 2
+    dark: u64 = 0
+    light: u64 = 0
+    next: u64 = 2
+    locked: bool = false
+    locking: bool = false
+    lock_error: str = ""
+    /// The way up it is being locked to.
+    way: str = ""
+    icon: str = ""
+    icon_busy: bool = false
+    icon_error: str = ""
+    drops: bool = false
+    gifts: bool = false
+    games: bool = true
+    turns: bool = true
+    aliases: Aliases = Aliases {}
+}
+
+@derive(Copy)
+enum SettingsMsg {
+    Tab(Tab), Night, Mode(u32), Dissolved, Dark(u32), Light(u32), Repaint
+    Icon(u32), IconIs, IconSet
+    Rotate, Turned, Locked, Unlocked
+    AddFiles, Speed, Preset(u32), Drops, Gifts, Games, PageTurn
+    AliasName, AliasUrl, AliasWord, AddAlias, AliasId, UseAlias(u32), ForgetAlias(u32), AliasSignIn, NoSignIn, AliasThere, AliasIn, AliasReached
+}
+
+fn App.is_ios(a: App) -> bool { a.env.platform == "ios" }
+fn App.can_lock(a: App) -> bool { a.env.platform == "android" || (a.is_ios() && !a.env.ipad) }
+
+/// A little knock of the phone: `picking` for a choice moving on, else for a button.
+@inline(never)
+fn App.buzz(a: App, mut p: dom.Page<Msg>, picking: bool) {
+    if !a.env.is_native() { return }
+    let _ = p.ask("plugin", if picking { "{\"name\":\"Haptics\",\"method\":\"selectionChanged\"}" } else { "{\"name\":\"Haptics\",\"method\":\"impact\",\"with\":{\"style\":\"LIGHT\"}}" }, .None)
+}
+
+@inline(never)
+priv fn place_of(all: [(str, str)], stored: Option<str>) -> u64 { if stored is .Some(s) { for i in 0..all.len() { if all[i].0 == s { return i } } }; 0 }
+
+/// Looks and orientation hold for the whole page, also before anybody signed in.
+fn App.start_settings(mut a: App, mut p: dom.Page<Msg>) {
+    if !a.env.is_native() { return }
+    a.settings.dark = place_of(DARK_THEMES, a.stored(DARK_THEME))
+    a.settings.light = place_of(LIGHT_THEMES, a.stored(LIGHT_THEME))
+    // Earlier versions kept a plain yes or no.
+    a.settings.next = match a.stored(DARK_MODE) ?? "" { "dark" | "true" => 1, "light" | "false" => 0, _ => 2 }
+    a.settings.mode = a.settings.next
+    if a.is_ios() {
+        a.apply_theme(mut p, true)
+        a.apply_theme(mut p, false)
+        a.status_bar(mut p)
+        let _ = p.watch("media", "{\"query\":\"(prefers-color-scheme: dark)\"}", .Settings(.Night))
+    }
+    let way = a.stored(ROTATION) ?? ""
+    a.settings.locked = { let known = false; for o in ORIENTATIONS { if o == way { known = true } }; known }
+    if a.settings.locked && a.can_lock() { a.lock_to(mut p, way, .None) }
+}
+
+fn App.leave_settings(mut a: App, mut p: dom.Page<Msg>) {
+    if a.has(.Story) { a.close_story(mut p) }
+    // What was on its way was stopped with everything else.
+    a.parts = Parts { here: a.parts.here.clone() }
+    a.ledger = Ledger {}
+    a.sharing = Sharing {}
+    a.verdict = Verdict {}
+    let s = a.settings
+    a.settings = Settings { night: s.night, mode: s.mode, next: s.next, dark: s.dark, light: s.light, locked: s.locked }
+}
+
+/// What an account finds on this device.
+fn App.open_settings(mut a: App, mut p: dom.Page<Msg>) {
+    if a.is_ios() { let _ = p.watch("media", "{\"query\":\"(prefers-color-scheme: dark)\"}", .Settings(.Night)) }
+    a.settings.drops = a.stored(DROP_FINISHED) == Option<str>.Some("true")
+    a.settings.gifts = a.stored(GIFTS) == Option<str>.Some("on")
+    a.settings.games = a.stored(GAMES) != Option<str>.Some("false")
+    a.settings.turns = a.stored(PAGE_TURN) != Option<str>.Some("0")
+    a.settings.aliases.all = read_aliases(a.stored(ALIASES) ?? "[]")
+}
+
+priv fn App.is_dark(a: App) -> bool { a.settings.mode == 1 || (a.settings.mode == 2 && a.settings.night) }
+@inline(never)
+priv fn App.apply_theme(a: App, mut p: dom.Page<Msg>, dark: bool) {
+    let i = if dark { a.settings.dark } else { a.settings.light }
+    root(mut p, if dark { "data-dark-theme" } else { "data-light-theme" }, if i == 0 { .None } else { .Some(if dark { DARK_THEMES[i].0.clone() } else { LIGHT_THEMES[i].0.clone() }) })
+}
+@inline(never)
+priv fn App.apply_mode(a: App, mut p: dom.Page<Msg>) { root(mut p, ".dark-mode", if a.is_dark() { .Some("") } else { .None }) }
+/// The signs of the status bar follow the app's own looks.
+@inline(never)
+priv fn App.status_bar(a: App, mut p: dom.Page<Msg>) { let _ = p.ask("plugin", "{\"name\":\"StatusBar\",\"method\":\"setStyle\",\"with\":{\"style\":\"${match a.settings.next { 0 => "LIGHT", 1 => "DARK", _ => "DEFAULT" }}\"}}", .None) }
+@inline(never)
+priv fn App.lock_to(a: App, mut p: dom.Page<Msg>, way: str, move then: Option<Msg>) { let _ = p.ask("plugin", "{\"name\":\"ScreenOrientation\",\"method\":\"lock\",\"with\":{\"orientation\":${quoted(way)}}}", then) }
+/// Where a change can be seen, the page dissolves into it.
+@inline(never)
+priv fn App.dissolve(mut a: App, mut p: dom.Page<Msg>, seen: bool, move m: SettingsMsg, h: dom.Heard) { if seen && a.env.turns && !a.shell.calm { let _ = p.ask("turn", "{}", .Some(.Settings(m))) } else { a.at_settings(mut p, m, h) } }
+
+fn App.at_settings(mut a: App, mut p: dom.Page<Msg>, m: SettingsMsg, h: dom.Heard) {
+    match m {
+        .Tab(t) => {
+            if t == Tab.Settings && a.settings.tab != t { a.sharing = Sharing {}; a.ask_icon(mut p) }
+            a.settings.tab = t
+        }
+        .Night => { a.settings.night = h.status == 1; a.dissolve(mut p, true, .Repaint, h) }
+        .Mode(i) => {
+            let i = i.to_u64()
+            if i == a.settings.mode { return }
+            a.keep(mut p, DARK_MODE, MODES[i].0)
+            a.settings.next = i
+            let before = a.is_dark()
+            a.dissolve(mut p, before != (i == 1 || (i == 2 && a.settings.night)), .Dissolved, h)
+            a.status_bar(mut p)
+            a.buzz(mut p, false)
+        }
+        .Dissolved => { a.settings.mode = a.settings.next; a.apply_mode(mut p) }
+        .Dark(i) => {
+            if i.to_u64() == a.settings.dark { return }
+            a.settings.dark = i.to_u64()
+            a.keep(mut p, DARK_THEME, DARK_THEMES[i.to_u64()].0)
+            let on = a.is_dark()
+            a.dissolve(mut p, on, .Repaint, h)
+            a.buzz(mut p, false)
+        }
+        .Light(i) => {
+            if i.to_u64() == a.settings.light { return }
+            a.settings.light = i.to_u64()
+            a.keep(mut p, LIGHT_THEME, LIGHT_THEMES[i.to_u64()].0)
+            let on = !a.is_dark()
+            a.dissolve(mut p, on, .Repaint, h)
+            a.buzz(mut p, false)
+        }
+        .Repaint => { a.apply_theme(mut p, true); a.apply_theme(mut p, false); a.apply_mode(mut p) }
+        .Icon(i) => {
+            let name = APP_ICONS[i.to_u64()].0
+            if a.settings.icon_busy || a.settings.icon == name { return }
+            a.settings.icon_busy = true
+            a.settings.icon_error = ""
+            let _ = p.ask("plugin", "{\"name\":\"AppIcon\",\"method\":\"select\",\"with\":{\"name\":${quoted(name)}}}", .Some(.Settings(.IconSet)))
+        }
+        .IconIs => if h.status == 1 { a.settings.icon = text_in(h.text, "name") } else { a.settings.icon_error = "Couldn’t read the current app icon." }
+        .IconSet => { a.settings.icon_busy = false; if h.status == 1 { a.settings.icon = text_in(h.text, "name") } else { a.settings.icon_error = "Couldn’t change the app icon. Try again." } }
+        .Rotate => {
+            a.settings.locking = true
+            a.settings.lock_error = ""
+            let _ = p.ask("plugin", "{\"name\":\"ScreenOrientation\",\"method\":\"${if a.settings.locked { "unlock" } else { "orientation" }}\"}", .Some(.Settings(if a.settings.locked { .Unlocked } else { .Turned })))
+        }
+        .Turned => {
+            if h.status != 1 { a.lock_failed(h); return }
+            let way = text_in(h.text, "type")
+            a.settings.way = way.clone()
+            a.lock_to(mut p, way, .Some(.Settings(.Locked)))
+        }
+        .Locked => {
+            if h.status != 1 { a.lock_failed(h); return }
+            let way = a.settings.way.clone()
+            a.keep(mut p, ROTATION, way)
+            a.settings.locked = true
+            a.settings.locking = false
+            a.buzz(mut p, false)
+        }
+        .Unlocked => {
+            if h.status != 1 { a.lock_failed(h); return }
+            a.forget(mut p, ROTATION)
+            a.settings.locked = false
+            a.settings.locking = false
+            a.buzz(mut p, false)
+        }
+        // The file chooser comes with the phone shell.
+        .AddFiles => ()
+        .Speed => a.set_speed(mut p, rules.to_number(h.text))
+        .Preset(i) => a.set_speed(mut p, rules.SPEED_PRESETS[i.to_u64()])
+        .Drops => { a.settings.drops = !a.settings.drops; a.keep(mut p, DROP_FINISHED, yes_no(a.settings.drops)) }
+        .Gifts => { a.settings.gifts = !a.settings.gifts; if a.settings.gifts { a.keep(mut p, GIFTS, "on") } else { a.forget(mut p, GIFTS) } }
+        .Games => { a.settings.games = !a.settings.games; a.keep(mut p, GAMES, yes_no(a.settings.games)) }
+        .PageTurn => { a.settings.turns = !a.settings.turns; a.keep(mut p, PAGE_TURN, if a.settings.turns { "1" } else { "0" }) }
+        _ => a.at_alias(mut p, m, h)
+    }
+}
+
+@inline(never)
+priv fn App.lock_failed(mut a: App, h: dom.Heard) { a.settings.locking = false; a.settings.lock_error = if h.text.len() > 0 { h.text.clone() } else { "Could not change the rotation lock." } }
+@inline(never)
+priv fn App.ask_icon(mut a: App, mut p: dom.Page<Msg>) { a.settings.icon = ""; a.settings.icon_error = ""; if a.env.plugins.contains("AppIcon") { let _ = p.ask("plugin", "{\"name\":\"AppIcon\",\"method\":\"current\"}", .Some(.Settings(.IconIs))) } }

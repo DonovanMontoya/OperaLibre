@@ -1,0 +1,13 @@
+/// The parts of the app that are not here yet. Each has its place in the page and a message, so that whoever writes one
+/// moves its lines to a file of its own and touches nothing else than its case in `Msg`.
+namespace app
+
+/// What was asked of something with a window of its own; for those that are missing nothing happens yet.
+@derive(Copy)
+enum Later { Reader, Upload, AddEbook, EditBook, Finish, Unplay, SendToKobo, Ledger, Assistants, Administration }
+
+/// The reading room, over the whole shell.
+fn App.reader_open(_a: App) -> bool { false }
+fn App.draw_reader(_a: App, mut _v: dom.View<Msg>) {}
+/// Questions about a book: finished, unplayed, another alignment.
+fn App.draw_dialogs(a: App, mut v: dom.View<Msg>) { a.room(mut v, .Resync); a.draw_done(mut v) }

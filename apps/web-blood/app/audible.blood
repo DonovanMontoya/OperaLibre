@@ -1,0 +1,495 @@
+/// Audible through Libation on the server: connecting accounts, looking for new purchases and adding all of them. The
+/// purchases themselves are not listed here yet.
+namespace app
+
+const SETUP_DOCS: str = "https://donovanmontoya.github.io/OperaLibre/libation.html"
+const MARKETS: [(str, str); 9] = [("us", "United States"), ("uk", "United Kingdom"), ("ca", "Canada"), ("de", "Germany"), ("fr", "France"), ("au", "Australia"), ("jp", "Japan"), ("in", "India"), ("es", "Spain")]
+
+struct AudibleAccount { id: str = "", login: str = "", name: str = "", locale: str = "", signed_in: bool = false, managed: bool = false, state: str = "", refreshed: Option<f64> = .None, error: str = "" }
+fn AudibleAccount.title(x: AudibleAccount) -> str { if x.name.len() > 0 { x.name.clone() } else { x.login.clone() } }
+/// A sign-in begun at Amazon and not finished.
+struct Pending { session: str = "", profile: str = "", url: str = "", expires: f64 = 0.0 }
+struct AudibleState { enabled: bool = false, accounts: Vec<AudibleAccount> = [], hours: f64 = 0.0, refreshed: Option<f64> = .None, automatic: Vec<str> = [], pending: Option<Pending> = .None }
+struct Check { id: str = "", name: str = "", ready: bool = false, words: str = "" }
+struct SetupState { checks: Vec<Check> = [], can_sign_in: bool = false, busy: bool = false }
+
+/// Seconds, which older servers write as text.
+priv fn seconds_in(mut r: rules.Reader) -> Option<f64> { if r.kind() == "text" { .Some(rules.to_number(r.text())) } else { r.maybe_number() } }
+priv fn read_pending(mut r: rules.Reader) -> Option<Pending> {
+    if !r.object() { return .None }
+    let x = Pending {}
+    while r.key() is .Some(k) { match k { "sessionId" => x.session = r.text(), "profileId" => x.profile = r.text(), "loginUrl" => x.url = r.text(), "expiresAt" => x.expires = r.number(), _ => r.skip() } }
+    .Some(x)
+}
+priv fn read_audible_account(mut r: rules.Reader) -> AudibleAccount {
+    let x = AudibleAccount {}
+    if r.object() { while r.key() is .Some(k) { match k {
+        "id" => x.id = r.text(), "accountId" => x.login = r.text(), "name" => x.name = r.text(), "locale" => x.locale = r.text(), "authenticated" => x.signed_in = r.maybe_flag() ?? false, "managed" => x.managed = r.maybe_flag() ?? false,
+        "connectionState" => x.state = r.text(), "lastSuccessfulRefresh" => x.refreshed = seconds_in(mut r), "lastError" => x.error = r.text(), _ => r.skip(),
+    } } }
+    x
+}
+priv fn read_audible(text: str) -> Option<AudibleState> {
+    let r = rules.Reader.new(text)
+    let x = AudibleState {}
+    if !r.object() { return .None }
+    while r.key() is .Some(k) { match k {
+        "enabled" => x.enabled = r.maybe_flag() ?? false, "accounts" => { if r.list() { while r.more() { x.accounts.push(read_audible_account(mut r)) } } }, "autoRefreshHours" => x.hours = r.number(),
+        "lastSuccessfulRefresh" => x.refreshed = seconds_in(mut r), "autoImportAccountIds" => x.automatic = r.texts(), "pendingLogin" => x.pending = read_pending(mut r), _ => r.skip(),
+    } }
+    if r.ends() { .Some(x) } else { .None }
+}
+priv fn read_setup(text: str) -> Option<SetupState> {
+    let r = rules.Reader.new(text)
+    let x = SetupState {}
+    if !r.object() { return .None }
+    while r.key() is .Some(k) { match k {
+        "canSignIn" => x.can_sign_in = r.maybe_flag() ?? false, "busy" => x.busy = r.maybe_flag() ?? false,
+        "checks" => { if r.list() { while r.more() {
+            let c = Check {}
+            if r.object() { while r.key() is .Some(f) { match f { "id" => c.id = r.text(), "label" => c.name = r.text(), "ready" => c.ready = r.maybe_flag() ?? false, "message" => c.words = r.text(), _ => r.skip() } } }
+            x.checks.push(c)
+        } } },
+        _ => r.skip(),
+    } }
+    if r.ends() { .Some(x) } else { .None }
+}
+
+@derive(Copy, Eq)
+enum SignPhase { Idle, Starting, Completing, Cancelling }
+/// The window for signing in. The address it ends with is a key to the account: it is dropped as it is sent.
+struct SignIn { open: bool = false, trap: u32 = 0, again: bool = false, fixed_name: bool = false, profile: str = "", label: str = "", login: str = "", locale: str = "us", session: Option<Pending> = .None, answer: str = "", phase: SignPhase = .Idle, error: str = "", timer: u32 = 0 }
+
+struct Audible {
+    shown: bool = false
+    round: u32 = 0
+    state: Option<AudibleState> = .None
+    state_error: str = ""
+    setup: Option<SetupState> = .None
+    checking: bool = false
+    /// Somebody pressed the button for the check, so how it went is shown for a while: "ready", "attention" or "failed".
+    show_result: bool = false
+    result: str = ""
+    error: str = ""
+    notice: str = ""
+    busy: str = ""
+    /// What is said once the state was read again.
+    then: str = ""
+    managing: bool = false
+    trap: u32 = 0
+    editing: str = ""
+    label: str = ""
+    removing: str = ""
+    sign: SignIn = SignIn {}
+    jobs: Vec<rules.Job> = []
+    asking_jobs: bool = false
+    refreshing: bool = false
+    adding: bool = false
+    job_error: str = ""
+}
+
+@derive(Copy)
+enum AudibleMsg { Setup, Check, ResultOver, Jobs, JobsTick, Visible, Manage, Unmanage, Connect, Continue, Again(u32), Cancel, Rename(u32), Label, SaveLabel, NoLabel, Remove(u32), Keep, RemoveSure, Automatic(u32), Refresh, AddAll, SignClose, SignLabel, SignLogin, SignLocale, SignStart, SignAnswer, SignFinish, SignOver }
+
+fn App.audible_shown(a: App) -> bool { a.is_admin() && (a.purchases.source == Source.Audible || a.purchases.source == Source.All) }
+
+fn App.settle_audible(mut a: App, mut p: dom.Page<Msg>) {
+    let want = a.audible_shown()
+    if want == a.audible.shown { return }
+    p.stop(a.audible.trap)
+    p.stop_where { m => m is .Audible(_) }
+    if !want { a.end_sign_in(mut p) }
+    // The state, and jobs under way, stay known; the rest is the page's.
+    a.audible = Audible { shown: want, round: a.audible.round + 1, state: a.audible.state.clone(), jobs: a.audible.jobs.clone() }
+    if !want { return }
+    when_seen_again(mut p, .Audible(.Visible))
+    a.ask_setup(mut p, false)
+    a.ask_audible_jobs(mut p)
+}
+priv fn App.ask_setup(mut a: App, mut p: dom.Page<Msg>, show: bool) { p.stop_where { m => m is .Audible(.Setup) }; a.audible.checking = true; a.audible.show_result = show; a.audible.error = ""; a.audible.result = ""; a.ask(mut p, "GET", "/api/libation/setup", .None, .Audible(.Setup)) }
+
+/// The state was asked for, by the clock or after a change here.
+fn App.audible_status_came(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    if h.status == 200 { if read_audible(h.text) is .Some(x) { a.take_audible(x) } }
+    let good = h.status == 200 || h.status == 304
+    a.audible.state_error = if good { "" } else { said(h, "The Audible connection status could not be checked.") }
+    if a.audible.then.len() > 0 { a.audible.notice = a.audible.then.clone(); a.audible.then = ""; a.audible.busy = ""; a.audible.editing = ""; a.audible.removing = "" }
+    if a.audible.checking && a.audible.setup is .Some(x) {
+        a.audible.checking = false
+        if a.audible.show_result { a.audible.show_result = false; a.audible.result = if !good { "failed" } else if x.checks.len() > 0 && x.all_ready() { "ready" } else { "attention" }; let _ = after(mut p, 4000.0, .Audible(.ResultOver)) }
+    }
+}
+/// The badges elsewhere count the accounts that are signed out.
+priv fn App.take_audible(mut a: App, x: AudibleState) { let n: u64 = 0; for c in x.accounts { if !c.signed_in { n += 1 } }; a.purchases.broken = n; a.audible.state = .Some(x.clone()) }
+fn App.audible_refreshing(a: App) -> bool { a.audible.shown && (a.audible.refreshing || a.audible_job("libation-sync")) }
+/// Not without anybody signed in, during a sign-in, or twice.
+fn App.can_look_at_audible(a: App) -> bool { if a.audible.state is .Some(x) { let any = false; for c in x.accounts { if c.signed_in { any = true } }; any && x.enabled && !x.signing_in() && !a.audible_refreshing() } else { false } }
+priv fn SetupState.all_ready(x: SetupState) -> bool { for c in x.checks { if !c.ready { return false } }; true }
+priv fn AudibleState.signing_in(x: AudibleState) -> bool { if x.pending is .Some { return true }; for c in x.accounts { if c.state == "signing_in" { return true } }; false }
+priv fn App.audible_account(a: App, i: u32) -> AudibleAccount { if a.audible.state is .Some(x) { if i.to_u64() < x.accounts.len() { return x.accounts[i.to_u64()].clone() } }; AudibleAccount {} }
+priv fn App.audible_signing(a: App) -> bool { if a.audible.state is .Some(x) { x.signing_in() } else { false } }
+priv fn App.can_sign_in(a: App) -> bool { if a.audible.setup is .Some(x) { x.can_sign_in } else { false } }
+priv fn App.audible_job(a: App, kind: str) -> bool { for j in a.audible.jobs { if j.kind == kind && j.is_pending() { return true } }; false }
+
+priv fn App.ask_audible_jobs(mut a: App, mut p: dom.Page<Msg>) { if a.audible.asking_jobs { return }; p.stop_where { m => m is .Audible(.JobsTick) }; a.audible.asking_jobs = true; let _ = a.ask_kept(mut p, "/api/jobs", .Audible(.Jobs)) }
+
+/// Changes an account. `kind` says what follows: an answer that is the new state, or one that has to be asked for.
+priv fn App.change_audible(mut a: App, mut p: dom.Page<Msg>, id: str, kind: str, told: str, method: str, path: str, body: Option<str>) {
+    if a.audible.busy.len() > 0 { return }
+    a.audible.busy = id.clone(); a.audible.error = ""; a.audible.notice = ""
+    let n = a.note(.AudibleAccount, a.audible.round, id, told, kind)
+    a.send(mut p, n, method, path, body)
+}
+
+fn App.at_audible(mut a: App, mut p: dom.Page<Msg>, m: AudibleMsg, h: dom.Heard) {
+    if !a.audible.shown { return }
+    let still = a.audible.busy.len() > 0
+    match m {
+        .Setup => {
+            let got: Option<SetupState> = if went_well(h) { read_setup(h.text) } else { .None }
+            let .Some(x) = got else { a.audible.checking = false; a.audible.error = said(h, "Setup could not be checked."); if a.audible.show_result { a.audible.show_result = false; a.audible.result = "failed"; let _ = after(mut p, 4000.0, .Audible(.ResultOver)) }; return }
+            a.audible.setup = .Some(x)
+            a.look_at_purchases(mut p, 0.0)
+        }
+        .Check => if !a.audible.checking { a.ask_setup(mut p, true) }
+        .ResultOver => a.audible.result = ""
+        .JobsTick | .Visible => if seen(h) { a.ask_audible_jobs(mut p) }
+        .Jobs => {
+            a.audible.asking_jobs = false
+            if a.kept_answer("/api/jobs", h) is .Some(text) {
+                let r = rules.Reader.new(text)
+                let all = rules.read_jobs(mut r)
+                let next = rules.libation_jobs(all, a.audible.jobs)
+                let ended = false
+                for j in a.audible.jobs { if !j.is_pending() { continue }; for k in next { if k.id == j.id && !k.is_pending() { ended = true; if k.status == "failed" { a.audible.job_error = k.summary() } } } }
+                a.audible.jobs = next
+                if ended { a.load(mut p) }
+            }
+            let _ = after(mut p, if rules.has_active_job(a.audible.jobs) { 1200.0 } else { 15000.0 }, .Audible(.JobsTick))
+        }
+        .Manage => { a.audible.managing = true; a.audible.trap = trap(mut p, ".audible-management-dialog", .Audible(.Unmanage)) }
+        .Unmanage => { p.stop(a.audible.trap); a.audible.managing = false }
+        .Connect => if a.can_sign_in() && !still { a.open_sign_in(mut p, AudibleAccount {}, .None) }
+        .Continue => if a.audible.state is .Some(x) { if x.pending is .Some(q) { let c = for k in x.accounts { if k.id == q.profile { break k.clone() } } else { AudibleAccount {} }; let w = q.clone(); a.open_sign_in(mut p, c, .Some(w)) } }
+        .Again(i) => { let c = a.audible_account(i); if c.id.len() > 0 && a.can_sign_in() && !still && !a.audible_signing() { a.open_sign_in(mut p, c, .None) } }
+        .Cancel => if a.audible.state is .Some(x) { if x.pending is .Some(q) { let s = q.session.clone(); a.change_audible(mut p, "cancel", "cancel", "Sign-in cancelled.", "DELETE", "/api/libation/accounts/login/${rules.percent(s)}", .None) } }
+        .Rename(i) => { let c = a.audible_account(i); a.audible.editing = if a.audible.editing == c.id { "" } else { c.id.clone() }; a.audible.label = c.name.clone() }
+        .Label => a.audible.label = h.text.clone()
+        .NoLabel => a.audible.editing = ""
+        .SaveLabel => { let id = a.audible.editing.clone(); let to = rules.trim(a.audible.label).to_owned(); if id.len() > 0 && to.len() > 0 { a.change_audible(mut p, id, "state", "Account renamed.", "PUT", "/api/libation/accounts/${rules.percent(id)}", .Some(one("label", to))) } }
+        .Remove(i) => if !still && !a.audible_signing() && a.is_owner() { a.audible.removing = a.audible_account(i).id }
+        .Keep => a.audible.removing = ""
+        .RemoveSure => { let id = a.audible.removing.clone(); if id.len() > 0 && a.is_owner() { a.change_audible(mut p, id, "remove", "Account disconnected.", "DELETE", "/api/libation/accounts/${rules.percent(id)}", .None) } }
+        .Automatic(i) => { let id = a.audible_account(i).id; let on = h.text == "1"; if id.len() > 0 { a.change_audible(mut p, id, "state", if on { "Future purchases will be imported after a refresh." } else { "Automatic imports turned off." }, "PUT", "/api/libation/accounts/${rules.percent(id)}/auto-import", .Some("{\"enabled\":${yes_no(on)}}")) } }
+        .Refresh => {
+            if a.audible.refreshing || a.audible_job("libation-sync") || a.audible_signing() { return }
+            a.audible.refreshing = true; a.audible.job_error = ""
+            let n = a.note(.AudibleSync, a.audible.round, "", "", "")
+            a.send(mut p, n, "POST", "/api/libation/sync", .None)
+        }
+        .AddAll => {
+            if a.audible.adding || a.audible_job("libation-liberate-all") || a.audible_signing() || a.me().access != "direct" { return }
+            a.audible.adding = true; a.audible.job_error = ""
+            let n = a.note(.AudibleAll, a.audible.round, "", "", "")
+            a.send(mut p, n, "POST", "/api/libation/liberate-all", .None)
+        }
+        _ => if a.audible.sign.open { a.at_sign_in(mut p, m, h) }
+    }
+}
+
+priv fn App.open_sign_in(mut a: App, mut p: dom.Page<Msg>, c: AudibleAccount, move pending: Option<Pending>) {
+    let known = c.id.len() > 0
+    let name = rules.trim(c.name).to_owned()
+    a.audible.sign = SignIn { open: true, again: known, fixed_name: known && !c.managed, profile: c.id.clone(), label: if name.len() > 0 { name } else if known { "Audible account" } else { "" }, login: c.login.clone(), locale: if c.locale.len() > 0 { c.locale.clone() } else { "us" }, session: move pending }
+    a.audible.sign.trap = trap(mut p, ".audible-login-dialog", .Audible(.SignClose))
+    a.time_sign_in(mut p)
+}
+priv fn App.time_sign_in(mut a: App, mut p: dom.Page<Msg>) { p.stop(a.audible.sign.timer); if a.audible.sign.session is .Some(s) { a.audible.sign.timer = after(mut p, rules.most(0.0, s.expires * 1000.0 - a.now), .Audible(.SignOver)) } }
+/// The window goes away, and with it a sign-in that is not being finished right now.
+priv fn App.end_sign_in(mut a: App, mut p: dom.Page<Msg>) {
+    if a.audible.sign.session is .Some(s) { if a.audible.sign.phase != SignPhase.Completing { let id = s.session.clone(); a.drop_session(mut p, id, false) } }
+    p.stop(a.audible.sign.trap); p.stop(a.audible.sign.timer)
+    a.audible.sign = SignIn {}
+}
+priv fn App.drop_session(mut a: App, mut p: dom.Page<Msg>, id: str, closes: bool) { let n = a.note(.AudibleCancel, a.audible.round, id, "", if closes { "close" } else { "" }); a.send(mut p, n, "DELETE", "/api/libation/accounts/login/${rules.percent(id)}", .None) }
+
+priv fn App.at_sign_in(mut a: App, mut p: dom.Page<Msg>, m: AudibleMsg, h: dom.Heard) {
+    let phase = a.audible.sign.phase
+    match m {
+        .SignClose => {
+            if phase == SignPhase.Completing || phase == SignPhase.Cancelling { return }
+            if a.audible.sign.session is .Some(s) { let id = s.session.clone(); a.audible.sign.phase = .Cancelling; p.stop(a.audible.sign.timer); a.drop_session(mut p, id, true); return }
+            a.end_sign_in(mut p); a.ask_setup(mut p, false)
+        }
+        .SignLabel => a.audible.sign.label = h.text.clone()
+        .SignLogin => a.audible.sign.login = h.text.clone()
+        .SignLocale => a.audible.sign.locale = h.text.clone()
+        .SignAnswer => a.audible.sign.answer = h.text.clone()
+        .SignStart => {
+            let label = rules.trim(a.audible.sign.label).to_owned()
+            let login = rules.trim(a.audible.sign.login).to_owned()
+            if phase != SignPhase.Idle || label.len() == 0 || login.len() == 0 { return }
+            a.audible.sign.phase = .Starting; a.audible.sign.error = ""
+            let o = rules.Out.new()
+            o.open('{'); o.field_if("profileId", or_none(a.audible.sign.profile)); o.field("label", label); o.field("accountId", login); o.field("locale", a.audible.sign.locale); o.close('}')
+            let n = a.note(.AudibleStart, a.audible.round, "${a.audible.sign.trap}", "", "")
+            a.send_within(mut p, n, "POST", "/api/libation/accounts/login/start", .Some(o.done()), 45000)
+        }
+        .SignFinish => {
+            let .Some(s) = a.audible.sign.session else { return }
+            if phase != SignPhase.Idle || !rules.is_audible_answer(a.audible.sign.answer) { return }
+            let path = "/api/libation/accounts/login/${rules.percent(s.session)}/complete"
+            let body = one("responseUrl", rules.trim(a.audible.sign.answer).to_owned())
+            a.audible.sign.phase = .Completing; a.audible.sign.error = ""; a.audible.sign.answer = ""
+            p.stop(a.audible.sign.timer)
+            let n = a.note(.AudibleComplete, a.audible.round, "${a.audible.sign.trap}", "", "")
+            a.send_within(mut p, n, "POST", path, .Some(body), 100000)
+        }
+        .SignOver => if a.audible.sign.session is .Some(s) { let id = s.session.clone(); a.drop_session(mut p, id, false); a.audible.sign.session = .None; a.audible.sign.answer = ""; a.audible.sign.error = "The Audible sign-in session expired. Start again." }
+        _ => ()
+    }
+}
+
+priv fn App.follow_job(mut a: App, mut p: dom.Page<Msg>, id: str, kind: str) {
+    // A list on its way may be from before this job, and would end the watch over it.
+    p.stop_where { m => match m { .Audible(.Jobs) | .Audible(.JobsTick) => true, _ => false } }
+    a.audible.asking_jobs = false
+    let r = rules.Reader.new("{\"id\":${quoted(id)},\"kind\":\"$kind\",\"status\":\"queued\"}")
+    if rules.read_job(mut r) is .Some(j) { let l: Vec<rules.Job> = [j]; for k in a.audible.jobs { if k.id != id { l.push(k.clone()) } }; a.audible.jobs = l }
+    let _ = after(mut p, 1200.0, .Audible(.JobsTick))
+}
+
+fn App.audible_done(mut a: App, mut p: dom.Page<Msg>, e: Errand, h: dom.Heard) {
+    let good = went_well(h)
+    let here = a.audible.shown && e.round == a.audible.round
+    let signing = here && a.audible.sign.open && e.at == "${a.audible.sign.trap}"
+    match e.deed {
+        .AudibleStart => {
+            let r = rules.Reader.new(h.text)
+            let got: Option<Pending> = if good { read_pending(mut r) } else { .None }
+            // Nobody waits for it any more, and an open sign-in would keep Libation from everything else.
+            if !signing { if got is .Some(s) { a.drop_session(mut p, s.session, false) }; return }
+            a.audible.sign.phase = .Idle
+            if got is .Some(s) { a.audible.sign.session = .Some(s); a.time_sign_in(mut p) } else { a.audible.sign.error = said(h, "Sign-in could not start.") }
+        }
+        .AudibleComplete => {
+            let got: Option<AudibleState> = if good { read_audible(h.text) } else { .None }
+            if got is .Some(x) { a.take_audible(x) }
+            if !signing { return }
+            a.audible.sign.phase = .Idle
+            if got is .Some { a.audible.sign.session = .None; a.end_sign_in(mut p); a.ask_setup(mut p, false); a.audible.notice = "Audible connected. Your purchases are refreshing."; return }
+            a.audible.sign.error = said(h, "Sign-in could not finish.")
+            if h.status == 400 { a.time_sign_in(mut p) } else { a.audible.sign.session = .None }
+        }
+        .AudibleCancel => if e.more == "close" && here { a.audible.sign.session = .None; a.end_sign_in(mut p); a.ask_setup(mut p, false) }
+        .AudibleSync | .AudibleAll => {
+            if !here { return }
+            let sync = e.deed == Deed.AudibleSync
+            if sync { a.audible.refreshing = false } else { a.audible.adding = false }
+            let id = if good { text_in(h.text, "jobId") } else { "" }
+            if id.len() > 0 { a.follow_job(mut p, id, if sync { "libation-sync" } else { "libation-liberate-all" }) } else { a.audible.job_error = said(h, if sync { "The Audible library refresh could not be started." } else { "Libation download-all could not be started." }) }
+        }
+        _ => {
+            if good && e.more == "state" { if read_audible(h.text) is .Some(x) { a.take_audible(x) } }
+            if good && e.more == "remove" { if a.audible.state is .Some(x) { let y = x.clone(); y.accounts = [c.clone() for c in x.accounts if c.id != e.at]; y.automatic = [i.clone() for i in x.automatic if i != e.at]; a.take_audible(y) } }
+            if !here { return }
+            if !good { a.audible.busy = ""; a.audible.error = said(h, "The account could not be updated."); return }
+            if e.more == "state" { a.audible.busy = ""; a.audible.editing = ""; a.audible.removing = ""; a.audible.notice = e.name.clone(); return }
+            a.audible.then = e.name.clone()
+            a.look_at_purchases(mut p, 0.0)
+        }
+    }
+}
+
+fn libation_error(mut v: dom.View<Msg>, words: str) {
+    v.el("div", "audible-error") { mut v => v.attr("role", "alert"); v.words("p", "", rules.libation_help(words)); v.el("details", "") { mut v => v.words("summary", "", "Details"); v.words("pre", "", words) } }
+}
+priv fn last_checked(at: Option<f64>) -> str { let n = at ?? 0.0; if n > 0.0 { day_words(n * 1000.0) } else { "Never" } }
+priv fn named_button(mut v: dom.View<Msg>, class: str, name: str, off: bool, m: AudibleMsg, body: |mut dom.View<Msg>| -> ()) { v.el("button", class) { mut v => v.attr("aria-label", name); v.flag("disabled", off); plain(mut v, .Audible(m)); body(mut v) } }
+
+fn App.draw_audible(a: App, mut v: dom.View<Msg>) {
+    let d = a.audible
+    let x = d.state.clone() ?? AudibleState {}
+    let n = x.accounts.len()
+    let pending = x.pending is .Some
+    let still = d.busy.len() > 0
+    let blocked = if d.setup is .Some(s) { !s.can_sign_in } else { false }
+    let manage = n > 0 || blocked
+    let attention = false
+    for c in x.accounts { if !c.signed_in { attention = true } }
+    v.el("div", "audible-sidebar audible-management") { mut v =>
+        if d.managing || d.sign.open { v.attr("aria-hidden", "true") }
+        v.el("div", "audible-connection-row") { mut v =>
+            v.el("div", "audible-connection-copy") { mut v => icon(mut v, icon_key_round(), 16, true); v.el("div", "") { mut v =>
+                v.words("strong", "", if pending { "Sign-in in progress" } else if n == 1 { x.accounts[0].title() } else if n > 1 { "$n Audible accounts" } else { "Connect Audible" })
+                v.words("small", "", if pending { "Continue with Amazon" } else if n > 0 { if attention { "Sign-in needs attention" } else { "Connected" } } else if x.enabled { "Sign in with Amazon" } else { "Set up Libation first" })
+            } }
+            v.el("div", "audible-sidebar-actions") { mut v =>
+                let what: AudibleMsg = if pending { .Continue } else if manage { .Manage } else { .Connect }
+                named_button(mut v, if pending || !manage { "download-btn audible-primary-action" } else { "quiet-button" }, if pending { "Continue sign-in" } else if manage { "Manage Audible" } else { "Connect Audible" }, !pending && !manage && (!a.can_sign_in() || still), what) { mut v => if pending { v.text("Continue") } else if manage { v.text("Manage") } else { icon(mut v, icon_plus(), 15, true); v.text(" Connect") } }
+                if n > 0 { a.audible_refresh(mut v, x) }
+            }
+        }
+        if !d.managing { a.audible_feedback(mut v) } else { v.skip(); v.skip() }
+        if d.managing { v.one_of("div", "modal-scrim audible-management-scrim", "management") { mut v => v.beside(); v.attr("role", "presentation"); v.el("section", "modal-card audible-management-dialog") { mut v =>
+            v.attr("tabindex", "-1"); v.attr("role", "dialog"); v.attr("aria-modal", "true"); v.attr("aria-labelledby", "audible-management-title"); if d.sign.open { v.attr("aria-hidden", "true") }
+            v.el("div", "modal-head") { mut v => v.el("h2", "") { mut v => v.attr("id", "audible-management-title"); v.text("Audible accounts & imports") }; named_button(mut v, "icon-button", "Close Audible management", false, .Unmanage) { mut v => icon(mut v, icon_x(), 18, true) } }
+            a.draw_audible_management(mut v, x)
+        } } }
+    }
+    if d.sign.open { a.draw_sign_in(mut v) }
+}
+
+priv fn App.audible_refresh(a: App, mut v: dom.View<Msg>, x: AudibleState) {
+    let on = a.audible.refreshing || a.audible_job("libation-sync")
+    let words = if on { "Refreshing purchases" } else { "Refresh purchases" }
+    v.el("button", "download-btn audible-refresh-action") { mut v => v.attr("title", words); v.attr("aria-label", words); v.attr("aria-busy", yes_no(on)); v.flag("disabled", !x.enabled || on || x.signing_in()); plain(mut v, .Audible(.Refresh)); busy_icon(mut v, on, icon_refresh_ccw(), 13); v.words("span", "", words) }
+}
+priv fn App.audible_feedback(a: App, mut v: dom.View<Msg>) {
+    let d = a.audible
+    let wrong = if d.error.len() > 0 { d.error.clone() } else if d.job_error.len() > 0 { d.job_error.clone() } else { d.state_error.clone() }
+    if wrong.len() > 0 { libation_error(mut v, wrong) } else { v.skip() }
+    line(mut v, "settings-hint", "status", d.notice)
+}
+
+priv fn App.draw_audible_management(a: App, mut v: dom.View<Msg>, x: AudibleState) {
+    let d = a.audible
+    let some = x.accounts.len() > 0
+    let still = d.busy.len() > 0
+    let signing = x.signing_in()
+    let known = d.setup is .Some
+    let setup = d.setup.clone() ?? SetupState {}
+    let direct = a.me().access == "direct"
+    let owner = a.is_owner()
+    v.el("div", "store-settings-body audible-settings-body audible-management") { mut v =>
+        v.el("div", "audible-setup") { mut v =>
+            v.el("div", "audible-section-head") { mut v =>
+                v.words("strong", "", if some { "Audible accounts" } else { "Connect your account" })
+                let told = match d.result { "ready" => "Setup ready.", "attention" => "Setup needs attention. See server setup below.", "failed" => "Setup check failed.", _ => "" }
+                v.el("button", "quiet-button") { mut v =>
+                    if told.len() > 0 { v.attr("title", told) }; v.attr("aria-busy", yes_no(d.checking)); v.flag("disabled", d.checking); plain(mut v, .Audible(.Check))
+                    if d.checking { spin(mut v, 13) } else if d.result == "ready" { glyph(mut v, icon_check(), 13, "2", "audible-setup-result success") } else if d.result.len() > 0 { glyph(mut v, icon_x(), 13, "2", "audible-setup-result failure") } else { icon(mut v, icon_refresh_ccw(), 13, true) }
+                    v.text(" Check setup")
+                }
+                v.el("span", "sr-only") { mut v => v.attr("role", "status"); v.text(told) }
+            }
+            v.words("p", "audible-intro", if some { "Manage your connections and add purchases to this server." } else if x.enabled { "Sign in through Amazon to browse your purchases and add books to this server." } else { "Install Libation on this server to connect Audible. Use the OperaLibre installer's --libation option, then restart." })
+            line(mut v, "settings-hint", "", if x.pending is .None && signing { "Another administrator is signing in to Audible. Try again when they finish." } else { "" })
+            line(mut v, "settings-hint audible-connect-hint", "", if signing || !known || setup.can_sign_in { "" } else if setup.busy { "Finish the current Libation operation, then check setup again to sign in." } else { "Check the server setup below to enable browser sign-in. Accounts connected in Libation remain available." })
+            v.el("div", "store-settings-actions audible-connect-actions") { mut v => if x.pending is .Some {
+                named_button(mut v, "download-btn audible-primary-action", "Continue sign-in", false, .Continue) { mut v => icon(mut v, icon_key_round(), 15, true); v.text("Continue sign-in") }
+                named_button(mut v, "quiet-button", "Cancel sign-in", still, .Cancel) { mut v => v.text("Cancel sign-in") }
+            } else { named_button(mut v, "download-btn audible-primary-action", "Connect Audible", !setup.can_sign_in || still, .Connect) { mut v => icon(mut v, icon_plus(), 15, true); v.text("Connect Audible") } } }
+        }
+        if some { v.el("div", "account-list audible-accounts") { mut v => for i in 0..x.accounts.len() { a.draw_audible_account(mut v, x, i.to_u32(), setup.can_sign_in, direct, owner) } } } else { v.skip() }
+        a.audible_feedback(mut v)
+        if some { v.el("div", "audible-import-controls") { mut v =>
+            v.el("div", "store-settings-actions") { mut v =>
+                a.audible_refresh(mut v, x)
+                if direct { let on = d.adding || a.audible_job("libation-liberate-all"); v.el("button", "download-btn") { mut v => v.attr("aria-busy", yes_no(on)); v.flag("disabled", !x.enabled || on || signing); plain(mut v, .Audible(.AddAll)); busy_icon(mut v, on, icon_download(), 13); v.words("span", "", if on { "Adding purchases" } else { "Add all purchases to server" }) } }
+            }
+            v.words("p", "settings-hint", "${if x.hours > 0.0 { "Checks automatically every ${rules.number(x.hours)} hours." } else { "Refresh manually to check for new purchases." }} Last successful refresh: ${last_checked(x.refreshed)}.")
+        } } else { v.skip() }
+        v.el("section", "audible-server-setup") { mut v =>
+            v.attr("aria-label", "Server setup")
+            v.el("div", "audible-section-head") { mut v => v.words("strong", "", "Server setup"); if setup.checks.len() > 0 && setup.all_ready() { v.el("span", "audible-checks-ready") { mut v => icon(mut v, icon_check(), 13, true); v.text(" Ready") } } }
+            for c in setup.checks { if !c.ready { v.one_of("div", "audible-check", c.id) { mut v => icon(mut v, icon_alert_circle(), 14, true); v.el("div", "") { mut v => v.words("strong", "", c.name); if c.id == "sign_in" { libation_error(mut v, c.words) } else { v.words("p", "", c.words) } } } } }
+            line(mut v, "", "", if known { "" } else if d.checking { "Checking this server…" } else { "Choose Check setup to inspect this server." })
+            away(mut v, "", SETUP_DOCS) { mut v => v.text("Server setup instructions "); icon(mut v, icon_external_link(), 12, true) }
+        }
+    }
+}
+
+priv fn App.draw_audible_account(a: App, mut v: dom.View<Msg>, x: AudibleState, i: u32, can: bool, direct: bool, owner: bool) {
+    let c = x.accounts[i.to_u64()]
+    let d = a.audible
+    let still = d.busy.len() > 0
+    let off = still || x.signing_in()
+    let legacy = c.id == "legacy"
+    v.one_of("article", if c.signed_in { "ok" } else { "warn" }, c.id) { mut v =>
+        v.el("span", "account-health-icon") { mut v => icon(mut v, if c.signed_in { icon_key_round() } else { icon_alert_circle() }, 13, true) }
+        v.el("div", "account-list-copy") { mut v =>
+            v.words("strong", "", c.title())
+            v.words("small", "", "${rules.upper(c.locale)}${if c.state == "signing_in" { " · Signing in" } else if c.signed_in { " · Connected" } else if c.state == "error" { " · Refresh error" } else { " · Sign-in required" }}")
+            v.words("small", "", "Last refreshed: ${last_checked(if c.refreshed is .Some { c.refreshed } else { x.refreshed })}")
+            if c.error.len() > 0 { libation_error(mut v, c.error) } else { v.skip() }
+            v.el("div", "account-list-actions") { mut v =>
+                if !legacy { button(mut v, "", !can || off, .Audible(.Again(i))) { mut v => v.text("Reconnect") } } else { v.skip() }
+                if c.managed { button(mut v, "", off, .Audible(.Rename(i))) { mut v => v.text("Rename") } } else { away(mut v, "", SETUP_DOCS) { mut v => v.text("Managed in Libation "); icon(mut v, icon_external_link(), 12, true) } }
+                if c.managed && owner { button(mut v, "danger", off, .Audible(.Remove(i))) { mut v => v.text("Disconnect") } }
+            }
+            if d.editing == c.id { v.el("form", "audible-account-edit") { mut v =>
+                v.on("submit.prevent", .Audible(.SaveLabel))
+                v.el("label", "") { mut v => v.text("Account label"); v.el("input", "") { mut v => v.attr("maxlength", "80"); v.flag("required", true); v.value(d.label); v.on("input", .Audible(.Label)) } }
+                sends(mut v, "quiet-button", still || rules.trim(d.label).len() == 0) { mut v => v.text("Save") }
+                button(mut v, "quiet-button", false, .Audible(.NoLabel)) { mut v => v.text("Cancel") }
+            } } else { v.skip() }
+            if d.removing == c.id { v.el("div", "audible-disconnect") { mut v =>
+                v.words("p", "", "Disconnect ${c.name}? Downloaded books and listening progress stay in your library.")
+                button(mut v, "quiet-button", still, .Audible(.RemoveSure)) { mut v => v.text("Disconnect account") }
+                button(mut v, "quiet-button", false, .Audible(.Keep)) { mut v => v.text("Keep connected") }
+            } } else { v.skip() }
+            if direct && !legacy { v.el("label", "audible-auto-import") { mut v =>
+                let on = x.automatic.contains(c.id)
+                v.el("input", "") { mut v => v.attr("type", "checkbox"); v.checked(on); v.flag("disabled", off || (!c.signed_in && !on)); v.on("change", .Audible(.Automatic(i))) }
+                v.el("span", "") { mut v => v.words("strong", "", "Automatically add new purchases"); v.words("small", "", "Future purchases go to the server after a refresh. Existing purchases and Audible Plus titles stay manual. Reader access rules still apply.") }
+            } }
+        }
+    }
+}
+
+priv fn App.draw_sign_in(a: App, mut v: dom.View<Msg>) {
+    let d = a.audible.sign
+    let session = d.session.clone()
+    let completing = d.phase == SignPhase.Completing
+    let ending = completing || d.phase == SignPhase.Cancelling
+    // While it is being taken back, the window looks as before it was begun.
+    let begun = session is .Some
+    v.one_of("div", "modal-scrim audible-login-scrim", "sign-in") { mut v => v.beside(); v.attr("role", "presentation"); v.el("section", "modal-card audible-login-dialog") { mut v =>
+        v.attr("tabindex", "-1"); v.attr("role", "dialog"); v.attr("aria-modal", "true"); v.attr("aria-labelledby", "audible-login-title"); v.attr("aria-describedby", "audible-login-description")
+        v.el("div", "modal-head") { mut v => v.el("h2", "") { mut v => v.attr("id", "audible-login-title"); v.text(if d.again { "Reconnect Audible" } else { "Connect Audible" }) }; named_button(mut v, "icon-button", "Cancel Audible sign-in", ending, .SignClose) { mut v => icon(mut v, icon_x(), 18, true) } }
+        v.el("p", "") { mut v => v.attr("id", "audible-login-description"); v.text(if begun { "Sign in on Amazon's website, then return here to finish connecting." } else { "OperaLibre uses Libation on your server. Your password is entered only on Amazon's website." }) }
+        if d.error.len() > 0 { libation_error(mut v, d.error) } else { v.skip() }
+        if session is .Some(s) { a.draw_sign_in_end(mut v, s, completing, ending) } else { a.draw_sign_in_start(mut v) }
+        v.one_of("p", "settings-hint", "help") { mut v => v.text("Having trouble? Connect this account in Libation on the server and choose Refresh purchases in OperaLibre. "); away(mut v, "", SETUP_DOCS) { mut v => v.text("Sign-in help") } }
+    } }
+}
+priv fn App.draw_sign_in_start(a: App, mut v: dom.View<Msg>) {
+    let d = a.audible.sign
+    let off = d.phase != SignPhase.Idle
+    v.one_of("form", "audible-login-form", "start") { mut v =>
+        v.on("submit.prevent", .Audible(.SignStart))
+        v.el("label", "") { mut v =>
+            v.text("Account label")
+            v.el("input", "") { mut v => v.attr("aria-label", "Account label"); v.attr("aria-describedby", "audible-account-label-help"); v.attr("data-modal-initial-focus", "true"); v.attr("autocomplete", "off"); v.attr("maxlength", "80"); v.flag("disabled", off || d.fixed_name); v.flag("required", true); v.value(d.label); v.on("input", .Audible(.SignLabel)) }
+            v.el("small", "") { mut v => v.attr("id", "audible-account-label-help"); v.text("A name such as Personal or Family, shown on your books.") }
+        }
+        v.el("label", "") { mut v => v.text("Audible email or login"); v.el("input", "") { mut v => v.attr("autocomplete", "username"); v.attr("maxlength", "320"); v.flag("disabled", off || d.again); v.flag("required", true); v.value(d.login); v.on("input", .Audible(.SignLogin)) } }
+        v.el("label", "") { mut v => v.text("Marketplace"); v.el("select", "") { mut v => v.flag("disabled", off || d.again); v.value(d.locale); v.on("change", .Audible(.SignLocale)); for m in MARKETS { option(mut v, m.0, m.1) } } }
+        v.el("div", "store-settings-actions") { mut v =>
+            let starting = d.phase == SignPhase.Starting
+            sends(mut v, "download-btn audible-primary-action", off || rules.trim(d.label).len() == 0 || rules.trim(d.login).len() == 0) { mut v => busy_icon(mut v, starting, icon_key_round(), 14); v.text(if starting { "Preparing sign-in…" } else { "Continue to Amazon" }) }
+            button(mut v, "quiet-button", false, .Audible(.SignClose)) { mut v => v.text("Cancel") }
+        }
+    }
+}
+priv fn App.draw_sign_in_end(a: App, mut v: dom.View<Msg>, s: Pending, completing: bool, ending: bool) {
+    let d = a.audible.sign
+    v.one_of("form", "audible-login-form", "end") { mut v =>
+        v.on("submit.prevent", .Audible(.SignFinish))
+        v.el("ol", "audible-sign-in-steps") { mut v =>
+            v.el("li", "") { mut v => v.words("strong", "", "Open Amazon and sign in"); v.el("p", "") { mut v => away(mut v, "download-btn audible-primary-action", s.url) { mut v => v.text("Open Amazon sign-in "); icon(mut v, icon_external_link(), 14, true) } } }
+            v.el("li", "") { mut v => v.words("strong", "", "Copy the final address"); v.words("p", "", "After signing in, Amazon may show a blank page or say the page cannot open. Copy the complete address from the browser's address bar, then return here.") }
+            v.el("li", "") { mut v => v.el("label", "") { mut v =>
+                v.text("Paste the final sign-in address")
+                v.el("textarea", "") { mut v => v.attr("data-modal-initial-focus", "true"); v.attr("autocomplete", "off"); v.attr("autocorrect", "off"); v.attr("spellcheck", "false"); v.attr("maxlength", "16384"); v.flag("disabled", completing); v.attr("rows", "3"); v.value(d.answer); v.on("input", .Audible(.SignAnswer)) }
+                v.words("small", "", "This address completes sign-in and is not saved in your browser.")
+            } }
+        }
+        v.el("div", "store-settings-actions") { mut v =>
+            sends(mut v, "download-btn audible-primary-action", completing || !rules.is_audible_answer(d.answer)) { mut v => busy_icon(mut v, completing, icon_check(), 14); v.text(if completing { "Finishing sign-in…" } else { "Finish connecting" }) }
+            button(mut v, "quiet-button", ending, .Audible(.SignClose)) { mut v => v.text("Cancel sign-in") }
+        }
+        line(mut v, "", "status", if completing { "Libation is completing the connection. This can take a moment." } else { "" })
+    }
+}

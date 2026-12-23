@@ -81,6 +81,7 @@ priv fn some_node(mut v: View<u32>, mut d: Dice, deep: u64) {
 
 /// The same tree for the same number.
 priv fn some_tree(mut v: View<u32>, mut d: Dice, deep: u64) {
+    let path = v.tree.nodes.len()
     let keyed = d.roll(2) == 0
     let names: Vec<u64> = [i for i in 0..d.roll(9)]
     if keyed { for i in 0..names.len() { let j = d.roll(names.len()); let x = names[i]; names[i] = names[j]; names[j] = x } }
@@ -89,6 +90,8 @@ priv fn some_tree(mut v: View<u32>, mut d: Dice, deep: u64) {
         if !keyed && d.roll(3) == 0 { v.text("t${d.roll(4)}"); continue }
         let tag = if d.roll(4) == 0 { "p" } else { "div" }
         let class = if d.roll(2) == 0 { "" } else { "c${d.roll(3)}" }
+        // A part's inside depends on nothing but its stamp.
+        if keyed && deep == 2 && n % 2 == 0 { let x = d.roll(4); v.part("p$path/$n", x) { mut v => v.el("div", "part") { mut v => v.attr("a", "$x"); v.on("click", x.to_u32()); if x > 0 { v.words("p", "", "t$x") }; if x > 2 { v.text("more") } } }; continue }
         if keyed { v.one_of(tag, class, "k$n") { mut v => some_node(mut v, mut d, deep) } } else { v.el(tag, class) { mut v => some_node(mut v, mut d, deep) } }
     }
 }
@@ -137,4 +140,24 @@ test "text is made safe" {
     v.el("a", "x\"y") { mut v => v.attr("href", "?a&b"); v.text("1 < 2 & \"3\"") }
     v.bare("br", "")
     assert html(move v) == "<a class=\"x&quot;y\" href=\"?a&amp;b\">1 &lt; 2 &amp; \"3\"</a><br>"
+}
+
+priv fn draw_twins(mut v: View<u32>, names: Vec<str>) { for n in names { v.part(n, 1) { mut v => v.words("p", "", n) } } }
+
+test "two parts of one name are both there, and one can go" {
+    let p = Page.new<u32>()
+    let f = Fake { name: [], text: [], attrs: [], kids: [], parent: [], live: [] }
+    f.room(0)
+    for names in ["aba", "ab", "baaa", "a"] {
+        let l: Vec<str> = [names[i..i + 1].clone() for i in 0..names.len()]
+        p.draw { mut v => draw_twins(mut v, l) }
+        let b = std.bytes.Bytes.new()
+        b.push_bytes(p.asks.out.view_of())
+        p.asks.out.clear()
+        f.apply(move b)
+        let (shown, wanted) = ("", "")
+        f.write(0, mut shown)
+        for n in l { wanted.push("<p>$n</p>") }
+        assert shown == wanted
+    }
 }

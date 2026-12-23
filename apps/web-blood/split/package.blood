@@ -1,0 +1,2 @@
+/// Splits a finished WebAssembly program into one that loads at once and parts that load when they are needed.
+Package { name: "split", version: "0.1.0", entry: "split.main" }

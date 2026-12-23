@@ -22,6 +22,7 @@ priv fn positive(x: Option<f64>) -> f64 { let n = x ?? 0.0; if n.is_finite() { m
 @derive(Copy)
 priv struct Tally { names: f64, best: f64, book: Option<u64> }
 
+@inline(never)
 priv fn tally(books: [Book], done: [u64], what: u8) -> Tally {
     let (names, counts, last) = (Names.new(), Vec.new<u64>(), Vec.new<u64>())
     for i in done {
@@ -39,6 +40,7 @@ priv fn tally(books: [Book], done: [u64], what: u8) -> Tally {
     t
 }
 
+@inline(never)
 priv fn earn(mut all: Vec<Achievement>, id: str, title: str, words: str, category: str, current: f64, target: f64, unit: str, book: Option<u64>) {
     all.push(Achievement { id: id.clone(), title: title.clone(), description: words.clone(), category: category.clone(), current: positive(.Some(current)), target, unit: unit.clone(), book })
 }

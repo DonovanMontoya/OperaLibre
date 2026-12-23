@@ -1,0 +1,314 @@
+/// Administration: its sections, the accounts and what they may do, requests for books and the books on the server.
+namespace app
+
+@derive(Copy, Eq)
+enum Section { Overview, Users, Requests, Books, Imports, Experiments }
+
+/// An account as administrators see it.
+struct Account {
+    user: User
+    /// The ids of the books it may open, none for all of them.
+    allowed: Option<Vec<str>> = .None
+    /// "direct" or "approval": whether it may fetch from Audible by itself.
+    access: str = ""
+    approves: bool = false
+    /// For each book in the library whether it is among those allowed. Worked out once, since both lists can be long.
+    has: Vec<bool> = []
+}
+fn read_account(text: str) -> Option<Account> {
+    let .Some(user) = read_user(text) else { return .None }
+    let c = Account { user }
+    let r = rules.Reader.new(text)
+    if r.object() { while r.key() is .Some(k) { match k {
+        "allowedBookIds" => c.allowed = if r.kind() == "list" { .Some(r.texts()) } else { r.skip(); .None }, "libationAccess" => c.access = r.text(), "canApproveLibationRequests" => c.approves = r.maybe_flag() ?? false, _ => r.skip(),
+    } } }
+    .Some(c)
+}
+fn Account.all_books(c: Account) -> bool { c.user.is_admin || c.allowed is .None }
+fn Account.role(c: Account) -> str { if c.user.is_owner { "owner" } else if c.user.is_admin { "admin" } else { "reader" } }
+
+/// Somebody asking for a book from Audible.
+struct BookRequest { id: str = "", user_id: str = "", username: str = "", asin: str = "", profile_name: str = "", title: str = "", status: str = "" }
+fn read_request(mut r: rules.Reader) -> BookRequest {
+    let q = BookRequest {}
+    if r.object() { while r.key() is .Some(k) { match k {
+        "id" => q.id = r.text(), "userId" => q.user_id = r.text(), "username" => q.username = r.text(), "asin" => q.asin = r.text(), "profileName" => q.profile_name = r.text(), "title" => q.title = r.text(), "status" => q.status = r.text(), _ => r.skip(),
+    } } }
+    q
+}
+
+struct Admin {
+    open: bool = false
+    /// Counts the openings, so that a late answer finds out that its page is gone.
+    round: u32 = 0
+    section: Section = .Overview
+    users: Vec<Account> = []
+    requests: Vec<BookRequest> = []
+    loading: bool = true
+    /// The two answers that make up the lists, until both are here.
+    new_users: Option<Vec<Account>> = .None
+    new_requests: Option<Vec<BookRequest>> = .None
+    /// What is under way: a word for the kind and, after a colon, whom or what it is about.
+    busy: str = ""
+    error: str = ""
+    notice: str = ""
+    new_name: str = ""
+    new_word: str = ""
+    new_role: str = "reader"
+    /// The books in the order of their titles, how many accounts may open each, and for which library that was worked out.
+    order: Vec<u64> = []
+    grants: Vec<u64> = []
+    tallied: u32 = 0
+    stale: bool = true
+    folder_open: bool = false
+    /// Waiting for the shelf to be done with looking through the folders.
+    rescanning: bool = false
+    server: ServerCare = ServerCare {}
+    fast: Fast = Fast {}
+    addon: AddonCare = AddonCare {}
+}
+
+@derive(Copy)
+enum AdminMsg {
+    Close, Go(Section), NavSize, Lists, Users, Requests, Upload, Rescan, FolderOpen
+    NewName, NewWord, NewRole, Create, Delete(u32), Reset(u32), Typed(u32), Role(u32), Access(u32), AllBooks(u32), Book(u32, u32), Approval(u32)
+    Decide(u32, bool), DeleteBook(u32), OpenBook(u32)
+}
+
+fn App.me(a: App) -> Account { if read_account(a.stored(a.scoped(CACHED_USER)) ?? "") is .Some(c) { c } else { Account { user: a.user.clone() ?? User {} } } }
+fn App.is_owner(a: App) -> bool { if a.user is .Some(u) { u.is_owner } else { false } }
+
+fn App.open_admin(mut a: App, mut p: dom.Page<Msg>) {
+    if !a.is_admin() { return }
+    a.admin = Admin { open: true, round: a.admin.round + 1, server: ServerCare { restart: a.admin.server.restart.clone() } }
+    a.ask_lists(mut p)
+    a.look_for_updates(mut p, false)
+    if a.is_owner() { a.open_move(mut p) }
+}
+
+fn App.close_admin(mut a: App, mut p: dom.Page<Msg>) {
+    p.stop_where { m => match m { .Admin(_) | .Labs(_) | .Server(.Checked(_)) | .Server(.Fast) | .Server(.FastJob) | .Server(.FastTick) | .Move(_) => true, _ => false } }
+    a.leave_section(mut p)
+    a.admin = Admin { round: a.admin.round + 1, server: ServerCare { restart: a.admin.server.restart.clone() } }
+}
+
+/// What a section began ends when another one opens. Only what was asked to change goes on.
+fn App.leave_section(mut a: App, mut p: dom.Page<Msg>) { match a.admin.section { .Experiments => a.close_experiments(mut p), .Imports => a.close_imports(mut p), .Overview => a.close_move(mut p), _ => () } }
+
+fn App.ask_lists(mut a: App, mut p: dom.Page<Msg>) {
+    p.stop_where { m => match m { .Admin(.Users) | .Admin(.Requests) => true, _ => false } }
+    a.admin.loading = true; a.admin.error = ""; a.admin.new_users = .None; a.admin.new_requests = .None
+    a.ask(mut p, "GET", "/api/users", .None, .Admin(.Users))
+    a.ask(mut p, "GET", "/api/libation/requests", .None, .Admin(.Requests))
+}
+
+priv fn App.got_lists(mut a: App, mut p: dom.Page<Msg>, users: bool, h: dom.Heard) {
+    if !went_well(h) {
+        p.stop_where { m => match m { .Admin(.Users) | .Admin(.Requests) => true, _ => false } }
+        a.admin.loading = false; a.admin.error = said(h, "Could not load users.")
+        a.restored_lists(mut p)
+        return
+    }
+    let r = rules.Reader.new(h.text)
+    if users { let l: Vec<Account> = []; if r.list() { while r.more() { if read_account(r.raw()) is .Some(c) { l.push(c) } } }; a.admin.new_users = .Some(l) }
+    else { let l: Vec<BookRequest> = []; if r.list() { while r.more() { l.push(read_request(mut r)) } }; a.admin.new_requests = .Some(l) }
+    if a.admin.new_users is .None || a.admin.new_requests is .None { return }
+    a.admin.users = std.mem.replace(mut a.admin.new_users, .None) ?? []
+    a.admin.requests = std.mem.replace(mut a.admin.new_requests, .None) ?? []
+    a.admin.stale = true; a.admin.loading = false
+    a.restored_lists(mut p)
+}
+
+/// After everything that happens while the page is open.
+fn App.settle_admin(mut a: App, mut p: dom.Page<Msg>) {
+    if !a.admin.open { return }
+    // An account that lost the role has nothing to do here any more.
+    if !a.is_admin() { a.close_admin(mut p); return }
+    if a.admin.rescanning && !a.library.loading { a.admin.rescanning = false; a.admin.busy = ""; a.admin.notice = "Library rescan complete." }
+    let books = a.library.edition
+    if a.admin.tallied != books { a.admin.order = rules.order_of(a.library.books.len(), { x, y => rules.compare_text(a.library.books[x].title, a.library.books[y].title) }) }
+    if a.admin.stale || a.admin.tallied != books { a.tally(); a.admin.stale = false; a.admin.tallied = books }
+}
+
+/// Who may open what, both ways.
+priv fn App.tally(mut a: App) {
+    let names = rules.Names.new()
+    for b in a.library.books { let _ = names.add(b.id) }
+    let grants: Vec<u64> = [0 for _ in 0..a.library.books.len()]
+    let all: u64 = 0
+    for i in 0..a.admin.users.len() {
+        let has: Vec<bool> = []
+        if a.admin.users[i].all_books() { all += 1 } else if a.admin.users[i].allowed is .Some(ids) {
+            has = [false for _ in 0..grants.len()]
+            for id in ids { if names.find(id) is .Some(k) { if k < has.len() && !has[k] { has[k] = true; grants[k] += 1 } } }
+        }
+        a.admin.users[i].has = has
+    }
+    for k in 0..grants.len() { grants[k] += all }
+    a.admin.grants = grants
+}
+
+fn App.can_approve(a: App) -> bool { let me = a.me(); me.user.is_owner || me.approves }
+
+/// Begins something: what it is stands in `busy`, and what was said before goes.
+fn App.begin(mut a: App, busy: str, keeps_notice: bool) { a.admin.busy = busy.clone(); a.admin.error = ""; if !keeps_notice { a.admin.notice = "" } }
+
+fn App.at_admin(mut a: App, mut p: dom.Page<Msg>, m: AdminMsg, h: dom.Heard) {
+    if !a.admin.open { return }
+    let round = a.admin.round
+    match m {
+        .Close => a.close_admin(mut p)
+        .Go(s) => {
+            if s == a.admin.section { return }
+            a.leave_section(mut p)
+            a.admin.section = s
+            let _ = p.ask("centre", "{\"on\":\".admin-nav\",\"to\":\"button[aria-current='page']\"}", .None)
+            match s { .Books => a.first_survey(mut p), .Experiments => a.open_experiments(mut p), .Overview => if a.is_owner() { a.open_move(mut p) }, _ => () }
+        }
+        .NavSize => { let _ = p.ask("centre", "{\"on\":\".admin-nav\",\"to\":\"button[aria-current='page']\"}", .None) }
+        .Lists => a.ask_lists(mut p)
+        .Users => a.got_lists(mut p, true, h)
+        .Requests => a.got_lists(mut p, false, h)
+        .Upload => { a.close_admin(mut p); a.open_upload(mut p) }
+        .Rescan => if a.admin.busy != "rescan" { a.begin("rescan", true); a.admin.rescanning = true; a.refresh_library(mut p) }
+        .FolderOpen => { a.admin.folder_open = h.text == "1"; if a.admin.folder_open { a.open_imports(mut p) } else { a.close_imports(mut p) } }
+        .NewName => a.admin.new_name = h.text.clone()
+        .NewWord => a.admin.new_word = h.text.clone()
+        .NewRole => a.admin.new_role = h.text.clone()
+        .Create => {
+            if a.admin.busy == "create" || rules.trim(a.admin.new_name).len() == 0 { return }
+            a.begin("create", false)
+            let owner = a.admin.new_role == "owner"
+            let admin = a.admin.new_role != "reader"
+            let o = rules.Out.new()
+            o.open('{')
+            o.field("username", a.admin.new_name); o.field("password", a.admin.new_word); o.key("isAdmin"); o.flag(admin); o.key("isOwner"); o.flag(owner)
+            o.key("allowedBookIds"); o.null(); o.field("libationAccess", if admin { "direct" } else { "approval" }); o.key("canApproveLibationRequests"); o.flag(owner)
+            o.close('}')
+            let n = a.note(.CreateUser, round, "", "", "")
+            a.send(mut p, n, "POST", "/api/users", .Some(o.done()))
+        }
+        .Delete(i) => {
+            if a.admin.busy.len() > 0 { return }
+            let u = a.account(i)
+            let n = a.note(.DeleteUser, round, u.user.id, u.user.username, "")
+            ask_first(mut p, n, "Delete ${u.user.username}? Their listening progress will also be removed.")
+        }
+        .Reset(i) => {
+            if a.admin.busy.len() > 0 { return }
+            let u = a.account(i)
+            let n = a.note(.ResetPassword, round, u.user.id, u.user.username, "")
+            let _ = p.ask("prompt", one("text", "Set a new password for ${u.user.username} (at least 12 characters):"), .Some(.Admin(.Typed(n))))
+        }
+        .Typed(n) => {
+            let .Some(e) = a.errand(n) else { return }
+            if h.status != 1 || h.text.len() == 0 { let _ = a.end_errand(n); return }
+            a.begin("password:${e.at}", true)
+            a.send(mut p, n, "POST", "/api/users/${rules.percent(e.at)}/password", .Some(one("newPassword", h.text)))
+        }
+        .Role(i) => {
+            let u = a.account(i)
+            if a.admin.busy == "role:${u.user.id}" || u.user.id == a.user_id() { return }
+            let to = h.text.clone()
+            a.change_account(mut p, u, .Role, "role", "role", "{\"isAdmin\":${yes_no(to != "reader")},\"isOwner\":${yes_no(to == "owner")}}", to)
+        }
+        .Access(i) => { let u = a.account(i); if a.admin.busy != "libation-access:${u.user.id}" { a.change_account(mut p, u, .LibationAccess, "libation-access", "libation-access", one("libationAccess", h.text), "") } }
+        .Approval(i) => { let u = a.account(i); if a.admin.busy != "approval:${u.user.id}" { a.change_account(mut p, u, .Approval, "approval", "libation-approval", "{\"canApproveLibationRequests\":${yes_no(h.text == "1")}}", "") } }
+        .AllBooks(i) => { let u = a.account(i); a.save_books(mut p, u, if h.text == "1" { .None } else { let none: Vec<str> = []; .Some(none) }) }
+        .Book(i, k) => {
+            let u = a.account(i)
+            if k.to_u64() >= a.library.books.len() { return }
+            let id = a.library.books[k.to_u64()].id.clone()
+            let now: Vec<str> = if u.allowed is .Some(l) { l.clone() } else { [b.id.clone() for b in a.library.books] }
+            let next = [x.clone() for x in now if x != id]
+            if next.len() == now.len() { next.push(id) }
+            a.save_books(mut p, u, .Some(next))
+        }
+        .Decide(i, yes) => {
+            if a.admin.busy.len() > 0 || i.to_u64() >= a.admin.requests.len() { return }
+            let q = a.admin.requests[i.to_u64()].clone()
+            a.begin("request:${q.id}", false)
+            let n = a.note(.Decide, round, q.id, q.title, if yes { "yes" } else { "" })
+            a.send(mut p, n, "PUT", "/api/libation/requests/${rules.percent(q.id)}/decision", .Some("{\"approved\":${yes_no(yes)}}"))
+        }
+        .DeleteBook(k) => {
+            if a.admin.busy.len() > 0 || k.to_u64() >= a.library.books.len() { return }
+            let id = a.library.books[k.to_u64()].id.clone()
+            let title = a.library.books[k.to_u64()].title.clone()
+            let n = a.note(.DeleteBook, round, id, title, "")
+            ask_first(mut p, n, "Delete the downloaded copy of $title?\n\nIts Libation catalog entry, listening progress, metadata, and user access settings will be kept so you can download it again later.")
+        }
+        .OpenBook(k) => { a.close_admin(mut p); a.open_book(k.to_u64()) }
+    }
+}
+
+priv fn App.account(a: App, i: u32) -> Account { if i.to_u64() < a.admin.users.len() { a.admin.users[i.to_u64()].clone() } else { Account { user: User {} } } }
+
+priv fn App.change_account(mut a: App, mut p: dom.Page<Msg>, u: Account, deed: Deed, key: str, path: str, body: str, more: str) {
+    if u.user.id.len() == 0 { return }
+    a.begin("$key:${u.user.id}", false)
+    let n = a.note(deed, a.admin.round, u.user.id, u.user.username, more)
+    a.send(mut p, n, "PUT", "/api/users/${rules.percent(u.user.id)}/$path", .Some(body.clone()))
+}
+priv fn App.save_books(mut a: App, mut p: dom.Page<Msg>, u: Account, ids: Option<Vec<str>>) {
+    if a.admin.busy == "access:${u.user.id}" { return }
+    a.change_account(mut p, u, .BookAccess, "access", "book-access", "{\"allowedBookIds\":${if ids is .Some(l) { quoted_all(l) } else { "null" }}}", "")
+}
+
+/// Confirmed by the person: now it is sent. Answers whether it was one of this page's.
+fn App.admin_go_on(mut a: App, mut p: dom.Page<Msg>, e: Errand) {
+    match e.deed {
+        .DeleteUser => { a.begin("delete:${e.at}", true); a.send(mut p, e.id, "DELETE", "/api/users/${rules.percent(e.at)}", .None) }
+        .DeleteBook => { a.begin("book:${e.at}", false); a.save_before(mut p, .Saved(e.id)) }
+        _ => ()
+    }
+}
+
+/// What was heard is saved, so now the library may change under the player.
+fn App.admin_saved(mut a: App, mut p: dom.Page<Msg>, e: Errand) {
+    match e.deed {
+        .DeleteBook => a.send(mut p, e.id, "DELETE", "/api/books/${rules.percent(e.at)}/download", .None)
+        .Restore => a.send_files(mut p, e.id, "/api/admin/backup", "", "backup", 300000)
+        _ => ()
+    }
+}
+
+fn App.admin_done(mut a: App, mut p: dom.Page<Msg>, e: Errand, h: dom.Heard) {
+    let good = went_well(h)
+    // The library changes for the whole app, whether or not this page is still open.
+    if e.deed == Deed.DeleteBook && good { a.library_changed(mut p, h.text) }
+    if e.round != a.admin.round { return }
+    a.admin.busy = ""
+    if !good {
+        a.admin.error = said(h, match e.deed {
+            .CreateUser => "Could not create the account.", .DeleteUser => "Could not delete the account.", .ResetPassword => "Could not reset the password.", .BookAccess => "Could not update book access.", .LibationAccess => "Could not update Libation access.",
+            .Role => "Could not update the account role.", .Approval => "Could not update approval permission.", .Decide => "Could not decide the download request.", _ => "Could not delete the downloaded book.",
+        })
+        return
+    }
+    let who = e.name
+    match e.deed {
+        .CreateUser => if read_account(h.text) is .Some(c) { a.admin.new_name = ""; a.admin.new_word = ""; a.admin.new_role = "reader"; a.admin.notice = "${c.user.username} can now sign in."; a.admin.users.push(c) }
+        .DeleteUser => a.admin.users = [u.clone() for u in a.admin.users if u.user.id != e.at]
+        .ResetPassword => a.admin.notice = "Password reset for $who. Their other sessions were signed out."
+        .Decide => {
+            let r = rules.Reader.new(h.text)
+            let q = read_request(mut r)
+            for i in 0..a.admin.requests.len() { if a.admin.requests[i].id == q.id { a.admin.requests[i] = q.clone() } }
+            a.admin.notice = if e.more.len() > 0 { "$who was approved and queued." } else { "$who was declined." }
+        }
+        .DeleteBook => a.admin.notice = "$who was removed from this server. It remains available to redownload from Libation."
+        _ => {
+            if read_account(h.text) is .Some(c) { for i in 0..a.admin.users.len() { if a.admin.users[i].user.id == e.at { a.admin.users[i] = c.clone() } } }
+            a.admin.notice = match e.deed { .BookAccess => "Book access updated for $who.", .LibationAccess => "Libation access updated for $who.", .Approval => "Approval permission updated for $who.", _ => "$who is now ${match e.more { "owner" => "an owner", "admin" => "an administrator", _ => "a reader" }}." }
+        }
+    }
+    a.admin.stale = true
+}
+
+/// The server answered with the whole library after changing it.
+fn App.library_changed(mut a: App, mut p: dom.Page<Msg>, text: str) {
+    let .Some(books) = rules.read_library(text) else { return }
+    a.take_books(mut p, move books, true)
+    a.purchases_changed(mut p)
+}

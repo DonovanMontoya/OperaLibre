@@ -1,0 +1,105 @@
+/// Get books: only its place among the shelf's tabs and tools is here, not the stores themselves.
+namespace app
+
+const PURCHASE_VIEW: str = "operalibre.purchaseViewMode"
+
+/// Whose books the pane shows.
+@derive(Copy, Eq)
+enum Source { Local, All, Libro, Audible }
+fn Source.word(s: Source) -> str { match s { .Local => "local", .All => "all", .Libro => "libro", .Audible => "audible" } }
+
+/// How many of a store's accounts are signed out.
+priv fn signed_out_accounts(text: str) -> u64 {
+    let r = rules.Reader.new(text)
+    let n: u64 = 0
+    if r.object() { while r.key() is .Some(k) { if k == "accounts" { if r.list() { while r.more() { if flag_in(r.raw(), "authenticated") != Option<bool>.Some(true) { n += 1 } } } } else { r.skip() } } }
+    n
+}
+
+priv fn all_accounts(text: str) -> u64 {
+    let r = rules.Reader.new(text)
+    let ids: Vec<str> = []
+    if r.object() { while r.key() is .Some(k) { if k == "accounts" { if r.list() { while r.more() { let id = text_in(r.raw(), "id"); if !ids.contains(id) { ids.push(id) } } } } else { r.skip() } } }
+    ids.len()
+}
+
+struct Purchases {
+    source: Source = .Local
+    last: Source = .All
+    view: ShelfView = .List
+    /// Audible accounts that need a new sign-in.
+    broken: u64 = 0
+    accounts: u64 = 0
+    etag: str = ""
+    asked: f64 = 0.0
+}
+
+@derive(Copy)
+enum PurchasesMsg { Status, Show(Source), GetBooks, Accounts, Tab(Source), TabKey(Source), Refresh }
+
+fn App.open_purchases(mut a: App, mut p: dom.Page<Msg>) {
+    a.purchases.view = view_named(a.stored(PURCHASE_VIEW) ?? "") ?? ShelfView.List
+    a.look_at_purchases(mut p, 0.0)
+}
+fn App.look_at_purchases(mut a: App, mut p: dom.Page<Msg>, gap: f64) {
+    if !a.is_admin() || a.now - a.purchases.asked < gap { return }
+    a.purchases.asked = a.now
+    let etag = a.purchases.etag.clone()
+    let _ = a.ask_again(mut p, "/api/libation/status", etag, "", .Purchases(.Status))
+}
+
+priv fn App.stores(a: App) -> Vec<Source> { let l: Vec<Source> = [.All, .Libro]; if a.is_admin() { l.push(.Audible) }; l }
+
+fn App.show_source(mut a: App, s: Source) {
+    if s == a.purchases.source { return }
+    a.purchases.source = s
+    if s != Source.Local { a.purchases.last = s }
+    a.read_sort()
+    a.arrange_shelf()
+}
+
+/// The accounts at Audible. The badge is here, and the page about them may not be.
+fn App.stores_told(mut a: App, mut _p: dom.Page<Msg>, h: dom.Heard) {
+    if h.status == 200 { a.purchases.etag = h.tag.clone(); a.purchases.broken = signed_out_accounts(h.text); a.purchases.accounts = all_accounts(h.text) }
+    if h.status == 200 || a.parts.audible is .None { a.parts.audible = .Some(h.clone()) }
+}
+
+fn App.at_purchases(mut a: App, mut p: dom.Page<Msg>, m: PurchasesMsg, h: dom.Heard) {
+    match m {
+        .Show(s) => a.show_source(s)
+        .GetBooks => a.show_source(if a.purchases.last == Source.Audible && !a.is_admin() { .Libro } else { a.purchases.last })
+        .Accounts => { a.close_menu(mut p); a.show_source(.Audible); a.shell.library_open = true }
+        .Tab(s) => a.show_source(s)
+        .TabKey(s) => {
+            let all = a.stores()
+            let at: u64 = 0
+            for i in 0..all.len() { if all[i] == s { at = i } }
+            let n = all.len()
+            let to = all[match h.text { "ArrowRight" => (at + 1) % n, "ArrowLeft" => (at + n - 1) % n, "Home" => 0, _ => n - 1 }]
+            a.show_source(to)
+            let _ = p.ask("focus", "{\"on\":\"#purchase-tab-${to.word()}\",\"move\":true}", .None)
+        }
+        _ => ()
+    }
+}
+
+/// The stores to choose from, below the tabs of the shelf.
+fn App.draw_stores(a: App, mut v: dom.View<Msg>) {
+    let broken = a.purchases.broken
+    v.el("div", "purchase-source") { mut v => v.el("div", "purchase-tabs") { mut v =>
+        v.attrs("role=tablist|aria-label=Book stores")
+        for s in a.stores() {
+            let on = s == a.purchases.source
+            v.el("button", "") { mut v =>
+                let id = "purchase-tab-${s.word()}"
+                v.attr("id", id); v.attr("role", "tab"); v.attr("aria-selected", yes_no(on)); v.attr("aria-controls", "purchase-results"); v.attr("tabindex", if on { "0" } else { "-1" })
+                plain(mut v, .Purchases(.Tab(s)))
+                v.on("keydown.prevent=ArrowRight ArrowLeft Home End", .Purchases(.TabKey(s)))
+                v.text(match s { .All => "All stores", .Libro => "Libro.fm", _ => "Audible" })
+                if s == Source.Audible && broken > 0 { v.el("span", "source-health-badge") { mut v => v.attr("aria-label", "$broken accounts need attention"); v.text("$broken") } }
+            }
+        }
+    } }
+}
+/// The library changed at the server, so what was bought may be in it now.
+fn App.purchases_changed(mut _a: App, mut _p: dom.Page<Msg>) {}

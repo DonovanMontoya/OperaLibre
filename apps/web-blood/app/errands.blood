@@ -1,0 +1,136 @@
+/// Requests that change something. Each is noted down until its answer comes: what it was about is looked up here by its
+/// number, never by a place in a list that may have changed meanwhile. A noted request is never stopped half way when its
+/// page closes, and its answer still does what it must for the rest of the app. Nothing secret is ever noted.
+namespace app
+
+@derive(Copy, Eq)
+enum Deed {
+    CreateUser, DeleteUser, ResetPassword, BookAccess, LibationAccess, Role, Approval, Decide, DeleteBook
+    Export, Restore, Channel, InstallServer, InstallWeb, Convert, InstallAddon, ToggleAddon, RemoveAddon
+    Assistants, Gifts, Notes, NotesModel, NotesSchedule, Recognition, Graphics
+    SyncBook, SyncChapters, SetLanguage, UndoLanguage, Schedule, Unschedule, ChangeJob, Sweep, SweepRule
+    CheckMove, StartMove
+    UploadBook, UploadEbook, SaveInfo, SaveCover, DropCover
+    ConnectAssistant, RemoveAssistant
+    LibroFolder, LibroScan, LibroAct
+    AudibleAccount, AudibleStart, AudibleComplete, AudibleCancel, AudibleSync, AudibleAll
+}
+
+struct Errand {
+    id: u32
+    deed: Deed
+    /// Which opening of the page it belongs to; an answer for an earlier one changes nothing on the new one.
+    round: u32
+    /// What it is about: usually an id, the name people know it by, and whatever else is wanted afterwards.
+    at: str
+    name: str
+    more: str
+}
+
+struct Errands { next: u32 = 1, all: Vec<Errand> = [] }
+
+fn App.note(mut a: App, deed: Deed, round: u32, at: str, name: str, more: str) -> u32 {
+    let id = a.errands.next
+    a.errands.next += 1
+    a.errands.all.push(Errand { id, deed, round, at: at.clone(), name: name.clone(), more: more.clone() })
+    id
+}
+fn App.errand(a: App, id: u32) -> Option<Errand> { for e in a.errands.all { if e.id == id { return .Some(e.clone()) } }; .None }
+fn App.end_errand(mut a: App, id: u32) -> Option<Errand> {
+    let e = a.errand(id)
+    a.errands.all = [x.clone() for x in a.errands.all if x.id != id]
+    e
+}
+
+/// Sends the request noted under `id`; its answer comes as `Done`.
+fn App.send(a: App, mut p: dom.Page<Msg>, id: u32, method: str, path: str, body: Option<str>) { a.ask(mut p, method, path, body, .Done(id)) }
+fn App.send_within(a: App, mut p: dom.Page<Msg>, id: u32, method: str, path: str, body: Option<str>, timeout: u64) { a.ask_within(mut p, method, path, body, timeout, .Done(id)) }
+
+/// Sends files the browser holds. `parts` is a form as JSON, or `file` the name of the one file that is the body.
+fn App.send_files(a: App, mut p: dom.Page<Msg>, id: u32, path: str, parts: str, file: str, timeout: u64) {
+    let o = rules.Out.new()
+    o.open('{'); o.field("method", "POST"); o.field("url", "${a.base()}$path"); o.field("credentials", "include"); o.field_number("timeout", timeout.to_f64()); o.field_if("token", a.token())
+    if parts.len() > 0 { o.key("parts"); o.raw(parts) } else { o.field("file", file) }
+    o.close('}')
+    let _ = p.ask("fetch", o.done(), .Some(.Done(id)))
+}
+
+/// Asks the person first. Only a yes goes on, as `Sure`.
+fn ask_first(mut p: dom.Page<Msg>, id: u32, text: str) { let _ = p.ask("confirm", one("text", text), .Some(.Sure(id))) }
+
+fn App.at_sure(mut a: App, mut p: dom.Page<Msg>, id: u32, h: dom.Heard) {
+    let .Some(e) = a.errand(id) else { return }
+    if h.status != 1 { let _ = a.end_errand(id); if e.deed == Deed.Restore { do_with(mut p, "drop", "file", "backup") }; return }
+    a.go_on(mut p, e, h)
+}
+
+/// A file somebody chose, as the browser tells of it.
+struct Chosen { name: str = "", size: f64 = 0.0, kind: str = "" }
+fn read_chosen(text: str) -> Vec<Chosen> {
+    let out = Vec.new<Chosen>()
+    let r = rules.Reader.new(text)
+    if r.list() { while r.more() {
+        let c = Chosen {}
+        if r.object() { while r.key() is .Some(k) { match k { "name" => c.name = r.text(), "size" => c.size = r.number(), "type" => c.kind = r.text(), _ => r.skip() } } }
+        out.push(c)
+    } }
+    out
+}
+
+/// Answers that are asked for again and again, by their address, so that the server can say "still the same".
+struct Kept { path: str, etag: str, text: str }
+fn App.ask_kept(a: App, mut p: dom.Page<Msg>, path: str, move then: Msg) -> u32 {
+    let etag = for k in a.answers { if k.path == path { break k.etag.clone() } } else { "" }
+    a.ask_again(mut p, path, etag, "", move then)
+}
+/// The text of such an answer, also when it was only "still the same"; none when it failed.
+fn App.kept_answer(mut a: App, path: str, h: dom.Heard) -> Option<str> {
+    let at = for i in 0..a.answers.len() { if a.answers[i].path == path { break i } } else { a.answers.len() }
+    if h.status == 304 { return if at < a.answers.len() { .Some(a.answers[at].text.clone()) } else { .None } }
+    if !went_well(h) { return .None }
+    let fresh = Kept { path: path.clone(), etag: h.tag.clone(), text: h.text.clone() }
+    if h.tag.len() == 0 { if at < a.answers.len() { let _ = a.answers.try_remove(at) } } else if at < a.answers.len() { a.answers[at] = fresh } else {
+        // Jobs come and go; only the last few are asked for again.
+        if a.answers.len() >= 12 { let _ = a.answers.try_remove(0) }
+        a.answers.push(fresh)
+    }
+    .Some(h.text.clone())
+}
+
+/// Every open window over the page keeps the keyboard; `on` finds it.
+fn trap(mut p: dom.Page<Msg>, on: str, m: Msg) -> u32 { p.watch("hold", one("on", on), m) }
+fn after(mut p: dom.Page<Msg>, ms: f64, m: Msg) -> u32 { p.ask("after", "{\"ms\":${rules.number(ms)}}", .Some(m)) }
+fn focus_on(mut p: dom.Page<Msg>, on: str, moves: bool) { let _ = p.ask("focus", "{\"on\":${quoted(on)},\"move\":${yes_no(moves)}}", .None) }
+fn do_with(mut p: dom.Page<Msg>, what: str, key: str, value: str) { let _ = p.ask(what, one(key, value), .None) }
+fn when_seen_again(mut p: dom.Page<Msg>, m: Msg) { let _ = p.watch("window", "{\"event\":\"visibilitychange\",\"on\":\"document\"}", m) }
+
+/// Goes on with what the person agreed to.
+fn App.go_on(mut a: App, mut p: dom.Page<Msg>, e: Errand, _h: dom.Heard) {
+    match e.deed { .DeleteUser | .DeleteBook => a.admin_go_on(mut p, e), .InstallServer | .InstallWeb | .Restore => a.server_go_on(mut p, e), _ => a.labs_go_on(mut p, e) }
+}
+
+/// The answer to a change goes to whoever asked for it.
+fn App.done(mut a: App, mut p: dom.Page<Msg>, e: Errand, h: dom.Heard) {
+    match e.deed {
+        .CreateUser | .DeleteUser | .ResetPassword | .BookAccess | .LibationAccess | .Role | .Approval | .Decide | .DeleteBook => a.admin_done(mut p, e, h)
+        .Export | .Restore | .Channel | .InstallServer | .InstallWeb | .Convert => a.server_done(mut p, e, h)
+        .InstallAddon | .ToggleAddon | .RemoveAddon | .Assistants | .Gifts | .Notes | .NotesModel | .NotesSchedule | .Recognition | .Graphics => a.labs_done(mut p, e, h)
+        .SyncBook | .SyncChapters | .SetLanguage | .UndoLanguage | .Schedule | .Unschedule | .ChangeJob | .Sweep | .SweepRule => a.monitor_done(mut p, e, h)
+        .CheckMove | .StartMove => a.move_done(mut p, e, h)
+        .UploadBook | .UploadEbook => a.uploaded(mut p, e, h)
+        .SaveInfo | .SaveCover | .DropCover => a.info_saved(mut p, e, h)
+        .ConnectAssistant | .RemoveAssistant => a.assistants_done(e, h)
+        .LibroFolder | .LibroScan => a.imports_done(mut p, e, h)
+        .LibroAct => a.libro_done(mut p, e, h)
+        .AudibleAccount | .AudibleStart | .AudibleComplete | .AudibleCancel | .AudibleSync | .AudibleAll => a.audible_done(mut p, e, h)
+    }
+}
+
+/// Nothing of these pages outlives the account, least of all what was typed into them.
+fn App.leave_windows(mut a: App) {
+    a.errands.all = []; a.answers = []
+    // The rounds go on counting, so that nothing late is taken for an answer to a new page.
+    a.admin = Admin { round: a.admin.round + 1 }; a.moving = Move { round: a.moving.round + 1 }; a.labs = Experiments { round: a.labs.round + 1 }; a.monitor = Monitor { round: a.monitor.round + 1 }
+    a.uploads = Uploads {}; a.editor = Editor { round: a.editor.round + 1 }; a.helpers = Assistants { round: a.helpers.round + 1 }; a.kobo = Kobo {}; a.resync = Resync {}
+    a.libro = Libro { round: a.libro.round + 1 }; a.imports = Imports { round: a.imports.round + 1 }; a.audible = Audible { round: a.audible.round + 1 }
+}

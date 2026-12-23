@@ -1,0 +1,220 @@
+/// The sheets the player opens: speed and level, sleep timer, chapters, and what the book is.
+namespace app
+
+fn App.open_sheet(mut a: App, mut p: dom.Page<Msg>, s: Sheet) {
+    if s == Sheet.Sleep { a.player.sleep.custom = false; a.player.sleep.draft = "" }
+    if s is .Details | .Chapters { if a.playing_book() is .Some(i) { a.shell.selected = .Some(a.library.books[i].id.clone()) } }
+    a.player.sheet = s
+}
+
+/// The sheet on top holds the keyboard until it goes. Chapters open on the one that is heard.
+fn App.settle_sheet(mut a: App, mut p: dom.Page<Msg>) {
+    let s = if a.playing_book() is .None && a.player.sheet is .Details | .Chapters { Sheet.None } else { a.player.sheet }
+    if s != a.player.sheet_shown {
+        p.stop(a.player.sheet_hold)
+        a.player.sheet_hold = 0
+        a.player.sheet_shown = s
+        if s != Sheet.None { a.player.sheet_hold = p.watch("hold", "{\"on\":\".sheet-presence [role=dialog]\"}", .Player(.CloseSheet)) }
+        if s == Sheet.Chapters { let _ = p.ask("scroll", "{\"on\":\".chapter-sheet\",\"to\":\".chapter-sheet-options button.selected\",\"middle\":true}", .None) }
+        if s == Sheet.Sleep { let _ = p.ask("scroll", "{\"on\":\".sleep-sheet\",\"to\":\".sleep-options button.selected:not(.sleep-off)\",\"block\":\"nearest\"}", .None) }
+    }
+    let q = a.player.done.asks
+    if q != a.player.done.shown {
+        p.stop(a.player.done.hold)
+        a.player.done.hold = 0
+        a.player.done.shown = q
+        if q != Asking.Nothing { a.player.done.hold = p.watch("hold", "{\"on\":\".unplayed-confirm-card\"}", .Player(.Done(.Cancel))) }
+    }
+}
+
+fn sheet(mut v: dom.View<Msg>, class: str, keeps: bool, id: str, close: str, body: |mut dom.View<Msg>| -> ()) {
+    v.el("div", "sleep-sheet-layer") { mut v =>
+        v.attr("role", "presentation")
+        v.el("button", "sleep-sheet-scrim") { mut v => v.attr("aria-label", close); plain(mut v, .Player(.CloseSheet)) }
+        v.el("section", class) { mut v =>
+            v.attrs("tabindex=-1|role=dialog|aria-modal=true"); v.attr("aria-labelledby", id)
+            if keeps { v.attr("data-modal-keep-scroll", "true") }
+            body(mut v)
+        }
+    }
+}
+fn grabber(mut v: dom.View<Msg>, class: str) { v.el("div", class) { mut v => v.attr("aria-hidden", "true") } }
+fn close_button(mut v: dom.View<Msg>) { icon_press(mut v, "icon-button", "Close", .Player(.CloseSheet), icon_x(), 18) }
+fn sheet_title(mut v: dom.View<Msg>, i: Icon, kicker: str, id: str, title: str) {
+    v.el("div", "") { mut v => v.el("span", "eyebrow") { mut v => icon(mut v, i, 13, true); v.text(" "); v.text(kicker) }; v.el("h2", "") { mut v => v.attr("id", id); v.text(title) } }
+}
+
+fn App.draw_sheets(a: App, mut v: dom.View<Msg>) {
+    match a.player.sheet_shown { .None => (), .Speed => a.draw_speed_sheet(mut v), .Sleep => a.draw_sleep_sheet(mut v), .Chapters => a.draw_chapter_sheet(mut v), .Details => a.draw_details_sheet(mut v), .Clips => a.draw_clips_sheet(mut v) }
+}
+
+priv fn App.draw_speed_sheet(a: App, mut v: dom.View<Msg>) {
+    sheet(mut v, "sleep-sheet", false, "speed-sheet-title", "Close playback settings") { mut v =>
+        grabber(mut v, "sleep-sheet-grabber")
+        v.el("header", "") { mut v => sheet_title(mut v, icon_gauge(), "Speed and volume", "speed-sheet-title", "Playback"); close_button(mut v) }
+        v.words("p", "sleep-sheet-hint", "Fine-tune the pace in 0.05× steps or jump to a familiar preset.")
+        a.draw_speed(mut v)
+        if a.playing_book() is .Some(i) {
+            v.el("div", "speed-sheet-volume") { mut v =>
+                v.el("label", "eyebrow") { mut v => v.attr("for", "speed-sheet-book-volume"); icon(mut v, icon_volume2(), 13, true); v.text(" Book Volume") }
+                v.words("p", "sleep-sheet-hint", "Lifts this book alone, for a title mastered quieter than the rest of the shelf.")
+                a.draw_level(mut v)
+                a.draw_auto_level(mut v, i)
+            }
+        }
+        press(mut v, "speed-sheet-done", "", .Player(.CloseSheet), "Done")
+    }
+}
+
+priv fn App.draw_level(a: App, mut v: dom.View<Msg>) {
+    let boost = a.can_boost()
+    let most = if boost { rules.GAIN_DB_MAX } else { 0.0 }
+    let db = a.level_db()
+    let saved = rules.db_of_gain(a.player_gain())
+    v.el("div", "book-volume book-volume-full") { mut v =>
+        v.el("div", "book-volume-heading") { mut v => marked(mut v, "output", "", "aria-live=polite", rules.gain_label(db)); v.words("span", "", "1 dB steps") }
+        v.el("div", "book-volume-slider-row") { mut v =>
+            v.el("button", "") { mut v => v.attr("aria-label", "Decrease amplification by 1 decibel"); v.flag("disabled", db <= rules.GAIN_DB_MIN); plain(mut v, .Player(.Level(.Step(false)))); icon(mut v, icon_minus(), 17, true) }
+            v.el("input", "") { mut v => v.attrs("id=speed-sheet-book-volume|type=range|min=-6"); v.attr("max", rules.number(most)); v.attr("step", "1"); v.attr("aria-valuetext", rules.gain_label(db)); v.value(rules.number(db)); v.on("input", .Player(.Level(.Slide))) }
+            v.el("button", "") { mut v => v.attr("aria-label", "Increase amplification by 1 decibel"); v.flag("disabled", db >= most); plain(mut v, .Player(.Level(.Step(true)))); icon(mut v, icon_plus(), 17, true) }
+        }
+        v.el("div", "book-volume-range-labels") { mut v => v.attr("aria-hidden", "true"); v.words("span", "", rules.gain_label(rules.GAIN_DB_MIN)); v.words("span", "", if most == 0.0 { "Original" } else { "+24 dB" }) }
+        if boost {
+            v.el("div", "book-volume-presets") { mut v => for n in GAIN_PRESETS {
+                classed(mut v, "button", if n.to_f64() == db { "selected" } else { "" }) { mut v => v.attr("aria-label", if n == 0 { "Original level" } else { "Plus $n decibels" }); plain(mut v, .Player(.Level(.Preset(n)))); v.text(if n == 0 { "0" } else { "+$n" }) }
+            } }
+        } else {
+            v.words("span", "book-volume-hint", glue("Boost is unavailable in this browser or for this stream. Safari boost is disabled to avoid distorted audio. Use the iOS app, or desktop Chrome or Firefox with a frontend served by OperaLibre.", if saved > 0.0 { " Your saved ${rules.gain_label(saved)} boost is kept for supported players." } else { "" }))
+        }
+    }
+}
+
+priv fn App.draw_auto_level(a: App, mut v: dom.View<Msg>, i: u64) {
+    let b = a.library.books[i]
+    let status = b.auto_volume_status()
+    let words = status.describe()
+    let faults = rules.audio_issues(b.audio_analysis)
+    if words is .None && faults.len() == 0 { return }
+    let on = status is .Adjusted { .. }
+    v.el("div", "auto-volume-notice") { mut v =>
+        if words is .Some(w) {
+            v.el("div", "settings-toggle-row") { mut v =>
+                v.el("span", "") { mut v => v.words("strong", "", if on { "Audio adjusted" } else { "Automatic level" }); v.words("small", "", w) }
+                v.el("button", "settings-switch") { mut v => v.attr("role", "switch"); v.attr("aria-checked", yes_no(on)); v.attr("aria-label", "Automatic level for this book"); plain(mut v, .Player(.Level(.Auto))); v.el("span", "") { mut v => v.attr("aria-hidden", "true") } }
+            }
+        }
+        for f in faults { v.words("span", "book-volume-hint", f) }
+    }
+}
+
+priv fn App.draw_chapter_sheet(a: App, mut v: dom.View<Msg>) {
+    let .Some(c) = a.clock() else { return }
+    let b = a.library.books[c.book]
+    sheet(mut v, "sleep-sheet chapter-sheet", true, "chapter-sheet-title", "Close chapters") { mut v =>
+        grabber(mut v, "sleep-sheet-grabber")
+        v.el("header", "") { mut v => sheet_title(mut v, icon_list_music(), "Contents", "chapter-sheet-title", "Chapters"); close_button(mut v) }
+        v.words("p", "sleep-sheet-hint", "${b.title} · ${b.chapters.len()} markers")
+        v.el("div", "sleep-options chapter-sheet-options") { mut v => for k in 0..a.player.segments.len() {
+            let here = c.chapter == Option<u64>.Some(k)
+            classed(mut v, "button", if here { "selected" } else { "" }) { mut v =>
+                if here { v.attr("aria-current", "true") }
+                plain(mut v, .Player(.SheetChapter(k.to_u32())))
+                v.el("span", "chapter-sheet-label") { mut v => v.words("small", "", two(k + 1)); v.words("strong", "", b.chapters[k].title) }
+                v.el("span", "chapter-sheet-meta") { mut v => if here { v.words("em", "", if a.player.playing { "Playing" } else { "Current" }) } else { v.skip() }; v.words("span", "chapter-sheet-time", time(a.player.segments[k].seconds)) }
+            }
+        } }
+    }
+}
+
+priv fn ticked(mut v: dom.View<Msg>) { v.el("em", "") { mut v => icon(mut v, icon_check(), 14, true); v.words("span", "sr-only", "Selected") } }
+
+priv fn App.draw_sleep_sheet(a: App, mut v: dom.View<Msg>) {
+    let s = a.player.sleep
+    let in_chapter = if a.clock() is .Some(c) { c.chapter is .Some } else { false }
+    let off = s.left == 0.0 && !s.at_chapter
+    sheet(mut v, "sleep-sheet", false, "sleep-sheet-title", "Close sleep timer") { mut v =>
+        grabber(mut v, "sleep-sheet-grabber")
+        v.el("header", "") { mut v => sheet_title(mut v, icon_timer(), "Nightfall", "sleep-sheet-title", "Sleep timer"); v.words("span", "sleep-sheet-state", if s.at_chapter { "End of chapter" } else if s.left > 0.0 { glue(time(s.left), " left") } else { "Off" }); close_button(mut v) }
+        v.words("p", "sleep-sheet-hint", "The timer only runs while your book is playing.")
+        v.el("div", "sleep-options") { mut v =>
+            if !s.custom {
+                for n in rules.sleep_choices(s.kept) {
+                    let here = s.minutes == n && s.left > 0.0
+                    v.one_of("button", "", rules.number(n)) { mut v =>
+                        v.attr("class", if here { "selected" } else { "" }); plain(mut v, .Player(.SleepFor(n.to_u32())))
+                        v.words("span", "", rules.sleep_label(n))
+                        if here { v.el("em", "") { mut v => icon(mut v, icon_check(), 14, true); v.text(glue3(" ", time(s.left), " left")) } }
+                    }
+                }
+                if in_chapter { v.one_of("button", "", "chapter") { mut v => v.attr("class", if s.at_chapter { "selected" } else { "" }); plain(mut v, .Player(.SleepChapter)); v.words("span", "", "End of chapter"); if s.at_chapter { ticked(mut v) } } }
+            }
+            v.one_of("button", "", "custom") { mut v => v.attr("aria-expanded", yes_no(s.custom)); v.attr("aria-controls", "sleep-custom-editor"); plain(mut v, .Player(.SleepCustom)); v.words("span", "", "Custom duration"); icon(mut v, if s.custom { icon_chevron_up() } else { icon_chevron_right() }, 17, true) }
+            if !s.custom { v.one_of("button", glue("sleep-off ", if off { "selected" } else { "" }), "off") { mut v => plain(mut v, .Player(.SleepOff)); v.words("span", "", "Off"); if off { ticked(mut v) } } }
+        }
+        if s.custom {
+            v.el("form", "sleep-custom-editor") { mut v =>
+                v.attr("id", "sleep-custom-editor"); v.on("submit.prevent", .Player(.SleepStart))
+                marked(mut v, "label", "eyebrow", "for=sleep-custom-minutes", "Duration")
+                v.el("div", "sleep-custom sleep-custom-row") { mut v =>
+                    v.el("input", "") { mut v => v.attrs("id=sleep-custom-minutes|aria-describedby=sleep-custom-hint|type=number"); minutes_field(mut v); v.attr("placeholder", "e.g. 20"); v.value(s.draft); v.on("input", .Player(.SleepDraft)); v.focus_first() }
+                    v.words("span", "sleep-custom-unit", "min")
+                }
+                marked(mut v, "p", "sleep-sheet-hint", "id=sleep-custom-hint", "1–600 minutes · Saved for next time")
+                v.el("button", "speed-sheet-done") { mut v => v.attr("type", "submit"); v.flag("disabled", rules.typed_sleep_minutes(s.draft) is .None); v.text("Start timer") }
+            }
+        }
+    }
+}
+
+priv fn sheet_fact(mut v: dom.View<Msg>, name: str, value: str) { v.el("div", "") { mut v => v.words("span", "", name); v.words("strong", "", value) } }
+
+priv fn App.draw_details_sheet(a: App, mut v: dom.View<Msg>) {
+    let .Some(c) = a.clock() else { return }
+    let b = a.library.books[c.book]
+    let busy = a.player.done.busy == b.id
+    let finished = b.reading_status() == rules.ReadingStatus.Finished
+    v.el("div", "sleep-sheet-layer") { mut v =>
+        v.attr("role", "presentation")
+        v.el("button", "sleep-sheet-scrim") { mut v => v.attr("aria-label", "Close book details"); plain(mut v, .Player(.CloseSheet)) }
+        v.el("section", "details-sheet") { mut v =>
+            v.attrs("tabindex=-1|role=dialog|aria-modal=true|aria-labelledby=details-sheet-title")
+            grabber(mut v, "details-sheet-grabber")
+            v.el("header", "details-sheet-header") { mut v => v.el("span", "eyebrow") { mut v => icon(mut v, icon_bookmark(), 13, true); v.text(" Listening edition") }; close_button(mut v) }
+            v.el("div", "details-sheet-hero") { mut v =>
+                a.cover(mut v, c.book, true)
+                v.el("div", "") { mut v =>
+                    v.words("span", "", if c.chapter is .Some(k) { "Chapter ${k + 1}" } else { "Now playing" })
+                    marked(mut v, "h2", "", "id=details-sheet-title", b.title)
+                    let by = b.subtitle()
+                    v.words("p", "", if by.len() > 0 { by } else { glue(rules.number(b.track_count), " audio tracks") })
+                }
+            }
+            if c.percent is .Some(n) {
+                let whole = rules.number(n)
+                v.el("div", "details-sheet-progress") { mut v =>
+                    v.el("div", "") { mut v => v.words("span", "", "Listening progress"); v.words("strong", "", glue(whole, "%")) }
+                    v.el("div", "details-sheet-progressbar") { mut v => v.attr("role", "img"); v.attr("aria-label", glue(whole, "% complete")); v.el("i", "") { mut v => v.attr("style", glue3("width: ", whole, "%;")) } }
+                    v.words("small", "", if c.left is .Some(left) { if left <= 0.0 { "Complete" } else { glue(rules.duration_label(.Some(left)) ?? time(left), " remaining") } } else { "Progress unavailable" })
+                }
+            }
+            if a.menu.clipping { a.draw_saved_clips(mut v) }
+            v.el("div", "details-sheet-facts") { mut v =>
+                sheet_fact(mut v, "Runtime", rules.duration_label(.Some(b.duration_seconds ?? b.length_of_tracks())) ?? "—")
+                if a.player.published.len() > 0 { sheet_fact(mut v, "Published", a.player.published) }
+                sheet_fact(mut v, "Tracks", rules.number(b.track_count))
+            }
+            let publisher = b.metadata.publisher ?? ""
+            if publisher.len() > 0 || b.genres.len() > 0 {
+                v.el("div", "details-sheet-tags") { mut v => v.attr("aria-label", "Book metadata"); if publisher.len() > 0 { v.words("span", "", publisher) }; for i in 0..std.num.min(3u64, b.genres.len()) { v.words("span", "", b.genres[i]) } }
+            }
+            if a.player.about.len() > 0 { v.words("p", "details-sheet-description", a.player.about) }
+            v.el("div", "details-sheet-actions") { mut v =>
+                if b.progress is .Some(g) { if g.status != "notStarted" {
+                    v.el("button", "details-sheet-reset") { mut v => v.flag("disabled", busy); plain(mut v, .Player(.Done(.Ask(.Unplay)))); if busy { glyph(mut v, icon_loader_circle(), 15, "2", "spin-icon") } else { icon(mut v, icon_rotate_ccw(), 15, true) }; v.text("Mark unplayed") }
+                } }
+                v.el("button", "details-sheet-completion") { mut v => v.flag("disabled", busy); v.attr("aria-pressed", yes_no(finished)); plain(mut v, .Player(.Done(.Ask(.Finish)))); if busy { glyph(mut v, icon_loader_circle(), 15, "2", "spin-icon") } else { icon(mut v, icon_circle_check(), 15, true) }; v.text(if finished { "Mark unfinished" } else { "Mark finished" }) }
+                v.el("button", "details-sheet-full") { mut v => plain(mut v, .Player(.FullPage)); v.text("Full book page "); icon(mut v, icon_chevron_right(), 16, true) }
+            }
+        }
+    }
+}

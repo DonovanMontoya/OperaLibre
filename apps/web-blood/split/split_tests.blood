@@ -1,0 +1,43 @@
+namespace split
+
+test "numbers come back as they were, short or padded" {
+    for n in [0i64, 1, 63, 64, 127, 128, 1048576, -1, -64, -65, -123456789] {
+        let out: Vec<u8> = []
+        put_signed(mut out, n)
+        let at = 0u64
+        assert signed(out, mut at) == n
+        assert at == out.len()
+    }
+    for n in [0u64, 127, 128, 16384, 4294967295] {
+        let out: Vec<u8> = []
+        put(mut out, n)
+        let at = 0u64
+        assert number(out, mut at) == n
+        assert at == out.len()
+    }
+    let (padded, at): (Vec<u8>, u64) = ([0x85, 0x80, 0x80, 0x80, 0], 0)
+    assert number(padded, mut at) == 5
+    assert at == 5
+}
+
+test "functions are known by the name they are written with" {
+    assert plain_name("blood$$app_app.App.at_rooms$$2980fb784ce6a486aead8d0325bf31c3") == "App.at_rooms"
+    assert plain_name("blood$$app_app.App.draw_shell_60ed2fd4950df51773be84cb0bda998f83e00865a$$9") == "App.draw_shell"
+    assert plain_name("blood$$priv._own.4b8c4f4fffe52ec788d0f821d574b5c367b6d195ab0d4f5f4ea8ac$$5185") == "_own"
+    assert plain_name("blood$$dom_dom.View.skip$$1") == ""
+    assert plain_name("malloc") == ""
+}
+
+test "the list of parts" {
+    let l = read_parts("# a remark\nstory: App.a App.b\n\nrooms: App.c\n")?
+    assert l.len() == 2
+    assert l[0].name == "story"
+    assert l[0].gates == ["App.a", "App.b"]
+    let bad = try { let _ = read_parts("story App.a")?; false } catch { Unfit { .. } => true }
+    assert bad
+}
+
+test "what is no program is refused" {
+    let bad = try { let _ = read_program([1, 2, 3])?; false } catch { Unfit { .. } => true }
+    assert bad
+}

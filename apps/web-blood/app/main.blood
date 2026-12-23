@@ -6,17 +6,21 @@ struct Running { state: App, page: dom.Page<Msg> }
 /// Starts the app, told where it runs as JSON. Answers the number it is called by from then on.
 @export("page_open")
 pub fn page_open(now: f64, env: [u8]) -> u64 {
-    let told: Option<Env> = try std.json.decode<Env>(std.text.from_utf8_lossy(env))
-    let r = Running { state: App { env: told ?? Env {}, now }, page: dom.Page.new<Msg>() }
+    let r = Running { state: App { env: read_env(std.text.from_utf8_lossy(env)), now }, page: dom.Page.new<Msg>() }
     start(mut r.state, mut r.page)
     redraw(mut r)
     std.hot.box_new<Running>(move r)
 }
 
 priv fn redraw(mut r: Running) {
+    // The books are new and their order is not known yet. The answer comes before anything is shown.
+    if r.state.shelf.waiting { return }
+    // Many times a second only a picture moves, which is not part of the page.
+    if r.state.still { r.state.still = false; return }
     let Running { state, page } = move r
     page.draw { mut v => draw(state, mut v) }
     r = Running { state: move state, page: move page }
+    r.state.player.drawn = true
 }
 
 /// Something happened on an element. `data` is the event's name, a line break and what came with it.
@@ -30,19 +34,38 @@ pub fn page_event(app: u64, id: u32, now: f64, x: f64, y: f64, w: f64, h: f64, m
     if r.page.sent(id, name) is .Some(m) {
         r.state.now = now
         handle(mut r.state, mut r.page, move m, dom.Heard { now, x, y, w, h, mods, text: all[std.num.min(name.len() + 1, all.len())..].clone() })
-        redraw(mut r)
-    }
+        if mods & 256 == 0 { redraw(mut r) }
+    } else if mods & 256 == 0 { redraw(mut r) }
+}
+
+/// How the sound stands, told before every event and answer.
+@export("page_sound")
+pub fn page_sound(app: u64, at: f64, length: f64, ready: u32, paused: u32, error: u32) {
+    let .Some(r) = std.hot.try_box_take<Running>(app) else { return }
+    defer { std.hot.box_put<Running>(app, move r) }
+    if !r.state.player.drawn { return }
+    r.state.player.sound = Sound { at, length, ready, paused: paused != 0, error }
+}
+
+/// Another tab wrote or took away what is kept under a key: the key, a line break and the text.
+@export("page_stored")
+pub fn page_stored(app: u64, there: u32, data: [u8]) {
+    let .Some(r) = std.hot.try_box_take<Running>(app) else { return }
+    defer { std.hot.box_put<Running>(app, move r) }
+    let all = std.text.from_utf8_lossy(data)
+    let n = all.find("\n") ?? all.len()
+    r.state.told_of_store(all[0u64..n].clone(), if there != 0 { .Some(all[std.num.min(n + 1, all.len())..].clone()) } else { .None })
 }
 
 /// The answer to something the app asked for.
 @export("page_answer")
-pub fn page_answer(app: u64, id: u32, now: f64, status: u32, data: [u8]) {
+pub fn page_answer(app: u64, id: u32, now: f64, status: u32, tag: u32, wait: f64, data: [u8]) {
     let .Some(r) = std.hot.try_box_take<Running>(app) else { return }
     defer { std.hot.box_put<Running>(app, move r) }
     match move r.page.answered(id) {
         .Some(m) => {
             r.state.now = now
-            handle(mut r.state, mut r.page, move m, dom.Heard { now, text: std.text.from_utf8_lossy(data), status })
+            handle(mut r.state, mut r.page, move m, dom.Heard { now, tag: std.text.from_utf8_lossy(data[0u64..tag.to_u64()]), text: std.text.from_utf8_lossy(data[tag.to_u64()..data.len()]), status, wait })
             redraw(mut r)
         },
         .None => (),

@@ -1,0 +1,257 @@
+/// Random listening against a pretended browser: a sound element, a store, timers and a server that is slow, fails and
+/// has other devices. Whatever happens, only places the sound was at or somebody chose may be kept or reported.
+namespace app
+
+priv struct Asked { id: u32, what: str, details: str, due: f64 }
+priv struct Room {
+    a: App
+    p: dom.Page<Msg>
+    now: f64 = 1700000000000.0
+    dice: Dice = Dice {}
+    asked: Vec<Asked> = []
+    store: Map<str, str> = Map.new<str, str>()
+    /// The sound: the file it holds, how much is known of it, and its clock.
+    src: str = ""
+    element: str = ""
+    ready: bool = false
+    at: f64 = 0.0
+    paused: bool = true
+    /// Every place that may be told: the track and the seconds in it.
+    real: Vec<(str, f64)> = []
+    server: str = "null"
+    revision: u64 = 0
+    down: bool = false
+    reports: u64 = 0
+    wrong: Vec<str> = []
+}
+const LENGTHS: [f64; 3] = [120.0, 90.0, 60.0]
+
+priv fn Room.chance(mut r: Room, of: u64) -> bool { r.dice.next() % of == 0 }
+priv fn track_of(src: str) -> u64 { if src.contains("-t1/") { 1 } else if src.contains("-t2/") { 2 } else { 0 } }
+
+/// Hands the app what it would hear, and then carries out what it asks for.
+priv fn Room.tell(mut r: Room, m: Msg, status: u32, text: str) {
+    r.a.now = r.now
+    if r.element.len() > 0 { r.a.player.sound = Sound { at: r.at, length: if r.ready { LENGTHS[track_of(r.src)] } else { rules.NAN }, ready: if r.ready { 4 } else { 0 }, paused: r.paused, error: 0 } }
+    handle(mut r.a, mut r.p, m, dom.Heard { now: r.now, status, text: text.clone() })
+    // Another track or address is another element.
+    if r.a.player.element != r.element || r.a.player.src != r.src { r.a.player.drawn = true; r.element = r.a.player.element.clone(); r.src = r.a.player.src.clone(); r.ready = false; r.at = 0.0; r.paused = true }
+    r.carry_out()
+}
+priv fn Room.carry_out(mut r: Room) {
+    let room: [u8; 262144] = [0; 262144]
+    let n = r.p.take(mut room[0u64..262144]).to_u64()
+    let at: u64 = 0
+    let now: Vec<Asked> = []
+    while at < n {
+        assert room[at] == 10
+        at += 1
+        let id = number_at(room[0u64..n], mut at)
+        let what = text_at(room[0u64..n], mut at)
+        let details = text_at(room[0u64..n], mut at)
+        now.push(Asked { id, what, details, due: r.now })
+    }
+    for x in now { r.carry(x) }
+}
+priv fn number_at(b: [u8], mut at: u64) -> u32 { let (x, up) = (0u32, 0u32); loop { let c = b[at]; at += 1; x = x | ((c.to_u32() & 127) << up); up += 7; if c < 128 { return x } } }
+priv fn text_at(b: [u8], mut at: u64) -> str { let n = number_at(b, mut at).to_u64(); at += n; std.text.from_utf8_lossy(b[at - n..at]) }
+priv fn number_in(json: str, key: str) -> Option<f64> { let r = rules.Reader.new(json); let out: Option<f64> = .None; if r.object() { while r.key() is .Some(k) { if k == key { out = r.maybe_number() } else { r.skip() } } }; out }
+
+priv fn Room.answer(mut r: Room, id: u32, status: u32, text: str) { if id == 0 { return }; if r.p.answered(id) is .Some(m) { r.tell(m, status, text) } }
+
+priv fn Room.carry(mut r: Room, x: Asked) {
+    match x.what {
+        "keep" => { let k = text_in(x.details, "key"); let v = text_in(x.details, "value"); if k.contains("progressCheckpoint") {
+            r.check(v, "kept")
+            // The answer to an earlier report must not take the place of a later note.
+            let old = r.store.get_cloned(k) ?? "{}"
+            if flag_in(v, "accepted") == Option<bool>.Some(true) && text_in(old, "syncStatus") == "pending" && text_in(v, "localUpdatedAt") < text_in(old, "localUpdatedAt") { r.wrong.push("went back over ${text_in(old, "localUpdatedAt")}") }
+        }; r.store.insert(k, v); r.answer(x.id, 1, "") }
+        "stop" => { let id = rules.to_number(x.details).to_u32(); r.asked = [q.clone() for q in r.asked if q.id != id] }
+        "sound" => {
+            if number_in(x.details, "at") is .Some(to) { r.at = to; r.real.push((r.element.clone(), to)) }
+            match text_in(x.details, "act") { "play" => if r.paused && r.src.len() > 0 { r.paused = false; r.asked.push(Asked { id: 0, what: "event", details: "play", due: r.now }) }, "pause" => if !r.paused { r.paused = true; r.asked.push(Asked { id: 0, what: "event", details: "pause", due: r.now }) }, _ => () }
+            r.answer(x.id, 1, "")
+        }
+        "now" => r.answer(x.id, 3, "")
+        "record" | "records" => r.asked.push(Asked { due: r.now + (r.dice.next() % 20).to_f64(), ..x.clone() })
+        "after" => r.asked.push(Asked { due: r.now + (number_in(x.details, "ms") ?? 0.0), ..x.clone() })
+        "fetch" => r.asked.push(Asked { due: r.now + (r.dice.next() % 3000).to_f64(), ..x.clone() })
+        _ => ()
+    }
+}
+
+/// A place that is kept or told must be a real one.
+priv fn Room.check(mut r: Room, json: str, where: str) {
+    let (track, at) = (text_in(json, "trackId"), number_in(json, "positionSeconds") ?? -1.0)
+    if track.len() == 0 { return }
+    let i = r.real.len()
+    while i > 0 { i -= 1; if (r.real[i].1 - at).abs() < 0.001 && r.real[i].0 == track { return } }
+    r.wrong.push("$where $track at $at")
+}
+
+priv fn Room.serve(mut r: Room, x: Asked) {
+    let (method, url) = (text_in(x.details, "method"), text_in(x.details, "url"))
+    if r.down || r.chance(12) { r.answer(x.id, if r.chance(2) { 0 } else { 500 }, "\"no\""); return }
+    if url.contains("/progress") {
+        if method == "GET" { let s = r.server.clone(); r.answer(x.id, 200, s); return }
+        let body = text_in(x.details, "body")
+        r.reports += 1
+        r.check(body, "told")
+        let base = text_in(body, "baseUpdatedAt")
+        let mine = r.server == "null" || base == text_in(r.server, "updatedAt") || flag_in(body, "intentionalSeek") == Option<bool>.Some(true)
+        if mine { r.place(text_in(body, "trackId"), number_in(body, "positionSeconds") ?? 0.0, number_in(body, "bookPositionSeconds") ?? 0.0) }
+        // The answer can be lost although the server took it in.
+        if r.chance(15) { r.answer(x.id, 0, ""); return }
+        let s = r.server.clone()
+        r.answer(x.id, 200, "${s[0u64..s.len() - 1]},\"accepted\":$mine}")
+        return
+    }
+    if url.contains("/completion") { r.answer(x.id, 200, "{\"status\":\"finished\",\"bookPositionSeconds\":270,\"durationSeconds\":270,\"updatedAt\":\"2023-11-14T22:13:20Z\"}"); return }
+    r.answer(x.id, 404, "{}")
+}
+priv fn Room.place(mut r: Room, track: str, at: f64, clock: f64) {
+    r.revision += 1
+    r.server = "{\"bookId\":\"b\",\"trackId\":\"$track\",\"positionSeconds\":${rules.number(at)},\"bookPositionSeconds\":${rules.number(clock)},\"durationSeconds\":null,\"updatedAt\":\"${rules.iso_date(r.now + r.revision.to_f64())}\"}"
+}
+
+/// Lets time pass: the sound plays, files load, timers run out and answers come.
+priv fn Room.pass(mut r: Room, ms: f64) {
+    let end = r.now + ms
+    while r.now < end {
+        r.now += 50.0
+        if r.src.len() > 0 && !r.ready && r.chance(6) { r.ready = true; r.tell(.Player(.Loaded), 0, "") }
+        if r.ready && !r.paused {
+            let length = LENGTHS[track_of(r.src)]
+            r.at = rules.least(length, r.at + 0.05)
+            r.real.push((r.element.clone(), r.at))
+            if r.at >= length { r.paused = true; r.tell(.Player(.Ticked), 0, ""); r.tell(.Player(.Stopped), 0, ""); r.tell(.Player(.Ended), 0, "") } else if r.now % 250.0 == 0.0 { r.tell(.Player(.Ticked), 0, "") }
+        }
+        loop {
+            let next: Option<u64> = .None
+            for i in 0..r.asked.len() { if r.asked[i].due <= r.now { next = .Some(i); break } }
+            let .Some(i) = next else { break }
+            let x = r.asked[i].clone()
+            let _ = r.asked.try_remove(i)
+            if x.what == "event" { r.tell(.Player(if x.details == "play" { .Started } else { .Stopped }), 0, "") } else if x.what == "fetch" { r.serve(x) } else if x.what == "record" { r.answer(x.id, 0, "") } else if x.what == "records" { r.answer(x.id, 1, "[]") } else { r.answer(x.id, 3, "") }
+        }
+    }
+}
+
+priv fn a_library() -> Vec<rules.Book> {
+    let tracks = "{\"id\":\"b-t0\",\"durationSeconds\":120,\"streamUrl\":\"/b-t0/s\"},{\"id\":\"b-t1\",\"durationSeconds\":90,\"streamUrl\":\"/b-t1/s\"},{\"id\":\"b-t2\",\"durationSeconds\":60,\"streamUrl\":\"/b-t2/s\"}"
+    let marks = "{\"id\":\"c0\",\"trackId\":\"b-t0\",\"startSeconds\":0},{\"id\":\"c1\",\"trackId\":\"b-t0\",\"startSeconds\":40},{\"id\":\"c2\",\"trackId\":\"b-t1\",\"startSeconds\":120},{\"id\":\"c3\",\"trackId\":\"b-t2\",\"startSeconds\":230}"
+    rules.read_library("[{\"id\":\"b\",\"title\":\"B\",\"durationSeconds\":270,\"tracks\":[$tracks],\"chapters\":[$marks]}]") ?? []
+}
+/// A page opened with what is in the store.
+priv fn open_room(dice: Dice, store: Map<str, str>, now: f64, real: Vec<(str, f64)>, server: str, revision: u64) -> Room {
+    let r = Room { a: App { env: Env { origin: "http://h", dice: dice.clone() } }, p: dom.Page.new<Msg>(), now, dice: Dice { s: [dice.s[0] ^ 77, dice.s[1], dice.s[2], dice.s[3] ^ now.to_u64()] }, store: store.clone(), real: real.clone(), server: server.clone(), revision }
+    r.a.now = now
+    r.a.env.store = store.clone()
+    r.a.user = .Some(User { id: "u", username: "U" })
+    r.a.phase = .Ready
+    r.a.library.books = a_library()
+    r.a.library.loading = false
+    r.a.open_player(mut r.p)
+    r.a.settle_player(mut r.p)
+    r.a.player_listed(mut r.p)
+    r.carry_out()
+    r
+}
+
+/// The listener at random. What they choose is a real place from then on.
+priv fn Room.act(mut r: Room, others: bool) {
+    let starts: [f64; 4] = [0.0, 40.0, 0.0, 20.0]
+    let names: [str; 4] = ["b-t0", "b-t0", "b-t1", "b-t2"]
+    for k in 0..4u64 { r.real.push((names[k].clone(), starts[k])) }
+    match r.dice.next() % 14 {
+        0 | 1 => r.tell(.Player(.Play(0)), 0, "")
+        2 | 3 | 4 => r.tell(.Player(.Toggle), 0, "")
+        5 => { let by = if r.chance(2) { -15.0 } else { 30.0 }; r.real_step(by); r.tell(.Player(if by < 0.0 { .Back } else { .Ahead }), 0, "") }
+        6 => if r.a.now_playing() { r.tell(.Player(.Next), 0, "") }
+        7 => if r.a.now_playing() { r.tell(.Player(.Before), 0, "") }
+        8 => r.tell(.Player(.SheetChapter((r.dice.next() % 4).to_u32())), 0, "")
+        9 => { r.tell(.Player(.Hide), 2, ""); r.pass(400.0); r.tell(.Player(.Hide), 3, "") }
+        10 => r.down = r.chance(2)
+        11 => { r.tell(.Player(.Hold(0)), 0, ""); let to = (r.dice.next() % 30).to_f64(); r.real_chapter(to); r.tell(.Player(.Drag(0)), 0, rules.number(to)); r.real_chapter(to); r.tell(.Player(.Commit(0)), 0, "") }
+        12 => if others { let k = r.dice.next() % 3; let at = (r.dice.next() % 50).to_f64() + 0.25; let id = "b-t$k"; r.real.push((id.clone(), at)); r.place(id, at, at + (if k == 0 { 0.0 } else if k == 1 { 120.0 } else { 210.0 })) }
+        _ => r.a.player_listed(mut r.p)
+    }
+}
+/// Where a step from the present place leads, however it is bounded.
+priv fn Room.real_step(mut r: Room, by: f64) {
+    let from = if r.a.player.seek is .Some(s) { s.seconds } else { r.at }
+    if r.element.len() == 0 { return }
+    let length = LENGTHS[track_of(if r.src.len() > 0 { r.src } else { r.element })]
+    r.real.push((r.element.clone(), rules.between(0.0, from + by, length)))
+}
+priv fn Room.real_chapter(mut r: Room, to: f64) {
+    let .Some(c) = r.a.clock() else { return }
+    let .Some(k) = c.chapter else { r.real.push((r.element.clone(), to)); return }
+    if rules.place_on_clock(r.a.library.books[0].tracks, r.a.player.segments[k].start + to) is .Some(x) { r.real.push(("b-t${x.track}", x.seconds)) }
+}
+
+test "only real places are kept and told, whatever happens" {
+    let told: u64 = 0
+    for round in 0..40u64 {
+        let dice = Dice { s: [round + 1, 0x9E3779B97F4A7C15, round * 7919 + 3, 42] }
+        for _ in 0..20u64 { let _ = dice.next() }
+        let r = open_room(dice, Map.new<str, str>(), 1700000000000.0, [], "null", 0)
+        for step in 0..30u64 {
+            r.act(true)
+            r.pass((r.dice.next() % 6000).to_f64())
+            // The page is loaded again in the middle of it all.
+            if r.chance(12) { let before = r.reports; told += before; let d = r.a.env.dice; let old = r; r = open_room(d, old.store, old.now + 200.0, old.real, old.server, old.revision); r.wrong = old.wrong.clone() }
+            let trouble = if r.wrong.len() > 0 { "round $round, step $step: ${r.wrong[0]}" } else { "" }
+            assert trouble == ""
+        }
+        told += r.reports
+    }
+    assert told > 200
+}
+
+test "once the server answers again, it has the place where the listener stopped" {
+    for round in 0..40u64 {
+        let dice = Dice { s: [round + 5, 0x9E3779B97F4A7C15, round * 104729 + 3, 7] }
+        for _ in 0..20u64 { let _ = dice.next() }
+        let r = open_room(dice, Map.new<str, str>(), 1700000000000.0, [], "null", 0)
+        for _ in 0..12u64 { r.act(false); r.pass((r.dice.next() % 4000).to_f64()) }
+        r.down = false
+        if r.a.player.sound.paused && r.a.player.book is .Some { r.tell(.Player(.Toggle), 0, "") }
+        r.pass(9000.0)
+        if r.a.player.book is .None { continue }
+        if !r.paused { r.tell(.Player(.Toggle), 0, "") }
+        let (track, at) = (r.element.clone(), r.at)
+        r.pass(200.0)
+        // Heard offline at worst: the page is opened again and everything is well.
+        for _ in 0..4u64 { r = open_room(r.a.env.dice, r.store, r.now + 1000.0, r.real, r.server, r.revision); r.pass(9000.0); if text_in(r.server, "trackId") == track && ((number_in(r.server, "positionSeconds") ?? -1.0) - at).abs() < 0.001 { break } }
+        if text_in(r.server, "trackId") != track || ((number_in(r.server, "positionSeconds") ?? -1.0) - at).abs() > 0.001 { let trouble = "round $round: stopped at $track $at, the server has ${r.server}"; assert trouble == "" }
+    }
+}
+
+test "a book whose files were numbered anew stays where it was" {
+    let r = open_room(Dice {}, Map.new<str, str>(), 1700000000000.0, [], "null", 0)
+    r.real.push(("b-t1", 0.0))
+    r.tell(.Player(.SheetChapter(0)), 0, "")
+    r.tell(.Player(.Play(0)), 0, "")
+    r.pass(9000.0)
+    r.tell(.Player(.Next), 0, "")
+    r.tell(.Player(.Next), 0, "")
+    r.pass(9000.0)
+    r.tell(.Player(.Toggle), 0, "")
+    r.pass(500.0)
+    let at = r.a.player.position
+    assert r.element == "b-t1"
+    assert at > 1.0
+    let books = a_library()
+    for k in 0..3u64 { books[0].tracks[k].id = "n-t$k" }
+    r.a.library.books = books
+    r.a.player_books(mut r.p, true)
+    r.tell(.Shell(.CloseLibrary), 0, "")
+    assert r.element == "n-t1"
+    assert (r.a.player.position - at).abs() < 0.001
+    r.real.push(("n-t1", at))
+    r.pass(3000.0)
+    assert (r.a.player.position - at).abs() < 0.001
+    assert (r.at - at).abs() < 0.001
+}

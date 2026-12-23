@@ -1,0 +1,466 @@
+/// Playing, pausing and moving about, and what follows from it: the diary for the year in review, the sleep timer and
+/// the keys of a keyboard or a lock screen.
+namespace app
+
+/// How long the server gets to say that a book is well under way elsewhere, before it is begun from the start.
+const FRESH_WAITS: u64 = 2500
+
+fn App.set_pending(mut a: App, mut p: dom.Page<Msg>, on: bool, book: Option<str>) {
+    p.stop(a.player.pending_timer)
+    a.player.pending_timer = if on { p.ask("after", PLAY_WAITS, .Some(.Player(.PendingLate))) } else { 0 }
+    a.player.pending = on
+    a.player.pending_book = if on { book } else { .None }
+}
+/// Sound is heard, or never will be. An event of an old book must not end a newer book's wait.
+fn App.pending_over(mut a: App) { if a.player.pending && a.player.pending_book == a.player.book { a.player.pending = false; a.player.pending_book = .None } }
+
+/// `interrupts` when this is the listener's doing; left out, it is unless the place is still being compared.
+fn App.start_sound(mut a: App, mut p: dom.Page<Msg>, interrupts: Option<bool>) {
+    let own = !(interrupts ?? (a.player.reconciling is .None || a.player.reconciling != a.player.book))
+    a.touch(mut p, Touch { interrupts: !own })
+    if a.player.sound.paused { let b = a.player.book.clone(); a.set_pending(mut p, true, b) }
+    a.player.auto_resume = own
+    a.lift(mut p, a.player_gain())
+    a.player.sound.paused = false
+    sound(mut p, "\"act\":\"play\"", .Some(.Player(.Refused(a.player.cancels))))
+}
+
+fn App.pause_sound(mut a: App, mut p: dom.Page<Msg>) {
+    a.set_pending(mut p, false, .None)
+    if a.player.element.len() == 0 { return }
+    a.player.sound.paused = true
+    sound(mut p, "\"act\":\"pause\"", .None)
+}
+
+/// Moves the element's clock, and answers where to.
+fn App.move_sound(mut a: App, mut p: dom.Page<Msg>, to: f64) -> f64 {
+    let at = rules.most(0.0, rules.least(to, a.player.sound.length_or(to)))
+    a.player.sound.at = at
+    sound(mut p, glue("\"at\":", rules.number(at)), .None)
+    at
+}
+
+/// Shows the element's clock. Answers false while a place still waits, since then there is nothing newer to note.
+fn App.show_clock(mut a: App) -> bool {
+    if a.player.element.len() == 0 { return false }
+    let s = a.player.sound
+    if a.player.seek.clone() is .Some(w) { if w.track == a.player.element { a.player.position = w.seconds; if s.length.is_finite() { a.player.duration = s.length }; return false } }
+    a.player.position = s.at
+    a.player.duration = if s.length.is_finite() { s.length } else { 0.0 }
+    true
+}
+
+fn App.loaded(mut a: App, mut p: dom.Page<Msg>) {
+    a.player.error = ""
+    a.player.applied = ""
+    a.lift(mut p, a.player_gain())
+    a.settle_level(mut p)
+    a.player.duration = if a.player.sound.length.is_finite() { a.player.sound.length } else { 0.0 }
+    // A place that waits is gone to right after this, and starts the sound.
+    if a.player.seek is .Some { return }
+    a.player.position = a.player.sound.at
+    if a.player.play_when_loads {
+        a.player.play_when_loads = false
+        a.player.wants_autoplay = false
+        if a.player.sound.paused { a.start_sound(mut p, .Some(!a.player.resume_pending)) }
+        a.player.resume_pending = false
+    }
+}
+
+fn App.broke(mut a: App, mut p: dom.Page<Msg>) {
+    let refused = a.player.sound.error == 4
+    a.player.playing = false
+    a.pending_over()
+    a.player.error = if a.player.sound.error == 3 { "This audio file could not be decoded." } else if a.player.sound.error == 2 { "Playback lost its connection to the audiobook server." } else { rules.stream_failure(.None) }
+    // A missing file and one the browser cannot play look the same to it, so the server is asked which it was.
+    if refused && a.player.src.len() > 0 {
+        let q = Request { method: "GET", url: a.player.src.clone(), range: "bytes=0-0" }
+        let _ = p.ask("fetch", q.write(), .Some(.Player(.Probed(a.player.actions))))
+    }
+    if a.player.sound.paused { return }
+    // Without its length the clock says nought. The place shown is the one to keep.
+    if a.player.sound.ready < 1 && a.player.seek is .None && a.player.element.len() > 0 { a.player.seek = .Some(Seek { track: a.player.element.clone(), seconds: a.player.position }) }
+    a.player.sound.paused = true
+    sound(mut p, "\"act\":\"pause\"", .None)
+}
+
+priv fn App.on_clock(a: App, seconds: f64) -> Option<f64> { if a.playing_track() is .Some(at) { .Some(a.library.books[at.0].track_start(at.1) + rules.most(0.0, seconds)) } else { .None } }
+
+fn App.seek_by(mut a: App, mut p: dom.Page<Msg>, by: f64) {
+    if a.player.element.len() == 0 { return }
+    // The place that waits is where the listener is, not the clock of an element that has not loaded.
+    let from = if a.player.seek is .Some(s) { if s.track == a.player.element { s.seconds } else { a.player.sound.at } } else { a.player.sound.at }
+    a.seek_to(mut p, from + by, "button")
+}
+
+fn App.seek_to(mut a: App, mut p: dom.Page<Msg>, to: f64, source: str) {
+    let .Some(at) = a.playing_track() else { return }
+    let id = a.library.books[at.0].id.clone()
+    let t = a.library.books[at.0].tracks[at.1].clone()
+    if a.on_clock(to) is .Some(x) { let steps = a.player.diary.listening.skip_to(id, x, source); a.tell(mut p, steps) }
+    if a.player.seek is .Some(s) { if s.track == t.id {
+        let next = rules.most(0.0, rules.least(to, t.duration_seconds ?? to))
+        let target = a.on_clock(next)
+        a.touch(mut p, Touch { chosen: true, target })
+        a.player.seek = .Some(Seek { track: t.id.clone(), seconds: next })
+        a.player.position = next
+        a.persist(mut p, .Now)
+        return
+    } }
+    let next = rules.most(0.0, rules.least(to, a.player.sound.length_or(to)))
+    let target = a.on_clock(next)
+    a.touch(mut p, Touch { chosen: true, target })
+    a.player.position = a.move_sound(mut p, next)
+    a.persist(mut p, .Now)
+}
+
+/// Goes to a place on a book's clock. `exact` names it when it is known already; `chosen` says the listener picked it.
+fn App.seek_in_book(mut a: App, mut p: dom.Page<Msg>, i: u64, value: f64, plays: bool, exact: Option<rules.Place>, chosen: bool) {
+    let b = a.library.books[i]
+    let id = b.id.clone()
+    let length = b.duration_seconds ?? b.length_of_tracks()
+    let to = rules.most(0.0, rules.least(value, if length != 0.0 { length } else { value }))
+    let found = if exact is .Some { exact } else { rules.place_on_clock(b.tracks, to) }
+    let .Some(x) = found else { return }
+    let track = b.tracks[x.track].id.clone()
+    let now = a.playing_track()
+    let same = if now is .Some(at) { at.0 == i } else { false }
+    a.touch(mut p, Touch { chosen, book: .Some(id.clone()), target: .Some(to) })
+    if !same { a.player.explicit = .Some(id.clone()) }
+    a.player.book = .Some(id)
+    if now is .Some(at) { if same && at.1 == x.track && a.player.element == track {
+        a.player.position = a.move_sound(mut p, x.seconds)
+        a.persist(mut p, .Now)
+        if plays { a.start_sound(mut p, .None) }
+        return
+    } }
+    a.player.track = .Some(track.clone())
+    a.player.seek = .Some(Seek { track, seconds: x.seconds })
+    a.player.position = x.seconds
+    a.player.play_when_loads = plays
+    a.player.wants_autoplay = plays
+}
+fn App.seek_playing(mut a: App, mut p: dom.Page<Msg>, value: f64, plays: bool, source: str) {
+    let .Some(i) = a.playing_book() else { return }
+    let id = a.library.books[i].id.clone()
+    let steps = a.player.diary.listening.skip_to(id, value, source)
+    a.tell(mut p, steps)
+    a.seek_in_book(mut p, i, value, plays, .None, true)
+}
+
+fn App.commit_drag(mut a: App, mut p: dom.Page<Msg>, k: u64) {
+    let value = a.player.drags[k].value
+    a.player.drags[k] = Drag {}
+    a.player.scrub = .None
+    let .Some(x) = value else { return }
+    let .Some(c) = a.clock() else { return }
+    if c.chapter is .Some(n) { let to = a.player.segments[n].start + x; a.seek_playing(mut p, to, false, "scrub") } else { a.seek_to(mut p, x, "scrub") }
+}
+
+fn App.restart_or_previous(mut a: App, mut p: dom.Page<Msg>) {
+    let .Some(c) = a.clock() else { return }
+    let .Some(k) = c.chapter else { a.seek_by(mut p, -15.0); return }
+    let to = a.player.segments[if c.elapsed > 5.0 || k == 0 { k } else { k - 1 }].start
+    a.seek_in_book(mut p, c.book, to, true, .None, true)
+}
+fn App.next_chapter(mut a: App, mut p: dom.Page<Msg>) {
+    let .Some(c) = a.clock() else { return }
+    let .Some(k) = c.chapter else { a.seek_by(mut p, 30.0); return }
+    if k + 1 < a.player.segments.len() { let to = a.player.segments[k + 1].start; a.seek_playing(mut p, to, true, "chapter") }
+}
+fn App.jump_to_chapter(mut a: App, mut p: dom.Page<Msg>, i: u64, k: u64) {
+    if i >= a.library.books.len() || k >= a.details.segments.len() { return }
+    let to = a.details.segments[k].start
+    a.persist(mut p, .Now)
+    let id = a.library.books[i].id.clone()
+    let steps = a.player.diary.listening.skip_to(id, to, "chapter")
+    a.tell(mut p, steps)
+    a.seek_in_book(mut p, i, to, true, .None, true)
+}
+fn App.jump_from_sheet(mut a: App, mut p: dom.Page<Msg>, k: u64) {
+    let .Some(i) = a.playing_book() else { return }
+    if k >= a.player.segments.len() { return }
+    let to = a.player.segments[k].start
+    a.persist(mut p, .Now)
+    a.shell.selected = .Some(a.library.books[i].id.clone())
+    a.seek_playing(mut p, to, true, "chapter")
+    a.player.sheet = .None
+}
+
+fn App.toggle(mut a: App, mut p: dom.Page<Msg>) {
+    if a.player.element.len() == 0 { return }
+    if a.player.pending { a.cancel_pending(mut p); return }
+    if a.player.src.len() == 0 { a.player.wants_autoplay = true; let b = a.player.book.clone(); a.set_pending(mut p, true, b); return }
+    if a.player.sound.paused { a.start_sound(mut p, .None) } else { a.player.diary.listening.explain_stop("paused", a.now); a.pause_sound(mut p) }
+}
+
+/// Takes a Play back that still waits for its sound, and whatever would start it later.
+fn App.cancel_pending(mut a: App, mut p: dom.Page<Msg>) {
+    let here = a.player.pending_book == a.player.book || (a.player.pending_book is .None && a.player.book is .None)
+    a.player.cancels += 1
+    a.player.prepared = .None
+    a.player.wants_autoplay = false
+    a.player.play_when_loads = false
+    a.player.resume_pending = false
+    if here { a.pause_sound(mut p) } else { a.set_pending(mut p, false, .None) }
+}
+
+/// The button of a book: goes on where it was left, or begins it. Before it begins one, the server is asked for a moment
+/// whether another device is well into it; a listing can be old, and a chosen start would overwrite that place.
+fn App.play_book(mut a: App, mut p: dom.Page<Msg>, i: u64) {
+    let b = a.library.books[i]
+    let id = b.id.clone()
+    if a.player.pending {
+        let same = a.player.pending_book == Option<str>.Some(id.clone())
+        a.cancel_pending(mut p)
+        if same { return }
+    }
+    a.set_pending(mut p, true, .Some(id.clone()))
+    if rules.resumes(b.progress) { a.resume_book(mut p, i, true); return }
+    if a.library.offline || b.reading_status() == rules.ReadingStatus.Finished { a.begin_book(mut p, i); return }
+    if !a.env.saves && b.tracks.len() > 0 { let t = b.tracks[0].id.clone(); if t != a.player.element { a.player.prepared = .Some(t) } }
+    a.player.keeping.fresh += 1
+    a.player.keeping.fresh_book = id.clone()
+    a.player.keeping.fresh_actions = a.player.actions
+    a.player.keeping.fresh_cancels = a.player.cancels
+    a.ask_within(mut p, "GET", glue3("/api/books/", rules.percent(id), "/progress"), .None, FRESH_WAITS, .Player(.Fresh(a.player.keeping.fresh)))
+}
+fn App.fresh_place(mut a: App, mut p: dom.Page<Msg>, n: u32, h: dom.Heard) {
+    if n != a.player.keeping.fresh || a.player.cancels != a.player.keeping.fresh_cancels { return }
+    a.player.prepared = .None
+    let id = a.player.keeping.fresh_book.clone()
+    // A chapter chosen meanwhile owns the player now.
+    if a.player.actions != a.player.keeping.fresh_actions { if a.player.book != Option<str>.Some(id.clone()) && a.player.pending_book == Option<str>.Some(id) { a.set_pending(mut p, false, .None) }; return }
+    let .Some(i) = a.book_at(id) else { a.set_pending(mut p, false, .None); return }
+    let got: Option<rules.Progress> = if went_well(h) { read_place(h.text) } else { .None }
+    let b = a.library.books[i]
+    if got is .Some(g) { if rules.resumes(rules.summarize_progress(b.duration_seconds, b.tracks, got)) { a.show_place(g); a.resume_book(mut p, i, true); return } }
+    a.begin_book(mut p, i)
+}
+/// The first track from its start.
+fn App.begin_book(mut a: App, mut p: dom.Page<Msg>, i: u64) {
+    if a.library.books[i].tracks.len() == 0 { a.set_pending(mut p, false, .None); return }
+    a.persist(mut p, .Now)
+    a.shell.selected = .Some(a.library.books[i].id.clone())
+    a.shell.face = .Now
+    a.seek_in_book(mut p, i, 0.0, true, .Some(rules.Place { track: 0, seconds: 0.0 }), true)
+}
+
+/// Puts a book in the player where it was left. What restores it chooses the place, and starts it if asked.
+fn App.resume_book(mut a: App, mut p: dom.Page<Msg>, i: u64, plays: bool) {
+    let id = a.library.books[i].id.clone()
+    a.shell.face = .Now
+    a.shell.selected = .Some(id.clone())
+    a.shell.library_open = false
+    if a.player.book == Option<str>.Some(id.clone()) && a.playing_book() is .Some {
+        if !plays { return }
+        if a.player.src.len() > 0 { a.start_sound(mut p, .None) } else { a.player.wants_autoplay = true; a.set_pending(mut p, true, .Some(id)) }
+        return
+    }
+    a.persist(mut p, .Now)
+    if !plays { a.cancel_pending(mut p); a.pause_sound(mut p) }
+    a.player.resume_book = if plays { .Some(id.clone()) } else { .None }
+    a.set_pending(mut p, plays, .Some(id.clone()))
+    a.player.book = .Some(id)
+    a.player.track = .None
+}
+
+fn App.ended(mut a: App, mut p: dom.Page<Msg>) {
+    let .Some(at) = a.playing_track() else { return }
+    let before = a.clock()
+    let last = at.1 + 1 >= a.library.books[at.0].tracks.len()
+    // A chapter that ends with its file stops here, before the next track starts.
+    let sleeps = a.player.sleep.at_chapter && (last || {
+        let next = rules.chapter_at(a.player.segments, a.library.books[at.0].track_start(at.1 + 1))
+        let then: Option<u64> = if next is .Some(s) { .Some(s.at) } else { .None }
+        let now: Option<u64> = if before is .Some(c) { c.chapter } else { .None }
+        then != now
+    })
+    a.next_track(mut p, at)
+    if !sleeps { return }
+    a.player.sleep.at_chapter = false
+    a.player.play_when_loads = false
+    a.player.wants_autoplay = false
+}
+priv fn App.next_track(mut a: App, mut p: dom.Page<Msg>, at: (u64, u64)) {
+    let s = a.player.sound
+    let b = a.library.books[at.0]
+    if rules.ended_short(s.at, .Some(s.length), 60.0) {
+        // A stream cut short ends too. Going on would count as heard what nobody heard.
+        a.player.play_when_loads = false
+        a.player.wants_autoplay = false
+        a.pause_sound(mut p)
+        a.player.playing = false
+        a.persist(mut p, .Now)
+        a.player.error = "Playback stopped early; the file may be incomplete."
+        return
+    }
+    if at.1 + 1 >= b.tracks.len() {
+        a.player.diary.listening.explain_stop("bookEnd", a.now)
+        a.player.play_when_loads = false
+        a.set_pending(mut p, false, .None)
+        a.player.playing = false
+        if a.player.clips.preview.book() == Option<str>.Some(b.id.clone()) { return }
+        let t = b.tracks[at.1]
+        let seconds = rules.most(0.0, t.duration_seconds ?? (if s.length.is_finite() { s.length } else { a.player.position }))
+        a.complete(mut p, b.id.clone(), true, .Some(Final { track: t.id.clone(), seconds, clock: b.track_start(at.1) + seconds, length: if t.duration_seconds is .Some { t.duration_seconds } else if s.length.is_finite() { .Some(s.length) } else { .None } }), false)
+        return
+    }
+    let next = b.tracks[at.1 + 1].id.clone()
+    a.persist(mut p, .Now)
+    a.player.play_when_loads = true
+    a.player.wants_autoplay = true
+    a.player.track = .Some(next.clone())
+    a.player.seek = .Some(Seek { track: next, seconds: 0.0 })
+    a.player.position = 0.0
+}
+
+fn App.set_speed(mut a: App, mut p: dom.Page<Msg>, x: f64) {
+    a.player.speed = rules.plain_speed(x)
+    a.keep(mut p, rules.SPEED_KEY, rules.number(a.player.speed))
+}
+
+fn App.key_pressed(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    let w = h.text.split(" ")
+    match w[0] {
+        "play" => a.start_sound_if_any(mut p)
+        "pause" => a.pause_sound(mut p)
+        "seekbackward" => a.seek_by(mut p, -15.0)
+        "seekforward" => a.seek_by(mut p, 30.0)
+        "previoustrack" => a.restart_or_previous(mut p)
+        "nexttrack" => a.next_chapter(mut p)
+        "seekto" => {
+            if w.len() < 2 || w[1].len() == 0 { return }
+            let x = rules.to_number(w[1])
+            let .Some(c) = a.clock() else { return }
+            if c.chapter is .Some(k) { let to = a.player.segments[k].start + x; a.seek_playing(mut p, to, false, "scrub") } else { a.seek_to(mut p, x, "scrub") }
+        }
+        _ => ()
+    }
+}
+priv fn App.start_sound_if_any(mut a: App, mut p: dom.Page<Msg>) { if a.player.element.len() > 0 { a.start_sound(mut p, .None) } }
+
+/// The diary for the year in review.
+struct Diary { listening: rules.Listening = rules.Listening.new(), skip_timer: u32 = 0, stop_timer: u32 = 0, silent: bool = false }
+
+fn App.settle_diary(mut a: App, mut p: dom.Page<Msg>) {
+    let (id, position) = ("", 0.0f64)
+    if a.clock() is .Some(c) { id = a.library.books[c.book].id.clone(); position = c.position }
+    let steps = a.player.diary.listening.update(id, a.player.playing, position, a.now)
+    a.tell(mut p, steps)
+}
+fn App.tell(mut a: App, mut p: dom.Page<Msg>, steps: Vec<rules.EventStep>) {
+    for s in steps { match s {
+        .SetTimer { timer, ms } => {
+            let skip = timer == rules.EventTimer.Skip
+            p.stop(if skip { a.player.diary.skip_timer } else { a.player.diary.stop_timer })
+            let id = p.ask("after", glue3("{\"ms\":", rules.number(ms), "}"), .Some(.Player(if skip { .SkipDue } else { .StopDue })))
+            if skip { a.player.diary.skip_timer = id } else { a.player.diary.stop_timer = id }
+        }
+        .ClearTimer { timer } => { if timer == rules.EventTimer.Skip { p.stop(a.player.diary.skip_timer); a.player.diary.skip_timer = 0 } else { p.stop(a.player.diary.stop_timer); a.player.diary.stop_timer = 0 } }
+        .Send { book, event, closing } => {
+            if a.player.diary.silent { continue }
+            let o = rules.Out.new()
+            o.open('{'); o.field("bookId", book); o.field_number("tzOffsetMinutes", a.env.tz_offset_minutes.to_f64())
+            match event {
+                .SleepTimerExtended { minutes } => { o.field("kind", "sleepTimerExtended"); o.field_number("minutes", minutes) }
+                .SkipForward { from, to, source } => { o.field("kind", "skipForward"); o.field_number("fromSeconds", from); o.field_number("toSeconds", to); o.field("source", source) }
+                .SessionEnded { reason } => { o.field("kind", "sessionEnded"); o.field("reason", reason) }
+            }
+            o.close('}')
+            let q = Request { method: "POST", url: glue(a.base(), "/api/me/listening-events"), token: a.token(), body: .Some(o.done()), timeout: 10000, keepalive: closing && a.base().len() == 0 }
+            let _ = p.ask("fetch", q.write(), .Some(.Player(.Told)))
+        }
+    } }
+}
+
+struct LastHeard { book: str = "", at: f64 = 0.0, chosen: u32 = 0 }
+/// Falling asleep to a book: after some minutes of listening, or when the chapter ends.
+struct Sleep {
+    minutes: f64 = 0.0
+    left: f64 = 0.0
+    /// When it runs out, while the book plays.
+    until: Option<f64> = .None
+    timer: u32 = 0
+    at_chapter: bool = false
+    kept: Vec<f64> = []
+    custom: bool = false
+    draft: str = ""
+    /// Where the book was heard last, to see a chapter end: the book, the place and how often the listener had chosen one.
+    heard: LastHeard = LastHeard {}
+}
+
+fn App.set_sleep(mut a: App, mut p: dom.Page<Msg>, minutes: f64, at_chapter: bool) {
+    if !at_chapter { let steps = a.player.diary.listening.sleep_timer_set(minutes, a.player.sleep.left > 0.0 || a.player.sleep.at_chapter, a.now); a.tell(mut p, steps) }
+    a.player.sleep.until = if a.player.playing && minutes > 0.0 { .Some(a.now + minutes * 60000.0) } else { .None }
+    a.player.sleep.minutes = minutes
+    a.player.sleep.left = minutes * 60.0
+    a.player.sleep.at_chapter = at_chapter
+    a.player.sleep.custom = false
+    a.player.sleep.draft = ""
+    a.player.sheet = .None
+}
+fn App.sleep_picked(mut a: App, mut p: dom.Page<Msg>, choice: str) {
+    match choice {
+        "custom" => { a.player.sleep.draft = if a.player.sleep.minutes > 0.0 { rules.number(a.player.sleep.minutes) } else { "" }; a.player.sleep.custom = true }
+        "chapter" => a.set_sleep(mut p, 0.0, true)
+        _ => { let n = rules.to_number(choice); if n.is_finite() { a.set_sleep(mut p, n, false) } }
+    }
+}
+priv fn Sleep.count(s: Sleep, now: f64) -> f64 { if s.until is .Some(t) { rules.most(0.0, std.f64.ceil((t - now) / 1000.0)) } else { s.left } }
+fn App.sleep_tick(mut a: App, mut p: dom.Page<Msg>) {
+    a.player.sleep.timer = 0
+    if a.player.sleep.until is .None { return }
+    a.player.sleep.left = a.player.sleep.count(a.now)
+    if a.player.sleep.left > 0.0 { return }
+    a.player.sleep.until = .None
+    a.player.sleep.minutes = 0.0
+    a.player.diary.listening.explain_stop("sleepTimer", a.now)
+    a.pause_sound(mut p)
+}
+fn App.settle_sleep(mut a: App, mut p: dom.Page<Msg>) {
+    if a.player.playing && a.player.sleep.left > 0.0 {
+        if a.player.sleep.until is .None { a.player.sleep.until = .Some(a.now + a.player.sleep.left * 1000.0) }
+        if a.player.sleep.timer == 0 { a.player.sleep.timer = soon(mut p, 1000, .Asleep) }
+    } else if a.player.sleep.timer != 0 || a.player.sleep.until is .Some {
+        // It only runs while the book does, so what is left is kept for later.
+        p.stop(a.player.sleep.timer)
+        a.player.sleep.timer = 0
+        if a.player.sleep.until is .Some { a.player.sleep.left = a.player.sleep.count(a.now); a.player.sleep.until = .None; if a.player.sleep.left == 0.0 { a.player.sleep.minutes = 0.0 } }
+    }
+    let before = a.player.sleep.heard.clone()
+    a.player.sleep.heard = LastHeard {}
+    if !a.player.sleep.at_chapter || !a.player.playing { return }
+    let .Some(c) = a.clock() else { return }
+    let id = a.library.books[c.book].id.clone()
+    let k = a.player.keeping.of(id)
+    let chosen = a.player.keeping.known[k].chosen
+    a.player.sleep.heard = LastHeard { book: id.clone(), at: c.position, chosen }
+    if before.book != id || before.chosen != chosen || !rules.played_past_chapter(a.player.segments, before.at, c.position) { return }
+    a.player.sleep.at_chapter = false
+    a.player.diary.listening.explain_stop("sleepTimer", a.now)
+    a.pause_sound(mut p)
+}
+
+/// What the lock screen was last told.
+struct Session { shown: str = "", span: f64 = 0.0, at: f64 = -1.0, when: f64 = 0.0, speed: f64 = 0.0, playing: bool = false }
+
+fn App.settle_session(mut a: App, mut p: dom.Page<Msg>) {
+    let .Some(c) = a.clock() else { return }
+    let b = a.library.books[c.book]
+    let t = b.tracks[c.track]
+    let o = rules.Out.new()
+    o.open('{'); o.key("meta"); o.open('{')
+    o.field("title", if c.chapter is .Some(k) { b.chapters[k].title.clone() } else { t.title.clone() }); o.field("artist", b.author ?? "Audiobook"); o.field("album", b.title)
+    if (b.cover_art_url ?? "").len() > 0 { o.key("artwork"); o.open('['); o.open('{'); o.field("src", a.media_url(b.cover_art_url ?? "")); o.field("sizes", "512x512"); o.field("type", b.cover_art_content_type ?? "image/jpeg"); o.close('}'); o.close(']') }
+    o.close('}'); o.close('}')
+    let meta = o.done()
+    if meta != a.player.session.shown { a.player.session.shown = meta.clone(); let _ = p.ask("session", meta, .None) }
+    // The lock screen counts on by itself, so it only hears of what it could not know.
+    let s = a.player.session.clone()
+    let at = rules.between(0.0, c.elapsed, c.span)
+    let guess = if s.playing { s.at + (a.now - s.when) / 1000.0 * s.speed } else { s.at }
+    if s.span == c.span && s.speed == a.player.speed && s.playing == a.player.playing && (guess - at).abs() < 1.0 { return }
+    a.player.session.span = c.span; a.player.session.at = at; a.player.session.when = a.now; a.player.session.speed = a.player.speed; a.player.session.playing = a.player.playing
+    let _ = p.ask("session", "{\"at\":{\"duration\":${rules.number(c.span)},\"position\":${rules.number(at)},\"playbackRate\":${rules.number(a.player.speed)}}}", .None)
+}

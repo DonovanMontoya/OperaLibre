@@ -1,0 +1,64 @@
+/// What an account shares with the others on its server. In the ledger, and on a phone in the settings.
+namespace app
+
+struct Sharing { busy: bool = false, wants: bool = false, error: str = "" }
+
+@derive(Copy)
+enum SharingMsg { Share, Announce, Notify, Saved }
+
+@inline(never)
+fn User.shares(u: User) -> bool { u.share_progress != Option<bool>.Some(false) }
+/// A server from before the feed leaves these two out, so there is nothing to switch.
+@inline(never)
+fn User.has_feed(u: User) -> bool { u.announce_finishes is .Some && u.notify_finishes is .Some }
+fn User.announces(u: User) -> bool { u.has_feed() && u.shares() && u.announce_finishes != Option<bool>.Some(false) }
+fn User.is_notified(u: User) -> bool { u.has_feed() && u.shares() && u.notify_finishes != Option<bool>.Some(false) }
+
+fn App.at_sharing(mut a: App, mut p: dom.Page<Msg>, m: SharingMsg, h: dom.Heard) {
+    let .Some(u) = a.user.clone() else { return }
+    let (share, tell, hear) = (u.shares(), u.announces(), u.is_notified())
+    match m {
+        .Share => share = !share
+        .Announce => tell = !tell
+        .Notify => hear = !hear
+        .Saved => {
+            a.sharing.busy = false
+            if !went_well(h) { a.sharing.error = said(h, "Could not change progress sharing."); return }
+            a.enter(mut p, h.text)
+            // Sharing goes both ways, so the books come with other readers or without them now.
+            if a.sharing.wants != share { a.load(mut p) }
+            return
+        }
+    }
+    if a.sharing.busy { return }
+    a.sharing.busy = true
+    a.sharing.wants = share
+    a.sharing.error = ""
+    a.ask(mut p, "PUT", "/api/me/progress-sharing", .Some("{\"shareProgress\":${yes_no(share)},\"announceFinishes\":${yes_no(tell)},\"notifyFinishes\":${yes_no(hear)}}"), .Sharing(.Saved))
+}
+
+/// A switch with its words. `label` is what it is called where the words shown would not do.
+@inline(never)
+fn setting(mut v: dom.View<Msg>, name: str, label: str, on: bool, busy: bool, inside: bool, words: str, m: Msg) {
+    v.el("div", if inside { "settings-toggle-row settings-toggle-nested" } else { "settings-toggle-row" }) { mut v =>
+        v.el("span", "") { mut v => v.words("strong", "", name); v.words("small", "", words) }
+        v.el("button", "settings-switch") { mut v =>
+            v.attr("role", "switch"); v.attr("aria-checked", yes_no(on)); v.attr("aria-label", if label.len() > 0 { label } else { name }); v.flag("disabled", busy)
+            plain(mut v, m)
+            v.el("span", "") { mut v => v.attr("aria-hidden", "true") }
+        }
+    }
+}
+
+fn App.draw_sharing(a: App, mut v: dom.View<Msg>, u: User) {
+    let busy = a.sharing.busy
+    v.el("section", "settings-card sharing-settings") { mut v =>
+        v.el("span", "section-label") { mut v => icon(mut v, icon_users(), 13, true); v.text(" Shared reading") }
+        setting(mut v, "Share my reading activity", "", u.shares(), busy, false, "Other listeners on this server see which books you have finished, how you rated them, and how far you are through the rest. Turning this off also hides theirs from you.", .Sharing(.Share))
+        if u.shares() && u.has_feed() {
+            setting(mut v, "Announce when I finish", "Announce when I finish a book", u.announces(), busy, true, "Adds “${u.username} finished …” to the shared feed. Your progress stays visible either way; this only controls the announcement.", .Sharing(.Announce))
+            setting(mut v, "Notify me about others", "Notify me when others finish a book", u.is_notified(), busy, true, "Tells you when someone else finishes a book. In the app it is a badge on the bell; on the phone it is also a banner while the app is open.", .Sharing(.Notify))
+        }
+        if a.sharing.error.len() > 0 { v.words("p", "settings-hint settings-error", a.sharing.error) }
+    }
+}

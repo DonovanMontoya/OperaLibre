@@ -1,0 +1,365 @@
+/// The reader's ledger: hours, streaks and habits, achievements, and what the account shares.
+namespace app
+
+@derive(Copy, Eq)
+enum LedgerSource { Server, Kept, Device }
+
+struct Ledger {
+    open: bool = false
+    stats: Option<rules.Stats> = .None
+    /// When what is shown was heard from the server.
+    heard: str = ""
+    source: LedgerSource = .Server
+    loading: bool = false
+    error: str = ""
+    asking: u32 = 0
+    online: u32 = 0
+    /// The last answer of the server and its ETag, for as long as the page lives.
+    etag: str = ""
+    answer: str = ""
+    day: Option<rules.Day> = .None
+    /// 0 all, 1 earned, 2 in progress.
+    filter: u32 = 0
+    /// Dates in the words of the reader's language.
+    joined: str = ""
+    since: str = ""
+    weeks: Vec<str> = []
+    day_words: str = ""
+    /// Pictures that did not come.
+    gone: Vec<str> = []
+    /// Worked out from the books, and the stamp of what they were worked out from.
+    of: u64 = 0
+    own: rules.Stats = rules.Stats {}
+    reading: u64 = 0
+    awards: Vec<rules.Achievement> = []
+    rivals: Vec<rules.Rivalry> = []
+}
+
+@derive(Copy)
+enum LedgerMsg { Close, Back, Refresh, Heard, Joined, Since, Weeks, Day(u32, u32), DayWords, Filter(u32), Book(u32), Award(u32), Rival(u32), Gone(u32) }
+
+const FILTERS: [str; 3] = ["All", "Earned", "In progress"]
+const MONTH_YEAR: str = "\"month\":\"short\",\"year\":\"numeric\""
+
+fn App.open_ledger(mut a: App, mut p: dom.Page<Msg>) {
+    let (etag, answer) = (a.ledger.etag.clone(), a.ledger.answer.clone())
+    a.ledger = Ledger { open: true, etag, answer }
+    a.sharing = Sharing {}
+    a.ledger.online = p.watch("window", "{\"event\":\"online\"}", .Ledger(.Refresh))
+    if a.user is .Some(u) { let s = rules.to_number(u.created_at); if s.is_finite() && s > 0.0 { let _ = p.ask("date", "{\"ms\":${rules.number(s * 1000.0)},$MONTH_YEAR}", .Some(.Ledger(.Joined))) } }
+    a.ask_stats(mut p)
+}
+
+fn App.close_ledger(mut a: App, mut p: dom.Page<Msg>) {
+    p.stop(a.ledger.online)
+    p.stop(a.ledger.asking)
+    let (etag, answer) = (a.ledger.etag.clone(), a.ledger.answer.clone())
+    a.ledger = Ledger { etag, answer }
+}
+
+priv fn App.stats_key(a: App) -> str { rules.stats_key(a.server_key(), a.user_id()) }
+
+/// Shows what was kept while the server is asked.
+priv fn App.ask_stats(mut a: App, mut p: dom.Page<Msg>) {
+    p.stop(a.ledger.asking)
+    let kept = rules.read_kept_stats(a.stored(a.stats_key()) ?? "null")
+    a.ledger.loading = kept is .None
+    a.ledger.error = ""
+    a.ledger.stats = .None
+    if kept is .Some(k) { a.ledger.heard = k.0.clone(); a.take_stats(mut p, k.1.clone()) }
+    let etag = a.ledger.etag.clone()
+    a.ledger.asking = a.ask_again(mut p, "/api/profile/stats?tzOffsetMinutes=${a.env.tz_offset_minutes}", etag, "", .Ledger(.Heard))
+}
+
+priv fn App.take_stats(mut a: App, mut p: dom.Page<Msg>, move s: rules.Stats) {
+    let from = rules.day_ms(s.measured_from)
+    a.ledger.since = ""
+    if from.is_finite() { let _ = p.ask("date", "{\"ms\":${rules.number(from)},$MONTH_YEAR,\"timeZone\":\"UTC\"}", .Some(.Ledger(.Since))) }
+    let starts = ""
+    a.ledger.weeks = []
+    for i in 0..s.calendar.len() {
+        if i % 7 != 0 { continue }
+        let at = rules.day_ms(s.calendar[i].date)
+        if !at.is_finite() { a.ledger.weeks.push(""); continue }
+        // The month is named on the first week and wherever another one begins.
+        let (_, month, day) = rules.date_of((at / 86400000.0).to_i64())
+        let before = if i > 0 { rules.day_ms(s.calendar[i - 7].date) } else { rules.NAN }
+        let new = !before.is_finite() || rules.date_of((before / 86400000.0).to_i64()).1 != month
+        a.ledger.weeks.push(if new { "?" } else { "$day" })
+        if new { if starts.len() > 0 { starts.push(",") }; starts.push(rules.number(at)) }
+    }
+    if starts.len() > 0 { let _ = p.ask("date", "{\"ms\":[$starts],\"month\":\"short\"${if a.env.platform == "ios" { "" } else { ",\"day\":\"numeric\"" }},\"timeZone\":\"UTC\"}", .Some(.Ledger(.Weeks))) }
+    a.ledger.stats = .Some(move s)
+    a.ledger.of = 0
+}
+
+fn App.at_ledger(mut a: App, mut p: dom.Page<Msg>, m: LedgerMsg, h: dom.Heard) {
+    if !a.ledger.open { return }
+    match m {
+        // The backdrop closes it, but not what stands on it.
+        .Close => if h.mods & 16 != 0 { a.close_ledger(mut p) }
+        .Back => a.close_ledger(mut p)
+        .Refresh => a.ask_stats(mut p)
+        .Joined => a.ledger.joined = h.text.clone()
+        .Since => a.ledger.since = h.text.clone()
+        .Weeks => { let (l, n) = (rules.pieces(h.text, 10), 0u64); for i in 0..a.ledger.weeks.len() { if a.ledger.weeks[i] == "?" && n < l.len() { a.ledger.weeks[i] = l[n].clone(); n += 1 } } }
+        .Heard => {
+            a.ledger.asking = 0
+            a.ledger.loading = false
+            if h.status == 304 || h.status == 200 {
+                let text = if h.status == 304 { a.ledger.answer.clone() } else { h.text.clone() }
+                let r = rules.Reader.new(text)
+                let s = rules.read_stats(mut r)
+                if !r.ends() { a.ledger.error = "Could not load profile."; return }
+                if h.status == 200 { a.ledger.etag = h.tag.clone(); a.ledger.answer = if h.tag.len() > 0 { text.clone() } else { "" } }
+                a.ledger.heard = rules.iso_date(a.now)
+                let key = a.stats_key()
+                a.keep(mut p, key, rules.write_kept_stats(text, a.ledger.heard))
+                a.ledger.source = .Server
+                a.take_stats(mut p, move s)
+            } else if no_server(h) { a.ledger.source = if a.ledger.stats is .Some { .Kept } else { .Device }; a.ledger.of = 0 } else { a.ledger.error = said(h, "Could not load profile.") }
+        }
+        .Day(week, day) => {
+            let at = (week * 7 + day).to_u64()
+            let .Some(s) = a.ledger.stats else { return }
+            if at >= s.calendar.len() { return }
+            let d = s.calendar[at]
+            a.ledger.day = .Some(rules.Day { date: d.date.clone(), minutes: d.minutes })
+            let ms = rules.day_ms(d.date)
+            a.ledger.day_words = "Invalid Date"
+            if ms.is_finite() { let _ = p.ask("date", "{\"ms\":${rules.number(ms)},\"weekday\":\"long\",\"month\":\"long\",\"day\":\"numeric\",\"timeZone\":\"UTC\"}", .Some(.Ledger(.DayWords))) }
+        }
+        .DayWords => a.ledger.day_words = h.text.clone()
+        .Filter(f) => a.ledger.filter = f
+        .Gone(i) => if i.to_u64() < a.ledger_stats().recent.len() { a.ledger.gone.push(a.ledger_stats().recent[i.to_u64()].id.clone()) }
+        .Book(i) => if i.to_u64() < a.ledger_stats().recent.len() { let id = a.ledger_stats().recent[i.to_u64()].id.clone(); a.leave_ledger_for(mut p, id) }
+        .Award(i) => if i.to_u64() < a.library.books.len() { let id = a.library.books[i.to_u64()].id.clone(); a.leave_ledger_for(mut p, id) }
+        .Rival(i) => if i.to_u64() < a.ledger.rivals.len() { let id = a.ledger.rivals[i.to_u64()].book_id.clone(); a.leave_ledger_for(mut p, id) }
+    }
+}
+
+@inline(never)
+priv fn App.leave_ledger_for(mut a: App, mut p: dom.Page<Msg>, id: str) {
+    a.shell.selected = .Some(id.clone())
+    a.shell.face = .Details
+    a.shell.library_open = false
+    a.close_ledger(mut p)
+}
+
+/// What is shown: the server's figures, or those of the books on this device.
+priv fn App.ledger_stats(a: App) -> view rules.Stats from { a } { if a.ledger.source == LedgerSource.Device { a.ledger.own } else if a.ledger.stats is .Some(s) { s } else { a.ledger.own } }
+
+/// Goes through the library only when it or the figures changed, not with every drawing.
+fn App.settle_ledger(mut a: App) {
+    if !a.ledger.open || a.ledger.loading { return }
+    let device = a.ledger.source == LedgerSource.Device
+    let shares = if a.user is .Some(u) { u.shares() } else { false }
+    let of = dom.stamp(a.library.version * 4 + (if device { 2 } else { 0 }) + (if shares { 1 } else { 0 }), 1)
+    if of == a.ledger.of { return }
+    a.ledger.of = of
+    if device {
+        a.ledger.own = rules.device_stats(a.library.books)
+        a.ledger.reading = 0
+        for b in a.library.books { if b.reading_status() == rules.ReadingStatus.InProgress { a.ledger.reading += 1 } }
+    }
+    let (streak, hours) = (a.ledger_stats().longest_streak, a.ledger_stats().hours)
+    a.ledger.awards = rules.achievements(a.library.books, streak, hours, device)
+    a.ledger.rivals = rules.rivalries(a.library.books, a.user_id(), shares && a.ledger.source == LedgerSource.Server)
+}
+
+fn App.draw_ledger(a: App, mut v: dom.View<Msg>) {
+    if !a.ledger.open { v.skip(); return }
+    let .Some(u) = a.user.clone() else { return }
+    let l = a.ledger
+    let device = l.source == LedgerSource.Device
+    v.el("main", "profile-shell") { mut v =>
+        v.on("click", .Ledger(.Close))
+        v.el("article", if device { "profile-page ledger-dashboard ledger-device-only" } else { "profile-page ledger-dashboard" }) { mut v =>
+            v.el("button", "profile-back") { mut v => plain(mut v, .Ledger(.Back)); icon(mut v, icon_arrow_left(), 14, true); v.words("span", "", "Library") }
+            if l.loading { v.words("p", "profile-status", "Loading…"); return }
+            if l.error.len() > 0 { v.words("p", "profile-status error", l.error); return }
+            if !device && l.stats is .None { return }
+            v.el("div", "ledger-upper") { mut v =>
+                if l.source == LedgerSource.Server { v.skip() } else { v.el("p", "profile-status profile-offline-status") { mut v =>
+                    v.attr("role", "status")
+                    v.text(if device { "Offline ledger · based on progress saved here" } else { "Offline · last synced ${rules.time_ago(l.heard, a.now) ?? "previously"}" })
+                } }
+                a.draw_ledger_head(mut v, u)
+                a.draw_headline(mut v)
+                if !device { a.draw_habits(mut v) }
+            }
+            v.el("div", "ledger-lower") { mut v =>
+                a.draw_year_card(mut v)
+                a.draw_favorites(mut v)
+                a.draw_awards(mut v, u)
+                a.draw_recent_books(mut v)
+                if !a.env.is_native() { a.draw_sharing(mut v, u) }
+            }
+        }
+    }
+}
+
+priv fn App.draw_ledger_head(a: App, mut v: dom.View<Msg>, u: User) {
+    let facts: Vec<str> = []
+    if a.ledger.joined.len() > 0 { facts.push("Joined ${a.ledger.joined}") }
+    if rules.time_ago(a.ledger_stats().last_listened, a.now) is .Some(t) { facts.push("Last listened $t") }
+    if u.is_admin { facts.push("Administrator") }
+    let line = rules.joined(facts, " · ")
+    v.el("header", "profile-head") { mut v =>
+        v.el("div", "profile-mono") { mut v => v.attr("aria-hidden", "true"); let id = u.picture(); face(mut v, u, id) }
+        v.el("div", "profile-id") { mut v => v.words("h1", "", "Ledger"); v.words("span", "ledger-owner", "${u.username}’s reading activity"); v.words("p", "", line) }
+    }
+}
+
+@inline(never)
+priv fn figure(mut v: dom.View<Msg>, name: str, n: f64, unit: str) { v.el("div", "") { mut v => v.words("dt", "", name); v.el("dd", "") { mut v => v.text(rules.number(n)); if unit.len() > 0 { v.words("span", "dd-unit", unit) } } } }
+
+priv fn App.draw_headline(a: App, mut v: dom.View<Msg>) {
+    let s = a.ledger_stats()
+    let device = a.ledger.source == LedgerSource.Device
+    let (hours, minutes) = rules.split_hours(s.hours)
+    v.el("section", "profile-headline") { mut v =>
+        v.el("div", "headline-primary") { mut v =>
+            v.el("span", "headline-value") { mut v =>
+                let short = hours == 0.0 && minutes != 0.0
+                v.text(rules.number(if short { minutes } else { hours }))
+                v.words("span", "headline-unit", if short { "m" } else if minutes > 0.0 { "h ${rules.number(minutes)}m" } else { "h" })
+            }
+            v.words("span", "headline-label", if device { "Progress saved on this device" } else if a.ledger.since.len() > 0 { "Listened since ${a.ledger.since}" } else { "Listened, all time" })
+        }
+        v.el("dl", "headline-secondary") { mut v =>
+            figure(mut v, "Books finished", s.finished, "")
+            if device { figure(mut v, "In progress", a.ledger.reading.to_f64(), ""); figure(mut v, "Books on shelf", a.library.books.len().to_f64(), "") } else {
+                figure(mut v, "Current streak", s.streak, "d")
+                figure(mut v, "Longest streak", s.longest_streak, "d")
+                figure(mut v, "Per active day", rules.round(s.daily_minutes), "m")
+            }
+        }
+    }
+}
+
+priv fn App.draw_habits(a: App, mut v: dom.View<Msg>) {
+    let s = a.ledger_stats()
+    let l = a.ledger
+    let weeks = l.weeks.len()
+    let chosen = if l.day is .Some(d) { d.date.clone() } else { "" }
+    v.el("section", "profile-calendar") { mut v =>
+        v.el("header", "") { mut v => v.words("h2", "", "Listening habits"); v.words("span", "", "Last 8 weeks") }
+        v.el("div", "calendar-grid") { mut v =>
+            v.el("span", "") { mut v => v.attr("aria-hidden", "true") }
+            v.el("div", "calendar-week-starts") { mut v => v.attr("aria-hidden", "true"); for i in 0..weeks { a.draw_week_start(mut v, i) } }
+            v.el("div", "calendar-weekdays") { mut v => v.attr("aria-hidden", "true"); for d in ["M", "T", "W", "T", "F", "S", "S"] { v.words("span", "", d) } }
+            v.el("div", "calendar-weeks") { mut v => for w in 0..weeks { v.el("div", "calendar-week") { mut v =>
+                for i in w * 7..std.num.min(w * 7 + 7, s.calendar.len()) {
+                    let (date, minutes) = (s.calendar[i].date.clone(), s.calendar[i].minutes)
+                    let whole = rules.number(rules.round(minutes))
+                    v.el("button", "calendar-cell tier-${tier(minutes)}") { mut v =>
+                        v.attr("aria-label", "$date: $whole minutes listened"); v.attr("aria-pressed", yes_no(l.day is .Some(_) && chosen == date)); v.attr("title", "$date · $whole min")
+                        plain(mut v, .Ledger(.Day(w.to_u32(), (i - w * 7).to_u32())))
+                    }
+                }
+            } } }
+        }
+        v.el("div", "calendar-footer") { mut v =>
+            v.el("p", "") { mut v => v.attr("aria-live", "polite"); v.text(if l.day is .Some(d) { "${l.day_words} · ${rules.number(rules.round(d.minutes))} minutes listened" } else { "Select a day to see your listening time." }) }
+            v.el("div", "calendar-legend") { mut v => v.attr("aria-label", "Listening time from less to more"); v.words("span", "", "Less"); for t in 0..5u64 { v.bare("i", "calendar-cell tier-$t") }; v.words("span", "", "More") }
+        }
+    }
+}
+priv fn tier(minutes: f64) -> u64 { if !(minutes > 0.0) { 0 } else { rules.least(4.0, std.f64.ceil(minutes / 20.0)).to_u64() } }
+
+priv fn App.draw_week_start(a: App, mut v: dom.View<Msg>, i: u64) {
+    let words = a.ledger.weeks[i]
+    let s = a.ledger_stats()
+    if a.env.platform != "ios" || words.len() == 0 { v.words("span", "", words); return }
+    let (_, _, day) = rules.date_of((rules.day_ms(s.calendar[i * 7].date) / 86400000.0).to_i64())
+    let named = words.byte(0) < '0' || words.byte(0) > '9'
+    v.el("span", "") { mut v => v.words("span", "", if named { words.clone() } else { "" }); v.words("span", "", "$day") }
+}
+
+priv fn App.draw_favorites(a: App, mut v: dom.View<Msg>) {
+    let s = a.ledger_stats()
+    if s.narrator.len() == 0 && s.genre.len() == 0 { v.skip(); return }
+    v.el("section", "profile-favorites") { mut v => for f in [("Most-listened narrator", s.narrator.clone()), ("Most-listened genre", s.genre.clone())] { if f.1.len() > 0 { v.el("div", "") { mut v => v.words("span", "", f.0); v.words("strong", "", f.1) } } } }
+}
+
+priv fn App.draw_award(a: App, mut v: dom.View<Msg>, x: rules.Achievement) {
+    let done = x.current >= x.target
+    v.one_of("article", if done { "achievement-card is-earned" } else { "achievement-card " }, x.id) { mut v =>
+        v.el("div", "achievement-card-top") { mut v =>
+            v.el("span", "achievement-seal") { mut v => v.attr("aria-hidden", "true"); glyph(mut v, if x.category == "Exploration" { icon_compass() } else if x.category == "Rituals" { icon_flame() } else { icon_book_open() }, 23, "1.4", "") }
+            v.words("span", "achievement-state", x.category)
+        }
+        v.words("h3", "", x.title)
+        v.words("p", "", x.description)
+        v.el("div", "achievement-progress") { mut v =>
+            if done { v.el("strong", "achievement-earned") { mut v => icon(mut v, icon_check(), 13, true); v.text(" Earned") }; return }
+            if x.current > 0.0 || a.env.platform == "ios" { v.el("progress", "") { mut v => v.attr("aria-label", x.title); v.attr("max", rules.number(x.target)); v.attr("value", rules.number(x.current)) } }
+            v.words("span", "", "${rules.number(std.f64.floor(x.current))} / ${rules.number(x.target)} ${if x.target == 1.0 && x.unit == "books" { "book" } else { x.unit.clone() }}")
+        }
+        if x.book is .Some(i) { v.el("button", "achievement-evidence") { mut v => plain(mut v, .Ledger(.Award(i.to_u32()))); v.text(a.library.books[i].title); v.text(" "); v.el("span", "") { mut v => v.attr("aria-hidden", "true"); v.text("↗") } } }
+    }
+}
+
+priv fn App.draw_awards(a: App, mut v: dom.View<Msg>, u: User) {
+    let l = a.ledger
+    let earned: u64 = 0
+    for x in l.awards { if x.current >= x.target { earned += 1 } }
+    let shown = if l.filter == 1 { earned } else if l.filter == 2 { l.awards.len() - earned } else { l.awards.len() }
+    v.el("section", "ledger-achievements") { mut v =>
+        v.attr("aria-labelledby", "achievements-heading")
+        v.el("header", "achievements-heading") { mut v =>
+            v.el("div", "") { mut v => v.el("h2", "") { mut v => v.attr("id", "achievements-heading"); v.text("Achievements") }; v.words("p", "", "Milestones from your reading activity.") }
+            v.el("div", "achievement-tally") { mut v => v.el("strong", "") { mut v => v.text("$earned"); v.words("span", "", " / ${l.awards.len()}") }; v.words("span", "", "Earned") }
+        }
+        v.el("div", "achievement-filters") { mut v => v.attr("aria-label", "Filter achievements"); for i in 0..3u64 { v.el("button", "") { mut v => v.attr("aria-pressed", yes_no(l.filter.to_u64() == i)); plain(mut v, .Ledger(.Filter(i.to_u32()))); v.text(FILTERS[i]) } } }
+        if shown == 0 { v.words("p", "achievement-note", "Your collection starts with your next chapter. Explore All to find a milestone.") } else { v.skip() }
+        v.el("div", "achievement-grid") { mut v =>
+            if l.filter != 2 { for x in l.awards { if x.current >= x.target { a.draw_award(mut v, x) } } }
+            if l.filter != 1 { for x in l.awards { if x.current < x.target { a.draw_award(mut v, x) } } }
+        }
+        v.words("p", "achievement-note", "Based on your current accessible library and recorded activity. Marked-finished books count; metadata and reading-status changes can change your collection. Listening hours use measured time.")
+        a.draw_rivals(mut v, u)
+    }
+}
+
+priv fn App.draw_rivals(a: App, mut v: dom.View<Msg>, u: User) {
+    let l = a.ledger
+    let note = if l.source != LedgerSource.Server { "Friendly standings return when the server reconnects." } else if !u.shares() { "Turn on “Share my reading activity” in Settings to discover fellow readers." } else if l.rivals.len() == 0 { "Start a book another sharing reader is reading to find your first friendly rivalry. Tied readers share the pace." } else { "" }
+    v.el("section", "ledger-rivalries") { mut v =>
+        v.attr("aria-labelledby", "rivalries-heading")
+        v.el("header", "") { mut v => icon(mut v, icon_users(), 19, true); v.el("h3", "") { mut v => v.attr("id", "rivalries-heading"); v.text("Reading together") }; if l.rivals.len() > 0 { v.words("span", "", "Live standings") } }
+        if note.len() > 0 { v.words("p", "achievement-note", note) } else {
+            v.el("ul", "") { mut v => for i in 0..std.num.min(6u64, l.rivals.len()) {
+                let r = l.rivals[i]
+                v.one_of("li", "", r.id) { mut v => v.el("button", "") { mut v =>
+                    plain(mut v, .Ledger(.Rival(i.to_u32())))
+                    v.el("span", "rivalry-symbol") { mut v => v.attr("aria-hidden", "true"); v.text(if r.leading { "↗" } else { "→" }) }
+                    v.el("span", "") { mut v => v.words("strong", "", r.title); v.words("span", "", r.detail) }
+                    icon(mut v, icon_book_open(), 16, true)
+                } }
+            } }
+        }
+        v.words("p", "", "Compare progress with readers who share their activity. Series standings count finished books in your library.")
+    }
+}
+
+priv fn App.draw_recent_books(a: App, mut v: dom.View<Msg>) {
+    let s = a.ledger_stats()
+    if s.recent.len() == 0 { v.skip(); return }
+    v.el("section", "profile-recent") { mut v =>
+        v.el("header", "") { mut v => v.words("h2", "", "Recent") }
+        v.el("ul", "") { mut v => for i in 0..s.recent.len() {
+            let b = s.recent[i]
+            let ago = rules.time_ago(b.updated_at, a.now) ?? ""
+            v.one_of("li", "", b.id) { mut v => v.el("button", "recent-row") { mut v =>
+                plain(mut v, .Ledger(.Book(i.to_u32())))
+                if b.cover.len() > 0 && !a.ledger.gone.contains(b.id) {
+                    let from = a.media_url(rules.thumb_cover(b.cover))
+                    v.el("img", "recent-cover") { mut v => v.attrs("alt=|loading=lazy|decoding=async"); v.attr("src", from); v.on("error", .Ledger(.Gone(i.to_u32()))) }
+                } else { v.el("span", "recent-cover placeholder") { mut v => v.attr("aria-hidden", "true"); glyph(mut v, icon_headphones(), 18, "1.25", "") } }
+                v.el("span", "recent-text") { mut v => v.words("strong", "", b.title); v.words("span", "", "${b.how_far()}${if b.finished { " · finished" } else { "" }}${if ago.len() > 0 { " · $ago" } else { "" }}") }
+            } }
+        } }
+    }
+}

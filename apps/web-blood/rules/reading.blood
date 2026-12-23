@@ -184,17 +184,21 @@ fn read_place(mut r: Reader, mut sound: bool) -> Option<Progress> {
     .Some(p)
 }
 
+pub fn Recording.write(r: Recording, mut o: Out) {
+    o.open('{')
+    o.field("id", r.id); o.field_number("sequence", r.sequence); o.field_if("editId", r.edit_id); o.field_if("parentEditId", r.parent_edit_id); o.field_if("branchId", r.branch_id)
+    if r.prior_branches is .Some(m) { o.key("priorBranches"); o.numbers(m) }
+    o.field_flag_if("deliberate", r.deliberate)
+    o.close('}')
+}
+
 /// A place for the device's journal or, as the server ignores what it does not know, for the server.
 pub fn Progress.write(p: Progress, mut o: Out) {
     o.open('{')
     o.field("bookId", p.book_id); o.field("trackId", p.track_id); o.field_number("positionSeconds", p.position_seconds); o.field_number("bookPositionSeconds", p.book_position_seconds)
     o.field_number("durationSeconds", p.duration_seconds ?? NAN); o.field("updatedAt", p.updated_at); o.field_flag_if("accepted", p.accepted)
     if p.recording is .Some(r) {
-        o.key("recording"); o.open('{')
-        o.field("id", r.id); o.field_number("sequence", r.sequence); o.field_if("editId", r.edit_id); o.field_if("parentEditId", r.parent_edit_id); o.field_if("branchId", r.branch_id)
-        if r.prior_branches is .Some(m) { o.key("priorBranches"); o.numbers(m) }
-        o.field_flag_if("deliberate", r.deliberate)
-        o.close('}')
+        o.key("recording"); r.write(mut o)
     }
     o.field_if("syncStatus", p.sync_status); o.field_if("baseUpdatedAt", p.base_updated_at); o.field_if("acknowledgedUpdatedAt", p.acknowledged_updated_at); o.field_if("localUpdatedAt", p.local_updated_at)
     o.field_if("localRecordingId", p.local_recording_id); o.field_if("localWriterId", p.local_writer_id); o.field_flag_if("finishedOverride", p.finished_override)

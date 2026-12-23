@@ -1,0 +1,822 @@
+/// Keeping the listener's place: noting it on this device every two seconds, telling the server, and comparing the two
+/// when a book is opened, when the page comes back into view and when the library is listed.
+///
+/// A place noted here is "pending" until the server has answered it, and remembers which revision of the server it builds
+/// on, so that the server can tell an old report from a new one. An answer replaces the local copy only while that is
+/// still what was sent.
+namespace app
+
+const TELL_EVERY_MS: f64 = 15000.0
+const RESTORE_WAITS: u64 = 8000
+
+/// What is known of one book's place besides the place itself.
+struct Known {
+    book: str
+    /// How often the listener chose a place, and up to which of these the server and the journal know.
+    chosen: u32 = 0
+    acknowledged: u32 = 0
+    journaled: u32 = 0
+    /// Where the last choice went, and where the server last was. Together they say whether the server's guard is lifted.
+    target: Option<f64> = .None
+    server: Option<f64> = .None
+    /// A place the server refused while the player still stands there.
+    overruled: Option<rules.Progress> = .None
+    /// What the last answered report said besides the place.
+    told: bool = false
+    told_paused: bool = false
+    told_speed: f64 = 0.0
+}
+
+/// A report on its way to the server, or waiting for the one before.
+struct Report {
+    book: str
+    place: rules.Progress
+    paused: bool
+    chosen: u32
+    intent: str = ""
+    lifts: bool = false
+    closing: bool = false
+    speed: f64
+    /// Known by its number to a clip that waits for the answer.
+    sent: bool = false
+}
+
+/// A note the browser would not keep, and what was kept when it was made, so that the chain of notes does not break.
+struct Unwritten { book: str, place: rules.Progress, over: Option<str> }
+struct Writing { number: u32, key: str, book: str, place: rules.Progress, before: Option<str>, over: Option<str> }
+
+/// A receipt: what was sent and what the server made of it.
+struct Receipt { attempted: rules.Progress, saved: rules.Progress }
+/// One book's unsent place being sent after a listing.
+struct Replay { book: str, number: u32, attempted: rules.Progress, journal: Option<rules.Progress>, intent: str, receipts: Vec<Receipt> }
+
+/// A book being put back to its place.
+struct Restore {
+    book: str
+    /// The counters when it began.
+    mutations: u32, actions: u32, cancels: u32
+    plays: bool
+    local: Option<rules.Progress> = .None
+    journal: Option<rules.Progress> = .None
+    observed: Option<rules.Progress> = .None
+    listed: Option<rules.Progress> = .None
+    shown: Option<rules.Progress> = .None
+    intent: Option<rules.SeekIntent> = .None
+    server: Option<rules.Progress> = .None
+    attempts: u32 = 0
+    waits_for_replay: bool = false
+    chosen: bool = false
+}
+
+/// What waits until every report has been answered.
+struct AfterReports { adopt: bool = false, complete: bool = false, sample: bool = false, tells: Option<Msg> = .None }
+
+/// The counters an answer is judged by.
+@derive(Copy, Eq)
+struct Counts { actions: u32 = 0, mutations: u32 = 0, sessions: u32 = 0 }
+priv fn App.counts(a: App) -> Counts { Counts { actions: a.player.actions, mutations: a.player.mutations, sessions: a.player.sessions } }
+
+struct Keeping {
+    writer: rules.Writer = rules.Writer.new("")
+    known: Vec<Known> = []
+    /// The place the player really stands at, and what the next report builds on.
+    baseline: Option<rules.Progress> = .None
+    noted: f64 = 0.0
+    reported: f64 = 0.0
+    waiting: Vec<Report> = []
+    flying: Option<Report> = .None
+    flying_id: u32 = 0
+    then: AfterReports = AfterReports {}
+    unwritten: Vec<Unwritten> = []
+    writing: Vec<Writing> = []
+    writes: u32 = 0
+    /// What the journal held when it was last read.
+    read: Option<str> = .None
+    minded: str = ""
+
+    restore: Option<Restore> = .None
+    restores: u32 = 0
+    /// Looking whether another device has moved on: its number, the counters when it began, and the server's place.
+    adopting: bool = false
+    adopts: u32 = 0
+    adopt_at: Counts = Counts {}
+    adopt_book: str = ""
+    adopt_server: Option<rules.Progress> = .None
+
+    listings: u32 = 0
+    /// Where the server's own list has each book.
+    listed: Map<str, f64> = Map.new<str, f64>()
+    replays: Vec<Replay> = []
+    again: bool = false
+    receipts: Vec<Receipt> = []
+
+    /// Asking the server before a book is begun.
+    fresh: u32 = 0
+    fresh_book: str = ""
+    fresh_actions: u32 = 0
+    fresh_cancels: u32 = 0
+}
+
+@derive(Copy, Eq)
+enum Saving { Now, Periodic, Closing }
+
+/// What a move of the listener means for the place. `chosen` when they picked it, `target` where that is.
+struct Touch { chosen: bool = false, book: Option<str> = .None, interrupts: bool = true, target: Option<f64> = .None }
+
+fn Keeping.of(mut k: Keeping, book: str) -> u64 {
+    for i in 0..k.known.len() { if k.known[i].book == book { return i } }
+    k.known.push(Known { book: book.clone() })
+    k.known.len() - 1
+}
+
+/// Whether the listener chose a place that is not noted yet.
+fn App.is_choice_new(mut a: App) -> bool { let .Some(id) = a.player.book.clone() else { return false }; let k = a.player.keeping.of(id); let x = a.player.keeping.known[k]; x.chosen > std.num.max(x.acknowledged, x.journaled) }
+
+priv fn App.journal_key(a: App, book: str) -> str { rules.checkpoint_key(a.server_key(), a.user_id(), book) }
+priv fn App.intent_key(a: App, book: str) -> str { rules.seek_intent_key(a.server_key(), a.user_id(), book) }
+priv fn App.record_key(a: App, book: str) -> str { "${a.server_key()}:progress:${a.user_id()}:$book" }
+priv fn App.stored_place(a: App, book: str) -> Option<rules.Progress> { rules.read_checkpoint(a.stored(a.journal_key(book)), book) }
+fn App.seek_intent(a: App, book: str) -> Option<rules.SeekIntent> { rules.read_seek_intent(a.stored(a.intent_key(book))) }
+fn App.settle_intent(mut a: App, mut p: dom.Page<Msg>, book: str, id: str) { if id.len() > 0 { if a.seek_intent(book) is .Some(s) { if s.id == id { let k = a.intent_key(book); a.forget(mut p, k) } } } }
+priv fn made_at(p: rules.Progress) -> f64 { rules.progress_timestamp(p.local_updated_at ?? p.updated_at) }
+priv fn is_synced(p: rules.Progress) -> bool { (p.sync_status ?? "") == "synced" }
+priv fn is_pending(p: rules.Progress) -> bool { (p.sync_status ?? "") == "pending" }
+
+/// Another tab wrote a place or a choice. Everything else a tab keeps is its own until it is opened again.
+fn App.told_of_store(mut a: App, key: str, value: Option<str>) {
+    if !key.starts_with("operalibre.progress") { return }
+    if value is .Some(v) { a.env.store.insert(key.clone(), v.clone()) } else { let _ = a.env.store.remove(key) }
+}
+
+/// The place the next one follows.
+priv fn App.last_note(mut a: App, book: str) -> Option<rules.Progress> {
+    let raw = a.stored(a.journal_key(book))
+    a.player.keeping.read = raw.clone()
+    for i in 0..a.player.keeping.unwritten.len() {
+        if a.player.keeping.unwritten[i].book != book { continue }
+        // Whatever reached the store since, from here or another tab, is newer.
+        if a.player.keeping.unwritten[i].over == raw { return .Some(a.player.keeping.unwritten[i].place.clone()) }
+        let _ = a.player.keeping.unwritten.try_remove(i)
+        break
+    }
+    rules.read_checkpoint(raw, book)
+}
+/// For comparing: a note that was not kept counts only once the server has answered it.
+priv fn App.kept_note(mut a: App, book: str) -> Option<rules.Progress> {
+    let last = a.last_note(book)
+    if last is .Some(p) { if is_synced(p) { return last } }
+    a.stored_place(book)
+}
+
+priv fn App.write_note(mut a: App, mut p: dom.Page<Msg>, place: rules.Progress) {
+    let key = a.journal_key(place.book_id)
+    let o = rules.Out.new()
+    place.write(mut o)
+    let text = o.done()
+    let before = a.stored(key)
+    a.env.store.insert(key.clone(), text.clone())
+    a.player.keeping.writes += 1
+    let n = a.player.keeping.writes
+    a.player.keeping.writing.push(Writing { number: n, key: key.clone(), book: place.book_id.clone(), place: place.clone(), before, over: a.player.keeping.read.clone() })
+    let _ = p.ask("keep", "{\"key\":${quoted(key)},\"value\":${quoted(text)}}", .Some(.Player(.Wrote(n))))
+    // A second copy, where React's app keeps it too.
+    let _ = p.ask("note", "{\"key\":${quoted(a.record_key(place.book_id))},\"value\":$text}", .None)
+}
+fn App.wrote(mut a: App, n: u32, kept: bool) {
+    for i in 0..a.player.keeping.writing.len() {
+        if a.player.keeping.writing[i].number != n { continue }
+        let w = a.player.keeping.writing[i].clone()
+        let _ = a.player.keeping.writing.try_remove(i)
+        a.player.keeping.unwritten = [u.clone() for u in a.player.keeping.unwritten if u.book != w.book]
+        if kept { return }
+        if w.before is .Some(old) { a.env.store.insert(w.key.clone(), old.clone()) } else { let _ = a.env.store.remove(w.key) }
+        a.player.keeping.unwritten.push(Unwritten { book: w.book.clone(), place: w.place.clone(), over: w.over.clone() })
+        return
+    }
+}
+
+/// Notes a place the server gave its word on by another way than a report.
+fn App.note_answered(mut a: App, mut p: dom.Page<Msg>, place: rules.Progress) { a.player.keeping.read = a.stored(a.journal_key(place.book_id)); a.write_note(mut p, place) }
+
+/// Keeps a place everywhere on this device and shows it on the shelf.
+priv fn App.store_place(mut a: App, mut p: dom.Page<Msg>, place: rules.Progress) { a.write_note(mut p, place); a.show_place(place) }
+
+/// The shelf follows the place. Only a change of its state can move the book there.
+fn App.show_place(mut a: App, place: rules.Progress) {
+    let .Some(i) = a.book_at(place.book_id) else { return }
+    let b = a.library.books[i]
+    let before = b.reading_status()
+    a.library.books[i].progress = rules.summarize_progress(b.duration_seconds, b.tracks, .Some(place.clone()))
+    a.place_shown(i, before)
+}
+fn App.place_shown(mut a: App, i: u64, before: rules.ReadingStatus) {
+    if a.library.books[i].reading_status() == before { a.arrange_queue(); return }
+    a.shelf.sorted_for = ""
+    if a.shelf.sort == Sort.Progress { a.shelf.labels_for = "" }
+    a.arrange_shelf()
+}
+
+/// What a row of the shelf shows of the place in a book, as a number for its stamp.
+fn place_mark(b: rules.Book) -> u64 {
+    let .Some(g) = b.progress else { return 0 }
+    dom.stamp(g.status.len(), rules.most(0.0, g.percent_complete ?? 0.0).to_bits())
+}
+
+/// The best place this device knows without asking.
+fn App.last_known(a: App, i: u64) -> Option<rules.Progress> {
+    let b = a.library.books[i]
+    let noted = a.stored_place(b.id)
+    let listed = rules.progress_of_summary(b.id, b.progress)
+    if !a.lifted(b.id, noted, listed) && rules.suspect_reset(noted, listed) { return listed }
+    rules.freshest([noted, listed])
+}
+/// Whether the listener chose this place near the start, so that it is no lost one.
+priv fn App.lifted(a: App, book: str, noted: Option<rules.Progress>, reference: Option<rules.Progress>) -> bool {
+    let .Some(q) = noted else { return false }
+    rules.seek_options(a.seek_intent(book), q, if reference is .Some(r) { .Some(r.book_position_seconds) } else { .None }).1
+}
+
+/// The listener moved the sound, or it began to play.
+fn App.touch(mut a: App, mut p: dom.Page<Msg>, t: Touch) {
+    a.player.touched = true
+    let playing: Option<str> = if a.playing_book() is .Some(i) { .Some(a.library.books[i].id.clone()) } else { .None }
+    let book = if t.book is .Some { t.book.clone() } else { playing.clone() }
+    if t.interrupts {
+        a.player.actions += 1
+        a.player.resume_pending = false
+        if a.player.reconciling == playing { a.player.reconciling = .None }
+        // The listener's action owns the place now. Whatever is still being compared ends without effect.
+        if book is .Some { a.player.restored = book.clone() }
+    }
+    let .Some(id) = book else { return }
+    if !t.chosen { return }
+    if a.player.clips.preview.book() == Option<str>.Some(id.clone()) { a.player.clips.preview = .Idle }
+    let name = ""
+    for i in 0..2u64 { let n = a.env.dice.next(); if i > 0 { name.push("-") }; name.push(rules.whole(n & 0xFFFFFFFF)); name.push("-"); name.push(rules.whole(n >> 32)) }
+    let target: Option<f64> = if t.target is .Some(x) { if x.is_finite() { .Some(rules.most(0.0, x)) } else { .None } } else { .None }
+    let key = a.intent_key(id)
+    a.keep(mut p, key, rules.SeekIntent { id: name, recorded_at: a.now, target }.write())
+    let k = a.player.keeping.of(id)
+    a.player.keeping.known[k].chosen += 1
+    a.player.keeping.known[k].target = target
+}
+
+/// Notes the place, and reports it unless a report went out a moment ago.
+fn App.persist(mut a: App, mut p: dom.Page<Msg>, how: Saving) {
+    let .Some(at) = a.playing_track() else { return }
+    let id = a.library.books[at.0].id.clone()
+    let track = a.library.books[at.0].tracks[at.1].clone()
+    let here: Option<str> = .Some(id.clone())
+    if a.player.clips.preview.book() == here || a.player.restored != here || !a.player.touched { return }
+    // The element must be that of this track; a clock of another one says nothing here.
+    if a.player.element != track.id && a.player.seek is .None { return }
+    let reconciling = a.player.reconciling == here
+    let waits = a.player.seek.clone()
+    if waits is .Some(s) { if s.track != track.id { return } }
+    let clock = if waits is .Some(s) { s.seconds } else if a.player.sound.at.is_finite() { a.player.sound.at } else { a.player.position }
+    let seconds = rules.most(0.0, clock)
+    let k = a.player.keeping.of(id)
+    let known = a.player.keeping.known[k].clone()
+    let chosen = known.chosen > std.num.max(known.acknowledged, known.journaled)
+    let noted = a.last_note(id)
+    let intent = a.seek_intent(id)
+    let baseline = a.player.keeping.baseline.clone()
+    let foreign = a.player.keeping.writer.is_other(noted) && {
+        let mine = if baseline is .Some(b) { if b.recording is .Some(r) { r.edit_id.clone() ?? "" } else { "" } } else { "" }
+        let theirs = if noted is .Some(n) { if n.recording is .Some(r) { r.edit_id.clone() ?? "" } else { "" } } else { "" }
+        mine.len() == 0 || mine != theirs
+    }
+    // A place another window chose offline stays there to be sent.
+    if foreign && !chosen { if noted is .Some(n) { if is_pending(n) && rules.seek_options(intent, n, .None).0 { return } } }
+    let newer = if noted is .Some(n) { !foreign && (n.local_writer_id ?? "").len() > 0 && made_at(n) > (if baseline is .Some(b) { made_at(b) } else { 0.0 }) } else { false }
+    let paused = a.player.sound.paused
+    // Hiding a paused player that stands where the server last said it does has nothing to tell, and a report would only
+    // give the old place a new time.
+    if how == Saving.Closing && !reconciling && waits is .None && !chosen && intent is .None && !foreign && !newer && paused && known.told && known.told_paused && known.told_speed == a.player.speed && a.no_reports(id) && acknowledged_at(baseline, id, track.id, seconds) && acknowledged_at(noted, id, track.id, seconds) { return }
+    let mine = if baseline is .Some(b) { b.book_id == id && !newer } else { false }
+    let previous: Option<rules.Progress> = if mine { baseline.clone() } else if foreign { .None } else { noted.clone() }
+    let b = a.library.books[at.0]
+    let length = if waits is .None && a.player.sound.length.is_finite() { Option<f64>.Some(a.player.sound.length) } else { track.duration_seconds }
+    let revision: Option<str> = if foreign && previous is .None && !chosen { .Some("") } else if b.progress is .Some(g) { g.server_revision() } else { .None }
+    let spot = plain_place(id, track.id, seconds, b.track_start(at.1) + seconds, length, rules.iso_date(a.now), if b.progress is .Some(g) { g.finished_override } else { .None })
+    let fresh = a.env.dice.name()
+    let place = a.player.keeping.writer.edit(spot, previous, revision, chosen, fresh)
+    a.player.keeping.baseline = .Some(place.clone())
+    if !reconciling { a.player.mutations += 1 }
+    if chosen { a.player.keeping.known[k].journaled = known.chosen; a.player.keeping.known[k].overruled = .None }
+    a.store_place(mut p, place)
+    if reconciling { return }
+    let before: Option<Report> = .None
+    let slot = a.player.keeping.waiting.len()
+    for i in 0..a.player.keeping.waiting.len() { if a.player.keeping.waiting[i].book == id { slot = i; before = .Some(a.player.keeping.waiting[i].clone()) } }
+    if how == Saving.Periodic && !chosen && before is .None && a.now - a.player.keeping.reported < TELL_EVERY_MS { return }
+    a.player.keeping.reported = a.now
+    let (told, lifts) = rules.seek_options(if foreign && !chosen { .None } else { intent }, place, known.server)
+    let r = Report {
+        book: id.clone(), place, paused, chosen: known.chosen, speed: a.player.speed
+        intent: if told { if intent is .Some(s) { s.id.clone() } else { "" } } else { "" }
+        lifts: lifts || rules.lifts_reset_guard(known.target, known.server) || (if before is .Some(o) { o.lifts } else { false })
+        closing: how == Saving.Closing || (if before is .Some(o) { o.closing } else { false })
+    }
+    if slot < a.player.keeping.waiting.len() { a.player.keeping.waiting[slot] = r } else { a.player.keeping.waiting.push(r) }
+    a.send_reports(mut p)
+}
+
+priv fn acknowledged_at(p: Option<rules.Progress>, book: str, track: str, seconds: f64) -> bool { if p is .Some(q) { q.book_id == book && is_synced(q) && q.accepted != Option<bool>.Some(false) && q.track_id == track && q.position_seconds == seconds } else { false } }
+priv fn App.no_reports(a: App, book: str) -> bool {
+    if a.player.keeping.flying is .Some { return false }
+    for r in a.player.keeping.waiting { if r.book == book { return false } }
+    for u in a.player.keeping.unwritten { if u.book == book { return false } }
+    true
+}
+
+/// The body of a report. The server compares `sentAtMs` with its own clock, to set right a device whose clock is off.
+priv fn App.report_body(a: App, x: rules.Progress, chosen: bool, lifts: bool, speed: Option<f64>) -> str {
+    let o = rules.Out.new()
+    o.open('{')
+    o.field("trackId", x.track_id); o.field_number("positionSeconds", x.position_seconds); o.field_number("bookPositionSeconds", x.book_position_seconds); o.field_number("durationSeconds", x.duration_seconds ?? rules.NAN)
+    o.field_if("baseUpdatedAt", x.base_updated_at)
+    if x.recording is .Some(r) { o.key("recording"); r.write(mut o) }
+    if x.updated_at.len() > 0 { o.field_number("updatedAtMs", rules.progress_timestamp(x.updated_at)) }
+    o.field_number("sentAtMs", a.now)
+    if lifts { o.key("intentionalRegression"); o.flag(true) }
+    if chosen { o.key("intentionalSeek"); o.flag(true) }
+    if speed is .Some(s) { o.field_number("speed", s) }
+    o.field("client", a.env.platform); o.field_number("tzOffsetMinutes", a.env.tz_offset_minutes.to_f64())
+    o.close('}')
+    o.done()
+}
+priv fn progress_path(book: str) -> str { glue3("/api/books/", rules.percent(book), "/progress") }
+
+/// One report at a time, so that an older one never lands after a newer.
+fn App.send_reports(mut a: App, mut p: dom.Page<Msg>) {
+    if a.player.keeping.flying is .Some { return }
+    if a.player.keeping.waiting.len() == 0 { a.reports_done(mut p); return }
+    let r = a.player.keeping.waiting[0].clone()
+    a.player.keeping.waiting = [x.clone() for x in a.player.keeping.waiting if x.book != r.book]
+    let k = a.player.keeping.of(r.book)
+    let noted = r.intent.len() > 0 && (if a.seek_intent(r.book) is .Some(s) { s.id == r.intent } else { false })
+    let chosen = noted || r.chosen > a.player.keeping.known[k].acknowledged
+    let body = a.report_body(r.place, chosen, r.lifts && chosen, .Some(r.speed))
+    let q = Request { method: "PUT", url: glue(a.base(), progress_path(r.book)), token: a.token(), body: .Some(body), keepalive: r.closing && a.base().len() == 0 }
+    a.player.keeping.flying = .Some(r)
+    a.player.keeping.flying_id = p.ask("fetch", q.write(), .Some(.Player(.Saved)))
+}
+
+fn read_place(text: str) -> Option<rules.Progress> { let r = rules.Reader.new(text); let x = rules.read_progress(mut r); if r.ends() { x } else { .None } }
+
+fn App.saved(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    let was = std.mem.replace(mut a.player.keeping.flying, .None)
+    a.player.keeping.flying_id = 0
+    let .Some(r) = was else { return }
+    // Without an answer the place stays noted as pending, and the next report or listing sends it.
+    if went_well(h) { if read_place(h.text) is .Some(got) { a.report_answered(mut p, r, got) } }
+    a.send_reports(mut p)
+}
+
+priv fn App.report_answered(mut a: App, mut p: dom.Page<Msg>, r: Report, got: rules.Progress) {
+    let sent: Option<rules.Progress> = .Some(r.place.clone())
+    a.move_baseline(r.place, got)
+    let k = a.player.keeping.of(r.book)
+    a.player.keeping.known[k].told = true
+    a.player.keeping.known[k].told_paused = r.paused
+    a.player.keeping.known[k].told_speed = r.speed
+    a.settle_intent(mut p, r.book, r.intent)
+    a.player.keeping.known[k].server = .Some(got.book_position_seconds)
+    a.player.keeping.known[k].acknowledged = std.num.max(a.player.keeping.known[k].acknowledged, r.chosen)
+    let local = a.note_for_answer(r)
+    if !rules.answer_wins(local, sent) { if local is .Some(l) { a.rebase_note(mut p, l, r.place, got) }; return }
+    a.store_answer(mut p, r.book, got, true, sent, sent, local)
+    if rules.overruled(r.place, got) {
+        a.player.keeping.known[k].overruled = sent
+        a.player.keeping.then.adopt = true
+    }
+}
+
+/// What an answer is compared with. A note the browser refused after the report was made is a later edit of ours; else
+/// the report itself is the newest, since the journal is older than both.
+priv fn App.note_for_answer(mut a: App, r: Report) -> Option<rules.Progress> {
+    let last = a.last_note(r.book)
+    let .Some(l) = last else { return .None }
+    for u in a.player.keeping.unwritten { if u.book == r.book { return if made_at(l) > made_at(r.place) { last } else { .Some(r.place.clone()) } } }
+    last
+}
+
+/// A place noted while an earlier one was being saved builds on what the server accepted.
+priv fn App.rebase_note(mut a: App, mut p: dom.Page<Msg>, local: rules.Progress, sent: rules.Progress, got: rules.Progress) {
+    let fresh = a.env.dice.name()
+    let x = a.player.keeping.writer.rebase(local, sent, got, fresh)
+    if x == local { return }
+    a.store_place(mut p, x)
+    for i in 0..a.player.keeping.waiting.len() { if a.player.keeping.waiting[i].book == local.book_id { let f = a.env.dice.name(); a.player.keeping.waiting[i].place = a.player.keeping.writer.rebase(a.player.keeping.waiting[i].place, sent, got, f) } }
+}
+
+priv fn App.move_baseline(mut a: App, sent: rules.Progress, got: rules.Progress) {
+    let .Some(b) = a.player.keeping.baseline.clone() else { return }
+    if b.book_id != sent.book_id || !is_pending(b) { return }
+    if rules.answer_wins(.Some(b.clone()), .Some(sent.clone())) {
+        // A refusal tells the other place without moving this player there.
+        if got.accepted == Option<bool>.Some(false) { b.acknowledged_updated_at = .Some(got.updated_at.clone()); a.player.keeping.baseline = .Some(b) } else { a.player.keeping.baseline = .Some(rules.synced(got, sent.local_updated_at ?? rules.iso_date(a.now), .Some(sent.clone()))) }
+    } else { let fresh = a.env.dice.name(); a.player.keeping.baseline = .Some(a.player.keeping.writer.rebase(b, sent, got, fresh)) }
+}
+
+/// Takes in what the server says of a book's place. `compares` when it answers something of ours (`sent`), which then must
+/// still be what `journal` says; else the server's word simply counts.
+priv fn App.store_answer(mut a: App, mut p: dom.Page<Msg>, book: str, got: rules.Progress, compares: bool, sent: Option<rules.Progress>, journal: Option<rules.Progress>, local: Option<rules.Progress>) {
+    // A summary made here from an edit is no word of the server.
+    if got.track_id.len() == 0 && got.base_updated_at is .Some && !is_synced(got) { return }
+    if sent is .Some(s) { a.move_baseline(s, got) }
+    if compares && !rules.answer_wins(local, journal) { if local is .Some(l) { if sent is .Some(s) { a.rebase_note(mut p, l, s, got) } }; return }
+    let k = a.player.keeping.of(book)
+    a.player.keeping.known[k].server = .Some(got.book_position_seconds)
+    let accepted: Option<rules.Progress> = if got.accepted == Option<bool>.Some(true) { if sent is .Some { sent.clone() } else { local.clone() } } else { .None }
+    let made: Option<str> = if accepted is .Some(x) { .Some(if x.local_updated_at is .Some(m) { m.clone() } else { x.updated_at.clone() }) } else if local is .Some(l) { l.local_updated_at.clone() } else { .None }
+    let x = rules.synced(got, made ?? rules.iso_date(a.now), accepted)
+    if got.accepted == Option<bool>.Some(false) { if local is .Some(l) { x.base_updated_at = l.base_updated_at.clone(); a.player.keeping.known[k].overruled = .Some(l.clone()) } }
+    a.store_place(mut p, x)
+}
+
+/// All reports are answered. Goes on with whatever waited for that.
+priv fn App.reports_done(mut a: App, mut p: dom.Page<Msg>) {
+    let then = std.mem.replace(mut a.player.keeping.then, AfterReports {})
+    if then.complete { a.complete_send(mut p) }
+    if then.sample { a.sample_ask(mut p) }
+    if then.adopt { a.adopt(mut p) }
+    if then.tells is .Some(m) { let _ = p.ask("now", "{}", .Some(m)) }
+}
+
+/// Takes back everything still to be told about a book, before it is finished or begun anew.
+fn App.drop_reports(mut a: App, mut p: dom.Page<Msg>, book: str) {
+    a.player.keeping.waiting = [r.clone() for r in a.player.keeping.waiting if r.book != book]
+    if a.player.keeping.flying is .Some { p.stop(a.player.keeping.flying_id); a.player.keeping.flying = .None; a.player.keeping.flying_id = 0 }
+}
+
+/// The page was hidden or shown again.
+fn App.page_shown(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    if !seen(h) { a.persist(mut p, .Closing); a.end_sample_sound(mut p); return }
+    let _ = a.show_clock()
+    a.adopt(mut p)
+    a.player.rating.armed = true
+}
+
+/// Asks whether another device has moved on, while this player is paused and has nothing of its own to tell.
+fn App.adopt(mut a: App, mut p: dom.Page<Msg>) {
+    let .Some(at) = a.playing_track() else { return }
+    let id = a.library.books[at.0].id.clone()
+    if a.player.restored != Option<str>.Some(id.clone()) || a.player.reconciling == Option<str>.Some(id.clone()) || a.player.keeping.adopting || !a.player.sound.paused { return }
+    if a.player.keeping.flying is .Some || a.player.keeping.waiting.len() > 0 { a.player.keeping.then.adopt = true; return }
+    a.player.keeping.adopting = true
+    a.player.keeping.adopts += 1
+    a.player.keeping.adopt_at = a.counts()
+    a.player.keeping.adopt_book = id.clone()
+    a.ask(mut p, "GET", progress_path(id), .None, .Player(.Adopted(a.player.keeping.adopts)))
+}
+fn App.adopt_with_server(mut a: App, mut p: dom.Page<Msg>, n: u32, h: dom.Heard) {
+    if n != a.player.keeping.adopts { return }
+    a.player.keeping.adopt_server = if went_well(h) { read_place(h.text) } else { .None }
+    if a.player.keeping.adopt_server is .None { a.player.keeping.adopting = false; a.popout_resumes(mut p); return }
+    let id = a.player.keeping.adopt_book.clone()
+    a.ask_record(mut p, id, .AdoptedCache(n))
+}
+priv fn App.ask_record(a: App, mut p: dom.Page<Msg>, book: str, then: PlayerMsg) { let _ = p.ask("record", "{\"key\":${quoted(a.record_key(book))},\"or\":${quoted("progress:${a.user_id()}:$book")}}", .Some(.Player(then))) }
+/// What the browser's database has of a book. An old copy moves to where it belongs now.
+priv fn App.got_record(a: App, mut p: dom.Page<Msg>, book: str, h: dom.Heard) -> Option<rules.Progress> {
+    if h.status != 1 { return .None }
+    let x = read_place(h.text)
+    if x is .Some(q) { if q.book_id != book { return .None } } else { return .None }
+    if h.tag != a.record_key(book) {
+        let _ = p.ask("note", "{\"key\":${quoted(a.record_key(book))},\"value\":${h.text}}", .None)
+        let _ = p.ask("drop", glue3("{\"key\":", quoted(h.tag), "}"), .None)
+    }
+    x
+}
+fn App.adopt_with_cache(mut a: App, mut p: dom.Page<Msg>, n: u32, h: dom.Heard) {
+    if n != a.player.keeping.adopts || !a.player.keeping.adopting { return }
+    a.player.keeping.adopting = false
+    let id = a.player.keeping.adopt_book.clone()
+    let same = a.player.keeping.adopt_at == a.counts() && a.player.restored == Option<str>.Some(id.clone()) && a.player.sound.paused
+    let cached = a.got_record(mut p, id, h)
+    if same { if a.player.keeping.adopt_server.clone() is .Some(got) { a.adopt_place(mut p, id, cached, got) } }
+    a.popout_resumes(mut p)
+}
+priv fn App.adopt_place(mut a: App, mut p: dom.Page<Msg>, id: str, cached: Option<rules.Progress>, got: rules.Progress) {
+    let .Some(i) = a.playing_book() else { return }
+    if a.library.books[i].id != id { return }
+    let local = a.kept_note(id)
+    let k = a.player.keeping.of(id)
+    if a.player.keeping.known[k].overruled is .None && !rules.adopts_server(rules.freshest([local.clone(), cached.clone()]), .Some(got.clone())) { return }
+    let .Some(x) = rules.place_in_tracks(a.library.books[i].tracks, .Some(got.clone())) else { return }
+    a.player.keeping.baseline = .Some(rules.synced(got, rules.iso_date(a.now), .None))
+    a.store_answer(mut p, id, got, false, .None, .None, local)
+    a.player.keeping.known[k].overruled = .None
+    a.go_to_place(i, x)
+}
+/// Another book came into the player: finds where it was left.
+fn App.begin_restore(mut a: App, mut p: dom.Page<Msg>) {
+    a.player.keeping.restore = .None
+    a.player.keeping.restores += 1
+    a.player.reconciling = .None
+    let .Some(i) = a.playing_book() else { return }
+    let id = a.library.books[i].id.clone()
+    a.mind_book(mut p, id)
+    a.player.keeping.baseline = .None
+    a.player.restored = .None
+    if a.player.explicit == Option<str>.Some(id.clone()) { a.player.explicit = .None; a.player.restored = .Some(id); return }
+    a.player.touched = false
+    let plays = a.player.resume_book == Option<str>.Some(id.clone())
+    a.player.resume_book = .None
+    a.player.reconciling = .Some(id.clone())
+    a.player.keeping.restore = .Some(Restore { book: id.clone(), mutations: a.player.mutations, actions: a.player.actions, cancels: a.player.cancels, plays })
+    a.ask_record(mut p, id, .Cached(a.player.keeping.restores))
+}
+/// The two keys another tab may write for the book that plays are looked at before every message.
+priv fn App.mind_book(a: App, mut p: dom.Page<Msg>, id: str) { let _ = p.ask("mind", glue3("{\"keys\":", quoted_all([a.journal_key(id), a.intent_key(id)]), "}"), .None) }
+
+/// Shows and goes to this place, unless something happened since.
+priv fn App.restore_to(mut a: App, mut p: dom.Page<Msg>, r: Restore, place: Option<rules.Progress>, canonical: bool) {
+    if a.player.mutations != r.mutations || a.player.actions != r.actions { return }
+    let .Some(i) = a.book_at(r.book) else { return }
+    a.player.keeping.baseline = rules.adopted(place, canonical, rules.iso_date(a.now))
+    let at = rules.place_in_tracks(a.library.books[i].tracks, place)
+    if at is .Some(x) { a.go_to_place(i, x) } else { a.player.track = .None; a.player.seek = .None; a.player.position = 0.0; a.player.duration = 0.0 }
+    if canonical && at is .Some { if place is .Some(q) {
+        let plain = q.clone()
+        plain.accepted = .None
+        let local = a.kept_note(r.book)
+        a.store_answer(mut p, r.book, plain, false, .None, .None, local)
+        let k = a.player.keeping.of(r.book)
+        a.player.keeping.known[k].overruled = .None
+    } }
+    a.player.restored = .Some(r.book.clone())
+    if r.plays && a.player.cancels == r.cancels { a.player.play_when_loads = true; a.player.resume_pending = true }
+}
+
+priv fn App.end_restore(mut a: App, mut p: dom.Page<Msg>) {
+    a.player.keeping.restore = .None
+    // Only once what this brought about has settled.
+    let _ = soon(mut p, 0, .Reconciled(a.player.keeping.restores))
+}
+
+fn App.restore_with_cache(mut a: App, mut p: dom.Page<Msg>, n: u32, h: dom.Heard) {
+    if n != a.player.keeping.restores { return }
+    let .Some(r) = a.player.keeping.restore.clone() else { return }
+    let .Some(i) = a.book_at(r.book) else { a.end_restore(mut p); return }
+    let cached = a.got_record(mut p, r.book, h)
+    // A clip was being heard when the page went away. Its places were never noted, so the note is right as it is.
+    let mark = rules.clip_preview_key(a.server_key(), a.user_id(), r.book)
+    if rules.preview_start(a.stored(mark)) is .Some { a.forget(mut p, mark) }
+    r.journal = a.stored_place(r.book)
+    r.observed = a.last_note(r.book)
+    r.local = rules.freshest([r.journal.clone(), cached.clone()])
+    r.listed = rules.progress_of_summary(r.book, a.library.books[i].progress)
+    r.intent = a.seek_intent(r.book)
+    let suspect = !a.lifted(r.book, r.local, r.listed) && rules.suspect_reset(r.local, r.listed)
+    r.shown = if suspect { r.listed.clone() } else { rules.freshest([r.local.clone(), r.listed.clone()]) }
+    let from_list = r.shown == r.listed
+    let canonical = from_list || (if r.shown is .Some(x) { is_synced(x) } else { false })
+    a.restore_to(mut p, r, r.shown, canonical)
+    r.waits_for_replay = a.is_replaying(r.book)
+    let waits = r.waits_for_replay
+    a.player.keeping.restore = .Some(r)
+    if !waits { a.restore_ask(mut p, n) }
+}
+
+/// The library sent this book's unsent place in the meantime; the note may build on its receipt now.
+priv fn App.restore_after_replay(mut a: App, mut p: dom.Page<Msg>, book: str, receipts: Vec<Receipt>) {
+    let .Some(r) = a.player.keeping.restore.clone() else { return }
+    if r.book != book || !r.waits_for_replay { return }
+    r.waits_for_replay = false
+    if a.player.actions != r.actions { a.end_restore(mut p); return }
+    if r.local is .Some(l) {
+        let x = l.clone()
+        for g in receipts { let f = a.env.dice.name(); x = a.player.keeping.writer.rebase(x, g.attempted, g.saved, f) }
+        if x != l {
+            r.local = .Some(x)
+            if a.stored_place(book) is .Some(now) { if is_synced(now) && receipts.len() > 0 && now.updated_at == receipts[receipts.len() - 1].saved.updated_at { r.journal = .Some(now.clone()); r.observed = .Some(now.clone()) } }
+        }
+    }
+    a.player.keeping.restore = .Some(r)
+    a.restore_ask(mut p, a.player.keeping.restores)
+}
+
+fn App.restore_ask(mut a: App, mut p: dom.Page<Msg>, n: u32) {
+    if n != a.player.keeping.restores { return }
+    let .Some(r) = a.player.keeping.restore else { return }
+    a.ask_within(mut p, "GET", progress_path(r.book), .None, RESTORE_WAITS, .Player(.Restored(n)))
+}
+
+fn App.restore_with_server(mut a: App, mut p: dom.Page<Msg>, n: u32, h: dom.Heard) {
+    if n != a.player.keeping.restores { return }
+    let .Some(r) = a.player.keeping.restore.clone() else { return }
+    let none = went_well(h) && rules.trim(h.text) == "null"
+    r.server = if went_well(h) { read_place(h.text) } else { .None }
+    let reached = none || r.server is .Some
+    if !reached && r.attempts < 2 {
+        r.attempts += 1
+        let ms = r.attempts * 4000
+        a.player.keeping.restore = .Some(r)
+        let _ = p.ask("after", "{\"ms\":$ms}", .Some(.Player(.Again(n))))
+        return
+    }
+    let i = a.book_at(r.book)
+    if a.player.actions != r.actions || i is .None { a.end_restore(mut p); return }
+    let last = if r.server is .Some { r.server.clone() } else { r.listed.clone() }
+    let place: Option<f64> = if last is .Some(x) { .Some(x.book_position_seconds) } else { .None }
+    if place is .Some { let k = a.player.keeping.of(r.book); a.player.keeping.known[k].server = place }
+    let (chosen, lifts) = if r.local is .Some(l) { rules.seek_options(r.intent, l, place) } else { (false, false) }
+    let suspect = !lifts && rules.suspect_reset(r.local, last)
+    let ours = !suspect && rules.needs_sync(r.local, if last is .Some(x) { .Some(x.updated_at.clone()) } else { .None })
+    let intent = if r.intent is .Some(s) { s.id.clone() } else { "" }
+    if !ours {
+        if reached { if last is .Some(x) { let local = a.kept_note(r.book); a.store_answer(mut p, r.book, x, true, r.local, r.local, local); a.settle_intent(mut p, r.book, intent) } }
+        let target = if last is .Some { last.clone() } else { r.local.clone() }
+        let canonical = last is .Some || (if target is .Some(x) { is_synced(x) } else { false })
+        a.restore_end(mut p, r, target, canonical, suspect, false, false)
+        return
+    }
+    let .Some(l) = r.local.clone() else { a.end_restore(mut p); return }
+    a.show_place(l)
+    if !reached { a.restore_end(mut p, r, r.local, false, false, false, true); return }
+    let fresh = a.env.dice.name()
+    let mine = a.player.keeping.writer.identify(l, fresh)
+    r.local = .Some(mine.clone())
+    if a.journal_attempt(mut p, mine, r.journal) { r.journal = .Some(mine.clone()); r.observed = .Some(mine.clone()) }
+    r.chosen = chosen
+    a.player.keeping.restore = .Some(r)
+    a.ask(mut p, "PUT", progress_path(mine.book_id), .Some(a.report_body(mine, chosen, lifts, .None)), .Player(.Resent(n)))
+}
+
+/// Notes the name an edit is sent under before it goes, unless another edit came in between.
+priv fn App.journal_attempt(mut a: App, mut p: dom.Page<Msg>, x: rules.Progress, observed: Option<rules.Progress>) -> bool {
+    let now = a.stored_place(x.book_id)
+    if !rules.answer_wins(now, observed) { return false }
+    a.player.keeping.read = a.stored(a.journal_key(x.book_id))
+    a.write_note(mut p, x)
+    true
+}
+
+fn App.restore_resent(mut a: App, mut p: dom.Page<Msg>, n: u32, h: dom.Heard) {
+    if n != a.player.keeping.restores { return }
+    let .Some(r) = a.player.keeping.restore.clone() else { return }
+    if a.player.actions != r.actions { a.end_restore(mut p); return }
+    let .Some(mine) = r.local.clone() else { a.end_restore(mut p); return }
+    let got: Option<rules.Progress> = if went_well(h) { read_place(h.text) } else { .None }
+    // Playback can have begun meanwhile, so the journal may have moved on.
+    let now = a.last_note(r.book)
+    let healed_now = if now is .Some(x) { is_synced(x) } else { false }
+    let (target, canonical, corrected) = (r.local.clone(), false, false)
+    if got is .Some(g) {
+        if r.chosen { if r.intent is .Some(s) { a.settle_intent(mut p, r.book, s.id) } }
+        let unchanged = rules.answer_wins(now, r.journal)
+        let moved = g.accepted == Option<bool>.Some(false) || g.track_id != mine.track_id || (g.book_position_seconds - mine.book_position_seconds).abs() > 0.01
+        let healed = !unchanged && healed_now && (if now is .Some(x) { x.updated_at == g.updated_at && x.track_id == g.track_id && (x.book_position_seconds - g.book_position_seconds).abs() <= 0.01 } else { false })
+        if unchanged || rules.answer_wins(now, .Some(mine.clone())) {
+            let local = a.kept_note(r.book)
+            a.store_answer(mut p, r.book, g, true, .Some(mine.clone()), if unchanged { r.journal.clone() } else { .Some(mine.clone()) }, local)
+            target = got.clone(); canonical = true; corrected = moved
+        } else if healed { target = got.clone(); canonical = true; corrected = moved } else if g.accepted == Option<bool>.Some(false) && healed_now {
+            // The shelf's own report was refused and the journal put right, then another device went on: the newer counts.
+            corrected = true; canonical = true
+            target = if now is .Some(x) { if rules.progress_timestamp(g.updated_at) > rules.progress_timestamp(x.updated_at) { got.clone() } else { now.clone() } } else { got.clone() }
+        } else { let local = a.kept_note(r.book); a.store_answer(mut p, r.book, g, true, .Some(mine.clone()), .Some(mine.clone()), local) }
+    } else if healed_now {
+        let same = if r.observed is .Some(o) { if now is .Some(x) { is_synced(o) && o.updated_at == x.updated_at } else { false } } else { false }
+        if !same {
+            // Another answer put the journal right before this one failed.
+            corrected = true; canonical = true
+            target = now.clone()
+            if r.server is .Some(s) { if now is .Some(x) { if rules.progress_timestamp(s.updated_at) > rules.progress_timestamp(x.updated_at) { target = r.server.clone() } } }
+        }
+    }
+    // The sound may run already, before its first note. It stays where it is.
+    if a.player.touched { a.end_restore(mut p); return }
+    a.restore_end(mut p, r, target, canonical, false, corrected, true)
+}
+
+/// Goes to the place found, where it differs from the one shown at once.
+priv fn App.restore_end(mut a: App, mut p: dom.Page<Msg>, r: Restore, target: Option<rules.Progress>, canonical: bool, suspect: bool, corrected: bool, ours: bool) {
+    let moves = suspect || corrected || r.shown is .None
+    if r.shown is .Some(o) {
+        if target != r.shown && is_pending(o) && !ours { moves = true }
+        if target is .Some(t) { if rules.progress_timestamp(t.updated_at) > rules.progress_timestamp(o.updated_at) { moves = true } }
+    }
+    if moves { a.restore_to(mut p, r, target, canonical) }
+    a.end_restore(mut p)
+}
+
+/// The books on the shelf are others. `fresh` when the server listed them just now or there will be no more for now.
+fn App.player_books(mut a: App, mut p: dom.Page<Msg>, fresh: bool) {
+    let there = if a.player.book is .Some(id) { a.book_at(id) is .Some } else { true }
+    // A shelf from the store may lack the book; only the server can say that it is gone.
+    let next = rules.book_to_play(a.library.books, a.player.book, !a.player.sound.paused)
+    if next is .Some || there || fresh { a.player.book = next }
+    if a.playing_book() is .Some { a.settle_segments(mut p) }
+    a.rating_again(mut p)
+}
+
+/// The server listed the library: sends every place noted out of its reach.
+fn App.player_listed(mut a: App, mut p: dom.Page<Msg>) {
+    a.player.keeping.listings += 1
+    a.levels_listed(mut p)
+    let from: Vec<str> = [glue4(a.server_key(), ":progress:", a.user_id(), ":"), glue3("progress:", a.user_id(), ":")]
+    let _ = p.ask("records", glue3("{\"from\":", quoted_all(from), "}"), .Some(.Player(.Records(a.player.keeping.listings))))
+}
+/// Remembers where the server has each book, before anything heard here changes the shelf.
+fn App.player_heard_list(mut a: App) { a.player.keeping.listed = Map.new<str, f64>(); for b in a.library.books { if b.progress is .Some(g) { a.player.keeping.listed.insert(b.id.clone(), g.book_position_seconds) } } }
+
+priv fn App.is_replaying(a: App, book: str) -> bool { for r in a.player.keeping.replays { if r.book == book { return true } }; false }
+
+fn App.replay_records(mut a: App, mut p: dom.Page<Msg>, n: u32, h: dom.Heard) {
+    if n != a.player.keeping.listings { return }
+    // The answers still on their way come first; then all is looked at once more.
+    if a.player.keeping.replays.len() > 0 { a.player.keeping.again = true; return }
+    let cached: Map<str, rules.Progress> = Map.new<str, rules.Progress>()
+    let r = rules.Reader.new(h.text)
+    if r.list() { while r.more() { if rules.read_progress(mut r) is .Some(x) { if cached.get_cloned(x.book_id) is .None { let id = x.book_id.clone(); cached.insert(id, x) } } } }
+    for i in 0..a.library.books.len() {
+        let id = a.library.books[i].id.clone()
+        if a.player.reconciling == Option<str>.Some(id.clone()) { continue }
+        let journal = a.stored_place(id)
+        let other = cached.get_cloned(id)
+        if journal is .None && other is .None { continue }
+        a.replay_book(mut p, i, journal, other)
+    }
+}
+
+/// Takes the server's word for a place as it is.
+fn App.take_word(mut a: App, mut p: dom.Page<Msg>, book: str, got: rules.Progress) { let local = a.kept_note(book); a.store_answer(mut p, book, got, false, .None, .None, local) }
+
+priv fn App.replay_book(mut a: App, mut p: dom.Page<Msg>, i: u64, journal: Option<rules.Progress>, cached: Option<rules.Progress>) {
+    let id = a.library.books[i].id.clone()
+    let .Some(local) = rules.freshest([journal.clone(), cached.clone()]) else { return }
+    let intent = a.seek_intent(id)
+    let name = if intent is .Some(s) { s.id.clone() } else { "" }
+    let at = a.player.keeping.listed.get_cloned(id)
+    let updated: Option<str> = if a.library.books[i].progress is .Some(g) { .Some(g.updated_at.clone()) } else { .None }
+    if !rules.needs_sync(.Some(local.clone()), updated) { if updated is .Some && rules.seek_options(intent, local, at).0 { a.settle_intent(mut p, id, name) }; return }
+    let .Some(x) = rules.place_in_tracks(a.library.books[i].tracks, .Some(local.clone())) else { return }
+    local.track_id = a.library.books[i].tracks[x.track].id.clone()
+    local.position_seconds = x.seconds
+    let fresh = a.env.dice.name()
+    let sent = a.player.keeping.writer.identify(local, fresh)
+    let (chosen, lifts) = rules.seek_options(intent, sent, at)
+    let note = journal.clone()
+    if a.journal_attempt(mut p, sent, journal) { note = .Some(sent.clone()) }
+    a.player.keeping.writes += 1
+    let n = a.player.keeping.writes
+    a.ask(mut p, "PUT", progress_path(id), .Some(a.report_body(sent, chosen, lifts, .None)), .Player(.Replayed(n)))
+    a.player.keeping.replays.push(Replay { book: id, number: n, attempted: sent, journal: note, intent: if chosen { name } else { "" }, receipts: [] })
+}
+
+fn App.replayed(mut a: App, mut p: dom.Page<Msg>, n: u32, h: dom.Heard) {
+    let found: Option<Replay> = .None
+    for i in 0..a.player.keeping.replays.len() { if a.player.keeping.replays[i].number == n { found = .Some(a.player.keeping.replays[i].clone()); let _ = a.player.keeping.replays.try_remove(i); break } }
+    let .Some(r) = found else { return }
+    let receipts: Vec<Receipt> = []
+    if went_well(h) { if read_place(h.text) is .Some(got) {
+        a.settle_intent(mut p, r.book, r.intent)
+        let local = a.kept_note(r.book)
+        a.store_answer(mut p, r.book, got, true, .Some(r.attempted.clone()), r.journal, local)
+        receipts.push(Receipt { attempted: r.attempted.clone(), saved: got })
+    } }
+    a.restore_after_replay(mut p, r.book, receipts)
+    if a.player.keeping.again && a.player.keeping.replays.len() == 0 { a.player.keeping.again = false; a.player_listed(mut p) }
+}
+
+/// Ends the session: nothing is loaded any more.
+fn App.clear_session(mut a: App, mut p: dom.Page<Msg>) {
+    a.player.keeping.baseline = .None
+    a.player.sessions += 1
+    a.player.touched = false
+    a.player.play_when_loads = false
+    a.player.wants_autoplay = false
+    a.player.resume_book = .None
+    a.player.resume_pending = false
+    a.player.reconciling = .None
+    a.pause_sound(mut p)
+    a.player.book = .None
+    a.player.track = .None
+    a.player.seek = .None
+    a.player.position = 0.0
+    a.player.duration = 0.0
+    a.player.playing = false
+    a.player.sheet = .None
+    a.shell.face = .Now
+}
+
+@inline(never)
+fn plain_place(book: str, track: str, seconds: f64, clock: f64, length: Option<f64>, at: str, finished: Option<bool>) -> rules.Progress {
+    rules.Progress {
+        book_id: book.clone(), track_id: track.clone(), position_seconds: seconds, book_position_seconds: clock, duration_seconds: length, updated_at: at.clone(), finished_override: finished,
+        accepted: .None, recording: .None, sync_status: .None, base_updated_at: .None, acknowledged_updated_at: .None, local_updated_at: .None, local_recording_id: .None, local_writer_id: .None,
+    }
+}
+
+/// Pauses and reports the place before a book is deleted or the library replaced by a backup.
+fn App.before_library_change(mut a: App, mut p: dom.Page<Msg>) { if !a.player.sound.paused { a.pause_sound(mut p) }; a.persist(mut p, .Now) }
+/// The same, and sends `then` once the server has answered every report, so that none arrives after the change.
+fn App.save_before(mut a: App, mut p: dom.Page<Msg>, then: Msg) {
+    a.before_library_change(mut p)
+    a.player.keeping.then.tells = .Some(then)
+    a.send_reports(mut p)
+}

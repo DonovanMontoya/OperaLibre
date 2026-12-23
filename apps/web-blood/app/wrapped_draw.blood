@@ -1,0 +1,295 @@
+/// The pages of the year in review.
+namespace app
+
+/// A line that rises in after `delay` milliseconds.
+priv fn late(mut v: dom.View<Msg>, delay: u64, class: str, body: |mut dom.View<Msg>| -> ()) { v.el("div", "wrapped-line $class") { mut v => v.attr("style", "--delay: ${delay}ms;"); body(mut v) } }
+@inline(never)
+priv fn say(mut v: dom.View<Msg>, delay: u64, class: str, words: str) { late(mut v, delay, class) { mut v => v.text(words) } }
+
+/// Lists of books, for telling which cover did not come: the list times a thousand and the place in it.
+const FROM_PULL: u32 = 1000
+const FROM_FAST: u32 = 2000
+const FROM_FINISHED: u32 = 3000
+
+@inline(never)
+priv fn App.year_cover(a: App, mut v: dom.View<Msg>, b: rules.YearBook, class: str, at: u32) {
+    let own = a.story.covers.get_cloned(b.book_id) ?? ""
+    let path = b.cover_art_url ?? ""
+    if (own.len() == 0 && path.len() == 0) || a.story.gone.contains(at) {
+        v.el("span", "wrapped-cover wrapped-cover-blank $class") { mut v => v.attr("aria-hidden", "true"); v.words("span", "", rules.first_char(b.title)) }
+        return
+    }
+    let from = if own.len() > 0 { own } else { a.media_url(path) }
+    v.el("img", "wrapped-cover $class") { mut v => v.attr("src", from); v.attr("alt", ""); v.on("error", .Story(.CoverGone(at))) }
+}
+
+fn App.draw_story(a: App, mut v: dom.View<Msg>) {
+    match a.story.act { .Closed => (), .Invited => a.draw_invitation(mut v), .Playing => if a.story.key.len() > 0 { a.draw_year(mut v) } else { v.one_of("div", "", "over the ledger") { mut v => a.draw_year(mut v) } } }
+}
+
+priv fn App.draw_invitation(a: App, mut v: dom.View<Msg>) {
+    let .Some(y) = a.story.given else { return }
+    v.one_of("div", "wrapped wrapped-invite", "invitation") { mut v =>
+        v.attrs("role=dialog|aria-modal=true|aria-labelledby=wrapped-invite-title")
+        v.el("canvas", "wrapped-canvas") { mut v => v.attr("aria-hidden", "true") }
+        v.el("div", "wrapped-invite-card") { mut v =>
+            v.words("p", "wrapped-kicker wrapped-line", "OperaLibre Wrapped")
+            v.el("h2", "wrapped-line") { mut v => v.attrs("id=wrapped-invite-title|style=--delay: 150ms;"); v.text("Your ${rules.number(y.year)} is ready.") }
+            v.el("p", "wrapped-lede wrapped-line") { mut v => v.attr("style", "--delay: 350ms;"); v.text("${rules.grouped(rules.round(y.total_seconds / 60.0))} minutes of listening, played back as a story.") }
+            v.el("div", "wrapped-invite-actions wrapped-line") { mut v =>
+                v.attr("style", "--delay: 550ms;")
+                v.el("button", "wrapped-invite-play") { mut v => v.attr("data-modal-initial-focus", "true"); plain(mut v, .Story(.Play)); filled(mut v, icon_play(), 18); v.words("span", "", "Play my Wrapped") }
+                v.el("button", "wrapped-invite-later") { mut v => plain(mut v, .Story(.Later)); v.text("Not now") }
+            }
+            v.el("p", "wrapped-footnote wrapped-line") { mut v => v.attr("style", "--delay: 700ms;"); v.text("You can open it again from your Ledger.") }
+        }
+    }
+}
+
+@inline(never)
+priv fn control(mut v: dom.View<Msg>, i: Icon, size: u64, label: str, m: StoryMsg) { v.el("button", "") { mut v => v.attr("aria-label", label); plain(mut v, .Story(m)); icon(mut v, i, size, true) } }
+
+priv fn App.draw_year(a: App, mut v: dom.View<Msg>) {
+    let s = a.story
+    let slide = a.slide()
+    let colours = rules.palette_of(if slide is .Some(x) { x.palette } else { "ember" })
+    let words = if s.year is .Some(y) { rules.number(y.year) } else { "" }
+    let tells = if s.year is .Some(y) { y.has_any() } else { false }
+    let last = if slide is .Some(x) { x.kind == "summary" || x.kind == "empty" } else { false }
+    v.one_of("div", "wrapped${if s.plain { " wrapped-no-gl" } else { "" }}${if s.paused { " wrapped-paused" } else { "" }}", "story") { mut v =>
+        v.attr("style", "--wrapped-deep: ${rules.colour_words(colours.0)}; --wrapped-mid: ${rules.colour_words(colours.1)}; --wrapped-bright: ${rules.colour_words(colours.2)};")
+        v.attrs("role=dialog|aria-modal=true|tabindex=-1"); v.attr("aria-label", "Your $words in audiobooks")
+        v.el("canvas", "wrapped-canvas") { mut v => v.attr("aria-hidden", "true") }
+        v.el("div", "wrapped-top") { mut v =>
+            v.el("div", "wrapped-progress") { mut v =>
+                v.attr("aria-hidden", "true")
+                for i in 0..s.slides.len() {
+                    v.one_of("span", "", "$words-$i") { mut v =>
+                        v.attr("class", if i < s.index { "done" } else if i == s.index { "active" } else { "" })
+                        v.el("i", "") { mut v => v.attr("style", "animation-duration: ${rules.number(s.slides[i].duration)}ms;"); if i + 1 < s.slides.len() { v.on("animationend", .Story(.Ended(i.to_u32()))) } }
+                    }
+                }
+            }
+            v.el("div", "wrapped-controls") { mut v => a.draw_story_controls(mut v, slide is .Some(_) && tells) }
+        }
+        v.el("div", "wrapped-stage") { mut v =>
+            v.on("pointerdown", .Story(.Down)); v.on("pointerup", .Story(.Up)); v.on("pointercancel", .Story(.Let)); v.on("pointermove", .Story(.Moved))
+            if s.error.len() > 0 {
+                v.one_of("div", "wrapped-slide", "error") { mut v =>
+                    v.el("p", "wrapped-lede") { mut v => v.attr("role", "alert"); v.text(s.error) }
+                    v.el("button", "wrapped-retry") { mut v => v.on("pointerdown.stop", .Story(.Let)); v.on("pointerup.stop", .Story(.Let)); plain(mut v, .Story(.Retry)); v.text("Try again") }
+                }
+            } else if slide is .Some(x) { if s.year is .Some(y) {
+                v.one_of("div", "wrapped-slide-frame", "$words-${s.index}") { mut v =>
+                    v.attr("aria-live", "polite")
+                    a.draw_slide(mut v, y, x)
+                    if x.kind != "intro" && x.kind != "empty" && x.kind != "minutes" && x.kind != "rhythm" { if y.details_note() is .Some(n) { v.words("p", "wrapped-footnote wrapped-details-note", n) } }
+                }
+            } } else { v.one_of("div", "wrapped-slide", "waiting") { mut v => v.words("p", "wrapped-hint", "Adding up your year…") } }
+        }
+        if last && tells { v.el("div", "wrapped-actions") { mut v =>
+            v.el("button", "") { mut v => plain(mut v, .Story(.ShareYear)); icon(mut v, icon_share2(), 18, true); v.words("span", "", "Share") }
+            v.el("button", "") { mut v => plain(mut v, .Story(.Replay)); icon(mut v, icon_rotate_ccw(), 18, true); v.words("span", "", "Replay") }
+        } } else { v.skip() }
+        if s.share.open { a.draw_share(mut v) }
+    }
+}
+
+priv fn App.draw_story_controls(a: App, mut v: dom.View<Msg>, tells: bool) {
+    let s = a.story
+    let years: Vec<f64> = []
+    if s.year is .Some(y) { years.push(y.year); for n in y.available { if !years.contains(n) { years.push(n) } } }
+    // Newest first.
+    for i in 1..std.num.max(years.len(), 1) { let k = i; while k > 0 && years[k] > years[k - 1] { let x = years[k]; years[k] = years[k - 1]; years[k - 1] = x; k -= 1 } }
+    if years.len() > 1 {
+        let now = if s.chosen > 0.0 { s.chosen } else if s.year is .Some(y) { y.year } else { 0.0 }
+        v.el("select", "wrapped-year") { mut v => v.attr("aria-label", "Year"); v.value(rules.number(now)); v.on("change", .Story(.Chosen)); for n in years { v.el("option", "") { mut v => v.attr("value", rules.number(n)); v.text(rules.number(n)) } } }
+    } else { v.skip() }
+    if tells { control(mut v, icon_share2(), 18, "Share", .OpenShare) } else { v.skip() }
+    v.el("button", "") { mut v => v.attr("aria-label", if s.muted { "Turn music on" } else { "Turn music off" }); v.attr("aria-pressed", yes_no(!s.muted)); plain(mut v, .Story(.Mute)); icon(mut v, if s.muted { icon_volume_x() } else { icon_volume2() }, 18, true) }
+    control(mut v, if s.paused { icon_play() } else { icon_pause() }, 18, if s.paused { "Play" } else { "Pause" }, .Pause)
+    control(mut v, icon_x(), 20, "Close", .Close)
+}
+
+/// A number on its way up.
+@inline(never)
+priv fn App.counted(a: App, mut v: dom.View<Msg>, delay: u64, to: f64, over: f64, places: bool) {
+    let left = 1.0 - (if a.shell.calm { 1.0 } else { rules.between(0.0, a.story.shown / over, 1.0) })
+    let now = to * (1.0 - left * left * left * left)
+    late(mut v, delay, "wrapped-giant") { mut v => v.words("span", "wrapped-count", if places { "${rules.fixed(now, 2)}×" } else { rules.grouped(now) }) }
+}
+
+priv fn App.draw_ranking(a: App, mut v: dom.View<Msg>, y: rules.Year, by_pull: bool) {
+    let l = if by_pull { y.pull_books } else { y.top_books }
+    v.el("ol", if !by_pull { "wrapped-ranking" } else if l.len() > 5 { "wrapped-ranking is-long" } else { "wrapped-ranking " }) { mut v => for i in 0..l.len() {
+        let b = l[i]
+        v.one_of("li", "wrapped-line", b.book_id) { mut v =>
+            v.attr("style", "--delay: ${250 + i * (if by_pull { 140 } else { 180 })}ms;")
+            v.words("span", "wrapped-rank", "${i + 1}")
+            a.year_cover(mut v, b, "wrapped-cover-sm", i.to_u32() + (if by_pull { FROM_PULL } else { 0u32 }))
+            v.el("span", "wrapped-ranking-text") { mut v => v.words("strong", "", b.title); let who = b.author ?? ""; v.words("small", "", if by_pull { b.pull_line() } else if who.len() > 0 { "${rules.length_words(b.seconds)} · $who" } else { rules.length_words(b.seconds) }) }
+        }
+    } }
+}
+
+priv fn App.draw_hero(a: App, mut v: dom.View<Msg>, b: rules.YearBook, at: u32) { late(mut v, 200, "") { mut v => v.el("div", "wrapped-hero-cover") { mut v => a.year_cover(mut v, b, "", at) } } }
+
+priv fn App.draw_slide(a: App, mut v: dom.View<Msg>, y: rules.Year, x: rules.Slide) {
+    let name = if a.user is .Some(u) { u.username.clone() } else { "" }
+    let by_pull = y.pull_books.len() > 0
+    let best_at = if by_pull { FROM_PULL } else { 0u32 }
+    let class = match x.kind { "intro" => "wrapped-slide wrapped-intro", "topBook" | "fastest" => "wrapped-slide wrapped-top-book", "summary" => "wrapped-slide wrapped-summary", "genres" => if x.theme is .Some(t) { "wrapped-slide wrapped-genre-year wrapped-theme-$t" } else { "wrapped-slide" }, _ => "wrapped-slide" }
+    v.el("div", class) { mut v => match x.kind {
+        "intro" => {
+            say(mut v, 0, "wrapped-kicker", "OperaLibre Wrapped")
+            say(mut v, 250, "wrapped-giant", rules.number(y.year))
+            say(mut v, 600, "wrapped-lede", "$name, here’s what your ears were up to.")
+            say(mut v, 1100, "wrapped-hint", "Tap to continue")
+        }
+        "empty" => { say(mut v, 0, "wrapped-display", "Quiet year."); say(mut v, 400, "wrapped-lede", "There’s no listening on record for ${rules.number(y.year)} yet. Press play on something and come back.") }
+        "minutes" => {
+            say(mut v, 0, "wrapped-kicker", "You listened for")
+            a.counted(mut v, 200, rules.round(y.total_seconds / 60.0), 1600.0, false)
+            say(mut v, 400, "wrapped-display-sm", if y.measured_since() is .Some(s) { "minutes $s" } else { "minutes" })
+            say(mut v, 1400, "wrapped-lede", rules.length_compared(y.total_seconds) ?? "")
+        }
+        "topBook" => {
+            let .Some(b) = y.best_book() else { return }
+            say(mut v, 0, "wrapped-kicker", rules.best_book_kicker(by_pull))
+            a.draw_hero(mut v, b, best_at)
+            say(mut v, 700, "wrapped-display", b.title)
+            if (b.author ?? "").len() > 0 { say(mut v, 850, "wrapped-lede", b.author ?? "") }
+            late(mut v, 1200, "wrapped-stat-row") { mut v => for t in b.stats(by_pull) { v.words("span", "", t) } }
+        }
+        "pullBooks" => { say(mut v, 0, "wrapped-kicker", "The ones you couldn't put down"); a.draw_ranking(mut v, y, true) }
+        "topBooks" => { say(mut v, 0, "wrapped-kicker", "Where your hours went"); a.draw_ranking(mut v, y, false) }
+        "fastest" => {
+            let .Some(b) = y.fastest else { return }
+            say(mut v, 0, "wrapped-kicker", "Your fastest finish")
+            a.draw_hero(mut v, b, FROM_FAST)
+            say(mut v, 700, "wrapped-display", b.title)
+            if (b.author ?? "").len() > 0 { say(mut v, 850, "wrapped-lede", b.author ?? "") }
+            say(mut v, 1200, "wrapped-lede", b.fast_line())
+        }
+        "author" => {
+            let who = y.top_authors[0]
+            say(mut v, 0, "wrapped-kicker", "Your most-heard author")
+            say(mut v, 300, "wrapped-display wrapped-name", who.name)
+            say(mut v, 900, "wrapped-lede", "${rules.length_words(who.seconds)} across ${rules.count_label(who.books, "book", .None)}.")
+            if y.top_authors.len() > 1 { late(mut v, 1300, "wrapped-runners") { mut v => for i in 1..std.num.min(4u64, y.top_authors.len()) { v.words("span", "", y.top_authors[i].name) } } }
+            if y.distinct_authors > 1.0 { say(mut v, 1600, "wrapped-footnote", "${rules.number(y.distinct_authors)} authors in all.") }
+        }
+        "narrator" => {
+            let who = y.top_narrators[0]
+            say(mut v, 0, "wrapped-kicker", "The voice you heard most")
+            say(mut v, 300, "wrapped-display wrapped-name", who.name)
+            say(mut v, 900, "wrapped-lede", "${rules.length_words(who.seconds)} of their voice, over ${rules.count_label(who.books, "book", .None)}.")
+        }
+        "genres" => if x.theme is .Some(_) { draw_genre(mut v, y) } else {
+            say(mut v, 0, "wrapped-kicker", "What you were into")
+            v.el("div", "wrapped-genres") { mut v => for i in 0..y.top_genres.len() { v.one_of("span", "wrapped-genre wrapped-line", y.top_genres[i].name) { mut v => v.attr("style", "--delay: ${300 + i * 200}ms; --size: ${rules.number(0.9 + y.top_genres[i].seconds / y.top_genres[0].seconds * 1.4)};"); v.text(y.top_genres[i].name) } } }
+        }
+        "clock" => {
+            say(mut v, 0, "wrapped-kicker", "Your listening clock")
+            late(mut v, 150, "") { mut v => draw_clock(mut v, y.hour_seconds) }
+            if rules.listener_kind(y.hour_seconds) is .Some(k) {
+                let vowel = match k.0[0u64..1] { "A" | "E" | "I" | "O" | "U" => true, _ => false }
+                say(mut v, 1300, "wrapped-display-sm", "You’re ${if vowel { "an" } else { "a" }} ${k.0}")
+                say(mut v, 1600, "wrapped-lede", "${k.1} Peak hour: ${rules.hour_words(k.2)}.")
+            }
+        }
+        "rhythm" => {
+            say(mut v, 0, "wrapped-kicker", "You pressed play on")
+            a.counted(mut v, 200, y.active_days, 1600.0, false)
+            say(mut v, 350, "wrapped-display-sm", "different days")
+            late(mut v, 700, "") { mut v => draw_months(mut v, y.month_seconds) }
+            late(mut v, 1500, "wrapped-facts") { mut v =>
+                let facts: Vec<(str, str)> = []
+                if y.longest_streak > 1.0 { facts.push((rules.number(y.longest_streak), " day streak")) }
+                if y.biggest_day is .Some(d) { facts.push((rules.length_words(d.1), " on ${rules.short_date(d.0)}")) }
+                if rules.best_weekday(y.weekday_seconds) is .Some(d) { facts.push(("${d}s", " were your day")) }
+                if rules.best_month(y.month_seconds) is .Some(m) { facts.push((m.clone(), " was your month")) }
+                for f in facts { v.el("span", "") { mut v => v.words("strong", "", f.0); v.text(f.1) } }
+            }
+        }
+        "speed" => {
+            let s = y.speed ?? (0.0, 0.0)
+            let faster = s.1 > 0.0
+            say(mut v, 0, "wrapped-kicker", if faster { "Pedal down" } else { "No rush" })
+            a.counted(mut v, 200, s.0, 1600.0, true)
+            say(mut v, 500, "wrapped-display-sm", "average speed")
+            say(mut v, 1200, "wrapped-lede", if faster { "That bought you back ${rules.length_words(s.1)}." } else { "You gave the story an extra ${rules.length_words(0.0 - s.1)}." })
+        }
+        "finished" => {
+            let n = y.finished.len()
+            say(mut v, 0, "wrapped-kicker", "You reached the last chapter of")
+            a.counted(mut v, 200, n.to_f64(), 1000.0, false)
+            say(mut v, 350, "wrapped-display-sm", if n == 1 { "book" } else { "books" })
+            let (from, more) = rules.finished_wall(n, 20)
+            v.el("div", "wrapped-wall") { mut v =>
+                for i in from..n { let b = y.finished[i]; v.el("span", "wrapped-line") { mut v => v.attr("style", "--delay: ${700 + (i - from) * 70}ms;"); v.attr("title", b.title); a.year_cover(mut v, b, "wrapped-cover-sm", FROM_FINISHED + i.to_u32()) } }
+                if more > 0 { v.el("span", "wrapped-line wrapped-wall-more") { mut v => v.attr("style", "--delay: ${700 + (n - from) * 70}ms;"); v.text("+$more") } }
+            }
+            if y.rereads > 0.0 { say(mut v, 1800, "wrapped-footnote", "Plus ${rules.count_label(y.rereads, "re-read", .None)}.") }
+        }
+        _ => late(mut v, 0, "wrapped-card") { mut v => a.draw_year_summary(mut v, y, name, best_at) }
+    } }
+}
+
+priv fn draw_genre(mut v: dom.View<Msg>, y: rules.Year) {
+    let all = y.themed()
+    if all.len() == 0 { return }
+    let (_, title, line, _, _) = rules.THEMES[all[0].0]
+    say(mut v, 0, "wrapped-kicker", "Your genre of the year")
+    late(mut v, 250, "") { mut v => v.el("span", "wrapped-genre-title") { mut v =>
+        v.words("span", "sr-only", title)
+        // Every letter moves by itself, each genre in its own way.
+        v.el("span", "") { mut v => v.attr("aria-hidden", "true"); let n: u64 = 0; for w in title.split(" ") { v.el("span", "wrapped-genre-word") { mut v => for k in 0..w.len() { v.el("span", "wrapped-letter") { mut v => v.attr("style", "--i: ${n + k};"); v.text(w[k..k + 1]) } } }; n += w.len() } }
+    } }
+    say(mut v, 1500, "wrapped-lede", line)
+    say(mut v, 1900, "wrapped-footnote", "${rules.length_words(all[0].1.seconds)} of it, across ${rules.count_label(all[0].1.books, "book", .None)}.")
+    let others: Vec<str> = [rules.lower(rules.THEMES[all[i].0].1) for i in 1..std.num.min(4u64, all.len())]
+    if others.len() == 0 { return }
+    let end = others[others.len() - 1].clone()
+    others.truncate(others.len() - 1)
+    say(mut v, 2300, "wrapped-footnote", "Then ${if others.len() == 0 { end } else { "${rules.joined(others, ", ")} and $end" }}.")
+}
+
+priv fn draw_clock(mut v: dom.View<Msg>, hours: [f64]) {
+    let peak = 1.0f64
+    for h in hours { peak = rules.most(peak, h) }
+    v.el("svg", "wrapped-clock") { mut v =>
+        v.attrs("viewBox=-110 -110 220 220|role=img|aria-label=Listening by hour of day")
+        v.el("circle", "wrapped-clock-face") { mut v => v.attr("r", "34") }
+        for h in 0..hours.len() {
+            let (x, y) = clock_way(h.to_f64())
+            let end = 48.0 + hours[h] / peak * 62.0
+            v.el("line", "wrapped-clock-bar") { mut v => for p in [("x1", x * 40.0), ("y1", y * 40.0), ("x2", x * end), ("y2", y * end)] { v.attr(p.0, rules.number(p.1)) }; v.attr("style", "--delay: ${300 + h * 40}ms;") }
+        }
+        for l in [(0.0f64, "12a"), (6.0, "6a"), (12.0, "12p"), (18.0, "6p")] { let (x, y) = clock_way(l.0); v.el("text", "wrapped-clock-label") { mut v => v.attr("x", rules.number(x * 22.0)); v.attr("y", rules.number(y * 22.0 + 3.0)); v.text(l.1) } }
+    }
+}
+priv fn clock_way(hour: f64) -> (f64, f64) { let a = hour / 24.0 * std.f64.PI * 2.0 - std.f64.PI / 2.0; (std.f64.cos(a), std.f64.sin(a)) }
+
+priv fn draw_months(mut v: dom.View<Msg>, months: [f64]) {
+    let peak = 1.0f64
+    for m in months { peak = rules.most(peak, m) }
+    let first = "JFMAMJJASOND"
+    v.el("div", "wrapped-months") { mut v => v.attr("aria-hidden", "true"); for i in 0..months.len() { v.el("div", "wrapped-month") { mut v => v.el("span", "") { mut v => v.attr("style", "--fill: ${rules.number(rules.most(4.0, months[i] / peak * 100.0))}%; --delay: ${400 + i * 60}ms;") }; v.words("small", "", if i < 12 { first[i..i + 1].clone() } else { "" }) } } }
+}
+
+@inline(never)
+priv fn figure_of(mut v: dom.View<Msg>, wide: bool, name: str, value: str) { v.el("div", if wide { "wrapped-card-wide" } else { "" }) { mut v => v.words("dt", "", name); v.words("dd", "", value) } }
+priv fn App.draw_year_summary(a: App, mut v: dom.View<Msg>, y: rules.Year, name: str, best_at: u32) {
+    v.el("header", "") { mut v => v.words("span", "", name); v.words("strong", "", rules.number(y.year)) }
+    if y.best_book() is .Some(b) { v.el("div", "wrapped-card-hero") { mut v => a.year_cover(mut v, b, "", best_at) } }
+    v.el("dl", "") { mut v =>
+        figure_of(mut v, false, "Minutes", rules.grouped(rules.round(y.total_seconds / 60.0)))
+        figure_of(mut v, false, "Finished", "${y.finished.len()}")
+        if y.top_authors.len() > 0 { figure_of(mut v, true, "Top author", y.top_authors[0].name) }
+        if y.top_genre() is .Some(g) { if g.len() > 0 { figure_of(mut v, true, "Top genre", g) } }
+        if rules.listener_kind(y.hour_seconds) is .Some(k) { figure_of(mut v, true, "Listening type", k.0) }
+    }
+    let l = y.ranked()
+    if l.len() > 1 { v.el("ol", "") { mut v => for i in 0..std.num.min(5u64, l.len()) { v.words("li", "", l[i].title) } } }
+}

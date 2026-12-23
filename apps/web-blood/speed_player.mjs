@@ -1,0 +1,23 @@
+// What playing costs both apps, with a large library beside it: the browser's own count of the work in a stretch of
+// listening, how much of the page changes, and how many bytes the Blood app sends to change it.
+// Usage: node speed_player.mjs REACT_DIST BLOOD_DIST NODE_MODULES CHROMIUM. BOOKS=1500 ROUNDS=3 SECONDS=6
+import { serve, browser, known } from "./verify_lib.mjs"; import { library } from "./shelf_books.mjs"; import { heardBook, under, place, player } from "./player_books.mjs";
+const [react, blood] = process.argv.slice(2), n = +(process.env.BOOKS ?? 1500), rounds = +(process.env.ROUNDS ?? 3), stretch = +(process.env.SECONDS ?? 6), out = {}, mid = l => [...l].sort((a, b) => a - b)[l.length >> 1], note = (app, what, x) => (out[what] ??= { React: [], Blood: [] })[app].push(x);
+const books = () => [...library(n), heardBook("m", [600, 600], Array.from({ length: 24 }, (_, i) => i * 50), { progress: under(100, 1200) })];
+// Counts what the app hands over, and how long it takes to work that out.
+const count = () => { const real = WebAssembly.instantiateStreaming; globalThis.$sent = { bytes: 0, calls: 0, ms: 0 }; WebAssembly.instantiateStreaming = async (...x) => { const r = await real.apply(WebAssembly, x), e = { ...r.instance.exports }; for (const k of ["page_event", "page_answer"]) { const f = e[k]; e[k] = (...a) => { const t = performance.now(); try { return f(...a); } finally { $sent.ms += performance.now() - t; $sent.calls++; } }; } const take = e.page_take; e.page_take = (...a) => { const got = take(...a); if (got <= a[2]) $sent.bytes += got; return got; }; return { module: r.module, instance: { exports: e } }; }; };
+for (let round = 0; round < rounds; round++) for (const [app, dist] of round % 2 ? [["Blood", blood], ["React", react]] : [["React", react], ["Blood", blood]]) for (const view of ["now", "shelf"]) {
+  const s = await serve(dist, { "GET /api/health": [200, {}], ...player(books(), { m: place("m", 0, 100, 100) }) }), c = await browser.newContext({ viewport: { width: 1400, height: 900 }, reducedMotion: "reduce" }), p = await c.newPage(), cdp = await c.newCDPSession(p);
+  await p.addInitScript(o => { if (!localStorage.seeded) { for (const [k, v] of Object.entries(o)) localStorage.setItem(k, v.replaceAll("ORIGIN", location.origin)); localStorage.seeded = 1; } }, { ...known, ...(view === "shelf" && { "operalibre.shelfExpanded": "true" }) }); await p.addInitScript(count);
+  p.on("pageerror", e => console.log(app, view, String(e))); p.on("console", m => m.type() === "error" && !/404/.test(m.text()) && console.log(app, view, m.text())); p.setDefaultTimeout(15000);
+  await p.goto(s.url); await p.locator(".continue-reading-play").first().waitFor().catch(async e => { console.log(app, view, await p.evaluate(() => document.body.innerText.slice(0, 300))); throw e; }); await p.evaluate(() => [...document.querySelectorAll('.continue-reading-row')].find(x => x.textContent.includes("Book m")).querySelector(".continue-reading-play").click());
+  await p.waitForFunction(() => document.querySelector("main > audio")?.currentTime > 101); await cdp.send("Performance.enable");
+  await p.evaluate(() => { globalThis.$seen = { ticks: 0, changes: 0 }; document.querySelector("main > audio").addEventListener("timeupdate", () => $seen.ticks++); new MutationObserver(l => { $seen.changes += l.length; }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true }); Object.assign($sent, { bytes: 0, calls: 0, ms: 0 }); });
+  const read = async () => Object.fromEntries((await cdp.send("Performance.getMetrics")).metrics.map(m => [m.name, m.value])), a = await read(); await p.waitForTimeout(stretch * 1000); const b = await read(), { seen, sent } = await p.evaluate(() => ({ seen: $seen, sent: $sent })), per = x => x / seen.ticks;
+  const w = view === "now" ? "Now Playing" : "wide shelf"; note(app, `${w}: script, ms a time update`, per((b.ScriptDuration - a.ScriptDuration) * 1000)); note(app, `${w}: all work, ms a time update`, per((b.TaskDuration - a.TaskDuration) * 1000)); note(app, `${w}: changes to the page a time update`, per(seen.changes));
+  if (app === "Blood") { note(app, `${w}: bytes a time update`, per(sent.bytes)); note(app, `${w}: in the app, ms a message`, sent.ms / sent.calls); } note(app, `${w}: script memory, MB`, b.JSHeapUsedSize / 1e6);
+  await c.close(); s.stop();
+}
+console.log(`${n} books, ${stretch} s of listening, medians of ${rounds} rounds`);
+for (const [k, v] of Object.entries(out)) console.log(`${k.padEnd(48)} React ${v.React.length ? mid(v.React).toFixed(2).padStart(8) : "       -"}   Blood ${mid(v.Blood).toFixed(2).padStart(8)}`);
+await browser.close(); process.exit(0);

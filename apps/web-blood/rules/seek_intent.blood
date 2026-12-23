@@ -1,0 +1,36 @@
+/// A place the listener chose, noted until the server has answered it, also across a restart. Without it a jump back made
+/// offline would look like a device that lost its place.
+namespace rules
+
+@derive(Eq)
+pub struct SeekIntent { pub id: str, pub recorded_at: f64, pub target: Option<f64> }
+
+pub fn seek_intent_key(server: str, user: str, book: str) -> str { "operalibre.progressSeekIntent.v1.${percent(server)}.${percent(user)}.${percent(book)}" }
+
+pub fn read_seek_intent(stored: Option<str>) -> Option<SeekIntent> {
+    let .Some(text) = stored else { return .None }
+    let r = Reader.new(text)
+    let (id, at, target, whole) = (Option<str>.None, Option<f64>.None, Option<f64>.None, false)
+    if r.object() { while r.key() is .Some(k) { match k {
+        "id" => id = r.maybe_text(), "recordedAt" => at = r.maybe_number(),
+        "targetBookPosition" => { whole = r.kind() is "null" | "number"; target = r.maybe_number() }
+        _ => r.skip(),
+    } } }
+    if !r.ends() || !whole { return .None }
+    let .Some(n) = at else { return .None }
+    if id is .Some(i) { .Some(SeekIntent { id: i, recorded_at: n, target }) } else { .None }
+}
+
+pub fn SeekIntent.write(s: SeekIntent) -> str {
+    let o = Out.new()
+    o.open('{'); o.field("id", s.id); o.field_number("recordedAt", s.recorded_at); o.field_number("targetBookPosition", s.target ?? NAN); o.close('}')
+    o.done()
+}
+
+/// Whether this place was chosen, and whether it may also pass the server's guard against lost places. A choice made
+/// after the place was noted cannot speak for it.
+pub fn seek_options(intent: Option<SeekIntent>, p: Progress, server: Option<f64>) -> (bool, bool) {
+    let .Some(s) = intent else { return (false, false) }
+    let chosen = progress_timestamp(p.updated_at) >= s.recorded_at
+    (chosen, chosen && lifts_reset_guard(s.target, server))
+}

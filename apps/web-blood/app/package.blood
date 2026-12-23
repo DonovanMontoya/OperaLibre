@@ -1,1 +1,1 @@
-Package { name: "app", caps: [], deps: [Dep { name: "dom" }], ffi: Ffi { symbols: ["page_*"] } }
+Package { name: "app", caps: [], deps: [Dep { name: "dom" }, Dep { name: "rules" }], ffi: Ffi { symbols: ["page_*"] } }

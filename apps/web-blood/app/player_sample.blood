@@ -1,0 +1,214 @@
+/// The opening minutes of a book, to try it by. They have a sound element of their own and never touch a place, unless
+/// the listener goes on listening from where the sample ended.
+namespace app
+
+const SAMPLE_SECONDS: f64 = 300.0
+const SAMPLE_ELEMENT: str = ".book-sample > audio"
+
+struct Sample {
+    /// The book being tried, "" for none.
+    of: str = ""
+    track: u64 = 0
+    /// The address of the whole file, where the player could not read the short one.
+    whole: bool = false
+    /// Seconds heard in the tracks before this one, and in all.
+    before: f64 = 0.0
+    heard: f64 = 0.0
+    length: f64 = rules.NAN
+    playing: bool = false
+    pending: bool = false
+    finished: bool = false
+    error: str = ""
+    /// Counted up so that a late answer to "play" is known as one.
+    turn: u32 = 0
+    /// Going on listening: the server is asked for the place first.
+    going_on: bool = false
+    more: bool = false
+    asks: u32 = 0
+    cancels: u32 = 0
+    actions: u32 = 0
+}
+@derive(Copy)
+enum SampleMsg { Began, Halted, Ticked, Over, Broke, Answered(u32), GoOn, Reset }
+
+fn App.sample_total(_a: App, b: rules.Book) -> f64 {
+    for t in b.tracks { if !((t.duration_seconds ?? 0.0) > 0.0) { return SAMPLE_SECONDS } }
+    rules.least(SAMPLE_SECONDS, b.length_of_tracks())
+}
+priv fn App.sample_book(a: App) -> Option<u64> { if a.player.sample.of.len() > 0 { a.book_at(a.player.sample.of) } else { .None } }
+/// A sample needs only the opening minutes, but many players read the whole index of a book first; the server has a
+/// shorter one.
+priv fn App.sample_source(a: App, b: rules.Book) -> str {
+    if a.player.sample.track >= b.tracks.len() { return "" }
+    let u = b.tracks[a.player.sample.track].stream_url
+    a.media_url(if a.player.sample.whole { u.clone() } else { glue3(u, if u.contains("?") { "&" } else { "?" }, "compact=1") })
+}
+
+fn App.end_sample(mut a: App) { if a.player.sample.of.len() > 0 { a.player.sample = Sample { turn: a.player.sample.turn + 1, asks: a.player.sample.asks } } }
+fn App.end_sample_sound(mut a: App, mut p: dom.Page<Msg>) { if a.player.sample.of.len() > 0 { a.stop_sample(mut p) } }
+priv fn App.stop_sample(mut a: App, mut p: dom.Page<Msg>) {
+    a.player.sample.turn += 1
+    a.player.sample.playing = false
+    a.player.sample.pending = false
+    let _ = p.ask("sound", glue3("{\"on\":\"", SAMPLE_ELEMENT, "\",\"act\":\"pause\"}"), .None)
+}
+/// `how` may also move the clock or load it again.
+priv fn App.play_sample(mut a: App, mut p: dom.Page<Msg>, how: str) {
+    a.player.sample.turn += 1
+    a.player.sample.error = ""
+    a.player.sample.pending = true
+    let _ = p.ask("sound", "{\"on\":\"$SAMPLE_ELEMENT\",$how\"act\":\"play\"}", .Some(.Player(.Sample(.Answered(a.player.sample.turn)))))
+}
+
+fn App.sample_pressed(mut a: App, mut p: dom.Page<Msg>, i: u64) {
+    if i >= a.library.books.len() { return }
+    let id = a.library.books[i].id.clone()
+    let s = a.player.sample.clone()
+    if s.of != id {
+        a.cancel_pending(mut p)
+        a.pause_sound(mut p)
+        a.player.sample = Sample { of: id, turn: s.turn, asks: s.asks }
+        a.play_sample(mut p, "")
+    } else if s.finished {
+        a.player.sample.before = 0.0
+        a.player.sample.heard = 0.0
+        a.player.sample.finished = false
+        a.player.sample.track = 0
+        a.player.sample.whole = false
+        a.play_sample(mut p, "\"at\":0,")
+    } else if s.playing || s.pending { a.stop_sample(mut p) } else { a.play_sample(mut p, "") }
+}
+
+priv fn App.sample_over(mut a: App, mut p: dom.Page<Msg>) { a.stop_sample(mut p); a.player.sample.finished = true }
+
+fn App.at_sample(mut a: App, mut p: dom.Page<Msg>, m: SampleMsg, h: dom.Heard) {
+    let .Some(i) = a.sample_book() else { return }
+    let total = a.sample_total(a.library.books[i])
+    match m {
+        .Began => a.player.sample.playing = true
+        .Halted => a.player.sample.playing = false
+        .Ticked => {
+            if a.player.sample.finished { return }
+            let n = a.player.sample.before + h.x
+            a.player.sample.length = h.y
+            a.player.sample.heard = rules.least(total, n)
+            if n >= total { a.sample_over(mut p) }
+        }
+        .Over => {
+            if a.player.sample.finished { return }
+            let n = a.player.sample.before + h.x
+            a.player.sample.heard = rules.least(total, n)
+            if n >= total || a.player.sample.track + 1 >= a.library.books[i].tracks.len() { a.sample_over(mut p); return }
+            a.player.sample.before = n
+            a.player.sample.track += 1
+            a.player.sample.whole = false
+            a.play_sample(mut p, "")
+        }
+        .Broke => {
+            if !a.player.sample.whole { a.player.sample.whole = true; a.play_sample(mut p, ""); return }
+            a.stop_sample(mut p)
+            a.player.sample.error = "Preview unavailable. Check your connection and try again."
+        }
+        .Answered(n) => {
+            if n != a.player.sample.turn { return }
+            a.player.sample.pending = false
+            if h.status == 1 { return }
+            a.player.sample.playing = false
+            a.player.sample.error = if h.text == "NotAllowedError" { "Press Play preview to listen." } else { "The preview could not play. Check your server connection and try again." }
+        }
+        .Reset => { a.stop_sample(mut p); a.end_sample() }
+        .GoOn => {
+            let at = rules.most(0.0, a.player.sample.heard - a.player.sample.before)
+            a.player.sample.more = a.player.sample.track + 1 < a.library.books[i].tracks.len() || (a.player.sample.length.is_finite() && at < a.player.sample.length - 0.5)
+            a.stop_sample(mut p)
+            a.player.sample.going_on = true
+            a.player.sample.error = ""
+            a.cancel_pending(mut p)
+            a.player.sample.cancels = a.player.cancels
+            a.player.sample.actions = a.player.actions
+            let b: Option<str> = .Some(a.player.sample.of.clone())
+            a.set_pending(mut p, true, b)
+            // Whatever was paused before is saved first.
+            a.player.keeping.then.sample = true
+            a.send_reports(mut p)
+        }
+    }
+}
+
+priv fn App.sample_owns(a: App) -> bool { a.player.sample.going_on && a.player.sample.cancels == a.player.cancels && a.player.sample.actions == a.player.actions }
+priv fn App.sample_failed(mut a: App, mut p: dom.Page<Msg>) {
+    a.player.sample.going_on = false
+    if a.player.sample.cancels == a.player.cancels { a.set_pending(mut p, false, .None) }
+    if a.player.sample.of.len() > 0 { a.player.sample.error = "Could not check your saved position. Try Continue listening again." }
+}
+fn App.sample_ask(mut a: App, mut p: dom.Page<Msg>) {
+    if !a.sample_owns() { a.sample_failed(mut p); return }
+    a.player.sample.asks += 1
+    a.ask_within(mut p, "GET", glue3("/api/books/", rules.percent(a.player.sample.of), "/progress"), .None, FRESH_WAITS, .Player(.Checked(a.player.sample.asks)))
+}
+/// A sample is no listening place. Only when the server has none of its own does the book go on from the sample.
+fn App.sample_checked(mut a: App, mut p: dom.Page<Msg>, n: u32, h: dom.Heard) {
+    if n != a.player.sample.asks { return }
+    let none = went_well(h) && rules.trim(h.text) == "null"
+    let got: Option<rules.Progress> = if went_well(h) { read_place(h.text) } else { .None }
+    let .Some(i) = a.sample_book() else { a.sample_failed(mut p); return }
+    if !a.sample_owns() || !(none || got is .Some) { a.sample_failed(mut p); return }
+    let b = a.library.books[i].clone()
+    let local = a.last_known(i)
+    let saved = rules.freshest([local.clone(), got.clone()])
+    let theirs = got is .Some && saved == got
+    let here = a.playing_book() == Option<u64>.Some(i)
+    if rules.resumes(rules.summarize_progress(b.duration_seconds, b.tracks, saved)) {
+        if theirs { if got is .Some(g) { if !rules.needs_sync(local, .Some(g.updated_at.clone())) { a.take_word(mut p, b.id, g) } } }
+        if here {
+            let .Some(x) = rules.place_in_tracks(b.tracks, saved) else { a.sample_failed(mut p); return }
+            let bare = if saved is .Some(s) { s.track_id.len() == 0 } else { true }
+            a.player.keeping.baseline = rules.adopted(saved, theirs || bare, rules.iso_date(a.now))
+            let clock = if saved is .Some(s) { s.book_position_seconds } else { 0.0 }
+            a.seek_in_book(mut p, i, clock, true, .Some(x), false)
+        } else { if got is .Some(g) { a.show_place(g) }; a.resume_book(mut p, i, true) }
+    } else {
+        if got is .Some(g) { a.take_word(mut p, b.id, g) }
+        if !here { a.persist(mut p, .Now) }
+        if a.player.sample.more {
+            let s = a.player.sample.clone()
+            a.seek_in_book(mut p, i, s.heard, true, .Some(rules.Place { track: s.track, seconds: rules.most(0.0, s.heard - s.before) }), true)
+        } else { a.begin_book(mut p, i) }
+    }
+    a.player.error = ""
+    a.shell.face = .Now
+    a.end_sample()
+}
+
+fn App.draw_sample(a: App, mut v: dom.View<Msg>, at: u64) {
+    let b = a.library.books[at]
+    if !a.menu.previews || a.library.offline || b.tracks.len() == 0 { return }
+    let on = a.player.sample.of == b.id
+    let s = if on { a.player.sample.clone() } else { Sample {} }
+    let total = a.sample_total(b)
+    let sounds = s.playing || s.pending
+    v.one_of("section", "book-sample", b.id) { mut v =>
+        v.attr("aria-label", glue("Audio preview of ", b.title))
+        if on { v.el("audio", "") { mut v =>
+            v.attr("preload", "none"); v.attr("src", a.sample_source(b))
+            for (e, m) in [("play", SampleMsg.Began), ("pause", SampleMsg.Halted), ("timeupdate", SampleMsg.Ticked), ("ended", SampleMsg.Over), ("error", SampleMsg.Broke)] { v.on(e, .Player(.Sample(m))) }
+        } } else { v.skip() }
+        v.el("div", glue("book-sample-bar ", if s.playing { "is-playing" } else { "" })) { mut v =>
+            v.el("button", "book-sample-play") { mut v =>
+                v.flag("disabled", s.going_on); v.attr("aria-label", if s.finished { "Replay preview" } else if sounds { "Pause preview" } else { glue("Listen to a preview of ", b.title) })
+                plain(mut v, .Player(.Preview(at.to_u32())))
+                if sounds { filled(mut v, icon_pause(), 15) } else if s.finished { icon(mut v, icon_rotate_ccw(), 15, true) } else { filled(mut v, icon_play(), 15) }
+            }
+            v.el("div", "book-sample-timeline") { mut v =>
+                v.el("div", "book-sample-caption") { mut v => v.words("span", "", if s.finished { "Finished" } else { "Preview" }); v.words("time", "", time(if on { s.heard } else { total })) }
+                v.el("progress", "") { mut v => v.attr("aria-label", "Preview position"); v.attr("max", rules.number(total)); v.attr("value", rules.number(s.heard)) }
+            }
+        }
+        if s.error.len() > 0 { marked(mut v, "p", "book-sample-status", "role=alert", s.error) } else { v.skip() }
+        if s.finished { v.el("div", "book-sample-finished") { mut v =>
+            marked(mut v, "span", "sr-only", "role=status", "Preview finished")
+            v.el("button", "book-sample-continue") { mut v => v.flag("disabled", s.going_on); v.attr("aria-busy", yes_no(s.going_on)); plain(mut v, .Player(.Sample(.GoOn))); v.text(if s.going_on { "Checking progress… " } else { "Continue listening " }); icon(mut v, icon_arrow_right(), 13, true) }
+        } }
+        if on && !s.finished && s.heard > 0.0 { v.el("button", "book-sample-reset") { mut v => plain(mut v, .Player(.Sample(.Reset))); icon(mut v, icon_rotate_ccw(), 13, true); v.text("Reset preview") } }
+    }
+}

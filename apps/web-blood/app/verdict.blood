@@ -1,0 +1,82 @@
+/// How a finished book was: a heart, a thumb up or a thumb down.
+namespace app
+
+/// The thumb down goes by "fine", the word of the first servers that had ratings.
+const RATINGS: [(str, str); 3] = [("loved", "Loved it"), ("liked", "Liked it"), ("fine", "Not for me")]
+
+struct Verdict {
+    /// The book this is about, while its page is shown.
+    of: str = ""
+    /// The server answered. One without ratings never does, and nothing shows.
+    known: bool = false
+    /// "" for none. `kept` is what the server has.
+    value: str = ""
+    kept: str = ""
+    failed: bool = false
+    asking: u32 = 0
+    /// Only the newest choice may change what is shown.
+    turn: u32 = 0
+    /// Answers with their ETags, by book.
+    tags: Map<str, (str, str)> = Map.new<str, (str, str)>()
+}
+
+@derive(Copy)
+enum VerdictMsg { Got, Choose(u32), Saved(u32) }
+
+fn App.settle_verdict(mut a: App, mut p: dom.Page<Msg>) {
+    let of = ""
+    if a.shell.face != Face.Now { if a.details.at is .Some(i) { let b = a.library.books[i]; if b.reading_status() == rules.ReadingStatus.Finished && b.source != "device" { of = b.id.clone() } } }
+    if of == a.verdict.of { return }
+    p.stop(a.verdict.asking)
+    let tags = a.verdict.tags.clone()
+    a.verdict = Verdict { of: of.clone(), tags, turn: a.verdict.turn + 1 }
+    if of.len() == 0 { return }
+    let etag = if a.verdict.tags.get_cloned(of) is .Some(t) { t.0.clone() } else { "" }
+    a.verdict.asking = a.ask_again(mut p, "/api/books/${rules.percent(of)}/rating", etag, "", .Verdict(.Got))
+}
+
+fn App.at_verdict(mut a: App, mut p: dom.Page<Msg>, m: VerdictMsg, h: dom.Heard) {
+    match m {
+        .Got => {
+            a.verdict.asking = 0
+            let of = a.verdict.of.clone()
+            let now = ""
+            if h.status == 304 { if a.verdict.tags.get_cloned(of) is .Some(t) { now = t.1.clone() } } else if h.status == 200 { now = text_in(h.text, "rating"); if h.tag.len() > 0 { a.verdict.tags.insert(of, (h.tag.clone(), now.clone())) } } else { return }
+            a.verdict.known = true
+            a.verdict.value = now.clone()
+            a.verdict.kept = now
+        }
+        .Choose(i) => {
+            let word = RATINGS[i.to_u64()].0.clone()
+            // A second tap takes it back.
+            let to = if a.verdict.value == word { "" } else { word }
+            a.verdict.value = to.clone()
+            a.verdict.failed = false
+            a.verdict.turn += 1
+            let turn = a.verdict.turn
+            a.ask(mut p, "PUT", "/api/books/${rules.percent(a.verdict.of)}/rating", .Some("{\"rating\":${if to.len() > 0 { quoted(to) } else { "null" }}}"), .Verdict(.Saved(turn)))
+        }
+        .Saved(turn) => {
+            if turn != a.verdict.turn { return }
+            if went_well(h) { a.verdict.kept = a.verdict.value.clone(); let (of, now) = (a.verdict.of.clone(), a.verdict.value.clone()); a.rating_told(of, now) } else { a.verdict.value = a.verdict.kept.clone(); a.verdict.failed = true }
+        }
+    }
+}
+
+fn App.draw_verdict(a: App, mut v: dom.View<Msg>, b: rules.Book) {
+    if !a.verdict.known || a.verdict.of != b.id { v.skip(); return }
+    v.el("section", "book-rating") { mut v =>
+        v.attr("aria-label", "How was ${b.title}?")
+        v.words("span", "section-label book-rating-prompt", "How was it?")
+        v.el("div", "rating-buttons") { mut v => for i in 0..3u64 {
+            let (word, name) = RATINGS[i]
+            let on = a.verdict.value == word
+            v.el("button", "rating-button rating-button-$word") { mut v =>
+                v.attr("aria-pressed", yes_no(on)); v.attr("aria-label", name); v.attr("title", name)
+                plain(mut v, .Verdict(.Choose(i.to_u32())))
+                shape(mut v, if i == 0 { icon_heart() } else if i == 1 { icon_thumbs_up() } else { icon_thumbs_down() }, 17, "1.85", if on { "currentColor" } else { "none" }, "")
+            }
+        } }
+        if a.verdict.failed { v.el("span", "download-status") { mut v => v.attr("role", "alert"); v.text("The rating could not be saved.") } }
+    }
+}

@@ -26,7 +26,7 @@ priv fn put_text(mut out: std.bytes.Bytes, s: [u8]) { put(mut out, s.len().to_u3
 pub struct Heard {
     /// Milliseconds since 1970.
     pub now: f64 = 0.0
-    /// Where the pointer is within the element, and how large that is.
+    /// Where the pointer is within the element, and how large that is. Only for the events of a pointer, not for clicks.
     pub x: f64 = 0.0
     pub y: f64 = 0.0
     pub w: f64 = 0.0
@@ -37,6 +37,10 @@ pub struct Heard {
     pub text: str = ""
     /// An answer's status; 0 when there was none.
     pub status: u32 = 0
+    /// An answer's ETag.
+    pub tag: str = ""
+    /// The seconds an answer says to wait before asking again, or -1.
+    pub wait: f64 = -1.0
 }
 
 pub struct Waiting<M> { id: u32, then: M, stays: bool }
@@ -60,6 +64,22 @@ pub fn Asks.stop<M: std.Storable>(mut a: Asks<M>, id: u32) {
     if known { let _ = a.put_ask("stop", "$id", .None, false) }
 }
 
+/// Ends everything that is awaited, as when what asked for it is gone.
+pub fn Page.stop_all<M: std.Storable>(mut p: Page<M>) {
+    let none: Vec<Waiting<M>> = []
+    let all = std.mem.replace(mut p.asks.waiting, none)
+    for w in move all { let _ = p.asks.put_ask("stop", "${w.id}", .None, false) }
+}
+
+/// Ends what is awaited with a message like these, and leaves the rest.
+pub fn Page.stop_where<M: std.Storable>(mut p: Page<M>, which: |M| -> bool) {
+    let left: Vec<Waiting<M>> = []
+    let all = std.mem.replace(mut p.asks.waiting, left)
+    let over: Vec<u32> = []
+    for w in move all { if which(w.then) { over.push(w.id) } else { p.asks.waiting.push(move w) } }
+    for id in over { let _ = p.asks.put_ask("stop", "$id", .None, false) }
+}
+
 pub fn Asks.put_ask<M>(mut a: Asks<M>, what: str, details: str, move then: Option<M>, stays: bool) -> u32 {
     a.out.push_byte(DO_ASK)
     let id: u32 = 0
@@ -75,12 +95,16 @@ pub struct Page<M> {
     priv shown: Tree<M>
     priv spare: Tree<M>
     priv asks: Asks<M>
-    /// Where each element is in `shown`, by its number.
-    priv at: Vec<u32>
+    /// Where each element is in `shown`, by its number, and in the upper half in which part.
+    priv at: Vec<u64>
+    priv parts: Parts<M>
+    /// The part being worked on.
+    priv part: u32 = 0
+    priv round: u64 = 0
     priv free: Vec<u32>
 }
 
-pub fn Page.new<M>() -> Page<M> { Page { shown: Tree.new<M>(), spare: Tree.new<M>(), asks: Asks { out: std.bytes.Bytes.new(), waiting: [] }, at: [0], free: [] } }
+pub fn Page.new<M>() -> Page<M> { Page { shown: Tree.new<M>(), spare: Tree.new<M>(), asks: Asks { out: std.bytes.Bytes.new(), waiting: [] }, at: [0], free: [], parts: Parts.new<M>() } }
 
 priv fn Page.number<M>(mut p: Page<M>) -> u32 {
     if p.free.len() > 0 {
@@ -92,9 +116,11 @@ priv fn Page.number<M>(mut p: Page<M>) -> u32 {
     p.at.len().to_u32() - 1
 }
 
+priv fn Page.note<M>(mut p: Page<M>, id: u32, i: u64) { p.at[id.to_u64()] = i | (p.part.to_u64() << 32) }
+
 priv fn role_op(r: Role) -> u8 { match r { .Attr => DO_ATTR, .Prop | .First => DO_PROP, .Event => DO_LISTEN } }
 
-priv fn Page.give<M>(mut p: Page<M>, t: Tree<M>, id: u32, a: Attr) {
+priv fn Page.give<M: std.Storable>(mut p: Page<M>, t: Tree<M>, id: u32, a: Attr) {
     p.asks.out.push_byte(role_op(a.role))
     put(mut p.asks.out, id)
     put_text(mut p.asks.out, t.bytes(a.name))
@@ -102,10 +128,11 @@ priv fn Page.give<M>(mut p: Page<M>, t: Tree<M>, id: u32, a: Attr) {
 }
 
 /// Makes the node `i` of the new drawing and all in it, at the end of `parent` or before `next`.
-priv fn Page.make<M>(mut p: Page<M>, mut t: Tree<M>, i: u64, parent: u32, next: u32) {
+priv fn Page.make<M: std.Storable>(mut p: Page<M>, mut t: Tree<M>, i: u64, parent: u32, next: u32) {
+    if t.nodes[i].what == What.Part { t.nodes[i].id = p.make_part(t.nodes[i].part, parent, next); return }
     let id = p.number()
     t.nodes[i].id = id
-    p.at[id.to_u64()] = i.to_u32()
+    p.note(id, i)
     let text = t.nodes[i].what == What.Text
     p.asks.out.push_byte(if text { DO_TEXT } else { DO_CREATE })
     put(mut p.asks.out, id)
@@ -116,41 +143,89 @@ priv fn Page.make<M>(mut p: Page<M>, mut t: Tree<M>, i: u64, parent: u32, next: 
     p.place(parent, id, next)
 }
 
-priv fn Page.place<M>(mut p: Page<M>, parent: u32, id: u32, next: u32) {
+priv fn Page.make_part<M: std.Storable>(mut p: Page<M>, n: u32, parent: u32, next: u32) -> u32 {
+    let k = n.to_u64()
+    let t = std.mem.replace(mut p.parts.all[k].next, Option<Tree<M>>.None) ?? Tree.new<M>()
+    p.part = n
+    p.make(mut t, 0, parent, next)
+    p.part = 0
+    let id = t.nodes[0].id
+    p.parts.all[k].shown = move t
+    id
+}
+
+/// Brings a part up to date. Nothing happens to one whose stamp stayed the same.
+priv fn Page.change_part<M: std.Storable>(mut p: Page<M>, n: u32, id: u32) -> u32 {
+    let k = n.to_u64()
+    let .Some(t) = std.mem.replace(mut p.parts.all[k].next, Option<Tree<M>>.None) else { return id }
+    let old = std.mem.replace(mut p.parts.all[k].shown, Tree.new<M>())
+    p.part = n
+    p.change(old, 0, mut t, 0)
+    p.part = 0
+    p.parts.all[k].shown = move t
+    id
+}
+
+priv fn Page.place<M: std.Storable>(mut p: Page<M>, parent: u32, id: u32, next: u32) {
     p.asks.out.push_byte(DO_PUT)
     put(mut p.asks.out, parent)
     put(mut p.asks.out, id)
     put(mut p.asks.out, next)
 }
 
-priv fn Page.drop<M>(mut p: Page<M>, old: Tree<M>, i: u64) {
+/// The numbers of all elements from `i` to `end`, those in parts too. The parts are given up.
+priv fn Page.gather<M: std.Storable>(mut p: Page<M>, old: Tree<M>, i: u64, end: u64, mut ids: Vec<u32>) {
+    for k in i..end {
+        if old.nodes[k].what != What.Part { ids.push(old.nodes[k].id); continue }
+        let n = old.nodes[k].part
+        let t = std.mem.replace(mut p.parts.all[n.to_u64()].shown, Tree.new<M>())
+        for x in t.nodes { ids.push(x.id) }
+        let _ = p.parts.by_key.remove(p.parts.all[n.to_u64()].key)
+        p.parts.all[n.to_u64()].next = .None
+        p.parts.free.push(n)
+    }
+}
+
+priv fn Page.drop<M: std.Storable>(mut p: Page<M>, old: Tree<M>, i: u64) {
+    let ids: Vec<u32> = []
+    p.gather(old, i, old.nodes[i].end.to_u64(), mut ids)
     p.asks.out.push_byte(DO_REMOVE)
-    put(mut p.asks.out, old.nodes[i].id)
-    let n = old.nodes[i].end.to_u64() - i
-    put(mut p.asks.out, n.to_u32())
-    for k in i..i + n { if k > i { put(mut p.asks.out, old.nodes[k].id) }; p.free.push(old.nodes[k].id) }
+    put(mut p.asks.out, ids[0])
+    put(mut p.asks.out, ids.len().to_u32())
+    for k in 0..ids.len() { if k > 0 { put(mut p.asks.out, ids[k]) }; p.free.push(ids[k]) }
+}
+
+/// Names and values are short, so looking is quicker than setting out to compare.
+priv fn alike_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
 }
 
 priv fn alike<M>(old: Tree<M>, o: u64, new: Tree<M>, n: u64) -> bool {
     let (a, b) = (old.nodes[o], new.nodes[n])
-    a.key == b.key && a.what == b.what && (a.what == What.Text || old.bytes(a.name) == new.bytes(b.name))
+    a.key == b.key && a.what == b.what && (a.what != What.Element || alike_bytes(old.bytes(a.name), new.bytes(b.name)))
 }
 
 /// Finds an attribute with the same name and role.
-priv fn same_attr<M>(t: Tree<M>, i: u64, other: Tree<M>, a: Attr) -> Option<Attr> {
+/// It is nearly always the one at the same place, `at`.
+priv fn same_attr<M>(t: Tree<M>, i: u64, other: Tree<M>, a: Attr, at: u64) -> Option<Attr> {
+    let first = t.nodes[i].attrs.to_u64() + at
+    if first < t.nodes[i].attrs_end.to_u64() { let x = t.attrs[first]; if x.role == a.role && alike_bytes(t.bytes(x.name), other.bytes(a.name)) { return .Some(x) } }
     for k in t.nodes[i].attrs.to_u64()..t.nodes[i].attrs_end.to_u64() {
         let x = t.attrs[k]
-        if x.role == a.role && t.bytes(x.name) == other.bytes(a.name) { return .Some(x) }
+        if x.role == a.role && alike_bytes(t.bytes(x.name), other.bytes(a.name)) { return .Some(x) }
     }
     .None
 }
 
-priv fn Page.change<M>(mut p: Page<M>, old: Tree<M>, o: u64, mut new: Tree<M>, n: u64) {
+priv fn Page.change<M: std.Storable>(mut p: Page<M>, old: Tree<M>, o: u64, mut new: Tree<M>, n: u64) {
     let id = old.nodes[o].id
+    if new.nodes[n].what == What.Part { new.nodes[n].id = p.change_part(new.nodes[n].part, id); return }
     new.nodes[n].id = id
-    p.at[id.to_u64()] = n.to_u32()
+    p.note(id, n)
     if new.nodes[n].what == What.Text {
-        if old.bytes(old.nodes[o].name) != new.bytes(new.nodes[n].name) {
+        if !alike_bytes(old.bytes(old.nodes[o].name), new.bytes(new.nodes[n].name)) {
             p.asks.out.push_byte(DO_SAY)
             put(mut p.asks.out, id)
             put_text(mut p.asks.out, new.bytes(new.nodes[n].name))
@@ -159,20 +234,20 @@ priv fn Page.change<M>(mut p: Page<M>, old: Tree<M>, o: u64, mut new: Tree<M>, n
     }
     for k in new.nodes[n].attrs.to_u64()..new.nodes[n].attrs_end.to_u64() {
         let a = new.attrs[k]
-        let before = same_attr(old, o, new, a)
+        let before = same_attr(old, o, new, a, k - new.nodes[n].attrs.to_u64())
         // What is typed in a field changes without the page knowing, so what it should hold is always said again.
-        let same = if before is .Some(x) { a.role == Role.First || a.role != Role.Prop && old.bytes(x.value) == new.bytes(a.value) } else { false }
+        let same = if before is .Some(x) { a.role == Role.First || a.role != Role.Prop && alike_bytes(old.bytes(x.value), new.bytes(a.value)) } else { false }
         if !same && a.role != Role.First { p.give(new, id, a) }
     }
     for k in old.nodes[o].attrs.to_u64()..old.nodes[o].attrs_end.to_u64() {
         let a = old.attrs[k]
         // A listener that stays behind finds no message and does nothing.
-        if a.role == Role.Attr && same_attr(new, n, old, a) is .None {
+        if a.role == Role.Attr && same_attr(new, n, old, a, k - old.nodes[o].attrs.to_u64()) is .None {
             p.asks.out.push_byte(DO_DROP_ATTR)
             put(mut p.asks.out, id)
             put_text(mut p.asks.out, old.bytes(a.name))
         }
-        if a.role == Role.Prop && same_attr(new, n, old, a) is .None { p.give(old, id, Attr { value: Span {}, ..a }) }
+        if a.role == Role.Prop && same_attr(new, n, old, a, k - old.nodes[o].attrs.to_u64()) is .None { p.give(old, id, Attr { value: Span {}, ..a }) }
     }
     p.children(old, o + 1, old.nodes[o].end.to_u64(), mut new, n + 1, new.nodes[n].end.to_u64(), id)
 }
@@ -197,7 +272,7 @@ priv fn staying(from: Vec<u32>) -> Vec<bool> {
     keep
 }
 
-priv fn Page.children<M>(mut p: Page<M>, old: Tree<M>, o0: u64, o1: u64, mut new: Tree<M>, n0: u64, n1: u64, parent: u32) {
+priv fn Page.children<M: std.Storable>(mut p: Page<M>, old: Tree<M>, o0: u64, o1: u64, mut new: Tree<M>, n0: u64, n1: u64, parent: u32) {
     let (o, n) = (o0, n0)
     // Most of the time nothing moved.
     while o < o1 && n < n1 && alike(old, o, new, n) {
@@ -237,9 +312,12 @@ priv fn Page.children<M>(mut p: Page<M>, old: Tree<M>, o0: u64, o1: u64, mut new
 pub fn Page.draw<M: std.Storable>(mut p: Page<M>, paint: |mut View<M>| -> ()) {
     let t = std.mem.replace(mut p.spare, Tree.new<M>())
     t.clear()
-    let v = View { tree: move t }
+    p.round += 1
+    let v = View { tree: move t, parts: std.mem.replace(mut p.parts, Parts.new<M>()), round: p.round }
     paint(mut v)
-    let new = move v.tree
+    let View { tree, parts, .. } = move v
+    let new = move tree
+    p.parts = move parts
     let old = std.mem.replace(mut p.shown, Tree.new<M>())
     p.children(old, 0, old.nodes.len(), mut new, 0, new.nodes.len(), 0)
     p.shown = move new
@@ -249,11 +327,15 @@ pub fn Page.draw<M: std.Storable>(mut p: Page<M>, paint: |mut View<M>| -> ()) {
 /// The message for `event` on the element `id`, if it still has one.
 pub fn Page.sent<M: std.Clone>(p: Page<M>, id: u32, event: str) -> Option<M> {
     if id.to_u64() >= p.at.len() { return .None }
-    let i = p.at[id.to_u64()].to_u64()
-    if i >= p.shown.nodes.len() || p.shown.nodes[i].id != id { return .None }
-    for k in p.shown.nodes[i].attrs.to_u64()..p.shown.nodes[i].attrs_end.to_u64() {
-        let a = p.shown.attrs[k]
-        if a.role == Role.Event && std.text.from_utf8_lossy(p.shown.bytes(a.name)) == event { return .Some(p.shown.sends[a.sends.to_u64()].clone()) }
+    let part = p.at[id.to_u64()] >> 32
+    let i = p.at[id.to_u64()] & 4294967295
+    if part == 0 { p.shown.sent(i, id, event) } else { p.parts.all[part].shown.sent(i, id, event) }
+}
+priv fn Tree.sent<M: std.Clone>(t: Tree<M>, i: u64, id: u32, event: str) -> Option<M> {
+    if i >= t.nodes.len() || t.nodes[i].id != id { return .None }
+    for k in t.nodes[i].attrs.to_u64()..t.nodes[i].attrs_end.to_u64() {
+        let a = t.attrs[k]
+        if a.role == Role.Event && std.text.from_utf8_lossy(t.bytes(a.name)) == event { return .Some(t.sends[a.sends.to_u64()].clone()) }
     }
     .None
 }
