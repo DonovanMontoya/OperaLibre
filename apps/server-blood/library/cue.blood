@@ -1,0 +1,186 @@
+/// CUE sheets: text files that say where chapters start in the audio beside them. The rules are the
+/// Rust server's.
+namespace library
+
+pub const MAX_CUE: u64 = 1048576
+priv const SOURCE: str = "cue-sheet"
+
+/// What is wrong with a sheet, for the person who supplied it.
+pub struct BadCue { pub why: str }
+
+priv fn bad(why: str) -> BadCue { BadCue { why: why.clone() } }
+
+pub fn is_cue(name: str) -> bool { extension(name) == "cue" }
+
+priv fn is_blank(b: u8) -> bool { b == ' ' || (b >= 9 && b <= 13) }
+
+/// The text before and after the first run of space.
+priv fn first_word(s: str) -> (str, Option<str>) {
+    for i in 0..s.len() { if is_blank(s.byte(i)) { return (s[..i].clone(), .Some(s[i + 1..].clone())) } }
+    (s.clone(), .None)
+}
+
+priv fn directive(line: str) -> (str, str) {
+    let s = line.clone()
+    while s.starts_with("\u{feff}") { s = s[3..].clone() }
+    let (key, rest) = first_word(s.trim().clone())
+    (key, (rest ?? "").trim().clone())
+}
+
+priv fn is(key: str, name: str) -> bool { std.text.eq_ignore_ascii_case(key, name) }
+
+priv fn unquote(s: str) -> Option<str> {
+    if !s.starts_with("\"") { return .Some(s.clone()) }
+    if s.len() >= 2 && s.ends_with("\"") { .Some(s[1..s.len() - 1].clone()) } else { .None }
+}
+
+/// The name in `FILE "name" WAVE`.
+priv fn file_named(value: str) -> str fails { BadCue } {
+    let cut = value.len()
+    while cut > 0 && !is_blank(value.byte(cut - 1)) { cut -= 1 }
+    if cut == 0 { fail bad("FILE needs a filename and type") }
+    let .Some(name) = unquote(value[..cut - 1].trim().clone()) else { fail bad("Unclosed FILE name") }
+    if name.contains("/") || name.contains("\\") || name == "" || name == "." || name == ".." { fail bad("FILE must name an audio file in the same folder") }
+    name
+}
+
+priv fn small(s: str) -> Option<u64> {
+    let n: Option<u64> = try std.num.parse_u64(s)
+    if n is .Some(v) { if v < 4294967296 { return .Some(v) } }
+    .None
+}
+
+/// `minutes:seconds:frames`, 75 frames to the second.
+priv fn cue_time(s: str) -> Option<f64> {
+    let parts = s.split(":")
+    if parts.len() != 3 { return .None }
+    let .Some(m) = small(parts[0]) else { return .None }
+    let .Some(sec) = small(parts[1]) else { return .None }
+    let .Some(f) = small(parts[2]) else { return .None }
+    if sec >= 60 || f >= 75 { return .None }
+    .Some(m.to_f64() * 60.0 + sec.to_f64() + f.to_f64() / 75.0)
+}
+
+priv fn lines_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in text.split("\n") { out.push(if l.ends_with("\r") { l[..l.len() - 1].clone() } else { l.clone() }) }
+    out
+}
+
+/// The chapters a sheet gives each file it names.
+pub fn read_cue(text: str) -> Map<str, Vec<tags.Chapter>> fails { BadCue } {
+    let files: Map<str, Vec<tags.Chapter>> = Map.new()
+    let file: Option<str> = .None
+    let lines = [directive(l) for l in lines_of(text)]
+    let i: u64 = 0
+    while i < lines.len() {
+        let (key, value) = lines[i].clone()
+        i += 1
+        if is(key, "FILE") {
+            file = .Some(file_named(value)?)
+            continue
+        }
+        if !is(key, "TRACK") { continue }
+        let (count, mode) = first_word(value)
+        let .Some(kind) = mode else { fail bad("TRACK needs a number and type") }
+        if !is(kind.trim().clone(), "AUDIO") { continue }
+        let .Some(n) = small(count) else { fail bad("Invalid TRACK number") }
+        if n == 0 { fail bad("TRACK numbers start at 1") }
+        let title = ""
+        let start: Option<f64> = .None
+        while i < lines.len() && !is(lines[i].0, "FILE") && !is(lines[i].0, "TRACK") {
+            let (k, v) = lines[i].clone()
+            i += 1
+            if is(k, "TITLE") {
+                let .Some(t) = unquote(v) else { fail bad("Unclosed TRACK title") }
+                title = clean(t)
+            } else if is(k, "INDEX") {
+                let (index, time) = first_word(v)
+                if index == "01" && time is .Some(at) {
+                    if start is .Some(_) { fail bad("TRACK $n repeats INDEX 01") }
+                    start = cue_time(at.trim().clone())
+                    if start is .None { fail bad("Invalid INDEX 01 time") }
+                }
+            }
+        }
+        let .Some(from) = start else { fail bad("TRACK $n has no INDEX 01") }
+        let .Some(name) = file else { fail bad("TRACK must follow FILE") }
+        let list = files.get_cloned(name) ?? []
+        if list.len() >= 10000 { fail bad("Too many chapters in one audio file") }
+        if list.len() > 0 {
+            let last = list.len() - 1
+            if list[last].start >= from { fail bad("INDEX 01 times must increase within each file") }
+            list[last].end = .Some(from)
+        }
+        list.push(tags.Chapter { title: if title.len() == 0 { "Chapter $n" } else { title }, start: from, end: .None, source: SOURCE.clone() })
+        files.insert(name.clone(), list)
+    }
+    if files.len() == 0 { fail bad("The sheet has no AUDIO tracks") }
+    files
+}
+
+/// Ends the last chapter with the audio. False when it would start after that.
+pub fn close_cue(mut chapters: Vec<tags.Chapter>, seconds: Option<f64>) -> bool {
+    let .Some(total) = seconds else { return true }
+    if chapters.len() == 0 { return true }
+    let last = chapters.len() - 1
+    if chapters[last].start >= total { return false }
+    chapters[last].end = .Some(total)
+    true
+}
+
+/// The text of a sheet on disk.
+pub fn load_cue(path: str) -> str needs { std.sys.Fs } fails { BadCue } {
+    try {
+        let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        defer std.sys.close_quiet(move fd)
+        let size = std.sys.Fs.size(fd)?
+        if size > MAX_CUE { fail bad("CUE sheet exceeds 1 MiB") }
+        let d = std.bytes.Bytes.with_capacity(size + 1)
+        let _ = std.sys.Fs.read_at(fd, 0, size, mut d)?
+        d.to_str()?
+    } catch { BadCue { why } => fail BadCue { why }, _ => fail bad("CUE sheets must be readable UTF-8 text") }
+}
+
+/// Points a sheet's `FILE` lines at the names its files were saved under, touching nothing else.
+pub fn renamed_cue(text: str, saved: Map<str, str>) -> str fails { BadCue } {
+    let out = ""
+    let from: u64 = 0
+    while from < text.len() {
+        let end = std.num.min(std.text.find_byte_in(text, from, text.len(), '\n') + 1, text.len())
+        let line = text[from..end].clone()
+        from = end
+        let (key, value) = directive(line)
+        if is(key, "FILE") {
+            let name = file_named(value)?
+            if saved.get_cloned(name) is .Some(now) {
+                let at = std.text.find(line, name) ?? line.len()
+                if at < line.len() {
+                    out.push(line[..at])
+                    out.push(now)
+                    out.push(line[at + name.len()..])
+                    continue
+                }
+            }
+        }
+        out.push(line)
+    }
+    out
+}
+
+/// Gives audio without chapters of its own those of the sheets beside it. A bad sheet is skipped.
+priv fn apply_cues(sheets: Vec<str>, folders: Vec<Folder>, mut infos: Vec<Vec<TrackInfo>>) needs { std.sys.Fs } {
+    if sheets.len() == 0 { return }
+    let at: Map<str, (u64, u64)> = Map.new()
+    for f in 0..folders.len() { for t in 0..folders[f].files.len() { at.insert(folders[f].files[t].clone(), (f, t)) } }
+    for path in sheets {
+        let read: Option<Map<str, Vec<tags.Chapter>>> = try { .Some(read_cue(load_cue(path)?)?) } catch { BadCue { .. } => .None }
+        let .Some(files) = read else { continue }
+        let dir = path[..path.len() - file_name(path).len()].clone()
+        for name in files.keys() {
+            let .Some((f, t)) = at.get_cloned("$dir$name") else { continue }
+            let chapters = files.get_cloned(name) ?? []
+            if infos[f][t].chapters.len() == 0 && close_cue(mut chapters, infos[f][t].seconds) { infos[f][t].chapters = chapters }
+        }
+    }
+}

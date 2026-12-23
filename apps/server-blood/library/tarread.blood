@@ -1,0 +1,241 @@
+/// Unpacks a release's `.tar.gz` straight from disk: neither the archive nor a file in it is ever held whole.
+/// Only plain files and folders below the target come out, by the Rust server's rules; a link could lead out of it.
+namespace library
+
+pub struct BadArchive { pub why: str }
+priv fn bad_archive(why: str) -> BadArchive { BadArchive { why: why.clone() } }
+
+priv const TOO_LARGE: str = "The extracted update package is too large."
+priv const CUT: str = "The update archive is cut short."
+priv const STEP: u64 = 1048576
+/// Long names and other notes about the file that follows them.
+priv const MOST_NOTE: u64 = 1048576
+
+/// The archive's plain bytes as they come out of the decoder.
+priv struct Flow { at: u64, done: bool, decoder: std.compress.gzip.Decoder, plain: Vec<u8>, pos: u64 }
+
+/// Has at least one byte ready. False at the end.
+priv fn Flow.more(mut f: Flow, fd: std.os.Fd) -> bool needs { std.sys.Fs } fails { BadArchive } {
+    if f.pos < f.plain.len() { return true }
+    f.plain.clear()
+    f.pos = 0
+    let piece = std.bytes.Bytes.with_capacity(65536)
+    try {
+        loop {
+            // A small piece can hold a great deal, so what comes out is taken in steps.
+            let (_, left) = std.compress.gzip.Decoder.push_bounded(mut f.decoder, b"", STEP, mut f.plain)?
+            if left > 0 { return true }
+            if f.done { return std.compress.gzip.Decoder.finish_bounded(mut f.decoder, STEP, mut f.plain)? > 0 }
+            piece.clear()
+            let got = std.sys.Fs.read_at(fd, f.at, 65536, mut piece)?
+            f.at += got
+            if got == 0 { f.done = true; continue }
+            let (_, made) = std.compress.gzip.Decoder.push_bounded(mut f.decoder, piece.view_of(), STEP, mut f.plain)?
+            if made > 0 { return true }
+        }
+        false
+    } catch {
+        std.compress.gzip.Error.OutputTooLarge => fail bad_archive(TOO_LARGE),
+        std.sys.IoError { kind, .. } => fail bad_archive(kind.message()),
+        _ => fail bad_archive("The update archive is damaged."),
+    }
+}
+
+/// `n` bytes, or none at all when the archive ends exactly here.
+priv fn Flow.take(mut f: Flow, fd: std.os.Fd, n: u64) -> Vec<u8> needs { std.sys.Fs } fails { BadArchive } {
+    let out: Vec<u8> = []
+    while out.len() < n {
+        if !f.more(fd)? { if out.len() == 0 { return out }; fail bad_archive(CUT) }
+        let some = std.num.min(n - out.len(), f.plain.len() - f.pos)
+        out.push_bytes(f.plain.view_of()[f.pos..f.pos + some])
+        f.pos += some
+    }
+    out
+}
+
+/// Moves `n` bytes to `out`.
+priv fn Flow.pour(mut f: Flow, fd: std.os.Fd, n: u64, out: std.os.Fd) needs { std.sys.Fs } fails { BadArchive } {
+    let left = n
+    while left > 0 {
+        if !f.more(fd)? { fail bad_archive(CUT) }
+        let some = std.num.min(left, f.plain.len() - f.pos)
+        try { std.sys.Fs.write_all(out, f.plain.view_of()[f.pos..f.pos + some])? } catch { std.sys.IoError { kind, .. } => fail bad_archive(kind.message()) }
+        f.pos += some
+        left -= some
+    }
+}
+
+/// Passes over `n` bytes.
+priv fn Flow.skip(mut f: Flow, fd: std.os.Fd, n: u64) needs { std.sys.Fs } fails { BadArchive } {
+    let left = n
+    while left > 0 {
+        // Padding may be missing at the very end.
+        if !f.more(fd)? { return }
+        let some = std.num.min(left, f.plain.len() - f.pos)
+        f.pos += some
+        left -= some
+    }
+}
+
+/// A field up to its first zero byte.
+priv fn field_of(h: [u8], at: u64, n: u64) -> [u8] from { h } {
+    let end = at
+    while end < at + n && h[end] != 0 { end += 1 }
+    h[at..end]
+}
+
+/// A number in octal, or in plain bytes when it would not fit.
+priv fn tar_number(h: [u8], at: u64, n: u64) -> u64 fails { BadArchive } {
+    let v: u64 = 0
+    if h[at] & 128 != 0 {
+        for i in (if n == 8 { at } else { at + n - 8 })..at + n { v = (v << 8) | (if i == at { h[i] ^ 128 } else { h[i] }).to_u64() }
+        return v
+    }
+    let digits = std.text.from_utf8_lossy(field_of(h, at, n)).trim().clone()
+    if digits.len() == 0 { fail bad_archive("The update archive is damaged.") }
+    for i in 0..digits.len() {
+        let b = digits.byte(i)
+        if b < '0' || b > '7' || v >> 61 != 0 { fail bad_archive("The update archive is damaged.") }
+        v = (v << 3) | (b - '0').to_u64()
+    }
+    v
+}
+
+/// The first whole `key` among a note's `length key=value` lines.
+priv fn noted_value(note: Vec<u8>, key: str) -> Option<[u8]> from { note } {
+    let d = note.view_of()
+    let at: u64 = 0
+    while at < d.len() {
+        let end = std.bytes.find_byte(d, at, d.len(), 10)
+        let space = std.bytes.find_byte(d, at, end, ' ')
+        let equal = std.bytes.find_byte(d, space, end, '=')
+        if end == at { return .None }
+        if equal < end {
+            let size: Option<u64> = try std.num.parse_u64(std.text.from_utf8_lossy(d[at..space]))
+            if size == Option<u64>.Some(end - at + 1) && std.text.from_utf8_lossy(d[space + 1..equal]) == key { return .Some(d[equal + 1..end]) }
+        }
+        at = end + 1
+    }
+    .None
+}
+
+/// Where a name from an archive lands below the target. Fails on one that leads out of it.
+priv fn landing(name: [u8]) -> str fails { BadArchive } {
+    let s = try { std.text.from_utf8_slice(name)?.clone() } catch { std.Malformed { .. } => fail bad_archive("The update archive contains a name that is not text.") }
+    if s.starts_with("/") || s.contains("\0") { fail bad_archive("The update archive contains an unsafe path.") }
+    let out: Vec<str> = []
+    for p in s.split("/") {
+        if p == ".." { fail bad_archive("The update archive contains an unsafe path.") }
+        if p.len() > 0 && p != "." { out.push(p.clone()) }
+    }
+    std.text.join(out, "/")
+}
+
+/// Opens a file to write below `into`, with the folders it is in.
+priv fn landing_file(into: str, name: str) -> std.os.Fd needs { std.sys.Fs } fails { BadArchive } {
+    if name.len() == 0 { fail bad_archive("The update archive contains an unsafe path.") }
+    match move (try { std.sys.Fs.make_dir_all(std.path.parent("$into/$name") ?? into)?; std.sys.Fs.open("$into/$name", .Truncate)? }) {
+        .Ok(fd) => move fd,
+        .Err(e) => fail bad_archive("$name: ${e.kind.message()}"),
+    }
+}
+
+/// Unpacks the archive at `file` into the folder `into`, at most `most` bytes of files. Answers which files may be run.
+pub fn unpack_tar(file: str, into: str, most: u64) -> Vec<str> needs { std.sys.Fs } fails { BadArchive } {
+    let fd = match move (try std.sys.Fs.open(file, .Read)) { .Ok(f) => move f, .Err(e) => fail bad_archive(e.kind.message()) }
+    defer std.sys.close_quiet(move fd)
+    // Headers count as well here, so that a file of nothing but headers comes to an end.
+    let f = Flow { at: 0, done: false, decoder: std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: most + 134217728 }), plain: [], pos: 0 }
+    let runs: Vec<str> = []
+    let total: u64 = 0
+    let (name, link, facts): (Option<Vec<u8>>, bool, Option<Vec<u8>>) = (.None, false, .None)
+    loop {
+        let block = f.take(fd, 512)?
+        let h = block.view_of()
+        if h.len == 0 || !(for b in h { if b != 0 { break true } } else { false }) {
+            if name is .Some(_) || link || facts is .Some(_) { fail bad_archive(CUT) }
+            return runs
+        }
+        let sum: u64 = 256
+        for i in 0..512u64 { if i < 148 || i >= 156 { sum += h[i].to_u64() } }
+        if tar_number(h, 148, 8)? != sum { fail bad_archive("The update archive is damaged.") }
+        let kind = h[156]
+        let size = tar_number(h, 124, 12)?
+        let known = h[257..265] == b"ustar\x0000" || h[257..265] == b"ustar  \0"
+        if known && (kind == 'L' || kind == 'K' || kind == 'x') {
+            if size > MOST_NOTE || (kind == 'L' && name is .Some(_)) || (kind == 'K' && link) || (kind == 'x' && facts is .Some(_)) { fail bad_archive("The update archive is damaged.") }
+            let note = f.take(fd, size)?
+            if note.len() != size { fail bad_archive(CUT) }
+            f.skip(fd, (512 - size % 512) % 512)?
+            if kind == 'L' { if size > 0 && note[size - 1] == 0 { note.truncate(size - 1) }; name = .Some(note) } else if kind == 'K' { link = true } else { facts = .Some(note) }
+            continue
+        }
+        if kind != '0' && kind != 0 && kind != '5' { fail bad_archive("The update archive contains a link or special file.") }
+        let raw: Vec<u8> = []
+        if h[257..265] == b"ustar\x0000" && h[345] != 0 { raw.push_bytes(field_of(h, 345, 155)); raw.push('/') }
+        raw.push_bytes(field_of(h, 0, 100))
+        if facts is .Some(note) {
+            if noted_value(note, "path") is .Some(p) { raw = p.to_vec() }
+            if noted_value(note, "size") is .Some(n) { let real: Option<u64> = try std.num.parse_u64(std.text.from_utf8_lossy(n)); if real is .Some(r) { size = r } }
+        }
+        if name is .Some(long) { raw = long.clone() }
+        name = .None
+        link = false
+        facts = .None
+        let to = landing(raw)?
+        if size > most || total > most - size { fail bad_archive(TOO_LARGE) }
+        total += size
+        if kind == '5' {
+            if (try std.sys.Fs.make_dir_all("$into/$to")) is .Err(e) { fail bad_archive("$to: ${e.kind.message()}") }
+            f.skip(fd, size)?
+        } else {
+            let mode = tar_number(h, 100, 8)?
+            let out = landing_file(into, to)?
+            let r = try f.pour(fd, size, out)
+            std.sys.close_quiet(move out)
+            r?
+            if mode & 73 != 0 { runs.push(to) }
+        }
+        f.skip(fd, (512 - size % 512) % 512)?
+    }
+}
+
+/// The same place as `enclosed_name` in Rust's zip library finds, which reads names as Windows would. `.None` for one that leads out.
+priv fn zip_landing(name: str) -> Option<str> {
+    if name.contains("\0") { return .None }
+    let s = name.replace("\\", "/")
+    if s.starts_with("//") { return .None }
+    if s.len() >= 2 && s.byte(1) == ':' && ((s.byte(0) >= 'a' && s.byte(0) <= 'z') || (s.byte(0) >= 'A' && s.byte(0) <= 'Z')) { s = s[2..].clone() }
+    let out: Vec<str> = []
+    for p in s.split("/") {
+        if p == ".." { if out.len() == 0 { return .None }; out.truncate(out.len() - 1) } else if p.len() > 0 && p != "." { out.push(p.clone()) }
+    }
+    .Some(std.text.join(out, "/"))
+}
+
+/// Unpacks the ZIP at `file` into the folder `into`, at most `most` bytes.
+pub fn unpack_zip(file: str, into: str, most: u64) needs { std.sys.Fs } fails { BadArchive } {
+    let fd = match move (try std.sys.Fs.open(file, .Read)) { .Ok(f) => move f, .Err(e) => fail bad_archive(e.kind.message()) }
+    defer std.sys.close_quiet(move fd)
+    let len = std.sys.Fs.size(fd) ?? 0
+    try {
+        let z = open_zip(fd, len)?
+        let total: u64 = 0
+        for i in 0..z.files.len() {
+            let (name, size) = (z.files[i].name.clone(), z.files[i].size)
+            // Of a name listed twice the last one counts.
+            if z.find(name) != Option<u64>.Some(i) { continue }
+            if size > most || total > most - size { fail bad_archive(TOO_LARGE) }
+            total += size
+            let .Some(to) = zip_landing(name) else { fail bad_archive("The update archive contains an unsafe path.") }
+            if name.ends_with("/") || name.ends_with("\\") {
+                if (try std.sys.Fs.make_dir_all("$into/$to")) is .Err(e) { fail bad_archive("$to: ${e.kind.message()}") }
+                continue
+            }
+            let out = landing_file(into, to)?
+            let r = try z.extract(fd, len, i, out)
+            std.sys.close_quiet(move out)
+            r?
+        }
+    } catch { BadZip { why } => fail bad_archive("The update archive cannot be read: $why."), BadArchive { why } => fail BadArchive { why } }
+}

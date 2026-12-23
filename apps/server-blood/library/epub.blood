@@ -1,0 +1,403 @@
+/// The text of an EPUB, in reading order. The rules are the Rust server's.
+namespace library
+
+pub const EPUB_TEXT: u64 = 67108864
+priv const MOST_TAGS: u64 = 100000
+priv const ONE_FILE: u64 = 8388608
+
+pub struct Section { pub href: str, pub text: str }
+pub struct Contents { pub title: str, pub section: u64 }
+pub struct Epub { pub sections: Vec<Section>, pub toc: Vec<Contents>, pub images: u64, pub language: Option<str> }
+
+/// Where `want` starts at or after `from`, or the length of `s`.
+priv fn find_from(s: str, from: u64, want: str) -> u64 {
+    let at = from
+    while at + want.len() <= s.len() {
+        at = std.text.find_byte_in(s, at, s.len(), want.byte(0))
+        if at + want.len() > s.len() { return s.len() }
+        let same = for i in 0..want.len() { if s.byte(at + i) != want.byte(i) { break false } } else { true }
+        if same { return at }
+        at += 1
+    }
+    s.len()
+}
+
+priv fn ends_name(s: str, at: u64) -> bool {
+    if at >= s.len() { return false }
+    let b = s.byte(at)
+    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '/' || b == '>'
+}
+
+/// The insides of every `<name …>` tag.
+priv fn tags_named(xml: str, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let low = std.text.ascii_lower_str(xml)
+    let open = "<$name"
+    let at = find_from(low, 0, open)
+    while at < low.len() {
+        let after = at + open.len()
+        if !ends_name(low, after) { at = find_from(low, after, open); continue }
+        let end = std.text.find_byte_in(xml, after, xml.len(), '>')
+        if end == xml.len() { break }
+        let stop = end
+        while stop > after && xml.byte(stop - 1) == '/' { stop -= 1 }
+        out.push(xml[after..stop].clone())
+        at = find_from(low, end + 1, open)
+    }
+    out
+}
+
+priv fn attr(tag: str, name: str) -> Option<str> {
+    let low = std.text.ascii_lower_str(tag)
+    let at = find_from(low, 0, name)
+    while at < low.len() {
+        let clear = at == 0 || is_blank(low.byte(at - 1))
+        let p = at + name.len()
+        while p < tag.len() && is_blank(tag.byte(p)) { p += 1 }
+        if clear && p < tag.len() && tag.byte(p) == '=' {
+            p += 1
+            while p < tag.len() && is_blank(tag.byte(p)) { p += 1 }
+            if p >= tag.len() { return .None }
+            let q = tag.byte(p)
+            if q == '"' || q == 39 {
+                let end = std.text.find_byte_in(tag, p + 1, tag.len(), q)
+                return if end == tag.len() { .None } else { .Some(unescaped(tag[p + 1..end].clone())) }
+            }
+        }
+        at = find_from(low, at + name.len(), name)
+    }
+    .None
+}
+
+priv const NAMED: [(str, str); 13] = [
+    ("amp", "&"), ("lt", "<"), ("gt", ">"), ("quot", "\""), ("apos", "'"), ("nbsp", " "), ("hellip", "…"), ("mdash", "—"), ("ndash", "–"), ("lsquo", "‘"), ("rsquo", "’"),
+    ("ldquo", "“"), ("rdquo", "”"),
+]
+
+/// What `&…;` at `at` stands for and where it ends, or `.None` when it is just an ampersand.
+priv fn entity(s: str, at: u64) -> Option<(str, u64)> {
+    let end = at + 1
+    while end < s.len() && end - at < 12 && s.byte(end) != ';' { end += 1 }
+    if end >= s.len() || s.byte(end) != ';' { return .None }
+    let name = s[at + 1..end].clone()
+    for n in NAMED { if n.0 == name { return .Some((n.1.clone(), end + 1)) } }
+    if !name.starts_with("#") || name.len() < 2 { return .None }
+    let hex = name.byte(1) == 'x' || name.byte(1) == 'X'
+    let from: u64 = if hex { 2 } else { 1 }
+    if name.len() == from { return .None }
+    let n: u64 = 0
+    for i in from..name.len() {
+        let b = name.byte(i)
+        let v: u64 = if b >= '0' && b <= '9' { (b - '0').to_u64() } else if hex && b >= 'a' && b <= 'f' { (b - 'a').to_u64() + 10 } else if hex && b >= 'A' && b <= 'F' { (b - 'A').to_u64() + 10 } else { return .None }
+        n = n * (if hex { 16u64 } else { 10u64 }) + v
+        if n > 1114111 { return .None }
+    }
+    if n >= 55296 && n < 57344 { return .None }
+    let out = ""
+    std.text.push_char(mut out, std.text.Char(n.to_u32()))
+    .Some((out, end + 1))
+}
+
+priv fn unescaped(s: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    loop {
+        let at = std.text.find_byte_in(s, from, s.len(), '&')
+        out.push(s[from..at])
+        if at == s.len() { return out }
+        if entity(s, at) is .Some(e) { out.push(e.0); from = e.1 } else { out.push("&"); from = at + 1 }
+    }
+}
+
+/// Words with single spaces between, without markup.
+priv fn plain_label(s: str) -> str {
+    let bare = ""
+    let from: u64 = 0
+    let inside = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '<' { if !inside { bare.push(s[from..i]) }; inside = true } else if b == '>' { if !inside { bare.push(s[from..i]) }; inside = false; from = i + 1 }
+    }
+    if !inside { bare.push(s[std.num.min(from, s.len())..]) }
+    let out = ""
+    let gap = false
+    let whole = unescaped(bare)
+    for c in std.text.chars(whole) {
+        if std.text.is_whitespace(c) { gap = true; continue }
+        if gap && out.len() > 0 { out.push(" ") }
+        gap = false
+        std.text.push_char(mut out, c)
+    }
+    out
+}
+
+priv const BLOCKS: [str; 27] = [
+    "p", "div", "br", "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr", "blockquote", "section", "article", "aside", "figure", "figcaption", "header", "footer", "hr", "table", "ul", "ol",
+    "dd", "dt", "nav", "title",
+]
+
+priv fn width_of(b: u8) -> u64 { if b < 128 { 1 } else if b < 224 { 2 } else if b < 240 { 3 } else { 4 } }
+
+/// Text being put together: breaks and spaces wait until something follows them.
+priv struct Prose { out: std.bytes.Bytes, new_block: bool, space: bool, last: u8, pictures: u64 }
+
+priv fn Prose.add(mut p: Prose, s: [u8]) {
+    p.pictures = 0
+    if p.new_block && p.out.len() > 0 { p.out.push_str("\n\n") } else if p.space && p.out.len() > 0 && p.last != '\n' { p.out.push_byte(' ') }
+    p.new_block = false
+    p.space = false
+    p.out.push_bytes(s)
+    p.last = s[s.len() - 1]
+}
+
+/// The readable text of a page, and how many pictures follow its last word. `.None` past `most` tags.
+pub fn page_text(doc: str, most: Option<u64>) -> Option<(str, u64)> {
+    let low = std.text.ascii_lower_str(doc)
+    let body = find_from(low, 0, "<body")
+    let whole = body == low.len()
+    let p = Prose { out: std.bytes.Bytes.with_capacity(doc.len() / 2), new_block: false, space: false, last: 0, pictures: 0 }
+    let d: [u8] = doc
+    let i = if whole { 0u64 } else { body }
+    let tags: u64 = 0
+    let unclosed: [bool; 3] = [false, false, false]
+    while i < d.len() {
+        let b = d[i]
+        if b == '&' {
+            if entity(doc, i) is .Some(e) {
+                if e.0 == " " { p.space = true } else {
+                    for c in std.text.chars(e.0) { if std.text.is_whitespace(c) { p.space = true } else { let one = ""; std.text.push_char(mut one, c); p.add(one) } }
+                }
+                i = e.1
+                continue
+            }
+        }
+        if b != '<' {
+            let w = std.num.min(width_of(b), d.len() - i)
+            let blank = if w == 1 { is_blank(b) } else {
+                let one = std.text.from_utf8_lossy(d[i..i + w])
+                for c in std.text.chars(one) { if std.text.is_whitespace(c) { break true } } else { false }
+            }
+            if blank { p.space = true } else { p.add(d[i..i + w]) }
+            i += w
+            continue
+        }
+        tags += 1
+        if most is .Some(m) { if tags > m { return .None } }
+        if i + 4 <= d.len() && d[i + 1] == '!' && d[i + 2] == '-' && d[i + 3] == '-' {
+            let end = find_from(doc, i, "-->")
+            if end == doc.len() { break }
+            i = end + 3
+            continue
+        }
+        let end = std.bytes.find_byte(d, i, d.len(), '>')
+        if end == d.len() { break }
+        let from = i + 1
+        while from < end && d[from] == '/' { from += 1 }
+        let to = from
+        while to < end && ((low.byte(to) >= 'a' && low.byte(to) <= 'z') || (d[to] >= '0' && d[to] <= '9')) { to += 1 }
+        let name = low[from..to].clone()
+        let opens = d[i + 1] != '/'
+        if !whole && opens && (name == "img" || name == "svg") && ends_name(low, to) { p.pictures += 1 }
+        let kind: u64 = if name == "script" { 0 } else if name == "style" { 1 } else if name == "head" { 2 } else { 3 }
+        if opens && kind < 3 { if !unclosed[kind] {
+            let close = find_from(low, end + 1, "</$name")
+            let stop = if close < low.len() { std.bytes.find_byte(d, close, d.len(), '>') } else { d.len() }
+            if stop < d.len() { i = stop + 1; continue }
+            unclosed[kind] = true
+        } }
+        for t in BLOCKS { if t == name { p.new_block = true; break } }
+        i = end + 1
+    }
+    if p.out.len() == 0 && p.pictures > 0 { p.pictures -= 1 }
+    let pictures = p.pictures
+    .Some((std.text.from_utf8_lossy(p.out), pictures))
+}
+
+/// Characters of text, counting one space between words.
+pub fn text_size(s: str) -> u64 {
+    let (n, word) = (0u64, false)
+    for c in std.text.chars(s) {
+        if std.text.is_whitespace(c) { word = false } else {
+            if !word && n > 0 { n += 1 }
+            word = true
+            n += 1
+        }
+    }
+    n
+}
+
+priv fn hex_of(b: u8) -> Option<u8> { if b >= '0' && b <= '9' { .Some(b - '0') } else if b >= 'a' && b <= 'f' { .Some(b - 'a' + 10) } else if b >= 'A' && b <= 'F' { .Some(b - 'A' + 10) } else { .None } }
+
+pub fn unquoted_url(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '%' && i + 2 < s.len() {
+            if hex_of(s.byte(i + 1)) is .Some(a) { if hex_of(s.byte(i + 2)) is .Some(b) { out.push_byte(a * 16 + b); i += 3; continue } }
+        }
+        out.push_byte(s.byte(i))
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn folder_of(path: str) -> str {
+    let at = path.len()
+    while at > 0 && path.byte(at - 1) != '/' { at -= 1 }
+    if at == 0 { "" } else { path[..at - 1].clone() }
+}
+
+/// A link inside the book as the name of the file it points to.
+priv fn resolved(dir: str, href: str) -> str {
+    let bare = unquoted_url(href.split("#")[0].split("?")[0].clone())
+    let parts: Vec<str> = if dir.len() == 0 { [] } else { [p.clone() for p in dir.split("/")] }
+    for p in bare.split("/") {
+        if p == "" || p == "." { continue }
+        if p == ".." { let _ = try parts.pop() } else { parts.push(p.clone()) }
+    }
+    let out = ""
+    for i in 0..parts.len() { if i > 0 { out.push("/") }; out.push(parts[i]) }
+    out
+}
+
+priv struct Source { fd: view std.os.Fd, len: u64, zip: Zip }
+
+priv fn Source.text(s: Source, name: str, mut left: u64) -> Option<str> needs { std.sys.Fs } fails { BadZip } {
+    let at = s.zip.find(name)
+    if at is .None { at = s.zip.find(unquoted_url(name)) }
+    let .Some(i) = at else { return .None }
+    let most = std.num.min(left, ONE_FILE)
+    if s.zip.files[i].size > most { fail torn_zip("EPUB text exceeds the reading limit.") }
+    let d = s.zip.read(s.fd, s.len, i, most)?
+    left -= d.len()
+    try { .Some(std.text.from_utf8_slice(d)?) } catch { std.Malformed { .. } => fail torn_zip("the EPUB's text is not UTF-8") }
+}
+
+priv struct Listed { href: str, kind: str, about: str }
+
+/// Reads the EPUB open as `fd`.
+pub fn read_epub(fd: std.os.Fd, len: u64) -> Epub needs { std.sys.Fs } fails { BadZip } {
+    let s = Source { fd, len, zip: open_zip(fd, len)? }
+    let left = EPUB_TEXT
+    let .Some(container) = s.text("META-INF/container.xml", mut left)? else { fail torn_zip("EPUB is missing META-INF/container.xml") }
+    let root: Option<str> = .None
+    for t in tags_named(container, "rootfile") { if root is .None { root = attr(t, "full-path") } }
+    let .Some(opf_path) = root else { fail torn_zip("EPUB container.xml has no rootfile full-path") }
+    let .Some(opf) = s.text(opf_path, mut left)? else { fail torn_zip("EPUB package document `$opf_path` was not found") }
+    let dir = folder_of(opf_path)
+    let listed: Map<str, Listed> = Map.new()
+    let ids: Vec<str> = []
+    for t in tags_named(opf, "item") {
+        let .Some(id) = attr(t, "id") else { continue }
+        let .Some(href) = attr(t, "href") else { continue }
+        if listed.get_view(id) is .None { ids.push(id.clone()) }
+        listed.insert(id, Listed { href, kind: attr(t, "media-type") ?? "", about: attr(t, "properties") ?? "" })
+    }
+    let out = Epub { sections: [], toc: [], images: 0, language: .None }
+    let at: Map<str, u64> = Map.new()
+    for t in tags_named(opf, "itemref") {
+        let .Some(id) = attr(t, "idref") else { continue }
+        if attr(t, "linear") == Option<str>.Some("no") { continue }
+        let .Some(item) = listed.get_cloned(id) else { continue }
+        if !item.kind.contains("html") { continue }
+        let path = resolved(dir, item.href)
+        let .Some(page) = s.text(path, mut left)? else { continue }
+        let .Some((text, pictures)) = page_text(page, .Some(MOST_TAGS)) else { fail torn_zip("EPUB spine document contains too many markup tags.") }
+        at.insert(path, out.sections.len())
+        out.sections.push(Section { href: item.href.clone(), text })
+        // Pictures after the last word get a place of their own.
+        for _ in 0..pictures { out.sections.push(Section { href: item.href.clone(), text: "" }) }
+    }
+    let links: Vec<(str, str)> = []
+    for id in ids {
+        let .Some(item) = listed.get_cloned(id) else { continue }
+        if item.kind.starts_with("image/") { out.images += 1 }
+        if " ${item.about.replace("\n", " ")} ".contains(" nav ") && links.len() == 0 {
+            let path = resolved(dir, item.href)
+            if s.text(path, mut left)? is .Some(doc) { links = nav_links(doc, folder_of(path)) }
+        }
+    }
+    for id in ids {
+        let .Some(item) = listed.get_cloned(id) else { continue }
+        if item.kind != "application/x-dtbncx+xml" { continue }
+        let path = resolved(dir, item.href)
+        if s.text(path, mut left)? is .Some(doc) {
+            for l in ncx_links(doc, folder_of(path)) { if !(for k in links { if k.0 == l.0 { break true } } else { false }) { links.push(l.clone()) } }
+        }
+        break
+    }
+    for l in links { if at.get_cloned(l.0) is .Some(i) { out.toc.push(Contents { title: l.1.clone(), section: i }) } }
+    out.toc.sort_by { a, b => a.section.cmp(b.section) }
+    let low = std.text.ascii_lower_str(opf)
+    let open = find_from(low, 0, "<dc:language")
+    if open < low.len() {
+        let from = std.text.find_byte_in(low, open, low.len(), '>') + 1
+        let to = if from < low.len() { find_from(low, from, "</dc:language>") } else { low.len() }
+        if to < low.len() {
+            let value = std.text.ascii_lower_str(plain_label(opf[from..to].clone()))
+            if value.len() > 0 { out.language = .Some(value) }
+        }
+    }
+    out
+}
+
+/// The links of an EPUB 3 contents page.
+priv fn nav_links(doc: str, dir: str) -> Vec<(str, str)> {
+    let whole = std.text.ascii_lower_str(doc)
+    let scope = doc.clone()
+    let mark = std.num.min(find_from(whole, 0, "epub:type=\"toc\""), whole.len())
+    if mark == whole.len() { mark = find_from(whole, 0, "epub:type='toc'") }
+    if mark < whole.len() {
+        let start = whole.len()
+        let n = find_from(whole, 0, "<nav")
+        while n < mark { start = n; n = find_from(whole, n + 1, "<nav") }
+        let end = find_from(whole, mark, "</nav")
+        if start < mark && end < whole.len() { scope = doc[start..end].clone() }
+    }
+    let low = std.text.ascii_lower_str(scope)
+    let out: Vec<(str, str)> = []
+    let at = find_from(low, 0, "<a")
+    while at < low.len() {
+        if at + 2 >= low.len() || !(is_blank(low.byte(at + 2)) || low.byte(at + 2) == '>') { at = find_from(low, at + 2, "<a"); continue }
+        let open = std.text.find_byte_in(scope, at, scope.len(), '>')
+        if open == scope.len() { break }
+        let close = find_from(low, open, "</a")
+        if close == low.len() { break }
+        let label = plain_label(scope[open + 1..close].clone())
+        if label.len() > 0 { if attr(scope[at + 2..open].clone(), "href") is .Some(href) { out.push((resolved(dir, href), label)) } }
+        at = find_from(low, close, "<a")
+    }
+    out
+}
+
+/// The links of an EPUB 2 contents file.
+priv fn ncx_links(doc: str, dir: str) -> Vec<(str, str)> {
+    let low = std.text.ascii_lower_str(doc)
+    let out: Vec<(str, str)> = []
+    let label = ""
+    let i = std.text.find_byte_in(low, 0, low.len(), '<')
+    while i < low.len() {
+        let next = i + 1
+        if find_here(low, i, "<text") {
+            let open = std.text.find_byte_in(doc, i, doc.len(), '>')
+            if open == doc.len() { break }
+            let close = find_from(low, open + 1, "</text")
+            if close == low.len() { break }
+            label = plain_label(doc[open + 1..close].clone())
+            next = close
+        } else if find_here(low, i, "<content") {
+            let open = std.text.find_byte_in(doc, i, doc.len(), '>')
+            if open == doc.len() { break }
+            if label.len() > 0 { if attr(doc[i + 8..open].clone(), "src") is .Some(src) { out.push((resolved(dir, src), label.clone())) } }
+            next = open
+        }
+        i = std.text.find_byte_in(low, std.num.max(next, i + 1), low.len(), '<')
+    }
+    out
+}
+
+priv fn find_here(s: str, at: u64, want: str) -> bool {
+    if at + want.len() > s.len() { return false }
+    for i in 0..want.len() { if s.byte(at + i) != want.byte(i) { return false } }
+    true
+}

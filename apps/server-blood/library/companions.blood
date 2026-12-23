@@ -1,0 +1,160 @@
+/// Files beside the audio: the book's own text, and extras such as maps, recipes and pictures. The
+/// rules are the Rust server's.
+namespace library
+
+priv const DOCUMENTS: [str; 5] = ["epub", "html", "htm", "pdf", "txt"]
+priv const PICTURES: [str; 5] = ["jpg", "jpeg", "png", "webp", "gif"]
+priv const COVER_NAMES: [str; 9] = ["cover", "folder", "front", "back", "thumb", "thumbnail", "albumart", "artwork", "poster"]
+priv const MOST_DOCUMENT: u64 = 268435456
+
+@derive(std.Json)
+pub struct Companion {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub file_name: str
+    pub extension: str
+    pub content_type: str
+    pub url: str
+    pub kind: str
+    pub size_bytes: u64
+    @std.Json(omit_empty: true) pub page_count: Option<u64>
+    @std.Json(omit_empty: true) pub image_count: Option<u64>
+    @std.Json(omit_empty: true) pub text_characters: Option<u64>
+    @std.Json(omit_empty: true) pub unreadable: Option<bool>
+}
+
+/// A file looked at before, and when it was what it is.
+pub struct Looked { pub size: u64, pub modified: u64, pub look: Look }
+
+pub fn is_document(name: str) -> bool { let e = extension(name); for d in DOCUMENTS { if d == e { return true } }; false }
+
+pub fn is_picture(name: str) -> bool {
+    let e = extension(name)
+    if !(for p in PICTURES { if p == e { break true } } else { false }) { return false }
+    let s = std.text.ascii_lower_str(stem(name))
+    for c in COVER_NAMES { if c == s { return false } }
+    true
+}
+
+/// A name reduced to its words, for comparing.
+pub fn match_key(s: str) -> str {
+    let out = ""
+    let gap = false
+    let low = std.text.lower(s)
+    for c in std.text.chars(low) {
+        if std.text.is_whitespace(c) { gap = true; continue }
+        if !std.text.is_alphanumeric(c) { continue }
+        if gap && out.len() > 0 { out.push(" ") }
+        gap = false
+        std.text.push_char(mut out, c)
+    }
+    out
+}
+
+/// Paths of the documents and pictures that belong to a book called `title`.
+pub fn companions_of(b: Book, title: str, root: str, names: Vec<str>, paired: Option<str>) -> Vec<str> {
+    let dir = b.paths[0][..b.paths[0].len() - file_name(b.paths[0]).len() - 1].clone()
+    let folder = dir != root
+    let own = [match_key(stem(file_name(p))) for p in b.paths]
+    own.push(match_key(title))
+    own.push(match_key(if folder { file_name(dir) } else { stem(file_name(b.paths[0])) }))
+    let out: Vec<str> = []
+    for n in names {
+        let picture = is_picture(n)
+        if !picture && !is_document(n) { continue }
+        let key = match_key(stem(n))
+        let ours = key.len() > 0 && own.contains(key)
+        let chosen = !folder && (paired ?? "") == n && is_document(n)
+        // The library's root is shared, so a book there only takes files named for it.
+        if !folder && !ours && !chosen { continue }
+        if picture { if ours { continue } }
+        out.push("$dir/$n")
+    }
+    let keyed: Vec<(str, str)> = [(std.text.lower(p), p.clone()) for p in out]
+    keyed.sort_by { a, b => a.0.cmp(b.0) }
+    [k.1.clone() for k in keyed]
+}
+
+/// Names of files in `dir` that are not audio or hidden.
+pub fn others_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    others_among(std.sys.Fs.list(dir) ?? [])
+}
+
+priv fn others_among(entries: Vec<std.sys.DirEntry>) -> Vec<str> {
+    [e.name.clone() for e in entries if e.kind == std.sys.FileKind.File && !is_audio(e.name) && !is_ignored(e.name, false)]
+}
+
+/// How much text and how many pictures a document holds.
+pub fn look_inside(path: str, size: u64) -> Look needs { std.sys.Fs } {
+    if size > MOST_DOCUMENT { return Look.lost() }
+    let kind = extension(path)
+    try {
+        let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        defer std.sys.close_quiet(move fd)
+        if kind == "epub" {
+            let e = read_epub(fd, size)?
+            let n: u64 = 0
+            for s in e.sections { n += text_size(s.text) }
+            return Look { text: n, images: e.images, pages: .None, unreadable: false }
+        }
+        let d = slice_of(fd, 0, size)?
+        if kind == "pdf" { return look_at_pdf(d) }
+        let text = std.text.from_utf8_lossy(d)
+        if kind == "txt" { return Look { text: text_size(text), images: 0, pages: .None, unreadable: false } }
+        let low = std.text.ascii_lower_str(text)
+        let images: u64 = 0
+        for want in ["<img", "<svg"] { let at = find_from(low, 0, want); while at < low.len() { images += 1; at = find_from(low, at + 4, want) } }
+        Look { text: if page_text(text, .None) is .Some(t) { text_size(t.0) } else { 0 }, images, pages: .None, unreadable: false }
+    } catch { _ => Look.lost() }
+}
+
+/// Looks at `path`, unless it is as it was in `before`.
+pub fn look_at(path: str, before: Map<str, Looked>, mut now: Map<str, Looked>) -> Looked needs { std.sys.Fs, Caution } {
+    if now.get_cloned(path) is .Some(seen) { return seen }
+    let stat = try std.sys.Fs.lstat(path)
+    let .Ok(s) = stat else { return Looked { size: 0, modified: 0, look: Look.lost() } }
+    let ms = if s.modified.ns > 0 { (s.modified.ns / 1000000).to_u64() } else { 0 }
+    let found = Looked { size: s.len, modified: ms, look: Look { text: 0, images: 0, pages: .None, unreadable: false } }
+    if is_document(file_name(path)) {
+        let kept = if before.get_cloned(path) is .Some(b) { b.size == s.len && b.modified == ms } else { false }
+        if kept { if before.get_cloned(path) is .Some(b) { found = b } } else { found.look = if Caution.allows(path, s.len, ms) { look_inside(path, s.len) } else { Look.lost() } }
+    }
+    now.insert(path.clone(), found.clone())
+    found
+}
+
+/// Whether a document is the text the narrator reads, judged by how much the audio's length implies.
+pub fn companion_kind(l: Look, ext: str, seconds: Option<f64>) -> str {
+    for p in PICTURES { if p == ext { return "image" } }
+    // Not knowing is no reason to hide a book among the extras.
+    if l.unreadable || (ext != "pdf" && l.text >= 20000) { return "book" }
+    let length = seconds ?? 0.0
+    if length <= 0.0 { return if l.text >= 3000 { "book" } else { "supplement" } }
+    let expected = length * 14.0
+    let least = std.num.min(1500u64, (expected * 0.3).to_u64())
+    if l.text.to_f64() / expected >= 0.12 && l.text >= least { "book" } else { "supplement" }
+}
+
+pub fn kind_of_file(ext: str) -> str {
+    if ext == "epub" { "application/epub+zip" } else if ext == "html" || ext == "htm" { "text/html" } else if ext == "pdf" { "application/pdf" } else if ext == "txt" { "text/plain" }
+    else if ext == "jpg" || ext == "jpeg" { "image/jpeg" } else { "image/$ext" }
+}
+
+pub fn companion(book: str, path: str, seen: Looked, seconds: Option<f64>) -> Companion {
+    let ext = std.text.lower(extension(path))
+    let id = operalibre.stable_id(path)
+    let kind = companion_kind(seen.look, ext, seconds)
+    let document = kind != "image"
+    Companion {
+        url: "/api/books/$book/companions/$id", id, file_name: file_name(path), content_type: kind_of_file(ext), extension: ext, kind, size_bytes: seen.size,
+        page_count: if document { seen.look.pages } else { .None }, image_count: if document { .Some(seen.look.images) } else { .None },
+        text_characters: if document { .Some(seen.look.text) } else { .None }, unreadable: if document && seen.look.unreadable { .Some(true) } else { .None },
+    }
+}
+
+/// The one read-along follows: the first that is the book, in the format that syncs best.
+pub fn reading_copy(all: Vec<Companion>) -> Option<Companion> {
+    for e in DOCUMENTS_BY_USE { for c in all { if c.kind == "book" && c.extension == e { return .Some(c.clone()) } } }
+    .None
+}
+
+priv const DOCUMENTS_BY_USE: [str; 5] = ["epub", "html", "htm", "txt", "pdf"]
