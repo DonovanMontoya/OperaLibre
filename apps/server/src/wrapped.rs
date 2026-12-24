@@ -1424,7 +1424,7 @@ pub(crate) fn build_wrapped(input: WrappedInput<'_>) -> WrappedSummary {
     top_books.truncate(TOP_LIMIT);
 
     let speed =
-        (speed_audio >= MIN_SPEED_SAMPLE_SECONDS && speed_wall > 0.0).then(|| WrappedSpeed {
+        (speed_audio >= MIN_SPEED_SAMPLE_SECONDS && speed_wall > 0.0).then_some(WrappedSpeed {
             average: speed_audio / speed_wall,
             saved_seconds: speed_audio - speed_wall,
             measured_seconds: speed_audio,

@@ -1252,80 +1252,6 @@ pub(crate) async fn delete_downloaded_book(
 #[cfg(test)]
 mod property_tests;
 
-#[cfg(test)]
-mod etag_budget_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn large_companions_skip_hashing_without_losing_stream_access() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("large.pdf");
-        let file = std::fs::File::create(&path).unwrap();
-        file.set_len(MAX_ETAG_BYTES + 1).unwrap();
-        let mut headers = HeaderMap::new();
-        headers.insert(RANGE, "bytes=0-0".parse().unwrap());
-        headers.insert(IF_NONE_MATCH, "\"old\"".parse().unwrap());
-        let response = serve_file_response(
-            &path,
-            &[root.path()],
-            headers,
-            None,
-            FileCaching::Revalidated,
-        )
-        .await
-        .unwrap();
-        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
-        assert!(response.headers().get(ETAG).is_none());
-        assert_eq!(
-            axum::body::to_bytes(response.into_body(), 1)
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
-        file.set_len(3).unwrap();
-        assert!(
-            content_etag(&std::fs::File::open(path).unwrap())
-                .unwrap()
-                .is_some()
-        );
-    }
-
-    #[tokio::test]
-    async fn a_companion_request_waits_for_a_hash_slot_instead_of_failing() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("book.txt");
-        std::fs::write(&path, "chapter one").unwrap();
-        let held = ETAG_SLOTS.clone().acquire_many_owned(2).await.unwrap();
-
-        let request = tokio::spawn({
-            let path = path.clone();
-            let root = root.path().to_path_buf();
-            async move {
-                serve_file_response(
-                    &path,
-                    &[root.as_path()],
-                    HeaderMap::new(),
-                    None,
-                    FileCaching::Revalidated,
-                )
-                .await
-            }
-        });
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(!request.is_finished(), "a busy slot must queue the request");
-
-        drop(held);
-        let response = tokio::time::timeout(Duration::from_secs(5), request)
-            .await
-            .expect("the queued request never got a slot")
-            .unwrap()
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        assert!(response.headers().get(ETAG).is_some());
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PacketStreamQuery {
@@ -1425,4 +1351,78 @@ pub(crate) async fn packet_stream_track(
         body,
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod etag_budget_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn large_companions_skip_hashing_without_losing_stream_access() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("large.pdf");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_ETAG_BYTES + 1).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(RANGE, "bytes=0-0".parse().unwrap());
+        headers.insert(IF_NONE_MATCH, "\"old\"".parse().unwrap());
+        let response = serve_file_response(
+            &path,
+            &[root.path()],
+            headers,
+            None,
+            FileCaching::Revalidated,
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        assert!(response.headers().get(ETAG).is_none());
+        assert_eq!(
+            axum::body::to_bytes(response.into_body(), 1)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        file.set_len(3).unwrap();
+        assert!(
+            content_etag(&std::fs::File::open(path).unwrap())
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_companion_request_waits_for_a_hash_slot_instead_of_failing() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("book.txt");
+        std::fs::write(&path, "chapter one").unwrap();
+        let held = ETAG_SLOTS.clone().acquire_many_owned(2).await.unwrap();
+
+        let request = tokio::spawn({
+            let path = path.clone();
+            let root = root.path().to_path_buf();
+            async move {
+                serve_file_response(
+                    &path,
+                    &[root.as_path()],
+                    HeaderMap::new(),
+                    None,
+                    FileCaching::Revalidated,
+                )
+                .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!request.is_finished(), "a busy slot must queue the request");
+
+        drop(held);
+        let response = tokio::time::timeout(Duration::from_secs(5), request)
+            .await
+            .expect("the queued request never got a slot")
+            .unwrap()
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers().get(ETAG).is_some());
+    }
 }
