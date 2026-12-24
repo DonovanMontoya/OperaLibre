@@ -70,7 +70,7 @@
     url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.1 0 0 0 0 0.08 0 0 0 0 0.06 0 0 0 0.35 0'/></filter><rect width='100%' height='100%' filter='url(%23n)' opacity='0.55'/></svg>");
 
   color-scheme: light;
-  font-family: "Fraunces", "Times New Roman", serif;
+  font-family: var(--type-text, "Fraunces", "Times New Roman", serif);
   font-optical-sizing: auto;
   color: var(--ink);
   font-synthesis: none;
@@ -262,16 +262,16 @@ html:not(.native-app) .web-shell > .player-pane {
   border: 0;
   outline: 0;
   padding: 0;
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   /* >=16px so iOS doesn't zoom the page when the field is focused. */
   font-size: 1rem;
-  font-style: italic;
+  font-style: var(--type-accent, italic);
   color: var(--on-spine);
 }
 
 .library-search input::placeholder {
   color: rgba(var(--on-spine-rgb), 0.62);
-  font-style: italic;
+  font-style: var(--type-accent, italic);
 }
 
 .library-search input::-webkit-search-cancel-button {
@@ -317,8 +317,8 @@ html:not(.native-app) .web-shell > .player-pane {
   background: rgba(var(--spine-gold-rgb), 0.06);
   border: 1px solid rgba(var(--spine-gold-rgb), 0.18);
   color: rgba(var(--on-spine-rgb), 0.62);
-  font: 0.66rem "JetBrains Mono", monospace;
-  letter-spacing: 0.16em;
+  font: 0.66rem var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, 0.16em);
   text-transform: uppercase;
   transition: color 0.2s ease, border-color 0.2s ease, background 0.2s ease;
 }
@@ -350,7 +350,7 @@ html:not(.native-app) .web-shell > .player-pane {
   padding: 0 4px;
   background: var(--gold-soft);
   color: var(--on-gold);
-  font: 0.62rem "JetBrains Mono", monospace;
+  font: 0.62rem var(--type-label, "JetBrains Mono", monospace);
   font-style: normal;
   letter-spacing: 0;
 }
@@ -374,7 +374,7 @@ html:not(.native-app) .web-shell > .player-pane {
 
 .library-filters-heading strong {
   color: var(--on-spine);
-  font: 1rem "Fraunces", serif;
+  font: 1rem var(--type-text, "Fraunces", serif);
 }
 
 .library-filters-heading .library-clear-filters {
@@ -462,23 +462,23 @@ html:not(.native-app) .web-shell > .player-pane {
 
 .shelf-facet-title {
   color: rgba(var(--on-spine-rgb), 0.62);
-  font: 0.55rem "JetBrains Mono", monospace;
-  letter-spacing: 0.16em;
+  font: 0.55rem var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, 0.16em);
   text-transform: uppercase;
 }
 
 .shelf-facet-count {
   color: var(--spine-gold);
-  font: 0.55rem "JetBrains Mono", monospace;
-  letter-spacing: 0.1em;
+  font: 0.55rem var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, 0.1em);
   text-transform: uppercase;
 }
 
 .shelf-facet-hint {
   margin: 0;
   color: rgba(var(--on-spine-rgb), 0.62);
-  font-family: "Fraunces", serif;
-  font-style: italic;
+  font-family: var(--type-text, "Fraunces", serif);
+  font-style: var(--type-accent, italic);
   font-size: 0.85rem;
   line-height: 1.45;
 }
@@ -503,8 +503,8 @@ html:not(.native-app) .web-shell > .player-pane {
   gap: 7px;
   background: transparent;
   color: rgba(var(--on-spine-rgb), 0.58);
-  font: 0.6rem "JetBrains Mono", monospace;
-  letter-spacing: 0.12em;
+  font: 0.6rem var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, 0.12em);
   text-transform: uppercase;
   transition: color 0.2s ease, background 0.2s ease;
 }
@@ -576,7 +576,7 @@ html:not(.native-app) .web-shell > .player-pane {
   background: rgba(var(--on-spine-rgb), 0.04);
   border: 1px solid rgba(var(--spine-gold-rgb), 0.2);
   color: rgba(var(--on-spine-rgb), 0.72);
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-size: 0.82rem;
   line-height: 1.1;
   text-align: left;
@@ -593,9 +593,9 @@ html:not(.native-app) .web-shell > .player-pane {
 .facet-chip em {
   flex: none;
   color: rgba(var(--on-spine-rgb), 0.62);
-  font: 0.6rem "JetBrains Mono", monospace;
+  font: 0.6rem var(--type-label, "JetBrains Mono", monospace);
   font-style: normal;
-  letter-spacing: 0.04em;
+  letter-spacing: var(--type-label-spacing, 0.04em);
 }
 
 .facet-chip:not(:disabled, .selected):hover {
@@ -626,8 +626,8 @@ html:not(.native-app) .web-shell > .player-pane {
   border: 0;
   border-bottom: 1px dotted rgba(var(--spine-gold-rgb), 0.45);
   color: rgba(var(--on-spine-rgb), 0.55);
-  font: 0.58rem "JetBrains Mono", monospace;
-  letter-spacing: 0.14em;
+  font: 0.58rem var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, 0.14em);
   text-transform: uppercase;
 }
 
@@ -647,8 +647,8 @@ html:not(.native-app) .web-shell > .player-pane {
 .library-active-filters-caption {
   margin-right: 2px;
   color: rgba(var(--on-spine-rgb), 0.62);
-  font: 0.55rem "JetBrains Mono", monospace;
-  letter-spacing: 0.16em;
+  font: 0.55rem var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, 0.16em);
   text-transform: uppercase;
 }
 
@@ -668,17 +668,17 @@ html:not(.native-app) .web-shell > .player-pane {
 .active-filter-caption {
   flex: none;
   color: rgba(var(--on-spine-rgb), 0.62);
-  font: 0.52rem "JetBrains Mono", monospace;
-  letter-spacing: 0.14em;
+  font: 0.52rem var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, 0.14em);
   text-transform: uppercase;
 }
 
 .active-filter-label {
   min-width: 0;
   overflow: hidden;
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-size: 0.82rem;
-  font-style: italic;
+  font-style: var(--type-accent, italic);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -695,8 +695,8 @@ html:not(.native-app) .web-shell > .player-pane {
   border: 0;
   border-bottom: 1px dotted rgba(var(--spine-gold-rgb), 0.45);
   color: rgba(var(--on-spine-rgb), 0.55);
-  font: 0.58rem "JetBrains Mono", monospace;
-  letter-spacing: 0.14em;
+  font: 0.58rem var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, 0.14em);
   text-transform: uppercase;
 }
 
@@ -724,7 +724,7 @@ html:not(.native-app) .web-shell > .player-pane {
   justify-content: space-between;
   gap: 10px;
   color: rgba(var(--on-spine-rgb), 0.65);
-  font: 0.65rem "JetBrains Mono", monospace;
+  font: 0.65rem var(--type-label, "JetBrains Mono", monospace);
 }
 
 .library-expand-all {
@@ -761,7 +761,7 @@ html:not(.native-app) .web-shell > .player-pane {
   flex: none;
   padding-left: 10px;
   color: rgba(var(--on-spine-rgb), 0.55);
-  font: 0.6rem "JetBrains Mono", monospace;
+  font: 0.6rem var(--type-label, "JetBrains Mono", monospace);
 }
 
 .library-sort:focus-within {
@@ -775,9 +775,9 @@ html:not(.native-app) .web-shell > .player-pane {
   width: 0;
   min-height: 44px;
   padding: 6px 24px 6px 8px;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.72rem;
-  letter-spacing: 0.04em;
+  letter-spacing: var(--type-label-spacing, 0.04em);
   text-transform: uppercase;
   font-style: normal;
   color: var(--on-spine);
@@ -862,10 +862,10 @@ html:not(.native-app) .web-shell > .player-pane {
   align-items: center;
   justify-content: flex-start;
   gap: 8px;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.66rem;
   font-weight: 500;
-  letter-spacing: 0.16em;
+  letter-spacing: var(--type-label-spacing, 0.16em);
   text-transform: uppercase;
   color: rgba(var(--on-spine-rgb), 0.58);
   border-right: 1px solid rgba(var(--spine-gold-rgb), 0.22);
@@ -901,7 +901,7 @@ html:not(.native-app) .web-shell > .player-pane {
   border: 0;
   border-bottom: 2px solid transparent;
   border-radius: 0;
-  font-family: "Fraunces", "Times New Roman", serif;
+  font-family: var(--type-text, "Fraunces", "Times New Roman", serif);
   font-size: 1rem;
   letter-spacing: 0;
   text-transform: none;
@@ -928,7 +928,7 @@ html:not(.native-app) .web-shell > .player-pane {
 
 .purchase-source { display: grid; gap: 7px; min-width: 0; }
 .purchase-source label {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.65rem;
   color: rgba(var(--on-spine-rgb), 0.65);
 }
@@ -973,7 +973,7 @@ html:not(.native-app) .web-shell > .player-pane {
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  font: 600 0.56rem/1 "JetBrains Mono", monospace;
+  font: 600 0.56rem/1 var(--type-label, "JetBrains Mono", monospace);
   font-style: normal;
   color: #2a1612;
   border-radius: 999px;
@@ -1005,9 +1005,9 @@ html:not(.native-app) .web-shell > .player-pane {
   min-width: 0;
   display: grid;
   gap: 2px;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.64rem;
-  letter-spacing: 0.05em;
+  letter-spacing: var(--type-label-spacing, 0.05em);
   color: rgba(var(--on-spine-rgb), 0.56);
 }
 
@@ -1024,9 +1024,9 @@ html:not(.native-app) .web-shell > .player-pane {
 }
 
 .account-list-copy em {
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-size: 0.72rem;
-  font-style: italic;
+  font-style: var(--type-accent, italic);
 }
 
 .account-list article.warn,
@@ -1052,9 +1052,9 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
   justify-content: center;
   gap: 6px;
   padding: 6px 8px;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.58rem;
-  letter-spacing: 0.1em;
+  letter-spacing: var(--type-label-spacing, 0.1em);
   text-transform: uppercase;
   color: var(--on-spine);
   border: 1px solid rgba(var(--spine-gold-rgb), 0.22);
@@ -1079,9 +1079,9 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
   gap: 5px;
   margin-top: 4px;
   padding: 3px 6px;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.56rem;
-  letter-spacing: 0.06em;
+  letter-spacing: var(--type-label-spacing, 0.06em);
   text-transform: uppercase;
   color: var(--spine-gold);
   border: 1px solid rgba(var(--spine-gold-rgb), 0.18);
@@ -1107,10 +1107,10 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
   justify-content: center;
   gap: 8px;
   padding: 7px 10px;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.64rem;
   font-weight: 500;
-  letter-spacing: 0.16em;
+  letter-spacing: var(--type-label-spacing, 0.16em);
   text-transform: uppercase;
   color: var(--on-spine);
   border: 1px solid rgba(var(--spine-gold-rgb), 0.24);
@@ -1180,7 +1180,7 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-size: 0.96rem;
   font-weight: 500;
   color: var(--on-spine);
@@ -1190,9 +1190,9 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.62rem;
-  letter-spacing: 0.18em;
+  letter-spacing: var(--type-label-spacing, 0.18em);
   text-transform: uppercase;
   color: var(--spine-gold);
 }
@@ -1210,7 +1210,7 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-size: 0.88rem;
   line-height: 1.35;
   color: inherit;
@@ -1233,9 +1233,9 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
 .job-meta dt,
 .job-meta dd {
   margin: 0;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.6rem;
-  letter-spacing: 0.12em;
+  letter-spacing: var(--type-label-spacing, 0.12em);
   text-transform: uppercase;
 }
 
@@ -1256,7 +1256,7 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
   border: 1px solid rgba(232, 169, 154, 0.22);
   background: rgba(26, 14, 12, 0.48);
   padding: 9px;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.66rem;
   line-height: 1.45;
   color: rgba(var(--on-spine-rgb), 0.76);
@@ -1385,7 +1385,7 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-weight: 400;
   font-size: 1rem;
   line-height: 1.18;
@@ -1397,9 +1397,9 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.64rem;
-  letter-spacing: 0.04em;
+  letter-spacing: var(--type-label-spacing, 0.04em);
   color: rgba(var(--on-spine-rgb), 0.62);
   text-transform: uppercase;
 }
@@ -1408,19 +1408,19 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-family: var(--type-label, "JetBrains Mono", ui-monospace, monospace);
   font-size: 0.66rem;
   font-weight: 500;
   text-transform: uppercase;
-  letter-spacing: 0.24em;
+  letter-spacing: var(--type-label-spacing, 0.24em);
   color: var(--spine-gold);
 }
 
 .library-pane h1 {
   margin: 0;
-  font-family: "Fraunces", serif;
+  font-family: var(--type-title, "Fraunces", serif);
   font-weight: 300;
-  font-style: italic;
+  font-style: var(--type-accent, italic);
   font-size: 2.6rem;
   line-height: 0.95;
   letter-spacing: -0.02em;
@@ -1480,7 +1480,7 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
 .continue-reading-heading h2 {
   margin: 0;
   color: var(--spine-gold);
-  font: 400 1.5rem/1.2 "Instrument Serif", serif;
+  font: 400 1.5rem/1.2 var(--type-script, "Instrument Serif", serif);
 }
 
 .continue-reading-toggle {
@@ -1502,7 +1502,7 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
 }
 
 .continue-reading-toggle > span {
-  font: 0.65rem "JetBrains Mono", monospace;
+  font: 0.65rem var(--type-label, "JetBrains Mono", monospace);
 }
 
 .continue-reading-chevron {
@@ -1537,9 +1537,9 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
 .continue-reading-up-next h3 {
   margin: 12px 0 0;
   color: var(--spine-gold);
-  font: 400 1.2rem/1.2 "Instrument Serif", serif;
+  font: 400 1.2rem/1.2 var(--type-script, "Instrument Serif", serif);
 }
-.continue-reading-up-next h3 span { font: 0.65rem "JetBrains Mono", monospace; }
+.continue-reading-up-next h3 span { font: 0.65rem var(--type-label, "JetBrains Mono", monospace); }
 
 .continue-reading-row {
   position: relative;
@@ -1592,13 +1592,13 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
-  font: 500 0.95rem/1.25 "Fraunces", serif;
+  font: 500 0.95rem/1.25 var(--type-text, "Fraunces", serif);
 }
 
 .continue-reading-author {
   overflow: hidden;
   color: rgba(var(--on-spine-rgb), 0.65);
-  font: italic 0.85rem "Instrument Serif", serif;
+  font: var(--type-accent, italic) 0.85rem var(--type-text, "Instrument Serif", serif);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1609,7 +1609,7 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
   gap: 8px;
   margin-top: 3px;
   color: var(--spine-gold);
-  font: 0.58rem "JetBrains Mono", monospace;
+  font: 0.58rem var(--type-label, "JetBrains Mono", monospace);
 }
 
 .continue-reading-meter {
@@ -1650,8 +1650,8 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
   padding-top: 16px;
   border-top: 1px solid rgba(var(--spine-gold-rgb), 0.2);
   color: rgba(var(--on-spine-rgb), 0.6);
-  font: 0.65rem "JetBrains Mono", monospace;
-  letter-spacing: 0.18em;
+  font: 0.65rem var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, 0.18em);
   text-transform: uppercase;
 }
 
@@ -1749,16 +1749,16 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
   flex: none;
   margin-left: auto;
   color: rgba(var(--on-spine-rgb), 0.62);
-  font: 0.55rem "JetBrains Mono", monospace;
+  font: 0.55rem var(--type-label, "JetBrains Mono", monospace);
   font-style: normal;
-  letter-spacing: 0.08em;
+  letter-spacing: var(--type-label-spacing, 0.08em);
 }
 
 .book-sort-group-toggle > span {
   flex: none;
   color: rgba(var(--on-spine-rgb), 0.62);
-  font: 0.55rem "JetBrains Mono", monospace;
-  letter-spacing: 0.16em;
+  font: 0.55rem var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, 0.16em);
   text-transform: uppercase;
 }
 
@@ -1766,7 +1766,7 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
   min-width: 0;
   overflow: hidden;
   color: var(--spine-gold);
-  font: italic 1rem "Instrument Serif", serif;
+  font: var(--type-accent, italic) 1rem var(--type-text, "Instrument Serif", serif);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2072,7 +2072,7 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
 
 .book-list.is-compact .book-progress em {
   font-size: 0.55rem;
-  letter-spacing: 0.1em;
+  letter-spacing: var(--type-label-spacing, 0.1em);
 }
 
 .book-list.is-compact .book-availability {
@@ -2096,10 +2096,10 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
 }
 
 .book-row .index {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.7rem;
   font-weight: 500;
-  letter-spacing: 0.1em;
+  letter-spacing: var(--type-label-spacing, 0.1em);
   color: var(--spine-gold);
   padding-top: 6px;
   opacity: 0.7;
@@ -2137,7 +2137,7 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
 }
 
 .book-text strong {
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-weight: 400;
   font-size: 1.05rem;
   line-height: 1.2;
@@ -2150,14 +2150,14 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
 }
 
 .book-row.active .book-text strong {
-  font-style: italic;
+  font-style: var(--type-accent, italic);
   color: var(--spine-gold);
 }
 
 .book-text span {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.7rem;
-  letter-spacing: 0.04em;
+  letter-spacing: var(--type-label-spacing, 0.04em);
   color: rgba(var(--on-spine-rgb), 0.62);
   text-transform: uppercase;
   overflow: hidden;
@@ -2169,7 +2169,7 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
 .book-text .book-sort-context {
   color: var(--spine-gold);
   font-size: 0.6rem;
-  letter-spacing: 0.08em;
+  letter-spacing: var(--type-label-spacing, 0.08em);
 }
 
 .book-text .book-progress {
@@ -2203,8 +2203,8 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
 }
 
 .book-progress em {
-  font-family: "JetBrains Mono", monospace;
-  letter-spacing: 0.14em;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, 0.14em);
   text-transform: uppercase;
 }
 
@@ -2253,9 +2253,9 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.62rem !important;
-  letter-spacing: 0.14em;
+  letter-spacing: var(--type-label-spacing, 0.14em);
   color: rgba(var(--on-spine-rgb), 0.55) !important;
   text-transform: uppercase;
 }
@@ -2272,9 +2272,9 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.6rem !important;
-  letter-spacing: 0.1em;
+  letter-spacing: var(--type-label-spacing, 0.1em);
   color: rgba(var(--on-spine-rgb), 0.62) !important;
   /* The surrounding row uppercases its metadata labels. These are people's
      names, so keep the casing they chose instead of shouting it. `.book-text
