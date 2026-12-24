@@ -1,7 +1,7 @@
 #!/bin/bash
 # build.sh OUT REPO WEB [simulator|phone|archive] [roll-call|run]   on a Mac with Apple's processor, Xcode and Blood: builds the iPhone
 # app around the built web page in WEB, with pictures, rights, widgets and names from REPO, a checkout of OperaLibre. `simulator` needs
-# no account. `phone` signs for the team's phones and installs on DEVICE, the name or number that `xcrun devicectl list devices` shows. `archive` makes
+# no account and uses the one that is open, or SIM, its number. `phone` signs for the team's phones and installs on DEVICE, the name or number that `xcrun devicectl list devices` shows. `archive` makes
 # OUT/OperaLibre.xcarchive for the store; BUILD has to be higher there than any build before. DEBUG=1 lets Safari look into the page.
 set -euo pipefail
 [ "$(uname -sm)" = "Darwin arm64" ] || { echo "This needs a Mac with Apple's processor." >&2; exit 1; }
@@ -27,8 +27,8 @@ case $kind in
         # Without a signature the simulator shows no launch screen, and without the app's rights no shared folder for the widgets.
         codesign --force --sign - --entitlements "$out/ResumeWidget/ResumeWidget.entitlements" "$app/PlugIns/ResumeWidget.appex"
         codesign --force --sign - --entitlements "$out/App/App.entitlements" "$app"
-        xcrun simctl install booted "$app"
-        case "${5:-}" in roll-call) xcrun simctl launch --console-pty booted $id --roll-call ;; run) xcrun simctl launch --console-pty booted $id ;; esac ;;
+        xcrun simctl install "${SIM:-booted}" "$app"
+        case "${5:-}" in roll-call) xcrun simctl launch --console-pty "${SIM:-booted}" $id --roll-call ;; run) xcrun simctl launch --console-pty "${SIM:-booted}" $id ;; esac ;;
     phone)
         "${x[@]}" -destination "generic/platform=iOS" -allowProvisioningUpdates build
         [ -n "${DEVICE:-}" ] || { echo "Built $app. Name a phone in DEVICE to install it."; exit 0; }
