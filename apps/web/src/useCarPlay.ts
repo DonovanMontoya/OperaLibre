@@ -18,7 +18,7 @@ import { buildCarLibrarySnapshot, type CarPlaybackSession, carSessionIsWorthSavi
 import { cacheProgress, getCachedProgress, getOfflineCoverUrl, getOfflineTrackUrl, warnCacheFailure } from "./offline";
 import type { PluginListenerHandle } from "@capacitor/core";
 import type { AuthUser, Book, Progress } from "./types";
-import { pendingProgress, progressTimestamp, readProgressCheckpoint, shouldFlagIntentionalRegression, writeProgressCheckpoint } from "./reliability";
+import { freshestProgress, pendingProgress, progressTimestamp, readProgressCheckpoint, shouldFlagIntentionalRegression } from "./reliability";
 import type { QueuedProgressSave } from "./playbackTypes";
 import { progressSeekStorage, recordProgressSeekIntent } from "./progressSeekIntent";
 
@@ -45,7 +45,6 @@ function carSessionIsSuperseded(session: CarPlaybackSession, local: Array<Progre
 }
 
 export function useCarPlay({
-  acknowledgedSeekGenerationRef,
   acknowledgedServerPositionRef,
   bookGains,
   bookIdsKey,
@@ -55,12 +54,14 @@ export function useCarPlay({
   downloadedBookIds,
   syncLedger,
   flushProgressSaveQueue,
+  intentionalSeekGenerationRef,
+  previousCheckpoint,
   progressMutationVersion,
   queuedProgressSaves,
   speed,
-  updateBookProgress
+  updateBookProgress,
+  writeCheckpoint
 }: {
-  acknowledgedSeekGenerationRef: RefObject<Map<string, number>>;
   acknowledgedServerPositionRef: RefObject<Map<string, number>>;
   bookGains: Record<string, number>;
   bookIdsKey: string;
@@ -70,10 +71,13 @@ export function useCarPlay({
   downloadedBookIds: Set<string>;
   syncLedger: boolean;
   flushProgressSaveQueue: () => Promise<void>;
+  intentionalSeekGenerationRef: RefObject<Map<string, number>>;
+  previousCheckpoint: (bookId: string) => Progress | null;
   progressMutationVersion: RefObject<number>;
   queuedProgressSaves: RefObject<Map<string, QueuedProgressSave>>;
   speed: number;
   updateBookProgress: (bookId: string, saved: Progress) => void;
+  writeCheckpoint: (progress: Progress) => boolean;
 }) {
   const [carPlaybackBookId, setCarPlaybackBookId] = useState<string | null>(null);
   const carTakeoverAtRef = useRef(0);
@@ -278,7 +282,15 @@ export function useCarPlay({
       // empty base only says the shelf listed no progress, so a local copy's
       // own base wins over it; a legacy copy has none and must not demote the
       // save to timestamp ordering.
-      const local = checkpoint ?? cachedProgress.get(book.id) ?? null;
+      const cached = cachedProgress.get(book.id) ?? null;
+      const stored = checkpoint ?? cached;
+      // The journal falls behind once storage refuses writes. A save built on
+      // it repeats a sequence the server has seen and is refused, so follow the
+      // newest copy known. One recorded after this session is not its parent,
+      // and following it would let an older car position replace it.
+      const latest = previousCheckpoint(book.id);
+      const journal = latest && localRecordedAt(latest) <= session.updatedAt ? latest : checkpoint;
+      const local = journal && cached?.syncStatus ? freshestProgress(journal, cached) : journal ?? cached;
       const localBase = local?.syncStatus
         ? local.baseUpdatedAt ?? (local.syncStatus === "synced" ? local.updatedAt : undefined)
         : undefined;
@@ -286,7 +298,7 @@ export function useCarPlay({
         && (session.baseUpdatedAt !== "" || localBase === undefined) ? session.baseUpdatedAt : undefined;
       const remote = book.source !== "device" && (local !== null || nativeBase !== undefined);
       const newIntentionalSeek = session.intentionalRegression
-        && (!local?.localUpdatedAt || session.updatedAt > progressTimestamp(local.localUpdatedAt));
+        && (!stored?.localUpdatedAt || session.updatedAt > progressTimestamp(stored.localUpdatedAt));
       const pending = pendingProgress({
         bookId: book.id,
         trackId: session.trackId,
@@ -302,16 +314,16 @@ export function useCarPlay({
           progress.bookPositionSeconds, session.updatedAt)
         : undefined;
       progressMutationVersion.current += 1;
-      const journaled = writeProgressCheckpoint(window.localStorage, getServerStorageKey(), currentUser.id, progress);
+      const journaled = writeCheckpoint(progress);
       if (journaled) unsavedCarSessionsRef.current.delete(book.id);
       else unsavedCarSessionsRef.current.set(book.id, Math.max(unsavedAt ?? 0, session.updatedAt));
-      const cached = cacheProgress(currentUser.id, progress).then(() => true, (error: unknown) => {
+      const cacheWrite = cacheProgress(currentUser.id, progress).then(() => true, (error: unknown) => {
         warnCacheFailure("cache listening progress")(error);
         return false;
       });
       updateBookProgress(book.id, progress);
       let answered = false;
-      queued.push({ session, journaled, cached, answered: () => answered });
+      queued.push({ session, journaled, cached: cacheWrite, answered: () => answered });
       if (!remote) continue;
       const previousResponse = queuedProgressSaves.current.get(book.id)?.onServerResponse;
       queuedProgressSaves.current.set(book.id, {
@@ -319,8 +331,10 @@ export function useCarPlay({
         progress,
         isPaused: true,
         seekIntentId: seekIntent?.id,
+        carSeek: newIntentionalSeek,
+        // The car's seek replaces every seek the phone has made so far.
         intentionalSeekGeneration: newIntentionalSeek
-          ? (acknowledgedSeekGenerationRef.current.get(book.id) ?? 0) + 1
+          ? intentionalSeekGenerationRef.current.get(book.id) ?? 0
           : 0,
         intentionalRegression: newIntentionalSeek && shouldFlagIntentionalRegression(
           session.bookPositionSeconds, acknowledgedServerPositionRef.current.get(book.id)

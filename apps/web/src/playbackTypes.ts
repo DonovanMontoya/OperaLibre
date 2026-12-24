@@ -9,6 +9,11 @@ export type QueuedProgressSave = {
   progress: Progress;
   isPaused: boolean;
   intentionalSeekGeneration: number;
+  /**
+   * A seek CarPlay made. It takes no number from the phone's own count, which
+   * would leave the phone's next seek looking already acknowledged.
+   */
+  carSeek?: boolean;
   seekIntentId?: string;
   // Whether the seek behind that generation also went backwards far enough to
   // need the server's near-zero reset guard lifted (see
