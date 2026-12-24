@@ -84,8 +84,15 @@ export async function open(bytes, root) {
     // Dragging is only for fingers, and has a script of its own.
     drag: x => { if (navigator.maxTouchPoints) import("./drag.js").then(m => m.default(x), () => 0); },
     // A picture shows itself on the element around it once it is there: at once when that took no longer than `v` ms.
-    cover: (x, v) => { const from = performance.now(), show = () => { const f = x.parentElement; if (!f || f.classList.contains("is-loaded")) return; f.style.setProperty("--cover-art-ratio", x.naturalWidth / x.naturalHeight || 1); f.classList.add("is-loaded"); if (performance.now() - from < +v) f.classList.add("is-instant"); };
-      if (x.complete && x.naturalWidth > 0) show(); else x.addEventListener("load", show); }
+    // Until then the smaller one at `soon` stands behind it, if there is one.
+    cover: (x, how) => {
+      const [v, soon] = how.split(" "), from = performance.now(), f = x.parentElement; let there = false;
+      const show = i => { if (!f) return; f.style.setProperty("--cover-art-ratio", i.naturalWidth / i.naturalHeight || 1); f.classList.add("is-loaded"); if (performance.now() - from < +v) f.classList.add("is-instant"); };
+      const came = () => { if (there) return; there = true; show(x); setTimeout(() => f?.style.removeProperty("background"), 200); };
+      if (x.complete && x.naturalWidth > 0) return came();
+      x.addEventListener("load", came);
+      if (soon) { const s = new Image(); s.onload = () => { if (there || !x.isConnected) return; f.style.background = `center / 100% 100% no-repeat url(${JSON.stringify(soon)})`; show(s); }; s.src = soon; }
+    }
   };
   // Things that can be stopped, by the number of what asked for them.
   const running = new Map(), one = s => document.querySelector(s), held_bytes = {}, traps = [], homes = {}, parts = {}, hand = {}; let stage, reader, mixer, popped;

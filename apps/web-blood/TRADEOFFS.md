@@ -115,6 +115,10 @@ Measured on each area alone, before they were put together, on a busy machine.
 
 ## Different on purpose
 
+- **A book's page shows its art and the rating buttons at once.** React waits for the large picture and for the server's answer
+  about the rating, so on a slow line both are missing until then. Here the small picture from the shelf stands in for the
+  large one, and the buttons show what was last known. With 1.5 s for each answer both came after 0.07 s, against 1.56 s before
+  (`verify_slow.mjs`). A server without ratings gets the buttons for a moment, once; a choice made early is not undone by a late answer.
 - Links that lead out of a book are taken from its page. React leaves them for the browser to block.
 - A book's page shows before its pictures have loaded, then settles.
 - **A browser can move the sound back to its beginning by itself,** when a file ends sooner than it was said to. That place is not

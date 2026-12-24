@@ -475,7 +475,7 @@ priv fn App.draw_bought_cover(a: App, mut v: dom.View<Msg>, i: u64) {
     let b = a.library.catalog[a.audible.list.titles[i].book]
     let source = a.bought_cover(b)
     let key = bought_key(b)
-    if source.len() == 0 || a.cover_gone(key, source, true) { v.el("span", "audible-cover placeholder") { mut v => v.attr("aria-hidden", "true"); glyph(mut v, icon_headphones(), 22, "1.25", "") } } else { cover_frame(mut v, "audible-cover", source, true, .Audible(.Bought(.NoCover(i.to_u32()))), .None) }
+    if source.len() == 0 || a.cover_gone(key, source, true) { v.el("span", "audible-cover placeholder") { mut v => v.attr("aria-hidden", "true"); glyph(mut v, icon_headphones(), 22, "1.25", "") } } else { cover_frame(mut v, "audible-cover", source, true, "", .Audible(.Bought(.NoCover(i.to_u32()))), .None) }
 }
 
 priv fn App.draw_standing(a: App, mut v: dom.View<Msg>, i: u64) {

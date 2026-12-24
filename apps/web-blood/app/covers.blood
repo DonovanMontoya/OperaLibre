@@ -97,11 +97,13 @@ fn App.cover(a: App, mut v: dom.View<Msg>, at: u64, small: bool) {
         v.el("span", if waits { "$class cover-art-pending" } else { class.clone() }) { mut v => if !small { v.on("size", .Player(.Clip(.Fit))) }; v.attr("aria-hidden", "true"); glyph(mut v, icon_headphones(), if small { 22 } else { 42 }, "1.25", "") }
         return
     }
-    cover_frame(mut v, class, source, small, .Cover(.Failed(at.to_u32(), small)), if native { .Some(Msg.Phone(.CoverCame(at.to_u32(), small))) } else { .None })
+    // The small picture is most often here already, and stands in until the large one is.
+    let soon = if small { "" } else { a.cover_source(a.library.books[at], true) }
+    cover_frame(mut v, class, source, small, if soon == source { "" } else { soon }, .Cover(.Failed(at.to_u32(), small)), if native { .Some(Msg.Phone(.CoverCame(at.to_u32(), small))) } else { .None })
 }
 
 @inline(never)
-fn cover_frame(mut v: dom.View<Msg>, class: str, source: str, small: bool, failed: Msg, came: Option<Msg>) {
+fn cover_frame(mut v: dom.View<Msg>, class: str, source: str, small: bool, soon: str, failed: Msg, came: Option<Msg>) {
     // The host adds what is only known once the picture is there, so the frame is made anew for another picture.
     v.one_of("span", "$class cover-art-frame", source) { mut v =>
         v.attrs("style=--cover-art-ratio: 1;|aria-hidden=true")
@@ -113,7 +115,7 @@ fn cover_frame(mut v: dom.View<Msg>, class: str, source: str, small: bool, faile
             v.attr("fetchpriority", if small { "auto" } else { "high" })
             v.attr("alt", "")
             v.attr("src", source)
-            v.first("cover", "200")
+            if soon.len() > 0 { v.first("cover", "200 $soon") } else { v.first("cover", "200") }
             v.on("error", failed)
             if came is .Some(m) { v.on("load", m) }
         }

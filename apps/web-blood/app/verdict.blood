@@ -7,8 +7,10 @@ const RATINGS: [(str, str); 3] = [("loved", "Loved it"), ("liked", "Liked it"), 
 struct Verdict {
     /// The book this is about, while its page is shown.
     of: str = ""
-    /// The server answered. One without ratings never does, and nothing shows.
+    /// The buttons show at once, before the server says what was chosen, unless it gave no answer to that before.
     known: bool = false
+    /// Where ratings are not to be had, by server: nothing shows there until one is.
+    lacks: str = ""
     /// "" for none. `kept` is what the server has.
     value: str = ""
     kept: str = ""
@@ -16,8 +18,8 @@ struct Verdict {
     asking: u32 = 0
     /// Only the newest choice may change what is shown.
     turn: u32 = 0
-    /// Answers with their ETags, by book.
-    tags: Map<str, (str, str)> = Map.new<str, (str, str)>()
+    /// By book: an ETag, what the server said with it, and what was last seen or saved here, which shows until it says more.
+    tags: Map<str, (str, str, str)> = Map.new<str, (str, str, str)>()
 }
 
 @derive(Copy)
@@ -28,9 +30,11 @@ fn App.settle_verdict(mut a: App, mut p: dom.Page<Msg>) {
     if a.shell.face != Face.Now { if a.details.at is .Some(i) { let b = a.library.books[i]; if b.reading_status() == rules.ReadingStatus.Finished && b.source != "device" { of = b.id.clone() } } }
     if of == a.verdict.of { return }
     p.stop(a.verdict.asking)
-    let tags = a.verdict.tags.clone()
-    a.verdict = Verdict { of: of.clone(), tags, turn: a.verdict.turn + 1 }
+    let (tags, lacks) = (a.verdict.tags.clone(), a.verdict.lacks.clone())
+    a.verdict = Verdict { of: of.clone(), tags, lacks, turn: a.verdict.turn + 1 }
     if of.len() == 0 { return }
+    a.verdict.known = a.verdict.lacks != a.server_key()
+    if a.verdict.tags.get_cloned(of) is .Some(t) { a.verdict.value = t.2.clone(); a.verdict.kept = t.2.clone() }
     let etag = if a.verdict.tags.get_cloned(of) is .Some(t) { t.0.clone() } else { "" }
     a.verdict.asking = a.ask_again(mut p, "/api/books/${rules.percent(of)}/rating", etag, "", .Verdict(.Got))
 }
@@ -41,8 +45,9 @@ fn App.at_verdict(mut a: App, mut p: dom.Page<Msg>, m: VerdictMsg, h: dom.Heard)
             a.verdict.asking = 0
             let of = a.verdict.of.clone()
             let now = ""
-            if h.status == 304 { if a.verdict.tags.get_cloned(of) is .Some(t) { now = t.1.clone() } } else if h.status == 200 { now = text_in(h.text, "rating"); if h.tag.len() > 0 { a.verdict.tags.insert(of, (h.tag.clone(), now.clone())) } } else { return }
+            if h.status == 304 { if a.verdict.tags.get_cloned(of) is .Some(t) { now = t.1.clone() } } else if h.status == 200 { now = text_in(h.text, "rating"); if h.tag.len() > 0 { a.verdict.tags.insert(of, (h.tag.clone(), now.clone(), now.clone())) } } else { a.verdict.known = false; a.verdict.lacks = a.server_key(); return }
             a.verdict.known = true
+            a.verdict.lacks = ""
             a.verdict.value = now.clone()
             a.verdict.kept = now
         }
@@ -52,13 +57,15 @@ fn App.at_verdict(mut a: App, mut p: dom.Page<Msg>, m: VerdictMsg, h: dom.Heard)
             let to = if a.verdict.value == word { "" } else { word }
             a.verdict.value = to.clone()
             a.verdict.failed = false
+            // What was chosen now counts more than an answer still to come.
+            p.stop(a.verdict.asking); a.verdict.asking = 0
             a.verdict.turn += 1
             let turn = a.verdict.turn
             a.ask(mut p, "PUT", "/api/books/${rules.percent(a.verdict.of)}/rating", .Some("{\"rating\":${if to.len() > 0 { quoted(to) } else { "null" }}}"), .Verdict(.Saved(turn)))
         }
         .Saved(turn) => {
             if turn != a.verdict.turn { return }
-            if went_well(h) { a.verdict.kept = a.verdict.value.clone(); let (of, now) = (a.verdict.of.clone(), a.verdict.value.clone()); a.rating_told(of, now) } else { a.verdict.value = a.verdict.kept.clone(); a.verdict.failed = true }
+            if went_well(h) { a.verdict.kept = a.verdict.value.clone(); if a.verdict.tags.get_cloned(a.verdict.of) is .Some(t) { a.verdict.tags.insert(a.verdict.of.clone(), (t.0.clone(), t.1.clone(), a.verdict.value.clone())) }; let (of, now) = (a.verdict.of.clone(), a.verdict.value.clone()); a.rating_told(of, now) } else { a.verdict.value = a.verdict.kept.clone(); a.verdict.failed = true }
         }
     }
 }
