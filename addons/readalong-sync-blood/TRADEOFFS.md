@@ -1,7 +1,7 @@
 # Trade-offs, weak spots and gaps in the read-along add-on
 
-"The reference" is `recognize.mjs` in `addons/readalong-sync` with sherpa-onnx. The add-on is still built and shipped
-as before; this one has to be put in its place by hand.
+"The reference" is `recognize.mjs` in `addons/readalong-sync` with sherpa-onnx. Releases still build that
+add-on. `tools/package_addon.py` builds this one, without Node, and both servers install it.
 
 ## Measured on 2026-12-23
 
@@ -77,8 +77,9 @@ are unsure, at worst 43 of 66 words the same in French; over 18 runs both find 3
 
 ## Trade-offs made on purpose
 
-- **Lining up hears the recording again,** though the server has often just done so. That costs 3 to 5 times the processor
-  time and makes long pieces slower than with echogarden. The server could hand over the words it has.
+- **Lining up hears the recording again only when it has to.** `serve` leaves the words of its last six sounds in the server's scratch folder,
+  with a hash for each tenth of a second. `align` takes them only when every tenth is the same, and otherwise listens itself. That
+  works with the small model only. A 386 s chapter: 11.7 s instead of 19.8, with today's add-on 61 s, one run each.
 - A text that nobody reads, and silence, give an empty timeline. echogarden spreads the text over the sound.
 - An opening quote belongs to its own sentence, and "St." or "No. 7" do not end one.
 
@@ -89,18 +90,33 @@ are unsure, at worst 43 of 66 words the same in French; over 18 runs both find 3
 ## Where the reference is still better
 
 - It runs on processors without AVX2, on ARM, on Macs and on Windows. This program needs Linux on x64 with AVX2.
-- It can use a graphics card, and it downloads its models. Whisper `small` was never tried here.
+- It can use a graphics card. Whisper `small` was never tried here.
 
 ## Not tested well, or not at all
 
 - **Two minutes of one reader** are all the human speech it has heard, and the longest book that was synced had three chapters of half a minute.
-- The larger model (0.6B) has never run. `plan` offers it when its files are there, as the reference does, with a limit for
-  speed that was set for the reference.
+- The larger model (0.6B) heard synthetic speech only: 4,532 of 4,722 known words, today's 4,528, with 701 MB of memory instead of
+  1,045 for 20 s clips. No sync was led by it.
 - One word's end time differs for a reason nobody has found, and the differences in 15 s pieces were not followed up.
 - Damage inside a model file that leaves its size alone goes unnoticed, as in the reference. About 160 damaged files did
   not crash it.
 
+## Models and the package
+
+| | This add-on | Today's |
+|---|---|---|
+| Package | 135 MB | about 370 MB |
+| Installed | 219 MB | 825 MB |
+
+- Every model is pinned by size and SHA-256, Whisper too, by the hashes whisper.cpp's authors publish. Today's add-on fetches Whisper
+  without checking it. `verify_fetch.py` tries 66 things with made-up servers.
+- The small model and Whisper `tiny` were also fetched from the real addresses (2026-12-23). That showed what the made-up
+  server had not: the real archive names its files differently, and nothing came out of it. Of the 0.6B model only the
+  published hashes were compared.
+- It needs glibc 2.34 or newer (Debian 12, Ubuntu 22.04), and `tar` and `bzip2` to fetch the small model. The package has it already.
+
 ## Not ported
 
-Downloading models (they are used when they are there), and the graphics card. The add-on's package is still made with Node in
-it; `ADDON.json` here shows one without.
+The graphics card. Our own code ran the encoder's products on a GTX 1060 with right sums (`tools/gpu_trial`), but 73 s of speech with
+the 0.6B model would take about 3.5 s instead of 4.8 by estimate, and the small model takes 1.2 s on the processor. Today's add-on
+gains more with its own libraries: 168 s instead of 280 to 290 for 86 minutes, measured once before.

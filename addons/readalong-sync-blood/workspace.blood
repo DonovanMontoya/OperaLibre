@@ -1,3 +1,10 @@
 /// The read-along add-on's speech recogniser: NVIDIA Parakeet models on the processor, without Node or ONNX Runtime.
 /// It takes the place of `addons/readalong-sync/recognize.mjs`.
-Workspace { members: ["recognizer", "judge"] }
+Workspace {
+    members: ["recognizer", "judge"]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["http.tls", "tls"], caps: [.Fs] }
+    ]
+}

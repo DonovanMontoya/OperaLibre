@@ -100,9 +100,9 @@ pub fn choose(english: bool, memory: u64, speed: f64, accurate: bool) -> (Option
 priv fn quoted(x: Option<str>) -> str { if x is .Some(t) { std.json.encode(t) } else { "null" } }
 
 /// The plan as JSON.
-priv fn plan(language: str, gpu: bool, m: Machine) -> str needs { Host, Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random } {
+priv fn plan(language: str, gpu: bool, m: Machine) -> str needs { Host, Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } {
     if language != "en" { return "{\"model\":null,\"retryModel\":null}" }
-    let speed = try { known_speed(need_model(FAST)?, m)? } catch { Wrong { why } => {
+    let speed = try { known_speed(ensure_model(FAST)?.0, m)? } catch { Wrong { why } => {
         let note = "The add-on's Parakeet recognizer cannot run on this server, so this book uses whisper: $why"
         return "{\"model\":null,\"retryModel\":null,\"note\":${std.json.encode(note)}}"
     } }
@@ -110,8 +110,11 @@ priv fn plan(language: str, gpu: bool, m: Machine) -> str needs { Host, Crew, st
     if gpu { notes.push("GPU recognition is turned on but cannot be used, so this book uses the processor: this recognizer runs on the processor only.") }
     let accurate = false
     if m.memory >= ACCURATE_MIN_MEMORY {
-        accurate = find_model(ACCURATE) is .Some(_)
-        if !accurate { notes.push("The larger speech model is not installed, and this recognizer does not download it. Put its files in ${cache_folder()}/$ACCURATE.") }
+        accurate = try {
+            let (folder, fetched) = ensure_model(ACCURATE)?
+            if fetched { notes.push("Downloaded the larger English speech model to $folder.") }
+            true
+        } catch { Wrong { why } => { notes.push("The larger speech model could not be downloaded: ${why.split("\n")[0]}"); false } }
     }
     let (first, second) = choose(true, m.memory, speed, accurate)
     let note = if notes.len() > 0 { "\"note\":${std.json.encode(std.text.join(notes, "\n"))}," } else { "" }

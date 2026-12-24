@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """A book synced by a real server with a real add-on: a sound file with three chapters, its EPUB, and the map that comes out.
 
-    verify_server.py SERVER ADDON_FOLDER [ECHOGARDEN_PACKAGES]
+    [LONG=1] verify_server.py SERVER ADDON_FOLDER [ECHOGARDEN_PACKAGES]
+
+LONG=1 makes one chapter of eight minutes instead, which a server walks through in windows.
 
 ADDON_FOLDER is an installed add-on with its ADDON.json; it is only read. Every sentence is spoken alone (flite), so the moment
 it begins is known. Nothing here reaches the internet if the caller sees to that.
@@ -14,6 +16,10 @@ CHAPTERS = [
     ("The Storm", "rms", ["By the third day of the storm the road to the village had disappeared, and with it every hope of a doctor.", "The old man walked up and down the kitchen, stopping now and then to listen at the door.", "The clock struck four.", "Outside, something heavy fell against the wall of the barn, and the horses began to scream.", "He took his coat, his gloves, and the old brass key that had belonged to his grandmother, and went out into the snow without a word to anyone.", "He could no longer bear to sit and wait for the news to come to him.", "The wind took his hat before he had gone ten steps.", "He let it go."]),
     ("The Light", "awb", ["Beyond the gate there was a light, small and yellow and perfectly still, where no light had any business to be.", "Perhaps it was a traveller, he thought, or perhaps the reflection of his own lamp upon the ice.", "He called out twice, and twice the wind carried the sound away.", "Then the light moved, slowly, as if someone had lifted it from the ground, and it began to come towards him across the field."]),
 ]
+if os.environ.get("LONG"):
+    import re
+    texts = [re.sub(r"\s+", " ", (pathlib.Path(__file__).parent / f"texts/{n}.txt").read_text()) for n in ("alice", "storm", "ledger")]
+    CHAPTERS = [("All of It", "slt", [l for t in texts for l in re.split(r"(?<=[a-z][.!?]) (?=[A-Z])", t) if len(l) > 20] + [l for c in CHAPTERS for l in c[2] if not any(l in t for t in texts)])]  # Nothing twice: two places would both be right.
 work = pathlib.Path(tempfile.mkdtemp(prefix="opl-addon-")); good = bad = 0
 
 
@@ -42,7 +48,7 @@ for n, (title, voice, lines) in enumerate(CHAPTERS):
 run("ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", work / "list", "-i", work / "meta", "-map_metadata", "1", "-c:a", "aac", "-b:a", "64k", book / "The Light.m4b")
 with zipfile.ZipFile(book / "The Light.epub", "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("mimetype", "application/epub+zip"); z.writestr("META-INF/container.xml", "<container><rootfiles><rootfile full-path='o.opf'/></rootfiles></container>")
-    z.writestr("o.opf", "<package><metadata><dc:title>The Light</dc:title><dc:language>en</dc:language></metadata><manifest><item id='nav' href='nav.xhtml' media-type='application/xhtml+xml' properties='nav'/>" + "".join(f"<item id='c{i}' href='c{i}.xhtml' media-type='application/xhtml+xml'/>" for i in range(3)) + "</manifest><spine>" + "".join(f"<itemref idref='c{i}'/>" for i in range(3)) + "</spine></package>")
+    z.writestr("o.opf", "<package><metadata><dc:title>The Light</dc:title><dc:language>en</dc:language></metadata><manifest><item id='nav' href='nav.xhtml' media-type='application/xhtml+xml' properties='nav'/>" + "".join(f"<item id='c{i}' href='c{i}.xhtml' media-type='application/xhtml+xml'/>" for i in range(len(CHAPTERS))) + "</manifest><spine>" + "".join(f"<itemref idref='c{i}'/>" for i in range(len(CHAPTERS))) + "</spine></package>")
     z.writestr("nav.xhtml", "<html><body><nav epub:type='toc'><ol>" + "".join(f"<li><a href='c{i}.xhtml'>{c[0]}</a></li>" for i, c in enumerate(CHAPTERS)) + "</ol></nav></body></html>")
     for i, (t, _, lines) in enumerate(CHAPTERS): z.writestr(f"c{i}.xhtml", f"<html><head><title>{t}</title></head><body><h1>{t}</h1><p>{' '.join(lines[:3])}</p><p>{' '.join(lines[3:])}</p></body></html>")
 
@@ -88,10 +94,12 @@ try:
     found, errors = {" ".join(plain(f.get("text", ""))): f for f in m.get("fragments", [])}, []
     for line, at in known:
         f = found.get(" ".join(plain(line)))
+        # Long sentences with quotes in them are cut in more than one way. Their beginning is enough.
+        if f is None and os.environ.get("LONG"): f = next((q for w, q in found.items() if w.startswith(" ".join(plain(line)[:5]))), None)
         if f is None: errors.append(None)
         else: errors.append(abs(float(f.get("startSeconds", f.get("start", -99))) - at))
     missing = [known[i][0] for i, e in enumerate(errors) if e is None]; e = sorted(x for x in errors if x is not None)
-    check(f"every sentence has its place ({len(known)})", not missing, missing)
+    check(f"every sentence has its place ({len(known) - len(missing)} of {len(known)})", len(missing) <= (len(known) // 10 if os.environ.get("LONG") else 0), missing)
     if e: check(f"where it is spoken: middle error {e[len(e) // 2] * 1000:.0f} ms, worst {e[-1] * 1000:.0f} ms", e[-1] < 0.5, e)
     print(f"{marks[-1][2]:.0f} s of sound in {took:.1f} s")
 finally:

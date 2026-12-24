@@ -26,10 +26,20 @@ priv fn signed_weights(g: Graph, file: [u8], inputs: Vec<str>, at: u64, scale_at
     let zero = g.tensors[g.find(inputs[scale_at + 1])?]
     let t = g.tensors[i]
     if t.kind != Kind.Signed || t.dims.len() != 3 || t.dims[0] != 1 || t.dims[2] != size * 4 || t.size != t.count()? || zero.whole != 0 || !(scale.number > 0.0f32) { fail damaged() }
-    let moved = Vec.with_capacity<u8>(t.size)
-    for b in file[t.at..t.at + t.size] { moved.push(b ^ 128u8) }
+    let moved = moved_up(file[t.at..t.at + t.size])
     let w = Weights { at: 0, rows: t.dims[1], cols: size * 4, zero: 128, scale: scale.number, turned: false }
     (w, w.unpacked(moved.view_of()))
+}
+
+priv fn moved_up(signed: [u8]) -> Vec<u8> { let out = Vec.with_capacity<u8>(signed.len()); for b in signed { out.push(b ^ 128u8) }; out }
+
+/// A step of the joiner, unpacked. The small model has it unsigned, the larger one signed.
+priv fn joiner_step(j: Graph, file: [u8], node: str, bias: str) -> (Linear, Vec<i16>) needs { std.tasks.Tasks } fails { Wrong } {
+    if !j.is_signed(node) { let l = step(j, file, node, bias)?; let ready = l.w.unpacked(file); return (move l, move ready) }
+    let w = j.step_of(node, .Signed)?
+    let moved = moved_up(file[w.at..w.at + w.rows * w.cols])
+    let here = Weights { at: 0, rows: w.rows, cols: w.cols, zero: w.zero, scale: w.scale, turned: w.turned }
+    (Linear { w: here, bias: offsets(j, file, bias, w.cols)? }, here.unpacked(moved.view_of()))
 }
 
 pub fn Decoder.read(d: Graph, df: [u8], j: Graph, jf: [u8], encoder_width: u64, notes: Graph) -> Decoder needs { std.tasks.Tasks } fails { Wrong } {
@@ -53,9 +63,9 @@ pub fn Decoder.read(d: Graph, df: [u8], j: Graph, jf: [u8], encoder_width: u64, 
         })
     }
     if memories.len() == 0 || size % 16 != 0 { fail wrong(unknown) }
-    let heard = step(j, jf, "/enc/MatMul", "enc.bias")?
-    let said = step(j, jf, "/pred/MatMul", "pred.bias")?
-    let choose = step(j, jf, "/joint_net/joint_net.2/MatMul", "joint_net.2.bias")?
+    let (heard, heard_ready) = joiner_step(j, jf, "/enc/MatMul", "enc.bias")?
+    let (said, said_ready) = joiner_step(j, jf, "/pred/MatMul", "pred.bias")?
+    let (choose, choose_ready) = joiner_step(j, jf, "/joint_net/joint_net.2/MatMul", "joint_net.2.bias")?
     let inner = heard.w.cols
     let pieces = (notes.note("vocab_size") ?? 0) + 1
     if heard.w.rows != encoder_width || said.w.rows != size || said.w.cols != inner || choose.w.rows != inner || inner % 16 != 0 { fail wrong(unknown) }
@@ -64,7 +74,7 @@ pub fn Decoder.read(d: Graph, df: [u8], j: Graph, jf: [u8], encoder_width: u64, 
         pieces, shorter: notes.note("subsampling_factor") ?? 8, size
         table: df[d.tensors[table].at..d.tensors[table].at + d.tensors[table].size].to_vec(), table_zero: d.tensors[d.find("prediction.embed.weight_zero_point")?].whole.to_i32(), table_scale: d.tensors[d.find("prediction.embed.weight_scale")?].number
         memories: move memories
-        heard_ready: heard.w.unpacked(jf), said_ready: said.w.unpacked(jf), choose_ready: choose.w.unpacked(jf)
+        heard_ready: move heard_ready, said_ready: move said_ready, choose_ready: move choose_ready
         heard: move heard, said: move said, choose: move choose
     }
 }

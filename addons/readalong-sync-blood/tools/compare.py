@@ -49,7 +49,7 @@ t = time.time(); p = subprocess.run([rec, 'serve', '--model=parakeet-tdt-110m', 
 run = lambda *a, e=env: subprocess.run([rec, *a], env=e, capture_output=True, text=True, timeout=60)
 check('no command: usage', run().returncode == 1 and 'Usage' in run().stderr)
 check('unknown model', run('transcribe', 'a', 'b', '--model=x').stderr.strip() == 'Unknown speech model: x')
-p = run('serve', '--model=parakeet-tdt-0.6b-v2'); check('a model that is not there', p.returncode == 1 and 'does not download' in p.stderr)
+p = run('serve', '--model=parakeet-tdt-0.6b-v2'); check('a model that is neither there nor to be had (run this without a network)', p.returncode == 1 and 'could not be reached' in p.stderr, p.stderr)
 check('check', run('check').returncode == 0)
 M = pathlib.Path(models) / 'parakeet-tdt-110m'; D = pathlib.Path(scratch) / 'm' / 'parakeet-tdt-110m'; D.mkdir(parents=True); e2 = {**env, 'OPERALIBRE_READALONG_MODELS': str(D.parent)}
 def fresh():

@@ -1,7 +1,7 @@
 # The read-along add-on in Blood
 
 One program in the place of Node, `recognize.mjs`, sherpa-onnx, ONNX Runtime, echogarden and whisper.cpp, on the processor:
-- the recogniser's commands (`plan`, `serve`, `transcribe --model=`, `probe`, `check`) with the same replies and files;
+- the recogniser's commands (`plan`, `serve`, `transcribe --model=`, `fetch`, `probe`, `check`) with the same replies and files;
 - echogarden's `align`, `detect-speech-language` and `transcribe --engine=whisper`, as far as the servers use them.
 
 `ADDON.json` shows how the add-on is described when this is all of it: `cli` and `recognizer` are both this program, and the
@@ -21,6 +21,8 @@ servers need no change. `addon-shim.mjs` is for an add-on that keeps Node: shipp
 | `script.blood`, `language.blood` | the text: words, sentences, numbers as they are read, its language |
 | `match.blood`, `fine.blood`, `align.blood` | alignment |
 | `models.blood`, `plan.blood`, `main.blood` | finding models, choosing them, the commands |
+| `fetch.blood` | fetching models |
+| `lately.blood` | the words `serve` leaves for `align` |
 
 ## What the servers ask of the add-on
 Both servers run the same command lines (`apps/server/src/sync/{aligner,runtime,planning}.rs`, `chapter_notes.rs:644`;
@@ -72,6 +74,34 @@ When nothing of the text is heard the timeline is empty. echogarden spreads the 
 Sentences are cut as echogarden cuts them but for two things: a quote that opens a sentence belongs to it, and "St.", "No. 7" and
 the like do not end one.
 
+## What was just heard
+A server has a window recognised by `serve` and then calls `align` with the same window, or with the part of it that ends in a pause.
+Hearing it again was nine tenths of the work. So `serve` leaves the words of its last six sounds beside the sound file, as
+`.heard-*`, 10 to 60 KB each, with a hash of every tenth of a second. `align` looks for its own samples there, at any offset. It takes the words
+only when every whole tenth is the same; anything else is heard as before. For the same sound the answer is the same to the byte.
+
+- Files are only left where the answer goes to the folder the sound is in, as servers do it. They go when `serve` ends, or with
+  the server's scratch folder when it was killed.
+- Only the small model's words are kept, because those are the ones `align` would hear.
+- A sound that was cut at another place by a resampler has other samples and is heard again.
+
+## Fetching models
+`fetch ID FOLDER` puts a model into `FOLDER/ID`. `plan`, `serve` and `transcribe --model=` fetch into the cache what they miss, when today's
+add-on does. Addresses, sizes and SHA-256 are the ones in `recognize.mjs`, in `models.blood`.
+
+- HTTPS only, also after a redirect, with the system's certificates. A request holds the host, `User-Agent: blood` and the place to go on from.
+- A file grows as `NAME.part` and gets its name when its SHA-256 is right. A broken line is taken up again up to four times in a row, and
+  by the next call. A part stays when the network failed, and goes when its bytes are wrong or the disk is full.
+- The folder is locked while one process fetches. Others wait and then find the files there.
+- The small model comes as an archive. Only the files in it are pinned, `tar` and `bzip2` take them out, and it starts anew each time. An installed add-on has them.
+- Whisper comes from whisper.cpp's own authors (`huggingface.co/ggerganov/whisper.cpp`, one fixed revision, MIT), when a server first asks for a size.
+  Sizes and SHA-256 are those that page publishes. echogarden fetches archives of the same files without checking them.
+- The model for graphics cards is refused, because this program cannot use it.
+
+## The package
+`tools/package_addon.py` makes it, without Node: the program, ffmpeg with its licence, the small model, notices, `ADDON.json`. It fails when the packaged
+program cannot start or cannot hear. The same files give the same archive, byte for byte. The program needs glibc 2.34 (Debian 12, Ubuntu 22.04).
+
 ## Whisper
 echogarden 3.4.0 runs Whisper with whisper.cpp and its GGML files, not with ONNX. Those files are read where echogarden put them
 (`~/.local/share/echogarden/packages`), or from the models folder as `ggml-<id>.bin`; nothing is written there. Kept as they are,
@@ -111,8 +141,30 @@ Measured in turns with echogarden on the same recordings (`bench.py`, medians, a
 | Whisper `tiny.en`, 73 s | 2.3 s, 9 s, 163 MB | 6.7 s, 23 s, 553 MB |
 | Whisper `base.en`, 73 s | 5.0 s, 20 s, 282 MB | 14.5 s, 51 s, 681 MB |
 
-`align` costs more processor time because it hears the recording; nine tenths of it is that. The server has often heard the same
-stretch just before, but has no way to hand the words over.
+These are for `align` on its own. After `serve` has heard the same sound, `align`
+needs 0.08 s of processor time for 40 s of speech instead of 4 s. A chapter of 386 s synced by a server (2026-12-23, one run each):
+
+| | time | processor, with making the test's book |
+|---|---|---|
+| Blood server, before | 19.8 s | 124 s |
+| Blood server, now | 11.7 s | 76 s |
+| Rust server, now | 9.7 s | |
+| Rust server, today's add-on | 61.1 s | 213 s |
+
+## The graphics card
+Not used. `tools/gpu_trial` is what was tried on a GTX 1060 (2026-12-23): the 8-bit product, nine tenths of the encoder's arithmetic, in PTX of our own.
+It works without CUDA's libraries, through the driver alone, and every sum is exact.
+
+| 73 s of speech, 0.6B model, 4 threads | |
+|---|---|
+| all of it on the processor | 4.8 s, of which the products 3.4 s |
+| the products on the card: 579 billion at 240 to 300 billion a second, with transfers | about 2.2 s |
+| so all of it with the card, reckoned | about 3.5 s |
+| the small model on the processor | 1.2 s |
+
+The rest would have to move to the card too, rounding by rounding, for at best 2 s. The card did 366 billion products a second alone, a sixth of
+what its arithmetic allows, so a better kernel may exist. Blood cannot call a function it found with `dlopen`, so the card would need a program of its own
+that is linked with `libcuda`.
 
 ## Tests
 `blood test --release`, then with the scripts in `tools/`:
@@ -126,9 +178,11 @@ stretch just before, but has no way to hand the words over.
 - `verify_server.py SERVER ADDON_FOLDER [PACKAGES]`: a book synced by a real server, Blood or Rust, with an installed add-on.
 - `verify_whisper.py`: damaged models, sound without speech, being stopped.
 - `whisper_tap.mjs` and `judge whisper`: scores and attention, number by number, beside whisper.cpp's.
+- `verify_fetch.py`: fetching from a made-up github.com and huggingface.co, and everything a server, a disk or a signal can do to it.
+- `verify_package.py`: a Blood or Rust server installs the package from a made-up release.
+- `verify_lately.py`: `align` after `serve`: when it may take the words, and whether they are as good.
 - `damage_encoder.py` changes the encoder file's description.
 - `ort_tap.c` and `judge` compare every graph number by number; `tap_model.py` adds inner numbers to what a model answers.
 
 ## Not here
-The graphics card and downloading models. The 0.6B model has never been run: nothing in the code is
-tied to the small model's sizes, but only a test can show that it works.
+The graphics card.

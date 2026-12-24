@@ -179,16 +179,28 @@ pub fn Graph.note(g: Graph, name: str) -> Option<u64> {
     n
 }
 
+/// Whether the node whose output is `name` has signed weights.
+pub fn Graph.is_signed(g: Graph, name: str) -> bool {
+    let .Some(inputs) = g.sources.get_view("${name}_output_0_output_quantized") else { return false }
+    if inputs.len() < 2 { return false }
+    let i: Option<u64> = try g.find(inputs[1])
+    let t = g.tensors[i ?? 0]
+    t.kind == Kind.Signed
+}
+
 /// The weights of the node whose output is `name`: a matrix product or a convolution of 8-bit numbers.
-pub fn Graph.step(g: Graph, name: str) -> Weights fails { Wrong } {
+pub fn Graph.step(g: Graph, name: str) -> Weights fails { Wrong } { g.step_of(name, .Byte)? }
+
+/// The same for weights of a given kind. Signed ones count from -128 in the file; the kernel reads them moved up by 128.
+pub fn Graph.step_of(g: Graph, name: str, kind: Kind) -> Weights fails { Wrong } {
     let .Some(inputs) = g.sources.get_view("${name}_output_0_output_quantized") else { fail wrong("The speech model has no step named $name.") }
     if inputs.len() < 4 { fail damaged() }
     let t = g.tensors[g.find(inputs[1])?]
     let base = inputs[1].strip_suffix("_quantized") ?? ""
-    let zero = g.tensors[g.find(inputs[3])?].whole
+    let zero = g.tensors[g.find(inputs[3])?].whole + (if kind == Kind.Signed { 128i64 } else { 0i64 })
     let scale = g.tensors[g.find("${base}_scale")?].number
     let n = t.count()?
-    if t.kind != Kind.Byte || t.size != n || t.dims.len() < 2 || zero < 0 || zero > 255 || n == 0 || !(scale > 0.0f32) { fail damaged() }
+    if t.kind != kind || t.size != n || t.dims.len() < 2 || zero < 0 || zero > 255 || n == 0 || !(scale > 0.0f32) { fail damaged() }
     // A matrix is inputs by outputs. A convolution is outputs by inputs, and by the places of its window.
     let turned = t.dims.len() > 2
     if turned { Weights { at: t.at, rows: n / t.dims[0], cols: t.dims[0], zero: zero.to_i32(), scale, turned } }
