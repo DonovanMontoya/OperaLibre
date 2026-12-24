@@ -296,8 +296,8 @@ final class AudiobookPlayerTests: XCTestCase {
                                    bookOffsetSeconds: Double(index * 10), title: "Track \(index)", artist: "Fixture",
                                    album: "Queue", chapters: [])
         }
-        // The queue has somewhere to go on to by itself.
-        for track in tracks.dropFirst() { try writeSilentWAV(to: track.url, seconds: 10) }
+        // The queue has somewhere to go on to by itself, in tracks shorter than the saved place.
+        for track in tracks.dropFirst() { try writeSilentWAV(to: track.url, seconds: 3) }
         var queuePlayer: AVQueuePlayer?
         var firstItem: AVPlayerItem?
         var engine = AudiobookPlayer(checkpointStore: store)
@@ -315,7 +315,7 @@ final class AudiobookPlayerTests: XCTestCase {
             }
             let observer = PlayerEventObserver()
             engine.observer = observer
-            engine.load(AudiobookLoadRequest(url: tracks[0].url, positionSeconds: store.read()?.positionSeconds ?? 4,
+            engine.load(AudiobookLoadRequest(url: tracks[0].url, positionSeconds: store.read()?.positionSeconds ?? 7,
                 rate: 1, volume: 0, gain: 1, autoplay: false, recoveryScopeKey: "no-server",
                 recoveryTrackId: tracks[0].trackId, recoveryBookOffsetSeconds: 0, queue: tracks))
             let passedOver = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -325,17 +325,27 @@ final class AudiobookPlayerTests: XCTestCase {
             // The queue reports its move after the item it left.
             RunLoop.current.run(until: Date().addingTimeInterval(0.3))
             XCTAssertEqual(engine.status.trackId, "track-0", "Launch \(launch) moved the place on")
-            XCTAssertEqual(engine.status.positionSeconds, 4, accuracy: 0.01)
+            XCTAssertEqual(engine.status.positionSeconds, 7, accuracy: 0.01)
             let checkpoint = try XCTUnwrap(engine.recoveryState(forScope: "no-server"))
             XCTAssertEqual(checkpoint.trackId, "track-0")
-            XCTAssertEqual(checkpoint.positionSeconds, 4, accuracy: 0.01)
+            XCTAssertEqual(checkpoint.positionSeconds, 7, accuracy: 0.01)
         }
+
+        // Skipping back moves in the track that failed, not in the one the queue went on to.
+        engine.skip(bySeconds: -1)
+        let skipped = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            store.read()?.positionSeconds == 6
+        }, object: nil)
+        wait(for: [skipped], timeout: 5)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertEqual(store.read()?.trackId, "track-0")
+        XCTAssertEqual(try XCTUnwrap(store.read()).positionSeconds, 6, accuracy: 0.01)
 
         // Once the file can be reached, play goes on from the same place.
         try writeSilentWAV(to: tracks[0].url, seconds: 10)
         engine.play()
         let playing = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            engine.status.isPlaying && engine.status.trackId == "track-0" && engine.status.positionSeconds > 4.1
+            engine.status.isPlaying && engine.status.trackId == "track-0" && engine.status.positionSeconds > 6.1
         }, object: nil)
         wait(for: [playing], timeout: 6)
     }

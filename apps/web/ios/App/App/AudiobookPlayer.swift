@@ -495,6 +495,16 @@ public final class AudiobookPlayer {
         failedPlaybackPosition = nil
         pendingPosition = position
         initialSeekComplete = false
+        if let failedItem = failedPlaybackItem, player?.currentItem !== failedItem {
+            // The queue has left the track that failed, so nothing in it can take this
+            // seek. Loading that track again brings it to the new position.
+            if intentional {
+                isClipPreview = false
+                pendingRemoteIntentionalSeek = true
+            }
+            _ = reloadActiveItem(failedItem, streamRetryPosition: nil)
+            return
+        }
         guard let player, let item = player.currentItem else { return }
         if intentional {
             isClipPreview = false
@@ -1145,11 +1155,11 @@ public final class AudiobookPlayer {
         remoteCommandTargets.append(commands.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard
                 let self,
-                let player = self.player,
+                self.player != nil,
                 let positionEvent = event as? MPChangePlaybackPositionCommandEvent
             else { return .commandFailed }
             let chapterStart = self.activeNowPlayingChapter()?.startSeconds ?? 0
-            let itemDuration = self.finiteSeconds(player.currentItem?.duration ?? .invalid)
+            let itemDuration = self.activeItemDuration()
             let requestedPosition = max(0, positionEvent.positionTime + chapterStart)
             let position = itemDuration > 0 ? min(itemDuration, requestedPosition) : requestedPosition
             self.performSeek(to: position, intentional: true)
@@ -1157,9 +1167,15 @@ public final class AudiobookPlayer {
         })
     }
 
+    /// The queue can be past the track the book is on once that track failed.
+    private func activeItemDuration() -> Double {
+        guard queuedItems.indices.contains(activeQueueIndex) else { return 0 }
+        return finiteSeconds(queuedItems[activeQueueIndex].duration)
+    }
+
     private func seekFromRemote(by offset: Double) {
-        guard let player else { return }
-        let duration = finiteSeconds(player.currentItem?.duration ?? .invalid)
+        guard player != nil else { return }
+        let duration = activeItemDuration()
         let position = stablePlayerPosition()
         let target = max(0, duration > 0 ? min(duration, position + offset) : position + offset)
         performSeek(to: target, intentional: true)
