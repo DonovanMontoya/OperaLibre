@@ -67,11 +67,18 @@ def plain(s, v, key=""):
         for k, n in s.names.items(): v = v.replace(k, n)
         if re.fullmatch(r"[\w-]{43}", v): return s.names.setdefault(v, f"id{sum(n.startswith('id') for n in s.names.values())}")
     return v
+def in_step(out):
+    """Books read within a second of each other can come in either order: each server counts in whole seconds, at its own moment."""
+    lists = [(s.last or {}).get("recentBooks") if isinstance(s.last, dict) else None for s in servers]
+    if not all(lists) or len(lists[0]) != len(lists[1]): return
+    at = [{s.names.get(x["id"], x["id"]): float(x["updatedAt"]) for x in l} for s, l in zip(servers, lists)]; a, b = (o[1]["recentBooks"] for o in out); order = [x["id"] for x in a]
+    if at[0].keys() == at[1].keys() and all(abs(t[x["id"]] - t[y["id"]]) <= 1 for i, y in enumerate(b) for x in b[:i] if order.index(x["id"]) > order.index(y["id"]) for t in at): b.sort(key=lambda x: order.index(x["id"]))
 def same(name, who, method, path, body=None, quiet=False):
     out = []
     for s in servers:
         f = lambda x: x(s) if callable(x) else x
         st, d = s.ask(who, method, f(path), f(body)); s.last = d; out.append((st, plain(s, d) if st not in (422,) else None))
+    if out[0][1] != out[1][1]: in_step(out)
     g = gap(*out)
     if not quiet or g: check(f"{name} ({out[0][0]})", not g, "\n  " + "\n  ".join(g[:5]))
     return not g

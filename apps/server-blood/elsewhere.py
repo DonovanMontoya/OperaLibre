@@ -60,28 +60,32 @@ def connect(database, *rest, **more):
     return real_connect(database, *rest, **more)
 
 
-def wrapped(script, at):
-    """A Windows program that runs a Python script, as `pip` makes them: a small starter, which Python to use, and what to run."""
+def wrapped(script, at, name=None):
+    """A Windows program that runs a Python script, as `pip` makes them: a small starter, which Python to use, and what to run.
+    The script is told it was started as `name`."""
     try: import distlib; starter = pathlib.Path(distlib.__file__).with_name("t64.exe")
     except ImportError: starter = pathlib.Path(os.environ["BLOOD_TOOLS"]) / "t64.exe"
     inside = io.BytesIO(); python = os.environ.get("BLOOD_PYTHON", sys.executable)
-    with zipfile.ZipFile(inside, "w") as z: z.writestr("__main__.py", f"import runpy, sys; sys.argv[0] = {str(script)!r}; runpy.run_path(sys.argv[0], run_name='__main__')")
-    pathlib.Path(at).write_bytes(starter.read_bytes() + f"#!{python}\r\n".encode() + inside.getvalue()); os.chmod(at, 0o755)
+    with zipfile.ZipFile(inside, "w") as z: z.writestr("__main__.py", f"import sys; sys.argv[0] = {name or str(script)!r}; exec(compile(open({str(script)!r}, encoding='utf8').read(), {str(script)!r}, 'exec'))")
+    pathlib.Path(at).write_bytes(starter.read_bytes() + f"#!{python} -X utf8\r\n".encode() + inside.getvalue()); os.chmod(at, 0o755)
     return str(at)
 
 
-# R is the Rust server, B the Blood one and T the folder with tagged files. Each gets a folder of its own as well.
+# R is the Rust server, B the Blood one, T the folder with tagged files and O a folder of its own, which comes last if it is not named.
 SUITES = {**{n: "RB" for n in "accounts admin history year files backup cue ebooks zips shelf agents audio packets delivery export legacy sync libation move".split()},
           "library": "RBT", "progress": "RBT", "crash": "BT", "media": "B"}
+# These need a Rust server with the patches in `reference/`, which reach a stand-in instead of a service.
+PATCHED = {"libro": "RB", "notes": "RB", "make": "RBO8R"}
 if not (WINDOWS or WITH): SUITES["kept"] = "B"  # It writes to the database of a running server, which Windows does not let it.
 
 
 def every(rust, blood, tagged, scratch, *names):
     scratch = pathlib.Path(scratch).resolve(); scratch.mkdir(parents=True, exist_ok=True); given = dict(zip("RBT", (os.path.abspath(p) for p in (rust, blood, tagged)))); failed = []
+    if b"OPERALIBRE_TEST_LIBRO" in pathlib.Path(rust).read_bytes(): SUITES.update(PATCHED)
     for n in names or SUITES:
         began = time.time(); log = scratch / f"{n}.log"
         with open(log, "w") as f:
-            try: code = subprocess.run([sys.executable, "-W", "ignore", __file__, f"verify_{n}.py", *(given[c] for c in SUITES[n]), str(scratch / n)], stdout=f, stderr=subprocess.STDOUT, timeout=900).returncode
+            try: code = subprocess.run([sys.executable, "-W", "ignore", __file__, f"verify_{n}.py", *({**given, "O": str(scratch / n)}.get(c, c) for c in SUITES[n] + "O" * ("O" not in SUITES[n]))], stdout=f, stderr=subprocess.STDOUT, timeout=900).returncode
             except subprocess.TimeoutExpired: code = "too slow"
         lines = log.read_text(errors="replace").splitlines(); print(f"== {n}: {'ok' if code == 0 else f'exit {code}'} in {time.time() - began:.0f} s: {lines[-1][:200] if lines else ''}", flush=True)
         if code != 0:

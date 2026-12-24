@@ -55,7 +55,8 @@ lock screen buttons, Siri, calls, an iPad, a real phone, an update over today's 
 
 - The iPhone app needs iOS 17; today's needs 15.
 - One window on an iPad. A second one takes the page over and closes the first.
-- No Intel Macs and no simulator on them: Blood 0.0.19 does not compile for them.
+- No Intel Macs and no simulator on them: Blood 0.0.19 has no compiler for them. The launcher gets there by being
+  translated on Linux; that has not been tried with an app.
 - The Mac app's updates need a server with TLS 1.3. GitHub has it.
 - Covers on the lock screen no longer share the system's cache.
 - Some Swift stays (app, scene and CarPlay delegates, the shortcut, the widgets, the fold), and three small C files.

@@ -111,7 +111,11 @@ jobs:
       - name: Compile and link the Blood server
         run: python script/ci/link_blood.py "$RUNNER_TEMP/ir" "$RUNNER_TEMP/blood-server${{ matrix.ending }}" "apps/server-blood/shield/lib/${{ matrix.library }}"
       - name: Build the Rust server
-        run: cargo build --release --locked --manifest-path apps/server/Cargo.toml
+        # The patches let the tests name a stand-in for Libro.fm, Anthropic, OpenAI and the release page. They also shorten a few
+        # waits: Libro.fm's folder is looked at every second, not every 30, and gifts are tried again after 1 second, not 30.
+        run: |
+          for part in libro gifts updates; do git apply "apps/server-blood/reference/rust-$part.patch"; done
+          cargo build --release --locked --manifest-path apps/server/Cargo.toml
       - name: Get what the tests need
         working-directory: ${{ runner.temp }}
         run: |

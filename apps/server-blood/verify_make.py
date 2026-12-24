@@ -50,7 +50,10 @@ add("the first model crashes", "tracks", [S, M], trouble={"hear": {"where": [[*a
 add("one bad stretch", "chapters", [M, L, M], trouble={"align": {"from": 150, "to": 500, "kind": "stderr"}}); add("ffmpeg fails", "chapters", [S, S], trouble={"cut": {"from": 0, "to": 1e9, "kind": "stderr"}}); add("ffmpeg fails later", "chapters", [M, M, S], trouble={"cut": {"from": 100, "to": 1e9, "kind": "134"}})
 add("no text", "tracks", [S], no_text=True); add("slow", "tracks", [S] * 6, slow=.4); add("slow too", "tracks", [S] * 3, slow=.3); add("slow three", "tracks", [S] * 3, slow=.3)
 (work / "bin").mkdir(); (work / "bin" / "ffprobe").symlink_to(shutil.which("ffprobe"))
-for n in ("ffmpeg", "echogarden"): p = work / "bin" / n; p.write_text(f"#!/bin/sh\nexec /usr/bin/python3 -S -c 'import sys; sys.argv[0] = \"{n}\"; exec(compile(open(\"{here / 'fake_aligner.py'}\").read(), \"fake\", \"exec\"))' \"$@\"\n"); p.chmod(0o755)
+for n in ("ffmpeg", "echogarden"):
+    if os.environ.get("BLOOD_ON") == "windows": sys.path.insert(0, str(here)); from elsewhere import wrapped; wrapped(here / "fake_aligner.py", work / "bin" / f"{n}.exe", n)
+    if os.name == "nt": continue
+    p = work / "bin" / n; p.write_text(f"#!/bin/sh\nexec /usr/bin/python3 -S -c 'import sys; sys.argv[0] = \"{n}\"; exec(compile(open(\"{here / 'fake_aligner.py'}\").read(), \"fake\", \"exec\"))' \"$@\"\n"); p.chmod(0o755)
 (work / "none").mkdir()
 # Nothing here may reach the internet. The Rust server obeys these; Blood only ever gets addresses on this machine.
 NOWHERE = {k: "http://127.0.0.1:9" for k in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")} | {"NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}
@@ -61,7 +64,7 @@ class Server:
     def start(s):
         with socket.socket() as k: k.bind(("127.0.0.1", 0)); s.port = k.getsockname()[1]
         c = s.home / "server.config"; c.write_text(f"port = {s.port}\nlibrary_root = {s.lib}\ndata_dir = {s.home / 'data'}\nlibation_auto_refresh_hours = 0\n"); log = open(s.home / "log", "a")
-        s.p = subprocess.Popen([s.exe], env={"PATH": str(s.path), "HOME": str(s.home), "FAKE_ROOT": str(work), "OPERALIBRE_SERVER_CONFIG": str(c), "OPERALIBRE_TEST_FAULTS": "1", **NOWHERE, **({"OPERALIBRE_TEST_OPENAI": s.cloud} if s.cloud else {}), **s.fault}, cwd=s.home, stdout=log, stderr=log)
+        s.p = subprocess.Popen([s.exe], env={"PATH": str(s.path), "HOME": str(s.home), "FAKE_ROOT": str(work), "FAKE_HOME": str(s.home), "OPERALIBRE_SERVER_CONFIG": str(c), "OPERALIBRE_TEST_FAULTS": "1", **NOWHERE, **({"OPERALIBRE_TEST_OPENAI": s.cloud} if s.cloud else {}), **s.fault}, cwd=s.home, stdout=log, stderr=log)
         for _ in range(1200):
             try:
                 if s.ask("GET", "/api/health")[1]["ready"]: return

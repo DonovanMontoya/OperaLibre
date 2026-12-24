@@ -141,7 +141,7 @@ pub fn kind_of_file(ext: str) -> str {
 
 pub fn companion(book: str, path: str, seen: Looked, seconds: Option<f64>) -> Companion {
     let ext = std.text.lower(extension(path))
-    let id = operalibre.stable_id(path)
+    let id = operalibre.stable_id(operalibre.shown_path(path))
     let kind = companion_kind(seen.look, ext, seconds)
     let document = kind != "image"
     Companion {

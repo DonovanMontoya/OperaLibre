@@ -9,6 +9,14 @@ test "Windows paths are read as the rest are" {
     assert with_slashes("D:\\") == "D:/"
 }
 
+test "the long form of a Windows path is written and read back" {
+    for (short, long) in [("C:/Books/Dune", "\\\\?\\C:\\Books\\Dune"), ("D:/", "\\\\?\\D:\\"), ("//nas/books/a", "\\\\?\\UNC\\nas\\books\\a")] {
+        assert long_form(short) == long
+        assert long_form(long) == long
+        assert with_slashes(long) == short
+    }
+}
+
 test "a Windows path that starts at the top is told from one that does not" {
     for p in ["C:\\a", "c:/a", "Z:\\", "\\\\nas\\books", "//nas/books"] { assert is_windows_root(p) }
     for p in ["", "a", "C:", "C:a", "1:\\a", "books\\a", "/a", "\\a"] { assert !is_windows_root(p) }

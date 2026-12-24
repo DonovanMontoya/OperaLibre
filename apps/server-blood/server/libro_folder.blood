@@ -58,13 +58,21 @@ priv fn folder_settings() -> FolderSettings needs { Libation, std.sys.Fs } fails
     let file = settings_file()
     try {
         if !std.sys.Fs.exists(file)? { return FolderSettings { folder: .None, imported: Map.new() } }
-        std.json.decode<FolderSettings>(std.sys.Fs.read_text(file)?)?
+        let s = std.json.decode<FolderSettings>(std.sys.Fs.read_text(file)?)?
+        FolderSettings { folder: s.folder.clone().map { move f => plain_path(f) }, imported: with_keys(s.imported, plain_path) }
     } catch { _ => fail StoreError { message: "the Libro.fm folder settings cannot be read" } }
+}
+
+priv fn with_keys(all: Map<str, Receipt>, form: fn(str) -> str) -> Map<str, Receipt> {
+    let out: Map<str, Receipt> = Map.new()
+    for k in all.keys() { if all.get_cloned(k) is .Some(r) { out.insert(form(k), r.clone()) } }
+    out
 }
 
 priv fn keep_folder(s: FolderSettings) needs { Libation, Packing, std.sys.Fs } fails { StoreError } {
     let file = settings_file()
-    try { std.sys.Fs.write_atomic(file, std.json.encode(s))?; Packing.copy_mode(384, file) } catch { std.sys.IoError { kind, .. } => fail StoreError { message: "the Libro.fm folder settings: ${kind.message()}" } }
+    let kept = FolderSettings { folder: s.folder.clone().map { move f => stored_path(f) }, imported: with_keys(s.imported, stored_path) }
+    try { std.sys.Fs.write_atomic(file, std.json.encode(kept))?; Packing.copy_mode(384, file) } catch { std.sys.IoError { kind, .. } => fail StoreError { message: "the Libro.fm folder settings: ${kind.message()}" } }
 }
 
 priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.lstat(whole_path(path)?)?.kind == std.sys.FileKind.Dir } catch { _ => false } }
@@ -93,7 +101,7 @@ pub fn watched_page(req: Req) -> Answer needs { Libation, Watched, Jobs, std.sys
     let job: Option<JobStatus> = .None
     for j in Jobs.all() { if j.kind == FOLDER_JOB { job = .Some(j.clone()); break } }
     let body = std.json.encode(now)
-    json_answer(200, "{\"folder\":${std.json.encode(s.folder)},${body[1..body.len() - 1]},\"job\":${std.json.encode(job)}}", req)
+    json_answer(200, "{\"folder\":${std.json.encode(s.folder.clone().map { move f => shown_path(f) })},${body[1..body.len() - 1]},\"job\":${std.json.encode(job)}}", req)
 }
 
 /// The folder in its real place, if it may be watched: not one inside or around the library or the server's data.
@@ -153,7 +161,7 @@ priv fn signature_of(files: Vec<str>) -> str needs { std.sys.Fs } fails { Folder
     for f in files {
         let s = try { std.sys.Fs.lstat(f)? } catch { std.sys.IoError { kind, .. } => fail FolderFail { why: kind.message() } }
         if s.kind != std.sys.FileKind.File { fail FolderFail { why: "A download changed while checking it." } }
-        h.update(f)
+        h.update(stored_path(f))
         let n = std.bytes.Bytes.new()
         n.push_u64_le(s.len)
         // The time counts in 128 bits, as older servers wrote it.

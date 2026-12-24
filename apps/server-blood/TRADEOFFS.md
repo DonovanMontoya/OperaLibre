@@ -205,7 +205,9 @@ One client on the same machine; differences under about 20% are noise.
   OPDS app, has talked to it. Packet streams are only checked by script.
 - **Real libraries.** All test audio is made by ffmpeg or damaged on purpose. `verify_library.py` and the
   speed test use small files; nothing larger than 400 MB, and no library above 1,500 books.
-- **Time.** Nothing has run longer than a few minutes, so slow leaks would not show.
+- **Time.** The longest run is 70 minutes (2026-12-24): both servers side by side, 400 books, six listeners at once, a
+  scan and a backup every two minutes, 234,000 requests each. Blood answered all of them and stayed between 42 and 56 MB
+  with no more files or threads open at the end than at the start; Rust went from 90 to 292 MB. A run of days is missing.
 - **Speed in the normal checks.** `verify_all.sh` does not run `compare_speed.py`, and small test libraries
   hid a scan that took 33 seconds until 2026-12-22.
 - **Two things at once.** Uploads, edits, scans, restores and conversions are mostly tested one at a time.
@@ -216,8 +218,11 @@ One client on the same machine; differences under about 20% are noise.
   off the internet.
 - **Other systems.** This is used on Linux on x86-64. For Windows, macOS and Linux on ARM,
   `.github/workflows/blood-server.yml` builds it and runs the comparisons with Rust that need nothing else
-  (`elsewhere.py`). On Linux on ARM all 24 pass. Not run there: gifts, notes, making maps, Libro.fm, updates, and use
-  by a person.
+  (`elsewhere.py`). On Linux on ARM all 24 pass. Libro.fm, notes and making maps joined later and have
+  not finished there yet. Not run there: gifts, updates, and use by a person.
+- **Changing servers on Windows.** Both now store the paths of imported Libro.fm downloads alike, and take a companion
+  file's id from the path as Windows writes it. That is not proven there yet. If `library_root` is written with `/`, or
+  begins with `\\?\` after a move, those ids can still differ from Rust's, and a phone fetches its e-books again.
 - **Libation** is only tested against a made-up one (`fake_libation.py`). No real Audible account, sign-in page
   or download has been tried, and the 100 and 1,000 download limits and the 10 minute sign-in limit are not
   reached in tests.

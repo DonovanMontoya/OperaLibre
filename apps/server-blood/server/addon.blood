@@ -139,7 +139,7 @@ priv fn addon_shown(refresh: bool) -> str needs { Updates, Addon, std.sys.Fs, st
     let w = switches(s.data)
     let out = AddonShown { id: "readalong-sync", installed: true, enabled: true, managed: false, can_toggle: false, installed_version: .None, latest_version: .None, update_available: false, can_install: false, package_bytes: .None, release_url: .None, cli_path: .None, message: .None }
     if outside_addon(s) is .Some(o) {
-        out.cli_path = .Some(o.0.clone())
+        out.cli_path = .Some(shown_path(o.0))
         out.can_toggle = !o.1
         out.enabled = o.1 || !w.path_runtime_disabled
         out.message = .Some(if o.1 { "This generator is configured manually in server.config and is always enabled." } else { "Using echogarden found on the server's PATH." })
@@ -151,7 +151,7 @@ priv fn addon_shown(refresh: bool) -> str needs { Updates, Addon, std.sys.Fs, st
     out.enabled = out.installed && w.readalong_sync_enabled
     out.managed = true
     out.can_toggle = true
-    if have is .Some(i) { out.installed_version = .Some(i.facts.version.clone()); out.cli_path = .Some(i.runtime.cli.clone()) }
+    if have is .Some(i) { out.installed_version = .Some(i.facts.version.clone()); out.cli_path = .Some(shown_path(i.runtime.cli)) }
     offer_addon(mut out)
     Updates.know_addon(out)
     std.json.encode(out)

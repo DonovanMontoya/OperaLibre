@@ -28,6 +28,14 @@ pub fn with_slashes(p: str) -> str {
     if s.len() == 2 && s.byte(1) == ':' { "$s/" } else { s }
 }
 
+/// The long form: "\\\\?\\C:\\a" and "\\\\?\\UNC\\machine\\folder".
+pub fn long_form(p: str) -> str {
+    let s = p.replace("/", "\\")
+    if s.starts_with("\\\\?\\") { s } else if s.starts_with("\\\\") { "\\\\?\\UNC${s[1u64..]}" } else { "\\\\?\\$s" }
+}
+/// A path as the Rust server stores one it has looked up, so that each server knows the other's records.
+pub fn stored_path(p: str) -> str { if std.os.windows() { long_form(p) } else { p.clone() } }
+
 /// "C:\\folder", "C:/folder" or "\\\\machine\\folder".
 pub fn is_windows_root(p: str) -> bool {
     if p.starts_with("\\\\") || p.starts_with("//") { return true }

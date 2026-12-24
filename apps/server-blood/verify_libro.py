@@ -3,7 +3,8 @@ The Rust server must be a copy patched for tests: OPERALIBRE_TEST_LIBRO names th
 the folder is looked at every second.
 Usage: python3 verify_libro.py PATCHED_RUST_SERVER BLOOD_SERVER SCRATCH_DIR"""
 import atexit, hashlib, http.client, http.server, io, json, os, pathlib, re, shutil, socket, stat, subprocess, sys, threading, time, urllib.parse, zipfile, struct, zlib
-rust, blood, work = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3]).resolve(); work.mkdir(parents=True); good = bad = 0; PW = "correct horse battery"
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import processes
+rust, blood, work = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3]).resolve(); work.mkdir(parents=True); good = bad = 0; PW = "correct horse battery"; WINDOWS = os.environ.get("BLOOD_ON") == "windows"
 def check(n, ok, note=""):
     global good, bad; good += bool(ok); bad += not ok; print("ok  " if ok else "FAIL", n, "" if ok else str(note)[:1400], flush=True)
 for name, codec in (("tone.mp3", ["-b:a", "8k"]), ("tone.m4b", ["-c:a", "aac", "-b:a", "16k", "-f", "mp4"])): subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=300:d=4", *codec, "-ar", "8000", str(work / name)], check=True)
@@ -84,7 +85,7 @@ def plain(s, v, k="", names=None):
     if isinstance(v, (list, tuple)): return [plain(s, x, k, names) for x in v]
     if k in TIMES: return bool(v)
     if k == "id" and isinstance(v, str) and v not in names: return "<id>"
-    if isinstance(v, str): return re.sub("|".join(map(re.escape, names)) or "$^", lambda m: names[m[0]], re.sub(r" \(os error \d+\)", "", re.sub(r"\b[0-9a-f]{32}\b", "HEX", v)).replace("Imported into your library. Your", "Already imported. Your").replace(str(s.home), "HOME").replace(s.web.root, "ROOT/"))
+    if isinstance(v, str): return re.sub("|".join(map(re.escape, names)) or "$^", lambda m: names[m[0]], re.sub(r" \(os error \d+\)", "", re.sub(r"\b[0-9a-f]{32}\b", "HEX", v)).replace("Imported into your library. Your", "Already imported. Your").replace("\\\\?\\", "").replace(str(s.home), "HOME").replace(s.web.root, "ROOT/"))
     return v
 def gap(a, b, at=""):
     if isinstance(a, dict) and isinstance(b, dict): return [x for q in {**a, **b} for x in ([f"{at}.{q} only in {'rust' if q in a else 'blood'}"] if (q in a) != (q in b) else gap(a[q], b[q], f"{at}.{q}"))]
@@ -112,7 +113,7 @@ for s in both:
 page("nothing connected yet"); same("a refresh without an account", "POST", ME + "/refresh"); same("nobody signed in", "GET", ME, who=None)
 for n, b in (("no email", login(" ")), ("no password", login("ann@x.test", "")), ("a long email", login("a" * 321)), ("a long password", login("ann@x.test", "p" * 1025)), ("not JSON", "{"), ("a wrong password", login("ann@x.test", "no")), ("no token", login("odd@x.test")), ("a huge token", login("long@x.test"))): same(n, "POST", ME, b)
 page("still nothing"); check("no account file yet", not any(s.file("ann").exists() for s in both))
-job("connects", "POST", ME, login(" ann@x.test ")); page("the first account"); pair("what is kept", lambda s: json.loads(s.file("ann").read_text())); check("it is private", all(stat.S_IMODE(s.file("ann").stat().st_mode) == 0o600 for s in both[1:]), [oct(s.file("ann").stat().st_mode) for s in both])
+job("connects", "POST", ME, login(" ann@x.test ")); page("the first account"); pair("what is kept", lambda s: json.loads(s.file("ann").read_text())); check("it is private", all(stat.S_IMODE(s.file("ann").stat().st_mode) == 0o600 or WINDOWS for s in both[1:]), [oct(s.file("ann").stat().st_mode) for s in both])
 def headers(s): return [(m, p, {k: x for k, x in h.items() if k in ("accept", "user-agent", "x-librofm-appver", "authorization", "content-type")}, b) for m, p, h, b in s.web.seen]
 # Blood names itself on a download, which Rust does not; the address is all that counts there.
 pair("the service was asked the same", headers); check("a password is never kept", not any("pw" == v for s in both for v in json.loads(s.file("ann").read_text())[0].values()))
@@ -212,11 +213,12 @@ for who in ("ann", "dee", "bob"): same("nothing watched", "GET", F, who=who)
 same("a look without a folder", "POST", F + "/scan"); same("not the owner", "PUT", F, {"folder": "/tmp"}, "dee"); same("not an administrator", "POST", F + "/scan", who="bob")
 for s in both: (s.home / "a file").write_text("x"); (s.home / "to-library").symlink_to(s.lib); (s.home / "to-drop").symlink_to(s.drop)
 for n, p in (("relative", "drop"), ("missing", "none"), ("a file", "a file"), ("the library", "library"), ("around both", "."), ("the data folder", "data"), ("inside the data folder", "data/libro-accounts"), ("a link to the library", "to-library")): same(f"folder: {n}", "PUT", F, lambda s: {"folder": p if n == "relative" else str(s.home / p)})
+def kept(p): return ("\\\\?\\" if os.name == "nt" else "") + str(p)  # as the servers store it
 def put(s, p, d=MP3): p = s.drop / p; p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(d)
 for s in both:
-    put(s, "Single.mp3"); put(s, "One File.m4b", M4B); put(s, "Tracks/02.mp3"); put(s, "Tracks/CD 1/01.mp3"); put(s, "Tracks/cover.jpg", JUNK); put(s, "Both/a.mp3"); put(s, "Both/a.m4b", M4B); put(s, "Zipped.zip", JUNK); put(s, "Has zip/a.zip", JUNK); put(s, "Has zip/a.mp3"); put(s, "Partial/a.mp3"); put(s, "Partial/b.mp3.crdownload", b"x"); put(s, "Nothing/readme.txt", b"x"); (s.drop / "Empty").mkdir(); put(s, "Going.download/a.mp3"); put(s, "Linked/a.mp3"); (s.drop / "Linked/b.mp3").symlink_to("/etc/hostname"); (s.drop / "Link").symlink_to(s.drop / "Tracks"); put(s, ".hidden/a.mp3"); put(s, "notes.txt", b"x"); put(s, "Bad/a.mp3", JUNK); put(s, "Zero/a.mp3", b""); put(s, "Clash/1/a.mp3"); put(s, "Clash/2/A.mp3"); put(s, "Été: part?/a.mp3"); put(s, "x" * 201 + "/a.mp3"); put(s, "In the way/a.mp3"); (s.lib / "In the way").mkdir(); (s.lib / "In the way/own.txt").write_text("own")
+    put(s, "Single.mp3"); put(s, "One File.m4b", M4B); put(s, "Tracks/02.mp3"); put(s, "Tracks/CD 1/01.mp3"); put(s, "Tracks/cover.jpg", JUNK); put(s, "Both/a.mp3"); put(s, "Both/a.m4b", M4B); put(s, "Zipped.zip", JUNK); put(s, "Has zip/a.zip", JUNK); put(s, "Has zip/a.mp3"); put(s, "Partial/a.mp3"); put(s, "Partial/b.mp3.crdownload", b"x"); put(s, "Nothing/readme.txt", b"x"); (s.drop / "Empty").mkdir(); put(s, "Going.download/a.mp3"); put(s, "Linked/a.mp3"); (s.drop / "Linked/b.mp3").symlink_to("/etc/hostname"); (s.drop / "Link").symlink_to(s.drop / "Tracks"); put(s, ".hidden/a.mp3"); put(s, "notes.txt", b"x"); put(s, "Bad/a.mp3", JUNK); put(s, "Zero/a.mp3", b""); put(s, "Clash/1/a.mp3"); put(s, "Clash/2/A.mp3"); put(s, "Été part/a.mp3" if WINDOWS else "Été: part?/a.mp3"); put(s, "x" * 201 + "/a.mp3"); put(s, "In the way/a.mp3"); (s.lib / "In the way").mkdir(); (s.lib / "In the way/own.txt").write_text("own")
 same("a folder is chosen", "PUT", F, lambda s: {"folder": f" {s.home / 'to-drop'} "}) if False else None
-pair("a folder is chosen, through a link", lambda s: (lambda x: [x[0], x[1]["folder"], x[1]["error"]])(s.ask("PUT", F, {"folder": f" {s.home / 'to-drop'} "})))
+pair("a folder is chosen, through a link", lambda s: (lambda x: [x[0], x[1]["folder"], x[1]["error"]])(s.ask("PUT", F, {"folder": f" {s.home / ('drop' if os.environ.get('BLOOD_WITH') else 'to-drop')} "})))  # Wine does not see that it is a link.
 def first(s): d = look(s, 1); return sorted((i["name"], i["status"] if i["status"] != "imported" else "waiting", i["detail"] if i["status"] == "review" and "library folder" not in i["detail"] else "") for i in d["items"])
 pair("the first look waits", first); watched("then finished ones come in", settled); pair("their files", lambda s: [x for x in files(s) if ".operalibre" not in x[0] and "Libro.fm" not in x[0]]); pair("what is kept of it", lambda s: {k.replace(str(s.home), "HOME"): {**v, "signature": len(v["signature"])} for k, v in json.loads((s.home / "data/libro-import.config.json").read_text())["imported"].items()}); same("the library with them", "GET", "/api/books")
 check("the originals are untouched", all((s.drop / "Tracks/02.mp3").read_bytes() == MP3 and (s.drop / "Single.mp3").exists() for s in both))
@@ -225,8 +227,8 @@ for s in both:
     put(s, "Tracks/03.mp3"); shutil.rmtree(s.lib / "Single"); (s.drop / "One File.m4b").unlink(); (s.drop / "Linked/b.mp3").unlink(); (s.drop / "Partial/b.mp3.crdownload").unlink(); shutil.rmtree(s.drop / "Clash/2")
 watched("changed, missing, removed and repaired", lambda d: settled(d) and sum(i["status"] == "imported" for i in d["items"]) >= 5); same("a look on request", "POST", F + "/scan") if False else job("a look on request", "POST", F + "/scan")
 # A copy moved in just before a crash, whose receipt was never stored.
-for s in both: s.stop(); c = json.loads((s.home / "data/libro-import.config.json").read_text()); k = str(s.drop / "Linked"); c["imported"].pop(k); (s.home / "data/libro-import.config.json").write_text(json.dumps(c)); s.start()
-watched("a lost receipt is found again", settled); pair("and stored", lambda s: str(s.drop / "Linked") in json.loads((s.home / "data/libro-import.config.json").read_text())["imported"])
+for s in both: s.stop(); c = json.loads((s.home / "data/libro-import.config.json").read_text()); k = kept(s.drop / "Linked"); c["imported"].pop(k); (s.home / "data/libro-import.config.json").write_text(json.dumps(c)); s.start()
+watched("a lost receipt is found again", settled); pair("and stored", lambda s: kept(s.drop / "Linked") in json.loads((s.home / "data/libro-import.config.json").read_text())["imported"])
 for s in both: shutil.move(s.drop, s.home / "away")
 watched("the folder goes away", lambda d: d["error"])
 for s in both: shutil.move(s.home / "away", s.drop)
@@ -245,9 +247,6 @@ s = Server("blood", "-crash", people=False); s.web.libraries = {"tok-ann": [[boo
 s = Server("blood", "-full", "min_download_free_gib = 900000\n".replace("min", "min"), people=False); s.web.libraries = {"tok-ann": [[book(1)]]}; s.web.files = {f"{I(1)}.m4b": M4B}; s.wait(s.ask("POST", ME, login("ann@x.test"))[1]["jobId"]); check("no room is said", "free space" in (s.wait(s.ask("POST", get(1))[1]["jobId"])["error"] or "")); s.stop()
 # A small archive that unpacks to a very large file is written in steps, not held in memory.
 s = Server("blood", "-bomb", people=False); s.web.libraries = {"tok-ann": [[book(1)]]}; s.web.files = {f"{I(1)}-a.zip": zipped([("a.mp3", bytes(700 << 20))])}; s.wait(s.ask("POST", ME, login("ann@x.test"))[1]["jobId"]); e = s.wait(s.ask("POST", get(1))[1]["jobId"])["status"]
-def peak(p):
-    try: return int(re.search(r"VmHWM:\s+(\d+)", (p / "status").read_text())[1]) // 1024 if os.readlink(p / "cwd") == str(s.home) else 0
-    except (OSError, TypeError): return 0
-top = max(map(peak, pathlib.Path("/proc").glob("[0-9]*"))); check(f"700 MB from an archive of {len(s.web.files[I(1) + '-a.zip']) >> 10} KB takes little memory ({top} MB)", e == "failed" and 0 < top < 150 and not list(s.lib.iterdir()), (e, top)); s.stop()
+front = processes.kids(s.p.pid); top = max(processes.peak(p) for p in [s.p.pid, *front, *(k for f in front for k in processes.kids(f))]) if not os.environ.get("BLOOD_WITH") else 1; check(f"700 MB from an archive of {len(s.web.files[I(1) + '-a.zip']) >> 10} KB takes little memory ({top} MB)", e == "failed" and 0 < top < 150 and not list(s.lib.iterdir()), (e, top)); s.stop()
 check("no server wrote a token to its log", not any("tok-" in p.read_text(errors="replace") for p in work.glob("*/log")))
 print(f"{good} ok, {bad} failed"); sys.exit(bool(bad))

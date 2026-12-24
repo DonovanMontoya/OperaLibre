@@ -34,7 +34,8 @@ Rust's times are mostly its waits between looks.
 - **On macOS it ran with a made-up server only** (2026-12-23, macOS 27.2): its 7 unit tests and the 16 checks of
   `verify_elsewhere.py` pass, among them an update and one that fails and goes back. Not tried there: a real server, the
   message window, a signed package from a release.
-- **No Intel Macs.** Blood 0.0.19 does not compile for them. Rust does.
+- **On Intel Macs it runs in CI only** (2026-12-24, macOS 15): the same workflow, all 17 checks pass. Blood 0.0.19 has no
+  compiler for them, so Linux translates it and the Mac makes one program of it (`script/ci/link_blood.py`).
 - On macOS and Windows it looks five times a second, not fifty, because each look starts another program.
 - Paths that are not UTF-8 are not supported.
 - Not tested yet: a full disk, a power cut in the middle of an update, a database of several GB, the message window.
