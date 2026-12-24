@@ -35,7 +35,7 @@ fn App.settle_office(mut a: App, mut p: dom.Page<Msg>) {
 /// Goes on with what the person agreed to.
 @inline(never)
 fn App.go_on(mut a: App, mut p: dom.Page<Msg>, e: Errand) {
-    match e.deed { .DeleteUser | .DeleteBook => a.admin_go_on(mut p, e), .InstallServer | .InstallWeb | .Restore => a.server_go_on(mut p, e), _ => a.labs_go_on(mut p, e) }
+    match e.deed { .DeleteUser | .DeleteBook => a.admin_go_on(mut p, e), .InstallServer | .SwitchServer | .InstallWeb | .Restore => a.server_go_on(mut p, e), _ => a.labs_go_on(mut p, e) }
 }
 
 /// The answer to a change that was asked for here.
@@ -43,7 +43,7 @@ fn App.go_on(mut a: App, mut p: dom.Page<Msg>, e: Errand) {
 fn App.office_done(mut a: App, mut p: dom.Page<Msg>, e: Errand, h: dom.Heard) {
     match e.deed {
         .CreateUser | .DeleteUser | .ResetPassword | .BookAccess | .LibationAccess | .Role | .Approval | .Decide | .DeleteBook => a.admin_done(mut p, e, h)
-        .Export | .Restore | .Channel | .InstallServer | .InstallWeb | .Convert => a.server_done(mut p, e, h)
+        .Export | .Restore | .Channel | .InstallServer | .SwitchServer | .InstallWeb | .Convert => a.server_done(mut p, e, h)
         .InstallAddon | .ToggleAddon | .RemoveAddon | .Assistants | .Gifts | .Notes | .NotesModel | .NotesSchedule | .Recognition | .Graphics => a.labs_done(mut p, e, h)
         .SyncBook | .SyncChapters | .SetLanguage | .UndoLanguage | .Schedule | .Unschedule | .ChangeJob | .Sweep | .SweepRule => a.monitor_done(mut p, e, h)
         .CheckMove | .StartMove => a.move_done(mut p, e, h)

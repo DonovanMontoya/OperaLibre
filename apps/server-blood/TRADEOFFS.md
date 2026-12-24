@@ -220,6 +220,10 @@ One client on the same machine; differences under about 20% are noise.
   `.github/workflows/blood-server.yml` builds it and runs the comparisons with Rust that need nothing else
   (`elsewhere.py`). On Linux on ARM all 24 pass. Libro.fm, notes and making maps joined later and have
   not finished there yet. Not run there: gifts, updates, and use by a person.
+- **Changing servers in Administration** is tested on Linux only, with the real servers and updater but a made-up release
+  (`verify_switch.py`, 56 checks): six changes with use on both sides, and packages that do not start. Not tried: a large
+  real library, a gift on its way, Libation or a sync job under way, the one-line installer over a Blood installation, and
+  any release that really has both. Nobody can use it before such a release exists.
 - **Changing servers on Windows.** Both now store the paths of imported Libro.fm downloads alike, and take a companion
   file's id from the path as Windows writes it. That is not proven there yet. If `library_root` is written with `/`, or
   begins with `\\?\` after a move, those ids can still differ from Rust's, and a phone fetches its e-books again.

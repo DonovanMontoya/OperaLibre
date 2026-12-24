@@ -1,15 +1,24 @@
 /// Looking after the server itself: its versions, its backup and files that start slowly.
 namespace app
 
+/// The server a release offers to change to: the standard one, or the one written in Blood. Both use the same data.
+struct OtherServer { engine: str = "", version: str = "", can_switch: bool = false, message: str = "" }
+priv fn read_other(mut r: rules.Reader) -> Option<OtherServer> {
+    if !r.object() { return .None }
+    let x = OtherServer {}
+    while r.key() is .Some(k) { match k { "engine" => x.engine = r.text(), "version" => x.version = r.text(), "canSwitch" => x.can_switch = r.maybe_flag() ?? false, "message" => x.message = r.text(), _ => r.skip() } }
+    .Some(x)
+}
+
 /// A version that could be installed, of the server or of the web app.
-struct Release { current: str = "", latest: str = "", available: bool = false, can_install: bool = false, url: str = "", message: Option<str> = .None, channel: Option<str> = .None, now_channel: Option<str> = .None, last_result: str = "" }
+struct Release { other: Option<OtherServer> = .None, current: str = "", latest: str = "", available: bool = false, can_install: bool = false, url: str = "", message: Option<str> = .None, channel: Option<str> = .None, now_channel: Option<str> = .None, last_result: str = "" }
 fn read_release(text: str) -> Option<Release> {
     let r = rules.Reader.new(text)
     let x = Release {}
     if !r.object() { return .None }
     while r.key() is .Some(k) { match k {
         "currentVersion" => x.current = r.text(), "latestVersion" => x.latest = r.text(), "updateAvailable" => x.available = r.maybe_flag() ?? false, "canAutoUpdate" => x.can_install = r.maybe_flag() ?? false, "releaseUrl" => x.url = r.text(),
-        "message" => x.message = r.maybe_text(), "channel" => x.channel = r.maybe_text(), "currentChannel" => x.now_channel = r.maybe_text(), "lastUpdateResult" => x.last_result = r.text(), _ => r.skip(),
+        "message" => x.message = r.maybe_text(), "channel" => x.channel = r.maybe_text(), "currentChannel" => x.now_channel = r.maybe_text(), "lastUpdateResult" => x.last_result = r.text(), "otherServer" => x.other = read_other(mut r), _ => r.skip(),
     } }
     if r.ends() { .Some(x) } else { .None }
 }
@@ -18,14 +27,16 @@ fn read_release(text: str) -> Option<Release> {
 @derive(Copy, Eq)
 enum UpdatePart { Server, Web, Channel }
 
-/// Waiting for the server to come back with the version it was told to install. Goes on when the page is closed.
-struct Restart { target: str = "", until: f64 = 0.0, by_channel: bool = false }
+/// Waiting for the server to come back with the version it was told to install, or for the other server. Goes on when the page is closed.
+struct Restart { target: str = "", engine: str = "", until: f64 = 0.0, by_channel: bool = false }
 
 struct ServerCare {
     release: Option<Release> = .None
     web: Option<Release> = .None
     channel: Option<str> = .None
     running: str = ""
+    /// "blood" while that server runs. Known without a release, so that whoever runs it offline still sees the way back.
+    engine: str = ""
     /// Of the look under way: how many answers are missing, whether a person asked for it, and what went wrong.
     checking: bool = false
     left: u64 = 0
@@ -64,10 +75,10 @@ priv fn read_fast(text: str) -> Option<FastState> {
 }
 
 @derive(Copy)
-enum ServerMsg { Look, Checked(UpdatePart), Channel, Install, InstallWeb, RestartTick, RestartSeen, Export, PickBackup, Backup, Typed(u32), RestoredBooks, Told, Fast, FastCheck, FastJob, FastTick, FastAsk, FastCancel, FastGo }
+enum ServerMsg { Look, Checked(UpdatePart), Channel, Install, Switch, StayedBehind, InstallWeb, RestartTick, RestartSeen, Export, PickBackup, Backup, Typed(u32), RestoredBooks, Told, Fast, FastCheck, FastJob, FastTick, FastAsk, FastCancel, FastGo }
 
 fn ServerCare.busy(s: ServerCare) -> bool { s.checking || s.installing || s.installing_web || s.saving_channel || s.restart.target.len() > 0 }
-priv fn ServerCare.updating(s: ServerCare) -> bool { s.installing || s.restart.target.len() > 0 }
+fn ServerCare.updating(s: ServerCare) -> bool { s.installing || s.restart.target.len() > 0 }
 
 fn App.look_for_updates(mut a: App, mut p: dom.Page<Msg>, forced: bool) {
     p.stop_where { m => m is .Server(.Checked(_)) }
@@ -85,7 +96,7 @@ priv fn App.got_check(mut a: App, which: UpdatePart, h: dom.Heard) {
     match which {
         .Server => { a.admin.server.came = if good { read_release(h.text) } else { .None }; if a.admin.server.came is .None { a.admin.server.failed = .Some(said(h, "Could not check for server updates.")) } }
         .Web => if good { a.admin.server.came_web = read_release(h.text) }
-        .Channel => if good { a.admin.server.channel = or_none(text_in(h.text, "channel")); a.admin.server.running = text_in(h.text, "currentVersion") }
+        .Channel => if good { a.admin.server.channel = or_none(text_in(h.text, "channel")); a.admin.server.running = text_in(h.text, "currentVersion"); a.admin.server.engine = text_in(h.text, "engine") }
     }
     a.admin.server.left -= 1
     if a.admin.server.left > 0 { return }
@@ -106,10 +117,13 @@ fn App.at_server(mut a: App, mut p: dom.Page<Msg>, m: ServerMsg, h: dom.Heard) {
         .RestartSeen => {
             if went_well(h) {
                 a.admin.server.running = text_in(h.text, "currentVersion"); a.admin.server.channel = or_none(text_in(h.text, "channel"))
-                if a.admin.server.running == a.admin.server.restart.target { a.admin.server.restart = Restart {}; let _ = p.ask("reload", "{}", .None); return }
+                let w = a.admin.server.restart
+                if if w.engine.len() > 0 { text_in(h.text, "engine") == w.engine } else { a.admin.server.running == w.target } { a.admin.server.restart = Restart {}; let _ = p.ask("reload", "{}", .None); return }
             }
             if a.now < a.admin.server.restart.until { let _ = after(mut p, 2000.0, .Server(.RestartTick)); return }
+            let other = a.admin.server.restart.engine.len() > 0
             a.admin.server.restart = Restart {}; a.admin.server.installing = false
+            if other { a.admin.notice = ""; a.ask_within(mut p, "GET", "/api/update", .None, 10000, .Server(.StayedBehind)); return }
             a.admin.notice = "The server has not confirmed the target version. Check the last update result and update.log before retrying."
         }
         .Told => { let _ = p.ask("reload", "{}", .None) }
@@ -131,6 +145,15 @@ fn App.at_server(mut a: App, mut p: dom.Page<Msg>, m: ServerMsg, h: dom.Heard) {
             let n = a.note(.InstallServer, round, x.latest, "", x.channel ?? "")
             ask_first(mut p, n, "Update this server from ${x.current} to ${x.latest}?\n\nOperaLibre will restart and this page will reconnect automatically.")
         }
+        .Switch => {
+            let .Some(x) = a.admin.server.release.clone() else { return }
+            let .Some(o) = x.other else { return }
+            if !o.can_switch || !a.is_owner() || a.admin.server.updating() { return }
+            let trying = o.engine == "blood"
+            let n = a.note(.SwitchServer, round, o.version, o.engine, x.channel ?? "")
+            ask_first(mut p, n, "${if trying { "Change to the Blood server" } else { "Go back to the standard server" }}?\n\nOperaLibre keeps a copy of its data, then restarts, and this page reconnects by itself. Books, accounts and listening places stay as they are now.${if trying { " You can go back here at any time." } else { "" }}")
+        }
+        .StayedBehind => { let last = if went_well(h) { text_in(h.text, "lastUpdateResult") } else { "" }; a.admin.error = "The server did not change over.${if last.len() > 0 { " $last" } else { " Look in update.log for the reason." }}" }
         .InstallWeb => {
             let .Some(x) = a.admin.server.web.clone() else { return }
             if !x.available || !x.can_install || !a.is_owner() || a.admin.server.installing_web || a.admin.server.updating() { return }
@@ -233,6 +256,12 @@ fn App.server_go_on(mut a: App, mut p: dom.Page<Msg>, e: Errand) {
             o.open('{'); o.field_if("channel", or_none(e.more)); o.field("version", e.at); o.close('}')
             a.send_within(mut p, e.id, "POST", "/api/update/install", .Some(o.done()), 600000)
         }
+        .SwitchServer => {
+            a.admin.server.installing = true; a.admin.error = ""; a.admin.notice = "Downloading the verified server package…"
+            let o = rules.Out.new()
+            o.open('{'); o.field_if("channel", or_none(e.more)); o.field("version", e.at); o.field("engine", e.name); o.close('}')
+            a.send_within(mut p, e.id, "POST", "/api/update/install", .Some(o.done()), 600000)
+        }
         .InstallWeb => { a.admin.server.installing_web = true; a.admin.error = ""; a.admin.notice = "Downloading the verified web frontend package…"; a.send_within(mut p, e.id, "POST", "/api/frontend-update/install", .None, 600000) }
         .Restore => { let _ = p.ask("prompt", one("text", "Type RESTORE to replace this server's data from ${e.name}."), .Some(.Server(.Typed(e.id)))) }
         _ => ()
@@ -249,10 +278,11 @@ fn App.server_done(mut a: App, mut p: dom.Page<Msg>, e: Errand, h: dom.Heard) {
             a.admin.server.channel = .Some(e.at.clone()); a.admin.server.release = .None; a.admin.server.web = .None
             a.look_for_updates(mut p, true)
         }
-        .InstallServer => {
-            if !good { if here { a.admin.server.installing = false; a.admin.error = said(h, "Could not install the server update."); a.admin.notice = "" }; return }
-            a.admin.server.restart = Restart { target: e.at.clone(), until: a.now + 120000.0, by_channel: e.more.len() > 0 }
-            if here { a.admin.notice = "The server is restarting. This page will reconnect when the update is ready…" }
+        .InstallServer | .SwitchServer => {
+            let other = e.deed == Deed.SwitchServer
+            if !good { if here { a.admin.server.installing = false; a.admin.error = said(h, if other { "Could not change the server." } else { "Could not install the server update." }); a.admin.notice = "" }; return }
+            a.admin.server.restart = Restart { target: e.at.clone(), engine: if other { e.name.clone() } else { "" }, until: a.now + 120000.0, by_channel: other || e.more.len() > 0 }
+            if here { a.admin.notice = if other { "The server is restarting. This page will reconnect when it is ready…" } else { "The server is restarting. This page will reconnect when the update is ready…" } }
             let _ = after(mut p, 2000.0, .Server(.RestartTick))
         }
         .InstallWeb => {

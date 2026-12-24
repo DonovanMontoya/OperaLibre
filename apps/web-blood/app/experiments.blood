@@ -4,9 +4,9 @@ namespace app
 const GIFT_GUIDE: str = "https://donovanmontoya.github.io/OperaLibre/book-gifts.html"
 
 @derive(Copy, Eq)
-enum Experiment { Follow, Assistants, Gifts, Notes }
-fn Experiment.title(x: Experiment) -> str { match x { .Follow => "Follow along", .Assistants => "AI assistants", .Gifts => "Book gifts", .Notes => "Chapter notes" } }
-fn Experiment.word(x: Experiment) -> str { match x { .Follow => "follow", .Assistants => "assistants", .Gifts => "gifts", .Notes => "notes" } }
+enum Experiment { Follow, Assistants, Gifts, Notes, Server }
+fn Experiment.title(x: Experiment) -> str { match x { .Follow => "Follow along", .Assistants => "AI assistants", .Gifts => "Book gifts", .Notes => "Chapter notes", .Server => "Blood server" } }
+fn Experiment.word(x: Experiment) -> str { match x { .Follow => "follow", .Assistants => "assistants", .Gifts => "gifts", .Notes => "notes", .Server => "server" } }
 @derive(Copy, Eq)
 enum FollowTab { Recognition, Sync, Addon }
 fn FollowTab.word(t: FollowTab) -> str { match t { .Recognition => "recognition", .Sync => "sync", .Addon => "addon" } }
@@ -74,6 +74,10 @@ fn App.close_experiments(mut a: App, mut p: dom.Page<Msg>) {
 priv fn App.ask_addon(mut a: App, mut p: dom.Page<Msg>, fresh: bool) { a.admin.addon.checking = true; a.admin.addon.forced = fresh; a.ask(mut p, "GET", if fresh { "/api/experimental-features/readalong-sync?refresh=true" } else { "/api/experimental-features/readalong-sync" }, .None, .Labs(.Addon)) }
 
 fn App.shown_experiment(a: App) -> Experiment { a.labs.picked ?? Experiment.Follow }
+priv fn App.other_server(a: App) -> Option<OtherServer> { if a.admin.server.release is .Some(x) { x.other.clone() } else { .None } }
+priv fn App.on_blood(a: App) -> bool { a.admin.server.engine == "blood" }
+/// Whoever runs the Blood server must always find the way back, also while no release can be reached.
+priv fn App.shows_servers(a: App) -> bool { a.is_owner() && !a.is_demo() && (a.on_blood() || a.other_server() is .Some) }
 priv fn App.addon(a: App) -> Addon { a.admin.addon.state.clone() ?? Addon {} }
 fn App.follow_tab(a: App) -> FollowTab {
     let installed = a.addon().installed
@@ -227,14 +231,15 @@ priv fn App.standing(a: App, x: Experiment) -> (str, str) {
         .Assistants => if l.assistants.known { on_off(l.assistants.on) } else if l.assistants.error.len() > 0 { ("Unavailable", "off") } else { ("Checking…", "off") }
         .Gifts => if !l.gifts.known { ("Checking…", "off") } else if l.gifts.on && !l.gifts_ready { ("Needs setup", "attention") } else { on_off(l.gifts.on) }
         .Notes => if l.notes.known { on_off(l.notes.on) } else { ("Checking…", "off") }
+        .Server => if a.admin.server.updating() { ("Installing…", "attention") } else { on_off(a.on_blood()) }
     }
 }
 priv fn state_badge(mut v: dom.View<Msg>, s: (str, str)) { v.words("span", "experiment-state experiment-state-${s.1}", s.0) }
 
 priv fn App.draw_experiment_list(a: App, mut v: dom.View<Msg>, beside: bool) {
     let shown = a.shown_experiment()
-    v.el("ul", "experiment-list") { mut v => for x in [Experiment.Follow, .Assistants, .Gifts, .Notes] {
-        if x == Experiment.Gifts && !a.is_owner() { continue }
+    v.el("ul", "experiment-list") { mut v => for x in [Experiment.Follow, .Assistants, .Gifts, .Notes, .Server] {
+        if x == Experiment.Gifts && !a.is_owner() || x == Experiment.Server && !a.shows_servers() { continue }
         let on = beside && x == shown
         v.one_of("li", "", x.word()) { mut v => v.el("button", if on { "selected" } else { "" }) { mut v =>
             if on { v.attr("aria-current", "true") }
@@ -260,9 +265,10 @@ fn App.draw_experiments(a: App, mut v: dom.View<Msg>) {
             v.words("p", "experiment-summary", match x {
                 .Follow => "Highlights each sentence in the EPUB reader as it is read, plays from a sentence you tap, and turns the pages.", .Assistants => "Lets each listener connect an AI assistant they already use, such as Claude or Codex.",
                 .Gifts => "Send a book to someone as a one-time link. They open it in the OperaLibre app, unwrap it, and keep their own copy, with no account on this server.", .Notes => "Gives each chapter a spoiler-free synopsis, a full summary, and the people and places in it.",
+                .Server => "Runs OperaLibre on a server written anew in the Blood language. It does the same as the standard one, and is smaller and lighter on memory.",
             })
             if !a.is_owner() { detail(mut v, "Only an owner can change experiments.") } else { v.skip() }
-            line(mut v, "admin-experiment-detail", "alert", match x { .Follow => "", .Assistants => a.labs.assistants.error.clone(), .Gifts => a.labs.gifts.error.clone(), .Notes => a.labs.notes.error.clone() })
+            line(mut v, "admin-experiment-detail", "alert", match x { .Follow => "", .Assistants => a.labs.assistants.error.clone(), .Gifts => a.labs.gifts.error.clone(), .Notes => a.labs.notes.error.clone(), .Server => "" })
             if x == Experiment.Follow { v.one_of("div", "admin-experiment-list experiment-body", "body") { mut v => a.draw_follow(mut v) } }
             v.el("dl", "experiment-facts") { mut v => a.draw_experiment_facts(mut v, x) }
             match x {
@@ -275,6 +281,7 @@ fn App.draw_experiments(a: App, mut v: dom.View<Msg>) {
                 }
                 .Gifts => if a.labs.gifts.on { v.one_of("div", "admin-experiment-list experiment-body", "body") { mut v => a.draw_gift_setup(mut v) } }
                 .Notes => if a.labs.notes.on { v.one_of("div", "admin-experiment-list experiment-body", "body") { mut v => a.draw_notes(mut v) } }
+                .Server => v.one_of("div", "admin-experiment-list experiment-body", "body") { mut v => detail(mut v, a.server_words()) }
                 .Follow => ()
             }
         }
@@ -298,6 +305,7 @@ priv fn App.draw_experiment_head(a: App, mut v: dom.View<Msg>, x: Experiment) {
                 if flips { experiment_switch(mut v, x.title(), add.enabled, busy, .Labs(.AddonFlip)) } else if installs { button(mut v, "experiment-primary", busy, .Labs(.AddonInstall)) { mut v => a.install_words(mut v, "Install add-on") } }
                 return
             }
+            if x == Experiment.Server { let can = if a.other_server() is .Some(o) { o.can_switch } else { false }; experiment_switch(mut v, x.title(), a.on_blood(), a.admin.server.updating() || !can, .Server(.Switch)); return }
             let t = match x { .Assistants => a.labs.assistants, .Gifts => a.labs.gifts, _ => a.labs.notes }
             experiment_switch(mut v, x.title(), t.on, !t.known || t.busy, .Labs(.Flip(x)))
         }
@@ -305,10 +313,21 @@ priv fn App.draw_experiment_head(a: App, mut v: dom.View<Msg>, x: Experiment) {
 }
 priv fn App.install_words(a: App, mut v: dom.View<Msg>, words: str) { let on = a.admin.addon.busy == "install"; busy_icon(mut v, on, icon_download(), 15); v.text(if on { "Installing…" } else { words }) }
 
+/// What the release has of the other server, or why it cannot take over.
+priv fn App.server_words(a: App) -> str {
+    let .Some(o) = a.other_server() else { return if a.admin.server.checking { "Checking what the latest release has…" } else { "The latest release could not be read, or has no standard server for this platform. Check for updates under Overview, then try again." } }
+    if o.message.len() > 0 { o.message.clone() } else { "${if a.on_blood() { "The standard server" } else { "The Blood server" }} is ready to install as version ${o.version}." }
+}
+
 priv fn say_fact(mut v: dom.View<Msg>, name: str, words: str) { v.el("div", "") { mut v => v.words("dt", "", name); v.words("dd", "", words) } }
 
 priv fn App.draw_experiment_facts(a: App, mut v: dom.View<Msg>, x: Experiment) {
     match x {
+        .Server => {
+            say_fact(mut v, "What stays", "Books, accounts, listening places and settings. Both servers use the same data, so what you listen to while trying it is still there when you go back.")
+            say_fact(mut v, "How it changes over", "OperaLibre keeps a copy of its data and restarts. If the other server does not start, the one you have now comes back by itself.")
+            say_fact(mut v, "How finished it is", "It is new, and few people have used it so far. Turn this off at any time to go back to the standard server.")
+        }
         .Follow => {
             say_fact(mut v, "Where it runs", if a.labs.recognition.cloud { "Speech recognition runs at OpenAI, with your API key. Matching the audio to the text stays on this server." } else { "On this server, using local speech recognition and forced alignment. Audio stays on this server." })
             say_fact(mut v, "Server load", "Jobs run one at a time and can use substantial CPU, memory, and disk space. On smaller servers, generation may affect playback.")

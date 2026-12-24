@@ -134,6 +134,12 @@ test "a channel only takes its own releases, and going back needs data that fits
     assert m.misfit(version_at("1.0.0"), version_at("2.0.0-nightly.1"), true, mine) is .None
     m.stable_version = .Some("2.0.0")
     assert m.misfit(version_at("1.0.0"), version_at("2.0.0-nightly.1"), true, mine) is .Some(_)
+    // The other server needs data that fits at any version, also at the same one.
+    let other = listing("2.0.0", "x", "https://x")?
+    for have in ["1.0.0", "2.0.0", "3.0.0"] { assert other.misfit_other(version_at(have), version_at("2.0.0"), false, mine) is .Some(_) }
+    other.data_compatibility = .Some(CompatibilityFacts { database_schema: "5", storage_version: 1 })
+    for have in ["1.0.0", "2.0.0", "3.0.0"] { assert other.misfit_other(version_at(have), version_at("2.0.0"), false, mine) is .None }
+    assert other.misfit_other(version_at("2.0.0"), version_at("2.0.0"), true, mine) is .Some(_)
     assert is_update(version_at("2.0.0"), version_at("1.0.0-nightly.1"), true) && !is_update(version_at("2.0.0"), version_at("1.0.0"), false) && !is_update(version_at("2.0.0"), version_at("2.0.0"), false)
 }
 

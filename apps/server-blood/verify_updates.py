@@ -100,7 +100,8 @@ class Server:
             if alive(n): os.kill(n, signal.SIGTERM); until(lambda: not alive(n), 15) or os.kill(n, signal.SIGKILL)
         if s.p: s.p.wait()
 def pair(*a, **k): return [Server("rust", *a, **k), Server("blood", *a, **k)]
-def plain(s, v): return json.loads(json.dumps(v).replace(f"{web.at}{s.kind}/", "RELEASES/").replace(str(s.home), "HOME").replace(f"operalibre-update-probe-{s.pid}", "probe"))
+OTHER = {"rust": "blood", "blood": "rust"}
+def plain(s, v): return json.loads(json.dumps(v).replace(f'"engine": "{s.kind}"', '"engine": "its own"').replace(f'"engine": "{OTHER[s.kind]}"', '"engine": "the other"').replace(f"{web.at}{s.kind}/", "RELEASES/").replace(str(s.home), "HOME").replace(f"operalibre-update-probe-{s.pid}", "probe"))
 def ask2(ss, m, p, b=None, tok=True): return [(lambda r: (r[0], plain(s, r[1])))(s.ask(m, p, b, tok=tok)) for s in ss]
 def same(ss, name, m, p, b=None, words=True, quiet=False):
     """The same answer from both. Without `words` only the number has to match: each has its own words for what a network or an archive did."""

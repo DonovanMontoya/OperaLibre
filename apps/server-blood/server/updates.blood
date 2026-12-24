@@ -1,6 +1,7 @@
 /// Updates: what the signed manifest offers, and installing it. The web files and the read-along add-on are the same
-/// packages the Rust server installs. A server package is not: the manifest's `server` holds the Rust server, so this
-/// one only ever takes a package listed as `server-blood`, which says so again inside. No release has one yet.
+/// packages the Rust server installs. A server package is not: the manifest's `server` holds the Rust server, so an
+/// update only ever takes a package listed as `server-blood`, which says so again inside. No release has one yet.
+/// The Rust server takes this one's place only when the owner asks for it by name.
 /// UPDATES.md describes how the parts work together.
 namespace operalibre
 
@@ -14,6 +15,9 @@ priv const NEWS_NS: u64 = 900000000000
 /// This server's own packages, and the mark in their UPDATE.json. The Rust server ignores a component it does not know.
 priv const OWN_PACKAGE: str = "server-blood"
 priv const OWN_ENGINE: str = "blood"
+/// The Rust server's packages, whose UPDATE.json names no engine.
+priv const OTHER_PACKAGE: str = "server"
+priv const OTHER_ENGINE: str = "rust"
 priv const ALREADY: str = "An OperaLibre update is already being installed."
 
 pub struct UpdateSettings {
@@ -30,9 +34,20 @@ pub struct UpdateSettings {
 pub struct NoUpdate { pub why: str, pub status: u16 = 0 }
 priv fn no_update(why: str) -> NoUpdate { NoUpdate { why: why.clone() } }
 
+/// The Rust server, when this release has it for this platform.
+@derive(std.Json)
+pub struct OtherServer {
+    @std.Json(rename_all: "camelCase") pub engine: str
+    pub version: str
+    pub can_switch: bool
+    pub message: Option<str>
+}
+
 @derive(std.Json)
 pub struct ServerNews {
-    @std.Json(rename_all: "camelCase") pub channel: str
+    @std.Json(rename_all: "camelCase") pub engine: str
+    pub other_server: Option<OtherServer>
+    pub channel: str
     pub current_channel: str
     pub current_version: str
     pub latest_version: str
@@ -331,18 +346,33 @@ priv fn target_of(m: Manifest, p: Option<Package>) -> Release fails { NoUpdate }
     r
 }
 
+priv fn own_data() -> Compatibility { Compatibility { database_schema: SCHEMA_VERSION, storage_version: 1 } }
+
+/// Both servers work on the same live data, so changing always needs the signed promise that both can read it.
+priv fn other_server(s: UpdateSettings, m: Manifest, nightly: bool) -> Option<OtherServer> needs { Updates, std.sys.Fs, std.sys.Process } fails { NoUpdate } {
+    let .Some(p) = m.package(OTHER_PACKAGE, platform(), .None, s.source.stand_in) else { return .None }
+    let why: Option<str> = if m.misfit_other(my_release(s)?, target_of(m, .Some(p.clone()))?, nightly, own_data()) is .Some(w) { .Some(w.clone()) } else {
+        let r = try check_managed(s)
+        if r is .Err(e) { .Some(e.why.clone()) } else { .None }
+    }
+    .Some(OtherServer { engine: OTHER_ENGINE.clone(), version: p.version.clone(), can_switch: why is .None, message: why })
+}
+
 priv fn server_news(s: UpdateSettings, m: Manifest, nightly: bool) -> ServerNews needs { Updates, std.sys.Fs, std.sys.Process } fails { NoUpdate } {
     let mine = my_release(s)?
     let p = m.package(OWN_PACKAGE, platform(), .None, s.source.stand_in)
     let target = target_of(m, p)?
+    let other = other_server(s, m, nightly)?
     let why: Option<str> = if p is .None {
-        let own = "This is the Blood build of OperaLibre, and release ${target.text()} has no package for it. The server package for this platform holds the Rust server, which must not replace this one."
+        let back = if other is .Some(o) { if o.can_switch { " The standard server has one: to go back to it, turn off Blood server under Experiments." } else { "" } } else { "" }
+        let own = "This is the Blood build of OperaLibre, and release ${target.text()} has no package for it.$back"
         .Some(if m.words() is .Some(w) { "$own $w" } else { own })
-    } else if m.misfit(mine, target, nightly, Compatibility { database_schema: SCHEMA_VERSION, storage_version: 1 }) is .Some(w) { .Some(w.clone()) } else {
+    } else if m.misfit(mine, target, nightly, own_data()) is .Some(w) { .Some(w.clone()) } else {
         let r = try check_managed(s)
         if r is .Err(e) { .Some(e.why.clone()) } else { .None }
     }
     ServerNews {
+        engine: OWN_ENGINE.clone(), other_server: other,
         channel: channel_word(nightly), current_channel: channel_word(mine.is_nightly()), current_version: mine.text(), latest_version: target.text(), update_available: is_update(mine, target, nightly), can_auto_update: why is .None,
         platform: .Some(platform()), release_url: m.release_url.clone(), published_at: m.published.clone(), notes: m.short_notes(), message: why, last_update_result: .None,
     }
@@ -418,16 +448,16 @@ priv struct PackageFacts {
     @std.Json(default: true) engine: Option<str>
 }
 
-priv fn check_server_package(at: str, version: str) needs { std.sys.Fs } fails { NoUpdate } {
+/// Whatever a manifest says, only a package with the server that was asked for goes on.
+priv fn check_server_package(at: str, version: str, engine: str) needs { std.sys.Fs } fails { NoUpdate } {
     let f = try { std.json.decode<PackageFacts>(std.sys.Fs.read_text("$at/UPDATE.json")?)? } catch { _ => fail no_update("The update package has no UPDATE.json that can be read.") }
     if f.schema_version != 1 || plain_version(f.version) != version || f.platform != platform() { fail no_update("The update package metadata does not match this release.") }
-    // Whatever a manifest says, only a package made for this server goes on.
-    if f.engine != Option<str>.Some(OWN_ENGINE) { fail no_update("The update package holds another kind of server, so it was not installed.") }
+    if (f.engine ?? OTHER_ENGINE) != engine { fail no_update("The update package holds another kind of server, so it was not installed.") }
     for name in [program("operalibre-server"), program("operalibre-updater"), "web/index.html", "VERSION.txt"] { if !is_program("$at/$name") { fail no_update("The update package is incomplete.") } }
 }
 
 @derive(std.Json)
-priv struct UpdateWish { @std.Json(default: true) channel: Option<str>, @std.Json(default: true) version: Option<str> }
+priv struct UpdateWish { @std.Json(default: true) channel: Option<str>, @std.Json(default: true) version: Option<str>, @std.Json(default: true) engine: Option<str> }
 
 /// Starts the updater that came with the new version. It waits for this server to end, puts the new files in place,
 /// starts them, and puts the old ones back when that fails.
@@ -451,17 +481,20 @@ priv fn install_server(wish: UpdateWish) -> str needs { Updates, Syncs, VolumeSy
     if wish.channel is .Some(c) { if c != channel_word(nightly) { fail no_update("The selected channel changed. Check for updates again before installing.") } }
     let m = channel_manifest(s, nightly)?
     let n = server_news(s, m, nightly)?
-    if wish.version is .Some(v) { if v != n.latest_version { fail no_update("The available release changed. Check for updates again before installing.") } }
-    if !n.update_available { fail no_update("OperaLibre is already up to date.") }
-    if !n.can_auto_update { fail no_update(n.message ?? "This installation must be updated manually.") }
-    let .Some(p) = m.package(OWN_PACKAGE, platform(), .None, s.source.stand_in) else { fail no_update("This server platform does not have an update package.") }
+    let engine = wish.engine ?? OWN_ENGINE
+    let change = engine != OWN_ENGINE
+    let (offered, can, why) = if !change { (n.latest_version.clone(), n.can_auto_update, n.message.clone()) } else if n.other_server is .Some(o) { (o.version.clone(), o.can_switch, o.message.clone()) } else { fail no_update("This release does not have that server for this platform.") }
+    if wish.version is .Some(v) { if v != offered { fail no_update("The available release changed. Check for updates again before installing.") } }
+    if !change && !n.update_available { fail no_update("OperaLibre is already up to date.") }
+    if !can { fail no_update(why ?? "This installation must be updated manually.") }
+    let .Some(p) = m.package(if change { OTHER_PACKAGE } else { OWN_PACKAGE }, platform(), .None, s.source.stand_in) else { fail no_update("This server platform does not have an update package.") }
     let combined = is_combined(s)?
     // An answer from before may be hours old.
     check_writable(s)?
     let staging = new_staging(s, "staging-${p.version}-${platform()}")?
     let r = try {
         let at = unpacked(p, staging, MOST_SERVER, MOST_UNPACKED)?
-        check_server_package(at, p.version)?
+        check_server_package(at, p.version, engine)?
         for name in ["operalibre-server", "operalibre-updater"] { give_mode("$at/${program(name)}", 493) }
         // Nothing new is taken up. A book that is being synced goes on after the restart from what it has stored.
         Syncs.freeze(true)
@@ -590,7 +623,7 @@ pub fn updates_route(req: Req, me: User, path: str) -> Option<Answer> needs { Up
         if get {
             require_admin(me)?
             let r = try takes_nightly(s)
-            match r { .Ok(n) => return .Some(json_answer(200, "{\"channel\":\"${channel_word(n)}\",\"currentVersion\":${std.json.encode(s.source.version)}}", req)), .Err(e) => fail stop_with(400, e.why) }
+            match r { .Ok(n) => return .Some(json_answer(200, "{\"engine\":\"$OWN_ENGINE\",\"channel\":\"${channel_word(n)}\",\"currentVersion\":${std.json.encode(s.source.version)}}", req)), .Err(e) => fail stop_with(400, e.why) }
         }
         if !me.is_owner { fail stop_with(403, "Owner access is required.") }
         let c = read_body<ChannelFile>(req)?
@@ -605,8 +638,9 @@ pub fn updates_route(req: Req, me: User, path: str) -> Option<Answer> needs { Up
     if !me.is_owner { fail stop_with(403, "Owner access is required.") }
     let whole = path == "/api/update/install"
     let words = if whole { "Could not install the update" } else { "Could not install the frontend update" }
-    let wish = if whole && req.body_len > 0 { read_body<UpdateWish>(req)? } else { UpdateWish { channel: .None, version: .None } }
+    let wish = if whole && req.body_len > 0 { read_body<UpdateWish>(req)? } else { UpdateWish { channel: .None, version: .None, engine: .None } }
     if wish.channel is .Some(c) { if c != "stable" && c != "nightly" { fail stop_with(422, "The request body does not fit this route.") } }
+    if wish.engine is .Some(e) { if e != OWN_ENGINE && e != OTHER_ENGINE { fail stop_with(422, "The request body does not fit this route.") } }
     if whole && Mover.is_moving() { fail stop_with(409, "A library move is in progress.") }
     if !Updates.claim(whole) { fail stop_with(400, "$words: $ALREADY") }
     defer Updates.give()

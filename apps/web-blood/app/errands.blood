@@ -6,7 +6,7 @@ namespace app
 @derive(Copy, Eq)
 enum Deed {
     CreateUser, DeleteUser, ResetPassword, BookAccess, LibationAccess, Role, Approval, Decide, DeleteBook
-    Export, Restore, Channel, InstallServer, InstallWeb, Convert, InstallAddon, ToggleAddon, RemoveAddon
+    Export, Restore, Channel, InstallServer, SwitchServer, InstallWeb, Convert, InstallAddon, ToggleAddon, RemoveAddon
     Assistants, Gifts, Notes, NotesModel, NotesSchedule, Recognition, Graphics
     SyncBook, SyncChapters, SetLanguage, UndoLanguage, Schedule, Unschedule, ChangeJob, Sweep, SweepRule
     CheckMove, StartMove

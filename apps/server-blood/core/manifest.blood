@@ -259,13 +259,24 @@ pub fn Manifest.short_notes(m: Manifest) -> Option<str> {
 pub fn Manifest.misfit(m: Manifest, current: Release, target: Release, nightly: bool, mine: Compatibility) -> Option<str> {
     if target.is_nightly() != nightly || (!nightly && target.pre.len() > 0) || target.text() != m.version { return .Some("The release does not belong to the selected update channel.") }
     if !nightly && target.order(current) >= 0 { return .None }
-    let same = if m.compatibility() is .Some(c) { c == mine } else { false }
-    if !same { return .Some("This release cannot safely use this server's data. Stay on the current build until a compatible release is available.") }
+    if m.strange_data(mine) is .Some(why) { return .Some(why.clone()) }
     if !nightly { return .None }
     let .Some(back) = m.stable_version else { return .Some("This nightly has no verified stable return version.") }
     let .Some(stable) = read_release(back) else { return .Some("Invalid semantic version.") }
     if stable.pre.len() > 0 || stable.order(target) >= 0 { return .Some("This nightly has an invalid stable return version.") }
     .None
+}
+
+priv fn Manifest.strange_data(m: Manifest, mine: Compatibility) -> Option<str> {
+    if m.compatibility() is .Some(c) { if c == mine { return .None } }
+    .Some("This release cannot safely use this server's data. Stay on the current build until a compatible release is available.")
+}
+
+/// Why the other server of this release must not take over, or `.None` when it may. It works on the same live data, and so
+/// must the one an owner goes back to, so this always needs the signed promise that both can, also at the same version.
+pub fn Manifest.misfit_other(m: Manifest, current: Release, target: Release, nightly: bool, mine: Compatibility) -> Option<str> {
+    if m.strange_data(mine) is .Some(why) { return .Some(why.clone()) }
+    m.misfit(current, target, nightly, mine)
 }
 
 /// Whether `target` is news: newer, or what the owner asked for by choosing the other channel.

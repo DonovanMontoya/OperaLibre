@@ -7,21 +7,36 @@ three processes, and what a release needs before a Blood server can update itsel
 
 | Component in the manifest | Rust server | Blood server |
 | --- | --- | --- |
-| `server` | its own update | never used |
-| `server-blood` | unknown, so passed over | its own update |
+| `server` | its own update | only when the owner goes back to it |
+| `server-blood` | only when the owner changes to it | its own update |
 | `frontend` | installs it | installs the same one |
 | `readalong-sync` | installs it | installs the same one |
 
 - `server` for `linux-x64` holds the Rust server. A Blood server that finds no `server-blood` says so in
-  Administration, offers no button, and refuses an install.
+  Administration, offers no update, and refuses to install one.
 - A `server-blood` package is laid out like the combined package, and its `UPDATE.json` also says `"engine": "blood"`.
   A Blood server checks that after unpacking, so a package listed under the wrong name is not installed either.
-- The other way round there is one check less. A Rust server takes whatever is listed as `server`, and does not look
-  for `engine`. So **a Blood package must never be listed as `server`.** `script/release_manifest.mjs` looks inside each
+- The Rust server checks the same since it can change to this one. Those up to 0.5.9 take whatever is listed as `server`
+  and do not look for `engine`. So **a Blood package must never be listed as `server`.** `script/release_manifest.mjs` looks inside each
   package and refuses, and `script/package_release.mjs` only packs a Blood server with `--kind blood`.
 - The package is named `operalibre-<version>-blood-<platform>.tar.gz`.
 
-Going from one server to the other stays something the owner does by hand.
+## Changing servers
+
+In Administration, Experiments, an owner turns "Blood server" on or off. That sends `POST /api/update/install` with the
+other server's `engine`, and the rest is an ordinary update by the updater in that package: a copy of the data, a trial
+start, and the old server back when it fails.
+
+- **Going back is no rollback.** It installs the other server over the data as it is now. A rollback puts the copy from
+  before the change back, and is only for a server that never started. So all that was done meanwhile stays.
+- **Both have to read and write the same data.** That is what the release's signed `dataCompatibility` promises, and a
+  change is refused without it, also at the same version. Whoever changes how either server stores something raises
+  `storageVersion` in `release/data-compatibility.json`.
+- **An ordinary update never crosses over.** Without `engine`, each server only looks for its own packages.
+- **The way back is in both web apps,** and is shown on a Blood server also when no release can be read.
+
+`verify_switch.py` changes six times with real use on each side, compares all that both can say about the data, and puts
+in servers that do not start.
 
 ## Who waits for whom
 
