@@ -39,6 +39,46 @@ test('artwork stays behind its placeholder until loaded and requests the display
   await expect(frame.locator('img')).toHaveCSS('transition-duration', '0s');
 });
 
+test('the small copy stays on show when the display one fails, until a retry brings it', async ({ page }) => {
+  let failDisplay!: () => void;
+  const held = new Promise<void>(resolve => { failDisplay = resolve; });
+  let answerRetry!: () => void;
+  const retryHeld = new Promise<void>(resolve => { answerRetry = resolve; });
+  let displayRequests = 0;
+  await page.route('**/api/books/*/cover?*', async route => {
+    // The small copy's address asks for both sizes.
+    if (!route.request().url().includes('size=thumb')) {
+      if (++displayRequests === 1) {
+        await held;
+        return route.fulfill({ status: 503 });
+      }
+      await retryHeld;
+    }
+    return route.fulfill({ contentType: 'image/png', body: png });
+  });
+  await page.goto(`${site.url}test/cover-editor.html`);
+  const cover = page.getByTestId('current-cover');
+  await expect(cover.locator('.cover-art-frame')).toHaveClass(/is-loaded/);
+  // Notes any commit that puts the placeholder back.
+  await cover.evaluate(element => {
+    new MutationObserver(() => {
+      if (!element.querySelector('.cover-art-frame.is-loaded')) element.dataset.lost = 'true';
+    }).observe(element, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'src'] });
+  });
+  failDisplay();
+  // The first retry comes after two to three seconds.
+  await expect.poll(() => displayRequests).toBe(2);
+  await expect(cover.locator('.cover-art-frame')).toHaveClass(/is-loaded/);
+  await expect(cover.locator('img[src*="size=thumb"]')).toHaveCSS('opacity', '1');
+  await expect(cover).not.toHaveAttribute('data-lost');
+  answerRetry();
+  await expect(cover.locator('img')).toHaveCount(1);
+  await expect(cover.locator('img')).not.toHaveAttribute('src', /size=thumb/);
+  await expect(cover.locator('.cover-art-frame')).toHaveClass(/is-loaded/);
+  expect(displayRequests).toBe(2);
+  await expect(cover).not.toHaveAttribute('data-lost');
+});
+
 async function setup(page: Page, options: { override?: boolean; failCover?: boolean; pauseMetadata?: Promise<void>; native?: boolean } = {}) {
   const books = library(2).map(book => ({ ...book, coverArtUrl: `/api/books/${book.id}/cover?v=original`, coverArtContentType: 'image/png', hasCoverOverride: !!options.override }));
   const writes: { method: string; path: string; body: string | null }[] = [];

@@ -1765,7 +1765,7 @@ export type { BookRating };
 
 /** Ratings seen or saved in this run, by account and book. */
 const ratingsSeen = new Map<string, BookRating | null>();
-/** Servers that gave no answer when last asked, perhaps too old for ratings. */
+/** Servers that gave no answer when last asked, or no way to save, perhaps too old for ratings. */
 const serversWithoutRatings = new Set<string>();
 
 const ratingKey = (bookId: string) => `${conditionalScope(currentApiBase(), getStoredToken())}\n${bookId}`;
@@ -1792,13 +1792,19 @@ export async function getBookRating(bookId: string, signal?: AbortSignal) {
 }
 
 export async function setBookRating(bookId: string, rating: BookRating | null) {
+  const base = currentApiBase();
   const key = ratingKey(bookId);
-  const body = await request<{ rating: BookRating | null }>(`/api/books/${encodeURIComponent(bookId)}/rating`, {
-    method: "PUT",
-    body: JSON.stringify({ rating })
-  });
-  ratingsSeen.set(key, rating);
-  return body.rating ?? null;
+  try {
+    const body = await request<{ rating: BookRating | null }>(`/api/books/${encodeURIComponent(bookId)}/rating`, {
+      method: "PUT",
+      body: JSON.stringify({ rating })
+    });
+    ratingsSeen.set(key, rating);
+    return body.rating ?? null;
+  } catch (error) {
+    if (isMissingRoute(error)) serversWithoutRatings.add(base);
+    throw error;
+  }
 }
 
 export async function postListeningEvent(bookId: string, event: ListeningEvent, keepalive = false) {

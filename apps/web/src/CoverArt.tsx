@@ -151,8 +151,12 @@ export function CoverArt({ book, size }: { book: Book; size: "small" | "large" }
     : null;
   const primary = pending ? null : local?.current ?? (sizedPath ? mediaUrl(sizedPath) : null);
   const fallback = local?.fallback;
-  const coverSrc = primary && !failed.includes(primary) ? primary
-    : fallback && !failed.includes(fallback) ? fallback : null;
+  // The smaller copy a large cover starts with. It also stays when the large
+  // one fails, while that is tried again.
+  const thumbPath = size === "large" && primary && !local?.current && book.coverArtUrl
+    ? thumbCoverPath(book.coverArtUrl) : null;
+  const thumb = thumbPath && thumbPath !== sizedPath ? knownOfflineCover(keyFor("thumb")) ?? mediaUrl(thumbPath) : null;
+  const coverSrc = [primary, fallback, thumb].find(source => source && !failed.includes(source)) ?? null;
   // Keep a successfully displayed remote cover when the disk lookup missed.
   const [loaded, setLoaded] = useState<string | null>(null);
   const remote = local && !local.current && coverSrc === primary ? coverSrc : null;
@@ -162,14 +166,11 @@ export function CoverArt({ book, size }: { book: Book; size: "small" | "large" }
     if (remote && loaded === remote) void cacheShelfCover(latestBook.current, remote, variant);
   }, [key, remote, loaded, variant]);
   if (coverSrc) {
-    const thumbPath = size === "large" && coverSrc === primary && !local?.current && book.coverArtUrl
-      ? thumbCoverPath(book.coverArtUrl) : null;
-    const preview = thumbPath && thumbPath !== sizedPath ? knownOfflineCover(keyFor("thumb")) ?? mediaUrl(thumbPath) : null;
     return (
       <CoverImage
         className={className}
         source={coverSrc}
-        preview={preview}
+        preview={coverSrc === primary ? thumb : null}
         small={size === "small"}
         onLoad={() => setLoaded(coverSrc)}
         onError={() => markFailed(coverSrc)}

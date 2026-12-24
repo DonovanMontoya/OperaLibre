@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { expectedBookRating, getBookRating, setBookRating, type BookRating } from "./api";
+import { isMissingRoute } from "./apiError";
 import { announceBookRating, BOOK_RATING_EVENT, type BookRatingChange } from "./bookRating";
 import { haptic } from "./native";
 import { RatingButtons } from "./RatingButtons";
@@ -59,7 +60,13 @@ export default function BookRatingRow({ bookId, title }: { bookId: string; title
     setFailed(false);
     setBookRating(bookId, next)
       .then(() => announceBookRating({ bookId, rating: next }))
-      .catch(() => {
+      .catch((error: unknown) => {
+        // The tap cancelled the question that would have hidden the row on an
+        // older server, so the failed save has to.
+        if (isMissingRoute(error)) {
+          setAvailable(false);
+          return;
+        }
         setRating(previous);
         setFailed(true);
       });
