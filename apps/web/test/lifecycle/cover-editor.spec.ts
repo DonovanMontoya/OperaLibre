@@ -9,9 +9,9 @@ const file = { name: 'new-cover.png', mimeType: 'image/png', buffer: png };
 test('artwork stays behind its placeholder until loaded and requests the display copy', async ({ page }, testInfo) => {
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
-  let imageUrl = '';
+  const imageUrls: string[] = [];
   await page.route('**/api/books/*/cover?*', async route => {
-    imageUrl = route.request().url();
+    imageUrls.push(route.request().url());
     await held;
     await route.fulfill({ contentType: 'image/png', body: png });
   });
@@ -19,9 +19,11 @@ test('artwork stays behind its placeholder until loaded and requests the display
   const frame = page.getByTestId('current-cover').locator('.cover-art-frame');
   await expect(frame).toBeVisible();
   await expect(frame).not.toHaveClass(/is-loaded/);
-  await expect(frame.locator('img')).toHaveCSS('opacity', '0');
+  // The small copy stands in for the display one until that is here.
+  await expect(frame.locator('img')).toHaveCount(2);
+  for (const image of await frame.locator('img').all()) await expect(image).toHaveCSS('opacity', '0');
   await expect(frame.locator('.cover-art-placeholder')).toBeVisible();
-  await expect.poll(() => imageUrl).toContain('size=display');
+  await expect.poll(() => imageUrls.some(url => url.includes('size=display') && !url.includes('size=thumb'))).toBe(true);
   await page.screenshot({ path: testInfo.outputPath('cover-loading.png') });
   release();
   await expect(frame).toHaveClass(/is-loaded/);
