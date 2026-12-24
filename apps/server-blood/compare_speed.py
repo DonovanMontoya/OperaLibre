@@ -10,7 +10,7 @@ for i in range(N):
 big = lib / "Big"; big.mkdir(); (big / "big.mp3").write_bytes(tone + os.urandom(1 << 20) * 400)
 class Server:
     def __init__(s, kind, exe):
-        s.kind, s.home, s.tok = kind, work / kind, None; s.home.mkdir(); atexit.register(s.stop); s.exe = exe; s.took = s.start(); s.tok = s.ask("POST", "/api/auth/setup", {"username": "ann", "password": PW})[1]["token"]
+        s.kind, s.home, s.tok = kind, work / kind, None; s.home.mkdir(); atexit.register(s.stop); s.exe = shutil.copy(exe, s.home / "server"); s.took = s.start(); s.tok = s.ask("POST", "/api/auth/setup", {"username": "ann", "password": PW})[1]["token"]
     def start(s):
         with socket.socket() as k: k.bind(("127.0.0.1", 0)); s.port = k.getsockname()[1]
         (s.home / "c").write_text(f"port = {s.port}\nlibrary_root = {lib}\ndata_dir = {s.home / 'data'}\n"); log = open(s.home / "log", "a"); t = time.perf_counter()
@@ -22,7 +22,10 @@ class Server:
             time.sleep(.005)
     def ask(s, m, path, b=None, h={}):
         s.c = s.c or http.client.HTTPConnection("127.0.0.1", s.port, timeout=120); s.c.request(m, path, json.dumps(b) if b is not None else None, {"Content-Type": "application/json", **({"Authorization": f"Bearer {s.tok}"} if s.tok else {}), **h}); x = s.c.getresponse(); d = x.read(); s.h = {k.lower(): v for k, v in x.getheaders()}; s.n = len(d); return x.status, json.loads(d) if d and "json" in s.h.get("content-type", "") and "content-encoding" not in s.h else d
-    def family(s): kids = subprocess.run(["ps", "-e", "-o", "pid=,ppid=,rss="], capture_output=True, text=True).stdout.split("\n"); rows = [tuple(map(int, x.split())) for x in kids if x.strip()]; mine = {s.p.pid}; [mine.add(a) for _ in range(4) for a, b, _ in rows if b in mine]; return sum(c for a, _, c in rows if a in mine) / 1024
+    def family(s):
+        """What its processes use together. A page that several of them share, such as the program's, counts once ("Pss")."""
+        rows = [tuple(map(int, x.split())) for x in subprocess.run(["ps", "-e", "-o", "pid=,ppid="], capture_output=True, text=True).stdout.splitlines()]; mine = {s.p.pid}; [mine.add(a) for _ in range(4) for a, b in rows if b in mine]
+        return sum(int(l.split()[1]) for a in mine for l in open(f"/proc/{a}/smaps_rollup") if l.startswith("Pss:")) / 1024
     def stop(s):
         if s.p.poll() is None: s.p.terminate(); s.p.wait(20)
 def ms(f, n=40): t = []; [(a := time.perf_counter(), f(), t.append((time.perf_counter() - a) * 1000)) for _ in range(n)]; return statistics.median(t)

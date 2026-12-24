@@ -53,7 +53,7 @@ for kind in ("trap", "stack"):
     check(f"{kind}: the same connection still works", s.ask("GET", "/api/books", c=k)[0] == 200)
     while chunk := x.read(1_000_000): got.update(chunk); time.sleep(.01)
     check(f"{kind}: a stream that was playing finishes intact", got.digest() == hashlib.sha256(big).digest()); c.close(); k.close()
-check("log names the cause and the request, without its query", "(a trap)" in s.text() and "during GET /api/books" in s.text() and "signal" in s.text(), s.text())
+check("log names the cause and the request, without its query", "(a trap)" in s.text() and "during GET /api/books" in s.text() and ("(stack overflow)" if os.name == "nt" else "signal") in s.text(), [l for l in s.text().splitlines() if "operalibre" in l])
 st, _ = s.ask("POST", "/api/auth/login", {}, x_test_fault="trap"); check("a write is not repeated", st == 500 and until(lambda: len(re.findall(r"the request handler stopped \(", s.text())) == 7, 3), s.text())
 
 # Listeners in the middle of things while requests keep crashing the handler.
@@ -97,9 +97,11 @@ import sqlite3
 db = sqlite3.connect(f"file:{work/'data'/'operalibre.db'}?mode=ro", uri=True); check("the database is sound", db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"); db.close()
 check("idle clients stayed connected", all(s.ask("GET", "/api/health", c=q)[0] == 200 for q in quiet))
 if os.name == "nt":  # There each worker keeps a few of its own from the first time it needs them, so see whether it goes on.
-    before = opened(s.front)
-    for _ in range(40): s.ask("GET", "/api/books", x_test_fault="trap")
-    before = min(before + 16, opened(s.front))
+    held = [opened(s.front)]
+    while len(held) < 12 and (len(held) < 3 or held[-1] - held[-2] > 2):
+        for _ in range(40): s.ask("GET", "/api/books", x_test_fault="trap")
+        held.append(opened(s.front))
+    before = held[-1] if len(held) < 12 else 0; print("     open after every 40 crashes:", held)
 time.sleep(1); check("no descriptors leaked", abs(opened(s.front) - before) <= 4, (before, opened(s.front)))
 check("no zombies", all(alive(x) for x in kids(s.front) + kids(s.p.pid)) and len(kids(s.front)) == 1)
 

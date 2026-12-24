@@ -4,16 +4,17 @@
 
 Blood 0.0.19 has no compiler for Windows or Intel Macs, so it translates on Linux, and clang does the rest where the
 program will run, with the settings in FOLDER's list. Each LIBRARY is linked in as well."""
-import concurrent.futures, os, pathlib, platform, shlex, subprocess, sys, tempfile
+import concurrent.futures, os, pathlib, platform, re, shlex, subprocess, sys, tempfile
 
 folder, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]).resolve(); work = pathlib.Path(tempfile.mkdtemp(prefix="opl-link-"))
 WINDOWS, MAC = os.name == "nt", platform.system() == "Darwin"; CC = os.environ.get("CC", "clang")
 said = [l.partition(": ") for l in (folder / "MANIFEST.txt").read_text().splitlines()]; of = lambda key: [v for k, _, v in said if k == key]
 flags = shlex.split(of("cflags")[0]); own = shlex.split((of("native-cflags") or [""])[0])
 target = [f for f in flags if f.startswith("--target=")]
+INTEL_MAC = any("=x86_64-apple" in t for t in target)
 # For Intel Macs LLVM can't write a table that points into another part ("unsupported relocation with subtraction
 # expression"), so there the linker makes one part of them all before it compiles them.
-WHOLE = ["-flto=full"] if any("=x86_64-apple" in t for t in target) else []
+WHOLE = ["-flto=full"] if INTEL_MAC else []
 MANIFEST = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1"><application><supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/></application></compatibility>
@@ -27,6 +28,9 @@ MANIFEST = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 
 def one(f, how):
     o = work / (f.stem + ".o")
+    if INTEL_MAC and f.suffix == ".ll":
+        # Under these names an Intel Mac keeps what they were before 2007, with another layout. Apple's headers ask for these.
+        text = re.sub(r"@(stat|lstat|fstat|fstatat)\(", r'@"\1$INODE64"(', f.read_text(encoding="utf-8")); f = work / f.name; f.write_text(text, encoding="utf-8")
     subprocess.run([CC, "-c", *how, str(f), "-o", str(o)], check=True)
     return o.as_posix()
 

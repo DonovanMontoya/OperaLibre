@@ -248,12 +248,12 @@ priv fn run_cli(s: LibSettings, running: std.sync.Atomic<u32>, files: Option<str
     let .Some(cli) = s.cli else { fail CliError { why: "Libation CLI is not configured" } }
     let c = std.sys.command(cli)
     for a in args { std.sys.arg(mut c, a) }
-    if files is .Some(f) { for a in ["--libationFiles", f.clone()] { std.sys.arg(mut c, a) } }
+    if files is .Some(f) { for a in ["--libationFiles", shown_path(f)] { std.sys.arg(mut c, a) } }
     let more: Vec<(str, str)> = [(FULL_REGIONS.clone(), "0")]
     if staging is .Some(dir) {
         // .NET otherwise leaves sockets in the temporary folder, which is checked for odd files.
         more.push(("DOTNET_EnableDiagnostics", "0"))
-        for name in ["TMPDIR", "TMP", "TEMP"] { more.push((name.clone(), "$dir/temporary")) }
+        for name in ["TMPDIR", "TMP", "TEMP"] { more.push((name.clone(), shown_path("$dir/temporary"))) }
     }
     c.env = .Some(environment(s.env, more))
     let note = "${s.accounts}/.running"
@@ -474,7 +474,7 @@ priv fn exported_book(p: Profile, v: std.json.Value) -> Option<LibBook> fails { 
 pub fn export_books(p: Profile) -> Vec<LibBook> needs { Libation, std.sys.Fs, std.sys.Random } fails { NoExport } {
     let path = try { "${Libation.settings().accounts}/.export-${new_session_token()?}.json" } catch { std.os.Errno { .. } => fail NoExport { why: "no randomness", ran: false } }
     defer { let _ = try std.sys.Fs.remove(path) }
-    let r = try { Libation.run(p.files, ["export", "--path", path.clone(), "--json"], 0, .None)? } catch { CliError { why } => fail NoExport { why, ran: false } }
+    let r = try { Libation.run(p.files, ["export", "--path", shown_path(path), "--json"], 0, .None)? } catch { CliError { why } => fail NoExport { why, ran: false } }
     if !r.ok { fail NoExport { why: r.text(), ran: true } }
     let whole = try { std.json.decode<std.json.Value>(std.sys.Fs.read_text(path)?)? } catch { _ => fail NoExport { why: "Libation's export could not be read", ran: false } }
     let out: Vec<LibBook> = []

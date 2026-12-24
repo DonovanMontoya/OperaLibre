@@ -153,8 +153,8 @@ pub fn prepare_profile(dir: str, root: str) needs { Packing, std.sys.Fs } fails 
                 _ => fail StoreError { message: "The managed Libation Settings.json is invalid" },
             }
         }
-        if books { settings.push("Books", .Str { value: root.clone() }) }
-        if busy { settings.push("InProgress", .Str { value: "$dir/InProgress" }) }
+        if books { settings.push("Books", .Str { value: shown_path(root) }) }
+        if busy { settings.push("InProgress", .Str { value: shown_path("$dir/InProgress") }) }
         if books || busy { std.sys.Fs.write_atomic(file, std.json.encode(std.json.ObjectBuilder.finish(move settings)))? }
         lock_down(dir)
     } catch { std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" }, _ => ? }
@@ -335,7 +335,7 @@ pub fn begin_sign_in(req: Req, me: User) -> Answer needs { Libation, Packing, St
         files = .Some(dir)
     }
     let args: Vec<str> = ["login-external", "--account", account, "--locale", locale]
-    if files is .Some(f) { args.push("--libationFiles"); args.push(f.clone()) }
+    if files is .Some(f) { args.push("--libationFiles"); args.push(shown_path(f)) }
     mine = false
     Libation.login_ask(LoginAsk { args, profile: profile.clone() })
     let began = std.sys.Clock.now()

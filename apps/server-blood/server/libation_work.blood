@@ -146,7 +146,7 @@ priv fn fetch_title(p: Profile, raw: str) -> Ran needs { Libation, Catalogue, Vo
         std.sys.Fs.make_dir_all("$dir/temporary")?
         check_staging(s, dir)?
         // An earlier try can have marked it downloaded in Libation. What counts is whether it is here.
-        let r = Libation.run(p.files, ["liberate", "--force", "--id", asin, "--override", "InProgress=$dir/temporary", "--override", "MoveMoovToBeginning=true", "--override", "Books=$dir/books"], 0, .Some(dir.clone()))?
+        let r = Libation.run(p.files, ["liberate", "--force", "--id", asin, "--override", "InProgress=${shown_path("$dir/temporary")}", "--override", "MoveMoovToBeginning=true", "--override", "Books=${shown_path("$dir/books")}"], 0, .Some(dir.clone()))?
         if r.ok {
             check_staging(s, dir)?
             if (try { holds_audio("$dir/books", 0)? } catch { std.sys.IoError { .. } => fail CliError { why: "Could not inspect Libation output" } }) {

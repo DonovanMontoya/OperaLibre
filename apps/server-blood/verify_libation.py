@@ -183,14 +183,14 @@ same("others cannot remove it", S, "DELETE", lambda s: f"{L}/accounts/{own(s)}",
 
 # Stopping and dying in the middle.
 for s in S: s.ask("PUT", auto(own(s)), {"enabled": False})
-for s in S: s.set(how={A[21]: "slow", A[22]: "slow"}, libraries={**WORLD["libraries"], "new@x.test:us": A[16:23]}, wait=8); s.wait(s.ask("POST", L + "/sync")[1]["jobId"])
+for s in S: s.set(how={A[21]: "slow", A[22]: "slow"}, libraries={**WORLD["libraries"], "new@x.test:us": A[16:23]}, wait=25 if os.name == "nt" else 8); s.wait(s.ask("POST", L + "/sync")[1]["jobId"])
 def running(s): return processes.running("fake_libation", s.lib.name, s.home.name)
 def until(f):
     for _ in range(300):
         if f(): return True
         time.sleep(.05)
 for s in S: s.jid = s.ask("POST", mine(A[21])(s))[1]["jobId"]; until(lambda: (s.fake / "started").exists())
-same("busy: status", S, "GET", L + "/status"); same("busy: no removing", S, "DELETE", lambda s: f"{L}/accounts/{own(s)}"); same("busy: no automatic imports", S, "PUT", lambda s: auto(own(s)), {"enabled": True}); t0 = time.time(); st, d = S[1].ask("GET", L + "/books", who="cat"); check("busy: a reader's list still comes, before the download ends", st == 200 and len(d) > 3 and time.time() - t0 < 5 and running(S[1]), (st, time.time() - t0))
+same("busy: status", S, "GET", L + "/status"); same("busy: no removing", S, "DELETE", lambda s: f"{L}/accounts/{own(s)}"); same("busy: no automatic imports", S, "PUT", lambda s: auto(own(s)), {"enabled": True}); t0 = time.time(); st, d = S[1].ask("GET", L + "/books", who="cat"); took = time.time() - t0; left = running(S[1]); check("busy: a reader's list still comes, before the download ends", st == 200 and len(d) > 3 and took < 5 and left, (st, len(d), took, left))
 for s in S: s.stop()
 check("stopping ends Libation", not running(S[1]), running(S[1]))
 for s in S: s.set(how={}); s.start()

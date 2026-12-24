@@ -5,15 +5,16 @@ the evidence. "Rust" is the server in `apps/server`.
 
 ## Speed and size
 
-`compare_speed.py`, 1,500 books (about 3,500 files), optimised Rust build, a laptop with 16 GB, 2026-12-23.
+`compare_speed.py`, 1,500 books (about 3,500 files), optimised Rust build, a laptop with 16 GB, 2026-12-23,
+memory 2026-12-24.
 One client on the same machine; differences under about 20% are noise.
 
 | | Rust | Blood | Better |
 |---|---|---|---|
 | First start and scan | 0.60 s | 0.49 s | Blood |
 | Later start | 0.59 s | 0.37 s | Blood |
-| Memory after the scan | 58 MB | 65 MB | about even |
-| Memory after heavy use | 136 MB | 127 MB | about even |
+| Memory after the scan | 56 MB | 52 MB | Blood, slightly |
+| Memory after heavy use | 132 MB | 99 MB | Blood |
 | Health check | 0.22 ms | 0.26 ms | about even |
 | One book | 0.52 ms | 0.49 ms | about even |
 | Whole listing | 103 ms | 94 ms | about even. Its tag no longer costs a second look at 3 MB |
@@ -199,9 +200,9 @@ One client on the same machine; differences under about 20% are noise.
   made in Python, not against Rust's own.
 - **Updates:** nothing has been fetched from the real github.com. Rollback was tested with stand-in programs, not with
   a Blood build that changes the database. A power cut, a full disk and the real add-on package are untested. Network and archive failures are compared with Rust by status code only.
-- **Real clients.** Only the web app has been tried, once, before the last several parts. No iPhone or
-  Android app, and no Audiobookshelf or OPDS app, has talked to this server. Packet streams are only
-  checked by script.
+- **Real clients.** The web app was used by hand once, early on. The Android app in Blood signs in, downloads a book and
+  plays it with this server, in an emulator (`apps/android-blood`, `real.py`). No real phone, and no Audiobookshelf or
+  OPDS app, has talked to it. Packet streams are only checked by script.
 - **Real libraries.** All test audio is made by ffmpeg or damaged on purpose. `verify_library.py` and the
   speed test use small files; nothing larger than 400 MB, and no library above 1,500 books.
 - **Time.** Nothing has run longer than a few minutes, so slow leaks would not show.
@@ -215,7 +216,8 @@ One client on the same machine; differences under about 20% are noise.
   off the internet.
 - **Other systems.** This is used on Linux on x86-64. For Windows, macOS and Linux on ARM,
   `.github/workflows/blood-server.yml` builds it and runs the comparisons with Rust that need nothing else
-  (`elsewhere.py`). Not run there: gifts, notes, making maps, Libro.fm, updates, and use by a person.
+  (`elsewhere.py`). On Linux on ARM all 24 pass. Not run there: gifts, notes, making maps, Libro.fm, updates, and use
+  by a person.
 - **Libation** is only tested against a made-up one (`fake_libation.py`). No real Audible account, sign-in page
   or download has been tried, and the 100 and 1,000 download limits and the 10 minute sign-in limit are not
   reached in tests.
@@ -242,9 +244,7 @@ One client on the same machine; differences under about 20% are noise.
   rule out a small gain.
 - **A map overwritten in place while it is being read** answers 500. No test does that.
 
-## Not tested at all, because not ported
-
-The phone and Mac apps. The web app has its own list, `apps/web-blood/TRADEOFFS.md`.
+The web, phone and Mac apps, the launcher and the read-along add-on each have a list of their own.
 
 ## Settled
 
@@ -278,4 +278,6 @@ The phone and Mac apps. The web app has its own list, `apps/web-blood/TRADEOFFS.
 | 2026-12-22 | A password reset that lost a race still signed the listener out | Only after the change is stored |
 | 2026-12-24 | After a stack overflow requests waited 3.7 s, because Linux first wrote the crashed process to disk | Dumps are off: 0.1 s, `verify_crash.py` |
 | 2026-12-24 | On Windows the whole server ended when its connection process was ended from outside | It is started again, as elsewhere |
-| 2026-12-24 | On Windows folders were shown, and saved in the settings, with `/` | In Windows' own form, without the `\\\\?\\` that Rust shows |
+| 2026-12-24 | On Windows folders were shown, saved in the settings and given to Libation with `/` | In Windows' own form, without the `\\?\` that Rust shows |
+| 2026-12-24 | Blood seemed to need more memory after a scan (68 MB against 58) | It did not: the test counted the program's pages once for each of its three processes. `compare_speed.py` now counts a shared page once |
+| 2026-12-24 | On Windows an uploaded CUE sheet that names a file like `a:b.mp3` was refused | Such a name is checked after the file has its new one, as in Rust |

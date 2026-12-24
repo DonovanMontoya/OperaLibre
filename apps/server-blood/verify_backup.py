@@ -108,6 +108,6 @@ for i in range(90):
     if len(v) != 1 or v[0][1] != 22680 or d.execute("PRAGMA integrity_check").fetchone()[0] != "ok" or not d.execute("SELECT count(*) FROM users").fetchone()[0]: torn.append(v)
     d.close()
 check(f"{i} kills during restores: whole old or whole new data every time", not torn and len(seen) == 2, (torn, seen)); check("and it still works", B.ask("GET", "/api/auth/me")[0] == 200)
-if shutil.which("strace"):
+if sys.platform == "linux" and shutil.which("strace"):  # Git for Windows brings one that does something else.
     B.stop(); B.start([shutil.which("strace"), "-f", "-qq", "-o", "/dev/null", "-P", str(B.home / "data" / "library-identities.json"), "-e", "trace=rename,renameat,renameat2", "-e", "inject=rename,renameat,renameat2:error=EIO"], ready=False); a = B.rows(); st, x = B.ask("POST", "/api/admin/backup", er); check("a failed library index puts the database back", st == 500 and B.rows() == a, (st, x))
 print(f"\n{good} ok, {bad} failed"); sys.exit(bad > 0)

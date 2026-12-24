@@ -25,8 +25,9 @@ class Popen(real_popen):
 
     def terminate(self):
         """As the launchers stop a server on Windows: with every process it started, all at once."""
+        if not WINDOWS: return super().terminate()
         import psutil
-        try: family = psutil.Process(self.pid).children(recursive=True) if WINDOWS else []
+        try: family = psutil.Process(self.pid).children(recursive=True)
         except psutil.NoSuchProcess: family = []
         super().terminate()
         for p in family:

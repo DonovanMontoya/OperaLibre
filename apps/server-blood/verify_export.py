@@ -222,7 +222,8 @@ def difference(u, v, old, sound):
     if [i.orig_filename for i in x] != [i.orig_filename for i in y]: return f"members {[i.orig_filename for i in x]} against {[i.orig_filename for i in y]}"
     if sick(b) != sick(a) or sound and sick(b) or b.infolist() and min(b.infolist(), key=lambda i: i.header_offset).orig_filename != "mimetype": return "not a sound EPUB archive"
     for i, j in zip(x, y):
-        for f in ("compress_type", "date_time", "external_attr", "create_system"):
+        # On Windows Rust writes that the archive was made on DOS. The permissions in it are the same.
+        for f in ("compress_type", "date_time", "external_attr", *(["create_system"] if os.name != "nt" else [])):
             if getattr(i, f) != getattr(j, f): return f"{f} of {i.filename}: {getattr(i, f)} against {getattr(j, f)}; {a.read(i)[:90]} / {b.read(j)[:90]}"
         try: p, q = a.read(i), b.read(j)
         except (zipfile.BadZipFile, zlib.error):
