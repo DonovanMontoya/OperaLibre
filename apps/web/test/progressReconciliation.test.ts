@@ -2956,3 +2956,38 @@ test("a phone save answered after a refused CarPlay checkpoint does not hide it 
   await car.adoptCarPlaybackState();
   assert.equal(server.get().bookPositionSeconds, 800);
 });
+
+for (const phoneListensAfter of [false, true]) {
+  test(`a CarPlay rewind retried offline with every store down ${phoneListensAfter ? "does not replace later phone listening" : "is saved once the server is back"}`, async () => {
+    const rewoundAt = Date.now() + (phoneListensAfter ? -60_000 : 60_000);
+    const c = carCheckpointFixture({ bookPositionSeconds: 800, updatedAt: rewoundAt, intentionalRegression: true });
+    const { f } = c;
+    const server = revisionServer(f);
+    const online = f.dependencies["./api"].saveProgress;
+    f.dependencies["./api"].saveProgress = async (...args) => {
+      if (c.down.server) throw new TypeError("Failed to fetch");
+      return online(...args);
+    };
+    const { car, sync } = c.open();
+    f.options.restoredProgressBookId.current = "book";
+    f.options.playbackTouchedRef.current = true;
+    const listenTo = (seconds: number) => {
+      f.options.audioRef.current.currentTime = seconds;
+      return sync.persistProgress();
+    };
+    if (!phoneListensAfter) {
+      await listenTo(1100);
+      Object.assign(c.down, { localStorageWrites: true, indexedDB: true });
+      await listenTo(1200);
+      c.native()[0].baseUpdatedAt = server.get().updatedAt;
+    }
+    Object.assign(c.down, { localStorageWrites: true, indexedDB: true, server: true });
+    for (let attempt = 0; attempt < 2; attempt += 1) await car.adoptCarPlaybackState();
+    assert.deepEqual(c.acknowledged, []);
+    c.down.server = false;
+    if (phoneListensAfter) await listenTo(1300);
+    await car.adoptCarPlaybackState();
+    assert.equal(server.get().bookPositionSeconds, phoneListensAfter ? 1300 : 800);
+    assert.deepEqual(c.acknowledged, phoneListensAfter ? [] : [rewoundAt]);
+  });
+}

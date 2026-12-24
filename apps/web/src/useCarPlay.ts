@@ -81,8 +81,9 @@ export function useCarPlay({
 }) {
   const [carPlaybackBookId, setCarPlaybackBookId] = useState<string | null>(null);
   const carTakeoverAtRef = useRef(0);
-  // Book id to the newest native session applied without a durable copy yet.
-  const unsavedCarSessionsRef = useRef(new Map<string, number>());
+  // Book id to the newest native session applied without a durable copy yet,
+  // and the edit its last attempt recorded.
+  const unsavedCarSessionsRef = useRef(new Map<string, { updatedAt: number; editId: string | undefined }>());
   // Book id to the newest native session the server rejected in this run.
   const rejectedCarSessionsRef = useRef(new Map<string, number>());
 
@@ -269,8 +270,8 @@ export function useCarPlay({
       if (rejectedAt !== undefined && session.updatedAt <= rejectedAt) continue;
       // An applied session shows on the shelf before any copy of it is
       // durable, so it would otherwise look unchanged on the next sync.
-      const unsavedAt = unsavedCarSessionsRef.current.get(book.id);
-      const unsaved = unsavedAt !== undefined && session.updatedAt >= unsavedAt;
+      const unsavedSession = unsavedCarSessionsRef.current.get(book.id);
+      const unsaved = unsavedSession !== undefined && session.updatedAt >= unsavedSession.updatedAt;
       if (!unsaved && !carSessionIsWorthSaving(session, book)) {
         queued.push({ session, journaled: true, cached: Promise.resolve(true), answered: () => true });
         continue;
@@ -287,9 +288,12 @@ export function useCarPlay({
       // The journal falls behind once storage refuses writes. A save built on
       // it repeats a sequence the server has seen and is refused, so follow the
       // newest copy known. One recorded after this session is not its parent,
-      // and following it would let an older car position replace it.
+      // and following it would let an older car position replace it. The
+      // session's own last attempt is, though each retry is stamped later.
       const latest = previousCheckpoint(book.id);
-      const journal = latest && localRecordedAt(latest) <= session.updatedAt ? latest : checkpoint;
+      const ownAttempt = unsaved && unsavedSession.editId !== undefined
+        && latest?.recording?.editId === unsavedSession.editId;
+      const journal = latest && (ownAttempt || localRecordedAt(latest) <= session.updatedAt) ? latest : checkpoint;
       const local = journal && cached?.syncStatus ? freshestProgress(journal, cached) : journal ?? cached;
       const localBase = local?.syncStatus
         ? local.baseUpdatedAt ?? (local.syncStatus === "synced" ? local.updatedAt : undefined)
@@ -316,7 +320,9 @@ export function useCarPlay({
       progressMutationVersion.current += 1;
       const journaled = writeCheckpoint(progress);
       if (journaled) unsavedCarSessionsRef.current.delete(book.id);
-      else unsavedCarSessionsRef.current.set(book.id, Math.max(unsavedAt ?? 0, session.updatedAt));
+      else unsavedCarSessionsRef.current.set(book.id, {
+        updatedAt: Math.max(unsavedSession?.updatedAt ?? 0, session.updatedAt), editId: progress.recording?.editId
+      });
       const cacheWrite = cacheProgress(currentUser.id, progress).then(() => true, (error: unknown) => {
         warnCacheFailure("cache listening progress")(error);
         return false;
@@ -367,7 +373,7 @@ export function useCarPlay({
 
   async function acknowledgeSavedCarSessions(saved: QueuedCarSession[]) {
     for (const { session } of saved) {
-      const unsavedAt = unsavedCarSessionsRef.current.get(session.bookId);
+      const unsavedAt = unsavedCarSessionsRef.current.get(session.bookId)?.updatedAt;
       if (unsavedAt !== undefined && unsavedAt <= session.updatedAt) unsavedCarSessionsRef.current.delete(session.bookId);
     }
     await acknowledgeCarSessions(saved.map((entry) => entry.session)).catch(() => undefined);
