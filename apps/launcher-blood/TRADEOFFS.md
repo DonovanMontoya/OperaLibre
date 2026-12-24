@@ -27,11 +27,12 @@ Rust's times are mostly its waits between looks.
 
 ## Gaps
 
-- **macOS and Windows are written but never ran.** `verify_targets.py` compiles the launcher for Windows and for Macs with
-  Apple's processors, and finds nothing in the Windows program that Windows lacks. What it says of processes there is read
-  by functions with tests; the tools behind them (`ps`, `tasklist`, `powershell`, `taskkill`) were not asked.
-- `verify_elsewhere.py` lays out an installation as macOS or Windows has it and starts, stops and updates it. It passes on Linux
-  (15 checks), and waits for the other two.
+- **Windows is written but never ran.** `verify_targets.py` compiles the launcher for it and finds nothing in the program that
+  Windows lacks. What it says of processes there is read by functions with tests; the tools behind them (`tasklist`,
+  `powershell`, `taskkill`) were not asked.
+- **On macOS it ran with a made-up server only** (2026-12-23, macOS 27.2): its 7 unit tests and the 16 checks of
+  `verify_elsewhere.py` pass, among them an update and one that fails and goes back. Not tried there: a real server, the
+  message window, a signed package from a release.
 - **No Intel Macs.** Blood 0.0.19 does not compile for them. Rust does.
 - On macOS and Windows it looks five times a second, not fifty, because each look starts another program.
 - Paths that are not UTF-8 are not supported.

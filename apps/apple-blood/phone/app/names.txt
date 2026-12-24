@@ -283,11 +283,11 @@ message -[NSNumber doubleValue] d
 message -[NSNumber integerValue] q
 message +[NSObject alloc] o
 message +[NSObject new] o
-message -[NSObject addObserver:forKeyPath:options:context:] vooqq
+message -[NSObject addObserver:forKeyPath:options:context:] vooqo
 message -[NSObject description] o
 message -[NSObject isEqual:] Bo
 message -[NSObject isKindOfClass:] Bo   [not named in Swift]
-message -[NSObject removeObserver:forKeyPath:context:] vooq
+message -[NSObject removeObserver:forKeyPath:context:] vooo
 message -[NSObject respondsToSelector:] Bo   [not named in Swift]
 message -[NSObject setAccessibilityElementsHidden:] vB
 message -[NSObject setValue:forKey:] voo
@@ -705,64 +705,64 @@ protocol WKNavigationDelegate   [not named in Swift]
 protocol WKScriptMessageHandler   [not named in Swift]
 protocol WKUIDelegate   [not named in Swift]
 protocol WKURLSchemeHandler   [not named in Swift]
-answers URLSession:dataTask:didReceiveData: vooo
+answers URLSession:dataTask:didReceiveData: v@:@@@
 answers URLSession:dataTask:didReceiveResponse:completionHandler: v@:@@@@?
-answers URLSession:downloadTask:didFinishDownloadingToURL: vooo
+answers URLSession:downloadTask:didFinishDownloadingToURL: v@:@@@
 answers URLSession:downloadTask:didWriteData:totalBytesWritten:totalBytesExpectedToWrite: v@:@@qqq
-answers URLSession:task:didCompleteWithError: vooo
+answers URLSession:task:didCompleteWithError: v@:@@@
 answers URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler: v@:@@@@@?
-answers URLSessionDidFinishEventsForBackgroundURLSession: vo
+answers URLSessionDidFinishEventsForBackgroundURLSession: v@:@
 answers canBePreventedByGestureRecognizer: B@:@
 answers canPreventGestureRecognizer: B@:@
-answers didMoveToWindow v
-answers documentPicker:didPickDocumentsAtURLs: voo
-answers documentPickerWasCancelled: vo
+answers didMoveToWindow v@:
+answers documentPicker:didPickDocumentsAtURLs: v@:@@
+answers documentPickerWasCancelled: v@:@
 answers hitTest:withEvent: @@:{CGPoint=dd}@
-answers layoutSubviews v
-answers nowPlayingTemplateUpNextButtonTapped: vo
+answers layoutSubviews v@:
+answers nowPlayingTemplateUpNextButtonTapped: v@:@
 answers observeValueForKeyPath:ofObject:change:context: v@:@@@^v
 answers operaBack: q@:@
-answers operaBehind: vo
+answers operaBehind: v@:@
 answers operaDrag: q@:@
-answers operaEnded: vo
-answers operaFailed: vo
-answers operaFront: vo
-answers operaInterrupted: vo
-answers operaLeaves: vo
+answers operaEnded: v@:@
+answers operaFailed: v@:@
+answers operaFront: v@:@
+answers operaInterrupted: v@:@
+answers operaLeaves: v@:@
 answers operaOn: q@:@
 answers operaPause: q@:@
 answers operaPlay: q@:@
-answers operaRate: vo
-answers operaReset: vo
-answers operaReturns: vo
-answers operaRoute: vo
+answers operaRate: v@:@
+answers operaReset: v@:@
+answers operaReturns: v@:@
+answers operaRoute: v@:@
 answers operaToggle: q@:@
-answers operaTurned: vo
+answers operaTurned: v@:@
 answers preferredStatusBarStyle q@:
 answers prefersStatusBarHidden B@:
-answers resourceLoader:didCancelLoadingRequest: voo
+answers resourceLoader:didCancelLoadingRequest: v@:@@
 answers resourceLoader:shouldWaitForLoadingOfRequestedResource: B@:@@
 answers supportedInterfaceOrientations Q@:
-answers tabBarController:didSelectTab:previousTab: vooo
-answers tabBarController:didSelectViewController: voo
+answers tabBarController:didSelectTab:previousTab: v@:@@@
+answers tabBarController:didSelectViewController: v@:@@
 answers tabBarController:shouldSelectTab: B@:@@
-answers touchesBegan:withEvent: voo
-answers touchesCancelled:withEvent: voo
-answers touchesEnded:withEvent: voo
-answers userContentController:didReceiveScriptMessage: voo
+answers touchesBegan:withEvent: v@:@@
+answers touchesCancelled:withEvent: v@:@@
+answers touchesEnded:withEvent: v@:@@
+answers userContentController:didReceiveScriptMessage: v@:@@
 answers userNotificationCenter:willPresentNotification:withCompletionHandler: v@:@@@?
-answers viewDidLayoutSubviews v
-answers viewSafeAreaInsetsDidChange v
+answers viewDidLayoutSubviews v@:
+answers viewSafeAreaInsetsDidChange v@:
 answers viewWillTransitionToSize:withTransitionCoordinator: v@:{CGSize=dd}@
 answers webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures: @@:@@@@
 answers webView:decidePolicyForNavigationAction:decisionHandler: v@:@@@?
-answers webView:didFinishNavigation: voo
-answers webView:didStartProvisionalNavigation: voo
+answers webView:didFinishNavigation: v@:@@
+answers webView:didStartProvisionalNavigation: v@:@@
 answers webView:requestDeviceOrientationAndMotionPermissionForOrigin:initiatedByFrame:decisionHandler: v@:@@@@?
 answers webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler: v@:@@@q@?
 answers webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler: v@:@@@@?
 answers webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler: v@:@@@@?
 answers webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler: v@:@@@@@?
-answers webView:startURLSchemeTask: voo
-answers webView:stopURLSchemeTask: voo
-answers webViewWebContentProcessDidTerminate: vo
+answers webView:startURLSchemeTask: v@:@@
+answers webView:stopURLSchemeTask: v@:@@
+answers webViewWebContentProcessDidTerminate: v@:@

@@ -23,10 +23,9 @@ x=(xcodebuild -project "$out/OperaLibre.xcodeproj" -scheme App -configuration "$
 app=$out/derived/Build/Products/$conf-$sdk/OperaLibre.app; id=com.donovanmontoya.operalibre
 case $kind in
     simulator)
-        "${x[@]}" -destination "generic/platform=iOS Simulator" CODE_SIGNING_ALLOWED=NO build
-        # Without a signature the simulator shows no launch screen, and without the app's rights no shared folder for the widgets.
-        codesign --force --sign - --entitlements "$out/ResumeWidget/ResumeWidget.entitlements" "$app/PlugIns/ResumeWidget.appex"
-        codesign --force --sign - --entitlements "$out/App/App.entitlements" "$app"
+        # Xcode signs for this Mac alone. It writes the app's rights into a section only the simulator reads; in the signature itself
+        # macOS would refuse to start the app, since CarPlay is a right Apple has to grant.
+        "${x[@]}" -destination "generic/platform=iOS Simulator" CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= build
         xcrun simctl install "${SIM:-booted}" "$app"
         case "${5:-}" in roll-call) xcrun simctl launch --console-pty "${SIM:-booted}" $id --roll-call ;; run) xcrun simctl launch --console-pty "${SIM:-booted}" $id ;; esac ;;
     phone)

@@ -166,18 +166,18 @@ protocol WKDownloadDelegate
 protocol WKNavigationDelegate
 protocol WKScriptMessageHandler
 protocol WKUIDelegate
-answers applicationDidFinishLaunching: vo
+answers applicationDidFinishLaunching: v@:@
 answers applicationShouldTerminateAfterLastWindowClosed: B@:@
 answers download:decideDestinationUsingResponse:suggestedFilename:completionHandler: v@:@@@@?
-answers operaCheckForUpdates: vo
-answers userContentController:didReceiveScriptMessage: voo
+answers operaCheckForUpdates: v@:@
+answers userContentController:didReceiveScriptMessage: v@:@@
 answers webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures: @@:@@@@
 answers webView:decidePolicyForNavigationAction:preferences:decisionHandler: v@:@@@@?
-answers webView:didCommitNavigation: voo
-answers webView:didFinishNavigation: voo
-answers webView:didStartProvisionalNavigation: voo
-answers webView:navigationAction:didBecomeDownload: vooo
-answers webView:navigationResponse:didBecomeDownload: vooo
+answers webView:didCommitNavigation: v@:@@
+answers webView:didFinishNavigation: v@:@@
+answers webView:didStartProvisionalNavigation: v@:@@
+answers webView:navigationAction:didBecomeDownload: v@:@@@
+answers webView:navigationResponse:didBecomeDownload: v@:@@@
 answers webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler: v@:@@@@?
 answers webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler: v@:@@@@?
 answers webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler: v@:@@@@@?

@@ -15,9 +15,9 @@ files = [p for d in (app, here / "shared/kit") for p in sorted(d.glob("*.blood")
 LETTER = {"i64": "q", "u64": "q", "i32": "i", "u32": "i", "bool": "B", "u8": "B", "f64": "d", "f32": "f", "Rect": "R", "Point": "P", "Size": "Z", "Span": "S", "Moment": "T", "Insets": "I", "Turn": "A", "": "v"}
 def letter(t, name=""):
     t = t.strip().replace("kit.", "")
-    if t.startswith(("mut ", "std.ffi.Ptr<")) or name.startswith("mut ") or name == "sel" or t in ("Obj", "Option<Obj>", "Option<str>"): return "o"
+    if t.startswith(("mut ", "std.ffi.Ptr<")) or name.startswith("mut ") or name in ("sel", "context") or t in ("Obj", "Option<Obj>", "Option<str>"): return "o"
     return LETTER[t]
-classes, sends, symbols, methods, protocols, problems = {}, {}, {}, {}, set(), []
+classes, sends, symbols, methods, protocols, parents, problems = {}, {}, {}, {}, set(), set(), []
 def note(d, k, extra): d.setdefault(k, set()).add(extra)
 for p in files:
     text = p.read_text()
@@ -34,9 +34,10 @@ for p in files:
             note(sends, (cls.lstrip("+"), "p" if pact else "+" if own else "m", sel, shape), (since, unsure)); pact or note(classes, cls.lstrip("+"), since)
         elif m := re.search(r'@c_symbol\("([^"]+)"\)', line) or re.search(r'\bfn .* = "([\w$]+)";', line): symbols.setdefault(m[1], (re.search(r'//.*?\b(\d+(?:\.\d+)?)\b', line) or [None, ""])[1] if "//" in line else "")
         for c in re.findall(r'(?:kit\.)?class\("([A-Z]\w+)"\)', line): note(classes, c, "")
-        for name in re.findall(r'\btold\("([^"]+)"\)', line): methods[name] = "v" + "o" * name.count(":")
+        for name in re.findall(r'\btold\("([^"]+)"\)', line): methods[name] = "v@:" + "@" * name.count(":")
         for name, types in re.findall(r'\bm\("([^"]+)", "([^"]+)"\)', line):
             t = re.sub(r"\{CG?R?ect[^}]*\}[^}]*\}\}?", "R", types.replace("@?", "@")); methods[name] = types
+    parents |= set(re.findall(r'make_class\("[^"]+", "([^"]+)"', text))
     for block in re.findall(r'make_class\("[^"]+", "[^"]+", \[([^\]]*)\]', text): protocols |= set(re.findall(r'"([^"]+)"', block))
 own = {s for s in symbols if s.startswith("opera_")}
 for s in own: del symbols[s]
@@ -52,6 +53,7 @@ for (c, k, sel, shape), marks in sorted(sends.items()):
     roll.append(f"{'?' if since else ''}{k} {c} {sel} {shape}"); people.append(f"message {k if k == '+' else '-'}[{c} {sel}] {shape}{' (from ' + since + ')' if since else ''}{' NOT CERTAIN' if unsure else ''}{'' if in_swift(sel) else '   [not named in Swift]'}")
 for s, since in sorted(symbols.items()): roll.append(f"{'?' if since else ''}f {s}"); people.append(f"symbol  {s}{'' if s in swift else '   [not named in Swift]'}")
 for x in sorted(protocols): roll.append(f"P {x}"); people.append(f"protocol {x}{'' if x in swift else '   [not named in Swift]'}")
+roll += [f"O {x}" for x in sorted(parents)]
 for sel, types in sorted(methods.items()):
     if not sel.startswith("opera"): roll.append(f"d {sel} {types}")
     people.append(f"answers {sel} {types}")

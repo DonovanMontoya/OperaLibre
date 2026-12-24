@@ -1,6 +1,6 @@
 # What to do on a Mac and on a phone
 
-In this order: each part leans on the one before it. Write down what you saw where it differs. Nothing here has been done yet.
+In this order: each part leans on the one before it. Write down what you saw where it differs. Steps 1, 2, 3 and 12 passed on 2026-12-23.
 
 **Keep today's listening places safe.** Until part 6 use the simulator, a test server and a phone nobody listens with. Never put this
 app on a phone in daily use first: going back is possible, since both apps read the same files, but that too is only tested on Linux.
@@ -25,7 +25,8 @@ Start with these pages, which are known to work. The pages in Blood (`apps/web-b
 ## 2. The Mac app: names
 
 3. `SWIFT=$REPO/apps/macos mac/build.sh /tmp/mac /tmp/web 1.3.3 roll-call`
-   **See:** it links, `codesign` says `valid on disk`, and the roll call finds nothing missing and nothing with another shape.
+   **See:** it links, `codesign` says `valid on disk`, and the roll call finds nothing missing and nothing with another shape
+   (two methods `cannot be checked`).
    Every line `is missing` or `has another shape` is a wrong declaration in `mac/app/apple.blood`: correct it, run
    `python3 tools/names.py mac/app $REPO/apps/macos`, build again. Do not go on before it is clean: a wrong shape can
    crash far away from its cause.
@@ -59,7 +60,7 @@ Start an iPhone simulator with the newest iOS.
     - It stops in a Swift file: those files have never met a compiler. They only pass on; keep them that way.
     - It stops while linking, `Undefined symbols`: a framework is missing in `phone/tools/project.py`, or a C name is wrong.
     - Xcode cannot open the project: `phone/tools/project.py`. Its result was compared with today's project, but never read by Xcode.
-    **See:** `Roll call: 0 wrong. Blood's timed waits are ours.` Wrong names are corrected as in step 3, in `phone/app/ui.blood` and the
+    **See:** `Roll call: 0 wrong. Blood's timed waits are ours.` `cannot be checked` is no fault: Apple keeps some protocols to itself. Wrong names are corrected as in step 3, in `phone/app/ui.blood` and the
     files beside it. `find the system's function` means waits may last a second too long; look at how the app was linked.
 13. The same on the oldest simulator Xcode offers from iOS 17 on. **See:** 0 wrong there too: names that came later are only asked for where they exist.
 

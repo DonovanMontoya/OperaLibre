@@ -2,12 +2,15 @@
 /// names. A wrong name or shape shows here, before anything depends on it.
 namespace kit
 
-/// What a line says: `c Class`, `m Class selector shape`, `+ Class selector shape`, `f symbol`, `P Protocol`, and
-/// `p Protocol selector shape` for what an object of Apple's promises, `d selector types` for a method of our own that one of those protocols has to know. A misspelt one would never be called. `?` in front: only newer
+/// What a line says: `c Class`, `m Class selector shape`, `+ Class selector shape`, `f symbol`, `P Protocol`, `O Class` for one ours are made from, and
+/// `p Protocol selector shape` for what an object of Apple's promises, `d selector types` for a method of our own that one of those protocols or classes has to know. A misspelt one would never be called. `?` in front: only newer
 /// systems have it, so that it may be missing.
 pub fn roll_call(names: str) -> u64 needs { Apple } {
     let (good, bad) = (0u64, 0u64)
+    // Methods of our own that nothing here can be asked about, since the system keeps their protocol to itself.
+    let (hidden, untold) = (0u64, 0u64)
     let protocols: Vec<u64> = []
+    let parents: Vec<Option<Obj>> = []
     for raw_line in names.split("\n") {
         let line = raw_line.trim().clone()
         if line.len() == 0 { continue }
@@ -28,18 +31,21 @@ pub fn roll_call(names: str) -> u64 needs { Apple } {
                 if p != 0 { for must in [true, false] { let t = Apple.method_told(p, selector(w[2]), must, true); if t.types != 0 { types = Apple.text_at(t.types, c"") ?? "" } } }
                 if p == 0 { note("cannot look into ${w[1]}"); "" } else if types.len() == 0 { "is not promised" } else if !same_shape(types, w[3]) { "has another shape: $types" } else { "" }
             }
-            "P" => { let p = protocol(w[1]); if p == 0 { note("cannot look into ${w[1]}") } else { protocols.push(p) }; "" }
+            "P" => { let p = protocol(w[1]); if p == 0 { hidden += 1; note("cannot look into ${w[1]}") } else { protocols.push(p) }; "" }
+            "O" => { let c = class(w[1]); if c is .None { "is missing" } else { parents.push(c); "" } }
             "d" => {
                 let sel = selector(w[1])
                 let types = ""
                 for p in protocols { for must in [true, false] { let t = Apple.method_told(p, sel, must, true); if t.types != 0 { types = Apple.text_at(t.types, c"") ?? "" } } }
-                if types.len() == 0 { "is in no protocol that can be looked into" } else if letters(types) != letters(w[2]) { "is told otherwise: $types" } else { "" }
+                if types.len() == 0 { for c in parents { let m = Apple.method_in(c, sel); if m != 0 { types = Apple.types_of(m) ?? "" } } }
+                if types.len() == 0 && hidden > 0 { untold += 1; note("cannot be checked: ${w[1]}"); "" } else if types.len() == 0 { "is in no protocol" } else if letters(types) != letters(w[2]) { "is told otherwise: $types" } else { "" }
             }
             _ => { provide { std.mem.Arena } { let c: Option<std.ffi.CStr> = try std.ffi.CStr.from_str(w[1]); if c is .Some(n) { if Apple.symbol(-2, n) == 0 { "is missing" } else { "" } } else { "is no name" } } }
         }
         if trouble.len() == 0 { good += 1 } else if may_lack { note("perhaps older: $line $trouble") } else { bad += 1; note("ROLL CALL: $line $trouble") }
     }
-    note("ROLL CALL: $good names are right, $bad are wrong")
+    good -= untold
+    note("ROLL CALL: $good names are right, $bad are wrong, $untold cannot be checked")
     bad
 }
 
