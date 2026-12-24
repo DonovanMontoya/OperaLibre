@@ -399,7 +399,7 @@ html.native-app .native-shell.shelf-landscape .book-list.is-grid .book-progress.
   white-space: nowrap;
   text-overflow: ellipsis;
   font-size: 0.54rem;
-  letter-spacing: 0.08em;
+  letter-spacing: var(--type-label-spacing, 0.08em);
 }
 html.native-app .native-shell.shelf-landscape .book-list.is-grid .book-progress.inProgress::before,
 html.native-app .native-shell.shelf-landscape .book-list.is-grid .book-progress i {
@@ -645,14 +645,14 @@ html.native-app.platform-ios.dark-mode .admin-sync-monitor {
 
 .admin-sync-monitor .admin-sync-stat dt {
   color: var(--ink-faded);
-  font: 600 0.56rem "JetBrains Mono", monospace;
-  letter-spacing: 0.06em;
+  font: 600 0.56rem var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, 0.06em);
   text-transform: uppercase;
 }
 
 .admin-sync-monitor .admin-sync-stat dd {
   margin: 0;
-  font: 400 1.3rem "Instrument Serif", serif;
+  font: 400 1.3rem var(--type-script, "Instrument Serif", serif);
   font-variant-numeric: tabular-nums;
   line-height: 1.1;
 }
@@ -733,8 +733,8 @@ html.native-app.platform-ios.dark-mode .admin-sync-monitor {
   border-radius: 999px;
   color: var(--ink-faded);
   background: rgba(var(--ink-rgb), 0.07);
-  font: 600 0.56rem "JetBrains Mono", monospace;
-  letter-spacing: 0.05em;
+  font: 600 0.56rem var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, 0.05em);
   text-transform: uppercase;
 }
 
@@ -754,7 +754,7 @@ html.native-app.platform-ios.dark-mode .admin-sync-monitor {
 .admin-sync-book-group > summary::-webkit-details-marker { display: none; }
 .admin-sync-book-group > summary:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 .admin-sync-book-group > summary svg:first-child { color: var(--ink-faded); }
-.admin-sync-count { padding: 2px 7px; border-radius: 999px; background: rgba(var(--ink-rgb), 0.08); color: var(--ink-faded); font: 600 0.62rem "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+.admin-sync-count { padding: 2px 7px; border-radius: 999px; background: rgba(var(--ink-rgb), 0.08); color: var(--ink-faded); font: 600 0.62rem var(--type-label, "JetBrains Mono", monospace); font-variant-numeric: tabular-nums; }
 .admin-sync-chevron { margin-left: auto; color: var(--ink-faded); transform: rotate(-90deg); }
 .admin-sync-book-group[open] .admin-sync-chevron { transform: rotate(0); }
 
@@ -785,8 +785,8 @@ html.native-app.platform-ios.dark-mode .admin-sync-monitor {
   border-radius: 999px;
   color: var(--ink-faded);
   background: rgba(var(--ink-rgb), 0.07);
-  font: 600 0.56rem "JetBrains Mono", monospace;
-  letter-spacing: 0.05em;
+  font: 600 0.56rem var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, 0.05em);
   text-transform: uppercase;
   font-variant-numeric: tabular-nums;
 }
@@ -818,7 +818,7 @@ html.native-app.platform-ios.dark-mode .admin-sync-monitor {
 .admin-sync-book-group-attention > summary svg:first-child { color: var(--sync-fail); }
 .admin-sync-book-badges { display: flex; flex-wrap: wrap; gap: 6px; }
 /* Admin buttons are outlined lift pills; this one keeps the state pill's look. */
-.admin-sync-monitor button.admin-sync-grade { min-height: 0; gap: 4px; padding: 4px 8px; border: 0; box-shadow: none; font: 600 0.56rem "JetBrains Mono", monospace; letter-spacing: 0.05em; }
+.admin-sync-monitor button.admin-sync-grade { min-height: 0; gap: 4px; padding: 4px 8px; border: 0; box-shadow: none; font: 600 0.56rem var(--type-label, "JetBrains Mono", monospace); letter-spacing: var(--type-label-spacing, 0.05em); }
 .admin-sync-monitor button.admin-sync-grade.admin-sync-job-state-done { color: var(--sync-done); background: var(--sync-done-bg); }
 .admin-sync-monitor button.admin-sync-grade.admin-sync-job-state-queued { color: var(--ink-faded); background: rgba(var(--ink-rgb), 0.07); }
 .admin-sync-monitor button.admin-sync-grade.admin-sync-job-state-failed { color: var(--sync-fail); background: var(--sync-fail-bg); }
@@ -850,7 +850,7 @@ html.native-app.platform-ios.dark-mode .admin-sync-monitor {
 .sync-problem p { margin: 0; }
 .sync-problem-title { font-weight: 600; color: var(--sync-fail, var(--oxblood)); }
 .sync-problem-details summary { width: fit-content; cursor: pointer; font-size: 0.68rem; opacity: 0.8; }
-.sync-problem-details pre { max-height: 10rem; margin: 4px 0 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 0.66rem/1.45 "JetBrains Mono", monospace; letter-spacing: normal; color: var(--ink-faded); }
+.sync-problem-details pre { max-height: 10rem; margin: 4px 0 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 0.66rem/1.45 var(--type-label, "JetBrains Mono", monospace); letter-spacing: normal; color: var(--ink-faded); }
 .admin-sync-job-failure > .sync-problem { flex: 1; min-width: 180px; font-size: 0.75rem; }
 .admin-sync-job-failure-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .admin-sync-schedule-problem { margin: 0 0 12px; font-size: 0.72rem; }
@@ -904,7 +904,7 @@ html.native-app.platform-ios.dark-mode .admin-sync-monitor {
 }
 .purchase-console > summary::-webkit-details-marker { display: none; }
 .purchase-console > summary > span { display: inline-flex; align-items: center; gap: 7px; color: var(--spine-gold); font: 500 0.76rem/1.2 -apple-system, BlinkMacSystemFont, sans-serif; }
-.purchase-console > summary > strong { color: rgba(var(--on-spine-rgb), 0.5); font: 500 0.62rem/1.2 "JetBrains Mono", monospace; text-transform: uppercase; justify-self: end; text-align: right; }
+.purchase-console > summary > strong { color: rgba(var(--on-spine-rgb), 0.5); font: 500 0.62rem/1.2 var(--type-label, "JetBrains Mono", monospace); text-transform: uppercase; justify-self: end; text-align: right; }
 .purchase-console > summary > svg { transition: transform 160ms ease; }
 .purchase-console[open] > summary > svg { transform: rotate(180deg); }
 .purchase-console > summary:focus-visible { outline: 2px solid var(--gold-soft); outline-offset: 2px; border-radius: 10px; }
@@ -945,8 +945,8 @@ html.native-app.platform-ios.dark-mode .admin-sync-monitor {
   display: block;
   margin: 0 0 6px;
   color: rgba(var(--on-spine-rgb), 0.62);
-  font: 600 0.64rem/1.2 "JetBrains Mono", monospace;
-  letter-spacing: 0.16em;
+  font: 600 0.64rem/1.2 var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, 0.16em);
   text-transform: uppercase;
 }
 
@@ -957,7 +957,7 @@ html.native-app.platform-ios.dark-mode .admin-sync-monitor {
 .purchase-books-pane .libro-catalog-head h2 {
   margin: 0;
   color: var(--on-spine);
-  font: 400 1.45rem/1.15 "Instrument Serif", serif;
+  font: 400 1.45rem/1.15 var(--type-script, "Instrument Serif", serif);
 }
 
 .purchase-book-list {
@@ -1003,7 +1003,7 @@ html.native-app.platform-ios.dark-mode .admin-sync-monitor {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   color: var(--catalog-ink, var(--on-spine));
-  font: 400 1.05rem/1.18 "Fraunces", serif;
+  font: 400 1.05rem/1.18 var(--type-text, "Fraunces", serif);
 }
 
 .purchase-book-list :is(.libro-purchase-copy p, .libro-purchase-copy small, .audible-copy > span, .audible-account-badge) {
@@ -1011,8 +1011,8 @@ html.native-app.platform-ios.dark-mode .admin-sync-monitor {
   margin: 0;
   overflow: hidden;
   color: var(--catalog-muted, rgba(var(--on-spine-rgb), 0.48));
-  font: 500 0.62rem/1.4 "JetBrains Mono", monospace;
-  letter-spacing: 0.035em;
+  font: 500 0.62rem/1.4 var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, 0.035em);
   text-overflow: ellipsis;
   text-transform: uppercase;
   white-space: nowrap;
@@ -1031,7 +1031,7 @@ html.native-app.platform-ios.dark-mode .admin-sync-monitor {
    line, like "On server" beside it. */
 .purchase-book-list .purchase-book-row > .audible-download-action {
   padding-inline: 6px;
-  letter-spacing: 0.06em;
+  letter-spacing: var(--type-label-spacing, 0.06em);
 }
 .purchase-book-list .purchase-book-row > .audible-download-action > svg { display: none; }
 
@@ -1076,7 +1076,7 @@ html.native-app.platform-ios.dark-mode .admin-sync-monitor {
 
 html.native-app.platform-ios .library-pane .purchase-book-list .purchase-book-row > :is(button, .audible-download-status) {
   min-height: 44px;
-  font: 560 0.85rem/1.15 "Fraunces", serif;
+  font: 560 0.85rem/1.15 var(--type-text, "Fraunces", serif);
   letter-spacing: 0;
   text-transform: none;
 }
@@ -1090,7 +1090,7 @@ html.native-app.platform-ios .library-pane .purchase-book-row > .audible-downloa
   text-transform: inherit;
 }
 
-html.native-app.platform-ios .library-pane .purchase-provider-tag { font-family: "Fraunces", serif; }
+html.native-app.platform-ios .library-pane .purchase-provider-tag { font-family: var(--type-text, "Fraunces", serif); }
 
 html.native-app.platform-ios .library-pane .audible-list.single-store .purchase-provider-tag,
 html.native-app.platform-ios .library-pane:has(#purchase-tab-libro[aria-selected="true"]) .libro-purchases .purchase-provider-tag {
@@ -1102,7 +1102,7 @@ html.native-app.platform-ios .library-pane .purchase-book-list .audible-copy > .
   flex-wrap: wrap;
   gap: 0 8px;
   color: rgba(var(--on-spine-rgb), 0.8);
-  font: 400 0.8rem/1.35 "Fraunces", serif;
+  font: 400 0.8rem/1.35 var(--type-text, "Fraunces", serif);
   letter-spacing: 0;
   text-transform: none;
 }
@@ -1130,7 +1130,7 @@ html.native-app.platform-ios .library-pane .purchase-account-filter {
 }
 
 html.native-app.platform-ios .library-pane .purchase-account-filter select {
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   color: var(--on-spine);
 }
 
@@ -1143,7 +1143,7 @@ html.native-app.platform-ios .library-pane :is(.audible-account-badge, .purchase
   border: 1px solid rgba(var(--spine-gold-rgb), 0.25);
   border-radius: 999px;
   color: var(--on-spine);
-  font: 400 0.72rem/1.2 "Fraunces", serif;
+  font: 400 0.72rem/1.2 var(--type-text, "Fraunces", serif);
   letter-spacing: 0;
   text-transform: none;
 }

@@ -70,7 +70,7 @@ html.native-app.platform-ios .sleep-sheet :is(.book-volume-presets, .speed-prese
   }
 
   html.native-app.platform-ios .native-shell :is(.games-head, .settings-heading) h1 {
-    font: 450 clamp(1.6rem, 7.5vw, 2rem)/1.12 "Fraunces", serif;
+    font: 450 clamp(1.6rem, 7.5vw, 2rem)/1.12 var(--type-title, "Fraunces", serif);
     letter-spacing: -0.02em;
   }
 }
@@ -158,7 +158,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"]) .ad
 /* Filter status labels: larger, less tracked, and brighter so counts read at a glance. */
 html.native-app .shelf-status-row button {
   font-size: 0.72rem;
-  letter-spacing: 0.05em;
+  letter-spacing: var(--type-label-spacing, 0.05em);
 }
 
 html.native-app .shelf-status-row button:not(.selected, :disabled) {
@@ -237,7 +237,7 @@ html.native-app .settings-shell .speed-presets {
   html.native-app:not([data-fold-active]) .library-pane.purchase-browsing .libro-catalog .libro-catalog-error {
     margin-block: 4px 6px;
     padding: 6px 6px 6px 12px;
-    font: 400 0.92rem/1.35 "Fraunces", serif;
+    font: 400 0.92rem/1.35 var(--type-text, "Fraunces", serif);
   }
 
   html.native-app:not([data-fold-active]) .library-pane.purchase-browsing .libro-catalog .libro-error-action {
@@ -395,14 +395,14 @@ html.native-app .book-subjects span {
     border: 0;
     background: none;
     color: var(--oxblood);
-    font: 500 1rem "Fraunces", serif;
+    font: 500 1rem var(--type-text, "Fraunces", serif);
   }
 
   html.native-app:not([data-fold-active]) .compact-navbar > strong {
     max-width: 52vw;
     overflow: hidden;
     color: var(--ink);
-    font: 600 1rem "Fraunces", serif;
+    font: 600 1rem var(--type-text, "Fraunces", serif);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -473,6 +473,37 @@ html.native-app[data-text-large] .add-books-button > span {
   overflow: hidden;
   clip: rect(0 0 0 0);
   white-space: nowrap;
+}
+
+/* Type on iOS: upright Fraunces for titles and large figures, the system face
+   for everything else. The shared rules name these roles and fall back to the
+   web's faces, so only the roles change here. --type-script stands in for the
+   narrower Instrument Serif; both title faces come from fonts.css. */
+html.platform-ios {
+  --type-title: "OperaLibre Title", "Fraunces", serif;
+  --type-script: "OperaLibre Title Compact", "Fraunces", serif;
+  --type-text: -apple-system, BlinkMacSystemFont, sans-serif;
+  --type-label: -apple-system, BlinkMacSystemFont, sans-serif;
+  --type-label-spacing: 0.02em;
+  --type-accent: normal;
+}
+
+/* Emphasis in the interface is colour and weight, not a slant. */
+html.platform-ios :where(em, i, cite) { font-style: normal; }
+
+html.platform-ios .games-head h1 { font-family: var(--type-title); }
+
+/* The system face is wider than the condensed serif these labels are sized
+   for; the book actions still fit across a 320px phone. */
+html.platform-ios .settings-admin-button { font-size: 0.95rem; }
+:where(html.platform-ios) .book-action-label { font-size: 0.875rem; }
+
+@container (max-width: 319px) {
+  :where(html.platform-ios) .book-action-label { font-size: 0.8rem; }
+}
+
+@container (max-width: 279px) {
+  :where(html.platform-ios) .book-action-label { font-size: 0.75rem; }
 }
 
 /* The Settings and Administration pages stop at the native chrome. The
@@ -789,7 +820,7 @@ html.native-app.platform-ios .settings-shell .settings-card { border-color: rgba
 
 html.native-app.platform-ios .settings-shell .settings-mode-toggle button {
   min-height: 44px;
-  font: 500 0.86rem "Fraunces", serif;
+  font: 500 0.86rem var(--type-text, "Fraunces", serif);
   letter-spacing: 0;
   text-transform: none;
 }
@@ -801,7 +832,7 @@ html.native-app.platform-ios .settings-shell .settings-mode-toggle button.select
 
 html.native-app.platform-ios .settings-shell .settings-theme-samples { max-width: none; }
 html.native-app.platform-ios .settings-shell .settings-theme-heading {
-  font: 600 0.68rem/1.2 "JetBrains Mono", monospace;
+  font: 600 0.68rem/1.2 var(--type-label, "JetBrains Mono", monospace);
 }
 html.native-app.platform-ios .settings-shell .settings-theme-samples button {
   min-height: 44px;
@@ -835,7 +866,7 @@ html.native-app.platform-ios :is(
   border-radius: 8px;
   background: rgba(var(--lift-rgb), 0.9) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m1 1.5 5 5 5-5' fill='none' stroke='%23976b2b' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 12px center;
   color: var(--ink);
-  font: 500 0.92rem "Fraunces", serif;
+  font: 500 0.92rem var(--type-text, "Fraunces", serif);
 }
 
 html.native-app.platform-ios .settings-shell .settings-color-vision-row select { background-color: transparent; }
@@ -845,7 +876,7 @@ html.native-app.platform-ios .settings-shell .settings-toggle-nested { margin-to
 html.native-app.platform-ios .settings-shell .store-settings-group:last-child { border-bottom: 0; }
 html.native-app.platform-ios .settings-shell .store-settings-group > summary { padding-inline: 0; }
 html.native-app.platform-ios .settings-shell .store-settings-group > summary small {
-  font: italic 0.85rem/1.35 "Fraunces", serif;
+  font: var(--type-accent, italic) 0.85rem/1.35 var(--type-text, "Fraunces", serif);
 }
 
 .settings-privacy {
@@ -857,14 +888,14 @@ html.native-app.platform-ios .settings-shell .store-settings-group > summary sma
 }
 html.native-app.platform-ios .settings-shell .settings-download-empty { color: var(--ink-soft); font-style: normal; }
 .settings-server-value { display: grid; gap: 4px; letter-spacing: 0; }
-.settings-server-value > strong { font: 500 0.95rem "Fraunces", serif; }
+.settings-server-value > strong { font: 500 0.95rem var(--type-text, "Fraunces", serif); }
 
 .server-alias-active {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   color: var(--ink-soft);
-  font: 500 0.72rem "JetBrains Mono", monospace;
+  font: 500 0.72rem var(--type-label, "JetBrains Mono", monospace);
 }
 
 .server-alias-active::before {
@@ -885,8 +916,8 @@ html.native-app.platform-ios .settings-shell .settings-download-empty { color: v
   gap: 5px;
   min-width: 0;
   color: var(--ink-soft);
-  font: 500 0.68rem "JetBrains Mono", monospace;
-  letter-spacing: 0.06em;
+  font: 500 0.68rem var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, 0.06em);
   text-transform: uppercase;
 }
 
@@ -894,9 +925,9 @@ html.native-app.platform-ios .settings-shell .settings-download-empty { color: v
 .server-alias-add input {
   min-height: 44px;
   background: rgba(var(--lift-rgb), 0.8);
-  font: 1rem "Fraunces", serif;
+  font: 1rem var(--type-text, "Fraunces", serif);
 }
-.server-alias-add input::placeholder { color: var(--ink-faded); font-style: italic; }
+.server-alias-add input::placeholder { color: var(--ink-faded); font-style: var(--type-accent, italic); }
 html.native-app.platform-ios .settings-shell .connection-sign-out { border-color: var(--oxblood); color: var(--oxblood); }
 
 @media (orientation: portrait) {
@@ -937,7 +968,7 @@ html.native-app.platform-ios .admin-shell:not(.admin-overlay) .admin-content {
 
 html.native-app.platform-ios .admin-shell .admin-nav > button {
   min-height: 44px;
-  font: 500 0.92rem "Fraunces", serif;
+  font: 500 0.92rem var(--type-text, "Fraunces", serif);
   letter-spacing: 0;
 }
 
@@ -984,7 +1015,7 @@ html.native-app.platform-ios .admin-shell :is(
   .experiment-back, .admin-update-actions > :is(button, a)
 ) {
   min-height: 44px;
-  font: 550 0.9rem/1.2 "Fraunces", serif;
+  font: 550 0.9rem/1.2 var(--type-text, "Fraunces", serif);
 }
 
 html.native-app.platform-ios .admin-shell :is(.admin-section-head > button, .admin-quick-actions button, .admin-backup-actions button, .admin-row-actions button) {
@@ -1000,7 +1031,7 @@ html.native-app.platform-ios .admin-shell :is(.admin-all-access, .admin-libation
 html.native-app.platform-ios .admin-shell label.admin-all-access { min-height: 44px; }
 html.native-app.platform-ios .admin-shell .admin-account-role-fixed {
   color: var(--ink-soft);
-  font: 500 0.92rem "Fraunces", serif;
+  font: 500 0.92rem var(--type-text, "Fraunces", serif);
 }
 
 html.native-app.platform-ios .admin-shell .admin-accounts-head {
@@ -1047,7 +1078,7 @@ html.native-app.platform-ios .admin-shell .admin-request.pending .admin-request-
   color: var(--ink-soft);
   font-size: 0.72rem;
 }
-html.native-app.platform-ios .admin-shell .admin-request-asin { margin-left: 4px; font-family: "JetBrains Mono", monospace; }
+html.native-app.platform-ios .admin-shell .admin-request-asin { margin-left: 4px; font-family: var(--type-label, "JetBrains Mono", monospace); }
 html.native-app.platform-ios .admin-shell .admin-library-row { border-top: 1px solid rgba(var(--ink-rgb), 0.12); }
 html.native-app.platform-ios .admin-shell .admin-library-list { gap: 0; }
 html.native-app.platform-ios .admin-shell .admin-library-row :is(.admin-book-open, .admin-delete-book) {
@@ -1062,13 +1093,13 @@ html.native-app.platform-ios .admin-shell .admin-book-open strong {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   white-space: normal;
-  font: 550 1rem/1.25 "Fraunces", serif;
+  font: 550 1rem/1.25 var(--type-text, "Fraunces", serif);
 }
 
 html.native-app.platform-ios .admin-shell .admin-book-open small { font-size: 0.82rem; }
 html.native-app.platform-ios .admin-shell .admin-book-cover { aspect-ratio: 1; height: auto; }
 html.native-app.platform-ios .admin-shell .admin-book-cover img { object-fit: contain; }
-html.native-app.platform-ios .admin-shell .admin-delete-book { color: var(--ink-soft); font: 500 0.82rem "Fraunces", serif; }
+html.native-app.platform-ios .admin-shell .admin-delete-book { color: var(--ink-soft); font: 500 0.82rem var(--type-text, "Fraunces", serif); }
 
 html.native-app.platform-ios .admin-shell .libro-catalog {
   width: 100%;
@@ -1079,12 +1110,12 @@ html.native-app.platform-ios .admin-shell .libro-catalog {
 html.native-app.platform-ios .admin-shell .libro-connection-row {
   padding-top: 0;
   border-top: 0;
-  font: 500 1rem/1.35 "Fraunces", serif;
+  font: 500 1rem/1.35 var(--type-text, "Fraunces", serif);
 }
 html.native-app.platform-ios .admin-shell .libro-connection-copy small { font-size: 0.85rem; }
 html.native-app.platform-ios .admin-shell .libro-account-filter {
-  font: 500 0.72rem/1.35 "JetBrains Mono", monospace;
-  letter-spacing: 0.06em;
+  font: 500 0.72rem/1.35 var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, 0.06em);
   text-transform: uppercase;
 }
 html.native-app.platform-ios .admin-shell .libro-purchase-account .purchase-provider-tag { display: none; }
@@ -1131,15 +1162,19 @@ html.native-app.platform-ios .admin-shell .libro-view-toggle button[aria-pressed
 
 
 html.native-app.platform-ios :is(.settings-shell, .admin-shell, .audible-management-dialog, .libro-management-dialog)
-  :is(.libro-account-identity, .libro-management, .audible-management, .audible-management-dialog h2, .audible-login-dialog) {
-  font-family: "Fraunces", serif;
+  :is(.libro-account-identity, .libro-management, .audible-management, .audible-login-dialog) {
+  font-family: var(--type-text);
+}
+
+html.native-app.platform-ios :is(.audible-management-dialog, .audible-login-dialog, .libro-management-dialog) h2 {
+  font-family: var(--type-title);
 }
 
 html.native-app.platform-ios :is(.settings-shell, .admin-shell, .libro-management-dialog)
   :is(.libro-sidebar-actions > button, .libro-catalog-actions > button),
 html.native-app.platform-ios :is(.settings-shell, .audible-management-dialog) .audible-management .account-list-actions :is(button, a) {
   border-radius: 999px;
-  font: 550 0.86rem/1.2 "Fraunces", serif;
+  font: 550 0.86rem/1.2 var(--type-text, "Fraunces", serif);
 }
 
 html.native-app.platform-ios .admin-shell .libro-purchases--list > li {
@@ -1152,7 +1187,7 @@ html.native-app.platform-ios .admin-shell .libro-purchases--list > li > button {
   min-height: 44px;
   padding-inline: 10px;
   border-radius: 999px;
-  font: 550 0.85rem "Fraunces", serif;
+  font: 550 0.85rem var(--type-text, "Fraunces", serif);
 }
 
 html.native-app.platform-ios .admin-shell .libro-purchases--list .libro-purchase-copy {
@@ -1168,12 +1203,12 @@ html.native-app.platform-ios .admin-shell .libro-purchases--list .libro-purchase
   padding: 1px 5px;
   border: 1px solid rgba(var(--ink-rgb), 0.2);
   border-radius: 5px;
-  font: 500 0.72rem/1.35 "JetBrains Mono", monospace;
+  font: 500 0.72rem/1.35 var(--type-label, "JetBrains Mono", monospace);
 }
 
 html.native-app.platform-ios .admin-shell .libro-purchases--list .libro-purchase-copy > :is(p:not([role], .libro-catalog-error), small:not(.libro-purchase-account)) {
   display: inline;
-  font: 0.83rem/1.4 "Fraunces", serif;
+  font: 0.83rem/1.4 var(--type-text, "Fraunces", serif);
 }
 
 html.native-app.platform-ios .admin-shell .libro-purchases--list .libro-purchase-copy > p:not(:empty, [role], .libro-catalog-error)::after {
@@ -1210,7 +1245,7 @@ html.native-app.platform-ios .admin-shell .experiment-side .experiment-list butt
 }
 
 html.native-app.platform-ios .admin-shell .experiment-tabs button {
-  font: 550 0.95rem "Fraunces", serif;
+  font: 550 0.95rem var(--type-text, "Fraunces", serif);
 }
 
 html.native-app.platform-ios .admin-shell .experiment-tabs button.selected { border-bottom-color: var(--gold); }
@@ -1219,7 +1254,7 @@ html.native-app.platform-ios .admin-shell .follow-install-heading { display: non
 
 html.native-app.platform-ios .admin-shell .experiment-head { justify-content: flex-start; }
 html.native-app.platform-ios .admin-shell .experiment-head-control { margin-left: 0; }
-html.native-app.platform-ios .admin-shell .experiment-list-name { font: 500 1rem/1.3 "Fraunces", serif; }
+html.native-app.platform-ios .admin-shell .experiment-list-name { font: 500 1rem/1.3 var(--type-text, "Fraunces", serif); }
 html.native-app.platform-ios .admin-shell .experiment-side .experiment-list button {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1236,7 +1271,7 @@ html.native-app.platform-ios .admin-shell .experiment-facts > div { flex: 1 1 17
 html.native-app.platform-ios .admin-shell .experiment-facts dt {
   color: var(--ink-soft);
   font-weight: 650;
-  letter-spacing: 0.06em;
+  letter-spacing: var(--type-label-spacing, 0.06em);
   text-transform: uppercase;
 }
 
@@ -1273,7 +1308,7 @@ html.native-app.platform-ios .admin-shell .admin-sync-time-zone { flex-basis: 10
 html.native-app.platform-ios .admin-shell .admin-sync-notice:not(.admin-sync-notice-warn) {
   border-inline-start: 3px solid var(--gold);
   color: var(--ink-soft);
-  font: 0.95rem/1.45 "Fraunces", serif;
+  font: 0.95rem/1.45 var(--type-text, "Fraunces", serif);
 }
 
 html.native-app.platform-ios .admin-shell button.admin-sync-addon-link { color: var(--spine-gold); }
@@ -1281,8 +1316,8 @@ html.native-app.platform-ios .admin-shell .admin-sync-sweep-outcome { color: var
 
 html.native-app.platform-ios .settings-shell .behavior-settings > summary .section-label {
   display: inline-flex;
-  font: 600 0.72rem/1.3 "JetBrains Mono", monospace;
-  letter-spacing: 0.08em;
+  font: 600 0.72rem/1.3 var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, 0.08em);
   text-transform: uppercase;
 }
 
@@ -1304,7 +1339,7 @@ html.native-app.platform-ios[data-fold-axis="vertical"]:not([data-fold-posture="
 
 html.native-app.platform-ios .settings-shell .settings-server-value { text-align: left; }
 html.native-app.platform-ios .settings-shell .settings-server-value > span {
-  font: 0.82rem/1.35 "Fraunces", serif;
+  font: 0.82rem/1.35 var(--type-text, "Fraunces", serif);
   overflow-wrap: anywhere;
 }
 .admin-sync-monitor .admin-sync-sweep-outcome { display: flex; align-items: center; gap: 6px; }
@@ -1326,7 +1361,7 @@ html.native-app.platform-ios .admin-shell .admin-sync-nightly-field input[type="
   min-height: 44px;
   padding: 8px 11px;
   border-radius: 8px;
-  font: 500 0.92rem "Fraunces", serif;
+  font: 500 0.92rem var(--type-text, "Fraunces", serif);
 }
 
 html.native-app.platform-ios .admin-shell .admin-sync-nightly-toggle > input:disabled { opacity: 0.65; }
@@ -1388,7 +1423,7 @@ html.native-app.platform-ios .admin-shell .admin-sync-nightly-toggle > input:dis
     border: 0;
     background: none;
     box-shadow: none;
-    font: 500 0.86rem "Fraunces", serif;
+    font: 500 0.86rem var(--type-text, "Fraunces", serif);
   }
 }
 

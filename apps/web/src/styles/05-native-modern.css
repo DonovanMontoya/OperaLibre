@@ -200,12 +200,12 @@ html.native-app .book-heading .heading-actions {
 }
 
 .book-quick-play-copy strong {
-  font: 400 1.2rem/1.05 "Instrument Serif", serif;
+  font: 400 1.2rem/1.05 var(--type-script, "Instrument Serif", serif);
 }
 
 .book-quick-play-copy small {
-  font: 500 0.58rem/1.3 "JetBrains Mono", monospace;
-  letter-spacing: 0.08em;
+  font: 500 0.58rem/1.3 var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, 0.08em);
 }
 
 .book-quick-play:active {
@@ -227,7 +227,7 @@ html.native-app .book-heading .heading-actions {
   border-radius: 18px;
   color: var(--oxblood);
   background: rgba(var(--lift-soft-rgb), 0.6);
-  font: 500 0.62rem/1.2 "JetBrains Mono", monospace;
+  font: 500 0.62rem/1.2 var(--type-label, "JetBrains Mono", monospace);
   transition: background-color 160ms ease, border-color 160ms ease;
 }
 
@@ -377,7 +377,7 @@ html.native-app .heading-actions .download-btn {
   border-radius: 999px;
   border: 1px solid rgba(var(--ink-rgb), 0.14);
   background: var(--m-card-light);
-  letter-spacing: 0.08em;
+  letter-spacing: var(--type-label-spacing, 0.08em);
 }
 
 html.native-app .heading-actions .download-btn.active,
@@ -411,14 +411,14 @@ html.native-app .chapter-now {
 }
 
 html.native-app .chapter-now span:first-child {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.67rem;
-  letter-spacing: 0.05em;
+  letter-spacing: var(--type-label-spacing, 0.05em);
 }
 
 html.native-app .chapter-now span:last-child {
   font-size: 0.6rem;
-  letter-spacing: 0.08em;
+  letter-spacing: var(--type-label-spacing, 0.08em);
 }
 
 html.native-app .timeline input[type="range"] {
@@ -489,7 +489,7 @@ html.native-app .round-button.secondary small {
   position: static;
   margin: 0;
   font-size: 0.52rem;
-  letter-spacing: 0.08em;
+  letter-spacing: var(--type-label-spacing, 0.08em);
 }
 
 /* Reading is a dedicated, cover-forward player. Book details and chapters
@@ -556,7 +556,7 @@ html.native-app .native-player-return {
   background: rgba(var(--lift-soft-rgb), 0.82);
   color: var(--oxblood-deep);
   box-shadow: 0 8px 20px -15px rgba(44, 24, 15, 0.72);
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
 }
 
 html.native-app .native-player-return-icon {
@@ -613,9 +613,9 @@ html.native-app .native-now-copy {
 }
 
 html.native-app .native-now-kicker {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.62rem;
-  letter-spacing: 0.16em;
+  letter-spacing: var(--type-label-spacing, 0.16em);
   text-transform: uppercase;
   color: var(--oxblood-deep);
 }
@@ -631,7 +631,7 @@ html.native-app .native-now-copy h2 {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
-  font-family: "Fraunces", serif;
+  font-family: var(--type-title, "Fraunces", serif);
   font-size: clamp(1.3rem, 5.6vw, 1.8rem);
   font-weight: 450;
   line-height: 1.15;
@@ -647,16 +647,16 @@ html.native-app .native-now-copy > span:last-child {
 
 html.native-app .native-now-copy p {
   margin: 0;
-  font-family: "Instrument Serif", serif;
+  font-family: var(--type-script, "Instrument Serif", serif);
   font-size: 1.16rem;
-  font-style: italic;
+  font-style: var(--type-accent, italic);
   color: var(--ink-soft);
 }
 
 html.native-app .native-now-copy > span:last-child {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.64rem;
-  letter-spacing: 0.08em;
+  letter-spacing: var(--type-label-spacing, 0.08em);
   color: var(--ink-faded);
 }
 
@@ -710,10 +710,10 @@ html.native-app .native-now-timeline input[type="range"]::-moz-range-thumb {
 html.native-app .native-now-time-row {
   display: flex;
   justify-content: space-between;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.68rem;
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.05em;
+  letter-spacing: var(--type-label-spacing, 0.05em);
   color: var(--ink-faded);
 }
 
@@ -756,9 +756,9 @@ html.native-app .native-now-transport .native-now-seek span {
 }
 
 html.native-app .native-now-transport > button:not(.native-now-play) span {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.57rem;
-  letter-spacing: 0.1em;
+  letter-spacing: var(--type-label-spacing, 0.1em);
   text-transform: uppercase;
 }
 
@@ -797,9 +797,9 @@ html.native-app .native-now-utility button {
   border-radius: 13px;
   color: var(--ink-soft);
   background: rgba(var(--lift-soft-rgb), 0.44);
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.5rem;
-  letter-spacing: 0.04em;
+  letter-spacing: var(--type-label-spacing, 0.04em);
   white-space: nowrap;
 }
 

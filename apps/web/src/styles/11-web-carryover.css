@@ -448,14 +448,14 @@ html.native-app.platform-ios.dark-mode[data-fold-active][data-fold-axis="horizon
 }
 html.native-app[data-fold-active][data-fold-axis="horizontal"] .settings-pane-guide strong {
   color: var(--ink-soft);
-  font: 500 0.82rem/1.2 "Fraunces", serif;
+  font: 500 0.82rem/1.2 var(--type-text, "Fraunces", serif);
 }
 html.native-app[data-fold-active][data-fold-axis="horizontal"] .settings-pane-guide span {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font: 0.55rem/1 "JetBrains Mono", monospace;
-  letter-spacing: 0.06em;
+  font: 0.55rem/1 var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, 0.06em);
 }
 html.native-app[data-fold-active][data-fold-axis="horizontal"] :is(.settings-upper, .settings-device-cards) > .settings-card {
   gap: 10px;
@@ -466,7 +466,7 @@ html.native-app[data-fold-active][data-fold-axis="horizontal"] :is(.settings-upp
 html.native-app[data-fold-active][data-fold-axis="horizontal"] :is(.settings-upper, .settings-lower) .section-label {
   gap: 6px;
   font-size: 0.58rem;
-  letter-spacing: 0.18em;
+  letter-spacing: var(--type-label-spacing, 0.18em);
 }
 html.native-app[data-fold-active][data-fold-axis="horizontal"] :is(.settings-upper, .settings-lower) .settings-field {
   gap: 7px;
@@ -1305,7 +1305,7 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"]) .na
   & .native-now-copy > :is(.native-now-kicker, h2) { grid-column: 1 / -1; }
   & .native-now-copy p,
   & .native-now-copy > span:last-child {
-    font: 400 1.1rem/1.3 "Instrument Serif", serif;
+    font: 400 1.1rem/1.3 var(--type-script, "Instrument Serif", serif);
     letter-spacing: 0;
   }
   /* A long chapter title spanning both tracks widens them, so each half hugs
@@ -2166,7 +2166,7 @@ html:not(.native-app) .library-pane.purchase-browsing {
     grid-column: 2;
     grid-row: 1;
     font-size: 0.58rem;
-    letter-spacing: 0.14em;
+    letter-spacing: var(--type-label-spacing, 0.14em);
   }
 
   html.native-app .native-shell.tab-shelf.library-book-open .book-heading h2 {
@@ -2390,7 +2390,7 @@ html:not(.native-app) .library-pane.purchase-browsing {
 
   html.native-app.platform-ios .native-shell.tab-shelf.library-book-open {
     & .book-heading .book-runtime { border: 0; padding: 0; gap: 8px; }
-    & .book-runtime-label { font-size: 0.54rem; letter-spacing: 0.12em; }
+    & .book-runtime-label { font-size: 0.54rem; letter-spacing: var(--type-label-spacing, 0.12em); }
     & .book-runtime-value { font-size: 1.25rem; }
     & .book-heading .book-quick-start { margin-top: 6px; }
     & .heading-actions .download-status { grid-column: 1 / -1; }
@@ -2639,7 +2639,7 @@ html.native-app .native-shell.device-ipad.library-book-open .book-action-rail {
 .book-action-label {
   max-width: 100%;
   /* One fixed line, so the percentage's smaller face cannot resize the button. */
-  font: 400 1rem/18px "Instrument Serif", serif;
+  font: 400 1rem/18px var(--type-text, "Instrument Serif", serif);
   letter-spacing: 0;
   white-space: nowrap;
 }
@@ -2696,7 +2696,7 @@ html.native-app .native-shell.device-ipad.library-book-open .book-action-rail {
 }
 
 .book-action.downloading > .book-action-label {
-  font: 500 0.66rem/18px "JetBrains Mono", monospace;
+  font: 500 0.66rem/18px var(--type-label, "JetBrains Mono", monospace);
   font-variant-numeric: tabular-nums;
 }
 
@@ -2798,7 +2798,7 @@ html.native-app .book-action-menu {
 }
 
 html.native-app .book-action-item {
-  font: 400 1rem/1.2 "Fraunces", serif;
+  font: 400 1rem/1.2 var(--type-text, "Fraunces", serif);
 }
 
 /* Hairlines between the verbs, as in the account and add menus. */
@@ -2832,7 +2832,7 @@ html.native-app.platform-ios .book-action-menu > * + * {
   border-radius: 11px;
   background: transparent;
   color: var(--ink);
-  font: 400 1.08rem/1.15 "Instrument Serif", serif;
+  font: 400 1.08rem/1.15 var(--type-script, "Instrument Serif", serif);
   letter-spacing: 0;
   text-align: left;
   text-decoration: none;
@@ -2866,8 +2866,8 @@ html.native-app.platform-ios .book-action-menu > * + * {
 .book-detail-actions.is-compact .offline-readiness {
   justify-content: center;
   color: var(--ink-faded);
-  font: 500 0.58rem/1.5 "JetBrains Mono", monospace;
-  letter-spacing: 0.02em;
+  font: 500 0.58rem/1.5 var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, 0.02em);
 }
 
 .book-detail-actions.is-compact .download-status {
@@ -2925,7 +2925,7 @@ html.native-app.platform-ios .book-action-menu > * + * {
 .queue-unavailable {
   margin: 10px 0 0;
   color: rgba(var(--on-spine-rgb), 0.58);
-  font: 0.8rem/1.45 "Fraunces", serif;
+  font: 0.8rem/1.45 var(--type-text, "Fraunces", serif);
 }
 
 .queue-notice {
@@ -2933,7 +2933,7 @@ html.native-app.platform-ios .book-action-menu > * + * {
   padding-left: 10px;
   border-left: 2px solid var(--gold-soft);
   color: var(--spine-gold);
-  font: italic 0.95rem/1.35 "Instrument Serif", serif;
+  font: var(--type-accent, italic) 0.95rem/1.35 var(--type-text, "Instrument Serif", serif);
   overflow-wrap: anywhere;
 }
 
@@ -3323,7 +3323,7 @@ html.native-app.platform-ios:not(.dark-mode) {
    the SERIES label beside it. */
 html.native-app.platform-ios:not(.dark-mode) .book-sort-group-toggle > strong {
   color: var(--ink);
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-style: normal;
   font-weight: 500;
   font-size: 0.95rem;
@@ -3440,7 +3440,7 @@ html.native-app.platform-ios:not(.dark-mode) .native-shell.tab-shelf:not(.librar
 ) {
   font-size: 0.6875rem;
   font-weight: 500;
-  letter-spacing: 0.06em;
+  letter-spacing: var(--type-label-spacing, 0.06em);
 }
 
 html.native-app.platform-ios:not(.dark-mode) :is(.book-runtime-tag, .book-shared-readers, .book-readalong-tag.extras) {
@@ -3619,7 +3619,7 @@ html.native-app.platform-ios:not(.dark-mode) .library-pane .purchase-account-fil
       & strong { font-size: 1.06rem; }
     }
     & .continue-reading-book .cover-mark { border-radius: 6px; }
-    & .continue-reading-author { font-family: "Fraunces", serif; }
+    & .continue-reading-author { font-family: var(--type-text, "Fraunces", serif); }
     & .continue-reading-rest {
       margin-top: 0;
       & > li:not(.queue-row) .continue-reading-book { padding-block: 10px; padding-right: 66px; }
@@ -3632,12 +3632,12 @@ html.native-app.platform-ios:not(.dark-mode) .library-pane .purchase-account-fil
       }
     }
     & :is(.continue-reading-heading h2, .continue-reading-up-next h3, .continue-reading-library-heading) {
-      font: 500 1.12rem/1.3 "Fraunces", serif;
+      font: 500 1.12rem/1.3 var(--type-title, "Fraunces", serif);
       text-transform: none;
       letter-spacing: -0.01em;
     }
     & .continue-reading-toggle { min-height: 44px; align-items: center; }
-    & .continue-reading-toggle > span { font: 450 0.88rem "Fraunces", serif; }
+    & .continue-reading-toggle > span { font: 450 0.88rem var(--type-text, "Fraunces", serif); }
     & .continue-reading-up-next h3 { margin-top: 4px; }
   }
 
@@ -3781,7 +3781,7 @@ html.native-app .metadata-cover-controls label:focus-within {
     background: rgba(var(--lift-soft-rgb), 0.82);
     box-shadow: 0 8px 20px -15px rgba(44, 24, 15, 0.72);
     color: var(--oxblood-deep);
-    font: 560 0.95rem/1 "Fraunces", serif;
+    font: 560 0.95rem/1 var(--type-text, "Fraunces", serif);
     letter-spacing: 0;
     text-transform: none;
   }
@@ -3824,7 +3824,7 @@ html.native-app .metadata-cover-controls label:focus-within {
     border-radius: 999px;
     background: rgba(var(--lift-rgb), 0.6);
     color: var(--ink-soft);
-    font: 500 0.92rem/1 "Fraunces", serif;
+    font: 500 0.92rem/1 var(--type-text, "Fraunces", serif);
     letter-spacing: 0;
     white-space: nowrap;
   }
@@ -3886,7 +3886,7 @@ html.native-app.platform-ios.dark-mode :is(.admin-libation-access, .admin-sync-s
    labels that name a section, a little larger and less spaced. The round
    book actions keep their own captions. */
 html.native-app .download-btn:not(.heading-actions .download-btn) {
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-size: 0.95rem;
   font-weight: 560;
   letter-spacing: 0;
@@ -3895,23 +3895,23 @@ html.native-app .download-btn:not(.heading-actions .download-btn) {
 
 html.native-app :is(.eyebrow, .section-label) {
   font-size: 0.7rem;
-  letter-spacing: 0.16em;
+  letter-spacing: var(--type-label-spacing, 0.16em);
 }
 
 html.native-app .metadata-edit-form .metadata-cover-controls label {
-  font: 560 0.95rem "Fraunces", serif;
+  font: 560 0.95rem var(--type-text, "Fraunces", serif);
   letter-spacing: 0;
   text-transform: none;
 }
 
 html.native-app .details-sheet-actions button {
-  font: 560 0.92rem "Fraunces", serif;
+  font: 560 0.92rem var(--type-text, "Fraunces", serif);
   letter-spacing: 0;
 }
 
 html.native-app .native-player-return,
 html.native-app .native-shell.tab-shelf.library-book-open .native-player-return {
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-size: 0.95rem;
   font-weight: 560;
   letter-spacing: 0;
@@ -3926,7 +3926,7 @@ html.native-app .book-text .book-progress {
 
 html.native-app .book-progress em {
   font-size: 0.68rem;
-  letter-spacing: 0.08em;
+  letter-spacing: var(--type-label-spacing, 0.08em);
 }
 
 html.native-app .book-runtime-tag {
@@ -3948,14 +3948,14 @@ html.native-app .library-pane .book-list.is-list .book-text .book-progress.notSt
 @media not ((orientation: landscape) and (max-height: 499px)) {
   html.native-app .native-now-utility button,
   html.native-app .native-shell > .player-pane.has-native-player.native-player-view-now.fit-playback:not(.has-reader) .native-now-utility button {
-    font: 500 0.74rem/1.1 "Fraunces", serif;
+    font: 500 0.74rem/1.1 var(--type-text, "Fraunces", serif);
     letter-spacing: 0;
   }
 
   html.native-app .native-now-transport > button:not(.native-now-play) span,
   html.native-app .native-shell > .player-pane.has-native-player.native-player-view-now.fit-playback:not(.has-reader) .native-now-transport > button:not(.native-now-play) span {
     font-size: 0.64rem;
-    letter-spacing: 0.06em;
+    letter-spacing: var(--type-label-spacing, 0.06em);
   }
 }
 
@@ -3963,7 +3963,7 @@ html.native-app .library-pane .book-list.is-list .book-text .book-progress.notSt
    but names its tools in the same face and size as the other poses. */
 @media (orientation: landscape) and (max-height: 499px) {
   html.native-app.platform-ios .native-now-utility button {
-    font: 500 0.74rem/1.1 "Fraunces", serif;
+    font: 500 0.74rem/1.1 var(--type-text, "Fraunces", serif);
     letter-spacing: 0;
   }
 
@@ -4004,7 +4004,7 @@ html.native-app:not([data-fold-active]) .match-piece:is(.kind-1, .kind-3) { font
   border-radius: 999px;
   background: var(--catalog-surface);
   color: var(--catalog-ink);
-  font: 560 0.9rem "Fraunces", serif;
+  font: 560 0.9rem var(--type-text, "Fraunces", serif);
 }
 
 /* The apps' one "Add" button in the shelf header carries its word, so the
@@ -4017,7 +4017,7 @@ html.native-app .native-shell > .library-pane .pane-actions > .add-books-button.
   padding: 0 14px 0 11px;
   /* The round icon buttons' 50% would draw this wider one as an oval. */
   border-radius: 999px;
-  font: 560 0.92rem "Fraunces", serif;
+  font: 560 0.92rem var(--type-text, "Fraunces", serif);
   letter-spacing: 0;
   text-transform: none;
 }
@@ -4054,7 +4054,7 @@ html.native-app .add-books-menu [role="menuitem"]:disabled {
 
 .settings-themes > summary small {
   color: var(--ink-faded);
-  font: italic 0.85rem/1.35 "Fraunces", serif;
+  font: var(--type-accent, italic) 0.85rem/1.35 var(--type-text, "Fraunces", serif);
 }
 
 .settings-themes > summary > svg {
@@ -4085,7 +4085,7 @@ html.native-app .library-pane.shelf-is-empty :is(.library-search-row, .library-c
 
 html.native-app .connect-server-dismiss {
   min-height: 44px;
-  font: 500 0.95rem "Fraunces", serif;
+  font: 500 0.95rem var(--type-text, "Fraunces", serif);
   letter-spacing: 0;
   text-transform: none;
   color: rgba(var(--on-spine-rgb), 0.82);
@@ -4119,7 +4119,7 @@ html.native-app.platform-ios .library-pane .first-book {
 html.native-app.platform-ios .first-book h2,
 html.native-app.platform-ios .first-book + .connect-server-card h2 {
   margin: 0;
-  font: 450 1.65rem/1.15 "Fraunces", serif;
+  font: 450 1.65rem/1.15 var(--type-title, "Fraunces", serif);
   letter-spacing: -0.02em;
   text-wrap: balance;
 }
@@ -4128,7 +4128,7 @@ html.native-app.platform-ios .first-book p,
 html.native-app.platform-ios .first-book + .connect-server-card p {
   max-width: 34ch;
   margin: 0;
-  font: 400 0.94rem/1.45 "Fraunces", serif;
+  font: 400 0.94rem/1.45 var(--type-text, "Fraunces", serif);
   color: var(--ink-soft);
   text-wrap: balance;
 }
@@ -4164,7 +4164,7 @@ html.native-app.platform-ios :is(.first-book, .empty-player) .device-import-butt
   background: var(--oxblood);
   color: var(--on-oxblood);
   border: 0;
-  font: 550 0.98rem/1.25 "Fraunces", serif;
+  font: 550 0.98rem/1.25 var(--type-text, "Fraunces", serif);
 }
 
 html.native-app.platform-ios .device-import-button:active {
@@ -4277,14 +4277,14 @@ html.native-app .library-pane.shelf-is-empty .continue-reading-library-heading {
 
 /* The condensed display face drew a capital O like a zero in the avatar. */
 html.native-app .user-avatar {
-  font-family: "Fraunces", serif;
+  font-family: var(--type-title, "Fraunces", serif);
   font-weight: 500;
 }
 
 /* The speed slider (Settings and the player's speed sheet): the current
    value is the thing to read, so it gets the reading face at size. */
 html.native-app :is(.speed-slider-heading, .book-volume-heading) output {
-  font: 500 1.5rem/1 "Fraunces", serif;
+  font: 500 1.5rem/1 var(--type-title, "Fraunces", serif);
 }
 
 html.native-app :is(.speed-slider-heading span, .speed-range-labels) {
@@ -4336,7 +4336,7 @@ html.native-app .metadata-editor-card .modal-head .icon-button {
 html.native-app .purchase-book-list :is(.libro-purchase-copy p, .libro-purchase-copy small, .audible-copy > span) {
   overflow: visible;
   color: rgba(var(--on-spine-rgb), 0.74);
-  font: 400 0.8rem/1.35 "Fraunces", serif;
+  font: 400 0.8rem/1.35 var(--type-text, "Fraunces", serif);
   letter-spacing: 0;
   text-transform: none;
   white-space: normal;
@@ -4387,7 +4387,7 @@ html.native-app .shelf-status-row button:disabled {
   display: flex;
   gap: 3px;
   color: var(--ink-faded);
-  font: 0.62rem "Fraunces", serif;
+  font: 0.62rem var(--type-text, "Fraunces", serif);
   white-space: nowrap;
 }
 
@@ -4406,11 +4406,11 @@ html.native-app .shelf-status-row button:disabled {
 
 /* In the apps the Ledger speaks in the same serif as the shelf and player. */
 html.native-app .profile-page.ledger-dashboard {
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
 }
 
 html.native-app .profile-page.ledger-dashboard :is(.profile-mono, .headline-value, .headline-secondary dd) {
-  font-family: "Fraunces", serif;
+  font-family: var(--type-title, "Fraunces", serif);
   font-weight: 400;
   letter-spacing: -0.01em;
 }
@@ -4426,7 +4426,7 @@ html.native-app .profile-page.ledger-dashboard :is(.profile-mono, .headline-valu
 }
 
 html.native-app .profile-page.ledger-dashboard :is(.profile-calendar h2, .profile-recent h2, .achievements-heading h2) {
-  font-family: "Fraunces", serif;
+  font-family: var(--type-title, "Fraunces", serif);
   font-weight: 500;
   letter-spacing: -0.01em;
 }
@@ -4435,7 +4435,7 @@ html.native-app .profile-page.ledger-dashboard :is(.profile-calendar h2, .profil
    shelf's serif, and the account picker shows its chevron like Sort. */
 html.native-app .library-pane .purchase-tabs button,
 html.native-app .library-pane .purchase-settings-link {
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-weight: 560;
   letter-spacing: 0;
 }
@@ -4448,7 +4448,7 @@ html.native-app.platform-ios:not([data-text-large]) .library-pane.purchase-brows
   gap: 4px 12px;
   padding-block: 12px;
   & > div { display: contents; }
-  & h2 { margin: 0; font: 500 1.24rem/1.25 "Fraunces", serif; }
+  & h2 { margin: 0; font: 500 1.24rem/1.25 var(--type-title, "Fraunces", serif); }
   & p { grid-column: 1 / -1; margin: 0; text-wrap: pretty; }
   & .purchase-settings-link { grid-area: 1 / 2; min-height: 44px; }
 }

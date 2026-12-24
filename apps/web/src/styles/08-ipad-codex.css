@@ -315,9 +315,9 @@
 
   html.native-app .native-shell .folio {
     flex: 0 0 auto;
-    font-family: "Instrument Serif", serif;
+    font-family: var(--type-text, "Instrument Serif", serif);
     font-size: 1.02rem;
-    font-style: italic;
+    font-style: var(--type-accent, italic);
     letter-spacing: 0.01em;
     text-transform: none;
     color: rgba(var(--ink-rgb), 0.62);
@@ -326,10 +326,10 @@
   }
 
   html.native-app .native-shell .folio span:last-child {
-    font-family: "JetBrains Mono", monospace;
+    font-family: var(--type-label, "JetBrains Mono", monospace);
     font-size: 0.62rem;
     font-style: normal;
-    letter-spacing: 0.22em;
+    letter-spacing: var(--type-label-spacing, 0.22em);
     text-transform: uppercase;
     color: rgba(var(--ink-rgb), 0.62);
   }
@@ -588,7 +588,7 @@
 
   html.native-app .native-shell:is(.tab-shelf, .tab-games) .mini-meta::before {
     font-size: 0.46rem;
-    letter-spacing: 0.22em;
+    letter-spacing: var(--type-label-spacing, 0.22em);
   }
 
   html.native-app .native-shell:is(.tab-shelf, .tab-games) .mini-meta strong {
@@ -704,7 +704,7 @@
 }
 
 .finish-feed-panel header strong {
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-size: 0.9rem;
   font-weight: 500;
   color: var(--ink-soft);
@@ -738,7 +738,7 @@
 }
 
 .finish-feed-text {
-  font: 0.85rem/1.35 "Fraunces", serif;
+  font: 0.85rem/1.35 var(--type-text, "Fraunces", serif);
   color: var(--ink-soft);
 }
 
@@ -758,7 +758,7 @@
 .finish-feed-empty {
   margin: 0;
   padding: 0.6rem 0.35rem 0.35rem;
-  font: italic 0.85rem/1.4 "Fraunces", serif;
+  font: var(--type-accent, italic) 0.85rem/1.4 var(--type-text, "Fraunces", serif);
   color: var(--ink-faded);
 }
 
@@ -789,9 +789,9 @@
   padding: 20px;
 }
 .libro-catalog-head { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 14px; margin-bottom: 18px; }
-.libro-catalog h2 { margin: 0 0 6px; font: 400 1.8rem "Instrument Serif", serif; }
+.libro-catalog h2 { margin: 0 0 6px; font: 400 1.8rem var(--type-script, "Instrument Serif", serif); }
 .libro-catalog p { margin: 5px 0; color: var(--catalog-muted); line-height: 1.5; overflow-wrap: anywhere; }
-.libro-catalog button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 10px 12px; border: 1px solid var(--catalog-border); border-radius: 8px; background: var(--catalog-surface); color: var(--catalog-ink); font: 500 0.75rem "JetBrains Mono", monospace; cursor: pointer; }
+.libro-catalog button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 10px 12px; border: 1px solid var(--catalog-border); border-radius: 8px; background: var(--catalog-surface); color: var(--catalog-ink); font: 500 0.75rem var(--type-label, "JetBrains Mono", monospace); cursor: pointer; }
 .libro-catalog button:hover:not(:disabled) { background: var(--gold-soft); color: var(--on-gold); }
 .libro-catalog button:focus-visible, .libro-catalog input:focus-visible { outline: 2px solid var(--gold-soft); outline-offset: 2px; }
 .libro-catalog button:disabled { opacity: 0.6; cursor: default; }
@@ -890,13 +890,13 @@
 .libro-view-toggle button[aria-pressed="true"] { background: var(--catalog-ink); color: var(--catalog-selected-text); }
 .libro-purchase-cover { position: relative; }
 .libro-cover-fallback { display: flex; position: absolute; inset: 0; align-items: center; justify-content: center; flex-direction: column; gap: 12px; padding: 12px; text-align: center; color: var(--catalog-muted); }
-.libro-cover-fallback > span { font: 400 1.2rem "Instrument Serif", serif; }
+.libro-cover-fallback > span { font: 400 1.2rem var(--type-script, "Instrument Serif", serif); }
 .libro-purchase-cover img { position: relative; z-index: 1; }
 .libro-purchases--list .libro-cover-fallback > span { display: none; }
 .libro-purchases.libro-purchases--grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 28px 20px; }
 .libro-purchases.libro-purchases--grid > li { display: flex; flex-direction: column; gap: 10px; padding: 0; border: 0; min-width: 0; }
 .libro-purchases--grid .libro-purchase-cover { width: 100%; border-radius: 4px; box-shadow: 0 4px 10px rgba(var(--ink-rgb), 0.16); }
-.libro-purchases--grid .libro-purchase-copy h3 { font: 400 1.35rem/1.15 "Instrument Serif", serif; }
+.libro-purchases--grid .libro-purchase-copy h3 { font: 400 1.35rem/1.15 var(--type-script, "Instrument Serif", serif); }
 .libro-purchases--grid .libro-purchase-copy small { display: none; }
 .libro-purchases--grid > li > button { margin-top: auto; width: 100%; }
 @media (max-width: 480px) {
@@ -966,7 +966,7 @@
 
 .carplay-banner-copy strong {
   font-size: 0.78rem;
-  letter-spacing: 0.08em;
+  letter-spacing: var(--type-label-spacing, 0.08em);
   text-transform: uppercase;
   color: var(--ink-faded);
 }
@@ -1000,7 +1000,7 @@
 .achievements-heading h2 { font-size: clamp(1.5rem, 4vw, 32px); font-weight: 500; line-height: 1.15; margin: 12px 0 8px; }
 .achievements-heading p, .ledger-rivalries > p { color: var(--ink-faded); font-size: 0.8125rem; line-height: 1.6; }
 .achievement-tally { flex-shrink: 0; display: grid; gap: 5px; text-align: right; }
-.achievement-tally > strong { font-size: 2.25rem; font-weight: 500; }
+.achievement-tally > strong { font-family: var(--type-title, inherit); font-size: 2.25rem; font-weight: 500; }
 .achievement-tally strong span { font-size: 1.1875rem; color: var(--ink-faded); }
 .achievement-tally > span { font-size: 0.6875rem; color: var(--ink-faded); }
 .achievement-filters { display: flex; gap: 8px; margin: 22px 0 16px; }
@@ -1254,6 +1254,7 @@ html.native-app.platform-ios .ledger-dashboard :is(.headline-label, .headline-se
   color: var(--ink-faded);
 }
 html.native-app.platform-ios .ledger-dashboard :is(.headline-unit, .dd-unit) {
+  font-family: var(--type-text);
   color: var(--ink-soft);
 }
 html.native-app.platform-ios .ledger-dashboard .profile-recent li:only-child { grid-column: 1 / -1; }
@@ -1506,8 +1507,8 @@ html.native-app.platform-ios:not(.dark-mode) .ledger-dashboard .calendar-cell.ti
     color: var(--gold-soft);
     background: var(--spine);
     box-shadow: 0 10px 24px -16px #000;
-    font: 600 0.7rem "JetBrains Mono", monospace;
-    letter-spacing: 0.12em;
+    font: 600 0.7rem var(--type-label, "JetBrains Mono", monospace);
+    letter-spacing: var(--type-label-spacing, 0.12em);
     text-transform: uppercase;
   }
 

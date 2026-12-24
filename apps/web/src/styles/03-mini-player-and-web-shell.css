@@ -74,10 +74,10 @@
 
 .mini-meta::before {
   content: "Now Playing";
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.56rem;
   font-weight: 500;
-  letter-spacing: 0.28em;
+  letter-spacing: var(--type-label-spacing, 0.28em);
   text-transform: uppercase;
   color: var(--spine-gold);
 }
@@ -90,7 +90,7 @@
 }
 
 .mini-meta strong {
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-size: 1.02rem;
   font-weight: 400;
   letter-spacing: -0.005em;
@@ -98,8 +98,8 @@
 }
 
 .mini-meta > span {
-  font-family: "Instrument Serif", serif;
-  font-style: italic;
+  font-family: var(--type-text, "Instrument Serif", serif);
+  font-style: var(--type-accent, italic);
   font-size: 0.92rem;
   letter-spacing: 0.005em;
   color: rgba(var(--on-spine-rgb), 0.6);
@@ -146,9 +146,9 @@
 
 .mini-progress span {
   justify-self: end;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.62rem;
-  letter-spacing: 0.08em;
+  letter-spacing: var(--type-label-spacing, 0.08em);
   color: rgba(var(--on-spine-rgb), 0.58);
 }
 
@@ -268,7 +268,7 @@
 
 .mini-actions .mini-seek small {
   position: absolute;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.5rem;
   letter-spacing: 0;
   line-height: 1;
@@ -306,10 +306,10 @@
   align-items: center;
   gap: 8px;
   padding: 10px 14px;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.66rem;
   font-weight: 500;
-  letter-spacing: 0.22em;
+  letter-spacing: var(--type-label-spacing, 0.22em);
   text-transform: uppercase;
   color: var(--ink);
   border: 1px solid rgba(var(--ink-rgb), 0.2);
@@ -1099,7 +1099,7 @@ html:not(.native-app) .web-shell.shelf-expanded > .library-pane.purchase-browsin
 
   .folio {
     font-size: 0.62rem;
-    letter-spacing: 0.18em;
+    letter-spacing: var(--type-label-spacing, 0.18em);
     gap: 12px;
   }
 
@@ -1135,7 +1135,7 @@ html:not(.native-app) .web-shell.shelf-expanded > .library-pane.purchase-browsin
     justify-content: center;
     min-width: 0;
     padding: 8px 10px;
-    letter-spacing: 0.12em;
+    letter-spacing: var(--type-label-spacing, 0.12em);
   }
 
   .book-heading p {
@@ -1463,10 +1463,10 @@ html.platform-ios.floating-tabs .native-launch-cover.lifting .native-launch-word
    together. */
 html.platform-ios .native-launch-word {
   position: relative;
-  font-family: "Fraunces", serif;
+  font-family: var(--type-title);
   font-size: 36px;
-  font-style: italic;
-  font-weight: 300;
+  font-style: normal;
+  font-weight: 550;
   line-height: 44px;
   letter-spacing: -0.02em;
   white-space: nowrap;
@@ -1750,7 +1750,7 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
 .startup-title {
   display: flex;
   align-items: baseline;
-  font-family: "Fraunces", serif;
+  font-family: var(--type-title, "Fraunces", serif);
   font-size: 2rem;
   font-weight: 350;
   line-height: 1;
@@ -1759,14 +1759,14 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
 
 .startup-title em {
   color: var(--oxblood);
-  font-family: "Instrument Serif", serif;
+  font-family: var(--type-script, "Instrument Serif", serif);
   font-weight: 400;
 }
 
 .startup-caption {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.58rem;
-  letter-spacing: 0.24em;
+  letter-spacing: var(--type-label-spacing, 0.24em);
   text-transform: uppercase;
   color: var(--ink-faded);
 }
@@ -1902,18 +1902,18 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
   flex-wrap: wrap;
   padding-top: 12px;
   border-top: 1px dotted rgba(var(--ink-rgb), 0.2);
-  font-family: "Fraunces", serif;
-  font-style: italic;
+  font-family: var(--type-text, "Fraunces", serif);
+  font-style: var(--type-accent, italic);
   font-size: 0.85rem;
   color: var(--ink-faded);
 }
 
 .auth-server-meta code {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-style: normal;
   font-size: 0.72rem;
   color: var(--ink-soft);
-  letter-spacing: 0.02em;
+  letter-spacing: var(--type-label-spacing, 0.02em);
 }
 
 .auth-linklike {
@@ -1921,7 +1921,7 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
   border: 0;
   padding: 0;
   font: inherit;
-  font-style: italic;
+  font-style: var(--type-accent, italic);
   color: var(--oxblood);
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -2024,7 +2024,7 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
 }
 
 .connect-wordmark {
-  font-family: "Fraunces", serif;
+  font-family: var(--type-title, "Fraunces", serif);
   font-size: 1.35rem;
   font-weight: 400;
   line-height: 1;
@@ -2067,7 +2067,7 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
   border: 1px solid rgba(var(--ink-rgb), 0.22);
   border-radius: 11px;
   background: rgba(var(--lift-rgb), 0.9);
-  font: 0.92rem/1.3 "JetBrains Mono", ui-monospace, monospace;
+  font: 0.92rem/1.3 var(--type-label, "JetBrains Mono", ui-monospace, monospace);
   letter-spacing: -0.01em;
 }
 
@@ -2083,13 +2083,13 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
 .connect-hint {
   margin: -0.15rem 0 0;
   font-size: 0.8rem;
-  font-style: italic;
+  font-style: var(--type-accent, italic);
   line-height: 1.45;
   color: var(--ink-faded);
 }
 
 .connect-hint code {
-  font: normal 0.74rem "JetBrains Mono", monospace;
+  font: normal 0.74rem var(--type-label, "JetBrains Mono", monospace);
   color: var(--ink-soft);
 }
 
@@ -2116,7 +2116,7 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
   align-items: center;
   gap: 0.85rem;
   color: var(--ink-faded);
-  font: italic 0.95rem "Instrument Serif", serif;
+  font: var(--type-accent, italic) 0.95rem var(--type-text, "Instrument Serif", serif);
 }
 
 .connect-or::before,
@@ -2199,7 +2199,7 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
   gap: 4px;
   min-height: 36px;
   font-size: 0.88rem;
-  font-style: italic;
+  font-style: var(--type-accent, italic);
   color: var(--ink-soft);
   text-decoration: underline;
   text-decoration-color: rgba(var(--ink-rgb), 0.28);
@@ -2280,7 +2280,7 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
   border-radius: 50%;
   background: var(--oxblood);
   color: var(--on-oxblood);
-  font: 1.05rem/1 "Instrument Serif", serif;
+  font: 1.05rem/1 var(--type-text, "Instrument Serif", serif);
 }
 
 /* The round buttons beside this one spin their icon on hover. A face should
@@ -2356,7 +2356,7 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
   border-radius: 50%;
   background: var(--oxblood);
   color: var(--on-oxblood);
-  font: 1.7rem/1 "Instrument Serif", serif;
+  font: 1.7rem/1 var(--type-script, "Instrument Serif", serif);
 }
 
 .user-menu button.user-menu-portrait {
@@ -2393,14 +2393,14 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
 .user-menu-id strong {
   overflow: hidden;
   color: var(--ink);
-  font: 500 1.15rem/1.2 "Fraunces", serif;
+  font: 500 1.15rem/1.2 var(--type-title, "Fraunces", serif);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .user-menu-id span {
   color: var(--ink-faded);
-  font: italic 0.85rem/1.3 "Fraunces", serif;
+  font: var(--type-accent, italic) 0.85rem/1.3 var(--type-text, "Fraunces", serif);
 }
 
 .avatar-picker {
@@ -2442,7 +2442,7 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
   border: 0;
   background: none;
   color: var(--ink-faded);
-  font: italic 0.85rem/1.3 "Fraunces", serif;
+  font: var(--type-accent, italic) 0.85rem/1.3 var(--type-text, "Fraunces", serif);
   text-decoration: underline;
   text-underline-offset: 3px;
   cursor: pointer;
@@ -2522,10 +2522,10 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
 
 .behavior-settings > summary::-webkit-details-marker { display: none; }
 .behavior-settings > summary > span { display: grid; gap: 4px; }
-.behavior-settings > summary strong { color: var(--ink); font: 500 1.1rem/1.2 "Fraunces", serif; }
+.behavior-settings > summary strong { color: var(--ink); font: 500 1.1rem/1.2 var(--type-title, "Fraunces", serif); }
 /* The label's small-caps spacing is for its own tiny size, not a heading's. */
 .user-menu .behavior-settings > summary .section-label { letter-spacing: normal; text-transform: none; }
-.behavior-settings > summary small { color: var(--ink-faded); font: italic 0.85rem/1.35 "Fraunces", serif; }
+.behavior-settings > summary small { color: var(--ink-faded); font: var(--type-accent, italic) 0.85rem/1.35 var(--type-text, "Fraunces", serif); }
 .behavior-settings > summary > svg { flex: none; color: var(--ink-faded); }
 .behavior-settings[open] > summary > svg { transform: rotate(180deg); }
 .behavior-settings > summary:focus-visible { outline: 2px solid var(--oxblood); outline-offset: 4px; border-radius: 6px; }
@@ -2558,16 +2558,16 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
 }
 
 .user-menu-follow-aggressiveness label {
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-size: 0.82rem;
   color: var(--ink-soft);
 }
 
 .user-menu-follow-aggressiveness output,
 .user-menu-follow-aggressiveness > small {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.55rem;
-  letter-spacing: 0.03em;
+  letter-spacing: var(--type-label-spacing, 0.03em);
   color: var(--ink-faded);
 }
 
@@ -2640,7 +2640,7 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
   min-width: 0;
   padding: 0.65rem 0.75rem;
   border-bottom: 1px solid rgba(var(--oxblood-rgb), 0.1);
-  font: 0.68rem "JetBrains Mono", monospace;
+  font: 0.68rem var(--type-label, "JetBrains Mono", monospace);
 }
 
 .unplayed-confirm-summary span {
@@ -2669,7 +2669,7 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
   justify-content: center;
   gap: 0.45rem;
   border-radius: 999px;
-  font: 600 0.68rem "JetBrains Mono", monospace;
+  font: 600 0.68rem var(--type-label, "JetBrains Mono", monospace);
   cursor: pointer;
 }
 
@@ -2782,9 +2782,9 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.68rem;
-  letter-spacing: 0.12em;
+  letter-spacing: var(--type-label-spacing, 0.12em);
   text-transform: uppercase;
   color: var(--ink-faded);
 }
@@ -2824,7 +2824,7 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
   border-radius: 7px;
   background: transparent;
   color: var(--ink);
-  font: 0.92rem "Fraunces", serif;
+  font: 0.92rem var(--type-text, "Fraunces", serif);
   text-align: left;
 }
 
@@ -2851,9 +2851,9 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.68rem;
-  letter-spacing: 0.12em;
+  letter-spacing: var(--type-label-spacing, 0.12em);
   text-transform: uppercase;
   color: var(--ink-faded);
 }
@@ -2867,8 +2867,8 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
   border-radius: 999px;
   background: rgba(var(--lift-rgb), 0.78);
   color: var(--ink);
-  font: 0.68rem "JetBrains Mono", monospace;
-  letter-spacing: 0.04em;
+  font: 0.68rem var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, 0.04em);
   text-transform: none;
 }
 
@@ -2914,7 +2914,7 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
   background: rgba(var(--lift-rgb), 0.92);
   padding: 0.58rem 0.68rem;
   /* >=16px so iOS doesn't zoom the page when the field is focused. */
-  font: 1rem "Fraunces", serif;
+  font: 1rem var(--type-text, "Fraunces", serif);
   color: var(--ink);
 }
 
@@ -2984,7 +2984,7 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
 .upload-audiobook-hint {
   margin: 0;
   color: var(--ink-faded);
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   line-height: 1.5;
 }
 
@@ -2992,7 +2992,7 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
   display: grid;
   gap: 7px;
   color: var(--ink-soft);
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
 }
 
 .upload-audiobook-field input {
@@ -3002,7 +3002,7 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
   border-radius: 8px;
   background: rgba(var(--field-rgb), 0.58);
   color: var(--ink);
-  font: 1rem "Fraunces", serif;
+  font: 1rem var(--type-text, "Fraunces", serif);
 }
 
 .upload-file-picker {
@@ -3026,7 +3026,7 @@ button.upload-file-picker {
 
 .upload-file-picker span {
   color: var(--ink-faded);
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.62rem;
   line-height: 1.45;
 }
@@ -3045,7 +3045,7 @@ button.upload-file-picker {
   margin: 0;
   padding: 0 0 0 20px;
   color: var(--ink-soft);
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.68rem;
 }
 
@@ -3109,7 +3109,7 @@ button.upload-file-picker {
   align-items: center;
   gap: 6px;
   padding: 6px 0;
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-size: 0.95rem;
   color: var(--ink-soft);
   transition: color 0.15s ease;
@@ -3120,8 +3120,8 @@ button.upload-file-picker {
 }
 
 .profile-status {
-  font-family: "Fraunces", serif;
-  font-style: italic;
+  font-family: var(--type-text, "Fraunces", serif);
+  font-style: var(--type-accent, italic);
   color: var(--ink-faded);
   margin: 80px 0;
   text-align: center;
@@ -3155,7 +3155,7 @@ button.upload-file-picker {
   color: var(--on-oxblood);
   display: grid;
   place-items: center;
-  font-family: "Fraunces", serif;
+  font-family: var(--type-title, "Fraunces", serif);
   font-size: 2.2rem;
   font-weight: 400;
   line-height: 1;
@@ -3163,7 +3163,7 @@ button.upload-file-picker {
 
 .profile-id h1 {
   margin: 0;
-  font-family: "Fraunces", serif;
+  font-family: var(--type-title, "Fraunces", serif);
   font-weight: 400;
   font-size: clamp(1.8rem, 3.2vw, 2.4rem);
   letter-spacing: -0.01em;
@@ -3172,7 +3172,7 @@ button.upload-file-picker {
 
 .profile-id p {
   margin: 4px 0 0;
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-size: 0.95rem;
   color: var(--ink-faded);
 }
@@ -3195,7 +3195,7 @@ button.upload-file-picker {
 }
 
 .headline-value {
-  font-family: "Fraunces", serif;
+  font-family: var(--type-title, "Fraunces", serif);
   font-weight: 300;
   font-size: clamp(3.4rem, 6vw, 4.8rem);
   line-height: 0.95;
@@ -3212,7 +3212,7 @@ button.upload-file-picker {
 }
 
 .headline-label {
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-size: 0.92rem;
   color: var(--ink-faded);
 }
@@ -3233,14 +3233,14 @@ button.upload-file-picker {
 }
 
 .headline-secondary dt {
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-size: 0.85rem;
   color: var(--ink-faded);
 }
 
 .headline-secondary dd {
   margin: 0;
-  font-family: "Fraunces", serif;
+  font-family: var(--type-title, "Fraunces", serif);
   font-weight: 400;
   font-size: clamp(1.6rem, 2.2vw, 2.05rem);
   line-height: 1;
@@ -3263,14 +3263,14 @@ button.upload-file-picker {
 .profile-calendar h2,
 .profile-recent h2 {
   margin: 0;
-  font-family: "Fraunces", serif;
+  font-family: var(--type-title, "Fraunces", serif);
   font-weight: 400;
   font-size: 1.2rem;
   color: var(--ink);
 }
 
 .profile-calendar header span {
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-size: 0.85rem;
   color: var(--ink-faded);
 }
@@ -3285,7 +3285,7 @@ button.upload-file-picker {
 .calendar-weekdays {
   display: grid;
   grid-template-rows: repeat(7, 1fr);
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-size: 0.7rem;
   color: var(--ink-faded);
   text-align: right;
@@ -3341,13 +3341,13 @@ button.upload-file-picker {
 }
 
 .profile-favorites span {
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-size: 0.85rem;
   color: var(--ink-faded);
 }
 
 .profile-favorites strong {
-  font-family: "Fraunces", serif;
+  font-family: var(--type-title, "Fraunces", serif);
   font-weight: 400;
   font-size: 1.25rem;
   color: var(--ink);
@@ -3408,7 +3408,7 @@ button.upload-file-picker {
 }
 
 .recent-text strong {
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-weight: 500;
   font-size: 1rem;
   color: var(--ink);
@@ -3418,7 +3418,7 @@ button.upload-file-picker {
 }
 
 .recent-text span {
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-size: 0.85rem;
   color: var(--ink-faded);
 }
@@ -3565,11 +3565,11 @@ button.upload-file-picker {
 }
 
 .wrapped-entry strong {
-  font: italic 800 24px/1.1 "Fraunces", serif;
+  font: var(--type-accent, italic) 800 24px/1.1 var(--type-title, "Fraunces", serif);
 }
 
 .wrapped-entry span {
-  font: 400 13px/1.4 "JetBrains Mono", ui-monospace, monospace;
+  font: 400 13px/1.4 var(--type-label, "JetBrains Mono", ui-monospace, monospace);
   opacity: 0.8;
 }
 
