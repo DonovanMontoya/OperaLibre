@@ -188,7 +188,7 @@ pub fn build_config(values: Map<str, str>, dir: str, cwd: str, env: str -> Optio
 
 priv fn path_of(values: Map<str, str>, dir: str, key: str) -> Option<str> {
     let .Some(p) = given(values, key) else { return .None }
-    .Some(if p.starts_with("/") { p } else { "$dir/$p" })
+    .Some(if is_absolute(p) { plain_path(p) } else { "$dir/${plain_path(p)}" })
 }
 
 priv fn filled_env(v: Option<str>) -> Option<str> {

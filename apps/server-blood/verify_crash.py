@@ -1,6 +1,7 @@
 """Crash the Blood server on purpose and check that clients never notice more than they must.
 Usage: python3 verify_crash.py BLOOD_SERVER TAGGED_FILES SCRATCH_DIR"""
 import atexit, hashlib, http.client, json, os, pathlib, random, re, shutil, signal, socket, subprocess, sys, threading, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from processes import alive, kids, opened
 # All a server under test may find on its path. With the rest there, it once ran the Libation installed on this machine.
 import atexit as _a, os as _o, shutil as _s, tempfile as _t
 MEDIA = _t.mkdtemp(prefix="opl-media."); _a.register(_s.rmtree, MEDIA, True); [_o.symlink(_s.which(q), f"{MEDIA}/{q}") for q in ("ffmpeg", "ffprobe") if _s.which(q)]
@@ -13,11 +14,6 @@ songs = sorted(p for p in tagged.rglob("*") if p.suffix in (".m4b", ".mp3", ".fl
 for i, s in enumerate(songs): (lib / f"Book {i}").mkdir(); shutil.copy(s, lib / f"Book {i}" / f"part{s.suffix}")
 big = r.randbytes(60_000_000); (lib / "Big").mkdir(); (lib / "Big" / "big.mp3").write_bytes(big)
 cfg = work / "server.config"; cfg.write_text(f"port = 0\nlibrary_root = {lib}\ndata_dir = {work / 'data'}\n")
-def kids(pid): return [int(x) for t in pathlib.Path(f"/proc/{pid}/task").iterdir() for x in (t / "children").read_text().split()]
-def fds(pid): return len(os.listdir(f"/proc/{pid}/fd"))
-def alive(pid):
-    try: return pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
-    except (FileNotFoundError, ProcessLookupError): return False
 def until(f, limit=20):
     end = time.time() + limit
     while time.time() < end:
@@ -46,7 +42,7 @@ books = until(lambda: json.loads(s.ask("GET", "/api/books")[1]) if s.ask("GET", 
 url = next(b for b in books if b["title"].lower().startswith("big"))["tracks"][0]["streamUrl"]; small = next(b for b in books if not b["title"].lower().startswith("big"))
 quiet = [s.conn() for _ in range(20)]
 for q in quiet: s.ask("GET", "/api/health", c=q)
-before = fds(s.front)
+before = opened(s.front)
 
 for kind in ("trap", "stack"):
     c = s.conn(); c.request("GET", url, headers={"Authorization": f"Bearer {s.token}"}); x = c.getresponse(); got = hashlib.sha256(x.read(1_000_000)); k = s.conn(); old = s.handler(); t = time.time()
@@ -99,7 +95,7 @@ check("12 kills during steady writes: none lost", not wrong and json.loads(s.ask
 import sqlite3
 db = sqlite3.connect(f"file:{work/'data'/'operalibre.db'}?mode=ro", uri=True); check("the database is sound", db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"); db.close()
 check("idle clients stayed connected", all(s.ask("GET", "/api/health", c=q)[0] == 200 for q in quiet))
-time.sleep(1); check("no descriptors leaked", abs(fds(s.front) - before) <= 4, (before, fds(s.front)))
+time.sleep(1); check("no descriptors leaked", abs(opened(s.front) - before) <= 4, (before, opened(s.front)))
 check("no zombies", all(alive(x) for x in kids(s.front) + kids(s.p.pid)) and len(kids(s.front)) == 1)
 
 # Bytes no client would send.
@@ -132,7 +128,7 @@ check("the connection process comes back too", log and s.ask("GET", "/api/auth/m
 for name, sig in (("stopped", signal.SIGTERM), ("killed", signal.SIGKILL)):
     family = [s.p.pid, s.front, s.handler()]; os.kill(s.p.pid, sig); s.p.wait(); check(f"when {name}, nothing is left running", until(lambda: not any(alive(x) for x in family), 5), [x for x in family if alive(x)])
     s = Server(); 
-s.stop(); check("no socket folders are left", until(lambda: not [d for d in pathlib.Path("/tmp").glob(".operalibre-run*") if (d / "requests").exists() and d.stat().st_mtime > cfg.stat().st_mtime and not pathlib.Path(f"/proc/{d.name.split(chr(45))[-2]}").exists()], 5))
+s.stop(); check("no socket folders are left", until(lambda: not [d for d in pathlib.Path("/tmp").glob(".operalibre-run*") if (d / "requests").exists() and d.stat().st_mtime > cfg.stat().st_mtime and not alive(int(d.name.split("-")[-2]))], 5))
 
 # A file that kills the reader every time.
 shutil.rmtree(work / "data"); t = time.time(); s = Server(OPERALIBRE_TEST_FAULT_FILE="Book 1/"); s.token = json.loads(until(lambda: (lambda a: a[1] if a[0] == 200 else None)(s.ask("POST", "/api/auth/setup", {"username": "owner", "password": "correct horse battery"}))))["token"]
@@ -147,5 +143,5 @@ st, b = s.ask("POST", "/api/auth/login", {"username": "owner", "password": "corr
 check("everything else works meanwhile", all(s.ask("GET", "/api/books")[0] == 200 for _ in range(50)) and s.handler() == mine); check("it is tried once more after its rest", until(lambda: s.text().count("(a trap)") == 4, 12) and (time.sleep(2), s.text().count("(a trap)") == 4)[1], s.text()[-600:]); s.stop()
 s = Server(OPERALIBRE_TEST_LIBRO="http://127.0.0.1:9/"); s.ask("GET", "/api/health"); st, b = s.ask("POST", "/api/auth/login", {"username": "owner", "password": "correct horse battery"}); s.token = json.loads(b)["token"]; check("once repaired it carries on", until(lambda: (lambda d: d["lastChecked"] and not d["error"])(json.loads(s.ask("GET", "/api/libro")[1]))) and "trap" not in s.text(), s.text()); s.stop()
 s = Server(OPERALIBRE_TEST_FAULT_WORK="grading"); until(lambda: s.text().count("(a trap)") == 3, 30); time.sleep(3); check("grading maps that crashes three times in a row is paused too, and books still open", s.text().count("(a trap)") == 3 and s.ask("GET", "/api/health")[0] == 200, s.text()[-600:]); s.stop()
-cfg.write_text(cfg.read_text().replace(str(work / "data"), "/proc/nope")); p = subprocess.run([exe], env={"PATH": MEDIA, "HOME": str(work), "OPERALIBRE_SERVER_CONFIG": str(cfg)}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20); check("a server that cannot start says why and stops", p.returncode == 1 and p.stderr.count("\n") == 1, p)
+cfg.write_text(cfg.read_text().replace(str(work / "data"), str(cfg / "nope"))); p = subprocess.run([exe], env={"PATH": MEDIA, "HOME": str(work), "OPERALIBRE_SERVER_CONFIG": str(cfg)}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20); check("a server that cannot start says why and stops", p.returncode == 1 and p.stderr.count("\n") == 1, p)
 print(f"crash checks: {good} ok, {bad} failed"); sys.exit(bad > 0)

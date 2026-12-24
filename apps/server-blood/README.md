@@ -14,4 +14,6 @@ blood build operalibre.main -o /tmp/operalibre-server
 OPERALIBRE_SERVER_CONFIG=/path/to/server.config /tmp/operalibre-server
 ```
 
+For macOS, Windows and Linux on ARM, `blood build server --release --emit ir --target ...` translates it on Linux, and `../../script/ci/link_blood.py` finishes the program on that system. `.github/workflows/blood-server.yml` does this for each of them and runs the comparisons there (`elsewhere.py`). What differs between the systems is in `server/system.blood`.
+
 `verify_*.py` run both servers side by side on made-up libraries and compare the answers. Each file says what it needs in its first lines, and `verify_all.sh` runs them all. Some need a Rust server patched to talk to stand-ins for outside services: see `reference/`. Give the tests a `PATH` with only `ffmpeg` and `ffprobe`, or they will find a real Libation.

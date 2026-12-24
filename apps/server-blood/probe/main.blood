@@ -11,8 +11,9 @@ priv fn answer_all() needs { std.sys.Stdio, std.sys.Random, std.sys.Fs } fails {
         } else if f[0] == "hash" {
             operalibre.hash_password(f[1])?
         } else if f[0] == "zone" {
-            // zone FILE KIND NUMBERS: offsets at moments, or the moment of a minute on a day.
-            let z: Option<operalibre.Zone> = try operalibre.read_zone(std.sys.Fs.read(f[1])?)
+            // zone FILE NUMBERS KIND: offsets at moments, or the moment of a minute on a day. A zone's name instead of a
+            // file asks for its rule.
+            let z: Option<operalibre.Zone> = try { if f[1].starts_with("/") { operalibre.read_zone(std.sys.Fs.read(f[1])?)? } else { operalibre.zone_from_rule(operalibre.zone_rule(f[1]) ?? "")? } }
             let said: Vec<str> = []
             if z is .Some(zone) { for x in f[2].split(" ") { let n = std.num.parse_i64(x)?; said.push(if f[3] == "at" { "${zone.offset_at(n)}" } else if zone.on_day(n / 1440, n % 1440) is .Some(t) { "$t" } else { "none" }) } }
             if said.len() == 0 { "bad" } else { std.text.join(said, " ") }

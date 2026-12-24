@@ -119,7 +119,7 @@ priv fn Task.fingerprint(t: Task, e: Ear) -> str needs { std.sys.Fs } fails { Tr
     if e.b.run.ffmpeg is .Some(p) { files.push(p.clone()) }
     if e.b.run.recognizer is .Some(p) { files.push(p.clone()) }
     for p in files {
-        let s = try { std.sys.Fs.stat(std.sys.Fs.resolve(p)?)? } catch { std.sys.IoError { kind, .. } => fail Trouble { why: "${library.file_name(p)}: ${kind.message()}" } }
+        let s = try { std.sys.Fs.stat(whole_path(p)?)? } catch { std.sys.IoError { kind, .. } => fail Trouble { why: "${library.file_name(p)}: ${kind.message()}" } }
         h.update("$p ${version_of(s)}|")
     }
     readalong.hex_text(h.finish())
@@ -529,7 +529,7 @@ priv fn sync_one(j: JobStatus, run: Runtime, root: str, data: str, env: Vec<str>
         Syncs.say(id, "Starting readalong sync generation for ${apply_edits(b.book, b.edits).title}.\n")
         if (try std.sys.Fs.make_dir_all(folder)) is .Err(_) { fail Trouble { why: "The sync's working folder cannot be made." } }
         let made = {
-            defer { Voices.rest(bench); let _ = try std.sys.Fs.remove_tree(folder) }
+            defer { Voices.rest(bench); clear_away(folder) }
             run_book(b, j, run, root, data, folder, env, ahead)?
         }
         Syncs.say(id, "Wrote sync map with ${made.sentences} sentences and word timings.\n")

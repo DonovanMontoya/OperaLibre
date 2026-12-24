@@ -11,9 +11,6 @@ priv const RECOVERY: [str; 5] = ["data", "restore-required", "restore-pending", 
 
 priv fn lies_there(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.lstat(path)) is .Ok(_) }
 
-/// Swaps two folders in one step, so that at no moment one is missing. Not every file system can.
-priv fn trade_places(a: str, b: str) -> bool needs { VolumeSys } { try { provide { std.mem.Arena } { VolumeSys.renameat2(-100, std.ffi.CStr.from_str(a)?, -100, std.ffi.CStr.from_str(b)?, 2)? == 0 } } catch { _ => false } }
-
 priv fn copy_plain_file(from: str, to: str) needs { VolumeSys, std.sys.Fs } fails { std.sys.IoError } {
     let source = std.sys.Fs.open(from, .ReadNonBlockNoFollow)?
     defer std.sys.close_quiet(move source)
@@ -29,13 +26,6 @@ priv fn copy_plain_file(from: str, to: str) needs { VolumeSys, std.sys.Fs } fail
     }
     if std.sys.Fs.size(out)? != std.sys.Fs.size(source)? { fail std.sys.IoError { kind: .UnexpectedEof, path: from.clone() } }
     same_mode(from, to)
-}
-
-/// Has everything below `path` on the disk, with one request instead of one for each of thousands of files.
-priv fn settle_disk(path: str) needs { VolumeSys, std.sys.Fs } {
-    let .Ok(fd) = move (try std.sys.Fs.open(path, .Read)) else { return }
-    let _ = VolumeSys.syncfs(std.os.Fd.borrow(fd).raw_fd())
-    std.sys.close_quiet(move fd)
 }
 
 /// Copies a folder to another disk. Only plain files and folders.
@@ -55,16 +45,16 @@ priv fn take_along(from: str, to: str) needs { VolumeSys, std.sys.Fs } fails { N
     if r is .Err(e) {
         if e.kind != (std.sys.IoKind.Other { code: std.os.EXDEV }) { fail not_installed("$to: ${e.kind.message()}") }
         let copied = try copy_folder(from, to)
-        if copied is .Err(x) { let _ = try std.sys.Fs.remove_tree(to); fail not_installed(x.why) }
+        if copied is .Err(x) { clear_away(to); fail not_installed(x.why) }
         // Before the only other copy goes.
         settle_disk(to)
-        let _ = try std.sys.Fs.remove_tree(from)
+        clear_away(from)
     }
 }
 
 /// A folder of its own for what is about to be replaced. Never one from before.
 priv fn new_keep(backup: str) needs { std.sys.Fs } fails { NotInstalled } {
-    try { std.sys.Fs.make_dir_all(std.path.parent(backup) ?? "/")?; std.sys.Fs.create_dir_mode(backup, 493)? } catch { std.sys.IoError { kind, .. } => fail not_installed("Could not make a folder for the previous version in $backup: ${kind.message()}") }
+    try { std.sys.Fs.make_dir_all(folder_of(backup) ?? "/")?; std.sys.Fs.create_dir_mode(backup, 493)? } catch { std.sys.IoError { kind, .. } => fail not_installed("Could not make a folder for the previous version in $backup: ${kind.message()}") }
 }
 
 /// Puts the folder `source` where `place` is and keeps what was there as `backup/name`. `what` words the failures.
@@ -73,7 +63,7 @@ priv fn new_keep(backup: str) needs { std.sys.Fs } fails { NotInstalled } {
 /// version is in its place again, or the message says where it is.
 pub fn swap_in(source: str, place: str, backup: str, name: str, what: str) needs { VolumeSys, std.sys.Fs, std.sys.Stdio } fails { NotInstalled } {
     new_keep(backup)?
-    let around = std.path.parent(place) ?? "/"
+    let around = folder_of(place) ?? "/"
     let staged = "$around/.operalibre-new-${library.file_name(backup)}"
     let old = lies_there(place)
     try {
@@ -97,7 +87,7 @@ pub fn swap_in(source: str, place: str, backup: str, name: str, what: str) needs
             }
         }
     } catch { NotInstalled { why } => {
-        if !why.contains(staged) { let _ = try std.sys.Fs.remove_tree(staged) }
+        if !why.contains(staged) { clear_away(staged) }
         // Goes only while it is empty.
         let _ = try std.sys.Fs.remove(backup)
         fail NotInstalled { why }
@@ -118,8 +108,8 @@ pub fn put_away(place: str, backup: str, name: str) needs { VolumeSys, std.sys.F
 
 // What was kept.
 
-priv fn finish_keep(backup: str) needs { std.sys.Fs, std.sys.Stdio } {
-    let all = std.path.parent(backup) ?? "/"
+priv fn finish_keep(backup: str) needs { VolumeSys, std.sys.Fs, std.sys.Stdio } {
+    let all = folder_of(backup) ?? "/"
     try {
         // A first installation replaced nothing. Its empty folder must not push out the last useful one.
         if std.sys.Fs.list(backup)?.len() == 0 { std.sys.Fs.remove(backup)? } else {
@@ -154,7 +144,7 @@ priv fn may_go(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError }
 }
 
 /// Leaves only the newest finished copy of each kind.
-pub fn tidy_kept(all: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn tidy_kept(all: str) needs { VolumeSys, std.sys.Fs } fails { std.sys.IoError } {
     let newest: Vec<u64> = [0, 0, 0]
     let found: Vec<(u64, u64, str)> = []
     for e in std.sys.Fs.list(all)? {
@@ -163,5 +153,5 @@ pub fn tidy_kept(all: str) needs { std.sys.Fs } fails { std.sys.IoError } {
         newest[k.0] = std.num.max(newest[k.0], k.1)
         found.push((k.0, k.1, "$all/${e.name}"))
     }
-    for f in found { if f.1 < newest[f.0] && may_go(f.2)? { std.sys.Fs.remove_tree(f.2)? } }
+    for f in found { if f.1 < newest[f.0] && may_go(f.2)? { remove_folder(f.2)? } }
 }

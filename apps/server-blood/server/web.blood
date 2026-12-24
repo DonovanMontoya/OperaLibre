@@ -176,7 +176,7 @@ pub fn web_file(root: str, req: Req) -> Answer needs { std.sys.Fs } {
     let asset = path.starts_with("/assets/")
     if lower.ends_with(".br") || lower.ends_with(".gz") { return answer(404, if asset { "cache-control: no-store\r\n" } else { "" }, "", req) }
     // A path that climbs out names no file here; it gets the app's page like any unknown one.
-    let plain = !path.contains("\0") && !path.contains("..")
+    let plain = !path.contains("\0") && !path.contains("..") && !library.hides_a_path(path)
     let name = if path.ends_with("/") { "index.html" } else { path[1..].clone() }
     if plain { match move web_answer(root, name, path, req) { .Some(found) => return move found, .None => () } }
     if asset { return answer(404, "cache-control: no-store\r\n", "", req) }

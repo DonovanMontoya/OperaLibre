@@ -1,6 +1,7 @@
 """Drive a running Blood server over raw HTTP and check media responses against the file bytes.
 Usage: python3 -I verify_media.py SERVER_BINARY SCRATCH_DIR"""
 import http.client, json, os, shutil, pathlib, random, subprocess, sys, threading, time, hashlib, socket
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from processes import busy, opened
 # All a server under test may find on its path. With the rest there, it once ran the Libation installed on this machine.
 import atexit as _a, os as _o, shutil as _s, tempfile as _t
 MEDIA = _t.mkdtemp(prefix="opl-media."); _a.register(_s.rmtree, MEDIA, True); [_o.symlink(_s.which(q), f"{MEDIA}/{q}") for q in ("ffmpeg", "ffprobe") if _s.which(q)]
@@ -70,8 +71,7 @@ try:
     paused = []
     for _ in range(400):
         s = socket.create_connection(("127.0.0.1", port)); s.sendall(f"GET /media/book.m4b HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer {TOKEN}\r\n\r\n".encode()); paused.append(s)
-    time.sleep(1); cpu = lambda: sum(map(int, open(f"/proc/{p.pid}/stat").read().rsplit(")", 1)[1].split()[11:13]))
-    c0 = cpu(); t0 = time.time(); x, b = get("/media/book.m4b"); took = time.time() - t0; time.sleep(2); used = (cpu() - c0) / os.sysconf("SC_CLK_TCK")
+    time.sleep(1); c0 = busy(p.pid); t0 = time.time(); x, b = get("/media/book.m4b"); took = time.time() - t0; time.sleep(2); used = busy(p.pid) - c0
     check("400 paused players do not block others", b == data and took < 1, f"{took:.2f}s"); check("paused players cost no CPU", used < 0.3, f"{used:.2f}s in 2s")
     got = b""
     while len(got) < n: 
@@ -80,7 +80,7 @@ try:
         got += part
     check("a paused player resumes intact", got.split(b"\r\n\r\n", 1)[1] == data[:len(got.split(b"\r\n\r\n", 1)[1])] and len(got) >= n)
     [s.close() for s in paused]; time.sleep(.5)
-    fds = len(os.listdir(f"/proc/{p.pid}/fd")); time.sleep(.5); fds = len(os.listdir(f"/proc/{p.pid}/fd")); check("no leaked descriptors", fds < 30, str(fds))
+    time.sleep(.5); fds = opened(p.pid); check("no leaked descriptors", fds < 30, str(fds))
     check("still running", p.poll() is None)
 finally: p.kill(); p.wait()
 print(f"{good} ok, {bad} failed"); sys.exit(bad > 0)

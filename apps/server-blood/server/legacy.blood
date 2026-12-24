@@ -133,7 +133,7 @@ pub fn drop_orphans(c: Config) needs { std.sys.Fs } { drop_file(c.old_progress);
 /// A file for the owner's eyes only, on the disk but not in its place yet.
 priv fn lay_ready(path: str, json: str) needs { std.sys.Fs } fails { StoreError } {
     try {
-        std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+        std.sys.Fs.make_dir_all(folder_of(path) ?? "/")?
         let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$path.tmp-export"), .Truncate, 384)?
         defer std.sys.close_quiet(move fd)
         std.sys.Fs.write_all(fd, std.json.format_pretty(json)?)?

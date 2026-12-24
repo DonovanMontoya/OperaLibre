@@ -1,6 +1,7 @@
 """Backup, restore and deletion. Both servers start from the same data, restore each other's files, and are killed mid-restore.
 Usage: python3 verify_backup.py RUST_SERVER BLOOD_SERVER SCRATCH_DIR"""
 import atexit, copy, http.client, json, os, pathlib, random, re, shutil, signal, socket, sqlite3, subprocess, sys, threading, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from processes import kids
 # All a server under test may find on its path. With the rest there, it once ran the Libation installed on this machine.
 import atexit as _a, os as _o, shutil as _s, tempfile as _t
 MEDIA = _t.mkdtemp(prefix="opl-media."); _a.register(_s.rmtree, MEDIA, True); [_o.symlink(_s.which(q), f"{MEDIA}/{q}") for q in ("ffmpeg", "ffprobe") if _s.which(q)]
@@ -95,7 +96,6 @@ for s in servers: (s.lib / "Back").mkdir(); (s.lib / "Back" / "a.mp3").write_byt
 both("it comes back", "POST", "/api/library/rescan"); check("with its place", [s.ask("GET", f"/api/books/{at['One/a.mp3']}/progress")[1] for s in servers] == keep and keep[1], keep)
 
 # Killed while restoring: the old data or the new, never a mixture.
-kids = lambda pid: [int(x) for t in pathlib.Path(f"/proc/{pid}/task").iterdir() for x in (t / "children").read_text().split()]
 big = [copy.deepcopy(er) for _ in range(2)]
 for n, b in enumerate(big): u = b["data"]["users"]["users"][0]["id"]; b["data"]["activity"][u] = {f"{y}-{m:02}-{q:02}": float(n + 1) for y in range(1950, 2020) for m in range(1, 13) for q in range(1, 28)}
 t0 = time.time(); assert B.ask("POST", "/api/admin/backup", big[0])[0] == 200; long = time.time() - t0; print(f"     a restore of {len(json.dumps(big[0])) // 1024} KB takes {long:.1f} s"); seen = set(); torn = []

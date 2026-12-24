@@ -2,6 +2,7 @@
 Usage: python3 verify_export.py RUST_SERVER BLOOD_SERVER SCRATCH_DIR [BOOKS] [SEED]
 Every book is written over one of a few shelves, so neither server has to scan again. Differences are kept in SCRATCH_DIR/differs."""
 import atexit, collections, http.client, io, json, os, pathlib, random, re, shutil, socket, struct, subprocess, sys, threading, time, urllib.parse, zipfile, zlib
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from processes import peak
 from xml.parsers import expat
 rust, blood, work = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3]); work.mkdir(parents=True); N = int(sys.argv[4]) if len(sys.argv) > 4 else 1200; SEED = int(sys.argv[5]) if len(sys.argv) > 5 else 7; good = bad = 0; PW = "correct horse battery"
 # Cut short by `timeout`, it still has to stop the servers it started.
@@ -286,14 +287,14 @@ servers = [Server(k, lib, min_download_free_gib=9_000_000) for k in ("rust", "bl
 # Books that end the Rust server: each gets one of its own. Blood has to answer and go on.
 def deep(n, t="b"): return f"<html><body>{f'<{t}>' * n}Plenty to read here.{f'</{t}>' * n}</body></html>"
 many = "".join(f" xmlns:n{i}='{i}'" for i in range(60000)); HOSTILE = {"100,000 elements inside one another": deep(100000), "4,000 inside one another": deep(4000), "60,000 namespaces, bound again 60,000 times": f"<html{many}><body><p>Plenty to read here.</p>{'<a xmlns:z=%s%s/>' % (chr(39) * 2, '') * 60000}</body></html>", "400,000 attributes": f"<html><body><p{''.join(f' a{i}=%s%s' % (chr(39), chr(39)) for i in range(400000))}>Plenty to read here.</p></body></html>", "600,000 pieces of one text": f"<html><body><p>{'<![CDATA[]]>' * 600000}Plenty to read here.</p></body></html>"}
-B = Server("blood", lib); hand = lambda s: (pathlib.Path(f"/proc/{s.p.pid}/task/{s.p.pid}/children").read_text() or "0").split()[0]
+B = Server("blood", lib); 
 for n, page in HOSTILE.items():
     put(lib / titles[0], titles[0], {**PLAIN, "c.xhtml": page}, {"version": 1, "fragments": [{"href": "c.xhtml", "text": "Plenty to read here.", "startSeconds": 0, "endSeconds": 1}]}); PAD = "<p>" + "Plenty to read here. " * 3000 + "</p></body>"; f = lib / titles[0] / f"{titles[0]}.epub"; put(lib / titles[0], titles[0], {**PLAIN, "c.xhtml": page.replace("</body>", PAD)}, {"version": 1, "fragments": [{"href": "c.xhtml", "text": "Plenty to read here.", "startSeconds": 0, "endSeconds": 1}]}); s = Server("rust", lib); o = [None]
     def ask():
         try: o[0] = s.export(titles[0])
         except (OSError, http.client.HTTPException) as e: o[0] = (0, {}, repr(e).encode())
-    q = threading.Thread(target=ask, daemon=True); q.start(); q.join(12); peak = int(re.search(r"VmHWM:\s+(\d+)", (pathlib.Path(f"/proc/{s.p.pid}/status").read_text() if s.p.poll() is None else "VmHWM: 0"))[1]) >> 10; dead = s.p.poll()
-    said = f"Rust: {'ended with signal ' + str(-dead) if dead is not None else 'still busy after 12 s' if o[0] is None else str(o[0][0]) + ' ' + str(o[0][2][:80] if o[0][0] != 200 else '')}{f', {peak} MB' if peak else ''}"; s.p.kill(); s.p.wait(); q.join(5)
+    q = threading.Thread(target=ask, daemon=True); q.start(); q.join(12); most = peak(s.p.pid) if s.p.poll() is None else 0; dead = s.p.poll()
+    said = f"Rust: {'ended with signal ' + str(-dead) if dead is not None else 'still busy after 12 s' if o[0] is None else str(o[0][0]) + ' ' + str(o[0][2][:80] if o[0][0] != 200 else '')}{f', {most} MB' if most else ''}"; s.p.kill(); s.p.wait(); q.join(5)
     t = time.time(); x = B.export(titles[0]); t = time.time() - t; check(f"{n}: Blood {x[0]} {x[2][:110] if x[0] != 200 else ''} in {t:.2f} s. {said}", x[0] in (200, 400) and t < 5 and B.raw("GET", "/api/health")[0] == 200)
 check("no request ended Blood's handler", "handler stopped" not in (B.home / "log").read_text(), (B.home / "log").read_text()[-600:]); B.stop()
 print(f"\n{good} ok, {bad} failed"); sys.exit(bad > 0)

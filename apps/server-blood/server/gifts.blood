@@ -230,7 +230,7 @@ pub struct Sources { roots: Vec<(str, str)>, plain: Map<str, bool> }
 
 priv fn Sources.new(roots: Vec<str>) -> Sources needs { std.sys.Fs } {
     let out = Sources { roots: [], plain: Map.new() }
-    for r in roots { if (try std.sys.Fs.resolve(r)) is .Ok(real) { out.roots.push((r.clone(), real.clone())) } }
+    for r in roots { if (try whole_path(r)) is .Ok(real) { out.roots.push((r.clone(), real.clone())) } }
     out
 }
 
@@ -247,8 +247,8 @@ pub fn Sources.opened(mut s: Sources, path: str) -> Option<std.os.Fd> needs { st
     for r in s.roots {
         let below = if path.starts_with("${r.1}/") { path[r.1.len()..].clone() } else if path.starts_with("${r.0}/") { path[r.0.len()..].clone() } else { continue }
         let whole = "${r.1}$below"
-        let folder = std.path.parent(whole) ?? "/"
-        let plain = s.plain.get_cloned(folder) ?? ((try std.sys.Fs.resolve(folder)).ok() == Option<str>.Some(folder.clone()))
+        let folder = folder_of(whole) ?? "/"
+        let plain = s.plain.get_cloned(folder) ?? ((try whole_path(folder)).ok() == Option<str>.Some(folder.clone()))
         s.plain.insert(folder, plain)
         if !plain { return .None }
         let fd = match move (try std.sys.Fs.open(whole, .ReadNonBlockNoFollow)) { .Ok(f) => move f, .Err(_) => return .None }

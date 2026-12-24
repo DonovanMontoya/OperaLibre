@@ -3,4 +3,4 @@
 set -e; cd "$(dirname "$0")"
 out="${CARGO_TARGET_DIR:-$PWD/lib/target}"
 CARGO_TARGET_DIR="$out" cargo build --release --locked --manifest-path rustls/Cargo.toml "$@"
-mkdir -p lib; cp "$out/release/libopera_shield.a" lib/
+mkdir -p lib; for f in libopera_shield.a opera_shield.lib; do if [ -f "$out/release/$f" ]; then cp "$out/release/$f" lib/; fi; done

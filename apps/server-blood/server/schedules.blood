@@ -78,6 +78,8 @@ priv fn night_rule(time: str, zone: str) -> NightRule needs { std.sys.Fs } fails
     if h > 23 || m > 59 { fail stop_with(400, bad) }
     let found: Option<Zone> = .None
     if is_zone_name(zone) { found = try { Option<Zone>.Some(read_zone(std.sys.Fs.read("$ZONES/$zone")?)?) } catch { _ => .None } }
+    // Windows has no zone files, and a small container may have none either.
+    if found is .None { if zone_rule(zone) is .Some(r) { found = try { Option<Zone>.Some(zone_from_rule(r)?) } catch { _ => .None } } }
     let .Some(z) = found else { fail stop_with(400, "Choose a valid IANA time zone.") }
     NightRule { minute: h * 60 + m, zone: z }
 }

@@ -1,12 +1,13 @@
 """The shortcuts that make serving fast must never show: kept sign-ins, kept packed listings, direct streams to the handler.
 Usage: python3 verify_serving.py BLOOD_SERVER SCRATCH_DIR"""
-import atexit, collections, concurrent.futures as cf, gzip, http.client, json, os, pathlib, socket, subprocess, sys, threading, time
+import atexit, collections, concurrent.futures as cf, ctypes, gzip, http.client, json, os, pathlib, socket, subprocess, sys, threading, time
 exe, work = sys.argv[1], pathlib.Path(sys.argv[2]); lib = work / "library"; lib.mkdir(parents=True); good = bad = 0; PW = "correct horse battery"
 def check(name, ok, note=""):
     global good, bad; good += bool(ok); bad += not ok; print("ok  " if ok else "FAIL", name, "" if ok else str(note)[:400], flush=True)
 for i in range(400): d = lib / f"Author {i % 9}" / f"Book {i:03}"; d.mkdir(parents=True); (d / "a.mp3").write_bytes(b"\xff\xfb\x90\x00" + os.urandom(3000)); (d / "b.mp3").write_bytes(b"\xff\xfb\x90\x00" + os.urandom(3000))
 (lib / "Big").mkdir(); (lib / "Big" / "big.mp3").write_bytes(os.urandom(5_000_000))
-(work / "c").write_text(f"port = 0\nlibrary_root = {lib}\ndata_dir = {work / 'data'}\n"); log = open(work / "log", "w")
+for n in ("web", "other"): (work / n).mkdir(); (work / n / "index.html").write_text(n * 20000)
+(work / "c").write_text(f"port = 0\nlibrary_root = {lib}\ndata_dir = {work / 'data'}\nweb_dist_dir = {work / 'web'}\n"); log = open(work / "log", "w")
 p = subprocess.Popen([exe], env={"PATH": "/none", "HOME": str(work), "OPERALIBRE_SERVER_CONFIG": str(work / "c"), "OPERALIBRE_TEST_FAULTS": "1"}, stdout=log, stderr=log); atexit.register(lambda: p.poll() is None and (p.terminate(), p.wait(20)))
 port = None
 while not port: t = (work / "log").read_text(); port = int(t.split("listening on ")[1].split("\n")[0].rsplit(":", 1)[1]) if "listening on " in t and t.endswith("\n") else None; time.sleep(.02)
@@ -26,6 +27,14 @@ check("access was limited", st == 200, (st, d)); got = ask("GET", "/api/books", 
 check("accounts do not share listings", len(ask("GET", "/api/books", tok=own, **GZ)[1]) == 401)
 ask("GET", "/api/auth/me", tok=bob); st, _, _ = ask("POST", "/api/auth/logout", tok=bob); check("a signed-out token stops at once", st == 200 and ask("GET", "/api/auth/me", tok=bob)[0] == 401 and ask("GET", "/api/books", tok=bob)[0] == 401)
 bob = login()[1]["token"]; ask("GET", "/api/auth/me", tok=bob); st, d, _ = ask("DELETE", f"/api/users/{uid}", tok=own); check("a deleted account's token stops at once", st in (200, 204) and ask("GET", "/api/auth/me", tok=bob)[0] == 401, (st, d))
+# A new web app takes the place of the old one in one step, which may fall between choosing a file and opening it.
+swap, seen, done = ctypes.CDLL(None).renameat2, collections.Counter(), threading.Event()
+def reload():
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+    while not done.is_set(): st, d, _ = ask("GET", "/", c=c); seen[st if len(d) > 9999 else f"{st}, not the page"] += 1
+T = [threading.Thread(target=reload) for _ in range(4)]; [x.start() for x in T]; end = time.time() + 6
+while time.time() < end: assert swap(-100, bytes(work / "web"), -100, bytes(work / "other"), 2) == 0; time.sleep(.005)
+done.set(); [x.join() for x in T]; check("everyone gets the page while the web app is replaced again and again", set(seen) == {200}, dict(seen))
 # Kept listings.
 b = books[7]; t = b["tracks"][0]["id"]; stale = []
 for i in range(1, 61):

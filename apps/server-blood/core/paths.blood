@@ -1,0 +1,46 @@
+/// Paths as text. Everywhere else they have "/" between their parts; Windows takes that too.
+namespace operalibre
+
+/// Whether a path is a full one.
+pub fn is_absolute(p: str) -> bool { p.starts_with("/") || (std.os.windows() && is_windows_root(p)) }
+/// A path as the rest reads it. Every path from outside goes through here.
+pub fn plain_path(p: str) -> str { if std.os.windows() { with_slashes(p) } else { p.clone() } }
+
+/// The folder a path lies in. The top of a drive is "D:/"; "D:" alone would be wherever that drive was last used.
+pub fn folder_of(p: str) -> Option<str> {
+    let up: Option<str> = try std.path.parent(p)
+    if !std.os.windows() { return up }
+    let .Some(u) = up else { return .None }
+    if u.len() == 2 && u.byte(1) == ':' { if p.len() <= 3 { .None } else { .Some("$u/") } } else { .Some(u) }
+}
+
+/// Whether `a` is `b` or lies in it.
+pub fn lies_in(a: str, b: str) -> bool { a == b || a.starts_with(if b.ends_with("/") { b } else { "$b/" }) }
+
+/// With "/" only, and without the long form's mark, which reads none: "\\\\?\\C:\\a" and "\\\\?\\UNC\\machine\\folder".
+pub fn with_slashes(p: str) -> str {
+    let s = p.replace("\\", "/")
+    if s.starts_with("//?/UNC/") { return "//${s[8u64..]}" }
+    if s.starts_with("//?/") { s = s[4u64..].clone() }
+    // "C:" alone would be wherever that drive was last used.
+    if s.len() == 2 && s.byte(1) == ':' { "$s/" } else { s }
+}
+
+/// "C:\\folder", "C:/folder" or "\\\\machine\\folder".
+pub fn is_windows_root(p: str) -> bool {
+    if p.starts_with("\\\\") || p.starts_with("//") { return true }
+    if p.len() < 3 || p.byte(1) != ':' || (p.byte(2) != '\\' && p.byte(2) != '/') { return false }
+    let c = p.byte(0)
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+/// The script that a `.cmd` file made by npm starts, from the file's own folder.
+pub fn npm_script(text: str) -> Option<str> {
+    for start in ["\"%dp0%\\", "\"%~dp0\\"] {
+        for piece in text.split(start)[1..] {
+            let name = piece.split("\"")[0].replace("\\", "/")
+            for end in [".js", ".mjs", ".cjs"] { if name.ends_with(end) { return .Some(name) } }
+        }
+    }
+    .None
+}

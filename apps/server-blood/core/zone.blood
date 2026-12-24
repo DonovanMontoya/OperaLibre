@@ -56,6 +56,9 @@ pub fn read_zone(d: [u8]) -> Zone fails { BadZone } {
     out
 }
 
+/// A zone that only has a rule.
+pub fn zone_from_rule(text: str) -> Zone fails { BadZone } { let r = read_rule(text)?; Zone { times: [], offsets: [], first: r.standard, rule: .Some(r) } }
+
 priv fn block_length(d: [u8], at: u64, size: u64) -> u64 fails { BadZone } {
     let n: Vec<u64> = []
     for i in 0..6u64 { let v = big_endian(d, at + 20 + i * 4, 4)?; if v < 0 || v > 1000000 { fail BadZone {} }; n.push(v.to_u64()) }

@@ -1,10 +1,12 @@
 """Uploads and downloads: the same to both servers, then what only streaming can get wrong.
 Usage: python3 verify_files.py RUST_SERVER BLOOD_SERVER SCRATCH_DIR"""
 import atexit, hashlib, http.client, io, json, os, pathlib, random, re, signal, socket, subprocess, sys, threading, time, zipfile
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from processes import kids, peak
 # All a server under test may find on its path. With the rest there, it once ran the Libation installed on this machine.
 import atexit as _a, os as _o, shutil as _s, tempfile as _t
 MEDIA = _t.mkdtemp(prefix="opl-media."); _a.register(_s.rmtree, MEDIA, True); [_o.symlink(_s.which(q), f"{MEDIA}/{q}") for q in ("ffmpeg", "ffprobe") if _s.which(q)]
 rust, blood, work = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3]); work.mkdir(parents=True); r = random.Random(5); good = bad = 0
+ODD = "b é.mp3" if os.environ.get("BLOOD_ON") == "windows" else "b: é?.mp3"  # Windows has no names with : or ?.
 def check(n, ok, note=""):
     global good, bad; good += bool(ok); bad += not ok; print("ok  " if ok else "FAIL", n, "" if ok else str(note)[:600], flush=True)
 def tone(sec, hz):
@@ -12,7 +14,7 @@ def tone(sec, hz):
 A, C = tone(20, 300), tone(30, 440); big = A + r.randbytes(90_000_000)
 class Server:
     def __init__(s, kind, **more):
-        s.kind, s.home, s.more = kind, work / (kind + "".join(more)), more; s.lib = s.home / "library"; s.lib.mkdir(parents=True); (s.home / "tmp").mkdir(); (s.lib / "Old").mkdir(); (s.lib / "Old" / "a.mp3").write_bytes(A); (s.lib / "Old" / "b: é?.mp3").write_bytes(C)
+        s.kind, s.home, s.more = kind, work / (kind + "".join(more)), more; s.lib = s.home / "library"; s.lib.mkdir(parents=True); (s.home / "tmp").mkdir(); (s.lib / "Old").mkdir(); (s.lib / "Old" / "a.mp3").write_bytes(A); (s.lib / "Old" / ODD).write_bytes(C)
         with socket.socket() as k: k.bind(("127.0.0.1", 0)); s.port = k.getsockname()[1]
         c = s.home / "server.config"; c.write_text(f"port = {s.port}\nlibrary_root = {s.lib}\ndata_dir = {s.home / 'data'}\ndownload_temp_dir = {s.home / 'tmp'}\n" + "".join(f"{k} = {v}\n" for k, v in more.items()))
         s.log = open(s.home / "log", "a"); s.p = subprocess.Popen([rust if kind == "rust" else blood], env={"PATH": MEDIA, "HOME": str(s.home), "OPERALIBRE_SERVER_CONFIG": str(c), "OPERALIBRE_TEST_FAULTS": "1"}, cwd=s.home, stdout=s.log, stderr=s.log); atexit.register(s.stop); s.token = None
@@ -80,7 +82,6 @@ t = "Old"; u = f"/api/books/{B.ids[t]}/download"; f = sorted(p for p in (B.lib /
 f.write_bytes(keep[:-1] + bytes([keep[-1] ^ 1])); st, h, d = get(u); check("a changed file is read again", st == 200 and h["etag"] != old and zipfile.ZipFile(io.BytesIO(d)).testzip() is None, h); f.write_bytes(keep)
 
 # Only streaming gets these wrong.
-kids = lambda pid: [int(x) for t in pathlib.Path(f"/proc/{pid}/task").iterdir() for x in (t / "children").read_text().split()]
 def raw(s, body_len, head="", token=None):
     k = socket.create_connection(("127.0.0.1", s.port), 30); k.sendall(f"POST /api/library/upload HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer {token or s.owner}\r\nContent-Type: {H['Content-Type']}\r\nContent-Length: {body_len}\r\n{head}\r\n".encode()); return k
 def until(f, n=10):
@@ -96,8 +97,7 @@ f = form(("bookName", None, b"Asked"), ("files", "a.mp3", A)); k = raw(B, len(f)
 while a.count(b"HTTP/1.1 200") < 2 and (x := k.recv(65536)): a += x
 check("the upload and the request behind it are both answered", a.count(b"HTTP/1.1 200") == 2 and (B.lib / "Asked" / "a.mp3").read_bytes() == A, a[:300]); k.close()
 k = raw(B, 50_000_000); k.sendall(b"x" * 3_000_000); check("a body goes to disk as it comes", until(staged)); k.close(); check("a client that leaves takes its upload with it", until(lambda: not staged()))
-rss = lambda pid: int(re.search(r"VmHWM:\s+(\d+)", pathlib.Path(f"/proc/{pid}/status").read_text())[1]) // 1024
-front = kids(B.p.pid)[0]; hand = kids(front)[0]; print(f"     peak memory after moving 90 MB in and out: connections {rss(front)} MB, requests {rss(hand)} MB"); check("large files are never held in memory", rss(front) < 120 and rss(hand) < 200)
+front = kids(B.p.pid)[0]; hand = kids(front)[0]; print(f"     peak memory after moving 90 MB in and out: connections {peak(front)} MB, requests {peak(hand)} MB"); check("large files are never held in memory", peak(front) < 120 and peak(hand) < 200)
 f = form(("bookName", None, b"Slow"), ("files", "a.mp3", big)); k = raw(B, len(f)); k.sendall(f[:40_000_000]); lat = []
 for _ in range(50): t = time.time(); B.ask("GET", "/api/health"); lat.append(time.time() - t)
 check("others are served meanwhile", max(lat) < .5, max(lat)); os.kill(hand, signal.SIGKILL); time.sleep(.5); k.sendall(f[40_000_000:]); a = k.recv(4096); check("a crash during an upload fails it cleanly", a[:12] in (b"HTTP/1.1 500", b"HTTP/1.1 400"), a[:200]); k.close(); check("and leaves nothing", until(lambda: not staged()) and not (B.lib / "Slow").exists())

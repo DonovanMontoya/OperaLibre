@@ -141,7 +141,7 @@ priv fn fetch_title(p: Profile, raw: str) -> Ran needs { Libation, Catalogue, Vo
         let mark = new_session_token()?
         let dir = "${s.root}/$STAGING_PREFIX$mark"
         std.sys.Fs.create_dir_mode(dir, 448)?
-        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        defer { clear_away(dir) }
         std.sys.Fs.make_dir_all("$dir/books")?
         std.sys.Fs.make_dir_all("$dir/temporary")?
         check_staging(s, dir)?
@@ -761,7 +761,7 @@ priv fn set_auto_import(req: Req, me: User, id: str) -> Answer needs { Libation,
 }
 
 /// Everything under `/api/libation/`. `.None` when `path` is not one of them.
-pub fn libation_route(req: Req, me: User, path: str) -> Option<Answer> needs { Libation, Packing, Jobs, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError, std.os.Errno } {
+pub fn libation_route(req: Req, me: User, path: str) -> Option<Answer> needs { VolumeSys, Libation, Packing, Jobs, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError, std.os.Errno } {
     let m = req.head.method
     let get = m == http.Method.Get || m == http.Method.Head
     let (post, put, del) = (m == http.Method.Post, m == http.Method.Put, m == http.Method.Delete)

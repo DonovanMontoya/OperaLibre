@@ -98,9 +98,10 @@ def service(p):
 
 
 def success(p):
+    kept = p.root / "data/update-backups/1000"; (kept / "web/assets/deep").mkdir(parents=True); (kept / "web/assets/deep/x.js").write_text("x"); (kept / ".completed").write_text("")
     p.do(OPEN); (p.root / OPEN).write_bytes(b"old"); code, out, said = p.update()
     check("an update succeeds", code == 0 and said.startswith("Succeeded: 2.0.0") and healthy(p.port), (code, out, said)); check("with the new version and its data", (p.root / "VERSION.txt").read_text().strip() == "2.0.0" and read_data(p.root / "data") == (4, 1, ["before-update", "new-build"]))
-    check("the launchers are new too", (p.root / OPEN).read_bytes() == LAUNCHER.read_bytes() and (p.root / STOP).read_bytes() == LAUNCHER.read_bytes()); a = p.pid(); r = p.do(STOP); check("and the new one stops the new server", r.returncode == 0 and not runs(a), r)
+    check("the launchers are new too", (p.root / OPEN).read_bytes() == LAUNCHER.read_bytes() and (p.root / STOP).read_bytes() == LAUNCHER.read_bytes()); check("an older copy is gone, all of it", not kept.exists(), [str(x) for x in kept.rglob("*")]); a = p.pid(); r = p.do(STOP); check("and the new one stops the new server", r.returncode == 0 and not runs(a), r)
 
 
 def back(p):

@@ -78,16 +78,16 @@ pub shareable service Handler {
 priv linear struct Spool { fd: std.os.Fd, path: str, left: u64 }
 
 /// Drops a body that will not be used, with the folder made for it.
-priv fn Spool.discard(move s: Spool) needs { std.sys.Fs } {
+priv fn Spool.discard(move s: Spool) needs { VolumeSys, std.sys.Fs } {
     let Spool { fd, path, .. } = move s
     std.sys.close_quiet(move fd)
-    let dir = std.path.parent(path) ?? ""
-    if dir.contains("/$UPLOAD_PREFIX") { let _ = try std.sys.Fs.remove_tree(dir) }
+    let dir = folder_of(path) ?? ""
+    if dir.contains("/$UPLOAD_PREFIX") { clear_away(dir) }
 }
 
 /// Work that may wait, for a worker: a request no stream was free for or whose first try was lost, or an
 /// answer whose file has to be opened.
-priv enum Job { Ask { slot: u64, req: Req, lost: bool }, Open { slot: u64, answer: std.bytes.Bytes } }
+priv enum Job { Ask { slot: u64, req: Req, lost: bool }, Open { slot: u64, answer: std.bytes.Bytes, asked: Option<Req> } }
 priv linear struct Done { slot: u64, answer: Answer }
 
 priv linear struct Conn {
@@ -125,8 +125,9 @@ priv linear struct Conn {
 priv enum Step { Wait, Work, Close, Again }
 
 pub fn FileBody.close(move f: FileBody) needs { std.sys.Fs } {
-    let FileBody { fd, .. } = move f
+    let FileBody { fd, path, temporary, .. } = move f
     std.sys.close_quiet(move fd)
+    if temporary && !outlives_its_name() { let _ = try std.sys.Fs.remove(path) }
 }
 
 pub fn Answer.close(move a: Answer) needs { std.sys.Fs } {
@@ -134,7 +135,7 @@ pub fn Answer.close(move a: Answer) needs { std.sys.Fs } {
     match move file { .Some(f) => FileBody.close(move f), .None => () }
 }
 
-priv fn Conn.close(move c: Conn) needs { std.sys.Fs, std.sys.Net } {
+priv fn Conn.close(move c: Conn) needs { VolumeSys, std.sys.Fs, std.sys.Net } {
     let Conn { fd, file, spool, link, held, .. } = move c
     match move held { .Some(f) => FileBody.close(move f), .None => () }
     match move link { .Some(l) => Link.close(move l), .None => () }
@@ -152,7 +153,7 @@ priv fn Conn.set_link(mut c: Conn, move link: Link) needs { std.sys.Net } {
     match move std.mem.replace(mut c.link, .Some(move link)) { .Some(old) => Link.close(move old), .None => () }
 }
 
-priv fn Conn.set_spool(mut c: Conn, move s: Spool) needs { std.sys.Fs } {
+priv fn Conn.set_spool(mut c: Conn, move s: Spool) needs { VolumeSys, std.sys.Fs } {
     match move std.mem.replace(mut c.spool, .Some(move s)) { .Some(old) => Spool.discard(move old), .None => () }
 }
 
@@ -299,9 +300,7 @@ priv fn next_piece(mut c: Conn) -> bool needs { std.sys.Fs } {
     c.begun += 1
     if p.at < p.end {
         let opened = if p.path.len() > 0 { open_same(p.path, std.sys.FileId { dev: p.dev, low: p.inode }) } else if c.held is .Some(f) {
-            // Opened anew by its number, since it has no name any more.
-            let again: Option<std.os.Fd> = try std.sys.Fs.open("/proc/self/fd/${std.os.Fd.borrow(f.fd).raw_fd()}", .Read)
-            move again
+            open_again(f)
         } else { Option<std.os.Fd>.None }
         let .Some(fd) = move opened else { return false }
         Conn.set_file(mut c, .Some(FileBody { fd: move fd, path: p.path.clone(), at: p.at, end: p.end }))
@@ -323,7 +322,7 @@ priv fn advance(mut c: Conn, sent: u64) needs { std.sys.Fs } {
 }
 
 /// Moves a connection as far as it can go. `Work` leaves one request in `out`.
-priv fn drive(mut c: Conn, mut out: Option<Req>, now: u64) -> Step needs { std.sys.Fs, std.sys.Net } {
+priv fn drive(mut c: Conn, mut out: Option<Req>, now: u64) -> Step needs { VolumeSys, std.sys.Fs, std.sys.Net } {
     loop {
         if c.sending {
             match flush(mut c) { .Again => (), step => return step }
@@ -394,14 +393,14 @@ priv linear struct Loop {
 }
 
 /// Seats a connection in an empty slot.
-priv fn Loop.put(mut l: Loop, slot: u64, move c: Conn) needs { std.sys.Fs, std.sys.Net } {
+priv fn Loop.put(mut l: Loop, slot: u64, move c: Conn) needs { VolumeSys, std.sys.Fs, std.sys.Net } {
     match move std.mem.replace(mut l.conns[slot], .Some(move c)) { .Some(old) => Conn.close(move old), .None => () }
 }
 
 priv fn token(slot: u64) -> std.sys.Token { std.sys.Token { raw: slot } }
 
 /// Steps one connection and arms the poller for whatever it waits on next.
-priv fn turn(mut l: Loop, jobs: std.sync.Channel<Job>, slot: u64) needs { Relay, Links, Gone, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn turn(mut l: Loop, jobs: std.sync.Channel<Job>, slot: u64) needs { VolumeSys, Relay, Links, Gone, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let .Some(c) = std.mem.replace(mut l.conns[slot], .None) else { return }
     if c.busy {
         Loop.put(mut l, slot, move c)
@@ -429,7 +428,7 @@ priv fn turn(mut l: Loop, jobs: std.sync.Channel<Job>, slot: u64) needs { Relay,
 }
 
 /// Sends a request to the handler. The loop does it itself when it can, which saves waking two threads.
-priv fn ask(mut l: Loop, jobs: std.sync.Channel<Job>, slot: u64, req: Req) needs { Relay, Links, Gone, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+priv fn ask(mut l: Loop, jobs: std.sync.Channel<Job>, slot: u64, req: Req) needs { VolumeSys, Relay, Links, Gone, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     Relay.begin()
     while req.rx.len() <= DIRECT {
         let .Some(link) = Links.take_free() else { break }
@@ -458,7 +457,7 @@ priv fn ask(mut l: Loop, jobs: std.sync.Channel<Job>, slot: u64, req: Req) needs
 }
 
 /// Takes in what the handler has answered so far. Called only when something is there, so it never waits.
-priv fn hear(mut l: Loop, jobs: std.sync.Channel<Job>, slot: u64) needs { Relay, Links, Gone, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn hear(mut l: Loop, jobs: std.sync.Channel<Job>, slot: u64) needs { VolumeSys, Relay, Links, Gone, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let .Some(c) = std.mem.replace(mut l.conns[slot], .None) else { return }
     let .Some(link) = std.mem.replace(mut c.link, .None) else {
         Loop.put(mut l, slot, move c)
@@ -503,11 +502,11 @@ priv fn hear(mut l: Loop, jobs: std.sync.Channel<Job>, slot: u64) needs { Relay,
         return
     }
     Loop.put(mut l, slot, move c)
-    let _ = jobs.send(Job.Open { slot, answer: move reply })
+    let _ = jobs.send(Job.Open { slot, answer: move reply, asked: move asked })
 }
 
 /// Starts sending the answer in `tx`.
-priv fn start_sending(mut l: Loop, jobs: std.sync.Channel<Job>, slot: u64, move c: Conn, keep: bool) needs { Relay, Links, Gone, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn start_sending(mut l: Loop, jobs: std.sync.Channel<Job>, slot: u64, move c: Conn, keep: bool) needs { VolumeSys, Relay, Links, Gone, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let fd = std.os.Fd.borrow(c.fd).raw_fd()
     c.keep = keep
     if c.asking {
@@ -521,17 +520,7 @@ priv fn start_sending(mut l: Loop, jobs: std.sync.Channel<Job>, slot: u64, move 
     turn(mut l, jobs, slot)
 }
 
-/// The address at the other end, or an empty one when it is already gone.
-priv fn peer_of(fd: std.os.Fd) -> str needs { std.os.Libc } {
-    let from = std.os.SockAddrIn { len: 0u8, family: 0u8, port: 0u16, addr: 0u32, zero: [0u8; 120] }
-    let size = std.os.SockLen { len: 128 }
-    try {
-        std.os.Libc.getpeername(std.os.Fd.borrow(fd).raw_fd(), mut from, mut size)?
-        plain_address(std.os.sockaddr_decode(from, size.len)?.ip().text())
-    } catch { std.os.Errno { .. } => "" }
-}
-
-priv fn accept_all(mut l: Loop, jobs: std.sync.Channel<Job>, listener: std.os.Fd) needs { Relay, Links, Gone, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn accept_all(mut l: Loop, jobs: std.sync.Channel<Job>, listener: std.os.Fd) needs { VolumeSys, Relay, Links, Gone, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     for _ in 0..64u64 {
         let .Some(fd) = (try std.sys.Net.accept_nonblocking(listener)).ok() else { return }
         let slot = if l.free.len() > 0 { l.free.pop() ?? 0 } else {
@@ -556,10 +545,14 @@ priv fn accept_all(mut l: Loop, jobs: std.sync.Channel<Job>, listener: std.os.Fd
 priv fn finish_job(job: Job) -> (u64, Answer) needs { Relay, std.sys.Fs } {
     match job {
         .Ask { slot, req, lost } => (slot, Relay.handle(req, lost)),
-        .Open { slot, answer } => match move (try unpack(answer)) {
+        .Open { slot, answer, asked } => match move (try unpack(answer)) {
             .Ok(found) => (slot, move found),
-            // The file changed or went between being chosen and being opened.
-            .Err(_) => (slot, Answer { bytes: refusal(500, "Internal server error."), file: .None, keep: false }),
+            // The file changed or went between being chosen and being opened, as when an update puts a new web app in
+            // place. Asked again, the handler chooses from what is there now.
+            .Err(_) => {
+                if asked is .Some(req) { if req.head.method == http.Method.Get || req.head.method == http.Method.Head { return (slot, Relay.handle(req, false)) } }
+                (slot, Answer { bytes: refusal(500, "Internal server error."), file: .None, keep: false })
+            },
         },
     }
 }
@@ -588,7 +581,7 @@ priv fn Done.close(move d: Done) needs { std.sys.Fs } {
 }
 
 /// Opens the file for a body that was let in and moves what already arrived into it.
-priv fn start_spool(mut c: Conn, path: str, now: u64) needs { std.sys.Fs } {
+priv fn start_spool(mut c: Conn, path: str, now: u64) needs { VolumeSys, std.sys.Fs } {
     c.busy = false
     let end = head_end(c.rx)
     let expected = false
@@ -626,7 +619,7 @@ priv fn start_spool(mut c: Conn, path: str, now: u64) needs { std.sys.Fs } {
 }
 
 /// Gives a finished answer to its connection and starts sending it.
-priv fn deliver(mut l: Loop, jobs: std.sync.Channel<Job>, move d: Done) needs { Relay, Links, Gone, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn deliver(mut l: Loop, jobs: std.sync.Channel<Job>, move d: Done) needs { VolumeSys, Relay, Links, Gone, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let Done { slot, answer } = move d
     Relay.end()
     match move std.mem.replace(mut l.conns[slot], .None) {
@@ -657,7 +650,7 @@ priv fn deliver(mut l: Loop, jobs: std.sync.Channel<Job>, move d: Done) needs { 
 }
 
 /// Closes connections that never finished a request or sat idle too long.
-priv fn sweep(mut l: Loop, now: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+priv fn sweep(mut l: Loop, now: u64) needs { VolumeSys, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     for slot in 0..l.conns.len() {
         let expired = if l.conns[slot] is .Some(c) { !c.sending && c.deadline != 0 && c.deadline < now } else { false }
         if !expired { continue }
@@ -672,7 +665,7 @@ priv fn sweep(mut l: Loop, now: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Po
     }
 }
 
-priv fn event_loop(mut l: Loop, listener: std.os.Fd, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>) needs { Relay, Links, Gone, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+priv fn event_loop(mut l: Loop, listener: std.os.Fd, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>) needs { VolumeSys, Relay, Links, Gone, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let events: Vec<std.sys.PollEvent> = []
     let swept = now_ns()
     loop {
@@ -692,7 +685,7 @@ priv fn event_loop(mut l: Loop, listener: std.os.Fd, jobs: std.sync.Channel<Job>
     }
 }
 
-priv fn run_loop(listener: std.os.Fd) needs { Relay, Links, Gone, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+priv fn run_loop(listener: std.os.Fd) needs { VolumeSys, Relay, Links, Gone, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
     let poll = std.sys.Poll.open()?
     let waker = std.sys.Poller.waker(mut poll, std.sys.WAKE_TOKEN)?
     defer std.sys.Waker.release(move waker)
@@ -717,14 +710,14 @@ priv fn close_done(move done: std.sync.Channel<Done>) needs { std.sys.Fs } {
     std.sync.Channel.close_drain(move done) { move d => Done.close(move d) }
 }
 
-priv fn Loop.close(move l: Loop) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+priv fn Loop.close(move l: Loop) needs { VolumeSys, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     let Loop { poll, conns, .. } = move l
     let _ = try std.sys.Poll.close(mut poll)
     Vec.drain_with(move conns) { move slot => match move slot { .Some(c) => Conn.close(move c), .None => () } }
 }
 
 /// Serves `listener` until the loops fail. The listener must not block.
-pub fn serve(listener: std.os.Fd) needs { Relay, Links, Gone, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+pub fn serve(listener: std.os.Fd) needs { VolumeSys, Relay, Links, Gone, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.sys.IoError>>()
         for _ in 0..LOOPS { tasks.push_linear(fork { run_loop(listener)? }) }

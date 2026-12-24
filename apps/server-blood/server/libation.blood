@@ -198,7 +198,7 @@ pub layer Libation.Live(settings: LibSettings): Libation needs { VolumeSys, std.
     fn grab(name: str) -> bool { locks.with { mut l => if l.contains(name) { false } else { l.insert(name.clone()); true } } }
     fn give(name: str) { locks.with { mut l => { let _ = l.remove(name) } } }
     fn run(files: Option<str>, args: Vec<str>, seconds: u64, staging: Option<str>) -> Ran fails { CliError } { run_cli(settings, running, files, args, seconds, staging)? }
-    fn stop() { let pid = running.load(std.sync.Ordering.Acquire); if pid > 1 { let _ = VolumeSys.kill(0 - pid.to_i32(), 9) } }
+    fn stop() { let pid = running.load(std.sync.Ordering.Acquire); if pid > 1 { end_group(pid) } }
     fn exported(profile: str, any_age: bool) -> Option<Exported> { exports.with { m => if m.get_view(profile) is .Some(k) { if any_age || (!k.stale && std.sys.Clock.now() - k.at < FRESH_NS) { Option<Exported>.Some(k.what.clone()) } else { Option<Exported>.None } } else { Option<Exported>.None } } }
     fn remember(profile: str, what: Exported) { exports.with { mut m => m.insert(profile.clone(), KeptExport { at: std.sys.Clock.now(), stale: false, what: what.clone() }) } }
     // Kept, but only for when Libation is too busy to be asked again.
@@ -235,7 +235,8 @@ pub fn own_environment() -> Vec<str> needs { std.sys.Env } {
     for b in std.os.environ_bytes() {
         let line = std.text.from_utf8_lossy(b)
         let at = std.text.find_byte_in(line, 0, line.len(), '=')
-        if at > 0 && at < line.len() { out.push(line) }
+        // Windows has them in any case, `Path` for one.
+        if at > 0 && at < line.len() { out.push(if std.os.windows() { "${std.text.upper(line[..at])}${line[at..]}" } else { line }) }
     }
     out
 }
@@ -271,7 +272,7 @@ priv fn run_cli(s: LibSettings, running: std.sync.Atomic<u32>, files: Option<str
         }
         let o = std.sys.IoChild.close(move child)?
         // Helpers it started may still be writing.
-        if staging is .Some(_) { let _ = VolumeSys.kill(0 - pid.to_i32(), 9) }
+        if staging is .Some(_) { end_group(pid) }
         let code: Option<i64> = if o.status is .Code { code } { .Some(code.to_i64()) } else { .None }
         let how = match o.status { .Code { code } => "exit status: $code", .Signal { number } => "signal: $number", .Unknown => "unknown" }
         Ran { ok: code == Option<i64>.Some(0), code, out: o.stdout, err: o.stderr, ended: how }
@@ -288,29 +289,12 @@ priv fn wait_for(s: LibSettings, mut child: std.sys.IoChild, seconds: u64, stagi
     }
 }
 
-/// When a process began, in the kernel's own count, so a reused number is not mistaken for it.
-priv fn started_at(pid: u32) -> str needs { std.sys.Fs } {
-    // Files there claim to be empty, so they are read without asking their size.
-    let some = std.bytes.Bytes.new()
-    try {
-        let fd = std.sys.Fs.open("/proc/$pid/stat", .Read)?
-        defer std.sys.close_quiet(move fd)
-        let _ = std.sys.Fs.read_at(fd, 0, 4096, mut some)?
-    } catch { std.sys.IoError { .. } => () }
-    let line = std.text.from_utf8_lossy(some)
-    let words = line.split(") ")
-    let rest = words[words.len() - 1].split(" ")
-    if rest.len() > 19 { rest[19].clone() } else { "" }
-}
-
 /// Ends a Libation run that an earlier process of this server left behind when it died.
 pub fn end_leftover(accounts: str) needs { VolumeSys, std.sys.Fs } {
     let note = "$accounts/.running"
     let words = (std.sys.Fs.read_text(note) ?? "").trim().clone().split(" ")
     let _ = try std.sys.Fs.remove(note)
-    if words.len() != 2 || words[1].len() == 0 { return }
-    let n: Option<u64> = try std.num.parse_u64(words[0])
-    if n is .Some(pid) { if pid > 1 && pid < 2147483647 && started_at(pid.to_u32()) == words[1] { let _ = VolumeSys.kill(0 - pid.to_i32(), 9) } }
+    if words.len() == 2 { end_left_behind(words[0], words[1]) }
 }
 
 /// Fails when a download is about to fill the disk or has outgrown what an upload may be.
@@ -663,7 +647,7 @@ pub fn libation_cover(req: Req, id: str) -> Answer needs { Libation, Store, std.
     let cache = "cache-control: private, no-cache\r\n"
     for d in dirs { for size in sizes {
         let path = "$d/Images/$id$size.jpg"
-        let real_path = std.sys.Fs.resolve(path) ?? ""
+        let real_path = whole_path(path) ?? ""
         if real_path.len() == 0 { continue }
         let .Ok(fd) = move (try std.sys.Fs.open(real_path, .ReadNonBlockNoFollow)) else { continue }
         let st = try std.sys.Fs.stat_fd(fd)

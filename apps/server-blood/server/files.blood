@@ -8,39 +8,6 @@ priv const PIECE: u64 = 262144
 priv const MAX_FILES: u64 = 1000
 priv const GIB_BYTES: u64 = 1073741824
 
-/// The system's `struct statvfs` on 64-bit Linux.
-@repr(C)
-pub struct VolumeStat { bsize: u64, frsize: u64, blocks: u64, bfree: u64, bavail: u64, files: u64, ffree: u64, favail: u64, fsid: u64, flag: u64, namemax: u64, a: u64, b: u64, c: u64 }
-
-@target(os: "linux")
-pub shareable extern service VolumeSys { fn statvfs(path: std.ffi.CStr, mut out: VolumeStat) -> i32 fails { std.os.Errno } = "statvfs"; fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod"; fn utimensat(folder: i32, path: std.ffi.CStr, times: std.os.FileTimes, flags: i32) -> i32 fails { std.os.Errno } = "utimensat"; fn mallopt(what: i32, value: i32) -> i32 = "mallopt"; fn malloc_trim(keep: u64) -> i32 = "malloc_trim"; fn kill(pid: i32, signal: i32) -> i32 = "kill"; fn copy_file_range(from: i32, from_at: Option<std.ffi.Ptr<i64>>, to: i32, to_at: Option<std.ffi.Ptr<i64>>, len: u64, flags: u32) -> i64 fails { std.os.Errno } = "copy_file_range"; fn sync_file_range(fd: i32, at: i64, len: i64, how: u32) -> i32 = "sync_file_range"; fn renameat2(from_folder: i32, from: std.ffi.CStr, to_folder: i32, to: std.ffi.CStr, how: u32) -> i32 fails { std.os.Errno } = "renameat2"; fn syncfs(fd: i32) -> i32 = "syncfs"; }
-
-
-/// Has the C library give large blocks back to the system when they are freed. By default each of the
-/// many worker threads keeps the largest it ever used, which added up to a gigabyte for a big library.
-pub fn return_memory() needs { VolumeSys } {
-    // Blood changes the same settings itself, once, when the first large block is asked for. Ask for one now, so
-    // that it does not undo these later.
-    let first = std.bytes.Bytes.with_capacity(1048576)
-    first.push_byte(0)
-    let _ = first.len().black_box()
-    // The size past which a block is its own mapping, how much free memory to keep, and how many heaps.
-    let settings: Vec<(i32, i32)> = [(-3, 262144), (-1, 8388608), (-8, 4)]
-    for (what, value) in settings { let _ = VolumeSys.mallopt(what, value) }
-}
-
-/// Hands back what is free now. Small pieces stay with the thread that used them until this is asked for.
-pub fn give_back() needs { VolumeSys } { let _ = VolumeSys.malloc_trim(0) }
-
-/// Bytes an ordinary user may still write to the volume holding `path`.
-priv fn free_space(path: str) -> Option<u64> needs { VolumeSys } {
-    let s = VolumeStat { bsize: 0, frsize: 0, blocks: 0, bfree: 0, bavail: 0, files: 0, ffree: 0, favail: 0, fsid: 0, flag: 0, namemax: 0, a: 0, b: 0, c: 0 }
-    try {
-        provide { std.mem.Arena } { let _ = VolumeSys.statvfs(std.ffi.CStr.from_str(path)?, mut s)? }
-        .Some(s.bavail * s.frsize)
-    } catch { _ => .None }
-}
-
 /// Slow work for one request: archives and clips, counted so a small server is not asked for too many at
 /// once, and the programs and results they need.
 pub shareable service Packing {
@@ -84,7 +51,7 @@ pub layer Packing.Live(most: u64, tools: Option<Tools>): Packing needs { VolumeS
     fn note_sum(path: str, mark: str, crc: u32) { sums.with { mut s => { let _ = s.insert(path.clone(), (mark.clone(), crc)) } } }
     fn room(path: str) -> Option<u64> { free_space(path) }
     fn tools() -> Option<Tools> { tools.clone() }
-    fn copy_mode(mode: u32, path: str) { try { provide { std.mem.Arena } { let _ = VolumeSys.chmod(std.ffi.CStr.from_str(path)?, mode)? } } catch { _ => () } }
+    fn copy_mode(mode: u32, path: str) { give_mode(path, mode) }
     fn packets(key: str, fd: std.os.Fd, size: u64, from: u64, count: u64, mut out: std.bytes.Bytes) -> PacketRead { views.with { mut all => read_packets(mut all, key, fd, size, from, count, mut out) } }
     fn start_cut() -> bool { !cutting.swap(true, std.sync.Ordering.AcqRel) }
     fn end_cut() { cutting.store(false, std.sync.Ordering.Release) }
@@ -208,7 +175,7 @@ priv fn pack(root: str, b: Shelved, sums: bool) -> (Vec<SentPart>, str) needs { 
         same.update("$mark ${one.name}\n")
         let head = local_head(one)
         at += head.len() + s.len
-        out.push(SentPart { before: head, path: std.sys.Fs.resolve(p)?, dev: s.dev, inode: s.inode, at: 0, end: s.len })
+        out.push(SentPart { before: head, path: whole_path(p)?, dev: s.dev, inode: s.inode, at: 0, end: s.len })
         files.push(one)
     }
     out.push(SentPart { before: directory(files, at), path: "", dev: 0, inode: 0, at: 0, end: 0 })
@@ -304,8 +271,8 @@ pub struct FileLimits {
 }
 
 /// Clears what an earlier process left half done. Runs before any request does.
-pub fn sweep_unfinished(root: str, folder: str, data: str) needs { std.sys.Fs } {
-    for at in [root.clone(), data.clone()] { for e in std.sys.Fs.list(at) ?? [] { if e.name.starts_with(UPLOAD_PREFIX) && e.kind == std.sys.FileKind.Dir { let _ = try std.sys.Fs.remove_tree("$at/${e.name}") } } }
+pub fn sweep_unfinished(root: str, folder: str, data: str) needs { VolumeSys, std.sys.Fs } {
+    for at in [root.clone(), data.clone()] { for e in std.sys.Fs.list(at) ?? [] { if e.name.starts_with(UPLOAD_PREFIX) && e.kind == std.sys.FileKind.Dir { clear_away("$at/${e.name}") } } }
     for e in std.sys.Fs.list(folder) ?? [] { if e.name.starts_with(ARCHIVE_PREFIX) && (e.name.ends_with(".zip") || e.name.ends_with(".m4a")) { let _ = try std.sys.Fs.remove("$folder/${e.name}") } }
 }
 
@@ -464,13 +431,13 @@ priv fn book_name(mut w: Window, body: std.os.Fd, mark: str, root: str) -> str n
 priv fn taken(name: str) -> Refused { stop_with(409, "A library folder named '$name' already exists. Choose another book name.") }
 
 /// Turns a received upload into a book. Until the last step it sits in a folder no scan looks at.
-pub fn finish_upload(req: Req, root: str, me: User, limits: FileLimits) -> Answer needs { Catalogue, Store, History, std.sys.Fs } fails { Refused, StoreError } {
+pub fn finish_upload(req: Req, root: str, me: User, limits: FileLimits) -> Answer needs { VolumeSys, Catalogue, Store, History, std.sys.Fs } fails { Refused, StoreError } {
     if !is_admin(me) { fail stop_with(403, "Administrator access is required.") }
     let body = req.spool ?? ""
-    let dir = std.path.parent(body) ?? ""
+    let dir = folder_of(body) ?? ""
     if !dir.starts_with("$root/$UPLOAD_PREFIX") { fail torn() }
     try {
-        errdefer { let _ = try std.sys.Fs.remove_tree(dir) }
+        errdefer { clear_away(dir) }
         let fd = std.sys.Fs.open(body, .ReadNonBlockNoFollow)?
         defer std.sys.close_quiet(move fd)
         let name = unpack_upload(req, fd, dir, root, limits)?

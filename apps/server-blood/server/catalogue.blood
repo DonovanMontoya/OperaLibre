@@ -243,7 +243,7 @@ priv fn scan_library(root: str, data: str, known: Map<str, Inside>, mut learned:
     try {
         let ids = if std.sys.Fs.exists(file)? { std.json.decode<library.Identities>(std.sys.Fs.read_text(file)?)? } else { library.Identities.new() }
         if ids.version != library.FORMAT { fail StoreError { message: "$file was written by a different version of OperaLibre" } }
-        let base = std.sys.Fs.resolve(root)?
+        let base = whole_path(root)?
         let beside: Map<str, Vec<str>> = Map.new()
         let books = library.scan(base, mut ids, unix_now(), mut beside)?
         std.sys.Fs.write_atomic(file, std.json.encode(ids))?
@@ -259,7 +259,7 @@ priv fn scan_library(root: str, data: str, known: Map<str, Inside>, mut learned:
             if !same { inside = embedded_cover("$data/covers", b) }
             let e = edits.get_cloned(b.id) ?? Edits.none()
             let extras = extras_of(b, e, base, inside, learned, mut fresh, mut beside)
-            extras.map = map_of(b, base, data, beside.get_cloned(std.path.parent(b.paths[0]) ?? base) ?? [], learned.maps, mut fresh.maps)
+            extras.map = map_of(b, base, data, beside.get_cloned(folder_of(b.paths[0]) ?? base) ?? [], learned.maps, mut fresh.maps)
             let one = shelve(b, e, inside, chosen_cover(base, b, e.cover_file_name), extras)
             if heard.get_cloned(b.id) is .Some(a) { if a.print == b.print { one.heard(a) } }
             out.push(one)
@@ -411,7 +411,7 @@ priv fn reading_json(book: str, x: Extras) -> str {
 /// Finds what sits beside a book and says what each file is.
 priv fn extras_of(b: library.Book, e: Edits, root: str, cover: Option<Cover>, before: Learned, mut now: Learned, mut beside: Map<str, Vec<str>>) -> Extras needs { library.Caution, std.sys.Fs } {
     let out = Extras { files: [], paths: [] }
-    let dir = std.path.parent(b.paths[0]) ?? root
+    let dir = folder_of(b.paths[0]) ?? root
     let names = if beside.get_cloned(dir) is .Some(n) { n } else {
         let n = library.others_in(dir)
         beside.insert(dir.clone(), n.clone())
@@ -588,7 +588,7 @@ pub fn rescan_books(req: Req, user: User) -> Answer needs { Catalogue, Store, Hi
 }
 
 /// Everything under `/api/books/ID`. `.None` when no route has this path and method.
-pub fn book_route(root: str, data: str, limits: FileLimits, req: Req, user: User, path: str) -> Option<Answer> needs { Notes, Syncs, Addon, Maps, Catalogue, Store, History, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError, std.os.Errno } {
+pub fn book_route(root: str, data: str, limits: FileLimits, req: Req, user: User, path: str) -> Option<Answer> needs { VolumeSys, Notes, Syncs, Addon, Maps, Catalogue, Store, History, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError, std.os.Errno } {
     let parts = path.split("/")
     let get = req.head.method == http.Method.Get || req.head.method == http.Method.Head
     let put = req.head.method == http.Method.Put

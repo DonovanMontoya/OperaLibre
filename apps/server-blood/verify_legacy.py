@@ -2,6 +2,7 @@
 Usage: python3 verify_legacy.py RUST_SERVER BLOOD_SERVER SCRATCH_DIR"""
 import http.client, json, os, pathlib, random, re, shutil, socket, sqlite3, subprocess, sys, time
 rust, blood, work = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3]).resolve(); work.mkdir(parents=True); r = random.Random(7); good = bad = 0; PW = "correct horse battery"; NOW = int(time.time()); (work / "bin").mkdir(); (work / "library").mkdir()
+def mode(p): return oct(p.stat().st_mode & 0o777) if os.environ.get("BLOOD_ON") != "windows" else ""
 def check(n, ok, note=""):
     global good, bad; good += bool(ok); bad += not ok; print("ok  " if ok else "FAIL", n, "" if ok else str(note)[:1600], flush=True)
 class Server:
@@ -38,7 +39,7 @@ def pair(name, fill, extra="", then=None):
     """Starts both servers on the same old data and compares what they made of it."""
     out = []
     for kind in ("rust", "blood"):
-        h = work / f"{re.sub(r'[^a-z0-9]+', '-', name)}-{kind}"; (h / "data").mkdir(parents=True); fill(h); s = Server(kind, h, extra.replace("HOME", str(h))); up = s.start(); got = then(s) if then and up else None; s.stop(); s.log.close(); out.append((up, got, {str(p.relative_to(h / "data")): oct(p.stat().st_mode & 0o777) if p.is_dir() else (re.sub(r"\d{9,}", "N", p.read_text()) if p.suffix == ".json" else "") for p in sorted((h / "data").rglob("*")) if p.suffix not in (".lock", ".db", ".pid", ".db-wal", ".db-shm") and p.name not in ("server-id", "library-identities.json", "server.pid", "scan-reading") and p.parent.name not in ("covers",) and p.name not in ("covers", "download-temp", "libation-accounts", "sync", "sync-work")}, (h / "log").read_text()))
+        h = work / f"{re.sub(r'[^a-z0-9]+', '-', name)}-{kind}"; (h / "data").mkdir(parents=True); fill(h); s = Server(kind, h, extra.replace("HOME", str(h))); up = s.start(); got = then(s) if then and up else None; s.stop(); s.log.close(); out.append((up, got, {str(p.relative_to(h / "data")): mode(p) if p.is_dir() else (re.sub(r"\d{9,}", "N", p.read_text()) if p.suffix == ".json" else "") for p in sorted((h / "data").rglob("*")) if p.suffix not in (".lock", ".db", ".pid", ".db-wal", ".db-shm") and p.name not in ("server-id", "library-identities.json", "server.pid", "scan-reading") and p.parent.name not in ("covers",) and p.name not in ("covers", "download-temp", "libation-accounts", "sync", "sync-work")}, (h / "log").read_text()))
     R, B = out; homes = [work / f"{re.sub(r'[^a-z0-9]+', '-', name)}-{k}" for k in ("rust", "blood")]; d = [] if not (R[0] and B[0]) else gap(*(rows(h) for h in homes))
     d = [x for x in d if not x.startswith(("audio_analysis", "opened"))]; f = [k for k in {**R[2], **B[2]} if R[2].get(k) != B[2].get(k)]
     check(f"{name}: {'started' if B[0] else 'refused'}{f', {B[1]}' if B[1] else ''}", R[0] == B[0] and R[1] == B[1] and not d and not f, [R[0], B[0], R[1], B[1]] + d[:4] + [(k, str(R[2].get(k))[:200], str(B[2].get(k))[:200]) for k in f[:3]] + [B[3][-400:]]); return homes
@@ -84,7 +85,7 @@ def export(kind, name, source, extra=""):
     h = work / f"back-{name}-{kind}"; (h / "data").mkdir(parents=True)
     if source: [shutil.copy(p, h / "data" / p.name) for p in (source / "data").glob("operalibre.db*")]
     c = h / "server.config"; c.write_text(f"port = 1\nlibrary_root = {work / 'library'}\ndata_dir = {h / 'data'}\n{extra.replace('HOME', str(h))}"); x = subprocess.run([rust if kind == "rust" else blood, "--export-json"], env={"PATH": str(work / "bin"), "HOME": str(h), "OPERALIBRE_SERVER_CONFIG": str(c)}, cwd=h, capture_output=True, text=True, timeout=60)
-    return h, x, {str(p.relative_to(h)): (json.loads(p.read_text()), oct(p.stat().st_mode & 0o777)) for p in h.rglob("*.json") if p.name != "library-identities.json"}
+    return h, x, {str(p.relative_to(h)): (json.loads(p.read_text()), mode(p)) for p in h.rglob("*.json") if p.name != "library-identities.json"}
 def tidy(d): return {k: (said(v), m) for k, (v, m) in d.items()}
 for name, source in (("full", homes[0]), ("plain", work / "seed")):
     R, B = export("rust", name, source), export("blood", name, source); a, b = tidy(R[2]), tidy(B[2])

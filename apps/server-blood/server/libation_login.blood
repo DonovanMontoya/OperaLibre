@@ -51,23 +51,24 @@ priv fn how_it_ended(e: std.sys.Exit) -> str { match e { .Code { code } => if co
 priv struct SignInFailed { why: str }
 
 /// Takes in what the terminal says for at most `ms`. False once it has closed.
-priv fn listen(t: Terminal, mut said: str, ms: i32) -> bool needs { std.os.Libc } {
+priv fn listen(mut t: Terminal, mut said: str, ms: i32) -> bool needs { pty.PtySys, std.os.Libc } {
     let more = std.bytes.Bytes.new()
-    let open = t.read(mut more, ms)
+    let open = Terminal.read(mut t, mut more, ms)
     said.push(std.text.from_utf8_lossy(more))
+    if std.os.windows() && more.len() > 0 { said = without_screen_words(said) }
     if said.len() > 131072 { said = tail(said, 131072) }
     open
 }
 
 /// One sign-in, start to end. Answers what Libation said when it succeeded.
-priv fn sign_in_with(mut t: Terminal) -> str needs { Libation, std.sys.ProcSys, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { SignInFailed } {
+priv fn sign_in_with(mut t: Terminal) -> str needs { pty.PtySys, Libation, std.sys.ProcSys, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { SignInFailed } {
     let said = ""
     let began = std.sys.Clock.now()
     let url = loop {
         if address_in(said) is .Some(u) { break u }
         if std.sys.Clock.now() - began > FIRST_WORD_SECONDS * 1000000000 { fail SignInFailed { why: "Libation did not provide an Audible sign-in URL in time." } }
         if Libation.login_wanted().1 { fail SignInFailed { why: "The Libation login request was cancelled." } }
-        if !listen(t, mut said, 200) {
+        if !listen(mut t, mut said, 200) {
             // The terminal closes a moment before the program is gone.
             let end = Terminal.ended(mut t)
             for _ in 0..50 { if end is .Some(_) { break }; std.sys.Clock.sleep(std.time.millis(10)); end = Terminal.ended(mut t) }
@@ -81,14 +82,14 @@ priv fn sign_in_with(mut t: Terminal) -> str needs { Libation, std.sys.ProcSys, 
         let (reply, stop) = Libation.login_wanted()
         if reply is .Some(r) { break r.clone() }
         if stop || std.sys.Clock.now() - waiting > LOGIN_SECONDS * 1000000000 || std.tasks.scope_cancelled() { fail SignInFailed { why: "The Libation login session expired or was cancelled." } }
-        if !listen(t, mut said, 100) { std.sys.Clock.sleep(std.time.millis(50)) }
+        if !listen(mut t, mut said, 100) { std.sys.Clock.sleep(std.time.millis(50)) }
     }
-    if !t.write("$answer\r\n") { fail SignInFailed { why: "Could not submit the Audible response to Libation." } }
+    if !Terminal.write(mut t, "$answer\r\n") { fail SignInFailed { why: "Could not submit the Audible response to Libation." } }
     let sent = std.sys.Clock.now()
     loop {
-        let open = listen(t, mut said, 50)
+        let open = listen(mut t, mut said, 50)
         if Terminal.ended(mut t) is .Some(end) {
-            while open { open = listen(t, mut said, 50) && std.sys.Clock.now() - sent < 90000000000 }
+            while open { open = listen(mut t, mut said, 50) && std.sys.Clock.now() - sent < 90000000000 }
             let words = without_links(said)
             if (end == std.sys.Exit.Code { code: 0 }) { return words }
             fail SignInFailed { why: if words.len() > 0 { words } else { "Libation login exited with status ${how_it_ended(end)}." } }
@@ -100,7 +101,7 @@ priv fn sign_in_with(mut t: Terminal) -> str needs { Libation, std.sys.ProcSys, 
 
 /// Runs the terminal for whoever is signing in. The job lock was taken for it, and is given back once Libation
 /// has stopped writing.
-pub fn keep_signing_in() needs { Libation, Store, TerminalSys, std.sys.ProcSys, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
+pub fn keep_signing_in() needs { Libation, Store, TerminalSys, pty.PtySys, std.sys.ProcSys, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
     while !std.tasks.scope_cancelled() {
         let .Some(ask) = Libation.login_take() else { std.sys.Clock.sleep(std.time.millis(50)); continue }
         let set = Libation.settings()
@@ -164,7 +165,7 @@ pub fn prepare_libation() needs { Libation, Packing, Store, VolumeSys, std.sys.F
     let s = Libation.settings()
     let _ = try private_folder(s.accounts)
     end_leftover(s.accounts)
-    for e in std.sys.Fs.list(s.root) ?? [] { if e.kind == std.sys.FileKind.Dir && e.name.starts_with(STAGING_PREFIX) { let _ = try std.sys.Fs.remove_tree("${s.root}/${e.name}") } }
+    for e in std.sys.Fs.list(s.root) ?? [] { if e.kind == std.sys.FileKind.Dir && e.name.starts_with(STAGING_PREFIX) { clear_away("${s.root}/${e.name}") } }
     for e in std.sys.Fs.list(s.accounts) ?? [] { if e.name.starts_with(".export-") { let _ = try std.sys.Fs.remove("${s.accounts}/${e.name}") } }
     for a in logins() ?? [] { if (try prepare_profile("${s.accounts}/${a.id}", s.root)) is .Err(e) { std.sys.Stdio.eprintln("operalibre: an Audible account's folder is not usable: ${e.message}") } }
 }
@@ -388,7 +389,7 @@ pub fn finish_sign_in(req: Req, me: User, id: str) -> Answer needs { Libation, P
     json_answer(200, libation_status(me)?, req)
 }
 
-pub fn cancel_sign_in(req: Req, me: User, id: str) -> Answer needs { Libation, Store, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Refused, StoreError } {
+pub fn cancel_sign_in(req: Req, me: User, id: str) -> Answer needs { VolumeSys, Libation, Store, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Refused, StoreError } {
     if take_session(me, id)? is .Some(s) {
         Libation.login_stop()
         let began = std.sys.Clock.now()
@@ -396,7 +397,7 @@ pub fn cancel_sign_in(req: Req, me: User, id: str) -> Answer needs { Libation, S
         // One that only existed for this sign-in leaves nothing behind.
         if s.created {
             change_doc<AudibleLogins, ()>("libation-accounts") { mut d => d.accounts = other_logins(d.accounts, s.profile) }?
-            let _ = try std.sys.Fs.remove_tree("${Libation.settings().accounts}/${s.profile}")
+            clear_away("${Libation.settings().accounts}/${s.profile}")
         } else { login_failed(s.profile, "Sign-in was cancelled.") }
     }
     answer(204, "", "", req)
@@ -415,7 +416,7 @@ pub fn rename_login(req: Req, me: User, id: str) -> Answer needs { Libation, Sto
     json_answer(200, libation_status(me)?, req)
 }
 
-pub fn remove_login(req: Req, me: User, id: str) -> Answer needs { Libation, Jobs, Store, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
+pub fn remove_login(req: Req, me: User, id: str) -> Answer needs { VolumeSys, Libation, Jobs, Store, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
     if !me.is_owner { fail stop_with(403, "Owner access is required.") }
     if !hold("accounts", 60) { fail stop_with(503, "Libation is busy. Try again shortly.") }
     defer Libation.give("accounts")
@@ -435,7 +436,7 @@ pub fn remove_login(req: Req, me: User, id: str) -> Answer needs { Libation, Job
     let plain = id.len() > 0
     for i in 0..id.len() { let c = id.byte(i); if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') { plain = false } }
     let dir = "${Libation.settings().accounts}/$id"
-    if plain && (std.sys.Fs.exists(dir) ?? false) { try { std.sys.Fs.remove_tree(dir)? } catch { std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" } } }
+    if plain && (std.sys.Fs.exists(dir) ?? false) { try { remove_folder(dir)? } catch { std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" } } }
     answer(204, "", "", req)
 }
 

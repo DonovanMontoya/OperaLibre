@@ -1,5 +1,5 @@
 """Compare Blood's tag reader with the `lofty` crate on generated audio, whole and damaged.
-Needs ffmpeg and mutagen. Usage: python3 verify_tags.py BLOOD_TAGPROBE RUST_ORACLE SCRATCH_DIR"""
+Needs ffmpeg and mutagen. Usage: python3 verify_tags.py BLOOD_TAGPROBE RUST_ORACLE SCRATCH_DIR, or with - for both programs to make the audio only."""
 import collections, io, pathlib, random, re, subprocess, sys
 
 import mutagen.flac, mutagen.id3 as id3, mutagen.mp4 as mp4, mutagen.oggopus, mutagen.oggvorbis
@@ -157,6 +157,7 @@ for i, p in enumerate(whole * 8):
     q = work / f"bad{i}{p.suffix}"
     q.write_bytes(data)
     damaged.append(q)
+if blood == "-": sys.exit()
 
 
 def run(exe, paths):

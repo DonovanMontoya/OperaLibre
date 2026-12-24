@@ -61,7 +61,7 @@ pub fn is_plain_name(id: str) -> bool {
 priv fn map_beside(b: library.Book, root: str, names: Vec<str>) -> Option<str> {
     let maps = [n.clone() for n in names if is_map(n)]
     if maps.len() == 0 { return .None }
-    let dir = std.path.parent(b.paths[0]) ?? root
+    let dir = folder_of(b.paths[0]) ?? root
     let folder = dir != root
     maps.sort_by { x, y => std.text.lower(x).cmp(std.text.lower(y)) }
     let own = [library.match_key(library.stem(library.file_name(p))) for p in b.paths]

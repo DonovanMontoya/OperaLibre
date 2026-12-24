@@ -232,7 +232,7 @@ pub layer Syncs.Live(data: str): Syncs needs { VolumeSys, std.sys.Fs, std.sys.Cl
     fn restore() { let rows = read_queue(queue_file(data)); state.with { mut s => { s.rows = rows.clone(); for r in s.rows { s.last = std.num.max(s.last, r.job.asked_at()) } } } }
     fn began(pid: u32) { state.with { mut s => s.running.push(pid) } }
     fn ended(pid: u32) { state.with { mut s => s.running.retain { p => p != pid } } }
-    fn stop() { let left = state.with { s => s.running.clone() }; for p in left { let _ = VolumeSys.kill(0 - p.to_i32(), 9) } }
+    fn stop() { let left = state.with { s => s.running.clone() }; for p in left { end_group(p) } }
 }
 
 // Asking for syncs.

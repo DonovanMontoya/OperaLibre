@@ -70,29 +70,18 @@ pub fn between_versions(req: Req) -> Option<str> needs { Trial, Updates } {
 
 // Leaving.
 
-/// The process above `pid`. Linux only, like the rest.
-priv fn parent_of(pid: str) -> Option<str> needs { std.sys.Fs } {
-    let s: Option<str> = try std.sys.Fs.read_text("/proc/$pid/stat")
-    let .Some(line) = s else { return .None }
-    // The program's name comes before this and may hold anything.
-    let cut: Option<u64> = .None
-    for i in 0..line.len() { if line.byte(i) == ')' { cut = .Some(i) } }
-    let .Some(c) = cut else { return .None }
-    let words = line[c + 1..].trim().clone().split(" ")
-    if words.len() < 2 { return .None }
-    let n: Option<u64> = try std.num.parse_u64(words[1])
-    if n is .None { .None } else { .Some(words[1].clone()) }
-}
-
 /// The first process, seen from the one with the connections or, with `twice`, from the one with the requests. It is
 /// gone only when all three are, so that is the one a launcher and an updater must know.
-pub fn first_process(twice: bool) -> Option<str> needs { std.sys.Fs } {
-    let up = parent_of("self")
-    if twice { if up is .Some(p) { up = parent_of(p) } }
-    let .Some(pid) = up else { return .None }
-    let mine: Option<str> = try std.sys.Fs.read_link("/proc/self/exe")
-    let its: Option<str> = try std.sys.Fs.read_link("/proc/$pid/exe")
-    if mine is .Some(_) && mine == its { .Some(pid) } else { .None }
+pub fn first_process(twice: bool) -> Option<str> needs { VolumeSys, std.sys.Fs } {
+    let .Some(me) = process_facts(std.os.current_pid().to_u64()) else { return .None }
+    let .Some(up) = process_facts(me.parent) else { return .None }
+    let pid = me.parent
+    if twice {
+        pid = up.parent
+        let .Some(first) = process_facts(pid) else { return .None }
+        up = first
+    }
+    if me.path.len() > 0 && me.path == up.path { .Some("$pid") } else { .None }
 }
 
 /// Tells the launcher which process this server is, in the file the Rust server uses.

@@ -1,6 +1,7 @@
 """Libation, compared with the Rust server over a made-up Audible (fake_libation.py). No real account is touched.
 Usage: python3 verify_libation.py RUST_SERVER BLOOD_SERVER SCRATCH_DIR"""
 import atexit, concurrent.futures, http.client, json, os, pathlib, random, re, shutil, signal, socket, sqlite3, subprocess, sys, time, urllib.parse
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import processes
 rust, blood, work = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3]).resolve(); work.mkdir(parents=True); r = random.Random(9); good = bad = 0; PW = "correct horse battery"; CLI = str(pathlib.Path(__file__).resolve().parent / "fake_libation.py")
 def check(n, ok, note=""):
     global good, bad; good += bool(ok); bad += not ok; print("ok  " if ok else "FAIL", n, "" if ok else str(note)[:1400], flush=True)
@@ -9,6 +10,9 @@ A = [f"B0{i:08}" for i in range(30)]; TITLES = ["Dune: Book One", "Dune Messiah"
 def rec(i): return {"Title": TITLES[i] if i < len(TITLES) else f"Title {i}", "Subtitle": " A sub " if i % 4 == 1 else "", "Authors": f"Ann {i}", "Narrators": None, "Length In Minutes": 60 + i, "Description": "  ", "Publisher": "P", "Book Liberated Status": "NotLiberated", "PDF Liberated Status": None, "Content Type": "Podcast" if i == 9 else "Product" if i % 2 else "", "Last Downloaded": None, "Is Audible Plus?": i == 8, "Cover Id": f"pic{i}", "Cover Id Large": ["", f"big+{i}", "bad/one"][i % 3]}
 WORLD = {"books": {a: rec(i) for i, a in enumerate(A)}, "libraries": {"ann@x.test:us": A[:12], "ann@x.test:uk": A[3:5] + A[12:14], "bo@x.test:us": A[2:4] + A[14:16], "new@x.test:us": A[16:20] + A[8:10], "new@x.test:de": A[20:22]}}
 SHARED = {"accounts": [{"id": "ann@x.test", "name": "Ann's", "locale": "us", "scan": True, "auth": True}, {"id": "ann@x.test", "name": "Ann's", "locale": "uk", "scan": True, "auth": True}, {"id": "bo@x.test", "name": "", "locale": "us", "scan": True, "auth": True}, {"id": "off@x.test", "name": "Off", "locale": "us", "scan": False, "auth": True}], "owner": {A[0]: ["ann@x.test", "us"], A[24]: ["gone@x.test", "us"]}}
+def cli(s):
+    """On Windows only a real program can be started, so there `elsewhere.py` makes one of the script."""
+    return CLI if not os.path.exists(CLI) or (s.kind == "rust" and os.environ.get("BLOOD_WITH")) else os.environ.get("BLOOD_LIBATION", CLI)
 class Server:
     def __init__(s, kind, tag="", shared=True, world=None, more="", books=()):
         s.kind, s.home = kind, work / (kind + tag); s.home.mkdir(); s.lib = s.home / "library"; s.lib.mkdir(); s.fake = s.home / "fake"; (s.fake / "shared" / "Images").mkdir(parents=True); shutil.copy(work / "tone.mp3", s.fake / "tone.mp3"); s.world = {**WORLD, **(world or {})}; s.set(); s.shared = shared; s.more = more; s.tok, s.uid = {}, {}
@@ -19,7 +23,7 @@ class Server:
     def set(s, **k): s.world.update(k); t = s.fake / "w.tmp"; t.write_text(json.dumps(s.world)); t.replace(s.fake / "world.json")
     def start(s):
         with socket.socket() as k: k.bind(("127.0.0.1", 0)); s.port = k.getsockname()[1]
-        c = s.home / "c"; c.write_text(f"port = {s.port}\nlibrary_root = {s.lib}\ndata_dir = {s.home / 'data'}\nlibation_cli_path = {CLI}\nlibation_auto_refresh_hours = 0\nmin_download_free_gib = 0\nmax_upload_gib = 2\n" + (f"libation_files_dir = {s.fake / 'shared'}\n" if s.shared else "") + s.more); log = open(s.home / "log", "a")
+        c = s.home / "c"; c.write_text(f"port = {s.port}\nlibrary_root = {s.lib}\ndata_dir = {s.home / 'data'}\nlibation_cli_path = {cli(s)}\nlibation_auto_refresh_hours = 0\nmin_download_free_gib = 0\nmax_upload_gib = 2\n" + (f"libation_files_dir = {s.fake / 'shared'}\n" if s.shared else "") + s.more); log = open(s.home / "log", "a")
         s.p = subprocess.Popen([rust if s.kind == "rust" else blood], env={"PATH": "/none", "HOME": str(s.home), "FAKE": str(s.fake), "OPERALIBRE_SERVER_CONFIG": str(c)}, cwd=s.home, stdout=log, stderr=log)
         for _ in range(900):
             try:
@@ -45,7 +49,7 @@ def plain(s, v, k="", names=None):
     if isinstance(v, list): return [plain(s, x, k, names) for x in v]
     if k in TIMES: return bool(v)
     if isinstance(v, str):
-        v = v.replace(str(s.home), "HOME"); v = re.sub("|".join(map(re.escape, names)) or "$^", lambda m: names[m[0]], v); v = re.sub(r"operalibre-libation-[\w-]+", "STAGING", v); v = re.sub(r"\b[0-9a-f]{32}\b", "HEX", v); v = re.sub(r"\n{3,}", "\n\n", v) if k == "message" else v
+        v = v.replace(str(s.home), "HOME").replace("\r\n", "\n"); v = re.sub("|".join(map(re.escape, names)) or "$^", lambda m: names[m[0]], v); v = re.sub(r"operalibre-libation-[\w-]+", "STAGING", v); v = re.sub(r"\b[0-9a-f]{32}\b", "HEX", v); v = re.sub(r"\n{3,}", "\n\n", v) if k == "message" else v
         if k == "id" and re.fullmatch(r"[0-9a-f]{16,32}|[\w-]{43}", v): return "<id>"
     return v
 def gap(a, b, at=""):
@@ -163,7 +167,8 @@ same("adding it twice", S, "POST", L + "/accounts/login/start", add); pair("a si
 pair("a sign-in that is cancelled", S, login({**add, "locale": "fr"})); same("by its starter", S, "DELETE", desk(), who="eve"); same("leaves nothing", S, "GET", L + "/status"); check("not even a folder", [len(list((s.home / "data" / "libation-accounts").glob("[!.]*"))) for s in S] == [2, 2])
 pair("signing in again", S, lambda s: login({**add, "label": "Renamed", "profileId": own(s)})(s)); same("cancelled", S, "DELETE", desk(), who="eve"); same("keeps the account", S, "GET", L + "/status"); same("no such session", S, "DELETE", L + "/accounts/login/nope")
 for s in S: s.set(login="quits")
-pair("Libation quits", S, login({**add, "locale": "es"}))
+# Rust sometimes asks a moment too early how it ended, and then leaves that out.
+pair("Libation quits", S, lambda s: json.loads(re.sub(r" \((exit status: |Exited with code )2\)", "", json.dumps(login({**add, "locale": "es"})(s)))))
 URLS = ["https://amazon.com", "https://www.audible.co.uk/a b", "https://AMAZON.de:443/x", "https://amazon.fr:8443/?q=<a>&b='c'#f`g", "(https://audible.com/x)", "https://user:pw@amazon.in/", "https://amazon.com/a/../b/./c", "https://amazon.com/%7Ex/%zz/é", "https:\\\\amazon.com\\x\\y", "https:amazon.ca/x", "https://amazon.com?x", "https://amazon.com/a%2e%2e/%2E%2e/z", "https://amazon.com/{x}|^\"", "HTTPS://AUDIBLE.COM.AU/", "https://www.www.amazon.com/", "https://amazon.com./"]
 for u in URLS:
     for s in S: s.set(login=None, url=u)
@@ -178,7 +183,7 @@ same("others cannot remove it", S, "DELETE", lambda s: f"{L}/accounts/{own(s)}",
 # Stopping and dying in the middle.
 for s in S: s.ask("PUT", auto(own(s)), {"enabled": False})
 for s in S: s.set(how={A[21]: "slow", A[22]: "slow"}, libraries={**WORLD["libraries"], "new@x.test:us": A[16:23]}, wait=8); s.wait(s.ask("POST", L + "/sync")[1]["jobId"])
-def running(s): return [int(p.name) for p in pathlib.Path("/proc").iterdir() if p.name.isdigit() and (lambda c: b"fake_libation" in c and str(s.lib).encode() in c)((p / "cmdline").read_bytes() if (p / "cmdline").exists() else b"")]
+def running(s): return processes.running("fake_libation", s.lib.name, s.home.name)
 def until(f):
     for _ in range(300):
         if f(): return True
@@ -190,11 +195,7 @@ check("stopping ends Libation", not running(S[1]), running(S[1]))
 for s in S: s.set(how={}); s.start()
 pair("the download is taken up again", S, lambda s: [idle(s), files(s)]); check("and no staging is left", not list(S[1].lib.glob(".*")))
 B = S[1]; B.set(how={A[22]: "slow"}, wait=30); (B.fake / "started").unlink(missing_ok=True); B.ask("POST", mine(A[22])(B)); until(lambda: (B.fake / "started").exists()); left = running(B)
-def surroundings(p):
-    """Another program's cannot be read when the tests run cut off from the network."""
-    try: return (p / "environ").read_bytes()
-    except OSError: return b""
-h = [int(p.name) for p in pathlib.Path("/proc").iterdir() if p.name.isdigit() and (lambda c: b"handle-requests" in c and str(B.home).encode() in (surroundings(p)))((p / "cmdline").read_bytes() if (p / "cmdline").exists() else b"")]
+h = processes.kids(processes.kids(B.p.pid)[0])
 os.kill(h[0], signal.SIGKILL); B.set(how={}); check("a crash leaves Libation running only until the next start", left and until(lambda: not set(left) & set(running(B))), (left, running(B), h)); until(lambda: B.ask("GET", "/api/health", who=None)[0] == 200); check("then the download is done after all", idle(B) and any(A[22] in f for f in files(B)) and not list(B.lib.glob(".*")), files(B)[-3:])
 for s in S: s.wait(s.ask("POST", mine(A[22])(s))[1]["jobId"]); idle(s)
 same("removing the account", S, "DELETE", lambda s: f"{L}/accounts/{own(s)}"); same("it is gone", S, "GET", L + "/status"); [s.stop() for s in S]

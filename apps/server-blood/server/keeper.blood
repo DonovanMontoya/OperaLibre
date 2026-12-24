@@ -104,7 +104,7 @@ pub fn keep_handler(address: str, setup: str, up: std.sync.Atomic<bool>, linked:
         Gone.add(pid)
         Links.forget(pid)
         // An updater waits for all of it to stop. What is being sent gets a moment more.
-        if std.sys.Fs.exists(leave_note(std.path.parent(address) ?? "")) ?? false { std.sys.Clock.sleep(std.time.seconds(2)); return 0 }
+        if std.sys.Fs.exists(leave_note(folder_of(address) ?? "")) ?? false { std.sys.Clock.sleep(std.time.seconds(2)); return 0 }
         if ended is .Code { code } { if code != 101 && !up.load(std.sync.Ordering.Acquire) { return code } }
         // One that got as far as taking requests can be replaced at once.
         failures = if linked.load(std.sync.Ordering.Acquire) { 0 } else { failures + 1 }
@@ -115,11 +115,10 @@ pub fn keep_handler(address: str, setup: str, up: std.sync.Atomic<bool>, linked:
 }
 
 /// Passes each stream a handler opens to the workers.
-pub fn accept_links(listener: std.os.Fd, up: std.sync.Atomic<bool>, linked: std.sync.Atomic<bool>) needs { Links, Gone, std.os.Libc, std.sys.Net } fails { std.os.Errno } {
+pub fn accept_links(listener: std.os.Fd, word: str, up: std.sync.Atomic<bool>, linked: std.sync.Atomic<bool>) needs { Links, Gone, std.os.Libc, std.sys.Net, std.sys.Clock } fails { std.os.Errno } {
     while !std.tasks.scope_cancelled() {
-        let fd = std.os.unix_accept(listener)?
-        let peer = try std.os.unix_peer(fd)
-        let pid = if peer is .Ok(p) { p.pid() ?? 0 } else { 0 }
+        let pid: i32 = 0
+        let .Some(fd) = move meet(listener, word, mut pid)? else { continue }
         offer(Link { fd: move fd, pid })
         linked.store(true, std.sync.Ordering.Release)
         up.store(true, std.sync.Ordering.Release)
@@ -137,10 +136,10 @@ pub fn outlast_parent() needs { std.sys.Stdio } {
 }
 
 /// Leaves when the parent's pipe closes.
-pub fn leave_with_parent(folder: str, last: || -> () from { last }) needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } {
+pub fn leave_with_parent(folder: str, last: || -> () from { last }) needs { VolumeSys, std.sys.Process, std.sys.Stdio, std.sys.Fs } {
     outlast_parent()
     last()
     // The last one out clears the socket the two processes met at.
-    if folder.len() > 0 { let _ = try std.sys.Fs.remove_tree(folder) }
+    if folder.len() > 0 { clear_away(folder) }
     std.sys.Process.exit(0)
 }

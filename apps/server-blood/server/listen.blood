@@ -42,12 +42,12 @@ priv fn last_lines(s: str) -> str {
 priv fn Bench.environment(b: Bench) -> Vec<str> {
     let .Some(f) = b.run.ffmpeg else { return b.env.clone() }
     let old: str = ""
-    for e in b.env { if e.starts_with("PATH=") { old = ":${e[5..]}" } }
-    environment(b.env, [("PATH", "${std.path.parent(f) ?? "."}$old")])
+    for e in b.env { if e.starts_with("PATH=") { old = "${path_mark()}${e[5..]}" } }
+    environment(b.env, [("PATH", "${folder_of(f) ?? "."}$old")])
 }
 
 /// Notes a program beside its work, so that the next process can end it if this one dies.
-priv fn Bench.note(b: Bench, pid: u32) needs { Syncs, std.sys.Fs } {
+priv fn Bench.note(b: Bench, pid: u32) needs { VolumeSys, Syncs, std.sys.Fs } {
     Syncs.began(pid)
     let .Ok(fd) = move (try std.sys.Fs.open("${b.folder}/.pid-$pid", .Truncate)) else { return }
     let _ = try std.sys.Fs.write_all(fd, started_at(pid))
@@ -170,7 +170,7 @@ pub layer Voices.Live(): Voices needs { VolumeSys, Syncs, std.sys.Fs, std.sys.Pr
 }
 
 /// Starts the recognizer when it is not there or has left.
-priv fn Voice.wake(mut v: Voice, b: Bench, script: str, voice: u64, leads: bool) needs { Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Trouble } {
+priv fn Voice.wake(mut v: Voice, b: Bench, script: str, voice: u64, leads: bool) needs { VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Trouble } {
     let gone = true
     match move std.mem.replace(mut v.child, .None) {
         .Some(c) => {
@@ -259,10 +259,8 @@ pub fn clear_benches(base: str) needs { VolumeSys, std.sys.Fs } {
         if e.kind != std.sys.FileKind.Dir || !e.name.starts_with("run-") { continue }
         for f in std.sys.Fs.list("$base/${e.name}") ?? [] {
             if !f.name.starts_with(".pid-") { continue }
-            let n: Option<u64> = try std.num.parse_u64(f.name[5..].clone())
-            let was: Option<str> = try std.sys.Fs.read_text("$base/${e.name}/${f.name}")
-            if n is .Some(pid) { if pid > 1 && pid < 2147483647 && (was ?? "").len() > 0 && started_at(pid.to_u32()) == (was ?? "") { let _ = VolumeSys.kill(0 - pid.to_i32(), 9) } }
+            end_left_behind(f.name[5..].clone(), std.sys.Fs.read_text("$base/${e.name}/${f.name}") ?? "")
         }
-        let _ = try std.sys.Fs.remove_tree("$base/${e.name}")
+        clear_away("$base/${e.name}")
     }
 }

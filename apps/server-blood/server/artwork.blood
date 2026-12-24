@@ -190,10 +190,10 @@ pub fn put_details(req: Req, user: User, book: Shelved) -> Answer needs { Store,
 pub fn cover_folder(root: str, book: library.Book) -> Option<str> needs { std.sys.Fs } {
     if book.paths.len() == 0 { return .None }
     try {
-        let real = std.sys.Fs.resolve(book.paths[0])?
-        let base = std.sys.Fs.resolve(root)?
+        let real = whole_path(book.paths[0])?
+        let base = whole_path(root)?
         let dir = real[..real.len() - library.file_name(real).len() - 1].clone()
-        if dir == base || dir.starts_with("$base/") { .Some(dir) } else { .None }
+        if lies_in(dir, base) { .Some(dir) } else { .None }
     } catch { std.sys.IoError { .. } => .None }
 }
 

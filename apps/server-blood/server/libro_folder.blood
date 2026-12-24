@@ -67,7 +67,7 @@ priv fn keep_folder(s: FolderSettings) needs { Libation, Packing, std.sys.Fs } f
     try { std.sys.Fs.write_atomic(file, std.json.encode(s))?; Packing.copy_mode(384, file) } catch { std.sys.IoError { kind, .. } => fail StoreError { message: "the Libro.fm folder settings: ${kind.message()}" } }
 }
 
-priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.lstat(std.sys.Fs.resolve(path)?)?.kind == std.sys.FileKind.Dir } catch { _ => false } }
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.lstat(whole_path(path)?)?.kind == std.sys.FileKind.Dir } catch { _ => false } }
 
 priv fn receipt_items(s: FolderSettings, seen: Vec<str>, here: str) -> Vec<FolderItem> needs { Libation, std.sys.Fs } {
     let root = Libation.settings().root
@@ -99,12 +99,12 @@ pub fn watched_page(req: Req) -> Answer needs { Libation, Watched, Jobs, std.sys
 /// The folder in its real place, if it may be watched: not one inside or around the library or the server's data.
 priv fn allowed_folder(raw: str) -> str needs { Libation, std.sys.Fs } fails { FolderFail } {
     try {
-        let at = std.sys.Fs.resolve(raw)?
+        let at = whole_path(raw)?
         if std.sys.Fs.lstat(at)?.kind != std.sys.FileKind.Dir { fail FolderFail { why: "Choose a folder, not a file." } }
         for near in [Libation.settings().root, libro_folder()] {
             std.sys.Fs.make_dir_all(near)?
-            let other = std.sys.Fs.resolve(near)?
-            if at == other || at.starts_with("$other/") || other.starts_with("$at/") || at == "/" { fail FolderFail { why: "Choose a dedicated import folder outside the library and server data folders." } }
+            let other = whole_path(near)?
+            if lies_in(at, other) || lies_in(other, at) { fail FolderFail { why: "Choose a dedicated import folder outside the library and server data folders." } }
         }
         let _ = std.sys.Fs.list(at)?
         at
@@ -123,7 +123,7 @@ pub fn choose_folder(req: Req, me: User) -> Answer needs { Libation, Watched, Pa
     let s = folder_settings()?
     s.folder = .None
     if raw.len() > 0 {
-        if !raw.starts_with("/") { fail stop_with(400, "Enter an absolute folder path on the OperaLibre server.") }
+        if !is_absolute(raw) { fail stop_with(400, "Enter an absolute folder path on the OperaLibre server.") }
         s.folder = .Some(try { allowed_folder(raw)? } catch { FolderFail { why } => fail stop_with(400, why) })
     }
     keep_folder(s)?
@@ -227,7 +227,7 @@ priv fn bring_in(o: Offer, folder: str) -> Receipt needs { Libation, VolumeSys, 
         if (free_space(s.root) ?? 0) < s.reserve + total { fail FolderFail { why: "Not enough free space to import this book." } }
         let dir = "${s.root}/$UPLOAD_PREFIX${new_session_token()?}"
         std.sys.Fs.create_dir_mode(dir, 448)?
-        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        defer { clear_away(dir) }
         let names: Vec<str> = []
         for f in o.files {
             let n = library.file_name(f)
@@ -323,7 +323,7 @@ priv fn look_once(job: str) needs { Libation, Outside, Watched, Packing, Jobs, C
     }
     Watched.keep_only(seen)
     for i in receipt_items(s, seen, "Imported. The original download is no longer in the watched folder.") { items.push(i.clone()) }
-    let real_root = std.sys.Fs.resolve(root) ?? root
+    let real_root = whole_path(root) ?? root
     let known = books_by_folder()
     let missing = for k in s.imported.keys() { if s.imported.get_cloned(k) is .Some(r) { if is_folder("$root/${r.destination}") && !known.contains("$real_root/${r.destination}") { break true } } } else { false }
     if brought || missing {

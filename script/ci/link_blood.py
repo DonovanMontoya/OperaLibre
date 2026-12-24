@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""link_blood.py FOLDER OUT [LIBRARY...]   makes a program for the machine it runs on of what
+`blood build --emit ir --target ...` wrote to FOLDER.
+
+Blood 0.0.19 has no compiler for Windows or Intel Macs, so it translates on Linux, and clang does the rest where the
+program will run, with the settings in FOLDER's list. Each LIBRARY is linked in as well."""
+import concurrent.futures, os, pathlib, platform, shlex, subprocess, sys, tempfile
+
+folder, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]).resolve(); work = pathlib.Path(tempfile.mkdtemp(prefix="opl-link-"))
+WINDOWS, MAC = os.name == "nt", platform.system() == "Darwin"; CC = os.environ.get("CC", "clang")
+said = [l.partition(": ") for l in (folder / "MANIFEST.txt").read_text().splitlines()]; of = lambda key: [v for k, _, v in said if k == key]
+flags = shlex.split(of("cflags")[0]); own = shlex.split((of("native-cflags") or [""])[0])
+MANIFEST = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1"><application><supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/></application></compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3"><windowsSettings>
+    <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+    <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+  </windowsSettings></application>
+</assembly>
+'''
+
+
+def one(f, how):
+    o = work / (f.stem + ".o")
+    subprocess.run([CC, "-c", *how, str(f), "-o", str(o)], check=True)
+    return o.as_posix()
+
+
+parts = [(f, flags) for f in sorted(folder.glob("*.ll"))] + [(folder / s.split(" ")[0], own) for s in of("native-src")]
+with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool: objects = list(pool.map(lambda p: one(*p), parts))
+assert objects, f"{folder} holds nothing to compile"
+rest = work / "objects.rsp"; rest.write_text("\n".join(f'"{o}"' for o in objects))
+target = [f for f in flags if f.startswith("--target=")]
+if WINDOWS:
+    # Up to ws2_32 what Blood links with itself; the others are for a LIBRARY written in Rust.
+    libs = [f"-l{n}" for n in "msvcrt ucrt vcruntime legacy_stdio_definitions kernel32 synchronization bcrypt ws2_32 advapi32 ntdll userenv dbghelp".split()]
+    manifest = work / "m.manifest"; manifest.write_text(MANIFEST, encoding="utf-8")
+    how = ["-fms-runtime-lib=dll", "-fuse-ld=lld", f"-Wl,/Brepro,/OPT:REF,/OPT:ICF,/STACK:8388608,/NODEFAULTLIB:libcmt,/MANIFEST:EMBED,/MANIFESTINPUT:{manifest}", *libs]
+elif MAC: how = ["-Wl,-dead_strip", "-Wl,-x"]
+else: how = ["-Wl,--gc-sections", "-Wl,--strip-debug", "-lgcc_eh", "-lm", "-lpthread", "-ldl"]
+subprocess.run([CC, *target, f"@{rest}", *sys.argv[3:], *how, "-o", str(out)], check=True)
+print(f"{out}: {out.stat().st_size:,} bytes from {len(objects)} parts")

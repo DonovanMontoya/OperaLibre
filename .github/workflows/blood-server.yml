@@ -1,0 +1,126 @@
+name: Blood server on other systems
+
+# A test only: nothing built here is released.
+on:
+  pull_request:
+    paths:
+      - "apps/server-blood/**"
+      - "script/ci/link_blood.py"
+      - ".github/workflows/blood-server.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-server-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  translate:
+    name: Translate for ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - aarch64-unknown-linux-gnu
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
+          - x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Fetch Blood 0.0.19
+        run: |
+          mkdir "$RUNNER_TEMP/blood"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood.tar.gz" https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-linux-x86_64.tar.gz
+          echo "1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+          echo "BLOOD_STD_STORE=$RUNNER_TEMP/blood/std-store" >> "$GITHUB_ENV"
+      - working-directory: apps/server-blood
+        run: |
+          blood --version
+          blood build server --release --emit ir --target ${{ matrix.target }} -o "$RUNNER_TEMP/ir"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: server-ir-${{ matrix.target }}
+          path: ${{ runner.temp }}/ir
+          retention-days: 3
+
+  compare:
+    name: Compare with the Rust server on ${{ matrix.platform }}
+    needs: translate
+    if: ${{ !cancelled() }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            library: libopera_shield.a
+            ending: ""
+          - platform: macos-arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+            library: libopera_shield.a
+            ending: ""
+          - platform: macos-x64
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+            library: libopera_shield.a
+            ending: ""
+          - platform: windows-x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            library: opera_shield.lib
+            ending: ".exe"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: server-ir-${{ matrix.target }}
+          path: ${{ runner.temp }}/ir
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            apps/server
+            apps/server-blood/shield/rustls -> ../lib/target
+          shared-key: blood-server-${{ matrix.platform }}
+      - name: Build the TLS library
+        env:
+          AWS_LC_SYS_PREBUILT_NASM: "1"
+        run: apps/server-blood/shield/build.sh
+      - name: Compile and link the Blood server
+        run: python script/ci/link_blood.py "$RUNNER_TEMP/ir" "$RUNNER_TEMP/blood-server${{ matrix.ending }}" "apps/server-blood/shield/lib/${{ matrix.library }}"
+      - name: Build the Rust server
+        run: cargo build --release --locked --manifest-path apps/server/Cargo.toml
+      - name: Get what the tests need
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get update && sudo apt-get install -y ffmpeg ;;
+            macOS) brew install ffmpeg ;;
+            Windows) choco install ffmpeg -y --no-progress ;;
+          esac
+          python -m pip install mutagen pillow cryptography psutil distlib
+      - name: Compare
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          cd apps/server-blood
+          python verify_tags.py - - "$RUNNER_TEMP/tags"
+          python -W ignore elsewhere.py all "../server/target/release/operalibre-server${{ matrix.ending }}" "$RUNNER_TEMP/blood-server${{ matrix.ending }}" "$RUNNER_TEMP/tags" "$RUNNER_TEMP/compare"

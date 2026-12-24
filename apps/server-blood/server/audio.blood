@@ -10,10 +10,11 @@ priv const CLIP_SECONDS: i64 = 75
 priv const MEASURE_SECONDS: i64 = 120
 
 /// `Fs.stat` describes a link itself, and programs are often installed as links.
-priv fn is_program(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?.kind == std.sys.FileKind.File } catch { std.sys.IoError { .. } => false } }
+priv fn is_program(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.stat(whole_path(path)?)?.kind == std.sys.FileKind.File } catch { std.sys.IoError { .. } => false } }
 
 priv fn on_path(name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
-    for dir in (std.sys.Env.var("PATH") ?? "").split(":") { if dir.len() > 0 && is_program("$dir/$name") { return .Some("$dir/$name") } }
+    let file = if name.ends_with(".cmd") { name } else { program(name) }
+    for dir in search_path() { if is_program("$dir/$file") { return .Some("$dir/$file") } }
     .None
 }
 
@@ -22,7 +23,7 @@ pub fn any_on_path(names: Vec<str>) -> Option<str> needs { std.sys.Fs, std.sys.E
 pub fn find_tools(ffmpeg: Option<str>, ffprobe: Option<str>) -> Option<Tools> needs { std.sys.Fs, std.sys.Env } {
     let main = if ffmpeg is .Some(p) { if is_program(p) { Option<str>.Some(p.clone()) } else { on_path("ffmpeg") } } else { on_path("ffmpeg") }
     let .Some(tool) = main else { return .None }
-    let beside = "${std.path.parent(tool) ?? "."}/ffprobe"
+    let beside = "${folder_of(tool) ?? "."}/${program("ffprobe")}"
     let probe = if ffprobe is .Some(p) { if is_program(p) { Option<str>.Some(p.clone()) } else { Option<str>.None } } else { Option<str>.None }
     if probe is .None { probe = if is_program(beside) { .Some(beside) } else { on_path("ffprobe") } }
     .Some(Tools { ffmpeg: tool, ffprobe: probe, nice: on_path("nice") })
@@ -201,7 +202,7 @@ pub fn clip_audio(req: Req, root: str, user: User, book_id: str, b: Option<Shelv
     for p in parts {
         // The containment check streaming makes, so a link planted in the library cannot be read out this way.
         match move open_contained(p.path, root) { .Some(fd) => std.sys.close_quiet(move fd), .None => fail stop_with(404, "Media file not found") }
-        let real_path = try { std.sys.Fs.resolve(p.path)? } catch { std.sys.IoError { .. } => fail stop_with(404, "Media file not found") }
+        let real_path = try { whole_path(p.path)? } catch { std.sys.IoError { .. } => fail stop_with(404, "Media file not found") }
         // Seeking before the input decodes only what is kept.
         for a in ["-ss", seconds_text(p.from), "-t", seconds_text(p.seconds)] { std.sys.arg(mut c, a) }
         for a in TRACK_INPUT { std.sys.arg(mut c, a) }

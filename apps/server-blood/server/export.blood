@@ -613,7 +613,7 @@ priv fn convert_track(t: Reel, root: str, archive: str, mut out: NewBook, name: 
     let c = std.sys.command(tools.ffmpeg)
     for a in ["-nostdin", "-v", "error"] { std.sys.arg(mut c, a) }
     for a in TRACK_INPUT { std.sys.arg(mut c, a) }
-    for a in ["-seekable", "0", "-i", std.sys.Fs.resolve(t.path)?, "-map", "0:a:0", "-map_metadata", "-1", "-c:a", "libmp3lame", "-b:a", "128k", "-fs", "${t.most + 1}", "-f", "mp3", "pipe:1"] { std.sys.arg(mut c, a) }
+    for a in ["-seekable", "0", "-i", whole_path(t.path)?, "-map", "0:a:0", "-map_metadata", "-1", "-c:a", "libmp3lame", "-b:a", "128k", "-fs", "${t.most + 1}", "-f", "mp3", "pipe:1"] { std.sys.arg(mut c, a) }
     out.start_track(name, t.most)?
     c.stdout = std.sys.Stream.File { path: archive.clone(), append: true }
     c.stderr = std.sys.Stream.Null
@@ -642,7 +642,7 @@ priv fn write_export(path: str, apart: bool, root: str, book: std.os.Fd, size: u
                     if s.len != t.most { fail StoreError { message: "Audio changed during export." } }
                     let mark = file_mark(s)
                     let crc = Packing.sum(t.path, mark) ?? read_sum(fd, t.path, mark, s.len)?
-                    out.leave_apart(name, Apart { at: 0, size: s.len, path: std.sys.Fs.resolve(t.path)?, dev: s.dev, inode: s.inode }, crc)?
+                    out.leave_apart(name, Apart { at: 0, size: s.len, path: whole_path(t.path)?, dev: s.dev, inode: s.inode }, crc)?
                 } else if !out.track(name, fd, t.most, mut piece)? { fail StoreError { message: "Audio changed during export." } }
             },
             .None => fail StoreError { message: "${t.path}: is not in the library" },

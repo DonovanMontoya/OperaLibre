@@ -169,29 +169,29 @@ priv fn check_epub(path: str) needs { std.sys.Fs } fails { std.sys.IoError, Refu
 }
 
 /// Puts a received EPUB beside its book. Nothing already there is ever replaced.
-pub fn finish_ebook(req: Req, root: str, me: User, id: str) -> Answer needs { Catalogue, Store, History, std.sys.Fs } fails { Refused, StoreError } {
+pub fn finish_ebook(req: Req, root: str, me: User, id: str) -> Answer needs { VolumeSys, Catalogue, Store, History, std.sys.Fs } fails { Refused, StoreError } {
     if !is_admin(me) { fail stop_with(403, "Administrator access is required.") }
     let body = req.spool ?? ""
-    let dir = std.path.parent(body) ?? ""
+    let dir = folder_of(body) ?? ""
     if !dir.starts_with("$root/$UPLOAD_PREFIX") { fail torn() }
     let name = ""
     try {
-        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        defer { clear_away(dir) }
         let fd = std.sys.Fs.open(body, .ReadNonBlockNoFollow)?
         defer std.sys.close_quiet(move fd)
         let staged = "$dir/book.epub"
         name = take_epub(req, fd, staged)?
         check_epub(staged)?
         let b = unpaired(id, true)?
-        let base = std.sys.Fs.resolve(root)?
-        let place = std.path.parent(b.paths[0]) ?? base
+        let base = whole_path(root)?
+        let place = folder_of(b.paths[0]) ?? base
         if place == base {
             // Books at the library's root are told apart by name alone.
             let own = library.stem(library.file_name(b.paths[0]))
             name = "$own.epub"
             let key = library.match_key(own)
             for o in Catalogue.all() {
-                if o.id == id || o.paths.len() == 0 || (std.path.parent(o.paths[0]) ?? "") != base { continue }
+                if o.id == id || o.paths.len() == 0 || (folder_of(o.paths[0]) ?? "") != base { continue }
                 if library.match_key(apply_edits(o.book, o.edits).title) == key || library.match_key(library.stem(library.file_name(o.paths[0]))) == key {
                     fail stop_with(409, "This EPUB name would also match another audiobook. Put the audiobooks in separate folders before pairing.")
                 }

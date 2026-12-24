@@ -27,7 +27,7 @@ pub fn libro_file(data: str, user: str) -> str {
     "$data/libro-accounts/$name.json"
 }
 
-priv fn libro_folder() -> str needs { Libation } { std.path.parent(Libation.settings().accounts) ?? "" }
+priv fn libro_folder() -> str needs { Libation } { folder_of(Libation.settings().accounts) ?? "" }
 
 /// A listener's connected accounts. Older servers kept a single one without a list around it.
 pub fn libro_accounts(user: str) -> Vec<LibroAccount> needs { Libation, std.sys.Fs } fails { StoreError } {
@@ -44,7 +44,7 @@ priv fn keep_libro(user: str, all: Vec<LibroAccount>) needs { Libation, Packing,
     let file = libro_file(libro_folder(), user)
     try {
         if all.len() == 0 { if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }; return }
-        private_folder(std.path.parent(file) ?? "")?
+        private_folder(folder_of(file) ?? "")?
         std.sys.Fs.write_atomic(file, std.json.encode(all))?
         Packing.copy_mode(384, file)
     } catch { std.sys.IoError { kind, .. } => fail StoreError { message: "Libro.fm accounts: ${kind.message()}" } }
@@ -120,8 +120,8 @@ priv fn folders_of(all: Vec<Shelved>) -> Map<str, str> {
     let out: Map<str, str> = Map.new()
     for b in all {
         if b.paths.len() == 0 { continue }
-        let dir = std.path.parent(b.paths[0]) ?? ""
-        let top = std.path.parent(dir) ?? ""
+        let dir = folder_of(b.paths[0]) ?? ""
+        let top = folder_of(dir) ?? ""
         out.insert("$top/${library.file_name(dir)}", b.id.clone())
     }
     out
@@ -134,7 +134,7 @@ priv struct LibroShown { @std.Json(rename_all: "camelCase") nickname: str, email
 pub struct Purchase { pub book: library.LibroBook, pub email: str, pub here: Option<str> }
 
 pub fn libro_purchases(me: User, all: Vec<LibroAccount>) -> Vec<Purchase> needs { Libation, Catalogue, std.sys.Fs } {
-    let root = std.sys.Fs.resolve(Libation.settings().root) ?? ""
+    let root = whole_path(Libation.settings().root) ?? ""
     let folders = books_by_folder()
     let out: Vec<Purchase> = []
     for a in all { for b in a.books {
@@ -311,7 +311,7 @@ priv fn saved(url: str, file: str, most: u64, job: str) -> u64 needs { Libation,
 
 /// Whether a name in an archive stays inside the folder it is unpacked to.
 priv fn stays_inside(name: str) -> bool {
-    if name.contains("\0") { return false }
+    if name.contains("\0") || library.hides_a_path(name) { return false }
     let deep: u64 = 0
     for part in name.split("/") { if part == ".." { if deep == 0 { return false }; deep -= 1 } else if part.len() > 0 && part != "." { deep += 1 } }
     true
@@ -362,7 +362,7 @@ priv fn fetch_purchase(job: str, w: LibroWish) needs { Libation, Outside, Jobs, 
         } else {
             let dir = "${s.root}/$UPLOAD_PREFIX${new_session_token()?}"
             std.sys.Fs.create_dir_mode(dir, 448)?
-            defer { let _ = try std.sys.Fs.remove_tree(dir) }
+            defer { clear_away(dir) }
             download_to(dir, job, token, book)?
             std.sys.Fs.write_atomic("$dir/${library.LIBRO_RECORD}", std.json.encode(book))?
             if std.sys.Fs.exists(home)? { fail libro_fail(409, "A library folder appeared during import. Nothing was overwritten.") }
@@ -371,7 +371,7 @@ priv fn fetch_purchase(job: str, w: LibroWish) needs { Libation, Outside, Jobs, 
     } catch { LibroFail { status, why } => fail libro_fail(status, why), std.sys.IoError { kind, path } => fail libro_fail(500, "$path: ${kind.message()}"), std.os.Errno { .. } => fail libro_fail(500, "no randomness") }
     Jobs.step(job, doing("Adding the book to your library"))
     if (try Catalogue.rescan()) is .Err(e) { fail libro_fail(500, e.message) }
-    let root = std.sys.Fs.resolve(s.root) ?? s.root
+    let root = whole_path(s.root) ?? s.root
     let .Some(id) = books_by_folder().get_cloned("$root/${libro_home(book)}") else { fail libro_fail(500, "The imported book could not be indexed. Retry the import.") }
     try { give_book(w.user, id)? } catch { CliError { why } => fail libro_fail(404, why), StoreError { message } => fail libro_fail(500, message) }
 }

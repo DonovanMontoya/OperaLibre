@@ -1,0 +1,44 @@
+namespace operalibre
+
+test "Windows paths are read as the rest are" {
+    assert with_slashes("C:\\Books\\Dune") == "C:/Books/Dune"
+    assert with_slashes("\\\\?\\C:\\Books") == "C:/Books"
+    assert with_slashes("\\\\?\\UNC\\nas\\books\\a") == "//nas/books/a"
+    assert with_slashes("\\\\nas\\books") == "//nas/books"
+    assert with_slashes("D:") == "D:/"
+    assert with_slashes("D:\\") == "D:/"
+}
+
+test "a Windows path that starts at the top is told from one that does not" {
+    for p in ["C:\\a", "c:/a", "Z:\\", "\\\\nas\\books", "//nas/books"] { assert is_windows_root(p) }
+    for p in ["", "a", "C:", "C:a", "1:\\a", "books\\a", "/a", "\\a"] { assert !is_windows_root(p) }
+}
+
+test "what lies in a folder is told from what is named like it" {
+    assert lies_in("/books/a", "/books")
+    assert lies_in("/books", "/books")
+    assert !lies_in("/books2/a", "/books")
+    // The top of a disk ends in the "/" that parts have between them.
+    assert lies_in("/books", "/")
+    assert lies_in("D:/a", "D:/")
+    assert !lies_in("E:/a", "D:/")
+}
+
+test "every zone's rule can be read" {
+    assert zone_rule("Europe/Amsterdam") == Option<str>.Some("CET-1CEST,M3.5.0,M10.5.0/3")
+    assert zone_rule("America/New_York") == Option<str>.Some("EST5EDT,M3.2.0,M11.1.0")
+    assert zone_rule("Nowhere/Else") is .None
+    assert zone_rule("") is .None
+    for name in ["Asia/Kathmandu", "America/Nuuk", "Africa/Cairo", "Pacific/Chatham", "Etc/GMT+12"] {
+        let .Some(r) = zone_rule(name) else { assert false; continue }
+        assert (try zone_from_rule(r)).is_ok()
+    }
+}
+
+test "the script in what npm leaves on Windows is found" {
+    let now = "@ECHO off\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n)\r\nendLocal & \"%_prog%\"  \"%dp0%\\node_modules\\echogarden\\dist\\cli\\CLILauncher.js\" %*\r\n"
+    assert npm_script(now) == Option<str>.Some("node_modules/echogarden/dist/cli/CLILauncher.js")
+    let old = "@IF EXIST \"%~dp0\\node.exe\" (\r\n  \"%~dp0\\node.exe\"  \"%~dp0\\node_modules\\a\\b.mjs\" %*\r\n)"
+    assert npm_script(old) == Option<str>.Some("node_modules/a/b.mjs")
+    for none in ["", "echo hello", "\"%dp0%\\node.exe\" %*", "\"%dp0%\\"] { assert npm_script(none) is .None }
+}

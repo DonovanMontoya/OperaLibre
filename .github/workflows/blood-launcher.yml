@@ -1,10 +1,11 @@
-name: Blood launcher on Windows
+name: Blood launcher on other systems
 
 # A test only: nothing built here is released.
 on:
   pull_request:
     paths:
       - "apps/launcher-blood/**"
+      - "script/ci/link_blood.py"
       - ".github/workflows/blood-launcher.yml"
 
 permissions:
@@ -16,9 +17,15 @@ concurrency:
 
 jobs:
   translate:
-    name: Translate for Windows
+    name: Translate for ${{ matrix.target }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-apple-darwin
+          - x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -34,31 +41,45 @@ jobs:
       - working-directory: apps/launcher-blood
         run: |
           blood --version
-          blood build launcher.main --emit ir --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/windows-ir"
+          blood build launcher.main --emit ir --target ${{ matrix.target }} -o "$RUNNER_TEMP/ir"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: launcher-windows-ir
-          path: ${{ runner.temp }}/windows-ir
+          name: launcher-ir-${{ matrix.target }}
+          path: ${{ runner.temp }}/ir
           retention-days: 3
 
-  windows:
-    name: Start, stop and update on Windows
+  use:
+    name: Start, stop and update on ${{ matrix.platform }}
     needs: translate
-    runs-on: windows-latest
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macOS on Intel
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - platform: Windows
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: launcher-windows-ir
-          path: ${{ runner.temp }}/windows-ir
+          name: launcher-ir-${{ matrix.target }}
+          path: ${{ runner.temp }}/ir
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.13"
       - name: Compile and link
-        shell: bash
-        run: python apps/launcher-blood/link_windows.py "$RUNNER_TEMP/windows-ir" "$RUNNER_TEMP/launcher.exe"
+        run: python script/ci/link_blood.py "$RUNNER_TEMP/ir" "$RUNNER_TEMP/launcher.exe"
       - name: Use it
-        shell: bash
         env:
           PYTHONUTF8: "1"
         run: python -W ignore apps/launcher-blood/verify_elsewhere.py "$RUNNER_TEMP/launcher.exe"

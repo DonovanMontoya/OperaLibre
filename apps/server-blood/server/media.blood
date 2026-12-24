@@ -15,15 +15,15 @@ pub fn media_type(path: str) -> str {
 /// Opens `path` only when it is a regular file, not a link, strictly inside `root`.
 pub fn open_contained(path: str, root: str) -> Option<std.os.Fd> needs { std.sys.Fs } {
     try {
-        let real = std.sys.Fs.resolve(path)?
-        let base = std.sys.Fs.resolve(root)?
-        if !real.starts_with("$base/") || std.sys.Fs.lstat(path)?.kind != std.sys.FileKind.File { return .None }
+        let real = whole_path(path)?
+        let base = whole_path(root)?
+        if real == base || !lies_in(real, base) || std.sys.Fs.lstat(path)?.kind != std.sys.FileKind.File { return .None }
         let fd = std.sys.Fs.open(real, .ReadNonBlockNoFollow)?
         errdefer std.sys.close_quiet(move fd)
         let opened = std.sys.Fs.stat_fd(fd)?
         // The path may have been swapped between the check and the open.
         let again = std.sys.Fs.stat(real)?
-        if opened.kind != std.sys.FileKind.File || opened.file_id() != again.file_id() || std.sys.Fs.resolve(path)? != real {
+        if opened.kind != std.sys.FileKind.File || opened.file_id() != again.file_id() || whole_path(path)? != real {
             std.sys.close_quiet(move fd)
             return .None
         }

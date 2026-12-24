@@ -119,10 +119,14 @@ priv fn noted_value(note: Vec<u8>, key: str) -> Option<[u8]> from { note } {
     .None
 }
 
+/// Whether Windows would read more in a name than its letters: a drive or a hidden part of a file at a colon, folders at a
+/// backslash. Never true elsewhere, where both are letters like any other.
+pub fn hides_a_path(name: str) -> bool { std.os.windows() && (name.contains(":") || name.contains("\\")) }
+
 /// Where a name from an archive lands below the target. Fails on one that leads out of it.
 priv fn landing(name: [u8]) -> str fails { BadArchive } {
     let s = try { std.text.from_utf8_slice(name)?.clone() } catch { std.Malformed { .. } => fail bad_archive("The update archive contains a name that is not text.") }
-    if s.starts_with("/") || s.contains("\0") { fail bad_archive("The update archive contains an unsafe path.") }
+    if s.starts_with("/") || s.contains("\0") || hides_a_path(s) { fail bad_archive("The update archive contains an unsafe path.") }
     let out: Vec<str> = []
     for p in s.split("/") {
         if p == ".." { fail bad_archive("The update archive contains an unsafe path.") }
@@ -215,6 +219,7 @@ priv fn zip_landing(name: str) -> Option<str> {
     if s.len() >= 2 && s.byte(1) == ':' && ((s.byte(0) >= 'a' && s.byte(0) <= 'z') || (s.byte(0) >= 'A' && s.byte(0) <= 'Z')) { s = s[2..].clone() }
     let out: Vec<str> = []
     for p in s.split("/") {
+        if hides_a_path(p) { return .None }
         if p == ".." { if out.len() == 0 { return .None }; out.truncate(out.len() - 1) } else if p.len() > 0 && p != "." { out.push(p.clone()) }
     }
     .Some(std.text.join(out, "/"))

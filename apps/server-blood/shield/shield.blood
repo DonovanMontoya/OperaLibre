@@ -6,7 +6,7 @@ namespace shield
 pub shareable extern service Lib {
     priv fn ready() -> i32 = "opera_shield_ready";
     priv fn trust(pem: [u8]) -> i32 = "opera_shield_trust";
-    priv fn begin(fd: i32, name: [u8], h2: i32) -> u64 = "opera_shield_begin";
+    priv fn begin(fd: i64, name: [u8], h2: i32) -> u64 = "opera_shield_begin";
     priv fn handshake(id: u64) -> i64 = "opera_shield_handshake";
     priv fn read(id: u64, mut out: [u8]) -> i64 = "opera_shield_read";
     priv fn write(id: u64, data: [u8]) -> i64 = "opera_shield_write";
@@ -14,7 +14,8 @@ pub shareable extern service Lib {
     priv fn end(id: u64, keep: i32) = "opera_shield_end";
 }
 
-/// One connection: its number in the library, and its socket, which the library closes.
+/// One connection: its number in the library, and its socket, which the library closes, but on Windows, where Blood has
+/// numbers of its own for sockets and has to take this one back.
 struct Link { key: u32, id: u64, fd: i32, name: str, until: u64, alpn: Option<http.TlsAlpn> }
 
 struct Links { cap: http.TlsMintCap, last: u32, open: Map<u32, Link> }
@@ -73,10 +74,25 @@ priv fn begin(fd: u64, c: http.TlsConnectConfig) -> Link needs { Lib, std.sys.Tl
     if std.tasks.scope_cancelled() { fail stopped(c.server_name) }
     load_trust(c.server_name)?
     if fd > 2147483647 { fail trouble(c.server_name, .Handshake, "not a socket") }
-    let id = Lib.begin(fd.to_i32(), std.bytes.of_str(c.server_name)[..], if c.alpn_h2 { 1 } else { 0 })
+    let id = Lib.begin(socket_of(fd.to_i32()), std.bytes.of_str(c.server_name)[..], if c.alpn_h2 { 1 } else { 0 })
     if id == 0 { fail trouble(c.server_name, .Handshake, "not a name TLS can check") }
     let long = if c.timeout_ms > 0 { std.u64.saturating_mul(c.timeout_ms, 1000000) } else { HANDSHAKE_NS }
     Link { key: 0, id, fd: fd.to_i32(), name: c.server_name.clone(), until: std.u64.saturating_add(std.sys.Clock.now(), long), alpn: .None }
+}
+
+/// What the system calls the socket Blood calls `fd`.
+priv fn socket_of(fd: i32) -> i64 {
+    if !std.os.windows() { return fd.to_i64() }
+    let held = std.os.from_raw(fd)
+    let real = std.os.with_win32_socket(held.borrow()) { s => s.to_i64() } ?? -1
+    let _ = std.os.into_raw(move held)
+    real
+}
+
+/// Ends a connection and closes its socket.
+priv fn finish(l: Link) needs { Lib, std.sys.Net } {
+    Lib.end(l.id, if std.os.windows() { 1 } else { 0 })
+    if std.os.windows() { std.sys.Net.close_quiet(std.os.from_raw(l.fd)) }
 }
 
 /// `None`: `until` came first. The whole handshake has its own end too.
@@ -94,7 +110,7 @@ priv fn shake(l: Link, until: Option<u64>) -> Option<http.TlsAlpn> needs { Lib, 
     }
 }
 
-pub layer Live: http.Tls needs { Lib, std.sys.Poll, std.sys.Clock, std.sys.TlsRoots } {
+pub layer Live: http.Tls needs { Lib, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.TlsRoots } {
     let all: std.sync.Shared<std.sync.Mutex<Links>> = std.sync.Shared.new_mutex<Links>(Links { cap: http.TlsIssuer.next(), last: 0, open: Map.new() })
     defer end_all(all)
 
@@ -171,12 +187,12 @@ priv fn link_of(all: std.sync.Shared<std.sync.Mutex<Links>>, s: http.TlsStream) 
     l
 }
 
-priv fn close(all: std.sync.Shared<std.sync.Mutex<Links>>, move s: http.TlsStream) needs { Lib } {
+priv fn close(all: std.sync.Shared<std.sync.Mutex<Links>>, move s: http.TlsStream) needs { Lib, std.sys.Net } {
     let .Some((key, _)) = http.TlsStream.unpack(cap_of(all), move s) else { return }
-    if std.sync.Shared.with_mutex<Links, Option<Link>>(all, |mut a: Links| -> Option<Link> { a.open.remove(key) }) is .Some(l) { Lib.end(l.id, 0) }
+    if std.sync.Shared.with_mutex<Links, Option<Link>>(all, |mut a: Links| -> Option<Link> { a.open.remove(key) }) is .Some(l) { finish(l) }
 }
 
 /// Every connection should be closed by now. This is for one a caller lost.
-priv fn end_all(all: std.sync.Shared<std.sync.Mutex<Links>>) needs { Lib } {
-    for l in std.sync.Shared.with_mutex<Links, Vec<Link>>(all, |mut a: Links| -> Vec<Link> { let left = a.open.values(); a.open.clear(); left }) { Lib.end(l.id, 0) }
+priv fn end_all(all: std.sync.Shared<std.sync.Mutex<Links>>) needs { Lib, std.sys.Net } {
+    for l in std.sync.Shared.with_mutex<Links, Vec<Link>>(all, |mut a: Links| -> Vec<Link> { let left = a.open.values(); a.open.clear(); left }) { finish(l) }
 }

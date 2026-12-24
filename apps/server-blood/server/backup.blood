@@ -360,13 +360,13 @@ priv fn check_shape(d: BackupData) fails { Refused } {
     for p in d.progress_backups { if read_place(p.progress.json) is .None { fail misfit } }
 }
 
-pub fn import_backup(req: Req, data: str, caller: Caller) -> Answer needs { Store, History, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+pub fn import_backup(req: Req, data: str, caller: Caller) -> Answer needs { VolumeSys, Store, History, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
     if !caller.user.is_owner { fail stop_with(403, "Owner access is required.") }
     let .Some(body) = req.spool else { fail stop_with(400, "The request body does not fit this route.") }
-    let dir = std.path.parent(body) ?? ""
+    let dir = folder_of(body) ?? ""
     if !dir.starts_with("$data/$UPLOAD_PREFIX") { fail stop_with(400, "The request body does not fit this route.") }
     let json: Option<str> = try { .Some(std.sys.Fs.read_text(body)?) } catch { _ => .None }
-    let _ = try std.sys.Fs.remove_tree(dir)
+    clear_away(dir)
     let .Some(whole) = json else { fail stop_with(400, "The request body does not fit this route.") }
     let b = try { std.json.decode<Backup>(whole)? } catch { std.json.Bad { .. } => fail stop_with(if (try std.json.format_pretty(whole)).is_ok() { 422 } else { 400 }, "The request body does not fit this route.") }
     check_shape(b.data)?
@@ -408,22 +408,22 @@ pub fn import_backup(req: Req, data: str, caller: Caller) -> Answer needs { Stor
 pub enum Replaced { Done, Unchanged(str), Undone, Stuck }
 
 /// Deletes a book's files. Everything listeners have on it stays, for if it comes back.
-pub fn delete_book(req: Req, root: str, me: User, id: str) -> Answer needs { Store, History, Catalogue, std.sys.Fs } fails { Refused, StoreError } {
+pub fn delete_book(req: Req, root: str, me: User, id: str) -> Answer needs { VolumeSys, Store, History, Catalogue, std.sys.Fs } fails { Refused, StoreError } {
     if !is_admin(me) { fail stop_with(403, "Administrator access is required.") }
     let .Some(b) = Catalogue.find(id) else { fail stop_with(404, "Book not found") }
     if b.paths.len() == 0 { fail stop_with(404, "Book not found") }
     try {
-        let base = std.sys.Fs.resolve(root)?
-        let folder = std.path.parent(b.paths[0]) ?? base
+        let base = whole_path(root)?
+        let folder = folder_of(b.paths[0]) ?? base
         let path = if folder == base { b.paths[0].clone() } else { folder }
         for o in Catalogue.all() {
             // A stray track beside book folders makes their parent a book too.
-            if o.id != id && o.paths.len() > 0 { if o.paths[0].starts_with("$path/") && (std.path.parent(o.paths[0]) ?? "") != path { fail stop_with(409, "This book's folder also holds other books. Move them out before deleting it.") } }
+            if o.id != id && o.paths.len() > 0 { if o.paths[0].starts_with("$path/") && (folder_of(o.paths[0]) ?? "") != path { fail stop_with(409, "This book's folder also holds other books. Move them out before deleting it.") } }
         }
-        let real = std.sys.Fs.resolve(path)?
-        if !real.starts_with("$base/") { fail stop_with(403, "The book path is outside the managed library.") }
+        let real = whole_path(path)?
+        if real == base || !lies_in(real, base) { fail stop_with(403, "The book path is outside the managed library.") }
         let kind = std.sys.Fs.stat(real)?.kind
-        let gone = if kind == std.sys.FileKind.Dir { try std.sys.Fs.remove_tree(real) } else if kind == std.sys.FileKind.File { try std.sys.Fs.remove(real) } else { fail stop_with(400, "The downloaded book is not a regular file or folder.") }
+        let gone = if kind == std.sys.FileKind.Dir { try remove_folder(real) } else if kind == std.sys.FileKind.File { try std.sys.Fs.remove(real) } else { fail stop_with(400, "The downloaded book is not a regular file or folder.") }
         // Even a removal that failed half way must stop the book being shown as whole.
         let _ = Catalogue.rescan()?
         gone?

@@ -190,9 +190,9 @@ priv fn convert(t: Tools, path: str, root: str, reserve: u64) -> Option<Converte
         let found = if stat is .Ok(s) { layout_of(fd, s.len) ?? Layout.Unknown } else { Layout.Unknown }
         std.sys.close_quiet(move fd)
         if found != Layout.Back { return .None }
-        let real_path = std.sys.Fs.resolve(path)?
+        let real_path = whole_path(path)?
         let old = std.sys.Fs.lstat(real_path)?
-        let dir = std.path.parent(real_path) ?? root
+        let dir = folder_of(real_path) ?? root
         let need = old.len + reserve
         let free = Packing.room(dir) ?? 0
         if free < need { fail Unconverted { why: "not enough free space: needs ${need / MIB_BYTES} MiB with ${free / MIB_BYTES} MiB available" } }
@@ -225,7 +225,7 @@ priv fn convert(t: Tools, path: str, root: str, reserve: u64) -> Option<Converte
         check_copy(old.len, new.len, before, after)?
         Packing.copy_mode(old.mode.to_u32() & 4095, copy)
         let now = std.sys.Fs.lstat(path)?
-        if now.kind != std.sys.FileKind.File || now.file_id() != old.file_id() || now.len != old.len || now.modified.ns != old.modified.ns || std.sys.Fs.resolve(path)? != real_path { fail reject("the file was replaced while it was being converted") }
+        if now.kind != std.sys.FileKind.File || now.file_id() != old.file_id() || now.len != old.len || now.modified.ns != old.modified.ns || whole_path(path)? != real_path { fail reject("the file was replaced while it was being converted") }
         std.sys.Fs.rename(copy, real_path)?
         let timed = if before is .Some(a) { if after is .Some(b) { a.seconds is .Some(_) && b.seconds is .Some(_) } else { false } } else { false }
         .Some(Converted { before: old.len, after: new.len, timed })
@@ -244,7 +244,7 @@ priv fn sized(n: u64) -> str {
 /// Clears what an interrupted run left beside the books it touched.
 priv fn sweep_work(files: Vec<Slow>) -> u64 needs { std.sys.Fs } {
     let dirs: Vec<str> = []
-    for f in files { let d = std.path.parent(f.path) ?? "/"; if !dirs.contains(d) { dirs.push(d) } }
+    for f in files { let d = folder_of(f.path) ?? "/"; if !dirs.contains(d) { dirs.push(d) } }
     let n: u64 = 0
     for d in dirs { for e in std.sys.Fs.list(d) ?? [] { if e.name.starts_with(WORK_PREFIX) && e.kind == std.sys.FileKind.File && (try std.sys.Fs.remove("$d/${e.name}")).is_ok() { n += 1 } } }
     n
@@ -262,7 +262,7 @@ priv fn convert_all(t: Tools, root: str, reserve: u64, id: str, r: FaststartRequ
     for f in files { bytes += f.bytes }
     let total = files.len()
     Jobs.say(id, "Converting $total file(s) to faststart (${sized(bytes)}).\n")
-    let base = (try std.sys.Fs.resolve(root)).ok() ?? root.clone()
+    let base = (try whole_path(root)).ok() ?? root.clone()
     let (converted, skipped, failed) = (0u64, 0u64, 0u64)
     for i in 0..total {
         if std.tasks.scope_cancelled() { fail StoreError { message: "The server stopped." } }

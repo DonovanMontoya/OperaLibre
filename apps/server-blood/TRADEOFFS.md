@@ -69,8 +69,24 @@ One client on the same machine; differences under about 20% are noise.
 - **PDFs are sized by estimate,** and ones packed with LZW or ASCII85 count as unreadable.
 - **One worker does all Libation work, in the order asked.** Rust starts a task per job and they queue for one
   lock. The order is clearer here; nothing runs at the same time either way.
-- **Audible sign-in uses a small terminal module written here** (`server/terminal.blood`). Blood's own terminal
-  package holds C code, which its compiler refuses to build with a Clang installed in a home folder. Linux only.
+- **Audible sign-in uses a small terminal module written here** (`server/terminal.blood`) on Linux. Blood's own terminal
+  package holds C code, which its compiler refuses to build with a Clang installed in a home folder. macOS and Windows use
+  that package. On Windows the screen is 8,000 wide, since Windows breaks long addresses itself, and its colour codes are taken out.
+- **What differs between systems is in one file** (`server/system.blood`), with the nearest thing each has:
+  - *Windows: no other program can read the database while the server runs.* Blood's SQLite cannot share its log there, so it
+    keeps the file to itself. Rust lets others in. `--export-json` works only with the server stopped.
+  - *Windows: the two processes talk over a port of this machine*, since Blood has no local sockets there. Whoever connects
+    has to know 32 random bytes from a file in the user's own folder for temporary files.
+  - *Windows: a new web app is put in place in two steps*, so a page asked for in between can be missing. Linux and macOS
+    swap the folders in one. Rust does it in two everywhere.
+  - *Windows: files that make up one answer are removed when it has been sent*, not before, so a server that is killed
+    leaves them until the next start.
+  - *Windows has no time zone files*, so nightly times go by a table of what each zone does from now on
+    (`core/zone_rules.blood`). It is wrong in Ramadan for Gaza and Hebron, and new rules need a new build.
+  - *Windows: only `.exe` programs are started.* An aligner that npm installed is a `.cmd` file; its script is read out of
+    that and started with Node.js. Any other `.cmd` or `.bat` named in the settings does not work. Rust can run them, but
+    finds npm's file for other systems first, which it cannot start.
+  - *macOS: a move of the library is copied through this program*, not by the system.
 - **Outside services are reached over rustls, as in Rust** (`shield/`): Libro.fm, OpenAI, the model for notes, Cloudflare, the
   gift broker and updates. It is the only part of this server that is not Blood, since Blood's own TLS has not been audited and
   passwords travel over it. It has the same versions, provider and key exchange as the Rust server, so TLS 1.2 works too, and
@@ -195,7 +211,9 @@ One client on the same machine; differences under about 20% are noise.
 - **Measuring loudness two at a time** only happens with 8 or more cores; the single path has no test here.
 - **Security.** Blood's cryptography has not been audited, and nobody has attacked this server. Keep it
   off the internet.
-- **Other systems.** Linux on x86-64 only.
+- **Other systems.** This is used on Linux on x86-64. For Windows, macOS and Linux on ARM,
+  `.github/workflows/blood-server.yml` builds it and runs the comparisons with Rust that need nothing else
+  (`elsewhere.py`). Not run there: gifts, notes, making maps, Libro.fm, updates, and use by a person.
 - **Libation** is only tested against a made-up one (`fake_libation.py`). No real Audible account, sign-in page
   or download has been tried, and the 100 and 1,000 download limits and the 10 minute sign-in limit are not
   reached in tests.

@@ -264,7 +264,7 @@ priv fn make_archive(s: gifts.Setup, chosen: Vec<Given>, about: str, mut from: S
     // Written where it will stay, so that a gift that is kept is not copied.
     let folder = if s.retain_sender_state { resting_folder() } else { g.folder.clone() }
     try {
-        if !std.sys.Fs.exists(folder)? { std.sys.Fs.make_dir_all(std.path.parent(folder) ?? "/")?; std.sys.Fs.create_dir_mode(folder, if s.retain_sender_state { 448 } else { 493 })? }
+        if !std.sys.Fs.exists(folder)? { std.sys.Fs.make_dir_all(folder_of(folder) ?? "/")?; std.sys.Fs.create_dir_mode(folder, if s.retain_sender_state { 448 } else { 493 })? }
         if (Packing.room(folder) ?? 0) < total + 1048576 + g.reserve { fail stop_with(507, "Not enough space to prepare this share.") }
         let path = if s.retain_sender_state { "$folder/archive-stage-${random_hex(12)?}" } else { "$folder/$ARCHIVE_PREFIX${new_session_token()?}.zip" }
         errdefer { let _ = try std.sys.Fs.remove(path) }

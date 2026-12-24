@@ -301,7 +301,7 @@ priv fn book_notes(book: str) -> str needs { Notes, Store } {
 }
 
 /// `chapter-notes` under a book. `mode` is what follows it. `.None` for a method it does not have.
-pub fn book_notes_route(req: Req, data: str, me: User, id: str, mode: Option<str>) -> Option<Answer> needs { Notes, Store, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+pub fn book_notes_route(req: Req, data: str, me: User, id: str, mode: Option<str>) -> Option<Answer> needs { VolumeSys, Notes, Store, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
     let m = req.head.method
     let get = m == http.Method.Get || m == http.Method.Head
     let post = m == http.Method.Post
@@ -317,7 +317,7 @@ pub fn book_notes_route(req: Req, data: str, me: User, id: str, mode: Option<str
         if Notes.forget(id) is .Some(run) { while Notes.is_working(run) { std.sys.Clock.sleep(std.time.millis(50)) } }
         let _ = Store.write([Statement { text: "DELETE FROM documents WHERE name = ?1", values: [text("$NOTES_NAME$id")] }])?
         let folder = transcripts_of(data, id)
-        if std.sys.Fs.exists(folder) ?? false { if (try std.sys.Fs.remove_tree(folder)) is .Err(_) { fail StoreError { message: "saved transcripts could not be removed" } } }
+        if std.sys.Fs.exists(folder) ?? false { if (try remove_folder(folder)) is .Err(_) { fail StoreError { message: "saved transcripts could not be removed" } } }
         return .Some(answer(204, "", "", req))
     }
     if post { if !Notes.add(id, std.num.max(b.book.chapters.len(), 1), how, new_job_id()?) { fail stop_with(409, "Notes for this book are already being made.") } }
@@ -433,7 +433,7 @@ priv fn write_book(r: NotesRun, root: str, data: str, env: Vec<str>) -> Option<s
     let model = if code == "en" { "base.en" } else { "base" }
     let folder = "$data/sync-work/run-notes-${r.id}"
     if (try std.sys.Fs.make_dir_all(folder)) is .Err(_) { fail NotesEnd { why: .Some("Could not create a work folder") } }
-    defer { let _ = try std.sys.Fs.remove_tree(folder) }
+    defer { clear_away(folder) }
     let bench = Bench { job: "notes-${r.id}", run: if tools is .Some(t) { t.clone() } else { Runtime { cli: "", args: [], ffmpeg: .None, recognizer: .None } }, folder: folder.clone(), env: env.clone(), ahead: false }
     let (missed, first) = (0u64, "")
     let prior: Vec<(str, str)> = []

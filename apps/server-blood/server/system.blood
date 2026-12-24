@@ -1,0 +1,436 @@
+/// What differs between Linux, macOS and Windows. The server is made for Linux; the others get the nearest thing their own
+/// system has, and where there is none that is said here. Every value and layout is that system's own: a name that exists
+/// on two of them rarely means the same numbers.
+namespace operalibre
+
+/// `struct statvfs` on 64-bit Linux.
+@repr(C)
+pub struct VolumeStat { bsize: u64, frsize: u64, blocks: u64, bfree: u64, bavail: u64, files: u64, ffree: u64, favail: u64, fsid: u64, flag: u64, namemax: u64, a: u64, b: u64, c: u64 }
+
+/// `struct statvfs` on macOS, which counts in 32 bits.
+@repr(C)
+pub struct MacVolumeStat { bsize: u64, frsize: u64, blocks: u32, bfree: u32, bavail: u32, files: u32, ffree: u32, favail: u32, fsid: u64, flag: u64, namemax: u64 }
+
+/// `struct proc_bsdinfo` on macOS.
+@repr(C)
+pub struct MacProcess { flags: u32, status: u32, xstatus: u32, pid: u32, parent: u32, ids: [u32; 7], names: [u8; 48], more: [u32; 6], seconds: u64, micros: u64 }
+
+@repr(C)
+pub struct MacPath { bytes: [u8; 4096] }
+
+/// `PROCESSENTRY32W`.
+@repr(C)
+pub struct WinProcess { size: u32, used: u32, pid: u32, gap: u32, heap: u64, module: u32, threads: u32, parent: u32, urgency: i32, flags: u32, name: [u16; 260], rest: u32 }
+
+/// A handle where Blood's own library passes a pointer, since a function has one shape in a program.
+@derive(Copy)
+@repr(transparent)
+pub struct WinHandle { it: u64 }
+
+pub shareable extern service VolumeSys {
+    @target(os: "linux") fn statvfs(path: std.ffi.CStr, mut out: VolumeStat) -> i32 fails { std.os.Errno } = "statvfs";
+    @target(os: "linux", os: "macos") fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod";
+    @target(os: "linux", os: "macos") fn kill(pid: i32, signal: i32) -> i32 = "kill";
+    @target(os: "linux") fn mallopt(what: i32, value: i32) -> i32 = "mallopt";
+    @target(os: "linux") fn malloc_trim(keep: u64) -> i32 = "malloc_trim";
+    @target(os: "linux", os: "macos") fn utimensat(folder: i32, path: std.ffi.CStr, times: std.os.FileTimes, flags: i32) -> i32 fails { std.os.Errno } = "utimensat";
+    @target(os: "linux") fn copy_file_range(from: i32, from_at: Option<std.ffi.Ptr<i64>>, to: i32, to_at: Option<std.ffi.Ptr<i64>>, len: u64, flags: u32) -> i64 fails { std.os.Errno } = "copy_file_range";
+    @target(os: "linux") fn sync_file_range(fd: i32, at: i64, len: i64, how: u32) -> i32 = "sync_file_range";
+    @target(os: "linux") fn renameat2(from_folder: i32, from: std.ffi.CStr, to_folder: i32, to: std.ffi.CStr, how: u32) -> i32 fails { std.os.Errno } = "renameat2";
+    @target(os: "linux") fn syncfs(fd: i32) -> i32 = "syncfs";
+    @target(os: "macos") fn mac_statvfs(path: std.ffi.CStr, mut out: MacVolumeStat) -> i32 fails { std.os.Errno } = "statvfs";
+    @target(os: "macos") fn proc_pidinfo(pid: i32, what: i32, arg: u64, mut out: MacProcess, size: i32) -> i32 = "proc_pidinfo";
+    @target(os: "macos") fn proc_pidpath(pid: i32, mut out: MacPath, size: u32) -> i32 = "proc_pidpath";
+    @target(os: "macos") fn sync() = "sync";
+    @target(os: "macos") fn renamex_np(from: std.ffi.CStr, to: std.ffi.CStr, how: u32) -> i32 fails { std.os.Errno } = "renamex_np";
+    @target(os: "windows") fn GetDiskFreeSpaceExW(@ptr path: [u16], mut free: u64, mut all: u64, mut left: u64) -> i32 = "GetDiskFreeSpaceExW";
+    @target(os: "windows") fn CreateToolhelp32Snapshot(what: u32, pid: u32) -> u64 = "CreateToolhelp32Snapshot";
+    @target(os: "windows") fn Process32FirstW(list: u64, mut out: WinProcess) -> i32 = "Process32FirstW";
+    @target(os: "windows") fn Process32NextW(list: u64, mut out: WinProcess) -> i32 = "Process32NextW";
+    @target(os: "windows") fn OpenProcess(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess";
+    @target(os: "windows") fn GetProcessTimes(process: u64, mut began: u64, mut ended: u64, mut kernel: u64, mut user: u64) -> i32 = "GetProcessTimes";
+    @target(os: "windows") fn QueryFullProcessImageNameW(process: u64, flags: u32, @ptr mut out: [u16], mut size: u32) -> i32 = "QueryFullProcessImageNameW";
+    @target(os: "windows") fn TerminateProcess(process: Option<WinHandle>, code: u32) -> i32 = "TerminateProcess";
+    @target(os: "windows") fn WaitForSingleObject(it: u64, ms: u32) -> u32 = "WaitForSingleObject";
+    @target(os: "windows") fn Sleep(ms: u32) = "Sleep";
+    @target(os: "windows") fn getpeername(socket: u64, mut out: std.os.SockAddrIn, mut size: std.os.SockLen) -> i32 = "getpeername";
+    @target(os: "windows") fn CloseHandle(handle: u64) -> i32 = "CloseHandle";
+}
+
+// Names.
+
+/// What the releases call this system.
+pub fn platform() -> str {
+    let kind = if std.os.host_arch_raw() is .Some(.Aarch64) { "arm64" } else { "x64" }
+    match std.os.target() { .Linux => "linux-$kind", .MacOs => "macos-$kind", .Windows => "windows-$kind", .Wasm => "wasm" }
+}
+/// A program's file name here.
+pub fn program(name: str) -> str { if std.os.windows() { "$name.exe" } else { name.clone() } }
+/// Where `path` really is, links followed.
+pub fn whole_path(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { plain_path(std.sys.Fs.resolve(path)?) }
+/// What stands between two folders in PATH.
+pub fn path_mark() -> str { if std.os.windows() { ";" } else { ":" } }
+/// The folders programs are looked for in.
+pub fn search_path() -> Vec<str> needs { std.sys.Env } {
+    let word = std.sys.Env.var("PATH") ?? ""
+    [plain_path(d) for d in word.split(path_mark()) if d.len() > 0]
+}
+
+/// The folder for short-lived things. A socket's path has little room, so on a Mac it is not the long one the system names.
+pub fn scratch_folder() -> str needs { std.sys.Env } {
+    if !std.os.windows() { return "/tmp" }
+    for k in ["TEMP", "TMP"] { if std.sys.Env.var(k) is .Some(p) { if p.len() > 0 { return plain_path(p) } } }
+    "C:/Windows/Temp"
+}
+
+/// The folder this program lies in.
+pub fn own_folder() -> str needs { std.sys.Fs, std.sys.Process } {
+    if std.os.linux() { return folder_of(std.sys.Fs.resolve("/proc/self/exe") ?? "/") ?? "/" }
+    let at = std.sys.Process.self_path() ?? "/"
+    folder_of(whole_path(at) ?? plain_path(at)) ?? "/"
+}
+
+// Memory.
+
+/// Has the C library give large blocks back to the system when they are freed. By default each of the
+/// many worker threads keeps the largest it ever used, which added up to a gigabyte for a big library.
+pub fn return_memory() needs { VolumeSys } {
+    if std.os.target() is .Linux {
+        // Blood changes the same settings itself, once, when the first large block is asked for. Ask for one now, so
+        // that it does not undo these later.
+        let first = std.bytes.Bytes.with_capacity(1048576)
+        first.push_byte(0)
+        let _ = first.len().black_box()
+        // The size past which a block is its own mapping, how much free memory to keep, and how many heaps.
+        let settings: Vec<(i32, i32)> = [(-3, 262144), (-1, 8388608), (-8, 4)]
+        for (what, value) in settings { let _ = VolumeSys.mallopt(what, value) }
+    }
+}
+
+/// Hands back what is free now. Small pieces stay with the thread that used them until this is asked for.
+pub fn give_back() needs { VolumeSys } { if std.os.target() is .Linux { let _ = VolumeSys.malloc_trim(0) } }
+
+// Processes.
+
+/// The program with this number: the one above it, when it began, so that a reused number is not mistaken for it, and the
+/// file it runs. What cannot be told is empty.
+pub struct ProcessFacts { pub parent: u64, pub began: str, pub path: str }
+
+pub fn process_facts(pid: u64) -> Option<ProcessFacts> needs { VolumeSys, std.sys.Fs } {
+    if pid == 0 || pid > 2147483647 { return .None }
+    match std.os.target() { .Linux => linux_process("$pid"), .MacOs => mac_process(pid.to_i32()), .Windows => windows_process(pid.to_u32()), .Wasm => .None }
+}
+
+priv fn linux_process(pid: str) -> Option<ProcessFacts> needs { std.sys.Fs } {
+    // Files there claim to be empty, so they are read without asking their size.
+    let some = std.bytes.Bytes.new()
+    try {
+        let fd = std.sys.Fs.open("/proc/$pid/stat", .Read)?
+        defer std.sys.close_quiet(move fd)
+        let _ = std.sys.Fs.read_at(fd, 0, 4096, mut some)?
+    } catch { std.sys.IoError { .. } => return .None }
+    let line = std.text.from_utf8_lossy(some)
+    // The program's name comes before this and may hold anything.
+    let words = line.split(") ")
+    let rest = words[words.len() - 1].split(" ")
+    if rest.len() < 20 { return .None }
+    let its: Option<str> = try std.sys.Fs.read_link("/proc/$pid/exe")
+    let above: Option<u64> = try std.num.parse_u64(rest[1])
+    .Some(ProcessFacts { parent: above ?? 0, began: rest[19].clone(), path: its ?? "" })
+}
+
+priv fn mac_process(pid: i32) -> Option<ProcessFacts> needs { VolumeSys } {
+    if std.os.target() is .MacOs {
+        let p = MacProcess { flags: 0, status: 0, xstatus: 0, pid: 0, parent: 0, ids: [0; 7], names: [0; 48], more: [0; 6], seconds: 0, micros: 0 }
+        if VolumeSys.proc_pidinfo(pid, 3, 0, mut p, 136) != 136 { return .None }
+        let at = MacPath { bytes: [0; 4096] }
+        let n = VolumeSys.proc_pidpath(pid, mut at, 4096)
+        return .Some(ProcessFacts { parent: p.parent.to_u64(), began: "${p.seconds}.${p.micros}", path: if n > 0 { std.text.from_utf8_lossy(at.bytes[..n.to_u64()]) } else { "" } })
+    }
+    .None
+}
+
+priv fn windows_process(pid: u32) -> Option<ProcessFacts> needs { VolumeSys } {
+    if std.os.target() is .Windows {
+        let parent: Option<u32> = .None
+        for (child, above) in windows_processes() { if child == pid { parent = .Some(above) } }
+        let .Some(above) = parent else { return .None }
+        let (began, path) = windows_program(pid)
+        return .Some(ProcessFacts { parent: above.to_u64(), began: if began > 0 { "$began" } else { "" }, path })
+    }
+    .None
+}
+
+/// Every process with the one above it.
+priv fn windows_processes() -> Vec<(u32, u32)> needs { VolumeSys } {
+    let out: Vec<(u32, u32)> = []
+    if std.os.target() is .Windows {
+        let list = VolumeSys.CreateToolhelp32Snapshot(2, 0)
+        if list == 18446744073709551615 { return out }
+        let p = WinProcess { size: 568, used: 0, pid: 0, gap: 0, heap: 0, module: 0, threads: 0, parent: 0, urgency: 0, flags: 0, name: [0; 260], rest: 0 }
+        let more = VolumeSys.Process32FirstW(list, mut p)
+        while more != 0 { out.push((p.pid, p.parent)); more = VolumeSys.Process32NextW(list, mut p) }
+        let _ = VolumeSys.CloseHandle(list)
+    }
+    out
+}
+
+/// When a process began, or 0, and its file.
+priv fn windows_program(pid: u32) -> (u64, str) needs { VolumeSys } {
+    if std.os.target() is .Windows {
+        let it = VolumeSys.OpenProcess(4096, 0, pid)
+        if it == 0 { return (0, "") }
+        let (began, ended, kernel, user) = (0u64, 0u64, 0u64, 0u64)
+        let told = VolumeSys.GetProcessTimes(it, mut began, mut ended, mut kernel, mut user) != 0
+        let name: Vec<u16> = std.Vec.filled(4096, 0)
+        let size: u32 = 4096
+        let named = VolumeSys.QueryFullProcessImageNameW(it, 0, mut name[..], mut size) != 0
+        let _ = VolumeSys.CloseHandle(it)
+        return (if told { began } else { 0 }, if named { std.utf16.utf16_to_utf8_lossy(name[..size.to_u64()]) } else { "" })
+    }
+    (0, "")
+}
+
+/// Whether there is such a process. True when it cannot be told.
+pub fn is_there(pid: u64) -> bool needs { VolumeSys, std.sys.Fs } {
+    if std.os.target() is .Linux { return !(std.sys.Fs.exists("/proc/self") ?? false) || (std.sys.Fs.exists("/proc/$pid") ?? true) }
+    process_facts(pid) is .Some(_)
+}
+
+/// Ends a program that was started with a group of its own, and everything it started.
+pub fn end_group(pid: u32) needs { VolumeSys } {
+    if std.os.target() is .Windows { end_windows_tree(pid); return }
+    if std.os.target() is .Linux | .MacOs { let _ = VolumeSys.kill(0 - pid.to_i32(), 9) }
+}
+
+/// When a process began, so a reused number is not mistaken for it. Empty when it cannot be told.
+pub fn started_at(pid: u32) -> str needs { VolumeSys, std.sys.Fs } { if process_facts(pid.to_u64()) is .Some(p) { p.began.clone() } else { "" } }
+
+/// Ends what an earlier process left running, if `pid` is still the program that began at `began`.
+pub fn end_left_behind(pid: str, began: str) needs { VolumeSys, std.sys.Fs } {
+    let n: Option<u32> = try std.num.parse_u32(pid)
+    if n is .Some(p) { if p > 1 && p < 2147483647 && began.len() > 0 && started_at(p) == began { end_group(p) } }
+}
+
+/// Windows has no groups. A number is used again soon, so only a program that began after the one above it is its child.
+priv fn end_windows_tree(pid: u32) needs { VolumeSys } {
+    if std.os.target() is .Windows {
+        let all = windows_processes()
+        let line: Vec<(u32, u64)> = [(pid, windows_program(pid).0)]
+        let at: u64 = 0
+        while at < line.len() {
+            let (above, since) = line[at]
+            at += 1
+            for (child, parent) in all { if parent == above && child != pid && child != 0 { let began = windows_program(child).0; if began >= since && began > 0 { line.push((child, began)) } } }
+        }
+        let ended: Vec<u64> = []
+        for (one, _) in line {
+            let it = VolumeSys.OpenProcess(1048577, 0, one)
+            if it != 0 { let _ = VolumeSys.TerminateProcess(.Some(WinHandle { it }), 9); ended.push(it) }
+        }
+        // It keeps its files until it is gone, which is a moment later.
+        for it in ended { let _ = VolumeSys.WaitForSingleObject(it, 2000); let _ = VolumeSys.CloseHandle(it) }
+    }
+}
+
+// Files.
+
+/// Bytes an ordinary user may still write to the volume holding `path`.
+pub fn free_space(path: str) -> Option<u64> needs { VolumeSys } {
+    match std.os.target() { .Linux => linux_space(path), .MacOs => mac_space(path), .Windows => windows_space(path), .Wasm => .None }
+}
+priv fn linux_space(path: str) -> Option<u64> needs { VolumeSys } {
+    if std.os.target() is .Linux {
+        let s = VolumeStat { bsize: 0, frsize: 0, blocks: 0, bfree: 0, bavail: 0, files: 0, ffree: 0, favail: 0, fsid: 0, flag: 0, namemax: 0, a: 0, b: 0, c: 0 }
+        return try {
+            provide { std.mem.Arena } { let _ = VolumeSys.statvfs(std.ffi.CStr.from_str(path)?, mut s)? }
+            .Some(s.bavail * s.frsize)
+        } catch { _ => .None }
+    }
+    .None
+}
+priv fn mac_space(path: str) -> Option<u64> needs { VolumeSys } {
+    if std.os.target() is .MacOs {
+        let s = MacVolumeStat { bsize: 0, frsize: 0, blocks: 0, bfree: 0, bavail: 0, files: 0, ffree: 0, favail: 0, fsid: 0, flag: 0, namemax: 0 }
+        return try {
+            provide { std.mem.Arena } { let _ = VolumeSys.mac_statvfs(std.ffi.CStr.from_str(path)?, mut s)? }
+            .Some(s.bavail.to_u64() * s.frsize)
+        } catch { _ => .None }
+    }
+    .None
+}
+priv fn windows_space(path: str) -> Option<u64> needs { VolumeSys } {
+    if std.os.target() is .Windows {
+        let wide = std.utf16.utf8_to_utf16(path)
+        wide.push(0)
+        let (free, all, left) = (0u64, 0u64, 0u64)
+        return if VolumeSys.GetDiskFreeSpaceExW(wide[..], mut free, mut all, mut left) != 0 { .Some(free) } else { .None }
+    }
+    .None
+}
+
+/// Windows keeps a file to its owner by where it lies.
+pub fn give_mode(path: str, mode: u32) needs { VolumeSys } {
+    if std.os.target() is .Linux | .MacOs { try { provide { std.mem.Arena } { let _ = VolumeSys.chmod(std.ffi.CStr.from_str(path)?, mode)? } } catch { _ => () } }
+}
+pub fn same_mode(from: str, to: str) needs { VolumeSys, std.sys.Fs } { if (try std.sys.Fs.lstat(from)) is .Ok(s) { give_mode(to, s.mode.to_u32() & 511) } }
+
+pub fn give_time(path: str, when: std.os.Timespec) needs { VolumeSys, std.sys.Fs } {
+    if std.os.target() is .Linux { try { provide { std.mem.Arena } { let _ = VolumeSys.utimensat(-100, std.ffi.CStr.from_str(path)?, std.os.FileTimes { access: when, modified: when }, 0)? } } catch { _ => () } }
+    if std.os.target() is .MacOs { try { provide { std.mem.Arena } { let _ = VolumeSys.utimensat(-2, std.ffi.CStr.from_str(path)?, std.os.FileTimes { access: when, modified: when }, 0)? } } catch { _ => () } }
+    if std.os.target() is .Windows { let t = std.sys.FileTime.At { value: std.time.Timestamp { ns: when.sec * 1000000000 + when.nsec } }; let _ = try std.sys.Fs.set_times(path, t, t) }
+}
+
+/// Removes a folder with all in it. Windows removes nothing that is open, and a program that just ended lets go of its files
+/// a moment later. Where Blood's own way finds a folder below this one not empty, what is in it goes first.
+pub fn remove_folder(path: str) needs { VolumeSys, std.sys.Fs } fails { std.sys.IoError } {
+    if std.os.target() is .Windows {
+        for _ in 0..10 {
+            if (try std.sys.Fs.remove_tree(path)).is_ok() { return }
+            if empty_folder(path) { break }
+            VolumeSys.Sleep(200)
+        }
+    }
+    std.sys.Fs.remove_tree(path)?
+}
+/// Whether all that was in the folder is gone.
+priv fn empty_folder(path: str) -> bool needs { std.sys.Fs } {
+    let gone = true
+    for e in std.sys.Fs.list(path) ?? [] {
+        let one = "$path/${e.name}"
+        // A link goes with this, and is not followed.
+        if (try std.sys.Fs.remove_tree(one)).is_ok() { continue }
+        if e.kind != std.sys.FileKind.Dir || !empty_folder(one) || (try std.sys.Fs.remove_tree(one)) is .Err(_) { gone = false }
+    }
+    gone
+}
+/// The same, where nothing can be done if it stays.
+pub fn clear_away(folder: str) needs { VolumeSys, std.sys.Fs } { let _ = try remove_folder(folder) }
+
+/// Swaps two folders in one step, so that at no moment one is missing. Not every file system can, and Windows never.
+pub fn trade_places(a: str, b: str) -> bool needs { VolumeSys } {
+    if std.os.target() is .Linux { return try { provide { std.mem.Arena } { VolumeSys.renameat2(-100, std.ffi.CStr.from_str(a)?, -100, std.ffi.CStr.from_str(b)?, 2)? == 0 } } catch { _ => false } }
+    if std.os.target() is .MacOs { return try { provide { std.mem.Arena } { VolumeSys.renamex_np(std.ffi.CStr.from_str(a)?, std.ffi.CStr.from_str(b)?, 2)? == 0 } } catch { _ => false } }
+    false
+}
+
+/// Has everything below `path` on the disk, with one request instead of one for each of thousands of files. Windows has no
+/// such request for an ordinary user, so there each file is asked for.
+pub fn settle_disk(path: str) needs { VolumeSys, std.sys.Fs } {
+    if std.os.target() is .Linux {
+        let .Ok(fd) = move (try std.sys.Fs.open(path, .Read)) else { return }
+        let _ = VolumeSys.syncfs(std.os.Fd.borrow(fd).raw_fd())
+        std.sys.close_quiet(move fd)
+    }
+    if std.os.target() is .MacOs { VolumeSys.sync() }
+    if std.os.target() is .Windows { settle_each(path) }
+}
+priv fn settle_each(path: str) needs { std.sys.Fs } {
+    for e in std.sys.Fs.list(path) ?? [] {
+        let one = "$path/${e.name}"
+        if e.kind == std.sys.FileKind.Dir { settle_each(one); continue }
+        let .Ok(fd) = move (try std.sys.Fs.open(one, .ReadWrite)) else { continue }
+        let _ = try std.sys.Fs.sync(fd, .Stable)
+        std.sys.close_quiet(move fd)
+    }
+}
+
+/// Has the kernel copy up to `most` bytes from where the first file is read to where the second is written. `.None` when it
+/// cannot, which only Linux can.
+pub fn kernel_copy(from: i32, to: i32, most: u64) -> Option<u64> needs { VolumeSys } {
+    if std.os.target() is .Linux { return match (try VolumeSys.copy_file_range(from, .None, to, .None, most, 0)) { .Ok(k) => .Some(std.num.max(k, 0).to_u64()), .Err(_) => .None } }
+    .None
+}
+/// Has what was written begin its way to the disk.
+pub fn begin_writing(fd: i32, at: u64, len: u64) needs { VolumeSys } { if std.os.target() is .Linux { let _ = VolumeSys.sync_file_range(fd, at.to_i64(), len.to_i64(), 2) } }
+
+/// Whether an open file's name can go at once. Windows has no way back to a file that has none, so there it goes when the
+/// file is closed.
+pub fn outlives_its_name() -> bool { !std.os.windows() }
+/// Opens a file that is open already once more. It may have no name any more.
+pub fn open_again(f: FileBody) -> Option<std.os.Fd> needs { std.sys.Fs } {
+    let number = std.os.Fd.borrow(f.fd).raw_fd()
+    let name = if std.os.linux() { "/proc/self/fd/$number" } else if std.os.macos() { "/dev/fd/$number" } else { f.path.clone() }
+    let again: Option<std.os.Fd> = try std.sys.Fs.open(name, .Read)
+    move again
+}
+
+/// The address at the other end of a connection, or an empty one when it is already gone.
+pub fn peer_of(fd: std.os.Fd) -> str needs { VolumeSys, std.os.Libc } {
+    let from = std.os.SockAddrIn { len: 0u8, family: 0u8, port: 0u16, addr: 0u32, zero: [0u8; 120] }
+    let size = std.os.SockLen { len: 128 }
+    try {
+        if std.os.target() is .Windows {
+            let told = std.os.with_win32_socket(std.os.Fd.borrow(fd)) { s => provide { VolumeSys } { VolumeSys.getpeername(s, mut from, mut size) } } ?? -1
+            if told != 0 { return "" }
+        } else { std.os.Libc.getpeername(std.os.Fd.borrow(fd).raw_fd(), mut from, mut size)? }
+        plain_address(std.os.sockaddr_decode(from, size.len)?.ip().text())
+    } catch { std.os.Errno { .. } => "" }
+}
+
+// Where the process with the connections and the one with the requests meet.
+
+/// Linux and macOS have sockets that are files, which only this user can open. Blood has none for Windows, so there it is a
+/// port of this machine, and whoever comes to it has to know the word in a file that only this user can read.
+pub fn open_meeting(address: str) -> std.os.Fd needs { VolumeSys, std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    if !std.os.windows() { return std.os.unix_listen(address, 128)? }
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: 0 }, std.sys.ListenOptions {})?
+    errdefer std.sys.Net.close_quiet(move fd)
+    let word = ""
+    for b in std.sys.Random.bytes(32)? { std.text.push_hex_u64(mut word, b.to_u64(), 2) }
+    std.sys.Fs.write_atomic(address, "${std.sys.Net.local_port(fd)?} $word")?
+    fd
+}
+
+/// The word a visitor has to know, or an empty one where none is needed.
+pub fn meeting_word(address: str) -> str needs { std.sys.Fs } {
+    if !std.os.windows() { return "" }
+    let words = (std.sys.Fs.read_text(address) ?? "").split(" ")
+    if words.len() == 2 { words[1].clone() } else { "" }
+}
+
+/// Goes to the meeting place.
+pub fn go_meet(address: str) -> Option<std.os.Fd> needs { std.os.Libc, std.sys.Net, std.sys.Fs } {
+    let fd: Option<std.os.Fd> = if std.os.windows() { try visit(address) } else { try std.os.unix_connect(address) }
+    move fd
+}
+priv fn visit(address: str) -> std.os.Fd needs { std.sys.Net, std.sys.Fs } fails { std.sys.IoError } {
+    let words = (std.sys.Fs.read_text(address) ?? "").split(" ")
+    let port: Option<u16> = try std.num.parse_u16(words[0])
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: port ?? 0 }, .None)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, std.bytes.of_str("${meeting_word(address)} ${std.os.current_pid()}\n")[..])?
+    fd
+}
+
+/// Waits for the next one to come and tells which process it is. `.None` when it was not one of ours.
+pub fn meet(listener: std.os.Fd, word: str, mut pid: i32) -> Option<std.os.Fd> needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { std.os.Errno } {
+    pid = 0
+    if !std.os.windows() {
+        let fd = std.os.unix_accept(listener)?
+        if (try std.os.unix_peer(fd)) is .Ok(p) { pid = p.pid() ?? 0 }
+        return .Some(fd)
+    }
+    let fd = try { std.sys.Net.accept(listener)? } catch { std.sys.IoError { .. } => fail std.os.Errno { code: std.os.EIO } }
+    let said = std.bytes.Bytes.new()
+    let good = try {
+        std.sys.Net.set_nonblocking(fd, true)?
+        let began = std.sys.Clock.now()
+        // Nothing follows the line until it is answered.
+        while said.len() == 0 || said.view_of()[said.len() - 1] != '\n' {
+            if said.len() > 200 || std.sys.Clock.now() - began > 2000000000 { break }
+            match (try std.sys.Net.recv_upto(fd, mut said, 100)) {
+                .Ok(n) => if n == 0 { break },
+                .Err(e) => { if e.kind != std.sys.IoKind.WouldBlock { break }; std.sys.Clock.sleep(std.time.millis(1)) },
+            }
+        }
+        std.sys.Net.set_nonblocking(fd, false)?
+        let words = std.text.from_utf8_lossy(said).trim().clone().split(" ")
+        let n: Option<i32> = if words.len() == 2 { try std.num.parse_i32(words[1]) } else { .None }
+        pid = n ?? 0
+        words.len() == 2 && word.len() == 64 && std.crypto.ct_eq(words[0], word)
+    } catch { std.sys.IoError { .. } => false }
+    if good { return .Some(fd) }
+    std.sys.Net.close_quiet(move fd)
+    .None
+}

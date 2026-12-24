@@ -9,7 +9,10 @@ use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::mem::ManuallyDrop;
 use std::net::TcpStream;
+#[cfg(unix)]
 use std::os::fd::{FromRawFd, IntoRawFd};
+#[cfg(windows)]
+use std::os::windows::io::{FromRawSocket, IntoRawSocket};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
@@ -260,9 +263,10 @@ pub unsafe extern "C" fn opera_shield_trust(pem: *const u8, len: usize) -> i32 {
 /// stays the caller's after a 0.
 ///
 /// # Safety
-/// `name` must point to `len` readable bytes and `fd` be an open socket nobody else uses until it is given back.
+/// `name` must point to `len` readable bytes and `fd` be an open socket nobody else uses until it is given back: a file
+/// descriptor, or a `SOCKET` on Windows.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn opera_shield_begin(fd: i32, name: *const u8, len: usize, h2: i32) -> u64 {
+pub unsafe extern "C" fn opera_shield_begin(fd: i64, name: *const u8, len: usize, h2: i32) -> u64 {
     // SAFETY: promised by the caller.
     let name = unsafe { bytes(name, len) };
     let begun = catch_unwind(|| {
@@ -270,7 +274,11 @@ pub unsafe extern "C" fn opera_shield_begin(fd: i32, name: *const u8, len: usize
         let config = CONFIGS.get()?[usize::from(h2 != 0)].clone();
         let tls = ClientConnection::new(config, name.to_owned()).ok()?;
         // SAFETY: the caller gives the socket away. `ManuallyDrop` leaves it open if this fails.
-        let socket = ManuallyDrop::new(unsafe { TcpStream::from_raw_fd(fd) });
+        #[cfg(unix)]
+        let socket = ManuallyDrop::new(unsafe { TcpStream::from_raw_fd(i32::try_from(fd).ok()?) });
+        #[cfg(windows)]
+        let socket =
+            ManuallyDrop::new(unsafe { TcpStream::from_raw_socket(u64::try_from(fd).ok()?) });
         socket.set_nonblocking(true).ok()?;
         let mut all = links();
         all.last += 1;
@@ -351,7 +359,10 @@ pub extern "C" fn opera_shield_end(id: u64, keep: i32) {
     // SAFETY: the connection was just taken out of the list, so this is the only time its socket is taken.
     let socket = unsafe { ManuallyDrop::take(&mut l.socket) };
     if keep != 0 {
+        #[cfg(unix)]
         let _ = socket.into_raw_fd();
+        #[cfg(windows)]
+        let _ = socket.into_raw_socket();
     }
 }
 

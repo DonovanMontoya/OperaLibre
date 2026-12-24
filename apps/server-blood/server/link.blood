@@ -209,9 +209,10 @@ pub fn unpack(head: std.bytes.Bytes) -> Answer needs { std.sys.Fs } fails { Lost
         // The first one names the file made for this answer.
         let own = pieces[0].clone()
         let opened = open_same(own.path, std.sys.FileId { dev: own.dev, low: own.inode })
-        if library.file_name(own.path).starts_with(ARCHIVE_PREFIX) { let _ = try std.sys.Fs.remove(own.path) }
+        let ours = library.file_name(own.path).starts_with(ARCHIVE_PREFIX)
+        if ours && outlives_its_name() { let _ = try std.sys.Fs.remove(own.path) }
         let .Some(file) = move opened else { fail Lost { during: "file" } }
-        return Answer { bytes: move bytes, file: .Some(FileBody { fd: move file, path: own.path.clone(), at: 0, end: 0 }), keep, pieces: [pieces[i].clone() for i in 1..pieces.len()] }
+        return Answer { bytes: move bytes, file: .Some(FileBody { fd: move file, path: own.path.clone(), at: 0, end: 0, temporary: ours }), keep, pieces: [pieces[i].clone() for i in 1..pieces.len()] }
     }
     let path = std.text.from_utf8_lossy(head.view_of()[early..])
     let id = std.sys.FileId { dev: take_u64(head, 40), low: take_u64(head, 48) }

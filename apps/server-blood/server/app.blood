@@ -12,17 +12,20 @@ pub layer Handler.Live(root: str, web: WebSettings, limits: FileLimits): Handler
         defer { if changes { Mover.leave() } }
         let found = try { route(root, web, limits, req)? } catch {
             Refused { status, message } => error_answer(status, message, req),
-            StoreError { message } => {
-                // The cause stays on the server; clients only learn that it failed.
-                // A gift's address holds the token that takes it back.
-                let shown = if req.path().starts_with("/api/shares/") { "/api/shares/" } else { req.path() }
-                std.sys.Stdio.eprintln("operalibre: ${http.method_name(req.head.method)} $shown failed: $message")
-                error_answer(500, "Internal server error.", req)
-            },
+            // The cause stays on the server; clients only learn that it failed.
+            StoreError { message } => failed(req, message),
+            std.os.Errno { code } => failed(req, "error $code, ${std.sys.io_of(code, "").kind.message()}"),
             _ => error_answer(500, "Internal server error.", req),
         }
         dress(move found, req, web)
     }
+}
+
+priv fn failed(req: Req, why: str) -> Answer needs { std.sys.Stdio } {
+    // A gift's address holds the token that takes it back.
+    let shown = if req.path().starts_with("/api/shares/") { "/api/shares/" } else { req.path() }
+    std.sys.Stdio.eprintln("operalibre: ${http.method_name(req.head.method)} $shown failed: $why")
+    error_answer(500, "Internal server error.", req)
 }
 
 /// Whether a request writes to the library, or replaces what is known about it.
