@@ -46,9 +46,8 @@ The emulator was busy and translated the ARM library, so the times are rough.
 | `libro_phone.py`: Libro.fm against a stand-in | 20 |
 | `real.py`: the whole app with React's page and the Rust server | 7 |
 
-After the guard was added, `carry.py`, `hands.py`, `real.py`, `same.py` and `ends.py` were repeated. One part of `carry.py` failed once,
-where it watches for a download that is half done, and passed twice after that. `gift_phone.py`, `secure.py`, `lend.py` and
-`libro_phone.py` were not repeated.
+All of the emulator's tests were repeated after the guard was added, the last change to the app. One part of `carry.py` failed once,
+where it watches for a download that is half done, and passed twice after that.
 
 `real.py` passes with the Blood page and the Blood server too, so that all three are Blood: it signs in, downloads a book, and
 plays it with the network and the server gone.
