@@ -32,7 +32,13 @@ export async function auditContrast(page: Page, scope = 'body'): Promise<Contras
       && el.getBoundingClientRect().height > window.innerHeight / 3;
     return candidates.find(scrolls) ?? (document.scrollingElement!.scrollHeight > window.innerHeight + 40 ? document.scrollingElement : null);
   }, scope);
-  const start = await scroller.evaluate((el) => el?.scrollTop ?? 0);
+  // Start at the top: a screen left part-scrolled would have its first line cut
+  // off under the status bar's fade, and everything above it missed.
+  const start = await scroller.evaluate((el) => {
+    const top = el?.scrollTop ?? 0;
+    if (el) el.scrollTop = 0;
+    return top;
+  });
   const found = new Map<string, ContrastIssue>();
   for (;;) {
     for (const issue of await auditScreen(page, scope)) found.set(`${issue.element}|${issue.color}|${issue.background}`, issue);
