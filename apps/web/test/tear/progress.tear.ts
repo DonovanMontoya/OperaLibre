@@ -33,11 +33,11 @@ type Full = "none" | "local" | "all";
 // `kept`: the server, a local store or CarPlay's own storage took the choice when it was made.
 type Reply = { chose: number | null; car: boolean; kept: boolean };
 type Snap = { server: number; player: number; journal: number | null; full: Full; online: boolean; settled: boolean;
-  unmarkedRewindRefused: boolean; chainLost: boolean };
+  chainLost: boolean };
 /** The last choice made on each device in a step: a device's own actions never overlap. */
 type State = { step: number; phone?: Reply; car?: Reply };
 
-// Bugs this model can find (the second only about once in 2,000 trials):
+// Bugs this model can find (car-retry only about once in 2,000 trials):
 // `--bug-name <name>` puts one back.
 const BUGS: Record<string, { hook: string; fixed: string; broken: string }> = {
   // #721: CarPlay built its save on a journal that storage had stopped updating.
@@ -45,7 +45,10 @@ const BUGS: Record<string, { hook: string; fixed: string; broken: string }> = {
     fixed: "const latest = previousCheckpoint(book.id);", broken: "const latest = checkpoint;" },
   // #721: a car rewind retried offline took its own last attempt for later phone listening.
   "car-retry-leaves-its-chain": { hook: "useCarPlay",
-    fixed: "const ownAttempt = unsaved", broken: "const ownAttempt = false && unsaved" }
+    fixed: "const ownAttempt = unsaved", broken: "const ownAttempt = false && unsaved" },
+  // An offline rewind replayed from IndexedDB without the note that it was deliberate.
+  "offline-rewind-loses-its-seek": { hook: "useLibrary",
+    fixed: "progressSeekOptions(seekIntent, attempted,", broken: "progressSeekOptions(seekIntent, { ...attempted, unansweredSeek: undefined }," }
 };
 const DEFAULT_BUG = "car-follows-stale-journal";
 function plant(name: string | undefined, hook: string) {
@@ -124,10 +127,6 @@ class Phone {
   online = true;
   // No request has failed since the last time the app caught up with the server.
   settled = true;
-  // A rewind the server lacks was made while storage refused its seek intent,
-  // and the server then refused a save only for not being marked deliberate.
-  rewindUnmarkedAt: number | null = null;
-  unmarkedRewindRefused = false;
   // The phone reopened offline without the app's latest edit, which only
   // memory held, so its own edits do not follow that one.
   chainLost = false;
@@ -210,7 +209,7 @@ class Phone {
       car: loadHook("useCarPlay", dependencies, "useCarPlay", plant(bug, "useCarPlay")),
       restore: loadHook("usePlaybackRestore", dependencies),
       library: loadHook("useLibrary", { ...dependencies, "./startup": { startupDestinationAfterLoad: () => null },
-        "./giftDeviceImport": { recoverNativeGiftImport: async () => {} } })
+        "./giftDeviceImport": { recoverNativeGiftImport: async () => {} } }, "useLibrary", plant(bug, "useLibrary"))
     };
     this.options = {
       playbackBaselineRef: ref(null), clipPreviewBookIdRef: ref(null), currentUser: { id: "reader" },
@@ -268,13 +267,6 @@ class Phone {
         this.chainLost = false;
         this.phoneKept = true;
       }
-      // An older edit replayed late does not settle the rewind.
-      if (this.rewindUnmarkedAt !== null && RealDate.parse(progress.updatedAt) >= this.rewindUnmarkedAt) {
-        this.rewindUnmarkedAt = null;
-        this.unmarkedRewindRefused = false;
-      }
-    } else if (this.rewindUnmarkedAt !== null && decide(this.server, progress, { intentionalSeek: true }, this.now)) {
-      this.unmarkedRewindRefused = true;
     }
     // Like the server, a repeat of the save it already holds counts as accepted.
     const { recording: stored, trackId, bookPositionSeconds } = this.server;
@@ -328,16 +320,11 @@ class Phone {
     }
     const car = action.op === "carSeek";
     const previous = car ? this.carBusy : this.phoneBusy;
-    const before = this.server.bookPositionSeconds;
     const mine = previous.then(() => car ? this.seekInCar(action.to) : this.playOnPhone(action));
     if (car) this.carBusy = mine; else this.phoneBusy = mine;
     const chose = await mine;
     // Offline with every store full, the phone has nowhere to keep a position.
     const kept = car || this.phoneKept;
-    if (action.op !== "listen" && action.to < before && this.server.bookPositionSeconds !== chose
-      && seekIntent.readProgressSeekIntent(this.storage, "server", "reader", "book")?.targetBookPosition !== chose) {
-      this.rewindUnmarkedAt = this.now;
-    }
     return { chose, car, kept };
   }
 
@@ -442,7 +429,7 @@ const phoneHost = host<Phone, Act, Reply, Snap>({
   act: (phone, action) => phone.perform(action),
   observe: (phone) => ({ server: phone.server.bookPositionSeconds, player: phone.audio.currentTime,
     journal: phone.journal()?.bookPositionSeconds ?? null, full: phone.full,
-    online: phone.online, settled: phone.settled, unmarkedRewindRefused: phone.unmarkedRewindRefused,
+    online: phone.online, settled: phone.settled,
     chainLost: phone.chainLost }),
   close() {
     crypto.getRandomValues = realRandomValues;
@@ -481,14 +468,12 @@ export default test<Act, State, { phone: typeof phoneHost }>({
     w.state[choice.car ? "car" : "phone"] = choice;
   },
   check(w) {
-    const { server, online, settled, unmarkedRewindRefused, chainLost } = w.snapshots.phone;
+    const { server, online, settled, chainLost } = w.snapshots.phone;
     // The phone and the car can overlap, so either one's last choice may be the later.
     const last = [w.state.phone, w.state.car].filter((choice) => choice !== undefined);
     if (!online || !settled || last.some((choice) => !choice.kept)) return;
     const saved = last.some((choice) => choice.chose === server);
     if (!saved) {
-      // The shelf replays an offline rewind from IndexedDB, but reads whether it was deliberate from localStorage.
-      if (unmarkedRewindRefused) knownBug("offline-rewind-replayed-unmarked-when-storage-is-full");
       // Restore reads the stores, not the edit the app still has in memory. Once
       // the server has that edit, it refuses the phone's.
       if (chainLost) knownBug("offline-reopen-ignores-the-car-save-only-memory-holds");

@@ -18,9 +18,9 @@ import { buildCarLibrarySnapshot, type CarPlaybackSession, carSessionIsWorthSavi
 import { cacheProgress, getCachedProgress, getOfflineCoverUrl, getOfflineTrackUrl, warnCacheFailure } from "./offline";
 import type { PluginListenerHandle } from "@capacitor/core";
 import type { AuthUser, Book, Progress } from "./types";
-import { freshestProgress, pendingProgress, progressTimestamp, readProgressCheckpoint, shouldFlagIntentionalRegression } from "./reliability";
+import { freshestProgress, pendingProgress, progressTimestamp, readProgressCheckpoint } from "./reliability";
 import type { QueuedProgressSave } from "./playbackTypes";
-import { progressSeekStorage, recordProgressSeekIntent } from "./progressSeekIntent";
+import { progressSeekOptions, progressSeekStorage, recordProgressSeekIntent } from "./progressSeekIntent";
 
 type QueuedCarSession = {
   session: CarPlaybackSession;
@@ -311,7 +311,7 @@ export function useCarPlay({
         durationSeconds: session.durationSeconds ?? book.durationSeconds ?? null,
         updatedAt: new Date(session.updatedAt).toISOString(),
         finishedOverride: book.progress?.finishedOverride ?? null
-      }, local, nativeBase, newIntentionalSeek);
+      }, local, nativeBase, newIntentionalSeek, session.bookPositionSeconds);
       const progress: Progress = nativeBase === undefined ? pending : { ...pending, baseUpdatedAt: nativeBase };
       const seekIntent = newIntentionalSeek && remote
         ? recordProgressSeekIntent(progressSeekStorage(), getServerStorageKey(), currentUser.id, book.id,
@@ -342,9 +342,9 @@ export function useCarPlay({
         intentionalSeekGeneration: newIntentionalSeek
           ? intentionalSeekGenerationRef.current.get(book.id) ?? 0
           : 0,
-        intentionalRegression: newIntentionalSeek && shouldFlagIntentionalRegression(
-          session.bookPositionSeconds, acknowledgedServerPositionRef.current.get(book.id)
-        ),
+        // A session that only listened on can still follow the phone's unanswered restart.
+        intentionalRegression: progressSeekOptions(null, progress,
+          acknowledgedServerPositionRef.current.get(book.id)).intentionalRegression,
         onServerResponse: (saved) => {
           previousResponse?.(saved);
           if (saved.accepted !== false) answered = true;
