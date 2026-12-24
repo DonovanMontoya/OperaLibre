@@ -1,0 +1,37 @@
+namespace page
+
+priv fn homes() -> Homes { Homes { documents: "/var/m/Documents", caches: "/var/m/Library/Caches", library: "/var/m/Library", temporary: "/var/m/tmp" } }
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?; std.sys.Fs.write_atomic(path, std.bytes.of_str(text))? }
+priv fn ask(url: str, range: Option<str>) -> Result<Served, str> needs { std.sys.Fs } { serve(url, range, "/app", homes()) }
+priv fn path(r: Result<Served, str>) -> str { match r { .Ok(s) => s.path.clone(), .Err(w) => "no: $w" } }
+
+test "the app's pages, its own addresses, and files of its folders" {
+    provide { std.sys.MemFs } {
+        for f in ["/app/public/index.html", "/app/public/assets/a b.js", "/app/secret.txt", "/var/m/Documents/offline-media/x y.m4b", "/var/m/Documents/c.jpg", "/etc/passwd"] { put(f, "0123456789")? }
+        for u in ["capacitor://localhost", "capacitor://localhost/", "capacitor://localhost/book/12?x=1.2#t.js", "capacitor://localhost/index.html"] { assert path(ask(u, .None)) == "/app/public/index.html" }
+        let .Ok(js) = ask("capacitor://localhost/assets/a%20b.js?v=3", .None) else { assert false; return }
+        assert js.path == "/app/public/assets/a b.js" && js.kind == "text/javascript" && js.status == 200 && js.length == 10 && !js.plain && js.headers.contains(("Cache-Control", "no-cache"))
+        assert path(ask("capacitor://localhost/_capacitor_file_/var/m/Documents/offline-media/x%20y.m4b", .None)) == "/var/m/Documents/offline-media/x y.m4b"
+        assert path(ask("capacitor://localhost/_capacitor_file_/private/var/m/Documents/c.jpg", .None)).starts_with("no: The file does not exist")
+        for u in ["capacitor://localhost/_capacitor_file_/etc/passwd", "capacitor://localhost/_capacitor_file_/var/m/Documents/../../../etc/passwd", "capacitor://localhost/_capacitor_file_/var/m/Documents/%2e%2e/x.jpg", "capacitor://localhost/%2e%2e/secret.txt", "capacitor://localhost/../secret.txt", "capacitor://localhost/_capacitor_http_interceptor_?u=https://x", "capacitor://localhost.evil/index.html", "https://localhost/index.html", "capacitor://localhost/missing.js", "capacitor://localhost/_capacitor_file_/var/m/Documents/offline-media"] { assert path(ask(u, .None)).starts_with("no: ") }
+    }
+}
+
+test "parts of a file, as WebKit asks for them" {
+    provide { std.sys.MemFs } {
+        put("/var/m/Documents/a.m4a", "0123456789")?
+        let u = "capacitor://localhost/_capacitor_file_/var/m/Documents/a.m4a"
+        let .Ok(whole) = ask(u, .None) else { assert false; return }
+        assert whole.plain && whole.kind == "audio/x-m4a"
+        for c in [("bytes=0-1", 0i64, 2i64), ("bytes=4-", 4, 6), ("bytes=4-400", 4, 6), ("bytes=-3", 7, 3), ("bytes=9-9", 9, 1), ("bytes=2-3,5-6", 2, 2)] {
+            let .Ok(s) = ask(u, .Some(c.0.clone())) else { assert false; return }
+            assert s.status == 206 && s.from == c.1 && s.length == c.2 && !s.plain && s.headers.contains(("Content-Range", "bytes ${c.1}-${c.1 + c.2 - 1}/10")) && s.headers.contains(("Content-Length", "${c.2}"))
+        }
+        for r in ["bytes=10-", "bytes=5-4", "bytes=", "bytes=x-y", "lines=1-2", "bytes=-0"] { assert ask(u, .Some(r.clone())) is .Err(_) }
+    }
+}
+
+test "links: the app's own stay, others open outside, frames go where they will" {
+    assert leads("capacitor://localhost/book/1", true) == .Here && leads("https://example.com/", true) == .Outside && leads("mailto:x@y", true) == .Outside && leads("https://example.com/frame", false) == .Here
+    assert leads("blob:capacitor://localhost/12", false) == .Here && leads("capacitor://localhost/_capacitor_http_interceptor_?u=x", false) == .Nowhere && leads("about:blank", false) == .Here
+}

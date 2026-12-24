@@ -1,0 +1,51 @@
+namespace mactrial
+
+/// The folder to serve stands in a file, so that a test can change it between two requests.
+priv layer macrules.Root.In(file: str): macrules.Root needs { std.sys.Fs } { fn now() -> str { macrules.words_in(file) ?? "/nowhere" } }
+
+/// One more certificate authority, for the stand-in server.
+priv layer std.sys.TlsRoots.More(more: str): std.sys.TlsRoots needs { std.sys.TlsRoots, std.sys.Fs } {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        let all = std.sys.TlsRoots.system_roots()?
+        if more.len() == 0 { return all }
+        let .Pem { bytes } = move all else { fail std.sys.io(.Invalid, more) }
+        bytes.push_str("\n")
+        bytes.push_bytes(std.sys.Fs.read(more)?)
+        std.sys.RootSource.Pem { bytes }
+    }
+}
+
+fn say(s: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$s\n") }
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let a = std.os.args()
+    if a.len() < 2 { return 2 }
+    let r = try { if a[0] == "serve" { serve(a[1], a[2])?; "" } else { provide { links.Calls } { update(a)? } } }
+    match r { .Ok(s) => { say(s); 0 }, .Err(e) => { say("refused: ${e.why}"); 1 } }
+}
+
+fn serve(file: str, port: str) needs { std.sys.Host } fails { macrules.Trouble } {
+    let n: Option<u64> = try std.num.parse_u64(port)
+    try {
+        let l = macrules.listen_here((n ?? 0).to_u16())?
+        defer std.sys.Net.close_quiet(move l)
+        say("ready")
+        provide { macrules.Root.In(file) } { macrules.serve(l)? }
+    } catch { std.sys.IoError { kind, .. } => fail macrules.Trouble { why: kind.message() } }
+}
+
+/// HOME MANIFEST KEY: looks, brings what is new and puts it in place, as the app does.
+fn update(a: Vec<str>) -> str needs { links.Calls, std.sys.Host } fails { macrules.Trouble } {
+    let home = a[1].clone()
+    let u = macrules.Updater.new("$home/Bundle/Web", "$home/Support/Web")
+    let _ = u.settle()
+    let s = macrules.Source { manifest: a[2].clone(), keys: [a[3].clone()], support: "$home/Support" }
+    provide { std.sys.TlsRoots.More("$home/root.pem") } { provide { http.DnsLookup, http.tls.Live, boxes.Room.At(home) } {
+        let o = macrules.look(s, u)?
+        let .Some(p) = o.package else { return "nothing newer than ${o.current}" }
+        if o.held { return "held back ${o.latest}" }
+        let web = macrules.bring(p, "$home/work")?
+        try { u.promote(web, p.version, p.sha256)? } catch { std.sys.IoError { kind, .. } => fail macrules.Trouble { why: kind.message() } }
+        "installed ${u.version()}"
+    } }
+}

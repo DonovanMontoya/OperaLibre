@@ -1,0 +1,127 @@
+/// The iPhone app without an iPhone: everything but the screens, on the tests' phone, with real files in a folder. Lines
+/// come in, JSON from the page or `!` and what happens to the phone; scripts for the page go out, and a dot when that is all.
+/// `test/verify_page.mjs` puts the real bridge script before it.
+namespace phonetrial
+
+struct Rest2 { accounts: Option<str>, locked: bool, asked: Vec<str>, sent: Vec<loads.Transfer>, ids: i64, lists: Vec<u64>, answers: Vec<(u64, Result<str, str>)>, clock: f64 }
+fn here<R>(id: u64, f: |mut Rest2| -> R from { f }) -> R { std.hot.with_box_mut<Rest2, R>(id, f) }
+
+fn said(code: i64, text: str) -> Result<(i64, Vec<u8>), str> { .Ok((code, std.bytes.of_str(text))) }
+layer page.Vault.Here(id: u64): page.Vault {
+    fn read() -> Result<Option<str>, str> { here(id, { mut r => if r.locked { Result<Option<str>, str>.Err("locked") } else { .Ok(r.accounts.clone()) } }) }
+    fn write(text: str) -> bool { here(id, { mut r => { r.accounts = .Some(text.clone()); true } }) }
+    fn remove() -> bool { here(id, { mut r => { r.accounts = .None; true } }) }
+    fn talk(url: str, token: str, body: Option<str>) -> Result<(i64, Vec<u8>), str> {
+        here(id, { mut r => r.asked.push("$url $token ${body ?? "-"}") })
+        if url.ends_with("oauth/token") { return if (body ?? "").contains("wrong") { said(401, "{}") } else { said(200, "{\"access_token\":\"fixture-token\",\"created_at\":123,\"user\":{\"active\":true,\"name\":null}}") } }
+        if url.contains("page=1") { return said(200, "{\"total_pages\":1,\"audiobooks\":[{\"isbn\":\"9780000000001\",\"audiobook_info\":{\"narrators\":[\"Narrator\"]}}]}") }
+        if url.contains("page=2") { return said(200, "{\"total_pages\":0,\"audiobooks\":[]}") }
+        if url.contains("page=3") { return said(200, "<html>Not JSON</html>") }
+        if url.contains("page=4") { return said(200, "[]") }
+        if url.contains("page=5") { return said(200, "null") }
+        if url.contains("page=6") { return .Ok((200, Vec.filled(page.MOST_ANSWER + 1, 32u8))) }
+        if url.contains("page=7") { return said(302, "") }
+        if url.contains("page=8") { return .Err("the network is away") }
+        if url.contains("packaged_m4b") { return said(404, "") }
+        said(200, "{\"parts\":[]}")
+    }
+}
+layer loads.Carrier.Here(id: u64): loads.Carrier {
+    fn list(ticket: u64) { here(id, { mut r => r.lists.push(ticket) }) }
+    fn start(url: str, resume: Option<Vec<u8>>, note: str, first: bool) -> i64 { here(id, { mut r => { r.ids += 1; r.sent.push(loads.Transfer { id: r.ids, note: note.clone(), resting: true, received: 0, expected: 0 }); r.ids } }) }
+    fn go(t: i64) { here(id, { mut r => { for i in 0..r.sent.len() { if r.sent[i].id == t { r.sent[i].resting = false } } } }) }
+    fn cancel(t: i64) { here(id, { mut r => r.sent = [x.clone() for x in r.sent if x.id != t] }) }
+    fn room() -> Option<u64> { .Some(9000000000) }
+    fn now() -> f64 { here(id, { mut r => { r.clock += 1.0; r.clock } }) }
+    fn answer(call: u64, a: Result<str, str>) { here(id, { mut r => r.answers.push((call, a.clone())) }) }
+    fn note(s: str) {}
+}
+layer sound.Protect.Not: sound.Protect { fn keep_out_of_backups(path: str) {} fn open_after_first_unlock(path: str) {} }
+
+fn say(s: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$s\n") }
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let a = std.os.args()
+    if a.len() < 1 { return 2 }
+    let root = a[0].clone()
+    let id = std.hot.box_new_shared<Rest2>(Rest2 { accounts: .None, locked: false, asked: [], sent: [], ids: 0, lists: [], answers: [], clock: 1000.0 })
+    let phone = unkind.a_phone(0, 1)
+    let rest = unkind.the_rest()
+    provide { links.Calls } {
+        provide { sound.Protect.Not } { provide { boxes.Links.Live, boxes.Room.At(root), page.Vault.Here(id), loads.Carrier.Here(id), sound.Deck.Odd(phone.id), sound.Phone.Odd(phone.id), sound.Shade.Odd(phone.id), sound.Days.Odd(phone.id), sound.Notes.In("$root/support/PlaybackRecovery", .None), car.Settings.Here(rest), car.Shared.Here(rest), car.Covers.Here(rest) } { session(root, id, phone.id) } }
+    }
+    0
+}
+
+bundle Whole = { page.All, page.Vault, boxes.Links, boxes.Room, std.sys.Stdio }
+
+fn session(root: str, id: u64, phone: u64) needs { Whole } {
+    let a = page.App.open("$root/support", "$root/documents", "$root/caches", "$root/bundle")
+    let gifts = page.Gifts.new()
+    let homes = page.Homes { documents: "$root/documents", caches: "$root/caches", library: "$root/library", temporary: "$root/tmp" }
+    let input = std.bytes.Bytes.new()
+    let from: u64 = 0
+    loop {
+        let end = std.bytes.find_byte(input.view_of(), from, input.len(), 10)
+        if end == input.len() { let n: Option<u64> = try std.sys.Stdio.read_in(mut input); if (n ?? 0) == 0 { return }; continue }
+        let line = std.text.from_utf8_lossy(input.view_of()[from..end])
+        from = end + 1
+        if line.starts_with("{") { a.hear(.Message(line)) } else { happens(mut a, line, id, phone) }
+        settle(mut a, mut gifts, homes, id, phone)
+        say(".")
+    }
+}
+fn happens(mut a: page.App, line: str, id: u64, phone: u64) needs { Whole } {
+    let w = line.split(" ")
+    let number: Option<f64> = if w.len() > 1 { try std.num.parse_f64(w[1]) } else { .None }
+    let n = number ?? 0.0
+    match w[0] {
+        "!pass" => for _ in 0..(n * 20.0).to_i64() { unkind.fake(phone, { mut f => f.step() }); player_hears(mut a, phone) },
+        "!new" => a.hear(.NewPage),
+        "!open" => a.hear(.Opened(w[1].clone())),
+        "!behind" => { unkind.fake(phone, { mut f => f.stage = .Behind }); a.hear(.Behind) }
+        "!front" => { unkind.fake(phone, { mut f => f.stage = .Active }); a.hear(.ComesForward); a.hear(.Active(true)) }
+        "!car" => a.hear(.CarHere),
+        "!cargone" => a.hear(.CarGone),
+        "!carbook" => a.hear(.CarBook(w[1].clone())),
+        "!carspeed" => a.hear(.CarSpeed),
+        "!skip" => a.hear(.Lock(.Skip(n))),
+        "!pause" => a.hear(.Lock(.Pause)),
+        "!full" => unkind.fake(phone, { mut f => f.refuses = n > 0.0 }),
+        "!locked" => here(id, { mut r => r.locked = n > 0.0 }),
+        "!accounts" => { let t = line[10..].clone(); here(id, { mut r => r.accounts = .Some(t.clone()) }) }
+        "!asked" => { let told = here(id, { mut r => { let o = r.asked.clone(); r.asked = []; o } }); for x in told { say("asked $x") } }
+        "!picked" => { let r = page.picked(line[8..].clone().split("|")); say(match r { .Done(j) => "picked $j", .No { why, .. } => "picked $why", _ => "picked ?" }) }
+        "!fold" => a.hear(.Event { plugin: "DeviceFold", event: "change", json: w[1].clone(), hold: true }),
+        _ => say("unknown"),
+    }
+}
+fn player_hears(mut a: page.App, phone: u64) needs { Whole } {
+    for _ in 0..2000u64 {
+        let e = unkind.fake(phone, { mut f => { let i = for k in 0..f.due.len() { if f.due[k].0 <= f.up { break k } } else { return Option<sound.Event>.None }; let x: Option<(f64, sound.Event)> = try f.due.remove(i); if x is .Some(y) { .Some(y.1.clone()) } else { Option<sound.Event>.None } } })
+        let .Some(x) = e else { return }
+        a.hear(.Player(x))
+    }
+}
+/// What the threads and the screens of the app do. All is done in order here.
+fn settle(mut a: page.App, mut gifts: page.Gifts, homes: page.Homes, id: u64, phone: u64) needs { Whole } {
+    for _ in 0..500u64 {
+        player_hears(mut a, phone)
+        let t = here(id, { mut r => { let x: Option<u64> = if r.lists.len() > 0 { try r.lists.remove(0) } else { .None }; x } })
+        if t is .Some(ticket) { let all = here(id, { mut r => r.sent.clone() }); a.hear(.Transfers { ticket, all }) }
+        let told = here(id, { mut r => { let o = r.answers.clone(); r.answers = []; o } })
+        for x in told { a.hear(.LoadsAnswer { call: x.0, r: x.1.clone() }) }
+        let out = a.take_out()
+        if out.len() == 0 && t is .None { return }
+        for o in out { match o {
+            .Script(s) => say("js $s"),
+            .Files(q) => a.hear(.Answered { asked: q.clone(), reply: page.file_call(homes, q) }),
+            .Slow(q) => { let r = if q.plugin == "LibroDevice" { page.libro_call(q, homes.documents) } else { gifts.only(a.page); gifts.call(q, homes.documents, a.page) }; a.hear(.Answered { asked: q.clone(), reply: r }) }
+            .Screen(q) => { say("screen ${q.plugin} ${q.method}"); a.hear(.Answered { asked: q.clone(), reply: .Done("") }) }
+            .DrawCar => say("draw"),
+            .ShowPlaying => say("show"),
+            .CarSpeedIs(r) => say("speed $r"),
+            .ExplainInCar(w) => say("explain $w"),
+        } }
+    }
+}

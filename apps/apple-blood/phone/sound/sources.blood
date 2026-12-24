@@ -1,0 +1,102 @@
+/// Addresses of sound. They are kept as they were written: Swift took them apart and put them together again, which
+/// turned an escaped plus sign in a token into a plain one.
+namespace sound
+
+pub struct Parts { pub scheme: str, pub host: str, pub path: str, pub query: Option<str>, pub hash: str }
+
+pub fn parts_of(url: str) -> Option<Parts> {
+    let colon = std.text.find_byte_in(url, 0, url.len(), ':')
+    if colon == 0 || colon + 2 >= url.len() || !url[colon + 1..].starts_with("//") { return .None }
+    let from = colon + 3
+    let end = from
+    while end < url.len() && url.byte(end) != '/' && url.byte(end) != '?' && url.byte(end) != '#' { end += 1 }
+    let hash = std.text.find_byte_in(url, end, url.len(), '#')
+    let mark = std.text.find_byte_in(url, end, hash, '?')
+    .Some(Parts { scheme: std.text.ascii_lower_str(url[..colon].clone()), host: std.text.ascii_lower_str(url[from..end].clone()), path: url[end..mark].clone(), query: if mark < hash { .Some(url[mark + 1..hash].clone()) } else { .None }, hash: url[hash..].clone() })
+}
+pub fn Parts.text(p: Parts) -> str { "${p.scheme}://${p.host}${p.path}${if p.query is .Some(q) { "?$q" } else { "" }}${p.hash}" }
+pub fn is_web(url: str) -> bool { url.starts_with("http://") || url.starts_with("https://") }
+
+priv fn is_stream(p: Parts) -> bool {
+    if p.scheme != "http" && p.scheme != "https" { return false }
+    let w = [x.clone() for x in p.path.split("/") if x.len() > 0]
+    let n = w.len()
+    n >= 6 && w[n - 6] == "api" && w[n - 5] == "books" && w[n - 3] == "tracks" && w[n - 1] == "stream"
+}
+priv fn without_compact(q: Option<str>) -> Vec<str> { [x.clone() for x in (q ?? "").split("&") if x.len() > 0 && x != "compact" && !x.starts_with("compact=")] }
+
+/// Asks our server for the small form of a track. Other addresses stay as they are.
+pub fn compact_source(url: str) -> str {
+    let .Some(p) = parts_of(url) else { return url.clone() }
+    if !is_stream(p) { return url.clone() }
+    let q = without_compact(p.query)
+    q.push("compact=1")
+    p.query = .Some(std.text.join(q, "&"))
+    p.text()
+}
+/// Where the same track can be had in windows, for an early start.
+pub fn packet_source(url: str) -> Option<str> {
+    let .Some(p) = parts_of(url) else { return .None }
+    if !is_stream(p) { return .None }
+    p.path = "${p.path[..p.path.len() - 6]}packet-stream"
+    if p.query is .Some(_) { let q = without_compact(p.query); p.query = if q.len() > 0 { .Some(std.text.join(q, "&")) } else { .None } }
+    .Some(p.text())
+}
+
+/// Percent signs undone; nothing when one is broken or the bytes are not text.
+pub fn undone(s: str) -> Option<str> {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != '%' { out.push_byte(s.byte(i)); i += 1; continue }
+        if i + 2 >= s.len() { return .None }
+        let (Option.Some(h), Option.Some(l)) = (std.enc.hex_nibble(s.byte(i + 1)), std.enc.hex_nibble(s.byte(i + 2))) else { return .None }
+        out.push_byte(h * 16 + l)
+        i += 3
+    }
+    let r: Option<str> = try out.to_str()
+    r
+}
+/// A path as a `file:` address.
+pub fn file_address(path: str) -> str {
+    let out = "file://"
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || std.text.find_byte_in("/_-!.~'()*", 0, 10, b) < 10 { out.push(path[i..i + 1]) } else { out.push("%"); let n = b.to_u64(); out.push("0123456789ABCDEF"[n / 16..n / 16 + 1]); out.push("0123456789ABCDEF"[n % 16..n % 16 + 1]) }
+    }
+    out
+}
+/// The path of a `file:` address, without its dots.
+pub fn file_path(url: str) -> Option<str> {
+    if !url.starts_with("file://") { return .None }
+    let end = std.num.min(std.text.find_byte_in(url, 0, url.len(), '?'), std.text.find_byte_in(url, 0, url.len(), '#'))
+    let rest = url[7..std.num.max(end, 7u64)].clone()
+    if !rest.starts_with("/") { rest = rest[std.text.find_byte_in(rest, 0, rest.len(), '/')..].clone() }
+    let .Some(plain) = undone(rest) else { return .None }
+    let out: Vec<str> = []
+    for p in plain.split("/") { if p.len() == 0 || p == "." { continue }; if p == ".." { if out.len() > 0 { out.truncate(out.len() - 1) }; continue }; out.push(p.clone()) }
+    .Some("/${std.text.join(out, "/")}")
+}
+
+/// Whether a session plays what is asked for. Tokens change, so the question mark and what follows do not count.
+pub fn same_source(a: str, b: str) -> bool {
+    if a.starts_with("file:") || b.starts_with("file:") { let (x, y) = (file_path(a), file_path(b)); return x is .Some(p) && y is .Some(q) && p == q }
+    let (Option.Some(x), Option.Some(y)) = (parts_of(a), parts_of(b)) else { return false }
+    x.scheme == y.scheme && x.host == y.host && (undone(x.path) ?? x.path) == (undone(y.path) ?? y.path)
+}
+
+/// Turns an address of the page's own into the file it stands for. `resources` is the app's folder of pages.
+pub fn native_source(url: str, resources: str, there: |str| -> bool) -> Option<str> {
+    if !url.starts_with("capacitor:") { return if parts_of(url) is .Some(_) { .Some(url.clone()) } else { .None } }
+    let .Some(p) = parts_of(url) else { return .None }
+    if p.host == "localhost" && p.path.starts_with("/demo/") {
+        let .Some(f) = file_path("file://$resources${p.path}") else { return .None }
+        return if f.starts_with("$resources/demo/") && there(f) { .Some(file_address(f)) } else { .None }
+    }
+    if !p.path.starts_with("/_capacitor_file_") { return .None }
+    let raw = p.path[17..].clone()
+    let once = undone(raw) ?? raw
+    // Swift undid the signs twice. Only where that names a file and the right name does not is it followed.
+    let twice = undone(once) ?? once
+    .Some(file_address(if twice != once && !there(once) && there(twice) { twice } else { once }))
+}

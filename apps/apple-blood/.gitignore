@@ -1,0 +1,4 @@
+out/
+*.pyc
+__pycache__/
+.blood/

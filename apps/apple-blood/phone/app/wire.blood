@@ -1,0 +1,194 @@
+/// The classes made at run time, and which of our functions each of their methods is. The names are Apple's.
+namespace phoneapp
+
+const TRAVEL: str = "URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler:"
+
+fn make_classes() needs { Door } {
+    let f = Ui.method_at()
+    let reply = kit.m("URLSession:dataTask:didReceiveResponse:completionHandler:", "v@:@@@@?")
+    let bytes = kit.told("URLSession:dataTask:didReceiveData:")
+    let end = kit.told("URLSession:task:didCompleteWithError:")
+    let leads = kit.m("URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler:", "v@:@@@@@?")
+    let _ = kit.make_class("OperaEar", "NSObject", ["UNUserNotificationCenterDelegate"], [
+        kit.m("observeValueForKeyPath:ofObject:change:context:", "v@:@@@^v"),
+        kit.told("operaInterrupted:"), kit.told("operaRoute:"), kit.told("operaReset:"), kit.told("operaFront:"), kit.told("operaLeaves:"), kit.told("operaBehind:"), kit.told("operaReturns:"), kit.told("operaTurned:"),
+        kit.m("operaPlay:", "q@:@"), kit.m("operaPause:", "q@:@"), kit.m("operaToggle:", "q@:@"), kit.m("operaBack:", "q@:@"), kit.m("operaOn:", "q@:@"), kit.m("operaDrag:", "q@:@"),
+        kit.m("userNotificationCenter:willPresentNotification:withCompletionHandler:", "v@:@@@?"),
+    ], f)
+    let _ = kit.make_class("OperaDeckEar", "NSObject", [], [kit.told("operaRate:"), kit.told("operaFailed:"), kit.told("operaEnded:")], f)
+    let _ = kit.make_class("OperaWindows", "NSObject", ["AVAssetResourceLoaderDelegate", "NSURLSessionDataDelegate"], [kit.m("resourceLoader:shouldWaitForLoadingOfRequestedResource:", "B@:@@"), kit.told("resourceLoader:didCancelLoadingRequest:"), reply.clone(), bytes.clone(), end.clone(), leads.clone()], f)
+    let _ = kit.make_class("OperaTalker", "NSObject", ["NSURLSessionDataDelegate"], [reply, bytes, end.clone(), leads.clone()], f)
+    let _ = kit.make_class("OperaDownloads", "NSObject", ["NSURLSessionDownloadDelegate"], [
+        kit.told("URLSession:downloadTask:didFinishDownloadingToURL:"),
+        kit.m("URLSession:downloadTask:didWriteData:totalBytesWritten:totalBytesExpectedToWrite:", "v@:@@qqq"),
+        end, leads, kit.told("URLSessionDidFinishEventsForBackgroundURLSession:"),
+    ], f)
+    let _ = kit.make_class("OperaRoot", "UIViewController", ["UITabBarControllerDelegate"], [
+        kit.told("viewDidLayoutSubviews"), kit.told("viewSafeAreaInsetsDidChange"),
+        kit.m("viewWillTransitionToSize:withTransitionCoordinator:", "v@:{CGSize=dd}@"),
+        kit.m("preferredStatusBarStyle", "q@:"), kit.m("prefersStatusBarHidden", "B@:"), kit.m("supportedInterfaceOrientations", "Q@:"),
+        kit.m("tabBarController:shouldSelectTab:", "B@:@@"), kit.told("tabBarController:didSelectTab:previousTab:"), kit.told("tabBarController:didSelectViewController:"),
+    ], f)
+    let _ = kit.make_class("OperaTabPage", "UIViewController", [], [kit.told("viewDidLayoutSubviews"), kit.told("viewSafeAreaInsetsDidChange")], f)
+    let _ = kit.make_class("OperaOverlay", "UIView", [], [kit.m("hitTest:withEvent:", "@@:{CGPoint=dd}@")], f)
+    let _ = kit.make_class("OperaTouch", "UIGestureRecognizer", [], [kit.m("canPreventGestureRecognizer:", "B@:@"), kit.m("canBePreventedByGestureRecognizer:", "B@:@"), kit.told("touchesBegan:withEvent:"), kit.told("touchesEnded:withEvent:"), kit.told("touchesCancelled:withEvent:")], f)
+    let _ = kit.make_class("OperaProbe", "UIView", [], [kit.told("layoutSubviews"), kit.told("didMoveToWindow")], f)
+    let _ = kit.make_class("OperaWeb", "NSObject", ["WKNavigationDelegate", "WKUIDelegate", "WKURLSchemeHandler", "WKScriptMessageHandler"], [
+        kit.told("webView:startURLSchemeTask:"), kit.told("webView:stopURLSchemeTask:"), kit.told("userContentController:didReceiveScriptMessage:"),
+        kit.told("webView:didStartProvisionalNavigation:"), kit.told("webView:didFinishNavigation:"), kit.told("webViewWebContentProcessDidTerminate:"),
+        kit.m("webView:decidePolicyForNavigationAction:decisionHandler:", "v@:@@@?"),
+        kit.m("webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:", "@@:@@@@"),
+        kit.m("webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:", "v@:@@@@?"),
+        kit.m("webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:", "v@:@@@@?"),
+        kit.m("webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:", "v@:@@@@@?"),
+        kit.m("webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:", "v@:@@@q@?"),
+        kit.m("webView:requestDeviceOrientationAndMotionPermissionForOrigin:initiatedByFrame:decisionHandler:", "v@:@@@@?"),
+    ], f)
+    let _ = kit.make_class("OperaPicker", "NSObject", ["UIDocumentPickerDelegate"], [kit.told("documentPicker:didPickDocumentsAtURLs:"), kit.told("documentPickerWasCancelled:")], f)
+    let _ = kit.make_class("OperaCar", "NSObject", ["CPNowPlayingTemplateObserver"], [kit.told("nowPlayingTemplateUpNextButtonTapped:")], f)
+}
+fn is_our(this: Option<kit.Obj>, name: str) -> bool needs { Door } { kit.Apple.is_a(this, kit.class(name)) }
+
+/// What the class we have built on does itself.
+fn to_super(h: kit.Heard, what: str, name: str) needs { Door } {
+    let .Some(this) = kit.at(h.this) else { return }
+    let .Some(cls) = kit.class(name) else { return }
+    match what {
+        "viewDidLayoutSubviews" => Ui.super_laid(this, cls),
+        "viewSafeAreaInsetsDidChange" => Ui.super_safe(this, cls),
+        "layoutSubviews" => Ui.super_layout(this, cls),
+        "didMoveToWindow" => Ui.super_window(this, cls),
+        _ => Ui.super_turns(this, cls, kit.Size { w: h.p, h: h.q }, kit.at(h.a)),
+    }
+}
+/// Every method comes here.
+fn told(h: kit.Heard) -> u64 needs { Door, car.Settings } {
+    let what = kit.asked_for(h)
+    let this = kit.at(h.this)
+    if what.starts_with("URLSession") {
+        if is_our(this, "OperaDownloads") { download_told(what, h) }
+        else if is_our(this, "OperaTalker") { talk_told(what, h) }
+        else { match what {
+            "URLSession:dataTask:didReceiveResponse:completionHandler:" => window_head(kit.at(h.b), kit.at(h.c), kit.at(h.d)),
+            "URLSession:dataTask:didReceiveData:" => window_bytes(kit.at(h.b), kit.at(h.c)),
+            "URLSession:task:didCompleteWithError:" => window_end(kit.at(h.b), kit.at(h.c)),
+            _ => window_redirect(kit.at(h.b), kit.at(h.d), kit.at(h.e)),
+        } }
+        return 0
+    }
+    match what {
+        "observeValueForKeyPath:ofObject:change:context:" => changed(kit.words(kit.at(h.a)), h.d),
+        "operaInterrupted:" | "operaRoute:" | "operaReset:" | "operaFront:" | "operaLeaves:" | "operaBehind:" | "operaReturns:" | "operaTurned:" => phone_told(what, kit.at(h.a)),
+        "operaRate:" | "operaFailed:" | "operaEnded:" => deck_told(what, kit.at(h.a)),
+        "operaPlay:" | "operaPause:" | "operaToggle:" | "operaBack:" | "operaOn:" | "operaDrag:" => return key_pressed(what, kit.at(h.a)),
+        // 1 number on the icon, 2 sound, 8 in the list, 16 banner.
+        "userNotificationCenter:willPresentNotification:withCompletionHandler:" => kit.call(kit.at(h.c), 27, 0, 0),
+        "resourceLoader:shouldWaitForLoadingOfRequestedResource:" => return if window_asked(kit.at(h.a), kit.at(h.b)) { 1 } else { 0 },
+        "resourceLoader:didCancelLoadingRequest:" => window_dropped(kit.at(h.a), kit.at(h.b)),
+        "viewDidLayoutSubviews" => {
+            let root = is_our(this, "OperaRoot")
+            to_super(h, what, if root { "OperaRoot" } else { "OperaTabPage" })
+            lay_out()
+            if root { let s = screen_size(); if s is .Some(_) { mem({ mut m => m.screen.screen = s }) }; tell_size(false) }
+        }
+        "viewSafeAreaInsetsDidChange" => { to_super(h, what, if is_our(this, "OperaRoot") { "OperaRoot" } else { "OperaTabPage" }); Ui.lay_soon(Ui.view_if(this)) }
+        "viewWillTransitionToSize:withTransitionCoordinator:" => { let s = kit.Size { w: h.p, h: h.q }; to_super(h, what, "OperaRoot"); turns_to(s, kit.at(h.a)) }
+        // 1 light letters, 3 dark ones.
+        "preferredStatusBarStyle" => { let (on, dark) = tab({ mut t => (t.visible, t.dark) }); return if on { if dark { 1 } else { 3 } } else { mem({ mut m => m.screen.status_style }).to_u64() } }
+        "prefersStatusBarHidden" => return if tab({ mut t => t.status_bar_hidden }) { 1 } else { 0 },
+        "supportedInterfaceOrientations" => return turns_allowed(),
+        "tabBarController:shouldSelectTab:" => return may_choose(kit.at(h.b)),
+        "tabBarController:didSelectTab:previousTab:" => chose(kit.words(Ui.tab_id(kit.at(h.b)))),
+        "tabBarController:didSelectViewController:" => { let id = mem({ mut m => for x in m.screen.hosts { if x.page == h.b { break x.id.clone() } } else { "" } }); if id.len() > 0 { chose(id) } }
+        "hitTest:withEvent:" => return overlay_hit(this, kit.Point { x: h.p, y: h.q }, kit.at(h.a)),
+        "canPreventGestureRecognizer:" | "canBePreventedByGestureRecognizer:" => return 0,
+        "touchesBegan:withEvent:" | "touchesEnded:withEvent:" | "touchesCancelled:withEvent:" => touched(this, what, kit.at(h.a)),
+        "layoutSubviews" => { to_super(h, what, "OperaProbe"); look_at_fold(true) }
+        "didMoveToWindow" => { to_super(h, what, "OperaProbe"); look_at_fold(true) }
+        "webView:startURLSchemeTask:" => scheme_asked(kit.at(h.b)),
+        "webView:stopURLSchemeTask:" => scheme_dropped(kit.at(h.b)),
+        "userContentController:didReceiveScriptMessage:" => page_said(kit.at(h.b)),
+        "webView:didStartProvisionalNavigation:" => hear(.In(.NewPage)),
+        "webView:didFinishNavigation:" => page_loaded(),
+        "webViewWebContentProcessDidTerminate:" => { let _ = Ui.reload(kit.at(h.a)) }
+        "webView:decidePolicyForNavigationAction:decisionHandler:" => kit.call(kit.at(h.c), page_goes(kit.at(h.b)), 0, 0),
+        "webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:" => { let _ = page_goes(kit.at(h.c)) }
+        "webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:" => page_asks(0, kit.words(kit.at(h.b)), "", kit.at(h.d)),
+        "webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:" => page_asks(1, kit.words(kit.at(h.b)), "", kit.at(h.d)),
+        "webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:" => page_asks(2, kit.words(kit.at(h.b)), kit.words(kit.at(h.c)), kit.at(h.e)),
+        // 1: yes. The system has asked for itself before.
+        "webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:" => kit.call(kit.at(h.e), 1, 0, 0),
+        "webView:requestDeviceOrientationAndMotionPermissionForOrigin:initiatedByFrame:decisionHandler:" => kit.call(kit.at(h.d), 1, 0, 0),
+        "documentPicker:didPickDocumentsAtURLs:" => picked(kit.at(h.b)),
+        "documentPickerWasCancelled:" => picked(.None),
+        "nowPlayingTemplateUpNextButtonTapped:" => hear(.CarChapters),
+        _ => kit.note("Nobody answers $what"),
+    }
+    0
+}
+
+/// Every block of ours comes here. Truths among the arguments have only their lowest bit.
+fn answered(c: kit.Caught, a: u64, b: u64, d: u64) -> u64 needs { Door, car.Settings } {
+    match c.what {
+        ON_SEEK => hear(.In(.Player(.Sought { ticket: c.x, reached: a & 1 == 1 }))),
+        ON_TICK => hear(.In(.Player(.Tick { turn: c.x }))),
+        ON_TRACKS => mix_tracks(c.x, std.f64.from_bits(c.y), kit.at(a)),
+        ON_WORK_OVER => hear(.In(.Player(.WorkOver { id: c.x }))),
+        ON_ARTWORK => return c.x,
+        ON_LIST => listed(c.x, kit.at(a)),
+        ON_BROUGHT => brought(c.x, kit.at(a), kit.at(b), kit.at(d)),
+        ON_FADE => Ui.set_alpha(kit.at(c.x), std.f64.from_bits(c.y)),
+        ON_FADED => { let v = kit.at(c.x); if c.y == 1 { Ui.remove(v) }; kit.drop(v) }
+        ON_GROUND => paint_ground(),
+        ON_COLOUR => return if Ui.style(kit.at(a)) == 2 { c.x } else { c.y },
+        ON_SNAP => { let v = kit.at(c.x); let _ = Ui.draw_view(v, Ui.bounds(v), false) }
+        ON_RAIL => { let at = box(Ui.frame(thing("web"))); tab({ mut t => t.rail_done(c.x, b == 0, at) }) }
+        ON_TURN_ALONG => turn_along(c.x, std.f64.from_bits(c.y)),
+        ON_TURN_OVER => turn_over(c.x),
+        ON_TURN_DRAWN => show_turned(c.x),
+        ON_TAB_PAGE => return c.x,
+        ON_LAY => Ui.lay_now(kit.at(c.x)),
+        ON_CHOOSE => Ui.choose_tab(thing("bars"), kit.at(c.x)),
+        ON_SPINE => draw_spine_on(kit.at(a)),
+        ON_SAID => page_asked(c.x, c.y),
+        ON_FIELD => { let t = kit.at(c.x); Ui.set_field_text(kit.at(a), t); kit.drop(t) }
+        ON_ICON => icon_set(c.x, kit.at(a)),
+        ON_SHARED => shared(c.x, kit.at(a), b & 1 == 1),
+        ON_MAY => may_notify(c.x, kit.at(a)),
+        ON_ASKED => asked_notify(c.x, a & 1 == 1, kit.at(b)),
+        ON_CAR_BOOK => { hear(.In(.CarBook(kit.words(kit.at(c.x))))); kit.call(kit.at(b), 0, 0, 0) }
+        ON_CAR_CHAPTER => { hear(.In(.CarChapter { book: kit.words(kit.at(c.x)), at: std.f64.from_bits(c.y) })); kit.call(kit.at(b), 0, 0, 0) }
+        ON_CAR_SPEED => hear(.In(.CarSpeed)),
+        ON_CAR_DRAW => draw_speed(kit.at(c.x)),
+        ON_CAR_PUSHED => mem({ mut m => m.screen.pushing = false }),
+        ON_CAR_OK => { let car = thing("car"); if car is .Some(_) { Car.dismiss(car, true, .None) } }
+        _ => {}
+    }
+    0
+}
+
+/// What was put off, on the main thread.
+fn later(what: u64) needs { Door, car.Settings } {
+    let n = what >> 8
+    match what & 255 {
+        LATER_MIX => put_mixes(),
+        LATER_SHADE => show_shade(),
+        LATER_COVER => if mem({ mut m => m.screen.cover == n }) { reveal() },
+        LATER_LAUNCH => drop_launch(),
+        LATER_TURN => show_turned(n),
+        LATER_LOOK => look_again(),
+        LATER_COLOURS => {
+            let c = [kit.some_words(thing("colour $i")) for i in 0..3u64]
+            let id = mem({ mut m => m.tabs })
+            let t = std.hot.box_take<tabs.Tabs>(id)
+            let p = t.colours(c[0], c[1], c[2])
+            std.hot.box_put(id, move t)
+            paint(p)
+        }
+        LATER_CHOSEN => tab({ mut t => t.turn_over() }),
+        LATER_TOUCH => mem({ mut m => m.screen.strayed = false }),
+        LATER_LAY => lay_out(),
+        LATER_SERVE => serve_more(),
+        _ => {}
+    }
+}

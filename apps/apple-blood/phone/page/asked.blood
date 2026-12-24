@@ -1,0 +1,58 @@
+/// A call of the page's, and what becomes of it. The form is Capacitor's.
+namespace page
+
+pub struct Asked { pub id: str, pub plugin: str, pub method: str, pub given: str }
+pub enum Reply {
+    /// JSON, or nothing.
+    Done(str),
+    /// The answer comes later, from somewhere else.
+    Later,
+    No { why: str, code: str },
+}
+pub fn no(why: str) -> Reply { Reply.No { why: why.clone(), code: "" } }
+
+pub fn Asked.text(a: Asked, name: str) -> Option<str> { let r: Option<Option<str>> = try std.json.Cursor.new(a.given).opt_str(name); if r is .Some(x) { x.clone() } else { .None } }
+pub fn Asked.flag(a: Asked, name: str) -> Option<bool> { let r: Option<Option<bool>> = try std.json.Cursor.new(a.given).opt_bool(name); if r is .Some(x) { x } else { .None } }
+pub fn Asked.whole(a: Asked, name: str) -> Option<i64> { if a.number(name) is .Some(n) { if n == n.to_i64().to_f64() { return .Some(n.to_i64()) } }; .None }
+/// The JSON of one member, as it was sent.
+pub fn Asked.raw(a: Asked, name: str) -> Option<str> { try { let c = std.json.Cursor.new(a.given).field(name)?; Option.Some(std.text.from_utf8_lossy(c.raw()?)) } catch { _ => .None } }
+pub fn Asked.number(a: Asked, name: str) -> Option<f64> {
+    let .Some(raw) = a.raw(name) else { return .None }
+    let first = if raw.len() > 0 { raw.byte(0) } else { 0u8 }
+    if !(first == '-' || (first >= '0' && first <= '9')) { return .None }
+    let n: Option<f64> = try std.num.parse_f64(raw)
+    if n is .Some(x) { if x - x == 0.0 && x.abs() < 9.0e18 { return .Some(x) } }
+    .None
+}
+/// The members of a list, each as its own JSON.
+pub fn Asked.list(a: Asked, name: str) -> Vec<Asked> {
+    let out: Vec<Asked> = []
+    let v: Option<std.json.Value> = if a.raw(name) is .Some(raw) { try std.json.decode_value_bytes(raw, 32) } else { .None }
+    if v is .Some(.List { items }) { for x in std.buf.view_of(items) { if x is .Object { .. } { out.push(Asked { given: std.json.encode(x), ..a.clone() }) } } }
+    out
+}
+pub fn Asked.part(a: Asked, name: str) -> Option<Asked> { if a.raw(name) is .Some(raw) { if raw.starts_with("{") { return .Some(Asked { given: raw, ..a.clone() }) } }; .None }
+
+pub fn read_call(message: str) -> Option<Asked> {
+    try {
+        let c = std.json.Cursor.new(message)
+        let given = c.opt_field("options")?
+        Option.Some(Asked { id: c.str_or("callbackId", "-1")?, plugin: c.str_or("pluginId", "")?, method: c.str_or("methodName", "")?, given: if given is .Some(g) { std.text.from_utf8_lossy(g.raw()?) } else { "{}" } })
+    } catch { _ => .None }
+}
+
+/// What is run in the page to answer it. Two characters may stand in JSON but not in a script of old.
+pub fn answer_script(a: Asked, r: Reply, keep: bool) -> str {
+    let j = sound.Json.new()
+    j.flag("save", keep)
+    j.put("callbackId", a.id)
+    j.put("pluginId", a.plugin)
+    j.put("methodName", a.method)
+    match r {
+        .Done(data) => { j.flag("success", true); if data.len() > 0 { j.raw("data", data) } }
+        .No { why, code } => { j.flag("success", false); let e = sound.Json.new(); e.put("message", why); if code.len() > 0 { e.put("code", code) }; j.raw("error", e.done()) }
+        .Later => {}
+    }
+    "window.Capacitor.fromNative(${in_script(j.done())})"
+}
+pub fn in_script(json: str) -> str { json.replace("\u{2028}", "\\u2028").replace("\u{2029}", "\\u2029") }

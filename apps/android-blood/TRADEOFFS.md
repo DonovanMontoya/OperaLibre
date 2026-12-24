@@ -6,7 +6,7 @@ phone was used.**
 | | Today (Java) | Blood |
 |---|---|---|
 | APK with the same React page | 8.03 MB | 6.08 MB |
-| APK with the Blood page | | 7.29 MB |
+| APK with the Blood page | | 7.36 MB |
 | Java code | 9.45 MB | 8 KB |
 | Cold start, middle of 4 | 2.4 s | 1.8 s |
 | Memory | **92 MB** | 96 MB |
@@ -28,6 +28,8 @@ The emulator was busy and translated the ARM library, so the times are rough.
 - An answer without a length is refused, because nobody could tell whether it is whole.
 - Exporting to Kobo no longer sends the sign-in to another address after a redirect.
 - The page can reach the app's own files only. Removing `../files` is refused; today it deletes everything.
+- **A failed check inside Blood ends the app,** as a Java error that nobody catches does. Left alone, a Blood library answers 0 and goes
+  on without its state. Built with `TRIP=on` the app fails on purpose: `ends.py` sees it end with the guard, and saw it go on without.
 - A damaged download queue is put aside and downloads go on.
 - A finished download is announced at once, without first opening Android's alarm settings.
 - A change of the system's colours does not restart the app.
@@ -44,7 +46,9 @@ The emulator was busy and translated the ARM library, so the times are rough.
 | `libro_phone.py`: Libro.fm against a stand-in | 20 |
 | `real.py`: the whole app with React's page and the Rust server | 7 |
 
-`libro_phone.py` was repeated after the last change. `same.py` ran before four small fixes at the end.
+After the guard was added, `carry.py`, `hands.py`, `real.py`, `same.py` and `ends.py` were repeated. One part of `carry.py` failed once,
+where it watches for a download that is half done, and passed twice after that. `gift_phone.py`, `secure.py`, `lend.py` and
+`libro_phone.py` were not repeated.
 
 `real.py` passes with the Blood page and the Blood server too, so that all three are Blood: it signs in, downloads a book, and
 plays it with the network and the server gone.

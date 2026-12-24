@@ -1,0 +1,14 @@
+/// The page's side of the iPhone app: the bridge, and every plugin call that can be answered without UIKit. The player, the
+/// car and the downloads are held together here, in `App`.
+Package {
+    name: "page"
+    caps: [.Fs, .Random]
+    test_caps: [.Env, .Fs, .Random]
+    deps: [
+        Dep { name: "sound", caps: [.Fs] }
+        Dep { name: "car", caps: [.Fs] }
+        Dep { name: "loads", caps: [.Fs, .Random] }
+        Dep { name: "boxes", caps: [.Fs, .Random] }
+        Dep { name: "downloads", caps: [.Fs] }
+    ]
+}

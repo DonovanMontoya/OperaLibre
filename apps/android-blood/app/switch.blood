@@ -5,3 +5,5 @@ pub const GIFTS_ON: bool = false
 pub const LIBRO: str = "https://libro.fm"
 /// The file of one more certificate authority to trust, inside the app's own folder. Empty: only Android's own.
 pub const TEST_ROOT: str = ""
+/// Makes a check fail once the page shows, to see that the app ends then.
+pub const TRIPS: bool = false

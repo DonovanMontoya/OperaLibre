@@ -1,0 +1,356 @@
+/// `CarPlayCoordinatorTests.swift` and `CarArtworkTests.swift`, and drives at random.
+namespace unkind
+
+const SCOPE: str = "server:user"
+fn a_book(id: str, at: f64, tracks: u64, length: u64) -> car.Book {
+    let t: Vec<car.LibTrack> = []
+    for i in 0..tracks { let n = "$id-$i"; t.push(car.LibTrack { id: n.clone(), title: "Part $i", url: "file:///books/$n~$length.m4b", duration_seconds: .Some(length.to_f64()), book_offset_seconds: (i * length).to_f64() }) }
+    car.Book { id: id.clone(), title: "Book $id", author: .None, artwork_url: .Some("https://h/$id?token=1"), now_playing_artwork_url: .None, duration_seconds: .Some((tracks * length).to_f64()), position_seconds: at, status: "inProgress", downloaded: true, volume_gain: .None, tracks: t, chapters: [], server_revision: .Some("r1") }
+}
+fn a_library(books: Vec<car.Book>) -> car.Library { car.Library { scope_prefix: SCOPE, playback_rate: 1.0, updated_at: 0.0, books: books.clone() } }
+
+struct Drive { s: Stage1, c: car.Car, r: u64, told: Vec<(str, str)>, why: Vec<str>, last: f64, wrong: str }
+fn a_drive(odd: u64, seed: u64) -> Drive { Drive { s: a_phone(odd, seed), c: car.Car.in_folder("/support"), r: the_rest(), told: [], why: [], last: 0.0, wrong: "" } }
+/// Lets the car hear the player, and looks at what is kept each time.
+fn Drive.hear(mut d: Drive) needs { car.Around } {
+    d.c.listen(mut d.s.p)
+    for t in d.c.take_todo() { match t { .Tell { event, json, .. } => { d.told.push((event.clone(), json.clone())); d.s.events.push((event.clone(), json.clone())) }, .Redraw => {}, .Explain(w) => d.why.push(w.clone()) } }
+    let clock = car.Settings.number(car.SESSION_CLOCK)
+    if clock < d.last { d.wrong = "a session is older than the one before" }
+    d.last = clock
+    for x in car.sessions() {
+        let known = fake(d.s.id, { mut f => for y in f.real { if y.0 == x.track_id && (y.1 - x.position_seconds).abs() < 0.06 { break true } } else { false } })
+        if !known { d.wrong = "a session at ${x.track_id} ${x.position_seconds}" }
+    }
+}
+fn Drive.pass(mut d: Drive, time: f64) needs { car.Around } {
+    for _ in 0..(time * 20.0).to_i64() {
+        fake(d.s.id, { mut f => f.step() })
+        for _ in 0..2000u64 {
+            let e = fake(d.s.id, { mut f => { let i = for k in 0..f.due.len() { if f.due[k].0 <= f.up { break k } } else { return Option<sound.Event>.None }; let x: Option<(f64, sound.Event)> = try f.due.remove(i); if x is .Some(y) { .Some(y.1.clone()) } else { Option<sound.Event>.None } } })
+            let .Some(x) = e else { break }
+            d.s.p.hear(x)
+            d.hear()
+        }
+    }
+}
+fn session_of(book: str) -> Option<car.Session> needs { car.Settings } { for x in car.sessions() { if x.book_id == book { return .Some(x.clone()) } }; .None }
+fn Drive.said(d: Drive, event: str) -> u64 { let n: u64 = 0; for t in d.told { if t.0 == event { n += 1 } }; n }
+
+test "a jump back is handed over only once it has arrived, and claimed only once" {
+    let d = a_drive(0, 1)
+    provide { sound.Deck.Odd(d.s.id), sound.Phone.Odd(d.s.id), sound.Shade.Odd(d.s.id), sound.Notes.Odd(d.s.id), sound.Days.Odd(d.s.id), car.Settings.Here(d.r), car.Shared.Here(d.r), car.Covers.Here(d.r), std.sys.MemFs } {
+        let b = a_book("b", 3.0, 1, 30)
+        d.c.set_shelf(a_library([b.clone()]), d.s.p)
+        d.s.may("b-0", 3.0)
+        assert d.c.play(mut d.s.p, b, .None, true, "/r")
+        d.hear()
+        d.pass(1.0)
+        assert d.s.p.status().playing && d.said("carPlaybackStarted") == 1
+        let _ = d.s.p.pause()
+        d.hear()
+        d.c.disconnect(d.s.p)
+        let .Some(before) = session_of("b") else { assert false; return }
+        assert before.position_seconds > 3.0 && !before.intentional_regression && before.base_updated_at == Option<str>.Some("r1")
+        fake(d.s.id, { mut f => f.hold_seeks = true })
+        d.s.may("b-0", d.s.clock() - 2.0)
+        d.s.p.skip(-2.0)
+        d.hear()
+        let _ = d.s.p.pause()
+        d.hear()
+        // The phone's own note has the goal, in case it dies now. The session has not.
+        assert near(d.s.noted(), before.position_seconds - 2.0)
+        d.c.disconnect(d.s.p)
+        let .Some(meanwhile) = session_of("b") else { assert false; return }
+        assert near(meanwhile.position_seconds, before.position_seconds) && !meanwhile.intentional_regression
+        d.c.acknowledge([("b", meanwhile.updated_at)])
+        assert session_of("b") is .None
+        fake(d.s.id, { mut f => { f.hold_seeks = false; if f.seek is .Some(k) { let x = k.clone(); x.due = 0.0; f.seek = .Some(x) } } })
+        d.pass(0.3)
+        let .Some(after) = session_of("b") else { assert false; return }
+        assert near(after.position_seconds, before.position_seconds - 2.0) && after.intentional_regression && after.updated_at > meanwhile.updated_at
+        // An older answer clears nothing, the right one does.
+        d.c.acknowledge([("b", meanwhile.updated_at)])
+        assert session_of("b") is .Some(x) && x.intentional_regression
+        d.c.acknowledge([("b", after.updated_at)])
+        d.c.disconnect(d.s.p)
+        assert session_of("b") is .Some(y) && !y.intentional_regression
+        assert d.wrong == ""
+    }
+}
+
+test "at a missing track the car stops, and the end of the last one is what is kept" {
+    for mends in [true, false] {
+        let d = a_drive(0, 2)
+        provide { sound.Deck.Odd(d.s.id), sound.Phone.Odd(d.s.id), sound.Shade.Odd(d.s.id), sound.Notes.Odd(d.s.id), sound.Days.Odd(d.s.id), car.Settings.Here(d.r), car.Shared.Here(d.r), car.Covers.Here(d.r), std.sys.MemFs } {
+            let b = a_book("b", 1.0, 3, 6)
+            b.tracks[1].url = ""
+            d.c.set_shelf(a_library([b.clone()]), d.s.p)
+            d.s.may("b-0", 1.0)
+            assert d.c.play(mut d.s.p, b, .None, false, "/r") && fake(d.s.id, { mut f => f.items.len() }) == 1
+            d.pass(2.0)
+            let durable = d.s.noted()
+            fake(d.s.id, { mut f => f.refuses = true })
+            // The disk is well again between the end of the track and the car's stop, or it is not.
+            while !(fake(d.s.id, { mut f => f.stopped_at_end })) { d.pass(0.05); if mends && d.s.clock() > 5.9 { fake(d.s.id, { mut f => f.refuses = false }) } }
+            d.pass(0.5)
+            assert !d.s.p.is_open() && d.c.owner is .None && d.why.len() == 1 && d.why[0] == "Playback stopped before Part 1, which is not available on this phone." && d.said("carPlaybackEnded") == 1
+            let .Some(x) = session_of("b") else { assert false; return }
+            assert !x.finished && x.track_id == "b-0" && near(x.position_seconds, if mends { 6.0 } else { durable })
+            assert !d.c.play(mut d.s.p, a_book("b", 7.0, 0, 6), .None, true, "/r")
+            assert d.wrong == ""
+        }
+    }
+}
+
+test "a book that ends is finished, and one that cannot begin says why" {
+    let d = a_drive(0, 3)
+    provide { sound.Deck.Odd(d.s.id), sound.Phone.Odd(d.s.id), sound.Shade.Odd(d.s.id), sound.Notes.Odd(d.s.id), sound.Days.Odd(d.s.id), car.Settings.Here(d.r), car.Shared.Here(d.r), car.Covers.Here(d.r), std.sys.MemFs } {
+        let b = a_book("b", 14.0, 2, 8)
+        d.c.set_shelf(a_library([b.clone()]), d.s.p)
+        d.s.may("b-1", 6.0)
+        assert d.c.play(mut d.s.p, b, .None, true, "/r")
+        d.pass(3.0)
+        assert session_of("b") is .Some(x) && x.finished && x.track_id == "b-1" && near(x.book_position_seconds, 16.0)
+        assert d.c.owner is .None && d.said("carPlaybackEnded") == 1 && d.said("ended") == 1
+        // From the beginning again, on purpose.
+        d.s.may("b-0", 0.0)
+        assert d.c.play(mut d.s.p, b, .None, true, "/r")
+        d.pass(1.0)
+        assert d.s.p.status().book_position < 2.0 && session_of("b") is .Some(y) && y.intentional_regression && !y.finished
+        let gone = a_book("g", 0.0, 1, 8)
+        gone.tracks[0].url = ""
+        assert !d.c.play(mut d.s.p, gone, .None, true, "/r") && d.s.p.status().playing
+        d.hear()
+        assert d.why.contains("Part 0 is not available on this phone, so playback cannot start here.")
+        assert d.wrong == ""
+    }
+}
+
+test "the page takes over, and signing out leaves nothing" {
+    let d = a_drive(0, 4)
+    provide { sound.Deck.Odd(d.s.id), sound.Phone.Odd(d.s.id), sound.Shade.Odd(d.s.id), sound.Notes.Odd(d.s.id), sound.Days.Odd(d.s.id), car.Settings.Here(d.r), car.Shared.Here(d.r), car.Covers.Here(d.r), std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/shared")?
+        let b = a_book("b", 3.0, 2, 30)
+        d.c.set_shelf(a_library([b.clone()]), d.s.p)
+        d.s.may("b-0", 3.0)
+        let _ = d.c.play(mut d.s.p, b, .None, true, "/r")
+        d.pass(2.0)
+        let _ = d.s.p.pause()
+        d.hear()
+        d.c.page_takes(d.s.p)
+        assert d.c.owner is .None && session_of("b") is .Some(x) && near(x.position_seconds, d.s.clock())
+        d.c.stop(mut d.s.p, "b")
+        assert d.s.p.is_open()
+        let _ = d.c.play(mut d.s.p, b, .None, true, "/r")
+        d.pass(1.0)
+        d.c.stop(mut d.s.p, "b")
+        d.hear()
+        assert !d.s.p.is_open() && session_of("b") is .Some(y) && near(y.position_seconds, d.s.noted())
+        d.c.forget(mut d.s.p)
+        d.hear()
+        assert car.sessions().len() == 0 && d.c.shelf().books.len() == 0 && !std.sys.Fs.exists("/support/CarLibrary/library.json")? && !std.sys.Fs.exists("/shared/resume-widget.json")?
+        // Not even a later start finds it, should the file have stayed.
+        std.sys.Fs.write_atomic("/support/CarLibrary/library.json", std.json.encode(a_library([a_book("b", 1.0, 1, 5)])))?
+        let next = car.Car.in_folder("/support")
+        assert next.shelf().books.len() == 0
+        next.set_shelf(a_library([a_book("n", 1.0, 1, 5)]), d.s.p)
+        let third = car.Car.in_folder("/support")
+        assert third.shelf().books[0].id == "n"
+    }
+}
+
+test "what was heard since the last session is kept when the book changes hands" {
+    let d = a_drive(0, 6)
+    provide { sound.Deck.Odd(d.s.id), sound.Phone.Odd(d.s.id), sound.Shade.Odd(d.s.id), sound.Notes.Odd(d.s.id), sound.Days.Odd(d.s.id), car.Settings.Here(d.r), car.Shared.Here(d.r), car.Covers.Here(d.r), std.sys.MemFs } {
+        let (b, x) = (a_book("b", 3.0, 2, 60), a_book("x", 1.0, 1, 60))
+        d.c.set_shelf(a_library([b.clone(), x.clone()]), d.s.p)
+        d.s.may("b-0", 3.0)
+        d.s.may("x-0", 1.0)
+        let _ = d.c.play(mut d.s.p, b, .None, true, "/r")
+        d.pass(8.0)
+        // Between two sessions, in the middle of playing, another book.
+        let noted = d.s.noted()
+        assert session_of("b") is .Some(q) && q.position_seconds < noted - 3.0
+        let _ = d.c.play(mut d.s.p, x, .None, true, "/r")
+        assert session_of("b") is .Some(r) && near(r.position_seconds, noted)
+        d.hear()
+        d.pass(8.0)
+        let later = d.s.noted()
+        d.c.page_takes(d.s.p)
+        assert session_of("x") is .Some(t) && near(t.position_seconds, later)
+        // The server has it all. A clip afterwards must not bring it back.
+        let _ = d.c.play(mut d.s.p, x, .None, true, "/r")
+        d.hear()
+        d.pass(1.0)
+        let _ = d.s.p.pause()
+        d.hear()
+        d.c.acknowledge([(y.book_id.clone(), y.updated_at) for y in car.sessions()])
+        d.s.p.seek_to(40.0, true, false)
+        d.pass(0.5)
+        d.hear()
+        d.c.disconnect(d.s.p)
+        assert car.sessions().len() == 0 && d.wrong == ""
+    }
+}
+
+test "a disk that is well again just in time still gets the end of the track" {
+    let d = a_drive(0, 7)
+    provide { sound.Deck.Odd(d.s.id), sound.Phone.Odd(d.s.id), sound.Shade.Odd(d.s.id), sound.Notes.Odd(d.s.id), sound.Days.Odd(d.s.id), car.Settings.Here(d.r), car.Shared.Here(d.r), car.Covers.Here(d.r), std.sys.MemFs } {
+        let b = a_book("b", 1.0, 2, 6)
+        b.tracks[1].url = ""
+        d.c.set_shelf(a_library([b.clone()]), d.s.p)
+        d.s.may("b-0", 1.0)
+        let _ = d.c.play(mut d.s.p, b, .None, false, "/r")
+        d.pass(2.0)
+        fake(d.s.id, { mut f => f.refuses = true })
+        while !fake(d.s.id, { mut f => f.clock > 5.9 }) { d.pass(0.05) }
+        // The player hears of the end while nothing can be written, and the car hears of it after that has passed.
+        let (turn, item) = fake(d.s.id, { mut f => { f.clock = 6.0; f.stopped_at_end = true; f.wants = false; f.due = []; f.real.push(("b-0", 6.0)); (f.turn, f.items[0].id) } })
+        d.s.p.hear(.Ended { turn, item })
+        assert d.s.noted() < 5.0
+        fake(d.s.id, { mut f => f.refuses = false })
+        d.hear()
+        assert session_of("b") is .Some(x) && near(x.position_seconds, 6.0) && !x.finished && d.c.owner is .None && d.wrong == ""
+    }
+}
+
+test "the widget offers the last book, and a tap reaches the page once" {
+    let d = a_drive(0, 5)
+    provide { sound.Deck.Odd(d.s.id), sound.Phone.Odd(d.s.id), sound.Shade.Odd(d.s.id), sound.Notes.Odd(d.s.id), sound.Days.Odd(d.s.id), car.Settings.Here(d.r), car.Shared.Here(d.r), car.Covers.Here(d.r), std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/shared")?
+        d.c.set_shelf(a_library([a_book("b", 900.0, 2, 1800), a_book("c", 3.0, 1, 30)]), d.s.p)
+        assert !std.sys.Fs.exists("/shared/resume-widget.json")?
+        d.s.may("b-0", 900.0)
+        let b = a_book("b", 900.0, 2, 1800)
+        let _ = d.c.play(mut d.s.p, b, .None, true, "/r")
+        d.pass(1.0)
+        let _ = d.s.p.pause()
+        d.hear()
+        let w = std.json.decode<car.WidgetBook>(std.sys.Fs.read_text("/shared/resume-widget.json")?)?
+        assert w.title == "Book b" && w.percent == Option<i64>.Some(25) && w.remaining == Option<str>.Some("44m") && w.artwork == Option<str>.Some("AQID") && w.identity == car.identity("$SCOPE:b")
+        let drawn = rest(d.r, { mut r => r.redrawn.len() })
+        d.c.offer(d.s.p)
+        assert rest(d.r, { mut r => r.redrawn.len() }) == drawn
+        d.c.tapped(d.s.p, "operalibre://widget-resume/${w.identity}")
+        d.hear()
+        assert d.said("widgetResumeRequested") == 1 && d.c.take_tap(d.s.p, "other") is .None && d.c.take_tap(d.s.p, SCOPE) is .None
+        d.c.tapped(d.s.p, "operalibre://widget-resume/${w.identity}")
+        assert d.c.take_tap(d.s.p, SCOPE) == Option<str>.Some("b") && d.c.take_tap(d.s.p, SCOPE) is .None
+        d.c.tapped(d.s.p, "operalibre://widget-resume/abc")
+        assert d.c.take_tap(d.s.p, SCOPE) is .None
+        // After a restart of the app the phone's own note is enough to go on, also for Siri.
+        let _ = d.s.p.stop(true)
+        d.hear()
+        let place = d.s.noted()
+        assert d.c.resume_book(mut d.s.p, "/r")
+        d.pass(1.0)
+        assert d.s.p.status().playing && d.s.p.status().position >= place && d.s.p.status().position < place + 1.5
+        assert d.wrong == ""
+    }
+}
+
+test "covers are fetched for a car, otherwise only for the widget, and never twice" {
+    let r = the_rest()
+    provide { std.sys.MemFs, car.Settings.Here(r), car.Pictures.Here(r) } {
+        let l = a_library([a_book("widget", 0.0, 1, 5), a_book("other", 0.0, 1, 5)])
+        car.keep_covers("/c", l, false, .None, "/r")
+        assert rest(r, { mut x => x.reads.len() }) == 0
+        car.keep_covers("/c", l, false, .Some("widget"), "/r")
+        car.keep_covers("/c", l, false, .Some("widget"), "/r")
+        assert rest(r, { mut x => x.reads.len() }) == 1 && car.cover_file("/c", "widget") is .Some(_) && car.cover_file("/c", "other") is .None
+        car.keep_covers("/c", l, true, .Some("widget"), "/r")
+        assert rest(r, { mut x => x.reads.len() }) == 2 && car.cover_file("/c", "other") is .Some(_)
+        // Another token or address is no other cover.
+        l.books[1].artwork_url = .Some("http://home:1/other?token=2")
+        car.keep_covers("/c", l, true, .None, "/r")
+        assert rest(r, { mut x => x.reads.len() }) == 2
+        // Another cover without a car: the old one goes, the new one waits.
+        l.books[1].artwork_url = .Some("https://h/new?token=2")
+        car.keep_covers("/c", l, false, .Some("widget"), "/r")
+        assert rest(r, { mut x => x.reads.len() }) == 2 && car.cover_file("/c", "other") is .None && rest(r, { mut x => x.gone.len() }) == 1
+        // No cover any more, or no such book.
+        l.books[0].artwork_url = .Some("")
+        car.keep_covers("/c", l, true, .None, "/r")
+        assert car.cover_file("/c", "widget") is .None && car.cover_file("/c", "other") is .Some(_)
+        car.keep_covers("/c", a_library([]), true, .None, "/r")
+        assert car.cover_file("/c", "other") is .None && car.Settings.texts(car.COVER_SOURCES).len() == 0
+        // A server nobody reaches ends the round; a cover that is missing or no picture does not.
+        rest(r, { mut x => { x.reads = []; x.nobody = true } })
+        let many: Vec<car.Book> = []
+        for n in ["missing", "nonsense", "a", "b", "c"] { many.push(a_book(n, 0.0, 1, 5)) }
+        car.keep_covers("/c", a_library(many.clone()), true, .None, "/r")
+        assert rest(r, { mut x => x.reads.len() }) == 1
+        rest(r, { mut x => { x.reads = []; x.nobody = false } })
+        car.keep_covers("/c", a_library(many.clone()), true, .None, "/r")
+        assert rest(r, { mut x => x.reads.len() }) == 5 && car.cover_file("/c", "missing") is .None && car.cover_file("/c", "nonsense") is .None && car.cover_file("/c", "c") is .Some(_)
+        car.drop_covers("/c")
+        assert car.cover_file("/c", "c") is .None
+    }
+}
+
+test "days belong to the account that is signed in" {
+    let r = the_rest()
+    provide { std.sys.MemFs, car.Settings.Here(r), car.Shared.Here(r) } {
+        std.sys.Fs.make_dir_all("/shared")?
+        let d = car.Days.open()
+        d.heard(40.0, 10, "$SCOPE:b")
+        d.select(.Some(SCOPE))
+        d.heard(29.0, 10, "$SCOPE:b")
+        d.heard(5.0, 10, "someone:else:b")
+        assert std.json.decode<car.History>(std.sys.Fs.read_text("/shared/reading-streak-local.json")?)?.seconds_by_day.len() == 0
+        d.heard(2.0, 10, "$SCOPE:b")
+        let h = std.json.decode<car.History>(std.sys.Fs.read_text("/shared/reading-streak-local.json")?)?
+        assert h.streak(10).current == 1
+        d.select(.Some("server:two"))
+        assert std.json.decode<car.History>(std.sys.Fs.read_text("/shared/reading-streak-local.json")?)?.seconds_by_day.len() == 0
+        let again = car.Days.open()
+        again.select(.Some(SCOPE))
+        assert std.json.decode<car.History>(std.sys.Fs.read_text("/shared/reading-streak-local.json")?)?.streak(10).current == 1
+        again.correct(car.Ledger { requested_at: 1.0, day: 9, current: 5, longest: 7, active_days: [9] }, "server:two")
+        again.correct(car.Ledger { requested_at: 1.0, day: 9, current: 5, longest: 7, active_days: [9] }, SCOPE)
+        assert std.json.decode<car.History>(std.sys.Fs.read_text("/shared/reading-streak-local.json")?)?.streak(10).current == 6
+        again.select(.None)
+        assert !std.sys.Fs.exists("/shared/reading-streak-local.json")?
+    }
+}
+
+test "drives at random leave only real places, each later than the last" {
+    let kept: u64 = 0
+    for round in 0..40u64 {
+        let d = a_drive(6, round + 300)
+        let dice = Dice { s: round * 6700417 + 1234567 }
+        provide { sound.Deck.Odd(d.s.id), sound.Phone.Odd(d.s.id), sound.Shade.Odd(d.s.id), sound.Notes.Odd(d.s.id), sound.Days.Odd(d.s.id), car.Settings.Here(d.r), car.Shared.Here(d.r), car.Covers.Here(d.r), std.sys.MemFs } {
+            let books: Vec<car.Book> = [a_book("a", 5.0, 3, 20), a_book("b", 0.0, 2, 25)]
+            if round % 3 == 0 { books[0].tracks[2].url = "" }
+            d.c.set_shelf(a_library(books.clone()), d.s.p)
+            for b in books { for t in b.tracks { d.s.may(t.id, 0.0) } }
+            for step in 0..40u64 {
+                let b = books[dice.next() % 2].clone()
+                let to = (dice.next() % 55).to_f64() + 0.25
+                match dice.next() % 14 {
+                    0 | 1 => { for x in car.sessions() { if x.book_id == b.id { d.goal(b, x.book_position_seconds) } }; d.goal(b, b.position_seconds); let _ = d.c.play(mut d.s.p, b, .None, true, "/r") }
+                    2 => { d.goal(b, to); let _ = d.c.play(mut d.s.p, b, .Some(to), true, "/r") }
+                    3 | 4 => { d.goal(b, to); let _ = d.c.seek(mut d.s.p, b, to, "/r") }
+                    5 => { if sound.Notes.read() is .Some(n) { d.s.may(n.track_id, n.position_seconds) }; for x in books { d.goal(x, x.position_seconds) }; let _ = d.c.resume_book(mut d.s.p, "/r") }
+                    6 => { let _ = d.s.p.pause() }
+                    7 => d.s.p.play(),
+                    8 => { let s = d.s.p.status(); let end = s.length ?? 1.0e15; d.s.goal_here(within(s.position - 15.0, 0.0, end)); d.s.p.skip(-15.0) }
+                    9 => d.c.connect(),
+                    10 => d.c.disconnect(d.s.p),
+                    11 => { let had: Vec<(str, f64)> = []; for x in car.sessions() { if dice.next() % 2 == 0 { had.push((x.book_id.clone(), x.updated_at)) } }; d.c.acknowledge(had) }
+                    12 => if dice.next() % 3 == 0 { d.c.stop(mut d.s.p, b.id) } else { d.c.page_takes(d.s.p) },
+                    _ => { fake(d.s.id, { mut f => f.wall -= 5000.0 }) }
+                }
+                d.hear()
+                d.pass((dice.next() % 50).to_f64() / 10.0)
+                kept += car.sessions().len()
+                let bad = "${d.wrong}${d.s.trouble()}"
+                let where = if bad.len() > 0 { "round $round, step $step: $bad" } else { "" }
+                assert where == ""
+            }
+        }
+    }
+    assert kept > 500
+}
+fn Drive.goal(d: Drive, b: car.Book, at: f64) { if b.target(at) is .Some(t) { d.s.may(b.tracks[t.0].id, t.1) } }

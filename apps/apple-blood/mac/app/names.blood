@@ -1,0 +1,5 @@
+/// Names today's app has given to things that outlive it. An update keeps everything only while these stay as they are.
+/// `tools/names.py` looks each of them up in the Swift sources.
+namespace macapp
+pub const SUPPORT: str = "Library/Application Support/OperaLibre"
+pub const AUTOSAVE: str = "OperaLibreMainWindow"

@@ -1,0 +1,218 @@
+/// What both apps ask of Foundation. Each line names the class it is meant for, which `tools/names.py` reads.
+///
+/// Rules of this door:
+/// - A handle that may be missing is `Option<Obj>`; Blood stops the program when an `Obj` turns out to be nil.
+/// - What is made here is handed over autoreleased, so nothing has to be let go of by hand. What outlives the present
+///   turn is kept with `keep` and given up with `drop`.
+/// - Only ARM. There a method's whole numbers and its fractions travel in registers of their own, so one C function can
+///   stand behind every method: it reads those its method has.
+namespace kit
+
+/// An Objective-C object.
+@derive(Copy, Eq) @repr(transparent) pub struct Obj { priv raw: u64 }
+pub fn at(raw: u64) -> Option<Obj> { if raw == 0 { .None } else { .Some(Obj { raw }) } }
+pub fn raw(o: Option<Obj>) -> u64 { if o is .Some(x) { x.raw } else { 0 } }
+
+@derive(Copy, Eq) @repr(C) pub struct Span { pub at: i64, pub len: i64 }
+@derive(Copy, Eq) @repr(C) pub struct Point { pub x: f64, pub y: f64 }
+@derive(Copy, Eq) @repr(C) pub struct Size { pub w: f64, pub h: f64 }
+@derive(Copy, Eq) @repr(C) pub struct Rect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+/// Behind every method: the receiver, the selector, six whole numbers or objects, four fractions.
+@derive(Copy) pub struct Heard { pub this: u64, pub sel: u64, pub a: u64, pub b: u64, pub c: u64, pub d: u64, pub e: u64, pub f: u64, pub p: f64, pub q: f64, pub r: f64, pub s: f64 }
+@derive(Copy) @repr(C) pub struct Told { pub sel: u64, pub types: u64 }
+@repr(C) priv struct Attributes { words: [u64; 8] }
+
+pub shareable extern service Apple {
+    fn retain(o: Option<Obj>) -> Option<Obj> = "objc_retain";
+    fn release(o: Option<Obj>) = "objc_release";
+    fn autorelease(o: Option<Obj>) -> Option<Obj> = "objc_autorelease";
+    fn pool() -> u64 = "objc_autoreleasePoolPush";
+    fn drain(pool: u64) = "objc_autoreleasePoolPop";
+    fn class_named(name: std.ffi.CStr) -> Option<Obj> = "objc_getClass";
+    fn class_of(o: Option<Obj>) -> Option<Obj> = "object_getClass";
+    fn protocol_named(name: std.ffi.CStr) -> u64 = "objc_getProtocol";
+    fn begin_class(parent: Option<Obj>, name: std.ffi.CStr, extra: u64) -> Option<Obj> = "objc_allocateClassPair";
+    fn end_class(cls: Option<Obj>) = "objc_registerClassPair";
+    fn add_protocol(cls: Option<Obj>, p: u64) -> u8 = "class_addProtocol";
+    fn add_method(cls: Option<Obj>, sel: u64, code: std.ffi.CFn<fn(u64, u64, u64, u64, u64, u64, u64, u64, f64, f64, f64, f64) -> u64>, types: std.ffi.CStr) -> u8 = "class_addMethod";
+    fn sel(name: std.ffi.CStr) -> u64 = "sel_registerName";
+    fn sel_name(sel: u64) -> Option<str> = "sel_getName";
+    fn method_in(cls: Option<Obj>, sel: u64) -> u64 = "class_getInstanceMethod";
+    fn class_method_in(cls: Option<Obj>, sel: u64) -> u64 = "class_getClassMethod";
+    fn types_of(method: u64) -> Option<str> = "method_getTypeEncoding";
+    fn method_told(p: u64, sel: u64, must: bool, own: bool) -> Told = "protocol_getMethodDescription";
+    fn text_at(p: u64, from: std.ffi.CStr) -> Option<str> = "strstr";
+    fn symbol(where: i64, name: std.ffi.CStr) -> u64 = "dlsym";
+
+    fn text_of(from: u64, @ptr b: [u8], n: i64, kind: u32, mark: u8) -> Option<Obj> = "CFStringCreateWithBytes";
+    fn data_of(from: u64, @ptr b: [u8], n: i64) -> Option<Obj> = "CFDataCreate";
+    fn data_len(o: Option<Obj>) -> i64 = "CFDataGetLength";
+    fn data_out(o: Option<Obj>, move r: Span, @ptr mut out: [u8]) = "CFDataGetBytes";
+    @objc("UTF8String") fn utf8(o: Option<Obj>) -> Option<str>; // NSString
+    @objc("description") fn description(o: Option<Obj>) -> Option<Obj>; // NSObject
+    @objc("respondsToSelector:") fn answers(o: Option<Obj>, sel: u64) -> bool; // NSObject
+    @objc("isKindOfClass:") fn is_a(o: Option<Obj>, cls: Option<Obj>) -> bool; // NSObject
+    @objc("isEqual:") fn is_equal(o: Option<Obj>, other: Option<Obj>) -> bool; // NSObject
+    @objc("new") fn new_of(cls: Option<Obj>) -> Option<Obj>; // +NSObject
+    @objc("alloc") fn alloc(cls: Option<Obj>) -> Option<Obj>; // +NSObject
+
+    @objc_class("NSString") fn c_string() -> Obj;
+    @objc_class("NSNumber") fn c_number() -> Obj;
+    @objc_class("NSMutableArray") fn c_array() -> Obj;
+    @objc_class("NSMutableDictionary") fn c_dictionary() -> Obj;
+    @objc_class("NSURL") fn c_url() -> Obj;
+    @objc_class("NSBundle") fn c_bundle() -> Obj;
+    @objc("numberWithDouble:") fn number(cls: Obj, x: f64) -> Option<Obj>; // +NSNumber
+    @objc("numberWithBool:") fn truth(cls: Obj, x: bool) -> Option<Obj>; // +NSNumber
+    @objc("numberWithLongLong:") fn whole(cls: Obj, x: i64) -> Option<Obj>; // +NSNumber
+    @objc("doubleValue") fn as_double(o: Option<Obj>) -> f64; // NSNumber
+    @objc("boolValue") fn as_bool(o: Option<Obj>) -> bool; // NSNumber
+    @objc("integerValue") fn as_whole(o: Option<Obj>) -> i64; // NSNumber
+    @objc("array") fn new_array(cls: Obj) -> Option<Obj>; // +NSMutableArray
+    @objc("addObject:") fn push(o: Option<Obj>, x: Option<Obj>); // NSMutableArray
+    @objc("count") fn count(o: Option<Obj>) -> u64; // NSArray
+    @objc("objectAtIndex:") fn item(o: Option<Obj>, i: u64) -> Option<Obj>; // NSArray
+    @objc("dictionary") fn new_dictionary(cls: Obj) -> Option<Obj>; // +NSMutableDictionary
+    @objc("setObject:forKey:") fn put(o: Option<Obj>, x: Option<Obj>, key: Option<Obj>); // NSMutableDictionary
+    @objc("objectForKey:") fn look_up(o: Option<Obj>, key: Option<Obj>) -> Option<Obj>; // NSDictionary
+    @objc("URLWithString:") fn url(cls: Obj, s: Option<Obj>) -> Option<Obj>; // +NSURL
+    @objc("fileURLWithPath:") fn file_url(cls: Obj, s: Option<Obj>) -> Option<Obj>; // +NSURL
+    @objc("absoluteString") fn url_text(o: Option<Obj>) -> Option<Obj>; // NSURL
+    @objc("path") fn url_path(o: Option<Obj>) -> Option<Obj>; // NSURL
+    @objc("localizedDescription") fn why(o: Option<Obj>) -> Option<Obj>; // NSError
+    @objc("code") fn error_code(o: Option<Obj>) -> i64; // NSError
+    @objc("domain") fn error_domain(o: Option<Obj>) -> Option<Obj>; // NSError
+    @objc("mainBundle") fn main_bundle(cls: Obj) -> Option<Obj>; // +NSBundle
+    @objc("resourcePath") fn resource_path(o: Option<Obj>) -> Option<Obj>; // NSBundle
+    fn home() -> Option<Obj> = "NSHomeDirectory";
+    fn log(format: Option<Obj>, ...words: Option<Obj>) = "NSLog";
+
+    @c_symbol("_dispatch_main_q") fn main_queue() -> std.ffi.Ptr<u8>;
+    fn is_main() -> i32 = "pthread_main_np";
+    fn soon(queue: std.ffi.Ptr<u8>, with: u64, f: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_async_f";
+    fn at_time(when: u64, queue: std.ffi.Ptr<u8>, with: u64, f: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_after_f";
+    fn moment(from: u64, ns: i64) -> u64 = "dispatch_time";
+    fn remember(queue: std.ffi.Ptr<u8>, key: u64, what: u64, gone: u64) = "dispatch_queue_set_specific";
+    fn remembered(queue: std.ffi.Ptr<u8>, key: u64) -> u64 = "dispatch_queue_get_specific";
+    fn thread_shape(mut a: Attributes) -> i32 = "pthread_attr_init";
+    fn thread_stack(mut a: Attributes, bytes: u64) -> i32 = "pthread_attr_setstacksize";
+    fn thread_loose(mut a: Attributes, how: i32) -> i32 = "pthread_attr_setdetachstate";
+    fn thread(mut t: u64, a: Attributes, f: std.ffi.CFn<fn(u64) -> u64>, with: u64) -> i32 = "pthread_create";
+
+    @c_symbol("_NSConcreteStackBlock") fn stack_block() -> std.ffi.Ptr<u64>;
+    fn copy_block(b: u64) -> Option<Obj> = "_Block_copy";
+    fn room(n: u64, size: u64) -> u64 = "calloc";
+    fn give_back(p: u64) = "free";
+    @indirect fn call(code: u64, block: u64, a: u64, b: u64, c: u64) -> u64;
+}
+
+pub fn keep(o: Option<Obj>) -> Option<Obj> needs { Apple } { Apple.retain(o) }
+pub fn drop(o: Option<Obj>) needs { Apple } { if o is .Some(_) { Apple.release(o) } }
+/// Hands over what `alloc`, `new` or a `Create` function made.
+pub fn made(o: Option<Obj>) -> Option<Obj> needs { Apple } { if o is .None { .None } else { Apple.autorelease(o) } }
+pub fn new_object(cls: Option<Obj>) -> Option<Obj> needs { Apple } { made(Apple.new_of(cls)) }
+pub fn class(name: str) -> Option<Obj> needs { Apple } { provide { std.mem.Arena } { let c: Option<std.ffi.CStr> = try std.ffi.CStr.from_str(name); if c is .Some(n) { Apple.class_named(n) } else { .None } } }
+pub fn selector(name: str) -> u64 needs { Apple } { provide { std.mem.Arena } { let c: Option<std.ffi.CStr> = try std.ffi.CStr.from_str(name); if c is .Some(n) { Apple.sel(n) } else { 0 } } }
+pub fn can(o: Option<Obj>, sel: str) -> bool needs { Apple } { o is .Some(_) && Apple.answers(o, selector(sel)) }
+
+/// Text goes over as UTF-8, whatever is in it.
+pub fn text(s: str) -> Option<Obj> needs { Apple } { made(Apple.text_of(0, std.bytes.of_str(s).view_of(), s.len().to_i64(), 134217984, 0)) }
+pub fn words(o: Option<Obj>) -> str needs { Apple } { if o is .None { "" } else { Apple.utf8(o) ?? "" } }
+pub fn some_words(o: Option<Obj>) -> Option<str> needs { Apple } { if o is .None { .None } else { Apple.utf8(o) } }
+pub fn data(b: [u8]) -> Option<Obj> needs { Apple } { made(Apple.data_of(0, b, b.len().to_i64())) }
+pub fn bytes(o: Option<Obj>) -> Vec<u8> needs { Apple } {
+    let n = if o is .None { 0i64 } else { Apple.data_len(o) }
+    if n <= 0 { return [] }
+    let out = Vec.filled(n.to_u64(), 0u8)
+    Apple.data_out(o, Span { at: 0, len: n }, mut out.slice_mut(0, n.to_u64()))
+    out
+}
+pub fn list(items: Vec<Option<Obj>>) -> Option<Obj> needs { Apple } { let a = Apple.new_array(Apple.c_array()); for x in items { if x is .Some(_) { Apple.push(a, x) } }; a }
+pub fn num(x: f64) -> Option<Obj> needs { Apple } { Apple.number(Apple.c_number(), x) }
+pub fn yes(x: bool) -> Option<Obj> needs { Apple } { Apple.truth(Apple.c_number(), x) }
+pub fn url(s: str) -> Option<Obj> needs { Apple } { Apple.url(Apple.c_url(), text(s)) }
+pub fn file(path: str) -> Option<Obj> needs { Apple } { Apple.file_url(Apple.c_url(), text(path)) }
+pub fn reason(error: Option<Obj>) -> str needs { Apple } { words(Apple.why(error)) }
+pub fn note(s: str) needs { Apple } { Apple.log(text("%@"), text(s)) }
+/// The object a framework's constant stands for, such as the name of a notification.
+pub fn constant(p: std.ffi.Ptr<u64>) -> Option<Obj> needs { std.Unsafe } { if p.is_null() { .None } else { at(p.read()) } }
+
+// Classes.
+
+pub struct Method { pub name: str, pub types: str }
+pub fn m(name: str, types: str) -> Method { Method { name: name.clone(), types: types.clone() } }
+/// Every argument an object, and nothing answered.
+pub fn told(name: str) -> Method { let n = 0u64; for i in 0..name.len() { if name.byte(i) == ':' { n += 1 } }; Method { name: name.clone(), types: "v@:${"@".repeat(n)}" } }
+
+pub fn make_class(name: str, parent: str, protocols: Vec<str>, methods: Vec<Method>, code: std.ffi.CFn<fn(u64, u64, u64, u64, u64, u64, u64, u64, f64, f64, f64, f64) -> u64>) -> Option<Obj> needs { Apple } {
+    if class(name) is .Some(c) { return .Some(c) }
+    provide { std.mem.Arena } {
+        let n: Option<std.ffi.CStr> = try std.ffi.CStr.from_str(name)
+        let c = if n is .Some(x) { Apple.begin_class(class(parent), x, 0) } else { .None }
+        if c is .None { note("The class $name could not be made."); return .None }
+        for p in protocols {
+            let q: Option<std.ffi.CStr> = try std.ffi.CStr.from_str(p)
+            if q is .Some(x) { let found = Apple.protocol_named(x); if found != 0 { let _ = Apple.add_protocol(c, found) } }
+        }
+        for k in methods {
+            let t: Option<std.ffi.CStr> = try std.ffi.CStr.from_str(k.types)
+            if t is .Some(x) { if Apple.add_method(c, selector(k.name), code, x) == 0 { note("$name cannot answer ${k.name}.") } }
+        }
+        Apple.end_class(c)
+        c
+    }
+}
+pub fn asked_for(h: Heard) -> str needs { Apple } { Apple.sel_name(h.sel) ?? "" }
+
+// Blocks. Apple's own description of them is its Block ABI: 32 bytes of head, then what the block has caught.
+
+priv const BLOCK_HEAD: u64 = 32
+priv const DESCRIBED: u64 = 1330660674
+priv fn write(at: u64, x: u64) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(at).write(x) }
+priv fn read(at: u64) -> u64 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u64>(at).read() }
+
+/// How long our blocks are. One description serves all of them and stays for good.
+priv fn described() -> u64 needs { Apple, std.Unsafe } {
+    let d = Apple.remembered(Apple.main_queue(), DESCRIBED)
+    if d == 0 { d = Apple.room(1, 16); write(d + 8, BLOCK_HEAD + 24); Apple.remember(Apple.main_queue(), DESCRIBED, d, 0) }
+    d
+}
+
+/// A block that calls `code` with itself, and brings along what it is for and two words. Its answer counts where one is
+/// expected: every block here may answer a whole number or an object.
+pub fn block(code: std.ffi.CFn<fn(u64, u64, u64, u64) -> u64>, what: i64, x: u64, y: u64) -> Option<Obj> needs { Apple, std.Unsafe } {
+    let b = Apple.room(1, BLOCK_HEAD + 24)
+    write(b, Apple.stack_block().raw())
+    write(b + 16, code.raw())
+    write(b + 24, described())
+    write(b + 32, what.to_u64())
+    write(b + 40, x)
+    write(b + 48, y)
+    let kept = made(Apple.copy_block(b))
+    Apple.give_back(b)
+    kept
+}
+@derive(Copy) pub struct Caught { pub what: i64, pub x: u64, pub y: u64 }
+pub fn caught(block: u64) -> Caught needs { std.Unsafe } { Caught { what: read(block + 32).to_i64(), x: read(block + 40), y: read(block + 48) } }
+/// Calls a block that a framework handed over.
+pub fn call(block: Option<Obj>, a: u64, b: u64, c: u64) needs { Apple, std.Unsafe } { if block is .Some(o) { let _ = Apple.call(read(o.raw + 16), o.raw, a, b, c) } }
+
+// Later, and elsewhere.
+
+pub fn on_main() -> bool needs { Apple } { Apple.is_main() != 0 }
+pub fn soon(code: std.ffi.CFn<fn(u64) -> ()>, with: u64) needs { Apple } { Apple.soon(Apple.main_queue(), with, code) }
+pub fn after(ms: i64, code: std.ffi.CFn<fn(u64) -> ()>, with: u64) needs { Apple } { Apple.at_time(Apple.moment(0, ms * 1000000), Apple.main_queue(), with, code) }
+/// A thread of its own that nobody waits for. Its stack is larger than Apple's half a megabyte, for TLS and archives.
+pub fn thread(code: std.ffi.CFn<fn(u64) -> u64>, with: u64) -> bool needs { Apple } {
+    let a = Attributes { words: [0; 8] }
+    let t: u64 = 0
+    if Apple.thread_shape(mut a) != 0 { return false }
+    let _ = Apple.thread_stack(mut a, 4194304)
+    let _ = Apple.thread_loose(mut a, 2)
+    Apple.thread(mut t, a, code, with) == 0
+}
+/// Where the app keeps what it remembers. The main queue holds the word for us, as Apple meant such words to be used.
+priv const HOME: u64 = 1330660673
+pub fn set_state(id: u64) needs { Apple } { Apple.remember(Apple.main_queue(), HOME, id, 0) }
+pub fn state() -> u64 needs { Apple } { Apple.remembered(Apple.main_queue(), HOME) }

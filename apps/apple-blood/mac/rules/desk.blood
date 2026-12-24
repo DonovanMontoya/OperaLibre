@@ -1,0 +1,167 @@
+/// Decides what the app does, from what its window, its page and its helpers report. It hears one thing at a time and
+/// answers with a list of what is to be done. Whoever carries that out has let go of this first, because a message
+/// window runs the app on while it is open.
+namespace macrules
+
+/// How long a page that finished loading has to show the app.
+pub const START_SECONDS: i64 = 15
+priv const NOT_SHOWN: str = "The page loaded, but the app did not appear."
+
+pub enum Heard {
+    /// The page server answers, or could not be started.
+    Serving,
+    NotServing(str),
+    /// The web view: a page is asked for, its answer has begun, it is loaded. `ours`: it is the app's own page.
+    Began,
+    Committed,
+    Loaded { ours: bool },
+    /// A page has said something.
+    Said { name: str, words: str, ours: bool },
+    /// The time the page of `turn` had is over.
+    Late { turn: u64 },
+    /// Somebody chose Check for Updates.
+    Asked,
+    Looked(Offer),
+    LookFailed(str),
+    /// A message window was closed: `yes` when its first button was pressed.
+    Answered { yes: bool },
+    /// New pages lie ready in this folder.
+    Brought { web: str, work: str },
+    BringFailed { why: str, work: str },
+}
+
+pub enum Do {
+    Load,
+    Reload,
+    /// Reports `Late` with this turn after the time a page has.
+    Wait { turn: u64 },
+    Look,
+    Bring(trust.Package),
+    Tell { title: str, words: str },
+    /// Reports `Answered`.
+    Ask { title: str, words: str, yes: str, no: str },
+    /// Says why, and ends the app.
+    End(str),
+    Note(str),
+    Sweep(str),
+}
+
+pub struct Desk {
+    pub updater: Updater
+    /// Set once the app has shown itself on the present page. From then on an error is one failed action in a running
+    /// app, and closing the app over it would lose the session.
+    started: bool
+    /// False while a page is being replaced, so that what the old one still says is not heard.
+    committed: bool
+    turn: u64
+    /// The unproven release that was served when this page was asked for. Only that one can be proven or undone by it.
+    release: Option<str>
+    last_error: Option<str>
+    looking: bool
+    /// Whether the person asked, and so wants to hear of it either way.
+    asked: bool
+    offer: Option<Offer>
+}
+
+pub fn Desk.new(u: Updater) -> Desk { Desk { updater: u.clone(), started: false, committed: false, turn: 0, release: .None, last_error: .None, looking: false, asked: false, offer: .None } }
+
+pub fn Desk.hear(mut d: Desk, h: Heard) -> Vec<Do> needs { std.sys.Fs, std.sys.Random } {
+    match h {
+        .Serving => {
+            let out: Vec<Do> = [.Load]
+            // A build made here is called "dev" and is left alone unless somebody asks.
+            if trust.plain_three(d.updater.version()) is .Some(_) { d.begin_look(false, mut out) }
+            out
+        }
+        .NotServing(why) => [.End("The local frontend server could not start.\n\n$why")],
+        .Began => { d.committed = false; d.turn += 1; d.started = false; d.last_error = .None; d.release = d.updater.unproven(); [] }
+        .Committed => { d.committed = true; [] }
+        .Loaded { ours } => if ours { [.Wait { turn: d.turn }] } else { [] },
+        .Late { turn } => if turn == d.turn { let why = d.last_error.clone() ?? NOT_SHOWN; d.failed(why, true) } else { [] },
+        .Said { name, words, ours } => {
+            if !d.committed || !ours { return [] }
+            match name {
+                // No failure by itself: an app that shows itself anyway works, and one that does not is caught in time.
+                "frontendError" => { d.last_error = .Some(words.clone()); [.Note("Frontend error: $words")] }
+                "frontendStarted" => { if !d.started { d.started = true; d.updater.confirm(d.release) }; [] }
+                "frontendStartFailed" => d.failed(words, false),
+                _ => [],
+            }
+        }
+        .Asked => { let out: Vec<Do> = []; d.begin_look(true, mut out); out }
+        .Looked(o) => d.looked(o),
+        .LookFailed(why) => { d.looking = false; if d.asked { [.Tell { title: "Update check failed", words: why.clone() }] } else { [] } }
+        .Answered { yes } => {
+            let o = d.offer.clone()
+            d.offer = .None
+            if yes { if o is .Some(x) { if x.package is .Some(p) { return [.Bring(p.clone())] } } }
+            d.looking = false
+            []
+        }
+        .BringFailed { why, work } => { d.looking = false; let out: Vec<Do> = [.Sweep(work.clone())]; if d.asked { out.push(.Tell { title: "Update check failed", words: why.clone() }) }; out }
+        .Brought { web, work } => d.brought(web, work),
+    }
+}
+
+/// One look at a time: two installs would get in each other's way.
+priv fn Desk.begin_look(mut d: Desk, asked: bool, mut out: Vec<Do>) { if !d.looking { d.looking = true; d.asked = asked; out.push(.Look) } }
+
+priv fn Desk.looked(mut d: Desk, o: Offer) -> Vec<Do> {
+    if o.is_new() {
+        d.offer = .Some(o.clone())
+        return [.Ask { title: "Update available", words: "OperaLibre ${o.latest} is available (currently running ${o.current}). Install it now?", yes: "Install", no: "Not Now" }]
+    }
+    d.looking = false
+    if !d.asked { return [] }
+    [.Tell { title: "You're up to date", words: if o.held { "OperaLibre ${o.latest} could not start on this Mac and was rolled back, so the app stays on ${o.current} until a newer release." } else { "OperaLibre is on the latest web frontend (${o.current})." } }]
+}
+
+priv fn Desk.brought(mut d: Desk, web: str, work: str) -> Vec<Do> needs { std.sys.Fs } {
+    d.looking = false
+    let mark: Option<str> = try std.sys.Fs.read_text("$work/$ORDER")
+    let o: Option<Order> = if mark is .Some(m) { try std.json.decode<Order>(m) } else { .None }
+    let .Some(order) = o else { return [.Sweep(work.clone())] }
+    let out: Vec<Do> = []
+    match (try d.updater.promote(web, order.version, order.sha256)) {
+        .Err(e) => { out.push(.Sweep(work.clone())); if d.asked { out.push(.Tell { title: "Update check failed", words: "The update could not be put in place: ${e.kind.message()}" }) } }
+        .Ok(_) => {
+            out.push(.Sweep(work.clone()))
+            let shown = d.updater.serves_managed()
+            if shown { out.push(.Reload) }
+            out.push(.Tell { title: "Update installed", words: if shown { "OperaLibre was updated to ${order.version}." } else { "OperaLibre was updated to ${order.version}. Restart the app to load it." } })
+        }
+    }
+    out
+}
+
+/// Which release a working folder holds, noted by whoever fetched it.
+@derive(std.Json)
+pub struct Order { pub version: str, pub sha256: str }
+pub const ORDER: str = "order.json"
+
+/// The page did not come up. An update that never started is undone instead of ending the app over it.
+priv fn Desk.failed(mut d: Desk, why: str, late: bool) -> Vec<Do> needs { std.sys.Fs, std.sys.Random } {
+    if !d.committed || d.started { return [] }
+    let bad = d.updater.version()
+    let out: Vec<Do> = [.Note("Frontend failed to start: $why")]
+    if d.updater.roll_back(late, d.release) is .Some(r) {
+        d.committed = false
+        d.turn += 1
+        let after = if r.rejected { "It will not offer that release again." } else { "A busy Mac can cause this, so the release will be offered again. If it fails the same way on a later launch, it won't be offered after that." }
+        out.push(.Note("Frontend $bad failed to start; serving ${r.root}"))
+        out.push(.Reload)
+        out.push(.Tell { title: "Update rolled back", words: "OperaLibre $bad could not start, so the app went back to ${d.updater.version()}. $after\n\n$why" })
+        return out
+    }
+    // A blank page that has worked before may be slow rather than broken, so it is left to finish.
+    if !late { out.push(.End("The bundled frontend failed to load.\n\n$why")) }
+    out
+}
+
+/// Which folder the page server serves now.
+pub fn Desk.root(d: Desk) -> str { d.updater.root() }
+
+/// Web and mail links may leave the app. Anything else could open a file, or whatever claims a scheme of its own.
+pub fn may_leave(url: str) -> bool { let s = std.text.ascii_lower_str(url[..std.text.find_byte_in(url, 0, url.len(), ':')].clone()); s == "http" || s == "https" || s == "mailto" }
+/// Whether an address is on the app's own page server.
+pub fn is_ours(url: str) -> bool { url.starts_with("http://127.0.0.1:49201/") || url == "http://127.0.0.1:49201" }

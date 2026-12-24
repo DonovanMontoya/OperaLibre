@@ -1,0 +1,20 @@
+/// Hands the desk one thing at a time. A message window runs the app on while it is open, so things are heard in the
+/// middle of others: they wait here for their turn, in order.
+namespace macrules
+
+pub struct Office { desk: Option<Desk>, waiting: Vec<Heard>, pub root: str, pub updater: Option<Updater>, pub package: Option<trust.Package> }
+pub fn Office.new() -> Office { Office { desk: .None, waiting: [], root: "", updater: .None, package: .None } }
+pub fn Office.open(mut o: Office, d: Desk) { o.root = d.root(); o.updater = .Some(d.updater.clone()); o.desk = .Some(d.clone()) }
+pub fn Office.leave(mut o: Office, h: Heard) { o.waiting.push(h.clone()) }
+
+/// The desk and the next thing for it, unless somebody has the desk already.
+pub fn Office.take(mut o: Office) -> Option<(Desk, Heard)> {
+    if o.waiting.len() == 0 { return .None }
+    let .Some(d) = o.desk.clone() else { return .None }
+    let first: Option<Heard> = try o.waiting.remove(0)
+    let .Some(h) = first else { return .None }
+    o.desk = .None
+    .Some((d, h))
+}
+/// Gives the desk back before anything is carried out, with what others may see of it.
+pub fn Office.give(mut o: Office, d: Desk) { o.open(d) }

@@ -1,0 +1,292 @@
+/// The whole app but for its screens: one thing is heard at a time, and what is to be done about it is left in `out`, in
+/// order. It lives on the main thread. Files, gifts and Libro.fm are worked on elsewhere and answered later.
+namespace page
+
+pub enum In {
+    /// From the page.
+    Message(str),
+    /// An answer that was worked out elsewhere.
+    Answered { asked: Asked, reply: Reply },
+    /// Another page begins: the listeners of the one before are gone.
+    NewPage,
+    Player(sound.Event),
+    /// Seconds of listening on a day.
+    Listened { seconds: f64, day: i64, scope: str },
+    Transfers { ticket: u64, all: Vec<loads.Transfer> },
+    LoadsAnswer { call: u64, r: Result<str, str> },
+    Covers,
+    /// An address the app was opened with.
+    Opened(str),
+    Active(bool),
+    Behind,
+    ComesForward,
+    CarHere,
+    CarGone,
+    /// A tap in the car.
+    CarBook(str),
+    CarChapter { book: str, at: f64 },
+    CarSpeed,
+    Lock(LockKey),
+    /// An event of a plugin whose screen part is elsewhere.
+    Event { plugin: str, event: str, json: str, hold: bool },
+}
+/// The keys of the lock screen, a headset or the car.
+@derive(Copy) pub enum LockKey { Play, Pause, Toggle, Skip(f64), Drag(f64) }
+
+pub enum Out {
+    /// To be run in the page.
+    Script(str),
+    /// To be worked on by the thread for files, in order.
+    Files(Asked),
+    /// By the thread for what may take minutes, in order.
+    Slow(Asked),
+    /// By whoever has the screen.
+    Screen(Asked),
+    DrawCar,
+    /// The car shows what is playing.
+    ShowPlaying,
+    CarSpeedIs(f64),
+    ExplainInCar(str),
+}
+
+priv struct Listener { plugin: str, event: str, id: str }
+pub struct App {
+    pub player: sound.Player
+    pub car: car.Car
+    pub days: car.Days
+    pub loads: loads.Loads
+    pub out: Vec<Out>
+    pub page: u64
+    listeners: Vec<Listener>
+    /// Events nobody has heard yet, kept for the first listener: the address the app was opened with is one.
+    held: Vec<(str, str, str)>
+    launch: Option<str>
+    resources: str
+    calls: Vec<(u64, Asked)>
+    numbers: u64
+}
+
+pub bundle All = { car.Around, loads.Carrier, std.sys.Random }
+
+/// `support` is Application Support, `media` the folder of the books.
+pub fn App.open(support: str, media: str, caches: str, resources: str) -> App needs { All } {
+    let a = App { player: sound.Player.new(), car: car.Car.in_folder(support), days: car.Days.open(), loads: loads.Loads.new(media, caches), out: [], page: 0, listeners: [], held: [], launch: .None, resources: resources.clone(), calls: [], numbers: 0 }
+    a.loads.launched()
+    a.car.offer(a.player)
+    a
+}
+pub fn App.take_out(mut a: App) -> Vec<Out> { let o = a.out.clone(); a.out = []; o }
+
+pub fn App.hear(mut a: App, i: In) needs { All } {
+    match i {
+        .Message(m) => if read_call(m) is .Some(q) { a.called(q) },
+        .Answered { asked, reply } => a.answer(asked, reply),
+        .NewPage => { a.page += 1; a.listeners = []; a.calls = [] }
+        .Player(e) => a.player.hear(e),
+        .Listened { seconds, day, scope } => a.days.heard(seconds, day, scope),
+        .Transfers { ticket, all } => a.loads.heard_transfers(ticket, all),
+        .LoadsAnswer { call, r } => {
+            let k = for n in 0..a.calls.len() { if a.calls[n].0 == call { break n } } else { return }
+            let one: Option<(u64, Asked)> = try a.calls.remove(k)
+            if one is .Some(x) { a.answer(x.1, match r { .Ok(s) => .Done(s.clone()), .Err(w) => no(w) }) }
+        }
+        .Covers => a.car.covers_changed(a.player),
+        .Opened(url) => if url.starts_with("operalibre://widget-resume") { a.car.tapped(a.player, url) } else {
+            a.launch = .Some(url.clone())
+            let j = sound.Json.new()
+            j.put("url", url)
+            j.put("iosSourceApplication", "")
+            j.put("iosOpenInPlace", "")
+            a.tell("App", "appUrlOpen", j.done(), true)
+        },
+        .Active(yes) => { if yes { a.player.hear(.Front) }; a.tell("App", "appStateChange", "{\"isActive\":${if yes { "true" } else { "false" }}}", false) }
+        .Behind => { a.player.hear(.Back); a.tell("App", "pause", "{}", false) }
+        .ComesForward => { a.player.hear(.ComesForward); a.tell("App", "resume", "{}", false) }
+        .CarHere => { a.car.connect(); a.out.push(.DrawCar) }
+        .CarGone => a.car.disconnect(a.player),
+        .CarBook(id) => a.car_book(id),
+        .CarChapter { book, at } => if a.car.shelf().book(book) is .Some(b) { let r = a.resources.clone(); if a.car.seek(mut a.player, b, at, r) { a.out.push(.ShowPlaying) } },
+        .CarSpeed => { let r = a.car.next_rate(mut a.player); a.out.push(.CarSpeedIs(r)) }
+        .Lock(k) => match k { .Play => a.player.play(), .Pause => { let _ = a.player.pause() }, .Toggle => a.player.toggle(), .Skip(by) => a.player.skip(by), .Drag(to) => a.player.drag(to) },
+        .Event { plugin, event, json, hold } => a.tell(plugin, event, json, hold),
+    }
+    a.pass_on()
+}
+
+/// Lets the car hear what the player has said, and the page what both have.
+priv fn App.pass_on(mut a: App) needs { All } {
+    a.car.listen(mut a.player)
+    for t in a.car.take_todo() { match t { .Tell { plugin, event, json } => a.tell(plugin, event, json, false), .Redraw => a.out.push(.DrawCar), .Explain(why) => a.out.push(.ExplainInCar(why.clone())) } }
+}
+
+priv fn App.car_book(mut a: App, id: str) needs { All } {
+    let r = a.resources.clone()
+    if a.player.is_open() && a.car.playing(a.player) is .Some(b) && b.id == id { a.car.resume(mut a.player, r); a.out.push(.ShowPlaying); return }
+    if a.car.shelf().book(id) is .Some(b) { if a.car.play(mut a.player, b, .None, true, r) { a.out.push(.ShowPlaying) } }
+}
+/// "Resume my audiobook", for Siri and shortcuts, who want to know at once whether it could be done.
+pub fn App.resume_book(mut a: App) -> bool needs { All } { let r = a.resources.clone(); let ok = a.car.resume_book(mut a.player, r); a.pass_on(); ok }
+
+// The bridge.
+
+priv fn App.answer(mut a: App, q: Asked, r: Reply) { if r is .Later { return }; if q.id != "-1" { a.out.push(.Script(answer_script(q, r, false))) } }
+/// Tells everyone listening. With `hold`, an event nobody hears yet waits for the first listener.
+pub fn App.tell(mut a: App, plugin: str, event: str, json: str, hold: bool) {
+    let n: u64 = 0
+    for l in a.listeners { if l.plugin == plugin && l.event == event { n += 1; a.out.push(.Script(answer_script(Asked { id: l.id.clone(), plugin: plugin.clone(), method: "addListener", given: "" }, .Done(json.clone()), true))) } }
+    if n == 0 && hold { a.held = [(h.0.clone(), h.1.clone(), h.2.clone()) for h in a.held if !(h.0 == plugin && h.1 == event && plugin == "DeviceFold")]; a.held.push((plugin.clone(), event.clone(), json.clone())) }
+}
+priv fn App.listen(mut a: App, q: Asked) {
+    let event = q.text("eventName") ?? ""
+    a.listeners.push(Listener { plugin: q.plugin.clone(), event: event.clone(), id: q.id.clone() })
+    let mine = [h.2.clone() for h in a.held if h.0 == q.plugin && h.1 == event]
+    a.held = [(h.0.clone(), h.1.clone(), h.2.clone()) for h in a.held if !(h.0 == q.plugin && h.1 == event)]
+    for j in mine { a.tell(q.plugin, event, j, false) }
+}
+
+priv fn App.called(mut a: App, q: Asked) needs { All } {
+    match q.method {
+        "addListener" => { a.listen(q); return }
+        "removeListener" => { let id = q.text("callbackId") ?? ""; a.listeners.retain { l => !(l.plugin == q.plugin && l.id == id) }; return }
+        _ => {}
+    }
+    match q.plugin {
+        "Filesystem" => a.out.push(.Files(q.clone())),
+        "FilePicker" if q.method == "copyFile" => a.out.push(.Files(q.clone())),
+        "GiftImport" | "LibroDevice" => a.out.push(.Slow(q.clone())),
+        "NativeAudio" => { let r = a.audio_call(q); a.answer(q, r); if q.method == "getAdoptableSession" && r is .Done(s) { if s.len() > 2 { a.player.tell_state() } } }
+        "CarPlayBridge" => { let r = a.car_call(q); a.answer(q, r) }
+        "BackgroundDownloads" => { let r = a.load_call(q); a.answer(q, r) }
+        "App" if q.method == "getLaunchUrl" => a.answer(q, if a.launch is .Some(u) { let j = sound.Json.new(); j.put("url", u); .Done(j.done()) } else { .Done("") }),
+        "NativeTabs" | "DeviceFold" | "AppIcon" | "App" | "Haptics" | "ScreenOrientation" | "StatusBar" | "LocalNotifications" | "Share" | "FilePicker" => a.out.push(.Screen(q.clone())),
+        _ => a.answer(q, no("\"${q.plugin}\" plugin is not implemented on ios")),
+    }
+}
+
+// The player.
+
+priv fn App.source(a: App, url: str) -> Option<str> needs { std.sys.Fs } { sound.native_source(url, a.resources, { f => (try std.sys.Fs.lstat(f)) is .Ok(_) }) }
+priv fn chapters_of(q: Asked) -> Vec<sound.Chapter> {
+    let out: Vec<sound.Chapter> = []
+    for c in q.list("chapters") { let (t, s, l) = (c.text("title"), c.number("startSeconds"), c.number("durationSeconds")); if t is .Some(title) { if s is .Some(start) { if l is .Some(length) { if length > 0.0 { out.push(sound.Chapter { title: title.clone(), start, length }) } } } } }
+    out
+}
+
+priv fn App.audio_call(mut a: App, q: Asked) -> Reply needs { All } {
+    match q.method {
+        "load" => {
+            let .Some(url) = a.source(q.text("url") ?? "") else { return no("The audio URL is invalid.") }
+            let .Some(at) = q.number("positionSeconds") else { return no("The playback position is invalid.") }
+            let queue: Vec<sound.Track> = []
+            for t in q.list("queue") {
+                let (u, id) = (a.source(t.text("url") ?? ""), t.text("trackId") ?? "")
+                if u is .Some(x) { if id.len() > 0 { let o = t.number("bookOffsetSeconds") ?? 0.0; queue.push(sound.Track { url: x.clone(), id, offset: if o > 0.0 { o } else { 0.0 }, title: t.text("title") ?? "OperaLibre", artist: t.text("artist") ?? "Audiobook", album: t.text("album") ?? "", chapters: sound.in_order(chapters_of(t)) }) } }
+            }
+            // The page keeps the place itself from here on, so the car's part ends first.
+            a.car.page_takes(a.player)
+            a.player.load(sound.Load { url, position: at, rate: q.number("rate") ?? 1.0, volume: q.number("volume") ?? 1.0, gain: q.number("gain") ?? 1.0, autoplay: q.flag("autoplay") ?? false, scope: q.text("recoveryScopeKey"), track: q.text("recoveryTrackId"), offset: q.number("recoveryBookOffsetSeconds") ?? 0.0, queue, clip: q.flag("clipPreview") ?? false })
+            .Done("")
+        }
+        "play" => { a.player.play(); .Done("") }
+        "pause" => if a.player.pause() is .Some(_) { Reply.No { why: "Playback paused, but the listening position could not be saved.", code: "CHECKPOINT_WRITE_FAILED" } } else { .Done("") },
+        "seek" => { let .Some(at) = q.number("positionSeconds") else { return no("The playback position is invalid.") }; a.player.seek_to(at, q.flag("clipPreview") ?? false, false); .Done("") }
+        "setRate" => { a.player.set_rate(q.number("rate") ?? 1.0); .Done("") }
+        "setVolume" => { a.player.set_volume(q.number("volume") ?? 1.0); .Done("") }
+        "setGain" => { a.player.set_gain(q.number("gain") ?? 1.0); .Done("") }
+        "setSleepTimer" => { a.player.set_sleep(q.number("seconds") ?? 0.0, q.flag("atChapterEnd") ?? false); .Done("") }
+        "getSleepTimer" => { let j = sound.Json.new(); j.num("remainingSeconds", a.player.sleep_left()); .Done(j.done()) }
+        "setNowPlaying" => {
+            a.player.name(sound.Named { title: q.text("title") ?? "OperaLibre", artist: q.text("artist") ?? "Audiobook", album: q.text("album") ?? "", cover: q.text("artworkUrl"), chapter_start: q.number("chapterStartSeconds"), chapter_length: q.number("chapterDurationSeconds"), chapters: chapters_of(q) })
+            .Done("")
+        }
+        "getRecoveryState" => {
+            let c: Option<sound.Checkpoint> = if q.text("scopeKey") is .Some(s) { sound.noted_for(s) } else { .None }
+            let .Some(x) = c else { return .Done("{}") }
+            let j = sound.Json.new()
+            j.put("trackId", x.track_id)
+            j.num("positionSeconds", x.position_seconds)
+            j.num("bookPositionSeconds", x.book_position_seconds)
+            j.num("updatedAt", x.updated_at)
+            if x.duration_seconds is .Some(d) { j.num("durationSeconds", d) }
+            .Done(j.done())
+        }
+        "getAdoptableSession" => {
+            let (scope, track, url) = (q.text("scopeKey") ?? "", q.text("trackId") ?? "", a.source(q.text("url") ?? ""))
+            let .Some(u) = url else { return .Done("{}") }
+            let .Some(x) = a.player.adoptable(scope, track, u) else { return .Done("{}") }
+            let j = sound.Json.new()
+            j.num("positionSeconds", x.position)
+            j.num("sleepTimerSeconds", x.sleep)
+            j.flag("sleepAtChapterEnd", x.sleep_at_chapter)
+            .Done(j.done())
+        }
+        "stop" => {
+            let .Some(s) = a.player.stop(q.flag("releaseSession") ?? true) else { return .Done("") }
+            let j = sound.Json.new()
+            j.put("scopeKey", s.scope)
+            j.put("trackId", s.track)
+            j.num("positionSeconds", s.position)
+            .Done(j.done())
+        }
+        _ => no("not implemented"),
+    }
+}
+
+// The car.
+
+priv fn App.car_state(a: App) -> Reply needs { car.Settings } {
+    let j = sound.Json.new()
+    j.flag("connected", a.car.connected)
+    j.put("sessions", car.sessions_text())
+    if a.car.owner is .Some(b) { j.put("carOwnedBookId", b) }
+    Reply.Done(j.done())
+}
+priv fn App.car_call(mut a: App, q: Asked) -> Reply needs { All } {
+    match q.method {
+        "setLibrary" => { let l: Option<car.Library> = try std.json.decode<car.Library>(q.text("snapshot") ?? ""); let .Some(x) = l else { return no("The car library snapshot could not be read.") }; a.car.set_shelf(x, a.player); .Done("") }
+        "takeWidgetResume" => { let .Some(s) = q.text("scope") else { return no("Missing library scope.") }; let .Some(id) = a.car.take_tap(a.player, s) else { return .Done("") }; let j = sound.Json.new(); j.put("bookId", id); .Done(j.done()) }
+        "setReadingStreakScope" => { let s = q.text("scope") ?? ""; if s.len() == 0 { return no("Invalid reading streak scope.") }; a.days.select(.Some(s)); .Done("") }
+        "setReadingStreakLedger" => {
+            let l: Option<car.Ledger> = try std.json.decode<car.Ledger>(q.text("snapshot") ?? "")
+            let .Some(x) = l else { return no("Invalid reading streak ledger.") }
+            let .Some(s) = q.text("scope") else { return no("Invalid reading streak ledger.") }
+            a.days.correct(x, s)
+            .Done("")
+        }
+        "clearLibrary" => { a.car.forget(mut a.player); a.days.select(.None); .Done("") }
+        "getState" => a.car_state(),
+        "stopPlayback" => { let b = q.text("bookId") ?? ""; if b.len() == 0 { return no("The book to stop was not specified.") }; a.car.stop(mut a.player, b); a.car.listen(mut a.player); a.car_state() }
+        "acknowledgeSessions" => {
+            let had: Vec<(str, f64)> = []
+            for s in q.list("sessions") { if s.text("bookId") is .Some(b) { if s.number("updatedAt") is .Some(at) { had.push((b.clone(), at)) } } }
+            a.car.acknowledge(had)
+            .Done("")
+        }
+        _ => no("not implemented"),
+    }
+}
+
+// Downloads.
+
+priv fn App.load_call(mut a: App, q: Asked) -> Reply needs { All } {
+    if q.method == "getActiveJobIds" { return .Done("{\"jobIds\":${std.json.encode(loads.active_ids())}}") }
+    let id = q.text("jobId")
+    if q.method == "enqueueBook" {
+        let missing = no("A job ID, title, and at least one file are required.")
+        let files = q.list("files")
+        let .Some(job) = id else { return missing }
+        let .Some(title) = q.text("title") else { return missing }
+        let .Some(server) = loads.Allowed.server(q.text("serverOrigin") ?? "") else { return missing }
+        if files.len() == 0 { return missing }
+        let wanted: Vec<loads.Wanted> = []
+        for f in files { wanted.push(loads.Wanted { url: f.text("url") ?? "", path: f.text("path") ?? "", label: f.text("label") ?? "file", required: f.flag("required") ?? true }) }
+        let from = if q.text("provider") == Option<str>.Some("libro") { loads.Allowed.libro() } else { server }
+        return if a.loads.enqueue(job, title, from, wanted) is .Some(why) { no(why) } else { .Done("") }
+    }
+    let .Some(job) = id else { return no("A job ID is required.") }
+    a.numbers += 1
+    a.calls.push((a.numbers, q.clone()))
+    let n = a.numbers
+    match q.method { "getStatus" => a.loads.status(n, job), "cancelBook" => a.loads.cancel(n, job), _ => return no("not implemented") }
+    .Later
+}

@@ -1,0 +1,1027 @@
+/// The player's decisions, as `AudiobookPlayer.swift` made them. It hears one event at a time, asks AVPlayer how things
+/// stand, and leaves in `said` what the page and the car should know, in order.
+///
+/// The one rule above all: only a place the player was at, or was sent to, is ever noted. While a seek is under way that
+/// is its goal; what AVPlayer claims meanwhile is not believed.
+namespace sound
+
+pub struct Chapter { pub title: str, pub start: f64, pub length: f64 }
+pub struct Track { pub url: str, pub id: str, pub offset: f64, pub title: str, pub artist: str, pub album: str, pub chapters: Vec<Chapter> }
+pub struct Load {
+    pub url: str
+    pub position: f64
+    pub rate: f64 = 1.0
+    pub volume: f64 = 1.0
+    pub gain: f64 = 1.0
+    pub autoplay: bool = false
+    pub scope: Option<str> = .None
+    pub track: Option<str> = .None
+    pub offset: f64 = 0.0
+    pub queue: Vec<Track> = []
+    keeps_chosen_seek: bool = false
+    pub clip: bool = false
+    pub by_car: bool = false
+}
+pub struct Named { pub title: str, pub artist: str, pub album: str, pub cover: Option<str>, pub chapter_start: Option<f64>, pub chapter_length: Option<f64>, pub chapters: Vec<Chapter> }
+pub struct Status { pub loaded: bool, pub playing: bool, pub scope: Option<str>, pub track: Option<str>, pub position: f64, pub book_position: f64, pub length: Option<f64>, pub title: str, pub artist: str, pub album: str }
+pub struct Stop { pub scope: str, pub track: str, pub position: f64 }
+pub struct Adopted { pub position: f64, pub sleep: f64, pub sleep_at_chapter: bool }
+
+pub enum Event {
+    /// Four times a second while it plays, and when it stops.
+    Tick { turn: u64 },
+    Motion { turn: u64 },
+    RateMoved { turn: u64 },
+    Ready { turn: u64, item: u64 },
+    Moved { turn: u64 },
+    Length { turn: u64, item: u64 },
+    Broke { turn: u64, item: u64, why: Option<str> },
+    Ended { turn: u64, item: u64 },
+    PacketsBroke { turn: u64 },
+    Sought { ticket: u64, reached: bool },
+    Activated { ticket: u64, trouble: Option<str> },
+    Due { ticket: u64 },
+    WorkOver { id: u64 },
+    Interrupted { route_gone: bool },
+    InterruptionOver { may_resume: bool },
+    Route { old_gone: bool, new_here: bool },
+    ServicesReset,
+    ComesForward,
+    Front,
+    Back,
+}
+
+/// What others should know of, in the order it happened.
+pub enum Word {
+    /// An event for the page, with its JSON.
+    Page { event: str, json: str },
+    /// The rest is for the car and the widget.
+    Noted { place: Checkpoint, on_the_way: bool },
+    Changed,
+    Finished { clip: bool },
+    Failed(str),
+    Chose { scope: str },
+}
+
+@derive(Copy, std.Eq) priv enum CarSeek { None, Under, Reached }
+/// What goes on once a seek has arrived, or not.
+@derive(Copy) priv enum AfterSeek { Resume, Chosen { leaving_clip: bool } }
+priv struct Seek { ticket: u64, item: u64, to: f64, left: u64, then: AfterSeek }
+/// What goes on once the sound is ours.
+@derive(Copy) priv enum AfterTake { Play, Start { only_if_still: bool, show: bool }, Return { serial: u64, until: f64, retry: u64 }, Rejoin }
+priv struct Take { ticket: u64, turn: u64, interruption: u64, was_interrupted: bool, quiet: bool, then: AfterTake }
+@derive(Copy) priv enum Reminder { Stall { item: u64, starting: bool, turn: u64 }, Retry { serial: u64, until: f64, retry: u64, turn: u64 } }
+
+priv const START_LIMIT: f64 = 20.0
+priv const STALL_LIMIT: f64 = 8.0
+priv const RETRY_DISTANCE: f64 = 30.0
+priv const INTENT_GRACE: f64 = 5.0
+priv const CHAPTER_STEP: f64 = 4.0
+priv const FILE_START: f64 = 1.0
+priv const RESUME_GRACE: f64 = 30.0
+priv const RESUME_WINDOW: f64 = 10.0
+priv const RESUME_DELAYS: [f64; 3] = [0.5, 1.0, 2.0]
+/// From the wall clock's start in 2001 to that of the notes in 1970.
+priv const EPOCH: f64 = 978307200.0
+priv const UNREACHED: str = "The audiobook could not resume at its saved position."
+priv const NOT_LOADED: str = "The audio track could not be loaded."
+
+pub struct Player {
+    pub said: Vec<Word> = []
+    open: bool = false
+    turn: u64 = 0
+    tickets: u64 = 0
+    rate: f64 = 1.0
+    gain: f64 = 1.0
+    /// Where a seek or a load leads. It stands for the place until AVPlayer is there.
+    goal: f64 = 0.0
+    last: f64 = 0.0
+    wants: bool = false
+    wanted_at: f64 = 0.0
+    stall: Option<u64> = .None
+    asked_stream: bool = false
+    stream_work: u64 = 0
+    retried_at: Option<f64> = .None
+    broken: u64 = 0
+    broken_at: Option<f64> = .None
+    played_before: bool = false
+    interrupted: bool = false
+    interruptions: u64 = 0
+    car: CarSeek = CarSeek.None
+    pub on_the_way: bool = false
+    chosen: bool = false
+    title: str = "OperaLibre"
+    artist: str = "Audiobook"
+    album: str = ""
+    chapters: Vec<Chapter> = []
+    given_chapter: Option<Chapter> = .None
+    shown_chapter: Option<u64> = .None
+    scope: Option<str> = .None
+    track: Option<str> = .None
+    offset: f64 = 0.0
+    noted_at: f64 = 0.0
+    sample: Option<(f64, f64, u64)> = .None
+    tracks: Vec<Track> = []
+    items: Vec<u64> = []
+    at: u64 = 0
+    packets: bool = false
+    /// The place is AVPlayer's own again, no seek is under way.
+    settled: bool = false
+    /// It has been there once since this queue was loaded.
+    established: bool = false
+    resuming: u64 = 0
+    pub clip: bool = false
+    seek: Option<Seek> = .None
+    takes: Vec<Take> = []
+    reminders: Vec<(u64, Reminder)> = []
+    finished_behind: bool = false
+    finished_at: Option<f64> = .None
+    finished_length: Option<f64> = .None
+    sleep: f64 = 0.0
+    sleep_tick: Option<f64> = .None
+    slept_behind: bool = false
+    sleep_at_chapter: bool = false
+    chapter_place: Option<f64> = .None
+    error_behind: Option<str> = .None
+    over_behind_at: Option<f64> = .None
+    returns: u64 = 0
+    return_work: u64 = 0
+}
+
+pub fn Player.new() -> Player { Player {} }
+
+pub bundle World = { Deck, Phone, Shade, Notes, Days }
+
+priv fn held(x: f64, low: f64, high: f64) -> f64 { if x != x { low } else if x < low { low } else if x > high { high } else { x } }
+priv fn true_seconds(x: Option<f64>) -> Option<f64> { if x is .Some(v) { if v >= 0.0 && v < 1.0e15 { .Some(v) } else { .None } } else { .None } }
+priv fn seconds(x: Option<f64>) -> f64 { true_seconds(x) ?? 0.0 }
+priv fn active() -> bool needs { Phone } { Phone.stage() == .Active }
+priv fn Player.ticket(mut p: Player) -> u64 { p.tickets += 1; p.tickets }
+
+// Loading.
+
+pub fn Player.load(mut p: Player, l: Load) needs { World } { p.install(l, true, .None, false, false) }
+
+priv fn Player.install(mut p: Player, l: Load, packets: bool, retried: Option<f64>, recovering: bool, advanced: bool) needs { World } {
+    let url = compact_source(l.url)
+    let position = if l.position > 0.0 { l.position } else { 0.0 }
+    let offset = if l.offset > 0.0 { l.offset } else { 0.0 }
+    let queue: Vec<Track> = []
+    for t in l.queue { let x = t.clone(); x.url = compact_source(t.url); queue.push(x) }
+    let id = l.track ?? (if queue.len() > 0 { queue[0].id.clone() } else { "current-track" })
+    if queue.len() > 0 && queue[0].id == id { queue[0].url = url.clone() } else {
+        let all: Vec<Track> = [Track { url: url.clone(), id: id.clone(), offset, title: "OperaLibre", artist: "Audiobook", album: "", chapters: [] }]
+        for t in queue { all.push(t.clone()) }
+        queue = move all
+    }
+    // Somebody pressed play a moment ago, while there was nothing to play yet.
+    let kept_intent = p.wants && Phone.wall() - p.wanted_at <= INTENT_GRACE
+    let _ = p.tear_down(recovering)
+    p.car = if l.by_car { .Under } else { .None }
+    p.clip = l.clip
+    p.turn += 1
+    p.rate = held(l.rate, 0.5, 2.0)
+    p.gain = if l.gain != l.gain || l.gain - l.gain != 0.0 { 1.0 } else { held(l.gain, 0.5, 16.0) }
+    p.wants = l.autoplay || kept_intent
+    p.noted_at = 0.0
+    p.tracks = queue.clone()
+    p.settled = false
+    p.established = false
+    p.resuming = 0
+    if !l.keeps_chosen_seek { p.chosen = false }
+    p.finished_behind = false
+    p.finished_at = .None
+    p.finished_length = .None
+    let specs: Vec<Spec> = []
+    for i in 0..queue.len() { specs.push(Spec { url: queue[i].url.clone(), packets: if i == 0 && packets { packet_source(queue[i].url) } else { .None } }) }
+    p.packets = specs[0].packets is .Some(_)
+    p.items = Deck.open(specs, p.turn)
+    p.open = true
+    Deck.hold_at_end(false)
+    Deck.set_volume(held(l.volume, 0.0, 1.0))
+    p.activate(0)
+    // The caller's own words count for the first track, which stands in the queue only when it was sent along.
+    p.scope = l.scope.clone()
+    p.retried_at = retried
+    p.goal = position
+    p.last = position
+    p.watch()
+    if advanced && active() { p.tell_track() }
+}
+
+/// Makes a track of the queue the present one, in every respect but the place.
+priv fn Player.activate(mut p: Player, i: u64) needs { World } {
+    if i >= p.tracks.len() { return }
+    if i > 0 { p.calm(false) }
+    p.asked_stream = i > 0 && p.wants
+    p.retried_at = .None
+    p.broken = 0
+    p.broken_at = .None
+    if i > 0 && p.packets { Deck.end_packets(); p.packets = false }
+    let t = p.tracks[i].clone()
+    p.at = i
+    if i < p.items.len() { Deck.set_gain(p.items[i], p.gain); if i > 0 { Deck.learn_length(p.items[i]) } }
+    p.goal = 0.0
+    p.last = 0.0
+    p.chapter_place = .None
+    p.track = .Some(t.id.clone())
+    p.offset = t.offset
+    p.noted_at = 0.0
+    p.title = t.title.clone()
+    p.artist = t.artist.clone()
+    p.album = t.album.clone()
+    p.chapters = t.chapters.clone()
+    p.given_chapter = .None
+    p.shown_chapter = .None
+}
+
+priv fn Player.item(p: Player) -> u64 { if p.at < p.items.len() { p.items[p.at] } else { 0 } }
+/// Whether AVPlayer is on the track we are on. It goes on by itself, and tells of it later.
+priv fn Player.in_step(p: Player) -> bool needs { Deck } { p.item() != 0 && Deck.current() == p.item() }
+
+// Playing and pausing.
+
+pub fn Player.play(mut p: Player) needs { World } {
+    p.wants = true
+    p.wanted_at = Phone.wall()
+    if !p.open { return }
+    if p.broken != 0 { let b = p.broken; let to = p.steady(Deck.time_of(b)); let _ = p.reload(b, .Some(to), false); return }
+    p.watch()
+    if Deck.readiness(Deck.current()) == .Ready && p.settled { p.take(.Play, false) }
+}
+
+/// Pauses and notes the place. Answers why the note could not be written.
+pub fn Player.pause(mut p: Player) -> Option<str> needs { World } {
+    p.wants = false
+    p.calm(false)
+    let at = p.place()
+    if p.open { Deck.pause() }
+    let r = p.note(true, .Some(at), .None)
+    p.show()
+    r
+}
+
+priv fn Player.start(mut p: Player) needs { World } {
+    if !p.is_remote() { Deck.play_now(p.rate); return }
+    p.asked_stream = true
+    // Waiting by itself can go on asking for windows until the watch for a stall ends it, even when it could play.
+    if p.packets && p.items.len() > 0 && Deck.current() == p.items[0] { Deck.play_now(p.rate) } else { Deck.set_rate(p.rate) }
+    p.watch()
+}
+
+pub fn Player.set_rate(mut p: Player, r: f64) needs { World } { p.rate = held(r, 0.5, 2.0); if p.open && Deck.motion() == .Playing { Deck.set_rate(p.rate) }; p.show() }
+pub fn Player.usual_rate(p: Player) -> f64 { p.rate }
+pub fn Player.set_volume(mut p: Player, v: f64) needs { World } { if p.open { Deck.set_volume(held(v, 0.0, 1.0)) } }
+pub fn Player.set_gain(mut p: Player, g: f64) needs { World } {
+    p.gain = if g != g || g - g != 0.0 { 1.0 } else { held(g, 0.5, 16.0) }
+    if p.open && Deck.current() != 0 { Deck.set_gain(Deck.current(), p.gain) }
+    if p.established { p.prepare_next() }
+}
+priv fn Player.prepare_next(p: Player) needs { Deck } { if p.at + 1 < p.items.len() { Deck.set_gain(p.items[p.at + 1], p.gain) } }
+
+pub fn Player.name(mut p: Player, n: Named) needs { World } {
+    p.title = n.title.clone()
+    p.artist = n.artist.clone()
+    p.album = n.album.clone()
+    p.chapters = in_order(n.chapters)
+    p.chapter_place = .None
+    p.given_chapter = .None
+    if n.chapter_start is .Some(s) { if n.chapter_length is .Some(l) { if s - s == 0.0 && l - l == 0.0 && l > 0.0 { p.given_chapter = .Some(Chapter { title: n.title.clone(), start: s, length: l }) } } }
+    p.shown_chapter = .None
+    Shade.cover(n.cover)
+    p.show()
+}
+pub fn in_order(c: Vec<Chapter>) -> Vec<Chapter> { let out = c.clone(); out.sort_by { a, b => if a.start < b.start { .Less } else if a.start > b.start { .Greater } else { .Equal } }; out }
+
+pub fn Player.set_sleep(mut p: Player, after: f64, at_chapter: bool) needs { World } {
+    p.sleep = if after > 0.0 { after } else { 0.0 }
+    p.sleep_at_chapter = at_chapter
+    p.chapter_place = .None
+    p.mind_sleep(if p.open { Deck.motion() } else { .Paused })
+    p.slept_behind = false
+}
+pub fn Player.sleep_left(p: Player) -> f64 { p.sleep }
+
+// Seeking.
+
+pub fn Player.seek_to(mut p: Player, to: f64, clip: bool, by_car: bool) needs { World } {
+    // The place in the book is noted before a clip leads away from it.
+    if clip && !p.clip { let _ = p.note(true, .None, .None) }
+    let back = p.clip && !clip
+    p.clip = clip
+    p.go(if to > 0.0 { to } else { 0.0 }, false, back, by_car)
+}
+
+/// `chosen`: by the lock screen or a headset, which the page has to hear of.
+priv fn Player.go(mut p: Player, to: f64, chosen: bool, must_arrive: bool, by_car: bool) needs { World } {
+    p.calm(false)
+    p.car = if chosen || by_car { .Under } else { .None }
+    p.sample = .None
+    let leaving = must_arrive || (chosen && p.clip)
+    p.broken_at = .None
+    p.goal = to
+    p.settled = false
+    if !p.open || Deck.current() == 0 { return }
+    if chosen { p.clip = false; p.chosen = true }
+    p.send(Deck.current(), to, 3, .Chosen { leaving_clip: leaving })
+}
+
+priv fn Player.send(mut p: Player, item: u64, to: f64, tries: u64, then: AfterSeek) needs { World } {
+    let t = p.ticket()
+    p.chapter_place = .None
+    p.seek = .Some(Seek { ticket: t, item, to, left: tries, then })
+    Deck.seek(to, t)
+}
+
+priv fn Player.sought(mut p: Player, ticket: u64, reached: bool) needs { World } {
+    let .Some(s) = p.seek.clone() else { return }
+    if s.ticket != ticket || !p.open || Deck.current() != s.item { return }
+    p.chapter_place = .None
+    if !reached {
+        // An item that is not ready yet takes the place up by itself once it is.
+        if Deck.readiness(s.item) != .Ready { return }
+        if s.left > 1 { p.send(s.item, s.to, s.left - 1, s.then); return }
+    }
+    p.seek = .None
+    match s.then {
+        .Resume => p.resumed(s.item, reached),
+        .Chosen { leaving_clip } => p.arrived(s.item, reached, leaving_clip),
+    }
+}
+
+priv fn Player.arrived(mut p: Player, item: u64, reached: bool, leaving: bool) needs { World } {
+    p.car = if reached && p.car == .Under { .Reached } else { .None }
+    if !reached && !(p.established && !leaving) { if leaving { p.clip = true }; p.fail(UNREACHED, .None); return }
+    p.settled = true
+    p.established = true
+    p.last = seconds(Deck.time())
+    if !reached { p.goal = p.last; p.chosen = false }
+    if active() { p.tell_chosen() }
+    let _ = p.note(true, .None, .None)
+    p.tell_state()
+    if p.wants && Deck.motion() != .Playing { p.take(.Start { only_if_still: true, show: false }, false) }
+    Deck.learn_length(item)
+    p.prepare_next()
+    p.watch()
+    p.show()
+}
+
+pub fn Player.skip(mut p: Player, by: f64) needs { World } {
+    if !p.open { return }
+    let length = seconds(Deck.length_of(Deck.current()))
+    let to = p.place() + by
+    p.go(held(to, 0.0, if length > 0.0 { length } else { 1.0e15 }), true, false, false)
+}
+/// The bar of the lock screen, which shows one chapter.
+pub fn Player.drag(mut p: Player, to: f64) needs { World } {
+    if !p.open { return }
+    let start = if p.chapter_now() is .Some(c) { c.start } else { 0.0 }
+    let length = seconds(Deck.length_of(Deck.current()))
+    p.go(held(to + start, 0.0, if length > 0.0 { length } else { 1.0e15 }), true, false, false)
+}
+pub fn Player.is_open(p: Player) -> bool { p.open }
+/// Headsets have one button for both.
+pub fn Player.toggle(mut p: Player) needs { World } { if Deck.motion() == .Playing || p.wants { let _ = p.pause() } else { p.play() } }
+
+/// An item is ready for the first time: go to where it should begin.
+priv fn Player.readied(mut p: Player, item: u64) needs { World } {
+    let first = p.items.len() > 0 && p.items[0] == item
+    match Deck.readiness(item) {
+        .Ready => {
+            if !first || p.resuming == item { return }
+            p.resuming = item
+            if p.goal == 0.0 { p.resumed(item, true) } else { let to = p.goal; p.send(item, to, 3, .Resume) }
+        }
+        .Failed => {
+            let why = Deck.trouble_of(item) ?? NOT_LOADED
+            if first || item == p.item() { p.broke(item, why) } else { p.hold_before_broken() }
+        }
+        .Unknown => {}
+    }
+}
+
+priv fn Player.resumed(mut p: Player, item: u64, reached: bool) needs { World } {
+    if !p.open || Deck.current() != item { return }
+    if !reached { p.car = .None; p.broke(item, UNREACHED); return }
+    if p.car == .Under { p.car = .Reached }
+    p.settled = true
+    p.established = true
+    p.watch()
+    if active() { p.tell_chosen() }
+    let _ = p.note(true, .None, .None)
+    p.tell_state()
+    if p.wants { p.take(.Start { only_if_still: false, show: true }, false) }
+    Deck.learn_length(item)
+    p.prepare_next()
+    p.show()
+}
+
+// The queue.
+
+/// AVPlayer has gone on to another item, or has none left.
+priv fn Player.moved(mut p: Player) needs { World } {
+    if !p.open { return }
+    let now = Deck.current()
+    if now == 0 { if !p.settled { if p.retry_without_packets() { return }; p.fail(NOT_LOADED, .None) }; return }
+    let i = for k in 0..p.items.len() { if p.items[k] == now { break k } } else { p.items.len() }
+    if i == p.items.len() || i == p.at { return }
+    if !p.settled && p.packets { if p.retry_without_packets() { return } }
+    // It passes over what it could not load. The book does not.
+    for k in p.at + 1..std.num.max(i + 1, p.at + 1) { if Deck.readiness(p.items[k]) == .Failed { p.retry_track(k); return } }
+    if p.car == .Under { p.car = .None }
+    p.activate(i)
+    p.hold_before_broken()
+    p.settled = true
+    p.established = true
+    p.watch()
+    p.prepare_next()
+    p.chosen = false
+    let _ = p.note(true, .None, .None)
+    p.show()
+    if p.wants && Deck.motion() != .Playing { p.take(.Start { only_if_still: true, show: false }, false) }
+    if active() { p.tell_track(); p.tell_state() }
+}
+
+priv fn Player.hold_before_broken(p: Player) needs { Deck } {
+    if !p.open || !p.in_step() { return }
+    Deck.hold_at_end(p.at + 1 < p.items.len() && Deck.readiness(p.items[p.at + 1]) == .Failed)
+}
+
+priv fn Player.retry_track(mut p: Player, i: u64) needs { World } {
+    let old = p.steady(Deck.time_of(p.item()))
+    p.goal = old
+    p.last = old
+    p.settled = false
+    p.load_rest(i, 0.0, .None, false, true)
+}
+
+priv fn Player.ended(mut p: Player, item: u64) needs { World } {
+    let i = for k in 0..p.items.len() { if p.items[k] == item { break k } } else { return }
+    let last = i + 1 >= p.items.len()
+    if p.sleep_at_chapter { if last { p.sleep_at_chapter = false } else if p.starts_with_chapter(i + 1) { p.fall_asleep() } }
+    if p.at == i && !last && Deck.readiness(p.items[i + 1]) == .Failed { p.retry_track(i + 1); return }
+    if !last { return }
+    let length = seconds(Deck.length_of(item))
+    let end = if length > 0.0 { length } else { seconds(Deck.time_of(item)) }
+    let known: Option<f64> = if length > 0.0 { .Some(length) } else { .None }
+    p.wants = false
+    p.calm(false)
+    p.goal = end
+    p.finished_at = .Some(end)
+    p.finished_length = known
+    let _ = p.note(true, .Some(end), known)
+    p.show()
+    let words = p.state_of(end, length, false)
+    if active() { p.page("state", words.clone()); p.page("ended", words) } else { p.finished_behind = true }
+    p.said.push(.Finished { clip: p.clip })
+}
+
+// Trouble.
+
+priv fn Player.is_remote(p: Player) -> bool { p.at < p.tracks.len() && is_web(p.tracks[p.at].url) }
+priv fn Player.undisturbed(p: Player) -> bool { !p.interrupted && !p.played_before }
+priv fn Player.is_stalled(p: Player) -> bool needs { Deck } { p.wants && p.settled && p.asked_stream && p.undisturbed() && p.is_remote() && p.in_step() && Deck.motion() != .Playing }
+priv fn Player.is_starting(p: Player) -> bool needs { Deck } { p.wants && !p.settled && !p.established && p.undisturbed() && p.is_remote() && p.in_step() }
+priv fn Player.is_buffering(p: Player) -> bool needs { Deck } { p.open && (p.is_stalled() || p.is_starting()) }
+
+/// Sets a limit to how long a stream may take, and keeps the app awake for it.
+priv fn Player.watch(mut p: Player) needs { World } {
+    let starting = p.is_starting()
+    if !p.open || !(starting || p.is_stalled()) { let keep = p.wants && (!p.settled || !p.asked_stream); p.calm(keep); return }
+    p.stay_awake()
+    if p.stall is .Some(_) { return }
+    let t = p.ticket()
+    p.stall = .Some(t)
+    p.reminders.push((t, .Stall { item: Deck.current(), starting, turn: p.turn }))
+    Phone.remind(if starting { START_LIMIT } else { STALL_LIMIT }, t)
+}
+priv fn Player.stay_awake(mut p: Player) needs { Phone } { if Phone.stage() == .Behind && p.stream_work == 0 { p.stream_work = Phone.begin_work("Recover audiobook stream") } }
+priv fn Player.let_sleep(mut p: Player) needs { Phone } { if p.stream_work != 0 { let w = p.stream_work; p.stream_work = 0; Phone.end_work(w) } }
+priv fn Player.calm(mut p: Player, keep_awake: bool) needs { Phone } {
+    if p.stall is .Some(t) { p.reminders.retain { r => r.0 != t } }
+    p.stall = .None
+    if !keep_awake { p.let_sleep() }
+}
+
+priv fn Player.stalled_out(mut p: Player, item: u64, starting: bool, turn: u64) needs { World } {
+    if turn != p.turn { return }
+    p.stall = .None
+    if Deck.current() != item || !(if starting { p.is_starting() } else { p.is_stalled() }) { p.let_sleep(); return }
+    Phone.note("Audiobook stream stalled (packet audio ${if p.packets { "yes" } else { "no" }})")
+    p.broke(item, if starting { "The audiobook stream took too long to load." } else { "The audiobook stream did not recover after buffering." })
+}
+
+priv fn Player.broke(mut p: Player, item: u64, why: str) needs { World } {
+    if !p.open || p.item() != item || item == 0 || p.broken == item { return }
+    if p.wants && p.undisturbed() && p.is_remote() { p.stay_awake() }
+    if p.retry_without_packets() { return }
+    if p.wants && p.undisturbed() && p.established && p.retried_at is .None && p.is_remote() {
+        let at = p.steady(Deck.time_of(item))
+        if p.reload(item, .Some(at), true) { return }
+    }
+    p.calm(false)
+    p.broken = item
+    p.wants = false
+    let at = p.steady(Deck.time_of(item))
+    p.broken_at = .Some(at)
+    Deck.pause()
+    let _ = p.note(true, .Some(at), .None)
+    p.show()
+    let natively = p.is_remote() && (p.established || p.retried_at is .Some(_))
+    // Before the paused state, which would clear what the page waits for.
+    p.fail(why, if natively { .Some(at) } else { .None })
+    if active() { p.tell_state() }
+}
+
+priv fn Player.retry_without_packets(mut p: Player) -> bool needs { World } {
+    if !p.packets || p.at != 0 || p.items.len() == 0 { return false }
+    if p.established && p.wants { p.stay_awake(); p.retried_at = .Some(p.steady(Deck.time_of(p.items[0]))) }
+    p.retry_first(p.items[0])
+}
+/// Loads the first item anew at its place.
+pub fn Player.retry_first(mut p: Player, item: u64) -> bool needs { World } {
+    if p.at != 0 || p.items.len() == 0 || p.items[0] != item { return false }
+    let (at, recovering) = (p.retried_at, p.stream_work != 0)
+    p.reload(item, at, recovering)
+}
+priv fn Player.reload(mut p: Player, item: u64, retried: Option<f64>, recovering: bool) -> bool needs { World } {
+    if !p.open || p.at >= p.tracks.len() { return false }
+    let at = p.steady(Deck.time_of(item))
+    p.goal = at
+    p.last = at
+    p.settled = false
+    p.load_rest(p.at, at, retried, recovering, false)
+    true
+}
+priv fn Player.load_rest(mut p: Player, i: u64, position: f64, retried: Option<f64>, recovering: bool, advanced: bool) needs { World } {
+    if !p.open { return }
+    let rest: Vec<Track> = []
+    for k in i..p.tracks.len() { rest.push(p.tracks[k].clone()) }
+    let first = rest[0].clone()
+    p.install(Load {
+        url: first.url, position, rate: p.rate, volume: Deck.volume(), gain: p.gain, autoplay: p.wants, scope: p.scope.clone(), track: .Some(first.id),
+        offset: first.offset, queue: rest, keeps_chosen_seek: !advanced, clip: p.clip, by_car: !advanced && p.car != .None,
+    }, false, retried, recovering, advanced)
+}
+
+priv fn Player.services_reset(mut p: Player) needs { World } {
+    if !p.open || p.finished_behind { return }
+    let now = Deck.current()
+    for k in 0..p.items.len() {
+        if p.items[k] == now && k != p.at { p.car = .None; p.activate(k); p.settled = true; p.established = true; p.chosen = false; if active() { p.tell_track() }; break }
+    }
+    if p.at >= p.tracks.len() { return }
+    Phone.note("Audio services were reset; rebuilding the player")
+    let rest: Vec<Track> = []
+    for k in p.at..p.tracks.len() { rest.push(p.tracks[k].clone()) }
+    let at = p.place()
+    p.install(Load {
+        url: rest[0].url.clone(), position: at, rate: p.rate, volume: Deck.volume(), gain: p.gain, autoplay: p.wants, scope: p.scope.clone(), track: p.track.clone(),
+        offset: p.offset, queue: rest, keeps_chosen_seek: true, clip: p.clip, by_car: p.car != .None,
+    }, true, .None, false, false)
+}
+
+priv fn Player.fail(mut p: Player, why: str, natively_at: Option<f64>) needs { Phone } {
+    p.said.push(.Failed(why.clone()))
+    let j = Json.new()
+    j.put("message", why)
+    if p.scope is .Some(s) { j.put("scopeKey", s) }
+    if p.track is .Some(t) { j.put("trackId", t) }
+    if natively_at is .Some(at) { j.flag("retryInNative", true); j.num("positionSeconds", at) }
+    if Phone.stage() == .Behind { p.error_behind = .Some(j.done()) } else { p.page("error", j.done()) }
+}
+
+// Interruptions.
+
+priv fn Player.interruption(mut p: Player, route_gone: bool) needs { World } {
+    if route_gone { p.lost_route(); return }
+    p.interrupted = true
+    p.calm(false)
+    p.interruptions += 1
+    p.over_behind_at = .None
+    p.played_before = p.wants
+    let at = p.place()
+    p.goal = at
+    p.last = at
+    if p.open { Deck.pause() }
+    let _ = p.note(true, .None, .None)
+    p.show()
+    if active() { p.tell_state() }
+}
+priv fn Player.interruption_over(mut p: Player, may: bool) needs { World } {
+    p.interrupted = false
+    if p.played_before && p.wants && may { p.come_back(); return }
+    if active() { p.played_before = false; p.wants = false } else { p.over_behind_at = .Some(Phone.wall()) }
+    let _ = p.note(true, .None, .None)
+    p.show()
+    if active() { p.tell_state() }
+}
+priv fn Player.lost_route(mut p: Player) needs { World } {
+    if !p.open { return }
+    p.wants = false
+    p.calm(false)
+    p.played_before = false
+    p.interrupted = false
+    let at = p.place()
+    p.goal = at
+    p.last = at
+    Deck.pause()
+    let _ = p.note(true, .Some(at), .None)
+    p.show()
+    if active() { p.tell_state() }
+}
+priv fn Player.route(mut p: Player, old_gone: bool, new_here: bool) needs { World } {
+    if !p.open { return }
+    if old_gone { p.lost_route(); return }
+    if !new_here { return }
+    if p.wants { if p.interrupted { p.take(.Rejoin, false) } else { p.come_back() }; return }
+    p.played_before = false
+    let _ = p.note(true, .None, .None)
+    p.show()
+    if active() { p.tell_state() }
+}
+
+/// Plays on after an interruption. Other apps may still hold the sound for a moment, so it is tried a few times.
+priv fn Player.come_back(mut p: Player) needs { World } {
+    if p.interrupted || !p.open { return }
+    p.played_before = false
+    p.over_behind_at = .None
+    if !p.settled { return }
+    p.returns += 1
+    if p.return_work == 0 { p.return_work = Phone.begin_work("Resume after interruption") }
+    p.try_return(p.returns, Phone.wall() + RESUME_WINDOW, 0)
+}
+priv fn Player.try_return(mut p: Player, serial: u64, until: f64, retry: u64) needs { World } {
+    if Phone.wall() > until { p.end_return(true); return }
+    p.take(.Return { serial, until, retry }, true)
+}
+priv fn Player.returned(mut p: Player, ok: bool, same: bool, serial: u64, until: f64, retry: u64) needs { World } {
+    if !p.open || serial != p.returns { return }
+    let wanted = p.wants && !p.interrupted
+    let late = Phone.wall() > until
+    let gives_up = false
+    if ok && wanted && !late { p.start() } else if wanted && same {
+        if !late && retry < RESUME_DELAYS.len() {
+            let t = p.ticket()
+            p.reminders.push((t, .Retry { serial, until, retry: retry + 1, turn: p.turn }))
+            Phone.remind(RESUME_DELAYS[retry], t)
+            return
+        }
+        gives_up = true
+    }
+    p.end_return(gives_up)
+}
+priv fn Player.end_return(mut p: Player, gives_up: bool) needs { World } {
+    if gives_up { Phone.note("The sound stayed taken after an interruption; leaving playback paused"); p.wants = false }
+    p.end_return_work()
+    let _ = p.note(true, .None, .None)
+    p.show()
+    if active() { p.tell_state() }
+}
+priv fn Player.end_return_work(mut p: Player) needs { Phone } { if p.return_work != 0 { let w = p.return_work; p.return_work = 0; Phone.end_work(w) } }
+
+priv fn Player.take(mut p: Player, then: AfterTake, quiet: bool) needs { Phone } {
+    let t = p.ticket()
+    p.takes.push(Take { ticket: t, turn: p.turn, interruption: p.interruptions, was_interrupted: p.interrupted, quiet, then })
+    Phone.take_sound(t)
+}
+priv fn Player.taken(mut p: Player, ticket: u64, trouble: Option<str>) needs { World } {
+    let i = for k in 0..p.takes.len() { if p.takes[k].ticket == ticket { break k } } else { return }
+    let one: Option<Take> = try p.takes.remove(i)
+    let .Some(t) = one else { return }
+    if t.turn != p.turn { return }
+    let same = t.interruption == p.interruptions
+    let ok = trouble is .None && same
+    if trouble is .Some(why) {
+        if t.quiet || t.was_interrupted || !same || p.interrupted { Phone.note("Audio session activation deferred during an interruption: $why") } else { p.fail("Unable to activate background audio: $why", .None) }
+    }
+    match t.then {
+        .Play => { if !p.open { return }; if ok && p.wants { p.start() }; let _ = p.note(true, .None, .None); p.show() }
+        .Start { only_if_still, show } => if ok && p.wants && p.open && !(only_if_still && Deck.motion() == .Playing) { p.start(); if show { p.show() } },
+        .Rejoin => if ok && p.wants { p.interrupted = false; p.come_back() },
+        .Return { serial, until, retry } => p.returned(ok, same, serial, until, retry),
+    }
+}
+
+priv fn Player.due(mut p: Player, ticket: u64) needs { World } {
+    let i = for k in 0..p.reminders.len() { if p.reminders[k].0 == ticket { break k } } else { return }
+    let one: Option<(u64, Reminder)> = try p.reminders.remove(i)
+    let .Some(r) = one else { return }
+    match r.1 {
+        .Stall { item, starting, turn } => p.stalled_out(item, starting, turn),
+        .Retry { serial, until, retry, turn } => {
+            if turn != p.turn || serial != p.returns { return }
+            if !p.wants || p.interrupted { p.end_return_work(); return }
+            p.try_return(serial, until, retry)
+        }
+    }
+}
+
+// Back in front.
+
+/// The page's clock is brought up before it is seen, when nothing else has to be told first.
+priv fn Player.comes_forward(mut p: Player) needs { World } {
+    if !p.open || p.finished_behind || p.slept_behind || p.chosen || (p.played_before && p.wants) { return }
+    p.tell_track()
+    p.tell_state()
+}
+priv fn Player.in_front(mut p: Player) needs { World } {
+    if p.error_behind is .Some(j) { let words = j.clone(); p.error_behind = .None; p.page("error", words) }
+    if p.slept_behind { p.slept_behind = false; p.page("sleepTimerEnded", "{}") }
+    p.tell_chosen()
+    if p.played_before && p.wants {
+        let fresh = if p.over_behind_at is .Some(t) { Phone.wall() - t <= RESUME_GRACE } else { true }
+        if fresh && !Phone.others_play() { p.interrupted = false; p.come_back() } else { p.played_before = false; p.wants = false; p.over_behind_at = .None }
+    }
+    if p.finished_behind {
+        let (at, length) = (p.finished_at, p.finished_length)
+        let _ = p.note(true, at, length)
+        p.finished_behind = false
+        let words = p.state_of(at ?? 0.0, length ?? 0.0, false)
+        p.page("state", words.clone())
+        p.page("ended", words)
+    } else { let _ = p.note(true, .None, .None); p.tell_track(); p.tell_state() }
+    if p.open { p.watch() }
+    p.show()
+}
+
+// The clock.
+
+priv fn Player.tick(mut p: Player) needs { World } {
+    let now = true_seconds(Deck.time())
+    p.count_sleep()
+    p.watch_chapter()
+    if p.settled && now is .Some(at) {
+        p.last = at
+        if p.retried_at is .Some(r) { if Deck.motion() == .Playing && at - r >= RETRY_DISTANCE { p.retried_at = .None } }
+    }
+    // By the item AVPlayer is on, for ours can lag behind.
+    if p.packets && p.items.len() > 0 && Deck.current() == p.items[0] && now is .Some(at) { let l = seconds(Deck.length_of(p.items[0])); if l > 0.0 { Deck.pace(at / l) } }
+    p.count_listening(now)
+    let _ = p.note(p.has_come_to_rest(), .None, .None)
+    if !same_chapter(p.chapter_at(seconds(Deck.time())), p.shown_chapter) { p.show() }
+    if active() { p.tell_state() }
+}
+priv fn same_chapter(a: Option<u64>, b: Option<u64>) -> bool { a == b }
+
+/// The clock runs on for a moment after a pause, so the place noted then can lag behind where the sound stopped.
+priv fn Player.has_come_to_rest(p: Player) -> bool needs { Deck } { p.open && Deck.motion() == .Paused && p.settled && p.in_step() && Deck.clock_of(p.item()) == Option<f64>.Some(0.0) }
+
+priv fn Player.true_rate(p: Player) -> f64 needs { Deck } {
+    if Deck.motion() != .Playing { return 0.0 }
+    if Deck.clock_of(Deck.current()) is .Some(r) { if r - r == 0.0 && r > 0.0 { return r } }
+    let r = Deck.rate()
+    if r - r == 0.0 && r > 0.0 { r } else { p.rate }
+}
+
+priv fn Player.count_listening(mut p: Player, now: Option<f64>) needs { World } {
+    let before = p.sample
+    p.sample = .None
+    if !p.settled || p.clip || Deck.motion() != .Playing { return }
+    let .Some(scope) = p.scope.clone() else { return }
+    let .Some(at) = now else { return }
+    let up = Phone.uptime()
+    p.sample = .Some((up, at, p.at))
+    let .Some(b) = before else { return }
+    if b.2 != p.at { return }
+    let (elapsed, advanced, rate) = (up - b.0, at - b.1, p.true_rate())
+    // Seeks and gaps in the observing are not listening.
+    if elapsed <= 0.0 || elapsed > 2.0 || advanced <= 0.0 || advanced > elapsed * rate + 0.25 || rate <= 0.0 { return }
+    Days.heard(if elapsed < advanced / rate { elapsed } else { advanced / rate }, scope)
+}
+
+// The place.
+
+/// What AVPlayer says of a place, unless it cannot be right.
+priv fn Player.steady(p: Player, claimed: Option<f64>) -> f64 {
+    if !p.settled { return p.goal }
+    let .Some(at) = true_seconds(claimed) else { return p.last }
+    if at < 0.01 && p.last >= 1.0 { p.last } else { at }
+}
+/// AVPlayer can hang on questions about a broken item, so its place is remembered instead.
+priv fn Player.broken_place(p: Player) -> Option<f64> needs { Deck } { if p.broken != 0 && Deck.current() == p.broken { p.broken_at } else { .None } }
+priv fn Player.place(p: Player) -> f64 needs { Deck } { if !p.open { return p.steady(.None) }; if p.broken_place() is .Some(at) { at } else { p.steady(Deck.time()) } }
+
+/// Notes the place, at most every two seconds unless it has to be. Answers why it could not be written; the older note
+/// is then still whole, and the next one tries again.
+priv fn Player.note(mut p: Player, must: bool, at: Option<f64>, length: Option<f64>) -> Option<str> needs { World } {
+    if p.clip || !p.open { return .None }
+    let (Option.Some(scope), Option.Some(track)) = (p.scope.clone(), p.track.clone()) else { return .None }
+    let up = Phone.uptime()
+    if !must && up - p.noted_at < 2.0 { return .None }
+    let here = at ?? p.place()
+    p.last = here
+    let long = length ?? seconds(if p.item() == 0 { .None } else { Deck.length_of(p.item()) })
+    let c = Checkpoint { scope_key: scope.clone(), track_id: track, position_seconds: here, book_position_seconds: p.offset + here, duration_seconds: if long > 0.0 { .Some(long) } else { .None }, updated_at: (Phone.wall() + EPOCH) * 1000.0 }
+    if Notes.write(c) is .Some(why) { Phone.note("Unable to save the native playback checkpoint ($why)"); return .Some(why) }
+    // The note already holds the goal, but nobody should take it for a place that was reached.
+    p.on_the_way = p.car == .Under
+    p.noted_at = up
+    if p.car == .Reached { p.car = .None; p.said.push(.Chose { scope }) }
+    p.said.push(.Noted { place: c, on_the_way: p.on_the_way })
+    .None
+}
+/// What was noted last for this book of this account.
+pub fn noted_for(scope: str) -> Option<Checkpoint> needs { Notes } { let c = Notes.read(); if c is .Some(x) { if x.scope_key == scope { return .Some(x.clone()) } }; .None }
+
+pub fn Player.status(p: Player) -> Status needs { Deck } {
+    let at = if p.open { p.place() } else { 0.0 }
+    let length = if p.open { seconds(Deck.length_of(Deck.current())) } else { 0.0 }
+    Status { loaded: p.open, playing: p.open && Deck.motion() == .Playing, scope: p.scope.clone(), track: p.track.clone(), position: at, book_position: p.offset + at, length: if length > 0.0 { .Some(length) } else { .None }, title: p.title.clone(), artist: p.artist.clone(), album: p.album.clone() }
+}
+
+/// Whether a page that was loaded anew can go on with what plays.
+pub fn Player.adoptable(p: Player, scope: str, track: str, source: str) -> Option<Adopted> needs { Deck } {
+    if !p.open || p.clip || !(Deck.motion() == .Playing || p.is_buffering()) || Deck.current() == 0 || Deck.readiness(Deck.current()) == .Failed { return .None }
+    if p.scope != Option<str>.Some(scope.clone()) || p.track != Option<str>.Some(track.clone()) || p.at >= p.tracks.len() || !same_source(p.tracks[p.at].url, source) { return .None }
+    .Some(Adopted { position: p.place(), sleep: p.sleep, sleep_at_chapter: p.sleep_at_chapter })
+}
+
+/// Ends playing. Unless the sound is given up for good, answers the very place that was noted.
+pub fn Player.stop(mut p: Player, release: bool) -> Option<Stop> needs { World } {
+    p.turn += 1
+    p.sleep = 0.0
+    p.sleep_tick = .None
+    p.slept_behind = false
+    p.sleep_at_chapter = false
+    p.chapter_place = .None
+    let (scope, track) = (p.scope.clone(), p.track.clone())
+    let current = p.open && !p.clip && p.in_step()
+    let at = p.tear_down(false)
+    if release { Phone.give_sound(); return .None }
+    if !current { return .None }
+    let (Option.Some(s), Option.Some(t)) = (scope, track) else { return .None }
+    .Some(Stop { scope: s, track: t, position: at })
+}
+
+priv fn Player.tear_down(mut p: Player, recovering: bool) -> f64 needs { World } {
+    p.calm(recovering)
+    p.asked_stream = false
+    p.retried_at = .None
+    let at = p.finished_at ?? p.place()
+    if p.open { Deck.pause() }
+    p.broken = 0
+    p.broken_at = .None
+    if p.packets { Deck.end_packets(); p.packets = false }
+    let length = p.finished_length
+    let _ = p.note(true, .Some(at), length)
+    if p.open { Deck.close() }
+    p.open = false
+    p.seek = .None
+    p.takes = []
+    p.reminders = []
+    p.wants = false
+    p.wanted_at = 0.0
+    p.played_before = false
+    p.over_behind_at = .None
+    p.interrupted = false
+    p.returns += 1
+    p.end_return_work()
+    p.sample = .None
+    p.scope = .None
+    p.track = .None
+    p.offset = 0.0
+    p.last = 0.0
+    p.chapters = []
+    p.given_chapter = .None
+    p.shown_chapter = .None
+    p.tracks = []
+    p.items = []
+    p.at = 0
+    p.finished_behind = false
+    p.finished_at = .None
+    p.finished_length = .None
+    p.error_behind = .None
+    Shade.clear()
+    at
+}
+
+// Chapters, the lock screen and sleep.
+
+priv fn Player.chapter_at(p: Player, at: f64) -> Option<u64> { let r: Option<u64> = .None; for i in 0..p.chapters.len() { let c = p.chapters[i]; if at >= c.start && at <= c.start + c.length { r = .Some(i) } }; r }
+priv fn Player.chapter_now(p: Player) -> Option<Chapter> { if p.shown_chapter is .Some(i) { if i < p.chapters.len() { return .Some(p.chapters[i].clone()) } }; p.given_chapter.clone() }
+priv fn Player.chapter_begun(p: Player, at: f64) -> Option<u64> { let r: Option<u64> = .None; for i in 0..p.chapters.len() { if at >= p.chapters[i].start { r = .Some(i) } }; r }
+priv fn Player.starts_with_chapter(p: Player, i: u64) -> bool { if i >= p.tracks.len() { return true }; for c in p.tracks[i].chapters { if c.start <= FILE_START { return true } }; false }
+
+priv fn Player.show(mut p: Player) needs { World } {
+    p.said.push(.Changed)
+    if !p.open || Deck.current() == 0 { Shade.clear(); return }
+    let long = seconds(Deck.length_of(Deck.current()))
+    let at = p.broken_place() ?? seconds(Deck.time())
+    p.shown_chapter = p.chapter_at(at)
+    let c = p.chapter_now()
+    let (title, position, length) = if c is .Some(x) { (x.title.clone(), held(at - x.start, 0.0, x.length), x.length) } else { (p.title.clone(), at, long) }
+    Shade.show(Shown { title, artist: p.artist.clone(), album: p.album.clone(), position, length, rate: p.true_rate(), usual_rate: p.rate, playing: Deck.motion() == .Playing })
+}
+
+priv fn Player.mind_sleep(mut p: Player, m: Motion) needs { Phone } { p.sleep_tick = if p.sleep > 0.0 && m == .Playing { .Some(Phone.wall()) } else { .None } }
+priv fn Player.count_sleep(mut p: Player) needs { World } {
+    if p.sleep <= 0.0 || !p.open || Deck.motion() != .Playing { p.sleep_tick = .None; return }
+    let now = Phone.wall()
+    let before = p.sleep_tick
+    p.sleep_tick = .Some(now)
+    let .Some(b) = before else { return }
+    // The wall clock can be set back.
+    let gone = if now > b { now - b } else { 0.0 }
+    p.sleep = if p.sleep > gone { p.sleep - gone } else { 0.0 }
+    if p.sleep == 0.0 { p.fall_asleep() }
+}
+/// A chapter ends when the clock walks over its border, not when a seek jumps over it.
+priv fn Player.watch_chapter(mut p: Player) needs { World } {
+    if !p.sleep_at_chapter || !p.settled || !p.open || Deck.motion() != .Playing { p.chapter_place = .None; return }
+    let at = seconds(Deck.time())
+    let before = p.chapter_place
+    p.chapter_place = .Some(at)
+    let .Some(b) = before else { return }
+    if at < b || at - b > CHAPTER_STEP || p.chapter_begun(b) == p.chapter_begun(at) { return }
+    p.fall_asleep()
+}
+priv fn Player.fall_asleep(mut p: Player) needs { World } {
+    p.sleep = 0.0
+    p.sleep_tick = .None
+    p.sleep_at_chapter = false
+    p.chapter_place = .None
+    p.wants = false
+    p.calm(false)
+    if p.open { Deck.pause() }
+    let _ = p.note(true, .None, .None)
+    if active() { p.page("sleepTimerEnded", "{}"); p.tell_state() } else { p.slept_behind = true }
+}
+
+// Telling the page.
+
+priv fn Player.page(mut p: Player, event: str, json: str) { p.said.push(.Page { event: event.clone(), json: json.clone() }) }
+priv fn Player.state_of(p: Player, at: f64, length: f64, playing: bool) -> str needs { Deck } {
+    let j = Json.new()
+    j.num("positionSeconds", at)
+    j.num("durationSeconds", length)
+    j.flag("isPlaying", playing)
+    j.flag("isBuffering", p.is_buffering())
+    j.flag("readyToPlay", p.settled && p.open && Deck.readiness(Deck.current()) == .Ready)
+    j.flag("positionReady", p.settled)
+    j.flag("clipPreview", p.clip)
+    if p.track is .Some(t) { j.put("trackId", t) }
+    j.done()
+}
+pub fn Player.tell_state(mut p: Player) needs { World } {
+    if !p.open || p.error_behind is .Some(_) { return }
+    // Between two tracks its clock is already the next one's.
+    if Deck.current() != 0 && !p.in_step() { return }
+    let words = p.state_of(p.place(), seconds(Deck.length_of(Deck.current())), Deck.motion() == .Playing)
+    p.page("state", words)
+}
+priv fn Player.tell_track(mut p: Player) needs { World } {
+    if !p.open { return }
+    let .Some(t) = p.track.clone() else { return }
+    let at = p.broken_place() ?? seconds(Deck.time())
+    let j = Json.new()
+    j.flag("clipPreview", p.clip)
+    j.put("trackId", t)
+    j.num("positionSeconds", at)
+    j.num("bookPositionSeconds", p.offset + at)
+    j.flag("isPlaying", Deck.motion() == .Playing)
+    j.flag("isBuffering", p.is_buffering())
+    p.page("trackChanged", j.done())
+}
+priv fn Player.tell_chosen(mut p: Player) needs { World } {
+    if !p.chosen || !p.open { return }
+    p.chosen = false
+    let j = Json.new()
+    j.num("positionSeconds", seconds(Deck.time()))
+    p.page("intentionalSeek", j.done())
+}
+
+// Everything that is heard.
+
+pub fn Player.hear(mut p: Player, e: Event) needs { World } {
+    match e {
+        .Tick { turn } => if turn == p.turn && p.open { p.tick() },
+        .Motion { turn } => if turn == p.turn && p.open {
+            if Deck.motion() != .Playing { p.sample = .None }
+            p.mind_sleep(Deck.motion())
+            p.show()
+            p.watch()
+            if active() { p.tell_state() }
+        },
+        .RateMoved { turn } => if turn == p.turn && p.open { p.show() },
+        .Ready { turn, item } => if turn == p.turn && p.open { p.readied(item) },
+        .Moved { turn } => if turn == p.turn { p.moved() },
+        .Length { turn, item } => if turn == p.turn && p.open && Deck.current() == item { p.show(); p.tell_state() },
+        .Broke { turn, item, why } => if turn == p.turn { p.broke(item, why ?? "The audio stream stopped before the end of the track.") },
+        .Ended { turn, item } => if turn == p.turn && p.open { p.ended(item) },
+        .PacketsBroke { turn } => if turn == p.turn { let _ = p.retry_without_packets() },
+        .Sought { ticket, reached } => p.sought(ticket, reached),
+        .Activated { ticket, trouble } => p.taken(ticket, trouble),
+        .Due { ticket } => p.due(ticket),
+        .WorkOver { id } => if id == p.stream_work { p.let_sleep() } else if id == p.return_work { p.returns += 1; p.end_return_work() },
+        .Interrupted { route_gone } => p.interruption(route_gone),
+        .InterruptionOver { may_resume } => p.interruption_over(may_resume),
+        .Route { old_gone, new_here } => p.route(old_gone, new_here),
+        .ServicesReset => p.services_reset(),
+        .ComesForward => p.comes_forward(),
+        .Front => p.in_front(),
+        .Back => { let _ = p.note(true, .None, .None); if p.open { p.watch() } }
+    }
+}
+/// What was said since the last time.
+pub fn Player.words(mut p: Player) -> Vec<Word> { let out = p.said.clone(); p.said = []; out }

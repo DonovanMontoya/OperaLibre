@@ -68,3 +68,20 @@ __attribute__((visibility("hidden"))) int uname(char *name) {
    Blood copies with plain reads and writes when it hears that the system does not have it. */
 int *__errno(void);
 __attribute__((visibility("hidden"))) long copy_file_range(int a, long *b, int c, long *d, size_t e, unsigned f) { *__errno() = 38; return -1; }
+
+/* The way into the library. When one of Blood's checks fails in a library (an index out of range, a number too large), Blood
+   leaves the call, answers 0 and lets the program go on, without what the call had in hand: a download could go on that nobody
+   counts any more. So the app ends here, as it would after a Java error nobody caught, and starts again from what it has noted. */
+typedef unsigned long u64;
+int blood_cdylib_last_trap(void);
+const char *blood_last_trap_msg(void);
+void android_set_abort_message(const char *);
+u64 opera_start(u64, u64);
+u64 opera_on(u64, u64, u64, int, u64, u64, u64, u64, long);
+static u64 mind(u64 answer) {
+    if (blood_cdylib_last_trap()) { android_set_abort_message(blood_last_trap_msg()); abort(); }
+    return answer;
+}
+#define JAVA __attribute__((visibility("default")))
+JAVA u64 Java_com_operalibre_mobile_Native_start(u64 env, u64 cls) { return mind(opera_start(env, cls)); }
+JAVA u64 Java_com_operalibre_mobile_Native_on(u64 env, u64 cls, u64 state, int what, u64 host, u64 a, u64 b, u64 c, long n) { return mind(opera_on(env, cls, state, what, host, a, b, c, n)); }

@@ -1,0 +1,8 @@
+/// Names that outlive the app, as today's app calls them. The session's name is what a download under way during an
+/// update is found again by.
+namespace loads
+pub const SESSION: str = "com.operalibre.mobile.offline-downloads"
+pub const JOBS: str = "operalibre.background-download-jobs"
+pub const MEDIA: str = "offline-media"
+pub const RESUME: str = "BackgroundDownloadResume"
+pub const LIBRO: str = "libro-device"

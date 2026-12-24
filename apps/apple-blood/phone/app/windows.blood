@@ -1,0 +1,178 @@
+/// AVPlayer's questions about a track in windows, and their fetching. All of it happens on one queue of its own.
+namespace phoneapp
+
+pub shareable extern service Road {
+    @objc_class("NSURLSession") fn c_session() -> kit.Obj;
+    @objc_class("NSURLSessionConfiguration") fn c_config() -> kit.Obj;
+    @objc_class("NSOperationQueue") fn c_operations() -> kit.Obj;
+    @objc_class("NSError") fn c_error() -> kit.Obj;
+    fn queue(name: std.ffi.CStr, how: u64) -> std.ffi.Ptr<u8> = "dispatch_queue_create";
+    @objc("setUnderlyingQueue:") fn set_queue(o: Option<kit.Obj>, q: std.ffi.Ptr<u8>); // NSOperationQueue
+    @objc("setMaxConcurrentOperationCount:") fn set_width(o: Option<kit.Obj>, n: i64); // NSOperationQueue
+    @objc("mainQueue") fn main_operations(cls: kit.Obj) -> Option<kit.Obj>; // +NSOperationQueue
+    @objc("ephemeralSessionConfiguration") fn forgetful(cls: kit.Obj) -> Option<kit.Obj>; // +NSURLSessionConfiguration
+    @objc("defaultSessionConfiguration") fn usual(cls: kit.Obj) -> Option<kit.Obj>; // +NSURLSessionConfiguration
+    @objc("setTimeoutIntervalForRequest:") fn set_wait(o: Option<kit.Obj>, s: f64); // NSURLSessionConfiguration
+    @objc("setTimeoutIntervalForResource:") fn set_whole_wait(o: Option<kit.Obj>, s: f64); // NSURLSessionConfiguration
+    @objc("setHTTPMaximumConnectionsPerHost:") fn set_width_per_host(o: Option<kit.Obj>, n: i64); // NSURLSessionConfiguration
+    @objc("setURLCache:") fn set_cache(o: Option<kit.Obj>, c: Option<kit.Obj>); // NSURLSessionConfiguration
+    @objc("setRequestCachePolicy:") fn set_policy(o: Option<kit.Obj>, n: u64); // NSURLSessionConfiguration
+    @objc("setHTTPCookieStorage:") fn set_cookies(o: Option<kit.Obj>, c: Option<kit.Obj>); // NSURLSessionConfiguration
+    @objc("setHTTPShouldSetCookies:") fn set_sends_cookies(o: Option<kit.Obj>, yes: bool); // NSURLSessionConfiguration
+    @objc("setURLCredentialStorage:") fn set_credentials(o: Option<kit.Obj>, c: Option<kit.Obj>); // NSURLSessionConfiguration
+    @objc("sessionWithConfiguration:delegate:delegateQueue:") fn session(cls: kit.Obj, c: Option<kit.Obj>, d: Option<kit.Obj>, q: Option<kit.Obj>) -> Option<kit.Obj>; // +NSURLSession
+    @objc("dataTaskWithURL:") fn task(o: Option<kit.Obj>, u: Option<kit.Obj>) -> Option<kit.Obj>; // NSURLSession
+    @objc("resume") fn go(o: Option<kit.Obj>); // NSURLSessionTask
+    @objc("cancel") fn cancel(o: Option<kit.Obj>); // NSURLSessionTask
+    @objc("taskIdentifier") fn number(o: Option<kit.Obj>) -> i64; // NSURLSessionTask
+    @objc("originalRequest") fn asked(o: Option<kit.Obj>) -> Option<kit.Obj>; // NSURLSessionTask
+    @objc("URL") fn request_url(o: Option<kit.Obj>) -> Option<kit.Obj>; // NSURLRequest
+    @objc("statusCode") fn status(o: Option<kit.Obj>) -> i64; // NSHTTPURLResponse
+    @objc("valueForHTTPHeaderField:") fn header(o: Option<kit.Obj>, s: Option<kit.Obj>) -> Option<kit.Obj>; // NSHTTPURLResponse
+    @objc("expectedContentLength") fn length(o: Option<kit.Obj>) -> i64; // NSURLResponse
+    @objc("errorWithDomain:code:userInfo:") fn error(cls: kit.Obj, domain: Option<kit.Obj>, code: i64, info: Option<kit.Obj>) -> Option<kit.Obj>; // +NSError
+    @c_symbol("NSLocalizedDescriptionKey") fn k_why() -> std.ffi.Ptr<u64>;
+
+    @objc("contentInformationRequest") fn info(o: Option<kit.Obj>) -> Option<kit.Obj>; // AVAssetResourceLoadingRequest
+    @objc("dataRequest") fn wants(o: Option<kit.Obj>) -> Option<kit.Obj>; // AVAssetResourceLoadingRequest
+    @objc("finishLoading") fn done(o: Option<kit.Obj>); // AVAssetResourceLoadingRequest
+    @objc("finishLoadingWithError:") fn refuse(o: Option<kit.Obj>, e: Option<kit.Obj>); // AVAssetResourceLoadingRequest
+    @objc("setContentType:") fn set_kind(o: Option<kit.Obj>, s: Option<kit.Obj>); // AVAssetResourceLoadingContentInformationRequest
+    @objc("setContentLength:") fn set_length(o: Option<kit.Obj>, n: i64); // AVAssetResourceLoadingContentInformationRequest
+    @objc("setByteRangeAccessSupported:") fn set_ranges(o: Option<kit.Obj>, yes: bool); // AVAssetResourceLoadingContentInformationRequest
+    @objc("requestedOffset") fn from(o: Option<kit.Obj>) -> i64; // AVAssetResourceLoadingDataRequest
+    @objc("currentOffset") fn at(o: Option<kit.Obj>) -> i64; // AVAssetResourceLoadingDataRequest
+    @objc("requestedLength") fn wanted(o: Option<kit.Obj>) -> i64; // AVAssetResourceLoadingDataRequest
+    @objc("requestsAllDataToEndOfResource") fn to_end(o: Option<kit.Obj>) -> bool; // AVAssetResourceLoadingDataRequest
+    @objc("respondWithData:") fn answer(o: Option<kit.Obj>, d: Option<kit.Obj>); // AVAssetResourceLoadingDataRequest
+}
+
+/// One track in windows. `loader` tells whose questions are whose, for the last one's may still come.
+struct Window { packets: sound.Packets, loader: u64, turn: u64, asks: Vec<(u64, u64)> }
+struct Fetch { task: i64, ticket: u64, loader: u64, most: u64, kind: str, got: Vec<u8>, refused: str, object: u64 }
+enum WindowsDo { Pace(f64), End }
+struct Windows { all: Vec<Window>, todo: Vec<WindowsDo>, fetches: Vec<Fetch> }
+
+const AHEAD: i64 = 4194304
+
+fn win<R>(f: |mut Windows| -> R from { f }) -> R needs { Door } { let id = mem({ mut m => m.windows }); loop (tries: u64 = 0) { let r = std.hot.try_with_box_mut<Windows, R>(id, f); if move r is .Some(v) { break move v }; assert tries < 1000000; if tries > 64 { std.sys.Clock.sleep(std.time.nanos(50000)) }; continue(tries + 1) } }
+fn windows_queue() -> std.ffi.Ptr<u8> needs { Door } {
+    let q = mem({ mut m => m.things.get_cloned("windows queue") ?? 0 })
+    if q != 0 { return std.ffi.Ptr.from_raw<u8>(q) }
+    let new = Road.queue(c"com.operalibre.packet-audio", 0)
+    mem({ mut m => m.things.insert("windows queue", new.raw()) })
+    let o = kit.new_object(.Some(Road.c_operations()))
+    Road.set_width(o, 1)
+    Road.set_queue(o, new)
+    let c = Road.forgetful(Road.c_config())
+    Road.set_wait(c, 10.0)
+    Road.set_width_per_host(c, 2)
+    Road.set_cache(c, .None)
+    Road.set_policy(c, 1)
+    Road.set_cookies(c, .None)
+    Road.set_sends_cookies(c, false)
+    Road.set_credentials(c, .None)
+    let ear = kit.new_object(kit.class("OperaWindows"))
+    hold("windows ear", ear)
+    hold("windows session", Road.session(Road.c_session(), c, ear, o))
+    new
+}
+fn windows_begin(asset: Option<kit.Obj>, source: str, turn: u64) needs { Door } {
+    let q = windows_queue()
+    let loader = Av.loader(asset)
+    let key = kit.raw(loader)
+    win({ mut w => w.all.push(Window { packets: sound.Packets.new(source, AHEAD), loader: key, turn, asks: [] }) })
+    Av.set_loader(loader, thing("windows ear"), q)
+}
+fn windows_do(d: WindowsDo) needs { Door } {
+    if win({ mut w => w.all.len() == 0 }) { return }
+    win({ mut w => w.todo.push(d.clone()) })
+    kit.Apple.soon(windows_queue(), 0, Ui.windows_at())
+}
+fn windows_later() needs { Door } {
+    loop {
+        let d = win({ mut w => { let x: Option<WindowsDo> = if w.todo.len() > 0 { try w.todo.remove(0) } else { .None }; x } })
+        let .Some(x) = d else { return }
+        for loader in win({ mut w => [y.loader for y in w.all] }) {
+            let out: Vec<sound.PacketDo> = win({ mut w => { let o: Vec<sound.PacketDo> = []; for i in 0..w.all.len() { if w.all[i].loader == loader { match x { .Pace(f) => w.all[i].packets.plays_at(f, mut o), .End => w.all[i].packets.stop(mut o) } } }; o } })
+            windows_carry_out(loader, out)
+            if x is .End { win({ mut w => w.all = [y.clone() for y in w.all if y.loader != loader] }) }
+        }
+    }
+}
+
+/// AVPlayer asks for a piece of the file.
+fn window_asked(loader: Option<kit.Obj>, request: Option<kit.Obj>) -> bool needs { Door } {
+    let l = kit.raw(loader)
+    let id = next_number()
+    let (info, data) = (Road.info(request), Road.wants(request))
+    let from = if data is .None { 0i64 } else { let (a, b) = (Road.from(data), Road.at(data)); if b > a { b } else { a } }
+    let end = if data is .None { 0i64 } else { Road.from(data).wrapping_add(Road.wanted(data)) }
+    let to_end = if data is .None { false } else { Road.to_end(data) }
+    let kept = kit.raw(kit.keep(request))
+    let r = win({ mut w => { let o: Vec<sound.PacketDo> = []; let ok = false; for i in 0..w.all.len() { if w.all[i].loader == l { w.all[i].asks.push((id, kept)); ok = w.all[i].packets.asked(id, from, end - from, to_end, info is .Some(_), data is .Some(_), mut o); if !ok { w.all[i].asks = [a for a in w.all[i].asks if a.0 != id] } } }; (ok, o) } })
+    if !r.0 { kit.drop(kit.at(kept)) }
+    windows_carry_out(l, r.1)
+    r.0
+}
+fn window_dropped(loader: Option<kit.Obj>, request: Option<kit.Obj>) needs { Door } {
+    let (l, q) = (kit.raw(loader), kit.raw(request))
+    let r = win({ mut w => { let o: Vec<sound.PacketDo> = []; let had = false; for i in 0..w.all.len() { if w.all[i].loader == l { for a in w.all[i].asks.clone() { if a.1 == q { had = true; w.all[i].packets.dropped(a.0, mut o) } }; w.all[i].asks = [a for a in w.all[i].asks if a.1 != q] } }; (had, o) } })
+    windows_carry_out(l, r.1)
+    if r.0 { kit.drop(request) }
+}
+
+/// The request with this number.
+fn ask_of(loader: u64, id: u64) -> u64 needs { Door } { win({ mut w => { let r = 0u64; for x in w.all { if x.loader == loader { for a in x.asks { if a.0 == id { r = a.1 } } } }; r } }) }
+fn windows_carry_out(loader: u64, out: Vec<sound.PacketDo>) needs { Door } {
+    for d in out { match d {
+        .Fetch { ticket, url, most, kind, exact } => {
+            let t = Road.task(thing("windows session"), kit.url(url))
+            if t is .None { window_lost(loader, ticket, false, "Invalid audio address"); continue }
+            let (n, kept) = (Road.number(t), kit.raw(kit.keep(t)))
+            win({ mut w => w.fetches.push(Fetch { task: n, ticket, loader, most, kind: kind.clone(), got: [], refused: "", object: kept }) })
+            Road.go(t)
+        }
+        .Cancel { ticket } => { let f = win({ mut w => { let o = for x in w.fetches { if x.ticket == ticket && x.loader == loader { break x.object } } else { 0u64 }; w.fetches = [x.clone() for x in w.fetches if x.object != o]; o } }); if f != 0 { Road.cancel(kit.at(f)); kit.drop(kit.at(f)) } }
+        .Info { ask: id, length } => { let q = ask_of(loader, id); let i: Option<kit.Obj> = if q == 0 { .None } else { Road.info(kit.at(q)) }; if i is .Some(_) { Road.set_kind(i, kit.text("com.apple.m4a-audio")); Road.set_length(i, length); Road.set_ranges(i, true) } }
+        .Data { ask: id, bytes } => { let q = ask_of(loader, id); if q != 0 { Road.answer(Road.wants(kit.at(q)), kit.data(bytes)) } }
+        .Done { ask: id } => { let q = ask_of(loader, id); window_over(loader, id); if q != 0 { Road.done(kit.at(q)); kit.drop(kit.at(q)) } }
+        .Refuse { ask: id, why } => { let q = ask_of(loader, id); window_over(loader, id); if q != 0 { Road.refuse(kit.at(q), an_error(why)); kit.drop(kit.at(q)) } }
+        .Broke => { let turn = win({ mut w => for x in w.all { if x.loader == loader { break x.turn } } else { 0u64 } }); hear(.In(.Player(.PacketsBroke { turn }))) }
+    } }
+}
+fn window_over(loader: u64, id: u64) needs { Door } { win({ mut w => { for i in 0..w.all.len() { if w.all[i].loader == loader { w.all[i].asks = [a for a in w.all[i].asks if a.0 != id] } } } }) }
+fn an_error(why: str) -> Option<kit.Obj> needs { Door } { let d = kit.Apple.new_dictionary(kit.Apple.c_dictionary()); kit.Apple.put(d, kit.text(why), kit.constant(Road.k_why())); Road.error(Road.c_error(), kit.text("PacketAudio"), 1, d) }
+fn window_lost(loader: u64, ticket: u64, passing: bool, why: str) needs { Door } {
+    let out: Vec<sound.PacketDo> = win({ mut w => { let o: Vec<sound.PacketDo> = []; for i in 0..w.all.len() { if w.all[i].loader == loader { w.all[i].packets.lost(ticket, passing, why, mut o) } }; o } })
+    windows_carry_out(loader, out)
+}
+
+// The fetches' session.
+
+fn window_head(task: Option<kit.Obj>, answer: Option<kit.Obj>, done: Option<kit.Obj>) needs { Door } {
+    let n = Road.number(task)
+    let f = win({ mut w => for x in w.fetches { if x.task == n { break Option<(str, u64)>.Some((x.kind.clone(), x.most)) } } else { Option<(str, u64)>.None } })
+    let ok = if f is .Some(x) { if kit.can(answer, "statusCode") { sound.head_fits(Road.status(answer), kit.words(Road.header(answer, kit.text("Content-Type"))), Road.length(answer), x.0, x.1) } else { false } } else { false }
+    kit.call(done, if ok { 1 } else { 0 }, 0, 0)
+}
+fn window_bytes(task: Option<kit.Obj>, data: Option<kit.Obj>) needs { Door } {
+    let n = Road.number(task)
+    let b = kit.bytes(data)
+    let over = win({ mut w => { let o = false; for i in 0..w.fetches.len() { if w.fetches[i].task == n { if w.fetches[i].got.len() + b.len() > w.fetches[i].most { w.fetches[i].refused = "Oversized audio response"; o = true } else { w.fetches[i].got.append_copy(b) } } }; o } })
+    if over { Road.cancel(task) }
+}
+fn window_end(task: Option<kit.Obj>, error: Option<kit.Obj>) needs { Door } {
+    let n = Road.number(task)
+    let f = win({ mut w => { let x = for i in 0..w.fetches.len() { if w.fetches[i].task == n { break Option<Fetch>.Some(w.fetches[i].clone()) } } else { Option<Fetch>.None }; w.fetches = [y.clone() for y in w.fetches if y.task != n]; x } })
+    let .Some(x) = f else { return }
+    kit.drop(kit.at(x.object))
+    if x.refused.len() > 0 { window_lost(x.loader, x.ticket, false, x.refused); return }
+    if error is .Some(_) { let c = kit.Apple.error_code(error); window_lost(x.loader, x.ticket, c == -1001 || c == -1005, kit.reason(error)); return }
+    let out: Vec<sound.PacketDo> = win({ mut w => { let o: Vec<sound.PacketDo> = []; for i in 0..w.all.len() { if w.all[i].loader == x.loader { w.all[i].packets.arrived(x.ticket, x.got, mut o) } }; o } })
+    windows_carry_out(x.loader, out)
+}
+fn window_redirect(task: Option<kit.Obj>, to: Option<kit.Obj>, done: Option<kit.Obj>) needs { Door } {
+    let (a, b) = (kit.words(kit.Apple.url_text(Road.request_url(Road.asked(task)))), kit.words(kit.Apple.url_text(Road.request_url(to))))
+    kit.call(done, if sound.same_origin(a, b) { kit.raw(to) } else { 0 }, 0, 0)
+}

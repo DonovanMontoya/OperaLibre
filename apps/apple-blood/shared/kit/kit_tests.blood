@@ -1,0 +1,15 @@
+namespace kit
+
+test "a method's own description is compared with how it is called" {
+    assert same_shape("v24@0:8@16", "vo") && same_shape("@24@0:8@16", "oo") && same_shape("B16@0:8", "B") && !same_shape("B16@0:8", "Bo") && !same_shape("v24@0:8@16", "vd")
+    assert same_shape("v20@0:8f16", "vf") && !same_shape("v24@0:8d16", "vf")
+    assert same_shape("@64@0:8{CGRect={CGPoint=dd}{CGSize=dd}}16@48@56", "oRoo") && !same_shape("@64@0:8{CGRect={CGPoint=dd}{CGSize=dd}}16@48@56", "oRo")
+    assert same_shape("v56@0:8{?=qiIq}16{?=qiIq}24{?=qiIq}32@?48", "vTTTo") && same_shape("{?=qiIq}16@0:8", "T")
+    assert same_shape("q16@0:8", "q") && same_shape("Q16@0:8", "q") && same_shape("v24@0:8r^v16", "vo") && same_shape("Vv24@0:8@\"NSString\"16", "vo")
+    assert same_shape("^{CGColor=}16@0:8", "o") && same_shape("v32@0:8^{__CFString=}16:24", "voo")
+    for bad in ["", "v", "v@", "{", "@\"", "^"] { assert !same_shape(bad, "vo") }
+}
+
+test "a method made here is described as told" {
+    assert told("a:b:c:").types == "v@:@@@" && told("a").types == "v@:" && m("x:", "B@:@").types == "B@:@"
+}

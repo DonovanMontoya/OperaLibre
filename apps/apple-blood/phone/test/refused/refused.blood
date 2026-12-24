@@ -1,0 +1,20 @@
+namespace refused
+
+extern service Out { fn pump(with: u64) = "opera_pump"; }
+
+fn of(n: u64) -> u64 { let v: Vec<u64> = [10, 20, 30]; v[n] }
+
+@c_fn("opera_phone_method") pub fn method(this: u64, _sel: u64, _a: u64, _b: u64, _c: u64, _d: u64, _e: u64, f: u64, _p: f64, _q: f64, _r: f64, s: f64) -> u64 { of(this) + f + s.to_i64().to_u64() }
+@c_fn("opera_phone_block") pub fn block(_block: u64, a: u64, _b: u64, _c: u64) -> u64 { of(a) }
+@c_fn("opera_phone_focus") pub fn focus(this: u64, _sel: u64, _a: u64, _b: u64, _c: u64, _d: u64, _e: u64) -> u64 { of(this) }
+@c_fn("opera_phone_thread") pub fn thread(line: u64) -> u64 { of(line) }
+/// Calls back in, as the app does when it is on the main thread already.
+@c_fn("opera_phone_later") pub fn later(what: u64) { provide { Out, std.Unsafe } { Out.pump(what) } }
+@c_fn("opera_phone_due") pub fn due(ticket: u64) { let _ = of(ticket) }
+@c_fn("opera_phone_windows") pub fn windows(what: u64) { let _ = of(what) }
+@c_fn("opera_phone_pump") pub fn pump(with: u64) { let _ = of(with) }
+@c_fn("opera_phone_start") pub fn start() -> u64 { 0 }
+@c_fn("opera_phone_resume") pub fn resume() -> u64 { 1 }
+@c_fn("opera_phone_roll_call") pub fn roll_call() -> u64 { 0 }
+@c_fn("opera_phone_tell") pub fn tell(what: u64, _o: u64) { let _ = of(what) }
+@c_fn("opera_phone_hinge") pub fn hinge(how: i32, _angle: f64) { let _ = of(how.to_u64()) }

@@ -1,0 +1,127 @@
+/// What `capacitor://localhost` answers: the app's own pages, and files of its folders under `/_capacitor_file_`. The rules
+/// are Capacitor's, with one more: nothing outside the app's own folders is handed out, though the system would forbid it too.
+namespace page
+
+pub struct Served {
+    pub path: str
+    pub kind: str
+    /// 200, or 206 for a part.
+    pub status: i64
+    pub from: i64
+    pub length: i64
+    pub headers: Vec<(str, str)>
+    /// Sound and pictures that move are answered without headers unless a part was asked for: WebKit then asks for parts.
+    pub plain: bool
+}
+
+priv const FILES: str = "/_capacitor_file_"
+priv const PROXY: str = "/_capacitor_http_interceptor_"
+priv const MOVING: [str; 11] = ["m4v", "mov", "mp4", "aac", "ac3", "aiff", "au", "flac", "m4a", "mp3", "wav"]
+
+priv fn ending(path: str) -> str {
+    let w = path.split("/")
+    let e = w[w.len() - 1].split(".")
+    if e.len() < 2 { "" } else { std.text.ascii_lower_str(e[e.len() - 1].clone()) }
+}
+/// A page without an ending is the app itself: its own addresses look like that.
+pub fn kind_of(end: str) -> str {
+    match end {
+        "" | "html" | "htm" => "text/html",
+        "js" | "mjs" => "text/javascript",
+        "css" => "text/css",
+        "json" | "map" => "application/json",
+        "webmanifest" => "application/manifest+json",
+        "txt" => "text/plain",
+        "xml" => "application/xml",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "heic" => "image/heic",
+        "ico" => "image/vnd.microsoft.icon",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "wasm" => "application/wasm",
+        "epub" => "application/epub+zip",
+        "pdf" => "application/pdf",
+        "zip" => "application/zip",
+        "m4a" | "m4b" => "audio/x-m4a",
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "mp3" => "audio/mpeg",
+        "aac" => "audio/aac",
+        "wav" => "audio/vnd.wave",
+        "flac" => "audio/flac",
+        "aiff" => "audio/aiff",
+        "vtt" => "text/vtt",
+        _ => "application/octet-stream",
+    }
+}
+
+/// The path of an address of ours, its signs read. Nothing for anybody else's.
+priv fn path_of(url: str) -> Option<str> {
+    if !url.starts_with(HOME) { return .None }
+    let rest = url[HOME.len()..].clone()
+    for stop in ["#", "?"] { rest = rest.split(stop)[0].clone() }
+    if rest.len() == 0 { return .Some("/") }
+    if !rest.starts_with("/") { return .None }
+    let out = ""
+    std.enc.push_percent_decode_lossy(mut out, rest)
+    .Some(out)
+}
+priv fn within(path: str, folder: str) -> bool {
+    // An iPhone names the same folder with and without `/private`.
+    let (p, f) = (if path.starts_with("/private/") { path[8..].clone() } else { path.clone() }, if folder.starts_with("/private/") { folder[8..].clone() } else { folder.clone() })
+    p.starts_with("$f/") && !["..", "."].any({ bad => p.split("/").contains(bad) })
+}
+
+/// `bundle` is where the app's resources are; `homes` the folders whose files may be shown.
+pub fn serve(url: str, range: Option<str>, bundle: str, homes: Homes) -> Result<Served, str> needs { std.sys.Fs } {
+    let .Some(asked) = path_of(url) else { return .Err("unsupported URL") }
+    if asked.starts_with(PROXY) || asked.contains("\0") { return .Err("unsupported URL") }
+    let own = !asked.starts_with(FILES)
+    let end = ending(asked)
+    let path = if own { "$bundle/public${if end.len() == 0 { "/index.html" } else { asked }}" } else { asked[FILES.len()..].clone() }
+    let allowed = if own { within(path, "$bundle/public") } else { [homes.documents.clone(), homes.caches.clone(), homes.library.clone(), homes.temporary.clone(), bundle.clone()].any({ f => within(path, f) }) }
+    if !allowed { return .Err("The file is not the app's.") }
+    let s: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    let .Some(there) = s else { return .Err("The file does not exist.") }
+    if there.kind != std.sys.FileKind.File { return .Err("The file could not be opened.") }
+    let size = there.len.to_i64()
+    let kind = kind_of(end)
+    let headers: Vec<(str, str)> = [("Content-Type", kind.clone()), ("Cache-Control", "no-cache")]
+    if range is .Some(r) {
+        let .Some(part) = part_of(r, size) else { return .Err("The part does not exist.") }
+        let length = part.1 - part.0 + 1
+        headers.push(("Accept-Ranges", "bytes"))
+        headers.push(("Content-Range", "bytes ${part.0}-${part.1}/$size"))
+        headers.push(("Content-Length", "$length"))
+        return .Ok(Served { path, kind, status: 206, from: part.0, length, headers, plain: false })
+    }
+    .Ok(Served { path, kind, status: 200, from: 0, length: size, headers, plain: MOVING.any({ m => m == end }) })
+}
+/// The first and the last byte. Only the first of several parts is answered, as before.
+priv fn part_of(range: str, size: i64) -> Option<(i64, i64)> {
+    let w = range.trim().split("=")
+    if w.len() != 2 || w[0].trim() != "bytes" { return .None }
+    let e = w[1].split(",")[0].trim().split("-")
+    if e.len() != 2 || size == 0 { return .None }
+    let a: Option<i64> = try std.num.parse_i64(e[0].trim())
+    let b: Option<i64> = try std.num.parse_i64(e[1].trim())
+    // The last so many bytes.
+    if e[0].trim().len() == 0 { return if b is .Some(n) { if n > 0 { .Some((std.num.max(0i64, size - n), size - 1)) } else { .None } } else { .None } }
+    let .Some(from) = a else { return .None }
+    let to = std.num.min(b ?? (size - 1), size - 1)
+    if from < 0 || from > to { .None } else { .Some((from, to)) }
+}
+
+@derive(Copy, std.Eq) pub enum Leads { Here, Outside, Nowhere }
+/// Where a tap on a link leads. `top`: it would take the place of the whole page or open a window.
+pub fn leads(url: str, top: bool) -> Leads {
+    if path_of(url) is .Some(p) { if p.starts_with(PROXY) { return .Nowhere } }
+    if top && !url.starts_with(HOME) { .Outside } else { .Here }
+}

@@ -5,6 +5,7 @@ def ok(c, what, *more):
     global count
     if not c: print('FAILED', what, *more); shot(out + '/failed.png'); raise SystemExit(1)
     count += 1; print('ok', what, *more)
+sh('cmd connectivity airplane-mode disable', check=False)  # A run that was cut off may have left it on.
 d = tempfile.mkdtemp(prefix='opl-real-'); n = 60 * 8000 * 2; wav = b'RIFF' + struct.pack('<I', 36 + n) + b'WAVEfmt ' + struct.pack('<IHHIIHH', 16, 1, 1, 8000, 16000, 2, 16) + b'data' + struct.pack('<I', n) + bytes(n)
 for t in ('Erstes Buch', 'Second Book'):
     os.makedirs('%s/library/%s' % (d, t)); [open('%s/library/%s/%s Track.wav' % (d, t, k), 'wb').write(wav) for k in ('01', '02')]

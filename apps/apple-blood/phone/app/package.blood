@@ -1,0 +1,19 @@
+/// The iPhone app's side towards Apple. Nothing is decided here: what is heard goes to `page.App` in one line, and what it
+/// orders is carried out. Built as a library that the few lines of Swift in `phone/swift` start.
+Package {
+    name: "phoneapp"
+    ffi: Ffi {
+        symbols: ["*", "@indirect"]
+        // Xcode links the frameworks: `phone/tools/project.py` lists them.
+    }
+    deps: [
+        Dep { name: "kit", caps: [], allow_ffi: true }
+        Dep { name: "sound", caps: [.Fs] }
+        Dep { name: "car", caps: [.Fs] }
+        Dep { name: "loads", caps: [.Fs, .Random] }
+        Dep { name: "page", caps: [.Fs, .Random] }
+        Dep { name: "tabs", caps: [.Fs] }
+        Dep { name: "boxes", caps: [.Fs, .Random] }
+        Dep { name: "links", caps: [.Fs, .Random], allow_ffi: true }
+    ]
+}

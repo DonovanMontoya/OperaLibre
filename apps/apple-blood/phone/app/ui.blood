@@ -1,0 +1,355 @@
+/// What the app asks of UIKit, WebKit, Core Animation, notifications and CarPlay.
+namespace phoneapp
+
+@derive(Copy, Eq) @repr(C) pub struct Insets { pub top: f64, pub left: f64, pub bottom: f64, pub right: f64 }
+@derive(Copy) @repr(C) pub struct Turn { pub a: f64, pub b: f64, pub c: f64, pub d: f64, pub x: f64, pub y: f64 }
+
+pub shareable extern service Ui {
+    // What Blood is called back by, through phone/swift/held.c, which ends the app when one of our own checks fails. In one
+    // service with the rest, so that nobody has to name the functions twice.
+    @c_symbol("opera_method") fn method_at() -> std.ffi.CFn<fn(u64, u64, u64, u64, u64, u64, u64, u64, f64, f64, f64, f64) -> u64>;
+    @c_symbol("opera_block") fn block_at() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> u64>;
+    @c_symbol("opera_later") fn later_at() -> std.ffi.CFn<fn(u64) -> ()>;
+    @c_symbol("opera_due") fn due_at() -> std.ffi.CFn<fn(u64) -> ()>;
+    @c_symbol("opera_windows") fn windows_at() -> std.ffi.CFn<fn(u64) -> ()>;
+    @c_symbol("opera_pump") fn pump_at() -> std.ffi.CFn<fn(u64) -> ()>;
+    @c_symbol("opera_thread") fn thread_at() -> std.ffi.CFn<fn(u64) -> u64>;
+    fn pump(with: u64) = "opera_pump";
+    @c_symbol("objc_release") fn release_at() -> std.ffi.CFn<fn(u64) -> ()>;
+
+    @objc_class("UIApplication") fn c_app() -> kit.Obj;
+    @objc_class("UIViewController") fn c_controller() -> kit.Obj;
+    @objc_class("UIView") fn c_view() -> kit.Obj;
+    @objc_class("UIControl") fn c_control() -> kit.Obj;
+    @objc_class("UIImageView") fn c_image_view() -> kit.Obj;
+    @objc_class("UIImage") fn c_image() -> kit.Obj;
+    @objc_class("UIImageSymbolConfiguration") fn c_symbol_look() -> kit.Obj;
+    @objc_class("UIColor") fn c_colour() -> kit.Obj;
+    @objc_class("UITraitCollection") fn c_traits() -> kit.Obj;
+    @objc_class("UITabBarController") fn c_bars() -> kit.Obj;
+    @objc_class("UITabBarItem") fn c_bar_item() -> kit.Obj;
+    @objc_class("UITab") fn c_tab() -> kit.Obj; // UITab 18.0
+    @objc_class("UITabBarAppearance") fn c_bar_look() -> kit.Obj;
+    @objc_class("UIGraphicsImageRenderer") fn c_drawing() -> kit.Obj;
+    @objc_class("UIBezierPath") fn c_path() -> kit.Obj;
+    @objc_class("UIFont") fn c_font() -> kit.Obj;
+    @objc_class("UIDevice") fn c_device() -> kit.Obj;
+    @objc_class("UIAlertController") fn c_alert() -> kit.Obj;
+    @objc_class("UIAlertAction") fn c_alert_action() -> kit.Obj;
+    @objc_class("UIActivityViewController") fn c_share() -> kit.Obj;
+    @objc_class("UIDocumentPickerViewController") fn c_picker() -> kit.Obj;
+    @objc_class("UTType") fn c_kind() -> kit.Obj;
+    @objc_class("UIImpactFeedbackGenerator") fn c_knock() -> kit.Obj;
+    @objc_class("UISelectionFeedbackGenerator") fn c_tick() -> kit.Obj;
+    @objc_class("UIWindowSceneGeometryPreferencesIOS") fn c_geometry() -> kit.Obj;
+    @objc_class("NSLayoutConstraint") fn c_constraint() -> kit.Obj;
+    @objc_class("CABasicAnimation") fn c_move() -> kit.Obj;
+    @objc_class("CAMediaTimingFunction") fn c_pace() -> kit.Obj;
+    @objc_class("CAGradientLayer") fn c_gradient() -> kit.Obj;
+    @objc_class("WKWebView") fn c_web() -> kit.Obj;
+    @objc_class("WKWebViewConfiguration") fn c_web_config() -> kit.Obj;
+    @objc_class("WKUserScript") fn c_script() -> kit.Obj;
+    @objc_class("WKContentWorld") fn c_world() -> kit.Obj;
+    @objc_class("NSHTTPURLResponse") fn c_answer() -> kit.Obj;
+    @objc_class("NSURLResponse") fn c_plain_answer() -> kit.Obj;
+    @objc_class("UNUserNotificationCenter") fn c_notices() -> kit.Obj;
+    @objc_class("UNMutableNotificationContent") fn c_notice() -> kit.Obj;
+    @objc_class("UNNotificationRequest") fn c_notice_request() -> kit.Obj;
+
+    // The app and its scenes.
+    @objc("sharedApplication") fn app(cls: kit.Obj) -> Option<kit.Obj>; // +UIApplication
+    @objc("applicationState") fn app_state(o: Option<kit.Obj>) -> i64; // UIApplication
+    @objc("beginBackgroundTaskWithName:expirationHandler:") fn begin_work(o: Option<kit.Obj>, name: Option<kit.Obj>, over: Option<kit.Obj>) -> u64; // UIApplication
+    @objc("endBackgroundTask:") fn end_work(o: Option<kit.Obj>, task: u64); // UIApplication
+    @c_symbol("UIBackgroundTaskInvalid") fn no_work() -> std.ffi.Ptr<u64>;
+    @objc("openURL:options:completionHandler:") fn open(o: Option<kit.Obj>, u: Option<kit.Obj>, how: Option<kit.Obj>, done: Option<kit.Obj>); // UIApplication
+    @objc("supportsAlternateIcons") fn has_icons(o: Option<kit.Obj>) -> bool; // UIApplication
+    @objc("alternateIconName") fn icon(o: Option<kit.Obj>) -> Option<kit.Obj>; // UIApplication
+    @objc("setAlternateIconName:completionHandler:") fn set_icon(o: Option<kit.Obj>, name: Option<kit.Obj>, done: Option<kit.Obj>); // UIApplication
+    @objc("requestSceneSessionDestruction:options:errorHandler:") fn close_scene(o: Option<kit.Obj>, s: Option<kit.Obj>, how: Option<kit.Obj>, wrong: Option<kit.Obj>); // UIApplication
+    @objc("session") fn scene_session(o: Option<kit.Obj>) -> Option<kit.Obj>; // UIScene
+    @objc("activationState") fn scene_state(o: Option<kit.Obj>) -> i64; // UIScene
+    @objc("screen") fn scene_screen(o: Option<kit.Obj>) -> Option<kit.Obj>; // UIWindowScene
+    @objc("requestGeometryUpdateWithPreferences:errorHandler:") fn turn_scene(o: Option<kit.Obj>, p: Option<kit.Obj>, wrong: Option<kit.Obj>); // UIWindowScene
+    @objc("initWithInterfaceOrientations:") fn turned_to(o: Option<kit.Obj>, mask: u64) -> Option<kit.Obj>; // UIWindowSceneGeometryPreferencesIOS
+    @objc("windowScene") fn scene(o: Option<kit.Obj>) -> Option<kit.Obj>; // UIWindow
+    @objc("setRootViewController:") fn set_root(o: Option<kit.Obj>, c: Option<kit.Obj>); // UIWindow
+    @objc("bounds") fn screen_bounds(o: Option<kit.Obj>) -> kit.Rect; // UIScreen
+    @c_symbol("UIApplicationDidBecomeActiveNotification") fn n_active() -> std.ffi.Ptr<u64>;
+    @c_symbol("UIApplicationWillResignActiveNotification") fn n_leaves() -> std.ffi.Ptr<u64>;
+    @c_symbol("UIApplicationDidEnterBackgroundNotification") fn n_behind() -> std.ffi.Ptr<u64>;
+    @c_symbol("UIApplicationWillEnterForegroundNotification") fn n_returns() -> std.ffi.Ptr<u64>;
+    @c_symbol("UIDeviceOrientationDidChangeNotification") fn n_turned() -> std.ffi.Ptr<u64>;
+    @objc("currentDevice") fn device(cls: kit.Obj) -> Option<kit.Obj>; // +UIDevice
+    @objc("orientation") fn held(o: Option<kit.Obj>) -> i64; // UIDevice
+    @objc("userInterfaceIdiom") fn idiom(o: Option<kit.Obj>) -> i64; // UIDevice
+    fn less_motion() -> bool = "UIAccessibilityIsReduceMotionEnabled";
+
+    // Controllers.
+    @objc("view") fn view(o: Option<kit.Obj>) -> Option<kit.Obj>; // UIViewController
+    @objc("setView:") fn set_view(o: Option<kit.Obj>, v: Option<kit.Obj>); // UIViewController
+    @objc("viewIfLoaded") fn view_if(o: Option<kit.Obj>) -> Option<kit.Obj>; // UIViewController
+    @objc("parentViewController") fn parent(o: Option<kit.Obj>) -> Option<kit.Obj>; // UIViewController
+    @objc("addChildViewController:") fn add_child(o: Option<kit.Obj>, c: Option<kit.Obj>); // UIViewController
+    @objc("didMoveToParentViewController:") fn moved_to(o: Option<kit.Obj>, p: Option<kit.Obj>); // UIViewController
+    @objc("additionalSafeAreaInsets") fn added(o: Option<kit.Obj>) -> Insets; // UIViewController
+    @objc("setAdditionalSafeAreaInsets:") fn set_added(o: Option<kit.Obj>, move i: Insets); // UIViewController
+    @objc("setOverrideUserInterfaceStyle:") fn set_style(o: Option<kit.Obj>, how: i64); // UIViewController
+    @objc("setNeedsStatusBarAppearanceUpdate") fn renew_status_bar(o: Option<kit.Obj>); // UIViewController
+    @objc("setNeedsUpdateOfSupportedInterfaceOrientations") fn renew_turns(o: Option<kit.Obj>); // UIViewController
+    @objc("presentedViewController") fn over(o: Option<kit.Obj>) -> Option<kit.Obj>; // UIViewController
+    @objc("presentViewController:animated:completion:") fn present(o: Option<kit.Obj>, c: Option<kit.Obj>, moving: bool, done: Option<kit.Obj>); // UIViewController
+    @objc("setModalPresentationStyle:") fn set_presented(o: Option<kit.Obj>, how: i64); // UIViewController
+    @objc("popoverPresentationController") fn popover(o: Option<kit.Obj>) -> Option<kit.Obj>; // UIViewController
+    @objc("setSourceView:") fn set_popover_view(o: Option<kit.Obj>, v: Option<kit.Obj>); // UIPopoverPresentationController
+    @objc("setSourceRect:") fn set_popover_at(o: Option<kit.Obj>, move r: kit.Rect); // UIPopoverPresentationController
+    @objc("setPermittedArrowDirections:") fn set_popover_arrows(o: Option<kit.Obj>, n: u64); // UIPopoverPresentationController
+    @objc_super("viewDidLayoutSubviews") fn super_laid(o: kit.Obj, cls: kit.Obj); // UIViewController
+    @objc_super("viewSafeAreaInsetsDidChange") fn super_safe(o: kit.Obj, cls: kit.Obj); // UIViewController
+    @objc_super("viewWillTransitionToSize:withTransitionCoordinator:") fn super_turns(o: kit.Obj, cls: kit.Obj, move s: kit.Size, c: Option<kit.Obj>); // UIViewController
+    @objc_super("hitTest:withEvent:") fn super_hit(o: kit.Obj, cls: kit.Obj, move p: kit.Point, e: Option<kit.Obj>) -> Option<kit.Obj>; // UIView
+    @objc_super("layoutSubviews") fn super_layout(o: kit.Obj, cls: kit.Obj); // UIView
+    @objc_super("didMoveToWindow") fn super_window(o: kit.Obj, cls: kit.Obj); // UIView
+    @objc("targetTransform") fn turn_of(o: Option<kit.Obj>) -> Turn; // <UIViewControllerTransitionCoordinatorContext>
+    @objc("animateAlongsideTransition:completion:") fn along(o: Option<kit.Obj>, b: Option<kit.Obj>, done: Option<kit.Obj>) -> bool; // <UIViewControllerTransitionCoordinator>
+
+    // Views.
+    @objc("initWithFrame:") fn framed(o: Option<kit.Obj>, move r: kit.Rect) -> Option<kit.Obj>; // UIView
+    @objc("frame") fn frame(o: Option<kit.Obj>) -> kit.Rect; // UIView
+    @objc("setFrame:") fn set_frame(o: Option<kit.Obj>, move r: kit.Rect); // UIView
+    @objc("bounds") fn bounds(o: Option<kit.Obj>) -> kit.Rect; // UIView
+    @objc("setCenter:") fn set_centre(o: Option<kit.Obj>, move p: kit.Point); // UIView
+    @objc("safeAreaInsets") fn safe(o: Option<kit.Obj>) -> Insets; // UIView
+    @objc("safeAreaLayoutGuide") fn safe_guide(o: Option<kit.Obj>) -> Option<kit.Obj>; // UIView
+    @objc("layoutFrame") fn guide_frame(o: Option<kit.Obj>) -> kit.Rect; // UILayoutGuide
+    @objc("convertRect:toView:") fn seen_from(o: Option<kit.Obj>, move r: kit.Rect, v: Option<kit.Obj>) -> kit.Rect; // UIView
+    @objc("setAutoresizingMask:") fn set_grows(o: Option<kit.Obj>, n: u64); // UIView
+    @objc("setTranslatesAutoresizingMaskIntoConstraints:") fn set_grows_so(o: Option<kit.Obj>, yes: bool); // UIView
+    @objc("setBackgroundColor:") fn set_ground(o: Option<kit.Obj>, c: Option<kit.Obj>); // UIView
+    @objc("backgroundColor") fn ground(o: Option<kit.Obj>) -> Option<kit.Obj>; // UIView
+    @objc("setTintColor:") fn set_tint(o: Option<kit.Obj>, c: Option<kit.Obj>); // UIView
+    @objc("setUserInteractionEnabled:") fn set_touch(o: Option<kit.Obj>, yes: bool); // UIView
+    @objc("setAccessibilityElementsHidden:") fn set_unspoken(o: Option<kit.Obj>, yes: bool); // NSObject
+    @objc("setHidden:") fn set_hidden(o: Option<kit.Obj>, yes: bool); // UIView
+    @objc("isHidden") fn hidden(o: Option<kit.Obj>) -> bool; // UIView
+    @objc("alpha") fn alpha(o: Option<kit.Obj>) -> f64; // UIView
+    @objc("setAlpha:") fn set_alpha(o: Option<kit.Obj>, a: f64); // UIView
+    @objc("setOpaque:") fn set_opaque(o: Option<kit.Obj>, yes: bool); // UIView
+    @objc("addSubview:") fn add(o: Option<kit.Obj>, v: Option<kit.Obj>); // UIView
+    @objc("insertSubview:aboveSubview:") fn add_above(o: Option<kit.Obj>, v: Option<kit.Obj>, w: Option<kit.Obj>); // UIView
+    @objc("insertSubview:belowSubview:") fn add_below(o: Option<kit.Obj>, v: Option<kit.Obj>, w: Option<kit.Obj>); // UIView
+    @objc("removeFromSuperview") fn remove(o: Option<kit.Obj>); // UIView
+    @objc("superview") fn holder(o: Option<kit.Obj>) -> Option<kit.Obj>; // UIView
+    @objc("subviews") fn views(o: Option<kit.Obj>) -> Option<kit.Obj>; // UIView
+    @objc("isDescendantOfView:") fn is_in(o: Option<kit.Obj>, v: Option<kit.Obj>) -> bool; // UIView
+    @objc("setNeedsLayout") fn lay_soon(o: Option<kit.Obj>); // UIView
+    @objc("layoutIfNeeded") fn lay_now(o: Option<kit.Obj>); // UIView
+    @objc("addGestureRecognizer:") fn add_touch(o: Option<kit.Obj>, g: Option<kit.Obj>); // UIView
+    @objc("hitTest:withEvent:") fn hit(o: Option<kit.Obj>, move p: kit.Point, e: Option<kit.Obj>) -> Option<kit.Obj>; // UIView
+    @objc("layer") fn layer(o: Option<kit.Obj>) -> Option<kit.Obj>; // UIView
+    @objc("drawViewHierarchyInRect:afterScreenUpdates:") fn draw_view(o: Option<kit.Obj>, move r: kit.Rect, after: bool) -> bool; // UIView
+    @objc("animateWithDuration:delay:options:animations:completion:") fn moves(cls: kit.Obj, long: f64, late: f64, how: u64, b: Option<kit.Obj>, done: Option<kit.Obj>); // +UIView
+    @objc("performWithoutAnimation:") fn at_once(cls: kit.Obj, b: Option<kit.Obj>); // +UIView
+    @objc("topAnchor") fn top(o: Option<kit.Obj>) -> Option<kit.Obj>; // UIView
+    @objc("bottomAnchor") fn bottom(o: Option<kit.Obj>) -> Option<kit.Obj>; // UIView
+    @objc("leftAnchor") fn left(o: Option<kit.Obj>) -> Option<kit.Obj>; // UIView
+    @objc("rightAnchor") fn right(o: Option<kit.Obj>) -> Option<kit.Obj>; // UIView
+    @objc("constraintEqualToAnchor:") fn same(o: Option<kit.Obj>, a: Option<kit.Obj>) -> Option<kit.Obj>; // NSLayoutAnchor
+    @objc("activateConstraints:") fn hold_so(cls: kit.Obj, all: Option<kit.Obj>); // +NSLayoutConstraint
+    @objc("constant") fn away(o: Option<kit.Obj>) -> f64; // NSLayoutConstraint
+    @objc("setConstant:") fn set_away(o: Option<kit.Obj>, x: f64); // NSLayoutConstraint
+    @objc("anyObject") fn any(o: Option<kit.Obj>) -> Option<kit.Obj>; // NSSet
+    @objc("locationInView:") fn touch_at(o: Option<kit.Obj>, v: Option<kit.Obj>) -> kit.Point; // UITouch
+    @objc("view") fn touch_view(o: Option<kit.Obj>) -> Option<kit.Obj>; // UIGestureRecognizer
+    @objc("setCancelsTouchesInView:") fn set_cancels(o: Option<kit.Obj>, yes: bool); // UIGestureRecognizer
+    @objc("setDelaysTouchesEnded:") fn set_delays(o: Option<kit.Obj>, yes: bool); // UIGestureRecognizer
+    @objc("setState:") fn set_touch_state(o: Option<kit.Obj>, n: i64); // UIGestureRecognizer
+
+    // Pictures and colours.
+    @objc("colorWithRed:green:blue:alpha:") fn colour(cls: kit.Obj, r: f64, g: f64, b: f64, a: f64) -> Option<kit.Obj>; // +UIColor
+    @objc("colorNamed:") fn colour_named(cls: kit.Obj, s: Option<kit.Obj>) -> Option<kit.Obj>; // +UIColor
+    @objc("colorWithDynamicProvider:") fn colour_by(cls: kit.Obj, b: Option<kit.Obj>) -> Option<kit.Obj>; // +UIColor
+    @objc("resolvedColorWithTraitCollection:") fn colour_in(o: Option<kit.Obj>, t: Option<kit.Obj>) -> Option<kit.Obj>; // UIColor
+    @objc("CGColor") fn core_colour(o: Option<kit.Obj>) -> Option<kit.Obj>; // UIColor
+    @objc("setFill") fn fill_with(o: Option<kit.Obj>); // UIColor
+    @objc("setStroke") fn draw_with(o: Option<kit.Obj>); // UIColor
+    @objc("traitCollectionWithUserInterfaceStyle:") fn traits(cls: kit.Obj, how: i64) -> Option<kit.Obj>; // +UITraitCollection
+    @objc("traitCollection") fn traits_of(o: Option<kit.Obj>) -> Option<kit.Obj>; // UIView
+    @objc("userInterfaceStyle") fn style(o: Option<kit.Obj>) -> i64; // UITraitCollection
+    @objc("imageWithCGImage:") fn image_of(cls: kit.Obj, i: Option<kit.Obj>) -> Option<kit.Obj>; // +UIImage
+    @objc("imageWithContentsOfFile:") fn image_file(cls: kit.Obj, s: Option<kit.Obj>) -> Option<kit.Obj>; // +UIImage
+    @objc("imageNamed:") fn image_named(cls: kit.Obj, s: Option<kit.Obj>) -> Option<kit.Obj>; // +UIImage
+    @objc("systemImageNamed:") fn symbol(cls: kit.Obj, s: Option<kit.Obj>) -> Option<kit.Obj>; // +UIImage
+    @objc("systemImageNamed:withConfiguration:") fn symbol_as(cls: kit.Obj, s: Option<kit.Obj>, c: Option<kit.Obj>) -> Option<kit.Obj>; // +UIImage
+    @objc("configurationWithPointSize:weight:") fn symbol_look(cls: kit.Obj, size: f64, weight: i64) -> Option<kit.Obj>; // +UIImageSymbolConfiguration
+    @objc("imageWithTintColor:renderingMode:") fn tinted(o: Option<kit.Obj>, c: Option<kit.Obj>, how: i64) -> Option<kit.Obj>; // UIImage
+    @objc("size") fn image_size(o: Option<kit.Obj>) -> kit.Size; // UIImage
+    @objc("drawAtPoint:") fn draw_image(o: Option<kit.Obj>, move p: kit.Point); // UIImage
+    @objc("initWithImage:") fn image_view(o: Option<kit.Obj>, i: Option<kit.Obj>) -> Option<kit.Obj>; // UIImageView
+    @objc("initWithBounds:") fn drawing(o: Option<kit.Obj>, move r: kit.Rect) -> Option<kit.Obj>; // UIGraphicsImageRenderer
+    @objc("imageWithActions:") fn drawn(o: Option<kit.Obj>, b: Option<kit.Obj>) -> Option<kit.Obj>; // UIGraphicsImageRenderer
+    @objc("CGContext") fn canvas(o: Option<kit.Obj>) -> Option<kit.Obj>; // UIGraphicsRendererContext
+    @objc("bezierPathWithRoundedRect:byRoundingCorners:cornerRadii:") fn round(cls: kit.Obj, move r: kit.Rect, corners: u64, move by: kit.Size) -> Option<kit.Obj>; // +UIBezierPath
+    @objc("bezierPathWithRect:") fn square(cls: kit.Obj, move r: kit.Rect) -> Option<kit.Obj>; // +UIBezierPath
+    @objc("addClip") fn clip(o: Option<kit.Obj>); // UIBezierPath
+    @objc("setLineWidth:") fn set_line(o: Option<kit.Obj>, w: f64); // UIBezierPath
+    @objc("stroke") fn stroke(o: Option<kit.Obj>); // UIBezierPath
+    fn save(c: Option<kit.Obj>) = "CGContextSaveGState";
+    fn restore(c: Option<kit.Obj>) = "CGContextRestoreGState";
+    fn fill(c: Option<kit.Obj>, move r: kit.Rect) = "CGContextFillRect";
+    fn blend(space: Option<kit.Obj>, colours: Option<kit.Obj>, @ptr at: [f64]) -> Option<kit.Obj> = "CGGradientCreateWithColors";
+    fn paint(c: Option<kit.Obj>, g: Option<kit.Obj>, move from: kit.Point, move to: kit.Point, how: u32) = "CGContextDrawLinearGradient";
+    @objc("systemFontOfSize:weight:") fn font(cls: kit.Obj, size: f64, weight: f64) -> Option<kit.Obj>; // +UIFont
+    @objc("fontWithDescriptor:size:") fn font_by(cls: kit.Obj, d: Option<kit.Obj>, size: f64) -> Option<kit.Obj>; // +UIFont
+    @objc("fontDescriptor") fn font_look(o: Option<kit.Obj>) -> Option<kit.Obj>; // UIFont
+    @objc("fontDescriptorWithDesign:") fn font_design(o: Option<kit.Obj>, d: Option<kit.Obj>) -> Option<kit.Obj>; // UIFontDescriptor
+    @c_symbol("UIFontWeightSemibold") fn w_strong() -> std.ffi.Ptr<f64>;
+    @c_symbol("UIFontDescriptorSystemDesignSerif") fn d_serif() -> std.ffi.Ptr<u64>;
+    @c_symbol("NSFontAttributeName") fn a_font() -> std.ffi.Ptr<u64>;
+    @c_symbol("NSForegroundColorAttributeName") fn a_colour() -> std.ffi.Ptr<u64>;
+    @objc("sizeWithAttributes:") fn text_size(o: Option<kit.Obj>, a: Option<kit.Obj>) -> kit.Size; // NSString
+    @objc("drawAtPoint:withAttributes:") fn draw_text(o: Option<kit.Obj>, move p: kit.Point, a: Option<kit.Obj>); // NSString
+
+    // Layers.
+    @objc("presentationLayer") fn now(o: Option<kit.Obj>) -> Option<kit.Obj>; // CALayer
+    @objc("opacity") fn opacity(o: Option<kit.Obj>) -> f32; // CALayer
+    @objc("setOpacity:") fn set_opacity(o: Option<kit.Obj>, v: f32); // CALayer
+    @objc("setFrame:") fn set_layer_frame(o: Option<kit.Obj>, move r: kit.Rect); // CALayer
+    @objc("addSublayer:") fn add_layer(o: Option<kit.Obj>, l: Option<kit.Obj>); // CALayer
+    @objc("addAnimation:forKey:") fn animate(o: Option<kit.Obj>, a: Option<kit.Obj>, key: Option<kit.Obj>); // CALayer
+    @objc("removeAnimationForKey:") fn still(o: Option<kit.Obj>, key: Option<kit.Obj>); // CALayer
+    @objc("convertTime:fromLayer:") fn time_here(o: Option<kit.Obj>, t: f64, l: Option<kit.Obj>) -> f64; // CALayer
+    @objc("animationWithKeyPath:") fn animation(cls: kit.Obj, s: Option<kit.Obj>) -> Option<kit.Obj>; // +CABasicAnimation
+    @objc("setFromValue:") fn set_from(o: Option<kit.Obj>, x: Option<kit.Obj>); // CABasicAnimation
+    @objc("setToValue:") fn set_to(o: Option<kit.Obj>, x: Option<kit.Obj>); // CABasicAnimation
+    @objc("setDuration:") fn set_long(o: Option<kit.Obj>, s: f64); // CAAnimation
+    @objc("setBeginTime:") fn set_begin(o: Option<kit.Obj>, s: f64); // CAAnimation
+    @objc("setFillMode:") fn set_before(o: Option<kit.Obj>, s: Option<kit.Obj>); // CAAnimation
+    @objc("setTimingFunction:") fn set_pace(o: Option<kit.Obj>, f: Option<kit.Obj>); // CAAnimation
+    @objc("setRemovedOnCompletion:") fn set_leaves(o: Option<kit.Obj>, yes: bool); // CAAnimation
+    @objc("functionWithControlPoints::::") fn curve(cls: kit.Obj, a: f32, b: f32, c: f32, d: f32) -> Option<kit.Obj>; // +CAMediaTimingFunction
+    @objc("functionWithName:") fn curve_named(cls: kit.Obj, s: Option<kit.Obj>) -> Option<kit.Obj>; // +CAMediaTimingFunction
+    @objc("setStartPoint:") fn set_start(o: Option<kit.Obj>, move p: kit.Point); // CAGradientLayer
+    @objc("setEndPoint:") fn set_end(o: Option<kit.Obj>, move p: kit.Point); // CAGradientLayer
+    @objc("setColors:") fn set_colours(o: Option<kit.Obj>, a: Option<kit.Obj>); // CAGradientLayer
+    @objc("setLocations:") fn set_places(o: Option<kit.Obj>, a: Option<kit.Obj>); // CAGradientLayer
+    @c_symbol("kCAMediaTimingFunctionEaseIn") fn k_ease_in() -> std.ffi.Ptr<u64>;
+    @c_symbol("kCAFillModeBackwards") fn k_backwards() -> std.ffi.Ptr<u64>;
+    @c_symbol("kCAFillModeBoth") fn k_both() -> std.ffi.Ptr<u64>;
+    fn media_time() -> f64 = "CACurrentMediaTime";
+
+    // The bar.
+    @objc("setDelegate:") fn set_bars_delegate(o: Option<kit.Obj>, d: Option<kit.Obj>); // UITabBarController
+    @objc("setMode:") fn set_mode(o: Option<kit.Obj>, n: i64); // UITabBarController 18.0
+    @objc("tabBar") fn bar(o: Option<kit.Obj>) -> Option<kit.Obj>; // UITabBarController
+    @objc("setTabs:animated:") fn set_tabs(o: Option<kit.Obj>, a: Option<kit.Obj>, moving: bool); // UITabBarController 18.0
+    @objc("setSelectedTab:") fn choose_tab(o: Option<kit.Obj>, t: Option<kit.Obj>); // UITabBarController 18.0
+    @objc("setViewControllers:animated:") fn set_pages(o: Option<kit.Obj>, a: Option<kit.Obj>, moving: bool); // UITabBarController
+    @objc("setSelectedViewController:") fn choose_page(o: Option<kit.Obj>, c: Option<kit.Obj>); // UITabBarController
+    @objc("selectedViewController") fn chosen(o: Option<kit.Obj>) -> Option<kit.Obj>; // UITabBarController
+    @objc("initWithTitle:image:identifier:viewControllerProvider:") fn tab(o: Option<kit.Obj>, title: Option<kit.Obj>, i: Option<kit.Obj>, id: Option<kit.Obj>, page: Option<kit.Obj>) -> Option<kit.Obj>; // UITab 18.0
+    @objc("setPreferredPlacement:") fn set_tab_place(o: Option<kit.Obj>, n: i64); // UITab 18.0
+    @objc("setBadgeValue:") fn set_tab_badge(o: Option<kit.Obj>, s: Option<kit.Obj>); // UITab 18.0
+    @objc("identifier") fn tab_id(o: Option<kit.Obj>) -> Option<kit.Obj>; // UITab 18.0
+    @objc("initWithTitle:image:tag:") fn bar_item(o: Option<kit.Obj>, title: Option<kit.Obj>, i: Option<kit.Obj>, tag: i64) -> Option<kit.Obj>; // UITabBarItem
+    @objc("setTabBarItem:") fn set_item(o: Option<kit.Obj>, i: Option<kit.Obj>); // UIViewController
+    @objc("tabBarItem") fn item_of(o: Option<kit.Obj>) -> Option<kit.Obj>; // UIViewController
+    @objc("setBadgeValue:") fn set_badge(o: Option<kit.Obj>, s: Option<kit.Obj>); // UITabBarItem
+    @objc("setStandardAppearance:") fn set_look(o: Option<kit.Obj>, a: Option<kit.Obj>); // UITabBar
+    @objc("setScrollEdgeAppearance:") fn set_edge_look(o: Option<kit.Obj>, a: Option<kit.Obj>); // UITabBar
+    @objc("setUnselectedItemTintColor:") fn set_resting(o: Option<kit.Obj>, c: Option<kit.Obj>); // UITabBar
+    @objc("configureWithDefaultBackground") fn usual_look(o: Option<kit.Obj>); // UIBarAppearance
+    @objc("setBackgroundColor:") fn set_look_ground(o: Option<kit.Obj>, c: Option<kit.Obj>); // UIBarAppearance
+    @objc("setShadowColor:") fn set_look_shadow(o: Option<kit.Obj>, c: Option<kit.Obj>); // UIBarAppearance
+    @objc("stackedLayoutAppearance") fn stacked(o: Option<kit.Obj>) -> Option<kit.Obj>; // UITabBarAppearance
+    @objc("inlineLayoutAppearance") fn inline_look(o: Option<kit.Obj>) -> Option<kit.Obj>; // UITabBarAppearance
+    @objc("compactInlineLayoutAppearance") fn compact(o: Option<kit.Obj>) -> Option<kit.Obj>; // UITabBarAppearance
+    @objc("normal") fn at_rest(o: Option<kit.Obj>) -> Option<kit.Obj>; // UITabBarItemAppearance
+    @objc("selected") fn when_chosen(o: Option<kit.Obj>) -> Option<kit.Obj>; // UITabBarItemAppearance
+    @objc("setIconColor:") fn set_icon_colour(o: Option<kit.Obj>, c: Option<kit.Obj>); // UITabBarItemStateAppearance
+    @objc("setTitleTextAttributes:") fn set_title_look(o: Option<kit.Obj>, d: Option<kit.Obj>); // UITabBarItemStateAppearance
+    @objc("setBadgeBackgroundColor:") fn set_badge_ground(o: Option<kit.Obj>, c: Option<kit.Obj>); // UITabBarItemStateAppearance
+    @objc("setBadgeTextAttributes:") fn set_badge_look(o: Option<kit.Obj>, d: Option<kit.Obj>); // UITabBarItemStateAppearance
+
+    // The web view.
+    @objc("initWithFrame:configuration:") fn web(o: Option<kit.Obj>, move r: kit.Rect, c: Option<kit.Obj>) -> Option<kit.Obj>; // WKWebView
+    @objc("setAllowsInlineMediaPlayback:") fn set_inline(o: Option<kit.Obj>, yes: bool); // WKWebViewConfiguration
+    @objc("setSuppressesIncrementalRendering:") fn set_whole(o: Option<kit.Obj>, yes: bool); // WKWebViewConfiguration
+    @objc("setAllowsAirPlayForMediaPlayback:") fn set_airplay(o: Option<kit.Obj>, yes: bool); // WKWebViewConfiguration
+    @objc("setMediaTypesRequiringUserActionForPlayback:") fn set_must_tap(o: Option<kit.Obj>, n: u64); // WKWebViewConfiguration
+    @objc("preferences") fn preferences(o: Option<kit.Obj>) -> Option<kit.Obj>; // WKWebViewConfiguration
+    @objc("setElementFullscreenEnabled:") fn set_full(o: Option<kit.Obj>, yes: bool); // WKPreferences
+    @objc("defaultWebpagePreferences") fn page_preferences(o: Option<kit.Obj>) -> Option<kit.Obj>; // WKWebViewConfiguration
+    @objc("setPreferredContentMode:") fn set_mobile(o: Option<kit.Obj>, n: i64); // WKWebpagePreferences
+    @objc("setURLSchemeHandler:forURLScheme:") fn set_scheme(o: Option<kit.Obj>, h: Option<kit.Obj>, s: Option<kit.Obj>); // WKWebViewConfiguration
+    @objc("userContentController") fn scripts(o: Option<kit.Obj>) -> Option<kit.Obj>; // WKWebViewConfiguration
+    @objc("addScriptMessageHandler:name:") fn listen(o: Option<kit.Obj>, h: Option<kit.Obj>, s: Option<kit.Obj>); // WKUserContentController
+    @objc("addUserScript:") fn add_script(o: Option<kit.Obj>, s: Option<kit.Obj>); // WKUserContentController
+    @objc("initWithSource:injectionTime:forMainFrameOnly:") fn script(o: Option<kit.Obj>, s: Option<kit.Obj>, when: i64, main: bool) -> Option<kit.Obj>; // WKUserScript
+    @objc("setNavigationDelegate:") fn set_travel(o: Option<kit.Obj>, d: Option<kit.Obj>); // WKWebView
+    @objc("setUIDelegate:") fn set_asker(o: Option<kit.Obj>, d: Option<kit.Obj>); // WKWebView
+    @objc("setAllowsLinkPreview:") fn set_preview(o: Option<kit.Obj>, yes: bool); // WKWebView
+    @objc("scrollView") fn scroller(o: Option<kit.Obj>) -> Option<kit.Obj>; // WKWebView
+    @objc("setBounces:") fn set_bounces(o: Option<kit.Obj>, yes: bool); // UIScrollView
+    @objc("setContentInsetAdjustmentBehavior:") fn set_adjusts(o: Option<kit.Obj>, n: i64); // UIScrollView
+    @objc("topEdgeEffect") fn top_effect(o: Option<kit.Obj>) -> Option<kit.Obj>; // UIScrollView 26.0
+    @objc("setHidden:") fn set_effect_hidden(o: Option<kit.Obj>, yes: bool); // UIScrollEdgeEffect 26.0
+    @objc("loadRequest:") fn load(o: Option<kit.Obj>, r: Option<kit.Obj>) -> Option<kit.Obj>; // WKWebView
+    @objc("reload") fn reload(o: Option<kit.Obj>) -> Option<kit.Obj>; // WKWebView
+    @objc("evaluateJavaScript:completionHandler:") fn run(o: Option<kit.Obj>, s: Option<kit.Obj>, done: Option<kit.Obj>); // WKWebView
+    @objc("callAsyncJavaScript:arguments:inFrame:inContentWorld:completionHandler:") fn run_waiting(o: Option<kit.Obj>, s: Option<kit.Obj>, with: Option<kit.Obj>, frame: Option<kit.Obj>, world: Option<kit.Obj>, done: Option<kit.Obj>); // WKWebView
+    @objc("pageWorld") fn world(cls: kit.Obj) -> Option<kit.Obj>; // +WKContentWorld
+    @objc("body") fn said(o: Option<kit.Obj>) -> Option<kit.Obj>; // WKScriptMessage
+    @objc("frameInfo") fn said_in(o: Option<kit.Obj>) -> Option<kit.Obj>; // WKScriptMessage
+    @objc("isMainFrame") fn is_top(o: Option<kit.Obj>) -> bool; // WKFrameInfo
+    @objc("request") fn wants(o: Option<kit.Obj>) -> Option<kit.Obj>; // WKNavigationAction
+    @objc("targetFrame") fn into(o: Option<kit.Obj>) -> Option<kit.Obj>; // WKNavigationAction
+    @objc("request") fn piece(o: Option<kit.Obj>) -> Option<kit.Obj>; // <WKURLSchemeTask>
+    @objc("valueForHTTPHeaderField:") fn piece_header(o: Option<kit.Obj>, s: Option<kit.Obj>) -> Option<kit.Obj>; // NSURLRequest
+    @objc("didReceiveResponse:") fn head(o: Option<kit.Obj>, r: Option<kit.Obj>); // <WKURLSchemeTask>
+    @objc("didReceiveData:") fn give(o: Option<kit.Obj>, d: Option<kit.Obj>); // <WKURLSchemeTask>
+    @objc("didFinish") fn given(o: Option<kit.Obj>); // <WKURLSchemeTask>
+    @objc("didFailWithError:") fn refuse(o: Option<kit.Obj>, e: Option<kit.Obj>); // <WKURLSchemeTask>
+    @objc("initWithURL:statusCode:HTTPVersion:headerFields:") fn answer(o: Option<kit.Obj>, u: Option<kit.Obj>, code: i64, v: Option<kit.Obj>, h: Option<kit.Obj>) -> Option<kit.Obj>; // NSHTTPURLResponse
+    @objc("initWithURL:MIMEType:expectedContentLength:textEncodingName:") fn plain_answer(o: Option<kit.Obj>, u: Option<kit.Obj>, kind: Option<kit.Obj>, n: i64, e: Option<kit.Obj>) -> Option<kit.Obj>; // NSURLResponse
+    fn method_code(m: u64) -> u64 = "method_getImplementation";
+    fn set_method_code(m: u64, code: std.ffi.CFn<fn(u64, u64, u64, u64, u64, u64, u64) -> u64>) -> u64 = "method_setImplementation";
+    @c_symbol("opera_focus") fn focus_at() -> std.ffi.CFn<fn(u64, u64, u64, u64, u64, u64, u64) -> u64>;
+    @indirect fn focus(code: u64, this: u64, sel: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> u64;
+
+    // Asking and handing over.
+    @objc("alertControllerWithTitle:message:preferredStyle:") fn alert(cls: kit.Obj, t: Option<kit.Obj>, m: Option<kit.Obj>, how: i64) -> Option<kit.Obj>; // +UIAlertController
+    @objc("actionWithTitle:style:handler:") fn choice(cls: kit.Obj, t: Option<kit.Obj>, how: i64, b: Option<kit.Obj>) -> Option<kit.Obj>; // +UIAlertAction
+    @objc("addAction:") fn add_choice(o: Option<kit.Obj>, a: Option<kit.Obj>); // UIAlertController
+    @objc("addTextFieldWithConfigurationHandler:") fn add_field(o: Option<kit.Obj>, b: Option<kit.Obj>); // UIAlertController
+    @objc("textFields") fn fields(o: Option<kit.Obj>) -> Option<kit.Obj>; // UIAlertController
+    @objc("text") fn field_text(o: Option<kit.Obj>) -> Option<kit.Obj>; // UITextField
+    @objc("setText:") fn set_field_text(o: Option<kit.Obj>, s: Option<kit.Obj>); // UITextField
+    @objc("initWithActivityItems:applicationActivities:") fn share(o: Option<kit.Obj>, a: Option<kit.Obj>, b: Option<kit.Obj>) -> Option<kit.Obj>; // UIActivityViewController
+    @objc("setCompletionWithItemsHandler:") fn set_shared(o: Option<kit.Obj>, b: Option<kit.Obj>); // UIActivityViewController
+    @objc("setValue:forKey:") fn set_key(o: Option<kit.Obj>, x: Option<kit.Obj>, key: Option<kit.Obj>); // NSObject
+    @objc("typeWithIdentifier:") fn kind(cls: kit.Obj, s: Option<kit.Obj>) -> Option<kit.Obj>; // +UTType
+    @objc("initForOpeningContentTypes:asCopy:") fn picker(o: Option<kit.Obj>, a: Option<kit.Obj>, copy: bool) -> Option<kit.Obj>; // UIDocumentPickerViewController
+    @objc("setAllowsMultipleSelection:") fn set_many(o: Option<kit.Obj>, yes: bool); // UIDocumentPickerViewController
+    @objc("setDelegate:") fn set_picker_delegate(o: Option<kit.Obj>, d: Option<kit.Obj>); // UIDocumentPickerViewController
+    @objc("initWithStyle:") fn knock(o: Option<kit.Obj>, n: i64) -> Option<kit.Obj>; // UIImpactFeedbackGenerator
+    @objc("impactOccurred") fn knocks(o: Option<kit.Obj>); // UIImpactFeedbackGenerator
+    @objc("prepare") fn ready(o: Option<kit.Obj>); // UIFeedbackGenerator
+    @objc("selectionChanged") fn ticks(o: Option<kit.Obj>); // UISelectionFeedbackGenerator
+    @objc("objectForInfoDictionaryKey:") fn about(o: Option<kit.Obj>, key: Option<kit.Obj>) -> Option<kit.Obj>; // NSBundle
+    @objc("currentNotificationCenter") fn notices(cls: kit.Obj) -> Option<kit.Obj>; // +UNUserNotificationCenter
+    @objc("setDelegate:") fn set_notices_delegate(o: Option<kit.Obj>, d: Option<kit.Obj>); // UNUserNotificationCenter
+    @objc("getNotificationSettingsWithCompletionHandler:") fn may_notify(o: Option<kit.Obj>, b: Option<kit.Obj>); // UNUserNotificationCenter
+    @objc("authorizationStatus") fn may(o: Option<kit.Obj>) -> i64; // UNNotificationSettings
+    @objc("requestAuthorizationWithOptions:completionHandler:") fn ask_notify(o: Option<kit.Obj>, n: u64, b: Option<kit.Obj>); // UNUserNotificationCenter
+    @objc("setTitle:") fn set_notice_title(o: Option<kit.Obj>, s: Option<kit.Obj>); // UNMutableNotificationContent
+    @objc("setBody:") fn set_notice_text(o: Option<kit.Obj>, s: Option<kit.Obj>); // UNMutableNotificationContent
+    @objc("requestWithIdentifier:content:trigger:") fn notice(cls: kit.Obj, id: Option<kit.Obj>, c: Option<kit.Obj>, t: Option<kit.Obj>) -> Option<kit.Obj>; // +UNNotificationRequest
+    @objc("addNotificationRequest:withCompletionHandler:") fn notify(o: Option<kit.Obj>, r: Option<kit.Obj>, b: Option<kit.Obj>); // UNUserNotificationCenter
+    @objc("asset") fn asset_of(o: Option<kit.Obj>) -> Option<kit.Obj>; // AVPlayerItem
+
+    // In phone/swift/Fold.swift: these came with the newest systems, and only their Swift names are known for certain.
+    fn bar_edge(root: Option<kit.Obj>) -> i32 = "opera_bar_edge";
+    fn regions(view: Option<kit.Obj>, kind: i32, @ptr mut out: [f64], most: i32) -> i32 = "opera_regions";
+    fn watch_fold(root: Option<kit.Obj>, probe: Option<kit.Obj>) = "opera_watch_fold";
+}

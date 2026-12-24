@@ -15,4 +15,6 @@ if [ "$abi" = x86_64 ]; then
     for a in "$@"; do shift; case $a in --target=*) a=--target=x86_64-unknown-linux-android28;; esac; set -- "$@" "$a"; done
 fi
 [ -z "$link" ] && exec "$clang" $extra "$@"
+# Java comes in through the guard in support.c, so its names are the ones to be seen from outside.
+for a in "$@"; do case $a in --version-script=*) sed -i -e 's/"opera_on"/"Java_com_operalibre_mobile_Native_on"/' -e 's/"opera_start"/"Java_com_operalibre_mobile_Native_start"/' "${a#*=}";; esac; done
 exec "$clang" "$@" --ld-path="$HOME/.local/opt/blood-clang-19/bin/ld.lld" -nostdlib -L"$out" "$out/begin.o" "$out/support.o" -Wl,-z,max-page-size=16384 -lc -lm -ldl

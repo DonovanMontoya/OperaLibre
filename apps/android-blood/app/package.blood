@@ -2,7 +2,7 @@
 Package {
     name: "app"
     entry: "app.start"
-    ffi: Ffi { symbols: ["Java_com_operalibre_mobile_Native_*", "getaddrinfo", "freeaddrinfo", "memcpy", "@indirect"] }
+    ffi: Ffi { symbols: ["opera_*", "getaddrinfo", "freeaddrinfo", "memcpy", "@indirect"] }
     deps: [
         Dep { name: "downloads", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "boxes", caps: [.Fs, .Random] }

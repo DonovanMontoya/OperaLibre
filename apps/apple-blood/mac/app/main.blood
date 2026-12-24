@@ -1,0 +1,286 @@
+/// The Mac app's window and its answers to AppKit and WebKit. Everything heard goes to the desk in `macrules`, and what
+/// the desk wants done is done here.
+namespace macapp
+
+pub struct Memory { pub office: macrules.Office, window: u64, web: u64, delegate: u64, listener: i32, support: str }
+
+pub bundle Door = { kit.Apple, Mac, std.Unsafe, std.sys.Clock }
+pub bundle Inside = { kit.Apple, Mac, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Random, links.Calls }
+
+/// Looks at or changes what is remembered. Never calls Apple inside, so nobody waits here for long.
+fn mem<R>(f: |mut Memory| -> R from { f }) -> R needs { kit.Apple, std.sys.Clock } {
+    let id = kit.state()
+    loop (tries: u64 = 0) {
+        let r = std.hot.try_with_box_mut<Memory, R>(id, f)
+        if move r is .Some(v) { break move v }
+        assert tries < 1000000
+        if tries > 64 { std.sys.Clock.sleep(std.time.nanos(50000)) }
+        continue(tries + 1)
+    }
+}
+fn thing(o: Option<kit.Obj>) -> u64 { kit.raw(o) }
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.Unsafe } { provide { kit.Apple, Mac, links.Calls } { start() } }
+}
+
+fn start() -> u8 needs { std.sys.Env, Inside } {
+    let pool = kit.Apple.pool()
+    // Step one of CHECKLIST.md: does this Mac know every name this app uses?
+    if std.sys.Env.arg(0) == Option<str>.Some("--roll-call") { return if kit.roll_call(ROLL) == 0 { 0 } else { 1 } }
+    kit.set_state(std.hot.box_new_shared<Memory>(Memory { office: macrules.Office.new(), window: 0, web: 0, delegate: 0, listener: -1, support: "" }))
+    let d = kit.new_object(kit.make_class("OperaMacDelegate", "NSObject", ["NSApplicationDelegate", "WKNavigationDelegate", "WKUIDelegate", "WKScriptMessageHandler", "WKDownloadDelegate"], [
+        kit.told("applicationDidFinishLaunching:"),
+        kit.m("applicationShouldTerminateAfterLastWindowClosed:", "B@:@"),
+        kit.told("operaCheckForUpdates:"),
+        kit.told("userContentController:didReceiveScriptMessage:"),
+        kit.told("webView:didStartProvisionalNavigation:"), kit.told("webView:didCommitNavigation:"), kit.told("webView:didFinishNavigation:"),
+        kit.m("webView:decidePolicyForNavigationAction:preferences:decisionHandler:", "v@:@@@@?"),
+        kit.told("webView:navigationAction:didBecomeDownload:"), kit.told("webView:navigationResponse:didBecomeDownload:"),
+        kit.m("download:decideDestinationUsingResponse:suggestedFilename:completionHandler:", "v@:@@@@?"),
+        kit.m("webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:", "@@:@@@@"),
+        kit.m("webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:", "v@:@@@@?"),
+        kit.m("webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:", "v@:@@@@?"),
+        kit.m("webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:", "v@:@@@@@?"),
+    ], Mac.method_at()))
+    let kept = kit.keep(d)
+    mem { mut m => m.delegate = thing(kept) }
+    let app = Mac.app(Mac.c_app())
+    Mac.set_app_delegate(app, d)
+    Mac.run(app)
+    kit.Apple.drain(pool)
+    0
+}
+
+// What Apple calls. Each hands over at once.
+
+@c_fn("opera_mac_method")
+pub fn opera_mac_method(this: u64, sel: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, p: f64, q: f64, r: f64, s: f64) -> u64 {
+    provide { std.Unsafe } { provide { kit.Apple, Mac, links.Calls, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } { heard(kit.Heard { this, sel, a, b, c, d, e, f, p, q, r, s }) } }
+}
+@c_fn("opera_mac_block")
+pub fn opera_mac_block(block: u64, a: u64, b: u64, c: u64) -> u64 {
+    provide { std.Unsafe } { provide { kit.Apple, Mac, links.Calls, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } { let k = kit.caught(block); saved(kit.at(k.x), kit.at(k.y), a.to_i64() == 1); 0 } }
+}
+@c_fn("opera_mac_soon")
+pub fn opera_mac_soon(with: u64) {
+    provide { std.Unsafe } { provide { kit.Apple, Mac, links.Calls, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } { pump() } }
+}
+@c_fn("opera_mac_late")
+pub fn opera_mac_late(turn: u64) {
+    provide { std.Unsafe } { provide { kit.Apple, Mac, links.Calls, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } { hear(.Late { turn }) } }
+}
+@c_fn("opera_mac_thread")
+pub fn opera_mac_thread(what: u64) -> u64 {
+    provide { std.Unsafe } { provide { kit.Apple, Mac, links.Calls, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live } {
+        let pool = kit.Apple.pool()
+        match what { 1 => provide { macrules.Root.Here } { serve_pages() }, 2 => look_for_pages(), _ => bring_pages() }
+        kit.Apple.drain(pool)
+    } }
+    0
+}
+
+/// Leaves something for the desk. Off the main thread it is picked up there.
+fn hear(h: macrules.Heard) needs { Inside } {
+    mem { mut m => m.office.leave(h) }
+    if kit.on_main() { pump() } else { kit.soon(Mac.soon_at(), 0) }
+}
+
+/// Lets the desk decide until nothing waits. While a message window is open this runs again from inside `carry_out`.
+fn pump() needs { Inside } {
+    loop {
+        let got = mem { mut m => m.office.take() }
+        let .Some(x) = got else { return }
+        let d = x.0.clone()
+        let todo = d.hear(x.1)
+        mem { mut m => m.office.give(d) }
+        for t in todo { carry_out(t) }
+    }
+}
+
+fn carry_out(t: macrules.Do) needs { Inside } {
+    let web = kit.at(mem { mut m => m.web })
+    match t {
+        .Load => { let _ = Mac.load(web, Mac.request(Mac.c_request(), kit.url(macrules.START))) }
+        .Reload => { let _ = Mac.reload(web) }
+        .Wait { turn } => kit.after(macrules.START_SECONDS * 1000, Mac.late_at(), turn),
+        .Look => if !kit.thread(Mac.thread_at(), 2) { hear(.LookFailed("The update could not be started.")) },
+        .Bring(p) => { mem { mut m => m.office.package = .Some(p.clone()) }; if !kit.thread(Mac.thread_at(), 3) { hear(.BringFailed { why: "The update could not be started.", work: "" }) } }
+        .Tell { title, words } => { let _ = ask(title, words, ["OK"], false, .None) }
+        .Ask { title, words, yes, no } => { let r = ask(title, words, [yes.clone(), no.clone()], false, .None); hear(.Answered { yes: r }) }
+        .End(why) => { let _ = ask("OperaLibre could not start", why, [], true, .None); Mac.end(Mac.app(Mac.c_app()), .None) }
+        .Note(s) => kit.note(s),
+        .Sweep(folder) => if folder.len() > 0 { macrules.drop_tree(folder) },
+    }
+}
+
+/// A message window. Answers whether its first button was pressed.
+fn ask(title: str, words: str, buttons: Vec<str>, grave: bool, field: Option<kit.Obj>) -> bool needs { kit.Apple, Mac } {
+    let a = kit.new_object(.Some(Mac.c_alert()))
+    if grave { Mac.set_style(a, 2) }
+    Mac.set_message(a, kit.text(title))
+    if words.len() > 0 { Mac.set_more(a, kit.text(words)) }
+    for b in buttons { let _ = Mac.add_button(a, kit.text(b)) }
+    if field is .Some(_) { Mac.set_field(a, field) }
+    Mac.ask(a) == 1000
+}
+
+// Threads.
+
+pub layer macrules.Root.Here: macrules.Root needs { kit.Apple, std.sys.Clock } { fn now() -> str { root_now() } }
+fn root_now() -> str needs { kit.Apple, std.sys.Clock } { mem { mut m => m.office.root.clone() } }
+
+fn serve_pages() needs { macrules.Root, Inside, std.sys.Net, std.sys.Poll } {
+    let l = match move (try macrules.listen_here(macrules.PORT)) { .Ok(x) => move x, .Err(e) => { hear(.NotServing(e.kind.message())); return } }
+    hear(.Serving)
+    let r = try macrules.serve(l)
+    std.sys.Net.close_quiet(move l)
+    if r is .Err(e) { kit.note("The page server stopped: ${e.kind.message()}") }
+}
+
+fn look_for_pages() needs { Inside, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } {
+    let (u, support) = mem { mut m => (m.office.updater.clone(), m.support.clone()) }
+    let .Some(updater) = u else { return }
+    let r = provide { http.DnsLookup, http.tls.Live } { try macrules.look(macrules.Source.live(support), updater) }
+    hear(match r { .Ok(o) => .Looked(o.clone()), .Err(e) => .LookFailed(e.why.clone()) })
+}
+
+fn bring_pages() needs { Inside, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } {
+    let (package, support) = mem { mut m => (m.office.package.clone(), m.support.clone()) }
+    let .Some(p) = package else { return }
+    // Beside the pages, so that putting them in place is one move, and swept away at a later launch if this is cut short.
+    let work = "$support/.staging-${try { std.Uuid.v4()?.text() } catch { _ => "update" }}"
+    let r = provide { http.DnsLookup, http.tls.Live, boxes.Room.At(support) } { try macrules.bring(p, work) }
+    match r {
+        .Err(e) => hear(.BringFailed { why: e.why.clone(), work }),
+        .Ok(web) => {
+            let noted = try std.sys.Fs.write_atomic("$work/${macrules.ORDER}", std.json.encode(macrules.Order { version: p.version.clone(), sha256: p.sha256.clone() }))
+            hear(if noted is .Err(e) { .BringFailed { why: e.kind.message(), work } } else { .Brought { web: web.clone(), work } })
+        }
+    }
+}
+
+// The window.
+
+fn open_window() needs { Inside } {
+    let app = Mac.app(Mac.c_app())
+    let d = kit.at(mem { mut m => m.delegate })
+    let _ = Mac.set_policy(app, 0)
+    install_menu(app, d)
+
+    let config = kit.new_object(.Some(Mac.c_config()))
+    Mac.set_store(config, Mac.store(Mac.c_store()))
+    Mac.set_media(config, 0)
+    let scripts = Mac.scripts(config)
+    for n in ["frontendError", "frontendStarted", "frontendStartFailed"] { Mac.hear(scripts, d, kit.text(n)) }
+    for s in [SHELL, REPORTS] { Mac.add_script(scripts, kit.made(Mac.script(kit.Apple.alloc(.Some(Mac.c_script())), kit.text(s), 0, true))) }
+    let web = kit.keep(kit.made(Mac.web(kit.Apple.alloc(.Some(Mac.c_web())), kit.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, config)))
+    Mac.set_navigation(web, d)
+    Mac.set_ui(web, d)
+    Mac.set_zoom(web, true)
+    if kit.can(web, "setInspectable:") { Mac.set_inspectable(web, true) }
+
+    let w = Mac.window(kit.Apple.alloc(.Some(Mac.c_window())), kit.Rect { x: 0.0, y: 0.0, w: 1280.0, h: 820.0 }, 15, 2, false)
+    Mac.set_released(w, false)
+    Mac.set_title(w, kit.text("OperaLibre"))
+    Mac.set_least(w, kit.Size { w: 900.0, h: 620.0 })
+    Mac.set_content(w, web)
+    let _ = Mac.set_autosave(w, kit.text(AUTOSAVE))
+    Mac.center(w)
+    Mac.show(w, .None)
+    mem { mut m => { m.window = thing(w); m.web = thing(web) } }
+    find_pages()
+    Mac.to_front(app, true)
+}
+
+/// Decides what is served, and lets the page server begin.
+fn find_pages() needs { Inside } {
+    let resources = kit.words(kit.Apple.resource_path(kit.Apple.main_bundle(kit.Apple.c_bundle())))
+    let bundled = "$resources/Web"
+    let wrong = if resources.len() == 0 { "The application resources directory is missing." } else if !macrules.there("$bundled/index.html") { "The bundled web frontend is missing. Rebuild with mac/build.sh." } else { "" }
+    if wrong.len() > 0 { carry_out(.End(wrong)); return }
+    let support = "${kit.words(kit.Apple.home())}/$SUPPORT"
+    let u = macrules.Updater.new(bundled, "$support/Web")
+    let _ = u.settle()
+    mem { mut m => { m.support = support.clone(); m.office.open(macrules.Desk.new(u)) } }
+    if !kit.thread(Mac.thread_at(), 1) { hear(.NotServing("No thread could be started.")) }
+}
+
+fn install_menu(app: Option<kit.Obj>, d: Option<kit.Obj>) needs { kit.Apple, Mac } {
+    let main = kit.new_object(.Some(Mac.c_menu()))
+    let own = submenu(main, "")
+    let _ = choice(own, "About OperaLibre", "orderFrontStandardAboutPanel:", "")
+    Mac.add_item(own, Mac.line(Mac.c_menu_item()))
+    Mac.set_target(choice(own, "Check for Updates…", "operaCheckForUpdates:", ""), d)
+    Mac.add_item(own, Mac.line(Mac.c_menu_item()))
+    let _ = choice(own, "Quit OperaLibre", "terminate:", "q")
+    let edit = submenu(main, "Edit")
+    let _ = choice(edit, "Undo", "undo:", "z")
+    let _ = choice(edit, "Redo", "redo:", "Z")
+    Mac.add_item(edit, Mac.line(Mac.c_menu_item()))
+    for c in [("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] { let _ = choice(edit, c.0, c.1, c.2) }
+    Mac.set_main_menu(app, main)
+}
+fn submenu(main: Option<kit.Obj>, title: str) -> Option<kit.Obj> needs { kit.Apple, Mac } {
+    let item = kit.new_object(.Some(Mac.c_menu_item()))
+    let menu = kit.made(Mac.menu(kit.Apple.alloc(.Some(Mac.c_menu())), kit.text(title)))
+    Mac.set_submenu(item, menu)
+    Mac.add_item(main, item)
+    menu
+}
+fn choice(menu: Option<kit.Obj>, title: str, sel: str, key: str) -> Option<kit.Obj> needs { kit.Apple, Mac } { Mac.add_choice(menu, kit.text(title), kit.selector(sel), kit.text(key)) }
+
+// What the delegate hears.
+
+fn address(o: Option<kit.Obj>) -> str needs { kit.Apple } { kit.words(kit.Apple.url_text(o)) }
+
+fn heard(h: kit.Heard) -> u64 needs { Inside } {
+    match kit.asked_for(h) {
+        "applicationDidFinishLaunching:" => open_window(),
+        "applicationShouldTerminateAfterLastWindowClosed:" => return 1,
+        "operaCheckForUpdates:" => hear(.Asked),
+        "webView:didStartProvisionalNavigation:" => hear(.Began),
+        "webView:didCommitNavigation:" => hear(.Committed),
+        "webView:didFinishNavigation:" => hear(.Loaded { ours: macrules.is_ours(address(Mac.page(kit.at(h.a)))) }),
+        "userContentController:didReceiveScriptMessage:" => {
+            let from = Mac.asked(Mac.frame_request(Mac.message_frame(kit.at(h.b))))
+            hear(.Said { name: kit.words(Mac.message_name(kit.at(h.b))), words: kit.words(kit.Apple.description(Mac.message_body(kit.at(h.b)))), ours: macrules.is_ours(address(from)) })
+        }
+        // A web view does nothing by itself with a link that is meant to be saved, such as a clip.
+        "webView:decidePolicyForNavigationAction:preferences:decisionHandler:" => kit.call(kit.at(h.d), if Mac.is_download(kit.at(h.b)) { 2 } else { 1 }, h.c, 0),
+        "webView:navigationAction:didBecomeDownload:" | "webView:navigationResponse:didBecomeDownload:" => Mac.set_download_delegate(kit.at(h.c), kit.at(h.this)),
+        "download:decideDestinationUsingResponse:suggestedFilename:completionHandler:" => choose_place(kit.at(h.c), kit.at(h.d)),
+        "webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:" => {
+            let to = Mac.asked(Mac.action_request(kit.at(h.c)))
+            if Mac.action_target(kit.at(h.c)) is .None && macrules.may_leave(address(to)) { let _ = Mac.open(Mac.workspace(Mac.c_workspace()), to) }
+        }
+        "webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:" => { let _ = ask(kit.words(kit.at(h.b)), "", ["OK"], false, .None); kit.call(kit.at(h.d), 0, 0, 0) }
+        "webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:" => { let yes = ask(kit.words(kit.at(h.b)), "", ["OK", "Cancel"], false, .None); kit.call(kit.at(h.d), if yes { 1 } else { 0 }, 0, 0) }
+        "webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:" => {
+            let field = kit.made(Mac.framed(kit.Apple.alloc(.Some(Mac.c_secret())), kit.Rect { x: 0.0, y: 0.0, w: 320.0, h: 24.0 }))
+            Mac.set_text(field, kit.text(kit.words(kit.at(h.c))))
+            let yes = ask(kit.words(kit.at(h.b)), "", ["OK", "Cancel"], false, field)
+            kit.call(kit.at(h.e), if yes { kit.raw(Mac.text(field)) } else { 0 }, 0, 0)
+        }
+        _ => {}
+    }
+    0
+}
+
+fn choose_place(name: Option<kit.Obj>, done: Option<kit.Obj>) needs { kit.Apple, Mac, std.Unsafe, std.sys.Clock } {
+    let panel = kit.keep(Mac.save_panel(Mac.c_save()))
+    let answer = kit.Apple.copy_block(kit.raw(done))
+    Mac.set_name(panel, name)
+    Mac.set_folders(panel, true)
+    let w = kit.at(mem { mut m => m.window })
+    Mac.save_over(panel, w, kit.block(Mac.block_at(), 1, kit.raw(panel), kit.raw(answer)))
+}
+/// The panel has asked before replacing a file, and WebKit refuses a place where one is.
+fn saved(panel: Option<kit.Obj>, answer: Option<kit.Obj>, yes: bool) needs { kit.Apple, Mac, std.Unsafe, std.sys.Fs } {
+    let place: Option<kit.Obj> = if yes { Mac.chosen(panel) } else { Option.None }
+    let path = kit.words(kit.Apple.url_path(place))
+    if path.len() > 0 { let _ = try std.sys.Fs.remove(path) }
+    kit.call(answer, kit.raw(place), 0, 0)
+    kit.drop(answer)
+    kit.drop(panel)
+}

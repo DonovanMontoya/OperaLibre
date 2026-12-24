@@ -1,0 +1,171 @@
+/// The app's decisions, without a window: what `main.swift` did when its page, its menu and its updates reported.
+namespace macrules
+
+priv fn put(at: str, version: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.make_dir_all(at)?; std.sys.Fs.write_atomic("$at/index.html", "<title>$version</title>")?; std.sys.Fs.write_atomic("$at/VERSION.txt", version)? }
+priv fn desk_at(home: str) -> Desk needs { std.sys.Fs, std.sys.Clock, std.sys.Random } { let u = Updater.new("$home/Bundle/Web", "$home/Support/Web"); let _ = u.settle(); Desk.new(u) }
+priv fn told(all: Vec<Do>) -> str {
+    let out: Vec<str> = []
+    for x in all { out.push(match x { .Load => "load", .Reload => "reload", .Wait { turn } => "wait $turn", .Look => "look", .Bring(p) => "bring ${p.version}", .Tell { title, .. } => "tell $title", .Ask { title, .. } => "ask $title", .End(_) => "end", .Note(_) => "note", .Sweep(_) => "sweep" }) }
+    std.text.join(out, ", ")
+}
+priv fn package(version: str) -> trust.Package { trust.Package { component: "frontend", platform: "any", version: version.clone(), url: "https://x/y.zip", sha256: "aa", size: 5, format: "zip", root: "r", protocol: .None } }
+priv fn an_offer(version: str, held: bool) -> Offer { Offer { current: "1.0.0", latest: version.clone(), held, package: .Some(package(version)) } }
+/// Lays out pages as `bring` does, and says that they are there.
+priv fn bring_to(home: str, version: str, n: u64) -> Heard needs { std.sys.Fs } fails { std.sys.IoError } {
+    let work = "$home/work-$n"
+    put("$work/web", version)?
+    std.sys.Fs.write_atomic("$work/$ORDER", std.json.encode(Order { version: version.clone(), sha256: "aa" }))?
+    .Brought { web: "$work/web", work }
+}
+priv fn said(name: str) -> Heard { .Said { name: name.clone(), words: "it broke", ours: true } }
+/// A page is asked for and its answer begins.
+priv fn opens(mut d: Desk) needs { std.sys.Fs, std.sys.Random } { let _ = d.hear(.Began); let _ = d.hear(.Committed) }
+
+test "a working page proves its release, and errors in a running app end nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        put("/h/Bundle/Web", "1.0.0")?
+        let d = desk_at("/h")
+        assert told(d.hear(.Serving)) == "load, look"
+        opens(mut d)
+        assert told(d.hear(.Loaded { ours: true })) == "wait 1"
+        assert told(d.hear(said("frontendStarted"))) == ""
+        assert told(d.hear(said("frontendError"))) == "note"
+        assert told(d.hear(said("frontendStartFailed"))) == "" && told(d.hear(.Late { turn: 1 })) == ""
+    }
+}
+
+test "a page that cannot start ends the app only when there is nothing to go back to" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        put("/h/Bundle/Web", "1.0.0")?
+        let d = desk_at("/h")
+        opens(mut d)
+        assert told(d.hear(said("frontendStartFailed"))) == "note, end"
+        // Blank after its time: left to finish.
+        d = desk_at("/h")
+        opens(mut d)
+        assert told(d.hear(.Late { turn: 1 })) == "note"
+        // Said by another page, or before the answer began: not heard.
+        d = desk_at("/h")
+        let _ = d.hear(.Began)
+        assert told(d.hear(said("frontendStartFailed"))) == ""
+        let _ = d.hear(.Committed)
+        assert told(d.hear(.Said { name: "frontendStartFailed", words: "x", ours: false })) == "" && told(d.hear(.Loaded { ours: false })) == ""
+    }
+}
+
+test "an update is offered, brought, put in place, and undone when it fails" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        put("/h/Bundle/Web", "1.0.0")?
+        let d = desk_at("/h")
+        let _ = d.hear(.Serving)
+        opens(mut d)
+        let _ = d.hear(said("frontendStarted"))
+        assert told(d.hear(.Asked)) == ""
+        assert told(d.hear(.Looked(an_offer("1.1.0", false)))) == "ask Update available"
+        assert told(d.hear(.Answered { yes: true })) == "bring 1.1.0"
+        // Still at it: nothing else is begun.
+        assert told(d.hear(.Asked)) == ""
+        assert told(d.hear(bring_to("/h", "1.1.0", 1)?)) == "sweep, reload, tell Update installed"
+        assert d.root() == "/h/Support/Web" && d.updater.version() == "1.1.0"
+        opens(mut d)
+        assert told(d.hear(said("frontendStartFailed"))) == "note, note, reload, tell Update rolled back"
+        assert d.updater.version() == "1.0.0"
+        // What the failed page and its clock still say is not heard.
+        assert told(d.hear(said("frontendStartFailed"))) == "" && told(d.hear(.Late { turn: 2 })) == ""
+        opens(mut d)
+        assert told(d.hear(said("frontendStarted"))) == "" && d.updater.unproven() is .None
+        // Held back from now on.
+        assert d.updater.is_rejected(release_key("1.1.0", "aa"))
+        assert told(d.hear(.Asked)) == "look" && told(d.hear(.Looked(an_offer("1.1.0", true)))) == "tell You're up to date"
+    }
+}
+
+test "an update installed while the first page still starts is not proven by that page" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        put("/h/Bundle/Web", "1.0.0")?
+        let d = desk_at("/h")
+        let _ = d.hear(.Serving)
+        opens(mut d)
+        let _ = d.hear(.Looked(an_offer("1.1.0", false)))
+        let _ = d.hear(.Answered { yes: true })
+        let _ = d.hear(bring_to("/h", "1.1.0", 1)?)
+        assert told(d.hear(said("frontendStarted"))) == ""
+        assert d.updater.unproven() == Option<str>.Some("1.1.0 aa")
+        opens(mut d)
+        let _ = d.hear(said("frontendStarted"))
+        assert d.updater.unproven() is .None
+    }
+}
+
+test "looking by itself is quiet, and a build made here never looks by itself" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        put("/h/Bundle/Web", "1.0.0")?
+        let d = desk_at("/h")
+        let _ = d.hear(.Serving)
+        assert told(d.hear(.LookFailed("no network"))) == ""
+        assert told(d.hear(.Asked)) == "look" && told(d.hear(.LookFailed("no network"))) == "tell Update check failed"
+        assert told(d.hear(.Asked)) == "look" && told(d.hear(.Looked(Offer { current: "1.0.0", latest: "1.0.0", held: false, package: .None }))) == "tell You're up to date"
+        assert told(d.hear(.Asked)) == "look" && told(d.hear(.Looked(an_offer("1.1.0", false)))) == "ask Update available" && told(d.hear(.Answered { yes: false })) == "" && told(d.hear(.Asked)) == "look"
+        assert told(d.hear(.Looked(an_offer("1.1.0", false)))) == "ask Update available"
+        let _ = d.hear(.Answered { yes: true })
+        assert told(d.hear(.BringFailed { why: "cut", work: "/h/w" })) == "sweep, tell Update check failed"
+        put("/dev/Bundle/Web", "dev")?
+        let e = desk_at("/dev")
+        assert told(e.hear(.Serving)) == "load"
+    }
+}
+
+test "what a manifest offers" {
+    let m = std.json.decode<trust.Manifest>("{\"type\":\"manifest\",\"schema\":1,\"version\":\"1.2.0\",\"releaseUrl\":\"https://x\",\"packages\":[{\"component\":\"frontend\",\"platform\":\"any\",\"version\":\"1.2.0\",\"url\":\"https://x/y\",\"sha256\":\"${"ab".repeat(32)}\",\"size\":9,\"format\":\"zip\",\"root\":\"r\"}]}")?
+    assert offer_in(m, "1.1.0", { k => false }).is_new() && !offer_in(m, "1.2.0", { k => false }).is_new() && !offer_in(m, "1.10.0", { k => false }).is_new()
+    assert offer_in(m, "dev", { k => false }).is_new()
+    let held = offer_in(m, "1.1.0", { k => k == "1.2.0 ${"ab".repeat(32)}" })
+    assert held.held && !held.is_new()
+}
+
+test "only web and mail links leave the app" {
+    for u in ["http://a/b", "HTTPS://a", "mailto:x@y"] { assert may_leave(u) }
+    for u in ["file:///etc/passwd", "x-apple.systempreferences:", "javascript:1", "", "smb://a"] { assert !may_leave(u) }
+    assert is_ours(START) && !is_ours("http://127.0.0.1:492010/") && !is_ours("http://127.0.0.1:49201.evil/") && !is_ours("https://127.0.0.1:49201/")
+}
+
+test "no request leads out of the folder" {
+    for t in ["/", "", "/?x=1", "/%", "/%zz", "/./", "//"] { assert file_for(t) == Option<str>.Some("index.html") }
+    assert file_for("/assets/a%20b.js?v=2") == Option<str>.Some("assets/a b.js") && file_for("/a/../b.css") == Option<str>.Some("b.css")
+    for t in ["/..", "/../x", "/a/../../x", "/%2e%2e/x", "/a%2f..%2f..%2fx", "/a%00b"] { assert file_for(t) is .None }
+    assert kind_of("a/b.JS") == "text/javascript" && kind_of("a.b/c") == "application/octet-stream" && kind_of("x.webmanifest") == "application/json" && kind_of("html") == "application/octet-stream"
+}
+
+test "redirects of a release server are followed as written" {
+    assert led_to("https://a/b/c?d", "https://e/f") == "https://e/f" && led_to("https://a/b/c?d=/x/", "/g") == "https://a/g" && led_to("https://a/b/c?d=/x/", "g") == "https://a/b/g" && led_to("https://a", "g") == "https://a/g" && led_to("https://a/b", "//h/i") == "https://h/i"
+}
+
+test "a manifest is counted while it arrives" {
+    let out: Vec<u8> = []
+    let part = Vec.filled(65536, 32u8)
+    for _ in 0..16u64 { assert add_small(mut out, part) }
+    assert out.len() == trust.MOST_MANIFEST && !add_small(mut out, [1u8]) && out.len() == trust.MOST_MANIFEST
+}
+
+test "what is heard in the middle of something waits its turn" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        put("/h/Bundle/Web", "1.0.0")?
+        let o = Office.new()
+        o.leave(.Serving)
+        assert o.take() is .None
+        o.open(desk_at("/h"))
+        o.leave(.Began)
+        let .Some(first) = o.take() else { assert false; return }
+        assert first.1 is .Serving
+        o.leave(.Committed)
+        assert o.take() is .None
+        o.give(first.0)
+        let .Some(second) = o.take() else { assert false; return }
+        assert second.1 is .Began
+        o.give(second.0)
+        let .Some(third) = o.take() else { assert false; return }
+        assert third.1 is .Committed
+        o.give(third.0)
+        assert o.take() is .None && o.root == "/h/Support/Web"
+    }
+}
