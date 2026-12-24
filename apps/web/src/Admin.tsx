@@ -64,6 +64,7 @@ import type {
   LibationAccess,
   LibationDownloadRequest,
   SyncAddonStatus,
+  ServerEngine,
   UpdateStatus,
   UpdateChannel
 } from "./types";
@@ -122,6 +123,8 @@ export function AdminPanel({
   const [updateChannel, setSelectedUpdateChannel] = useState<UpdateChannel | null>(null);
   const [runningServerVersion, setRunningServerVersion] = useState<string | null>(null);
   const [channelSaving, setChannelSaving] = useState(false);
+  // Known without asking the release server, so a Blood server offline still shows the way back.
+  const [serverEngine, setServerEngine] = useState<ServerEngine>("rust");
   const [updateChecking, setUpdateChecking] = useState(true);
   const [updateInstalling, setUpdateInstalling] = useState(false);
   const [frontendUpdateInstalling, setFrontendUpdateInstalling] = useState(false);
@@ -176,6 +179,7 @@ export function AdminPanel({
       if (channelResult.status === "fulfilled") {
         setSelectedUpdateChannel(channelResult.value.channel);
         setRunningServerVersion(channelResult.value.currentVersion);
+        setServerEngine(channelResult.value.engine ?? "rust");
       }
       if (serverResult.status === "fulfilled") setUpdateStatus(serverResult.value);
       if (frontendResult.status === "fulfilled" && frontendResult.value) {
@@ -599,6 +603,55 @@ export function AdminPanel({
     }
   }
 
+  /** Asks the restarting server who it is until `arrived` says it is the one that was asked for. */
+  async function reachRestarted(
+    knowsChannels: boolean,
+    arrived: (status: { currentVersion: string; engine?: ServerEngine }) => boolean
+  ) {
+    const deadline = Date.now() + 120_000;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => window.setTimeout(resolve, 2_000));
+      try {
+        const status = knowsChannels ? await getUpdateChannel(3_000) : await getUpdateStatus(3_000);
+        setRunningServerVersion(status.currentVersion);
+        setSelectedUpdateChannel(status.channel ?? null);
+        if (arrived(status)) return true;
+      } catch {
+        // The expected restart window temporarily makes the API unavailable.
+      }
+    }
+    return false;
+  }
+
+  /** Puts the other server in this one's place, or the other way round. Both use the same data. */
+  async function handleSwitchServer() {
+    if (!updateStatus?.otherServer?.canSwitch || updateInstalling || !currentUser.isOwner) return;
+    const { channel, otherServer: other } = updateStatus;
+    const trying = other.engine === "blood";
+    if (!window.confirm(
+      `${trying ? "Change to the Blood server" : "Go back to the standard server"}?\n\nOperaLibre keeps a copy of its data, then restarts, and this page reconnects by itself. Books, accounts and listening places stay as they are now.${trying ? " You can go back here at any time." : ""}`
+    )) return;
+    setUpdateInstalling(true);
+    setError(null);
+    setNotice("Downloading the verified server package…");
+    try {
+      await installServerUpdate(channel, other.version, other.engine);
+      setNotice("The server is restarting. This page will reconnect when it is ready…");
+      if (await reachRestarted(true, (status) => status.engine === other.engine)) {
+        window.location.reload();
+        return;
+      }
+      setNotice(null);
+      const result = await getUpdateStatus(10_000).then((status) => status.lastUpdateResult, () => null);
+      setError(`The server did not change over.${result ? ` ${result}` : " Look in update.log for the reason."}`);
+    } catch (err) {
+      setError(errorMessage(err, "Could not change the server."));
+      setNotice(null);
+    } finally {
+      setUpdateInstalling(false);
+    }
+  }
+
   async function handleInstallUpdate() {
     if (!updateStatus?.updateAvailable || !updateStatus.canAutoUpdate || !currentUser.isOwner) return;
     if (!window.confirm(
@@ -612,22 +665,9 @@ export function AdminPanel({
     try {
       await installServerUpdate(updateStatus.channel, targetVersion);
       setNotice("The server is restarting. This page will reconnect when the update is ready…");
-      const deadline = Date.now() + 120_000;
-      while (Date.now() < deadline) {
-        await new Promise((resolve) => window.setTimeout(resolve, 2_000));
-        try {
-          const status = updateStatus.channel === undefined
-            ? await getUpdateStatus(3_000)
-            : await getUpdateChannel(3_000);
-          setRunningServerVersion(status.currentVersion);
-          setSelectedUpdateChannel(status.channel ?? null);
-          if (status.currentVersion === targetVersion) {
-            window.location.reload();
-            return;
-          }
-        } catch {
-          // The expected restart window temporarily makes the API unavailable.
-        }
+      if (await reachRestarted(updateStatus.channel !== undefined, (status) => status.currentVersion === targetVersion)) {
+        window.location.reload();
+        return;
       }
       setNotice("The server has not confirmed the target version. Check the last update result and update.log before retrying.");
     } catch (err) {
@@ -1005,6 +1045,13 @@ export function AdminPanel({
           books={books}
           onOpenBook={onOpenBook}
           listSlot={experimentListSlot}
+          server={{
+            engine: serverEngine,
+            other: updateStatus?.otherServer ?? null,
+            checking: updateChecking,
+            busy: updateInstalling,
+            onSwitch: () => void handleSwitchServer()
+          }}
           follow={{
             status: syncAddon,
             checking: syncAddonChecking,

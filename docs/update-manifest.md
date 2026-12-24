@@ -58,7 +58,7 @@ A signature covers the bytes `operalibre-signed-v1\n<type>\n<payload>`, where th
 | Component | Platforms | What it is |
 | --- | --- | --- |
 | `server` | `linux-x64`, `linux-arm64`, `macos-x64`, `macos-arm64`, `windows-x64` | The combined package. It carries `operalibre-updater` and `UPDATE.json`, so it is also the update. A server-only installation applies everything except `web/`. |
-| `server-blood` | `linux-x64`, `linux-arm64` | The same package with the server written in Blood; its `UPDATE.json` says `"engine": "blood"`. Never list one as `server`: a Rust server installs whatever is listed there. `script/release_manifest.mjs` refuses to. |
+| `server-blood` | `linux-x64`, `linux-arm64` | The same package with the server written in Blood; its `UPDATE.json` says `"engine": "blood"`. Never list one as `server`: Rust servers up to 0.5.9 install whatever is listed there. `script/release_manifest.mjs` refuses to. When a release has both, an owner can change from one server to the other in Administration. |
 | `frontend` | `any` | The standalone web app. |
 | `readalong-sync` | the five above | The optional sync add-on, from its own `readalong-sync-v<version>` release. `protocol` is its ADDON.json `protocolVersion`. |
 

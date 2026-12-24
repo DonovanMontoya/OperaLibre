@@ -247,11 +247,7 @@ pub fn validate_target(
         bail!("The release does not belong to the selected update channel.");
     }
     if channel == UpdateChannel::Nightly || target < current {
-        if manifest.data_compatibility != Some(DataCompatibility::current()) {
-            bail!(
-                "This release cannot safely use this server's data. Stay on the current build until a compatible release is available."
-            );
-        }
+        require_same_data(manifest)?;
         if channel == UpdateChannel::Nightly {
             let stable = manifest
                 .stable_version
@@ -264,6 +260,28 @@ pub fn validate_target(
         }
     }
     Ok(())
+}
+
+fn require_same_data(manifest: &Manifest) -> anyhow::Result<()> {
+    if manifest.data_compatibility != Some(DataCompatibility::current()) {
+        bail!(
+            "This release cannot safely use this server's data. Stay on the current build until a compatible release is available."
+        );
+    }
+    Ok(())
+}
+
+/// Whether the other server may take over. It reads and writes the same live
+/// data, and so must the one an owner goes back to, so this always needs the
+/// signed promise that both can, also when the version stays the same.
+pub fn validate_switch(
+    current: &Version,
+    target: &Version,
+    channel: UpdateChannel,
+    manifest: &Manifest,
+) -> anyhow::Result<()> {
+    require_same_data(manifest)?;
+    validate_target(current, target, channel, manifest)
 }
 
 pub fn update_available(current: &Version, target: &Version, channel: UpdateChannel) -> bool {

@@ -955,6 +955,7 @@ pub(crate) async fn update_channel_status(
         .await
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
     Ok(Json(updates::ChannelStatus {
+        engine: updates::Engine::CURRENT,
         channel,
         current_version: updates::current_version(),
     }))

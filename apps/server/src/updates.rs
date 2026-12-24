@@ -18,7 +18,7 @@ use std::{
 };
 use tokio::{fs, process::Command, sync::Mutex};
 
-use crate::update_channel::{UpdateChannel, update_available, validate_target};
+use crate::update_channel::{UpdateChannel, update_available, validate_switch, validate_target};
 use crate::update_manifest::{
     ACCEPTED_ROOTS_FILE, ArchiveFormat, Manifest, Package, fetch_manifest, fetch_manifest_from,
 };
@@ -111,9 +111,43 @@ struct CachedSyncAddonStatus {
     status: SyncAddonStatus,
 }
 
+/// The two servers that run on the same data. `Blood` is the port in
+/// `apps/server-blood`, which has packages of its own in the manifest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    Rust,
+    Blood,
+}
+
+impl Engine {
+    pub const CURRENT: Self = Self::Rust;
+
+    /// What the manifest lists its packages as. An ordinary update only ever
+    /// looks for the running server's own.
+    fn component(self) -> &'static str {
+        match self {
+            Self::Rust => "server",
+            Self::Blood => "server-blood",
+        }
+    }
+}
+
+/// The other server, when this release has it for this platform.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OtherServer {
+    pub engine: Engine,
+    pub version: String,
+    pub can_switch: bool,
+    pub message: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateStatus {
+    pub engine: Engine,
+    pub other_server: Option<OtherServer>,
     pub channel: UpdateChannel,
     pub current_channel: UpdateChannel,
     pub current_version: String,
@@ -137,6 +171,7 @@ pub struct ChannelSettings {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelStatus {
+    pub engine: Engine,
     pub channel: UpdateChannel,
     pub current_version: String,
 }
@@ -144,6 +179,8 @@ pub struct ChannelStatus {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateInstallRequest {
+    /// The server to install. Without it, the kind that is running.
+    pub engine: Option<Engine>,
     pub channel: Option<UpdateChannel>,
     pub version: Option<String>,
 }
@@ -262,6 +299,9 @@ struct UpdatePackageMetadata {
     schema_version: u32,
     version: String,
     platform: String,
+    /// Packages of the Rust server say nothing here.
+    #[serde(default)]
+    engine: Option<Engine>,
 }
 
 impl UpdateManager {
@@ -744,22 +784,32 @@ impl UpdateManager {
         if request.channel.is_some_and(|expected| expected != channel) {
             bail!("The selected channel changed. Check for updates again before installing.");
         }
+        let engine = request.engine.unwrap_or(Engine::CURRENT);
+        let switching = engine != Engine::CURRENT;
         let manifest = self.channel_manifest(channel).await?;
         let status = self.status_for_manifest(&manifest, channel)?;
-        if request
-            .version
-            .is_some_and(|expected| expected != status.latest_version)
-        {
+        let (offered, can_install, message) = if switching {
+            let other = status.other_server.ok_or_else(|| {
+                anyhow!("This release does not have that server for this platform.")
+            })?;
+            (other.version, other.can_switch, other.message)
+        } else {
+            (
+                status.latest_version,
+                status.can_auto_update,
+                status.message,
+            )
+        };
+        if request.version.is_some_and(|expected| expected != offered) {
             bail!("The available release changed. Check for updates again before installing.");
         }
-        if !status.update_available {
+        if !switching && !status.update_available {
             bail!("OperaLibre is already up to date.");
         }
-        if !status.can_auto_update {
+        if !can_install {
             bail!(
                 "{}",
-                status
-                    .message
+                message
                     .unwrap_or_else(|| "This installation must be updated manually.".to_string())
             );
         }
@@ -768,7 +818,7 @@ impl UpdateManager {
             .as_deref()
             .ok_or_else(|| anyhow!("This server platform does not have an update package."))?;
         let package = manifest
-            .package("server", Some(platform), None)
+            .package(engine.component(), Some(platform), None)
             .ok_or_else(|| anyhow!("This server platform does not have an update package."))?;
 
         let install = managed_install(self.web_dist_dir.as_deref())?;
@@ -795,7 +845,7 @@ impl UpdateManager {
         // A combined package carries everything an update applies; the
         // updater takes only the files this installation's layout uses.
         let package_root = extract_dir.join(&package.root);
-        validate_update_package(&package_root, &package.version, platform).await?;
+        validate_update_package(&package_root, &package.version, platform, engine).await?;
         make_package_executables(&package_root).await?;
 
         let updater_path = package_root.join(exe_name("operalibre-updater"));
@@ -1026,9 +1076,9 @@ impl UpdateManager {
     ) -> anyhow::Result<UpdateStatus> {
         let current = Version::parse(&current_version()).context("Invalid current version")?;
         let platform = platform_key().map(str::to_string);
-        let package = platform
-            .as_deref()
-            .and_then(|platform| manifest.package("server", Some(platform), None));
+        let package = platform.as_deref().and_then(|platform| {
+            manifest.package(Engine::CURRENT.component(), Some(platform), None)
+        });
         let latest_text = package.map_or(manifest.version.as_str(), |package| &package.version);
         let latest = Version::parse(latest_text).context("Invalid release version")?;
         let capability = validate_target(&current, &latest, channel, manifest)
@@ -1041,7 +1091,12 @@ impl UpdateManager {
         } else {
             capability.err().map(|error| error.to_string())
         };
+        let other_server = platform
+            .as_deref()
+            .and_then(|platform| self.other_server(manifest, platform, &current, channel));
         Ok(UpdateStatus {
+            engine: Engine::CURRENT,
+            other_server,
             channel,
             current_channel: UpdateChannel::for_version(&current),
             current_version: current.to_string(),
@@ -1054,6 +1109,27 @@ impl UpdateManager {
             notes: manifest.notes.as_deref().map(truncate_notes),
             message,
             last_update_result: None,
+        })
+    }
+
+    fn other_server(
+        &self,
+        manifest: &Manifest,
+        platform: &str,
+        current: &Version,
+        channel: UpdateChannel,
+    ) -> Option<OtherServer> {
+        let engine = Engine::Blood;
+        let package = manifest.package(engine.component(), Some(platform), None)?;
+        let refusal = Version::parse(&package.version)
+            .and_then(|target| validate_switch(current, &target, channel, manifest))
+            .and_then(|()| managed_install(self.web_dist_dir.as_deref()))
+            .err();
+        Some(OtherServer {
+            engine,
+            version: package.version.clone(),
+            can_switch: refusal.is_none(),
+            message: refusal.map(|error| error.to_string()),
         })
     }
 
@@ -1413,7 +1489,12 @@ fn canonical_or_absolute(path: &Path) -> anyhow::Result<PathBuf> {
     }
 }
 
-async fn validate_update_package(root: &Path, version: &str, platform: &str) -> anyhow::Result<()> {
+async fn validate_update_package(
+    root: &Path,
+    version: &str,
+    platform: &str,
+    engine: Engine,
+) -> anyhow::Result<()> {
     let metadata: UpdatePackageMetadata =
         serde_json::from_slice(&fs::read(root.join("UPDATE.json")).await?)?;
     if metadata.schema_version != 1
@@ -1421,6 +1502,9 @@ async fn validate_update_package(root: &Path, version: &str, platform: &str) -> 
         || metadata.platform != platform
     {
         bail!("The update package metadata does not match this release.");
+    }
+    if metadata.engine.unwrap_or(Engine::Rust) != engine {
+        bail!("The update package holds another kind of server, so it was not installed.");
     }
     if !root.join(exe_name("operalibre-server")).is_file()
         || !root.join(exe_name("operalibre-updater")).is_file()
@@ -2171,6 +2255,7 @@ mod tests {
         let error = manager
             .install_prepared(
                 super::UpdateInstallRequest {
+                    engine: None,
                     channel: Some(super::UpdateChannel::Stable),
                     version: Some("1.0.0".into()),
                 },
@@ -2185,6 +2270,80 @@ mod tests {
             .unwrap();
     }
 
+    fn release_with(components: &[&str], compatible: bool) -> super::Manifest {
+        let platform = super::platform_key().unwrap();
+        let version = super::current_version();
+        let packages: Vec<_> = components
+            .iter()
+            .map(|component| {
+                serde_json::json!({"component": component, "platform": platform, "version": version,
+                    "url": format!("https://example.test/{component}.zip"), "sha256": "ab".repeat(32),
+                    "size": 10, "format": "zip", "root": component})
+            })
+            .collect();
+        let mut manifest = serde_json::json!({"type": "manifest", "schema": 1, "version": version,
+            "releaseUrl": "https://example.test/", "packages": packages});
+        if compatible {
+            manifest["dataCompatibility"] =
+                serde_json::to_value(crate::update_channel::DataCompatibility::current()).unwrap();
+        }
+        serde_json::from_value(manifest).unwrap()
+    }
+
+    #[test]
+    fn the_other_server_is_offered_only_when_a_release_has_it_and_can_read_the_data() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = UpdateManager::new(root.path().to_path_buf(), None, 4000).unwrap();
+        let channel = super::UpdateChannel::for_version(
+            &super::Version::parse(&super::current_version()).unwrap(),
+        );
+        let other = |components: &[&str], compatible| {
+            let status = manager
+                .status_for_manifest(&release_with(components, compatible), channel)
+                .unwrap();
+            assert_eq!(status.engine, super::Engine::Rust);
+            assert!(!status.update_available, "the same version is no update");
+            status.other_server
+        };
+        assert!(other(&["server"], true).is_none());
+        let offered = other(&["server", "server-blood"], true).unwrap();
+        assert_eq!(offered.engine, super::Engine::Blood);
+        assert_eq!(offered.version, super::current_version());
+        // A build from source is no managed installation, and says so.
+        assert!(!offered.can_switch);
+        assert!(offered.message.unwrap().contains("release packages only"));
+        let refused = other(&["server", "server-blood"], false).unwrap();
+        assert!(!refused.can_switch);
+        assert!(refused.message.unwrap().contains("cannot safely use"));
+    }
+
+    #[tokio::test]
+    async fn a_package_of_the_other_server_is_refused_unless_it_was_asked_for() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("web")).unwrap();
+        for name in ["web/index.html", "VERSION.txt"] {
+            std::fs::write(root.path().join(name), "x").unwrap();
+        }
+        for name in ["operalibre-server", "operalibre-updater"] {
+            std::fs::write(root.path().join(super::exe_name(name)), "x").unwrap();
+        }
+        for (engine, wanted) in [
+            (None, super::Engine::Rust),
+            (Some("blood"), super::Engine::Blood),
+        ] {
+            let mut metadata = serde_json::json!({"schemaVersion": 1, "version": "1.2.3", "platform": "linux-x64"});
+            if let Some(engine) = engine {
+                metadata["engine"] = engine.into();
+            }
+            std::fs::write(root.path().join("UPDATE.json"), metadata.to_string()).unwrap();
+            for asked in [super::Engine::Rust, super::Engine::Blood] {
+                let answer =
+                    super::validate_update_package(root.path(), "1.2.3", "linux-x64", asked).await;
+                assert_eq!(answer.is_ok(), asked == wanted, "{engine:?} for {asked:?}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn completed_update_result_bypasses_the_release_cache() {
         let root = tempfile::tempdir().unwrap();
@@ -2193,6 +2352,8 @@ mod tests {
         *manager.cache.lock().await = Some(super::CachedUpdateStatus {
             checked_at: std::time::Instant::now(),
             status: super::UpdateStatus {
+                engine: super::Engine::CURRENT,
+                other_server: None,
                 channel: super::UpdateChannel::Stable,
                 current_channel: super::UpdateChannel::Stable,
                 current_version: "0.3.7".into(),
