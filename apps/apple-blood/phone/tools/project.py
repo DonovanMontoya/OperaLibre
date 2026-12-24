@@ -2,8 +2,9 @@
 """project.py IOS WEB OUT [BUILD]   makes OUT/OperaLibre.xcodeproj and all it needs but the Blood library. IOS is OperaLibre's
 apps/web/ios: names, pictures, rights, widgets, team and version come from there, so that this app installs over that one. WEB is
 the built web page. BUILD is the build's number, 1 without it. The library goes to OUT/lib/iphoneos or OUT/lib/iphonesimulator, and
-its header to OUT/lib/blood.h."""
-import hashlib, pathlib, re, shutil, sys
+its header to OUT/lib/blood.h. With ASIDE in the environment the app gets a name, an id and a link of its own and no shared folder, no file
+types and no CarPlay, so that it stands beside the real one on a phone and touches nothing of it."""
+import hashlib, os, pathlib, plistlib, re, shutil, sys
 
 FRAMEWORKS = """AVFoundation AppIntents CarPlay CoreFoundation CoreGraphics CoreMedia Foundation ImageIO MediaPlayer QuartzCore Security UIKit
 UniformTypeIdentifiers UserNotifications WebKit WidgetKit""".split()
@@ -100,6 +101,18 @@ def make(old, build):
     return {"archiveVersion": "1", "classes": {}, "objectVersion": "56", "objects": o, "rootObject": root}
 
 
+def aside(out, project):
+    """Makes another app of it."""
+    for x in project["objects"].values():
+        s = x.get("buildSettings", {}); id = s.get("PRODUCT_BUNDLE_IDENTIFIER")
+        if id: s["PRODUCT_BUNDLE_IDENTIFIER"] = id.replace("com.donovanmontoya.operalibre", "com.donovanmontoya.operalibre-aside")
+    for f in ("App/App.entitlements", "ResumeWidget/ResumeWidget.entitlements"): (out / f).write_bytes(plistlib.dumps({}))
+    p = out / "App/Info.plist"; d = plistlib.loads(p.read_bytes()); d["CFBundleDisplayName"] = "Opera Blood"
+    for t in d.get("CFBundleURLTypes", []): t["CFBundleURLSchemes"] = [s + "-aside" for s in t["CFBundleURLSchemes"]]
+    for gone in ("CFBundleDocumentTypes", "UTExportedTypeDeclarations", "UTImportedTypeDeclarations"): d.pop(gone, None)
+    p.write_bytes(plistlib.dumps(d))
+
+
 SCHEME = """<?xml version="1.0" encoding="UTF-8"?>
 <Scheme LastUpgradeVersion="1600" version="1.7">
    <BuildAction parallelizeBuildables="YES" buildImplicitDependencies="YES">
@@ -133,6 +146,7 @@ def main():
     (out / "Swift").mkdir()
     for name in [*SWIFT, *C, "opera.h"]: shutil.copy(here / "swift" / name, out / "Swift" / name)
     project = make(read((old / "App.xcodeproj/project.pbxproj").read_text()), build)
+    if os.environ.get("ASIDE"): aside(out, project)
     folder = out / "OperaLibre.xcodeproj/xcshareddata/xcschemes"; folder.mkdir(parents=True)
     (out / "OperaLibre.xcodeproj/project.pbxproj").write_text("// !$*UTF8*$!\n" + write(project) + "\n")
     app = next(k for k, v in project["objects"].items() if v.get("name") == "App")

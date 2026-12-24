@@ -3,6 +3,7 @@
 # app around the built web page in WEB, with pictures, rights, widgets and names from REPO, a checkout of OperaLibre. `simulator` needs
 # no account and uses the one that is open, or SIM, its number. `phone` signs for the team's phones and installs on DEVICE, the name or number that `xcrun devicectl list devices` shows. `archive` makes
 # OUT/OperaLibre.xcarchive for the store; BUILD has to be higher there than any build before. DEBUG=1 lets Safari look into the page.
+# ASIDE=1 makes an app of its own, "Opera Blood", that stands beside the real one and shares nothing with it.
 set -euo pipefail
 [ "$(uname -sm)" = "Darwin arm64" ] || { echo "This needs a Mac with Apple's processor." >&2; exit 1; }
 command -v blood > /dev/null || { echo "Blood has to be on the PATH." >&2; exit 1; }
@@ -17,10 +18,11 @@ python3 "$here/../tools/names.py" --check "$here/app" "$repo/apps/web/ios/App"
 export IPHONEOS_DEPLOYMENT_TARGET=17.0
 mkdir -p "$out/lib/$sdk"
 (cd "$here/.." && blood check && blood build phone/app --emit staticlib --target "$target" --opt s --emit-header "$out/lib/blood.h" -o "$out/lib/$sdk/libopera.a")
-python3 "$here/tools/project.py" "$repo/apps/web/ios" "$web" "$out" "${BUILD:-1}"; python3 "$here/tools/verify_project.py" "$repo/apps/web/ios" "$out"
+python3 "$here/tools/project.py" "$repo/apps/web/ios" "$web" "$out" "${BUILD:-1}"
+[ -n "${ASIDE:-}" ] || python3 "$here/tools/verify_project.py" "$repo/apps/web/ios" "$out"
 sh "$repo/script/check_ios_export_compliance.sh" "$out/App/Info.plist"
 x=(xcodebuild -project "$out/OperaLibre.xcodeproj" -scheme App -configuration "$conf" -derivedDataPath "$out/derived")
-app=$out/derived/Build/Products/$conf-$sdk/OperaLibre.app; id=com.donovanmontoya.operalibre
+app=$out/derived/Build/Products/$conf-$sdk/OperaLibre.app; id=com.donovanmontoya.operalibre${ASIDE:+-aside}
 case $kind in
     simulator)
         # Xcode signs for this Mac alone. It writes the app's rights into a section only the simulator reads; in the signature itself

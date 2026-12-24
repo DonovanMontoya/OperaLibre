@@ -1,0 +1,64 @@
+name: Blood launcher on Windows
+
+# A test only: nothing built here is released.
+on:
+  pull_request:
+    paths:
+      - "apps/launcher-blood/**"
+      - ".github/workflows/blood-launcher.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-launcher-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  translate:
+    name: Translate for Windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Fetch Blood 0.0.19
+        run: |
+          mkdir "$RUNNER_TEMP/blood"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood.tar.gz" https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-linux-x86_64.tar.gz
+          echo "1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+          echo "BLOOD_STD_STORE=$RUNNER_TEMP/blood/std-store" >> "$GITHUB_ENV"
+      - working-directory: apps/launcher-blood
+        run: |
+          blood --version
+          blood build launcher.main --emit ir --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/windows-ir"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: launcher-windows-ir
+          path: ${{ runner.temp }}/windows-ir
+          retention-days: 3
+
+  windows:
+    name: Start, stop and update on Windows
+    needs: translate
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: launcher-windows-ir
+          path: ${{ runner.temp }}/windows-ir
+      - name: Compile and link
+        shell: bash
+        run: python apps/launcher-blood/link_windows.py "$RUNNER_TEMP/windows-ir" "$RUNNER_TEMP/launcher.exe"
+      - name: Use it
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+        run: python -W ignore apps/launcher-blood/verify_elsewhere.py "$RUNNER_TEMP/launcher.exe"
