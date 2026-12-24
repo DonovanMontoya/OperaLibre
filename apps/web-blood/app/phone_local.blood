@@ -71,18 +71,11 @@ priv fn App.enter_local(mut a: App, mut p: dom.Page<Msg>) {
 }
 @inline(never)
 fn App.leave_own(mut a: App, mut p: dom.Page<Msg>) { a.leave_local(mut p, false) }
-/// An address an early version kept, and one of a kind of server the app does not know.
+/// An address an early version kept.
 @inline(never)
 fn App.mend_address(mut a: App, mut p: dom.Page<Msg>) {
     if a.phone.mended { return }
     a.phone.mended = true
-    let kind = a.stored(SERVER_TYPE)
-    if kind is .Some && rules.old_connection(kind, false) is .ForgetAll {
-        a.phone.dropped = true
-        for k in [SERVER_URL, SERVER_IDENTITY, SERVER_ID, ALIASES] { a.forget(mut p, k) }
-        a.keep(mut p, CREDENTIALS, "{}")
-        return
-    }
     let was = a.stored(SERVER_URL) ?? ""
     let now = rules.upgraded_address(was)
     if was.len() > 0 && now != was { a.keep(mut p, SERVER_URL, now) }
@@ -576,7 +569,7 @@ fn App.draw_welcome(a: App, mut v: dom.View<Msg>) {
 fn App.draw_bare_shelf(a: App, mut v: dom.View<Msg>) {
     if a.is_first_book() { v.skip(); return }
     v.el("div", "empty-state device-empty-state") { mut v =>
-        v.words("span", "", if a.is_local() { "Your shelf is ready. Pick audiobook files from this device to start listening." } else { "No audiobooks found in the configured library folder." })
+        v.words("span", "", if a.is_local() { "Your shelf is ready. Pick audiobook files from this device to start listening." } else if a.is_jelly() { "No audiobooks are available to this account. Add audiobooks to a Books library in Jellyfin and check this account’s library access. Music libraries are not included." } else { "No audiobooks found in the configured library folder." })
         v.el("button", "download-btn") { mut v => plain(mut v, .Phone(.Own(.Import))); icon(mut v, icon_folder_open(), 14, true); v.text(" Choose audiobook files") }
     }
 }

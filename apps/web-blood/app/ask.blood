@@ -20,7 +20,7 @@ fn Request.write(r: Request) -> str {
 fn App.ask(a: App, mut p: dom.Page<Msg>, method: str, path: str, body: Option<str>, move then: Msg) { a.ask_within(mut p, method, path, body, 30000, move then) }
 
 fn App.ask_within(a: App, mut p: dom.Page<Msg>, method: str, path: str, body: Option<str>, timeout: u64, move then: Msg) {
-    if a.is_alone(path) { let _ = a.demo_answers(mut p, method, path, then); return }
+    if a.ask_inside(mut p, method, path, body ?? "", timeout, then) is .Some { return }
     let r = Request { method: method.clone(), url: "${a.base()}$path", token: a.token(), body: body.clone(), timeout, credentials: a.cookies() }
     let _ = p.ask("fetch", r.write(), .Some(then))
 }
@@ -30,11 +30,17 @@ fn App.ask_again(a: App, mut p: dom.Page<Msg>, path: str, etag: str, hold: str, 
     if a.is_demo() {
         // The times of its sentences are a file that comes with the app, like the book itself.
         if path == "/api/books/$DEMO_ID/sync" { return p.ask("fetch", (Request { method: "GET", url: a.media_url("/demo/alice/alice.sync.json") }).write(), .Some(then)) }
-        return a.demo_answers(mut p, "GET", path, then)
     }
-    if a.is_alone(path) { return a.demo_answers(mut p, "GET", path, then) }
+    if a.ask_inside(mut p, "GET", path, "", 30000, then) is .Some(id) { return id }
     let r = Request { method: "GET", url: "${a.base()}$path", token: a.token(), etag: etag.clone(), hold: hold.clone(), credentials: a.cookies() }
     p.ask("fetch", r.write(), .Some(then))
+}
+
+/// What no OperaLibre server is asked: the demo, the phone's own books or Jellyfin answers in its place.
+@inline(never)
+fn App.ask_inside(a: App, mut p: dom.Page<Msg>, method: str, path: str, body: str, timeout: u64, then: Msg) -> Option<u32> {
+    if !a.is_alone(path) { return .None }
+    .Some(if a.is_jelly() { a.ask_jelly(mut p, "", method, path, body, timeout, then) } else { a.demo_answers(mut p, method, path, then) })
 }
 
 /// The demo's own answer, as if it had come from the server.

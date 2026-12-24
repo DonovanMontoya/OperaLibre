@@ -81,7 +81,7 @@ fn App.far_cover(a: App, b: rules.Book, small: bool) -> str {
 fn App.media_url(a: App, path: str) -> str {
     if a.is_demo() { return "${a.env.origin}$path" }
     let u = "${a.server_url()}$path"
-    if a.env.is_native() || a.server_url() != a.env.origin { let t = a.media_token(); if t.len() > 0 { u.push(if path.contains("?") { "&token=" } else { "?token=" }); u.push(rules.percent(t)) } }
+    if a.env.is_native() || a.server_url() != a.env.origin { let t = a.media_token(); if t.len() > 0 { u.push(if path.contains("?") { "&" } else { "?" }); u.push(if a.is_jelly() { "ApiKey=" } else { "token=" }); u.push(rules.percent(t)) } }
     u
 }
 

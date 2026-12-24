@@ -78,7 +78,7 @@ fn App.tabs(a: App) -> Vec<Tab> {
     l.push(.Settings)
     l
 }
-fn App.has_ledger(_a: App) -> bool { true }
+fn App.has_ledger(a: App) -> bool { !a.is_jelly() }
 
 /// Whether the bar should be in sight.
 fn App.bar_wanted(a: App) -> bool { a.phone.ready && !a.phone.desk.on && !a.story_open() && (!a.reader_open() || a.reader_shows_bar()) }

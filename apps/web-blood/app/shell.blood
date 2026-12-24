@@ -127,7 +127,8 @@ fn App.at_shell(mut a: App, mut p: dom.Page<Msg>, m: ShellMsg, h: dom.Heard) {
 
 /// Coming back to the page, and every minute: is the account as it was, and is there news?
 priv fn App.look_again(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard, minute: bool) {
-    if !seen(h) { return }
+    // A phone goes on looking for news unseen: that is when it can say something.
+    if !seen(h) { if minute && a.env.is_native() { a.look_for_news(mut p, 0.0) }; return }
     if minute || a.now - a.menu.asked_me >= 10000.0 {
         a.menu.asked_me = a.now
         let etag = a.menu.me_tag.clone()

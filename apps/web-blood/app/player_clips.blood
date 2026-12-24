@@ -123,7 +123,7 @@ fn App.settle_clips(mut a: App, mut p: dom.Page<Msg>) {
     let looked = if on && a.details.seen { a.details.of.clone() } else { "" }
     let other = if looked == a.player.clips.main.book { "" } else { looked }
     if other != a.player.clips.other.book { a.player.clips.other = Collection { book: other, loading: true, asks: a.player.clips.other.asks }; a.ask_other(mut p) }
-    if a.player.sheet != Sheet.Clips { a.player.clips.edit = Trimmed {} } else if a.player.clips.edit.id.len() > 0 && !a.player.clips.edit.saving { if a.main_clip(a.player.clips.edit.id) is .None { a.player.clips.edit = Trimmed {} } }
+    if a.player.sheet != Sheet.Clips { a.player.clips.edit = Trimmed {} } else if a.player.clips.edit.id.len() > 0 && !a.player.clips.edit.saving && !a.player.clips.main.loading { if a.main_clip(a.player.clips.edit.id) is .None { a.player.clips.edit = Trimmed {} } }
     if a.can_clip() != a.player.fit_clips && a.player.fitted.len() > 0 { a.at_clip(mut p, .Fit, dom.Heard {}) }
     a.play_wanted(mut p)
     a.follow_audition(mut p)

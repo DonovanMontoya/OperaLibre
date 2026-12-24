@@ -1,0 +1,258 @@
+/// What a Jellyfin server says, put in the words of an OperaLibre server, so that the rest of the app need not know. Jellyfin
+/// knows single files and keeps a place for each; a book here is all files of one album. Counterpart of jellyfin.ts.
+namespace rules
+
+const TICKS: f64 = 10000000.0
+const LONG_AGO: str = "1970-01-01T00:00:00.000Z"
+/// A deliberate step back to within this of the beginning is a new reading.
+pub const JELLYFIN_RESTART: f64 = 60.0
+
+struct JellyMark { name: str = "", start: Option<f64> = .None }
+struct JellyItem {
+    id: str = ""
+    name: Option<str> = .None
+    path: str = ""
+    container: str = ""
+    source: str = ""
+    album: Option<str> = .None
+    album_id: str = ""
+    album_artist: str = ""
+    artists: str = ""
+    overview: Option<str> = .None
+    genres: Vec<str> = []
+    year: f64 = 0.0
+    premiere: str = ""
+    created: str = ""
+    ticks: Option<f64> = .None
+    number: f64 = 0.0
+    disc: f64 = 0.0
+    pictured: bool = false
+    picture_of: str = ""
+    audible: Option<str> = .None
+    asin: Option<str> = .None
+    studio: Option<str> = .None
+    readers: Vec<str> = []
+    marks: Vec<JellyMark> = []
+    at: Option<f64> = .None
+    played: bool = false
+    played_on: str = ""
+}
+
+/// A book as an OperaLibre server would list it, and its place with the file it is in.
+pub struct JellyBook { pub id: str, pub text: str, pub progress: Option<Progress> }
+
+/// Times in Jellyfin count ten millionths of a second.
+priv fn from_ticks(t: Option<f64>) -> Option<f64> { if t is .Some(n) { if n.is_finite() { return .Some(most(0.0, n / TICKS)) } }; .None }
+/// None for a time that is no number: left out, Jellyfin would take the whole file as played.
+pub fn to_ticks(seconds: f64) -> Option<f64> { let n = round(seconds * TICKS); if n.is_finite() { .Some(most(0.0, n)) } else { .None } }
+
+priv fn read_jelly_item(mut r: Reader) -> JellyItem {
+    let x = JellyItem {}
+    if !r.object() { return x }
+    while r.key() is .Some(k) { match k {
+        "Id" => x.id = r.text(), "Name" => x.name = r.maybe_text(), "Path" => x.path = r.text(), "Container" => x.container = r.text(), "Album" => x.album = r.maybe_text(), "AlbumId" => x.album_id = r.text(), "AlbumArtist" => x.album_artist = r.text(), "Artists" => x.artists = joined(r.texts(), ", "),
+        "Overview" => x.overview = r.maybe_text(), "Genres" => x.genres = r.texts(), "ProductionYear" => x.year = r.number(), "PremiereDate" => x.premiere = r.text(), "DateCreated" => x.created = r.text(), "RunTimeTicks" => x.ticks = r.maybe_number(), "IndexNumber" => x.number = r.number(), "ParentIndexNumber" => x.disc = r.number(),
+        "PrimaryImageItemId" => x.picture_of = r.text(), "AlbumPrimaryImageTag" => { if r.text().len() > 0 { x.pictured = true } },
+        "ImageTags" => { if r.object() { while r.key() is .Some(f) { if f == "Primary" { if r.text().len() > 0 { x.pictured = true } } else { r.skip() } } } },
+        "ProviderIds" => { if r.object() { while r.key() is .Some(f) { match f { "Audible" => x.audible = r.maybe_text(), "ASIN" => x.asin = r.maybe_text(), _ => r.skip() } } } },
+        "MediaSources" => { let first = true; if r.list() { while r.more() { if r.object() { while r.key() is .Some(f) { if f == "Container" && first { x.source = r.text() } else { r.skip() } } }; first = false } } },
+        "Studios" => { let first = true; if r.list() { while r.more() { if r.object() { while r.key() is .Some(f) { if f == "Name" && first { x.studio = r.maybe_text() } else { r.skip() } } }; first = false } } },
+        "People" => { if r.list() { while r.more() {
+            let (name, role, kind) = ("", "", "")
+            if r.object() { while r.key() is .Some(f) { match f { "Name" => name = r.text(), "Role" => role = r.text(), "Type" => kind = r.text(), _ => r.skip() } } }
+            if name.len() > 0 && (lower(role).contains("narrator") || lower(kind) == "narrator") { x.readers.push(name) }
+        } } },
+        "Chapters" => { if r.list() { while r.more() { let m = JellyMark {}; if r.object() { while r.key() is .Some(f) { match f { "Name" => m.name = r.text(), "StartPositionTicks" => m.start = r.maybe_number(), _ => r.skip() } } }; x.marks.push(m) } } },
+        "UserData" => { if r.object() { while r.key() is .Some(f) { match f { "PlaybackPositionTicks" => x.at = r.maybe_number(), "Played" => x.played = r.maybe_flag() ?? false, "LastPlayedDate" => x.played_on = r.text(), _ => r.skip() } } } },
+        _ => r.skip(),
+    } }
+    x
+}
+/// Its items, or none when that is no answer of Jellyfin's.
+priv fn read_jelly_items(text: str) -> Option<Vec<JellyItem>> {
+    let r = Reader.new(text)
+    let all: Vec<JellyItem> = []
+    if !r.object() { return .None }
+    while r.key() is .Some(k) { if k == "Items" { if r.list() { while r.more() { let x = read_jelly_item(mut r); if x.id.len() > 0 { all.push(x) } } } } else { r.skip() } }
+    if r.ends() { .Some(all) } else { .None }
+}
+
+/// Which book a file is of: its album, by number or by name, or it alone.
+priv fn JellyItem.book(x: JellyItem) -> str {
+    if x.album_id.len() > 0 { return x.album_id.clone() }
+    let a = x.album ?? ""
+    if a.len() == 0 { return x.id.clone() }
+    let by = if x.album_artist.len() > 0 { x.album_artist.clone() } else if x.artists.len() > 0 { x.artists.clone() } else { "unknown" }
+    "album:$by:$a"
+}
+
+priv fn letter_or_digit(b: u8) -> bool { (b >= '0' && b <= '9') || ((b | 32) >= 'a' && (b | 32) <= 'z') }
+/// Where a file's ending begins: a dot and one to eight letters or digits. The length when there is none.
+priv fn ending_at(s: str) -> u64 {
+    let n = s.len()
+    let i = n
+    while i > 0 && n - i < 8 && letter_or_digit(s.byte(i - 1)) { i -= 1 }
+    if i < n && i > 0 && s.byte(i - 1) == '.' { i - 1 } else { n }
+}
+/// A download takes its ending from this, so it needs a real one; the path is hidden from most readers, and a name has none.
+priv fn JellyItem.file_name(x: JellyItem) -> str {
+    let parts = x.path.replace("\\", "/").split("/")
+    let named = parts[parts.len() - 1].clone()
+    if named.len() > 0 && ending_at(named) < named.len() { return move named }
+    let kinds = (if x.container.len() > 0 { x.container.clone() } else { x.source.clone() }).split(",")
+    let kind = lower(trim(kinds[0]).to_owned())
+    let name = x.name ?? ""
+    let base = if named.len() > 0 { named.clone() } else if name.len() > 0 { name.clone() } else { "Audiobook" }
+    // Only what looks like an ending goes, so "Vol. 1" keeps its text.
+    if kind.len() > 0 { "${base[0u64..ending_at(base)]}.$kind" } else { base }
+}
+/// A date Jellyfin does not know can come as the first day of the first year.
+priv fn JellyItem.published(x: JellyItem) -> Option<str> {
+    if x.premiere.len() > 0 && !x.premiere.starts_with("0001-01-01") { return .Some(x.premiere.clone()) }
+    if x.year > 1.0 { .Some(number(x.year)) } else { .None }
+}
+
+/// The place in a book out of those of its files, which stand in its order.
+struct JellyPlace { progress: Option<Progress> = .None, done: bool = false, at: f64 = 0.0, length: f64 = 0.0 }
+priv fn jelly_place(book: str, items: Vec<JellyItem>, lengths: Vec<Option<f64>>) -> JellyPlace {
+    let n = items.len()
+    if n == 0 { return JellyPlace {} }
+    // With one length unknown, the sum of the others would end the book too early.
+    let length = 0.0f64
+    for l in lengths { let s = l ?? 0.0; if s > 0.0 { length += s } else { length = 0.0; break } }
+    let done = true
+    let last = ""
+    let found: Option<u64> = .None
+    let fresh: Option<u64> = .None
+    for i in 0..n {
+        let x = items[i]
+        if !x.played { done = false; if fresh is .None { fresh = .Some(i) } }
+        if x.played_on > last { last = x.played_on.clone() }
+        // Every file once stopped in keeps its place, so the one played last counts, also when it was taken back to its start.
+        if (x.at ?? 0.0) > 0.0 || (!x.played && x.played_on.len() > 0) { if found is .Some(k) { if x.played_on >= items[k].played_on { found = .Some(i) } } else { found = .Some(i) } }
+    }
+    let k = found ?? (fresh ?? (n - 1))
+    let within = from_ticks(items[k].at) ?? 0.0
+    let at = within
+    for i in 0..k { at += lengths[i] ?? 0.0 }
+    if done && length > 0.0 { at = length }
+    let dated = found is .Some && items[k].played_on.len() > 0
+    let progress: Option<Progress> = if at > 0.0 || done || dated {
+        .Some(Progress { book_id: book.clone(), track_id: items[k].id.clone(), position_seconds: if done { lengths[k] ?? 0.0 } else { within }, book_position_seconds: at, duration_seconds: if length > 0.0 { .Some(length) } else { .None }, updated_at: if last.len() > 0 { last } else { LONG_AGO.clone() },
+            accepted: .None, recording: .None, sync_status: .None, base_updated_at: .None, acknowledged_updated_at: .None, local_updated_at: .None, local_recording_id: .None, local_writer_id: .None, finished_override: if done { .Some(true) } else { .None } })
+    } else { .None }
+    JellyPlace { progress, done, at, length }
+}
+
+priv fn jelly_facts(mut o: Out, x: JellyItem) {
+    o.key("metadata"); o.open('{')
+    o.field_or_null("album", x.album); o.field_or_null("subtitle", .None); o.field_or_null("publisher", x.studio); o.field_or_null("publishedDate", x.published()); o.field_or_null("description", x.overview); o.field_or_null("language", .None); o.field_or_null("series", .None); o.field_or_null("seriesPosition", .None)
+    o.key("genres"); o.open('['); for g in x.genres { o.text(g) }; o.close(']'); o.key("rawFields"); o.open('['); o.close(']')
+    o.close('}')
+}
+priv fn jelly_marks(mut o: Out, x: JellyItem, index: u64, from: f64, length: Option<f64>) {
+    for i in 0..x.marks.len() {
+        let start = from_ticks(x.marks[i].start) ?? 0.0
+        let end = if i + 1 < x.marks.len() && x.marks[i + 1].start is .Some { from_ticks(x.marks[i + 1].start) ?? start } else { length ?? start }
+        o.open('{'); o.field("id", "${x.id}-chapter-$i"); o.field("title", if x.marks[i].name.len() > 0 { x.marks[i].name.clone() } else { "Chapter ${i + 1}" }); o.field("trackId", x.id); o.field_number("trackIndex", index.to_f64()); o.field_number("startSeconds", from + start); o.field_number("endSeconds", from + end); o.field("source", "jellyfin"); o.close('}')
+    }
+}
+
+priv fn jelly_book(id: str, all: Vec<JellyItem>) -> JellyBook {
+    let order = order_of(all.len(), { a, b =>
+        let x = all[a]
+        let y = all[b]
+        if x.disc != y.disc { if x.disc < y.disc { .Less } else { .Greater } } else if x.number != y.number { if x.number < y.number { .Less } else { .Greater } } else { compare_text(x.name ?? "", y.name ?? "") }
+    })
+    let items: Vec<JellyItem> = [all[i].clone() for i in order]
+    let lengths: Vec<Option<f64>> = [from_ticks(x.ticks) for x in items]
+    let starts: Vec<f64> = []
+    let sum = 0.0f64
+    for l in lengths { starts.push(sum); sum += l ?? 0.0 }
+    let first = items[0]
+    let place = jelly_place(id, items, lengths)
+    let known = place.length > 0.0
+    let author = if first.album_artist.len() > 0 { first.album_artist.clone() } else { first.artists.clone() }
+    let pictured = first.pictured || first.picture_of.len() > 0
+    let picture = if first.picture_of.len() > 0 { first.picture_of.clone() } else if first.album_id.len() > 0 { first.album_id.clone() } else { first.id.clone() }
+    let added = ""
+    for x in items { if x.created.len() > 0 && (added.len() == 0 || x.created < added) { added = x.created.clone() } }
+    let (album, name) = (first.album.clone() ?? "", first.name.clone() ?? "")
+    let o = Out.new()
+    o.open('{')
+    o.field("id", id); o.field("title", if album.len() > 0 { album } else if name.len() > 0 { name } else { "Untitled audiobook" }); o.field_or_null("author", if author.len() > 0 { .Some(author) } else { .None }); o.field_or_null("narrator", if first.readers.len() > 0 { .Some(joined(first.readers, ", ")) } else { .None })
+    o.field_number("durationSeconds", if known { place.length } else { NAN }); o.field_number("trackCount", items.len().to_f64())
+    o.field_or_null("coverArtUrl", if pictured { .Some("/Items/${percent(picture)}/Images/Primary?fillHeight=600&quality=90") } else { .None }); o.field_or_null("coverArtContentType", if pictured { .Some("image/jpeg") } else { .None }); o.field_or_null("description", first.overview)
+    o.key("genres"); o.open('['); for g in first.genres { o.text(g) }; o.close(']'); o.key("tags"); o.open('['); o.close(']')
+    o.field_or_null("publishedDate", first.published()); o.field_or_null("asin", if first.audible is .Some { first.audible.clone() } else { first.asin.clone() }); o.field("addedAt", if added.len() > 0 { added } else { LONG_AGO.clone() }); o.field_or_null("readingFile", .None); o.field_or_null("syncFile", .None)
+    o.key("chapters"); o.open('['); for i in 0..items.len() { jelly_marks(mut o, items[i], i, starts[i], lengths[i]) }; o.close(']')
+    jelly_facts(mut o, first)
+    o.key("tracks"); o.open('[')
+    for i in 0..items.len() {
+        let x = items[i]
+        let n = x.name ?? ""
+        o.open('{')
+        o.field("id", x.id); o.field("title", if n.len() > 0 { n } else { "Track ${i + 1}" }); o.field("fileName", x.file_name()); o.field_number("index", i.to_f64()); o.field_number("durationSeconds", lengths[i] ?? NAN); o.field("streamUrl", "/Audio/${percent(x.id)}/stream?static=true"); o.field("downloadUrl", "/Items/${percent(x.id)}/Download")
+        o.key("chapters"); o.open('['); jelly_marks(mut o, x, i, starts[i], lengths[i]); o.close(']')
+        jelly_facts(mut o, x)
+        o.close('}')
+    }
+    o.close(']')
+    o.key("progress")
+    if place.progress is .Some(p) {
+        o.open('{'); o.field("status", if place.done { "finished" } else { "inProgress" }); o.key("finishedOverride"); if place.done { o.flag(true) } else { o.null() }
+        o.field_number("bookPositionSeconds", place.at); o.field_number("durationSeconds", if known { place.length } else { NAN }); o.field_number("remainingSeconds", if known { most(0.0, place.length - place.at) } else { NAN }); o.field_number("percentComplete", if known { least(100.0, place.at / place.length * 100.0) } else { NAN }); o.field("updatedAt", p.updated_at)
+        o.close('}')
+    } else { o.null() }
+    o.close('}')
+    JellyBook { id: id.clone(), text: o.done(), progress: place.progress }
+}
+
+/// All books of an answer to `/Items`, in the order in which each first comes up there. None for any other answer.
+pub fn jellyfin_books(text: str) -> Option<Vec<JellyBook>> {
+    let .Some(all) = read_jelly_items(text) else { return .None }
+    let names = Names.new()
+    let groups: Vec<Vec<JellyItem>> = []
+    let ids: Vec<str> = []
+    for x in all {
+        let id = x.book()
+        if id == "unknown" { continue }
+        let (k, new) = names.add(id)
+        if new { groups.push([]); ids.push(id) }
+        groups[k].push(x.clone())
+    }
+    .Some([jelly_book(ids[i], groups[i]) for i in 0..ids.len()])
+}
+
+/// The place in one book, from an answer about its files alone. The outer none says that a file was missing in it: that says
+/// nothing new.
+pub fn jellyfin_place(text: str, book: str, tracks: [Track]) -> Option<Option<Progress>> {
+    let .Some(all) = read_jelly_items(text) else { return .None }
+    let items: Vec<JellyItem> = []
+    for t in tracks { let found = false; for x in all { if x.id == t.id { items.push(x.clone()); found = true; break } }; if !found { return .None } }
+    let lengths: Vec<Option<f64>> = [t.duration_seconds for t in tracks]
+    .Some(jelly_place(book, items, lengths).progress)
+}
+
+/// An account as an OperaLibre server would tell of it. None when it has no number or name.
+pub fn jellyfin_user(text: str) -> Option<str> {
+    let r = Reader.new(text)
+    let (id, name, since, admin, loads) = ("", "", Option<str>.None, false, false)
+    if !r.object() { return .None }
+    while r.key() is .Some(k) { match k {
+        "Id" => id = r.text(), "Name" => name = r.text(), "LastLoginDate" => since = r.maybe_text(),
+        "Policy" => { if r.object() { while r.key() is .Some(f) { match f { "IsAdministrator" => admin = r.maybe_flag() ?? false, "EnableContentDownloading" => loads = r.maybe_flag() ?? false, _ => r.skip() } } } }, _ => r.skip(),
+    } }
+    if !r.ends() || id.len() == 0 || name.len() == 0 { return .None }
+    let o = Out.new()
+    o.open('{'); o.field("id", id); o.field("username", name); o.key("isAdmin"); o.flag(admin); o.key("isOwner"); o.flag(false); o.key("canDownload"); o.flag(loads); o.key("canApproveLibationRequests"); o.flag(false); o.key("allowedBookIds"); o.null(); o.field("libationAccess", "approval"); o.field("createdAt", since ?? LONG_AGO); o.close('}')
+    .Some(o.done())
+}
+
+/// Text in an address as `URLSearchParams` writes it.
+pub fn form_text(s: str) -> str {
+    let out = ""
+    let all = percent(s)
+    for i in 0..all.len() { match all.byte(i) { '!' => out.push("%21"), '~' => out.push("%7E"), '\'' => out.push("%27"), '(' => out.push("%28"), ')' => out.push("%29"), _ => if all.byte(i) == '%' && all[i..].starts_with("%20") { out.push("+") } else if !(i > 0 && all.byte(i) == '2' && all[i - 1..].starts_with("%20")) && !(i > 1 && all.byte(i) == '0' && all[i - 2..].starts_with("%20")) { out.push(all[i..i + 1]) } } }
+    out
+}

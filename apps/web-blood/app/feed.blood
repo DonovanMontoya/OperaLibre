@@ -18,6 +18,9 @@ struct Feed {
     asking: u32 = 0
     asked: f64 = 0.0
     on: bool = false
+    /// The list was heard before, and now it is only told what was read.
+    heard: bool = false
+    reading: bool = false
 }
 
 @derive(Copy)
@@ -47,10 +50,11 @@ fn App.at_feed(mut a: App, mut p: dom.Page<Msg>, m: FeedMsg, h: dom.Heard) {
     match m {
         .News => {
             a.feed.asking = 0
+            let reading = std.mem.replace(mut a.feed.reading, false)
             // A server from before the feed has none, which is no fault.
             if h.status == 404 { a.feed.news = Finishes {}; return }
             if h.status != 200 { return }
-            if read_news(h.text) is .Some(n) { a.feed.news = n.clone(); if h.tag.len() > 0 { a.feed.etag = h.tag.clone() } }
+            if read_news(h.text) is .Some(n) { let before: Option<Vec<rules.FinishEvent>> = if a.feed.heard { .Some(a.feed.news.entries.clone()) } else { .None }; a.feed.heard = true; a.feed.news = n.clone(); if a.env.is_native() && !reading { a.tell_news(mut p, before) }; if h.tag.len() > 0 { a.feed.etag = h.tag.clone() } }
         }
         .Close => a.feed.open = false
         .Pick(i) => {
@@ -66,6 +70,7 @@ fn App.at_feed(mut a: App, mut p: dom.Page<Msg>, m: FeedMsg, h: dom.Heard) {
             // Opening it is reading it, up to the newest one shown.
             let .Some(latest) = a.feed.news.latest_id.clone() else { return }
             p.stop(a.feed.asking)
+            a.feed.reading = true
             let r = Request { method: "POST", url: "${a.base()}/api/activity/finishes/seen", token: a.token(), body: .Some(one("eventId", latest)) }
             a.feed.asking = p.ask("fetch", r.write(), .Some(.Feed(.News)))
         }

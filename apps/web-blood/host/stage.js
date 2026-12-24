@@ -119,9 +119,10 @@ const acts = {
   },
   cut() { if (acts.film?.state === "recording") acts.film.stop(); },
   // Hands a drawn canvas or a film to whatever the listener shares with, or saves it where there is no such thing.
-  async send({ from, name, file, title, type }, answer) {
+  async send({ from, name, file, title, type }, answer, id, tools) {
     try {
       const b = files[from] ?? await new Promise((good, bad) => canvas(from).toBlob(x => x ? good(x) : bad(Error("Could not draw the card.")), type)); delete files[from]; const f = new File([b], file, { type });
+      if (tools.give()) { await tools.give()(f, file, title); return answer(1, ""); }
       if (typeof navigator.share === "function" && navigator.canShare?.({ files: [f] })) try { await navigator.share({ title, files: [f] }); return answer(1, ""); } catch (x) { if (x.name === "AbortError" || /cancel/i.test(x.message)) return answer(1, ""); }
       const a = document.createElement("a"), u = URL.createObjectURL(f); a.href = u; a.download = file; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000); answer(1, "");
     } catch (x) { answer(0, x.message); }

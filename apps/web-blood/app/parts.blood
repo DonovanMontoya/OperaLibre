@@ -4,8 +4,8 @@
 namespace app
 
 @derive(Copy, Eq)
-enum Part { Soon, Door, Menus, Story, Rooms, Extras, Games, Reader, Phone, Present }
-fn Part.name(x: Part) -> str { match x { .Soon => "soon", .Door => "door", .Menus => "menus", .Story => "story", .Rooms => "rooms", .Extras => "extras", .Games => "games", .Reader => "reader", .Phone => "phone", .Present => "present" } }
+enum Part { Soon, Door, Menus, Story, Rooms, Extras, Games, Reader, Phone, Present, Jelly }
+fn Part.name(x: Part) -> str { match x { .Soon => "soon", .Door => "door", .Menus => "menus", .Story => "story", .Rooms => "rooms", .Extras => "extras", .Games => "games", .Reader => "reader", .Phone => "phone", .Present => "present", .Jelly => "jelly" } }
 
 struct Held { part: Part, message: Msg, heard: dom.Heard }
 struct Parts {
@@ -34,7 +34,7 @@ fn App.fetch_part(mut a: App, mut p: dom.Page<Msg>, x: Part, idle: bool) {
     if after { a.fetch_part(mut p, .Soon, idle) }
     if !a.parts.asked.contains(x) { a.parts.asked.push(x) }
     a.parts.lost = [y for y in a.parts.lost if y != x]
-    let _ = p.ask("part", "{\"name\":${quoted(x.name())},\"after\":${if x == Part.Menus { "[\"soon\"]" } else if after { "[\"soon\",\"shared\"]" } else { "[]" }},\"idle\":${yes_no(idle)}}", .Some(.Part(x)))
+    let _ = p.ask("part", "{\"name\":${quoted(x.name())},\"after\":${if x == Part.Menus { "[\"soon\"]" } else if x == Part.Jelly { "[\"soon\",\"shared\",\"phone\"]" } else if after { "[\"soon\",\"shared\"]" } else { "[]" }},\"idle\":${yes_no(idle)}}", .Some(.Part(x)))
 }
 
 /// Which part a message is for.
@@ -42,6 +42,7 @@ fn part_of(m: Msg) -> Option<Part> {
     match m {
         .Story(_) => .Some(.Story)
         .Take(_) => .Some(.Present)
+        .Phone(.Jelly(_)) => .Some(.Jelly)
         .Games(_) | .Phone(.Tab(.Games)) => .Some(.Games)
         .Phone(.Tab(.Settings)) | .Phone(.Tab(.Ledger)) | .Phone(.Tab(.Admin)) => .Some(.Rooms)
         .Player(.Preview(_)) | .Player(.Checked(_)) | .Player(.Open(_)) | .Player(.Sample(_)) | .Player(.Clip(_)) | .Player(.Pop(_)) => .Some(.Extras)
@@ -90,5 +91,6 @@ fn App.part_came(mut a: App, mut p: dom.Page<Msg>, x: Part, h: dom.Heard) {
         return
     }
     if x == Part.Phone { a.dress(mut p) }
+    if x == Part.Jelly { a.at_jelly(mut p, .Begin, h) }
     for y in mine { handle(mut a, mut p, y.message, y.heard) }
 }

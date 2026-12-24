@@ -374,9 +374,9 @@ fn App.send_reports(mut a: App, mut p: dom.Page<Msg>) {
     let chosen = noted || r.chosen > a.player.keeping.known[k].acknowledged
     let body = a.report_body(r.place, chosen, r.lifts && chosen, .Some(r.speed))
     let q = Request { method: "PUT", url: glue(a.base(), progress_path(r.book)), token: a.token(), body: .Some(body), keepalive: r.closing && a.base().len() == 0 }
-    let book = r.book.clone()
+    let (book, quiet) = (r.book.clone(), r.paused && !a.player.playing && !(a.player.pending && a.player.pending_book == Option<str>.Some(r.book.clone())))
     a.player.keeping.flying = .Some(r)
-    a.player.keeping.flying_id = if a.is_demo() { let x = a.demo_takes(mut p, progress_path(book), q.body ?? ""); reply(mut p, x.0, x.1, .Player(.Saved)) } else { p.ask("fetch", q.write(), .Some(.Player(.Saved))) }
+    a.player.keeping.flying_id = if a.is_demo() { let x = a.demo_takes(mut p, progress_path(book), q.body ?? ""); reply(mut p, x.0, x.1, .Player(.Saved)) } else if a.is_jelly() { let text = q.body ?? "{}"; a.ask_jelly(mut p, "", "PUT", progress_path(book), "${text[0u64..text.len() - 1]},\"isPaused\":${yes_no(quiet)}}", 30000, .Player(.Saved)) } else { p.ask("fetch", q.write(), .Some(.Player(.Saved))) }
 }
 
 fn read_place(text: str) -> Option<rules.Progress> { let r = rules.Reader.new(text); let x = rules.read_progress(mut r); if r.ends() { x } else { .None } }
@@ -628,7 +628,8 @@ priv fn App.restore_after_replay(mut a: App, mut p: dom.Page<Msg>, book: str, re
 fn App.restore_ask(mut a: App, mut p: dom.Page<Msg>, n: u32) {
     if n != a.player.keeping.restores { return }
     let .Some(r) = a.player.keeping.restore else { return }
-    a.ask_within(mut p, "GET", progress_path(r.book), .None, RESTORE_WAITS, .Player(.Restored(n)))
+    // Jellyfin told every place with the list of books.
+    a.ask_within(mut p, "GET", if a.is_jelly() { glue(progress_path(r.book), "?kept") } else { progress_path(r.book) }, .None, RESTORE_WAITS, .Player(.Restored(n)))
 }
 
 fn App.restore_with_server(mut a: App, mut p: dom.Page<Msg>, n: u32, h: dom.Heard) {

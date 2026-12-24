@@ -16,13 +16,15 @@ struct Door {
     error: str = ""
     token_required: bool = false
     local_only: bool = false
+    /// The address is to be one of a Jellyfin server.
+    jelly: bool = false
 }
 
 @derive(Copy)
-enum DoorMsg { Url, Name, Word, Again, Token, Connect, Reached, SignIn, SignedIn, ChangeServer, Demo }
+enum DoorMsg { Url, Name, Word, Again, Token, Connect, Reached, SignIn, SignedIn, ChangeServer, Demo, Kind }
 
 
-fn App.fresh_door(a: App) -> Door { Door { url: a.server_url() } }
+fn App.fresh_door(a: App) -> Door { Door { url: a.server_url(), jelly: a.is_jelly() } }
 
 fn App.at_door(mut a: App, mut p: dom.Page<Msg>, m: DoorMsg, h: dom.Heard) {
     match m {
@@ -36,17 +38,21 @@ fn App.at_door(mut a: App, mut p: dom.Page<Msg>, m: DoorMsg, h: dom.Heard) {
             a.door.tries += 1
             a.door.error = ""
             let url = rules.server_address(a.door.url)
-            let r = Request { method: "GET", url: "${if url == a.env.origin { "" } else { url }}/api/health", timeout: 8000, credentials: "same-origin" }
+            let r = Request { method: "GET", url: "${if url == a.env.origin { "" } else { url }}${if a.door.jelly { "/System/Info/Public" } else { "/api/health" }}", timeout: 8000, credentials: "same-origin" }
             let _ = p.ask("fetch", r.write(), .Some(.Door(.Reached)))
         }
         .Reached => {
             a.door.busy = false
-            if !went_well(h) { a.door.error = if h.status == 0 { said(h, "Could not reach that server.") } else { "Server responded ${h.status}." }; return }
-            let id = std.text.trim(text_in(h.text, "serverId")).clone()
+            if !went_well(h) { a.door.error = if h.status == 0 { said(h, "Could not reach that server.") } else { "${if a.door.jelly { "Jellyfin" } else { "Server" }} responded ${h.status}." }; return }
+            let id = std.text.trim(text_in(h.text, if a.door.jelly { "Id" } else { "serverId" })).clone()
+            if a.door.jelly && id.len() == 0 { a.door.error = "This address did not return Jellyfin server information."; return }
+            // The sign-ins and other addresses of one kind of server are nothing to the other.
+            if a.door.jelly != a.is_jelly() { a.keep(mut p, CREDENTIALS, "{}"); a.keep(mut p, ALIASES, "[]"); a.forget(mut p, SERVER_ID) }
             let url = rules.server_address(a.door.url)
             a.keep(mut p, SERVER_URL, url)
-            a.keep(mut p, SERVER_TYPE, "operalibre")
+            a.keep(mut p, SERVER_TYPE, if a.door.jelly { "jellyfin" } else { "operalibre" })
             a.keep(mut p, SERVER_IDENTITY, url)
+            a.phone.returns = false
             if id.len() > 0 { a.keep(mut p, SERVER_ID, id) }
             a.go(.Loading)
             a.check(mut p)
@@ -57,7 +63,7 @@ fn App.at_door(mut a: App, mut p: dom.Page<Msg>, m: DoorMsg, h: dom.Heard) {
             // The apps say in the form what a browser says in a bubble.
             if a.env.is_native() {
                 let short = rules.units(a.door.word) < 12
-                a.door.error = if rules.trim(a.door.name).len() == 0 { "Enter your username." } else if a.door.word.len() == 0 { "Enter your password." } else if setup && short { "Use a password of at least 12 characters." } else if setup && a.door.token_required && a.door.token.len() == 0 { "Enter the one-time setup token." } else { "" }
+                a.door.error = if rules.trim(a.door.name).len() == 0 { "Enter your username." } else if a.door.word.len() == 0 && !a.is_jelly() { "Enter your password." } else if setup && short { "Use a password of at least 12 characters." } else if setup && a.door.token_required && a.door.token.len() == 0 { "Enter the one-time setup token." } else { "" }
                 if a.door.error.len() > 0 { return }
             }
             if setup && a.door.word != a.door.again { a.door.error = "Passwords do not match."; return }
@@ -81,6 +87,7 @@ fn App.at_door(mut a: App, mut p: dom.Page<Msg>, m: DoorMsg, h: dom.Heard) {
                 a.pin(mut p)
             } else { a.door.error = said(h, "Something went wrong.") }
         }
+        .Kind => { a.door.jelly = !a.door.jelly; a.door.url = a.default_url(); a.door.error = ""; if a.door.jelly { a.fetch_part(mut p, .Jelly, false) } }
         .Demo => { a.keep(mut p, DEMO_MODE, "true"); a.open_demo(mut p) }
         .ChangeServer => {
             a.session = .None
@@ -106,19 +113,19 @@ fn App.server_setup(a: App, mut v: dom.View<Msg>) {
     let d = a.door
     let native = a.env.is_native()
     v.el("main", "auth-shell") { mut v => v.el("div", "connect-page") { mut v =>
-        v.el("div", "connect-intro") { mut v => brand(mut v); v.words("h1", "", "Connect your library"); if a.phone.dropped { v.el("p", "connect-notice") { mut v => v.attr("role", "status"); v.text("This app connects only to OperaLibre servers. Choose a server address to continue.") } } }
+        v.el("div", "connect-intro") { mut v => brand(mut v); v.words("h1", "", "Connect your library"); if a.phone.dropped { v.el("p", "connect-notice") { mut v => v.attr("role", "status"); v.text(if a.is_ios() { "This server type is unsupported." } else { "This app connects only to OperaLibre servers." }); v.text(" Choose a server address to continue.") } } }
         v.el("div", "connect-ways") { mut v =>
             v.el("form", "connect-form") { mut v =>
                 v.on("submit.prevent", .Door(.Connect))
                 v.el("label", "") { mut v =>
-                    v.words("span", "", "OperaLibre server address")
+                    v.words("span", "", if d.jelly { "Jellyfin server address" } else { "OperaLibre server address" })
                     v.el("input", "") { mut v =>
-                        v.attrs("type=text|inputmode=url|autocomplete=off|autocapitalize=off|autocorrect=off|spellcheck=false"); v.attr("placeholder", if native { "My-Mac.local:4920" } else { "http://localhost:4920" }); v.flag("required", true); v.value(d.url); if !native { v.focus_first() }
+                        v.attrs("type=text|inputmode=url|autocomplete=off|autocapitalize=off|autocorrect=off|spellcheck=false"); v.attr("placeholder", if d.jelly { "My-Mac.local:8096" } else if native { "My-Mac.local:4920" } else { "http://localhost:4920" }); v.flag("required", true); v.value(d.url); if !native { v.focus_first() }
                         v.on("input", .Door(.Url))
                     }
                 }
                 v.el("p", "connect-hint") { mut v =>
-                    if native { v.text("Private addresses use HTTP automatically; public names such as "); v.words("code", "", "books.example.com"); v.text(" use HTTPS.") } else { v.text("Usually "); v.words("code", "", "localhost:4920"); v.text(" on the server itself, or its HTTPS name from elsewhere.") }
+                    if native { v.text("Private addresses use HTTP automatically; public names such as "); v.words("code", "", if d.jelly { "jellyfin.example.com" } else { "books.example.com" }); v.text(" use HTTPS.") } else { v.text("Usually "); v.words("code", "", "localhost:4920"); v.text(" on the server itself, or its HTTPS name from elsewhere.") }
                 }
                 fault(mut v, d.error)
                 // Made anew by every request, so that it lets go of the focus then, however soon the answer comes.
@@ -139,7 +146,9 @@ fn App.server_setup(a: App, mut v: dom.View<Msg>) {
             } }
             v.el("div", "connect-more") { mut v =>
                 privacy_link(mut v, false)
+                if a.is_ios() { v.el("button", "") { mut v => v.attr("type", "button"); v.flag("disabled", d.busy); v.on("click", .Door(.Kind)); v.text(if d.jelly { "Use an OperaLibre server" } else { "Use a Jellyfin server" }) } } else { v.skip() }
                 if native { v.el("button", "") { mut v => v.attr("type", "button"); v.flag("disabled", d.busy); v.on("click", .Door(.Demo)); v.text("Explore the demo") } }
+                if d.jelly { return }
                 v.el("a", "") { mut v =>
                     v.attr("href", SETUP_GUIDE); v.attrs("target=_blank|rel=noreferrer")
                     v.text("Server setup guide ")
@@ -150,13 +159,13 @@ fn App.server_setup(a: App, mut v: dom.View<Msg>) {
     } }
 }
 
-priv fn asked(mut v: dom.View<Msg>, label: str, kind: str, value: str, complete: str, longest: str, shortest: bool, first: bool, m: DoorMsg) {
+priv fn asked(mut v: dom.View<Msg>, label: str, kind: str, value: str, complete: str, longest: str, shortest: bool, first: bool, needed: bool, m: DoorMsg) {
     v.el("label", "") { mut v =>
         v.words("span", "", label)
         v.el("input", "") { mut v =>
             if kind.len() > 0 { v.attr("type", kind) }
             v.attr("autocomplete", complete)
-            v.flag("required", true)
+            v.flag("required", needed)
             if shortest { v.attr("minlength", "12") }
             if longest.len() > 0 { v.attr("maxlength", longest) }
             v.value(value)
@@ -175,16 +184,16 @@ fn App.auth_gate(a: App, mut v: dom.View<Msg>) {
         v.on("submit.prevent", .Door(.SignIn)); v.flag("novalidate", native)
         v.el("div", "auth-intro") { mut v =>
             if native { brand(mut v) } else { v.skip() }
-            v.el("span", "eyebrow") { mut v => icon(mut v, if setup { icon_shield_check() } else { icon_log_in() }, 13, true); v.text(if setup { " First-run setup" } else { " Sign in" }) }
+            v.el("span", "eyebrow") { mut v => icon(mut v, if setup { icon_shield_check() } else { icon_log_in() }, 13, true); v.text(if setup { " First-run setup" } else if a.is_jelly() { " Jellyfin sign in" } else { " Sign in" }) }
             v.words("h1", "", if setup { "Claim this library" } else { "Welcome back" })
-            v.words("p", "", if !setup { "Sign in to track your audiobook progress." } else if d.local_only { "This server uses local setup. Open OperaLibre on the server machine to create its first owner." } else { "Create the first owner account. You can add administrators and readers later." })
+            v.words("p", "", if a.is_jelly() { "Use your Jellyfin account to open its audiobook libraries." } else if !setup { "Sign in to track your audiobook progress." } else if d.local_only { "This server uses local setup. Open OperaLibre on the server machine to create its first owner." } else { "Create the first owner account. You can add administrators and readers later." })
         }
         v.el("div", "auth-fields") { mut v =>
-            asked(mut v, "Username", "", d.name, "username", "", false, !native, .Name)
-            asked(mut v, "Password", "password", d.word, if setup { "new-password" } else { "current-password" }, LONGEST_WORD, setup, false, .Word)
-            if setup { asked(mut v, "Confirm password", "password", d.again, "new-password", LONGEST_WORD, true, false, .Again) }
+            asked(mut v, "Username", "", d.name, "username", "", false, !native, true, .Name)
+            asked(mut v, "Password", "password", d.word, if setup { "new-password" } else { "current-password" }, LONGEST_WORD, setup, false, !a.is_jelly(), .Word)
+            if setup { asked(mut v, "Confirm password", "password", d.again, "new-password", LONGEST_WORD, true, false, true, .Again) }
             if setup && d.token_required {
-                asked(mut v, "One-time setup token", "", d.token, "one-time-code", "256", false, false, .Token)
+                asked(mut v, "One-time setup token", "", d.token, "one-time-code", "256", false, false, true, .Token)
                 v.el("p", "auth-server-meta") { mut v => v.text("Find this 30-minute token in the server console or "); v.words("code", "", "data/server.log"); v.text(".") }
             }
             fault(mut v, d.error)

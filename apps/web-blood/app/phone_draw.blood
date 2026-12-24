@@ -196,8 +196,8 @@ priv fn App.draw_phone_menu(a: App, mut v: dom.View<Msg>) {
     v.el("div", "user-menu") { mut v =>
         v.attr("role", "menu")
         a.draw_account(mut v, u)
-        item(mut v, icon_scroll_text(), "Reader's ledger", .Open(.Ledger))
-        if u.is_admin && broken > 0 { v.el("button", "") { mut v => v.attr("role", "menuitem"); plain(mut v, .Purchases(.Accounts)); icon(mut v, icon_alert_circle(), 16, true); v.text(" Audible accounts ($broken)") } }
+        if a.has_ledger() { item(mut v, icon_scroll_text(), "Reader's ledger", .Open(.Ledger)) } else { v.skip() }
+        if a.is_admin() && broken > 0 { v.el("button", "") { mut v => v.attr("role", "menuitem"); plain(mut v, .Purchases(.Accounts)); icon(mut v, icon_alert_circle(), 16, true); v.text(" Audible accounts ($broken)") } }
         v.el("button", "user-menu-leave") { mut v => v.attr("role", "menuitem"); plain(mut v, .Menu(.Leave)); icon(mut v, icon_log_out(), 16, true); v.text(if a.is_local() { " Leave local mode" } else { " Sign out" }) }
     }
 }

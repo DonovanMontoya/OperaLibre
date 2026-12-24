@@ -75,7 +75,7 @@ enum LibroMsg { State, Tick, Visible, Books, After, Manage, Unmanage, Again(u32)
 
 /// Follows what is on the screen: asks while the list can be seen, and starts its choices afresh when it changes sides.
 /// Whose books are listed: on the page of all stores one picker is for every store together.
-priv fn App.libro_filter(a: App) -> str { if a.libro.admin || a.purchases.source != Source.All { a.libro.owner.clone() } else { let x = a.audible.list.anyone; if x.starts_with("libro:") { x[6u64..].clone() } else { "all" } } }
+priv fn App.libro_filter(a: App) -> str { if a.libro.admin || (a.purchases.source != Source.All && !a.is_ios()) { a.libro.owner.clone() } else { let x = a.audible.list.anyone; if x.starts_with("libro:") { x[6u64..].clone() } else { "all" } } }
 
 fn App.settle_stores(mut a: App, mut p: dom.Page<Msg>) {
     a.settle_audible(mut p)
@@ -198,7 +198,7 @@ fn App.at_libro(mut a: App, mut p: dom.Page<Msg>, m: LibroMsg, h: dom.Heard) {
             let going = if a.libro.state is .Some(x) { if x.job_of(b.isbn) is .Some(j) { j.is_pending() } else { false } } else { true }
             if b.isbn.len() > 0 && !going { a.libro_act(mut p, b.isbn, "POST", "/api/me/libro/books/${rules.percent(b.isbn)}/import${if b.account.len() > 0 { "?email=${rules.percent(b.account)}" } else { "" }}", .None, .Import, b.account, b.isbn) }
         }
-        .Where => { a.libro.to_phone = h.text == "device"; a.libro = Libro { open: true, settings: true, to_phone: a.libro.to_phone, round: a.libro.round + 1, taken: a.libro.taken.clone(), edition: a.libro.edition + 1 }; p.stop_where { m => m is .Libro(.State) | .Libro(.Tick) | .Libro(.Books) | .Libro(.After) }; a.ask_libro(mut p) }
+        .Where => { a.libro.to_phone = h.text == "device"; a.audible.list.anyone = "all"; a.libro = Libro { open: true, settings: true, to_phone: a.libro.to_phone, round: a.libro.round + 1, taken: a.libro.taken.clone(), edition: a.libro.edition + 1 }; p.stop_where { m => m is .Libro(.State) | .Libro(.Tick) | .Libro(.Books) | .Libro(.After) }; a.ask_libro(mut p) }
         .Stop(i) => if a.libro.busy.len() == 0 { let b = a.libro_book(i); a.libro.busy = "cancel"; a.libro.error = ""; let n = a.note(.LibroAct, a.libro.round, "cancel", "", ""); a.cancel_libro_here(mut p, b.isbn, .Done(n)) }
         .OpenBook(i) => {
             let id = a.libro_book(i).here
@@ -212,7 +212,7 @@ fn App.at_libro(mut a: App, mut p: dom.Page<Msg>, m: LibroMsg, h: dom.Heard) {
         .Owner => a.libro.owner = h.text.clone()
         .Query => a.libro.query = h.text.clone()
         .Grid(on) => a.libro.grid = on
-        .NoCover(i) => { let u = a.libro_book(i).cover; if !a.libro.failed.contains(u) { a.libro.failed.push(u) } }
+        .NoCover(i) => { let b = a.libro_book(i); let u = a.libro_cover(b); if !a.libro.failed.contains(u) { a.libro.failed.push(u) } }
     }
 }
 
@@ -236,11 +236,13 @@ fn App.draw_libro(a: App, mut v: dom.View<Msg>, admin: bool) {
     let loading = if refresh is .Some(j) { j.is_pending() } else { false }
     let failed = if refresh is .Some(j) { j.status == "failed" } else { false }
     let managing = front && d.managing
+    // The phone's list has its accounts in the settings.
+    let phone = a.env.is_native() && !admin
     v.one_of("section", "libro-catalog", "libro") { mut v =>
         v.attr("aria-label", "Libro.fm library")
         if managing { v.attr("aria-hidden", "true") }
         if !admin && a.purchases.source == Source.All && a.audible.list.anyone.starts_with("audible:") { v.attr("style", "display: none;") }
-        v.el("header", "libro-catalog-head") { mut v => v.el("div", "libro-connection-row") { mut v =>
+        if phone { v.el("header", "libro-catalog-head") { mut v => store_heading(mut v, "Libro.fm", x.connected, false) }; line(mut v, "", "status", if known || d.poll_error.len() > 0 { "" } else { "Loading your connection…" }) } else { v.skip(); v.el("header", "libro-catalog-head") { mut v => v.el("div", "libro-connection-row") { mut v =>
             v.el("div", "libro-connection-copy") { mut v => icon(mut v, icon_key_round(), 16, true); v.el("div", "") { mut v =>
                 v.words("strong", "", "Libro.fm")
                 let n = x.owners.len()
@@ -250,8 +252,8 @@ fn App.draw_libro(a: App, mut v: dom.View<Msg>, admin: bool) {
                 v.el("button", if x.connected { "" } else { "libro-primary-action" }) { mut v => v.attr("aria-label", if x.connected { "Manage Libro.fm" } else { "Connect Libro.fm" }); v.flag("disabled", !known || busy); plain(mut v, .Libro(.Manage)); v.text(if x.connected { "Manage" } else { "Connect" }) }
                 if x.connected { a.libro_refresh(mut v, loading) }
             }
-        } }
-        if !managing { a.libro_feedback(mut v, x, failed) } else { v.skip(); v.skip() }
+        } } }
+        if !managing { a.libro_feedback(mut v, x, failed, phone) } else { v.skip(); v.skip() }
         if managing { a.draw_libro_management(mut v, x, loading, failed) } else { v.skip() }
         if !x.connected { return }
         a.draw_libro_list(mut v, x, admin, front, loading)
@@ -266,9 +268,12 @@ priv fn App.libro_refresh(a: App, mut v: dom.View<Msg>, loading: bool) {
         busy_icon(mut v, on, icon_refresh_ccw(), 15); v.words("span", "", "Refresh all accounts")
     }
 }
-priv fn App.libro_feedback(a: App, mut v: dom.View<Msg>, x: LibroState, failed: bool) {
+priv fn App.libro_feedback(a: App, mut v: dom.View<Msg>, x: LibroState, failed: bool, short: bool) {
     line(mut v, "libro-catalog-error", "alert", if a.libro.error.len() > 0 { a.libro.error } else { a.libro.poll_error })
-    if x.connected && failed { v.el("p", "libro-catalog-error") { mut v => v.attr("role", "alert"); let why = if x.refresh_job() is .Some(j) { j.error ?? "" } else { "" }; v.words("span", "", if why.len() > 0 { why } else { "Library refresh failed. Try reconnecting." }) } } else { v.skip() }
+    if x.connected && failed { v.el("p", "libro-catalog-error") { mut v => v.attr("role", "alert"); let why = if x.refresh_job() is .Some(j) { j.error ?? "" } else { "" }
+        // Beside the way to the settings one line does; they show the whole reason.
+        if short { v.el("span", "") { mut v => v.text("Libro.fm refresh failed."); v.words("span", "sr-only", " $why") }; v.el("button", "libro-error-action") { mut v => plain(mut v, .Phone(.Store(false))); v.text("Reconnect "); icon(mut v, icon_chevron_right(), 14, true) }; return }
+        v.words("span", "", if why.len() > 0 { why } else { "Library refresh failed. Try reconnecting." }) } } else { v.skip() }
 }
 
 priv fn App.draw_libro_management(a: App, mut v: dom.View<Msg>, x: LibroState, loading: bool, failed: bool) {
@@ -307,12 +312,12 @@ priv fn App.draw_libro_accounts(a: App, mut v: dom.View<Msg>, x: LibroState, loa
                 v.words("p", "", if a.env.is_native() && a.libro_is_here() { "Your sign-in goes directly from this device to Libro.fm. The token is kept in native secure storage, not sent to your server. This device connection and its cached purchases are shared by anyone using this app on this device. Disconnect before handing the device to another person." } else { "Your sign-in is sent to Libro.fm through this server. Only the connection token is saved. Your purchase list is private to your OperaLibre account; imported audio joins this server’s library." })
             } } else { v.skip() }
             line(mut v, "", "status", if d.state is .None && d.poll_error.len() == 0 { "Loading your connection…" } else { "" })
-            a.libro_feedback(mut v, x, failed)
+            a.libro_feedback(mut v, x, failed, false)
         }
 }
 /// What a phone's settings say about Libro.fm.
 fn App.draw_libro_settings(a: App, mut v: dom.View<Msg>) {
-    if a.env.plugins.contains("LibroDevice") && !a.is_local() { v.el("label", "store-destination") { mut v =>
+    if a.env.plugins.contains("LibroDevice") && !a.is_local() && !a.is_jelly() { v.el("label", "store-destination") { mut v =>
         v.attr("for", "settings-libro-destination")
         v.el("span", "") { mut v => v.words("strong", "", "Download purchases to"); v.words("small", "", "Choose where new Libro.fm imports are kept.") }
         v.el("span", "store-destination-picker") { mut v => v.el("select", "") { mut v => v.attr("id", "settings-libro-destination"); v.value(if a.libro.to_phone { "device" } else { "server" }); v.on("change", .Libro(.Where)); option(mut v, "server", "OperaLibre server"); option(mut v, "device", "This device") }; icon(mut v, icon_chevron_down(), 14, true) }
@@ -332,10 +337,16 @@ priv fn App.draw_nickname(a: App, mut v: dom.View<Msg>, o: LibroOwner, busy: boo
     }
 }
 
+/// A book fetched onto this phone has its picture there; the store's own is second best.
+priv fn App.libro_cover(a: App, b: LibroBook) -> str {
+    if b.here.len() > 0 && a.env.is_native() && a.libro_is_here() { if a.book_at(b.here) is .Some(i) { let own = a.phone_cover(a.library.books[i], false, true); if own.len() > 0 && !a.libro.failed.contains(own) { return own } } }
+    if a.libro.failed.contains(b.cover) { "" } else { b.cover.clone() }
+}
 priv fn App.libro_picture(a: App, mut v: dom.View<Msg>, b: LibroBook, i: u32) {
     v.el("div", "libro-purchase-cover") { mut v =>
         v.el("span", "libro-cover-fallback") { mut v => v.attr("aria-hidden", "true"); icon(mut v, icon_book_open(), 28, true); v.words("span", "", b.title) }
-        if b.cover.len() > 0 && !a.libro.failed.contains(b.cover) { v.one_of("img", "", b.cover) { mut v => v.attr("src", b.cover); v.attr("alt", ""); v.attr("loading", "lazy"); v.attr("referrerpolicy", "no-referrer"); v.on("error", .Libro(.NoCover(i))) } }
+        let from = a.libro_cover(b)
+        if from.len() > 0 { v.one_of("img", "", from) { mut v => v.attr("src", from); v.attr("alt", ""); v.attr("loading", "lazy"); v.attr("referrerpolicy", "no-referrer"); v.on("error", .Libro(.NoCover(i))) } }
     }
 }
 priv fn App.libro_action(a: App, mut v: dom.View<Msg>, b: LibroBook, i: u32, job: Option<rules.Job>) {
@@ -353,18 +364,20 @@ priv fn App.draw_libro_list(a: App, mut v: dom.View<Msg>, x: LibroState, admin: 
     let shown = if front { d.shown.clone() } else { let none: Vec<u64> = []; none }
     let view = if admin { if front && d.grid { "grid" } else { "list" } } else { a.purchases.view.word() }
     // On "All stores" one picker is for every store together.
-    if x.owners.len() > 1 && (admin || a.purchases.source == Source.Libro) { v.el("label", "libro-account-filter") { mut v => v.words("span", "purchase-control-label", "Account"); v.el("select", "") { mut v =>
+    let phone = a.env.is_native() && !admin
+    let ios = phone && a.is_ios()
+    if x.owners.len() > 1 && !ios && (admin || a.purchases.source == Source.Libro) { v.el("label", if phone { "purchase-account-filter libro-account-filter" } else { "libro-account-filter" }) { mut v => v.words("span", "purchase-control-label", "Account"); v.el("select", "") { mut v =>
         v.attr("aria-label", "Libro.fm account"); v.value(d.owner); v.on("change", .Libro(.Owner)); option(mut v, "all", "All Libro.fm accounts")
         for o in x.owners { option(mut v, o.email, if o.nickname.len() > 0 { o.nickname } else { o.email }) }
     } } } else { v.skip() }
     if admin { v.el("label", "libro-catalog-search") { mut v => icon(mut v, icon_search(), 15, true); v.el("input", "") { mut v => v.attr("type", "search"); v.attr("aria-label", "Search Libro.fm purchases"); v.attr("placeholder", "Search your purchases…"); v.value(d.query); v.on("input", .Libro(.Query)) } } } else { v.skip() }
-    v.el("div", "libro-view-toolbar") { mut v =>
+    if phone && !loading { v.skip() } else { v.el("div", "libro-view-toolbar") { mut v =>
         v.el("p", "libro-catalog-summary") { mut v => v.attr("role", "status"); v.text(if loading { "Loading your Libro.fm library…" } else { "${shown.len()} of ${x.books.len()} purchases" }) }
         if admin { v.el("div", "libro-view-toggle") { mut v =>
             v.attr("role", "group"); v.attr("aria-label", "Purchase layout")
             for g in [true, false] { v.el("button", "") { mut v => v.attr("aria-label", if g { "Cover grid" } else { "Compact list" }); v.attr("aria-pressed", yes_no(d.grid == g)); plain(mut v, .Libro(.Grid(g))); icon(mut v, if g { icon_layout_grid() } else { icon_list() }, 18, true) } }
         } }
-    }
+    } }
     line(mut v, "libro-catalog-empty", "", if shown.len() > 0 || loading { "" } else if a.libro_needle().len() > 0 { "No purchases match your search." } else if x.synced { "No audiobooks found in this account." } else { "Refresh your library to load your purchases." })
     v.el("ul", "libro-purchases purchase-book-list purchase-book-list--$view libro-purchases--$view") { mut v => for i in shown {
         let b = x.books[i]
@@ -375,8 +388,8 @@ priv fn App.draw_libro_list(a: App, mut v: dom.View<Msg>, x: LibroState, admin: 
             v.el("div", "libro-purchase-copy") { mut v =>
                 v.el("h3", "") { mut v => v.el("button", "purchase-book-open") { mut v => v.attr("aria-haspopup", "dialog"); plain(mut v, .Libro(.Details(k))); v.text(b.title) } }
                 v.el("small", "libro-purchase-account") { mut v => v.words("span", "purchase-provider-tag", "Libro.fm"); v.text(" "); v.words("span", "libro-purchase-account-name", x.name_of(b)) }
-                v.words("p", "", rules.joined(b.authors, ", "))
-                v.words("small", "", if b.narrators.len() > 0 { "Narrated by ${rules.joined(b.narrators, ", ")}" } else { b.isbn })
+                let (by, more) = (rules.joined(b.authors, ", "), if b.narrators.len() > 0 { "Narrated by ${rules.joined(b.narrators, ", ")}" } else { b.isbn.clone() })
+                if ios { v.words("p", "", if by.len() > 0 && more.len() > 0 { "$by\u{a0}· $more" } else { "$by$more" }); v.skip() } else { v.words("p", "", by); v.words("small", "", more) }
                 if b.here.len() > 0 { v.words("span", "libro-owned-status", "In library") } else { v.skip() }
                 if job is .Some(j) { if j.is_pending() { line(mut v, "", "status", j.step ?? "Queued for import…") } else if j.status == "failed" { line(mut v, "libro-catalog-error", "", j.error ?? "Import failed. Try again.") } }
             }

@@ -101,9 +101,9 @@ fn App.broke(mut a: App, mut p: dom.Page<Msg>) {
     let refused = a.player.sound.error == 4
     a.player.playing = false
     a.pending_over()
-    a.player.error = if a.player.sound.error == 3 { "This audio file could not be decoded." } else if a.player.sound.error == 2 { "Playback lost its connection to the audiobook server." } else { rules.stream_failure(.None) }
+    a.player.error = if a.player.sound.error == 3 { "This audio file could not be decoded." } else if a.player.sound.error == 2 { "Playback lost its connection to the audiobook server." } else if refused && a.is_jelly() { "This device cannot play the original Jellyfin audio file. Try an MP3 or AAC version; automatic conversion is not available." } else { rules.stream_failure(.None) }
     // A missing file and one the browser cannot play look the same to it, so the server is asked which it was.
-    if refused && a.player.src.len() > 0 {
+    if refused && a.player.src.len() > 0 && !a.is_jelly() {
         let q = Request { method: "GET", url: a.player.src.clone(), range: "bytes=0-0" }
         let _ = p.ask("fetch", q.write(), .Some(.Player(.Probed(a.player.actions))))
     }

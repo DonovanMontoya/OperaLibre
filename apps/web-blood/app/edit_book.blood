@@ -127,7 +127,7 @@ fn App.info_saved(mut a: App, mut p: dom.Page<Msg>, e: Errand, h: dom.Heard) {
     }
     a.editor.pending = [x.clone() for x in a.editor.pending if x != e.at]
     // What is kept for a start without a server would still say the old things.
-    if error.len() == 0 || !info { let _ = a.ask_again(mut p, "/api/books", "", "books", .Edit(.Listed)) }
+    if error.len() == 0 || !info { a.library.edited = true; let _ = a.ask_again(mut p, "/api/books", "", "books", .Edit(.Listed)) }
     if !here { return }
     a.editor.saving = false
     if error.len() == 0 { a.close_editor(mut p); return }

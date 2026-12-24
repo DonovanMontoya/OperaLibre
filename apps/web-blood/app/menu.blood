@@ -42,8 +42,10 @@ enum MenuMsg { Gifts, Toggle, Close, Escape, Choosing, Choose(u32), NoPicture, C
 
 fn App.open_menu(mut a: App) {
     a.menu.autoplay = a.stored(AUTOPLAY) == Option<str>.Some("true")
-    a.menu.previews = a.stored(PREVIEWS) != Option<str>.Some("false")
-    a.menu.clipping = a.stored(CLIPPING) == Option<str>.Some("1")
+    // Jellyfin has neither.
+    let more = !a.is_jelly()
+    a.menu.previews = more && a.stored(PREVIEWS) != Option<str>.Some("false")
+    a.menu.clipping = more && a.stored(CLIPPING) == Option<str>.Some("1")
     let n = rules.to_number(a.stored(EAGERNESS) ?? "")
     a.menu.eagerness = if n == 1.0 { 1 } else if n == 2.0 { 2 } else { 0 }
 }
@@ -168,7 +170,7 @@ fn App.draw_account(a: App, mut v: dom.View<Msg>, u: User) {
                     v.el("span", "user-menu-portrait-edit") { mut v => v.attr("aria-hidden", "true"); icon(mut v, icon_pencil(), 10, true) }
                 }
             } else { v.el("span", "user-menu-portrait") { mut v => v.attr("aria-hidden", "true"); face(mut v, u, "") } }
-            v.el("div", "user-menu-id") { mut v => v.words("strong", "", u.username); v.words("span", "", if a.is_local() { "On-device library" } else if u.is_owner { "Owner" } else if u.is_admin { "Administrator" } else { "Reader" }) }
+            v.el("div", "user-menu-id") { mut v => v.words("strong", "", u.username); v.words("span", "", if a.is_local() { "On-device library" } else if a.is_demo() { "On-device demo" } else if a.is_jelly() { if u.is_admin { "Jellyfin administrator" } else { "Jellyfin account" } } else if u.is_owner { "Owner" } else if u.is_admin { "Administrator" } else { "Reader" }) }
         }
         if a.menu.choosing {
             v.el("div", "avatar-picker") { mut v =>

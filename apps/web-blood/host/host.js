@@ -102,13 +102,13 @@ export async function open(bytes, root) {
     // `stream` is not read yet: `tag` then says what it is. With `idle` the time counts from the last piece that came.
     // `keepalive` lets it outlive the page, and with `range` only the status is of interest. A `strict` one
     // goes nowhere else: its answer comes from where it was sent.
-    async fetch({ method, url, token, body, parts, file, timeout, credentials, etag, hold, keep, stream, idle, keepalive, range, strict, cached }, answer, id) {
+    async fetch({ method, url, token, body, parts, file, timeout, credentials, etag, hold, keep, stream, idle, keepalive, range, strict, cached, auth }, answer, id) {
       let ended = false, late; const stop = new AbortController(), over = until(id, () => { ended = true; stop.abort(); }), wait_on = () => { clearTimeout(late); late = setTimeout(() => stop.abort(new DOMException("signal timed out", "TimeoutError")), timeout); };
       const say = (...x) => { if (!ended) { over(); answer(...x); } }; wait_on();
       try {
         let send = body ?? undefined; if (file) send = files[file][0];
         if (parts) { send = new FormData(); for (const x of parts) { const f = x.file && files[x.file][x.at]; f ? send.append(x.name, f, f.name) : send.append(x.name, x.text); } }
-        const r = await fetch(url, { method, body: send, cache: cached ? "default" : "no-store", credentials, signal: stop.signal, keepalive, redirect: strict ? "error" : "follow", headers: { ...(range && { Range: range }), ...(token && { Authorization: `Bearer ${token}` }), ...((body != null || file) && { "Content-Type": "application/json" }), ...(etag && { "If-None-Match": etag }) } });
+        const r = await fetch(url, { method, body: send, cache: cached ? "default" : "no-store", credentials, signal: stop.signal, keepalive, redirect: strict ? "error" : "follow", headers: { ...(range && { Range: range }), ...((auth || token) && { Authorization: auth ?? `Bearer ${token}` }), ...((body != null || file) && { "Content-Type": "application/json" }), ...(etag && { "If-None-Match": etag }) } });
         if (range) { r.body?.cancel().catch(() => 0); return say(r.status, ""); }
         const h = x => r.headers.get(x), wait = h("Retry-After");
         if (stream && r.ok && r.body) { files[stream] = r; return say(r.status, "", JSON.stringify({ type: h("Content-Type") ?? "", size: h("Content-Encoding") ? 0 : Number(h("Content-Length")) })); }
@@ -187,6 +187,8 @@ export async function open(bytes, root) {
     // Gives back what it was given, as if it had come from a server.
     say({ status, text }, answer) { queueMicrotask(() => answer(status, text)); },
     // Answers at once, when the page is as the app last drew it.
+    // Nothing to do here: the app answers this one itself.
+    wait() {},
     now(_, answer) { answer(seen(), ""); },
     // With `lost` only when the keyboard is nowhere, or on something that is not shown any more.
     focus({ on, select, move, lost }) { const x = one(on), now = document.activeElement; if (lost && now && now !== document.body && now.offsetParent) return; x?.focus({ preventScroll: !move }); if (select) x?.select?.(); },
@@ -233,9 +235,9 @@ export async function open(bytes, root) {
     // Something the phone's own shell does.
     async plugin({ name, method, with: how }, answer) { try { answer(1, JSON.stringify(await cap.nativePromise(name, method, how ?? {}) ?? null)); } catch (x) { answer(0, x?.message ?? "", x?.code ?? ""); } },
     // What only the phone apps need has a script of its own too.
-    phone(d, answer, id) { const go = () => hand.now(d, answer, id, { until, one, cap, db, base: () => base, bytes: held_bytes }); if (hand.now) return go(); hand.phone ??= import("./phone.js").then(m => { hand.now = m.default; }); hand.phone.then(go); },
+    phone(d, answer, id) { const go = () => hand.now(d, answer, id, { until, one, cap, db, base: () => base, bytes: held_bytes }); if (hand.now) return go(); hand.phone ??= import("./phone.js").then(m => { hand.now = m.default; hand.give = m.give; }); hand.phone.then(go); },
     // Drawing and sound have a script of their own, which most never need.
-    stage(d, answer, id) { let over = false; const go = () => stage(d, answer, id, { until }); if (stage) return go(); until(id, () => { over = true; }); import("./stage.js").then(m => { stage = m.default; if (!over) { running.delete(id); go(); } }, () => answer(0, "")); },
+    stage(d, answer, id) { let over = false; const go = () => stage(d, answer, id, { until, give: () => hand.give }); if (stage) return go(); until(id, () => { over = true; }); import("./stage.js").then(m => { stage = m.default; if (!over) { running.delete(id); go(); } }, () => answer(0, "")); },
     // So have a book's pages. What it hears before the script is here waits in order.
     book(d, answer, id) { const go = () => reader(d, answer, id, { until, files, held_bytes }); if (typeof reader === "function") return go(); reader ??= import("./reader.js").then(m => { reader = m.default; }); reader.then(go, () => { reader = undefined; answer(0, ""); }); },
     gift(d, answer, id) { const go = () => hand.gift(d, answer, id, { until, cap }); if (hand.gift) return go(); import("./gift.js").then(m => { hand.gift = m.default; go(); }, () => answer(0, "")); },
@@ -260,6 +262,7 @@ export async function open(bytes, root) {
       try {
         const r = await fetch(url, { cache: "no-store", credentials: "include", signal: AbortSignal.timeout(120000), headers: token ? { Authorization: `Bearer ${token}` } : {} }); if (!r.ok) return answer(r.status, await r.text());
         const file = new File([await r.blob()], name, { type });
+        if (hand.give) { await hand.give(file, name, title); return answer(200, ""); }
         if (navigator.canShare?.({ files: [file] })) try { await navigator.share({ title, files: [file] }); return answer(200, ""); } catch (x) { if (x.name === "AbortError" || /cancel/i.test(x.message)) return answer(200, ""); }
         const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); answer(200, "");
       } catch (x) { answer(0, x.message); }

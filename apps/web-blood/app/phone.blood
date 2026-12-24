@@ -71,6 +71,10 @@ struct Phone {
     reader: Reader = Reader {}
     /// What is asked of Libro.fm from here; 0 before anything was.
     libro: u64 = 0
+    /// What is known of a Jellyfin server, in a box that only its part looks into; 0 without one.
+    jelly: u64 = 0
+    /// What phone_news.blood goes by, in a box too.
+    news: u64 = 0
     /// Whether the app's own pages have begun: a gift that opens the app comes before them.
     begun_app: bool = false
     /// A gift was being unpacked when the app was closed, and that was looked after since.
@@ -96,6 +100,8 @@ enum PhoneMsg {
     Add, CloseAdd, AddFiles, AddUpload, AddRefresh, CloseMenu, MenuGone, SheetGone, Dragged
     Hidden, Widget, ConnectNot
     DeskMsg(DeskTurn)
+    /// To the settings of a store: Audible's, or Libro.fm's.
+    Store(bool)
     Files(FilesMsg)
     Own(OwnMsg)
     CoverCame(u32, bool)
@@ -104,6 +110,8 @@ enum PhoneMsg {
     Here(HereMsg)
     Sound(SoundMsg)
     Car(CarMsg)
+    Jelly(JellyMsg)
+    News(NewsMsg)
 }
 
 fn App.is_ipad(a: App) -> bool { a.is_ios() && a.env.ipad }
@@ -149,9 +157,14 @@ fn App.open_phone(mut a: App, mut p: dom.Page<Msg>) {
     a.open_bar(mut p)
     a.open_sound(mut p)
     a.open_car(mut p)
+    if !a.is_admin() { a.ask_access(mut p) }
     a.look_at_phone(mut p)
     if a.stored("operalibre.giftStaged.v1") is .Some { handle(mut a, mut p, .Take(.Sweeps), dom.Heard { now: a.now }) }
 }
+
+/// Whether the server has Audible, which the phone apps ask for readers too.
+@inline(never)
+fn App.ask_access(mut a: App, mut p: dom.Page<Msg>) { if !a.is_alone("") { a.ask(mut p, "GET", "/api/libation/access", .None, .Purchases(.Status)) } }
 
 /// The pages of an account are gone, and everything they had the phone watch was stopped before this.
 @inline(never)
@@ -162,7 +175,7 @@ fn App.close_phone(mut a: App, mut p: dom.Page<Msg>) {
     let engine = Engine { first: a.phone.engine.first, number: a.phone.engine.number }
     let (fold, told) = (a.phone.fold.clone(), a.phone.fold_told)
     let (dropped, returns) = (a.phone.dropped, a.phone.returns)
-    a.phone = Phone { dressed: true, begun_app: true, unpacked: a.phone.unpacked, fold, fold_told: told, dropped, mended: true, returns, engine }
+    a.phone = Phone { dressed: true, begun_app: true, unpacked: a.phone.unpacked, jelly: a.phone.jelly, news: a.phone.news, fold, fold_told: told, dropped, mended: true, returns, engine }
     a.hear_fold(mut p)
     a.hear_links(mut p)
     // A gift that is being looked at begins again, for what it waited for is gone too, and so is a part on its way.
@@ -182,7 +195,7 @@ fn App.at_phone(mut a: App, mut p: dom.Page<Msg>, m: PhoneMsg, h: dom.Heard) {
         .Here(m) => a.at_libro_here(mut p, m, h)
         .Link(l) => a.at_link(mut p, l, h)
         // The server gave no name to the sign-in kept here, so it is asked outright. A refusal has ended it before this.
-        .Known => if went_well(h) { a.enter(mut p, h.text) } else if a.phase != Phase.Ready { a.user = a.cached_user(); if a.user is .Some { a.go(.Ready); a.open_home(mut p) } else { a.go(.Login) } }
+        .Known => if went_well(h) { a.enter(mut p, h.text) } else if a.is_jelly() && h.status == 403 { a.signed_out(mut p) } else if !(no_server(h) && a.try_others(mut p)) { a.no_answer(mut p) }
         .Since => {
             let n = h.text.split(" ")
             if n.len() < 2 { return }
@@ -220,7 +233,9 @@ fn App.at_phone(mut a: App, mut p: dom.Page<Msg>, m: PhoneMsg, h: dom.Heard) {
         .MenuGone => { a.phone.menu_for = 0; a.phone.menu_leaves = .None }
         .Dragged => if a.has(.Rooms) { a.at_rooms(mut p, .Libro(.CloseDetails), h) }
         .SheetGone => { a.phone.leaving_for = 0; a.phone.leaving = .None }
-        .Hidden | .Widget | .ConnectNot => ()
+        .Hidden | .Widget | .ConnectNot | .Jelly(_) => ()
+        .News(n) => a.at_news(mut p, n, h)
+        .Store(audible) => { a.open_tab(mut p, .Settings); let _ = phone_do(mut p, "unfold", "\"on\":\".purchase-provider-settings .store-settings-group:${if audible { "last" } else { "first" }}-of-type\"", .None) }
         .DeskMsg(d) => a.at_desk(mut p, d, h)
         .Files(f) => a.at_files(mut p, f, h)
         .Sound(s) => a.at_sound(mut p, s, h)
@@ -235,8 +250,12 @@ fn App.at_phone(mut a: App, mut p: dom.Page<Msg>, m: PhoneMsg, h: dom.Heard) {
 fn App.phone_takes(mut a: App, mut p: dom.Page<Msg>, m: Msg, h: dom.Heard) -> bool {
     a.feel(mut p, m)
     match m {
+        .Phone(.Jelly(_)) => return false
         .Phone(x) => a.at_phone(mut p, x, h)
         .Shell(.Phone) | .Shell(.Wide) => ()
+        .Shell(.Online) => { a.mend_sign_in(mut p); return false }
+        .Shell(.Focus) => { if seen(h) && on_network(h) { a.mend_sign_in(mut p) }; return false }
+        .Library(.Listed) => { if went_well(h) || h.status == 304 { a.mend_sign_in(mut p) }; return false }
         // The card over the page has a scrim to tap, and on iOS it holds the keyboard.
         .Menu(.Close) | .Menu(.Escape) => ()
         // The way to the shelf is a tab here.
@@ -288,7 +307,7 @@ priv fn App.feel(a: App, mut p: dom.Page<Msg>, m: Msg) {
             _ => ""
         }
         .Queue(.Change(_)) | .Details(.WholeText) | .Details(.AllNarrators) | .Details(.Chapters) | .Details(.Tab(_)) | .Later(.EditBook) | .Later(.AddEbook) | .Later(.Finish) | .Later(.Unplay) | .Verdict(.Choose(_)) => "LIGHT"
-        .Reader(.Toggle) | .Reader(.TogglePlaying) | .Libro(.OpenBook(_)) => "LIGHT"
+        .Reader(.Toggle) | .Reader(.TogglePlaying) | .Libro(.OpenBook(_)) | .Audible(.Bought(.Open(_))) => "LIGHT"
         .Queue(.Continue(_)) => if a.menu.autoplay { "MEDIUM" } else { "" }
         .Phone(.Files(.Get(_))) => "LIGHT"
         .Phone(.Files(.Remove(_))) | .Phone(.Files(.Cancel(_))) => if a.settings.tab == Tab.Settings { "" } else { "LIGHT" }
@@ -309,6 +328,7 @@ fn App.settle_phone(mut a: App, mut p: dom.Page<Msg>) {
     a.settle_files(mut p)
     a.settle_own(mut p)
     a.settle_sound(mut p)
+    if a.has(.Jelly) && a.is_jelly() { a.settle_jelly(mut p) }
     a.settle_car(mut p)
     a.settle_launch(mut p)
     let t = a.settings.tab

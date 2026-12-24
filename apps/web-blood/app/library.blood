@@ -27,6 +27,8 @@ struct Library {
     looked: bool = false
     reading: bool = false
     kept_etag: str = ""
+    /// A book was edited, and what is kept for a start without a server does not say so yet.
+    edited: bool = false
     /// What was bought at Audible, once a book without a description made it worth asking, and for how long it is asked.
     catalog: Vec<rules.LibationBook> = []
     has_catalog: bool = false
@@ -42,7 +44,8 @@ enum LibraryMsg { Kept, Listed, Retry, Awake, Refresh, Refreshed, Stored, Catalo
 
 fn App.library_key(a: App) -> str { "${a.server_key()}:library:${a.user_id()}" }
 fn App.user_id(a: App) -> str { if a.user is .Some(u) { u.id.clone() } else { "" } }
-fn App.is_admin(a: App) -> bool { if a.user is .Some(u) { u.is_admin } else { false } }
+@inline(never)
+fn App.is_admin(a: App) -> bool { if a.user is .Some(u) { u.is_admin && !a.is_jelly() } else { false } }
 
 fn App.at_library(mut a: App, mut p: dom.Page<Msg>, m: LibraryMsg, h: dom.Heard) {
     match m {
@@ -62,7 +65,10 @@ fn App.at_library(mut a: App, mut p: dom.Page<Msg>, m: LibraryMsg, h: dom.Heard)
             a.library.asking_catalog = 0
             if h.status == 200 { a.take_catalog(h.text) }
         }
-        .Stored => if h.status == 1 { let k = a.scoped("$LIBRARY_ETAG:${a.user_id()}"); let e = a.library.kept_etag.clone(); if e.len() > 0 { a.keep(mut p, k, e) } else { a.forget(mut p, k) } }
+        .Stored => if h.status == 1 { let k = a.scoped("$LIBRARY_ETAG:${a.user_id()}"); let e = a.library.kept_etag.clone(); if e.len() > 0 { a.keep(mut p, k, e) } else { a.forget(mut p, k) }; a.library.edited = false } else if a.library.edited {
+            a.library.edited = false
+            a.library.error = "Your changes were saved on the server, but the offline library could not be updated. Save the book's info again before going offline."
+        }
     }
 }
 
@@ -237,5 +243,6 @@ priv fn App.got_refreshed(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
     } else {
         a.set_offline(no_server(h))
         a.library.error = "Library rescan failed."
+        if a.admin.rescanning { a.admin.rescanning = false; a.admin.busy = ""; a.admin.error = said(h, "Rescan failed.") }
     }
 }

@@ -44,7 +44,7 @@ struct Brought { id: str, title: str, by: str, read_by: str, files: Vec<(str, st
 
 /// Whether Libro.fm is asked from this phone: always without a server, and with one when the listener chose that.
 @inline(never)
-fn App.libro_is_here(a: App) -> bool { a.env.plugins.contains("LibroDevice") && (a.is_local() || a.libro.to_phone) }
+fn App.libro_is_here(a: App) -> bool { a.env.plugins.contains("LibroDevice") && (a.is_local() || a.is_jelly() || a.libro.to_phone) }
 
 priv fn read_libro_jobs(text: str) -> Vec<LibroJob> {
     let out: Vec<LibroJob> = []

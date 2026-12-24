@@ -44,7 +44,7 @@ priv fn App.keep_aliases(mut a: App, mut p: dom.Page<Msg>) {
 fn App.checked_address(a: App, raw: str) -> Result<str, str> {
     if !a.env.keeps_tokens() { return .Ok(rules.server_address(raw)) }
     let good = rules.safe_server_address(raw)
-    if a.env.is_native() && good is .Ok(u) { if rules.web_url(u, "") is .Some(x) { if x.host == "localhost" || x.host == "127.0.0.1" || x.host == "[::1]" { return .Err("localhost points to this iPhone. Use the server computer's LAN address, for example http://My-Mac.local:4920.") } } }
+    if a.env.is_native() && good is .Ok(u) { if rules.web_url(u, "") is .Some(x) { if x.host == "localhost" || x.host == "127.0.0.1" || x.host == "[::1]" { return .Err("localhost points to this iPhone. Use the server computer's LAN address, for example http://My-Mac.local:${if a.is_jelly() || (a.phase == Phase.Server && a.door.jelly) { "8096" } else { "4920" }}.") } } }
     good
 }
 
@@ -52,6 +52,7 @@ priv fn App.ping_alias(mut a: App, mut p: dom.Page<Msg>, move then: SettingsMsg)
     let url = a.settings.aliases.to.clone()
     let checked = a.checked_address(url)
     let base = match checked { .Ok(u) => u.clone(), .Err(e) => { a.alias_failed(e); return } }
+    if a.is_jelly() { let _ = a.ask_jelly(mut p, base, "GET", "/api/health", "", 8000, .Settings(then)); return }
     let r = Request { method: "GET", url: "${if base == a.env.origin { "" } else { base }}/api/health", timeout: 8000, credentials: if a.vault().has(url) { "include" } else { "same-origin" } }
     let _ = p.ask("fetch", r.write(), .Some(.Settings(then)))
 }
@@ -60,7 +61,7 @@ priv fn App.alias_failed(mut a: App, why: str) { a.settings.aliases.error = why.
 
 /// Whether what answered is the server this app is connected to.
 priv fn App.alias_answers(mut a: App, h: dom.Heard) -> bool {
-    if !went_well(h) { a.alias_failed(if h.status == 0 { said(h, "Could not reach that address.") } else { "Server responded ${h.status}." }); return false }
+    if !went_well(h) { a.alias_failed(if h.status == 0 || a.is_jelly() { said(h, "Could not reach that address.") } else { "Server responded ${h.status}." }); return false }
     if rules.is_other_server(a.stored(SERVER_ID), rules.read_server_id(h.text)) { a.alias_failed(rules.OTHER_SERVER); return false }
     true
 }
@@ -128,6 +129,7 @@ fn App.at_alias(mut a: App, mut p: dom.Page<Msg>, m: SettingsMsg, h: dom.Heard) 
             o.open('{'); o.field("username", if a.user is .Some(u) { u.username.clone() } else { "" }); o.field("password", a.settings.aliases.sending); o.close('}')
             a.settings.aliases.sending = ""
             let base = rules.server_address(a.settings.aliases.to)
+            if a.is_jelly() { let _ = a.ask_jelly(mut p, base, "POST", "/api/auth/login", o.done(), 8000, .Settings(.AliasIn)); return }
             let r = Request { method: "POST", url: "${if base == a.env.origin { "" } else { base }}/api/auth/login", body: .Some(o.done()), credentials: a.cookies() }
             let _ = p.ask("fetch", r.write(), .Some(.Settings(.AliasIn)))
         }
@@ -174,7 +176,7 @@ fn App.draw_aliases(a: App, mut v: dom.View<Msg>, u: User) {
             }
             if l.asking == id && !known { v.one_of("form", "server-alias-form server-alias-sign-in", "word-$id") { mut v =>
                 v.on("submit.prevent", .Settings(.AliasSignIn))
-                v.el("input", "") { mut v => v.attrs("type=password|autocomplete=current-password"); v.attr("placeholder", "Password for ${u.username}"); v.attr("aria-label", "Password for ${u.username} at $name"); v.flag("required", true); v.value(l.word); v.on("input", .Settings(.AliasWord)) }
+                v.el("input", "") { mut v => v.attrs("type=password|autocomplete=current-password"); v.attr("placeholder", "Password for ${u.username}"); v.attr("aria-label", "Password for ${u.username} at $name"); v.flag("required", !a.is_jelly()); v.value(l.word); v.on("input", .Settings(.AliasWord)) }
                 v.el("button", "download-btn") { mut v => v.attr("type", "submit"); v.flag("disabled", l.trying.len() > 0); icon(mut v, icon_log_in(), 13, true); v.text(" Sign in and use") }
                 v.el("button", "download-btn") { mut v => plain(mut v, .Settings(.NoSignIn)); v.text("Cancel") }
             } }

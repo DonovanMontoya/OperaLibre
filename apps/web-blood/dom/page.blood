@@ -358,6 +358,9 @@ pub fn Page.ask<M>(mut p: Page<M>, what: str, details: str, move then: Option<M>
 pub fn Page.watch<M>(mut p: Page<M>, what: str, details: str, move then: M) -> u32 { p.asks.watch(what, details, move then) }
 pub fn Page.stop<M: std.Storable>(mut p: Page<M>, id: u32) { p.asks.stop(id) }
 
+/// Whether an answer to this is still waited for.
+pub fn Page.awaits<M>(p: Page<M>, id: u32) -> bool { for w in p.asks.waiting { if w.id == id { return true } }; false }
+
 /// Gives the host bytes to keep under a name, for something asked for next.
 pub fn Page.hand<M>(mut p: Page<M>, name: str, bytes: [u8]) { p.asks.out.push_byte(DO_BYTES); put_str(mut p.asks.out, name); put_text(mut p.asks.out, bytes) }
 

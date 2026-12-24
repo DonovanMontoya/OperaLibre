@@ -203,7 +203,7 @@ fn App.at_bought(mut a: App, mut p: dom.Page<Msg>, m: BoughtMsg, h: dom.Heard) {
     match m {
         .Books => {
             a.audible.list.loading = false
-            if a.take_bought(h) { a.look_at_purchases(mut p, 0.0); if a.audible.list.looking { a.judge_coming(); a.look_later(mut p) } } else { a.library.has_catalog = true; a.audible.job_error = "Libation books could not be loaded." }
+            if a.take_bought(h) { if a.is_admin() { a.look_at_purchases(mut p, 0.0) } else if a.env.is_native() { a.ask_access(mut p) }; if a.audible.list.looking { a.judge_coming(); a.look_later(mut p) } } else { a.library.has_catalog = true; a.audible.job_error = "Libation books could not be loaded." }
         }
         .Look => {
             let before = a.audible.list.coming.len()
@@ -287,7 +287,7 @@ priv fn App.owner_name(a: App, k: u64) -> str { let b = a.library.catalog[k]; la
 priv fn name_account(mut l: Vec<(str, str)>, id: str, name: str) { for i in 0..l.len() { if l[i].0 == id { l[i].1 = name.clone(); return } }; l.push((id.clone(), name.clone())) }
 
 /// Puts together the copies of a title in several accounts, and names the accounts.
-priv fn App.gather_bought(mut a: App) {
+fn App.gather_bought(mut a: App) {
     let mark = "${a.library.catalog_reads}|${a.audible.list.changes}"
     if a.audible.list.made_for == mark { return }
     a.audible.list.made_for = mark
@@ -420,11 +420,14 @@ fn App.draw_accounts(a: App, mut v: dom.View<Msg>) {
         let libro: Vec<LibroOwner> = if a.libro.state is .Some(x) { x.owners.clone() } else { [] }
         picker(mut v, "Purchase account", d.anyone, .Anyone) { mut v =>
             option(mut v, "all", "All accounts")
-            if a.is_admin() && d.owners.len() > 0 { v.el("optgroup", "") { mut v => v.attr("label", "Audible"); for o in d.owners { option(mut v, "audible:${o.0}", "Audible · ${o.1}") } } } else { v.skip() }
+            if a.sees_audible() && d.owners.len() > 0 { v.el("optgroup", "") { mut v => v.attr("label", "Audible"); for o in d.owners { option(mut v, "audible:${o.0}", "Audible · ${o.1}") } } } else { v.skip() }
             if libro.len() > 0 { v.el("optgroup", "") { mut v => v.attr("label", "Libro.fm"); for o in libro { option(mut v, "libro:${o.email}", "Libro.fm · ${if o.nickname.len() > 0 { o.nickname } else { o.email }}") } } }
         }
     } else if a.purchases.source == Source.Audible && d.owners.len() > 1 {
-        picker(mut v, "Audible account", d.account, .Account) { mut v => option(mut v, "all", "All Audible accounts"); for o in d.owners { option(mut v, o.0, o.1) } }
+        picker(mut v, "Audible account", d.account, .Account) { mut v => option(mut v, "all", if a.is_ios() { "All accounts" } else { "All Audible accounts" }); for o in d.owners { option(mut v, o.0, o.1) } }
+    } else if a.is_ios() && a.purchases.source == Source.Libro {
+        let libro: Vec<LibroOwner> = if a.libro.state is .Some(x) { x.owners.clone() } else { [] }
+        if libro.len() > 1 { picker(mut v, "Libro.fm account", d.anyone, .Anyone) { mut v => option(mut v, "all", "All accounts"); for o in libro { option(mut v, "libro:${o.email}", if o.nickname.len() > 0 { o.nickname } else { o.email }) } } } else { v.skip() }
     } else { v.skip() }
 }
 
@@ -443,6 +446,7 @@ fn App.draw_audible_activity(a: App, mut v: dom.View<Msg>) {
         }
         v.el("div", "purchase-console-body") { mut v =>
             line(mut v, "", "status", words)
+            if broken > 0 && a.env.is_native() { v.el("button", "purchase-settings-link") { mut v => plain(mut v, .Phone(.Store(true))); icon(mut v, icon_alert_circle(), 14, true); v.text(" $broken Audible account${if broken == 1 { " needs" } else { "s need" }} attention "); icon(mut v, icon_chevron_right(), 14, true) } } else { v.skip() }
             for j in jobs { a.draw_audible_job(mut v, j) }
         }
     }
@@ -498,16 +502,41 @@ priv fn App.draw_standing(a: App, mut v: dom.View<Msg>, i: u64) {
     }
 }
 
+/// A store's name on a phone, with the way to its settings beside it.
+fn store_heading(mut v: dom.View<Msg>, store: str, connected: bool, audible: bool) {
+    v.el("div", "") { mut v => v.words("h2", "", store); if !connected { v.words("p", "", "Connect your account in Settings to browse your purchases.") } }
+    let words = if connected { "Accounts & settings" } else { "Open Settings" }
+    v.el("button", "purchase-settings-link") { mut v => v.attr("aria-label", if connected { "$store accounts & settings" } else { words }); plain(mut v, .Phone(.Store(audible))); v.text("$words "); icon(mut v, icon_chevron_right(), 14, true) }
+}
+
+/// An iPhone counts what every store shown has, once all of them said so.
+fn App.draw_counted(a: App, mut v: dom.View<Msg>) {
+    let order = a.order_words()
+    let audible = a.audible_shown()
+    let libro = a.purchases.source != Source.Audible && !a.audible.list.anyone.starts_with("audible:")
+    let known = (!libro || a.libro.state is .Some) && (!audible || a.library.has_catalog)
+    let (shown, all) = (0u64, 0u64)
+    if libro { if a.libro.state is .Some(x) { shown += a.libro.shown.len(); all += x.books.len() } }
+    if audible { shown += a.audible.list.shown.len(); all += a.audible.list.titles.len() }
+    v.el("div", "library-results-summary purchase-results-summary") { mut v =>
+        v.el("span", "") { mut v => v.attrs("role=status|aria-live=polite|aria-atomic=true"); if known { v.text("$shown of $all purchases") } }
+        v.words("span", "", order)
+    }
+}
+
 fn App.draw_bought(a: App, mut v: dom.View<Msg>) {
     let d = a.audible.list
     let every = a.purchases.source == Source.All
     let on = if a.audible.state is .Some(x) { x.enabled } else { false }
     let there = a.library.has_catalog
     let wrong = if a.audible.job_error.len() > 0 { a.audible.job_error.clone() } else { a.audible.state_error.clone() }
-    if every { v.words("h2", "purchase-provider-heading", "Audible") } else { v.skip() }
+    let native = a.env.is_native()
+    // Known only once the server said how its accounts are.
+    let nobody = native && a.audible.state is .Some && d.owners.len() == 0
+    if native { v.el("section", "libro-catalog") { mut v => v.attr("aria-label", "Audible library"); v.el("header", "libro-catalog-head") { mut v => store_heading(mut v, "Audible", !nobody, true) } } } else if every { v.words("h2", "purchase-provider-heading", "Audible") } else { v.skip() }
     if d.loading || (on && !there) { v.words("div", "empty-state", "Loading Audible library…") } else { v.skip() }
     if wrong.len() > 0 { libation_error(mut v, wrong) } else { v.skip() }
-    if !d.loading && wrong.len() == 0 && there && on && d.shown.len() == 0 { v.words("div", "empty-state", "No Libation books loaded yet.") } else { v.skip() }
+    if !nobody && !d.loading && wrong.len() == 0 && there && on && d.shown.len() == 0 { v.words("div", "empty-state", "No Libation books loaded yet.") } else { v.skip() }
     let view = a.purchases.view.word()
     v.el("div", "audible-list purchase-book-list purchase-book-list--$view audible-list--$view${if every { "" } else { " single-store" }}") { mut v => for i in d.shown {
         let b = a.library.catalog[d.titles[i].book]
@@ -527,7 +556,7 @@ priv fn App.draw_bought_row(a: App, mut v: dom.View<Msg>, i: u64) {
         v.el("div", "audible-copy") { mut v =>
             v.el("strong", "") { mut v => v.el("button", "purchase-book-open") { mut v => v.attr("aria-haspopup", "dialog"); plain(mut v, .Audible(.Bought(.Details(i.to_u32())))); v.text(b.title) } }
             let facts: Vec<str> = [x.clone() for x in [b.authors.clone() ?? "", rules.format_minutes(b.length_minutes), rules.audible_status(t.local_book_id, b.book_status) ?? ""] if x.len() > 0]
-            v.words("span", "", rules.joined(facts, " · "))
+            if a.is_ios() { v.el("span", "audible-row-meta") { mut v => for k in 0..facts.len() { v.words("span", "", if k + 1 < facts.len() { "${facts[k]}\u{a0}·" } else { facts[k] }) } } } else { v.words("span", "", rules.joined(facts, " · ")) }
             v.el("div", "audible-account-tags") { mut v =>
                 v.words("span", "purchase-provider-tag", "Audible")
                 for k in t.accounts { v.one_of("small", "audible-account-badge", a.library.catalog[k].profile_id) { mut v => icon(mut v, icon_key_round(), 10, true); v.text(" "); v.text(a.owner_name(k)) } }

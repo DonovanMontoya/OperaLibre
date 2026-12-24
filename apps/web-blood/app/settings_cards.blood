@@ -15,7 +15,7 @@ fn App.draw_settings(a: App, mut v: dom.View<Msg>) {
         v.attr("aria-label", "Settings")
         v.el("header", "settings-head") { mut v =>
             v.el("div", "settings-heading") { mut v => v.el("span", "eyebrow") { mut v => icon(mut v, icon_settings(), 13, true); v.text(" The Study") }; v.words("h1", "", "Settings") }
-            if u.is_admin { v.el("button", "settings-admin-button") { mut v => plain(mut v, .Later(.Administration)); glyph(mut v, icon_user_cog(), 18, "1.6", ""); v.words("span", "", "Administration"); icon(mut v, icon_chevron_right(), 15, true) } }
+            if a.is_admin() { v.el("button", "settings-admin-button") { mut v => plain(mut v, .Later(.Administration)); glyph(mut v, icon_user_cog(), 18, "1.6", ""); v.words("span", "", "Administration"); icon(mut v, icon_chevron_right(), 15, true) } }
         }
         v.el("div", "settings-cards") { mut v =>
             v.el("div", "settings-upper") { mut v =>
@@ -23,14 +23,14 @@ fn App.draw_settings(a: App, mut v: dom.View<Msg>) {
                 pane_guide(mut v, "Listening & sources")
                 a.draw_speed_card(mut v)
                 a.draw_display_card(mut v)
-                if a.is_local() { v.skip() } else { v.el("section", "settings-card") { mut v => fold(mut v, "behavior-settings", icon_flask_conical(), "Beta Features", "Optional features to try") { mut v => setting(mut v, "Audio clips", "", a.menu.clipping, false, false, "Save and share private passages. Off by default; remembered on this device. Turning it off keeps saved clips.", .Menu(.Clipping)) } } }
+                if a.is_alone("") { v.skip() } else { v.el("section", "settings-card") { mut v => fold(mut v, "behavior-settings", icon_flask_conical(), "Beta Features", "Optional features to try") { mut v => setting(mut v, "Audio clips", "", a.menu.clipping, false, false, "Save and share private passages. Off by default; remembered on this device. Turning it off keeps saved clips.", .Menu(.Clipping)) } } }
                 a.draw_behavior_card(mut v)
                 a.draw_stores_card(mut v)
             }
             v.el("div", "settings-lower") { mut v =>
                 v.attrs("role=region|aria-label=Device and account settings. Scrolls independently.|tabindex=0")
                 pane_guide(mut v, "Device & account")
-                v.el("div", "settings-device-cards") { mut v => if a.is_local() { v.skip() } else { a.draw_sharing(mut v, u) }; if a.env.is_native() && a.helpers.open { a.draw_assistants_card(mut v, false) } else { v.skip() }; a.draw_device_card(mut v); if a.is_local() { v.skip() } else { a.draw_downloads_card(mut v) }; a.draw_connection_card(mut v, u) }
+                v.el("div", "settings-device-cards") { mut v => if a.is_alone("") { v.skip() } else { a.draw_sharing(mut v, u) }; if a.env.is_native() && a.helpers.open { a.draw_assistants_card(mut v, false) } else { v.skip() }; a.draw_device_card(mut v); if a.is_local() { v.skip() } else { a.draw_downloads_card(mut v) }; a.draw_connection_card(mut v, u) }
                 v.el("footer", "settings-privacy") { mut v => v.attr("aria-label", "Privacy"); privacy_link(mut v, false) }
             }
         }
@@ -120,8 +120,8 @@ priv fn App.draw_behavior_card(a: App, mut v: dom.View<Msg>) {
     let s = a.settings
     v.el("section", "settings-card") { mut v => fold(mut v, "behavior-settings", icon_sliders_horizontal(), "Behavior", "Playback, navigation, and reading preferences for this device") { mut v =>
         setting(mut v, "Play when opening a book in progress", "", a.menu.autoplay, false, false, "Start playback when you tap a book you are partway through in Up Next. The play button always starts playback.", .Menu(.Autoplay))
-        if a.is_local() { v.skip() } else { setting(mut v, "Remove downloads when finished", "", s.drops, false, false, "Deletes a book's downloaded copy from this device when you finish it. The book stays in your library to stream or download again.", .Settings(.Drops)) }
-        if a.is_local() { v.skip() } else { setting(mut v, "Audio previews", "", a.menu.previews, false, false, "Show a Preview bar beneath a book’s cover that plays its opening minutes.", .Menu(.Previews)) }
+        if a.is_local() || a.is_demo() || !a.may_load() { v.skip() } else { setting(mut v, "Remove downloads when finished", "", s.drops, false, false, "Deletes a book's downloaded copy from this device when you finish it. The book stays in your library to stream or download again.", .Settings(.Drops)) }
+        if a.is_alone("") { v.skip() } else { setting(mut v, "Audio previews", "", a.menu.previews, false, false, "Show a Preview bar beneath a book’s cover that plays its opening minutes.", .Menu(.Previews)) }
         setting(mut v, "Receive book gifts", "", s.gifts, false, false, "Experimental. Opens gift links from people who run their own OperaLibre server. Nothing downloads until you accept a gift.", .Settings(.Gifts))
         setting(mut v, "Games tab", "", s.games, false, false, "Shows optional, on-device games in the app navigation.", .Settings(.Games))
         setting(mut v, "Page turn animation", "", s.turns, false, false, "Curls the page over like paper when you turn it in the ebook reader.", .Settings(.PageTurn))
@@ -144,14 +144,16 @@ priv fn App.draw_follow_timing(a: App, mut v: dom.View<Msg>) {
     }
 }
 
-/// How the shops stand. What is inside each group belongs to the shops' own pages.
+/// The shops: how they stand, and in each group what the shop's own page has about its accounts.
 priv fn App.draw_stores_card(a: App, mut v: dom.View<Msg>) {
-    let (broken, count) = (a.purchases.broken, a.purchases.accounts)
+    let (broken, count) = (a.purchases.broken, a.audible.list.owners.len())
+    let own = a.env.plugins.contains("LibroDevice")
+    if (a.is_local() || a.is_jelly()) && !own { v.skip(); return }
     v.el("section", "settings-card purchase-provider-settings") { mut v =>
         label(mut v, icon_cloud_download(), "Book stores")
         v.words("p", "settings-hint", "Connections and download behavior live here. Get books stays focused on finding titles.")
-        v.el("details", "store-settings-group") { mut v => let phone = a.env.is_native(); summary(mut v, "Libro.fm", if phone { a.libro_count() } else { "Account and download settings" }); if phone { v.el("div", "store-settings-body") { mut v => a.draw_libro_settings(mut v) } } else { v.bare("div", "store-settings-body") } }
-        if a.is_admin() { v.el("details", "store-settings-group") { mut v => summary(mut v, "Audible", if broken > 0 { "$broken account${if broken == 1 { " needs" } else { "s need" }} attention" } else { "$count connected account${if count == 1 { "" } else { "s" }}" }); v.bare("div", "store-settings-body") } }
+        v.el("details", "store-settings-group") { mut v => summary(mut v, "Libro.fm", a.libro_count()); v.el("div", "store-settings-body") { mut v => a.draw_libro_settings(mut v) } }
+        if a.sees_audible() { v.el("details", "store-settings-group") { mut v => summary(mut v, "Audible", if broken > 0 { "$broken account${if broken == 1 { " needs" } else { "s need" }} attention" } else { "$count connected account${if count == 1 { "" } else { "s" }}" }); a.draw_audible_settings(mut v) } }
     }
 }
 
@@ -175,15 +177,15 @@ priv fn App.draw_downloads_card(a: App, mut v: dom.View<Msg>) {
 
 priv fn App.draw_connection_card(a: App, mut v: dom.View<Msg>, u: User) {
     let address = a.server_url()
-    let local = a.is_local()
+    let (local, demo) = (a.is_local(), a.is_demo())
     v.el("section", "settings-card") { mut v =>
         label(mut v, icon_network(), "Connection")
-        v.el("div", "settings-kv") { mut v => v.words("span", "", "Server"); v.el("span", "settings-value settings-server-value") { mut v => if local { v.text("Not connected · on-device only") } else { v.words("strong", "", "OperaLibre"); v.words("span", "", address) } } }
-        v.el("div", "settings-kv") { mut v => v.words("span", "", "Signed in as"); v.words("span", "settings-value", "${u.username} · ${if local { "No account required" } else if u.is_owner { "Owner" } else if u.is_admin { "Administrator" } else { "Reader" }}") }
-        if local { v.skip() } else { a.draw_aliases(mut v, u) }
+        v.el("div", "settings-kv") { mut v => v.words("span", "", "Server"); v.el("span", "settings-value settings-server-value") { mut v => if local { v.text("Not connected · on-device only") } else if demo { v.text("On-device demo · no network connection") } else { v.words("strong", "", if a.is_jelly() { "Jellyfin" } else { "OperaLibre" }); v.words("span", "", address) } } }
+        v.el("div", "settings-kv") { mut v => v.words("span", "", "Signed in as"); v.words("span", "settings-value", "${u.username} · ${if local { "No account required" } else if demo { "Demo reader" } else if u.is_owner { "Owner" } else if u.is_admin { "Administrator" } else { "Reader" }}") }
+        if local || demo { v.skip() } else { a.draw_aliases(mut v, u) }
         v.el("div", "settings-actions") { mut v =>
             if local { action(mut v, "download-btn connection-primary", icon_network(), "Connect a server", false, .Phone(.Own(.Connect))) }
-            if u.is_admin { action(mut v, "download-btn", icon_upload(), "Upload audiobook", false, .Later(.Upload)) }
+            if a.is_admin() { action(mut v, "download-btn", icon_upload(), "Upload audiobook", false, .Later(.Upload)) }
             action(mut v, "download-btn connection-sign-out", icon_log_out(), if local { "Leave local mode" } else { "Sign out" }, false, .Menu(.Leave))
         }
     }

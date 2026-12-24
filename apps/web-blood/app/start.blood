@@ -6,6 +6,7 @@ const SERVER_IDENTITY: str = "operalibre.serverIdentityUrl"
 const SERVER_ID: str = "operalibre.serverId"
 const SERVER_TYPE: str = "operalibre.serverType"
 const CREDENTIALS: str = "operalibre.credentials.v2"
+const JELLYFIN_DEVICE: str = "operalibre.jellyfinDeviceId"
 const DEMO_MODE: str = "operalibre.demoMode"
 const ALIASES: str = "operalibre.serverAliases"
 const CACHED_USER: str = "operalibre.offlineUser"
@@ -28,10 +29,11 @@ fn App.token(a: App) -> Option<str> {
 fn App.server_key(a: App) -> str {
     if a.is_local() { return "device-local" }
     // An address is ASCII once it is normal, so its bytes are what JavaScript counts too.
-    let value = "operalibre:${std.text.ascii_lower_str(a.stored(SERVER_IDENTITY) ?? a.server_url())}"
+    let kind = if a.is_jelly() { "jellyfin" } else { "operalibre" }
+    let value = "$kind:${std.text.ascii_lower_str(a.stored(SERVER_IDENTITY) ?? a.server_url())}"
     let h: u32 = 0x811c9dc5
     for i in 0..value.len() { h = (h ^ value.byte(i).to_u32()).wrapping_mul(0x01000193) }
-    "operalibre-${std.text.fmt_hex_u64(h.to_u64(), 8)}"
+    "$kind-${std.text.fmt_hex_u64(h.to_u64(), 8)}"
 }
 fn App.scoped(a: App, key: str) -> str { "${a.server_key()}:$key" }
 /// Keeps who is signed in, in the server's own words, and answers who that is.
@@ -48,11 +50,11 @@ fn App.cached_user(a: App) -> Option<User> {
 fn start(mut a: App, mut p: dom.Page<Msg>) {
     // In a phone's shell its own part and stylesheet come first; see phone.blood.
     if a.env.is_native() && !a.phone.dressed { a.fetch_part(mut p, .Phone, false); return }
+    if a.is_jelly() && !a.has(.Jelly) { a.fetch_part(mut p, .Jelly, false); return }
     a.apply_colors(mut p)
     a.start_settings(mut p)
+    a.drop_unknown(mut p)
     if a.env.is_native() { a.mend_address(mut p) }
-    // Set again on connecting. A type left by an app that knew more kinds of server means nothing here.
-    a.forget(mut p, SERVER_TYPE)
     if a.stored(CREDENTIALS) is .None { a.keep(mut p, CREDENTIALS, "{}") }
     if a.is_demo() { a.open_demo(mut p); return }
     if a.env.is_native() && a.opens_local(mut p) { return }
@@ -62,15 +64,25 @@ fn start(mut a: App, mut p: dom.Page<Msg>) {
     a.check(mut p)
 }
 
+/// A server of a kind this app does not talk to is no server of ours: what was kept for it goes, and the page that asks for
+/// a server says why. Its own kind is written anew on connecting.
+priv fn App.drop_unknown(mut a: App, mut p: dom.Page<Msg>) {
+    let kind = a.stored(SERVER_TYPE)
+    if kind == Option<str>.Some("jellyfin") && a.is_ios() { return }
+    a.forget(mut p, SERVER_TYPE); a.forget(mut p, JELLYFIN_DEVICE)
+    if kind is .None || kind == Option<str>.Some("operalibre") { return }
+    a.phone.dropped = true
+    for k in [SERVER_URL, SERVER_IDENTITY, SERVER_ID, ALIASES] { a.forget(mut p, k) }
+    a.keep(mut p, CREDENTIALS, "{}")
+}
+
 fn App.check(a: App, mut p: dom.Page<Msg>) { a.ask_within(mut p, "GET", "/api/auth/status", .None, 8000, .Status) }
 
 fn App.got_status(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
     let got: Option<Status> = if went_well(h) { read_status(h.text) } else { .None }
     let .Some(s) = got else {
-        // No answer, or none that makes sense: what was there last time is better than a closed door.
-        if a.phase == Phase.Ready { return }
-        a.user = a.cached_user()
-        if a.user is .Some { a.go(.Ready); a.open_home(mut p) } else { a.go(.Login) }
+        if a.env.is_native() && no_server(h) && a.try_others(mut p) { return }
+        a.no_answer(mut p)
         return
     }
     if s.setup_required {
@@ -84,6 +96,13 @@ fn App.got_status(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
         a.enter(mut p, s.user)
         if a.stored(SERVER_ID) is .None { a.pin(mut p) }
     } else if a.env.is_native() && a.token() is .Some { a.ask_within(mut p, "GET", "/api/auth/me", .None, 8000, .Phone(.Known)) } else { a.to_the_door(mut p) }
+}
+
+/// No answer, or none that makes sense: what was there last time is better than a closed door.
+fn App.no_answer(mut a: App, mut p: dom.Page<Msg>) {
+    if a.phase == Phase.Ready { return }
+    a.user = a.cached_user()
+    if a.user is .Some { a.go(.Ready); a.open_home(mut p) } else { a.go(.Login) }
 }
 
 fn App.enter(mut a: App, mut p: dom.Page<Msg>, text: str) {
@@ -126,7 +145,7 @@ fn App.to_the_door(mut a: App, mut p: dom.Page<Msg>) {
 
 /// Asks the server its name, so that another one at the same address is never taken for it.
 /// The sign-in stays out of it: who it is, is what is asked.
-fn App.pin(a: App, mut p: dom.Page<Msg>) { if a.is_demo() { return }; let r = Request { method: "GET", url: "${a.base()}/api/health", timeout: 8000, credentials: a.cookies() }; let _ = p.ask("fetch", r.write(), .Some(.Pinned)) }
+fn App.pin(a: App, mut p: dom.Page<Msg>) { if a.is_demo() || a.ask_inside(mut p, "GET", "/api/health", "", 8000, .Pinned) is .Some { return }; let r = Request { method: "GET", url: "${a.base()}/api/health", timeout: 8000, credentials: a.cookies() }; let _ = p.ask("fetch", r.write(), .Some(.Pinned)) }
 fn App.got_pin(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
     if !went_well(h) { return }
     let id = std.text.trim(text_in(h.text, "serverId")).clone()

@@ -49,11 +49,13 @@ priv fn App.refresh_stores(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
 
 /// Where in the page something of the rooms is drawn.
 @derive(Copy, Eq)
-enum Corner { SyncTools, Resync, Ledger, Windows, Settings, Store, StoreSettings, Notes, SheetNotes }
+enum Corner { Accounts, Counted, SyncTools, Resync, Ledger, Windows, Settings, Store, StoreSettings, Notes, SheetNotes }
 
 @inline(never)
 fn App.draw_room(a: App, mut v: dom.View<Msg>, r: Corner) {
     match r {
+        .Accounts => a.draw_accounts(mut v)
+        .Counted => a.draw_counted(mut v)
         .Notes => a.draw_chapter_notes(mut v, PAGE_NOTES)
         .SheetNotes => a.draw_chapter_notes(mut v, SHEET_NOTES)
         .Resync => a.draw_resync(mut v)
@@ -63,10 +65,10 @@ fn App.draw_room(a: App, mut v: dom.View<Msg>, r: Corner) {
         .Settings => a.draw_settings(mut v)
         // What a store has, and above it the accounts and what is being fetched.
         .Store => { if a.purchases.source != Source.Audible { a.draw_libro(mut v, false) } else { v.skip() }; if a.audible_shown() { a.draw_bought(mut v) } }
-        .StoreSettings => { let on = a.audible_shown(); if on { a.draw_audible(mut v) } else { v.skip() }; a.draw_accounts(mut v); if on { a.draw_audible_activity(mut v) } }
+        .StoreSettings => { let on = a.audible_shown(); if on && !a.env.is_native() { a.draw_audible(mut v) } else { v.skip() }; if a.is_ios() { v.skip() } else { a.draw_accounts(mut v) }; if on { a.draw_audible_activity(mut v) } }
     }
 }
 /// The same from outside, where the part may still be missing.
 fn App.room(a: App, mut v: dom.View<Msg>, r: Corner) { if a.has(.Rooms) { a.draw_room(mut v, r) } else { v.skip() } }
 @inline(never)
-fn App.stores_busy(a: App) -> bool { a.audible_refreshing() }
+fn App.stores_busy(a: App) -> bool { a.audible_shown() && a.audible_refreshing() }

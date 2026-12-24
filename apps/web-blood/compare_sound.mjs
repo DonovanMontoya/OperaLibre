@@ -7,7 +7,7 @@ const plainValue = (v, k) => typeof v === "string" ? (/^[0-9a-f]{32}$/.test(v) |
 function alikeValue(a, b, k = "") {
   // React notes a paused place again when it moved the clock there; here only what is heard or chosen is noted.
   if (k === "priorBranches" && !(a && b)) return Object.keys(a ?? b ?? {}).length <= 1;
-  if (k === "parentEditId" || k === "sequence" || k === "syncStatus" && a === "pending" && b === "synced" || k === "accepted" && a === undefined && b === true) return true; a = plainValue(a, k); b = plainValue(b, k); if (a === b || (a ?? null) === (b ?? null)) return true; if (typeof a === "number" && typeof b === "number") return PLACES.test(k) && Math.abs(a - b) <= 2; if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (k === "parentEditId" || k === "sequence" || k === "syncStatus" && a === "pending" && b === "synced" || k === "accepted" && a === undefined && b === true) return true; a = plainValue(a, k); b = plainValue(b, k); if (a === b || (a ?? null) === (b ?? null)) return true; if (typeof a === "number" && typeof b === "number") return k === "PositionTicks" ? Math.abs(a - b) <= 3e7 : PLACES.test(k) && Math.abs(a - b) <= 2; if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
   const keys = o => k === "priorBranches" ? Object.keys(o).map((_, i) => i) : Object.keys(o); if (k === "priorBranches") { const [x, y] = [a, b].map(Object.values); return x.length === y.length && x.every((n, i) => Math.abs(n - y[i]) <= 2); } // How often a place was noted before is a matter of the clock.
   return [...new Set([...keys(a), ...keys(b)])].every(x => alikeValue(a[x], b[x], x));
 }
@@ -20,6 +20,8 @@ function settledList(k, l, diary) {
   if (/^PUT .*progress$/.test(k)) return l.filter((x, i) => x[2].intentionalSeek || i === l.length - 1).filter((x, i, all) => !i || x[2].trackId !== all[i - 1][2].trackId || Math.abs(x[2].positionSeconds - all[i - 1][2].positionSeconds) > 0.05)
     // A chosen place, told once by itself and once a moment later, is one place.
     .reduce((l, x) => { const o = l.at(-1); if (o && o[2].trackId === x[2].trackId && Math.abs(o[2].positionSeconds - x[2].positionSeconds) <= 2) { l[l.length - 1] = [x[0], x[1], { ...x[2], ...(o[2].intentionalSeek && { intentionalSeek: true }), ...(o[2].intentionalRegression && { intentionalRegression: true }), ...(o[2].intentionalSeek && { baseUpdatedAt: o[2].baseUpdatedAt }) }]; } else l.push(x); return l; }, []);
+  // Jellyfin is told places file by file: the last of each stretch in one file counts.
+  if (/Sessions\/Playing\/Progress$/.test(k)) return l.filter((x, i) => i === l.length - 1 || l[i + 1][2].ItemId !== x[2].ItemId);
   if (/listening-events$/.test(k)) { return diary ? l : l.filter(x => x[2].kind !== "sessionEnded"); } return l;
 }
 // The requests to each address in their order, and how each reported place follows the one before.

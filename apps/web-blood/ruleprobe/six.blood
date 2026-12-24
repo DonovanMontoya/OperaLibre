@@ -32,6 +32,12 @@ fn six(f: str, a: Args) -> Option<str> {
         "giftMap" => "${rules.is_gift_map(a.s(0), a.n(1))}"
         "giftBook" => gift_book(a.s(0), a.s(1), a.s(2))
         "giftRecovery" => try { rules.read_recovery(a.s(0), a.s(1))?.said() } catch { _ => "null" }
+        "jellyUser" => rules.jellyfin_user(a.s(0)) ?? "null"
+        "jellyBooks" => if rules.jellyfin_books(a.s(0)) is .Some(l) { let v: Vec<str> = ["{\"book\":${b.text},\"place\":${place_json(b.progress)}}" for b in l]; "[${std.text.join(v, ",")}]" } else { "null" }
+        "jellyPlace" => try { let l = std.json.decode<Vec<rules.Track>>(a.s(2))?; if rules.jellyfin_place(a.s(0), a.s(1), l) is .Some(p) { place_json(p) } else { "\"missing\"" } } catch { _ => "\"unreadable\"" }
+        "jellyTicks" => onum(rules.to_ticks(a.n(0)))
+        "formText" => json(rules.form_text(a.s(0)))
         _ => return .None,
     })
 }
+priv fn place_json(p: Option<rules.Progress>) -> str { if p is .Some(x) { let o = rules.Out.new(); x.write(mut o); o.done() } else { "null" } }

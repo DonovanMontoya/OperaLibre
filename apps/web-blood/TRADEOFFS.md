@@ -26,13 +26,13 @@ Measured 2026-12-23, packed with Brotli as the web app's files are:
 
 | | React | Blood |
 |---|---|---|
-| What the first page loads | 207 KB | **190 KB**, and 13 KB of script |
+| What the first page loads | 207 KB | **191 KB**, and 13 KB of script |
 | The player and a book's page, right after the first screen, or at once when a book is in the player | in the first page | 134 KB |
 | The menu, filters and news, right after the first screen | in the first page | 18 KB |
 | The player's sheets, clips, samples and small window | in the first page | 55 KB |
 | Signing in | in the first page | 7 KB |
-| Settings, administration, stores, gifts, dialogs | about 95 KB | 298 KB, and 28 KB shared with other parts |
-| Year in review | part of the above | 72 KB, and 10 KB of script and shaders |
+| Settings, administration, stores, gifts, dialogs | about 95 KB | 303 KB, and 33 KB shared with other parts |
+| Year in review | part of the above | 76 KB, and 10 KB of script and shaders |
 | Games | not measured alone | 69 KB |
 | The EPUB reader | about 30 KB, estimated | 112 KB, and 4 KB of script |
 
@@ -48,9 +48,9 @@ Measured 2026-12-23, packed with Brotli as the web app's files are:
   browser to spare data. A click on something that is still on its way waits for it. A part of another build cannot be
   joined to the running app; the page is then loaded again.
 - The reader is fetched when a book with an EPUB is looked at, but not when data is spared.
-- The phone apps load one more part (180 KB) and script (12 KB) from their own files, and 69 KB when a gift is opened. Browsers
-  never fetch them.
-- Building the app takes 2.3 GB of memory. With less, the compiler stops without saying why.
+- The phone apps load one more part (183 KB) and script (13 KB) from their own files, 70 KB when a gift is opened, and 32 KB
+  with a Jellyfin server. Browsers never fetch them.
+- Building the app takes up to 3 GB of memory. With less, the compiler stops without saying why.
 
 ## Compared with React
 
@@ -59,17 +59,17 @@ keyboard is, what was asked of the server and what was stored.
 
 | 2026-12-23, all areas together | Checks | Differences |
 |---|---|---|
-| `verify_start`: choosing a server, claiming it, signing in | 37 | 0 |
+| `verify_start`: choosing a server, claiming it, signing in | 68 | 0 |
 | `verify_shelf`: shelf, search, book page, menu | 469 | 0 |
 | `verify_player`, `verify_player_more`: playing and keeping the place | 1,441 | 1, see below |
 | `verify_settings`: ledger, year in review, settings | 723 | 0 |
 | `verify_admin`: administration, stores, dialogs | 657 | 0 |
 | `verify_audible`: purchases at Audible, 3,000 of them too | 243 | 0 |
-| `verify_parts`: parts that come late, not at all or from another build | 63 | 0 |
+| `verify_parts`: parts that come late, not at all or from another build | 66 | 0 |
 | `verify_games`: the five games, with the same dice | 426 | 1, see below |
 | `verify_gifts`, `verify_gift_setup`: giving a book, and the owner's broker over HTTPS | 404 | 0 |
 | `verify_notes`: chapter notes on a book's page and the player's sheet | 107 | 0 |
-| `verify_demo`: the demo, with reading and following its book | 43 | 0 |
+| `verify_demo`: the demo, with its book and its year in review | 100 | 0 |
 | `verify_reader`: pages, looks, following, sync, and books that mean harm | 479 | 0 |
 | `verify_phone`: the phone apps' layout | 603 | 0 |
 | `verify_phone_files`, `_local`, `_update`: books on the phone, and going from React's app to this one and back | 1,536 | 0 |
@@ -77,8 +77,13 @@ keyboard is, what was asked of the server and what was stored.
 | `verify_phone_reader`: reading and following on the phone | 786 | 0 |
 | `verify_phone_gifts`: receiving gifts, hostile ones too | 1,120 | 1, see below |
 | `verify_phone_libro`: Libro.fm on the phone | 392 | 0 |
+| `verify_phone_stores`: the stores on the phone | 678 | 0 |
+| `verify_phone_servers`: Jellyfin, several addresses, servers no longer supported | 493 | 0 |
+| `verify_phone_news`: news, sharing, and what else only the phone apps do | 302 | 0 |
 
-Scenarios that differed in the full run were repeated on the last build, and only these stayed. When the player's sheet opens, the
+The last full run had 11 differences. Repeated up to five times, those of the player and the reader came and went: the two apps
+report a place at different moments, and with other tests beside them they are sometimes caught in between. The place that was
+kept was the same. These stayed. When the player's sheet opens, the
 two apps move the keyboard at different moments. In Orrery the bodies lie in the same places, but turned by a few degrees: how
 they roll depends on when the browser draws. A damaged entry in the list of unfinished gifts is kept as `null`; neither app
 acts on it.
@@ -116,6 +121,10 @@ Measured on each area alone, before they were put together, on a busy machine.
   kept; the player goes back to where the listener was. Told to play at the end of a file it goes on with the next one, where
   a browser would begin the file anew. React loses the place both times.
 - When the iPhone's player went on to the next file just as the app opened, it is asked again before an older place is loaded.
+- A rescan that fails says why. React says "Library rescan complete." even then.
+- A book's edit is confirmed at once. If the copy for a start without a server cannot be written, the shelf says so; React
+  keeps the form open.
+- Signing out of Jellyfin reports the end of listening first, while the sign-in still holds.
 - If the sign-in is over when an Audible title is added, it is not asked for. React still sends that request.
 - An unfinished gift is taken up once at each start of the app, not with every load of the library. If the account changes
   while a gift is open, it goes back to its wrapping.
@@ -144,6 +153,8 @@ Measured on each area alone, before they were put together, on a busy machine.
 - Gifts were received from a made-up sender on this computer: no real phone, no relay, no two networks. Libro.fm on the phone
   was tried without a server only.
 - Dragging in Up Next was only tried with made-up touches.
+- No real Jellyfin server. A finished book that is played again stays "Finished" on the shelf until the next report; if the
+  app is closed within seconds, it may not open with that book.
 - Fingers, screen readers, other keyboards and languages.
 - Real sound: the tests play generated files, and nobody has listened to the volume boost.
 - **No real phone.** Downloads, the phone's own player, its lock screen and CarPlay ran against made-up plugins. Listening at
@@ -155,7 +166,6 @@ Measured on each area alone, before they were put together, on a busy machine.
 
 ## Not ported
 
-- The demo's year in review.
-- What is inside the Audible group in Settings.
-- The phone's own layout of the list of purchases.
-- Messages about servers that are no longer supported, and Jellyfin.
+- React keeps the news and the list of Audible purchases for the next start of the app; here they are fetched anew.
+- React and this app were compared by what the tests do and by going through its source file by file. Something small may
+  have been missed.

@@ -10,10 +10,16 @@ const DEMO_ABOUT: str = "Down the Rabbit-Hole from Lewis Carroll’s Alice’s A
 const DEMO_TITLE: str = "Alice’s Adventures in Wonderland"
 
 /// Only the books on the phone itself, without a server.
+@inline(never)
 fn App.is_local(a: App) -> bool { a.env.is_native() && a.stored(LOCAL_MODE) == Option<str>.Some("true") }
 const LOCAL_MODE: str = "operalibre.localMode"
-/// No server is asked: there is none, or the book is one it cannot know.
-fn App.is_alone(a: App, path: str) -> bool { a.is_demo() || (a.env.is_native() && (a.is_local() || path.starts_with("/api/books/device%3A"))) }
+/// No OperaLibre server is asked: there is none, or the book is one it cannot know.
+@inline(never)
+fn App.is_alone(a: App, path: str) -> bool { a.is_demo() || (a.env.is_native() && (a.is_local() || a.is_jelly() || path.starts_with("/api/books/device%3A"))) }
+/// The server is Jellyfin, which only the iPhone and iPad apps can talk to.
+@inline(never)
+fn App.is_jelly(a: App) -> bool { a.env.platform == "ios" && a.stored(SERVER_TYPE) == Option<str>.Some("jellyfin") && !a.is_demo() && !a.is_local() }
+@inline(never)
 fn App.is_demo(a: App) -> bool { a.stored(DEMO_MODE) == Option<str>.Some("true") }
 
 fn App.open_demo(mut a: App, mut p: dom.Page<Msg>) {

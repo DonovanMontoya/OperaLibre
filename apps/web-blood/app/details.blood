@@ -173,7 +173,7 @@ priv fn App.keep_action(a: App, mut v: dom.View<Msg>, b: rules.Book, small: bool
     }
 }
 priv fn App.edit_action(a: App, mut v: dom.View<Msg>, b: rules.Book, small: bool) {
-    if a.is_admin() {
+    if a.is_admin() && b.source != "device" {
         v.el("button", "${if small { "book-action" } else { "download-btn" }} book-action-edit") { mut v => v.attr("aria-label", "Edit info for ${b.title}"); v.attr("title", "Edit book info"); plain(mut v, .Later(.EditBook)); action_face(mut v, small, icon_pencil(), "Edit", "Edit info") }
     } else if small { v.el("span", "book-action book-action-edit is-unavailable") { mut v => v.attr("title", "Editing is not available for this book"); action_face(mut v, true, icon_pencil(), "Edit", "") } }
 }
@@ -337,7 +337,7 @@ fn App.draw_reactions(a: App, mut v: dom.View<Msg>, b: rules.Book) {
     let others = false
     for r in b.shared_progress { if r.status != "notStarted" { others = true } }
     if !others && b.reading_status() != rules.ReadingStatus.Finished { return }
-    if a.is_demo() || b.source == "device" { v.skip(); return }
+    if a.is_alone("") || b.source == "device" { v.skip(); return }
     v.el("div", "book-reactions") { mut v =>
         a.draw_verdict(mut v, b)
         if !others { return }

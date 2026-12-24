@@ -16,20 +16,14 @@ priv fn signed_out_accounts(text: str) -> u64 {
     n
 }
 
-priv fn all_accounts(text: str) -> u64 {
-    let r = rules.Reader.new(text)
-    let ids: Vec<str> = []
-    if r.object() { while r.key() is .Some(k) { if k == "accounts" { if r.list() { while r.more() { let id = text_in(r.raw(), "id"); if !ids.contains(id) { ids.push(id) } } } } else { r.skip() } } }
-    ids.len()
-}
-
 struct Purchases {
     source: Source = .Local
     last: Source = .All
     view: ShelfView = .List
     /// Audible accounts that need a new sign-in.
     broken: u64 = 0
-    accounts: u64 = 0
+    /// The phone apps show Audible to readers too, once the server says that it has it.
+    open: bool = false
     etag: str = ""
     asked: f64 = 0.0
     /// How many of the titles at Audible are listed and how many there are, for the line above them, and whether they are on their way.
@@ -52,7 +46,8 @@ fn App.look_at_purchases(mut a: App, mut p: dom.Page<Msg>, gap: f64) {
     let _ = a.ask_again(mut p, "/api/libation/status", etag, "", .Purchases(.Status))
 }
 
-priv fn App.stores(a: App) -> Vec<Source> { let l: Vec<Source> = [.All, .Libro]; if a.is_admin() { l.push(.Audible) }; l }
+fn App.sees_audible(a: App) -> bool { a.is_admin() || a.purchases.open }
+priv fn App.stores(a: App) -> Vec<Source> { let l: Vec<Source> = [.All, .Libro]; if a.sees_audible() { l.push(.Audible) }; l }
 
 fn App.show_source(mut a: App, s: Source) {
     if s == a.purchases.source { return }
@@ -64,7 +59,7 @@ fn App.show_source(mut a: App, s: Source) {
 
 /// The accounts at Audible. The badge is here, and the page about them may not be.
 fn App.stores_told(mut a: App, mut _p: dom.Page<Msg>, h: dom.Heard) {
-    if h.status == 200 { a.purchases.etag = h.tag.clone(); a.purchases.broken = signed_out_accounts(h.text); a.purchases.accounts = all_accounts(h.text) }
+    if h.status == 200 { a.purchases.etag = h.tag.clone(); a.purchases.broken = signed_out_accounts(h.text) }
     if h.status == 200 || a.parts.audible is .None { a.parts.audible = .Some(h.clone()) }
 }
 
@@ -74,7 +69,7 @@ priv fn App.show_tab(mut a: App, s: Source) { a.audible.list.account = "all"; a.
 fn App.at_purchases(mut a: App, mut p: dom.Page<Msg>, m: PurchasesMsg, h: dom.Heard) {
     match m {
         .Show(s) => a.show_source(s)
-        .GetBooks => a.show_source(if a.purchases.last == Source.Audible && !a.is_admin() { .Libro } else { a.purchases.last })
+        .GetBooks => a.show_source(if a.purchases.last == Source.Audible && !a.sees_audible() { .Libro } else { a.purchases.last })
         .Accounts => { a.close_menu(mut p); a.show_source(.Audible); a.shell.library_open = true }
         .Tab(s) => a.show_tab(s)
         .TabKey(s) => {

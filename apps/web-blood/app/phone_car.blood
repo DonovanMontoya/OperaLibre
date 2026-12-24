@@ -62,7 +62,7 @@ fn App.clear_car(mut a: App, mut p: dom.Page<Msg>) {
 priv fn App.ask_car(a: App, mut p: dom.Page<Msg>) { bridge(mut p, "getState", "", .Some(.State)) }
 /// The server's count of the days with listening, for the widget. Every change of apps wakes the page, so not each time.
 priv fn App.ask_streak(mut a: App, mut p: dom.Page<Msg>, gap: f64) {
-    if a.is_local() || a.is_demo() || a.phone.car.asks_stats || a.now - a.phone.car.stats_at < gap { return }
+    if a.is_alone("") || a.phone.car.asks_stats || a.now - a.phone.car.stats_at < gap { return }
     a.phone.car.asks_stats = true
     a.phone.car.stats_at = a.now
     a.ask(mut p, "GET", "/api/profile/stats?tzOffsetMinutes=${a.env.tz_offset_minutes}", .None, .Phone(.Car(.Stats)))

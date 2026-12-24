@@ -197,7 +197,10 @@ const acts = {
   },
   // The shelf pulled down from its top: 2 when it has come far enough, 1 when it is let go there. `sign` turns with it.
   pull({ on, sign }, answer, id) { once_there(id, on, x => {
-    let from = null, by = 0; const show = n => { if (by < 64 && n >= 64) answer(2, ""); by = n; const s = tools.one(sign); if (s && !s.classList.contains("refreshing")) { s.style.opacity = `${Math.min(1, n / 64)}`; s.style.transform = `translateX(-50%) rotate(${Math.round(n * 2.8)}deg)`; } }, busy = () => tools.one(sign)?.classList.contains("refreshing");
+    let from = null, by = 0; const show = n => { if (by < 64 && n >= 64) answer(2, ""); by = n; const s = tools.one(sign);
+      // In the middle of the shelf, or of its first leaf where a fold goes through it: half the screen would be the hinge.
+      if (s && n > 0) { const b = x.getBoundingClientRect(), f = root.dataset.foldAxis === "vertical" ? parseFloat(root.style.getPropertyValue("--fold-x")) : NaN; s.style.left = `${(b.left + (f > b.left && f < b.right ? f : b.right)) / 2}px`; }
+      if (s && !s.classList.contains("refreshing")) { s.style.opacity = `${Math.min(1, n / 64)}`; s.style.transform = `translateX(-50%) rotate(${Math.round(n * 2.8)}deg)`; } }, busy = () => tools.one(sign)?.classList.contains("refreshing");
     const start = e => { if (!busy()) from = x.scrollTop <= 0 ? e.touches[0].clientY : null; }, move = e => { if (busy() || from === null) return; if (x.scrollTop > 0) { from = null; show(0); return; } const d = e.touches[0].clientY - from; show(d > 0 ? Math.min(96, d * 0.45) : 0); }, stop = () => { from = null; show(0); }, end = () => { const far = by >= 64; stop(); if (!busy() && far) answer(1, ""); };
     const all = [["touchstart", start], ["touchmove", move], ["touchend", end], ["touchcancel", stop]]; for (const [e, f] of all) x.addEventListener(e, f, { passive: true }); tools.until(id, () => all.forEach(([e, f]) => x.removeEventListener(e, f)));
   }); },
@@ -207,6 +210,19 @@ const acts = {
   past({ on, by, of }, answer, id) { once_there(id, on, x => { let last; const see = () => { const n = x.scrollTop > (of ? (tools.one(of)?.offsetTop ?? Infinity) : 0) + by; if (n !== last) answer((last = n) ? 1 : 0, ""); }; x.addEventListener("scroll", see, { passive: true }); tools.until(id, () => x.removeEventListener("scroll", see)); see(); }); },
   // Where a shelf's scrolling stood, and a book's place in the window. Kept here, since it is only given back.
   stood({ on, row }, answer) { const x = tools.one(on), n = row && x?.scrollTop ? x.querySelector(row) : null; answer(1, `${x?.scrollTop ?? ""}\n${n ? n.getBoundingClientRect().top : ""}`); },
+  // A book for an e-reader: fetched to the phone's cache by the phone itself, then handed to whatever the listener shares with.
+  // The last one stays there, since what took it may still be reading.
+  async epub({ url, token, name, title }, answer, id) {
+    const fs = (what, how) => tools.cap.nativePromise("Filesystem", what, { directory: "CACHE", ...how }), folder = "kobo-export", path = `${folder}/${name}`; let gone = false; const over = tools.until(id, () => { gone = true; }), go = () => { if (gone) throw Error("cancelled"); };
+    try { await fs("rmdir", { path: folder, recursive: true }).catch(() => 0); await fs("mkdir", { path: folder, recursive: true }); await fs("downloadFile", { url, headers: token ? { Authorization: `Bearer ${token}` } : {}, path }); go(); const { uri } = await fs("getUri", { path }); go(); await tools.cap.nativePromise("Share", "share", { files: [uri], title }); if (!gone) answer(1, ""); }
+    catch (x) { await fs("deleteFile", { path }).catch(() => 0); if (!gone) answer(0, x?.message ?? ""); } over();
+  },
+  // A folded part of the page is opened and kept in the middle while the page around it still grows, until somebody touches it.
+  unfold({ on }) {
+    const g = tools.one(on); if (!g) return; g.open = true; timers.steady?.(); const all = g.closest(".purchase-provider-settings"), on_ios = root.matches(".native-app.platform-ios"), inputs = ["pointerdown", "wheel", "keydown"];
+    const stop = timers.steady = () => { eye.disconnect(); for (const i of inputs) removeEventListener(i, stop, true); }, centre = () => { if (!g.isConnected) return stop(); if (on_ios && all) return (g.previousElementSibling?.matches(".store-settings-group[open]") ? g : all).scrollIntoView({ block: "start" }); g.scrollIntoView({ block: "center" }); g.querySelector("summary")?.scrollIntoView({ block: "nearest" }); }, eye = new ResizeObserver(centre);
+    for (const i of inputs) addEventListener(i, stop, { capture: true, passive: true }); eye.observe(g); centre();
+  },
   stand({ on, at, row, top }) { const x = tools.one(on); if (!x) return; if (at != null) x.scrollTop = at; const n = row && x.querySelector(row); if (n) x.scrollTop += n.getBoundingClientRect().top - top; },
   // What host.js measures for a menu, but its room ends where the small player or the tabs begin.
   room({ on, full }, answer) {
@@ -243,4 +259,11 @@ const acts = {
     if (root.dataset.foldAxis && root.dataset.foldPosture !== "closed") { const l = x.getAnimations(); if (l.length) { l.forEach(m => m.pause()); const until = performance.now() + 200; let last = performance.now(), n = 0; const go = t => { const gap = t - last; last = t; n++; if ((n >= 2 && gap < 25) || performance.now() >= until) l.forEach(m => m.playState === "paused" && m.play()); else requestAnimationFrame(go); }; requestAnimationFrame(go); } }
   }
 };
+// Hands a file to whatever the listener shares with. Android's web view has no such thing of its own. Only the newest is kept,
+// since what took it may read it later.
+export async function give(file, name, title) {
+  const fs = (what, how) => tools.cap.nativePromise("Filesystem", what, { directory: "CACHE", recursive: true, ...how }); await fs("rmdir", { path: "shared-clips" }).catch(() => 0);
+  const { uri } = await fs("writeFile", { path: `shared-clips/${name}`, data: letters_of(new Uint8Array(await file.arrayBuffer())) });
+  try { await tools.cap.nativePromise("Share", "share", { title, files: [uri] }); } catch (x) { if (!/cancel/i.test(x?.message)) throw x; }
+}
 export default function (d, answer, id, with_) { tools = with_; acts[d.do](d, answer, id); }

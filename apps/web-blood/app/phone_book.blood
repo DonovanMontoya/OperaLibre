@@ -31,7 +31,7 @@ priv fn App.draw_empty_phone(a: App, mut v: dom.View<Msg>) {
             v.el("button", "empty-player-browse") { mut v => plain(mut v, .Shell(.OpenLibrary)); icon(mut v, icon_library(), 15, true); v.words("span", "", "Browse the library") }
         } else if a.library.loading { v.el("p", "") { mut v => v.attr("role", "status"); v.text("Loading library…") } } else if a.is_local() { a.draw_start_listening(mut v) } else if a.library.error.len() > 0 { v.el("p", "") { mut v => v.attr("role", "status"); v.text(a.library.error) } } else {
             v.el("h2", "") { mut v => v.text("An empty "); v.words("em", "", "shelf") }
-            v.words("p", "", if a.is_local() { "Choose audiobook files from this device to start listening." } else { "Add audiobook files to your server’s library folder, then refresh the library." })
+            v.words("p", "", if a.is_local() { "Choose audiobook files from this device to start listening." } else if a.is_jelly() { "Check your Jellyfin Books library and this account’s access, then refresh the library." } else { "Add audiobook files to your server’s library folder, then refresh the library." })
         }
     }
 }
@@ -53,11 +53,13 @@ fn App.draw_phone_facts(a: App, mut v: dom.View<Msg>, at: u64) {
     if rules.duration_label(.Some(b.duration_seconds ?? b.length_of_tracks())) is .Some(d) { v.el("div", "book-runtime") { mut v => v.attr("aria-label", "Total runtime"); v.words("span", "book-runtime-label", "Runtime"); v.words("span", "book-runtime-value", d) } } else { v.skip() }
     v.el("div", "metadata-strip book-heading-subjects") { mut v => a.draw_subjects(mut v, at) }
 }
+/// Jellyfin says of each account whether it may take files away.
+fn App.may_load(a: App) -> bool { !a.is_jelly() || flag_in(a.stored(a.scoped(CACHED_USER)) ?? "", "canDownload") == Option<bool>.Some(true) }
 /// Keeping a book on the phone: fetch it, watch it come or stop that, and take it away again.
 fn App.draw_keep(a: App, mut v: dom.View<Msg>, at: u64) {
     let b = a.library.books[at]
     if b.device_book_id is .Some { v.el("span", "book-action book-action-storage active device-status") { mut v => v.attrs("aria-label=Imported from this device|title=Imported from this device"); action_face(mut v, true, icon_folder_open(), "On device", "") }; return }
-    if a.is_local() { v.el("span", "book-action book-action-storage is-unavailable") { mut v => v.attr("title", "Downloads are not available for this book"); action_face(mut v, true, icon_download(), "Stream only", "") }; return }
+    if a.is_local() || (!a.may_load() && !a.on_phone(b.id) && a.job_of(b.id) is .None) { v.el("span", "book-action book-action-storage is-unavailable") { mut v => v.attr("title", "Downloads are not available for this book"); action_face(mut v, true, icon_download(), "Stream only", "") }; return }
     let (here, i) = (a.on_phone(b.id), at.to_u32())
     let job = a.job_of(b.id)
     v.el("button", "book-action book-action-storage ${if here { "active" } else { "" }} ${if job is .Some { "downloading" } else { "" }}") { mut v =>
@@ -91,7 +93,7 @@ priv fn App.draw_offline(a: App, mut v: dom.View<Msg>, at: u64) {
         v.el("section", "book-offline-files") { mut v =>
             v.attr("aria-label", "Offline files")
             a.draw_readiness(mut v, b, .Some(r.clone()))
-            if r.missing.len() > 0 {
+            if r.missing.len() > 0 && a.may_load() {
                 v.el("button", "download-btn") { mut v => v.flag("disabled", a.job_of(b.id) is .Some || !a.env.online); v.attr("aria-label", "Retry missing files for ${b.title}"); plain(mut v, .Phone(.Files(.Retry(at.to_u32())))); v.text("Retry missing files") }
                 if !a.env.online { v.words("span", "download-status", "Connect to your server to retry missing files.") }
             }
@@ -123,7 +125,7 @@ fn App.draw_downloads(a: App, mut v: dom.View<Msg>) {
             v.el("div", "settings-download-info") { mut v =>
                 v.words("strong", "", b.title)
                 let r = a.phone.files.ready.get_cloned(b.id)
-                let lacks = if r is .Some(x) { x.missing.len() > 0 } else { false }
+                let lacks = if r is .Some(x) { x.missing.len() > 0 && a.may_load() } else { false }
                 a.draw_readiness(mut v, b, r)
                 if lacks { v.el("button", "download-btn") { mut v => v.flag("disabled", busy || !a.env.online); v.attr("aria-label", "Retry missing files for ${b.title}"); plain(mut v, .Phone(.Files(.Retry(k)))); v.text("Retry missing files") } }
             }

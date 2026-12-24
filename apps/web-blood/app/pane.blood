@@ -81,6 +81,9 @@ fn App.draw_tools(a: App, mut v: dom.View<Msg>) {
         } }
         if !local { a.draw_stores(mut v) } else { v.skip() }
         a.draw_search(mut v, filters)
+        // An iPhone has the picker of accounts and the count of what is listed among the tools.
+        let own = !local && a.is_ios()
+        if own { a.room(mut v, .Accounts) } else { v.skip() }
         v.el("div", "library-controls") { mut v =>
             v.el("label", "library-sort") { mut v =>
                 v.words("span", "", "Sort by")
@@ -114,7 +117,7 @@ fn App.draw_tools(a: App, mut v: dom.View<Msg>) {
             v.el("div", "library-status-inline") { mut v => v.attrs("role=group|aria-label=Filter by reading progress"); a.status_buttons(mut v) }
             if s.active() > 0 { a.panel(mut v, .Chips) } else { v.skip() }
         } else { v.skip(); v.skip(); v.skip() }
-        if local || a.purchases.source == Source.Audible { a.draw_summary(mut v, order) }
+        if own { a.room(mut v, .Counted) } else if local || a.purchases.source == Source.Audible { a.draw_summary(mut v, order) }
     }
 }
 
@@ -125,7 +128,7 @@ priv fn App.draw_search(a: App, mut v: dom.View<Msg>, filters: bool) {
             icon(mut v, icon_search(), 14, true)
             v.el("input", "") { mut v =>
                 v.attrs("type=search|aria-label=Search library")
-                v.attr("placeholder", match a.purchases.source { .Local => if a.is_ios() { "Search library" } else { "Search books, authors, tags…" }, .Libro => "Search Libro.fm purchases…", .All => "Search all purchases…", .Audible => "Search Audible titles…" })
+                v.attr("placeholder", match a.purchases.source { .Local => if a.is_ios() { "Search library" } else { "Search books, authors, tags…" }, _ => if a.is_ios() { "Search purchases" } else if a.purchases.source == Source.Libro { "Search Libro.fm purchases…" } else if a.purchases.source == Source.All { "Search all purchases…" } else { "Search Audible titles…" } })
                 v.value(s.query)
                 v.on("input", .Shelf(.Search))
             }

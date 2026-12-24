@@ -148,8 +148,27 @@ priv fn App.start_backdrop(mut a: App, mut p: dom.Page<Msg>) {
 priv fn App.ask_year(mut a: App, mut p: dom.Page<Msg>) {
     p.stop(a.story.asking)
     a.story.error = ""
+    if a.is_demo() { let y = if a.story.chosen > 0.0 { a.story.chosen } else { rules.local_year(a.now, a.env.tz_offset_minutes.to_f64()) }; a.story.asking = reply(mut p, 200, demo_year(y), .Story(.Told)); return }
     let year = if a.story.chosen > 0.0 { "&year=${rules.number(a.story.chosen)}" } else { "" }
     a.story.asking = a.ask_again(mut p, "/api/profile/wrapped?tzOffsetMinutes=${a.env.tz_offset_minutes}$year", "", "", .Story(.Told))
+}
+
+/// The demo's 412,380 seconds shared out by these parts of `of`.
+priv fn shares_of(l: Vec<f64>, of: f64) -> str { let all: Vec<str> = [rules.number(x / of * 412380.0) for x in l]; "[${rules.joined(all, ",")}]" }
+priv fn told_name(name: str, heard: str) -> str { "{\"name\":\"$name\",\"seconds\":$heard,\"books\":1}" }
+/// A year that could have been, told of the demo's one book.
+priv fn demo_year(year: f64) -> str {
+    let y = rules.number(year)
+    let heard = rules.number(412380.0 * 0.34)
+    let book = "\"bookId\":\"$DEMO_ID\",\"title\":\"$DEMO_TITLE\",\"author\":\"Lewis Carroll\",\"narrator\":\"Kristen McQuillin\",\"coverArtUrl\":\"/demo/alice/cover.svg\",\"seconds\":$heard,\"finished\":true,\"finishedOn\":\"$y-02-14\""
+    let months = shares_of([6.0, 5.0, 7.0, 8.0, 9.0, 10.0, 14.0, 12.0, 8.0, 7.0, 8.0, 6.0], 100.0)
+    let days = shares_of([12.0, 11.0, 13.0, 12.0, 14.0, 20.0, 18.0], 100.0)
+    let hours = shares_of([3.0, 2.0, 1.0, 0.0, 0.0, 0.0, 1.0, 6.0, 9.0, 4.0, 3.0, 3.0, 5.0, 4.0, 3.0, 3.0, 5.0, 9.0, 7.0, 6.0, 8.0, 11.0, 12.0, 7.0], 112.0)
+    let (by, read_by) = (told_name("Lewis Carroll", heard), told_name("Kristen McQuillin", heard))
+    let kinds = "${told_name("Classics", heard)},${told_name("Fantasy", heard)}"
+    let themes = "{\"theme\":\"fantasy\",\"seconds\":${rules.number(412380.0 * 0.38)},\"books\":6},{\"theme\":\"mystery\",\"seconds\":${rules.number(412380.0 * 0.22)},\"books\":4},{\"theme\":\"literary\",\"seconds\":${rules.number(412380.0 * 0.12)},\"books\":3}"
+    let numbers = "\"year\":$y,\"availableYears\":[$y],\"firstDay\":\"$y-01-03\",\"totalSeconds\":412380,\"activeDays\":211,\"longestStreakDays\":23,\"biggestDay\":{\"date\":\"$y-07-19\",\"seconds\":22320},\"monthSeconds\":$months,\"weekdaySeconds\":$days,\"hourSeconds\":$hours,\"sessionCount\":386,\"distinctAuthors\":9,\"rereads\":0,\"speed\":{\"average\":1.35,\"savedSeconds\":98000}"
+    "{$numbers,\"topBooks\":[{$book,\"sessions\":40}],\"pullBooks\":[{$book,\"sessions\":12,\"days\":3,\"activeDays\":3,\"heardSeconds\":$heard,\"rating\":\"loved\"}],\"topAuthors\":[$by],\"topNarrators\":[$read_by],\"topGenres\":[$kinds],\"genreThemes\":[$themes],\"finished\":[{$book}]}"
 }
 
 /// The books whose covers are wanted as pictures, each once.
