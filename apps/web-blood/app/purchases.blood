@@ -58,7 +58,9 @@ fn App.show_source(mut a: App, s: Source) {
 }
 
 /// The accounts at Audible. The badge is here, and the page about them may not be.
-fn App.stores_told(mut a: App, mut _p: dom.Page<Msg>, h: dom.Heard) {
+fn App.stores_told(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    // A title may be on its way from an earlier visit, and the shelf has to hear when it is there.
+    if a.is_admin() && !a.env.saves && h.status == 200 && flag_in(h.text, "enabled") == Option<bool>.Some(true) { a.fetch_part(mut p, .Rooms, true) }
     if h.status == 200 { a.purchases.etag = h.tag.clone(); a.purchases.broken = signed_out_accounts(h.text) }
     if h.status == 200 || a.parts.audible is .None { a.parts.audible = .Some(h.clone()) }
 }

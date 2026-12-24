@@ -49,15 +49,11 @@ struct Kobo { book: str = "", phase: KoboPhase = .Ready, picking: bool = false, 
 /// One of the things asked for on a book's page or in the menu.
 fn App.open_window(mut a: App, mut p: dom.Page<Msg>, m: Later) {
     match m {
-        .Upload => { a.uploads.error = ""; a.open_upload(mut p) }
-        .Administration => a.open_admin(mut p)
         .Assistants => {
             a.helpers = Assistants { open: true, round: a.helpers.round + 1 }
             a.helpers.trap = trap(mut p, ".agent-access-dialog", .Window(.Close))
             a.ask(mut p, "GET", "/api/me/agent-tokens", .None, .Window(.List))
         }
-        .AddEbook => if a.selected_at() is .Some(i) { a.open_text_upload(mut p, i) }
-        .EditBook => if a.selected_at() is .Some(i) { a.open_editor(mut p, i) }
         .SendToKobo => if a.selected_at() is .Some(i) { a.kobo = Kobo { book: a.library.books[i].id.clone() }; a.kobo.trap = trap(mut p, ".modal-card[aria-labelledby=kobo-export-title]", .Window(.KoboClose)) }
         _ => ()
     }
@@ -65,10 +61,7 @@ fn App.open_window(mut a: App, mut p: dom.Page<Msg>, m: Later) {
 
 /// After everything that happens.
 fn App.settle_windows(mut a: App, mut p: dom.Page<Msg>) {
-    a.settle_admin(mut p)
-    a.settle_experiments(mut p)
-    a.settle_monitor()
-    a.settle_editor(mut p)
+    if a.has(.Office) { a.settle_office(mut p) }
     a.settle_stores(mut p)
     a.settle_gift(mut p)
     if a.env.is_native() { a.settle_assistants(mut p) }
@@ -76,13 +69,11 @@ fn App.settle_windows(mut a: App, mut p: dom.Page<Msg>) {
 }
 
 fn App.draw_windows(a: App, mut v: dom.View<Msg>) {
-    if a.editor.book.len() > 0 { a.draw_book_editor(mut v) } else { v.skip() }
+    if a.editor.book.len() > 0 { a.draw_edit_info(mut v) } else { v.skip() }
     if a.helpers.open && !a.env.is_native() { a.draw_assistants(mut v) }
     if a.kobo.book.len() > 0 { a.draw_kobo(mut v) }
     a.draw_gift(mut v)
-    if a.admin.open { a.draw_admin(mut v) } else { v.skip() }
-    if a.uploads.open { a.draw_upload(mut v) } else { v.skip() }
-    if a.uploads.book.len() > 0 { a.draw_text_upload(mut v) }
+    if a.has(.Office) { a.draw_office(mut v) } else { v.skip(); v.skip() }
 }
 
 /// A phone lists them whenever its settings open, and forgets a token shown when they close.

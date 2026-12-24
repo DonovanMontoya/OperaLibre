@@ -537,7 +537,7 @@ priv fn App.text_saved(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
     if a.own_at(id) is .Some(k) { if a.book_at(id) is .Some(i) { a.library.books[i].reading_file = a.phone.own.books[k].reading_file.clone(); a.library.books[i].companions = a.phone.own.books[k].companions.clone() } }
     a.uploads.text_busy = false
     a.books_moved()
-    a.at_rooms(mut p, .Upload(.CloseText), h)
+    a.at_office(mut p, .Upload(.CloseText), h)
 }
 
 /// What the shelf says when there is nothing on it yet, and the offer of a server.

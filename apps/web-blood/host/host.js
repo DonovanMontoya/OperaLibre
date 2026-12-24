@@ -6,7 +6,7 @@ const SVG_TAGS = new Set(["svg", "path", "circle", "rect", "line", "polyline", "
 export async function open(bytes, root) {
   const e = (await WebAssembly.instantiateStreaming(bytes, {})).instance.exports;
   e.__wasm_call_ctors?.();
-  const nodes = [root];
+  const nodes = [root], names = [], said = [];
   let room = 0, at = 0, waiting = false;
   // Changing the page can itself cause events. They wait until the change is done, but for the keyboard's place: an element
   // that goes takes it along, and the app, which let it go, has nothing to learn from that.
@@ -147,7 +147,7 @@ export async function open(bytes, root) {
     // it is wanted before. Answers 1 once it is there, 2 when it belongs to another build and 0 when it did not come.
     // `after` are the parts it calls, which have to be there too.
     async part({ name, after, idle }, answer) {
-      const load = name => parts[name] ??= WebAssembly.instantiateStreaming(fetch(new URL(`app-${name}.wasm`, import.meta.url), { priority: idle ? "low" : "high" }), { m: e }).then(() => 1, x => { parts[name] = undefined; return x instanceof WebAssembly.LinkError ? 2 : 0; });
+      const load = name => parts[name] ??= WebAssembly.instantiateStreaming(fetch(new URL(`app-${name}.wasm`, import.meta.url), { priority: idle ? "low" : "high" }).then(r => { if (r.status === 404) throw new WebAssembly.LinkError("The server has another build"); return r; }), { m: e }).then(() => 1, x => { parts[name] = undefined; return x instanceof WebAssembly.LinkError ? 2 : 0; });
       if (idle && !parts[name]) await new Promise(done => globalThis.requestIdleCallback ? requestIdleCallback(done, { timeout: 5000 }) : setTimeout(done, 2000));
       const all = [...after, name].map(load); let good = 1; for (const x of all) { const n = await x; if (n !== 1 && good === 1) good = n; } answer(good, "");
     },
@@ -318,20 +318,28 @@ export async function open(bytes, root) {
     if (n > room) { if (at) e.blood_free(at, room); room = Math.max(n, 65536, room * 2); at = e.blood_alloc(room, 16) >>> 0; n = e.page_take(app, at, room) >>> 0; }
     const b = new Uint8Array(e.memory.buffer, at, n);
     let i = 0;
-    const num = () => { let x = 0, s = 0, c; do { c = b[i++]; x += (c & 127) * 2 ** s; s += 7; } while (c > 127); return x; };
-    const text = () => { const l = num(); i += l; return read.decode(b.subarray(i - l, i)); };
+    const num = () => { let c = b[i++]; if (c < 128) return c; let x = c & 127, s = 128; do { c = b[i++]; x += (c & 127) * s; s *= 128; } while (c > 127); return x; };
+    const text = () => { const l = num(); i += l; return l ? read.decode(b.subarray(i - l, i)) : ""; };
+    // Names, and short values, come again and again. Knowing one again is much quicker than having it decoded.
+    const name_ = () => {
+      const l = b[i]; if (l > 32) return text(); const from = ++i; let h = l; i += l;
+      for (let k = from; k < i; k++) h = h * 31 + b[k] | 0;
+      const at = h & 1023, old = names[at];
+      if (old?.length === l) { let k = 0; while (k < l && old[k] === b[from + k]) k++; if (k === l) return said[at]; }
+      names[at] = b.slice(from, i); return said[at] = read.decode(names[at]);
+    };
     const later = [];
     busy = true;
     while (i < n) switch (b[i++]) {
-      case 1: { const id = num(), tag = text(); (nodes[id] = SVG_TAGS.has(tag) ? document.createElementNS(SVG, tag) : document.createElement(tag)).$id = id; break; }
+      case 1: { const id = num(), tag = name_(); (nodes[id] = SVG_TAGS.has(tag) ? document.createElementNS(SVG, tag) : document.createElement(tag)).$id = id; break; }
       case 2: { const id = num(); nodes[id] = document.createTextNode(worded(text())); break; }
       case 3: nodes[num()].data = worded(text()); break;
-      case 4: { const x = nodes[num()], name = text(), v = worded(text()); if (name === "style") x.style.cssText = v; else x.setAttribute(name, v); break; }
-      case 5: nodes[num()].removeAttribute(text()); break;
-      case 6: { const x = nodes[num()], name = text(), v = text(); if (name === "beside") x.$mark = document.createComment(""); else if (name === "home") x.$home = homes[v]; else if (name in firsts) later.push(() => firsts[name](x, v)); else if (x.tagName === "SELECT") later.push(() => { if (x.value !== v) x.value = v; }); else if (name === "checked") x.checked = v !== ""; else if (x[name] !== v) x[name] = v; break; }
-      case 7: { const x = nodes[num()], name = text(); if (name.startsWith("near|")) { later.push(() => near(x, name)); break; } if (name.startsWith("size")) { x.$size = name; sized.add(x); later.push(() => { if (name === "size.now") { const b = x.getBoundingClientRect(); if (tell(x, name, x.scrollWidth, x.scrollHeight, b.width, b.height, 0)) apply(); } sizes.observe(x); }); break; } const [kind] = name.split(/[.=]/); x.$on ??= new Map(); if (!x.$on.has(kind)) x.addEventListener(kind, heard); x.$on.set(kind, name); break; }
+      case 4: { const x = nodes[num()], name = name_(), v = worded(name_()); if (name === "style") x.style.cssText = v; else x.setAttribute(name, v); break; }
+      case 5: nodes[num()].removeAttribute(name_()); break;
+      case 6: { const x = nodes[num()], name = name_(), v = name_(); if (name === "checked") x.checked = v !== ""; else if (name === "beside") x.$mark = document.createComment(""); else if (name === "home") x.$home = homes[v]; else if (name in firsts) later.push(() => firsts[name](x, v)); else if (x.tagName === "SELECT") later.push(() => { if (x.value !== v) x.value = v; }); else if (x[name] !== v) x[name] = v; break; }
+      case 7: { const x = nodes[num()], name = name_(); if (name.startsWith("near|")) { later.push(() => near(x, name)); break; } if (name.startsWith("size")) { x.$size = name; sized.add(x); later.push(() => { if (name === "size.now") { const b = x.getBoundingClientRect(); if (tell(x, name, x.scrollWidth, x.scrollHeight, b.width, b.height, 0)) apply(); } sizes.observe(x); }); break; } const [kind] = name.split(/[.=]/); x.$on ??= new Map(); if (!x.$on.has(kind)) x.addEventListener(kind, heard); x.$on.set(kind, name); break; }
       // Something that belongs over everything stands at the end of the page, and a mark keeps its place among the others.
-      case 8: { const p = nodes[num()], x = nodes[num()], n = nodes[num() || -1], next = n?.$mark ?? n, to = x.$home ?? p; if (x.$mark && !x.parentNode) document.body.append(x); // An element that moves takes the keyboard along, which browsers let go.
+      case 8: { const p = nodes[num()], x = nodes[num()], k = num(), n = k ? nodes[k] : undefined, next = n?.$mark ?? n, to = x.$home ?? p; if (x.$mark && !x.parentNode) document.body.append(x); // An element that moves takes the keyboard along, which browsers let go.
         const held = x.isConnected && x.contains(document.activeElement) ? document.activeElement : null; to.insertBefore(x.$mark ?? x, next?.parentNode === to ? next : null); held?.focus({ preventScroll: true }); break; }
       case 9: { const gone = num(), all = num(); nodes[gone].$mark?.remove(); nodes[gone].remove(); nodes[gone] = undefined; for (let k = 1; k < all; k++) { const id = num(); if (nodes[id].$mark) nodes[id].remove(); nodes[id] = undefined; } break; }
       case 10: { const id = num(), what = text(), d = JSON.parse(text()); later.push(() => asks[what](d, (...x) => id && answer(id, ...x), id)); break; }
@@ -347,7 +355,7 @@ export async function open(bytes, root) {
   try { for (let k = 0; k < localStorage.length; k++) { const key = localStorage.key(k); if (key.includes("operalibre")) store[key] = localStorage.getItem(key); } } catch { /* a private window */ }
   const app = give(JSON.stringify({
     platform: cap?.getPlatform?.() ?? "web", macShell: globalThis.__OPERALIBRE_NATIVE_SHELL__ === true,
-    origin: location.origin, hostname: location.hostname, protocol: location.protocol, port: location.port,
+    origin: location.origin, files: new URL(".", import.meta.url).href, hostname: location.hostname, protocol: location.protocol, port: location.port,
     tzOffsetMinutes: -new Date().getTimezoneOffset(), zone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", picker: !!globalThis.showSaveFilePicker, version: "dev", online: navigator.onLine, turns: !!document.startViewTransition,
     seed: [...crypto.getRandomValues(new Uint32Array(8))].join(" "), saves: !!navigator.connection?.saveData, floats: !!globalThis.documentPictureInPicture, finePointer: matchMedia("(pointer: fine)").matches, tunes: !!(globalThis.AudioContext ?? globalThis.webkitAudioContext),
     webkit: /AppleWebKit/i.test(navigator.userAgent) && !/(?:Chrome|Chromium)\//i.test(navigator.userAgent), store,

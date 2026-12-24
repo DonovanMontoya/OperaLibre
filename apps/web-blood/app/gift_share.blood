@@ -57,7 +57,7 @@ fn App.at_gift(mut a: App, mut p: dom.Page<Msg>, m: GiftMsg, h: dom.Heard) {
     if m is .Open {
         let .Some(i) = a.selected_at() else { return }
         a.gift = Giving { book: a.library.books[i].id.clone() }
-        let _ = p.ask("sheet", "{\"href\":\"./assets/gift.css\"}", .None)
+        let _ = p.ask("sheet", a.sheet("gift.css"), .None)
         a.gift.trap = trap(mut p, ".gift-share-dialog", .Gift(.Dismiss))
         a.load_gift(mut p)
         return

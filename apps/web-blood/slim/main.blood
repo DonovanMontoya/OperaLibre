@@ -1,0 +1,23 @@
+/// slim before|after IN OUT: writes OUT, the program text IN made smaller, and says what was done.
+namespace slim
+
+priv struct Usage {}
+
+priv fn run() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Usage, std.sys.IoError } {
+    let args: Vec<str> = []
+    while std.sys.Env.arg(args.len()) is .Some(a) { args.push(a.clone()) }
+    if args.len() != 3 { fail Usage {} }
+    let text = std.text.from_utf8_lossy(std.sys.Fs.read(args[1])?)
+    match args[0] {
+        "before" => { let (out, count) = before(text); std.sys.Fs.write(args[2], std.bytes.of_str(out))?; std.sys.Stdio.write_out(std.bytes.of_str("pushes $count\n"))? },
+        "after" => { let (out, words, checks) = after(text); std.sys.Fs.write(args[2], std.bytes.of_str(out))?; std.sys.Stdio.write_out(std.bytes.of_str("words $words\nchecks $checks\n"))? },
+        _ => fail Usage {},
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    try { run()?; 0 } catch {
+        Usage {} => { std.sys.Stdio.eprintln("slim before|after IN OUT"); 2 },
+        _ => { std.sys.Stdio.eprintln("slim: a file could not be read or written"); 1 },
+    }
+}

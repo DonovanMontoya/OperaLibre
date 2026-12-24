@@ -22,34 +22,56 @@ the existing stylesheets are used unchanged.
 
 ## Size: the largest open problem
 
-Measured 2026-12-23, packed with Brotli as the web app's files are:
+Measured 2026-12-24, packed with Brotli as the web app's files are:
 
 | | React | Blood |
 |---|---|---|
-| What the first page loads | 207 KB | **191 KB**, and 13 KB of script |
-| The player and a book's page, right after the first screen, or at once when a book is in the player | in the first page | 134 KB |
-| The menu, filters and news, right after the first screen | in the first page | 18 KB |
-| The player's sheets, clips, samples and small window | in the first page | 55 KB |
-| Signing in | in the first page | 7 KB |
-| Settings, administration, stores, gifts, dialogs | about 95 KB | 303 KB, and 33 KB shared with other parts |
-| Year in review | part of the above | 76 KB, and 10 KB of script and shaders |
-| Games | not measured alone | 69 KB |
-| The EPUB reader | about 30 KB, estimated | 112 KB, and 4 KB of script |
+| What the first page loads | 214 KB | **163 KB**, and 14 KB of script |
+| The player and a book's page, right after the first screen, or at once when a book is in the player | in the first page | 111 KB |
+| The menu, filters and news, right after the first screen | in the first page | 15 KB, and 29 KB shared with other parts |
+| The player's sheets, clips, samples and small window, when nothing else is going on | in the first page | 40 KB |
+| Signing in | in the first page | 6 KB |
+| The ledger, stores, gifts, dialogs | small parts | 131 KB |
+| Administration, adding books, editing one | about 50 KB | 117 KB |
+| Year in review | 26 KB | 57 KB, and 10 KB of script and shaders |
+| Games | about 25 KB | 55 KB |
+| The EPUB reader | about 30 KB | 92 KB, and 5 KB of script |
+| All of it | **410 KB** | 814 KB, and 25 KB of script |
 
-- The first page is smaller because more of it loads later; all parts together are far larger than React. On a slow line the
-  player's side stays empty for a moment when the app opens with a book in it, and the first click on the menu can wait.
-- Compiled code is larger than JavaScript: clearing one text takes 40 to 60 bytes, and passing a
-  fixed text to a function about 35. Handlers and drawing closures make up a large part of it.
+What a visit by somebody who only listens fetches, program code only, with the build of the day before in brackets:
+
+| | React | Blood |
+|---|---|---|
+| The shelf is there | 214 KB | **178 KB**, and 199 KB more by itself (751) |
+| Left open, a book looked at and played | 217 KB | 376 KB (863) |
+| Then the ledger | 224 KB | 507 KB (863) |
+| Or the owner, opening administration | 251 KB | 624 KB (863) |
+
+- All parts together are twice as large as React. On a slow line the player's side stays empty for a moment when the app opens
+  with a book in it, and the first click on the menu can wait.
+- Compiled code is larger than JavaScript. Handlers and drawing closures make up a large part of it.
 - **Parts that load later.** Blood has no way to split a program, so `split/`, written in Blood, does it. It reads the
   linker's list of what every number in the code stands for, takes along what only a part needs, functions and data, and
   writes each part as a program that shares memory with the first. The parts are named in `parts.txt` by the few functions
   they are entered by. Without it the first page would load everything.
-- The rooms and the player's sheets are fetched when the browser is idle, so that opening them does not wait, but not when the reader asked the
-  browser to spare data. A click on something that is still on its way waits for it. A part of another build cannot be
-  joined to the running app; the page is then loaded again.
-- The reader is fetched when a book with an EPUB is looked at, but not when data is spared.
-- The phone apps load one more part (183 KB) and script (13 KB) from their own files, 70 KB when a gift is opened, and 32 KB
+- **`slim/` takes a fifth off.** Also written in Blood, it stands between Blood and its C compiler and rewrites the program
+  text: what frees and copies stays a function instead of being written out in thousands of places, so does adding a fixed text to another;
+  words that are only read become fixed data instead of being put on the stack; and a check before freeing goes where freeing checks
+  the same. The linker then looks at the whole program at once. It knows only the forms that Blood 0.0.19 writes. With another
+  version it is left out, the app is a quarter larger, and the build says so; its forms then have to be looked at again. No step was
+  slower for it in `speed_*.mjs`. `PLAIN=1` builds without it, to tell whether a fault comes from there.
+- The large parts are fetched just before they are needed: with the menu, or when the pointer reaches a button that opens
+  one. On a touch screen that is the moment of the tap, so on a slow line the first opening waits, as in React, but for a
+  larger file. Nothing is fetched ahead when the reader asked the browser to spare data. With a store connected, its page comes by itself
+  for administrators, because the shelf has to hear when a title they asked for has arrived; with data spared it hears of that only once
+  that page was opened. A click on something that is still on its way waits for it. A part of another build cannot be joined to the running app; the page is then loaded again.
+- The phone apps load one more part (151 KB) and script (13 KB) from their own files, 57 KB when a gift is opened, and 27 KB
   with a Jellyfin server. Browsers never fetch them.
+- **Compressed copies have to be made when the app is built for a server**, with `OPERALIBRE_PRECOMPRESS=1` as for React. Neither server packs
+  a program by itself, and without the copies a browser gets three times as much. The Blood build had none until
+  2026-12-24, so everything it had sent to a browser before was unpacked.
+- **The files of a build stand in a folder named after what is in them.** Both servers tell browsers to keep `/assets/` for a year.
+  Until 2026-12-24 the names were always the same, and a browser would have kept the old app after an update.
 - Building the app takes up to 3 GB of memory. With less, the compiler stops without saying why.
 
 ## Compared with React
@@ -57,7 +79,7 @@ Measured 2026-12-23, packed with Brotli as the web app's files are:
 The `verify_*.mjs` scripts drive both apps the same way in one browser and compare the page, what was typed, where the
 keyboard is, what was asked of the server and what was stored.
 
-| 2026-12-23, all areas together | Checks | Differences |
+| 2026-12-24, all areas together | Checks | Differences |
 |---|---|---|
 | `verify_start`: choosing a server, claiming it, signing in | 68 | 0 |
 | `verify_shelf`: shelf, search, book page, menu | 469 | 0 |
@@ -65,7 +87,7 @@ keyboard is, what was asked of the server and what was stored.
 | `verify_settings`: ledger, year in review, settings | 723 | 0 |
 | `verify_admin`: administration, stores, dialogs | 657 | 0 |
 | `verify_audible`: purchases at Audible, 3,000 of them too | 243 | 0 |
-| `verify_parts`: parts that come late, not at all or from another build | 66 | 0 |
+| `verify_parts`: parts that come late, not at all or from another build | 81 | 0 |
 | `verify_games`: the five games, with the same dice | 426 | 1, see below |
 | `verify_gifts`, `verify_gift_setup`: giving a book, and the owner's broker over HTTPS | 404 | 0 |
 | `verify_notes`: chapter notes on a book's page and the player's sheet | 107 | 0 |
@@ -81,9 +103,11 @@ keyboard is, what was asked of the server and what was stored.
 | `verify_phone_servers`: Jellyfin, several addresses, servers no longer supported | 493 | 0 |
 | `verify_phone_news`: news, sharing, and what else only the phone apps do | 302 | 0 |
 
-The last full run had 11 differences. Repeated up to five times, those of the player and the reader came and went: the two apps
-report a place at different moments, and with other tests beside them they are sometimes caught in between. The place that was
-kept was the same. These stayed. When the player's sheet opens, the
+The last full run, two suites at a time on a busy machine, had 30 differences. Four were faults that had come in that day, and are
+fixed: a click that missed its row in a short list, and a store's download that ended without the shelf hearing of it. The others were
+repeated alone, up to six times. Most did not come back; those of the player and of turning pages like paper on Android come and go,
+with the build of the day before as well: the two apps report a place, or end a turn, at different moments, and are sometimes caught in
+between. The place that was kept was the same. These stayed. When the player's sheet opens, the
 two apps move the keyboard at different moments. In Orrery the bodies lie in the same places, but turned by a few degrees: how
 they roll depends on when the browser draws. A damaged entry in the list of unfinished gifts is kept as `null`; neither app
 acts on it.
@@ -98,20 +122,35 @@ general order for every reader, dates are always in English, and times without a
 
 ## Speed against React, 1,500 books
 
-Measured on each area alone, before they were put together, on a busy machine.
+Measured 2026-12-24 with `speed_*.mjs`, one after another on a machine that other work was using too. Medians.
 
 | | React | Blood |
 |---|---|---|
-| A step of the clock while playing, all work | 16.4 ms | 4.0 ms |
-| The same with the wide shelf open | 40.9 ms | 18.4 ms |
-| Opening the ledger the first time | 369 ms | 78 ms |
-| Opening the year in review the first time | 385 ms | 83 ms |
-| A day chosen in the ledger | **10 ms** | 13 ms |
-| Opening a book (files answered after 60 ms) | 384 ms | 300 ms |
+| The shelf the first time | 1,017 ms | 832 ms |
+| A search that finds much, until painted | 170 ms | 127 ms |
+| To the grid with its covers | 1,721 ms | 1,148 ms |
+| To the compact list | 109 ms | 54 ms |
+| A step of the clock while playing, all work | 15.4 ms | 6.2 ms |
+| The same with the wide shelf open | 55.3 ms | 19.3 ms |
+| Opening the ledger the first time | 379 ms | 74 ms |
+| Opening the year in review the first time | 400 ms | 81 ms |
+| Administration opened | 328 ms | 44 ms |
+| The list of accounts | 225 ms | 138 ms |
+| The list of books in administration | 1,451 ms | 471 ms |
+| Books to sync | 298 ms | 129 ms |
+| Opening a book | 177 ms | 171 ms |
 | Turning a page | 48 ms | 15 ms |
-| Jumping to another chapter | **118 ms** | 126 ms |
-| Larger letters in a book | 122 ms | 22 ms |
-| The list of accounts in administration | **faster** | 20 to 30% slower |
+| Larger letters in a book | 56 ms | 27 ms |
+| Following a book, work for each step of the clock | 18.5 ms | 6.6 ms |
+| The list of 3,000 titles at Audible | 1,368 ms | 942 ms |
+| The same sorted by author | 1,261 ms | 1,335 ms |
+| Into the next chapter | 49 ms | 52 ms |
+
+- What React does a little faster is within what two runs differ by: the last two rows, and choosing achievements in the
+  ledger (12 ms against 17, both within one picture of the screen).
+- **Long lists in administration are laid out only where they are seen** (`content-visibility` in `host/lists.css`), which the
+  React app does not do. On a wide window the edges of letters in them are smoothed a little differently.
+- The program names its elements and attributes again and again, so the host remembers the last thousand of them instead of decoding each.
 
 ## Different on purpose
 

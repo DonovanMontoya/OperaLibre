@@ -102,6 +102,8 @@ enum Msg {
     Reader(ReaderMsg)
     /// This part of the program is here, or could not be had.
     Part(Part)
+    /// Somebody is about to need it.
+    Want(Part)
     Phone(PhoneMsg)
     Take(TakeMsg)
 }
@@ -121,6 +123,7 @@ fn handle(mut a: App, mut p: dom.Page<Msg>, move m: Msg, h: dom.Heard) {
         .Soon | .Extras => a.at_soon(mut p, m, h)
         .Menus => a.at_menus(mut p, m, h)
         .Rooms => a.at_rooms(mut p, m, h)
+        .Office => a.at_office(mut p, m, h)
         .Door => a.enter_door(mut p, m, h)
         _ => match m {
             .Status => a.got_status(mut p, h)
@@ -135,6 +138,7 @@ fn handle(mut a: App, mut p: dom.Page<Msg>, move m: Msg, h: dom.Heard) {
             .Story(s) => { a.at_story(mut p, s, h); if a.still { return } }
             .Games(x) => { a.at_games(mut p, x, h); if a.still { return } }
             .Part(x) => a.part_came(mut p, x, h)
+            .Want(x) => if a.env.saves || a.has(x) { a.still = true; return } else { a.fetch_part(mut p, x, false) }
             .Reader(.Toggle) | .Reader(.TogglePlaying) | .Reader(.Close) | .Reader(.Reload) => if m is .Reader(r) { a.at_reading(mut p, r) }
             .Reader(r) => { a.at_reader(mut p, r, h); if a.still { return } }
             .Take(t) => a.at_present(mut p, t, h)

@@ -3,9 +3,6 @@
 namespace app
 
 const MUTED: str = "operalibre.wrapped.muted"
-/// Styles only the story needs.
-const SHEET: str = "{\"href\":\"./assets/year.css\"}"
-const SHADERS: str = "./assets/year.glsl"
 
 /// One of the two scenes that dissolve into each other: its place in `rules.SCENES`, its colours and its picture.
 struct Scene { scene: u64 = 0, palette: str = "ember", picture: str = "" }
@@ -108,6 +105,7 @@ fn App.draw_year_card(a: App, mut v: dom.View<Msg>) {
 }
 
 /// Ends all of it: pictures, sound and what is still on its way.
+@inline(never)
 fn App.close_story(mut a: App, mut p: dom.Page<Msg>) {
     if a.story.act == Act.Closed { a.story = Story {}; return }
     a.stop_story(mut p)
@@ -141,7 +139,7 @@ fn App.watch_keys(mut a: App, mut p: dom.Page<Msg>) { a.story.keys = p.watch("wi
 priv fn App.start_backdrop(mut a: App, mut p: dom.Page<Msg>) {
     a.story.back = Backdrop { on: ".wrapped-canvas" }
     a.story.frames = p.watch("stage", "{\"act\":\"frames\",\"on\":\".wrapped-canvas\"}", .Story(.Frame))
-    let r = Request { method: "GET", url: SHADERS, credentials: "same-origin" }
+    let r = Request { method: "GET", url: "${a.env.files}year.glsl", credentials: "same-origin" }
     let _ = p.ask("fetch", r.write(), .Some(.Story(.Shaders)))
 }
 
@@ -342,6 +340,7 @@ fn App.set_muted(mut a: App, mut p: dom.Page<Msg>, on: bool) {
 /// The book falls silent before the music begins.
 fn App.pause_book(mut a: App, mut p: dom.Page<Msg>) { if a.player.playing || a.player.pending { a.at_player(mut p, .Toggle, dom.Heard {}) } }
 
+@inline(never)
 fn App.at_story(mut a: App, mut p: dom.Page<Msg>, m: StoryMsg, h: dom.Heard) {
     match m {
         .Asked => {
@@ -349,7 +348,7 @@ fn App.at_story(mut a: App, mut p: dom.Page<Msg>, m: StoryMsg, h: dom.Heard) {
             let .Some(y) = rules.read_year(h.text) else { return }
             if !y.has_any() || Option<i64>.Some(y.year.to_i64()) != a.season() { return }
             a.story.given = .Some(y)
-            let _ = p.ask("sheet", SHEET, .Some(.Story(.Dressed)))
+            let _ = p.ask("sheet", a.sheet("year.css"), .Some(.Story(.Dressed)))
         }
         .Dressed => {
             if a.story.act != Act.Closed { return }
@@ -370,7 +369,7 @@ fn App.at_story(mut a: App, mut p: dom.Page<Msg>, m: StoryMsg, h: dom.Heard) {
             a.play_story(mut p, y, year, key)
         }
         .Later => { a.answer_invitation(mut p); a.close_story(mut p) }
-        .Ledger => { a.story.opening = true; let _ = stage(mut p, "unlock", "", .None); let _ = p.ask("sheet", SHEET, .Some(.Story(.Dressed))) }
+        .Ledger => { a.story.opening = true; let _ = stage(mut p, "unlock", "", .None); let _ = p.ask("sheet", a.sheet("year.css"), .Some(.Story(.Dressed))) }
         .Close => { a.answer_invitation(mut p); a.close_story(mut p) }
         .Told => {
             a.story.asking = 0

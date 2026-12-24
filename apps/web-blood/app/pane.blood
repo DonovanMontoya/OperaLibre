@@ -31,7 +31,7 @@ priv fn App.draw_title(a: App, mut v: dom.View<Msg>) {
     v.el("div", "pane-title") { mut v =>
         v.el("div", "") { mut v => v.words("h1", "", "OperaLibre") }
         v.el("div", "pane-actions") { mut v =>
-            if admin { v.el("button", "icon-button upload-icon-button") { mut v => v.attr("aria-label", "Upload audiobook"); v.on("click", .Later(.Upload)); icon(mut v, icon_upload(), 16, true) } } else { v.skip() }
+            if admin { v.el("button", "icon-button upload-icon-button") { mut v => v.attr("aria-label", "Upload audiobook"); v.on("click", .Later(.Upload)); a.ahead(mut v, .Office); icon(mut v, icon_upload(), 16, true) } } else { v.skip() }
             if a.feed.on { a.draw_feed(mut v) } else { v.skip() }
             v.el("button", "icon-button refresh-icon-button") { mut v =>
                 v.attr("aria-label", if !local { "Refresh purchases" } else if admin { "Rescan library" } else { "Refresh library" })
@@ -73,7 +73,7 @@ fn App.draw_tools(a: App, mut v: dom.View<Msg>) {
             v.attrs("role=group|aria-label=Library navigation")
             classed(mut v, "button", if local { "selected" } else { "" }) { mut v => v.attr("aria-pressed", yes_no(local)); plain(mut v, .Purchases(.Show(.Local))); icon(mut v, icon_library(), 16, true); v.text(" Library") }
             if demo { v.skip() } else { classed(mut v, "button", if local { "" } else { "selected" }) { mut v =>
-                v.attr("aria-pressed", yes_no(!local)); plain(mut v, .Purchases(.GetBooks)); icon(mut v, icon_cloud(), 16, true); v.text(" Get books")
+                v.attr("aria-pressed", yes_no(!local)); plain(mut v, .Purchases(.GetBooks)); a.ahead(mut v, .Rooms); icon(mut v, icon_cloud(), 16, true); v.text(" Get books")
                 if broken > 0 { v.el("span", "source-health-badge") { mut v => v.attr("aria-label", "$broken Audible accounts need attention"); v.text("$broken") } }
             } }
             if wide { v.el("button", "") { mut v => plain(mut v, .Shell(.ToPlayer)); icon(mut v, icon_headphones(), 16, true); v.text(" Player") } } else { v.skip() }

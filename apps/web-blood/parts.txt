@@ -10,6 +10,8 @@ shared after soon:
 story after soon: App.at_story App.draw_story App.close_story
 reader after soon: App.at_reader App.settle_reader App.draw_book_room Volume.go_on Volume.step Volume.lifted Volume.by_own_hand Volume.set_follow Volume.open Volume.reads_far Volume.fail_with Volume.gallery Volume.paper Volume.draw_tabs words_of no_preview
 rooms after soon: App.at_rooms App.settle_rooms App.draw_room App.stores_busy
+# Administration, adding books and editing one, which nobody needs who only listens.
+office after rooms: App.at_office App.settle_office App.go_on App.office_done App.draw_edit_info App.draw_office
 extras after soon: App.at_extras App.do_extra App.draw_extra App.count_clips
 games after soon: App.at_games App.draw_games App.settle_games
 # A gift that is received, which only a phone does, and only when there is one.

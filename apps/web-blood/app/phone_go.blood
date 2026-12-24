@@ -143,7 +143,7 @@ fn App.open_tab(mut a: App, mut p: dom.Page<Msg>, t: Tab) {
         .Settings => { a.sharing = Sharing {}; a.ask_icon(mut p) }
         .Games => a.at_games(mut p, .Open, dom.Heard {})
         .Ledger => a.open_ledger(mut p)
-        .Admin => a.open_admin(mut p)
+        .Admin => if a.has(.Office) { a.at_office(mut p, .Later(.Administration), dom.Heard {}) }
         _ => ()
     }
 }

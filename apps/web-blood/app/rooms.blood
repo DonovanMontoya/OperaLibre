@@ -1,4 +1,4 @@
-/// The one way into the pages beside the shelf and the player: settings, the ledger, administration, the stores and all
+/// The one way into the pages beside the shelf and the player: settings, the ledger, the stores and all
 /// windows. They load as a part of their own; see parts.blood.
 namespace app
 
@@ -13,20 +13,10 @@ fn App.at_rooms(mut a: App, mut p: dom.Page<Msg>, m: Msg, h: dom.Heard) {
         .Purchases(.Refresh) => a.refresh_stores(mut p, h)
         .Purchases(b) => a.at_purchases(mut p, b, h)
         .Sure(n) => a.at_sure(mut p, n, h)
-        .Saved(n) => if a.errand(n) is .Some(e) { a.admin_saved(mut p, e) }
         .Done(n) => if a.end_errand(n) is .Some(e) { a.done(mut p, e, h) }
-        .Admin(x) => a.at_admin(mut p, x, h)
-        .Server(x) => a.at_server(mut p, x, h)
-        .Move(x) => a.at_move(mut p, x, h)
-        .Labs(x) => a.at_labs(mut p, x, h)
-        .Monitor(x) => a.at_monitor(mut p, x, h)
-        .Upload(x) => a.at_upload(mut p, x, h)
-        .Edit(x) => a.at_edit(mut p, x, h)
         .Window(x) => a.at_window(mut p, x, h)
         .Libro(x) => a.at_libro(mut p, x, h)
         .Gift(x) => a.at_gift(mut p, x, h)
-        .GiftSetup(x) => a.at_gift_setup(mut p, x, h)
-        .Imports(x) => a.at_imports(mut p, x, h)
         .Audible(x) => a.at_audible(mut p, x, h)
         .Notes(x) => a.at_chapter_notes(mut p, x, h)
         _ => ()

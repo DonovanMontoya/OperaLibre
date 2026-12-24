@@ -43,7 +43,7 @@ fn App.settle_gift_setup(mut a: App, mut p: dom.Page<Msg>, open: bool) {
     if !open { if a.gift_owner.begun { p.stop(a.gift_owner.asking); a.gift_owner = GiftOwner {} }; return }
     if a.gift_owner.begun { return }
     a.gift_owner = GiftOwner { begun: true }
-    let _ = p.ask("sheet", "{\"href\":\"./assets/gift-setup.css\"}", .None)
+    let _ = p.ask("sheet", a.sheet("gift-setup.css"), .None)
     if a.is_gift_safe() { a.do_setup(mut p, .Load) }
 }
 

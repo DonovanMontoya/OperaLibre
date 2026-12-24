@@ -158,7 +158,7 @@ priv fn App.read_action(a: App, mut v: dom.View<Msg>, b: rules.Book, small: bool
         let word = if open { "Close" } else { "Open" }
         v.el("button", "${if small { "book-action" } else { "download-btn" }} book-action-read ${if open { "active" } else { "" }}") { mut v =>
             v.attr("aria-pressed", yes_no(open)); v.attr("aria-label", "$word ${if text { "read along" } else { "extras" }} for ${b.title}"); v.attr("title", if text { "$word ebook reader" } else { "$word extras" })
-            plain(mut v, .Reader(.Toggle))
+            plain(mut v, .Reader(.Toggle)); a.ahead(mut v, .Reader)
             if text { action_face(mut v, small, icon_book_open(), "Read along", "Read along") } else { action_face(mut v, small, icon_images(), "Extras", "Extras") }
         }
     } else if small { v.el("span", "book-action book-action-read is-unavailable") { mut v => action_face(mut v, true, icon_book_open(), "No ebook", "") } }
@@ -174,7 +174,7 @@ priv fn App.keep_action(a: App, mut v: dom.View<Msg>, b: rules.Book, small: bool
 }
 priv fn App.edit_action(a: App, mut v: dom.View<Msg>, b: rules.Book, small: bool) {
     if a.is_admin() && b.source != "device" {
-        v.el("button", "${if small { "book-action" } else { "download-btn" }} book-action-edit") { mut v => v.attr("aria-label", "Edit info for ${b.title}"); v.attr("title", "Edit book info"); plain(mut v, .Later(.EditBook)); action_face(mut v, small, icon_pencil(), "Edit", "Edit info") }
+        v.el("button", "${if small { "book-action" } else { "download-btn" }} book-action-edit") { mut v => v.attr("aria-label", "Edit info for ${b.title}"); v.attr("title", "Edit book info"); plain(mut v, .Later(.EditBook)); a.ahead(mut v, .Office); action_face(mut v, small, icon_pencil(), "Edit", "Edit info") }
     } else if small { v.el("span", "book-action book-action-edit is-unavailable") { mut v => v.attr("title", "Editing is not available for this book"); action_face(mut v, true, icon_pencil(), "Edit", "") } }
 }
 priv fn menu_action(mut v: dom.View<Msg>, class: str, small: bool, i: Icon, words: str, label: str, title: str, m: Later) {

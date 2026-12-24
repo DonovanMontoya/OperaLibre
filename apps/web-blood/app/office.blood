@@ -1,0 +1,64 @@
+/// What only those open who look after a server or change its books: administration, adding books, and editing one. A part of
+/// its own, so that nobody who only listens has to load it.
+namespace app
+
+@inline(never)
+fn App.at_office(mut a: App, mut p: dom.Page<Msg>, m: Msg, h: dom.Heard) {
+    match m {
+        .Later(.Upload) => { a.uploads.error = ""; a.open_upload(mut p) }
+        .Later(.Administration) => a.open_admin(mut p)
+        .Later(.AddEbook) => if a.selected_at() is .Some(i) { a.open_text_upload(mut p, i) }
+        .Later(.EditBook) => if a.selected_at() is .Some(i) { a.open_editor(mut p, i) }
+        .Saved(n) => if a.errand(n) is .Some(e) { a.admin_saved(mut p, e) }
+        .Admin(x) => a.at_admin(mut p, x, h)
+        .Server(x) => a.at_server(mut p, x, h)
+        .Move(x) => a.at_move(mut p, x, h)
+        .Labs(x) => a.at_labs(mut p, x, h)
+        .Monitor(x) => a.at_monitor(mut p, x, h)
+        .Upload(x) => a.at_upload(mut p, x, h)
+        .Edit(x) => a.at_edit(mut p, x, h)
+        .GiftSetup(x) => a.at_gift_setup(mut p, x, h)
+        .Imports(x) => a.at_imports(mut p, x, h)
+        _ => ()
+    }
+}
+
+/// After everything that happens.
+@inline(never)
+fn App.settle_office(mut a: App, mut p: dom.Page<Msg>) {
+    a.settle_admin(mut p)
+    a.settle_experiments(mut p)
+    a.settle_monitor()
+    a.settle_editor(mut p)
+}
+
+/// Goes on with what the person agreed to.
+@inline(never)
+fn App.go_on(mut a: App, mut p: dom.Page<Msg>, e: Errand) {
+    match e.deed { .DeleteUser | .DeleteBook => a.admin_go_on(mut p, e), .InstallServer | .InstallWeb | .Restore => a.server_go_on(mut p, e), _ => a.labs_go_on(mut p, e) }
+}
+
+/// The answer to a change that was asked for here.
+@inline(never)
+fn App.office_done(mut a: App, mut p: dom.Page<Msg>, e: Errand, h: dom.Heard) {
+    match e.deed {
+        .CreateUser | .DeleteUser | .ResetPassword | .BookAccess | .LibationAccess | .Role | .Approval | .Decide | .DeleteBook => a.admin_done(mut p, e, h)
+        .Export | .Restore | .Channel | .InstallServer | .InstallWeb | .Convert => a.server_done(mut p, e, h)
+        .InstallAddon | .ToggleAddon | .RemoveAddon | .Assistants | .Gifts | .Notes | .NotesModel | .NotesSchedule | .Recognition | .Graphics => a.labs_done(mut p, e, h)
+        .SyncBook | .SyncChapters | .SetLanguage | .UndoLanguage | .Schedule | .Unschedule | .ChangeJob | .Sweep | .SweepRule => a.monitor_done(mut p, e, h)
+        .CheckMove | .StartMove => a.move_done(mut p, e, h)
+        .UploadBook | .UploadEbook => a.uploaded(mut p, e, h)
+        .SaveInfo | .SaveCover | .DropCover => a.info_saved(mut p, e, h)
+        .LibroFolder | .LibroScan => a.imports_done(mut p, e, h)
+        _ => ()
+    }
+}
+
+@inline(never)
+fn App.draw_edit_info(a: App, mut v: dom.View<Msg>) { a.draw_book_editor(mut v) }
+@inline(never)
+fn App.draw_office(a: App, mut v: dom.View<Msg>) {
+    if a.admin.open { a.draw_admin(mut v) } else { v.skip() }
+    if a.uploads.open { a.draw_upload(mut v) } else { v.skip() }
+    if a.uploads.book.len() > 0 { a.draw_text_upload(mut v) }
+}

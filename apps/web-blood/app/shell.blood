@@ -61,8 +61,8 @@ fn App.open_home(mut a: App, mut p: dom.Page<Msg>) {
     a.load(mut p)
     // What stands in the player belongs to the first screen; without it there is time until that has been shown.
     if a.player.book is .Some { a.fetch_part(mut p, .Soon, false) } else if !a.has(.Soon) { let _ = p.ask("after", "{\"ms\":3000}", .Some(.Shell(.Shown))) }
-    // Opening the others should not wait, unless the person asked to spare data.
-    if !a.env.saves { a.fetch_part(mut p, .Rooms, true); a.fetch_part(mut p, .Extras, true) }
+    // Opening the others should not wait, unless the person asked to spare data. A browser gets the large ones when they are about to be opened.
+    if !a.env.saves { a.fetch_part(mut p, .Extras, true); if a.env.is_native() { a.fetch_part(mut p, .Rooms, true); if a.is_admin() { a.fetch_part(mut p, .Office, true) } } }
 }
 
 /// Forgets everything an account had on the screen, and all that is still on its way.

@@ -69,7 +69,7 @@ fn App.settle_reading(mut a: App, mut p: dom.Page<Msg>) {
     }
     if !can { a.reading.open = false }
     if a.has(.Reader) { return }
-    if a.reading.open { if a.reading.tried < 2 { a.reading.tried = 2; a.fetch_part(mut p, .Reader, false) } } else if a.reading.tried == 0 && a.details.seen && !a.env.saves { if a.library.books[i].reading_file is .Some(f) { if f.extension == "epub" { a.reading.tried = 1; a.fetch_part(mut p, .Reader, true) } } }
+    if a.reading.open { if a.reading.tried < 2 { a.reading.tried = 2; a.fetch_part(mut p, .Reader, false) } }
 }
 
 /// The reading room, over the whole shell.

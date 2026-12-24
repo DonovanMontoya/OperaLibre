@@ -61,7 +61,7 @@ fn ask_first(mut p: dom.Page<Msg>, id: u32, text: str) { let _ = p.ask("confirm"
 fn App.at_sure(mut a: App, mut p: dom.Page<Msg>, id: u32, h: dom.Heard) {
     let .Some(e) = a.errand(id) else { return }
     if h.status != 1 { let _ = a.end_errand(id); if e.deed == Deed.Restore { do_with(mut p, "drop", "file", "backup") }; return }
-    a.go_on(mut p, e, h)
+    if a.has(.Office) { a.go_on(mut p, e) }
 }
 
 /// A file somebody chose, as the browser tells of it.
@@ -104,26 +104,15 @@ fn focus_on(mut p: dom.Page<Msg>, on: str, moves: bool) { let _ = p.ask("focus",
 fn do_with(mut p: dom.Page<Msg>, what: str, key: str, value: str) { let _ = p.ask(what, one(key, value), .None) }
 fn when_seen_again(mut p: dom.Page<Msg>, m: Msg) { let _ = p.watch("window", "{\"event\":\"visibilitychange\",\"on\":\"document\"}", m) }
 
-/// Goes on with what the person agreed to.
-fn App.go_on(mut a: App, mut p: dom.Page<Msg>, e: Errand, _h: dom.Heard) {
-    match e.deed { .DeleteUser | .DeleteBook => a.admin_go_on(mut p, e), .InstallServer | .InstallWeb | .Restore => a.server_go_on(mut p, e), _ => a.labs_go_on(mut p, e) }
-}
-
 /// The answer to a change goes to whoever asked for it.
 fn App.done(mut a: App, mut p: dom.Page<Msg>, e: Errand, h: dom.Heard) {
     match e.deed {
-        .CreateUser | .DeleteUser | .ResetPassword | .BookAccess | .LibationAccess | .Role | .Approval | .Decide | .DeleteBook => a.admin_done(mut p, e, h)
-        .Export | .Restore | .Channel | .InstallServer | .InstallWeb | .Convert => a.server_done(mut p, e, h)
-        .InstallAddon | .ToggleAddon | .RemoveAddon | .Assistants | .Gifts | .Notes | .NotesModel | .NotesSchedule | .Recognition | .Graphics => a.labs_done(mut p, e, h)
-        .SyncBook | .SyncChapters | .SetLanguage | .UndoLanguage | .Schedule | .Unschedule | .ChangeJob | .Sweep | .SweepRule => a.monitor_done(mut p, e, h)
-        .CheckMove | .StartMove => a.move_done(mut p, e, h)
-        .UploadBook | .UploadEbook => a.uploaded(mut p, e, h)
-        .SaveInfo | .SaveCover | .DropCover => a.info_saved(mut p, e, h)
         .ConnectAssistant | .RemoveAssistant => a.assistants_done(e, h)
-        .LibroFolder | .LibroScan => a.imports_done(mut p, e, h)
         .LibroAct => a.libro_done(mut p, e, h)
         .AudibleAccount | .AudibleStart | .AudibleComplete | .AudibleCancel | .AudibleSync | .AudibleAll => a.audible_done(mut p, e, h)
         .AudibleMe | .AudibleWish | .AudibleAdd => a.bought_done(mut p, e, h)
+        // Only the office asks for the others.
+        _ => if a.has(.Office) { a.office_done(mut p, e, h) }
     }
 }
 

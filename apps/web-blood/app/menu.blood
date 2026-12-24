@@ -76,7 +76,7 @@ fn App.at_menu(mut a: App, mut p: dom.Page<Msg>, m: MenuMsg, h: dom.Heard) {
             a.menu.assistants = false
             a.menu.watches.push(p.watch("window", "{\"event\":\"pointerdown\",\"on\":\"document\",\"outside\":\".user-menu-wrap\"}", .Menu(.Close)))
             a.menu.watches.push(p.watch("window", "{\"event\":\"keydown=Escape\",\"on\":\"document\"}", .Menu(.Escape)))
-            if !a.env.is_native() { a.ask(mut p, "GET", "/api/me/agent-tokens", .None, .Menu(.Assistants)) }
+            if !a.env.is_native() { a.ask(mut p, "GET", "/api/me/agent-tokens", .None, .Menu(.Assistants)); if !a.env.saves { a.fetch_part(mut p, if a.is_admin() { .Office } else { .Rooms }, false) } }
         }
         .Close => a.close_menu(mut p)
         .Escape => { a.close_menu(mut p); let _ = p.ask("focus", "{\"on\":\".user-menu-wrap .account-button\",\"move\":true}", .None) }

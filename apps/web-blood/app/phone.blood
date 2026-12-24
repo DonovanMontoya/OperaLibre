@@ -139,7 +139,7 @@ fn after_phone(mut p: dom.Page<Msg>, ms: f64, m: PhoneMsg) -> u32 { after(mut p,
 @inline(never)
 fn App.dress(mut a: App, mut p: dom.Page<Msg>) {
     root(mut p, ".native-app", .Some("")); root(mut p, ".platform-${a.env.platform}", .Some(""))
-    let _ = phone_do(mut p, "dress", "\"ios\":${yes_no(a.is_ios())},\"sheet\":\"./assets/native-app-styles.css\"", .Some(.Phone(.Dressed)))
+    let _ = phone_do(mut p, "dress", "\"ios\":${yes_no(a.is_ios())},\"sheet\":${quoted("${a.env.files}native-app-styles.css")}", .Some(.Phone(.Dressed)))
     a.hear_fold(mut p)
 }
 
@@ -227,7 +227,7 @@ fn App.at_phone(mut a: App, mut p: dom.Page<Msg>, m: PhoneMsg, h: dom.Heard) {
         .CloseAdd => a.phone.adding = false
         .AddFiles => { a.phone.adding = false; a.at_own(mut p, .Import, h) }
         .Own(o) => a.at_own(mut p, o, h)
-        .AddUpload => { a.phone.adding = false; a.at_rooms(mut p, .Later(.Upload), h) }
+        .AddUpload => { a.phone.adding = false; a.at_office(mut p, .Later(.Upload), h) }
         .AddRefresh => { a.phone.adding = false; if a.purchases.source == Source.Local { a.refresh_library(mut p) } else { a.at_rooms(mut p, .Purchases(.Refresh), h) } }
         .CloseMenu => { a.phone.adding = false; a.feed.open = false; a.close_menu(mut p) }
         .MenuGone => { a.phone.menu_for = 0; a.phone.menu_leaves = .None }

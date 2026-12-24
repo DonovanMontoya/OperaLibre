@@ -23,6 +23,7 @@ priv fn App.year_cover(a: App, mut v: dom.View<Msg>, b: rules.YearBook, class: s
     v.el("img", "wrapped-cover $class") { mut v => v.attr("src", from); v.attr("alt", ""); v.on("error", .Story(.CoverGone(at))) }
 }
 
+@inline(never)
 fn App.draw_story(a: App, mut v: dom.View<Msg>) {
     match a.story.act { .Closed => (), .Invited => a.draw_invitation(mut v), .Playing => if a.story.key.len() > 0 { a.draw_year(mut v) } else { v.one_of("div", "", "over the ledger") { mut v => a.draw_year(mut v) } } }
 }

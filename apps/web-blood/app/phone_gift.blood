@@ -31,7 +31,7 @@ priv fn App.take_link(mut a: App, mut p: dom.Page<Msg>, text: str) -> bool {
     if !url.starts_with("operalibre://gift#") { return false }
     a.receiving.url = url
     let _ = p.watch("media", "{\"query\":\"(prefers-reduced-motion: reduce)\"}", .Phone(.Link(.Calm)))
-    let _ = p.ask("sheet", "{\"href\":\"./assets/gift-screen.css\"}", .None)
+    let _ = p.ask("sheet", a.sheet("gift-screen.css"), .None)
     handle(mut a, mut p, .Take(.Link), dom.Heard { now: a.now })
     true
 }
