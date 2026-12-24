@@ -127,8 +127,10 @@ export function CoverImage({ source, preview = null, className, small, onLoad, o
           onLoad={event => { if (standIn?.source !== preview) markStandIn(event.currentTarget); }} />
       ) : null}
       {/* A page's large cover decodes with the frame that shows it; decoded
-          later, WebKit painted the page around an empty cover for a few frames. */}
-      <img ref={image} className="cover-art-image" src={source} alt=""
+          later, WebKit painted the page around an empty cover for a few frames.
+          Keyed, because an image given a new `src` shows the old picture until
+          the new one is here, on top of the smaller copy. */}
+      <img ref={image} key={source} className="cover-art-image" src={source} alt=""
         loading={small ? "lazy" : "eager"} decoding={small ? "async" : "sync"} fetchPriority={small ? "auto" : "high"}
         onLoad={event => { if (!ready) markLoaded(event.currentTarget); }} onError={onError} />
     </span>

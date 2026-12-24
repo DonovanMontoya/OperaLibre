@@ -79,6 +79,43 @@ test('the small copy stays on show when the display one fails, until a retry bri
   await expect(cover).not.toHaveAttribute('data-lost');
 });
 
+test('the previous book\'s large cover never covers the next book\'s small one', async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/books/*/cover?*', async route => {
+    const url = route.request().url();
+    const next = !url.includes('/book-0/');
+    if (next && !url.includes('size=thumb')) await held;
+    return route.fulfill({ contentType: 'image/svg+xml',
+      body: `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"><rect width="300" height="300" fill="${next ? '#00f' : '#f00'}"/></svg>` });
+  });
+  await page.goto(`${site.url}test/cover-editor.html`);
+  const frame = page.getByTestId('current-cover').locator('.cover-art-frame');
+  await expect(frame.locator('img')).toHaveCount(1);
+  await expect(frame).toHaveClass(/is-loaded/);
+  await page.getByRole('button', { name: 'Next book' }).click();
+  await expect(frame.locator('img')).toHaveCount(2);
+  await expect(frame).toHaveClass(/is-loaded/);
+  // An image handed a new address can keep painting the old picture until the
+  // new one is here, which only the pixels show.
+  const middle = async () => {
+    const shot = (await frame.screenshot()).toString('base64');
+    return page.evaluate(async data => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${data}`;
+      await image.decode();
+      const context = document.createElement('canvas').getContext('2d')!;
+      context.drawImage(image, -image.width / 2, -image.height / 2);
+      return [...context.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+    }, shot);
+  };
+  // Polled past the fade; the large cover is still held back.
+  await expect.poll(middle).toEqual([0, 0, 255]);
+  release();
+  await expect(frame.locator('img')).toHaveCount(1);
+  await expect(frame).toHaveClass(/is-loaded/);
+});
+
 async function setup(page: Page, options: { override?: boolean; failCover?: boolean; pauseMetadata?: Promise<void>; native?: boolean } = {}) {
   const books = library(2).map(book => ({ ...book, coverArtUrl: `/api/books/${book.id}/cover?v=original`, coverArtContentType: 'image/png', hasCoverOverride: !!options.override }));
   const writes: { method: string; path: string; body: string | null }[] = [];
