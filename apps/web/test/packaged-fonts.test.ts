@@ -17,7 +17,7 @@ test("the app shell loads its fonts from its own deployment, including proxy sub
     const bytes = readFileSync(new URL(match[1], new URL("fonts.css", publicRoot)));
     assert.equal(bytes.subarray(0, 4).toString(), "wOF2", "every declared font ships with the app");
   }
-  for (const family of ["Fraunces", "Instrument Serif", "JetBrains Mono"]) {
+  for (const family of ["Fraunces", "Instrument Serif", "JetBrains Mono", "OperaLibre Title", "OperaLibre Title Compact"]) {
     assert.ok(css.includes(`font-family: '${family}'`));
   }
 });

@@ -1283,7 +1283,7 @@ for (const native of [true, false]) {
 test('credits remeasure width and font changes even while expanded or hidden', async ({ page }) => {
   await page.setViewportSize({ width: 466, height: 678 });
   const books = library(6);
-  books[0].narrator = 'Alice Example, Bob Example, Carol Example, David Example';
+  books[0].narrator = 'Alice Example, Bob Example, Carol Example';
   await openShell(page, true, false, false, books);
   await page.locator('.book-row').first().click();
   const credits = page.locator('.book-credits');

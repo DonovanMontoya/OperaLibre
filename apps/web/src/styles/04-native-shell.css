@@ -716,7 +716,7 @@ html.native-app .spine-tab {
 }
 
 html.native-app .spine-tab span {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-weight: 500;
   text-transform: uppercase;
 }
@@ -865,10 +865,10 @@ html.native-app .game-reset { display: grid; place-items: center; width: 38px; h
 
 html.native-app .game-message { min-height: 1.2em; margin: 10px 0 2px; text-align: center; color: rgba(var(--on-spine-rgb),.78); font-size: .8rem; }
 
-html.native-app .match-record { display: flex; align-items: baseline; justify-content: space-between; margin: 10px 2px 0; color: rgba(var(--on-spine-rgb),.62); font-size: .62rem; letter-spacing: .1em; text-transform: uppercase; }
-html.native-app .match-record strong { color: rgba(var(--spine-gold-rgb), 0.78); font: 700 .85rem "JetBrains Mono", monospace; letter-spacing: 0; }
-html.native-app .match-score { display: flex; align-items: baseline; justify-content: space-between; margin: 2px 2px 7px; color: rgba(var(--on-spine-rgb),.62); font-size: .68rem; letter-spacing: .1em; text-transform: uppercase; }
-html.native-app .match-score strong { color: var(--spine-gold); font: 700 1.1rem "JetBrains Mono", monospace; letter-spacing: 0; transform-origin: right center; }
+html.native-app .match-record { display: flex; align-items: baseline; justify-content: space-between; margin: 10px 2px 0; color: rgba(var(--on-spine-rgb),.62); font-size: .62rem; letter-spacing: var(--type-label-spacing, .1em); text-transform: uppercase; }
+html.native-app .match-record strong { color: rgba(var(--spine-gold-rgb), 0.78); font: 700 .85rem var(--type-label, "JetBrains Mono", monospace); letter-spacing: 0; }
+html.native-app .match-score { display: flex; align-items: baseline; justify-content: space-between; margin: 2px 2px 7px; color: rgba(var(--on-spine-rgb),.62); font-size: .68rem; letter-spacing: var(--type-label-spacing, .1em); text-transform: uppercase; }
+html.native-app .match-score strong { color: var(--spine-gold); font: 700 1.1rem var(--type-label, "JetBrains Mono", monospace); letter-spacing: 0; transform-origin: right center; }
 html.native-app .match-score strong.score-bump { animation: match-score-bump .34s cubic-bezier(.2,.85,.35,1.3); }
 /* The frame is the card's flexible row; sizing the board from its measured
    height (100cqh) keeps the square inside the card on any screen, and
@@ -944,7 +944,7 @@ html.native-app .match-piece.swapping { z-index: 4; animation: match-piece-swap 
 html.native-app .match-piece.clearing { z-index: 3; pointer-events: none; animation: match-piece-clear .26s ease-in both; }
 html.native-app .match-piece.clearing::after { content: ""; position: absolute; inset: 0; border-radius: inherit; border: 2px solid rgba(255, 243, 196, 0.85); animation: match-clear-ring .26s ease-out both; }
 /* lint-colors: allow fixed-text: score bursts float over the coloured pieces and carry their own shadow */
-html.native-app .match-popup { position: absolute; z-index: 6; transform: translate(-50%, -50%); pointer-events: none; color: #ffe9b0; font: 800 1.02rem "JetBrains Mono", monospace; letter-spacing: -0.02em; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9), 0 3px 10px rgba(0, 0, 0, 0.6); animation: match-popup-rise .85s cubic-bezier(.2, .7, .3, 1) both; }
+html.native-app .match-popup { position: absolute; z-index: 6; transform: translate(-50%, -50%); pointer-events: none; color: #ffe9b0; font: 800 1.02rem var(--type-label, "JetBrains Mono", monospace); letter-spacing: -0.02em; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9), 0 3px 10px rgba(0, 0, 0, 0.6); animation: match-popup-rise .85s cubic-bezier(.2, .7, .3, 1) both; }
 /* lint-colors: allow fixed-text: as above */
 html.native-app .match-popup.cascade { color: #fff3c4; font-size: 1.22rem; }
 html.native-app .match-piece.falling { animation: match-piece-fall .31s cubic-bezier(.15,.75,.25,1) both; }
@@ -1079,8 +1079,8 @@ html.native-app .shelf-book {
   width: var(--book-w, 94%);
   margin-inline: auto;
   color: rgba(255, 244, 220, 0.94);
-  font: 700 clamp(.62rem, 3cqw, .92rem)/1 "Fraunces", Georgia, serif;
-  letter-spacing: .06em;
+  font: 700 clamp(.62rem, 3cqw, .92rem)/1 var(--type-text, "Fraunces", Georgia, serif);
+  letter-spacing: var(--type-label-spacing, .06em);
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.04) 38%, rgba(0, 0, 0, 0.22)),
     var(--book);
@@ -1138,7 +1138,7 @@ html.native-app .shelf-done {
   z-index: 2;
 }
 /* lint-colors: allow fixed-text: .shelf-done paints a dark veil under these in every appearance */
-html.native-app .shelf-done strong { color: #f0dcae; font: 600 1.5rem "Fraunces", Georgia, serif; }
+html.native-app .shelf-done strong { color: #f0dcae; font: 600 1.5rem var(--type-title, "Fraunces", Georgia, serif); }
 /* lint-colors: allow fixed-text: as above */
 html.native-app .shelf-done span { color: rgba(240, 220, 174, 0.7); font-size: .8rem; }
 html.native-app .shelf-done button { min-height: 44px; margin-top: 8px; padding: 0 22px; border-radius: 999px; color: #24150d; background: var(--gold-soft); font-weight: 700; }
@@ -1195,7 +1195,7 @@ html.native-app .slide-number {
   border-radius: 999px;
   color: #f0dcae;
   background: rgba(16, 10, 6, 0.7);
-  font: 700 clamp(.56rem, 2.6cqw, .8rem)/1 "JetBrains Mono", monospace;
+  font: 700 clamp(.56rem, 2.6cqw, .8rem)/1 var(--type-label, "JetBrains Mono", monospace);
   text-align: center;
 }
 html.native-app .slide-board.loading .slide-tile { opacity: .35; }
@@ -1295,8 +1295,8 @@ html.native-app .orrery-next-label {
   display: flex;
   align-items: center;
   gap: 3px;
-  font: 700 0.62rem/1 "JetBrains Mono", monospace;
-  letter-spacing: .05em;
+  font: 700 0.62rem/1 var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, .05em);
   text-transform: uppercase;
 }
 html.native-app .orrery-order {
@@ -1441,11 +1441,11 @@ html.native-app .folio-level-box {
   padding: 5px 6px;
 }
 html.native-app .folio-level-value {
-  font: 700 clamp(0.9rem, 3.6cqw, 1.35rem)/1.1 "JetBrains Mono", monospace;
+  font: 700 clamp(0.9rem, 3.6cqw, 1.35rem)/1.1 var(--type-label, "JetBrains Mono", monospace);
 }
 html.native-app .folio-panel-label {
-  font: 700 0.56rem/1 "JetBrains Mono", monospace;
-  letter-spacing: .1em;
+  font: 700 0.56rem/1 var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, .1em);
   text-transform: uppercase;
   opacity: 0.72;
 }
@@ -1657,8 +1657,8 @@ html.native-app .game-card .game-tallies :is(.match-record, .match-score) {
   gap: 3px;
   margin: 0;
   color: var(--on-spine);
-  font: 500 0.625rem/1.35 "JetBrains Mono", monospace;
-  letter-spacing: 0.06em;
+  font: 500 0.625rem/1.35 var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, 0.06em);
 }
 html.native-app .game-card .game-tallies :is(.match-record, .match-score) strong {
   color: var(--spine-gold);

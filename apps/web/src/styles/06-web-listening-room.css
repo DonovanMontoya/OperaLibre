@@ -98,9 +98,9 @@ html:not(.native-app) .web-shell.player-view-now .mini-player {
   padding: 0 8px;
   color: var(--spine-gold);
   border: 1px solid rgba(var(--spine-gold-rgb), 0.26);
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.66rem;
-  letter-spacing: 0.04em;
+  letter-spacing: var(--type-label-spacing, 0.04em);
   transition: background 0.2s ease, color 0.2s ease;
 }
 
@@ -1223,7 +1223,7 @@ html.native-app .book-list.is-list .book-availability {
 /* Author/subtitle line: readable italic instead of mono caps */
 html.native-app .book-text > span:not([class]),
 html.native-app .book-text > .book-row-narrator {
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-style: normal;
   font-size: 0.86rem;
   letter-spacing: 0;

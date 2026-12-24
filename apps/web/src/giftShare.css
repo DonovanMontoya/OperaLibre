@@ -22,7 +22,7 @@
   border-radius: 20px 20px 0 0;
   background: rgb(var(--sheet-rgb, 255, 250, 235));
   color: var(--ink, #1a1410);
-  font-family: "Fraunces", "Times New Roman", serif;
+  font-family: var(--type-text, "Fraunces", "Times New Roman", serif);
   box-shadow: 0 -12px 40px rgba(14, 10, 7, 0.28);
   animation: gift-share-rise 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
@@ -157,7 +157,7 @@
   background: rgb(var(--lift-rgb, 255, 252, 244));
   box-shadow: 0 0.5rem 1.2rem -0.9rem rgba(40, 14, 8, 0.35);
   color: var(--ink, #1a1410);
-  font: italic 1.05rem/1.7 "Fraunces", serif;
+  font: var(--type-accent, italic) 1.05rem/1.7 var(--type-text, "Fraunces", serif);
   resize: vertical;
 }
 .gift-share-note::placeholder { color: var(--gs-faded); opacity: 0.8; }
@@ -197,7 +197,7 @@
   border-radius: 6px;
   background: rgb(var(--lift-rgb, 255, 252, 244));
   color: inherit;
-  font: 0.92rem/1.45 "Fraunces", serif;
+  font: 0.92rem/1.45 var(--type-text, "Fraunces", serif);
   word-break: break-all;
   resize: none;
 }
@@ -230,7 +230,7 @@
   min-height: 48px;
   padding: 0 20px;
   border-radius: 12px;
-  font: 600 1rem "Fraunces", serif;
+  font: 600 1rem var(--type-text, "Fraunces", serif);
   cursor: pointer;
 }
 .gift-share-primary {

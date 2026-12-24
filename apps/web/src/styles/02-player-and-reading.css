@@ -30,9 +30,9 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 24px;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.7rem;
-  letter-spacing: 0.28em;
+  letter-spacing: var(--type-label-spacing, 0.28em);
   text-transform: uppercase;
   color: var(--ink-faded);
   padding-bottom: 18px;
@@ -126,10 +126,10 @@
   align-items: center;
   gap: 8px;
   padding: 8px 14px;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.66rem;
   font-weight: 500;
-  letter-spacing: 0.22em;
+  letter-spacing: var(--type-label-spacing, 0.22em);
   text-transform: uppercase;
   color: var(--ink);
   text-decoration: none;
@@ -202,7 +202,7 @@
 
 .book-heading h2 {
   margin: 14px 0 12px;
-  font-family: "Fraunces", serif;
+  font-family: var(--type-title, "Fraunces", serif);
   font-weight: 300;
   font-size: clamp(2.4rem, 6vw, 5.5rem);
   line-height: 0.94;
@@ -214,8 +214,8 @@
 
 .book-heading p {
   margin: 0;
-  font-family: "Fraunces", serif;
-  font-style: italic;
+  font-family: var(--type-text, "Fraunces", serif);
+  font-style: var(--type-accent, italic);
   font-size: 1.1rem;
   color: var(--ink-faded);
   letter-spacing: 0.005em;
@@ -236,16 +236,16 @@
 }
 
 .book-runtime-label {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.62rem;
-  letter-spacing: 0.24em;
+  letter-spacing: var(--type-label-spacing, 0.24em);
   text-transform: uppercase;
   color: var(--ink-faded);
 }
 
 .book-runtime-value {
-  font-family: "Instrument Serif", serif;
-  font-style: italic;
+  font-family: var(--type-script, "Instrument Serif", serif);
+  font-style: var(--type-accent, italic);
   font-size: 1.9rem;
   line-height: 1;
   color: var(--oxblood);
@@ -261,9 +261,9 @@
   min-height: 28px;
   padding: 7px 10px;
   border: 1px solid rgba(var(--ink-rgb), 0.16);
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.66rem;
-  letter-spacing: 0.12em;
+  letter-spacing: var(--type-label-spacing, 0.12em);
   text-transform: uppercase;
   color: var(--ink-faded);
 }
@@ -313,9 +313,9 @@
 }
 
 .shared-reader-status {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.62rem;
-  letter-spacing: 0.12em;
+  letter-spacing: var(--type-label-spacing, 0.12em);
   text-transform: uppercase;
   color: var(--ink-faded);
 }
@@ -347,9 +347,9 @@
 
 .book-description {
   margin: 0;
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-size: 1.05rem;
-  font-style: italic;
+  font-style: var(--type-accent, italic);
   line-height: 1.55;
   color: var(--ink-soft);
 }
@@ -367,10 +367,10 @@
   border: 0;
   background: transparent;
   color: var(--oxblood);
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.68rem;
   font-weight: 700;
-  letter-spacing: 0.16em;
+  letter-spacing: var(--type-label-spacing, 0.16em);
   text-transform: uppercase;
 }
 
@@ -434,7 +434,7 @@
 }
 
 .readalong-invite-copy strong {
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-size: 1.05rem;
   font-weight: 500;
   color: var(--ink);
@@ -465,9 +465,9 @@
 }
 
 .readalong-mode {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.66rem;
-  letter-spacing: 0.08em;
+  letter-spacing: var(--type-label-spacing, 0.08em);
   color: var(--ink-faded);
 }
 
@@ -483,9 +483,9 @@
   gap: 7px;
   max-width: 100%;
   padding: 7px 11px;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.62rem;
-  letter-spacing: 0.12em;
+  letter-spacing: var(--type-label-spacing, 0.12em);
   text-transform: uppercase;
   color: var(--ink);
   background: transparent;
@@ -539,9 +539,9 @@
 
 .readalong-gallery span {
   overflow: hidden;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.62rem;
-  letter-spacing: 0.04em;
+  letter-spacing: var(--type-label-spacing, 0.04em);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -550,9 +550,9 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.62rem !important;
-  letter-spacing: 0.14em;
+  letter-spacing: var(--type-label-spacing, 0.14em);
   color: var(--spine-gold) !important;
   text-transform: uppercase;
 }
@@ -581,7 +581,7 @@
 
 .readalong-header strong {
   overflow-wrap: anywhere;
-  font-family: "Fraunces", serif;
+  font-family: var(--type-title, "Fraunces", serif);
   font-size: 1.2rem;
   font-weight: 500;
   color: var(--ink);
@@ -603,9 +603,9 @@
 }
 
 .readalong-genstatus {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.7rem;
-  letter-spacing: 0.08em;
+  letter-spacing: var(--type-label-spacing, 0.08em);
   color: var(--ink-faded);
 }
 
@@ -649,9 +649,9 @@
 
 .sync-progress-percent {
   flex-shrink: 0;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.7rem;
-  letter-spacing: 0.06em;
+  letter-spacing: var(--type-label-spacing, 0.06em);
   font-variant-numeric: tabular-nums;
   color: var(--ink-faded);
 }
@@ -676,9 +676,9 @@
 }
 
 .sync-progress-note {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.66rem;
-  letter-spacing: 0.06em;
+  letter-spacing: var(--type-label-spacing, 0.06em);
   color: var(--ink-faded);
 }
 
@@ -806,9 +806,9 @@
   border: 0;
   border-right: 1px solid var(--reader-line);
   background: transparent;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.61rem;
-  letter-spacing: 0.1em;
+  letter-spacing: var(--type-label-spacing, 0.1em);
   text-transform: uppercase;
 }
 
@@ -839,7 +839,7 @@
   min-width: 74px;
   text-align: center;
   color: var(--reader-muted);
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.66rem;
   font-variant-numeric: tabular-nums;
 }
@@ -849,9 +849,9 @@
   gap: 7px;
   min-width: auto;
   padding: 0 11px;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.61rem;
-  letter-spacing: 0.08em;
+  letter-spacing: var(--type-label-spacing, 0.08em);
   text-transform: uppercase;
 }
 
@@ -1115,8 +1115,8 @@ html[data-page-turn-drag]::view-transition-new(reader-page-curl) {
   display: grid;
   place-items: center;
   padding: 24px;
-  font-family: "Fraunces", serif;
-  font-style: italic;
+  font-family: var(--type-text, "Fraunces", serif);
+  font-style: var(--type-accent, italic);
   color: var(--ink-faded);
   pointer-events: none;
 }
@@ -1134,7 +1134,7 @@ html.native-app.platform-ios .epub-reader.immersive .epub-loading {
 .epub-error small {
   display: block;
   max-width: 520px;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.68rem;
   font-style: normal;
   line-height: 1.5;
@@ -1188,7 +1188,7 @@ html.native-app.platform-ios .epub-reader.immersive .epub-loading {
 
 .epub-topbar-title strong {
   overflow: hidden;
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-size: 0.98rem;
   font-weight: 500;
   white-space: nowrap;
@@ -1197,9 +1197,9 @@ html.native-app.platform-ios .epub-reader.immersive .epub-loading {
 
 .epub-topbar-title span {
   overflow: hidden;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.58rem;
-  letter-spacing: 0.1em;
+  letter-spacing: var(--type-label-spacing, 0.1em);
   text-transform: uppercase;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -1323,9 +1323,9 @@ html.floating-tabs[data-reader-waiting] :is(.native-now-read, .book-action-read)
   display: flex;
   justify-content: space-between;
   gap: 12px;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.58rem;
-  letter-spacing: 0.1em;
+  letter-spacing: var(--type-label-spacing, 0.1em);
   text-transform: uppercase;
   font-variant-numeric: tabular-nums;
 }
@@ -1354,17 +1354,17 @@ html.floating-tabs[data-reader-waiting] :is(.native-now-read, .book-action-read)
 }
 
 .epub-audiobar-speed span {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.72rem;
   font-weight: 600;
-  letter-spacing: 0.02em;
+  letter-spacing: var(--type-label-spacing, 0.02em);
 }
 
 .epub-audiobar-extras small {
   position: absolute;
   right: 2px;
   bottom: 3px;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.42rem;
   font-weight: 700;
   line-height: 1;
@@ -1373,7 +1373,7 @@ html.floating-tabs[data-reader-waiting] :is(.native-now-read, .book-action-read)
 
 .epub-skip small {
   position: absolute;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.42rem;
   font-weight: 700;
   letter-spacing: 0;
@@ -1410,9 +1410,9 @@ html.floating-tabs[data-reader-waiting] :is(.native-now-read, .book-action-read)
   align-items: center;
   gap: 8px;
   padding-left: 4px;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.62rem;
-  letter-spacing: 0.06em;
+  letter-spacing: var(--type-label-spacing, 0.06em);
 }
 
 .epub-audiobar-status > span {
@@ -1439,9 +1439,9 @@ html.floating-tabs[data-reader-waiting] :is(.native-now-read, .book-action-read)
   border-radius: 999px;
   color: var(--reader-ink);
   background: color-mix(in srgb, var(--reader-ink) 6%, transparent);
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.64rem;
-  letter-spacing: 0.1em;
+  letter-spacing: var(--type-label-spacing, 0.1em);
   text-transform: uppercase;
 }
 
@@ -1495,10 +1495,10 @@ html.floating-tabs[data-reader-waiting] :is(.native-now-read, .book-action-read)
 
 .epub-sheet h3 {
   margin: 14px 0 8px;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.6rem;
   font-weight: 600;
-  letter-spacing: 0.16em;
+  letter-spacing: var(--type-label-spacing, 0.16em);
   text-transform: uppercase;
   color: var(--reader-muted);
 }
@@ -1594,7 +1594,7 @@ html.floating-tabs[data-reader-waiting] :is(.native-now-read, .book-action-read)
   border-radius: 10px;
   color: var(--reader-ink);
   background: transparent;
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-size: 0.98rem;
   text-align: left;
   line-height: 1.3;
@@ -1631,7 +1631,7 @@ html.native-app.platform-ios .epub-reader.immersive .epub-icon-button {
 
 html.native-app.platform-ios .epub-reader.immersive .epub-pageinfo {
   font-size: 0.6875rem;
-  letter-spacing: 0.06em;
+  letter-spacing: var(--type-label-spacing, 0.06em);
 }
 
 html.native-app.platform-ios .epub-reader.immersive .epub-pageinfo span + span { margin-inline-start: auto; }
@@ -1689,7 +1689,7 @@ html.native-app.platform-ios .epub-reader.immersive .epub-sheet-heading {
 
 .epub-sheet-heading h2 {
   margin: 0;
-  font: 500 1.5rem/1.15 "Fraunces", serif;
+  font: 500 1.5rem/1.15 var(--type-title, "Fraunces", serif);
 }
 
 html.native-app.platform-ios .epub-reader.immersive .epub-sheet .epub-toc button {
@@ -1953,7 +1953,7 @@ html.native-app.platform-ios .epub-reader.immersive .epub-catch-up:empty { displ
 }
 
 .epub-room-type {
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-size: 1rem;
 }
 
@@ -2019,7 +2019,7 @@ html.native-app.platform-ios .epub-reader.immersive .epub-catch-up:empty { displ
   max-width: 100%;
   margin-bottom: 22px;
   color: var(--oxblood);
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-size: 1.02rem;
   font-weight: 500;
   text-align: left;
@@ -2047,10 +2047,10 @@ button.epub-rail-back:hover svg {
 .epub-rail h3,
 .epub-aside h3 {
   margin: 0 0 8px;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.6rem;
   font-weight: 600;
-  letter-spacing: 0.16em;
+  letter-spacing: var(--type-label-spacing, 0.16em);
   text-transform: uppercase;
   color: var(--reader-muted);
 }
@@ -2067,7 +2067,7 @@ button.epub-rail-back:hover svg {
 /* The chapter being read is marked the way the shelf marks the book being
    read: italic, in oxblood, with a rule at the fore-edge. */
 .epub-rail .epub-toc button.current {
-  font-style: italic;
+  font-style: var(--type-accent, italic);
   background: transparent;
   box-shadow: inset 2px 0 0 currentColor;
 }
@@ -2144,9 +2144,9 @@ button.epub-rail-back:hover svg {
 
 .epub-aside-place span,
 .epub-aside-file {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.62rem;
-  letter-spacing: 0.1em;
+  letter-spacing: var(--type-label-spacing, 0.1em);
   text-transform: uppercase;
   font-variant-numeric: tabular-nums;
 }
@@ -2254,9 +2254,9 @@ button.epub-rail-back:hover svg {
   gap: 8px 18px;
   min-width: 0;
   margin: 0;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.6rem;
-  letter-spacing: 0.1em;
+  letter-spacing: var(--type-label-spacing, 0.1em);
   text-transform: uppercase;
   font-variant-numeric: tabular-nums;
   color: var(--reader-muted);
@@ -2336,16 +2336,16 @@ button.epub-rail-back:hover svg {
 .readalong-fallback p {
   max-width: 420px;
   margin: 0;
-  font-family: "Fraunces", serif;
-  font-style: italic;
+  font-family: var(--type-text, "Fraunces", serif);
+  font-style: var(--type-accent, italic);
   line-height: 1.45;
 }
 
 .readalong-sync {
   padding-top: 2px;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.7rem;
-  letter-spacing: 0.12em;
+  letter-spacing: var(--type-label-spacing, 0.12em);
   text-transform: uppercase;
   color: var(--ink-faded);
 }
@@ -2361,8 +2361,8 @@ button.epub-rail-back:hover svg {
 }
 
 .track-line .title {
-  font-family: "Fraunces", serif;
-  font-style: italic;
+  font-family: var(--type-title, "Fraunces", serif);
+  font-style: var(--type-accent, italic);
   font-size: 1.35rem;
   color: var(--ink);
   letter-spacing: -0.01em;
@@ -2372,10 +2372,10 @@ button.epub-rail-back:hover svg {
 }
 
 .track-line .ordinal {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.72rem;
   text-transform: uppercase;
-  letter-spacing: 0.2em;
+  letter-spacing: var(--type-label-spacing, 0.2em);
   color: var(--ink-faded);
   flex-shrink: 0;
 }
@@ -2393,9 +2393,9 @@ button.epub-rail-back:hover svg {
   gap: 16px;
   min-width: 0;
   max-width: 100%;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.72rem;
-  letter-spacing: 0.08em;
+  letter-spacing: var(--type-label-spacing, 0.08em);
   color: var(--ink-faded);
 }
 
@@ -2532,11 +2532,11 @@ input[type="range"]::-moz-range-thumb {
 .time-row {
   display: flex;
   justify-content: space-between;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.78rem;
   font-variant-numeric: tabular-nums;
   color: var(--ink-faded);
-  letter-spacing: 0.05em;
+  letter-spacing: var(--type-label-spacing, 0.05em);
 }
 
 .time-row .elapsed {
@@ -2550,10 +2550,10 @@ input[type="range"]::-moz-range-thumb {
   gap: 16px;
   padding-top: 8px;
   border-top: 1px solid rgba(var(--ink-rgb), 0.1);
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.7rem;
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.05em;
+  letter-spacing: var(--type-label-spacing, 0.05em);
   color: var(--ink-faded);
 }
 
@@ -2589,10 +2589,10 @@ input[type="range"]::-moz-range-thumb {
 }
 
 .preview-cta {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.68rem;
   font-weight: 500;
-  letter-spacing: 0.24em;
+  letter-spacing: var(--type-label-spacing, 0.24em);
   text-transform: uppercase;
   color: var(--ink-faded);
 }
@@ -2603,16 +2603,16 @@ input[type="range"]::-moz-range-thumb {
   text-overflow: ellipsis;
   white-space: nowrap;
   padding: 8px 12px;
-  font-family: "Fraunces", serif;
-  font-style: italic;
+  font-family: var(--type-text, "Fraunces", serif);
+  font-style: var(--type-accent, italic);
   font-size: 0.98rem;
   color: var(--ink-faded);
   transition: color 0.2s ease;
 }
 
 .preview-return em {
-  font-family: "Instrument Serif", serif;
-  font-style: italic;
+  font-family: var(--type-text, "Instrument Serif", serif);
+  font-style: var(--type-accent, italic);
   color: var(--oxblood);
 }
 
@@ -2646,10 +2646,10 @@ input[type="range"]::-moz-range-thumb {
 .round-button.secondary small {
   position: absolute;
   bottom: -22px;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.62rem;
   font-weight: 500;
-  letter-spacing: 0.12em;
+  letter-spacing: var(--type-label-spacing, 0.12em);
   color: var(--ink-faded);
 }
 
@@ -2664,7 +2664,7 @@ input[type="range"]::-moz-range-thumb {
   display: block;
   font-size: 0.54rem;
   line-height: 1;
-  letter-spacing: 0.1em;
+  letter-spacing: var(--type-label-spacing, 0.1em);
   text-transform: uppercase;
 }
 
@@ -2723,10 +2723,10 @@ input[type="range"]::-moz-range-thumb {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.66rem;
   font-weight: 500;
-  letter-spacing: 0.24em;
+  letter-spacing: var(--type-label-spacing, 0.24em);
   text-transform: uppercase;
   color: var(--ink-faded);
 }
@@ -2744,7 +2744,7 @@ input[type="range"]::-moz-range-thumb {
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-variant-numeric: tabular-nums;
 }
 
@@ -2774,10 +2774,10 @@ input[type="range"]::-moz-range-thumb {
   justify-content: space-between;
   gap: 8px;
   color: var(--ink-faded);
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.58rem;
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.04em;
+  letter-spacing: var(--type-label-spacing, 0.04em);
 }
 
 /* The gain stepper row wears the same shell so the two controls read as one
@@ -2873,7 +2873,7 @@ input[type="range"]::-moz-range-thumb {
   top: 50%;
   left: 50%;
   color: var(--ink-soft);
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.74rem;
   font-variant-numeric: tabular-nums;
   line-height: 1;
@@ -2905,15 +2905,15 @@ input[type="range"]::-moz-range-thumb {
   gap: 10px;
   margin: 0;
   color: var(--ink-faded);
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-size: 0.68rem;
-  font-style: italic;
+  font-style: var(--type-accent, italic);
 }
 
 .speed-wheel-hint span:last-child {
   flex-shrink: 0;
   color: var(--oxblood);
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.57rem;
   font-style: normal;
   font-variant-numeric: tabular-nums;
@@ -2934,7 +2934,7 @@ input[type="range"]::-moz-range-thumb {
   border: 1px solid rgba(var(--ink-rgb), 0.13);
   border-radius: 5px;
   background: transparent;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.66rem;
   font-variant-numeric: tabular-nums;
   transition: border-color 0.2s ease, color 0.2s ease, background 0.2s ease;
@@ -2953,8 +2953,8 @@ input[type="range"]::-moz-range-thumb {
 select {
   min-height: 38px;
   padding: 6px 32px 6px 12px;
-  font-family: "Fraunces", serif;
-  font-style: italic;
+  font-family: var(--type-text, "Fraunces", serif);
+  font-style: var(--type-accent, italic);
   font-size: 1rem;
   color: var(--ink);
   background: transparent;
@@ -2990,7 +2990,7 @@ select:focus {
   border-radius: 0;
   background: transparent;
   color: var(--ink);
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-size: 1rem;
   font-variant-numeric: tabular-nums;
   appearance: textfield;
@@ -3015,9 +3015,9 @@ select:focus {
   border-radius: 999px;
   color: var(--ink);
   background: transparent;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.65rem;
-  letter-spacing: 0.12em;
+  letter-spacing: var(--type-label-spacing, 0.12em);
   text-transform: uppercase;
 }
 
@@ -3036,11 +3036,11 @@ select:focus {
 }
 
 .sleep-copy {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.78rem;
   font-variant-numeric: tabular-nums;
   color: var(--oxblood);
-  letter-spacing: 0.06em;
+  letter-spacing: var(--type-label-spacing, 0.06em);
 }
 
 /* --------- Per-book volume --------- */
@@ -3083,7 +3083,7 @@ select:focus {
   border: 1px solid rgba(var(--ink-rgb), 0.13);
   border-radius: 5px;
   background: transparent;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.66rem;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
@@ -3101,10 +3101,10 @@ select:focus {
 }
 
 .book-volume-hint {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.6rem;
   line-height: 1.5;
-  letter-spacing: 0.06em;
+  letter-spacing: var(--type-label-spacing, 0.06em);
   color: var(--ink-faded);
 }
 
@@ -3160,8 +3160,8 @@ select:focus {
 }
 
 .track-list-header .title-of-contents {
-  font-family: "Instrument Serif", serif;
-  font-style: italic;
+  font-family: var(--type-script, "Instrument Serif", serif);
+  font-style: var(--type-accent, italic);
   font-size: 1.6rem;
   color: var(--ink);
 }
@@ -3220,10 +3220,10 @@ select:focus {
 }
 
 .track-row .num {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.78rem;
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.08em;
+  letter-spacing: var(--type-label-spacing, 0.08em);
   color: var(--ink-faded);
 }
 
@@ -3232,10 +3232,10 @@ select:focus {
 }
 
 .track-row strong {
-  font-family: "Fraunces", serif;
+  font-family: var(--type-text, "Fraunces", serif);
   font-weight: 400;
   font-size: 1.05rem;
-  font-style: italic;
+  font-style: var(--type-accent, italic);
   letter-spacing: -0.005em;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3243,18 +3243,18 @@ select:focus {
 }
 
 .track-row em {
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-style: normal;
   font-size: 0.78rem;
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.05em;
+  letter-spacing: var(--type-label-spacing, 0.05em);
   color: var(--ink-faded);
 }
 
 /* --------- Empty states --------- */
 .empty-state {
-  font-family: "Fraunces", serif;
-  font-style: italic;
+  font-family: var(--type-text, "Fraunces", serif);
+  font-style: var(--type-accent, italic);
   font-size: 0.95rem;
   color: rgba(var(--on-spine-rgb), 0.55);
   padding: 18px 4px;
@@ -3293,8 +3293,8 @@ select:focus {
 
 .connect-server-card p {
   margin: 0;
-  font-family: "Fraunces", serif;
-  font-style: italic;
+  font-family: var(--type-text, "Fraunces", serif);
+  font-style: var(--type-accent, italic);
   font-size: 0.92rem;
   line-height: 1.4;
   color: rgba(var(--on-spine-rgb), 0.68);
@@ -3311,8 +3311,8 @@ select:focus {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-family: "Fraunces", serif;
-  font-style: italic;
+  font-family: var(--type-text, "Fraunces", serif);
+  font-style: var(--type-accent, italic);
   font-size: 0.88rem;
   color: var(--spine-gold);
   text-decoration: underline;
@@ -3347,10 +3347,10 @@ html.native-app .connect-server-card .download-btn:not(.active):hover {
   padding: 4px 0;
   border: none;
   background: none;
-  font-family: "JetBrains Mono", monospace;
+  font-family: var(--type-label, "JetBrains Mono", monospace);
   font-size: 0.66rem;
   font-weight: 500;
-  letter-spacing: 0.18em;
+  letter-spacing: var(--type-label-spacing, 0.18em);
   text-transform: uppercase;
   color: rgba(var(--on-spine-rgb), 0.62);
   cursor: pointer;
@@ -3377,7 +3377,7 @@ html.native-app .connect-server-card .download-btn:not(.active):hover {
 
 .empty-player h2 {
   margin: 28px 0 12px;
-  font-family: "Fraunces", serif;
+  font-family: var(--type-title, "Fraunces", serif);
   font-weight: 300;
   font-size: 2.4rem;
   line-height: 1;
@@ -3386,14 +3386,14 @@ html.native-app .connect-server-card .download-btn:not(.active):hover {
 }
 
 .empty-player h2 em {
-  font-family: "Instrument Serif", serif;
+  font-family: var(--type-script, "Instrument Serif", serif);
   color: var(--oxblood);
 }
 
 .empty-player p {
   margin: 0;
-  font-family: "Fraunces", serif;
-  font-style: italic;
+  font-family: var(--type-text, "Fraunces", serif);
+  font-style: var(--type-accent, italic);
   line-height: 1.5;
 }
 
@@ -3542,8 +3542,8 @@ html.native-app .connect-server-card .download-btn:not(.active):hover {
 
 .rating-prompt-kicker {
   color: var(--ink-faded);
-  font: 600 0.56rem/1.2 "JetBrains Mono", monospace;
-  letter-spacing: 0.1em;
+  font: 600 0.56rem/1.2 var(--type-label, "JetBrains Mono", monospace);
+  letter-spacing: var(--type-label-spacing, 0.1em);
   text-transform: uppercase;
   white-space: nowrap;
   overflow: hidden;
