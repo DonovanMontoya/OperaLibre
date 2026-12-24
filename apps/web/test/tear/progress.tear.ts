@@ -30,11 +30,12 @@ type Act =
   | { op: "foreground" };
 /** What refuses writes: nothing, localStorage, or IndexedDB as well. */
 type Full = "none" | "local" | "all";
-// `kept`: the server, a local store or CarPlay's own storage holds the choice.
+// `kept`: the server, a local store or CarPlay's own storage took the choice when it was made.
 type Reply = { chose: number | null; car: boolean; kept: boolean };
 type Snap = { server: number; player: number; journal: number | null; full: Full; online: boolean; settled: boolean;
   unmarkedRewindRefused: boolean; chainLost: boolean };
-type State = { step: number; chosen: number[]; car: boolean; kept: boolean };
+/** The last choice made on each device in a step: a device's own actions never overlap. */
+type State = { step: number; phone?: Reply; car?: Reply };
 
 // Bugs this model can find (the second only about once in 2,000 trials):
 // `--bug-name <name>` puts one back.
@@ -134,8 +135,9 @@ class Phone {
   cached: Progress | null = null;
   audio = { currentTime: 1000, duration: BOOK_SECONDS, paused: true };
   native: CarPlaybackSession[] = [];
-  // The edits that recorded the phone's latest choice.
+  // The edits that recorded the phone's latest choice, and whether anything took one.
   phoneEdits = new Set<string | undefined>();
+  phoneKept = false;
   books: any[];
   server: Stored;
   slots = new Map<string, unknown[]>();
@@ -262,7 +264,10 @@ class Phone {
     const saved = decide(this.server, progress, options, this.now);
     if (saved) {
       this.server = saved;
-      if (this.phoneEdits.has(progress.recording?.editId)) this.chainLost = false;
+      if (this.phoneEdits.has(progress.recording?.editId)) {
+        this.chainLost = false;
+        this.phoneKept = true;
+      }
       // An older edit replayed late does not settle the rewind.
       if (this.rewindUnmarkedAt !== null && RealDate.parse(progress.updatedAt) >= this.rewindUnmarkedAt) {
         this.rewindUnmarkedAt = null;
@@ -271,7 +276,12 @@ class Phone {
     } else if (this.rewindUnmarkedAt !== null && decide(this.server, progress, { intentionalSeek: true }, this.now)) {
       this.unmarkedRewindRefused = true;
     }
-    const reply = { ...this.server, accepted: saved !== null };
+    // Like the server, a repeat of the save it already holds counts as accepted.
+    const { recording: stored, trackId, bookPositionSeconds } = this.server;
+    const repeat = !!stored && stored.id === progress.recording?.id && stored.sequence === progress.recording.sequence
+      && stored.editId === progress.recording.editId && trackId === progress.trackId
+      && bookPositionSeconds === progress.bookPositionSeconds;
+    const reply = { ...this.server, accepted: saved !== null || repeat };
     await this.wire();
     return reply;
   }
@@ -323,8 +333,7 @@ class Phone {
     if (car) this.carBusy = mine; else this.phoneBusy = mine;
     const chose = await mine;
     // Offline with every store full, the phone has nowhere to keep a position.
-    const kept = car || [this.server, this.journal(), this.cached].some((copy) =>
-      !!copy?.recording?.editId && this.phoneEdits.has(copy.recording.editId));
+    const kept = car || this.phoneKept;
     if (action.op !== "listen" && action.to < before && this.server.bookPositionSeconds !== chose
       && seekIntent.readProgressSeekIntent(this.storage, "server", "reader", "book")?.targetBookPosition !== chose) {
       this.rewindUnmarkedAt = this.now;
@@ -373,10 +382,14 @@ class Phone {
     }
     const chose = this.audio.currentTime;
     this.phoneEdits.clear();
+    this.phoneKept = false;
     for (const playing of [true, false]) {
       o.nativePlaybackPlayingRef.current = playing;
       const saving = this.render().sync.persistProgress();
-      this.phoneEdits.add(o.playbackBaselineRef.current?.recording?.editId);
+      const edit = o.playbackBaselineRef.current?.recording?.editId;
+      this.phoneEdits.add(edit);
+      // Both stores are written before the request goes out.
+      this.phoneKept ||= !!edit && [this.journal(), this.cached].some((copy) => copy?.recording?.editId === edit);
       await saving;
     }
     return chose;
@@ -444,7 +457,7 @@ export default test<Act, State, { phone: typeof phoneHost }>({
   concurrency: 2,
   bug: DEFAULT_BUG,
   hosts: { phone: phoneHost },
-  state: () => ({ step: 0, chosen: [1000], car: false, kept: true }),
+  state: () => ({ step: 0, phone: { chose: 1000, car: false, kept: true } }),
   choices(w): Choice<Act>[] {
     const { full, online, settled } = w.snapshots.phone;
     const reconnect = !online || !settled;
@@ -462,25 +475,25 @@ export default test<Act, State, { phone: typeof phoneHost }>({
   },
   act(w, action) { w.hosts.phone.send(action); },
   reply(w, _sent, reply) {
-    const { chose, car, kept } = reply as Reply;
-    if (chose === null) return;
-    // Two choices in one step overlap, so either may be the later one.
-    if (w.state.step !== w.step) Object.assign(w.state, { step: w.step, chosen: [], car: false, kept: true });
-    w.state.chosen.push(chose);
-    w.state.car ||= car;
-    w.state.kept &&= kept;
+    const choice = reply as Reply;
+    if (choice.chose === null) return;
+    if (w.state.step !== w.step) Object.assign(w.state, { step: w.step, phone: undefined, car: undefined });
+    w.state[choice.car ? "car" : "phone"] = choice;
   },
   check(w) {
     const { server, online, settled, unmarkedRewindRefused, chainLost } = w.snapshots.phone;
-    if (!online || !settled || !w.state.kept) return;
-    if (!w.state.chosen.includes(server)) {
+    // The phone and the car can overlap, so either one's last choice may be the later.
+    const last = [w.state.phone, w.state.car].filter((choice) => choice !== undefined);
+    if (!online || !settled || last.some((choice) => !choice.kept)) return;
+    const saved = last.some((choice) => choice.chose === server);
+    if (!saved) {
       // The shelf replays an offline rewind from IndexedDB, but reads whether it was deliberate from localStorage.
       if (unmarkedRewindRefused) knownBug("offline-rewind-replayed-unmarked-when-storage-is-full");
       // Restore reads the stores, not the edit the app still has in memory. Once
       // the server has that edit, it refuses the phone's.
       if (chainLost) knownBug("offline-reopen-ignores-the-car-save-only-memory-holds");
     }
-    assert(w.state.chosen.includes(server), w.state.car ? "car-choice-saved" : "phone-choice-saved",
-      `the server is at ${server} s, and the last choice was ${w.state.chosen.join(" or ")} s`);
+    assert(saved, w.state.car ? "car-choice-saved" : "phone-choice-saved",
+      `the server is at ${server} s, and the last choice was ${last.map((choice) => choice.chose).join(" or ")} s`);
   }
 });
