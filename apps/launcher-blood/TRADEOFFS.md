@@ -27,9 +27,10 @@ Rust's times are mostly its waits between looks.
 
 ## Gaps
 
-- **Windows is written but never ran.** `verify_targets.py` compiles the launcher for it and finds nothing in the program that
-  Windows lacks. What it says of processes there is read by functions with tests; the tools behind them (`tasklist`,
-  `powershell`, `taskkill`) were not asked.
+- **On Windows it runs in CI only** (2026-12-24, `.github/workflows/blood-launcher.yml`): Linux translates it, Windows links it, and
+  `verify_elsewhere.py` starts, stops, updates and goes back with a made-up server, 15 checks. The first run found that it looked
+  for its folder in the wrong place, since Blood's paths know only `/`. Not tried there: a real server, the message window,
+  starting with the computer, a signed package from a release, and any Windows but the one GitHub has.
 - **On macOS it ran with a made-up server only** (2026-12-23, macOS 27.2): its 7 unit tests and the 16 checks of
   `verify_elsewhere.py` pass, among them an update and one that fails and goes back. Not tried there: a real server, the
   message window, a signed package from a release.

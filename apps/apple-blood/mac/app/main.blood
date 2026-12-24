@@ -36,9 +36,11 @@ fn start() -> u8 needs { std.sys.Env, Inside } {
         kit.told("userContentController:didReceiveScriptMessage:"),
         kit.told("webView:didStartProvisionalNavigation:"), kit.told("webView:didCommitNavigation:"), kit.told("webView:didFinishNavigation:"),
         kit.m("webView:decidePolicyForNavigationAction:preferences:decisionHandler:", "v@:@@@@?"),
+        kit.m("webView:decidePolicyForNavigationResponse:decisionHandler:", "v@:@@@?"),
         kit.told("webView:navigationAction:didBecomeDownload:"), kit.told("webView:navigationResponse:didBecomeDownload:"),
         kit.m("download:decideDestinationUsingResponse:suggestedFilename:completionHandler:", "v@:@@@@?"),
         kit.m("webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:", "@@:@@@@"),
+        kit.m("webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:", "v@:@@@@?"),
         kit.m("webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:", "v@:@@@@?"),
         kit.m("webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:", "v@:@@@@?"),
         kit.m("webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:", "v@:@@@@@?"),
@@ -60,7 +62,7 @@ pub fn opera_mac_method(this: u64, sel: u64, a: u64, b: u64, c: u64, d: u64, e: 
 }
 @c_fn("opera_mac_block")
 pub fn opera_mac_block(block: u64, a: u64, b: u64, c: u64) -> u64 {
-    provide { std.Unsafe } { provide { kit.Apple, Mac, links.Calls, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } { let k = kit.caught(block); saved(kit.at(k.x), kit.at(k.y), a.to_i64() == 1); 0 } }
+    provide { std.Unsafe } { provide { kit.Apple, Mac, links.Calls, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } { let k = kit.caught(block); if k.what == 2 { picked(kit.at(k.x), kit.at(k.y), a.to_i64() == 1) } else { saved(kit.at(k.x), kit.at(k.y), a.to_i64() == 1) }; 0 } }
 }
 @c_fn("opera_mac_soon")
 pub fn opera_mac_soon(with: u64) {
@@ -185,8 +187,9 @@ fn open_window() needs { Inside } {
     Mac.set_title(w, kit.text("OperaLibre"))
     Mac.set_least(w, kit.Size { w: 900.0, h: 620.0 })
     Mac.set_content(w, web)
-    let _ = Mac.set_autosave(w, kit.text(AUTOSAVE))
     Mac.center(w)
+    // The last word on the place, since it brings back where the window was.
+    let _ = Mac.set_autosave(w, kit.text(AUTOSAVE))
     Mac.show(w, .None)
     mem { mut m => { m.window = thing(w); m.web = thing(web) } }
     find_pages()
@@ -248,12 +251,15 @@ fn heard(h: kit.Heard) -> u64 needs { Inside } {
         }
         // A web view does nothing by itself with a link that is meant to be saved, such as a clip.
         "webView:decidePolicyForNavigationAction:preferences:decisionHandler:" => kit.call(kit.at(h.d), if Mac.is_download(kit.at(h.b)) { 2 } else { 1 }, h.c, 0),
+        // A link to the book server is not marked as one to save, since it leads to another address. What cannot be shown is saved.
+        "webView:decidePolicyForNavigationResponse:decisionHandler:" => kit.call(kit.at(h.c), if Mac.can_show(kit.at(h.b)) { 1 } else { 2 }, 0, 0),
         "webView:navigationAction:didBecomeDownload:" | "webView:navigationResponse:didBecomeDownload:" => Mac.set_download_delegate(kit.at(h.c), kit.at(h.this)),
         "download:decideDestinationUsingResponse:suggestedFilename:completionHandler:" => choose_place(kit.at(h.c), kit.at(h.d)),
         "webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:" => {
             let to = Mac.asked(Mac.action_request(kit.at(h.c)))
             if Mac.action_target(kit.at(h.c)) is .None && macrules.may_leave(address(to)) { let _ = Mac.open(Mac.workspace(Mac.c_workspace()), to) }
         }
+        "webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:" => choose_files(kit.at(h.b), kit.at(h.d)),
         "webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:" => { let _ = ask(kit.words(kit.at(h.b)), "", ["OK"], false, .None); kit.call(kit.at(h.d), 0, 0, 0) }
         "webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:" => { let yes = ask(kit.words(kit.at(h.b)), "", ["OK", "Cancel"], false, .None); kit.call(kit.at(h.d), if yes { 1 } else { 0 }, 0, 0) }
         "webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:" => {
@@ -281,6 +287,21 @@ fn saved(panel: Option<kit.Obj>, answer: Option<kit.Obj>, yes: bool) needs { kit
     let path = kit.words(kit.Apple.url_path(place))
     if path.len() > 0 { let _ = try std.sys.Fs.remove(path) }
     kit.call(answer, kit.raw(place), 0, 0)
+    kit.drop(answer)
+    kit.drop(panel)
+}
+
+/// A web view opens no file dialog by itself: without this, a file field of the page does nothing.
+fn choose_files(wanted: Option<kit.Obj>, done: Option<kit.Obj>) needs { kit.Apple, Mac, std.Unsafe, std.sys.Clock } {
+    let panel = kit.keep(Mac.open_panel(Mac.c_open()))
+    let answer = kit.Apple.copy_block(kit.raw(done))
+    Mac.set_several(panel, Mac.wants_several(wanted))
+    Mac.set_whole_folders(panel, Mac.wants_folders(wanted))
+    let w = kit.at(mem { mut m => m.window })
+    Mac.save_over(panel, w, kit.block(Mac.block_at(), 2, kit.raw(panel), kit.raw(answer)))
+}
+fn picked(panel: Option<kit.Obj>, answer: Option<kit.Obj>, yes: bool) needs { kit.Apple, Mac, std.Unsafe } {
+    kit.call(answer, if yes { kit.raw(Mac.all_chosen(panel)) } else { 0 }, 0, 0)
     kit.drop(answer)
     kit.drop(panel)
 }

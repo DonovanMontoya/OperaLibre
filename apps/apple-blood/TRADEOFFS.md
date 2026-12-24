@@ -1,8 +1,8 @@
 # Trade-offs, weak spots and gaps in the Apple apps' Blood port
 
 "Today" is `apps/web/ios` and `apps/macos`. On 2026-12-23 both were built on a Mac (macOS 27.2, Xcode 27.3) and
-their names checked. The iPhone app was then used by hand in a simulator with today's web page. **The Mac app has not been used yet, and no real
-phone has run the iPhone app.**
+their names checked. The iPhone app was then used by hand in a simulator with today's web page. The Mac app was then used by hand too. **On a real phone
+the roll call found 754 names right and 0 wrong, and the app ran for a minute; nobody has used it there yet.**
 [CHECKLIST.md](CHECKLIST.md) has the 35 steps for a Mac and a phone.
 
 ## Tested on Linux
@@ -19,9 +19,18 @@ phone has run the iPhone app.**
 ## Seen on a Mac
 
 - The 118 unit tests and `support_test.c` pass on macOS.
-- Roll call of the Mac app: 180 names right, 0 wrong. Of the iPhone app, in a simulator with iOS 27.1: 753 right, 0 wrong.
+- Roll call of the Mac app: 192 names right, 0 wrong. Of the iPhone app, in a simulator with iOS 27.1: 753 right, 0 wrong.
   `WKScriptMessageHandler` and `WKDownloadDelegate` cannot be looked into, so three methods wait for real use.
 - Program sizes: Mac app 1.8 MB, iPhone app 2.2 MB, 9.7 MB with the page. Not compared with today's yet.
+
+## The Mac app in use
+
+On 2026-12-23, a copy with an id and a folder of its own, today's web page, a scratch server. Window, menus, sign in, covers, play, jump, media keys,
+place, restart, copy and paste, second start, taken port, update to 0.5.9 and both ways back were right. Three things did nothing or the wrong thing, in
+today's app too by its source, and were put right here: a file field opened no dialog, "Download ZIP" saved nothing, the window came back in the middle.
+
+- Start to the shelf 0.42 to 0.46 s, warm. While playing 31 MB for the app and about 460 to 490 MB for WebKit's processes. Not compared with today's.
+- Not tried: an update with the network off, the look for updates that a released version makes by itself at the start, and starting with the data of today's app.
 
 ## The iPhone app in use
 
@@ -53,6 +62,7 @@ lock screen buttons, Siri, calls, an iPad, a real phone, an update over today's 
 
 ## Different on purpose
 
+- The Mac app opens a file dialog, saves what the web view cannot show, and keeps the window's place. Today's does none of the three, by its source.
 - Capacitor and ZIPFoundation are gone from the iPhone app.
 - A failed check inside Blood ends the iPhone app, as in Swift. Left alone, Blood would go on without its state, and a book
   would play while nobody notes the place.

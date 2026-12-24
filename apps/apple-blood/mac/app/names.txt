@@ -1,4 +1,4 @@
-30 classes, 91 messages, 41 C names, 5 protocols, 15 methods of our own
+33 classes, 98 messages, 41 C names, 5 protocols, 17 methods of our own
 class   NSAlert
 class   NSApplication
 class   NSArray   [not named in Swift]
@@ -12,6 +12,7 @@ class   NSMutableArray   [not named in Swift]
 class   NSMutableDictionary   [not named in Swift]
 class   NSNumber   [not named in Swift]
 class   NSObject
+class   NSOpenPanel   [not named in Swift]
 class   NSSavePanel
 class   NSSecureTextField
 class   NSString   [not named in Swift]
@@ -23,6 +24,8 @@ class   NSWorkspace
 class   WKDownload
 class   WKFrameInfo
 class   WKNavigationAction
+class   WKNavigationResponse
+class   WKOpenPanelParameters   [not named in Swift]
 class   WKScriptMessage
 class   WKUserContentController
 class   WKUserScript
@@ -74,6 +77,10 @@ message -[NSObject description] o
 message -[NSObject isEqual:] Bo
 message -[NSObject isKindOfClass:] Bo   [not named in Swift]
 message -[NSObject respondsToSelector:] Bo   [not named in Swift]
+message +[NSOpenPanel openPanel] o
+message -[NSOpenPanel URLs] o
+message -[NSOpenPanel setAllowsMultipleSelection:] vB   [not named in Swift]
+message -[NSOpenPanel setCanChooseDirectories:] vB   [not named in Swift]
 message +[NSSavePanel savePanel] o
 message -[NSSavePanel URL] o
 message -[NSSavePanel beginSheetModalForWindow:completionHandler:] voo
@@ -102,6 +109,9 @@ message -[WKFrameInfo request] o
 message -[WKNavigationAction request] o
 message -[WKNavigationAction shouldPerformDownload] B
 message -[WKNavigationAction targetFrame] o
+message -[WKNavigationResponse canShowMIMEType] B   [not named in Swift]
+message -[WKOpenPanelParameters allowsDirectories] B
+message -[WKOpenPanelParameters allowsMultipleSelection] B
 message -[WKScriptMessage body] o
 message -[WKScriptMessage frameInfo] o
 message -[WKScriptMessage name] o
@@ -173,6 +183,7 @@ answers operaCheckForUpdates: v@:@
 answers userContentController:didReceiveScriptMessage: v@:@@
 answers webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures: @@:@@@@
 answers webView:decidePolicyForNavigationAction:preferences:decisionHandler: v@:@@@@?
+answers webView:decidePolicyForNavigationResponse:decisionHandler: v@:@@@?
 answers webView:didCommitNavigation: v@:@@
 answers webView:didFinishNavigation: v@:@@
 answers webView:didStartProvisionalNavigation: v@:@@
@@ -181,3 +192,4 @@ answers webView:navigationResponse:didBecomeDownload: v@:@@@
 answers webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler: v@:@@@@?
 answers webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler: v@:@@@@?
 answers webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler: v@:@@@@@?
+answers webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler: v@:@@@@?

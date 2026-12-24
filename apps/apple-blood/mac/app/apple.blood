@@ -9,6 +9,7 @@ pub shareable extern service Mac {
     @objc_class("NSAlert") fn c_alert() -> kit.Obj;
     @objc_class("NSSecureTextField") fn c_secret() -> kit.Obj;
     @objc_class("NSSavePanel") fn c_save() -> kit.Obj;
+    @objc_class("NSOpenPanel") fn c_open() -> kit.Obj;
     @objc_class("NSWorkspace") fn c_workspace() -> kit.Obj;
     @objc_class("WKWebView") fn c_web() -> kit.Obj;
     @objc_class("WKWebViewConfiguration") fn c_config() -> kit.Obj;
@@ -55,6 +56,12 @@ pub shareable extern service Mac {
     @objc("setCanCreateDirectories:") fn set_folders(o: Option<kit.Obj>, yes: bool); // NSSavePanel
     @objc("beginSheetModalForWindow:completionHandler:") fn save_over(o: Option<kit.Obj>, w: Option<kit.Obj>, done: Option<kit.Obj>); // NSSavePanel
     @objc("URL") fn chosen(o: Option<kit.Obj>) -> Option<kit.Obj>; // NSSavePanel
+    @objc("openPanel") fn open_panel(cls: kit.Obj) -> Option<kit.Obj>; // +NSOpenPanel
+    @objc("setAllowsMultipleSelection:") fn set_several(o: Option<kit.Obj>, yes: bool); // NSOpenPanel
+    @objc("setCanChooseDirectories:") fn set_whole_folders(o: Option<kit.Obj>, yes: bool); // NSOpenPanel
+    @objc("URLs") fn all_chosen(o: Option<kit.Obj>) -> Option<kit.Obj>; // NSOpenPanel
+    @objc("allowsMultipleSelection") fn wants_several(o: Option<kit.Obj>) -> bool; // WKOpenPanelParameters
+    @objc("allowsDirectories") fn wants_folders(o: Option<kit.Obj>) -> bool; // WKOpenPanelParameters
     @objc("sharedWorkspace") fn workspace(cls: kit.Obj) -> Option<kit.Obj>; // +NSWorkspace
     @objc("openURL:") fn open(o: Option<kit.Obj>, u: Option<kit.Obj>) -> bool; // NSWorkspace
 
@@ -82,6 +89,7 @@ pub shareable extern service Mac {
     @objc("request") fn action_request(o: Option<kit.Obj>) -> Option<kit.Obj>; // WKNavigationAction
     @objc("targetFrame") fn action_target(o: Option<kit.Obj>) -> Option<kit.Obj>; // WKNavigationAction
     @objc("shouldPerformDownload") fn is_download(o: Option<kit.Obj>) -> bool; // WKNavigationAction
+    @objc("canShowMIMEType") fn can_show(o: Option<kit.Obj>) -> bool; // WKNavigationResponse
     @objc("setDelegate:") fn set_download_delegate(o: Option<kit.Obj>, d: Option<kit.Obj>); // WKDownload
 
     @c_symbol("opera_mac_method") fn method_at() -> std.ffi.CFn<fn(u64, u64, u64, u64, u64, u64, u64, u64, f64, f64, f64, f64) -> u64>;
