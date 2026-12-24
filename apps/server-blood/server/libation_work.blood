@@ -127,7 +127,7 @@ priv fn holds_audio(dir: str, depth: u64) -> bool needs { std.sys.Fs } fails { s
     found
 }
 
-priv fn here_already() -> Ran { Ran { ok: true, code: .Some(0), out: "Audible title is already imported.\n", err: "", ended: "exit status: 0" } }
+priv fn here_already() -> Ran { Ran { ok: true, code: .Some(0), out: "Audible title is already imported.\n", err: "", ended: ended_words(0) } }
 
 /// Has Libation download into a hidden folder in the library, then moves the finished title in with one rename,
 /// so a scan sees all of it or nothing.

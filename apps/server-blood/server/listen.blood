@@ -25,7 +25,7 @@ priv fn system_words(k: std.sys.IoKind) -> str { if k == std.sys.IoKind.NotFound
 
 priv fn exit_words(e: std.sys.Exit) -> (bool, str) {
     match e {
-        .Code { code } => (code == 0, "exit status: $code"),
+        .Code { code } => (code == 0, ended_words(code)),
         .Signal { number } => (false, "signal: $number${match number { 4 => " (SIGILL)", 6 => " (SIGABRT)", 7 => " (SIGBUS)", 8 => " (SIGFPE)", 9 => " (SIGKILL)", 11 => " (SIGSEGV)", 15 => " (SIGTERM)", _ => "" }}"),
         .Unknown => (false, "unknown"),
     }

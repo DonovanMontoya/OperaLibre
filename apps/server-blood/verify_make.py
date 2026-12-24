@@ -53,8 +53,9 @@ add("the first model crashes", "tracks", [S, M], trouble={"hear": {"where": [[*a
 add("one bad stretch", "chapters", [M, L, M], trouble={"align": {"from": 150, "to": 500, "kind": "stderr"}}); add("ffmpeg fails", "chapters", [S, S], trouble={"cut": {"from": 0, "to": 1e9, "kind": "stderr"}}); add("ffmpeg fails later", "chapters", [M, M, S], trouble={"cut": {"from": 100, "to": 1e9, "kind": "134"}})
 add("no text", "tracks", [S], no_text=True); add("slow", "tracks", [S] * 6, slow=.4); add("slow too", "tracks", [S] * 3, slow=.3); add("slow three", "tracks", [S] * 3, slow=.3)
 (work / "bin").mkdir(); (work / "bin" / "ffprobe").symlink_to(shutil.which("ffprobe"))
+END = ".exe" if os.environ.get("BLOOD_ON") == "windows" else ""  # Windows starts only what is called so.
 for n in ("ffmpeg", "echogarden"):
-    if os.environ.get("BLOOD_ON") == "windows": sys.path.insert(0, str(here)); from elsewhere import wrapped; wrapped(here / "fake_aligner.py", work / "bin" / f"{n}.exe", n)
+    if END: sys.path.insert(0, str(here)); from elsewhere import wrapped; wrapped(here / "fake_aligner.py", work / "bin" / f"{n}.exe", n)
     if os.name == "nt": continue
     p = work / "bin" / n; p.write_text(f"#!/bin/sh\nexec /usr/bin/python3 -S -c 'import sys; sys.argv[0] = \"{n}\"; exec(compile(open(\"{here / 'fake_aligner.py'}\").read(), \"fake\", \"exec\"))' \"$@\"\n"); p.chmod(0o755)
 (work / "none").mkdir()
@@ -184,12 +185,12 @@ for t in slow: d = differs(state(R, t), state(B, t)); check(f"{t} is whole after
 check("nothing is left lying about", not list((B.home / "data" / "sync-checkpoints").glob("*")) and not list((B.home / "data" / "sync-work").glob("*")), [str(p) for p in (B.home / "data" / "sync-work").rglob("*")][:5])
 # The program goes away and comes back.
 for s in servers: s.stop()
-(work / "bin" / "echogarden").rename(work / "gone")
+(work / "bin" / f"echogarden{END}").rename(work / "gone")
 for s in servers: s.start()
 for p in A[:2]: same("without the program", "GET", p) if p == A[0] else None
 same("a sync without it", "POST", gen(easy[0]), {}); same("a schedule without it", "PUT", lambda s: f"/api/sync-schedules/{s.ids[easy[0]]}", {"runAt": int(time.time() * 1000) + 99999}); same("a sweep without it", "POST", "/api/sync-sweep/run")
 for s in servers: s.stop()
-(work / "gone").rename(work / "bin" / "echogarden")
+(work / "gone").rename(work / "bin" / f"echogarden{END}")
 for s in servers: s.start()
 for on in (False, True): same(f"switch {on}", "PUT", A[1] + "/enabled", {"enabled": on}); same("then", "GET", A[0]); same("and its page", "GET", A[1])
 same("a sync that is switched on again", "POST", gen(named["slow three"]), {}); [s.wait() for s in servers]
@@ -230,9 +231,11 @@ for s in servers: s.stop(); (s.home / "data" / "sync-jobs.json").write_text("{no
 x = [(s.ask("GET", "/api/jobs")[1], sorted(p.name for p in (s.home / "data").glob("sync-jobs*") if not p.name.endswith(".tmp"))) for s in servers]; check("a queue that cannot be read is set aside", x[0] == x[1] and x[1][1] == ["sync-jobs.json.unreadable"], x)
 for s in servers: s.stop()
 # The installed add-on, with its recognizer.
-addon = {"schemaVersion": 1, "id": "readalong-sync", "version": "1.2.3", "platform": PLATFORM, "protocolVersion": 1, "cli": "bin/node", "cliArgs": ["cli.mjs"], "ffmpeg": "bin/ffmpeg", "recognizer": "recognize.mjs"}; lone = work / "lone"; lone.mkdir(); (lone / "ffprobe").symlink_to(shutil.which("ffprobe"))
+addon = {"schemaVersion": 1, "id": "readalong-sync", "version": "1.2.3", "platform": PLATFORM, "protocolVersion": 1, "cli": f"bin/node{END}", "cliArgs": ["cli.mjs"], "ffmpeg": f"bin/ffmpeg{END}", "recognizer": "recognize.mjs"}; lone = work / "lone"; lone.mkdir(); (lone / "ffprobe").symlink_to(shutil.which("ffprobe"))
 def install(k, exe):
-    h = work / ("app-" + k); (h / "addons/readalong-sync/bin").mkdir(parents=True); shutil.copy2(exe, h / "server"); a = h / "addons/readalong-sync"; (a / "ADDON.json").write_text(json.dumps(addon)); (a / "cli.mjs").write_text(""); (a / "recognize.mjs").write_text(""); shutil.copy2(work / "bin/ffmpeg", a / "bin/ffmpeg")
+    h = work / ("app-" + k); (h / "addons/readalong-sync/bin").mkdir(parents=True); shutil.copy2(exe, h / f"server{END}"); a = h / "addons/readalong-sync"; (a / "ADDON.json").write_text(json.dumps(addon)); (a / "cli.mjs").write_text(""); (a / "recognize.mjs").write_text(""); shutil.copy2(work / f"bin/ffmpeg{END}", a / f"bin/ffmpeg{END}")
+    if END:
+        (work / "node.py").write_text(f"import sys\nif not sys.argv[1].endswith('recognize.mjs'): del sys.argv[1]\nexec(compile(open({str(here / 'fake_aligner.py')!r}, encoding='utf8').read(), 'fake', 'exec'))\n"); wrapped(work / "node.py", a / "bin/node.exe", "echogarden"); return h / "server.exe"
     n = a / "bin/node"; n.write_text((work / "bin/echogarden").read_text().replace('"$@"', '"$@"').replace("exec /usr", 'case "$1" in */recognize.mjs) ;; *) shift;; esac\nexec /usr')); n.chmod(0o755); return h / "server"
 plan_ = lambda **k: (work / "plan.json").write_text(json.dumps({"answer": {"model": "parakeet-tdt-110m", "retryModel": "parakeet-tdt-0.6b-v2", "note": "Two models fit this machine."}, **k})); plan_()
 kinds_ = {"rust": rust, "blood": blood}; (work / "app").mkdir(); os.chdir(work / "app"); work2 = work; servers = [Server(k + "-app", str(install(k, e)), lone) for k, e in kinds_.items()]; R, B = servers

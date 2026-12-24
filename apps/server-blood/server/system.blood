@@ -285,6 +285,9 @@ priv fn windows_space(path: str) -> Option<u64> needs { VolumeSys } {
 pub fn give_mode(path: str, mode: u32) needs { VolumeSys } {
     if std.os.target() is .Linux | .MacOs { try { provide { std.mem.Arena } { let _ = VolumeSys.chmod(std.ffi.CStr.from_str(path)?, mode)? } } catch { _ => () } }
 }
+/// How a program ended that ended by itself, in the words of this system.
+pub fn ended_words(code: u8) -> str { if std.os.windows() { "exit code: $code" } else { "exit status: $code" } }
+
 /// Makes a folder that only this server's user can open, and closes one that was there already. The data folder holds
 /// password hashes and keys in files of many kinds, so it is shut as a whole.
 pub fn shut_folder(path: str) needs { VolumeSys, std.sys.Fs } fails { std.sys.IoError } {

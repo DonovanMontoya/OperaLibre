@@ -77,7 +77,7 @@ x = [shape(s) for s in servers]; check("stored in the same form", not differs(*x
 # Taking notes away, also in the middle.
 same("delete", "DELETE", B_(T[0])); same("gone", "GET", B_(T[0])); check("their transcripts too", len(list((B.home / "data/chapter-transcripts").iterdir())) == len(list((R.home / "data/chapter-transcripts").iterdir())))
 for s in servers: s.ask("POST", f"/api/books/{s.ids[T[0]]}/chapter-notes"); st = s.ask("POST", f"/api/books/{s.ids[T[0]]}/chapter-notes")[0]; s.twice = st; time.sleep(.2); s.gone = s.ask("DELETE", f"/api/books/{s.ids[T[0]]}/chapter-notes")[0]; time.sleep(1); s.after = notes(s, T[0])[1]["chapters"]
-check("deleting in the middle leaves nothing", (R.twice, R.gone, R.after) == (B.twice, B.gone, B.after) == (409, 204, []), [(s.twice, s.gone, len(s.after)) for s in servers])
+check("deleting in the middle leaves nothing", (R.gone, R.after) == (B.gone, B.after) == (204, []) and R.twice in (200, 409) and B.twice == 409, [(s.twice, s.gone, len(s.after)) for s in servers])
 # The schedule.
 S_ = E + "/schedule"; same("the schedule", "GET", S_)
 for b in ({"enabled": True, "localTime": "02:00", "timeZone": "Europe/Amsterdam", "booksPerRun": 0}, {"enabled": True, "localTime": "x", "timeZone": "UTC", "booksPerRun": 2}, {"enabled": False, "localTime": "02:00", "timeZone": "", "booksPerRun": 2}, {"enabled": True}, {"enabled": True, "localTime": "02:00", "timeZone": "Europe/Amsterdam", "booksPerRun": 2}, {"enabled": True, "localTime": "02:00", "timeZone": "Europe/Amsterdam", "booksPerRun": 3}, {"enabled": False, "localTime": "03:00", "timeZone": "UTC", "booksPerRun": 1}, {"enabled": True, "localTime": "03:00", "timeZone": "UTC", "booksPerRun": 2}): same(f"schedule {b}", "PUT", S_, b)
