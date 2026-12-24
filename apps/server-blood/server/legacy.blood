@@ -86,7 +86,7 @@ priv fn old_paths(c: Config) -> Vec<str> {
 }
 
 /// Whether the database is the result of a finished import.
-priv fn was_imported(path: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+priv fn was_imported(path: str) -> bool needs { VolumeSys, std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = open_patiently(path)?
     defer bsqlite.Database.close(move db)
     let rows = try { db.query_params("SELECT payload FROM documents WHERE name = ?1", [text(IMPORTED)])? } catch { e => fail StoreError { message: bsqlite.error_text(e) } }
@@ -94,7 +94,7 @@ priv fn was_imported(path: str) -> bool needs { std.sys.Fs, std.sys.Clock } fail
 }
 
 /// Brings an older installation's files into a new database, when there are any and it was not done yet.
-pub fn take_over(c: Config, path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { StoreError } {
+pub fn take_over(c: Config, path: str) needs { VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { StoreError } {
     let there = std.sys.Fs.exists(path) ?? false
     let files = [p.clone() for p in old_paths(c) if std.sys.Fs.exists(p) ?? false]
     if files.len() == 0 { return }

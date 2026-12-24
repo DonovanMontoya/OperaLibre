@@ -167,6 +167,9 @@ priv fn cache_line(path: str, page: bool) -> str {
     if path.starts_with("/assets/") { "cache-control: public, max-age=31536000, immutable\r\n" } else if path.starts_with("/fonts/") { "cache-control: public, max-age=604800\r\n" } else { "cache-control: no-cache\r\n" }
 }
 
+/// Files whose names begin with a dot are somebody's notes or settings, not part of a web app. `.well-known` is meant to be seen.
+priv fn names_hidden(path: str) -> bool { for p in path.split("/") { if p.starts_with(".") && p != ".well-known" { break true } } else { false } }
+
 /// A file of the web app. Paths the app routes itself get its page; a missing chunk is a 404, so
 /// an old tab fails cleanly instead of running HTML as a script.
 pub fn web_file(root: str, req: Req) -> Answer needs { std.sys.Fs } {
@@ -176,7 +179,7 @@ pub fn web_file(root: str, req: Req) -> Answer needs { std.sys.Fs } {
     let asset = path.starts_with("/assets/")
     if lower.ends_with(".br") || lower.ends_with(".gz") { return answer(404, if asset { "cache-control: no-store\r\n" } else { "" }, "", req) }
     // A path that climbs out names no file here; it gets the app's page like any unknown one.
-    let plain = !path.contains("\0") && !path.contains("..") && !library.hides_a_path(path)
+    let plain = !path.contains("\0") && !path.contains("..") && !library.hides_a_path(path) && !names_hidden(path)
     let name = if path.ends_with("/") { "index.html" } else { path[1..].clone() }
     if plain { match move web_answer(root, name, path, req) { .Some(found) => return move found, .None => () } }
     if asset { return answer(404, "cache-control: no-store\r\n", "", req) }

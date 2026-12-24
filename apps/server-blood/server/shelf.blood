@@ -214,7 +214,7 @@ priv fn shelf_user(me: User, token: str) -> str needs { Store, Catalogue } fails
 
 pub fn shelf_login(req: Req) -> Answer needs { Store, Accounts, Catalogue, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
     let me = sign_in(req)?
-    let token = open_session(me.id)?
+    let token = open_session(me)?
     json_answer(200, "{\"user\":${shelf_user(me, token)?},\"userDefaultLibraryId\":\"$SHELF\"}", req)
 }
 

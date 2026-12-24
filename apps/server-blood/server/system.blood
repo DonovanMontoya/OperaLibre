@@ -285,6 +285,12 @@ priv fn windows_space(path: str) -> Option<u64> needs { VolumeSys } {
 pub fn give_mode(path: str, mode: u32) needs { VolumeSys } {
     if std.os.target() is .Linux | .MacOs { try { provide { std.mem.Arena } { let _ = VolumeSys.chmod(std.ffi.CStr.from_str(path)?, mode)? } } catch { _ => () } }
 }
+/// Makes a folder that only this server's user can open, and closes one that was there already. The data folder holds
+/// password hashes and keys in files of many kinds, so it is shut as a whole.
+pub fn shut_folder(path: str) needs { VolumeSys, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(path)?
+    give_mode(path, 448)
+}
 pub fn same_mode(from: str, to: str) needs { VolumeSys, std.sys.Fs } { if (try std.sys.Fs.lstat(from)) is .Ok(s) { give_mode(to, s.mode.to_u32() & 511) } }
 
 pub fn give_time(path: str, when: std.os.Timespec) needs { VolumeSys, std.sys.Fs } {

@@ -36,6 +36,9 @@ def book(i, shape, sizes, **o):
         g.save(p)
     if not o.pop("no_text", False): epub(d / "b.epub", parts, o.pop("lang", "en"))
     (work / "books" / f"{title}.json").write_text(json.dumps({"speech": speech, **o})); return title
+import platform
+PLATFORM = f"{ {'Linux': 'linux', 'Darwin': 'macos', 'Windows': 'windows'}[platform.system()] }-{ {'aarch64': 'arm64', 'arm64': 'arm64'}.get(platform.machine(), 'x64') }"
+if os.environ.get("BLOOD_WITH"): PLATFORM = "windows-x64"
 S, M, L = 6, 40, 150  # About half a minute, three and ten minutes.
 kinds = [("chapters", [S, S, S]), ("tracks", [S, M, S]), ("chapters", [M, L]), ("plain", [M, M]), ("tracks", [L]), ("chapters", [L, L]), ("plain", [S]), ("tracks", [M, 0, S])]
 named = {}
@@ -227,7 +230,7 @@ for s in servers: s.stop(); (s.home / "data" / "sync-jobs.json").write_text("{no
 x = [(s.ask("GET", "/api/jobs")[1], sorted(p.name for p in (s.home / "data").glob("sync-jobs*") if not p.name.endswith(".tmp"))) for s in servers]; check("a queue that cannot be read is set aside", x[0] == x[1] and x[1][1] == ["sync-jobs.json.unreadable"], x)
 for s in servers: s.stop()
 # The installed add-on, with its recognizer.
-addon = {"schemaVersion": 1, "id": "readalong-sync", "version": "1.2.3", "platform": "linux-x64", "protocolVersion": 1, "cli": "bin/node", "cliArgs": ["cli.mjs"], "ffmpeg": "bin/ffmpeg", "recognizer": "recognize.mjs"}; lone = work / "lone"; lone.mkdir(); (lone / "ffprobe").symlink_to(shutil.which("ffprobe"))
+addon = {"schemaVersion": 1, "id": "readalong-sync", "version": "1.2.3", "platform": PLATFORM, "protocolVersion": 1, "cli": "bin/node", "cliArgs": ["cli.mjs"], "ffmpeg": "bin/ffmpeg", "recognizer": "recognize.mjs"}; lone = work / "lone"; lone.mkdir(); (lone / "ffprobe").symlink_to(shutil.which("ffprobe"))
 def install(k, exe):
     h = work / ("app-" + k); (h / "addons/readalong-sync/bin").mkdir(parents=True); shutil.copy2(exe, h / "server"); a = h / "addons/readalong-sync"; (a / "ADDON.json").write_text(json.dumps(addon)); (a / "cli.mjs").write_text(""); (a / "recognize.mjs").write_text(""); shutil.copy2(work / "bin/ffmpeg", a / "bin/ffmpeg")
     n = a / "bin/node"; n.write_text((work / "bin/echogarden").read_text().replace('"$@"', '"$@"').replace("exec /usr", 'case "$1" in */recognize.mjs) ;; *) shift;; esac\nexec /usr')); n.chmod(0o755); return h / "server"

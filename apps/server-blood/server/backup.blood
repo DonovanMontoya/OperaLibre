@@ -245,7 +245,7 @@ pub fn admit_backup(req: Req, data: str, me: User) -> Answer needs { std.sys.Fs,
     let kind = (req.header("content-type") ?? "").split(";")[0].trim().clone()
     if !std.text.eq_ignore_ascii_case(kind, "application/json") { fail stop_with(415, "Send the backup as JSON.") }
     if req.body_len > MAX_BACKUP { fail stop_with(413, "Backups are limited to 256 MiB.") }
-    let_in(data)?
+    let_in(data, 448)?
 }
 
 priv fn put(sql: str, values: Vec<bsqlite.OwnedVal>) -> Statement { Statement { text: sql.clone(), values: values.clone() } }

@@ -22,9 +22,7 @@ pub layer Handler.Live(root: str, web: WebSettings, limits: FileLimits): Handler
 }
 
 priv fn failed(req: Req, why: str) -> Answer needs { std.sys.Stdio } {
-    // A gift's address holds the token that takes it back.
-    let shown = if req.path().starts_with("/api/shares/") { "/api/shares/" } else { req.path() }
-    std.sys.Stdio.eprintln("operalibre: ${http.method_name(req.head.method)} $shown failed: $why")
+    std.sys.Stdio.eprintln("operalibre: ${http.method_name(req.head.method)} ${req.shown_path()} failed: $why")
     error_answer(500, "Internal server error.", req)
 }
 
@@ -146,13 +144,6 @@ priv fn route(root: str, web: WebSettings, limits: FileLimits, req: Req) -> Answ
     if books {
         match move book_route(root, web.data, limits, req, caller.user, path)? {
             .Some(found) => return move found,
-            .None => (),
-        }
-    }
-    if path.starts_with("/media/") && get {
-        let full = "$root/${path[7..]}"
-        match move open_contained(full, root) {
-            .Some(file) => return file_answer(move file, full, req),
             .None => (),
         }
     }

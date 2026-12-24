@@ -88,7 +88,7 @@ priv fn grants(id: str, books: Vec<str>) -> Vec<Statement> {
     [Statement { text: "INSERT OR IGNORE INTO book_access (user_id, book_id) VALUES (?1, ?2)", values: [text(id), text(b)] } for b in books]
 }
 
-priv fn add_person(req: Req, me: User) -> Answer needs { Store, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno, std.crypto.Argon2Error } {
+priv fn add_person(req: Req, me: User) -> Answer needs { Accounts, Store, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno, std.crypto.Argon2Error } {
     let n = read_body<NewUser>(req)?
     let asked = if n.libation_access is .Some(a) { Option<str>.Some(known_access(a)?) } else { Option<str>.None }
     let admin = n.is_admin || n.is_owner
@@ -103,7 +103,7 @@ priv fn add_person(req: Req, me: User) -> Answer needs { Store, std.sys.Clock, s
     let limited = !admin && n.allowed_book_ids is .Some(_)
     let added = Store.write([Statement {
         text: "INSERT INTO users (id, username, password_hash, is_admin, is_owner, can_approve_libation_requests, libation_access, share_progress, announce_finishes, notify_finishes, created_at, restricted) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, 1, 1, ?8, ?9 WHERE NOT EXISTS (SELECT 1 FROM users WHERE username = ?2 COLLATE NOCASE)",
-        values: [text(id), text(name), text(hash_password(n.password)?), flag(admin), flag(n.is_owner), flag(n.is_owner || (me.is_owner && admin && n.can_approve_libation_requests)), text(access), text(now), flag(limited)],
+        values: [text(id), text(name), text(new_hash(n.password)?), flag(admin), flag(n.is_owner), flag(n.is_owner || (me.is_owner && admin && n.can_approve_libation_requests)), text(access), text(now), flag(limited)],
     }])?
     if added == 0 { fail stop_with(400, "That username is already taken.") }
     if limited { let _ = Store.write(grants(id, n.allowed_book_ids ?? []))? }
@@ -119,14 +119,17 @@ priv fn remove_person(req: Req, me: User, id: str) -> Answer needs { Libation, S
     defer Libation.give("libro:$id")
     drop_libro(id)?
     let gone = "NOT EXISTS (SELECT 1 FROM users WHERE id = ?1)"
-    let steps: Vec<Statement> = [Statement { text: "DELETE FROM users WHERE id = ?1 AND (is_owner = 0 OR ${COUNT_OWNERS} > 1)", values: [text(id)] }]
+    // Asked again where it counts: the account may have been promoted since it was read.
+    let mine = if me.is_owner { "" } else { " AND is_admin = 0 AND is_owner = 0" }
+    let steps: Vec<Statement> = [Statement { text: "DELETE FROM users WHERE id = ?1 AND (is_owner = 0 OR ${COUNT_OWNERS} > 1)$mine", values: [text(id)] }]
     // Everything of theirs goes in the same transaction, or nothing does.
     for t in ["book_access", "sessions", "progress", "progress_backups", "book_settings", "clips", "book_ratings", "listening_events", "activity"] {
         steps.push(Statement { text: "DELETE FROM $t WHERE user_id = ?1 AND $gone", values: [text(id)] })
     }
     steps.push(Statement { text: "UPDATE documents SET payload = json_remove(payload, '$$.\"' || ?1 || '\"') WHERE name = 'users-avatars' AND $gone", values: [text(id)] })
     let _ = Store.write(steps)?
-    if users_where("WHERE id = ?1", [text(id)])?.len() > 0 { fail stop_with(409, "The final owner cannot be deleted.") }
+    let left = users_where("WHERE id = ?1", [text(id)])?
+    if left.len() > 0 { fail if !me.is_owner && is_admin(left[0]) { stop_with(403, "Only an owner can delete an administrator or owner.") } else { stop_with(409, "The final owner cannot be deleted.") } }
     History.forget(id)?
     drop_assistants_of(id)?
     done(req)
@@ -148,18 +151,20 @@ priv fn change_password(req: Req, caller: Caller, id: str) -> Answer needs { Sto
         let keys = ThrottleKeys.new(req.client(), u.username)
         let charge = match Accounts.charge(keys, unix_now()) { .Charged(c) => c, .Refused(why) => fail stop_with(429, why) }
         let current = p.current_password ?? ""
-        if current.len() > MAX_PASSWORD_CHARS * 4 || !verify_password(current, u.password_hash) { fail stop_with(401, "Current password is incorrect.") }
+        if current.len() > MAX_PASSWORD_CHARS * 4 || !password_fits(current, u.password_hash)? { fail stop_with(401, "Current password is incorrect.") }
         Accounts.settle(keys, charge)
     }
-    let hash = hash_password(p.new_password)?
+    let hash = new_hash(p.new_password)?
     // Only once the new password is in place.
     let after = " AND EXISTS (SELECT 1 FROM users WHERE id = ?1 AND password_hash = ?3)"
+    // The account may have been promoted since it was read.
+    let mine = if own || caller.user.is_owner { "" } else { " AND is_admin = 0 AND is_owner = 0 AND libation_access != 'direct'" }
     let changed = Store.write([
-        Statement { text: "UPDATE users SET password_hash = ?2 WHERE id = ?1 AND password_hash = ?3", values: [text(id), text(hash), text(u.password_hash)] },
+        Statement { text: "UPDATE users SET password_hash = ?2 WHERE id = ?1 AND password_hash = ?3$mine", values: [text(id), text(hash), text(u.password_hash)] },
         // Whoever knew the old password is signed out; the session making the change stays.
         Statement { text: "DELETE FROM sessions WHERE user_id = ?1 AND token != ?2$after", values: [text(id), text(if own { caller.session.clone() } else { "" }), text(hash)] },
     ])?
-    if changed == 0 { fail stop_with(401, "Current password is incorrect.") }
+    if changed == 0 { fail if own { stop_with(401, "Current password is incorrect.") } else { stop_with(409, "This account changed meanwhile. Try again.") } }
     // Someone else reset it, and the listener has not yet seen what the account holds.
     if !own { drop_assistants_of(id)? }
     done(req)

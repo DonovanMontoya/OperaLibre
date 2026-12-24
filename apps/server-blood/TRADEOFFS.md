@@ -214,8 +214,10 @@ One client on the same machine; differences under about 20% are noise.
 - **A hung handler** (alive but stuck) is not noticed or restarted, and not tested.
 - **A full disk, a read-only disk or a power cut** during a write is not tested.
 - **Measuring loudness two at a time** only happens with 8 or more cores; the single path has no test here.
-- **Security.** Blood's cryptography has not been audited, and nobody has attacked this server. Keep it
-  off the internet.
+- **Security.** Blood's cryptography has not been audited. Sign-in and access rights were attacked once by a second AI
+  agent (2026-12-24): nine weaknesses, five of them serious, all fixed and kept as tests (`verify_safety.py`). It did not
+  get to upload names, unpacking archives, Libation, Libro.fm, backups, Windows or macOS. No person has reviewed it. Keep
+  it off the internet.
 - **Other systems.** This is used on Linux on x86-64. For Windows, macOS and Linux on ARM,
   `.github/workflows/blood-server.yml` builds it and runs the comparisons with Rust that need nothing else
   (`elsewhere.py`). On Linux on ARM all 24 pass. Libro.fm, notes and making maps joined later and have
@@ -290,3 +292,9 @@ The web, phone and Mac apps, the launcher and the read-along add-on each have a 
 | 2026-12-24 | On Windows folders were shown, saved in the settings and given to Libation with `/` | In Windows' own form, without the `\\?\` that Rust shows |
 | 2026-12-24 | Blood seemed to need more memory after a scan (68 MB against 58) | It did not: the test counted the program's pages once for each of its three processes. `compare_speed.py` now counts a shared page once |
 | 2026-12-24 | On Windows an uploaded CUE sheet that names a file like `a:b.mp3` was refused | Such a name is checked after the file has its new one, as in Rust |
+| 2026-12-24 | `/media/PATH` gave any account any file in the library, also of closed books, and ran pages lying there as this server | The route is gone. Files only go out as part of a book the listener may open |
+| 2026-12-24 | A new data folder could be read by other users of the computer, with password hashes and keys in it | Shut at every start, as Rust does |
+| 2026-12-24 | A page of another site could set up a new server or sign a visitor in, with a body it did not call JSON | 415, as in Rust. In `local` mode setup also needs `localhost` or 127.x as the address, which Rust does not ask |
+| 2026-12-24 | A sign-in with the old password during a reset left a session that stayed | A session only opens while the checked password is still the account's |
+| 2026-12-24 | A listener could open the e-book, extras and pages of a closed book if they knew its id | Checked before anything is looked up |
+| 2026-12-24 | Any number of passwords were checked at once, 19 MB each | Four at a time and twelve waiting, as in Rust |

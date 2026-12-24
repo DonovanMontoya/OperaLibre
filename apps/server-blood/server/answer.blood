@@ -77,6 +77,29 @@ pub fn Req.query_value(req: Req, name: str) -> Option<str> {
     .None
 }
 
+/// Whether the client asked for this machine by a name that can only mean the one it runs on. A page of another site can
+/// have its own name point here, and then a browser takes this server for that site.
+pub fn Req.names_this_machine(req: Req) -> bool {
+    let host = std.text.ascii_lower_str((req.header("host") ?? "").trim().clone())
+    if host.starts_with("[") { return host == "[::1]" || host.starts_with("[::1]:") }
+    let name = host.split(":")[0].clone()
+    if name == "localhost" { return true }
+    let parts = name.split(".")
+    parts.len() == 4 && parts[0] == "127" && !(for p in parts { let n: Option<u8> = try std.num.parse_u8(p); if n is .None { break true } } else { false })
+}
+
+/// The path as a log may show it. Never the query, which can carry a media token, nor a gift's address, which holds the
+/// token that takes it back.
+pub fn Req.shown_path(req: Req) -> str { if req.path().starts_with("/api/shares/") { "/api/shares/" } else { req.path() } }
+
+/// Whether the body says it is JSON. A page of another site can send any other kind without asking first, also one that
+/// holds JSON, so without this it could set up a new server or sign a visitor in.
+pub fn Req.is_json(req: Req) -> bool {
+    let kind = std.text.ascii_lower_str((req.header("content-type") ?? "").split(";")[0].trim().clone())
+    kind == "application/json" || (kind.starts_with("application/") && kind.ends_with("+json"))
+}
+pub const NOT_JSON: str = "Expected request with `Content-Type: application/json`"
+
 pub fn is_loopback(address: str) -> bool { address.starts_with("127.") || address == "::1" }
 
 /// The client's address. A forwarded header counts only from this machine, where a proxy put it,

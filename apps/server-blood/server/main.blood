@@ -18,7 +18,7 @@ pub fn main() -> u8 needs { std.sys.Signals, std.sys.TlsRoots, std.sys.Dns, std.
             .Front => { let deaf = hold_back()?; defer { let _ = try std.sys.SignalWatcher.close(move deaf) }; provide { std.tasks.PoolTasks, VolumeSys } { return_memory(); front(c)? } },
             .Handler { address, again } => { let deaf = hold_back()?; defer { let _ = try std.sys.SignalWatcher.close(move deaf) }; provide { std.tasks.PoolTasks, VolumeSys, TerminalSys, pty.PtySys, std.sys.ProcSys, shield.Lib } { return_memory(); handler(c, address, again, faults, file, written)?; 0 } },
             .Migrate(to) => {
-                std.sys.Fs.make_dir_all(c.data)?
+                provide { VolumeSys } { shut_folder(c.data)? }
                 let lock = std.sys.Fs.open("${c.data}/library-migration.lock", .Append)?
                 defer std.sys.close_quiet(move lock)
                 if (try std.sys.Fs.lock(lock, .ExclusiveNonBlocking)) is .Err(_) { return stop("Stop OperaLibre and any other library migration before trying again") }
@@ -29,7 +29,7 @@ pub fn main() -> u8 needs { std.sys.Signals, std.sys.TlsRoots, std.sys.Dns, std.
             .Export => {
                 let path = "${c.data}/operalibre.db"
                 if !(std.sys.Fs.exists(path) ?? false) { return stop("there is no database at ${shown_path(path)}") }
-                let db = open_patiently(path)?
+                let db = provide { VolumeSys } { open_patiently(path)? }
                 let d = desk(move db)
                 provide { Store.Live(move d) } {
                     let past = stored_history()?
@@ -106,7 +106,7 @@ priv fn listen_on(host: str, port: u16) -> std.os.Fd needs { std.sys.Net, std.sy
 /// Owns the connections. Handles no request itself.
 priv fn front(c: Config) -> u8 needs { VolumeSys, std.sys.Env, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { ConfigError, std.sys.IoError, std.os.Errno } {
     // Held as long as connections are, so that the library is not moved by another process meanwhile.
-    std.sys.Fs.make_dir_all(c.data)?
+    shut_folder(c.data)?
     let lock = std.sys.Fs.open("${c.data}/library-migration.lock", .Append)?
     defer std.sys.close_quiet(move lock)
     if (try std.sys.Fs.lock(lock, .SharedNonBlocking)) is .Err(_) { fail ConfigError { message: "A library migration is in progress" } }
@@ -166,7 +166,7 @@ priv fn handler(c: Config, address: str, again: bool, faults: Faults, file: str,
     let line = std.bytes.Bytes.new()
     while !std.text.from_utf8_lossy(line).ends_with("\n") { if std.sys.Stdio.read_in(mut line)? == 0 { return } }
     let setup = std.text.from_utf8_lossy(line).trim().clone().split(" ")
-    std.sys.Fs.make_dir_all(c.data)?
+    shut_folder(c.data)?
     let path = "${c.data}/operalibre.db"
     let dummy = hash_password(new_session_token()?)?
     let throttle = Throttle.new(std.crypto.SipKey.random()?)
@@ -180,7 +180,7 @@ priv fn handler(c: Config, address: str, again: bool, faults: Faults, file: str,
         if std.sys.Fs.exists("$folder/index.html")? { web.root = .Some(folder.clone()) } else { std.sys.Stdio.eprintln("operalibre: web_dist_dir $folder has no index.html; not serving the web app") }
     }
     let limits = FileLimits { upload: c.max_upload, download: c.max_download, folder: c.download_dir.clone(), reserve: c.download_reserve }
-    std.sys.Fs.make_dir_all(c.download_dir)?
+    shut_folder(c.download_dir)?
     sweep_unfinished(c.library, c.download_dir, c.data)
     let tools = find_tools(c.ffmpeg, c.ffprobe)
     let cli = if c.libation is .Some(p) { if is_program(p) { Option<str>.Some(p.clone()) } else { any_on_path(["libationcli", "LibationCli"]) } } else { any_on_path(["libationcli", "LibationCli"]) }
@@ -289,7 +289,7 @@ priv fn settle_quiet() needs { History, std.sys.Clock } {
 }
 
 /// Opens the database and brings it up to date.
-priv fn open_ready(path: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+priv fn open_ready(path: str) -> bsqlite.Database needs { VolumeSys, std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = open_patiently(path)?
     errdefer bsqlite.Database.close(move db)
     bring_up(mut db)?
@@ -297,11 +297,11 @@ priv fn open_ready(path: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Cl
 }
 
 /// Opens the database, waiting a few seconds for another program to let go of it.
-priv fn open_patiently(path: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+priv fn open_patiently(path: str) -> bsqlite.Database needs { VolumeSys, std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let tries: u64 = 0
     loop {
         match move (try open_store(path)) {
-            .Ok(db) => return move db,
+            .Ok(db) => { for end in ["", "-wal", "-shm"] { give_mode("$path$end", 384) }; return move db },
             .Err(e) => {
                 let why = bsqlite.error_text(e)
                 tries += 1

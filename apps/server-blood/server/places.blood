@@ -45,8 +45,9 @@ priv fn back_up(mut db: bsqlite.Database, user: str, book: str, p: progress.Save
     let _ = db.exec_params("DELETE FROM progress_backups WHERE user_id = ?1 AND book_id = ?2 AND rowid NOT IN (SELECT rowid FROM progress_backups WHERE user_id = ?1 AND book_id = ?2 ORDER BY rowid DESC LIMIT 20)", [text(user), text(book)])?
 }
 
-/// JSON of the wrong shape is 422; anything that is not JSON is 400.
+/// JSON of the wrong shape is 422; anything that is not JSON is 400, or 415 when it does not even say it is.
 pub fn read_body<T: std.Json>(req: Req) -> T fails { Refused } {
+    if !req.is_json() { fail stop_with(415, NOT_JSON) }
     let body = std.text.from_utf8_lossy(req.body())
     try { std.json.decode<T>(body)? } catch { std.json.Bad { .. } => {
         let status: u16 = if (try std.json.format_pretty(body)).is_ok() { 422 } else { 400 }

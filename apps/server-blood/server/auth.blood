@@ -62,6 +62,9 @@ pub shareable service Accounts {
     fn origin_allowed(origin: str) -> bool;
     fn charge(keys: ThrottleKeys, now: u64) -> Admission;
     fn settle(keys: ThrottleKeys, charge: Charge);
+    /// Waits for a turn to check or make a password. False when too many wait already.
+    fn begin_password() -> bool;
+    fn end_password();
     /// A hash no password matches, so an unknown name costs as much time as a wrong password.
     fn dummy_hash() -> str;
     /// First-run setup is waiting for the token printed at startup.
@@ -76,6 +79,9 @@ pub shareable service Accounts {
 /// Sessions read since accounts last changed. A request then needs no query to say who is asking.
 priv struct Signed { stamp: u64, by: Map<str, (User, u64)> }
 priv const MOST_SIGNED: u64 = 256
+/// As many as in the Rust server: four at work, and sixteen in all.
+priv const PASSWORDS_AT_ONCE: u64 = 4
+priv const PASSWORDS_WAITING: u64 = 16
 priv fn nobody_signed() -> Signed { Signed { stamp: 0, by: Map.new() } }
 
 pub struct AccountSettings {
@@ -91,7 +97,15 @@ pub layer Accounts.Live(settings: AccountSettings, move throttle: Throttle, dumm
     let shared: std.sync.Mutex<Throttle> = std.sync.Mutex.new(move throttle)
     let done: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
     let signed: std.sync.Mutex<Signed> = std.sync.Mutex.new(nobody_signed())
+    let waiting: std.sync.Semaphore = std.sync.Semaphore.new(PASSWORDS_WAITING)
+    let working: std.sync.Semaphore = std.sync.Semaphore.new(PASSWORDS_AT_ONCE)
 
+    fn begin_password() -> bool {
+        if !waiting.try_acquire(1) { return false }
+        working.acquire(1)
+        true
+    }
+    fn end_password() { working.release(1); waiting.release(1) }
     fn secure_cookies() -> bool { settings.secure_cookies }
     fn allows_remote_setup() -> bool { settings.allows_remote_setup }
     fn origin_allowed(origin: str) -> bool { settings.origins.contains(origin) }
@@ -300,6 +314,7 @@ priv struct Credentials {
 }
 
 priv fn read_credentials(req: Req) -> Credentials fails { Refused } {
+    if !req.is_json() { fail stop_with(415, NOT_JSON) }
     let body = std.text.from_utf8_lossy(req.body())
     try { std.json.decode<Credentials>(body)? } catch { std.json.Bad { .. } => {
         // Well-formed JSON of the wrong shape is 422; anything else is 400.
@@ -313,8 +328,10 @@ priv fn cookie_line(token: str, age: u64) -> str needs { Accounts } {
     "set-cookie: ${COOKIE}=$token; Path=/; Max-Age=$age$secure; HttpOnly; SameSite=Lax\r\n"
 }
 
-/// Opens a session, first dropping expired ones and the oldest past each limit.
-priv fn open_session(user_id: str) -> str needs { Store, std.sys.Clock, std.sys.Random } fails { StoreError, std.os.Errno } {
+/// Opens a session, first dropping expired ones and the oldest past each limit. `user` is the account as it was when its
+/// password was checked: if that has been changed since, or the account is gone, there is no session to be had.
+priv fn open_session(user: User) -> str needs { Store, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    let user_id = user.id.clone()
     let token = new_session_token()?
     let now = unix_now()
     let _ = Store.write([
@@ -327,11 +344,12 @@ priv fn open_session(user_id: str) -> str needs { Store, std.sys.Clock, std.sys.
             text: "DELETE FROM sessions WHERE token NOT IN (SELECT token FROM sessions ORDER BY created_at DESC, rowid DESC LIMIT ?1)",
             values: [number((MAX_SESSIONS - 1).to_i64())],
         },
-        Statement {
-            text: "INSERT INTO sessions (token, user_id, created_at, media_token) VALUES (?1, ?2, ?3, ?4)",
-            values: [text(session_id(token)), text(user_id), number(now.to_i64()), text(media_lookup_key(media_token(token)))],
-        },
     ])?
+    let added = Store.write([Statement {
+        text: "INSERT INTO sessions (token, user_id, created_at, media_token) SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?2 AND password_hash = ?5)",
+        values: [text(session_id(token)), text(user_id), number(now.to_i64()), text(media_lookup_key(media_token(token))), text(user.password_hash)],
+    }])?
+    if added == 0 { fail stop_with(401, BAD_LOGIN) }
     token
 }
 
@@ -342,12 +360,26 @@ priv struct LoginBody {
     user: UserPublic
 }
 
-priv fn login_answer(req: Req, user: User) -> Answer needs { Store, Accounts, std.sys.Clock, std.sys.Random } fails { StoreError, std.os.Errno } {
-    let token = open_session(user.id)?
+priv fn login_answer(req: Req, user: User) -> Answer needs { Store, Accounts, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    let token = open_session(user)?
     let lines = cookie_line(token, SESSION_SECONDS)
     lines.push("content-type: application/json\r\ncache-control: no-store\r\npragma: no-cache\r\n")
     let body = std.json.encode(LoginBody { media_token: media_token(token), user: user.public(user.created_at), token: token.clone() })
     answer(200, lines, body, req)
+}
+
+priv const PASSWORDS_BUSY: str = "Password workers are busy. Try again shortly."
+/// Checks a password. Each check takes 19 MB and a processor, so only a few run at once and a few more wait.
+pub fn password_fits(given: str, hash: str) -> bool needs { Accounts } fails { Refused } {
+    if !Accounts.begin_password() { fail stop_with(429, PASSWORDS_BUSY) }
+    defer Accounts.end_password()
+    verify_password(given, hash)
+}
+/// The same for making one.
+pub fn new_hash(given: str) -> str needs { Accounts, std.sys.Random } fails { Refused, std.os.Errno, std.crypto.Argon2Error } {
+    if !Accounts.begin_password() { fail stop_with(429, PASSWORDS_BUSY) }
+    defer Accounts.end_password()
+    hash_password(given)?
 }
 
 /// The account a name and password open. Every way of signing in goes through here.
@@ -361,15 +393,15 @@ pub fn sign_in(req: Req) -> User needs { Store, Accounts, std.sys.Clock } fails 
     }
     // An oversized guess is checked, bounded, against nothing, so it costs the same time.
     if password_problem(given.password) is .Some(_) && given.password.len() > MAX_PASSWORD_CHARS * 4 {
-        let _ = verify_password("oversized", Accounts.dummy_hash())
+        let _ = password_fits("oversized", Accounts.dummy_hash())?
         fail Refused { status: 401, message: BAD_LOGIN }
     }
     let users = users_where("WHERE username = ?1 COLLATE NOCASE", [text(name)])?
     let .Some(user) = users.get_cloned(0) else {
-        let _ = verify_password(given.password, Accounts.dummy_hash())
+        let _ = password_fits(given.password, Accounts.dummy_hash())?
         fail Refused { status: 401, message: BAD_LOGIN }
     }
-    if !verify_password(given.password, user.password_hash) { fail Refused { status: 401, message: BAD_LOGIN } }
+    if !password_fits(given.password, user.password_hash)? { fail Refused { status: 401, message: BAD_LOGIN } }
     Accounts.settle(keys, charge)
     user
 }
@@ -377,7 +409,7 @@ pub fn sign_in(req: Req) -> User needs { Store, Accounts, std.sys.Clock } fails 
 pub fn login(req: Req) -> Answer needs { Store, Accounts, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } { login_answer(req, sign_in(req)?)? }
 
 pub fn setup(req: Req) -> Answer needs { Store, Accounts, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno, std.crypto.Argon2Error } {
-    if !is_loopback(req.client()) && !Accounts.allows_remote_setup() {
+    if !Accounts.allows_remote_setup() && (!is_loopback(req.client()) || !req.names_this_machine()) {
         fail Refused { status: 403, message: "First-run setup must be completed from the server itself in local mode." }
     }
     let given = read_credentials(req)?
@@ -392,7 +424,7 @@ pub fn setup(req: Req) -> Answer needs { Store, Accounts, std.sys.Clock, std.sys
     let id = stable_id("user:$name:$now")
     let added = Store.write([Statement {
         text: "INSERT INTO users (id, username, password_hash, is_admin, is_owner, can_approve_libation_requests, libation_access, share_progress, announce_finishes, notify_finishes, created_at, restricted) SELECT ?1, ?2, ?3, 1, 1, 1, 'direct', 1, 1, 1, ?4, 0 WHERE NOT EXISTS (SELECT 1 FROM users)",
-        values: [text(id), text(name), text(hash_password(given.password)?), text(now)],
+        values: [text(id), text(name), text(new_hash(given.password)?), text(now)],
     }])?
     if added == 0 { fail Refused { status: 409, message: "Setup was completed by another request. Sign in instead." } }
     Accounts.setup_done()

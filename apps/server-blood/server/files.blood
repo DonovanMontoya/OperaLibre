@@ -285,13 +285,14 @@ pub fn admit_upload(req: Req, root: str, me: User, limits: FileLimits) -> Answer
     try {
         std.sys.Fs.make_dir_all(root)?
     } catch { std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" } }
-    let_in(root)?
+    let_in(root, 511)?
 }
 
-/// Makes a hidden folder in `where` for a body and tells the connection process to fill it.
-pub fn let_in(where: str) -> Answer needs { std.sys.Fs, std.sys.Random } fails { StoreError, std.os.Errno } {
+/// Makes a hidden folder in `where` for a body and tells the connection process to fill it. Books take the rights that
+/// new folders get there; what is private asks for less.
+pub fn let_in(where: str, mode: u32) -> Answer needs { std.sys.Fs, std.sys.Random } fails { StoreError, std.os.Errno } {
     let dir = "$where/$UPLOAD_PREFIX${new_session_token()?}"
-    try { std.sys.Fs.create_dir_mode(dir, 511)? } catch { std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" } }
+    try { std.sys.Fs.create_dir_mode(dir, mode)? } catch { std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" } }
     let bytes = std.bytes.Bytes.new()
     bytes.push_str("$dir/.body")
     Answer { bytes: move bytes, file: .None, keep: false, go: true }

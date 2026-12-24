@@ -550,6 +550,9 @@ pub fn list_books(req: Req, user: User) -> Answer needs { Catalogue, Store, Hist
     defer Catalogue.end_listing()
     // Someone else may have made the same one meanwhile.
     match move kept_listing(key, stamp, packs, req) { .Some(found) => return move found, .None => () }
+    // Read again, now that the stamp is taken: what this account may open can have changed since the request came in, and
+    // the listing is kept for the next one.
+    let user = user_by_id(user.id)?
     let who = listener(user, .None)?
     let cursor = if limit is .Some(_) { percent_decoded(req.query_value("cursor") ?? "") ?? "" } else { "" }
     let shelf = Catalogue.shelf()

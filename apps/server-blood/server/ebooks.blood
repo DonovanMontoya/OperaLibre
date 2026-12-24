@@ -77,6 +77,7 @@ priv fn serve_entry(req: Req, root: str, path: str, entry: str) -> Answer needs 
 
 /// `readalong`, `companions/ID` and `companions/ID/entries/…` under a book.
 pub fn get_extra(req: Req, root: str, user: User, parts: Vec<str>) -> Answer needs { Catalogue, std.sys.Fs } fails { Refused } {
+    if !user.may_open(parts[3]) { fail stop_with(404, "Book not found") }
     let entry = ""
     if parts.len() > 6 {
         let raw = ""
@@ -111,7 +112,7 @@ pub fn admit_ebook(req: Req, root: str, me: User, id: str) -> Answer needs { Cat
     if form_boundary(req.header("content-type") ?? "") is .None { return answer(400, "content-type: text/plain; charset=utf-8\r\n", "Invalid `boundary` for `multipart/form-data` request", req) }
     let _ = unpaired(id, false)?
     if req.body_len > MAX_EPUB + 1048576 { fail too_large() }
-    let_in(root)?
+    let_in(root, 511)?
 }
 
 priv fn too_large() -> Refused { stop_with(413, "EPUB uploads are limited to 64.0 MiB.") }

@@ -327,8 +327,7 @@ pub layer Relay.Live: Relay needs { Links, Gone, std.sys.Net, std.sys.Fs, std.sy
         }
         match move out { .Some(found) => return move found, .None => () }
         if end is .Absent { return error_answer(503, "The server is starting again. Try again in a moment.", req) }
-        // Never the query: it can carry a media token.
-        std.sys.Stdio.eprintln("operalibre: the request handler stopped during ${http.method_name(req.head.method)} ${req.path()}")
+        std.sys.Stdio.eprintln("operalibre: the request handler stopped during ${http.method_name(req.head.method)} ${req.shown_path()}")
         error_answer(500, "Internal server error.", req)
     }
 }
