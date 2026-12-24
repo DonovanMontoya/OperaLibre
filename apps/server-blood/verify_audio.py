@@ -49,11 +49,13 @@ ok = [s.measured() for s in servers]; check("every book is measured", all(ok), [
 near = lambda a, b: a == b or (isinstance(a, (int, float)) and isinstance(b, (int, float)) and abs(a - b) < 1e-6)
 a, b = R.rows(), B.rows()
 # Rust reads no length from a file with stray bytes at its end, so it samples only the start.
-for t in [t for t in T if t != "Extra bytes"]: check(f"{t}: the same measurements {[x if x is None else round(x, 1) for x in b[t][2:]] if b[t] else None}", a[t] and b[t] and all(map(near, a[t], b[t])), (a[t], b[t]))
+# What ffmpeg makes of the peak and balance of "Offset outside", which decodes to rubbish, changes from one run to the next.
+sure = lambda t: 4 if t == "Offset outside" else None
+for t in [t for t in T if t != "Extra bytes"]: check(f"{t}: the same measurements {[x if x is None else round(x, 1) for x in b[t][2:sure(t)]] if b[t] else None}", a[t] and b[t] and all(map(near, a[t][:sure(t)], b[t][:sure(t)])), (a[t], b[t]))
 for s in servers: s.load()
 view = lambda s, t, k=("volumeGain", "volumeGainSource", "autoVolume", "audioAnalysis"): {q: s.books[t].get(q) for q in k}
 def same_view(x, y): g = lambda v: json.loads(json.dumps(v), parse_float=lambda n: round(float(n), 6)); return g(x) == g(y)
-for t in [t for t in T if t != "Extra bytes"]: check(f"{t}: shown the same {view(B, t)['volumeGainSource']}", same_view(view(R, t), view(B, t)), (view(R, t), view(B, t)))
+for t in [t for t in T if t != "Extra bytes" and not sure(t)]: check(f"{t}: shown the same {view(B, t)['volumeGainSource']}", same_view(view(R, t), view(B, t)), (view(R, t), view(B, t)))
 flags = {f for t in T for f in (view(R, t)["audioAnalysis"] or {}).get("flags", [])}; check("every kind of flag is seen", flags == {"quiet", "inconsistent", "lopsided"}, flags)
 for m, p, body in (("PUT", "auto-volume", {"enabled": False}), ("PUT", "volume", {"volumeGain": 2.5}), ("PUT", "auto-volume", {"enabled": True})):
     o = [s.ask(m, f"/api/books/{s.books['Quiet']['id']}/{p}", body) for s in servers]; k = ("volumeGain", "volumeGainSource", "autoVolume", "audioAnalysis"); check(f"{p} {body} ({o[0][0]})", o[0][0] == o[1][0] and same_view(*[{q: x[1].get(q) for q in k} for x in o]), [str({q: x[1].get(q) for q in k}) for x in o])

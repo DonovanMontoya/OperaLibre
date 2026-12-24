@@ -56,6 +56,8 @@ One client on the same machine; differences under about 20% are noise.
   connections. A crash costs one request, not the server. Small requests now go straight from the
   connection loop to the handler, so the price is no longer measurable.
 - **A handler crash clears failed sign-in counts and the job list.** Both live in its memory.
+- **A crash leaves no core dump.** The server turns them off, since they hold its memory and delay the restart. The log
+  has where it crashed.
 - **Freed memory goes back to the system every 20 seconds.** Without that, 32 worker threads kept 2.2 GB.
 - **gzip only, and text files over 4 MB are sent as they are.** Rust also offers Brotli and zstd. Packed listings are kept, so they are packed better than other
   answers.
@@ -274,3 +276,6 @@ The phone and Mac apps. The web app has its own list, `apps/web-blood/TRADEOFFS.
 | 2026-12-22 | No compression, no listing pages, no IPv6 | Added, `verify_delivery.py` |
 | 2026-12-22 | Ratings showed on the wrong edition after relinking, from a speed-up made the same day | Caught by `verify_history.py`, fixed |
 | 2026-12-22 | A password reset that lost a race still signed the listener out | Only after the change is stored |
+| 2026-12-24 | After a stack overflow requests waited 3.7 s, because Linux first wrote the crashed process to disk | Dumps are off: 0.1 s, `verify_crash.py` |
+| 2026-12-24 | On Windows the whole server ended when its connection process was ended from outside | It is started again, as elsewhere |
+| 2026-12-24 | On Windows folders were shown, and saved in the settings, with `/` | In Windows' own form, without the `\\\\?\\` that Rust shows |

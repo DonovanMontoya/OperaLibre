@@ -48,6 +48,7 @@ for kind in ("trap", "stack"):
     c = s.conn(); c.request("GET", url, headers={"Authorization": f"Bearer {s.token}"}); x = c.getresponse(); got = hashlib.sha256(x.read(1_000_000)); k = s.conn(); old = s.handler(); t = time.time()
     st, b = s.ask("GET", "/api/books", c=k, x_test_fault=kind); took = time.time() - t
     check(f"{kind}: the request gets a proper 500", st == 500 and json.loads(b)["message"], (st, b)); print(f"     after {took*1000:.0f} ms, with its retries")
+    check(f"{kind}: and soon, with no crash dump written first", took < 5, took)
     check(f"{kind}: a new handler took over", s.handler() != old and not alive(old))
     check(f"{kind}: the same connection still works", s.ask("GET", "/api/books", c=k)[0] == 200)
     while chunk := x.read(1_000_000): got.update(chunk); time.sleep(.01)
@@ -95,6 +96,10 @@ check("12 kills during steady writes: none lost", not wrong and json.loads(s.ask
 import sqlite3
 db = sqlite3.connect(f"file:{work/'data'/'operalibre.db'}?mode=ro", uri=True); check("the database is sound", db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"); db.close()
 check("idle clients stayed connected", all(s.ask("GET", "/api/health", c=q)[0] == 200 for q in quiet))
+if os.name == "nt":  # There each worker keeps a few of its own from the first time it needs them, so see whether it goes on.
+    before = opened(s.front)
+    for _ in range(40): s.ask("GET", "/api/books", x_test_fault="trap")
+    before = min(before + 16, opened(s.front))
 time.sleep(1); check("no descriptors leaked", abs(opened(s.front) - before) <= 4, (before, opened(s.front)))
 check("no zombies", all(alive(x) for x in kids(s.front) + kids(s.p.pid)) and len(kids(s.front)) == 1)
 

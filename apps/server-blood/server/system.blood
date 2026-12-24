@@ -22,6 +22,10 @@ pub struct MacPath { bytes: [u8; 4096] }
 @repr(C)
 pub struct WinProcess { size: u32, used: u32, pid: u32, gap: u32, heap: u64, module: u32, threads: u32, parent: u32, urgency: i32, flags: u32, name: [u16; 260], rest: u32 }
 
+/// `struct rlimit`.
+@repr(C)
+pub struct ProcessLimit { now: u64, most: u64 }
+
 /// A handle where Blood's own library passes a pointer, since a function has one shape in a program.
 @derive(Copy)
 @repr(transparent)
@@ -33,6 +37,7 @@ pub shareable extern service VolumeSys {
     @target(os: "linux", os: "macos") fn kill(pid: i32, signal: i32) -> i32 = "kill";
     @target(os: "linux") fn mallopt(what: i32, value: i32) -> i32 = "mallopt";
     @target(os: "linux") fn malloc_trim(keep: u64) -> i32 = "malloc_trim";
+    @target(os: "linux", os: "macos") fn setrlimit(what: i32, limit: ProcessLimit) -> i32 = "setrlimit";
     @target(os: "linux", os: "macos") fn utimensat(folder: i32, path: std.ffi.CStr, times: std.os.FileTimes, flags: i32) -> i32 fails { std.os.Errno } = "utimensat";
     @target(os: "linux") fn copy_file_range(from: i32, from_at: Option<std.ffi.Ptr<i64>>, to: i32, to_at: Option<std.ffi.Ptr<i64>>, len: u64, flags: u32) -> i64 fails { std.os.Errno } = "copy_file_range";
     @target(os: "linux") fn sync_file_range(fd: i32, at: i64, len: i64, how: u32) -> i32 = "sync_file_range";
@@ -91,6 +96,13 @@ pub fn own_folder() -> str needs { std.sys.Fs, std.sys.Process } {
 }
 
 // Memory.
+
+/// Keeps the system from writing this process, or any it starts, to disk when it crashes. Such a file holds passwords and
+/// listeners' data, and nothing can take a crashed process's place until it is written, which takes about a second each time.
+/// Where Linux hands it to a program, as Ubuntu does, only a limit of 1 stops that; 0 does not.
+pub fn no_dumps() needs { VolumeSys } {
+    if std.os.target() is .Linux | .MacOs { let _ = VolumeSys.setrlimit(4, ProcessLimit { now: 1, most: 1 }) }
+}
 
 /// Has the C library give large blocks back to the system when they are freed. By default each of the
 /// many worker threads keeps the largest it ever used, which added up to a gigabyte for a big library.

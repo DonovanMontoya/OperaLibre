@@ -23,6 +23,17 @@ class Popen(real_popen):
         if more.get("env") is not None: more["env"] = {**{k: os.environ[k] for k in NEEDED if k in os.environ}, **more["env"]}
         super().__init__(args, *rest, **more)
 
+    def terminate(self):
+        """As the launchers stop a server on Windows: with every process it started, all at once."""
+        import psutil
+        try: family = psutil.Process(self.pid).children(recursive=True) if WINDOWS else []
+        except psutil.NoSuchProcess: family = []
+        super().terminate()
+        for p in family:
+            try: p.kill()
+            except psutil.NoSuchProcess: pass
+        psutil.wait_procs(family, 10)
+
 
 def symlink(to, at, *rest, **more):
     """A tool for the servers' PATH. Windows looks for it with an ending."""
@@ -72,7 +83,13 @@ def every(rust, blood, tagged, scratch, *names):
             try: code = subprocess.run([sys.executable, "-W", "ignore", __file__, f"verify_{n}.py", *(given[c] for c in SUITES[n]), str(scratch / n)], stdout=f, stderr=subprocess.STDOUT, timeout=900).returncode
             except subprocess.TimeoutExpired: code = "too slow"
         lines = log.read_text(errors="replace").splitlines(); print(f"== {n}: {'ok' if code == 0 else f'exit {code}'} in {time.time() - began:.0f} s: {lines[-1][:200] if lines else ''}", flush=True)
-        if code != 0: failed.append(n); print("\n".join(l[:600] for l in [l for l in lines if not l.startswith("ok")][-40:]), flush=True)
+        if code != 0:
+            # What failed with what is said about it, then the end, where a suite that stopped early says why.
+            failed.append(n); told, about = [], False
+            for i, l in enumerate(lines):
+                about = not l.startswith("ok") and (l.startswith("FAIL") or about and l[:1] in " \t")
+                if about or i >= len(lines) - 30 and not l.startswith("ok"): told.append(l[:900])
+            print("\n".join(told[:60] + told[60:][-30:]), flush=True)
         else: shutil.rmtree(scratch / n, ignore_errors=True)
     sys.exit(f"failed: {' '.join(failed)}" if failed else 0)
 

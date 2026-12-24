@@ -45,6 +45,9 @@ class Server:
 R, B = servers = Server("rust"), Server("blood"); T = [t for t in R.books if t in B.books]; check("same library, but for damaged files", len(T) > 80 and all(t.startswith("Odd") for t in set(R.books) ^ set(B.books)), (len(T), set(R.books) ^ set(B.books)))
 url = lambda s, t, q, k=0, base="/api": f"{base}/books/{s.books[t]['id']}/tracks/{s.books[t]['tracks'][k]['id']}/packet-stream?{q}"; HEAD = ("content-type", "content-encoding", "cache-control")
 def fetch(s, t, q, **k): st, d = s.ask("GET", url(s, t, q), **k); return st, ({**d, "revision": len(d["revision"])} if isinstance(d, dict) and "revision" in d else d), [s.h.get(q) for q in HEAD] if st == 200 else 0, d.get("revision") if isinstance(d, dict) else None
+# On Windows the Rust server never gives packets. Blood does, so there it is only held against itself and the sound of the file.
+both = servers
+if os.name == "nt": check("Rust has none on Windows", fetch(R, "Plain", "op=bootstrap")[0] == 404); R = B; servers = [B, B]
 taken, fine = [], 0
 for t in T:
     o = [fetch(s, t, "op=bootstrap") for s in servers]; same = o[0][:3] == o[1][:3]; fine += same
@@ -66,10 +69,11 @@ for n, p in (("no such book", lambda s: "/api/books/nope/tracks/x/packet-stream?
 for s in servers: p = next((s.lib / "Plain").glob("*.m4b")); shutil.copy(lib / "Chapters" / "Chapters.m4b", p)
 o = [fetch(s, "Plain", f"op=range&offset=0&count=5&revision={v}")[:2] for s, v in ((R, a), (B, b))]; check("a changed file is noticed", o[0] == o[1] and o[0][0] == 409, o)
 for s in servers: shutil.copy(one, next((s.lib / "Plain").glob("*.m4b")))
+R, B = servers = both
 
 # Conversion.
 WAY = "/api/library/faststart"; names = lambda s: {b["id"]: t for t, b in s.books.items()}
-def status(s, who="ann"): st, d = s.ask("GET", WAY, who=who); return st, ({**d, "books": sorted([{**b, "bookId": names(s).get(b["bookId"])} for b in d["books"]], key=lambda b: (b["title"], str(b["bookId"])))} if st == 200 else d)
+def status(s, who="ann"): st, d = s.ask("GET", WAY, who=who); return st, ({**d, **{k: str(d[k]).removesuffix(".exe") for k in ("ffmpegPath", "ffprobePath")}, "books": sorted([{**b, "bookId": names(s).get(b["bookId"])} for b in d["books"]], key=lambda b: (b["title"], str(b["bookId"])))} if st == 200 else d)
 def job(s, i, who="ann"): st, d = s.ask("GET", f"/api/jobs/{i}", who=who); return st, d
 def wait(s, i):
     for _ in range(600):

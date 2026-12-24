@@ -70,7 +70,7 @@ for s in servers: live(s, 9); s.ask("DELETE", f"/api/users/{ids['bob']}")
 now = {s.kind: export(s) for s in servers}
 restore("each restores the other's backup", eb, er)
 safe = [json.loads(max((s.home / "data" / "restore-backups").iterdir(), key=os.path.getmtime).read_text()) for s in servers]
-check("what was there before is kept safe", not gap(norm(safe[1]), norm(now["blood"])), gap(norm(safe[1]), norm(now["blood"]))[:5]); check("privately", oct((B.home / "data" / "restore-backups").stat().st_mode)[-3:] == "700")
+check("what was there before is kept safe", not gap(norm(safe[1]), norm(now["blood"])), gap(norm(safe[1]), norm(now["blood"]))[:5]); check("privately", os.environ.get("BLOOD_ON") == "windows" or oct((B.home / "data" / "restore-backups").stat().st_mode)[-3:] == "700")
 o = [[s.ask("GET", "/api/auth/me", token=T[w])[0] for w in T] for s in servers]; check("only the one restoring stays signed in", o == [[200, 401, 401]] * 2, o)
 o = [s.ask("GET", "/api/books")[1] for s in servers]; f = lambda l: [{q: v for q, v in b.items() if q not in ("audioAnalysis", "volumeGain", "volumeGainSource")} for b in l]; check("the library is as it was", not gap(f(o[0]), f(o[1])), gap(f(o[0]), f(o[1]))[:4])
 live(B, 4); restore("undoing it with the safety copy", safe[0], safe[0])
@@ -84,7 +84,7 @@ check("nothing half received is left", not [*(B.home / "data").glob(".operalibre
 # Deleting. "Nest" holds another book's folder.
 where = lambda s: {p.relative_to(s.lib).as_posix() for p in s.lib.rglob("*")}
 name = {b: books[b]["title"] for b in k}; folder = {}
-for b in k: folder[b] = next(p.relative_to(R.lib).as_posix() for p in R.lib.rglob("*.mp3") if R.ask("GET", f"/api/books/{b}/tracks/{books[b]['tracks'][0]['id']}/stream", h={"Range": "bytes=-5"}) and p.read_bytes()[-5:].decode() == R.ask("GET", f"/api/books/{b}/tracks/{books[b]['tracks'][0]['id']}/stream", h={"Range": "bytes=-5"})[1])
+for b in k: folder[b] = next(p.relative_to(R.lib).as_posix() for p in R.lib.rglob("*.mp3") if R.ask("GET", f"/api/books/{b}/tracks/{books[b]['tracks'][0]['id']}/stream", h={"Range": "bytes=-5"}) and p.read_bytes()[-5:].decode("utf8", "replace") == R.ask("GET", f"/api/books/{b}/tracks/{books[b]['tracks'][0]['id']}/stream", h={"Range": "bytes=-5"})[1])
 T["cat"] = R.ask("POST", "/api/auth/login", {"username": "cat", "password": PW}, "")[1]["token"]
 def both(n, m, p, b=None):
     o = [(lambda a: (a[0], f(a[1]) if isinstance(a[1], list) else a[1]))(s.ask(m, p, b)) for s in servers]; g = gap(o[0][1], o[1][1]); check(f"{n} ({o[0][0]})", o[0][0] == o[1][0] and not g and where(R) == where(B), (o[0][0], o[1][0], g[:4], where(R) ^ where(B)))

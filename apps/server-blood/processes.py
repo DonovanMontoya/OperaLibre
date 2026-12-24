@@ -29,7 +29,9 @@ def opened(pid):
 
 def peak(pid):
     """The most memory it ever used, in MB; on macOS what it uses now."""
-    if PROC.exists(): return int(re.search(r"VmHWM:\s+(\d+)", (PROC / str(pid) / "status").read_text())[1]) >> 10
+    if PROC.exists():
+        used = re.search(r"VmHWM:\s+(\d+)", (PROC / str(pid) / "status").read_text())
+        return int(used[1]) >> 10 if used else 0  # one that is just dying has none
     return ask(pid, lambda p: getattr(p.memory_info(), "peak_wset", p.memory_info().rss) >> 20, 0)
 
 

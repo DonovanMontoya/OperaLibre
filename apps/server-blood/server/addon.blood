@@ -176,7 +176,7 @@ pub fn addon_route(req: Req, me: User, path: str) -> Option<Answer> needs { Upda
         if !get { return .None }
         let r = sync_runtime()
         let cli: Option<str> = .None
-        if r is .Some(x) { if is_admin(me) { cli = .Some(x.cli.clone()) } }
+        if r is .Some(x) { if is_admin(me) { cli = .Some(shown_path(x.cli)) } }
         return .Some(tagged_json("{\"enabled\":${r is .Some(_)},\"cliPath\":${std.json.encode(cli)}}", req))
     }
     if get && (path == base || path == "$base/gpu") {

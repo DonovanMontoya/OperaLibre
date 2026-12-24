@@ -4,8 +4,9 @@ priv const SETUP_TOKEN_SECONDS: u64 = 1800
 
 /// Reads `server.config`, or the file `OPERALIBRE_SERVER_CONFIG` names, and serves until stopped.
 pub fn main() -> u8 needs { std.sys.Signals, std.sys.TlsRoots, std.sys.Dns, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Process } {
-    try {
-        let work = role()
+    provide { VolumeSys } { no_dumps() }
+    let work = role()
+    let code: u8 = try {
         if work is .Keeper { return keep_front()? }
         if work is .Sender { if std.sys.Env.arg(1) == Option<str>.Some("look") { return look_for_ways() }; return provide { std.tasks.PoolTasks, shield.Lib } { send_gift_alone() } }
         let file = config_file()?
@@ -27,12 +28,12 @@ pub fn main() -> u8 needs { std.sys.Signals, std.sys.TlsRoots, std.sys.Dns, std.
             },
             .Export => {
                 let path = "${c.data}/operalibre.db"
-                if !(std.sys.Fs.exists(path) ?? false) { return stop("there is no database at $path") }
+                if !(std.sys.Fs.exists(path) ?? false) { return stop("there is no database at ${shown_path(path)}") }
                 let db = open_patiently(path)?
                 let d = desk(move db)
                 provide { Store.Live(move d) } {
                     let past = stored_history()?
-                    provide { History.Live(move past) } { std.sys.Stdio.write_out("Exported ${write_old_files(c)?} records from $path back to JSON in ${c.data}.\n")? }
+                    provide { History.Live(move past) } { std.sys.Stdio.write_out("Exported ${write_old_files(c)?} records from ${shown_path(path)} back to JSON in ${shown_path(c.data)}.\n")? }
                 }
                 0
             },
@@ -41,9 +42,10 @@ pub fn main() -> u8 needs { std.sys.Signals, std.sys.TlsRoots, std.sys.Dns, std.
     } catch {
         ConfigError { message } => stop(message),
         StoreError { message } => stop(message),
-        std.sys.IoError { kind, path } => stop("$path: ${kind.message()}"),
+        std.sys.IoError { kind, path } => stop("${shown_path(path)}: ${kind.message()}"),
         _ => stop("could not start"),
     }
+    for_the_one_above(work, code)
 }
 
 priv fn stop(why: str) -> u8 needs { std.sys.Stdio } {

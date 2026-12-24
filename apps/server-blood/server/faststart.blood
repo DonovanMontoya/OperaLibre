@@ -115,7 +115,7 @@ pub fn faststart_route(req: Req, root: str, me: User) -> Answer needs { Catalogu
     }
     books.sort_by { a, b => a.title.cmp(b.title) }
     let out = FaststartStatus { enabled: tools is .Some(_), ffmpeg_path: .None, ffprobe_path: .None, verification_limited: false, mp4_files: s.files, optimized_files: s.done, pending_files: s.slow.len(), unreadable_files: s.unreadable, pending_bytes: bytes, books, active_job_id: Jobs.active(FASTSTART) }
-    if tools is .Some(t) { out.ffmpeg_path = .Some(t.ffmpeg.clone()); out.ffprobe_path = t.ffprobe.clone(); out.verification_limited = t.ffprobe is .None }
+    if tools is .Some(t) { out.ffmpeg_path = .Some(shown_path(t.ffmpeg)); if t.ffprobe is .Some(p) { out.ffprobe_path = .Some(shown_path(p)) }; out.verification_limited = t.ffprobe is .None }
     json_answer(200, std.json.encode(out), req)
 }
 

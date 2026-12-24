@@ -40,7 +40,7 @@ priv fn file_named(value: str) -> str fails { BadCue } {
     while cut > 0 && !is_blank(value.byte(cut - 1)) { cut -= 1 }
     if cut == 0 { fail bad("FILE needs a filename and type") }
     let .Some(name) = unquote(value[..cut - 1].trim().clone()) else { fail bad("Unclosed FILE name") }
-    if name.contains("/") || name.contains("\\") || name == "" || name == "." || name == ".." { fail bad("FILE must name an audio file in the same folder") }
+    if name.contains("/") || name.contains("\\") || name == "" || name == "." || name == ".." || (std.os.windows() && name.len() > 1 && name.byte(1) == ':' && std.text.is_ascii_alpha(name.byte(0))) { fail bad("FILE must name an audio file in the same folder") }
     name
 }
 

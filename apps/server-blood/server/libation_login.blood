@@ -227,6 +227,8 @@ priv fn probe(all: Vec<AudibleLogin>) -> Vec<LibAccount> needs { Libation, Store
 
 pub fn may_finish(me: User, s: LoginSession) -> bool { me.is_owner || s.by == me.id }
 
+priv fn shown(p: Option<str>) -> Option<str> { if p is .Some(x) { .Some(shown_path(x)) } else { .None } }
+
 pub fn libation_status(me: User) -> str needs { Libation, Store, std.sys.Stdio } fails { StoreError } {
     let s = Libation.settings()
     let record = lib_record()?
@@ -234,7 +236,7 @@ pub fn libation_status(me: User) -> str needs { Libation, Store, std.sys.Stdio }
     let ids = record.auto_imports.keys()
     ids.sort_by { a, b => a.cmp(b) }
     let out = LibStatus {
-        enabled: s.cli is .Some(_), cli_path: s.cli.clone(), libation_files_dir: s.files.clone(), library_root: s.root.clone(), accounts: [], authenticated: false, message: .Some(NO_LIBATION.clone()),
+        enabled: s.cli is .Some(_), cli_path: shown(s.cli), libation_files_dir: shown(s.files), library_root: shown_path(s.root), accounts: [], authenticated: false, message: .Some(NO_LIBATION.clone()),
         auto_refresh_hours: s.hours, manual_refreshes_per_hour: s.per_hour, last_successful_refresh: record.last_successful_scan, auto_import_account_ids: ids, pending_login: .None,
     }
     // Every administrator sees that an account is signing in, but only who started it, or an owner, can go on with it.

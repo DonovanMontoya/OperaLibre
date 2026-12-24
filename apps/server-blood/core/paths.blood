@@ -5,6 +5,8 @@ namespace operalibre
 pub fn is_absolute(p: str) -> bool { p.starts_with("/") || (std.os.windows() && is_windows_root(p)) }
 /// A path as the rest reads it. Every path from outside goes through here.
 pub fn plain_path(p: str) -> str { if std.os.windows() { with_slashes(p) } else { p.clone() } }
+/// A path as this system writes it, for people and for settings.
+pub fn shown_path(p: str) -> str { if std.os.windows() { p.replace("/", "\\") } else { p.clone() } }
 
 /// The folder a path lies in. The top of a drive is "D:/"; "D:" alone would be wherever that drive was last used.
 pub fn folder_of(p: str) -> Option<str> {

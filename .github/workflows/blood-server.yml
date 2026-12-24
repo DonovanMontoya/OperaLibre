@@ -102,21 +102,37 @@ jobs:
             apps/server
             apps/server-blood/shield/rustls -> ../lib/target
           shared-key: blood-server-${{ matrix.platform }}
+          cache-on-failure: true
       - name: Build the TLS library
         env:
           AWS_LC_SYS_PREBUILT_NASM: "1"
+          MACOSX_DEPLOYMENT_TARGET: "15.0"
         run: apps/server-blood/shield/build.sh
       - name: Compile and link the Blood server
         run: python script/ci/link_blood.py "$RUNNER_TEMP/ir" "$RUNNER_TEMP/blood-server${{ matrix.ending }}" "apps/server-blood/shield/lib/${{ matrix.library }}"
       - name: Build the Rust server
         run: cargo build --release --locked --manifest-path apps/server/Cargo.toml
       - name: Get what the tests need
+        working-directory: ${{ runner.temp }}
         run: |
-          case "$RUNNER_OS" in
-            Linux) sudo apt-get update && sudo apt-get install -y ffmpeg ;;
-            macOS) brew install ffmpeg ;;
-            Windows) choco install ffmpeg -y --no-progress ;;
+          # Homebrew's ffmpeg can't write Ogg Vorbis and has no ready-made one for Intel, and Chocolatey's stops working when copied.
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            macOS-ARM64) kind=darwin-arm64 ending= sums="8923876afa8db5585022d7860ec7e589af192f441c56793971276d450ed3bbfa d986a8ec7b030899fe66a8a288ed809a3543338705a3ce178cfb85869c5d80be" ;;
+            macOS-X64) kind=darwin-x64 ending= sums="929b375c1182d956c51f7ac25e0b2b0411fb01f6f407aa15c9758efeb4242106 d4da574d6e2e197bd259b47d69cf262df9e312af24ad960444f6d806d3d4c186" ;;
+            Windows-X64) kind=win32-x64 ending=.exe sums="8883a3dffbd0a16cf4ef95206ea05283f78908dbfb118f73c83f4951dcc06d77 f309e6223ad89d2fe54bccd420a7709b66fd27540674e92309578ed491a43c8d" ;;
+            *) kind= ;;
           esac
+          if [ -z "$kind" ]; then sudo apt-get update && sudo apt-get install -y ffmpeg; else
+            mkdir media-tools
+            for tool in ffmpeg ffprobe; do
+              curl -fsSL --retry 3 -o "$tool.gz" "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/$tool-$kind.gz"
+              [ "$(openssl dgst -sha256 -r "$tool.gz" | cut -d' ' -f1)" = "${sums%% *}" ]
+              sums="${sums#* }"
+              gzip -dc "$tool.gz" > "media-tools/$tool$ending"
+              chmod +x "media-tools/$tool$ending"
+            done
+            python -c "import os; print(os.path.abspath('media-tools'))" >> "$GITHUB_PATH"
+          fi
           python -m pip install mutagen pillow cryptography psutil distlib
       - name: Compare
         env:

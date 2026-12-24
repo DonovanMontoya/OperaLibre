@@ -85,7 +85,7 @@ def export(kind, name, source, extra=""):
     h = work / f"back-{name}-{kind}"; (h / "data").mkdir(parents=True)
     if source: [shutil.copy(p, h / "data" / p.name) for p in (source / "data").glob("operalibre.db*")]
     c = h / "server.config"; c.write_text(f"port = 1\nlibrary_root = {work / 'library'}\ndata_dir = {h / 'data'}\n{extra.replace('HOME', str(h))}"); x = subprocess.run([rust if kind == "rust" else blood, "--export-json"], env={"PATH": str(work / "bin"), "HOME": str(h), "OPERALIBRE_SERVER_CONFIG": str(c)}, cwd=h, capture_output=True, text=True, timeout=60)
-    return h, x, {str(p.relative_to(h)): (json.loads(p.read_text()), mode(p)) for p in h.rglob("*.json") if p.name != "library-identities.json"}
+    return h, x, {p.relative_to(h).as_posix(): (json.loads(p.read_text()), mode(p)) for p in h.rglob("*.json") if p.name != "library-identities.json"}
 def tidy(d): return {k: (said(v), m) for k, (v, m) in d.items()}
 for name, source in (("full", homes[0]), ("plain", work / "seed")):
     R, B = export("rust", name, source), export("blood", name, source); a, b = tidy(R[2]), tidy(B[2])

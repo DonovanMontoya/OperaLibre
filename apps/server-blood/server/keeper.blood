@@ -9,6 +9,9 @@ namespace operalibre
 
 priv const FRONT: str = "serve-connections"
 priv const HANDLER: str = "handle-requests"
+/// What the two processes below exit with when they cannot start and have said why. Windows ends a program from outside with
+/// an exit code as well, mostly 1, and such a one has to be started again.
+priv const NO_START: u8 = 103
 /// A process that ran this long has recovered.
 priv const STEADY_NS: u64 = 60000000000
 
@@ -40,6 +43,12 @@ priv fn describe(e: std.sys.Exit) -> str {
         .Unknown => "an unknown cause",
     }
 }
+
+/// The exit code of a program that ended with `code`, for the one that started it.
+pub fn for_the_one_above(r: Role, code: u8) -> u8 { if code != 0 && (r is .Front || r is .Handler { .. }) { NO_START } else { code } }
+
+/// What to exit with too when it left by itself, rather than being ended by something.
+priv fn left(e: std.sys.Exit) -> Option<u8> { if e is .Code { code } { if code == 0 { .Some(0) } else if code == NO_START { .Some(1) } else { .None } } else { .None } }
 
 /// No wait for the first few failures, then longer ones, so a process that cannot start does not spin.
 priv fn pause(failures: u64) needs { std.sys.Clock } {
@@ -77,8 +86,7 @@ pub fn keep_front() -> u8 needs { std.sys.Signals, std.sys.Process, std.sys.Cloc
             break
         }
         let ended = std.sys.IoChild.wait(move child)?
-        // The front exits by itself only when it cannot start, and has said why.
-        if ended is .Code { code } { if code != 101 { return code } }
+        if left(ended) is .Some(code) { return code }
         failures = if std.sys.Clock.now() - began > STEADY_NS { 1 } else { failures + 1 }
         std.sys.Stdio.eprintln("operalibre: the connection process stopped (${describe(ended)}); starting it again")
         pause(failures)
@@ -105,7 +113,7 @@ pub fn keep_handler(address: str, setup: str, up: std.sync.Atomic<bool>, linked:
         Links.forget(pid)
         // An updater waits for all of it to stop. What is being sent gets a moment more.
         if std.sys.Fs.exists(leave_note(folder_of(address) ?? "")) ?? false { std.sys.Clock.sleep(std.time.seconds(2)); return 0 }
-        if ended is .Code { code } { if code != 101 && !up.load(std.sync.Ordering.Acquire) { return code } }
+        if !up.load(std.sync.Ordering.Acquire) { if left(ended) is .Some(code) { return code } }
         // One that got as far as taking requests can be replaced at once.
         failures = if linked.load(std.sync.Ordering.Acquire) { 0 } else { failures + 1 }
         std.sys.Stdio.eprintln("operalibre: the request handler stopped (${describe(ended)}); starting it again")
