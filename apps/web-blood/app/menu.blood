@@ -74,7 +74,7 @@ fn App.at_menu(mut a: App, mut p: dom.Page<Msg>, m: MenuMsg, h: dom.Heard) {
             a.menu.assistants = false
             a.menu.watches.push(p.watch("window", "{\"event\":\"pointerdown\",\"on\":\"document\",\"outside\":\".user-menu-wrap\"}", .Menu(.Close)))
             a.menu.watches.push(p.watch("window", "{\"event\":\"keydown=Escape\",\"on\":\"document\"}", .Menu(.Escape)))
-            a.ask(mut p, "GET", "/api/me/agent-tokens", .None, .Menu(.Assistants))
+            if !a.env.is_native() { a.ask(mut p, "GET", "/api/me/agent-tokens", .None, .Menu(.Assistants)) }
         }
         .Close => a.close_menu(mut p)
         .Escape => { a.close_menu(mut p); let _ = p.ask("focus", "{\"on\":\".user-menu-wrap .account-button\",\"move\":true}", .None) }
@@ -85,7 +85,8 @@ fn App.at_menu(mut a: App, mut p: dom.Page<Msg>, m: MenuMsg, h: dom.Heard) {
             a.menu.pending = .None
             if went_well(h) { a.enter(mut p, h.text) } else { a.menu.error = "Your picture wasn’t saved. Check the connection to your server and try again." }
         }
-        .Gifts => a.menu.gifts = went_well(h) && flag_in(h.text, "enabled") == Option<bool>.Some(true) && flag_in(h.text, "canSend") == Option<bool>.Some(true)
+        // The first program sees to it.
+        .Gifts => ()
         .Assistants => a.menu.assistants = went_well(h)
         .Autoplay => { a.menu.autoplay = !a.menu.autoplay; a.keep(mut p, AUTOPLAY, yes_no(a.menu.autoplay)) }
         .Previews => { a.menu.previews = !a.menu.previews; a.keep(mut p, PREVIEWS, yes_no(a.menu.previews)) }
@@ -98,9 +99,9 @@ fn App.at_menu(mut a: App, mut p: dom.Page<Msg>, m: MenuMsg, h: dom.Heard) {
             a.buzz(mut p, true)
         }
         .Open(l) => { a.close_menu(mut p); handle(mut a, mut p, .Later(l), h) }
-        .Leave => { a.close_menu(mut p); a.ask(mut p, "POST", "/api/auth/logout", .None, .Menu(.Left)) }
+        .Leave => { a.close_menu(mut p); if a.is_local() { a.leave_own(mut p); return }; if a.env.is_native() { a.persist(mut p, .Closing) }; a.ask(mut p, "POST", "/api/auth/logout", .None, .Menu(.Left)) }
         // Whatever the server said, the account is gone from here.
-        .Left => { let demo = a.is_demo(); a.shell.selected = .None; a.signed_out(mut p); if demo { a.forget(mut p, DEMO_MODE); a.go(.Server) } }
+        .Left => { let demo = a.is_demo(); if a.env.is_native() { let k = a.scoped(CACHED_USER); a.forget(mut p, k); a.keep(mut p, CREDENTIALS, "{}") }; a.shell.selected = .None; a.signed_out(mut p); if demo { a.forget(mut p, DEMO_MODE); a.go(.Server) } }
     }
 }
 
@@ -153,7 +154,7 @@ priv fn fold(mut v: dom.View<Msg>, class: str, i: Icon, name: str, words: str, b
     }
 }
 
-priv fn App.draw_account(a: App, mut v: dom.View<Msg>, u: User) {
+fn App.draw_account(a: App, mut v: dom.View<Msg>, u: User) {
     let kept = u.picture()
     let shown = a.menu.pending ?? kept.clone()
     let chosen = if a.menu.pending is .Some(x) { x.len() > 0 } else { u.avatar.len() > 0 && u.avatar != "null" }
@@ -167,14 +168,17 @@ priv fn App.draw_account(a: App, mut v: dom.View<Msg>, u: User) {
                     v.el("span", "user-menu-portrait-edit") { mut v => v.attr("aria-hidden", "true"); icon(mut v, icon_pencil(), 10, true) }
                 }
             } else { v.el("span", "user-menu-portrait") { mut v => v.attr("aria-hidden", "true"); face(mut v, u, "") } }
-            v.el("div", "user-menu-id") { mut v => v.words("strong", "", u.username); v.words("span", "", if u.is_owner { "Owner" } else if u.is_admin { "Administrator" } else { "Reader" }) }
+            v.el("div", "user-menu-id") { mut v => v.words("strong", "", u.username); v.words("span", "", if a.is_local() { "On-device library" } else if u.is_owner { "Owner" } else if u.is_admin { "Administrator" } else { "Reader" }) }
         }
         if a.menu.choosing {
             v.el("div", "avatar-picker") { mut v =>
                 v.attr("id", "user-menu-pictures")
+                let own = a.is_ios()
+                if own { v.words("span", "section-label", "Choose a picture") } else { v.skip() }
                 v.el("div", "avatar-picker-grid") { mut v =>
                     v.attrs("role=radiogroup|aria-label=Picture")
                     let all = rules.AVATARS
+                    if own { v.el("button", "avatar-tile avatar-tile-initial") { mut v => v.attrs("role=radio|aria-label=Use my initial instead|title=Use my initial instead"); v.attr("aria-checked", yes_no(!chosen)); plain(mut v, .Menu(.NoPicture)); face(mut v, u, "") } }
                     for i in 0..all.len() {
                         v.el("button", "avatar-tile") { mut v =>
                             v.attr("role", "radio"); v.attr("aria-checked", yes_no(shown == all[i].0)); v.attr("aria-label", all[i].1); v.attr("title", all[i].1)
@@ -183,7 +187,7 @@ priv fn App.draw_account(a: App, mut v: dom.View<Msg>, u: User) {
                         }
                     }
                 }
-                if chosen { v.el("button", "avatar-picker-reset") { mut v => plain(mut v, .Menu(.NoPicture)); v.text("Use my initial instead") } }
+                if chosen && !own { v.el("button", "avatar-picker-reset") { mut v => plain(mut v, .Menu(.NoPicture)); v.text("Use my initial instead") } }
                 if a.menu.error.len() > 0 { v.el("p", "avatar-picker-error") { mut v => v.attr("role", "alert"); v.text(a.menu.error) } }
             }
         }

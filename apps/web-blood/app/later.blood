@@ -7,4 +7,4 @@ namespace app
 enum Later { Upload, AddEbook, EditBook, Finish, Unplay, SendToKobo, Ledger, Assistants, Administration }
 
 /// Questions about a book: finished, unplayed, another alignment.
-fn App.draw_dialogs(a: App, mut v: dom.View<Msg>) { a.room(mut v, .Resync); a.draw_done(mut v) }
+fn App.draw_dialogs(a: App, mut v: dom.View<Msg>) { a.room(mut v, .Resync); a.spot(mut v, .Done) }

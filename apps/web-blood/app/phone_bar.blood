@@ -1,0 +1,139 @@
+/// The tab bar that iOS draws over the page, and what it needs to know. UIKit gives and takes the page room as the bar
+/// comes and goes, so one change is carried through before the next is asked for.
+namespace app
+
+struct Bar {
+    /// Whether the phone tells of taps on it, and whether it holds a bar at all.
+    hears: bool = false
+    ready: bool = false
+    failed: bool = false
+    shown: bool = false
+    /// What it was last told, and what waits for the answer to that.
+    told: str = ""
+    visible: bool = false
+    uncovered: bool = false
+    launch: bool = false
+    busy: bool = false
+    /// Counts the changes that need the page to settle, so that an older one does not lift the picture held over a newer.
+    round: u32 = 0
+    /// Something stands over the page, and the card that leaves the bar in sight.
+    blocked: bool = false
+    dim: str = ""
+    tones: str = ""
+    tones_for: str = ""
+    toned: bool = false
+    toning: u32 = 0
+    menus: Vec<(str, u32)> = []
+}
+
+@derive(Copy)
+enum BarMsg { Heard, Told, Waited, Settled(u32), Painted(u32), Layers, Tones, Failed }
+
+fn App.has_bar(a: App) -> bool { a.is_ios() && a.env.plugins.contains("NativeTabs") }
+/// Whether the page has the room it keeps, so that the cover can lift.
+fn App.bar_settled(a: App) -> bool { !a.has_bar() || a.phone.bar.failed || (a.phone.bar.ready && a.phone.bar.shown == a.bar_wanted()) }
+
+fn App.open_bar(mut a: App, mut p: dom.Page<Msg>) {
+    if !a.has_bar() { return }
+    let _ = p.watch("phone", "{\"do\":\"hear\",\"name\":\"NativeTabs\",\"event\":\"select\"}", .Phone(.Bar(.Heard)))
+    let _ = phone_watch(mut p, "layers", "", .Bar(.Layers))
+}
+fn App.close_bar(mut a: App, mut p: dom.Page<Msg>) {
+    if a.phone.bar.hears { plugin(mut p, "NativeTabs", "hide", "", .None); root(mut p, ".uikit-tabs", .None) }
+}
+
+fn App.at_bar(mut a: App, mut p: dom.Page<Msg>, m: BarMsg, h: dom.Heard) {
+    match m {
+        // 2 says that it is listened to from now on.
+        .Heard => if h.status == 2 { a.phone.bar.hears = true } else if h.status == 1 { for t in [Tab.Shelf, .Reading, .Games, .Ledger, .Settings] { if t.word() == text_in(h.text, "id") { handle(mut a, mut p, .Phone(.Tab(t)), h) } } } else { a.phone.bar.failed = true }
+        .Layers => { a.phone.bar.blocked = h.status == 2; a.phone.bar.dim = h.text.clone() }
+        .Tones => { a.phone.bar.tones = h.text.clone(); a.phone.bar.toned = true }
+        .Waited => a.tell_bar(mut p)
+        .Told => {
+            a.phone.bar.busy = false
+            if h.status != 1 { a.phone.bar.failed = true; a.phone.bar.ready = false; plugin(mut p, "NativeTabs", "hide", "", .None); root(mut p, ".uikit-tabs", .None); return }
+            if !a.phone.bar.ready { root(mut p, ".uikit-tabs", .Some("")) }
+            a.phone.bar.ready = true
+            a.phone.bar.failed = false
+            if a.phone.bar.visible == a.phone.bar.shown { return }
+            a.phone.bar.round += 1
+            // The iPad's bar floats and leaves the page its size, so there is nothing to wait for.
+            let floats = a.spread_bar() && ((!a.phone.bar.visible && a.phone.bar.uncovered) || (a.phone.bar.visible && a.phone.bar.launch))
+            let _ = phone_do(mut p, if floats { "frames" } else { "settled" }, if floats { "\"n\":1" } else { "" }, .Some(.Phone(.Bar(.Settled(a.phone.bar.round)))))
+        }
+        .Settled(n) => if n == a.phone.bar.round { a.phone.bar.shown = a.phone.bar.visible; let _ = phone_do(mut p, "frames", "\"n\":2", .Some(.Phone(.Bar(.Painted(n))))) }
+        .Painted(n) => if n == a.phone.bar.round { if a.reader_waits_for_page() { a.phone.reader.lifts = true } else { plugin(mut p, "NativeTabs", "reveal", "", .None) } }
+        .Failed => ()
+    }
+}
+/// An iPad with room for it has its bar at the top.
+priv fn App.spread_bar(a: App) -> bool { a.is_ipad() && a.phone.wide }
+
+fn Tab.word(t: Tab) -> str { match t { .Shelf => "shelf", .Reading => "reading", .Games => "games", .Ledger => "ledger", .Admin => "admin", .Settings => "settings" } }
+fn Tab.title(t: Tab) -> str { match t { .Shelf => "Shelf", .Reading => "Listening", .Games => "Games", .Ledger => "Ledger", _ => "Settings" } }
+fn App.tabs(a: App) -> Vec<Tab> {
+    let l: Vec<Tab> = [.Shelf, .Reading]
+    if a.settings.games { l.push(.Games) }
+    if a.has_ledger() { l.push(.Ledger) }
+    l.push(.Settings)
+    l
+}
+fn App.has_ledger(_a: App) -> bool { true }
+
+/// Whether the bar should be in sight.
+fn App.bar_wanted(a: App) -> bool { a.phone.ready && !a.phone.desk.on && !a.story_open() && (!a.reader_open() || a.reader_shows_bar()) }
+/// Nothing is held over the page while the bar goes.
+priv fn App.bar_uncovered(a: App) -> bool { a.phone.desk.on || a.phone.reader.hand != Hand.None }
+fn App.story_open(a: App) -> bool { a.story.act != Act.Closed }
+
+/// Tells the phone what the bar shows, when that is something new and the last change is through.
+fn App.settle_bar(mut a: App, mut p: dom.Page<Msg>) {
+    if !a.has_bar() { return }
+    // The colours belong to the page that is shown.
+    let page = "${a.settings.tab.word()} ${a.phone.layout.word()}"
+    if page != a.phone.bar.tones_for { a.phone.bar.tones_for = page; p.stop(a.phone.bar.toning); a.phone.bar.toning = p.watch("phone", "{\"do\":\"tones\",\"on\":\".native-shell\",\"names\":[\"--native-chrome\",\"--native-bar\",\"--oxblood\"]}", .Phone(.Bar(.Tones))) }
+    if !a.phone.bar.hears || !a.phone.bar.toned || a.phone.bar.busy || a.bar_words() == a.phone.bar.told { return }
+    a.phone.bar.busy = true
+    let leaves = a.phone.bar.shown && !a.bar_wanted() && a.spread_bar()
+    // What a tap drew has to be on the screen before UIKit holds its picture over the page.
+    // Else a moment, so that whatever changes with it is told in one word.
+    if leaves { let _ = if a.bar_uncovered() { phone_do(mut p, "frames", "\"n\":1", .Some(.Phone(.Bar(.Waited)))) } else { phone_do(mut p, "frames", "\"n\":2,\"ms\":50", .Some(.Phone(.Bar(.Waited)))) } } else { let _ = after_phone(mut p, 0.0, .Bar(.Waited)) }
+}
+priv fn App.tell_bar(mut a: App, mut p: dom.Page<Msg>) {
+    let words = a.bar_words()
+    a.phone.bar.told = words.clone()
+    a.phone.bar.visible = a.bar_wanted()
+    a.phone.bar.uncovered = a.bar_uncovered()
+    a.phone.bar.launch = a.phone.veil == Veil.Covers
+    plugin(mut p, "NativeTabs", "configure", words, .Some(.Phone(.Bar(.Told))))
+}
+priv fn App.bar_words(a: App) -> str {
+    let o = rules.Out.new()
+    o.open('{')
+    o.key("tabs"); o.open('[')
+    let broken = if a.is_admin() { a.purchases.broken } else { 0 }
+    for t in a.tabs() {
+        o.open('{'); o.field("id", t.word()); o.field("title", t.title())
+        o.field("symbol", match t { .Shelf => "books.vertical", .Reading => "headphones", .Games => "gamecontroller", .Ledger => "list.bullet.rectangle", _ => "gearshape" })
+        if t == Tab.Shelf && broken > 0 { o.field("badge", "$broken") }
+        o.close('}')
+    }
+    o.close(']')
+    let shown = a.shown_tab()
+    let there = a.tabs().contains(shown)
+    o.field("selected", if shown == Tab.Admin { "settings" } else if there { shown.word() } else { "shelf" })
+    let covered = a.phone.veil == Veil.Covers || a.phone.reader.hand == Hand.Rises
+    o.key("visible"); o.raw(yes_no(a.bar_wanted()))
+    o.key("blocked"); o.raw(yes_no(a.phone.bar.blocked || covered))
+    if a.phone.bar.dim.len() > 0 && !covered { o.key("dim"); o.raw(a.phone.bar.dim) }
+    o.field("appearance", MODES[a.settings.next].0)
+    let tones = a.phone.bar.tones.split("\n")
+    if a.phone.desk.on { o.field("chrome", "#000000") } else if tones[0].len() > 0 { o.field("chrome", tones[0]) }
+    if tones.len() > 1 { if tones[1].len() > 0 { o.field("bar", tones[1]) } }
+    if tones.len() > 2 { if tones[2].len() > 0 { o.field("accent", tones[2]) } }
+    o.key("uncovered"); o.raw(yes_no(a.bar_uncovered()))
+    // The clock would push a page that fills a folded phone's cover down by a quarter.
+    o.key("statusBarHidden"); o.raw(yes_no(a.phone.ready && a.fills_screen() && a.reading.open && !a.phone.reader.closing && a.phone.fold.posture == "closed"))
+    o.close('}')
+    o.done()
+}

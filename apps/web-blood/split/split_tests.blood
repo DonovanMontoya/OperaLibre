@@ -29,12 +29,26 @@ test "functions are known by the name they are written with" {
 }
 
 test "the list of parts" {
-    let l = read_parts("# a remark\nstory: App.a App.b\n\nrooms: App.c\n")?
-    assert l.len() == 2
-    assert l[0].name == "story"
-    assert l[0].gates == ["App.a", "App.b"]
-    let bad = try { let _ = read_parts("story App.a")?; false } catch { Unfit { .. } => true }
-    assert bad
+    let l = read_parts("# a remark\ncommon:\nstory: App.a App.b\n\nrooms after story: App.c\n")?
+    assert l.len() == 3
+    assert l[1].name == "story"
+    assert l[1].gates == ["App.a", "App.b"]
+    assert l[1].after == [0]
+    assert l[2].after == [0, 1]
+    for wrong in ["story App.a", "rooms after story: App.c", ": App.a", "a b: App.c"] {
+        let bad = try { let _ = read_parts(wrong)?; false } catch { Unfit { .. } => true }
+        assert bad
+    }
+}
+
+test "what several parts need stands in the latest that all of them have" {
+    let l = read_parts("common:\nplayer: a\nextras after player: b\nstory: c\nrooms after player: d")?
+    assert home_of(l, 2) == 3
+    assert home_of(l, 4) == 4
+    assert home_of(l, 2 | 4) == 3
+    assert home_of(l, 4 | 16) == 3
+    assert home_of(l, 4 | 8) == 2
+    assert home_of(read_parts("a: b\nc: d")?, 3) == FIRST
 }
 
 test "what is no program is refused" {

@@ -63,16 +63,17 @@ function settledList(k, l, diary) {
   if (/^PUT .*progress$/.test(k)) return l.filter((x, i) => x[2].intentionalSeek || i === l.length - 1).filter((x, i, all) => !i || x[2].trackId !== all[i - 1][2].trackId || Math.abs(x[2].positionSeconds - all[i - 1][2].positionSeconds) > 0.05);
   if (/listening-events$/.test(k)) { return diary ? l : l.filter(x => x[2].kind !== "sessionEnded"); } return l;
 }
+// `better` says of two values that differ whether that is a place React loses and Blood keeps, as a scenario means it to be.
 // The requests to each address in their order, and how each reported place follows the one before.
-function alike(out, name, both, leave, diary) {
+function alike(out, name, both, leave, diary, better) {
   const lists = both.map(({ s, clean }) => { const m = {}, last = {}, before = {}; for (const [method, url, body, auth, type] of s.asked) { if (url.includes("/cover") || leave.some(l => l.test(url))) continue; const x = body ? JSON.parse(body) : null; if (x?.recording) { const o = last[url], r = x.recording; last[url] = r; } const l = m[clean(`${method} ${url}`)] ??= [], sent = JSON.stringify([body, auth]), to = method + url; if (before[to] === sent) continue; before[to] = sent; l.push([auth, type, x]); } return m; });
-  for (const k of [...new Set(lists.flatMap(l => Object.keys(l)))].sort()) { const [a, b] = lists.map(l => settledList(k, l[k] ?? [], diary)), once = k.startsWith("GET") && !/progress|clips|rating/.test(k); check(out, `${name}: ${k}`, once ? !a.length === !b.length : alikeValue(a, b), `\n  ${apart(a, b).join("\n  ")}`); }
+  for (const k of [...new Set(lists.flatMap(l => Object.keys(l)))].sort()) { const [a, b] = lists.map(l => settledList(k, l[k] ?? [], diary)), once = k.startsWith("GET") && !/progress|clips|rating/.test(k); check(out, `${name}: ${k}`, once ? !a.length === !b.length : alikeValue(a, b) || !!better?.(a, b), `\n  ${apart(a, b).join("\n  ")}`); }
 }
-async function alikeKept(out, name, both, unkept) {
+async function alikeKept(out, name, both, unkept, better) {
   const [a, b] = await Promise.all(both.map(({ p, clean }) => p.evaluate(async () => { const db = await new Promise((g, b) => { const r = indexedDB.open("operalibre-offline"); r.onsuccess = () => g(r.result); r.onerror = b; }), s = db.transaction("data").objectStore("data"), ask = r => new Promise(g => { r.onsuccess = () => g(r.result); }), keys = await ask(s.getAllKeys()), all = await ask(s.getAll()); return JSON.stringify([Object.fromEntries(Object.entries(localStorage)), Object.fromEntries(keys.map((k, i) => [k, all[i]]).filter(x => x[0].includes(":progress:")))]); }).then(clean).then(JSON.parse)));
-  for (const [i, what] of ["storage", "database"].entries()) for (const k of [...new Set([...Object.keys(a[i]), ...Object.keys(b[i])])].sort()) { if (unkept?.test(k)) continue; const v = [a, b].map(x => { const s = x[i][k]; try { return typeof s === "string" ? JSON.parse(s) : s; } catch { return s; } }); check(out, `${name}: keeps ${what} ${decodeURIComponent(k)}`, alikeValue(...v), `\n  ${apart(...v).join("\n  ")}`); }
+  for (const [i, what] of ["storage", "database"].entries()) for (const k of [...new Set([...Object.keys(a[i]), ...Object.keys(b[i])])].sort()) { if (unkept?.test(k)) continue; const v = [a, b].map(x => { const s = x[i][k]; try { return typeof s === "string" ? JSON.parse(s) : s; } catch { return s; } }); check(out, `${name}: keeps ${what} ${decodeURIComponent(k)}`, alikeValue(...v) || !!better?.(...v), `\n  ${apart(...v).join("\n  ")}`); }
 }
-async function run(name, { api = {}, store = {}, steps = [], width = 1200, height = 800, calm = true, hide = [], ignore = [], count = false, settle = 4, rated = false, diary = false, sound = false, init = null, also = null, unkept = null }, out) {
+async function run(name, { api = {}, store = {}, steps = [], width = 1200, height = 800, calm = true, hide = [], ignore = [], count = false, settle = 4, rated = false, diary = false, sound = false, init = null, also = null, unkept = null, better = null }, out) {
   const leave = [...LATER.filter(x => !rated || !String(x).includes("rating")), ...ignore]; for (const x of leave) left_out.add(String(x));
   const both = await Promise.all([react, blood].map(async dist => {
     const s = await serve(dist, { ...DEFAULTS, ...(typeof api === "function" ? api() : api) }), c = await browser.newContext({ viewport: { width, height }, reducedMotion: calm ? "reduce" : "no-preference" }), p = await c.newPage(), wrong = [];
@@ -94,7 +95,7 @@ async function run(name, { api = {}, store = {}, steps = [], width = 1200, heigh
     if (shots) for (const [i, k] of ["react", "blood"].entries()) await both[i].p.screenshot({ path: path.join(shots, `${name} ${label} ${k}.png`.replaceAll(" ", "-")) });
   }
   if (sound) await Promise.all(both.map(({ p }) => p.waitForTimeout(1700)));
-  if (sound) { alike(out, name, both, leave, diary); await alikeKept(out, name, both, unkept); } else {
+  if (sound) { alike(out, name, both, leave, diary, better); await alikeKept(out, name, both, unkept, better); } else {
   // Which requests are made, not in what order: several go out at once. A browser sends one again when the line drops.
   const list = both.map(({ s, clean }) => { const all = s.asked.filter(x => !x[1].includes("/cover") && !leave.some(l => l.test(x[1]))).map(x => clean(JSON.stringify(x))).sort(); return JSON.stringify(count ? all : [...new Set(all)]); });
   check(out, `${name}: asks the same of the server`, list[0] === list[1], `\n  React ${list[0]}\n  Blood ${list[1]}`);

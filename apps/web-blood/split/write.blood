@@ -21,8 +21,8 @@ fn Program.lay_out(p: Program, s: Shares, parts: u64) -> Layout {
     let used: Vec<bool> = [false for _ in 0..n]
     for r in p.refs {
         let at = r.at
-        if r.kind == TABLE_SLOT { let slot = signed(b, mut at).to_u64(); if slot > 0 { wanted[p.table[slot] - 1] = true } }
-        if r.kind == FUNCTION { let f = number(b, mut at); if s.functions[f] == FIRST && s.functions[p.body_at(r.at)] > FIRST { used[f] = true } }
+        if r.kind == TABLE_SLOT { let slot = signed(b, mut at).to_u64(); if slot > 0 { wanted[p.same[p.table[slot] - 1]] = true } }
+        if r.kind == FUNCTION { let f = p.same[number(b, mut at)]; if s.functions[f] == FIRST && s.functions[p.body_at(r.at)] > FIRST { used[f] = true } }
     }
     let out = Layout { slots: [0u64 for _ in 0..n], table: [0u64], places: [0u64 for _ in 0..n], names: ["" for _ in 0..n], mark: "" }
     for share in FIRST..FIRST + 1 + parts.to_u8() {
@@ -83,7 +83,7 @@ fn Program.write_share(p: Program, s: Shares, l: Layout, me: u8) -> Vec<u8> fail
     // Imports have the first numbers, so they are all known before any code is written.
     if me != FIRST { for r in p.refs { if s.functions[p.body_at(r.at)] == me {
         let at = r.at
-        if r.kind == FUNCTION { let f = number(b, mut at); if s.functions[f] == FIRST && x.function_places[f] == 0 { x.functions.push(f); x.function_places[f] = x.functions.len() } }
+        if r.kind == FUNCTION { let f = p.same[number(b, mut at)]; if s.functions[f] == FIRST && x.function_places[f] == 0 { x.functions.push(f); x.function_places[f] = x.functions.len() } }
         if r.kind == GLOBAL { let g = number(b, mut at); if x.global_places[g] == 0 { x.globals.push(g); x.global_places[g] = x.globals.len() } }
     } } }
     let kinds: Vec<u8> = []
@@ -102,7 +102,7 @@ fn Program.write_share(p: Program, s: Shares, l: Layout, me: u8) -> Vec<u8> fail
             let at = r.at
             match r.kind {
                 0 => {
-                    let to = number(b, mut at)
+                    let to = p.same[number(b, mut at)]
                     let theirs = s.functions[to]
                     if b[r.at - 1] != 0x10 { fail Unfit { why: "a function is named without being called" } }
                     if theirs == me { put(mut code, x.functions.len() + l.places[to]) } else if theirs == FIRST { put(mut code, x.function_places[to] - 1) } else {
@@ -112,7 +112,7 @@ fn Program.write_share(p: Program, s: Shares, l: Layout, me: u8) -> Vec<u8> fail
                         code.push(0x11); put(mut code, x.type_place(p.functions[to])); put(mut code, 0)
                     }
                 }
-                1 => { let slot = signed(b, mut at).to_u64(); put_signed(mut code, if slot == 0 { 0i64 } else { l.slots[p.table[slot] - 1].to_i64() }) }
+                1 => { let slot = signed(b, mut at).to_u64(); put_signed(mut code, if slot == 0 { 0i64 } else { l.slots[p.same[p.table[slot] - 1]].to_i64() }) }
                 3 => put(mut code, number(b, mut at))
                 4 => put_signed(mut code, signed(b, mut at))
                 6 => put(mut code, x.type_place(number(b, mut at)))
@@ -168,7 +168,7 @@ fn Program.write_share(p: Program, s: Shares, l: Layout, me: u8) -> Vec<u8> fail
 /// What the first program gives to the browser and to its parts.
 priv fn Program.gives(p: Program, s: Shares, l: Layout) -> (Vec<u8>, u64) {
     let (out, count): (Vec<u8>, u64) = ([], 0)
-    for e in p.exports { put_text(mut out, e.name); out.push(e.kind); put(mut out, if e.kind == 0 { l.places[e.index] } else { e.index }); count += 1 }
+    for e in p.exports { put_text(mut out, e.name); out.push(e.kind); put(mut out, if e.kind == 0 { l.places[p.same[e.index]] } else { e.index }); count += 1 }
     for f in 0..p.functions.len() { if l.names[f].len() > 0 { put_text(mut out, l.names[f]); out.push(0); put(mut out, l.places[f]); count += 1 } }
     put_text(mut out, "T"); out.push(1); put(mut out, 0)
     put_text(mut out, l.mark); out.push(2); put(mut out, 0)

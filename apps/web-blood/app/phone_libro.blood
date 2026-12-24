@@ -1,0 +1,366 @@
+/// Libro.fm without a server: the phone signs in there itself, keeps what was bought in a list and fetches books straight
+/// onto its own shelf. The pages about Libro.fm (libro.blood) ask here what they else ask the server, and get the same kind
+/// of answer. The sign-in stays with the phone's own code; it is never seen here again after it was typed.
+namespace app
+
+const LIBRO_LISTS: str = "operalibre.libroDevice.catalog.v1"
+const LIBRO_JOBS: str = "operalibre.libroDevice.jobs.v1"
+const LIBRO_WAITS: str = "Wait for the current device operation to finish."
+
+/// What is asked, and for whom.
+@derive(Copy, Eq)
+enum LibroWant { Status, Connect, Refresh, Disconnect, Rename, Import }
+struct LibroWish { want: LibroWant, email: str = "", more: str = "", then: Msg }
+
+@derive(Copy, Eq)
+enum LibroStep { None, Looks, Unpacks, Takes, Tells, Connects, Accounts, Page, Leaves, Renames, Allowed, Whole, Parts, Places, Queues }
+@derive(Copy)
+enum HereMsg { Next, Ignore }
+
+/// One book on its way. `book` is it as it was listed.
+struct LibroJob { id: str, isbn: str, status: str, begun: str, over: Option<str> = .None, error: Option<str> = .None, step: Option<str> = .None, part: Option<f64> = .None, book: str }
+
+struct LibroHere {
+    wishes: Vec<LibroWish> = []
+    step: LibroStep = .None
+    jobs: Vec<LibroJob> = []
+    at: u64 = 0
+    accounts: Vec<str> = []
+    page: u64 = 1
+    pages: Vec<str> = []
+    listed: Vec<str> = []
+    weight: u64 = 0
+    /// The last thing that went wrong with one of several accounts.
+    sorry: str = ""
+    urls: Vec<str> = []
+    whole: bool = false
+    folder: str = ""
+    book: str = ""
+    /// What is to be answered, and the files to take in, once this is put back.
+    out: Vec<(Msg, dom.Heard)> = []
+    brought: Option<Brought> = .None
+}
+struct Brought { id: str, title: str, by: str, read_by: str, files: Vec<(str, str)> }
+
+/// Whether Libro.fm is asked from this phone: always without a server, and with one when the listener chose that.
+@inline(never)
+fn App.libro_is_here(a: App) -> bool { a.env.plugins.contains("LibroDevice") && (a.is_local() || a.libro.to_phone) }
+
+priv fn read_libro_jobs(text: str) -> Vec<LibroJob> {
+    let out: Vec<LibroJob> = []
+    for x in rules.raw_items(text) {
+        let (job, book) = (rules.raw_field(x, "job"), rules.raw_field(x, "book"))
+        let r = rules.Reader.new(job)
+        let .Some(j) = rules.read_job(mut r) else { continue }
+        let p = rules.Reader.new(rules.raw_field(job, "progress"))
+        let y = LibroJob { id: j.id.clone(), isbn: text_in(book, "isbn"), status: j.status.clone(), begun: text_in(job, "startedAt"), over: j.finished_at.clone(), error: j.error.clone(), book }
+        if p.object() { while p.key() is .Some(k) { match k { "step" => y.step = p.maybe_text(), "fraction" => y.part = p.maybe_number(), _ => p.skip() } } }
+        out.push(y)
+    }
+    out
+}
+priv fn LibroJob.going(j: LibroJob) -> bool { j.status == "queued" || j.status == "running" }
+priv fn LibroJob.write(j: LibroJob, mut o: rules.Out) {
+    o.open('{'); o.field("id", j.id); o.field("kind", "libro-download"); o.field("targetId", "device:${j.isbn}"); o.field("status", j.status); o.field("startedAt", j.begun); o.field_or_null("finishedAt", j.over)
+    o.key("exitCode"); o.null(); o.field("output", ""); o.field_or_null("error", j.error)
+    if j.step is .Some(s) { o.key("progress"); o.open('{'); o.field("step", s); o.key("fraction"); if j.part is .Some(n) { o.number(n) } else { o.null() }; o.key("completed"); o.null(); o.key("total"); o.null(); o.close('}') }
+    o.close('}')
+}
+priv fn LibroHere.keep_libro_jobs(mut x: LibroHere, mut a: App, mut p: dom.Page<Msg>) {
+    let o = rules.Out.new()
+    o.open('['); for j in x.jobs { o.open('{'); o.key("job"); j.write(mut o); o.key("book"); o.raw(j.book); o.field("folder", j.id); o.close('}') }; o.close(']')
+    a.keep(mut p, LIBRO_JOBS, o.done())
+}
+priv fn App.libro_lists(a: App) -> Vec<str> { let s = a.stored(LIBRO_LISTS) ?? "[]"; if s.starts_with("{") { [s] } else { rules.raw_items(s) } }
+priv fn same_mail(a: str, b: str) -> bool { rules.lower(a) == rules.lower(b) }
+/// The phone keeps a note of every download until it is told to forget it, and the archives with it.
+priv fn LibroHere.drop_libro(x: LibroHere, a: App, mut p: dom.Page<Msg>, id: str) { plugin(mut p, "BackgroundDownloads", "cancelBook", one("jobId", id), .None); a.disk(mut p, [line2("rmdir", "${rules.MEDIA_ROOT}/$id")], false, .Files(.Removed)) }
+priv fn LibroHere.libro_native(mut x: LibroHere, mut a: App, mut p: dom.Page<Msg>, step: LibroStep, action: str, fields: Vec<(str, str)>) {
+    x.step = step
+    let o = rules.Out.new()
+    o.open('{'); o.field("action", action); for f in fields { o.key(f.0); o.raw(f.1) }; o.close('}')
+    plugin(mut p, "LibroDevice", "request", o.done(), .Some(.Phone(.Here(.Next))))
+}
+
+enum LibroRun { Wish(LibroWish), Went(dom.Heard), Taken(str), Stop(str, Msg) }
+/// All about it is in a box that only this part looks into.
+@inline(never)
+fn App.run_libro(mut a: App, mut p: dom.Page<Msg>, move m: LibroRun) {
+    if a.phone.libro == 0 { a.phone.libro = std.hot.box_new<LibroHere>(LibroHere {}) }
+    let .Some(x) = std.hot.try_box_take<LibroHere>(a.phone.libro) else { return }
+    match move m {
+        .Wish(w) => { x.wishes.push(w); if x.wishes.len() == 1 { x.next_libro(mut a, mut p) } }
+        .Went(h) => x.went(mut a, mut p, h)
+        .Taken(why) => x.libro_taken(mut a, mut p, why)
+        .Stop(isbn, then) => x.stop(mut a, mut p, isbn, then)
+    }
+    let (out, brought) = (std.mem.replace(mut x.out, []), std.mem.replace(mut x.brought, .None))
+    std.hot.box_put<LibroHere>(a.phone.libro, move x)
+    for y in out { handle(mut a, mut p, y.0, y.1) }
+    if brought is .Some(b) { a.take_provided(mut p, b.id, b.title, b.by, b.read_by, b.files.clone()) }
+}
+/// Something is asked for. One thing after the other; what is asked meanwhile waits.
+@inline(never)
+fn App.ask_libro_here(mut a: App, mut p: dom.Page<Msg>, want: LibroWant, email: str, more: str, then: Msg) { a.run_libro(mut p, .Wish(LibroWish { want, email: email.clone(), more: more.clone(), then })) }
+/// A download is stopped at once, whatever else is going on.
+@inline(never)
+fn App.cancel_libro_here(mut a: App, mut p: dom.Page<Msg>, isbn: str, then: Msg) { a.run_libro(mut p, .Stop(isbn.clone(), then)) }
+/// The book is on the shelf, or `why` it is not. phone_local.blood says so after it took the files in.
+fn App.libro_taken(mut a: App, mut p: dom.Page<Msg>, why: str) { a.run_libro(mut p, .Taken(why.clone())) }
+fn App.at_libro_here(mut a: App, mut p: dom.Page<Msg>, m: HereMsg, h: dom.Heard) { if m is .Next { a.run_libro(mut p, .Went(h.clone())) } }
+
+priv fn LibroHere.stop(mut x: LibroHere, mut a: App, mut p: dom.Page<Msg>, isbn: str, then: Msg) {
+    if x.wishes.len() == 0 { x.jobs = read_libro_jobs(a.stored(LIBRO_JOBS) ?? "[]") }
+    for i in 0..x.jobs.len() { if x.jobs[i].isbn == isbn && x.jobs[i].going() {
+        x.jobs[i].status = "failed"
+        x.jobs[i].error = .Some("Download cancelled. You can retry it.")
+        x.keep_libro_jobs(mut a, mut p)
+        x.drop_libro(a, mut p, x.jobs[i].id)
+        break
+    } }
+    x.out.push((then, dom.Heard { status: 200, text: "{}", now: a.now }))
+}
+priv fn LibroHere.next_libro(mut x: LibroHere, mut a: App, mut p: dom.Page<Msg>) {
+    if x.wishes.len() == 0 { return }
+    let w = x.wishes[0].clone()
+    let wishes = x.wishes.clone()
+    x = LibroHere { wishes, jobs: read_libro_jobs(a.stored(LIBRO_JOBS) ?? "[]"), out: std.mem.replace(mut x.out, []) }
+    let going = false
+    for j in x.jobs { if j.going() { going = true } }
+    match w.want {
+        .Status => x.settle_libro_jobs(mut a, mut p)
+        .Connect => if going { x.libro_failed(mut a, mut p, LIBRO_WAITS) } else { x.libro_native(mut a, mut p, .Connects, "connect", [("email", quoted(w.email)), ("password", quoted(w.more))]) }
+        .Refresh => x.libro_native(mut a, mut p, .Accounts, "status", [])
+        .Disconnect => if going { x.libro_failed(mut a, mut p, LIBRO_WAITS) } else { x.libro_native(mut a, mut p, .Leaves, "disconnect", [("email", quoted(w.email))]) }
+        .Rename => x.libro_native(mut a, mut p, .Renames, "rename", [("email", quoted(w.email)), ("nickname", quoted(w.more))])
+        .Import => if going { x.libro_failed(mut a, mut p, "Wait for your current device download to finish.") } else { x.libro_native(mut a, mut p, .Allowed, "status", []) }
+    }
+}
+priv fn LibroHere.libro_over(mut x: LibroHere, mut a: App, mut p: dom.Page<Msg>, status: u32, text: str) {
+    if x.wishes.len() == 0 { return }
+    let w = x.wishes[0].clone()
+    let _ = x.wishes.try_remove(0)
+    x.step = .None
+    x.out.push((w.then, dom.Heard { status, text: text.clone(), now: a.now }))
+    x.next_libro(mut a, mut p)
+}
+priv fn LibroHere.libro_failed(mut x: LibroHere, mut a: App, mut p: dom.Page<Msg>, why: str) { x.libro_over(mut a, mut p, 0, why) }
+
+// Downloads under way: how far each is, and into the library with those that are done.
+
+priv fn LibroHere.settle_libro_jobs(mut x: LibroHere, mut a: App, mut p: dom.Page<Msg>) {
+    while x.at < x.jobs.len() && !x.jobs[x.at].going() { x.at += 1 }
+    if x.at >= x.jobs.len() { x.libro_native(mut a, mut p, .Tells, "status", []); return }
+    x.step = .Looks
+    plugin(mut p, "BackgroundDownloads", "getStatus", one("jobId", x.jobs[x.at].id), .Some(.Phone(.Here(.Next))))
+}
+/// One of them ended badly. `clears` when its files must not stay.
+priv fn LibroHere.libro_job_failed(mut x: LibroHere, mut a: App, mut p: dom.Page<Msg>, why: str, clears: bool) {
+    let i = x.at
+    if i >= x.jobs.len() { return }
+    if x.jobs[i].going() {
+        x.jobs[i].status = "failed"
+        x.jobs[i].error = .Some(why.clone())
+        if clears { x.drop_libro(a, mut p, x.jobs[i].id) }
+        x.keep_libro_jobs(mut a, mut p)
+    }
+    x.at += 1
+    x.settle_libro_jobs(mut a, mut p)
+}
+priv fn LibroHere.libro_looked(mut x: LibroHere, mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    let i = x.at
+    if h.status != 1 { x.libro_job_failed(mut a, mut p, if h.text.len() > 0 { h.text.clone() } else { "Device import failed. Retry the book." }, false); return }
+    // It was cancelled meanwhile.
+    if !x.jobs[i].going() { x.at += 1; x.settle_libro_jobs(mut a, mut p); return }
+    let (state, why, r, part) = (text_in(h.text, "state"), text_in(h.text, "error"), rules.Reader.new(rules.raw_field(h.text, "fraction")), 0.0f64)
+    part = r.maybe_number() ?? 0.0
+    x.jobs[i].step = .Some("Downloading to this device · ${rules.number(rules.round(part * 100.0))}%")
+    x.jobs[i].part = .Some(part)
+    if state == "failed" { x.libro_job_failed(mut a, mut p, if why.len() > 0 { why } else { "Download failed. Retry to get a fresh download link." }, true); return }
+    x.jobs[i].status = state.clone()
+    // Files the listener picked are being taken in just now, so this one waits for the next look.
+    if state != "completed" || a.importing() { if state == "completed" { x.jobs[i].status = "running" }; x.keep_libro_jobs(mut a, mut p); x.at += 1; x.settle_libro_jobs(mut a, mut p); return }
+    x.jobs[i].status = "running"
+    x.jobs[i].step = .Some("Adding to your device library")
+    x.jobs[i].part = .None
+    x.keep_libro_jobs(mut a, mut p)
+    if a.has_libro_book(x.jobs[i].isbn) { x.libro_taken(mut a, mut p, ""); return }
+    x.libro_native(mut a, mut p, .Unpacks, "extract", [("folder", quoted(x.jobs[i].id))])
+}
+priv fn App.has_libro_book(a: App, isbn: str) -> bool { for x in rules.raw_items(a.stored(OWN_LIBRARY) ?? "[]") { if text_in(x, "id") == "device:libro:$isbn" { return true } }; false }
+/// A book that was brought is on the shelf, or is not.
+priv fn LibroHere.libro_taken(mut x: LibroHere, mut a: App, mut p: dom.Page<Msg>, why: str) {
+    let i = x.at
+    if x.wishes.len() == 0 || i >= x.jobs.len() { return }
+    if why.len() > 0 { x.libro_job_failed(mut a, mut p, why, true); return }
+    if x.jobs[i].going() {
+        x.jobs[i].status = "completed"
+        x.jobs[i].over = .Some(rules.number(a.now))
+        x.keep_libro_jobs(mut a, mut p)
+        x.drop_libro(a, mut p, x.jobs[i].id)
+    }
+    x.at += 1
+    x.settle_libro_jobs(mut a, mut p)
+}
+
+/// The addresses of the accounts that are signed in, and what the phone's code says about each.
+priv fn libro_accounts(text: str) -> Vec<str> { if flag_in(text, "connected") != Option<bool>.Some(true) { return [] }; let l = rules.raw_field(text, "accounts"); if l.len() > 0 && l != "null" { rules.raw_items(l) } else { [one("email", text_in(text, "email"))] } }
+
+priv fn LibroHere.at_libro_step(mut x: LibroHere, mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    let w = if x.wishes.len() > 0 { x.wishes[0].clone() } else { return }
+    let step = x.step
+    if h.status != 1 && !(step is .Looks | .Unpacks | .Page) { x.libro_failed(mut a, mut p, h.text); return }
+    match step {
+        .Looks => x.libro_looked(mut a, mut p, h)
+        .Unpacks => {
+            let files = [(text_in(z, "name"), text_in(z, "path")) for z in rules.raw_items(rules.raw_field(h.text, "files"))]
+            if h.status != 1 { x.libro_job_failed(mut a, mut p, if h.text.len() > 0 { h.text.clone() } else { "Device import failed. Retry the book." }, true); return }
+            if files.len() == 0 { x.libro_job_failed(mut a, mut p, "No audio was downloaded.", true); return }
+            x.step = .Takes
+            let j = x.jobs[x.at]
+            let names = rules.raw_field(j.book, "audiobook_info")
+            let (id, title, by, read_by) = ("device:libro:${j.isbn}", text_in(j.book, "title"), rules.joined(texts_of(rules.raw_field(j.book, "authors")), ", "), rules.joined(texts_of(rules.raw_field(names, "narrators")), ", "))
+            x.brought = .Some(Brought { id, title, by, read_by, files })
+        }
+        .Tells => x.libro_tells(mut a, mut p, h.text)
+        .Connects => x.libro_native(mut a, mut p, .Accounts, "status", [])
+        .Accounts => {
+            let l = [text_in(z, "email") for z in libro_accounts(h.text)]
+            if l.len() == 0 { x.libro_failed(mut a, mut p, "Connect your device account first."); return }
+            let some: Option<str> = if w.want == LibroWant.Connect { .Some(w.email.clone()) } else { .None }
+            let .Some(which) = rules.libro_accounts_to_refresh(l, some) else { x.libro_failed(mut a, mut p, "Libro.fm account not found."); return }
+            x.accounts = [l[k].clone() for k in which]
+            x.next_libro_account(mut a, mut p)
+        }
+        .Page => x.libro_page_came(mut a, mut p, h)
+        .Leaves => {
+            let left = if w.email.len() > 0 { [z.clone() for z in a.libro_lists() if !same_mail(text_in(z, "email"), w.email)] } else { Vec.new<str>() }
+            a.keep(mut p, LIBRO_LISTS, rules.raw_list(left))
+            for j in x.jobs { x.drop_libro(a, mut p, j.id) }
+            a.forget(mut p, LIBRO_JOBS)
+            x.libro_over(mut a, mut p, 200, "{}")
+        }
+        .Renames => x.libro_over(mut a, mut p, 200, "{}")
+        .Allowed => x.libro_import(mut a, mut p, w, h.text)
+        .Whole => {
+            let url = text_in(h.text, "m4b_url")
+            if url.len() == 0 { x.libro_native(mut a, mut p, .Parts, "manifest", [("isbn", quoted(w.more)), ("email", quoted(x.accounts[0]))]); return }
+            x.whole = true
+            x.libro_addresses(mut a, mut p, [url])
+        }
+        .Parts => { let l = [text_in(z, "url") for z in rules.raw_items(rules.raw_field(h.text, "parts"))]; if l.len() == 0 || l.len() > 100 { x.libro_failed(mut a, mut p, "Libro.fm did not provide downloadable audio."); return }; x.libro_addresses(mut a, mut p, l) }
+        .Places => x.libro_enqueue(mut a, mut p, h.text)
+        .Queues => x.libro_over(mut a, mut p, 200, "{}")
+        .Takes | .None => ()
+    }
+}
+priv fn texts_of(raw: str) -> Vec<str> { let r = rules.Reader.new(raw); r.texts() }
+
+/// What the pages are told: who is signed in, what each of them bought, and the downloads, the newest first.
+priv fn LibroHere.libro_tells(mut x: LibroHere, mut a: App, mut p: dom.Page<Msg>, text: str) {
+    let (l, lists) = (libro_accounts(text), a.libro_lists())
+    let known: Vec<str> = []
+    for z in lists { let mine = for y in l { if same_mail(text_in(y, "email"), text_in(z, "email")) { break true } } else { false }; if mine { known.push(z.clone()) } }
+    let o = rules.Out.new()
+    o.open('{'); o.key("connected"); o.flag(l.len() > 0); o.field_or_null("email", if l.len() > 0 { .Some(text_in(l[0], "email")) } else { .None })
+    o.key("accounts"); o.open('[')
+    for y in l { let when = "null"; for z in known { if same_mail(text_in(z, "email"), text_in(y, "email")) { when = rules.raw_field(z, "syncedAt"); break } }; o.raw(rules.with_fields(y, [("syncedAt", .Some(when))])) }
+    o.close(']')
+    o.key("syncedAt"); o.raw(if known.len() > 0 { rules.raw_field(known[0], "syncedAt") } else { "null" })
+    o.key("books"); o.open('[')
+    let own = [text_in(z, "id") for z in rules.raw_items(a.stored(OWN_LIBRARY) ?? "[]")]
+    for z in known { let mail = rules.raw_field(z, "email"); for b in rules.raw_items(rules.raw_field(z, "books")) { let id = "device:libro:${text_in(b, "isbn")}"; o.raw(rules.with_fields(b, [("accountEmail", .Some(mail.clone())), ("localBookId", .Some(if own.contains(id) { quoted(id) } else { "null" }))])) } }
+    o.close(']')
+    o.key("jobs"); o.open('['); for k in 0..x.jobs.len() { x.jobs[x.jobs.len() - 1 - k].write(mut o) }; o.close(']')
+    o.close('}')
+    x.libro_over(mut a, mut p, 200, o.done())
+}
+
+// The list of what was bought, page by page, for each account. One that fails does not keep the others from theirs.
+
+priv fn LibroHere.next_libro_account(mut x: LibroHere, mut a: App, mut p: dom.Page<Msg>) {
+    if x.accounts.len() == 0 { if x.sorry.len() > 0 { x.libro_failed(mut a, mut p, x.sorry.clone()) } else { x.libro_over(mut a, mut p, 200, "{}") }; return }
+    x.page = 1; x.pages = []; x.listed = []; x.weight = 0
+    x.ask_libro_page(mut a, mut p)
+}
+priv fn LibroHere.ask_libro_page(mut x: LibroHere, mut a: App, mut p: dom.Page<Msg>) { x.libro_native(mut a, mut p, .Page, "page", [("page", "${x.page}"), ("email", quoted(x.accounts[0]))]) }
+priv fn LibroHere.libro_page_came(mut x: LibroHere, mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    x.weight += units(h.text)
+    let why = if h.status != 1 { if h.text.len() > 0 { h.text.clone() } else { "Libro.fm could not complete the request." } } else if x.weight > 33554432 { "This catalog exceeds the supported size." } else { "" }
+    let last = false
+    if why.len() == 0 { match rules.read_libro_page(h.text) {
+        .Err(e) => why = e.clone()
+        .Ok(page) => {
+            for b in page.books {
+                let o = rules.Out.new()
+                o.open('{'); o.field("isbn", b.isbn); o.field("title", b.title); o.key("authors"); o.raw(quoted_all(b.authors)); o.field_or_null("cover_url", b.cover_url)
+                o.key("audiobook_info"); o.open('{'); o.key("narrators"); o.raw(quoted_all(b.narrators)); o.key("duration"); if b.duration is .Some(n) { o.number(n) } else { o.null() }; o.close('}'); o.field("description", b.description); o.key("localBookId"); o.null(); o.close('}')
+                let at = for k in 0..x.listed.len() { if x.listed[k] == b.isbn { break k } } else { x.listed.len() }
+                if at < x.listed.len() { x.pages[at] = o.done() } else { x.listed.push(b.isbn.clone()); x.pages.push(o.done()) }
+            }
+            if x.listed.len() > 20000 { why = "This catalog has too many books." }
+            last = x.page.to_f64() >= page.pages
+        }
+    } }
+    if why.len() == 0 && !last && x.page < 200 { x.page += 1; x.ask_libro_page(mut a, mut p); return }
+    if why.len() > 0 { x.sorry = why } else if last {
+        let mail = x.accounts[0].clone()
+        let all = [z.clone() for z in a.libro_lists() if !same_mail(text_in(z, "email"), mail)]
+        let o = rules.Out.new()
+        o.open('{'); o.field("email", mail); o.key("books"); o.raw(rules.raw_list(x.pages)); o.field("syncedAt", rules.number(a.now)); o.close('}')
+        all.push(o.done())
+        a.keep(mut p, LIBRO_LISTS, rules.raw_list(all))
+    }
+    let _ = x.accounts.try_remove(0)
+    x.next_libro_account(mut a, mut p)
+}
+
+// Fetching a book: its addresses are only good for a while, so they are asked for each time.
+
+priv fn LibroHere.libro_import(mut x: LibroHere, mut a: App, mut p: dom.Page<Msg>, w: LibroWish, text: str) {
+    let (mail, book) = ("", "")
+    for z in a.libro_lists() { if book.len() == 0 && (w.email.len() == 0 || same_mail(text_in(z, "email"), w.email)) { for b in rules.raw_items(rules.raw_field(z, "books")) { if text_in(b, "isbn") == w.more { mail = text_in(z, "email"); book = b.clone(); break } } } }
+    let signed_in = for y in libro_accounts(text) { if same_mail(text_in(y, "email"), mail) { break true } } else { false }
+    if book.len() == 0 || !signed_in { x.libro_failed(mut a, mut p, "Refresh your device purchase list first."); return }
+    if a.has_libro_book(w.more) { x.libro_over(mut a, mut p, 200, "{}"); return }
+    for j in x.jobs { if j.isbn == w.more && j.status == "failed" { x.drop_libro(a, mut p, j.id) } }
+    x.accounts = [mail.clone()]
+    x.book = book
+    x.libro_native(mut a, mut p, .Whole, "m4b", [("isbn", quoted(w.more)), ("email", quoted(mail))])
+}
+priv fn LibroHere.libro_addresses(mut x: LibroHere, mut a: App, mut p: dom.Page<Msg>, l: Vec<str>) {
+    x.urls = []
+    for u in l { match rules.libro_download(.Some(u.clone())) { .Ok(z) => x.urls.push(z.clone()), .Err(e) => { x.libro_failed(mut a, mut p, e); return } } }
+    let id = "libro-${a.fresh_id()}"
+    x.folder = id.clone()
+    x.step = .Places
+    let lines: Vec<str> = []
+    for i in 0..x.urls.len() { let n = "$i"; while n.len() < 3 { n = "0$n" }; lines.push(line2("uri", "${rules.MEDIA_ROOT}/$id/part-$n.${if x.whole { "m4b" } else { "zip" }}")) }
+    a.disk(mut p, lines, false, .Here(.Next))
+}
+priv fn LibroHere.libro_enqueue(mut x: LibroHere, mut a: App, mut p: dom.Page<Msg>, text: str) {
+    let (d, id) = (read_done(text), x.folder.clone())
+    let isbn = text_in(x.book, "isbn")
+    let o = rules.Out.new()
+    o.open('{'); o.field("jobId", id); o.field("title", text_in(x.book, "title")); o.key("files"); o.open('[')
+    for i in 0..x.urls.len() { o.open('{'); o.field("url", x.urls[i]); o.field("path", if i < d.len() { d[i].said.clone() } else { "" }); o.field("label", "Part ${i + 1}"); o.key("required"); o.flag(true); o.close('}') }
+    o.close(']'); o.field("serverOrigin", "https://libro.fm"); o.field("provider", "libro"); o.close('}')
+    // Only the last twenty are remembered.
+    let others = [j.clone() for j in x.jobs if j.isbn != isbn]
+    while others.len() > 19 { x.drop_libro(a, mut p, others[0].id); let _ = others.try_remove(0) }
+    others.push(LibroJob { id, isbn, status: "queued", begun: rules.number(a.now), book: x.book.clone() })
+    x.jobs = others
+    x.keep_libro_jobs(mut a, mut p)
+    x.step = .Queues
+    plugin(mut p, "BackgroundDownloads", "enqueueBook", o.done(), .Some(.Phone(.Here(.Next))))
+}
+
+priv fn LibroHere.went(mut x: LibroHere, mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    if x.step == LibroStep.Queues && h.status != 1 && x.jobs.len() > 0 {
+        let k = x.jobs.len() - 1
+        x.jobs[k].status = "failed"
+        x.jobs[k].error = .Some("Could not queue device download. Retry the book.")
+        x.keep_libro_jobs(mut a, mut p)
+    }
+    x.at_libro_step(mut a, mut p, h)
+}

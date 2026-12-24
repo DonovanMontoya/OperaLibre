@@ -12,6 +12,10 @@ struct Tale {
     map_of: str = ""
     tag: str = ""
     asked: bool = false
+    /// It is the one on the phone, which serves until the server has another.
+    own: bool = false
+    /// It came with a gift, and no server knows of it.
+    gift: bool = false
 
     /// The pictures between the sentences, once they are known, and for which map and contents.
     pictures: Vec<epub.PictureGap> = []
@@ -34,11 +38,11 @@ struct Tale {
 }
 
 /// Whether narration can be followed on this server at all.
-priv fn Volume.may_follow(x: Volume, a: App) -> bool { a.shelf.follows && (if a.selected_at() is .Some(i) { a.library.books[i].source != "device" && x.is_text(a.library.books[i]) } else { false }) }
-priv fn Volume.is_text(x: Volume, b: rules.Book) -> bool { if b.reading_file is .Some(f) { if x.paper(b) is .Some(c) { c.id == f.id } else { false } } else { false } }
+priv fn Volume.may_follow(x: Volume, a: App) -> bool { if a.selected_at() is .Some(i) { a.follows_in(i) && x.is_text(a.library.books[i]) } else { false } }
+fn Volume.is_text(x: Volume, b: rules.Book) -> bool { if b.reading_file is .Some(f) { if x.paper(b) is .Some(c) { c.id == f.id } else { false } } else { false } }
 /// Whether there is a map to follow for the book that is heard.
 @inline(never)
-fn Tale.has_map(t: Tale, a: App) -> bool { if t.map is .Some(m) { a.shelf.follows && a.viewing_playing() && a.player.book == Option<str>.Some(t.map_of.clone()) && m.is_followed() } else { false } }
+fn Tale.has_map(t: Tale, a: App) -> bool { if t.map is .Some(m) { (a.shelf.follows || t.gift) && a.viewing_playing() && a.player.book == Option<str>.Some(t.map_of.clone()) && m.is_followed() } else { false } }
 
 @inline(never)
 fn Volume.set_follow(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, on: bool) { x.tale.follow = on; a.keep(mut p, FOLLOW_KEY, if on { "1" } else { "0" }) }
@@ -211,7 +215,23 @@ priv fn Volume.settle_map(mut x: Volume, a: App, mut p: dom.Page<Msg>, i: u64, m
     if x.tale.map_of != x.book { let follow = x.tale.follow; x.tale = Tale { follow, map_of: x.book.clone() } }
     if x.tale.asked || !may || a.library.books[i].sync_file is .None { return }
     x.tale.asked = true
+    x.tale.gift = a.library.books[i].source == "device"
+    if x.tale.gift { x.new_map(.None); let _ = p.ask("after", "{\"ms\":0}", .Some(.Take(.Parcel))); return }
+    if x.phone && x.asks_own_map(a, mut p) { return }
+    x.ask_map(a, mut p)
+}
+fn Volume.ask_map(x: Volume, a: App, mut p: dom.Page<Msg>) {
     let _ = a.ask_again(mut p, "/api/books/${rules.percent(x.book)}/sync", if x.tale.map is .Some { x.tale.tag.clone() } else { "" }, "", .Reader(.Map))
+}
+
+@inline(never)
+fn Volume.new_map(mut x: Volume, move got: Option<rules.SyncMap>) {
+    x.tale.map = move got
+    x.tale.own = false
+    x.tale.searched = false
+    x.tale.pictures = []
+    x.tale.looked = epub.Looked { pages: Map.new<u64, epub.Glance>(), wants: [] }
+    x.new_page()
 }
 
 fn Volume.at_tale(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, m: ReaderMsg, h: dom.Heard) {
@@ -219,15 +239,17 @@ fn Volume.at_tale(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, m: ReaderMsg,
         .Follow => if x.tale.follow { x.set_follow(mut a, mut p, false) } else { x.tale.turned = ""; x.tale.marked = ""; x.set_follow(mut a, mut p, true) }
         .Map => {
             if h.status == 304 { return }
+            if x.phone { x.keeps_map(mut a, mut p, h) }
             let got: Option<rules.SyncMap> = if went_well(h) { rules.read_sync_map(h.text) } else { .None }
             // Without an answer the one that is here stays.
-            if got is .None && (h.status == 0 || no_server(h)) && x.tale.map is .Some { return }
-            x.tale.map = got
+            if got is .None && (h.status == 0 || no_server(h) || (x.tale.own && !went_well(h))) && x.tale.map is .Some { return }
             x.tale.tag = h.tag.clone()
-            x.tale.searched = false
-            x.tale.pictures = []
-            x.tale.looked = epub.Looked { pages: Map.new<u64, epub.Glance>(), wants: [] }
-            x.new_page()
+            x.new_map(move got)
+        }
+        // The map that the phone has kept, and now the server is asked for a newer one.
+        .Kept => {
+            if went_well(h) { let got = rules.read_sync_map(h.text); if got is .Some { x.new_map(move got); x.tale.own = true; x.tale.tag = a.stored(a.scoped("syncEtag:${x.book}")) ?? "" } }
+            if !x.tale.gift { x.ask_map(a, mut p) }
         }
         // The text was aligned anew.
         .Anew => { x.tale.tag = ""; x.tale.map = .None; x.tale.asked = false; x.tale.searched = false; x.new_page() }
@@ -245,11 +267,11 @@ fn Volume.tale_bar(x: Volume) -> str { if !x.tale.follow { "Reading freely" } el
 fn Volume.is_away(x: Volume) -> bool { !x.tale.follow && x.tale.now is .Some }
 fn Volume.sync_tools(x: Volume, a: App) -> bool { x.may_follow_book(a) }
 /// Follow along is there for this server, also while another file of the book is open.
-priv fn Volume.may_follow_book(_x: Volume, a: App) -> bool { a.shelf.follows && (if a.selected_at() is .Some(i) { a.library.books[i].source != "device" } else { false }) }
+priv fn Volume.may_follow_book(x: Volume, a: App) -> bool { if a.selected_at() is .Some(i) { if a.library.books[i].source == "device" { x.tale.map is .Some } else { a.shelf.follows } } else { false } }
 
 /// Those who may align a book get the button for it, which is one of the rooms.
 fn Volume.draw_sync_tools(x: Volume, a: App, mut v: dom.View<Msg>) {
     if !x.sync_tools(a) { return }
     if x.can_sync(a) { a.room(mut v, .SyncTools) } else { v.bare("div", "epub-sheet-row") }
 }
-fn Volume.can_sync(x: Volume, a: App) -> bool { a.is_admin() && x.may_follow(a) && (if a.selected_at() is .Some(i) { if a.library.books[i].reading_file is .Some(f) { f.extension == "epub" } else { false } } else { false }) }
+fn Volume.can_sync(x: Volume, a: App) -> bool { a.is_admin() && !x.tale.gift && x.may_follow(a) && (if a.selected_at() is .Some(i) { if a.library.books[i].reading_file is .Some(f) { f.extension == "epub" } else { false } } else { false }) }

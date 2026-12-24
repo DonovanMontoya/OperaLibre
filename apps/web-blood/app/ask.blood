@@ -20,7 +20,7 @@ fn Request.write(r: Request) -> str {
 fn App.ask(a: App, mut p: dom.Page<Msg>, method: str, path: str, body: Option<str>, move then: Msg) { a.ask_within(mut p, method, path, body, 30000, move then) }
 
 fn App.ask_within(a: App, mut p: dom.Page<Msg>, method: str, path: str, body: Option<str>, timeout: u64, move then: Msg) {
-    if a.is_demo() { let _ = a.demo_answers(mut p, method, path, then); return }
+    if a.is_alone(path) { let _ = a.demo_answers(mut p, method, path, then); return }
     let r = Request { method: method.clone(), url: "${a.base()}$path", token: a.token(), body: body.clone(), timeout, credentials: a.cookies() }
     let _ = p.ask("fetch", r.write(), .Some(then))
 }
@@ -32,6 +32,7 @@ fn App.ask_again(a: App, mut p: dom.Page<Msg>, path: str, etag: str, hold: str, 
         if path == "/api/books/$DEMO_ID/sync" { return p.ask("fetch", (Request { method: "GET", url: a.media_url("/demo/alice/alice.sync.json") }).write(), .Some(then)) }
         return a.demo_answers(mut p, "GET", path, then)
     }
+    if a.is_alone(path) { return a.demo_answers(mut p, "GET", path, then) }
     let r = Request { method: "GET", url: "${a.base()}$path", token: a.token(), etag: etag.clone(), hold: hold.clone(), credentials: a.cookies() }
     p.ask("fetch", r.write(), .Some(then))
 }

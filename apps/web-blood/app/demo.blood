@@ -9,9 +9,20 @@ const DEMO_LENGTH: f64 = 127.2
 const DEMO_ABOUT: str = "Down the Rabbit-Hole from Lewis Carroll’s Alice’s Adventures in Wonderland. This demo pairs a two-minute excerpt read by Kristen McQuillin for LibriVox with the full Project Gutenberg EPUB and a precomputed sentence timing map. The audio and ebook are public domain in the USA; copyright status elsewhere can differ. The unmodified EPUB retains the Project Gutenberg license and credits."
 const DEMO_TITLE: str = "Alice’s Adventures in Wonderland"
 
+/// Only the books on the phone itself, without a server.
+fn App.is_local(a: App) -> bool { a.env.is_native() && a.stored(LOCAL_MODE) == Option<str>.Some("true") }
+const LOCAL_MODE: str = "operalibre.localMode"
+/// No server is asked: there is none, or the book is one it cannot know.
+fn App.is_alone(a: App, path: str) -> bool { a.is_demo() || (a.env.is_native() && (a.is_local() || path.starts_with("/api/books/device%3A"))) }
 fn App.is_demo(a: App) -> bool { a.stored(DEMO_MODE) == Option<str>.Some("true") }
 
-fn App.open_demo(mut a: App, mut p: dom.Page<Msg>) { a.user = read_user(DEMO_USER); a.phase = .Ready; a.open_home(mut p) }
+fn App.open_demo(mut a: App, mut p: dom.Page<Msg>) {
+    // What answers in the server's place comes with the player.
+    if !a.has(.Soon) { a.phase = .Loading; a.fetch_part(mut p, .Soon, false); return }
+    a.user = read_user(DEMO_USER)
+    a.phase = .Ready
+    a.open_home(mut p)
+}
 
 priv fn demo_meta() -> str { "{\"album\":\"$DEMO_TITLE\",\"subtitle\":null,\"publisher\":\"LibriVox / Project Gutenberg\",\"publishedDate\":\"1865\",\"description\":\"$DEMO_ABOUT\",\"language\":\"en\",\"series\":null,\"seriesPosition\":null,\"genres\":[\"Classics\",\"Fantasy\"],\"rawFields\":[]}" }
 priv fn demo_books(progress: str) -> str {
@@ -37,6 +48,7 @@ priv fn demo_summary(x: Option<rules.Progress>) -> str {
 
 /// What the server would say: the status and the text. Whatever the demo has not is not found.
 fn App.demo_says(a: App, method: str, path: str) -> (u32, str) {
+    if !a.is_demo() { return (404, "{}") }
     if method == "POST" && path == "/api/auth/logout" { return (200, "{\"ok\":true}") }
     if method != "GET" { return (404, "{}") }
     let bare = path[0u64..path.find("?") ?? path.len()].clone()

@@ -35,7 +35,7 @@ struct Shell {
 }
 
 @derive(Copy)
-enum ShellMsg { Wide, Phone, Calm, Online, Offline, CloseLibrary, OpenLibrary, Turned, Expand, CloseBook, Faded, ToPlayer, Arrived, Minute, Focus, Me }
+enum ShellMsg { Wide, Phone, Calm, Online, Offline, CloseLibrary, OpenLibrary, Turned, Expand, CloseBook, Faded, ToPlayer, Arrived, Minute, Focus, Me, Shown, Door }
 
 fn App.open_home(mut a: App, mut p: dom.Page<Msg>) {
     a.leave_home(mut p)
@@ -49,38 +49,37 @@ fn App.open_home(mut a: App, mut p: dom.Page<Msg>) {
     let _ = p.watch("window", "{\"event\":\"focus\"}", .Shell(.Focus))
     let _ = p.watch("window", "{\"event\":\"visibilitychange\",\"on\":\"document\"}", .Shell(.Focus))
     let _ = p.ask("after", "{\"ms\":60000}", .Some(.Shell(.Minute)))
+    if a.env.is_native() { a.open_phone(mut p) }
     a.open_shelf(mut p)
     a.open_queue()
-    a.open_menu()
     a.open_settings(mut p)
-    a.open_invitation(mut p)
     a.open_feed(mut p)
     a.open_purchases(mut p)
-    a.open_player(mut p)
-    a.ask_gifts(mut p)
+    a.player.book = a.stored_book("playbackBookId")
+    a.soon(mut p, .Open)
     a.look_at_alignment(mut p, 0.0)
     a.load(mut p)
-    // Opening them should not wait, unless the person asked to spare data.
+    // What stands in the player belongs to the first screen; without it there is time until that has been shown.
+    if a.player.book is .Some { a.fetch_part(mut p, .Soon, false) } else if !a.has(.Soon) { let _ = p.ask("after", "{\"ms\":3000}", .Some(.Shell(.Shown))) }
+    // Opening the others should not wait, unless the person asked to spare data.
     if !a.env.saves { a.fetch_part(mut p, .Rooms, true); a.fetch_part(mut p, .Extras, true) }
 }
 
 /// Forgets everything an account had on the screen, and all that is still on its way.
 fn App.leave_home(mut a: App, mut p: dom.Page<Msg>) {
     p.stop_all()
+    if a.env.is_native() && a.phone.dressed { a.close_phone(mut p) }
     let drawn = a.shelf.drawn
     a.shell = Shell {}
     a.library = Library {}
     a.shelf = Shelf { drawn }
     a.queue = UpNext {}
-    a.menu = Menu {}
-    a.feed = Feed {}
-    a.details = Details {}
     a.covers = Covers {}
     a.purchases = Purchases {}
-    a.player = Player {}
-    a.leave_settings(mut p)
-    a.leave_windows()
-    a.reading = Reading { box: a.reading.box }
+    // Without that part nobody has been to any of its pages.
+    if a.has(.Soon) { a.do_soon(mut p, .Close) }
+    a.player.book = .None
+    a.parts = Parts { here: a.parts.here.clone() }
 }
 
 fn App.user_changed(mut a: App, mut p: dom.Page<Msg>, role: bool) {
@@ -112,6 +111,9 @@ fn App.at_shell(mut a: App, mut p: dom.Page<Msg>, m: ShellMsg, h: dom.Heard) {
         .Focus => { a.at_library(mut p, .Awake, h); a.covers_again(mut p, h); a.look_again(mut p, h, false) }
         .Minute => { let _ = p.ask("after", "{\"ms\":60000}", .Some(.Shell(.Minute))); a.look_again(mut p, h, true) }
         .Me => if went_well(h) { a.enter(mut p, h.text); a.menu.me_tag = h.tag.clone() }
+        .Shown => { a.fetch_part(mut p, .Soon, false); a.fetch_part(mut p, .Menus, false); a.fetch_part(mut p, .Door, true) }
+        // The pages before the library, or the demo, could not be had; without them there is nothing to do but try again.
+        .Door => if a.phase == Phase.Loading && a.is_demo() { a.open_demo(mut p) } else if !a.has(.Door) { a.fetch_part(mut p, .Door, false) }
         .CloseLibrary => a.shell.library_open = false
         .OpenLibrary => a.shell.library_open = true
         .Expand => { let to = !a.expanded(); a.keep(mut p, SHELF_EXPANDED, yes_no(to)); a.turn_page(mut p, if to { .Expand } else { .Collapse }, "") }
@@ -210,14 +212,15 @@ fn App.settle_shell(mut a: App, mut p: dom.Page<Msg>) {
     if !open && a.shell.held != 0 { p.stop(a.shell.held); a.shell.held = 0 }
     let key = a.book_key("selectedBookId")
     if a.shell.selected is .Some(id) { a.keep(mut p, key, id) } else { a.forget(mut p, key) }
-    a.settle_player(mut p)
+    a.soon(mut p, .Settle)
     a.settle_shelf(mut p)
-    a.settle_details(mut p)
-    a.settle_verdict(mut p)
+    a.details.at = a.selected_at()
+    a.soon(mut p, .Look)
     a.settle_reading(mut p)
 }
 
 fn App.draw_shell(a: App, mut v: dom.View<Msg>) {
+    if a.env.is_native() { a.draw_phone(mut v, .Shell); return }
     let wide = a.expanded()
     let over = a.shelf_book_open()
     let face = match a.shell.face { .Now => "now", .Details => "details", .Chapters => "chapters" }
@@ -227,10 +230,8 @@ fn App.draw_shell(a: App, mut v: dom.View<Msg>) {
         if a.now_playing() { class.push(" has-mini-player") }
         if over { class.push(" shelf-book-open"); if a.shell.closing { class.push(" shelf-book-closing") } }
     }
-    // The phone's own layout is only begun: one page over the other, each with its tab.
-    if a.env.is_native() { class = "shell native-shell tab-${match a.settings.tab { .Shelf => "shelf", .Games => "games", .Settings => "settings" }} shelf-split${if a.settings.tab == Tab.Games { " games-${a.games.game.about().0}" } else { "" }}${if a.now_playing() { " has-mini-player" } else { "" }}" }
     v.el("main", class) { mut v =>
-        a.draw_sound(mut v)
+        if a.has(.Soon) { a.draw_soon(mut v, .Sound) }
         classed(mut v, "button", if a.shell.library_open { "library-scrim show" } else { "library-scrim " }) { mut v =>
             v.attr("aria-label", "Close library")
             v.attr("aria-hidden", yes_no(!a.shell.library_open))
@@ -241,11 +242,10 @@ fn App.draw_shell(a: App, mut v: dom.View<Msg>) {
         a.draw_player_pane(mut v)
         if over { v.el("div", "shelf-book-scrim") { mut v => v.attr("aria-hidden", "true"); v.on("click", .Shell(.CloseBook)) } } else { v.skip() }
         a.draw_reader(mut v)
-        a.draw_mini_player(mut v)
+        a.spot(mut v, .Mini)
         a.draw_dialogs(mut v)
         v.el("div", "sheet-presence") { mut v => v.el("div", "sheet-presence-content") { mut v => a.extra_shown(mut v, .Sheets) } }
         a.room(mut v, .Ledger)
         a.room(mut v, .Windows)
-        a.draw_tabs(mut v)
     }
 }

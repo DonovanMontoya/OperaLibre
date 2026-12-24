@@ -32,6 +32,10 @@ struct Purchases {
     accounts: u64 = 0
     etag: str = ""
     asked: f64 = 0.0
+    /// How many of the titles at Audible are listed and how many there are, for the line above them, and whether they are on their way.
+    listed: u64 = 0
+    titles: u64 = 0
+    listing: bool = false
 }
 
 @derive(Copy)
@@ -64,19 +68,22 @@ fn App.stores_told(mut a: App, mut _p: dom.Page<Msg>, h: dom.Heard) {
     if h.status == 200 || a.parts.audible is .None { a.parts.audible = .Some(h.clone()) }
 }
 
+/// Choosing a store shows all of it again.
+priv fn App.show_tab(mut a: App, s: Source) { a.audible.list.account = "all"; a.audible.list.anyone = "all"; a.show_source(s) }
+
 fn App.at_purchases(mut a: App, mut p: dom.Page<Msg>, m: PurchasesMsg, h: dom.Heard) {
     match m {
         .Show(s) => a.show_source(s)
         .GetBooks => a.show_source(if a.purchases.last == Source.Audible && !a.is_admin() { .Libro } else { a.purchases.last })
         .Accounts => { a.close_menu(mut p); a.show_source(.Audible); a.shell.library_open = true }
-        .Tab(s) => a.show_source(s)
+        .Tab(s) => a.show_tab(s)
         .TabKey(s) => {
             let all = a.stores()
             let at: u64 = 0
             for i in 0..all.len() { if all[i] == s { at = i } }
             let n = all.len()
             let to = all[match h.text { "ArrowRight" => (at + 1) % n, "ArrowLeft" => (at + n - 1) % n, "Home" => 0, _ => n - 1 }]
-            a.show_source(to)
+            a.show_tab(to)
             let _ = p.ask("focus", "{\"on\":\"#purchase-tab-${to.word()}\",\"move\":true}", .None)
         }
         _ => ()
@@ -101,5 +108,3 @@ fn App.draw_stores(a: App, mut v: dom.View<Msg>) {
         }
     } }
 }
-/// The library changed at the server, so what was bought may be in it now.
-fn App.purchases_changed(mut _a: App, mut _p: dom.Page<Msg>) {}

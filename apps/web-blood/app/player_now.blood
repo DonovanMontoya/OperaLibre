@@ -105,7 +105,7 @@ priv fn App.draw_playing(a: App, mut v: dom.View<Msg>, c: Clock) {
             }
             a.draw_utilities(mut v, b)
         }
-        a.draw_extras(mut v, c)
+        if !a.env.is_native() { a.draw_extras(mut v, c) }
     }
 }
 
@@ -210,9 +210,10 @@ fn App.draw_transport(a: App, mut v: dom.View<Msg>) {
                     for k in 0..x.segments.len() {
                         let s = x.segments[k]
                         let done = c.position >= s.end
-                        v.one_of("button", glue4("chapter-segment ", if k == now { "active" } else { "" }, " ", if done { "complete" } else { "" }), b.chapters[k].id) { mut v =>
-                            v.attr("style", glue3("flex-grow: ", rules.number(s.seconds), ";")); v.attr("title", glue3(b.chapters[k].title, " · ", time(s.start))); v.attr("aria-label", glue("Jump to ", b.chapters[k].title))
-                            v.on("click", .Player(.Jump(k.to_u32())))
+                        v.one_of(if a.env.is_native() { "div" } else { "button" }, glue4("chapter-segment ", if k == now { "active" } else { "" }, " ", if done { "complete" } else { "" }), b.chapters[k].id) { mut v =>
+                            v.attr("style", glue3("flex-grow: ", rules.number(s.seconds), ";"))
+                            // Too thin for a finger.
+                            if a.env.is_native() { v.attr("aria-hidden", "true") } else { v.attr("title", glue3(b.chapters[k].title, " · ", time(s.start))); v.attr("aria-label", glue("Jump to ", b.chapters[k].title)); v.on("click", .Player(.Jump(k.to_u32()))) }
                             v.el("span", "") { mut v => v.attr("style", glue3("width: ", rules.number(if done { 100.0 } else if k == now { percent_of(c.elapsed, c.span) } else { 0.0 }), "%;")) }
                         }
                     }
@@ -234,8 +235,9 @@ fn App.draw_controls(a: App, mut v: dom.View<Msg>) {
     let s = a.player.sleep
     let in_chapter = if a.clock() is .Some(c) { c.chapter is .Some } else { false }
     v.el("div", "controls-grid") { mut v =>
-        v.el("section", "control-section") { mut v => v.el("div", "section-label") { mut v => icon(mut v, icon_gauge(), 13, true); v.text(" Cadence") }; a.draw_speed(mut v) }
-        v.el("section", "control-section") { mut v => v.el("label", "section-label") { mut v => v.attr("for", "volume"); icon(mut v, icon_volume2(), 13, true); v.text(" Volume") }; a.volume_bar(mut v, "volume") }
+        v.el("section", "control-section") { mut v => v.el("div", "section-label") { mut v => icon(mut v, icon_gauge(), 13, true); v.text(" Cadence") }; a.draw_speed(mut v, a.env.is_native()) }
+        // A phone has buttons for it.
+        if a.env.is_native() { v.skip() } else { v.el("section", "control-section") { mut v => v.el("label", "section-label") { mut v => v.attr("for", "volume"); icon(mut v, icon_volume2(), 13, true); v.text(" Volume") }; a.volume_bar(mut v, "volume") } }
         v.el("section", "control-section") { mut v =>
             v.el("label", "section-label") { mut v => v.attr("for", "sleep"); icon(mut v, icon_timer(), 13, true); v.text(" Nightfall") }
             v.el("select", "") { mut v =>
@@ -262,17 +264,17 @@ fn App.draw_controls(a: App, mut v: dom.View<Msg>) {
 }
 fn minutes_field(mut v: dom.View<Msg>) { v.attrs("inputmode=numeric|enterkeyhint=done|min=1|max=600|step=1") }
 
-fn App.draw_speed(a: App, mut v: dom.View<Msg>) {
+fn App.draw_speed(a: App, mut v: dom.View<Msg>, turns: bool) {
     let x = a.player.speed
     let label = rules.speed_label(x)
     v.el("div", "speed-control") { mut v =>
-        v.el("div", "speed-slider-heading") { mut v => marked(mut v, "output", "", "aria-live=polite", glue(label, "×")); v.words("span", "", "0.05× steps") }
+        if turns { a.draw_phone(mut v, .Speed) } else { v.el("div", "speed-slider-heading") { mut v => marked(mut v, "output", "", "aria-live=polite", glue(label, "×")); v.words("span", "", "0.05× steps") }
         v.el("input", "") { mut v =>
             v.attrs("type=range|min=0.75|max=2|step=0.05|aria-label=Playback speed"); v.attr("aria-valuetext", glue3(label, " times", if x == 1.0 { ", normal" } else { "" }))
             v.value(rules.number(x))
             v.on("input", .Player(.Speed))
         }
-        v.el("div", "speed-range-labels") { mut v => v.attr("aria-hidden", "true"); v.words("span", "", "0.75×"); v.words("span", "", "2×") }
+        v.el("div", "speed-range-labels") { mut v => v.attr("aria-hidden", "true"); v.words("span", "", "0.75×"); v.words("span", "", "2×") } }
         v.el("div", "speed-presets") { mut v =>
             v.attr("aria-label", "Playback speed presets")
             for k in 0..rules.SPEED_PRESETS.len() { let n = rules.SPEED_PRESETS[k]; classed(mut v, "button", if n == x { "selected" } else { "" }) { mut v => v.attr("aria-pressed", yes_no(n == x)); plain(mut v, .Player(.SpeedTo(k.to_u32()))); v.text(glue(rules.speed_label(n), "×")) } }

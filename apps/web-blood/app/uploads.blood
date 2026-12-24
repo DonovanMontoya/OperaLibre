@@ -20,6 +20,8 @@ struct Uploads {
     text_busy: bool = false
     text_error: str = ""
     text_trap: u32 = 0
+    /// The book is one of the phone's own, and so is the text.
+    own: bool = false
 }
 
 @derive(Copy)
@@ -31,7 +33,9 @@ fn App.open_upload(mut a: App, mut p: dom.Page<Msg>) {
     a.uploads.trap = trap(mut p, ".upload-audiobook-card", .Upload(.Close))
 }
 fn App.open_text_upload(mut a: App, mut p: dom.Page<Msg>, at: u64) {
-    if !a.is_admin() || a.uploads.text_busy { return }
+    let own = a.library.books[at].source == "device"
+    a.uploads.own = own
+    if !(a.is_admin() || own) || a.uploads.text_busy { return }
     a.uploads.book = a.library.books[at].id.clone(); a.uploads.title = a.library.books[at].title.clone(); a.uploads.text = ""; a.uploads.text_error = ""
     a.uploads.text_trap = trap(mut p, ".upload-audiobook-card", .Upload(.CloseText))
 }
@@ -92,6 +96,7 @@ fn App.at_upload(mut a: App, mut p: dom.Page<Msg>, m: UploadMsg, h: dom.Heard) {
         }
         .SendText => {
             if a.uploads.text_busy || a.uploads.book.len() == 0 { return }
+            if a.uploads.own { a.send_text(mut p); return }
             if a.uploads.text.len() == 0 { a.uploads.text_error = "Choose an EPUB (.epub) file."; return }
             a.uploads.text_busy = true; a.uploads.text_error = ""
             let n = a.note(.UploadEbook, 0, a.uploads.book, "", "")
@@ -177,17 +182,22 @@ fn App.draw_text_upload(a: App, mut v: dom.View<Msg>) {
     v.el("div", "modal-scrim") { mut v => v.attr("role", "presentation"); v.el("form", "") { mut v =>
         dialog_form(mut v, "modal-card upload-audiobook-card", "upload-ebook-title", .Upload(.SendText))
         upload_head(mut v, icon_book_open(), "Pair with this audiobook", "upload-ebook-title", "Add matching EPUB", "Close ebook upload", d.text_busy, .CloseText)
-        v.el("p", "upload-audiobook-hint") { mut v => v.text("Upload the EPUB for "); v.words("strong", "", d.title); v.text(". It stays beside this audiobook and becomes its reading copy.") }
-        v.el("label", "upload-file-picker") { mut v =>
+        v.el("p", "upload-audiobook-hint") { mut v => v.text(if d.own { "Choose an EPUB for " } else { "Upload the EPUB for " }); v.words("strong", "", d.title); v.text(". It stays beside this audiobook and becomes its reading copy.") }
+        if d.own { v.el("button", "upload-file-picker") { mut v =>
+            v.attr("type", "button"); v.flag("disabled", d.text_busy); plain(mut v, .Phone(.Own(.PickText)))
+            icon(mut v, icon_book_open(), 22, true)
+            v.words("strong", "", if d.text.len() > 0 { d.text } else { "Choose EPUB file" })
+            v.words("span", "", "Unencrypted EPUB · up to 64 MiB")
+        } } else { v.el("label", "upload-file-picker") { mut v =>
             icon(mut v, icon_book_open(), 22, true)
             v.words("strong", "", if d.text.len() > 0 { d.text } else { "Choose EPUB file" })
             v.words("span", "", "Unencrypted EPUB · up to 64 MiB")
             v.el("input", "") { mut v => v.attr("type", "file"); v.attr("accept", ".epub,application/epub+zip"); v.flag("required", true); v.flag("disabled", d.text_busy); v.on("change.file-ebook", .Upload(.Text)) }
-        }
+        } }
         line(mut v, "metadata-edit-error", "", d.text_error)
         v.el("div", "metadata-edit-actions") { mut v =>
             button(mut v, "", d.text_busy, .Upload(.CloseText)) { mut v => v.text("Cancel") }
-            sends(mut v, "", d.text_busy || d.text.len() == 0) { mut v => busy_icon(mut v, d.text_busy, icon_upload(), 15); v.text(if d.text_busy { "Uploading…" } else { "Add EPUB" }) }
+            sends(mut v, "", d.text_busy || d.text.len() == 0) { mut v => busy_icon(mut v, d.text_busy, icon_upload(), 15); v.text(if d.text_busy { if d.own { "Adding…" } else { "Uploading…" } } else { "Add EPUB" }) }
         }
     } }
 }

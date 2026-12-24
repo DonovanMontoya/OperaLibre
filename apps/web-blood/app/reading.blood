@@ -11,6 +11,9 @@ struct Reading {
     /// How the reader's part was asked for: not yet, when there is time, or at once. One that cannot be had is not asked for
     /// again by itself.
     tried: u32 = 0
+    /// In a phone's shell: the file that is open is an EPUB, which fills the screen there, or one whose file is gone.
+    epub: bool = false
+    gone: bool = false
 }
 
 @derive(Copy)
@@ -23,17 +26,22 @@ enum ReaderMsg {
     Turn(bool), Go(u32), Contents, Look, CloseSheet, Focus, Leave, Escape, Follow, Theme(u32), Size(bool), Key
     Down, Up, Cancel, Opening, CatchUp, Return, Prefer(bool), Listen, Companion(u32), Pictures
     Room, Wide, Landscape, Dark
+    // Of a phone: a file of its own, a page that turns as paper, and where a finger went.
+    Stat, Flip(bool), Unflip(bool), Finger, Pages(bool), Kept, Saves, Again
     // The narration.
     Map, Anew
 }
 
 /// What the book looked at has to read or to look at.
 fn App.readable(a: App, i: u64) -> bool { let b = a.library.books[i]; b.reading_file is .Some || has_extras(b) }
+/// Whether the narrator of a book can be followed: where the server aligns texts, or where a gift brought its own map.
+fn App.follows_in(a: App, i: u64) -> bool { let b = a.library.books[i]; if b.source == "device" { b.local_sync_map.len() > 0 } else { a.shelf.follows } }
 fn App.reader_open(a: App) -> bool { a.reading.open }
 fn App.reader_scope(a: App) -> str { "${a.server_key()}.${a.user_id()}" }
 
 fn App.at_reading(mut a: App, mut p: dom.Page<Msg>, m: ReaderMsg) {
     if m is .Reload { let _ = p.ask("reload", "{}", .None); return }
+    if a.env.is_native() { a.reads_here(mut p, m); return }
     a.reading.tried = 0
     if a.reading.open { a.close_reader(mut p); return }
     if m is .TogglePlaying { if a.playing_book() is .Some(i) { a.shell.selected = .Some(a.library.books[i].id.clone()) } }
@@ -44,6 +52,7 @@ fn App.at_reading(mut a: App, mut p: dom.Page<Msg>, m: ReaderMsg) {
     a.keep(mut p, k, "1")
 }
 fn App.close_reader(mut a: App, mut p: dom.Page<Msg>) {
+    if a.env.is_native() { a.reads_here(mut p, .Close); return }
     a.reading.open = false
     let k = rules.reader_key(a.reader_scope(), a.reading.of, "open")
     a.keep(mut p, k, "0")
@@ -51,6 +60,7 @@ fn App.close_reader(mut a: App, mut p: dom.Page<Msg>) {
 
 /// Another book opens its reader if that was open when it was last looked at.
 fn App.settle_reading(mut a: App, mut p: dom.Page<Msg>) {
+    if a.env.is_native() { a.settle_reading_here(mut p); return }
     let .Some(i) = a.selected_at() else { a.reading.open = false; a.reading.of = ""; return }
     let can = a.readable(i)
     if a.library.books[i].id != a.reading.of {

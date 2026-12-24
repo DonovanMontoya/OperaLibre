@@ -1,0 +1,266 @@
+/// The library of a phone without a server: books made of files the listener picked. It is kept as one JSON list, with
+/// whatever else another version of the app wrote into it.
+namespace rules
+
+pub const TAGS_READ: f64 = 1.0
+
+/// An object with some of its fields changed; none takes a field away, and new ones come last.
+pub fn with_fields(object: str, fields: Vec<(str, Option<str>)>) -> str {
+    let o = Out.new()
+    o.open('{')
+    let r = Reader.new(object)
+    let done: Vec<str> = []
+    if r.object() { while r.key() is .Some(k) {
+        let was = r.raw()
+        let at: Option<u64> = .None
+        for i in 0..fields.len() { if fields[i].0 == k { at = .Some(i) } }
+        if at is .Some(i) { done.push(k.clone()); if fields[i].1 is .Some(v) { o.key(k); o.raw(v) } } else { o.key(k); o.raw(was) }
+    } }
+    for f in fields { if !done.contains(f.0) { if f.1 is .Some(v) { o.key(f.0); o.raw(v) } } }
+    o.close('}')
+    o.done()
+}
+pub fn raw_field(object: str, name: str) -> str { let r = Reader.new(object); if r.object() { while r.key() is .Some(k) { if k == name { return r.raw() }; r.skip() } }; "" }
+pub fn raw_items(list: str) -> Vec<str> { let out: Vec<str> = []; let r = Reader.new(list); if r.list() { while r.more() { out.push(r.raw()) } }; if r.ends() { out } else { [] } }
+pub fn raw_list(all: [str]) -> str { let o = Out.new(); o.open('['); for x in all { o.raw(x) }; o.close(']'); o.done() }
+
+/// The places of these books, by their ids.
+pub fn read_places(text: str) -> Map<str, Progress> {
+    let out: Map<str, Progress> = Map.new()
+    let r = Reader.new(text)
+    if r.object() { while r.key() is .Some(k) { if read_progress(mut r) is .Some(p) { out.insert(k, p) } } }
+    out
+}
+
+pub fn device_books(raws: [str], places: str) -> Vec<Book> {
+    let known = read_places(places)
+    let out: Vec<Book> = []
+    for x in raws {
+        let r = Reader.new(x)
+        let b = read_book(mut r); if b.id.len() == 0 { continue }
+        b.source = "device"
+        b.device_book_id = .Some(b.id.clone())
+        b.progress = summarize_progress(b.duration_seconds, b.tracks, known.get_cloned(b.id))
+        out.push(b)
+    }
+    out
+}
+
+/// The word of the listener on being finished outlives a place that says nothing about it.
+pub fn with_place(places: str, book: str, place: Progress) -> str {
+    let p = place.clone()
+    p.book_id = book.clone()
+    if p.finished_override is .None { let was = raw_field(places, book); if was.len() > 0 { let r = Reader.new(was); if read_progress(mut r) is .Some(q) { p.finished_override = q.finished_override } } }
+    let o = Out.new()
+    p.write(mut o)
+    with_fields(if raw_kind(places) == "object" { places.clone() } else { "{}" }, [(book.clone(), Option<str>.Some(o.done()))])
+}
+priv fn raw_kind(s: str) -> str { let r = Reader.new(s); r.kind() }
+
+/// Whether this is a gift's book as the app itself writes it down.
+pub fn is_whole_gift(raw: str) -> bool {
+    let r = Reader.new(raw)
+    if r.kind() != "object" { return false }
+    let b = read_book(mut r)
+    if !r.ends() || b.source != "device" || !is_gift(b.id) { return false }
+    let n = b.id.len() - 12
+    if n < 16 || n > 128 { return false }
+    for i in 12..b.id.len() { let c = b.id.byte(i); if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') { return false } }
+    true
+}
+pub fn is_gift(id: str) -> bool { id.starts_with("device:gift:") }
+pub fn folder_of(path: str) -> str { let k = path.len(); while k > 0 && path.byte(k - 1) != '/' { k -= 1 }; if k == 0 { "" } else { path[0u64..k - 1].clone() } }
+
+/// Files an early version kept under a name iOS will not play: from and to.
+pub fn names_to_mend(raws: [str]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for x in raws {
+        let r = Reader.new(x)
+        let b = read_book(mut r); if b.id.len() == 0 { continue }
+        if is_gift(b.id) { continue }
+        for t in b.tracks { let p = t.local_file_path ?? ""; let e = last_name(p); if e.len() > 0 && std.text.ascii_lower_str(e) == "m4b" { out.push((p.clone(), "${p[0u64..p.len() - e.len()]}m4a")) } }
+    }
+    out
+}
+priv fn last_name(s: str) -> str { let k = s.len(); while k > 0 && s.byte(k - 1) != '.' { k -= 1 }; s[k..s.len()].clone() }
+pub fn with_mended(raw: str, from: str, to: str) -> str {
+    let tracks: Vec<str> = []
+    for t in raw_items(raw_field(raw, "tracks")) { tracks.push(if raw_field(t, "localFilePath") == json_text(from) { with_fields(t, [("localFilePath", Option<str>.Some(json_text(to)))]) } else { t.clone() }) }
+    with_fields(raw, [("tracks", Option<str>.Some(raw_list(tracks)))])
+}
+
+/// Whether a picked file is one the library can hold. iOS gives no kind for `.m4b`, so the name counts.
+pub fn is_sound_file(name: str, kind: str) -> bool { kind.starts_with("audio/") || { let kinds: Vec<str> = ["aac", "aiff", "flac", "m4a", "m4b", "mp3", "mp4", "ogg", "opus", "wav"]; kinds.contains(file_extension(name, "")) } }
+
+/// What a copied file is called on the phone.
+pub fn device_track_file(name: str, at: u64) -> str {
+    let e = std.text.ascii_lower_str(last_name(name))
+    if e.len() == 0 { e = "m4a" }
+    let n = "${at + 1}"
+    while n.len() < 4 { n = "0$n" }
+    let plain = ""
+    for c in stored_extension(e).chars() { let b: u8 = if c < 128 { c.to_u8() } else { 0 }; if is_plain_letter(b) || b == '.' || b == '_' || b == '-' { std.text.push_byte(mut plain, b) } else { plain.push(if c > 0xFFFF { "__" } else { "_" }) } }
+    "track-$n.$plain"
+}
+pub fn cover_file_of(kind: str) -> str { match std.text.ascii_lower_str(kind) { "image/png" => "cover.png", "image/webp" => "cover.webp", "image/gif" => "cover.gif", _ => "cover.jpg" } }
+
+priv fn without_ending(name: str) -> str { let k = name.len(); while k > 0 && name.byte(k - 1) != '.' { k -= 1 }; if k == 0 || k == name.len() { name.clone() } else { name[0u64..k - 1].clone() } }
+priv fn is_joint(b: u8) -> bool { b == ' ' || (b >= 9 && b <= 13) || b == '.' || b == '_' || b == '-' }
+/// "The Hobbit - Part 03.mp3" is a file of The Hobbit.
+pub fn title_of_file(name: str) -> str {
+    let s = without_ending(name)
+    let k = s.len()
+    while k > 0 && s.byte(k - 1) >= '0' && s.byte(k - 1) <= '9' { k -= 1 }
+    if k < s.len() {
+        while k > 0 && is_joint(s.byte(k - 1)) { k -= 1 }
+        let low = std.text.ascii_lower_str(s[0u64..k].clone())
+        for w in ["track", "chapter", "part", "cd", "disc"] { if low.ends_with(w) { k -= w.len(); break } }
+        while k > 0 && is_joint(s.byte(k - 1)) { k -= 1 }
+    }
+    let out = ""
+    let gap = false
+    for i in 0..k { let b = s.byte(i); if b == '.' || b == '_' { if !gap { out.push(" ") }; gap = true } else { std.text.push_byte(mut out, b); gap = false } }
+    let t = trim(out)
+    if t.len() == 0 { "Imported audiobook" } else { t.to_owned() }
+}
+
+/// One file of a book: what it is called, where its copy is and what it says about itself. No tags: it has none, or they
+/// could not be read, which `read` tells apart.
+pub struct SoundPart { pub name: str, pub path: str, pub tags: Option<AudioTags>, pub read: bool, pub length: Option<f64> }
+
+priv fn tag_title(s: Option<str>) -> Option<str> { if s is .Some(t) { let x = trim(t); if x.len() > 0 { return .Some(x.to_owned()) } }; .None }
+
+priv fn summary_json(t: Option<AudioTags>) -> str {
+    let none = AudioTags { title: .None, album: .None, subtitle: .None, author: .None, narrator: .None, description: .None, publisher: .None, published_date: .None, language: .None, series: .None, series_position: .None, asin: .None, genres: [], track_number: .None, duration_seconds: .None, cover: [], cover_type: "", chapters: [], raw_fields: [] }
+    let x = if t is .Some(y) { y.clone() } else { none }
+    let o = Out.new()
+    o.open('{')
+    let plain: Vec<(str, Option<str>)> = [("album", x.album), ("subtitle", x.subtitle), ("publisher", x.publisher), ("publishedDate", x.published_date), ("description", x.description), ("language", x.language), ("series", x.series), ("seriesPosition", x.series_position)]
+    for f in plain { o.field_or_null(f.0, f.1) }
+    o.key("genres"); put_texts(mut o, x.genres)
+    o.key("rawFields"); o.open('[')
+    for f in x.raw_fields { o.open('{'); o.field("key", f.key); o.field("value", f.value); if f.description is .Some(d) { o.field("description", d) } else { o.key("description"); o.raw("null") }; o.close('}') }
+    o.close(']'); o.close('}')
+    o.done()
+}
+priv fn put_texts(mut o: Out, all: [str]) { o.open('['); for x in all { o.text(x) }; o.close(']') }
+priv fn texts_json(all: [str]) -> str { let o = Out.new(); put_texts(mut o, all); o.done() }
+priv fn text_or_null(s: Option<str>) -> str { if s is .Some(t) { json_text(t) } else { "null" } }
+priv fn number_json(x: Option<f64>) -> str { let o = Out.new(); o.number(x ?? NAN); o.done() }
+
+/// A file's own chapters on its own clock. A file without any is one chapter, so that there is something to go by.
+priv fn chapters_of(id: str, title: str, index: f64, length: Option<f64>, tags: Option<AudioTags>) -> Vec<Chapter> {
+    let marks: Vec<TagChapter> = []
+    if tags is .Some(t) { for c in t.chapters { if c.start_seconds.is_finite() && c.start_seconds >= 0.0 { marks.push(c.clone()) } } }
+    if marks.len() == 0 { return [Chapter { id: "$id:chapter", title: title.clone(), track_id: id.clone(), track_index: index, start_seconds: 0.0, end_seconds: length, source: "device-file" }] }
+    let order = order_of(marks.len(), { a, b => compare_numbers(marks[a].start_seconds, marks[b].start_seconds) })
+    let out: Vec<Chapter> = []
+    for i in 0..order.len() {
+        let c = marks[order[i]]
+        out.push(Chapter { id: "$id:chapter:${i + 1}", title: if c.title.len() > 0 { c.title.clone() } else { "Chapter ${i + 1}" }, track_id: id.clone(), track_index: index, start_seconds: c.start_seconds, end_seconds: if i + 1 < order.len() { Option<f64>.Some(marks[order[i + 1]].start_seconds) } else { length }, source: "embedded-chapters" })
+    }
+    out
+}
+priv fn chapters_json(all: [Chapter], from: f64) -> str {
+    let o = Out.new()
+    o.open('[')
+    for c in all { o.open('{'); o.field("id", c.id); o.field("title", c.title); o.field("trackId", c.track_id); o.field_number("trackIndex", c.track_index); o.field_number("startSeconds", c.start_seconds + from); o.field_number("endSeconds", if c.end_seconds is .Some(e) { e + from } else { NAN }); o.field("source", c.source); o.close('}') }
+    o.close(']')
+    o.done()
+}
+/// The chapters of every file on the clock of the whole book.
+priv fn whole_chapters(tracks: [(Vec<Chapter>, Option<f64>)]) -> Vec<Chapter> {
+    let all: Vec<Chapter> = []
+    let from = 0.0
+    for t in tracks { for c in t.0 { let d = c.clone(); d.start_seconds += from; if c.end_seconds is .Some(e) { d.end_seconds = .Some(e + from) }; all.push(d) }; from += t.1 ?? 0.0 }
+    let order = order_of(all.len(), { a, b => compare_numbers(all[a].start_seconds, all[b].start_seconds) })
+    [all[i].clone() for i in order]
+}
+
+/// A picked book as it is kept. The first file speaks for the book, and any of them can bring the picture.
+pub fn imported_book(id: str, parts: [SoundPart], cover: str, cover_type: str, cover_failed: bool, now: str) -> str {
+    let first = parts[0].tags
+    let tracks: Vec<str> = []
+    let marks: Vec<(Vec<Chapter>, Option<f64>)> = []
+    let (total, known, read) = (0.0f64, true, !cover_failed)
+    for i in 0..parts.len() {
+        let p = parts[i]
+        let own = "$id:track:${i + 1}"
+        let title = (if p.tags is .Some(t) { tag_title(t.title) } else { Option<str>.None }) ?? without_ending(p.name)
+        let c = chapters_of(own, title, i.to_f64(), p.length, p.tags)
+        if p.length is .Some(x) { total += x } else { known = false }
+        if !p.read { read = false }
+        let o = Out.new()
+        o.open('{'); o.field("id", own); o.field("title", title); o.field("fileName", p.name); o.field_number("index", i.to_f64()); o.field_number("durationSeconds", p.length ?? NAN); o.field("streamUrl", ""); o.key("chapters"); o.raw(chapters_json(c, 0.0)); o.key("metadata"); o.raw(summary_json(p.tags)); o.field("localFilePath", p.path); o.close('}')
+        tracks.push(o.done())
+        marks.push((c, p.length))
+    }
+    let album: Option<str> = if first is .Some(t) { tag_title(t.album) } else { .None }
+    let title = album ?? ((if parts.len() == 1 { if first is .Some(t) { tag_title(t.title) } else { Option<str>.None } } else { Option<str>.None }) ?? title_of_file(parts[0].name))
+    let none: Vec<str> = []
+    let o = Out.new()
+    o.open('{'); o.field("id", id)
+    if read { o.field_number("tagReaderVersion", TAGS_READ) }
+    o.field("title", title)
+    o.field_or_null("author", filled(if first is .Some(t) { t.author.clone() } else { .None })); o.field_or_null("narrator", filled(if first is .Some(t) { t.narrator.clone() } else { .None }))
+    o.field_number("durationSeconds", if known { total } else { NAN }); o.field_number("trackCount", parts.len().to_f64())
+    o.field_or_null("coverArtUrl", .None); o.field_or_null("coverArtContentType", if cover.len() > 0 { .Some(cover_type.clone()) } else { .None }); if cover.len() > 0 { o.field("localCoverPath", cover) }
+    o.field_or_null("description", if first is .Some(t) { t.description.clone() } else { .None }); o.key("genres"); put_texts(mut o, if first is .Some(t) { t.genres.clone() } else { none.clone() }); o.key("tags"); put_texts(mut o, none)
+    o.field_or_null("publishedDate", if first is .Some(t) { t.published_date.clone() } else { .None }); o.field_or_null("asin", if first is .Some(t) { t.asin.clone() } else { .None })
+    o.field("addedAt", now); o.field_or_null("readingFile", .None); o.field_or_null("syncFile", .None)
+    o.key("chapters"); o.raw(chapters_json(whole_chapters(marks), 0.0)); o.key("metadata"); o.raw(summary_json(first)); o.key("tracks"); o.raw(raw_list(tracks)); o.key("progress"); o.null()
+    o.field("source", "device"); o.field("deviceBookId", id); o.close('}')
+    o.done()
+}
+priv fn filled(s: Option<str>) -> Option<str> { if s is .Some(t) { if t.len() > 0 { return .Some(t.clone()) } }; .None }
+
+/// Whether an early version took this book in without looking into its files.
+pub fn lacks_tags(raw: str) -> bool {
+    let r = Reader.new(raw)
+    let b = read_book(mut r); if b.id.len() == 0 { return false }
+    if is_gift(b.id) || raw_field(raw, "tagReaderVersion") == "1" || (b.author ?? "").len() > 0 || (b.local_cover_path ?? "").len() > 0 { return false }
+    for c in b.chapters { if c.source == "embedded-chapters" { return false } }
+    true
+}
+
+/// The same book with what its files say. Lengths and ids stay, since the listener's place hangs on them.
+pub fn retagged(raw: str, parts: [SoundPart], cover: str, cover_type: str, cover_failed: bool) -> str {
+    let r = Reader.new(raw)
+    let b = read_book(mut r); if b.id.len() == 0 { return raw.clone() }
+    let (complete, any) = (!cover_failed, false)
+    for p in parts { if !p.read { complete = false }; if p.tags is .Some { any = true } }
+    let mark: (str, Option<str>) = ("tagReaderVersion", if complete { Option<str>.Some("1") } else { .None })
+    if !any { return if complete { with_fields(raw, [mark]) } else { raw.clone() } }
+    let was = raw_items(raw_field(raw, "tracks"))
+    let tracks: Vec<str> = []
+    let marks: Vec<(Vec<Chapter>, Option<f64>)> = []
+    for i in 0..b.tracks.len() {
+        let t = b.tracks[i]
+        if i >= parts.len() || parts[i].tags is .None { tracks.push(was[i].clone()); marks.push((t.chapters.clone(), t.duration_seconds)); continue }
+        let title = (if parts[i].tags is .Some(x) { tag_title(x.title) } else { Option<str>.None }) ?? t.title.clone()
+        let c = chapters_of(t.id, title, t.index, t.duration_seconds, parts[i].tags)
+        tracks.push(with_fields(was[i], [("title", Option<str>.Some(json_text(title))), ("metadata", .Some(summary_json(parts[i].tags))), ("chapters", .Some(chapters_json(c, 0.0)))]))
+        marks.push((c, t.duration_seconds))
+    }
+    let f: Vec<(str, Option<str>)> = [mark, ("tracks", .Some(raw_list(tracks))), ("chapters", .Some(chapters_json(whole_chapters(marks), 0.0))), ("metadata", .Some(summary_json(parts[0].tags)))]
+    if parts[0].tags is .Some(t) {
+        let title = tag_title(t.album) ?? ((if b.tracks.len() == 1 { tag_title(t.title) } else { Option<str>.None }) ?? b.title.clone())
+        f.push(("title", .Some(json_text(title))))
+        let said_: Vec<(str, Option<str>)> = [("author", t.author.clone()), ("narrator", t.narrator.clone()), ("description", t.description.clone()), ("publishedDate", t.published_date.clone()), ("asin", t.asin.clone())]
+        for x in said_ { if x.1 is .Some(s) { f.push((x.0.clone(), .Some(json_text(s)))) } }
+        if t.genres.len() > 0 { f.push(("genres", .Some(texts_json(t.genres)))) }
+    }
+    if cover.len() > 0 { f.push(("localCoverPath", .Some(json_text(cover)))); f.push(("coverArtContentType", .Some(json_text(cover_type)))) }
+    with_fields(raw, f)
+}
+
+/// An EPUB put beside a picked book.
+pub fn with_epub(raw: str, id: str, name: str, path: str, bytes: f64) -> str {
+    let o = Out.new()
+    o.open('{'); o.field("id", "$id:epub"); o.field("fileName", name); o.field("extension", "epub"); o.field("contentType", "application/epub+zip"); o.field("url", "/device-books/${percent(id)}/reading.epub"); o.close('}')
+    let file = o.done()
+    let size = Out.new()
+    size.number(bytes)
+    let beside = with_fields(file, [("kind", Option<str>.Some("\"book\"")), ("sizeBytes", .Some(size.done())), ("localFilePath", .Some(json_text(path)))])
+    with_fields(raw, [("readingFile", Option<str>.Some(file)), ("companions", .Some("[$beside]"))])
+}

@@ -15,5 +15,6 @@ sed "s#version: \"dev\"#version: \"$(cat "$2/VERSION.txt" 2>/dev/null || echo de
 cp "$2"/assets/Wrapped-*.css "$1/assets/year.css"
 cp "$2/assets/native-app-styles.css" "$1/assets/"
 cp "$2"/assets/GiftShareDialog-*.css "$1/assets/gift.css"; cp "$2"/assets/Admin-*.css "$1/assets/gift-setup.css"
-cp host/popout.css host/stage.js host/reader.js host/year.glsl "$1/assets/"
+cp "$2"/assets/NativeGiftShell-*.css "$1/assets/gift-screen.css"
+cp host/gift.js host/popout.css host/stage.js host/reader.js host/phone.js host/drag.js host/year.glsl "$1/assets/"
 sed -e 's#<script type="module"[^>]*></script>#<script type="module">import { open } from "./assets/host.js"; open(fetch("./assets/app.wasm"), document.getElementById("root"));</script>#' -e '/modulepreload/d' -e "s#$sheet#assets/app.css#" "$2/index.html" > "$1/index.html"

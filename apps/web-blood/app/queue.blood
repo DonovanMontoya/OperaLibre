@@ -16,7 +16,7 @@ struct UpNext {
 }
 
 @derive(Copy)
-enum QueueMsg { Fold, Earlier(u32), Remove(u32), Open(u32), Continue(u32), Change(u32), Kept }
+enum QueueMsg { Fold, Earlier(u32), Remove(u32), Open(u32), Continue(u32), Change(u32), Kept, Dropped }
 
 fn App.queue_key(a: App) -> str { rules.queue_key(a.server_key(), a.user_id()) }
 
@@ -30,11 +30,14 @@ fn App.open_queue(mut a: App) {
 fn App.arrange_queue(mut a: App) {
     let reading = rules.books_in_progress(a.library.books, a.player.book)
     a.queue.recent = [reading[k] for k in 0..std.num.min(3u64, reading.len())]
-    // Out of reach, nothing here can be played, so Up Next is empty; books kept on the device come with the downloads.
-    a.queue.there = if a.library.offline { 0 } else { rules.queued_books(a.queue.ids, a.library.books).len() }
-    a.queue.planned = if a.library.offline { [] } else { [i for i in rules.queued_books(a.queue.ids, a.library.books) if a.library.books[i].reading_status() != rules.ReadingStatus.InProgress] }
-    a.queue.reading = if a.library.offline { [] } else { reading }
+    // Out of reach, only what a phone keeps itself can be played.
+    let planned = [i for i in rules.queued_books(a.queue.ids, a.library.books) if a.can_play(i)]
+    a.queue.there = planned.len()
+    a.queue.planned = [i for i in planned if a.library.books[i].reading_status() != rules.ReadingStatus.InProgress]
+    a.queue.reading = [i for i in reading if a.can_play(i)]
 }
+
+priv fn App.can_play(a: App, i: u64) -> bool { !a.library.offline || (a.env.is_native() && a.phone.files.whole.get_cloned(a.library.books[i].id) is .Some) }
 
 priv fn App.save_queue(mut a: App, mut p: dom.Page<Msg>, move ids: Vec<str>, notice: str) {
     a.queue.ids = move ids
@@ -86,7 +89,18 @@ fn App.at_queue(mut a: App, mut p: dom.Page<Msg>, m: QueueMsg, h: dom.Heard) {
         .Open(i) => { a.open_book(i.to_u64()); a.shell.library_open = false }
         .Continue(i) => a.at_player(mut p, if a.menu.autoplay { .Play(i) } else { .Resume(i) }, h)
         .Kept => if h.status == 0 { a.queue.failed = true; a.queue.notice = "Your queue could not be saved. Check available device storage and try again." }
+        // It comes with the script for dragging, and is handled in `queue_dropped`.
+        .Dropped => ()
     }
+}
+
+/// A book was dragged to another place: its id, a line break, and which of the planned ones it is now.
+fn App.queue_dropped(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    let at = h.text.find("\n") ?? h.text.len()
+    let shown: Vec<str> = [a.library.books[k].id.clone() for k in a.queue.planned]
+    let ids = a.queue.ids.clone()
+    rules.queue_move(mut ids, h.text[0u64..at].clone(), rules.to_number(h.text[std.num.min(at + 1, h.text.len())..].clone()), shown)
+    a.save_queue(mut p, move ids, "")
 }
 
 priv fn App.queue_copy(a: App, mut v: dom.View<Msg>, at: u64) {
@@ -167,6 +181,8 @@ fn App.draw_queue(a: App, mut v: dom.View<Msg>) {
     if count + missing == 0 { v.el("p", "queue-notice") { mut v => v.attr("role", "status"); v.text(notice) } } else {
         v.el("section", if folded { "continue-reading is-collapsed" } else { "continue-reading" }) { mut v =>
             v.attr("aria-label", "Listening and queue")
+            v.first("drag", "")
+            v.on("moved", .Queue(.Dropped))
             v.el("header", "continue-reading-heading") { mut v => v.el("h2", "") { mut v => if only { a.fold_button(mut v, count) } else { v.text("Now listening") } } }
             let hidden = only && folded
             // The first book stands apart, so that an open foldable can give it a leaf of its own.

@@ -20,7 +20,7 @@ const APP_ICONS: [(str, str); 8] = [("Classic", "Classic"), ("Midnight", "Midnig
 
 /// The pages of a phone's tab bar that are here.
 @derive(Copy, Eq)
-enum Tab { Shelf, Games, Settings }
+enum Tab { Shelf, Games, Settings, Reading, Ledger, Admin }
 
 struct Settings {
     tab: Tab = .Shelf
@@ -71,8 +71,6 @@ priv fn place_of(all: [(str, str)], stored: Option<str>) -> u64 { if stored is .
 /// Looks and orientation hold for the whole page, also before anybody signed in.
 fn App.start_settings(mut a: App, mut p: dom.Page<Msg>) {
     if !a.env.is_native() { return }
-    root(mut p, ".native-app", .Some("")); root(mut p, ".platform-${a.env.platform}", .Some(""))
-    let _ = p.ask("sheet", "{\"href\":\"./assets/native-app-styles.css\"}", .None)
     a.settings.dark = place_of(DARK_THEMES, a.stored(DARK_THEME))
     a.settings.light = place_of(LIGHT_THEMES, a.stored(LIGHT_THEME))
     // Earlier versions kept a plain yes or no.
@@ -92,7 +90,6 @@ fn App.start_settings(mut a: App, mut p: dom.Page<Msg>) {
 fn App.leave_settings(mut a: App, mut p: dom.Page<Msg>) {
     if a.has(.Story) { a.close_story(mut p) }
     // What was on its way was stopped with everything else.
-    a.parts = Parts { here: a.parts.here.clone() }
     a.ledger = Ledger {}
     a.sharing = Sharing {}
     a.verdict = Verdict {}
@@ -129,11 +126,8 @@ priv fn App.dissolve(mut a: App, mut p: dom.Page<Msg>, seen: bool, move m: Setti
 
 fn App.at_settings(mut a: App, mut p: dom.Page<Msg>, m: SettingsMsg, h: dom.Heard) {
     match m {
-        .Tab(t) => {
-            a.knock(mut p, "LIGHT")
-            if t == Tab.Settings && a.settings.tab != t { a.sharing = Sharing {}; a.ask_icon(mut p) }
-            a.settings.tab = t
-        }
+        // The phone's own part answers it; see phone.blood.
+        .Tab(_) => ()
         .Night => { a.settings.night = h.status == 1; a.dissolve(mut p, true, .Repaint, h) }
         .Mode(i) => {
             let i = i.to_u64()
@@ -213,4 +207,4 @@ fn App.at_settings(mut a: App, mut p: dom.Page<Msg>, m: SettingsMsg, h: dom.Hear
 @inline(never)
 priv fn App.lock_failed(mut a: App, h: dom.Heard) { a.settings.locking = false; a.settings.lock_error = if h.text.len() > 0 { h.text.clone() } else { "Could not change the rotation lock." } }
 @inline(never)
-priv fn App.ask_icon(mut a: App, mut p: dom.Page<Msg>) { a.settings.icon = ""; a.settings.icon_error = ""; if a.env.plugins.contains("AppIcon") { let _ = p.ask("plugin", "{\"name\":\"AppIcon\",\"method\":\"current\"}", .Some(.Settings(.IconIs))) } }
+fn App.ask_icon(mut a: App, mut p: dom.Page<Msg>) { a.settings.icon = ""; a.settings.icon_error = ""; if a.env.plugins.contains("AppIcon") { let _ = p.ask("plugin", "{\"name\":\"AppIcon\",\"method\":\"current\"}", .Some(.Settings(.IconIs))) } }

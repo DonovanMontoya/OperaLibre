@@ -13,7 +13,7 @@ enum Deed {
     UploadBook, UploadEbook, SaveInfo, SaveCover, DropCover
     ConnectAssistant, RemoveAssistant
     LibroFolder, LibroScan, LibroAct
-    AudibleAccount, AudibleStart, AudibleComplete, AudibleCancel, AudibleSync, AudibleAll
+    AudibleAccount, AudibleStart, AudibleComplete, AudibleCancel, AudibleSync, AudibleAll, AudibleMe, AudibleWish, AudibleAdd
 }
 
 struct Errand {
@@ -123,6 +123,7 @@ fn App.done(mut a: App, mut p: dom.Page<Msg>, e: Errand, h: dom.Heard) {
         .LibroFolder | .LibroScan => a.imports_done(mut p, e, h)
         .LibroAct => a.libro_done(mut p, e, h)
         .AudibleAccount | .AudibleStart | .AudibleComplete | .AudibleCancel | .AudibleSync | .AudibleAll => a.audible_done(mut p, e, h)
+        .AudibleMe | .AudibleWish | .AudibleAdd => a.bought_done(mut p, e, h)
     }
 }
 

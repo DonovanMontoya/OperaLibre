@@ -24,7 +24,7 @@ export async function open(bytes, root) {
   // never judges by a clock or a journal of a moment ago.
   const minded = new Map(), kept = (k, v) => { try { give(`${k}\n${v ?? ""}`, (p, n) => e.page_stored(app, v === null ? 0 : 1, p, n)); } catch { /* told above */ } };
   function fresh() {
-    const m = document.querySelector(".web-shell > audio"); if (m) e.page_sound(app, m.currentTime, m.duration, m.currentSrc && m.currentSrc === m.src ? m.readyState : 0, m.paused ? 1 : 0, m.error?.code ?? 0);
+    const m = document.querySelector(".shell > audio"); if (m) e.page_sound(app, m.currentTime, m.duration, m.currentSrc && m.currentSrc === m.src ? m.readyState : 0, m.paused ? 1 : 0, m.error?.code ?? 0);
     for (const [k, last] of minded) { let v = last; try { v = localStorage.getItem(k); } catch { /* a private window */ } if (v !== last) { minded.set(k, v); kept(k, v); } }
   }
   addEventListener("storage", x => { if (x.key && !minded.has(x.key)) kept(x.key, x.newValue); });
@@ -81,12 +81,14 @@ export async function open(bytes, root) {
   const worded = s => s.includes("\x01") ? s.replace(/\x01(.*?)\x02/gs, (_, j) => { let d = {}; try { d = JSON.parse(j); return word(d); } catch { return d.or ?? ""; } }) : s;
   const firsts = {
     focus: x => x.focus(),
+    // Dragging is only for fingers, and has a script of its own.
+    drag: x => { if (navigator.maxTouchPoints) import("./drag.js").then(m => m.default(x), () => 0); },
     // A picture shows itself on the element around it once it is there: at once when that took no longer than `v` ms.
     cover: (x, v) => { const from = performance.now(), show = () => { const f = x.parentElement; if (!f || f.classList.contains("is-loaded")) return; f.style.setProperty("--cover-art-ratio", x.naturalWidth / x.naturalHeight || 1); f.classList.add("is-loaded"); if (performance.now() - from < +v) f.classList.add("is-instant"); };
       if (x.complete && x.naturalWidth > 0) show(); else x.addEventListener("load", show); }
   };
   // Things that can be stopped, by the number of what asked for them.
-  const running = new Map(), one = s => document.querySelector(s), held_bytes = {}, traps = [], homes = {}, parts = {}; let stage, reader, mixer, popped;
+  const running = new Map(), one = s => document.querySelector(s), held_bytes = {}, traps = [], homes = {}, parts = {}, hand = {}; let stage, reader, mixer, popped;
   // 1 while the page can be seen, and 2 while there is a network.
   const seen = () => (document.hidden ? 0 : 1) | (navigator.onLine === false ? 0 : 2);
   let base; const db = async (how, act) => {
@@ -136,10 +138,11 @@ export async function open(bytes, root) {
     reload() { location.reload(); },
     // Another part of the program, as split/ made it. With `idle` it waits until the browser has nothing better to do, unless
     // it is wanted before. Answers 1 once it is there, 2 when it belongs to another build and 0 when it did not come.
-    async part({ name, idle }, answer) {
-      const load = () => parts[name] ??= WebAssembly.instantiateStreaming(fetch(new URL(`app-${name}.wasm`, import.meta.url), { priority: idle ? "low" : "high" }), { m: e }).then(() => 1, x => { parts[name] = undefined; return x instanceof WebAssembly.LinkError ? 2 : 0; });
+    // `after` are the parts it calls, which have to be there too.
+    async part({ name, after, idle }, answer) {
+      const load = name => parts[name] ??= WebAssembly.instantiateStreaming(fetch(new URL(`app-${name}.wasm`, import.meta.url), { priority: idle ? "low" : "high" }), { m: e }).then(() => 1, x => { parts[name] = undefined; return x instanceof WebAssembly.LinkError ? 2 : 0; });
       if (idle && !parts[name]) await new Promise(done => globalThis.requestIdleCallback ? requestIdleCallback(done, { timeout: 5000 }) : setTimeout(done, 2000));
-      answer(await load(), "");
+      const all = [...after, name].map(load); let good = 1; for (const x of all) { const n = await x; if (n !== 1 && good === 1) good = n; } answer(good, "");
     },
     click({ on }) { one(on)?.click(); },
     // Moves what `on` scrolls so far that the field with the keyboard in it can be seen, with some room around it.
@@ -228,11 +231,14 @@ export async function open(bytes, root) {
     // Attributes of the page itself, such as its theme, and with a dot before the name one of its classes.
     root({ name, value }) { if (name[0] === ".") document.documentElement.classList.toggle(name.slice(1), value != null); else value == null ? document.documentElement.removeAttribute(name) : document.documentElement.setAttribute(name, value); },
     // Something the phone's own shell does.
-    async plugin({ name, method, with: how }, answer) { try { answer(1, JSON.stringify(await cap.nativePromise(name, method, how ?? {}) ?? null)); } catch (x) { answer(0, x?.message ?? ""); } },
+    async plugin({ name, method, with: how }, answer) { try { answer(1, JSON.stringify(await cap.nativePromise(name, method, how ?? {}) ?? null)); } catch (x) { answer(0, x?.message ?? "", x?.code ?? ""); } },
+    // What only the phone apps need has a script of its own too.
+    phone(d, answer, id) { const go = () => hand.now(d, answer, id, { until, one, cap, db, base: () => base, bytes: held_bytes }); if (hand.now) return go(); hand.phone ??= import("./phone.js").then(m => { hand.now = m.default; }); hand.phone.then(go); },
     // Drawing and sound have a script of their own, which most never need.
     stage(d, answer, id) { let over = false; const go = () => stage(d, answer, id, { until }); if (stage) return go(); until(id, () => { over = true; }); import("./stage.js").then(m => { stage = m.default; if (!over) { running.delete(id); go(); } }, () => answer(0, "")); },
     // So have a book's pages. What it hears before the script is here waits in order.
     book(d, answer, id) { const go = () => reader(d, answer, id, { until, files, held_bytes }); if (typeof reader === "function") return go(); reader ??= import("./reader.js").then(m => { reader = m.default; }); reader.then(go, () => { reader = undefined; answer(0, ""); }); },
+    gift(d, answer, id) { const go = () => hand.gift(d, answer, id, { until, cap }); if (hand.gift) return go(); import("./gift.js").then(m => { hand.gift = m.default; go(); }, () => answer(0, "")); },
     // A stylesheet that only some pages need. Answers once it holds.
     sheet({ href }, answer) { let x = one(`link[href="${href}"]`); if (x?.sheet) return answer(1, ""); if (!x) { x = document.createElement("link"); x.rel = "stylesheet"; x.href = href; document.head.append(x); } x.addEventListener("load", () => answer(1, ""), { once: true }); x.addEventListener("error", () => { x.remove(); answer(0, ""); }, { once: true }); },
     uuid(_, answer) { answer(1, crypto.randomUUID()); },
@@ -315,7 +321,8 @@ export async function open(bytes, root) {
       case 6: { const x = nodes[num()], name = text(), v = text(); if (name === "beside") x.$mark = document.createComment(""); else if (name === "home") x.$home = homes[v]; else if (name in firsts) later.push(() => firsts[name](x, v)); else if (x.tagName === "SELECT") later.push(() => { if (x.value !== v) x.value = v; }); else if (name === "checked") x.checked = v !== ""; else if (x[name] !== v) x[name] = v; break; }
       case 7: { const x = nodes[num()], name = text(); if (name.startsWith("near|")) { later.push(() => near(x, name)); break; } if (name.startsWith("size")) { x.$size = name; sized.add(x); later.push(() => { if (name === "size.now") { const b = x.getBoundingClientRect(); if (tell(x, name, x.scrollWidth, x.scrollHeight, b.width, b.height, 0)) apply(); } sizes.observe(x); }); break; } const [kind] = name.split(/[.=]/); x.$on ??= new Map(); if (!x.$on.has(kind)) x.addEventListener(kind, heard); x.$on.set(kind, name); break; }
       // Something that belongs over everything stands at the end of the page, and a mark keeps its place among the others.
-      case 8: { const p = nodes[num()], x = nodes[num()], n = nodes[num() || -1], next = n?.$mark ?? n, to = x.$home ?? p; if (x.$mark && !x.parentNode) document.body.append(x); to.insertBefore(x.$mark ?? x, next?.parentNode === to ? next : null); break; }
+      case 8: { const p = nodes[num()], x = nodes[num()], n = nodes[num() || -1], next = n?.$mark ?? n, to = x.$home ?? p; if (x.$mark && !x.parentNode) document.body.append(x); // An element that moves takes the keyboard along, which browsers let go.
+        const held = x.isConnected && x.contains(document.activeElement) ? document.activeElement : null; to.insertBefore(x.$mark ?? x, next?.parentNode === to ? next : null); held?.focus({ preventScroll: true }); break; }
       case 9: { const gone = num(), all = num(); nodes[gone].$mark?.remove(); nodes[gone].remove(); nodes[gone] = undefined; for (let k = 1; k < all; k++) { const id = num(); if (nodes[id].$mark) nodes[id].remove(); nodes[id] = undefined; } break; }
       case 10: { const id = num(), what = text(), d = JSON.parse(text()); later.push(() => asks[what](d, (...x) => id && answer(id, ...x), id)); break; }
       // Bytes for something asked for after them.

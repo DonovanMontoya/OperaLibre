@@ -2,9 +2,12 @@
 /// scrolls; what follows from that is worked out here.
 namespace app
 
-fn Volume.full(x: Volume) -> bool { x.focus || !x.fits }
+fn Volume.full(x: Volume) -> bool { x.focus || !x.fits || x.phone }
+/// A page on each side: in a wide window, and on a phone that is held open like a book. Flat on its side the reader chooses.
 @inline(never)
-fn Volume.spread(x: Volume, a: App) -> bool { x.full() && a.shell.wide }
+fn Volume.spread(x: Volume, a: App) -> bool { if !x.phone { return x.full() && a.shell.wide }; let f = a.phone.fold; f.axis == "vertical" && (f.splits() || (lies_flat(f) && x.two)) }
+@inline(never)
+fn lies_flat(f: Fold) -> bool { f.axis == "vertical" && !f.splits() && f.posture == "flat" }
 priv fn Volume.fixed(x: Volume, section: u64) -> bool { x.epub.sections[section].fixed }
 
 /// The look of the page: paper, ink and links.
@@ -17,7 +20,9 @@ fn accent(theme: str, colors: u64) -> str {
     match colors { 1 => if night { "#90c9ff" } else { "#004f87" }, 2 => if night { "#ffb5be" } else { "#902343" }, 3 => if night { "#ffffff" } else { "#242424" }, _ => page_colors(theme).2 }
 }
 
-const LETTERS: str = "body { color: var(--reader-ink) !important; background: var(--reader-page) !important; font-family: Georgia, 'Times New Roman', serif !important; line-height: 1.78 !important; padding: 0 5% !important; text-align: left !important; -webkit-hyphens: auto; hyphens: auto; }\n.x-ebookmaker-cover { background: transparent !important; }\np { margin-bottom: 1.15em !important; text-align: left !important; -webkit-hyphens: auto; hyphens: auto; }\np, li, blockquote, div { text-align: left !important; }\na { color: var(--reader-link) !important; text-decoration: underline !important; }\nimg { max-width: 100% !important; height: auto !important; }\nhtml { touch-action: none !important; overscroll-behavior: none !important; -webkit-text-size-adjust: 100% !important; text-size-adjust: 100% !important; }"
+const LETTERS: str = "body { color: var(--reader-ink) !important; background: var(--reader-page) !important; font-family: Georgia, 'Times New Roman', serif !important; line-height: 1.78 !important; padding: 0 5% !important; text-align: left !important; -webkit-hyphens: auto; hyphens: auto; }\n.x-ebookmaker-cover { background: transparent !important; }\np { margin-bottom: 1.15em !important; text-align: left !important; -webkit-hyphens: auto; hyphens: auto; }\n"
+const IOS_LETTERS: str = "p { orphans: 2 !important; widows: 2 !important; }\nh1, h2, h3 { line-height: 1.25 !important; font-weight: 600 !important; margin-block-start: 0 !important; break-after: avoid; }\n"
+const MORE_LETTERS: str = "p, li, blockquote, div { text-align: left !important; }\na { color: var(--reader-link) !important; text-decoration: underline !important; }\nimg { max-width: 100% !important; height: auto !important; }\nhtml { touch-action: none !important; overscroll-behavior: none !important; -webkit-text-size-adjust: 100% !important; text-size-adjust: 100% !important; }"
 
 /// Columns as wide as the page, side by side. With `turned` the lines run downward and there are no columns.
 priv fn Volume.columns(x: Volume, a: App, turned: bool) -> str {
@@ -44,9 +49,10 @@ priv fn Volume.clothes(x: Volume, a: App, section: u64) -> str {
     let o = rules.Out.new()
     o.open('{')
     o.field_number("width", x.width); o.field_number("height", x.height)
+    if x.sized { o.key("sized"); o.flag(true) }
     o.key("sheets"); o.open('{')
     if x.fixed(section) { o.field("__operalibre-layout-style", x.fitted()) } else {
-        o.field("__operalibre-theme-style", LETTERS); o.field("__operalibre-layout-style", x.columns(a, x.vertical))
+        o.field("__operalibre-theme-style", glue3(LETTERS, if a.is_ios() { IOS_LETTERS } else { "" }, MORE_LETTERS)); o.field("__operalibre-layout-style", x.columns(a, x.vertical))
     }
     o.close('}')
     if !x.fixed(section) {
@@ -163,6 +169,7 @@ priv fn Volume.seen(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, said: str) 
     })
     x.ready = true
     x.slow = false
+    if x.flipping { x.flipping = false; let _ = phone_do(mut p, "placed", "", .None) }
     // The next chapter is there before the last page of this one is turned.
     if x.streams && !a.env.saves { if x.epub.beside(s.to_i64(), 1) is .Some(n) { if x.epub.sections[n].kind.starts_with("image/") == false { let _ = x.want(mut p, x.epub.sections[n].path.clone()) } } }
     let shown = if x.anchor is .Some(c) { rules.on_page(epub.compare_cfi(c, from), epub.compare_cfi(c, to)) } else { false }
@@ -181,16 +188,19 @@ fn Volume.begin_restore(mut x: Volume, a: App) { x.restoring = a.now + 5000.0 }
 fn Volume.go_to(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, move g: Goal) { x.goal = .Some(move g); x.go_on(mut a, mut p) }
 
 /// Somebody turns pages themselves: the narrator does not turn them back, and where they stop is the place to remember.
+@inline(never)
 fn Volume.by_own_hand(mut x: Volume, mut a: App, mut p: dom.Page<Msg>) { if x.tale.has_map(a) { x.set_follow(mut a, mut p, false) }; x.by_hand = true; x.restoring = 0.0 }
 
 @inline(never)
 fn Volume.turn(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, ahead: bool) {
     if x.shown is .None { return }
     x.by_own_hand(mut a, mut p)
+    if x.phone && x.turns_as_paper(a, mut p, ahead) { return }
     if x.goal is .Some || x.laying { x.turns += if ahead { 1 } else { -1 }; return }
     x.step(mut a, mut p, ahead)
 }
-priv fn Volume.step(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, ahead: bool) {
+@inline(never)
+fn Volume.step(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, ahead: bool) {
     let .Some(s) = x.shown else { return }
     x.came = .None
     if ahead && x.page + 1 < x.pages { x.stand(mut p, x.page + 1); return }
@@ -289,12 +299,14 @@ fn Volume.can_catch_up(x: Volume) -> bool { if x.ahead is .Some(t) { if x.anchor
 /// What follows from the window, the choices and the page.
 fn Volume.settle_look(mut x: Volume, mut a: App, mut p: dom.Page<Msg>) {
     if x.url.len() == 0 || !x.told { return }
-    if x.error.len() > 0 && x.frame != 0 { p.stop(x.frame); x.frame = 0; x.shown = .None; x.goal = .None }
-    let bucket = rules.font_bucket(false, x.landscape)
+    // Not before it has begun, or it would begin after its end.
+    if x.error.len() > 0 && x.frame != 0 && x.width > 0.0 { p.stop(x.frame); x.frame = 0; x.shown = .None; x.goal = .None }
+    let closed = a.phone.fold.posture == "closed"
+    let bucket = rules.font_bucket(closed, x.landscape)
     if bucket != x.bucket {
         x.bucket = bucket
         let kept: Option<str> = .None
-        for k in rules.font_keys(false, x.landscape) { if kept is .None { kept = a.stored(k) } }
+        for k in rules.font_keys(closed, x.landscape) { if kept is .None { kept = a.stored(k) } }
         x.scale = rules.font_scale(kept)
     }
     a.keep(mut p, "operalibre.readerFontScale.${x.bucket}", rules.number(x.scale))
@@ -356,11 +368,7 @@ fn Volume.at_page(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, m: ReaderMsg,
         .Size(up) => x.scale = if up { rules.least(300.0, x.scale + 10.0) } else { rules.most(50.0, x.scale - 10.0) }
         .Down => x.finger = .Some((h.x, h.y, a.now))
         .Cancel => x.finger = .None
-        .Up => {
-            let .Some(f) = x.finger else { return true }
-            x.finger = .None
-            match rules.page_gesture(h.x - f.0, h.y - f.1, a.now - f.2) { .Next => x.turn(mut a, mut p, true), .Prev => x.turn(mut a, mut p, false), .Tap => asks(mut p, "under", "\"on\":\".epub-tapzones\",\"x\":${rules.number(h.x)},\"y\":${rules.number(h.y)}", .Some(.Under)), .None => () }
-        }
+        .Up => { let .Some(f) = x.finger else { return true }; x.finger = .None; x.lifted(mut a, mut p, h.x - f.0, h.y - f.1, a.now - f.2, h.x, h.y) }
         .Under => {
             let n = [rules.to_number(w) for w in rules.pieces(h.text, ' ') if w.len() > 0]
             // The first two are where on the stage it was, when that had to be found out. Beside the page means at its edge.
@@ -378,6 +386,11 @@ fn Volume.at_page(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, m: ReaderMsg,
     }
     true
 }
+/// A finger came down over the page, went that way and is up again.
+@inline(never)
+fn Volume.lifted(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, across: f64, down: f64, ms: f64, at: f64, high: f64) {
+    match rules.page_gesture(across, down, ms) { .Next => x.turn(mut a, mut p, true), .Prev => x.turn(mut a, mut p, false), .Tap => asks(mut p, "under", "\"on\":\".epub-tapzones\",\"x\":${rules.number(at)},\"y\":${rules.number(high)}", .Some(.Under)), .None => () }
+}
 priv fn Volume.prefer(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, on: bool) { x.listening = on; x.offers = false; let k = "operalibre.reader.${a.reader_scope()}.opening"; a.keep(mut p, k, if on { "listening" } else { "reading" }) }
 
 priv fn Volume.told_by_page(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
@@ -392,6 +405,7 @@ priv fn Volume.told_by_page(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, h: 
         "size" => {
             let (w, high) = (std.f64.floor(n[0]), std.f64.floor(n[1]))
             if !(w >= 1.0 && high >= 1.0) { return }
+            if x.shown is .Some { x.sized = true }
             x.width = w; x.height = high
             if x.shown is .None { x.go_on(mut a, mut p) }
         }

@@ -3,16 +3,20 @@ namespace app
 
 fn App.draw_admin(a: App, mut v: dom.View<Msg>) {
     let s = a.admin.section
-    v.el("section", "admin-shell admin-overlay") { mut v =>
+    // A page of its own within the phone's settings, and not over everything.
+    let native = a.env.is_native()
+    v.el("section", if native { "admin-shell " } else { "admin-shell admin-overlay" }) { mut v =>
         v.attr("aria-label", "Administration")
+        if native { a.draw_phone(mut v, .AdminBar) } else { v.skip() }
         v.el("div", "admin-navigation") { mut v =>
             v.el("header", "admin-head") { mut v =>
                 v.el("div", "") { mut v =>
+                    if native { v.el("div", "admin-back") { mut v => v.el("button", "download-btn") { mut v => plain(mut v, .Admin(.Close)); v.el("span", "native-player-return-icon") { mut v => icon(mut v, icon_chevron_left(), 21, true) }; v.words("span", "", "Back to Settings") } } } else { v.skip() }
                     v.el("span", "eyebrow") { mut v => icon(mut v, icon_shield_check(), 13, true); v.text(" Administration") }
                     v.words("h1", "", "Library control room")
                     v.words("p", "", "Manage accounts, permissions, and the books available from this server.")
                 }
-                v.el("button", "icon-button admin-close") { mut v => v.attr("aria-label", "Close administration"); plain(mut v, .Admin(.Close)); icon(mut v, icon_x(), 18, true) }
+                if !native { v.el("button", "icon-button admin-close") { mut v => v.attr("aria-label", "Close administration"); plain(mut v, .Admin(.Close)); icon(mut v, icon_x(), 18, true) } }
             }
             a.draw_admin_nav(mut v)
             line(mut v, "admin-message error", "", a.admin.error)
@@ -144,10 +148,11 @@ priv fn App.draw_account_card(a: App, mut v: dom.View<Msg>, i: u64, owner: bool)
             if owner {
                 v.el("div", "admin-libation-access") { mut v =>
                     choice_words(mut v, "Account role", "")
-                    v.el("select", "") { mut v =>
+                    // A chosen role that cannot be changed is no choice on an iPhone.
+                    if me && a.is_ios() { v.words("strong", "admin-account-role-fixed", "Owner") } else { v.el("select", "") { mut v =>
                         v.attr("aria-label", "Role for ${u.username}"); v.flag("disabled", me || busy == "role:${u.id}"); v.value(c.role()); v.on("change", .Admin(.Role(k)))
                         option(mut v, "reader", "Reader"); option(mut v, "admin", "Administrator"); option(mut v, "owner", "Owner")
-                    }
+                    } }
                 }
             } else { v.skip() }
             if !u.is_owner {

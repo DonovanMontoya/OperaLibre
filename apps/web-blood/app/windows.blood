@@ -71,17 +71,27 @@ fn App.settle_windows(mut a: App, mut p: dom.Page<Msg>) {
     a.settle_editor(mut p)
     a.settle_stores(mut p)
     a.settle_gift(mut p)
+    if a.env.is_native() { a.settle_assistants(mut p) }
     if a.kobo.book.len() > 0 { let same = if a.selected_at() is .Some(i) { a.library.books[i].id == a.kobo.book } else { false }; if !same { a.close_kobo(mut p) } }
 }
 
 fn App.draw_windows(a: App, mut v: dom.View<Msg>) {
     if a.editor.book.len() > 0 { a.draw_book_editor(mut v) } else { v.skip() }
-    if a.helpers.open { a.draw_assistants(mut v) }
+    if a.helpers.open && !a.env.is_native() { a.draw_assistants(mut v) }
     if a.kobo.book.len() > 0 { a.draw_kobo(mut v) }
     a.draw_gift(mut v)
     if a.admin.open { a.draw_admin(mut v) } else { v.skip() }
     if a.uploads.open { a.draw_upload(mut v) } else { v.skip() }
     if a.uploads.book.len() > 0 { a.draw_text_upload(mut v) }
+}
+
+/// A phone lists them whenever its settings open, and forgets a token shown when they close.
+priv fn App.settle_assistants(mut a: App, mut p: dom.Page<Msg>) {
+    let there = a.phase == Phase.Ready && a.settings.tab == Tab.Settings && !a.is_local() && !a.is_demo()
+    if there == a.helpers.open { return }
+    if !there { a.close_assistants(mut p); return }
+    a.helpers = Assistants { open: true, round: a.helpers.round + 1 }
+    a.ask(mut p, "GET", "/api/me/agent-tokens", .None, .Window(.List))
 }
 
 /// Asks before a book that follows already is synced from the start. For the reader, which has the button for it.
@@ -177,28 +187,34 @@ priv fn App.draw_assistants(a: App, mut v: dom.View<Msg>) {
     v.one_of("div", "modal-scrim", "assistants") { mut v => v.beside(); v.attr("role", "presentation"); v.el("section", "modal-card agent-access-dialog") { mut v =>
         v.attr("tabindex", "-1"); v.attr("role", "dialog"); v.attr("aria-modal", "true"); v.attr("aria-labelledby", "_r_h_")
         v.el("button", "icon-button agent-access-close") { mut v => v.attr("aria-label", "Close AI assistants"); plain(mut v, .Window(.Close)); icon(mut v, icon_x(), 18, true) }
-        let .Some(all) = d.all else { return }
-        v.el("section", "settings-card") { mut v =>
-            v.el("span", "section-label") { mut v => v.attr("id", "_r_h_"); icon(mut v, icon_bot(), 13, true); v.text(" AI assistants") }
-            v.words("p", "settings-hint", "Let an assistant you already use read from this server, to recap a book without spoilers or suggest what to read next. It can only do what you allow here, never change your listening, and never see other listeners. Whatever it reads is sent to the company that runs the assistant.")
-            if d.made.len() > 0 { a.draw_made(mut v) } else { v.skip() }
-            if all.len() > 0 { v.el("div", "server-aliases") { mut v => for i in 0..all.len() { let x = all[i]; v.one_of("div", "server-alias-row", x.id) { mut v =>
-                v.el("span", "") { mut v => v.words("strong", "", x.name); v.words("small", "", x.describe()) }
-                v.el("div", "") { mut v => v.el("button", "icon-btn") { mut v => v.attr("aria-label", "Remove ${x.name}"); v.flag("disabled", d.busy); plain(mut v, .Window(.Remove(i.to_u32()))); icon(mut v, icon_trash2(), 13, true) } }
-            } } } } else { v.skip() }
-            if d.adding { v.one_of("form", "agent-connect", "connect") { mut v =>
-                v.on("submit.prevent", .Window(.Connect))
-                let any = false
-                for i in 0..SCOPES.len() { if d.allowed[i] { any = true }; toggle_row(mut v, SCOPES[i].1, d.allowed[i], SCOPES[i].2, .Window(.Allow(i.to_u32()))) }
-                v.el("div", "server-alias-form agent-secret-row") { mut v =>
-                    v.el("input", "") { mut v => v.attr("placeholder", "Name (Claude on my laptop)"); v.attr("aria-label", "Assistant name"); v.attr("maxlength", "64"); v.flag("required", true); v.value(d.name); v.on("input", .Window(.Name)) }
-                    sends(mut v, "download-btn connection-primary", d.busy || !any) { mut v => v.text("Connect") }
-                }
-                v.el("div", "settings-actions") { mut v => button(mut v, "download-btn", false, .Window(.AddNot)) { mut v => v.text("Cancel") } }
-            } } else if d.made.len() == 0 { v.one_of("div", "settings-actions", "add") { mut v => button(mut v, "download-btn", false, .Window(.Add)) { mut v => icon(mut v, icon_plus(), 13, true); v.text(" Connect an assistant") } } }
-            line(mut v, "settings-hint settings-error", "", d.error)
-        }
+        a.draw_assistants_card(mut v, true)
     } }
+}
+
+/// The card in it. On a phone it stands among the settings, where nothing names it by its heading.
+fn App.draw_assistants_card(a: App, mut v: dom.View<Msg>, named: bool) {
+    let d = a.helpers
+    let .Some(all) = d.all else { v.skip(); return }
+    v.el("section", "settings-card") { mut v =>
+        v.el("span", "section-label") { mut v => if named { v.attr("id", "_r_h_") }; icon(mut v, icon_bot(), 13, true); v.text(" AI assistants") }
+        v.words("p", "settings-hint", "Let an assistant you already use read from this server, to recap a book without spoilers or suggest what to read next. It can only do what you allow here, never change your listening, and never see other listeners. Whatever it reads is sent to the company that runs the assistant.")
+        if d.made.len() > 0 { a.draw_made(mut v) } else { v.skip() }
+        if all.len() > 0 { v.el("div", "server-aliases") { mut v => for i in 0..all.len() { let x = all[i]; v.one_of("div", "server-alias-row", x.id) { mut v =>
+            v.el("span", "") { mut v => v.words("strong", "", x.name); v.words("small", "", x.describe()) }
+            v.el("div", "") { mut v => v.el("button", "icon-btn") { mut v => v.attr("aria-label", "Remove ${x.name}"); v.flag("disabled", d.busy); plain(mut v, .Window(.Remove(i.to_u32()))); icon(mut v, icon_trash2(), 13, true) } }
+        } } } } else { v.skip() }
+        if d.adding { v.one_of("form", "agent-connect", "connect") { mut v =>
+            v.on("submit.prevent", .Window(.Connect))
+            let any = false
+            for i in 0..SCOPES.len() { if d.allowed[i] { any = true }; toggle_row(mut v, SCOPES[i].1, d.allowed[i], SCOPES[i].2, .Window(.Allow(i.to_u32()))) }
+            v.el("div", "server-alias-form agent-secret-row") { mut v =>
+                v.el("input", "") { mut v => v.attr("placeholder", "Name (Claude on my laptop)"); v.attr("aria-label", "Assistant name"); v.attr("maxlength", "64"); v.flag("required", true); v.value(d.name); v.on("input", .Window(.Name)) }
+                sends(mut v, "download-btn connection-primary", d.busy || !any) { mut v => v.text("Connect") }
+            }
+            v.el("div", "settings-actions") { mut v => button(mut v, "download-btn", false, .Window(.AddNot)) { mut v => v.text("Cancel") } }
+        } } else if d.made.len() == 0 { v.one_of("div", "settings-actions", "add") { mut v => button(mut v, "download-btn", false, .Window(.Add)) { mut v => icon(mut v, icon_plus(), 13, true); v.text(" Connect an assistant") } } }
+        line(mut v, "settings-hint settings-error", "", d.error)
+    }
 }
 
 fn toggle_row(mut v: dom.View<Msg>, name: str, on: bool, words: str, m: Msg) {

@@ -44,6 +44,20 @@ struct Volume {
     leaf_shown: OverPage = .None
     still: bool = false
     escape: u32 = 0
+    /// In a phone's shell the page always fills the screen. `two` pages when it lies flat on its side; `flipping` while one
+    /// turns as paper, and `led` when the narrator was followed before a finger lifted the page.
+    phone: bool = false
+    two: bool = true
+    flipping: bool = false
+    /// The window changed since the page was first laid out, and from then on its frame is as wide as whole points allow.
+    sized: bool = false
+    led: bool = false
+    /// The file is on the phone, at this address; `waits` until that is known.
+    own: str = ""
+    asked_own: bool = false
+    waits: bool = false
+    /// The server's mark for the map that is being written to the phone.
+    map_tag: str = ""
     theme: str = "auto"
     scale: f64 = 100.0
     bucket: str = ""
@@ -159,16 +173,17 @@ fn App.draw_book_room(a: App, mut v: dom.View<Msg>) {
 }
 
 /// A file beside the audio, whichever way the server named it.
-struct Paper { id: str, name: str, extension: str, url: str, kind: str }
+struct Paper { id: str, name: str, extension: str, url: str, kind: str, path: str = "" }
 fn papers(b: rules.Book) -> Vec<Paper> {
     let (g, out) = (b.companion_groups(), Vec.new<Paper>())
     let all = b.companions ?? []
-    for i in g.text { let c = all[i]; out.push(Paper { id: c.id.clone(), name: c.file_name.clone(), extension: c.extension.clone(), url: c.url.clone(), kind: c.kind.clone() }) }
+    for i in g.text { let c = all[i]; out.push(Paper { id: c.id.clone(), name: c.file_name.clone(), extension: c.extension.clone(), url: c.url.clone(), kind: c.kind.clone(), path: c.local_file_path.clone() ?? "" }) }
     if g.text.len() == 0 && g.only_file { if b.reading_file is .Some(f) { out.push(Paper { id: f.id.clone(), name: f.file_name.clone(), extension: f.extension.clone(), url: f.url.clone(), kind: "book" }) } }
-    for i in g.extras { let c = all[i]; out.push(Paper { id: c.id.clone(), name: c.file_name.clone(), extension: c.extension.clone(), url: c.url.clone(), kind: c.kind.clone() }) }
+    for i in g.extras { let c = all[i]; out.push(Paper { id: c.id.clone(), name: c.file_name.clone(), extension: c.extension.clone(), url: c.url.clone(), kind: c.kind.clone(), path: c.local_file_path.clone() ?? "" }) }
     out
 }
 /// The file being read: the one chosen, the book's own text, or the first.
+@inline(never)
 fn Volume.paper(x: Volume, b: rules.Book) -> Option<Paper> {
     if x.pictures { return .None }
     let all = papers(b)
@@ -176,6 +191,7 @@ fn Volume.paper(x: Volume, b: rules.Book) -> Option<Paper> {
     if b.reading_file is .Some(f) { for c in all { if c.id == f.id { return .Some(c.clone()) } } }
     if all.len() > 0 { .Some(all[0].clone()) } else { .None }
 }
+@inline(never)
 fn Volume.gallery(x: Volume, b: rules.Book) -> bool { x.pictures || (papers(b).len() == 0 && b.companion_groups().pictures.len() > 0) }
 
 priv fn Volume.settle(mut x: Volume, mut a: App, mut p: dom.Page<Msg>) {
@@ -191,11 +207,14 @@ priv fn Volume.settle(mut x: Volume, mut a: App, mut p: dom.Page<Msg>) {
         let (companion, pictures) = (x.companion.clone(), x.pictures)
         x.leave(mut p)
         let tale = x.tale.clone()
-        x = Volume { key, book: id, companion, pictures, tale }
+        x = Volume { key, book: id, companion, pictures, tale, phone: a.env.is_native() }
+        if x.phone { a.reading.epub = if paper is .Some(c) { std.text.ascii_lower_str(c.extension) == "epub" } else { false }; a.reading.gone = false }
         x.enter(mut a, mut p, paper)
     }
+    if x.waits { let i = a.selected_at() ?? 0; if x.paper(a.library.books[i]) is .Some(c) { if x.finds_own(a, mut p, a.library.books[i].clone(), c) { x.open(mut a, mut p) } } }
     x.settle_look(mut a, mut p)
     x.settle_tale(mut a, mut p)
+    if x.phone { x.tell_shell(mut a) }
     if !x.syncs && x.can_sync(a) { x.syncs = true; handle(mut a, mut p, .Window(.Sync(.Look)), dom.Heard { now: a.now }) }
 }
 
@@ -225,17 +244,32 @@ priv fn Volume.enter(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, paper: Opt
     x.listening = a.stored("operalibre.reader.${a.reader_scope()}.opening") == Option<str>.Some("listening")
     let .Some(c) = paper else { return }
     if std.text.ascii_lower_str(c.extension) != "epub" { return }
-    x.url = a.media_url(c.url)
+    // The screen stays lit while somebody reads.
+    x.watches.push(p.watch("book", "{\"act\":\"awake\"}", .Reader(.Cancel)))
+    if x.phone && !x.finds_own(a, mut p, a.library.books[a.selected_at() ?? 0].clone(), c) { x.waits = true; return }
+    x.url = if x.url.len() > 0 { x.url.clone() } else { a.media_url(c.url) }
+    x.open(mut a, mut p)
+}
+/// Where the file is, is known, and it is fetched from there.
+@inline(never)
+fn Volume.open(mut x: Volume, mut a: App, mut p: dom.Page<Msg>) {
+    x.waits = false
+    if a.reading.gone { return }
+    if x.url.len() == 0 { if x.paper(a.library.books[a.selected_at() ?? 0]) is .Some(c) { x.url = a.media_url(c.url) } }
     x.back_to = a.stored(x.return_key(a))
     x.frame = p.watch("book", "{\"act\":\"begin\",\"on\":\"$STAGE\"}", .Reader(.Page))
+    if x.phone { x.watch_fingers(a, mut p) }
     let _ = p.ask("after", "{\"ms\":12000}", .Some(.Reader(.Slow)))
     x.begun = true
-    if rules.web_url(x.url, "") is .Some(u) { x.streams = rules.streams_epub(u) }
-    if x.streams { x.source() } else { x.fetch_whole(mut p) }
+    if x.own.len() > 0 { let u = x.own.clone(); x.fetch_from(mut p, u) } else { x.reads_far(mut p) }
     x.go_on(mut a, mut p)
 }
 fn Volume.location_key(x: Volume, a: App) -> str { rules.reader_key(a.reader_scope(), x.book, "location") }
 fn Volume.return_key(x: Volume, a: App) -> str { let n = rules.find_text(x.url, "?", 0) ?? x.url.len(); "${x.location_key(a)}.return.${x.url[0u64..n]}" }
+
+/// Reads from the server, file by file where it can.
+@inline(never)
+fn Volume.reads_far(mut x: Volume, mut p: dom.Page<Msg>) { if rules.web_url(x.url, "") is .Some(u) { x.streams = rules.streams_epub(u) }; if x.streams { x.source() } else { x.fetch_whole(mut p) } }
 
 /// How one file inside the book is addressed at the server.
 priv fn Volume.source(mut x: Volume) {
@@ -243,12 +277,14 @@ priv fn Volume.source(mut x: Volume) {
     x.from.before = "${u.origin()}${u.path}/entries"
     x.from.after = u.query.clone()
 }
-priv fn Volume.fetch_whole(mut x: Volume, mut p: dom.Page<Msg>) {
+priv fn Volume.fetch_whole(mut x: Volume, mut p: dom.Page<Msg>) { let u = x.url.clone(); x.fetch_from(mut p, u) }
+priv fn Volume.fetch_from(mut x: Volume, mut p: dom.Page<Msg>, from: str) {
     x.streams = false
     x.from = epub.Sources {}
-    let _ = p.ask("fetch", "{\"method\":\"GET\",\"url\":${quoted(x.url)},\"credentials\":\"include\",\"timeout\":600000,\"keep\":\"epub\"}", .Some(.Reader(.Taken)))
+    let _ = p.ask("fetch", "{\"method\":\"GET\",\"url\":${quoted(from)},\"credentials\":\"include\",\"timeout\":600000,\"keep\":\"epub\"}", .Some(.Reader(.Taken)))
 }
 
+@inline(never)
 fn Volume.fail_with(mut x: Volume, words: str) { if x.error.len() == 0 { x.error = "This EPUB could not be opened inline."; x.detail = words.clone() } }
 
 /// A file of the book, or a word on how it stands with it. It is asked for the first time somebody wants it.
@@ -400,8 +436,8 @@ priv fn Volume.hear(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, m: ReaderMs
             if went_well(h) { x.files[i].hold = .Here; x.files[i].text = h.text.clone() } else { x.files[i].hold = .Gone; x.files[i].text = if h.status == 0 { h.text.clone() } else { "EPUB ${if i == 0 { "" } else { "entry " }}request failed with ${h.status}" } }
             x.go_on(mut a, mut p)
         }
-        .Taken => { if went_well(h) { asks(mut p, "take", "\"file\":\"epub\"", .Some(.Tail)) } else { x.fail_with(if h.status == 0 { h.text } else { "EPUB request failed with ${h.status}" }) } }
-        .Tail => { x.whole = rules.to_number(h.text).to_u64(); if x.whole == 0 { x.fail_with("EPUB response was empty"); return }; asks(mut p, "piece", "\"from\":${x.whole - std.num.min(x.whole, epub.TAIL)},\"to\":${x.whole}", .Some(.List)) }
+        .Taken => { if x.phone && x.took(mut a, mut p, h) { return }; if went_well(h) { asks(mut p, "take", "\"file\":\"epub\"", .Some(.Tail)) } else { x.fail_with(if h.status == 0 { h.text } else { "EPUB request failed with ${h.status}" }) } }
+        .Tail => { if x.phone { x.keeps_whole(mut a, mut p, h.text) }; x.whole = rules.to_number(h.text).to_u64(); if x.whole == 0 { x.fail_with("EPUB response was empty"); return }; asks(mut p, "piece", "\"from\":${x.whole - std.num.min(x.whole, epub.TAIL)},\"to\":${x.whole}", .Some(.List)) }
         .List => try {
             if x.listed { return }
             if x.members.len() == 0 && x.unpacked == 0 {
@@ -422,6 +458,7 @@ priv fn Volume.hear(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, m: ReaderMs
         .Companion(i) => { let l = if a.selected_at() is .Some(k) { papers(a.library.books[k]) } else { [] }; if i.to_u64() < l.len() { x.pictures = false; x.companion = .Some(l[i.to_u64()].id.clone()) } }
         .Pictures => x.pictures = true
         .Leave => { if x.focus && x.fits { x.focus = false } else { a.close_reader(mut p) } }
+        .Stat | .Flip(_) | .Unflip(_) | .Finger | .Pages(_) | .Saves | .Again => x.at_own(mut a, mut p, m, h)
         _ => if !x.at_page(mut a, mut p, m, h) { x.at_tale(mut a, mut p, m, h) }
     }
 }

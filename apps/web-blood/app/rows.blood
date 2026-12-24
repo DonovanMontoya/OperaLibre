@@ -6,7 +6,7 @@ const LONG: u64 = rules.STAGING_MIN_ROWS
 const PAGE: u64 = rules.FIRST_ROWS
 
 /// One plain list without headings.
-fn App.is_plain(a: App) -> bool { a.shown_view() != ShelfView.Grid && a.shelf.visible.len() >= LONG && !a.shelf.sort.groups() && !a.lettered() }
+fn App.is_plain(a: App) -> bool { !a.env.is_native() && a.shown_view() != ShelfView.Grid && a.shelf.visible.len() >= LONG && !a.shelf.sort.groups() && !a.lettered() }
 fn App.is_paged(a: App) -> bool { a.is_plain() && !a.expanded() }
 
 fn App.make_leaves(mut a: App) {
@@ -100,6 +100,7 @@ fn App.at_rows(mut a: App, mut p: dom.Page<Msg>, m: ShelfMsg, h: dom.Heard) {
 }
 
 fn App.draw_rows(a: App, mut v: dom.View<Msg>) {
+    if a.env.is_native() { a.draw_phone(mut v, .Rows); return }
     let view = a.shown_view()
     let lettered = a.lettered()
     let staged = !a.shelf.drawn && a.shelf.visible.len() >= LONG && !a.is_paged()
@@ -142,7 +143,7 @@ priv fn App.draw_pages_of_rows(a: App, mut v: dom.View<Msg>) {
     }
 }
 
-priv fn App.draw_run(a: App, mut v: dom.View<Msg>, at: u64, count: u64) {
+fn App.draw_run(a: App, mut v: dom.View<Msg>, at: u64, count: u64) {
     let r = a.shelf.runs[at]
     let first = a.shelf.visible[r.from]
     let b = a.library.books[first]
@@ -167,7 +168,7 @@ priv fn App.draw_run(a: App, mut v: dom.View<Msg>, at: u64, count: u64) {
                 }
             }
         }
-        if !r.folded { v.el("div", "book-run-books") { mut v => for k in r.from..r.from + count { a.draw_row(mut v, k) } } }
+        if !r.folded { v.el("div", "book-run-books") { mut v => for k in r.from..r.from + count { if a.env.is_native() { a.draw_phone(mut v, .Row(k.to_u32())) } else { a.draw_row(mut v, k) } } } }
     }
 }
 
@@ -198,21 +199,23 @@ priv fn App.draw_row(a: App, mut v: dom.View<Msg>, k: u64) {
             if !compact { a.draw_facts(mut v, b, grid) }
             a.draw_reading(mut v, b, compact || grid)
             a.draw_progress(mut v, b, compact)
-            if !compact && b.shared_progress.len() > 0 {
-                if rules.summarize_shared(b.shared_progress) is .Some(s) {
-                    v.el("span", if s.finished > 0 { "book-shared-readers has-finishers" } else { "book-shared-readers " }) { mut v =>
-                        v.attr("title", s.detail); v.attr("aria-label", s.detail)
-                        glyph(mut v, icon_users(), 11, "1.6", "")
-                        v.text(if grid { "${s.finished + s.reading}" } else { s.label.clone() })
-                    }
-                }
-            }
+            if !compact { a.draw_sharers(mut v, b, grid) }
         }
     } }
 }
+fn App.draw_sharers(_a: App, mut v: dom.View<Msg>, b: rules.Book, grid: bool) {
+    if b.shared_progress.len() == 0 { return }
+    if rules.summarize_shared(b.shared_progress) is .Some(s) {
+        v.el("span", if s.finished > 0 { "book-shared-readers has-finishers" } else { "book-shared-readers " }) { mut v =>
+            v.attr("title", s.detail); v.attr("aria-label", s.detail)
+            glyph(mut v, icon_users(), 11, "1.6", "")
+            v.text(if grid { "${s.finished + s.reading}" } else { s.label.clone() })
+        }
+    }
+}
 
 /// Its place in the series or reading order, and how long it is.
-priv fn App.draw_facts(a: App, mut v: dom.View<Msg>, b: rules.Book, grid: bool) {
+fn App.draw_facts(a: App, mut v: dom.View<Msg>, b: rules.Book, grid: bool) {
     if a.shelf.sort == Sort.Series { let n = b.metadata.series_position ?? ""; if n.len() > 0 { v.words("span", "book-sort-context", if grid { "Book $n" } else { "Book $n in series" }) } }
     if a.shelf.sort == Sort.Tag { if a.sort_tag(b) is .Some(t) { let n = t.position ?? ""; if n.len() > 0 { v.words("span", "book-sort-context", if grid { "Book $n" } else { "Book $n in ${t.name}" }) } } }
     if rules.duration_label(.Some(b.duration_seconds ?? b.length_of_tracks())) is .Some(d) { v.el("span", "book-runtime-tag") { mut v => glyph(mut v, icon_timer(), 11, "1.5", ""); v.text(d) } }
@@ -220,7 +223,7 @@ priv fn App.draw_facts(a: App, mut v: dom.View<Msg>, b: rules.Book, grid: bool) 
 
 fn has_extras(b: rules.Book) -> bool { if b.companions is .Some(l) { for c in l { if c.kind == "image" || c.kind == "supplement" { return true } } }; false }
 
-priv fn App.draw_reading(a: App, mut v: dom.View<Msg>, b: rules.Book, bare: bool) {
+fn App.draw_reading(a: App, mut v: dom.View<Msg>, b: rules.Book, bare: bool) {
     let kind = a.reading_of(b)
     if kind == rules.ReadingFilter.All && !has_extras(b) { return }
     let (i, words, title) = match kind {
@@ -237,7 +240,7 @@ priv fn App.draw_reading(a: App, mut v: dom.View<Msg>, b: rules.Book, bare: bool
 }
 
 /// Dense rows shorten it, and say nothing of a book never opened; the whole wording stays on the tooltip.
-priv fn App.draw_progress(_a: App, mut v: dom.View<Msg>, b: rules.Book, compact: bool) {
+fn App.draw_progress(_a: App, mut v: dom.View<Msg>, b: rules.Book, compact: bool) {
     let full = b.progress_label()
     let label = if compact { b.compact_progress() ?? "" } else { full.clone() }
     if label.len() == 0 { return }
@@ -248,7 +251,7 @@ priv fn App.draw_progress(_a: App, mut v: dom.View<Msg>, b: rules.Book, compact:
     }
 }
 
-priv fn App.draw_letters(a: App, mut v: dom.View<Msg>) {
+fn App.draw_letters(a: App, mut v: dom.View<Msg>) {
     let headings = a.headings()
     let all = rules.letter_index(headings, a.shelf.reversed)
     // The letter being read is the first that still has books below the top of the page.

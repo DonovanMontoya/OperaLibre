@@ -74,6 +74,7 @@ fn App.complete(mut a: App, mut p: dom.Page<Msg>, book: str, finished: bool, end
 
 fn App.complete_send(mut a: App, mut p: dom.Page<Msg>) {
     let d = a.player.done.clone()
+    if a.env.is_native() { if a.book_at(d.busy) is .Some(i) { if a.library.books[i].source == "device" { a.complete_own(mut p, i); return } } }
     let o = rules.Out.new()
     o.open('{'); o.key("finished"); o.flag(d.finished)
     // Only a book heard to its end, or begun anew, says where; the others keep their place and are no dated event.
@@ -96,12 +97,20 @@ fn App.completed(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
         a.player.done.error_of = d.busy
         return
     }
+    if a.env.is_native() && at is .Some(i) { a.complete_own(mut p, i); a.mend_library(mut p, d.busy, h.text) }
     if d.end is .Some(e) {
         a.player.mutations += 1
         let x = plain_place(d.busy, e.track, e.seconds, e.clock, e.length, summary.updated_at, .Some(d.finished))
         a.note_answered(mut p, rules.synced(x, rules.iso_date(a.now), .None))
     }
+    a.completed_as(mut p, d, move summary)
+}
+/// What follows once it is known how far the book is now.
+fn App.completed_as(mut a: App, mut p: dom.Page<Msg>, d: Completion, move summary: rules.BookProgress) {
+    let at = a.book_at(d.busy)
+    a.player.done.busy = ""
     a.settle_intent(mut p, d.busy, d.intent)
+    if d.finished { a.phone.files.finished = d.busy.clone() }
     if at is .Some(i) { let before = a.library.books[i].reading_status(); a.library.books[i].progress = .Some(summary); a.place_shown(i, before) }
     if a.player.book == Option<str>.Some(d.busy.clone()) && (d.finished || d.unplays) { a.clear_session(mut p) }
     if d.finished && d.end is .Some { a.player.rating.completed = d.busy.clone() }

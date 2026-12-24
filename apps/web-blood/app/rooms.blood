@@ -43,7 +43,7 @@ fn App.settle_rooms(mut a: App, mut p: dom.Page<Msg>) {
 }
 
 priv fn App.refresh_stores(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
-    if a.audible_shown() && a.can_look_at_audible() { a.at_audible(mut p, .Refresh, h) }
+    if a.audible_shown() { if a.can_look_at_audible() { a.at_audible(mut p, .Refresh, h) } else { a.load_catalog(mut p, false) } }
     if a.libro.open && !a.libro.admin { if a.libro.state is .Some(x) { if x.owners.len() > 0 { a.at_libro(mut p, .Refresh, h) } } }
 }
 
@@ -62,8 +62,8 @@ fn App.draw_room(a: App, mut v: dom.View<Msg>, r: Corner) {
         .Windows => a.draw_windows(mut v)
         .Settings => a.draw_settings(mut v)
         // What a store has, and above it the accounts and what is being fetched.
-        .Store => if a.purchases.source != Source.Audible { a.draw_libro(mut v, false) }
-        .StoreSettings => if a.audible_shown() { a.draw_audible(mut v) }
+        .Store => { if a.purchases.source != Source.Audible { a.draw_libro(mut v, false) } else { v.skip() }; if a.audible_shown() { a.draw_bought(mut v) } }
+        .StoreSettings => { let on = a.audible_shown(); if on { a.draw_audible(mut v) } else { v.skip() }; a.draw_accounts(mut v); if on { a.draw_audible_activity(mut v) } }
     }
 }
 /// The same from outside, where the part may still be missing.

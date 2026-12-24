@@ -32,7 +32,7 @@ priv fn track_of(src: str) -> u64 { if src.contains("-t1/") { 1 } else if src.co
 /// Hands the app what it would hear, and then carries out what it asks for.
 priv fn Room.tell(mut r: Room, m: Msg, status: u32, text: str) {
     r.a.now = r.now
-    if r.element.len() > 0 { r.a.player.sound = Sound { at: r.at, length: if r.ready { LENGTHS[track_of(r.src)] } else { rules.NAN }, ready: if r.ready { 4 } else { 0 }, paused: r.paused, error: 0 } }
+    if r.element.len() > 0 { r.a.sound_stands(Sound { at: r.at, length: if r.ready { LENGTHS[track_of(r.src)] } else { rules.NAN }, ready: if r.ready { 4 } else { 0 }, paused: r.paused, error: 0 }) }
     handle(mut r.a, mut r.p, m, dom.Heard { now: r.now, status, text: text.clone() })
     // Another track or address is another element.
     if r.a.player.element != r.element || r.a.player.src != r.src { r.a.player.drawn = true; r.element = r.a.player.element.clone(); r.src = r.a.player.src.clone(); r.ready = false; r.at = 0.0; r.paused = true }
@@ -70,7 +70,7 @@ priv fn Room.carry(mut r: Room, x: Asked) {
         "stop" => { let id = rules.to_number(x.details).to_u32(); r.asked = [q.clone() for q in r.asked if q.id != id] }
         "sound" => {
             if number_in(x.details, "at") is .Some(to) { r.at = to; r.real.push((r.element.clone(), to)) }
-            match text_in(x.details, "act") { "play" => if r.paused && r.src.len() > 0 { r.paused = false; r.asked.push(Asked { id: 0, what: "event", details: "play", due: r.now }) }, "pause" => if !r.paused { r.paused = true; r.asked.push(Asked { id: 0, what: "event", details: "pause", due: r.now }) }, _ => () }
+            match text_in(x.details, "act") { "play" => if r.paused && r.src.len() > 0 { r.begin_anew(); r.paused = false; r.asked.push(Asked { id: 0, what: "event", details: "play", due: r.now }) }, "pause" => if !r.paused { r.paused = true; r.asked.push(Asked { id: 0, what: "event", details: "pause", due: r.now }) }, _ => () }
             r.answer(x.id, 1, "")
         }
         "now" => r.answer(x.id, 3, "")
@@ -115,6 +115,13 @@ priv fn Room.place(mut r: Room, track: str, at: f64, clock: f64) {
     r.server = "{\"bookId\":\"b\",\"trackId\":\"$track\",\"positionSeconds\":${rules.number(at)},\"bookPositionSeconds\":${rules.number(clock)},\"durationSeconds\":null,\"updatedAt\":\"${rules.iso_date(r.now + r.revision.to_f64())}\"}"
 }
 
+/// A browser that is told to play at the end of a file begins it anew. Only the last file may be, by somebody who asks for it.
+priv fn Room.begin_anew(mut r: Room) {
+    let k = track_of(r.src)
+    if r.at < LENGTHS[k] { return }
+    if k + 1 < LENGTHS.len() { r.wrong.push("${r.element} was begun anew at its end") }
+    r.at = 0.0
+}
 /// Lets time pass: the sound plays, files load, timers run out and answers come.
 priv fn Room.pass(mut r: Room, ms: f64) {
     let end = r.now + ms
@@ -145,7 +152,7 @@ priv fn a_library() -> Vec<rules.Book> {
 }
 /// A page opened with what is in the store.
 priv fn open_room(dice: Dice, store: Map<str, str>, now: f64, real: Vec<(str, f64)>, server: str, revision: u64) -> Room {
-    let r = Room { a: App { env: Env { origin: "http://h", dice: dice.clone() } }, p: dom.Page.new<Msg>(), now, dice: Dice { s: [dice.s[0] ^ 77, dice.s[1], dice.s[2], dice.s[3] ^ now.to_u64()] }, store: store.clone(), real: real.clone(), server: server.clone(), revision }
+    let r = Room { a: App { env: Env { origin: "http://h", dice: dice.clone() }, parts: Parts { here: [.Soon] } }, p: dom.Page.new<Msg>(), now, dice: Dice { s: [dice.s[0] ^ 77, dice.s[1], dice.s[2], dice.s[3] ^ now.to_u64()] }, store: store.clone(), real: real.clone(), server: server.clone(), revision }
     r.a.now = now
     r.a.env.store = store.clone()
     r.a.user = .Some(User { id: "u", username: "U" })
@@ -254,4 +261,56 @@ test "a book whose files were numbered anew stays where it was" {
     r.pass(3000.0)
     assert (r.a.player.position - at).abs() < 0.001
     assert (r.at - at).abs() < 0.001
+}
+
+test "a place at the end of a file goes on with the next one and never back to its beginning" {
+    let dice = Dice { s: [3, 0x9E3779B97F4A7C15, 11, 42] }
+    let end = LENGTHS[0]
+    // Play where the listener put it, while a page that was loaded anew gets its sound, and once it has it.
+    for when in 0..3u64 {
+        let r = open_room(dice, Map.new<str, str>(), 1700000000000.0, [("b-t0", 0.0), ("b-t0", end), ("b-t1", 0.0)], "null", 0)
+        r.tell(.Player(.Play(0)), 0, "")
+        r.pass(9000.0)
+        r.tell(.Player(.Toggle), 0, "")
+        r.a.seek_to(mut r.p, end, "button")
+        r.carry_out()
+        r.pass(6000.0)
+        assert r.paused && r.element == "b-t0" && r.at == end
+        if when > 0 { let old = r; r = open_room(old.a.env.dice, old.store, old.now + 200.0, old.real, old.server, old.revision) }
+        if when == 2 { r.pass(9000.0) }
+        r.tell(.Player(.Toggle), 0, "")
+        r.pass(9000.0)
+        let trouble = if r.wrong.len() > 0 { r.wrong[0].clone() } else { "" }
+        assert trouble == ""
+        assert r.element == "b-t1"
+        assert !r.paused
+        assert r.at > 0.0
+    }
+}
+
+test "a browser that goes back to the beginning by itself does not take the place along" {
+    let dice = Dice { s: [5, 0x9E3779B97F4A7C15, 13, 42] }
+    for often in [1u64, 6] {
+        let r = open_room(dice, Map.new<str, str>(), 1700000000000.0, [("b-t0", 0.0)], "null", 0)
+        r.tell(.Player(.Play(0)), 0, "")
+        while r.at < 9.0 { r.pass(50.0) }
+        r.tell(.Player(.Sounding), 0, "")
+        for k in 0..often {
+            r.at = 0.0; r.paused = true
+            r.tell(.Player(.Ticked), 0, "")
+            r.tell(.Player(.Stopped), 0, "")
+            // Nothing of it may be kept or told from now on.
+            if k == 0 { r.real = [x.clone() for x in r.real if x.1 > 5.0] }
+        }
+        r.pass(6000.0)
+        let trouble = if r.wrong.len() > 0 { r.wrong[0].clone() } else { "" }
+        assert trouble == ""
+        assert r.a.player.position > 8.0
+        assert often > 1 || r.at > 8.0
+        r.tell(.Player(.Toggle), 0, "")
+        r.pass(3000.0)
+        assert !r.paused
+        assert r.a.player.seek is .None
+        assert r.at > 9.0
+    }
 }

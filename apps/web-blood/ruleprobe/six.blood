@@ -1,0 +1,37 @@
+/// Group 6: what a gift from a stranger may hold.
+namespace ruleprobe
+
+priv fn or_no(s: Option<str>) -> str { if s is .Some(t) { rules.json_text(t) } else { "null" } }
+priv fn assets_of(text: str) -> Vec<rules.GiftAsset> { let x = rules.read_json(text) ?? rules.Json.Null; let l = x.items() ?? []; [rules.GiftAsset { name: y.at("name").words() ?? "", kind: y.at("kind").words() ?? "", size: y.at("size").amount() ?? rules.NAN, sha: y.at("sha256").words() ?? "" } for y in l] }
+priv fn words_json(w: rules.GiftWords) -> str { let o = rules.Out.new(); w.write(mut o); o.done() }
+priv fn preview_json(g: rules.GiftPreview) -> str {
+    let o = rules.Out.new()
+    o.open('['); o.text(g.gift); o.text(g.room); o.number(g.expires); o.number(g.size); o.text(g.sha); o.text(g.sender); o.text(g.title)
+    for s in [g.author.clone(), g.summary.clone(), g.message.clone()] { o.raw(or_no(s)) }
+    o.raw(json(g.formats)); o.text(g.cover); rules.put_assets(mut o, g.assets); o.raw(words_json(g.words)); o.raw(if g.ice.len() > 0 { g.ice.clone() } else { "null" })
+    o.close(']')
+    o.done()
+}
+priv fn gift_preview(text: str, now: f64) -> str { try { preview_json(rules.read_gift_preview(text, now)?) } catch { _ => "null" } }
+priv fn gift_words(text: str, assets: Option<str>) -> str {
+    let l: Option<Vec<rules.GiftAsset>> = if assets is .Some(s) { .Some(assets_of(s)) } else { .None }
+    let x = rules.read_json(text) ?? { return "null" }
+    try { words_json(rules.read_gift_words(x, l)?) } catch { _ => "null" }
+}
+priv fn gift_book(gift: str, assets: str, said: str) -> str {
+    let l = assets_of(assets)
+    let x = rules.read_json(said) ?? { return "null" }
+    try { let w = rules.read_gift_words(x, .Some(l.clone()))?; rules.gift_fits(gift, l, w)?; rules.gift_book(gift, l, w, "NOW", false) } catch { _ => "null" }
+}
+
+fn six(f: str, a: Args) -> Option<str> {
+    .Some(match f {
+        "giftLink" => if rules.read_gift_link(a.s(0)) is .Some(l) { let v: Vec<str> = [l.broker.clone(), l.token.clone(), l.preview_key.clone(), l.signing_key.clone(), l.gift_id.clone()]; json(v) } else { "null" },
+        "giftPreview" => gift_preview(a.s(0), a.n(1))
+        "giftWords" => gift_words(a.s(0), a.os(1))
+        "giftMap" => "${rules.is_gift_map(a.s(0), a.n(1))}"
+        "giftBook" => gift_book(a.s(0), a.s(1), a.s(2))
+        "giftRecovery" => try { rules.read_recovery(a.s(0), a.s(1))?.said() } catch { _ => "null" }
+        _ => return .None,
+    })
+}

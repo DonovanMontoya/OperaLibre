@@ -26,7 +26,7 @@ enum GamesMsg { Open, Show(Game), Match(u32, MatchMsg), Sort(SortMsg), Folio(u32
 @inline(never)
 fn App.at_games(mut a: App, mut p: dom.Page<Msg>, m: GamesMsg, h: dom.Heard) {
     match m {
-        .Open => { a.knock(mut p, "LIGHT"); if a.settings.tab == Tab.Games { return }; a.settings.tab = .Games; a.begin_game(mut p, .Match) }
+        .Open => { a.settings.tab = .Games; a.begin_game(mut p, .Match) }
         .Show(g) => if g != a.games.game { a.begin_game(mut p, g) }
         .Match(n, x) => if n == a.games.round && a.settings.tab == Tab.Games { a.at_match(mut p, x, h) }
         .Folio(n, x) => if n == a.games.round && a.settings.tab == Tab.Games { a.at_folio(mut p, x, h) }

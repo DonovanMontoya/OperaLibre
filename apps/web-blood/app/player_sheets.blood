@@ -30,7 +30,7 @@ fn App.settle_sheet(mut a: App, mut p: dom.Page<Msg>) {
 fn sheet(mut v: dom.View<Msg>, class: str, keeps: bool, id: str, close: str, body: |mut dom.View<Msg>| -> ()) {
     v.el("div", "sleep-sheet-layer") { mut v =>
         v.attr("role", "presentation")
-        v.el("button", "sleep-sheet-scrim") { mut v => v.attr("aria-label", close); plain(mut v, .Player(.CloseSheet)) }
+        v.el("button", "sleep-sheet-scrim") { mut v => v.attr("aria-label", close); plain(mut v, .Player(.LeaveSheet)) }
         v.el("section", class) { mut v =>
             v.attrs("tabindex=-1|role=dialog|aria-modal=true"); v.attr("aria-labelledby", id)
             if keeps { v.attr("data-modal-keep-scroll", "true") }
@@ -45,7 +45,7 @@ fn sheet_title(mut v: dom.View<Msg>, i: Icon, kicker: str, id: str, title: str) 
 }
 
 fn App.draw_sheets(a: App, mut v: dom.View<Msg>) {
-    match a.player.sheet_shown { .None => (), .Speed => a.draw_speed_sheet(mut v), .Sleep => a.draw_sleep_sheet(mut v), .Chapters => a.draw_chapter_sheet(mut v), .Details => a.draw_details_sheet(mut v), .Clips => a.draw_clips_sheet(mut v) }
+    match if a.env.is_native() { a.phone.leaving } else { a.player.sheet_shown } { .None => (), .Speed => a.draw_speed_sheet(mut v), .Sleep => a.draw_sleep_sheet(mut v), .Chapters => a.draw_chapter_sheet(mut v), .Details => a.draw_details_sheet(mut v), .Clips => a.draw_clips_sheet(mut v) }
 }
 
 priv fn App.draw_speed_sheet(a: App, mut v: dom.View<Msg>) {
@@ -53,7 +53,7 @@ priv fn App.draw_speed_sheet(a: App, mut v: dom.View<Msg>) {
         grabber(mut v, "sleep-sheet-grabber")
         v.el("header", "") { mut v => sheet_title(mut v, icon_gauge(), "Speed and volume", "speed-sheet-title", "Playback"); close_button(mut v) }
         v.words("p", "sleep-sheet-hint", "Fine-tune the pace in 0.05× steps or jump to a familiar preset.")
-        a.draw_speed(mut v)
+        a.draw_speed(mut v, false)
         if a.playing_book() is .Some(i) {
             v.el("div", "speed-sheet-volume") { mut v =>
                 v.el("label", "eyebrow") { mut v => v.attr("for", "speed-sheet-book-volume"); icon(mut v, icon_volume2(), 13, true); v.text(" Book Volume") }
@@ -75,7 +75,7 @@ priv fn App.draw_level(a: App, mut v: dom.View<Msg>) {
         v.el("div", "book-volume-heading") { mut v => marked(mut v, "output", "", "aria-live=polite", rules.gain_label(db)); v.words("span", "", "1 dB steps") }
         v.el("div", "book-volume-slider-row") { mut v =>
             v.el("button", "") { mut v => v.attr("aria-label", "Decrease amplification by 1 decibel"); v.flag("disabled", db <= rules.GAIN_DB_MIN); plain(mut v, .Player(.Level(.Step(false)))); icon(mut v, icon_minus(), 17, true) }
-            v.el("input", "") { mut v => v.attrs("id=speed-sheet-book-volume|type=range|min=-6"); v.attr("max", rules.number(most)); v.attr("step", "1"); v.attr("aria-valuetext", rules.gain_label(db)); v.value(rules.number(db)); v.on("input", .Player(.Level(.Slide))) }
+            v.el("input", "") { mut v => v.attrs("id=speed-sheet-book-volume|type=range|min=-6"); v.attr("max", rules.number(most)); v.attr("step", "1"); v.attr("aria-valuetext", rules.gain_label(db)); v.value(rules.number(db)); v.on("input", .Player(.Level(.Slide))); if a.env.is_native() { v.on("pointerdown", .Phone(.DeskMsg(.LevelHeld))); v.on("pointerup", .Phone(.DeskMsg(.LevelLeft))); v.on("pointercancel", .Phone(.DeskMsg(.LevelLeft))) } }
             v.el("button", "") { mut v => v.attr("aria-label", "Increase amplification by 1 decibel"); v.flag("disabled", db >= most); plain(mut v, .Player(.Level(.Step(true)))); icon(mut v, icon_plus(), 17, true) }
         }
         v.el("div", "book-volume-range-labels") { mut v => v.attr("aria-hidden", "true"); v.words("span", "", rules.gain_label(rules.GAIN_DB_MIN)); v.words("span", "", if most == 0.0 { "Original" } else { "+24 dB" }) }
@@ -175,7 +175,7 @@ priv fn App.draw_details_sheet(a: App, mut v: dom.View<Msg>) {
     let finished = b.reading_status() == rules.ReadingStatus.Finished
     v.el("div", "sleep-sheet-layer") { mut v =>
         v.attr("role", "presentation")
-        v.el("button", "sleep-sheet-scrim") { mut v => v.attr("aria-label", "Close book details"); plain(mut v, .Player(.CloseSheet)) }
+        v.el("button", "sleep-sheet-scrim") { mut v => v.attr("aria-label", "Close book details"); plain(mut v, .Player(.LeaveSheet)) }
         v.el("section", "details-sheet") { mut v =>
             v.attrs("tabindex=-1|role=dialog|aria-modal=true|aria-labelledby=details-sheet-title")
             grabber(mut v, "details-sheet-grabber")

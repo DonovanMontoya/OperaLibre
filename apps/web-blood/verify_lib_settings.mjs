@@ -12,7 +12,7 @@ const left_out = new Set(), LATER = [/^\/api\/experimental-features\//, /^\/api\
 // An answer with an ETag that the asker already has is sent as 304.
 export async function serve(dist, api) {
   // Only files that are there now, by the address each one has: a request never becomes a path.
-  const files = new Map(fs.readdirSync(dist, { recursive: true, withFileTypes: true }).filter(e => e.isFile()).map(e => path.join(e.parentPath, e.name)).map(f => ["/" + path.relative(dist, f).split(path.sep).join("/"), f]));
+  const list = dist => new Map(fs.readdirSync(dist, { recursive: true, withFileTypes: true }).filter(e => e.isFile()).map(e => path.join(e.parentPath, e.name)).map(f => ["/" + path.relative(dist, f).split(path.sep).join("/"), f])); let files = list(dist);
   const asked = [], s = http.createServer((q, r) => { let b = ""; q.on("data", d => b += d).on("end", async () => {
     const u = q.url.split("?")[0], f = files.get(u === "/" ? "/index.html" : u);
     if (!u.startsWith("/api/") && f) { r.writeHead(200, { "content-type": TYPES[f.split(".").pop()] ?? "text/plain" }); return r.end(fs.readFileSync(f)); }
@@ -21,7 +21,7 @@ export async function serve(dist, api) {
     let x = known || [404, { message: "Not here" }]; if (typeof x === "function") x = await x({ body: b ? JSON.parse(b) : null, url: q.url, nth: asked.filter(a => a[0] === q.method && a[1] === q.url).length }); if (x === "drop") return q.socket.destroy();
     const h = { "content-type": picture ? "image/png" : "application/json", ...x[2] }; if (h.ETag && h.ETag === q.headers["if-none-match"]) { r.writeHead(304, { ETag: h.ETag }); return r.end(); }
     r.writeHead(x[0], h); r.end(typeof x[1] === "string" || Buffer.isBuffer(x[1]) ? x[1] : JSON.stringify(x[1])); }); });
-  await new Promise(done => s.listen(0, "127.0.0.1", done)); return { asked, url: `http://127.0.0.1:${s.address().port}`, stop: () => { s.closeAllConnections(); s.close(); } };
+  await new Promise(done => s.listen(0, "127.0.0.1", done)); return { asked, change: dist => { files = list(dist); }, url: `http://127.0.0.1:${s.address().port}`, stop: () => { s.closeAllConnections(); s.close(); } };
 }
 // The page without what may differ: attribute order, adjoining pieces of text, React's wrapper, the numbers in its ids and
 // whether a picture came within a fifth of a second. Pictures out of sight are loaded too, so that all of them are there.
@@ -35,7 +35,7 @@ const shown = ({ hide, only: part }) => { const skip = new Set(hide.flatMap(h =>
   const outer = [...document.documentElement.attributes].map(x => ` ${x.name}="${x.value}"`).sort().join(""), beside = [...document.body.children].filter(x => x.id !== "root" && x.tagName !== "SCRIPT").map(w).join("");
   return `<html${outer}>${[...root.childNodes].map(w).join("")}${beside}`; };
 const quiet = ms => new Promise(done => { const from = performance.now(); let t = setTimeout(end, ms); const most = setTimeout(end, 5000), eye = new MutationObserver(() => { clearTimeout(t); t = setTimeout(end, ms); }); function end() { if (performance.now() - from < 5000 && (globalThis.$asking || !document.querySelector("main:not(.startup-shell)") || [...document.images].some(x => !x.complete) || document.getAnimations().some(x => x.playState === "running" && x.effect.getComputedTiming().endTime !== Infinity))) { t = setTimeout(end, ms); return; } clearTimeout(t); clearTimeout(most); eye.disconnect(); done(); } eye.observe(document, { subtree: true, childList: true, attributes: true, characterData: true }); });
-export const browser = await chromium.launch({ executablePath: exe, args: ["--blink-settings=lazyLoadEnabled=false", "--host-resolver-rules=MAP *.lan 127.0.0.1"] }); const DEFAULTS = { "GET /api/health": [200, { ok: true, ready: true, serverId: "srv-1" }] }, waiting = [];
+export const browser = await chromium.launch({ executablePath: exe, args: ["--blink-settings=lazyLoadEnabled=false", "--host-resolver-rules=MAP *.lan 127.0.0.1", "--disable-features=WebRtcHideLocalIpsWithMdns"] }); const DEFAULTS = { "GET /api/health": [200, { ok: true, ready: true, serverId: "srv-1" }] }, waiting = [];
 // `now` stops the clock at that moment for both, `zone` is where the reader lives, `platform` stands in for a phone's
 // shell, and `only` compares one element instead of the page.
 // `look` compares pictures of the page too, or of one element, but for a few hundred dots: React cuts sentences into pieces, which moves letters by a hair. `calm` asks for less motion, `hide` leaves elements out, `ignore` requests, and `count` compares how often each is made.
@@ -53,7 +53,7 @@ async function run(name, { api = {}, store = {}, steps = [], width = 1200, heigh
         const methods = { ScreenOrientation: ["lock", "unlock", "orientation"], AppIcon: ["current", "select"], StatusBar: ["setStyle"], Haptics: ["impact", "selectionStart", "selectionChanged", "selectionEnd"] }; let icon = "Fern";
         globalThis.$native = []; globalThis.$fails = new Set(); globalThis.CapacitorCustomPlatform = { name: platform, plugins: {} };
         globalThis.Capacitor = { getPlatform: () => platform, PluginHeaders: Object.entries(methods).map(([name, l]) => ({ name, methods: l.map(name => ({ name, rtype: "promise" })) })),
-          nativePromise: async (name, method, how) => { $native.push(`${name}.${method} ${JSON.stringify(how ?? {})}`); await new Promise(d => setTimeout(d, 30)); if ($fails.has(name)) throw Error(`${name} refused`); if (method === "select") icon = how.name; return method === "orientation" ? { type: "portrait-primary" } : name === "AppIcon" ? { name: icon } : undefined; } };
+          nativePromise: async (name, method, how) => { if (!methods[name]) throw Error(`"${name}" plugin is not implemented`); /* as a phone says of a plugin it lacks */ $native.push(`${name}.${method} ${JSON.stringify(how ?? {})}`); await new Promise(d => setTimeout(d, 30)); if ($fails.has(name)) throw Error(`${name} refused`); if (method === "select") icon = how.name; return method === "orientation" ? { type: "portrait-primary" } : name === "AppIcon" ? { name: icon } : undefined; } };
       }
       if (noGl) { const real = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (kind, ...x) { return kind === "webgl2" ? null : real.call(this, kind, ...x); }; }
       // A sound system that only writes down: every source that is started, with all its sound passes through on the way to the

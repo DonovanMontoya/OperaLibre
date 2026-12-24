@@ -33,17 +33,18 @@ fn App.player_gain(a: App) -> f64 { if a.playing_book() is .Some(i) { a.gain_of(
 
 /// Whether this page can make the sound louder than it is: only a mixer can, only for sound from its own server, and
 /// WebKit's mixer spoils the sound of a media element.
-fn App.can_boost(a: App) -> bool { a.env.tunes && !a.env.webkit && a.server_url() == a.env.origin }
+fn App.can_boost(a: App) -> bool { if a.env.is_native() { return a.phone_boosts() }; a.env.tunes && !a.env.webkit && a.server_url() == a.env.origin }
 
 /// Sends the sound through the mixer once a book asks for more than its own level. Others never go there.
 fn App.lift(mut a: App, mut p: dom.Page<Msg>, gain: f64) {
-    if a.player.element.len() == 0 || !a.can_boost() || a.player.src.len() == 0 { return }
+    if a.phone.engine.on || a.player.element.len() == 0 || !a.can_boost() || a.player.src.len() == 0 { return }
     if a.player.level.lifted != a.player.element { if gain <= 1.0 { return }; a.player.level.lifted = a.player.element.clone(); a.player.applied = "" }
     let _ = p.ask("lift", "{\"on\":\"$SOUND_ELEMENT\",\"gain\":${rules.number(gain)}}", .Some(.Player(.Level(.Lifted))))
 }
 
 /// Speed and volume of the element, whenever either or the element changed.
 fn App.settle_level(mut a: App, mut p: dom.Page<Msg>) {
+    if a.env.is_native() && a.engine_levels(mut p) { return }
     let gain = a.player_gain()
     let lifted = a.player.level.lifted == a.player.element
     let volume = if lifted { a.player.volume } else { a.player.volume * rules.least(1.0, gain) }

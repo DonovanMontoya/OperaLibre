@@ -18,7 +18,7 @@ struct PopOut {
 enum PopMsg { Toggle, Told, Play, Key, Arrow, Return, Speed }
 
 /// A floating window where the browser has one, else an ordinary one. On a phone that would only be another tab.
-fn App.can_pop(a: App) -> bool { a.env.floats || a.env.fine_pointer }
+fn App.can_pop(a: App) -> bool { !a.env.is_native() && (a.env.floats || a.env.fine_pointer) }
 
 fn App.settle_popout(mut a: App, mut p: dom.Page<Msg>) {
     let x = a.player.popout.clone()

@@ -42,16 +42,16 @@ export const browser = await chromium.launch({ executablePath: exe, args: ["--bl
 // nobody expects is refused and counts as different. With `once` React may have sent a change twice, but this app must not; `apart` names
 // what is stored differently on purpose. `writes` compares how often everything but looking is asked, `sees` lets the
 // requests through that parts not here yet would make, and `secret` must never reach storage, the console or an address.
-// `safe` serves both over HTTPS. `calm` asks for less motion, `hide` leaves elements out (with "!" in front also when only one app has them), `ignore` requests, and `count` compares how often each is made.
+// `safe` serves both over HTTPS and `touch` lets fingers touch them; `patience` is how many ms a click may wait. `calm` asks for less motion, `hide` leaves elements out (with "!" in front also when only one app has them), `ignore` requests, and `count` compares how often each is made.
 let nth = 0; const [part, parts] = (process.env.PART ?? "1/1").split("/").map(Number);
 export function scenario(name, o) { if (nth++ % parts === part - 1 && (!process.env.ONLY || new RegExp(process.env.ONLY).test(name))) waiting.push([name, o]); }
-async function run(name, { api = {}, store = {}, steps = [], width = 1200, height = 800, calm = true, hide = [], ignore = [], count = false, writes = false, once = false, apart = [], sees = [], secret = [], init = null, settle = 4, safe = false }, out) {
+async function run(name, { api = {}, store = {}, steps = [], width = 1200, height = 800, calm = true, hide = [], ignore = [], count = false, writes = false, once = false, apart = [], sees = [], secret = [], init = null, settle = 4, safe = false, touch = false, patience = 4000 }, out) {
   const leave = [...LATER.filter(x => !sees.some(y => String(x) === String(y))), ...ignore]; for (const x of leave) left_out.add(String(x));
   const both = await Promise.all([react, blood].map(async dist => {
-    const s = await serve(dist, { ...DEFAULTS, ...(typeof api === "function" ? api() : api) }, safe), c = await browser.newContext({ ignoreHTTPSErrors: safe, viewport: { width, height }, reducedMotion: calm ? "reduce" : "no-preference" }), p = await c.newPage(), wrong = [], talk = [], logged = []; let answers = [];
+    const s = await serve(dist, { ...DEFAULTS, ...(typeof api === "function" ? api() : api) }, safe), c = await browser.newContext({ ignoreHTTPSErrors: safe, viewport: { width, height }, hasTouch: touch, reducedMotion: calm ? "reduce" : "no-preference" }), p = await c.newPage(), wrong = [], talk = [], logged = []; let answers = [];
     p.on("dialog", async d => { talk.push(`${d.type()}: ${d.message()}`); const x = answers.shift(); if (x === undefined) wrong.push(`unexpected question: ${d.message()}`); await (x === undefined || x === false ? d.dismiss() : d.accept(typeof x === "string" ? x : undefined)).catch(() => 0); });
     p.on("console", m => logged.push(m.text()));
-    p.on("pageerror", e => wrong.push(String(e))); p.setDefaultTimeout(4000); const clean = x => x.replaceAll(s.url, "ORIGIN").replace(/operalibre-[0-9a-f]{8}/g, "operalibre-KEY");
+    p.on("pageerror", e => wrong.push(String(e))); p.setDefaultTimeout(patience); const clean = x => x.replaceAll(s.url, "ORIGIN").replace(/operalibre-[0-9a-f]{8}/g, "operalibre-KEY");
     await p.addInitScript(o => { const real = fetch; globalThis.$asking = 0; globalThis.fetch = async (...x) => { $asking++; try { return await real(...x); } finally { setTimeout(() => $asking--, 20); } }; if (!localStorage.getItem("seeded")) { for (const [k, v] of Object.entries(o)) localStorage.setItem(k, v.replaceAll("ORIGIN", location.origin)); localStorage.setItem("seeded", "1"); } }, store);
     if (init) await p.addInitScript(init);
     await p.goto(s.url); return { p, s, c, clean, wrong, talk, logged, expect: l => { if (answers.length) wrong.push(`${answers.length} questions were not asked`); answers = [...l]; } };

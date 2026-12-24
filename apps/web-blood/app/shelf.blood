@@ -104,6 +104,7 @@ struct Shelf {
     runs: Vec<Run> = []
     status_counts: [u64; 4] = [0, 0, 0, 0]
     reading_counts: [u64; 2] = [0, 0]
+    device_count: u64 = 0
 
     /// See `settle_look`.
     look: u64 = 0
@@ -134,7 +135,11 @@ fn Shelf.any_folded(s: Shelf) -> bool { s.folded_now().len() > 0 }
 priv fn Shelf.folded_now(s: Shelf) -> Vec<str> { for f in s.folded { if f.sort == s.sort.word() { return f.labels.clone() } }; [] }
 fn App.shown_view(a: App) -> ShelfView { if a.purchases.source != Source.Local { a.purchases.view } else if a.expanded() { a.shelf.wide_view } else { a.shelf.view } }
 /// Titles or authors under their letters, where the library has the window.
-fn App.lettered(a: App) -> bool { a.expanded() && a.shelf.sort is .Title | .Author }
+fn App.lettered(a: App) -> bool { (a.expanded() && a.shelf.sort is .Title | .Author) || (a.env.is_native() && a.shelf.sort == Sort.Title && a.phone_lettered()) }
+/// The iPad's whole shelf in rows, and the covers on an open phone.
+priv fn App.phone_lettered(a: App) -> bool { if a.phone.fold.posture != "closed" && a.phone.fold.axis == "vertical" { a.shown_view() == ShelfView.Grid } else { a.is_ipad() && a.phone.layout == Layout.Library && a.shown_view() != ShelfView.Grid && !a.shelf.searching() } }
+/// An upright iPad draws the covers of its narrow shelf as rows, and its buttons say so.
+fn App.toggled_view(a: App) -> ShelfView { let x = a.shown_view(); if x == ShelfView.Grid && a.is_ipad() && !a.is_landscape() && a.phone.layout != Layout.Library { .List } else { x } }
 
 fn App.order_words(a: App) -> str {
     let r = a.shelf.reversed
@@ -203,20 +208,13 @@ fn App.at_shelf(mut a: App, mut p: dom.Page<Msg>, m: ShelfMsg, h: dom.Heard) {
         .View(x) => {
             if source != Source.Local { a.purchases.view = x; a.keep(mut p, PURCHASE_VIEW, x.word()) } else if a.expanded() { a.shelf.wide_view = x; a.keep(mut p, WIDE_VIEW_MODE, x.word()) } else { a.shelf.view = x; a.keep(mut p, VIEW_MODE, x.word()) }
             // The same books in the same order; only how much of them is held at once differs.
-            if !a.shelf.stale && !a.shelf.waiting { a.make_leaves(); return }
+            if !a.shelf.stale && !a.shelf.waiting && !a.env.is_native() { a.make_leaves(); return }
         }
         .Search => { a.shelf.query = h.text.clone(); if a.shelf.searching() { a.queue.notice = "" } }
         .ClearSearch(stay) => { a.shelf.query = ""; if stay { let _ = p.ask("focus", "{\"on\":\".library-search input\",\"move\":true}", .None) } }
-        .Filters => { a.shelf.filters_open = !a.shelf.filters_open; if !a.shelf.filters_open { a.forget_facet_search() } }
-        .CloseFilters => { a.shelf.filters_open = false; a.forget_facet_search(); let _ = p.ask("focus", "{\"on\":\".library-filter-toggle\",\"move\":true}", .None) }
-        .ClearFilters => { a.shelf.status = .All; a.shelf.device_only = false; a.shelf.reading = .All; a.shelf.genres.chosen = []; a.shelf.tags.chosen = [] }
         .Status(x) => a.shelf.status = x
         .DeviceOnly => a.shelf.device_only = !a.shelf.device_only
         .Reading(x) => a.shelf.reading = if a.shelf.reading == x { .All } else { x }
-        .Facet(g, i) => { if g == rules.FacetGroup.Genres { let k = a.shelf.genres.options[i.to_u64()].key.clone(); rules.toggle_facet(mut a.shelf.genres.chosen, k) } else { let k = a.shelf.tags.options[i.to_u64()].key.clone(); rules.toggle_facet(mut a.shelf.tags.chosen, k) } }
-        .Drop(g, i) => { if g == rules.FacetGroup.Genres { let k = a.shelf.genres.chosen[i.to_u64()].clone(); rules.toggle_facet(mut a.shelf.genres.chosen, k) } else { let k = a.shelf.tags.chosen[i.to_u64()].clone(); rules.toggle_facet(mut a.shelf.tags.chosen, k) } }
-        .FacetSearch(g) => { if g == rules.FacetGroup.Genres { a.shelf.genres.query = h.text.clone() } else { a.shelf.tags.query = h.text.clone() }; return }
-        .FacetMore(g) => { if g == rules.FacetGroup.Genres { a.shelf.genres.expanded = !a.shelf.genres.expanded } else { a.shelf.tags.expanded = !a.shelf.tags.expanded }; return }
         .Fold(i) => { let at = a.shelf.visible[a.shelf.runs[i.to_u64()].from]; a.fold(at); a.keep_folds(mut p) }
         .UnfoldAll => { rules.unfold_all(mut a.shelf.folded, a.shelf.sort.word()); a.shelf.folds = []; a.keep_folds(mut p) }
         .Pick(i) => { a.select_book(mut p, i.to_u64()); return }
@@ -234,12 +232,31 @@ fn App.at_shelf(mut a: App, mut p: dom.Page<Msg>, m: ShelfMsg, h: dom.Heard) {
         .Labels => a.got_labels(h.text)
         .Positions => { let n = numbers(h.text); for i in 0..n.len() { if a.shelf.by_position[i] != NOWHERE { a.shelf.by_position[i] = n[i] } }; a.shelf.waiting = false }
         .Letters => a.got_letters(h.text)
-        .GenreOrder => { order_choices(mut a.shelf.genres, numbers(h.text)); a.shelf.waiting = false }
-        .TagOrder => { order_choices(mut a.shelf.tags, numbers(h.text)); a.shelf.waiting = false }
         _ => { a.at_rows(mut p, m, h); return }
     }
     a.arrange_shelf()
 }
+
+/// The panel of filters, which comes soon after the first screen.
+fn App.at_filters(mut a: App, mut p: dom.Page<Msg>, m: ShelfMsg, h: dom.Heard) {
+    match m {
+        .Filters => { a.shelf.filters_open = !a.shelf.filters_open; if !a.shelf.filters_open { a.forget_facet_search() } }
+        .CloseFilters => { a.shelf.filters_open = false; a.forget_facet_search(); let _ = p.ask("focus", "{\"on\":\".library-filter-toggle\",\"move\":true}", .None) }
+        .ClearFilters => { a.shelf.status = .All; a.shelf.device_only = false; a.shelf.reading = .All; a.shelf.genres.chosen = []; a.shelf.tags.chosen = [] }
+        .Facet(g, i) => { if g == rules.FacetGroup.Genres { let k = a.shelf.genres.options[i.to_u64()].key.clone(); rules.toggle_facet(mut a.shelf.genres.chosen, k) } else { let k = a.shelf.tags.options[i.to_u64()].key.clone(); rules.toggle_facet(mut a.shelf.tags.chosen, k) } }
+        .Drop(g, i) => { if g == rules.FacetGroup.Genres { let k = a.shelf.genres.chosen[i.to_u64()].clone(); rules.toggle_facet(mut a.shelf.genres.chosen, k) } else { let k = a.shelf.tags.chosen[i.to_u64()].clone(); rules.toggle_facet(mut a.shelf.tags.chosen, k) } }
+        .FacetSearch(g) => { if g == rules.FacetGroup.Genres { a.shelf.genres.query = h.text.clone() } else { a.shelf.tags.query = h.text.clone() }; return }
+        .FacetMore(g) => { if g == rules.FacetGroup.Genres { a.shelf.genres.expanded = !a.shelf.genres.expanded } else { a.shelf.tags.expanded = !a.shelf.tags.expanded }; return }
+        .GenreOrder => { order_choices(mut a.shelf.genres, numbers(h.text)); a.shelf.waiting = false }
+        .TagOrder => { order_choices(mut a.shelf.tags, numbers(h.text)); a.shelf.waiting = false }
+        _ => ()
+    }
+    a.arrange_shelf()
+}
+@inline(never)
+fn App.gather_choices(mut a: App, mut p: dom.Page<Msg>, genres: bool) { if genres { a.gather_genres(mut p) } else { a.gather_tags(mut p) } }
+priv fn App.gather_genres(mut a: App, mut p: dom.Page<Msg>) { gather(mut a.shelf.genres, a.library.books, .Genres); let t: Vec<str> = [o.label.clone() for o in a.shelf.genres.options]; a.rank(mut p, t, "", .GenreOrder) }
+priv fn App.gather_tags(mut a: App, mut p: dom.Page<Msg>) { gather(mut a.shelf.tags, a.library.books, .Tags); let t: Vec<str> = [o.label.clone() for o in a.shelf.tags.options]; a.rank(mut p, t, "", .TagOrder) }
 
 /// The panel starts afresh each time it opens.
 priv fn App.forget_facet_search(mut a: App) { a.shelf.genres.query = ""; a.shelf.genres.expanded = false; a.shelf.tags.query = ""; a.shelf.tags.expanded = false }
@@ -274,9 +291,10 @@ priv fn App.arrange(mut a: App, mut p: dom.Page<Msg>) {
         if sort.groups() && a.shelf.labels_for != a.label_name() { a.ask_labels(mut p); return }
         if sort is .Series | .Tag && a.shelf.by_position.len() != n { a.ask_positions(mut p); return }
         if a.lettered() && a.shelf.letters_for != sort { a.make_letters(mut p); if a.shelf.waiting { return } }
+        // Nothing can be chosen, and the panel cannot be open, before what draws it is here.
         let both = a.shelf.filters_open
-        if (both || a.shelf.genres.chosen.len() > 0) && !a.shelf.genres.counted { gather(mut a.shelf.genres, a.library.books, .Genres); let t: Vec<str> = [o.label.clone() for o in a.shelf.genres.options]; a.rank(mut p, t, "", .GenreOrder); return }
-        if (both || a.shelf.tags.chosen.len() > 0) && !a.shelf.tags.counted { gather(mut a.shelf.tags, a.library.books, .Tags); let t: Vec<str> = [o.label.clone() for o in a.shelf.tags.options]; a.rank(mut p, t, "", .TagOrder); return }
+        if (both || a.shelf.genres.chosen.len() > 0) && !a.shelf.genres.counted { a.gather_choices(mut p, true); return }
+        if (both || a.shelf.tags.chosen.len() > 0) && !a.shelf.tags.counted { a.gather_choices(mut p, false); return }
     }
     a.shelf.stale = false
     a.arrange_queue()
@@ -448,17 +466,20 @@ priv fn App.filter_books(mut a: App) {
     if open { for i in 0..a.shelf.genres.options.len() { a.shelf.genres.options[i].count = 0 }; for i in 0..a.shelf.tags.options.len() { a.shelf.tags.options[i].count = 0 } }
     a.shelf.status_counts = [0, 0, 0, 0]
     a.shelf.reading_counts = [0, 0]
+    a.shelf.device_count = 0
     let visible: Vec<u64> = []
     for i in a.shelf.sorted {
         if words.len() > 0 && !rules.matches_search(a.shelf.hay[i], words) { continue }
         let is: u64 = match a.library.books[i].reading_status() { .InProgress => 1, .NotStarted => 2, .Finished => 3 }
         let status = a.shelf.status == StatusFilter.All || STATUSES[is] == a.shelf.status
-        let device = !a.shelf.device_only
+        let kept = a.env.is_native() && (a.is_demo() || a.phone.files.whole.get_cloned(a.library.books[i].id) is .Some)
+        let device = !a.shelf.device_only || kept
         let kind = if open || a.shelf.reading != rules.ReadingFilter.All { a.reading_of(a.library.books[i]) } else { rules.ReadingFilter.All }
         let reading = a.shelf.reading == rules.ReadingFilter.All || kind == a.shelf.reading
         let (genres, tags) = (has_one(a.shelf.genres, i), has_one(a.shelf.tags, i))
         if genres && tags && device && reading { a.shelf.status_counts[0] += 1; a.shelf.status_counts[is] += 1; if status { visible.push(i) } }
         if !open { continue }
+        if status && genres && tags && reading && kept { a.shelf.device_count += 1 }
         if status && tags && device && reading { for k in a.shelf.genres.of_book[i] { a.shelf.genres.options[k.to_u64()].count += 1 } }
         if status && genres && device && reading { for k in a.shelf.tags.of_book[i] { a.shelf.tags.options[k.to_u64()].count += 1 } }
         if status && genres && tags && device { if kind == rules.ReadingFilter.Ebook { a.shelf.reading_counts[0] += 1 } else if kind == rules.ReadingFilter.FollowAlong { a.shelf.reading_counts[1] += 1 } }

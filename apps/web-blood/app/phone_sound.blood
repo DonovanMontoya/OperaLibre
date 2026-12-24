@@ -1,0 +1,668 @@
+/// The sound of an iPhone. AVPlayer plays there, also while this page sleeps, and is asked for everything through the
+/// NativeAudio plugin; the page's own element stays silent. What the plugin says of the clock goes into `player.sound`,
+/// where the host puts the element's clock in a browser, so all that player*.blood does with it holds here too.
+///
+/// AVPlayer is given a book by attaching: it is asked whether it plays that track already (then the page takes over what
+/// sounds), else it loads the track with all that follow. A new track, address or sign-in is another attachment. When it
+/// refuses, the browser's own player goes on from the same place, for as long as this book stays in the player.
+namespace app
+
+/// How long the server has to wait with its place for the clock of an AVPlayer that went on while the page slept.
+const CLOCK_WAITS: f64 = 5000.0
+
+@derive(Copy, Eq)
+enum CarHold { None, Waits, Asks, Has }
+
+/// Another track that AVPlayer went on to.
+struct NextTurn { track: str, at: f64, clock: f64, plays: bool }
+/// Where AVPlayer was let go.
+struct Left { scope: str = "", track: str = "", at: f64 = 0.0, stopping: bool = false }
+/// What AVPlayer kept by itself of a place: written while it played, also when the page was gone.
+struct EngineKept { track: str = "", at: f64 = 0.0, clock: f64 = 0.0, length: Option<f64> = .None, made: f64 = 0.0 }
+
+struct Engine {
+    /// Whether AVPlayer plays the book in the player.
+    on: bool = false
+    failed: Option<str> = .None
+    /// What it is attached for, how far that is, and how often it was attached, so that late answers can be told apart.
+    name: str = ""
+    hold: CarHold = .None
+    number: u32 = 0
+    scope: str = ""
+    /// The page has not attached yet; what sounds may be from before it was opened.
+    first: bool = true
+    /// AVPlayer went to this track by itself, and the next attachment takes it over.
+    handed: str = ""
+    /// This attachment loaded or took over what is in AVPlayer.
+    engaged: bool = false
+    /// AVPlayer said that it plays. `player.sound.paused` can be ahead of that.
+    heard: bool = false
+    ended: bool = false
+    waits: bool = false
+    declined: Vec<NextTurn> = []
+    left: Left = Left {}
+    /// The place of a load that must be reached before the clock counts again: the last one was a clip's.
+    loads_at: Option<f64> = .None
+    normal: bool = false
+    /// To see whether the listener chose a place while it was asked.
+    actions: u32 = 0
+    seek: Option<Seek> = .None
+    /// What it was last told.
+    rate: f64 = 0.0
+    volume: f64 = -1.0
+    gain: f64 = 0.0
+    shown: str = ""
+    session: bool = false
+    /// The page went out of sight, how often, and until when the server's place waits after it came back.
+    away: bool = false
+    aways: u32 = 0
+    until: f64 = 0.0
+    timer: u32 = 0
+    adopts_away: u32 = 0
+    /// What it kept, for this restore, and the note that waits meanwhile.
+    kept: EngineKept = EngineKept {}
+    kept_for: u32 = 0
+    note: dom.Heard = dom.Heard {}
+}
+
+@derive(Copy)
+enum SoundMsg { State, Ended, Turned, Sought, Slept, Failed, Stopped(u32), Answered(u32), Loaded(u32), Played(u32), Paused, Moved(u32), Asleep, Left, Named, Late, Kept(u32), Fresher(u32), Again(bool) }
+
+/// What AVPlayer says of itself.
+struct Tick { at: f64 = rules.NAN, length: f64 = rules.NAN, clock: f64 = rules.NAN, plays: bool = false, waits: bool = false, ready: bool = false, placed: bool = false, clip: Option<bool> = .None, track: str = "", scope: Option<str> = .None, message: str = "", again: bool = false, sleep: f64 = 0.0, at_chapter: bool = false, made: f64 = rules.NAN }
+fn read_tick(text: str) -> Tick {
+    let x = Tick {}
+    let r = rules.Reader.new(text)
+    if r.object() { while r.key() is .Some(k) { match k {
+        "positionSeconds" => x.at = r.maybe_number() ?? rules.NAN
+        "durationSeconds" => x.length = r.maybe_number() ?? rules.NAN
+        "bookPositionSeconds" => x.clock = r.maybe_number() ?? rules.NAN
+        "isPlaying" => x.plays = r.maybe_flag() ?? false
+        "isBuffering" => x.waits = r.maybe_flag() ?? false
+        "readyToPlay" => x.ready = r.maybe_flag() ?? false
+        "positionReady" => x.placed = r.maybe_flag() ?? false
+        "clipPreview" => x.clip = r.maybe_flag()
+        "trackId" => x.track = r.text()
+        "scopeKey" => x.scope = r.maybe_text()
+        "message" => x.message = r.text()
+        "retryInNative" => x.again = r.maybe_flag() ?? false
+        "sleepTimerSeconds" | "remainingSeconds" => x.sleep = r.maybe_number() ?? 0.0
+        "sleepAtChapterEnd" => x.at_chapter = r.maybe_flag() ?? false
+        "updatedAt" => x.made = r.maybe_number() ?? rules.NAN
+        _ => r.skip()
+    } } }
+    x
+}
+
+priv fn avplayer(mut p: dom.Page<Msg>, method: str, with_: str, then: SoundMsg) { plugin(mut p, "NativeAudio", method, with_, .Some(.Phone(.Sound(then)))) }
+
+fn App.open_sound(mut a: App, mut p: dom.Page<Msg>) {
+    a.phone.engine.on = a.has_avplayer()
+    if !a.phone.engine.on { return }
+    for (name, m) in [("state", SoundMsg.State), ("ended", SoundMsg.Ended), ("trackChanged", SoundMsg.Turned), ("intentionalSeek", SoundMsg.Sought), ("sleepTimerEnded", SoundMsg.Slept), ("error", SoundMsg.Failed)] { let _ = phone_watch(mut p, "hear", "\"name\":\"NativeAudio\",\"event\":\"$name\"", .Sound(m)) }
+}
+priv fn App.has_avplayer(a: App) -> bool { a.is_ios() && a.env.plugins.contains("NativeAudio") }
+/// The account is left, and nothing follows.
+fn App.close_sound(mut a: App, mut p: dom.Page<Msg>) { if a.phone.engine.session { a.let_go(mut p, true) } }
+
+/// Where a track sounds from: the phone's own file first. "" as long as that cannot be said.
+@inline(never)
+fn App.phone_sound(a: App, at: (u64, u64)) -> str {
+    let b = a.library.books[at.0]
+    let t = b.tracks[at.1]
+    let f = a.phone.files
+    if a.is_demo() { return a.media_url(t.stream_url) }
+    // Until the phone has been looked at, a book that is on it would be fetched for nothing.
+    if !f.known { return "" }
+    // Its folder is being looked at once more, and what sounds goes on.
+    if a.player.element == t.id && a.player.src.len() > 0 && f.late.contains(rules.safe_segment(b.id)) && f.folders.get_cloned(rules.safe_segment(b.id)) is .None { return a.player.src.clone() }
+    let own = a.local_sound(b, t)
+    // AVPlayer is given all tracks at once, so it needs the right one and what the server asks for.
+    if a.phone.engine.on && (a.player.restored != Option<str>.Some(b.id.clone()) || (own.len() == 0 || !a.on_phone(b.id)) && a.media_token().len() == 0 && !a.all_here(at)) { return "" }
+    if own.len() > 0 { return own }
+    if t.stream_url.len() == 0 { "" } else { a.media_url(t.stream_url) }
+}
+priv fn App.all_here(a: App, at: (u64, u64)) -> bool { let b = a.library.books[at.0]; for i in at.1..b.tracks.len() { if a.local_sound(b, b.tracks[i]).len() == 0 { return false } }; true }
+
+/// Another track or address in the player. Answers whether AVPlayer has it, and not the page's element.
+@inline(never)
+fn App.engine_takes(mut a: App, mut p: dom.Page<Msg>, track: str, src: str) -> bool {
+    let there = a.has_avplayer()
+    if !there { return false }
+    if a.phone.engine.failed.clone() is .Some(f) { if a.player.book != Option<str>.Some(f) { a.phone.engine.failed = .None } }
+    let on = a.phone.engine.failed is .None
+    if on != a.phone.engine.on { a.phone.engine.on = on; a.player.element = ""; a.player.src = ""; a.player.sound = Sound {}; a.phone.engine.name = "" }
+    if !on { return false }
+    let (name, scope) = ("", "")
+    if src.len() > 0 { if a.playing_track() is .Some(at) { let id = a.library.books[at.0].id.clone(); scope = "${a.server_key()}:${a.user_id()}:$id"; name = "$id $track ${a.on_phone(id)} ${a.media_token().len() > 0} $src" } }
+    if a.phone.car.owner.len() > 0 { name = "" }
+    if track == a.player.element && name == a.phone.engine.name { return true }
+    let same = track == a.player.element && track.len() > 0 && (scope.len() == 0 || scope == a.phone.engine.scope)
+    // What it plays is only given to it anew, so it goes on.
+    if a.phone.engine.name.len() > 0 && name.len() > 0 && !a.player.sound.paused {
+        a.player.play_when_loads = true
+        a.player.wants_autoplay = true
+        let b = a.player.book.clone()
+        a.set_pending(mut p, true, b)
+    }
+    if track.len() == 0 && a.phone.engine.session { a.let_go(mut p, true) } else { a.let_go(mut p, false) }
+    let (at, paused) = (a.player.sound.at, a.player.sound.paused)
+    a.player.element = track.clone()
+    a.player.src = src.clone()
+    a.player.sound = Sound { at: if same { at } else { 0.0 }, paused }
+    a.player.applied = ""
+    let e = a.phone.engine
+    if !same && e.left.track == track && e.left.scope == scope { a.player.sound.at = e.left.at }
+    a.phone.engine.name = name.clone()
+    a.phone.engine.scope = scope
+    a.phone.engine.number += 1
+    a.phone.engine.hold = if name.len() > 0 { .Waits } else { .None }
+    a.phone.engine.heard = false
+    a.phone.engine.ended = false
+    a.phone.engine.waits = false
+    a.phone.engine.normal = false
+    a.phone.engine.loads_at = .None
+    a.phone.engine.declined = []
+    if name.len() > 0 && a.player.wants_autoplay { let _ = soon(mut p, 0, .Autoplay) }
+    true
+}
+
+/// Takes the hands off AVPlayer. `ends` gives the phone's sound to other apps too. What the car plays is left alone.
+priv fn App.let_go(mut a: App, mut p: dom.Page<Msg>, ends: bool) {
+    let e = a.phone.engine
+    let (held, engaged, going) = (e.hold != CarHold.None, e.engaged, e.handed.len() > 0 && !ends)
+    if held { a.phone.engine.left = Left { scope: e.scope.clone(), track: a.player.element.clone(), at: a.player.sound.at, stopping: a.phone.engine.left.stopping } }
+    a.phone.engine.hold = .None
+    a.phone.engine.engaged = false
+    a.phone.engine.name = ""
+    if ends { a.phone.engine.session = false; a.phone.engine.handed = "" }
+    if a.phone.car.owner.len() > 0 || (!ends && (!engaged || going)) { return }
+    a.phone.engine.left.stopping = true
+    a.phone.engine.number += 1
+    avplayer(mut p, "stop", "{\"releaseSession\":${yes_no(ends)}}", .Stopped(a.phone.engine.number))
+}
+
+fn App.settle_sound(mut a: App, mut p: dom.Page<Msg>) {
+    if !a.phone.engine.on { return }
+    a.settle_attachment(mut p)
+    a.settle_naming(mut p)
+}
+priv fn App.settle_attachment(mut a: App, mut p: dom.Page<Msg>) {
+    let e = a.phone.engine
+    if e.hold != CarHold.Waits || a.phone.car.owner.len() > 0 || a.player.restored != a.player.book { return }
+    // Where it was let go is known best by AVPlayer itself, which may have gone on since its last word.
+    if e.left.stopping && e.left.scope == e.scope && e.left.track == a.player.element { return }
+    let going = e.handed == a.player.element && e.handed.len() > 0
+    let asks = (e.first || going) && a.clip_began() is .None
+    a.phone.engine.handed = ""
+    a.phone.engine.session = true
+    a.phone.engine.number += 1
+    a.phone.engine.actions = a.player.actions
+    a.phone.engine.seek = a.player.seek.clone()
+    if asks {
+        a.phone.engine.hold = .Asks
+        avplayer(mut p, "getAdoptableSession", "{\"scopeKey\":${quoted(a.phone.engine.scope)},\"trackId\":${quoted(a.player.element)},\"url\":${quoted(a.player.src)}}", .Answered(a.phone.engine.number))
+    } else { a.arm_sleep(mut p); a.load_sound(mut p) }
+}
+/// When the clip began that was heard as the page went away, if it was one.
+priv fn App.clip_began(a: App) -> Option<f64> { if a.player.book is .Some(id) { rules.preview_start(a.stored(rules.clip_preview_key(a.server_key(), a.user_id(), id))) } else { .None } }
+priv fn App.is_clip(a: App) -> bool { a.player.clips.preview is .Playing { .. } }
+priv fn App.arm_sleep(a: App, mut p: dom.Page<Msg>) {
+    let s = a.player.sleep
+    let left = if s.until is .Some(t) { rules.most(0.0, (t - a.now) / 1000.0) } else { s.left }
+    plugin(mut p, "NativeAudio", "setSleepTimer", "{\"seconds\":${rules.number(left)},\"atChapterEnd\":${yes_no(s.at_chapter)}}", .None)
+}
+/// Whether a Play waits that belongs to this book.
+priv fn App.owns_pending(a: App) -> bool { !a.player.pending || a.player.pending_book == a.player.book }
+priv fn App.wants_sound(a: App) -> bool { a.owns_pending() && (a.player.pending || a.player.wants_autoplay || a.player.play_when_loads) }
+/// The place that waits, or else the clock.
+priv fn App.sound_place(a: App) -> f64 { let x = if a.player.seek is .Some(s) { if s.track == a.player.element { s.seconds } else { a.player.sound.at } } else { a.player.sound.at }; if x.is_finite() { rules.most(0.0, x) } else { 0.0 } }
+
+priv fn App.load_sound(mut a: App, mut p: dom.Page<Msg>) {
+    let .Some(at) = a.playing_track() else { return }
+    let b = a.library.books[at.0]
+    let sources: Vec<rules.Source> = []
+    for i in at.1..b.tracks.len() { let own = if i == at.1 { a.player.src.clone() } else { a.local_sound(b, b.tracks[i]) }; sources.push(rules.local_first(.Some(own), a.media_url(b.tracks[i].stream_url))) }
+    let place = a.sound_place()
+    let gain = a.player_gain()
+    let o = rules.Out.new()
+    o.open('{')
+    o.field("url", a.player.src); o.field_number("positionSeconds", place); o.key("clipPreview"); o.flag(a.is_clip())
+    o.field_number("rate", a.player.speed); o.field_number("volume", a.player.volume); o.field_number("gain", gain)
+    o.key("autoplay"); o.flag(a.phone.engine.heard || a.wants_sound())
+    o.field("recoveryScopeKey", a.phone.engine.scope); o.field("recoveryTrackId", a.player.element); o.field_number("recoveryBookOffsetSeconds", b.track_start(at.1))
+    o.key("queue"); o.open('[')
+    for q in rules.native_queue(b, at.1, a.player.segments, sources) {
+        o.open('{'); o.field("url", q.url); o.field("trackId", q.track_id); o.field_number("bookOffsetSeconds", q.book_offset_seconds); o.field("title", q.title); o.field("artist", q.artist); o.field("album", q.album)
+        o.key("chapters"); o.open('[')
+        for c in q.chapters { put_chapter(mut o, c.title, c.start_seconds, c.duration_seconds) }
+        o.close(']'); o.close('}')
+    }
+    o.close(']'); o.close('}')
+    a.phone.engine.loads_at = if a.clip_began() is .Some { .Some(place) } else { .None }
+    a.phone.engine.hold = .Has
+    a.phone.engine.engaged = true
+    a.phone.engine.first = false
+    a.phone.engine.ended = false
+    a.phone.engine.rate = a.player.speed; a.phone.engine.volume = a.player.volume; a.phone.engine.gain = gain
+    avplayer(mut p, "load", o.done(), .Loaded(a.phone.engine.number))
+}
+priv fn put_chapter(mut o: rules.Out, title: str, start: f64, seconds: f64) { o.open('{'); o.field("title", title); o.field_number("startSeconds", start); o.field_number("durationSeconds", seconds); o.close('}') }
+
+/// AVPlayer cannot, so the page's own element goes on from here, for as long as this book stays.
+priv fn App.leave_avplayer(mut a: App, mut p: dom.Page<Msg>, why: str, place: f64, resumes: bool) {
+    let mine = a.owns_pending()
+    let goes = resumes && mine
+    if a.player.element.len() > 0 { a.player.seek = .Some(Seek { track: a.player.element.clone(), seconds: place }) }
+    a.player.position = place
+    a.player.play_when_loads = goes
+    a.player.wants_autoplay = false
+    if mine { let b = a.player.book.clone(); a.set_pending(mut p, goes, b) }
+    a.player.error = why.clone()
+    a.phone.engine.engaged = false
+    a.let_go(mut p, true)
+    a.phone.engine.failed = a.player.book.clone()
+}
+
+fn App.at_sound(mut a: App, mut p: dom.Page<Msg>, m: SoundMsg, h: dom.Heard) {
+    match m {
+        .State => if h.status == 1 { let t = read_tick(h.text); a.got_state(mut p, t, h) }
+        .Ended => if h.status == 1 { let t = read_tick(h.text); a.engine_ended(mut p, t, h) }
+        .Turned => if h.status == 1 { let t = read_tick(h.text); a.engine_turned(mut p, t) }
+        .Sought => if h.status == 1 { let t = read_tick(h.text); a.engine_sought(mut p, t, h) }
+        .Slept => if h.status == 1 && a.phone.engine.on {
+            // It has paused by itself, and what it says next holds no news.
+            a.phone.engine.heard = false
+            a.player.sound.paused = true
+            a.at_player(mut p, .Stopped, h)
+            a.player.diary.listening.explain_stop("sleepTimer", a.now)
+            a.forget_sleep(mut p)
+        }
+        .Failed => if h.status == 1 { let t = read_tick(h.text); a.engine_failed(mut p, t, h) }
+        .Stopped(n) => a.engine_stopped(n, h)
+        .Answered(n) => a.engine_answered(mut p, n, h)
+        .Loaded(n) => if h.status == 0 && n == a.phone.engine.number && a.phone.engine.on { let (x, on) = (a.sound_place(), a.phone.engine.heard || a.wants_sound()); a.leave_avplayer(mut p, if h.text.len() > 0 { h.text.clone() } else { "Native audio playback failed." }, x, on) }
+        .Played(n) => if h.status == 0 && n == a.player.cancels && a.phone.engine.on && a.player.pending && a.player.pending_book == a.player.book {
+            a.player.auto_resume = false
+            a.player.sound.paused = true
+            let x = a.sound_place()
+            a.leave_avplayer(mut p, if h.text.len() > 0 { h.text.clone() } else { "Native audio playback failed." }, x, true)
+        }
+        // It is paused, but could not note the place. It stays, so that the next pause can try again.
+        .Paused => if h.status == 0 && a.phone.engine.on {
+            if h.tag == "CHECKPOINT_WRITE_FAILED" { a.player.error = if h.text.len() > 0 { h.text.clone() } else { "Playback paused, but the listening position could not be saved." } } else { let x = a.sound_place(); a.leave_avplayer(mut p, if h.text.len() > 0 { h.text.clone() } else { "Native audio playback could not be paused." }, x, false) }
+        }
+        .Moved(n) => if h.status == 0 && n == a.phone.engine.number && a.phone.engine.on { let (x, on) = (a.sound_place(), !a.player.sound.paused); a.player.sound.paused = true; a.leave_avplayer(mut p, if h.text.len() > 0 { h.text.clone() } else { "Native audio could not seek." }, x, on) }
+        // Nothing else would stop the sound once the page sleeps, so a timer that was refused is not shown as set.
+        .Asleep => if h.status == 0 { a.forget_sleep(mut p); a.player.error = if h.text.len() > 0 { h.text.clone() } else { "The sleep timer could not be configured." } }
+        // It counts what is heard, also while the page sleeps, so its count is the right one.
+        .Left => if h.status == 1 { let n = std.f64.ceil(read_tick(h.text).sleep); if n > 0.0 && a.player.sleep.until is .Some { a.player.sleep.until = .Some(a.now + n * 1000.0); a.player.sleep.left = n } }
+        .Named => if h.status == 0 && h.text.len() > 0 { a.player.error = h.text.clone() }
+        .Late => { a.phone.engine.timer = 0; a.adopt(mut p) }
+        .Kept(n) => a.got_engine_kept(mut p, n, h)
+        .Fresher(n) => a.got_fresher(mut p, n, h)
+        .Again(own) => a.start_sound(mut p, .Some(own))
+    }
+}
+priv fn App.forget_sleep(mut a: App, mut p: dom.Page<Msg>) { p.stop(a.player.sleep.timer); a.player.sleep.timer = 0; a.player.sleep.until = .None; a.player.sleep.minutes = 0.0; a.player.sleep.left = 0.0; a.player.sleep.at_chapter = false }
+
+/// Whether an event is of the attachment that counts. A clip's clock says nothing of the listener's place, nor the other way.
+priv fn App.is_heard(a: App, t: Tick) -> bool { a.phone.engine.on && a.phone.engine.hold == CarHold.Has && (if t.clip is .Some(c) { c == a.is_clip() } else { true }) }
+
+priv fn App.got_state(mut a: App, mut p: dom.Page<Msg>, t: Tick, h: dom.Heard) {
+    if !a.is_heard(t) { return }
+    if t.track.len() > 0 && t.track != a.player.element {
+        // Another track's clock is not this one's. A change that came too early is offered again, with the clock of now.
+        for i in 0..a.phone.engine.declined.len() { if a.phone.engine.declined[i].track == t.track {
+            let was = a.phone.engine.declined[i].clone()
+            let next = if t.at.is_finite() { NextTurn { track: was.track.clone(), at: t.at, clock: was.clock + t.at - was.at, plays: t.plays || t.waits } } else { NextTurn { track: was.track.clone(), at: was.at, clock: was.clock, plays: t.plays || t.waits } }
+            a.offer_turn(mut p, next)
+            break
+        } }
+        return
+    }
+    let old = false
+    if a.phone.engine.loads_at is .Some(x) { if !(a.is_clip() && t.clip == Option<bool>.Some(true)) {
+        if !t.ready || !t.placed || t.clip == Option<bool>.Some(true) || (t.clip is .None && (t.at - x).abs() > 1.5) { return }
+        // An app from before clips were told apart.
+        old = t.clip is .None
+    } }
+    a.phone.engine.loads_at = .None
+    if !t.ready {
+        if t.placed && t.at.is_finite() && t.at >= 0.0 { a.player.sound.at = t.at; a.clock_moved(mut p, h) }
+        a.buffers(mut p, t.waits)
+        return
+    }
+    if t.clip == Option<bool>.Some(true) || !(a.player.clips.preview is .Idle) { a.phone.engine.normal = false }
+    if t.length.is_finite() && t.length > 0.0 { a.player.sound.length = t.length }
+    let first = a.player.sound.ready < 1
+    a.player.sound.ready = 1
+    a.reflect(mut p, t.at, t.plays, h)
+    a.buffers(mut p, t.waits)
+    a.clock_is_back(mut p)
+    if !a.phone.engine.normal && t.placed && (t.clip == Option<bool>.Some(false) || old) && !a.is_clip() { a.phone.engine.normal = a.is_normal(mut p, t.at) }
+    if first { a.at_player(mut p, .Loaded, h) }
+}
+/// The place comes before anything that follows from playing or pausing, since that notes it.
+priv fn App.reflect(mut a: App, mut p: dom.Page<Msg>, at: f64, plays: bool, h: dom.Heard) {
+    if at.is_finite() { a.player.sound.at = rules.most(0.0, at) }
+    if plays != a.phone.engine.heard {
+        a.phone.engine.heard = plays
+        a.player.sound.paused = !plays
+        if plays { a.at_player(mut p, .Started, h); a.pending_over() } else { a.at_player(mut p, .Stopped, h) }
+    }
+    if at.is_finite() { a.clock_moved(mut p, h) }
+}
+/// AVPlayer can have moved while nobody saw it, so a paused clock that stands elsewhere than the last note is noted too.
+priv fn App.clock_moved(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    if a.player.sound.paused && a.player.touched && a.player.seek is .None && a.now - a.player.keeping.noted >= SAVE_EVERY_MS {
+        let stood = if a.player.keeping.baseline is .Some(b) { b.track_id == a.player.element && (b.position_seconds - a.player.sound.at).abs() <= 0.01 } else { false }
+        if !stood { a.player.keeping.noted = a.now; let _ = a.show_clock(); a.persist(mut p, .Periodic); return }
+    }
+    a.at_player(mut p, .Ticked, h)
+}
+priv fn App.buffers(mut a: App, mut p: dom.Page<Msg>, waits: bool) {
+    if waits == a.phone.engine.waits { return }
+    a.phone.engine.waits = waits
+    let b = a.player.book.clone()
+    if waits { if !a.player.pending { a.set_pending(mut p, true, b) } } else if a.player.pending_book == b { a.set_pending(mut p, false, b) }
+}
+/// AVPlayer stands at the listener's own place and has noted it: a clip is over for good, also for the next launch.
+priv fn App.is_normal(mut a: App, mut p: dom.Page<Msg>, at: f64) -> bool {
+    let .Some(x) = a.playing_track() else { return false }
+    let id = a.library.books[x.0].id.clone()
+    let clock = a.library.books[x.0].track_start(x.1) + at
+    if a.player.clips.preview.book() == Option<str>.Some(id.clone()) {
+        if !a.player.clips.preview.confirm(id, clock) { return false }
+        a.persist(mut p, .Now)
+    }
+    if a.clip_began() is .Some { let k = rules.clip_preview_key(a.server_key(), a.user_id(), id); a.forget(mut p, k) }
+    true
+}
+
+priv fn App.engine_ended(mut a: App, mut p: dom.Page<Msg>, t: Tick, h: dom.Heard) {
+    if !a.is_heard(t) || a.phone.engine.loads_at is .Some || a.phone.engine.ended { return }
+    if t.track.len() > 0 && t.track != a.player.element { return }
+    a.phone.engine.ended = true
+    a.phone.engine.heard = false
+    if t.at.is_finite() { a.player.sound.at = rules.most(0.0, rules.least(t.at, a.player.sound.length_or(t.at))); a.at_player(mut p, .Ticked, h) }
+    a.at_player(mut p, .Ended, h)
+    if !a.player.play_when_loads { a.player.sound.paused = true }
+}
+
+priv fn App.engine_turned(mut a: App, mut p: dom.Page<Msg>, t: Tick) {
+    if !a.is_heard(t) || a.phone.engine.loads_at is .Some || t.track.len() == 0 || t.track == a.player.element { return }
+    a.offer_turn(mut p, NextTurn { track: t.track.clone(), at: t.at, clock: t.clock, plays: t.plays || t.waits })
+}
+/// AVPlayer went on to the next track by itself. While the app opens, a paused one waits until the page knows its place.
+priv fn App.offer_turn(mut a: App, mut p: dom.Page<Msg>, t: NextTurn) {
+    let .Some(i) = a.playing_book() else { return }
+    let length: Option<f64> = for x in a.library.books[i].tracks { if x.id == t.track { break .Some(x.duration_seconds ?? 0.0) } } else { .None }
+    if length is .None || !(a.phone.ready || t.plays) { a.phone.engine.declined = [t.clone()]; return }
+    a.phone.engine.declined = []
+    a.phone.engine.handed = t.track.clone()
+    a.touch(mut p, Touch {})
+    a.player.sound.paused = !t.plays
+    a.player.play_when_loads = t.plays
+    a.player.wants_autoplay = t.plays
+    let at = if t.at.is_finite() { rules.most(0.0, t.at) } else { 0.0 }
+    a.player.track = .Some(t.track.clone())
+    a.player.seek = .Some(Seek { track: t.track.clone(), seconds: at })
+    a.player.position = at
+    a.player.duration = length ?? 0.0
+}
+
+/// Moved from the lock screen or by a headset, so the listener chose the place.
+priv fn App.engine_sought(mut a: App, mut p: dom.Page<Msg>, t: Tick, h: dom.Heard) {
+    if !a.phone.engine.on || a.phone.engine.hold == CarHold.None || !t.at.is_finite() { return }
+    let .Some(x) = a.playing_track() else { return }
+    let at = rules.most(0.0, t.at)
+    let target = a.library.books[x.0].track_start(x.1) + at
+    a.player.sound.at = at
+    a.touch(mut p, Touch { chosen: true, target: .Some(target) })
+    if a.player.seek is .Some(s) { if s.track == a.player.element { a.player.seek = .Some(Seek { track: a.player.element.clone(), seconds: at }); a.player.position = at } }
+    a.persist(mut p, .Now)
+    a.at_player(mut p, .Ticked, h)
+}
+
+priv fn App.engine_failed(mut a: App, mut p: dom.Page<Msg>, t: Tick, h: dom.Heard) {
+    let e = a.phone.engine
+    if !e.on || e.hold != CarHold.Has || (t.scope is .Some(s) && s != e.scope) || (t.track.len() > 0 && t.track != a.player.element) { return }
+    let why = if t.message.len() > 0 { t.message.clone() } else { "Native audio playback failed." }
+    if !t.again { let (x, on) = (a.sound_place(), a.phone.engine.heard || a.wants_sound()); a.leave_avplayer(mut p, why, x, on); return }
+    let at = if t.at.is_finite() { t.at } else { a.player.sound.at }
+    a.reflect(mut p, at, false, h)
+    a.player.error = why
+    if !a.owns_pending() { return }
+    a.player.sound.paused = true
+    a.player.wants_autoplay = false
+    a.player.play_when_loads = false
+    a.set_pending(mut p, false, .None)
+}
+
+priv fn App.engine_stopped(mut a: App, _n: u32, h: dom.Heard) {
+    if !a.phone.engine.left.stopping { return }
+    a.phone.engine.left.stopping = false
+    let e = a.phone.engine
+    if h.status != 1 || e.hold != CarHold.Waits { return }
+    let t = read_tick(h.text)
+    if t.track != a.player.element || t.scope != Option<str>.Some(e.scope.clone()) || !t.at.is_finite() { return }
+    if a.player.seek is .Some(s) { if s.track == a.player.element { return } }
+    if a.player.sound.at == a.phone.engine.left.at { a.player.sound.at = t.at }
+}
+
+/// AVPlayer plays this track already, so the page takes over what sounds, with its sleep timer. Or it does not.
+priv fn App.engine_answered(mut a: App, mut p: dom.Page<Msg>, n: u32, h: dom.Heard) {
+    if n != a.phone.engine.number || a.phone.engine.hold != CarHold.Asks || !a.phone.engine.on { return }
+    a.phone.engine.first = false
+    let t = if h.status == 1 { read_tick(h.text) } else { Tick {} }
+    if !t.at.is_finite() || a.phone.car.owner.len() > 0 {
+        // It may have gone on to the next file since it was asked for its place. Loading the older place would lose what
+        // was heard in between, so it is asked again.
+        a.phone.engine.number += 1
+        avplayer(mut p, "getRecoveryState", "{\"scopeKey\":${quoted(a.phone.engine.scope)}}", .Fresher(a.phone.engine.number))
+        return
+    }
+    a.phone.engine.hold = .Has
+    a.phone.engine.engaged = true
+    let chose = a.player.actions != a.phone.engine.actions && a.player.seek != a.phone.engine.seek
+    a.touch(mut p, Touch {})
+    a.player.sound.paused = false
+    a.player.play_when_loads = false
+    if !chose { a.player.seek = .None; a.player.position = t.at; a.player.sound.at = t.at }
+    let left = std.f64.ceil(rules.most(0.0, t.sleep))
+    a.player.sleep.left = left
+    a.player.sleep.until = if left > 0.0 { .Some(a.now + left * 1000.0) } else { .None }
+    a.player.sleep.minutes = if left > 0.0 { std.f64.ceil(left / 60.0) } else { 0.0 }
+    a.player.sleep.at_chapter = t.at_chapter
+    // It has the speed and levels it was given before the page was opened anew.
+    a.phone.engine.rate = 0.0; a.phone.engine.volume = -1.0; a.phone.engine.gain = 0.0
+}
+
+priv fn App.got_fresher(mut a: App, mut p: dom.Page<Msg>, n: u32, h: dom.Heard) {
+    if n != a.phone.engine.number || a.phone.engine.hold != CarHold.Asks || !a.phone.engine.on { return }
+    let t = if h.status == 1 { read_tick(h.text) } else { Tick {} }
+    let chose = a.player.actions != a.phone.engine.actions || a.player.seek != a.phone.engine.seek
+    let newer = t.at.is_finite() && t.made.is_finite() && t.made > a.phone.engine.kept.made && a.clip_began() is .None && a.phone.car.owner.len() == 0
+    if newer && !chose {
+        if a.playing_book() is .Some(i) { for x in a.library.books[i].tracks { if x.id == t.track {
+            a.phone.engine.kept = EngineKept { track: t.track.clone(), at: t.at, clock: t.clock, length: if t.length.is_finite() { .Some(t.length) } else { .None }, made: t.made }
+            a.touch(mut p, Touch {})
+            a.player.seek = .Some(Seek { track: x.id.clone(), seconds: rules.most(0.0, t.at) })
+            a.player.position = rules.most(0.0, t.at)
+            // Another file is another sound: it is asked for that one, and goes on if it plays it.
+            if x.id != a.player.element { a.phone.engine.handed = x.id.clone(); a.player.track = .Some(x.id.clone()); a.player.duration = x.duration_seconds ?? 0.0; return }
+            break
+        } } }
+    }
+    a.arm_sleep(mut p)
+    a.load_sound(mut p)
+}
+
+// What player*.blood asks for, where AVPlayer has the book. Each answers whether it has.
+
+@inline(never)
+fn App.engine_plays(mut a: App, mut p: dom.Page<Msg>, own: bool) -> bool {
+    if a.phone.car.owner.len() > 0 {
+        // Play while the car has the player takes it back, and the sound starts once this page has it.
+        a.take_from_car()
+        let _ = p.ask("after", "{\"ms\":0}", .Some(.Phone(.Sound(.Again(!own)))))
+        return true
+    }
+    if !a.phone.engine.on { return false }
+    a.touch(mut p, Touch { interrupts: !own })
+    if a.player.sound.paused { let b = a.player.book.clone(); a.set_pending(mut p, true, b) }
+    a.player.auto_resume = own
+    if a.phone.engine.hold == CarHold.Has { avplayer(mut p, "play", "", .Played(a.player.cancels)) } else { a.player.play_when_loads = true }
+    true
+}
+@inline(never)
+fn App.engine_pauses(mut a: App, mut p: dom.Page<Msg>) -> bool {
+    if !a.phone.engine.on { return false }
+    a.player.sound.paused = true
+    a.player.playing = false
+    if a.phone.engine.hold == CarHold.Has && a.phone.car.owner.len() == 0 { avplayer(mut p, "pause", "", .Paused) }
+    true
+}
+@inline(never)
+fn App.engine_moves(mut a: App, mut p: dom.Page<Msg>, to: f64) -> bool {
+    if !a.phone.engine.on { return false }
+    a.player.sound.at = to
+    a.phone.engine.ended = false
+    if a.phone.engine.hold == CarHold.Has && a.phone.car.owner.len() == 0 { avplayer(mut p, "seek", "{\"positionSeconds\":${rules.number(to)},\"clipPreview\":${yes_no(a.is_clip())}}", .Moved(a.phone.engine.number)) }
+    true
+}
+/// Speed and levels. AVPlayer takes the book's level by itself, on top of the listener's volume.
+@inline(never)
+fn App.engine_levels(mut a: App, mut p: dom.Page<Msg>) -> bool {
+    if !a.phone.engine.on { return false }
+    if a.phone.engine.hold != CarHold.Has || a.phone.car.owner.len() > 0 { return true }
+    let gain = a.player_gain()
+    if a.phone.engine.rate != a.player.speed { a.phone.engine.rate = a.player.speed; plugin(mut p, "NativeAudio", "setRate", "{\"rate\":${rules.number(a.player.speed)}}", .Some(.Phone(.Sound(.Loaded(a.phone.engine.number))))) }
+    if a.phone.engine.volume != a.player.volume { a.phone.engine.volume = a.player.volume; plugin(mut p, "NativeAudio", "setVolume", "{\"volume\":${rules.number(a.player.volume)}}", .Some(.Phone(.Sound(.Loaded(a.phone.engine.number))))) }
+    if a.phone.engine.gain != gain { a.phone.engine.gain = gain; plugin(mut p, "NativeAudio", "setGain", "{\"gain\":${rules.number(gain)}}", .None) }
+    true
+}
+/// Whether a book can be made louder than it is: always by AVPlayer, and by the mixer of Android's browser where the sound
+/// is a file of the phone.
+@inline(never)
+fn App.phone_boosts(a: App) -> bool { if a.phone.engine.on { return true }; a.env.tunes && !a.env.webkit && a.player.src.len() > 0 && a.player.src.starts_with(a.env.origin) }
+/// How near is near enough: AVPlayer was given the place when it loaded, and going there again would be heard.
+@inline(never)
+fn App.engine_near(a: App, to: f64) -> bool { a.phone.engine.on && (a.player.sound.at - to).abs() <= 0.75 }
+
+@inline(never)
+fn App.engine_sleeps(mut a: App, mut p: dom.Page<Msg>) -> bool {
+    if !a.phone.engine.on { return false }
+    avplayer(mut p, "setSleepTimer", "{\"seconds\":${rules.number(a.player.sleep.minutes * 60.0)},\"atChapterEnd\":${yes_no(a.player.sleep.at_chapter)}}", .Asleep)
+    true
+}
+/// The count shown. AVPlayer has the true one and stops by itself, so at nought it is asked and nothing is stopped here.
+@inline(never)
+fn App.engine_counts(mut a: App, mut p: dom.Page<Msg>) -> bool {
+    if !a.phone.engine.on { return false }
+    let s = a.player.sleep
+    if a.player.playing && s.left > 0.0 {
+        if s.until is .None { a.player.sleep.until = .Some(a.now + s.left * 1000.0) }
+        if a.player.sleep.timer == 0 { avplayer(mut p, "getSleepTimer", "", .Left); a.player.sleep.timer = soon(mut p, 1000, .Asleep) }
+    } else if s.timer != 0 || s.until is .Some { p.stop(s.timer); a.player.sleep.timer = 0; a.player.sleep.until = .None }
+    a.player.sleep.heard = LastHeard {}
+    true
+}
+@inline(never)
+fn App.engine_counted(mut a: App, mut p: dom.Page<Msg>) -> bool {
+    if !a.phone.engine.on { return false }
+    if a.player.sleep.until is .Some(t) {
+        let left = rules.most(0.0, std.f64.ceil((t - a.now) / 1000.0))
+        if left > 0.0 { a.player.sleep.left = left } else { avplayer(mut p, "getSleepTimer", "", .Left) }
+        a.player.sleep.timer = soon(mut p, 1000, .Asleep)
+    }
+    true
+}
+
+/// The lock screen is AVPlayer's too, and is told only what changed.
+priv fn App.settle_naming(mut a: App, mut p: dom.Page<Msg>) {
+    let .Some(c) = a.clock() else { return }
+    let b = a.library.books[c.book]
+    let t = b.tracks[c.track]
+    let start = b.track_start(c.track)
+    let o = rules.Out.new()
+    o.open('{'); o.field("title", if c.chapter is .Some(k) { b.chapters[k].title.clone() } else { t.title.clone() }); o.field("artist", b.author ?? "Audiobook"); o.field("album", b.title)
+    let own = a.local_cover(b, false, true)
+    let art = if own.len() > 0 { own } else if (b.cover_art_url ?? "").len() > 0 { a.media_url(b.cover_art_url ?? "") } else { "" }
+    if art.len() > 0 { o.field("artworkUrl", art) }
+    if c.chapter is .Some(k) { let s = a.player.segments[k]; o.field_number("chapterStartSeconds", s.start - start); o.field_number("chapterDurationSeconds", s.seconds) }
+    o.key("chapters"); o.open('[')
+    for s in a.player.segments { if b.chapters[s.at].track_id == t.id { put_chapter(mut o, b.chapters[s.at].title, s.start - start, s.seconds) } }
+    o.close(']'); o.close('}')
+    let all = o.done()
+    if all == a.phone.engine.shown { return }
+    a.phone.engine.shown = all.clone()
+    avplayer(mut p, "setNowPlaying", all, .Named)
+}
+
+/// The page went out of sight or came back. Until AVPlayer has said where it is, the server's place must wait: what was
+/// heard in between is newer.
+@inline(never)
+fn App.engine_seen(mut a: App, mut p: dom.Page<Msg>, seen_: bool) -> bool {
+    p.stop(a.phone.engine.timer)
+    a.phone.engine.timer = 0
+    if !seen_ { a.phone.engine.away = true; a.phone.engine.aways += 1; a.phone.engine.until = 0.0; return false }
+    if a.phone.engine.away { a.phone.engine.away = false; a.phone.engine.until = a.now + CLOCK_WAITS }
+    if !a.phone.engine.on { return false }
+    if a.engine_defers() { a.phone.engine.timer = after_phone(mut p, a.phone.engine.until - a.now, .Sound(.Late)) } else { a.adopt(mut p) }
+    true
+}
+@inline(never)
+fn App.engine_defers(a: App) -> bool { let e = a.phone.engine; e.on && (e.away || a.now < e.until) }
+priv fn App.clock_is_back(mut a: App, mut p: dom.Page<Msg>) {
+    if a.phone.engine.away || a.now >= a.phone.engine.until { return }
+    a.phone.engine.until = 0.0
+    p.stop(a.phone.engine.timer)
+    a.phone.engine.timer = 0
+    a.adopt(mut p)
+}
+
+/// Before a book is put back to its place, AVPlayer is asked what it kept of it.
+@inline(never)
+fn App.asks_engine(mut a: App, mut p: dom.Page<Msg>, n: u32, h: dom.Heard) -> bool {
+    if !a.phone.engine.on || a.phone.engine.kept_for == n { return false }
+    a.phone.engine.kept_for = n
+    a.phone.engine.kept = EngineKept {}
+    a.phone.engine.note = h.clone()
+    let id = a.player.book ?? ""
+    avplayer(mut p, "getRecoveryState", "{\"scopeKey\":${quoted("${a.server_key()}:${a.user_id()}:$id")}}", .Kept(n))
+    true
+}
+priv fn App.got_engine_kept(mut a: App, mut p: dom.Page<Msg>, n: u32, h: dom.Heard) {
+    if n != a.phone.engine.kept_for { return }
+    let t = if h.status == 1 { read_tick(h.text) } else { Tick {} }
+    // One from after a clip began is the clip's place.
+    let clip = a.clip_began() ?? rules.INFINITY
+    if t.track.len() > 0 && t.at.is_finite() && t.clock.is_finite() && t.made.is_finite() && t.made < clip { a.phone.engine.kept = EngineKept { track: t.track.clone(), at: t.at, clock: t.clock, length: if t.length.is_finite() { .Some(t.length) } else { .None }, made: t.made } }
+    let note = a.phone.engine.note.clone()
+    a.phone.engine.note = dom.Heard {}
+    a.restore_with_cache(mut p, n, note)
+}
+/// That place, as an edit that follows the newest one known here. None when it says nothing new.
+@inline(never)
+fn App.engine_kept(mut a: App, i: u64, last: Option<rules.Progress>) -> Option<rules.Progress> {
+    let k = a.phone.engine.kept.clone()
+    if !a.phone.engine.on || k.track.len() == 0 { return .None }
+    let b = a.library.books[i]
+    let length: Option<f64> = for t in b.tracks { if t.id == k.track { break .Some(t.duration_seconds ?? rules.NAN) } } else { .None }
+    let .Some(n) = length else { return .None }
+    let known = if last is .Some(q) { (q.sync_status ?? "").len() > 0 } else { false }
+    if last is .Some(q) {
+        let synced = q.sync_status == Option<str>.Some("synced")
+        if synced && q.track_id == k.track && (q.position_seconds - k.at).abs() <= 0.01 && (q.book_position_seconds - k.clock).abs() <= 0.01 { return .None }
+        let made = if q.local_updated_at is .Some(m) { rules.progress_timestamp(m) } else if !synced { rules.progress_timestamp(q.updated_at) } else { -rules.INFINITY }
+        if k.made <= made { return .None }
+    }
+    let spot = plain_place(b.id, k.track, k.at, k.clock, if k.length is .Some { k.length } else if n.is_finite() { .Some(n) } else { .None }, rules.iso_date(k.made), .None)
+    let revision: Option<str> = if known { if b.progress is .Some(g) { g.server_revision() } else { .None } } else { .None }
+    let fresh = a.env.dice.name()
+    let out = a.player.keeping.writer.edit(spot, last, revision, false, fresh)
+    if !known { out.base_updated_at = .None }
+    .Some(out)
+}

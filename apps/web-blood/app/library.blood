@@ -30,6 +30,8 @@ struct Library {
     /// What was bought at Audible, once a book without a description made it worth asking, and for how long it is asked.
     catalog: Vec<rules.LibationBook> = []
     has_catalog: bool = false
+    /// Counts how often it was read or changed.
+    catalog_reads: u32 = 0
     asking_catalog: u32 = 0
     /// A failure that came before what was kept, and waits for it.
     failed: Option<dom.Heard> = .None
@@ -58,14 +60,18 @@ fn App.at_library(mut a: App, mut p: dom.Page<Msg>, m: LibraryMsg, h: dom.Heard)
         .Refreshed => a.got_refreshed(mut p, h)
         .Catalog => {
             a.library.asking_catalog = 0
-            if h.status != 200 { return }
-            let r = rules.Reader.new(h.text)
-            a.library.catalog = rules.read_libation_books(mut r)
-            a.library.has_catalog = true
-            if rules.enrich_from_libation(mut a.library.books, a.library.catalog) { a.details.stale = true; a.library.version += 1 }
+            if h.status == 200 { a.take_catalog(h.text) }
         }
         .Stored => if h.status == 1 { let k = a.scoped("$LIBRARY_ETAG:${a.user_id()}"); let e = a.library.kept_etag.clone(); if e.len() > 0 { a.keep(mut p, k, e) } else { a.forget(mut p, k) } }
     }
+}
+
+fn App.take_catalog(mut a: App, text: str) {
+    let r = rules.Reader.new(text)
+    a.library.catalog = rules.read_libation_books(mut r)
+    a.library.has_catalog = true
+    a.library.catalog_reads += 1
+    if rules.enrich_from_libation(mut a.library.books, a.library.catalog) { a.details.stale = true; a.library.version += 1 }
 }
 
 fn App.load(mut a: App, mut p: dom.Page<Msg>) {
@@ -73,6 +79,8 @@ fn App.load(mut a: App, mut p: dom.Page<Msg>) {
     p.stop(a.library.retry)
     a.library.asking = 0
     a.library.retry = 0
+    // Books of the phone's own need no server, and an old one of them may have to be put right first.
+    if a.env.is_native() && a.loads_own(mut p) { return }
     a.library.failed = .None
     a.library.began = a.now
     // Trying again in the background leaves the shelf and its notice alone until there is an answer.
@@ -81,7 +89,7 @@ fn App.load(mut a: App, mut p: dom.Page<Msg>) {
         a.library.looked = true
         a.library.reading = true
         let key = a.library_key()
-        let _ = p.ask("get", "{\"key\":${quoted(key)}}", .Some(.Library(.Kept)))
+        let _ = if a.env.is_native() { p.ask("phone", "{\"do\":\"library\",\"key\":${quoted(key)},\"path\":${quoted(a.library_file())}}", .Some(.Library(.Kept))) } else { p.ask("get", "{\"key\":${quoted(key)}}", .Some(.Library(.Kept))) }
         // With an ETag at hand the server need not send it all again, so its request waits for what was kept.
         if (a.stored(a.scoped("$LIBRARY_ETAG:${a.user_id()}")) ?? "").len() > 0 { return }
     }
@@ -97,7 +105,7 @@ priv fn App.got_kept(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
     a.library.reading = false
     let books: Vec<rules.Book> = if h.status == 1 { rules.read_library(h.text) ?? [] } else { [] }
     let first = a.library.asking == 0 && a.library.failed is .None && a.library.loading
-    if books.len() > 0 && a.library.loading {
+    if (books.len() > 0 || (a.env.is_native() && a.phone.own.books.len() > 0)) && a.library.loading {
         a.library.etag = std.text.trim(h.tag).clone()
         a.library.kept_etag = a.library.etag.clone()
         a.take_books(mut p, move books, false)
@@ -111,6 +119,8 @@ priv fn App.got_kept(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
 /// Puts these books on the shelf and finds the one to show. `fresh` when the server just said so.
 fn App.take_books(mut a: App, mut p: dom.Page<Msg>, move books: Vec<rules.Book>, fresh: bool) {
     a.library.books = move books
+    if fresh { a.player_heard_list() }
+    if a.env.is_native() { a.with_own() }
     a.library.version += 1
     a.library.edition += 1
     let _ = rules.enrich_from_libation(mut a.library.books, a.library.catalog)
@@ -118,8 +128,8 @@ fn App.take_books(mut a: App, mut p: dom.Page<Msg>, move books: Vec<rules.Book>,
     let before = if a.shell.selected is .Some(id) { Option<str>.Some(id.clone()) } else { a.stored_book("selectedBookId") }
     a.shell.selected = rules.book_to_open(a.library.books, before, .None)
     a.shelf_books_changed(mut p)
-    if fresh { a.player_heard_list() }
-    a.player_books(mut p, fresh)
+    a.soon(mut p, .Books(fresh))
+    a.shows_first(mut p)
 }
 
 priv fn App.got_listing(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
@@ -131,7 +141,7 @@ priv fn App.got_listing(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
             a.take_books(mut p, move b, true)
             if h.tag.len() == 0 || h.tag != a.library.kept_etag { a.store_listing(mut p, h.tag) }
         }
-        a.player_listed(mut p)
+        a.soon(mut p, .Listed)
         a.set_offline(false)
         a.library.failures = 0
         a.library.loading = false
@@ -139,8 +149,9 @@ priv fn App.got_listing(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
         a.ask_catalog(mut p)
         return
     }
+    a.shows_first(mut p)
     // What was kept is all there will be for now.
-    a.player_books(mut p, true)
+    a.soon(mut p, .Books(true))
     let empty = a.library.books.len() == 0
     let ready = h.wait >= 0.0 && h.wait.is_finite()
     if h.status == 503 && ready {
@@ -172,10 +183,20 @@ priv fn App.got_listing(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
     a.library.error = if empty { "The audiobook server is not reachable." } else { "Offline mode — showing downloaded books and cached library." }
 }
 
+/// A phone keeps it as a file too, since the browser's store can be cleared by the system.
+fn App.library_file(a: App) -> str { "${rules.MEDIA_ROOT}/${rules.safe_segment(a.server_key())}/library-${rules.safe_segment(a.user_id())}.json" }
+/// The first screen is about to be shown, with books or with why there are none. What it does not need comes after it.
+priv fn App.shows_first(mut a: App, mut p: dom.Page<Msg>) {
+    if a.parts.shown { return }
+    a.parts.shown = true
+    let _ = p.ask("after", "{\"ms\":1000,\"painted\":true}", .Some(.Shell(.Shown)))
+}
+
 fn App.store_listing(mut a: App, mut p: dom.Page<Msg>, etag: str) {
     a.library.kept_etag = etag.clone()
     let key = a.library_key()
-    let _ = p.ask("put", "{\"key\":${quoted(key)},\"hold\":\"books\",\"etag\":${if etag.len() > 0 { quoted(etag) } else { "null" }},\"at\":${a.now.to_i64()}}", .Some(.Library(.Stored)))
+    let more = if a.env.is_native() { "\"do\":\"shelve\",\"path\":${quoted(a.library_file())}," } else { "" }
+    let _ = p.ask(if more.len() > 0 { "phone" } else { "put" }, "{$more\"key\":${quoted(key)},\"hold\":\"books\",\"etag\":${if etag.len() > 0 { quoted(etag) } else { "null" }},\"at\":${a.now.to_i64()}}", .Some(.Library(.Stored)))
 }
 
 /// Sound files often lack the publisher's words, and what was bought at Audible has them. Asked for once.
@@ -195,6 +216,7 @@ priv fn App.retry_in(mut a: App, mut p: dom.Page<Msg>, ms: f64) { p.stop(a.libra
 
 /// The button for it: an administrator has the server look through its folder again.
 fn App.refresh_library(mut a: App, mut p: dom.Page<Msg>) {
+    if a.is_local() { a.load(mut p); return }
     a.library.loading = true
     if a.is_admin() { a.ask(mut p, "POST", "/api/library/rescan", .None, .Library(.Refreshed)); return }
     let etag = a.library.etag.clone()

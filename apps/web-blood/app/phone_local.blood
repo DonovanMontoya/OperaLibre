@@ -1,0 +1,611 @@
+/// Books that live on the phone alone: taken in from its files, kept in a folder of the app and in a list in the browser's
+/// store. With a server they stand among its books, or behind the one they are a copy of. Without one they are all there is.
+namespace app
+
+const OWN_LIBRARY: str = "operalibre.deviceLibrary.v1"
+const GIFT_PENDING: str = "operalibre.pendingGiftIndex.v1"
+const OWN_PLACES: str = "operalibre.deviceProgress.v1"
+const OWN_ROOT: str = "device-library"
+const CONNECT_LATER: str = "operalibre.connectPromptDismissed"
+const DEVICE_USER: str = "{\"id\":\"device-reader\",\"username\":\"Device reader\",\"isAdmin\":false,\"isOwner\":false,\"canApproveLibationRequests\":false,\"allowedBookIds\":null,\"libationAccess\":\"approval\",\"createdAt\":\"1970-01-01T00:00:00.000Z\"}"
+
+/// Looking into one sound file, a piece at a time.
+struct Look { on: bool = false, src: str = "", reader: rules.TagReader = rules.TagReader.new(.None) }
+
+/// Files being taken in, or looked into anew for a book that is there already.
+struct Taking {
+    on: bool = false
+    /// The files as they were picked: name and address.
+    files: Vec<(str, str)> = []
+    at: u64 = 0
+    id: str = ""
+    folder: str = ""
+    parts: Vec<rules.SoundPart> = []
+    cover: Vec<u8> = []
+    cover_type: str = ""
+    cover_path: str = ""
+    /// Not picked but brought by Libro.fm, which knows the title, the authors and who reads it.
+    told: Option<(str, str, str)> = .None
+    look: Look = Look {}
+}
+
+/// An EPUB for a book of the phone.
+struct Beside { name: str = "", from: str = "", size: f64 = rules.NAN, path: str = "" }
+
+struct Own {
+    read: bool = false
+    /// Each book as it is kept, and as the app knows it.
+    raws: Vec<str> = []
+    books: Vec<rules.Book> = []
+    /// When the server last heard of a book that has a copy here, before that copy's place was laid over it.
+    heard: Map<str, str> = Map.new<str, str>()
+    mends: Vec<(str, str)> = []
+    mended: bool = false
+    /// 0 taking in, 1 looking anew.
+    takes: [Taking; 2] = [Taking {}, Taking {}]
+    looked: Vec<str> = []
+    asks: str = ""
+    text: Beside = Beside {}
+    later: bool = false
+}
+
+@derive(Copy)
+enum OwnMsg { Import, Picked, Folder, Copied(u32), Bytes(u32), Length(u32), Covered(u32), Saved, Mended, Remove(u32), MayRemove, Dropped, Local, Connect, Later, PickText, TextPicked, TextCopied, TextSaved, Completed, GiftTaken }
+
+/// Without a server a phone opens on its own books, and only then: whoever has one is asked for it.
+@inline(never)
+fn App.opens_local(mut a: App, mut p: dom.Page<Msg>) -> bool {
+    if !a.is_local() {
+        if (a.stored(SERVER_URL) ?? "").len() > 0 || !rules.starts_local(true, a.phone.dropped) { return false }
+        a.keep(mut p, LOCAL_MODE, "true")
+    }
+    a.enter_local(mut p)
+    true
+}
+priv fn App.enter_local(mut a: App, mut p: dom.Page<Msg>) {
+    a.keep(mut p, LOCAL_MODE, "true")
+    a.leave_home(mut p)
+    a.user = read_user(DEVICE_USER)
+    a.phase = .Ready
+    a.open_home(mut p)
+}
+@inline(never)
+fn App.leave_own(mut a: App, mut p: dom.Page<Msg>) { a.leave_local(mut p, false) }
+/// An address an early version kept, and one of a kind of server the app does not know.
+@inline(never)
+fn App.mend_address(mut a: App, mut p: dom.Page<Msg>) {
+    if a.phone.mended { return }
+    a.phone.mended = true
+    let kind = a.stored(SERVER_TYPE)
+    if kind is .Some && rules.old_connection(kind, false) is .ForgetAll {
+        a.phone.dropped = true
+        for k in [SERVER_URL, SERVER_IDENTITY, SERVER_ID, ALIASES] { a.forget(mut p, k) }
+        a.keep(mut p, CREDENTIALS, "{}")
+        return
+    }
+    let was = a.stored(SERVER_URL) ?? ""
+    let now = rules.upgraded_address(was)
+    if was.len() > 0 && now != was { a.keep(mut p, SERVER_URL, now) }
+}
+/// Back to the page that asks for a server. Its way back leads here again.
+priv fn App.leave_local(mut a: App, mut p: dom.Page<Msg>, returns: bool) {
+    a.persist(mut p, .Now)
+    a.leave_home(mut p)
+    a.forget(mut p, LOCAL_MODE)
+    a.user = .None
+    a.session = .None
+    a.go(.Server)
+    a.phone.returns = returns
+}
+
+fn App.read_own(mut a: App) {
+    a.phone.own.read = true
+    a.phone.own.later = a.stored(CONNECT_LATER) == Option<str>.Some("true")
+    a.phone.own.raws = rules.raw_items(a.stored(OWN_LIBRARY) ?? "[]")
+    a.weigh_own()
+}
+priv fn App.weigh_own(mut a: App) { a.phone.own.books = rules.device_books(a.phone.own.raws, a.stored(OWN_PLACES) ?? "{}") }
+
+/// A gift's files are all here, but the app ended before its book was on the shelf. A shelf that cannot be read stays as it
+/// is, and the note goes only once the shelf is written.
+priv fn App.take_gift_in(mut a: App, mut p: dom.Page<Msg>) {
+    let .Some(raw) = a.stored(GIFT_PENDING) else { return }
+    if a.phone.own.raws.len() == 0 && rules.trim(a.stored(OWN_LIBRARY) ?? "[]") != "[]" { return }
+    if !rules.is_whole_gift(raw) { return }
+    let r = rules.Reader.new(raw)
+    let id = rules.read_book(mut r).id
+    for b in a.phone.own.books { if b.id == id { a.forget(mut p, GIFT_PENDING); return } }
+    a.phone.own.raws.push(raw)
+    a.weigh_own()
+    a.keep_own(mut p, .GiftTaken)
+}
+
+/// Before the library is asked for. Answers true when that has to wait, or when there is no one to ask.
+@inline(never)
+fn App.loads_own(mut a: App, mut p: dom.Page<Msg>) -> bool {
+    if a.is_demo() { return false }
+    if a.gift_first(mut p) { return true }
+    a.read_own()
+    a.take_gift_in(mut p)
+    if !a.phone.own.mended {
+        a.phone.own.mended = true
+        a.phone.own.mends = rules.names_to_mend(a.phone.own.raws)
+        if a.phone.own.mends.len() > 0 {
+            let l: Vec<str> = []
+            for m in a.phone.own.mends { l.push(line3("rename", m.0, m.1)) }
+            // An earlier try may have moved a file and not lived to say so.
+            for m in a.phone.own.mends { l.push(line2("stat", m.1)) }
+            a.disk(mut p, l, false, .Own(.Mended))
+            return true
+        }
+    }
+    if !a.is_local() { return false }
+    a.show_own(mut p)
+    true
+}
+priv fn App.show_own(mut a: App, mut p: dom.Page<Msg>) {
+    let none: Vec<rules.Book> = []
+    a.library.error = ""
+    a.take_books(mut p, none, true)
+    a.library.offline = false
+    a.library.loading = false
+}
+
+/// The server's books and the phone's as one shelf.
+@inline(never)
+fn App.with_own(mut a: App) {
+    if a.is_demo() { return }
+    if !a.phone.own.read { a.read_own() }
+    a.phone.own.heard = Map.new<str, str>()
+    if a.phone.own.books.len() == 0 { return }
+    a.weigh_own()
+    let when: Map<str, str> = Map.new<str, str>()
+    for b in a.library.books { when.insert(b.id.clone(), if b.progress is .Some(g) { g.updated_at.clone() } else { "" }) }
+    let theirs = std.mem.replace(mut a.library.books, [])
+    a.library.books = rules.merge_library(move theirs, a.phone.own.books)
+    for b in a.library.books { if b.source != "device" && b.device_book_id is .Some { a.phone.own.heard.insert(b.id.clone(), when.get_cloned(b.id) ?? "") } }
+}
+/// When the server last heard of this book: for a book with a copy here, the shelf may show the copy's place instead.
+@inline(never)
+fn App.heard_of(a: App, i: u64) -> Option<str> {
+    let b = a.library.books[i]
+    if a.phone.own.heard.get_cloned(b.id) is .Some(t) { return if t.len() > 0 { .Some(t) } else { .None } }
+    if b.progress is .Some(g) { .Some(g.updated_at.clone()) } else { .None }
+}
+
+priv fn App.own_at(a: App, id: str) -> Option<u64> { for i in 0..a.phone.own.books.len() { if a.phone.own.books[i].id == id { return .Some(i) } }; .None }
+/// The copy's tracks go by other ids than the server's, but stand in the same order.
+priv fn other_track(from: [rules.Track], to: [rules.Track], id: str) -> Option<str> { for i in 0..from.len() { if from[i].id == id { return if i < to.len() { .Some(to[i].id.clone()) } else { .None } } }; .None }
+
+/// The place noted for a book's copy, in the words of the book itself.
+@inline(never)
+fn App.own_place(a: App, i: u64) -> Option<rules.Progress> {
+    let b = a.library.books[i]
+    let .Some(id) = b.device_book_id.clone() else { return .None }
+    let .Some(k) = a.own_at(id) else { return .None }
+    let raw = rules.raw_field(a.stored(OWN_PLACES) ?? "{}", id)
+    let r = rules.Reader.new(raw)
+    let .Some(x) = rules.read_progress(mut r) else { return .None }
+    if b.source == "device" { return .Some(x) }
+    let .Some(t) = other_track(a.phone.own.books[k].tracks, b.tracks, x.track_id) else { return .None }
+    x.book_id = b.id.clone()
+    x.track_id = t
+    .Some(x)
+}
+/// Every place noted here is noted for the copy too, so that it is there when the server is not.
+@inline(never)
+fn App.mirror_place(mut a: App, mut p: dom.Page<Msg>, x: rules.Progress) {
+    let .Some(i) = a.book_at(x.book_id) else { return }
+    let b = a.library.books[i]
+    let .Some(id) = b.device_book_id.clone() else { return }
+    let .Some(k) = a.own_at(id) else { return }
+    let .Some(t) = other_track(b.tracks, a.phone.own.books[k].tracks, x.track_id) else { return }
+    let y = x.clone()
+    y.track_id = t
+    a.keep(mut p, OWN_PLACES, rules.with_place(a.stored(OWN_PLACES) ?? "{}", id, y))
+}
+
+/// Finished, or not: for a book of the phone there is no server to ask, and for a copy its book was asked already.
+@inline(never)
+fn App.complete_own(mut a: App, mut p: dom.Page<Msg>, i: u64) {
+    let b = a.library.books[i]
+    let .Some(id) = b.device_book_id.clone() else { return }
+    let .Some(k) = a.own_at(id) else { return }
+    let own = a.phone.own.books[k]
+    if own.tracks.len() == 0 { return }
+    let d = a.player.done.clone()
+    let raw = rules.raw_field(a.stored(OWN_PLACES) ?? "{}", id)
+    let r = rules.Reader.new(raw)
+    let old = rules.read_progress(mut r)
+    let first = own.tracks[0]
+    let now = rules.iso_date(a.now)
+    let place = if old is .Some(o) { plain_place(id, o.track_id, o.position_seconds, o.book_position_seconds, o.duration_seconds, o.updated_at, .Some(d.finished)) } else { plain_place(id, first.id, 0.0, 0.0, first.duration_seconds, now, .Some(d.finished)) }
+    if d.end is .Some(e) { if other_track(b.tracks, own.tracks, e.track) is .Some(t) { place = plain_place(id, t, e.seconds, e.clock, e.length, now, .Some(d.finished)) } }
+    a.keep(mut p, OWN_PLACES, rules.with_place(a.stored(OWN_PLACES) ?? "{}", id, place))
+    if b.source != "device" { return }
+    a.note_answered(mut p, place)
+    if rules.summarize_progress(own.duration_seconds, own.tracks, .Some(place)) is .Some(s) { if d.end is .Some { a.player.mutations += 1 }; a.completed_as(mut p, d, move s) }
+}
+/// The kept library says a book is finished, too, for the next time without a server.
+@inline(never)
+fn App.mend_library(mut a: App, mut p: dom.Page<Msg>, id: str, summary: str) {
+    if a.is_demo() || a.is_local() { return }
+    let key = a.library_key()
+    let _ = phone_do(mut p, "mend", "\"key\":${quoted(key)},\"path\":${quoted(a.library_file())},\"id\":${quoted(id)},\"progress\":$summary", .None)
+}
+
+fn App.importing(a: App) -> bool { a.phone.own.takes[0].on }
+priv fn told_why(h: dom.Heard) -> str { if h.text.len() > 0 { h.text.clone() } else { "null" } }
+priv fn is_cancel(s: str) -> bool { rules.plain_lower(s).contains("cancel") }
+priv fn App.import_failed(mut a: App, mut p: dom.Page<Msg>, why: str) {
+    let t = std.mem.replace(mut a.phone.own.takes[0], Taking {})
+    if t.folder.len() > 0 { a.disk(mut p, [line2("rmdir", t.folder)], false, .Files(.Removed)) }
+    if t.told is .Some { a.libro_taken(mut p, why); return }
+    if !is_cancel(why) { a.phone.files.notice = Notice { words: why.clone(), imported: true } }
+}
+
+fn App.at_own(mut a: App, mut p: dom.Page<Msg>, m: OwnMsg, h: dom.Heard) {
+    match m {
+        .Import => {
+            if a.importing() { return }
+            a.phone.files.notice = Notice {}
+            a.phone.own.takes[0] = Taking { on: true }
+            plugin(mut p, "FilePicker", "pickFiles", "{\"limit\":0,\"readData\":false}", .Some(.Phone(.Own(.Picked))))
+        }
+        .Picked => a.picked(mut p, h)
+        .Folder => { let d = read_done(h.text); if d.len() > 0 && d[0].good { a.next_file(mut p, 0) } else { a.phone.own.takes[0].folder = ""; a.import_failed(mut p, "The book folder could not be created: ${if d.len() > 0 { d[0].said.clone() } else { "" }}") } }
+        .Copied(n) => a.copied(mut p, n.to_u64(), h.text)
+        .Bytes(n) => a.got_part(mut p, n.to_u64(), h)
+        .Length(n) => { let n = n.to_u64(); let x: Option<f64> = if h.status == 1 { .Some(rules.to_number(h.text)) } else { .None }; let k = a.phone.own.takes[n].parts.len(); if k == 0 { return }; if a.phone.own.takes[n].told is .Some && !((x ?? 0.0) > 0.0) { a.import_failed(mut p, "Downloaded audio has no readable duration. Retry the book."); return }; a.phone.own.takes[n].parts[k - 1].length = x; a.next_file(mut p, n) }
+        .Covered(n) => { let d = read_done(h.text); if d.len() == 0 || !d[0].good { a.phone.own.takes[n.to_u64()].cover_path = "" }; a.taken(mut p, n.to_u64(), d.len() == 0 || !d[0].good) }
+        .Saved => if h.status == 1 { a.imported(mut p) } else {
+            // Without its line in the list nothing could play or remove the copy.
+            a.phone.own.raws = rules.raw_items(a.stored(OWN_LIBRARY) ?? "[]")
+            a.import_failed(mut p, "The imported book could not be saved: ${if h.text.len() > 0 { h.text.clone() } else { "The storage is full." }}")
+        }
+        .GiftTaken => if h.status == 1 { a.env.store.insert(OWN_LIBRARY.clone(), rules.raw_list(a.phone.own.raws)); a.forget(mut p, GIFT_PENDING) }
+        .Mended => {
+            let d = read_done(h.text)
+            let n = a.phone.own.mends.len()
+            let changed = false
+            for i in 0..n { if d.len() == n * 2 && (d[i].good || d[n + i].good) {
+                for k in 0..a.phone.own.raws.len() { a.phone.own.raws[k] = rules.with_mended(a.phone.own.raws[k], a.phone.own.mends[i].0, a.phone.own.mends[i].1) }
+                changed = true
+            } }
+            if changed { a.keep(mut p, OWN_LIBRARY, rules.raw_list(a.phone.own.raws)) }
+            a.load(mut p)
+        }
+        .Remove(k) => if k.to_u64() < a.phone.own.books.len() {
+            let b = a.phone.own.books[k.to_u64()]
+            a.phone.own.asks = b.id.clone()
+            let _ = p.ask("confirm", one("text", "Remove ${b.title} from this device? Your listening progress will be kept."), .Some(.Phone(.Own(.MayRemove))))
+        }
+        .MayRemove => { let id = a.phone.own.asks.clone(); a.phone.own.asks = ""; if h.status == 1 && id.len() > 0 { a.remove_own(mut p, id) } }
+        .Dropped => { a.load(mut p); a.phone.files.notice = Notice { words: "Device copy removed" } }
+        .Local => a.enter_local(mut p)
+        .Connect => a.leave_local(mut p, true)
+        .Later => { a.phone.own.later = true; a.keep(mut p, CONNECT_LATER, "true") }
+        .PickText => { a.uploads.text_error = ""; plugin(mut p, "FilePicker", "pickFiles", "{\"limit\":1,\"readData\":false}", .Some(.Phone(.Own(.TextPicked)))) }
+        .TextPicked => a.text_picked(h)
+        .TextCopied => a.text_copied(mut p, h.text)
+        .TextSaved => a.text_saved(mut p, h)
+        .Completed => ()
+    }
+}
+
+struct Pick { name: str = "", path: str = "", kind: str = "", size: f64 = rules.NAN }
+priv fn read_picks(text: str) -> Vec<Pick> {
+    let out: Vec<Pick> = []
+    let r = rules.Reader.new(text)
+    if r.object() { while r.key() is .Some(k) { if k != "files" { r.skip(); continue }; if r.list() { while r.more() { let x = Pick {}; if r.object() { while r.key() is .Some(f) { match f { "name" => x.name = r.text(), "path" => x.path = r.text(), "mimeType" => x.kind = r.text(), "size" => x.size = r.maybe_number() ?? rules.NAN, _ => r.skip() } } }; out.push(x) } } } }
+    out
+}
+
+priv fn App.picked(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    if h.status != 1 { a.import_failed(mut p, "The file picker could not be opened: ${told_why(h)}"); return }
+    let all: Vec<Pick> = []
+    for x in read_picks(h.text) { if rules.is_sound_file(x.name, x.kind) { all.push(x.clone()) } }
+    if all.len() == 0 { a.import_failed(mut p, "Choose at least one supported audiobook audio file."); return }
+    let id = "device:${a.fresh_id()}"
+    a.take_in(mut p, id, all)
+}
+/// Files that Libro.fm's archives held become a book of the phone, under the name they are known by.
+@inline(never)
+fn App.take_provided(mut a: App, mut p: dom.Page<Msg>, id: str, title: str, by: str, read_by: str, files: Vec<(str, str)>) {
+    a.phone.own.takes[0] = Taking { on: true, told: .Some((title.clone(), by.clone(), read_by.clone())) }
+    let all = [Pick { name: f.0.clone(), path: f.1.clone() } for f in files if rules.is_sound_file(f.0, "")]
+    if all.len() == 0 { a.import_failed(mut p, "Choose at least one supported audiobook audio file."); return }
+    a.take_in(mut p, id, all)
+}
+priv fn App.take_in(mut a: App, mut p: dom.Page<Msg>, id: str, all: Vec<Pick>) {
+    for x in all { if x.path.len() == 0 { a.import_failed(mut p, "The file picker did not provide access to one or more files."); return } }
+    let order = rules.order_of(all.len(), { x, y => rules.compare_names(all[x].name, all[y].name) })
+    // Its own folder each time, so that a try after a crash never writes over anything.
+    let folder = "$OWN_ROOT/${rules.safe_segment(id)}-${a.fresh_id()}"
+    a.phone.own.takes[0].files = [(all[i].name.clone(), all[i].path.clone()) for i in order]
+    a.phone.own.takes[0].id = id.clone()
+    a.phone.own.takes[0].folder = folder.clone()
+    a.disk(mut p, [line2("mkdir", folder)], true, .Own(.Folder))
+}
+/// A name of the kind other programs make: 8-4-4-4-12 digits.
+fn App.fresh_id(mut a: App) -> str { let n = a.env.dice.name(); "${n[0u64..8u64]}-${n[8u64..12u64]}-4${n[13u64..16u64]}-a${n[17u64..20u64]}-${n[20u64..32u64]}" }
+
+priv fn App.next_file(mut a: App, mut p: dom.Page<Msg>, n: u64) {
+    let t = a.phone.own.takes[n]
+    let k = t.parts.len()
+    if k == t.files.len() {
+        if t.cover.len() == 0 { a.taken(mut p, n, false); return }
+        let path = "${t.folder}/${rules.cover_file_of(t.cover_type)}"
+        let data = std.enc.base64_str(t.cover, .Standard)
+        a.phone.own.takes[n].cover_path = path.clone()
+        a.disk(mut p, [line3("raw", path, data)], true, .Own(.Covered(n.to_u32())))
+        return
+    }
+    let (name, from) = t.files[k].clone()
+    // For a book looked into anew the file is there already.
+    let path = if n == 0 { "${t.folder}/${rules.device_track_file(name, k)}" } else { from.clone() }
+    let l: Vec<str> = []
+    if n == 0 { l.push(line3("copy", from, path)) }
+    l.push(line2("src", path)); l.push(line2("stat", path))
+    a.phone.own.takes[n].parts.push(rules.SoundPart { name, path, tags: .None, read: false, length: .None })
+    a.disk(mut p, l, n == 0, .Own(.Copied(n.to_u32())))
+}
+priv fn App.copied(mut a: App, mut p: dom.Page<Msg>, n: u64, text: str) {
+    if !a.phone.own.takes[n].on || a.phone.own.takes[n].parts.len() == 0 { return }
+    let d = read_done(text)
+    let from: u64 = if n == 0 { 1 } else { 0 }
+    let k = a.phone.own.takes[n].parts.len() - 1
+    if n == 0 && (d.len() == 0 || !d[0].good) { let name = a.phone.own.takes[n].files[k].0.clone(); a.import_failed(mut p, "$name could not be copied onto this device: ${if d.len() > 0 { d[0].said.clone() } else { "" }}"); return }
+    if d.len() <= from || !d[from].good { a.tags_read(mut p, n, false, false); return }
+    let size: Option<u64> = .None
+    if d.len() > from + 1 && d[from + 1].good { let r = rules.Reader.new(rules.raw_field(d[from + 1].said, "size")); if r.maybe_number() is .Some(x) { if x >= 0.0 { size = .Some(x.to_u64()) } } }
+    a.phone.own.takes[n].look = Look { on: true, src: d[from].said.clone(), reader: rules.TagReader.new(size) }
+    a.read_part(mut p, n, 0, 16)
+}
+priv fn App.read_part(a: App, mut p: dom.Page<Msg>, n: u64, at: u64, long: u64) { let _ = phone_do(mut p, "part", "\"src\":${quoted(a.phone.own.takes[n].look.src)},\"at\":$at,\"n\":$long", .Some(.Phone(.Own(.Bytes(n.to_u32()))))) }
+priv fn App.got_part(mut a: App, mut p: dom.Page<Msg>, n: u64, h: dom.Heard) {
+    if !a.phone.own.takes[n].on || !a.phone.own.takes[n].look.on { return }
+    let bytes: Vec<u8> = Vec.with_capacity(h.text.len())
+    for c in h.text.chars() { bytes.push((c & 255).to_u8()) }
+    if h.tag.len() > 0 { let x = rules.to_number(h.tag); if x >= 0.0 { a.phone.own.takes[n].look.reader.size = .Some(x.to_u64()) } }
+    match if h.status == 1 { a.phone.own.takes[n].look.reader.fed(bytes) } else { a.phone.own.takes[n].look.reader.unread() } {
+        .Read { offset, length } => a.read_part(mut p, n, offset, length)
+        .Done => a.tags_read(mut p, n, true, true)
+        .Nothing => a.tags_read(mut p, n, true, false)
+        .Failed => a.tags_read(mut p, n, false, false)
+    }
+}
+/// One file is looked into. `read` when that went well, `any` when it had something to say.
+priv fn App.tags_read(mut a: App, mut p: dom.Page<Msg>, n: u64, read: bool, any: bool) {
+    let k = a.phone.own.takes[n].parts.len() - 1
+    a.phone.own.takes[n].look.on = false
+    a.phone.own.takes[n].parts[k].read = read
+    let src = a.phone.own.takes[n].look.src.clone()
+    let length: Option<f64> = .None
+    if any {
+        let g = a.phone.own.takes[n].look.reader.tags.clone()
+        length = g.duration_seconds
+        // The first picture is the book's. The others would only fill the memory.
+        if a.phone.own.takes[n].cover.len() == 0 && g.cover.len() > 0 { a.phone.own.takes[n].cover = g.cover.clone(); a.phone.own.takes[n].cover_type = g.cover_type.clone() }
+        g.cover = []
+        a.phone.own.takes[n].parts[k].tags = .Some(g)
+    }
+    a.phone.own.takes[n].look = Look {}
+    a.phone.own.takes[n].parts[k].length = length
+    if n == 0 && length is .None && src.len() > 0 { let _ = phone_do(mut p, "length", "\"src\":${quoted(src)}", .Some(.Phone(.Own(.Length(0))))); return }
+    a.next_file(mut p, n)
+}
+/// Every file is looked into, and the picture kept or not.
+priv fn App.taken(mut a: App, mut p: dom.Page<Msg>, n: u64, cover_failed: bool) {
+    let t = a.phone.own.takes[n].clone()
+    a.phone.own.takes[n].cover = []
+    if n == 1 { a.looked_anew(mut p, t, cover_failed); return }
+    let raw = rules.imported_book(t.id, t.parts, t.cover_path, t.cover_type, cover_failed, rules.iso_date(a.now))
+    if t.told is .Some(x) { raw = rules.with_fields(raw, [("title", .Some(quoted(x.0))), ("author", if x.1.len() > 0 { .Some(quoted(x.1)) } else { .Some(rules.raw_field(raw, "author")) }), ("narrator", if x.2.len() > 0 { .Some(quoted(x.2)) } else { .Some(rules.raw_field(raw, "narrator")) })]) }
+    a.phone.own.raws.push(raw)
+    a.keep_own(mut p, .Saved)
+}
+priv fn App.keep_own(mut a: App, mut p: dom.Page<Msg>, then: OwnMsg) { let _ = p.ask("keep", "{\"key\":\"$OWN_LIBRARY\",\"value\":${quoted(rules.raw_list(a.phone.own.raws))}}", .Some(.Phone(.Own(then)))) }
+
+priv fn App.imported(mut a: App, mut p: dom.Page<Msg>) {
+    let (id, told) = (a.phone.own.takes[0].id.clone(), a.phone.own.takes[0].told is .Some)
+    a.phone.own.takes[0] = Taking {}
+    a.env.store.insert(OWN_LIBRARY.clone(), rules.raw_list(a.phone.own.raws))
+    a.weigh_own()
+    let .Some(k) = a.own_at(id) else { return }
+    let b = a.phone.own.books[k].clone()
+    let title = b.title.clone()
+    if told { a.library.books.push(b); a.books_moved(); a.phone.files.version = 0; a.libro_taken(mut p, ""); return }
+    a.persist(mut p, .Now)
+    a.library.books.push(b)
+    a.books_moved()
+    a.phone.files.version = 0
+    a.shell.selected = .Some(id.clone())
+    a.player.book = .Some(id.clone())
+    a.player.track = .None
+    a.show_source(.Local)
+    a.phone.files.notice = Notice { book: id, words: "$title added from this device" }
+    let w = Way {}
+    w.tab = .Some(.Shelf)
+    a.take_way(mut p, w)
+}
+/// The books are the same but for one: what was worked out from them is worked out again.
+priv fn App.books_moved(mut a: App) { a.library.version += 1; a.library.edition += 1; a.details.stale = true; a.arrange_shelf() }
+
+priv fn App.remove_own(mut a: App, mut p: dom.Page<Msg>, id: str) {
+    let .Some(k) = a.own_at(id) else { return }
+    // A gift that is on its way in must not come back after it was removed.
+    if rules.is_gift(id) { a.forget_gift(mut p, id) }
+    let folder = if a.phone.own.books[k].tracks.len() == 0 && rules.is_gift(id) { "$OWN_ROOT/gift-${id[12u64..id.len()]}" } else if a.phone.own.books[k].tracks.len() > 0 { rules.folder_of(a.phone.own.books[k].tracks[0].local_file_path ?? "") } else { "" }
+    if a.playing_book() is .Some(i) {
+        let b = a.library.books[i]
+        if b.device_book_id == Option<str>.Some(id.clone()) {
+            let own = b.source == "device"
+            a.persist(mut p, .Now)
+            a.pause_sound(mut p)
+            if own { a.clear_session(mut p) }
+        }
+    }
+    let left: Vec<str> = []
+    for i in 0..a.phone.own.raws.len() { if rules.raw_field(a.phone.own.raws[i], "id") != quoted(id) { left.push(a.phone.own.raws[i].clone()) } }
+    a.phone.own.raws = left
+    // The place in it is kept: files come and go, and what was heard stays heard.
+    a.keep(mut p, OWN_LIBRARY, rules.raw_list(a.phone.own.raws))
+    a.library.looked = false
+    a.library.etag = ""
+    if folder.starts_with("$OWN_ROOT/") { a.disk(mut p, [line2("rmdir", folder)], false, .Own(.Dropped)) } else { a.at_own(mut p, .Dropped, dom.Heard {}) }
+}
+
+/// An early version took books in without looking into their files. That is made up for, one book after another, while
+/// the shelf is there already.
+fn App.settle_own(mut a: App, mut p: dom.Page<Msg>) {
+    if a.library.loading || a.phone.own.takes[1].on || a.phone.own.raws.len() == 0 || !a.phone.files.roots { return }
+    for x in a.phone.own.raws {
+        let id = rules.raw_field(x, "id")
+        if a.phone.own.looked.contains(id) { continue }
+        a.phone.own.looked.push(id.clone())
+        if !rules.lacks_tags(x) { continue }
+        for b in a.phone.own.books { if quoted(b.id) == id {
+            let files: Vec<(str, str)> = []
+            for t in b.tracks { files.push((t.file_name.clone(), t.local_file_path.clone() ?? "")) }
+            if files.len() == 0 { break }
+            a.phone.own.takes[1] = Taking { on: true, id: b.id.clone(), files, folder: rules.folder_of(files[0].1) }
+            a.next_file(mut p, 1)
+            return
+        } }
+    }
+}
+priv fn App.looked_anew(mut a: App, mut p: dom.Page<Msg>, t: Taking, cover_failed: bool) {
+    a.phone.own.takes[1] = Taking {}
+    for i in 0..a.phone.own.raws.len() { if rules.raw_field(a.phone.own.raws[i], "id") == quoted(t.id) {
+        let next = rules.retagged(a.phone.own.raws[i], t.parts, t.cover_path, t.cover_type, cover_failed)
+        if next == a.phone.own.raws[i] { return }
+        a.phone.own.raws[i] = next
+        a.keep(mut p, OWN_LIBRARY, rules.raw_list(a.phone.own.raws))
+        a.weigh_own()
+        // Only what is said about the book changes; its place and its length stay.
+        let (.Some(k), .Some(j)) = (a.own_at(t.id), a.book_at(t.id)) else { return }
+        let now = a.phone.own.books[k].clone()
+        now.progress = a.library.books[j].progress.clone()
+        a.library.books[j] = now
+        a.books_moved()
+        return
+    } }
+}
+
+priv fn App.text_picked(mut a: App, h: dom.Heard) {
+    if h.status != 1 { if !is_cancel(h.text) { a.uploads.text_error = if h.text.len() > 0 { h.text.clone() } else { "The file picker could not be opened." } }; return }
+    let l = read_picks(h.text)
+    if l.len() == 0 { a.phone.own.text = Beside {}; a.uploads.text = ""; return }
+    let x = l[0]
+    a.uploads.text_error = if !rules.plain_lower(x.name).ends_with(".epub") { "Choose an EPUB (.epub) file." } else if x.size == 0.0 || x.size > 67108864.0 { "Choose a non-empty EPUB up to 64 MiB." } else { "" }
+    let good = a.uploads.text_error.len() == 0
+    a.uploads.text = if good { x.name.clone() } else { "" }
+    a.phone.own.text = if good { Beside { name: x.name.clone(), from: x.path.clone(), size: x.size } } else { Beside {} }
+}
+/// Puts the chosen EPUB beside its book.
+@inline(never)
+fn App.send_text(mut a: App, mut p: dom.Page<Msg>) {
+    let id = a.uploads.book.clone()
+    let x = a.phone.own.text.clone()
+    let .Some(k) = a.own_at(id) else { a.uploads.text_error = "This device book is no longer in the library."; return }
+    if x.name.len() == 0 { a.uploads.text_error = "Choose an EPUB (.epub) file."; return }
+    if x.from.len() == 0 { a.uploads.text_error = "The file picker did not provide access to the EPUB."; return }
+    let b = a.phone.own.books[k]
+    if b.reading_file is .Some(f) { if f.extension == "epub" { a.uploads.text_error = "This book already has an EPUB."; return } }
+    let folder = if b.tracks.len() > 0 { rules.folder_of(b.tracks[0].local_file_path ?? "") } else { "" }
+    if folder.len() == 0 { a.uploads.text_error = "The audiobook has no local folder for its EPUB."; return }
+    let path = "$folder/reading-${a.fresh_id()}.epub"
+    a.phone.own.text.path = path.clone()
+    a.uploads.text_busy = true
+    a.uploads.text_error = ""
+    a.disk(mut p, [line3("copy", x.from, path), line2("stat", path)], true, .Own(.TextCopied))
+}
+priv fn App.text_failed(mut a: App, mut p: dom.Page<Msg>, why: str) {
+    a.uploads.text_busy = false
+    a.uploads.text_error = why.clone()
+    a.disk(mut p, [line2("delete", a.phone.own.text.path)], false, .Files(.Removed))
+}
+priv fn App.text_copied(mut a: App, mut p: dom.Page<Msg>, text: str) {
+    let d = read_done(text)
+    let x = a.phone.own.text.clone()
+    if d.len() < 2 || !d[1].good { let (at, why) = if d.len() > 1 { (1u64, "The copied EPUB could not be checked") } else { (0u64, "${x.name} could not be copied onto this device") }; a.text_failed(mut p, "$why: ${if at < d.len() { d[at].said.clone() } else { "" }}"); return }
+    let r = rules.Reader.new(rules.raw_field(d[1].said, "size"))
+    let size = r.maybe_number() ?? 0.0
+    if size == 0.0 || size > 67108864.0 { a.text_failed(mut p, "Choose a non-empty EPUB up to 64 MiB."); return }
+    for i in 0..a.phone.own.raws.len() { if rules.raw_field(a.phone.own.raws[i], "id") == quoted(a.uploads.book) { a.phone.own.raws[i] = rules.with_epub(a.phone.own.raws[i], a.uploads.book, x.name, x.path, if x.size.is_finite() { x.size } else { 0.0 }) } }
+    a.keep_own(mut p, .TextSaved)
+}
+priv fn App.text_saved(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    if h.status != 1 { a.phone.own.raws = rules.raw_items(a.stored(OWN_LIBRARY) ?? "[]"); a.text_failed(mut p, if h.text.len() > 0 { h.text.clone() } else { "The EPUB could not be uploaded." }); return }
+    a.env.store.insert(OWN_LIBRARY.clone(), rules.raw_list(a.phone.own.raws))
+    a.weigh_own()
+    let id = a.uploads.book.clone()
+    if a.own_at(id) is .Some(k) { if a.book_at(id) is .Some(i) { a.library.books[i].reading_file = a.phone.own.books[k].reading_file.clone(); a.library.books[i].companions = a.phone.own.books[k].companions.clone() } }
+    a.uploads.text_busy = false
+    a.books_moved()
+    a.at_rooms(mut p, .Upload(.CloseText), h)
+}
+
+/// What the shelf says when there is nothing on it yet, and the offer of a server.
+fn App.is_first_book(a: App) -> bool { a.is_ios() && a.is_local() && !a.library.loading && a.library.error.len() == 0 && a.library.books.len() == 0 }
+priv fn App.draw_choose(a: App, mut v: dom.View<Msg>) {
+    let busy = a.importing()
+    v.el("button", "download-btn device-import-button") { mut v => v.flag("disabled", busy); plain(mut v, .Phone(.Own(.Import))); if busy { glyph(mut v, icon_loader_circle(), 17, "2", "spin-icon") } else { icon(mut v, icon_folder_open(), 17, true) }; v.text(if busy { "Adding audiobook…" } else { "Choose audiobook files" }) }
+}
+/// Why files could not be taken in, with a button to try again.
+fn App.draw_import_notice(a: App, mut v: dom.View<Msg>) {
+    let n = a.phone.files.notice
+    if !n.imported || n.words.len() == 0 { v.skip(); return }
+    v.el("div", "empty-state error") { mut v => v.attr("role", "alert"); v.words("span", "", n.words); v.el("button", "download-btn") { mut v => v.flag("disabled", a.importing()); plain(mut v, .Phone(.Own(.Import))); v.text("Try importing again") } }
+}
+fn App.draw_welcome(a: App, mut v: dom.View<Msg>) {
+    let first = a.is_first_book()
+    if first { v.el("section", "device-empty-state first-book") { mut v => shelf_mark(mut v); v.words("h2", "", "Add your first audiobook"); v.words("p", "", "Keep your audiobooks on this device and listen offline."); a.draw_choose(mut v) } } else { v.skip() }
+    if a.is_local() && !a.phone.own.later && (a.stored(SERVER_URL) ?? "").len() == 0 { v.el("section", "connect-server-card") { mut v =>
+        v.attr("aria-label", "Connect a server")
+        if first { v.words("h2", "", "Already have a server?"); v.words("p", "", "Stream your library and sync progress across devices.") } else { v.el("span", "section-label") { mut v => icon(mut v, icon_network(), 13, true); v.text(" Listening from this device") }; v.words("p", "", "Books you add stay on this device. Connect a server to stream your library and sync progress.") }
+        v.el("a", "connect-server-guide") { mut v => v.attr("href", SETUP_GUIDE); v.attrs("target=_blank|rel=noreferrer"); icon(mut v, icon_external_link(), 12, true); v.words("span", "", "Server setup guide") }
+        v.el("div", "connect-server-actions") { mut v =>
+            v.el("button", "download-btn") { mut v => plain(mut v, .Phone(.Own(.Connect))); icon(mut v, icon_network(), 13, true); v.words("span", "", "Connect a server") }
+            v.el("button", "connect-server-dismiss") { mut v => plain(mut v, .Phone(.Own(.Later))); v.text("Maybe later") }
+        }
+    } } else { v.skip() }
+}
+/// The words of an empty shelf, and a button to fill it.
+fn App.draw_bare_shelf(a: App, mut v: dom.View<Msg>) {
+    if a.is_first_book() { v.skip(); return }
+    v.el("div", "empty-state device-empty-state") { mut v =>
+        v.words("span", "", if a.is_local() { "Your shelf is ready. Pick audiobook files from this device to start listening." } else { "No audiobooks found in the configured library folder." })
+        v.el("button", "download-btn") { mut v => plain(mut v, .Phone(.Own(.Import))); icon(mut v, icon_folder_open(), 14, true); v.text(" Choose audiobook files") }
+    }
+}
+/// The player's page of an iPhone without a server and without a book.
+fn App.draw_start_listening(a: App, mut v: dom.View<Msg>) {
+    v.words("h2", "", "Start listening")
+    v.words("p", "", "Add an audiobook from this device to your shelf.")
+    if a.phone.files.notice.imported { a.draw_import_notice(mut v) } else { a.draw_choose(mut v) }
+}
+/// The settings' card for files of the phone's own.
+fn App.draw_own_card(a: App, mut v: dom.View<Msg>) {
+    let t = a.phone.own.takes[0]
+    let n = a.phone.files.notice
+    v.el("button", "download-btn") { mut v =>
+        v.flag("disabled", t.on); plain(mut v, .Phone(.Own(.Import)))
+        if t.on { glyph(mut v, icon_loader_circle(), 13, "2", "spin-icon") } else { icon(mut v, icon_plus(), 13, true) }
+        // The file at hand is not done yet.
+        v.words("span", "", if t.on { "Importing ${if t.parts.len() > 0 { t.parts.len() - 1 } else { 0 }}/${if t.files.len() > 0 && t.parts.len() > 1 { "${t.files.len()}" } else { "…" }}" } else { "Add audiobook files" })
+    }
+    if a.phone.own.books.len() > 0 { v.el("div", "settings-downloads") { mut v => for i in 0..a.phone.own.books.len() { let b = a.phone.own.books[i]; v.one_of("div", "settings-download-row", b.id) { mut v => v.words("strong", "", b.title); v.el("button", "download-btn") { mut v => plain(mut v, .Phone(.Own(.Remove(i.to_u32())))); icon(mut v, icon_trash2(), 13, true); v.words("span", "", "Remove") } } } } } else { v.words("p", "settings-hint", "Files you pick are copied into OperaLibre so playback remains available offline.") }
+    a.draw_import_notice(mut v)
+    if n.words.len() > 0 && !n.imported { v.words("p", "settings-hint", n.words) } else { v.skip() }
+}
+/// The way in that needs no server.
+fn App.draw_offline_way(a: App, mut v: dom.View<Msg>) {
+    v.el("button", "connect-offline") { mut v =>
+        v.attr("type", "button"); v.flag("disabled", a.door.busy); v.on("click", .Phone(.Own(.Local)))
+        v.el("span", "connect-offline-icon") { mut v => v.attr("aria-hidden", "true"); icon(mut v, icon_smartphone(), 20, true) }
+        v.el("span", "") { mut v => v.words("strong", "", if a.phone.returns { "Keep listening from this device" } else { "Listen from this device" }); v.words("small", "", if a.phone.returns { "Return to the audiobooks already saved on this device." } else { "Fully offline, from audiobook files on this device. No server or account." }) }
+        icon(mut v, icon_chevron_right(), 18, true)
+    }
+}

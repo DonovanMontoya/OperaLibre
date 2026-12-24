@@ -41,6 +41,7 @@ priv fn answer(line: str) -> str {
         if three(c.f, a)? is .Some(s) { return s }
         if four(c.f, a)? is .Some(s) { return s }
         if five(c.f, a)? is .Some(s) { return s }
+        if six(c.f, a) is .Some(s) { return s }
         "{\"$\":\"unknown\"}"
     } catch { std.json.Bad { .. } => "{\"$\":\"unreadable\"}" }
 }

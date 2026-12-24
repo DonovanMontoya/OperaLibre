@@ -43,8 +43,9 @@ pub fn page_event(app: u64, id: u32, now: f64, x: f64, y: f64, w: f64, h: f64, m
 pub fn page_sound(app: u64, at: f64, length: f64, ready: u32, paused: u32, error: u32) {
     let .Some(r) = std.hot.try_box_take<Running>(app) else { return }
     defer { std.hot.box_put<Running>(app, move r) }
-    if !r.state.player.drawn { return }
-    r.state.player.sound = Sound { at, length, ready, paused: paused != 0, error }
+    // AVPlayer has the sound of an iPhone, and the page's element is silent.
+    if !r.state.player.drawn || r.state.phone.engine.on { return }
+    r.state.sound_stands(Sound { at, length, ready, paused: paused != 0, error })
 }
 
 /// Another tab wrote or took away what is kept under a key: the key, a line break and the text.

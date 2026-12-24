@@ -61,6 +61,7 @@ priv fn App.stats_key(a: App) -> str { rules.stats_key(a.server_key(), a.user_id
 
 /// Shows what was kept while the server is asked.
 priv fn App.ask_stats(mut a: App, mut p: dom.Page<Msg>) {
+    if a.is_local() { a.ledger.source = .Device; a.ledger.of = 0; return }
     p.stop(a.ledger.asking)
     let kept = rules.read_kept_stats(a.stored(a.stats_key()) ?? "null")
     a.ledger.loading = kept is .None
@@ -116,6 +117,7 @@ fn App.at_ledger(mut a: App, mut p: dom.Page<Msg>, m: LedgerMsg, h: dom.Heard) {
                 let key = a.stats_key()
                 a.keep(mut p, key, rules.write_kept_stats(text, a.ledger.heard))
                 a.ledger.source = .Server
+                if a.env.is_native() && !a.is_demo() { a.tell_streak(mut p, s, a.now) }
                 a.take_stats(mut p, move s)
             } else if no_server(h) { a.ledger.source = if a.ledger.stats is .Some { .Kept } else { .Device }; a.ledger.of = 0 } else { a.ledger.error = said(h, "Could not load profile.") }
         }
@@ -172,6 +174,7 @@ fn App.draw_ledger(a: App, mut v: dom.View<Msg>) {
     let .Some(u) = a.user.clone() else { return }
     let l = a.ledger
     let device = l.source == LedgerSource.Device
+    let own = a.is_own_ledger()
     v.el("main", "profile-shell") { mut v =>
         v.on("click", .Ledger(.Close))
         v.el("article", if device { "profile-page ledger-dashboard ledger-device-only" } else { "profile-page ledger-dashboard" }) { mut v =>
@@ -180,9 +183,9 @@ fn App.draw_ledger(a: App, mut v: dom.View<Msg>) {
             if l.error.len() > 0 { v.words("p", "profile-status error", l.error); return }
             if !device && l.stats is .None { return }
             v.el("div", "ledger-upper") { mut v =>
-                if l.source == LedgerSource.Server { v.skip() } else { v.el("p", "profile-status profile-offline-status") { mut v =>
+                if l.source == LedgerSource.Server || own { v.skip() } else { v.el("p", "profile-status profile-offline-status") { mut v =>
                     v.attr("role", "status")
-                    v.text(if device { "Offline ledger · based on progress saved here" } else { "Offline · last synced ${rules.time_ago(l.heard, a.now) ?? "previously"}" })
+                    v.text(if device { "${if a.is_local() { "On-device" } else { "Offline" }} ledger · based on progress saved here" } else { "Offline · last synced ${rules.time_ago(l.heard, a.now) ?? "previously"}" })
                 } }
                 a.draw_ledger_head(mut v, u)
                 a.draw_headline(mut v)
@@ -199,6 +202,8 @@ fn App.draw_ledger(a: App, mut v: dom.View<Msg>) {
     }
 }
 
+/// Without a server an iPhone does not speak of being offline.
+priv fn App.is_own_ledger(a: App) -> bool { a.is_ios() && a.is_local() }
 priv fn App.draw_ledger_head(a: App, mut v: dom.View<Msg>, u: User) {
     let facts: Vec<str> = []
     if a.ledger.joined.len() > 0 { facts.push("Joined ${a.ledger.joined}") }
@@ -207,7 +212,7 @@ priv fn App.draw_ledger_head(a: App, mut v: dom.View<Msg>, u: User) {
     let line = rules.joined(facts, " · ")
     v.el("header", "profile-head") { mut v =>
         v.el("div", "profile-mono") { mut v => v.attr("aria-hidden", "true"); let id = u.picture(); face(mut v, u, id) }
-        v.el("div", "profile-id") { mut v => v.words("h1", "", "Ledger"); v.words("span", "ledger-owner", "${u.username}’s reading activity"); v.words("p", "", line) }
+        v.el("div", "profile-id") { mut v => v.words("h1", "", "Ledger"); v.words("span", "ledger-owner", if a.is_own_ledger() { "Reading activity on this device" } else { "${u.username}’s reading activity" }); v.words("p", "", line) }
     }
 }
 
@@ -225,7 +230,7 @@ priv fn App.draw_headline(a: App, mut v: dom.View<Msg>) {
                 v.text(rules.number(if short { minutes } else { hours }))
                 v.words("span", "headline-unit", if short { "m" } else if minutes > 0.0 { "h ${rules.number(minutes)}m" } else { "h" })
             }
-            v.words("span", "headline-label", if device { "Progress saved on this device" } else if a.ledger.since.len() > 0 { "Listened since ${a.ledger.since}" } else { "Listened, all time" })
+            v.words("span", "headline-label", if a.is_own_ledger() { "Listening time from saved progress" } else if device { "Progress saved on this device" } else if a.ledger.since.len() > 0 { "Listened since ${a.ledger.since}" } else { "Listened, all time" })
         }
         v.el("dl", "headline-secondary") { mut v =>
             figure(mut v, "Books finished", s.finished, "")

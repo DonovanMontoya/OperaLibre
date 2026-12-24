@@ -41,13 +41,17 @@ priv fn App.keep_aliases(mut a: App, mut p: dom.Page<Msg>) {
 
 /// The address in its usual form, or why it cannot be one.
 @inline(never)
-priv fn App.checked_address(a: App, raw: str) -> Result<str, str> { if a.env.keeps_tokens() { rules.safe_server_address(raw) } else { .Ok(rules.server_address(raw)) } }
+fn App.checked_address(a: App, raw: str) -> Result<str, str> {
+    if !a.env.keeps_tokens() { return .Ok(rules.server_address(raw)) }
+    let good = rules.safe_server_address(raw)
+    if a.env.is_native() && good is .Ok(u) { if rules.web_url(u, "") is .Some(x) { if x.host == "localhost" || x.host == "127.0.0.1" || x.host == "[::1]" { return .Err("localhost points to this iPhone. Use the server computer's LAN address, for example http://My-Mac.local:4920.") } } }
+    good
+}
 
 priv fn App.ping_alias(mut a: App, mut p: dom.Page<Msg>, move then: SettingsMsg) {
     let url = a.settings.aliases.to.clone()
     let checked = a.checked_address(url)
     let base = match checked { .Ok(u) => u.clone(), .Err(e) => { a.alias_failed(e); return } }
-    if a.env.is_native() { if rules.web_url(base, "") is .Some(u) { if u.host == "localhost" || u.host == "127.0.0.1" { a.alias_failed("localhost points to this iPhone. Use the server computer's LAN address, for example http://My-Mac.local:4920."); return } } }
     let r = Request { method: "GET", url: "${if base == a.env.origin { "" } else { base }}/api/health", timeout: 8000, credentials: if a.vault().has(url) { "include" } else { "same-origin" } }
     let _ = p.ask("fetch", r.write(), .Some(.Settings(then)))
 }

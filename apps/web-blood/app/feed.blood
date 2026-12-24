@@ -79,36 +79,39 @@ priv fn App.pick_from_feed(mut a: App, at: u64) {
 }
 
 fn App.draw_feed(a: App, mut v: dom.View<Msg>) {
-    let n = a.feed.news.unseen_count
     v.el("div", "finish-feed-wrap") { mut v =>
-        v.el("button", "icon-button finish-feed-button") { mut v =>
-            v.attr("aria-label", if n > 0.0 { "Shared reading, ${rules.number(n)} new" } else { "Shared reading" })
-            v.attr("aria-expanded", yes_no(a.feed.open))
-            v.on("click", .Feed(.Toggle))
-            icon(mut v, icon_bell(), 16, true)
-            if n > 0.0 { v.el("span", "finish-feed-badge") { mut v => v.attr("aria-hidden", "true"); v.text(if n > 9.0 { "9+" } else { rules.number(n) }) } }
-        }
-        if a.feed.open {
-            v.el("div", "finish-feed-panel") { mut v =>
-                v.attrs("role=dialog|aria-label=Shared reading")
-                v.el("header", "") { mut v =>
-                    v.words("strong", "", "Shared reading")
-                    v.el("button", "icon-button") { mut v => v.attr("aria-label", "Close shared reading"); plain(mut v, .Feed(.Close)); icon(mut v, icon_x(), 14, true) }
-                }
-                if a.feed.news.entries.len() == 0 { v.words("p", "finish-feed-empty", "Nobody has finished a book yet. When someone does, it shows up here.") } else {
-                    v.el("ul", "") { mut v =>
-                        for i in 0..a.feed.news.entries.len() {
-                            let e = a.feed.news.entries[i]
-                            v.one_of("li", "", e.id) { mut v =>
-                                v.attr("class", if e.unseen { "unseen" } else { "" })
-                                v.el("button", "") { mut v =>
-                                    plain(mut v, .Feed(.Pick(i.to_u32())))
-                                    v.words("span", "finish-feed-text", "${e.username} finished ${e.book_title}")
-                                    let when = rules.finished_ago(e.finished_at, a.now)
-                                    v.words("span", "finish-feed-when", when)
-                                }
-                            }
-                        }
+        a.draw_feed_button(mut v)
+        if a.feed.open { a.panel(mut v, .Feed) }
+    }
+}
+/// The list itself, which comes a little later than its button.
+fn App.draw_finishes(a: App, mut v: dom.View<Msg>) { v.el("div", "finish-feed-panel") { mut v => v.attrs("role=dialog|aria-label=Shared reading"); a.draw_feed_list(mut v) } }
+fn App.draw_feed_button(a: App, mut v: dom.View<Msg>) {
+    let n = a.feed.news.unseen_count
+    v.el("button", "icon-button finish-feed-button") { mut v =>
+        v.attr("aria-label", if n > 0.0 { "Shared reading, ${rules.number(n)} new" } else { "Shared reading" })
+        v.attr("aria-expanded", yes_no(a.feed.open))
+        v.on("click", .Feed(.Toggle))
+        icon(mut v, icon_bell(), 16, true)
+        if n > 0.0 { v.el("span", "finish-feed-badge") { mut v => v.attr("aria-hidden", "true"); v.text(if n > 9.0 { "9+" } else { rules.number(n) }) } }
+    }
+}
+fn App.draw_feed_list(a: App, mut v: dom.View<Msg>) {
+    v.el("header", "") { mut v =>
+        v.words("strong", "", "Shared reading")
+        v.el("button", "icon-button") { mut v => v.attr("aria-label", "Close shared reading"); plain(mut v, .Feed(.Close)); icon(mut v, icon_x(), 14, true) }
+    }
+    if a.feed.news.entries.len() == 0 { v.words("p", "finish-feed-empty", "Nobody has finished a book yet. When someone does, it shows up here.") } else {
+        v.el("ul", "") { mut v =>
+            for i in 0..a.feed.news.entries.len() {
+                let e = a.feed.news.entries[i]
+                v.one_of("li", "", e.id) { mut v =>
+                    v.attr("class", if e.unseen { "unseen" } else { "" })
+                    v.el("button", "") { mut v =>
+                        plain(mut v, .Feed(.Pick(i.to_u32())))
+                        v.words("span", "finish-feed-text", "${e.username} finished ${e.book_title}")
+                        let when = rules.finished_ago(e.finished_at, a.now)
+                        v.words("span", "finish-feed-when", when)
                     }
                 }
             }

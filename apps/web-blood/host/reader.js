@@ -30,9 +30,10 @@ function seen({ from, to, back }) {
 }
 const size = () => { const d = doc(), r = d.documentElement, s = d.defaultView.getComputedStyle(r), b = d.defaultView.getComputedStyle(d.body); return { wide: Math.max(r.scrollWidth, d.body.scrollWidth), writing: s.writingMode, way: s.direction, bodyWay: b.direction, line: parseFloat(b.lineHeight) || 32, set: r.hasAttribute("dir") }; };
 // What a page looks like: its sheets by name, its root's own properties and the size of its letters.
-function dress({ sheets, root, letters, way, width, height }) {
+function dress({ sheets, root, letters, way, width, height, sized }) {
   const d = doc(), r = d.documentElement; for (const [k, v] of Object.entries(root ?? {})) r.style.setProperty(k, v); if (letters) d.body.style.fontSize = letters; if (way) r.dir = way;
   for (const [id, text] of Object.entries(sheets ?? {})) { let x = d.getElementById(id); if (!x) { x = d.createElement("style"); x.id = id; (d.head ?? r).append(x); } if (x.textContent !== text) x.textContent = text; }
+  if (sized) { box.style.width = `${width}px`; box.style.height = `${height}px`; }
   frame.style.width = `${width}px`; frame.style.height = `${height}px`; spots = undefined;
 }
 // The letter under a point of the frame: its text, its number and whether the point is on its line.
@@ -91,6 +92,14 @@ const acts = {
   close: drop,
   // Moves only what `on` itself scrolls, so that `to` stands in its middle, when it is out of sight or `always`.
   middle({ on, to, always }) { requestAnimationFrame(() => { const x = document.querySelector(on), y = x?.querySelector(to); if (!y) return; const top = y.offsetTop - x.scrollTop; if (always || top < 0 || top + y.offsetHeight > x.clientHeight) x.scrollTop = Math.max(0, y.offsetTop - x.clientHeight / 2 + y.offsetHeight / 2); }); },
+  // The screen stays lit while a book is open and the page in sight. A browser may refuse, and nothing is lost then.
+  awake(_, answer, id, { until }) {
+    const lock = navigator.wakeLock; let held, asks = false, over = false; if (!lock) return;
+    const see = async () => { if (over || document.visibilityState !== "visible") { const h = held; held = undefined; h?.release().catch(() => 0); return; } if (held || asks) return; asks = true; try { const h = await lock.request("screen"); if (over || document.visibilityState !== "visible" || h.released) await h.release(); else { held = h; h.addEventListener("release", () => { if (held === h) held = undefined; }, { once: true }); } } catch { /* refused */ } finally { asks = false; } };
+    document.addEventListener("visibilitychange", see); see(); until(id, () => { over = true; document.removeEventListener("visibilitychange", see); see(); });
+  },
+  // Lends the archive to whoever writes it to the phone.
+  lend(_, answer, id, { held_bytes }) { held_bytes.whole = bytes; },
   // While the reader fills the window, what is behind it stays where it is.
   still({ on }) { document.body.style.overflow = on ? "hidden" : ""; }
 };

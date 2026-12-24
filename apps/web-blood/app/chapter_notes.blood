@@ -39,7 +39,7 @@ const SHEET_NOTES: u32 = 1
 
 /// Asked once for each account. Only where notes are made does the rest of this have to be here.
 fn App.ask_notes(mut a: App, mut p: dom.Page<Msg>) {
-    if a.notes.known || a.details.of.len() == 0 || a.notes.tried == a.details.of || a.is_demo() { return }
+    if a.notes.known || a.details.of.len() == 0 || a.notes.tried == a.details.of || a.is_alone("") { return }
     a.notes.tried = a.details.of.clone()
     a.ask(mut p, "GET", NOTES_STATUS, .None, .Notes(.Status))
 }

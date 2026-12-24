@@ -31,7 +31,8 @@ const ANSWERS: [(str, str); 3] = [("loved", "Loved it"), ("liked", "Liked it"), 
 
 fn App.open_rating(mut a: App) { a.player.rating.key = rules.asked_key(a.server_key(), a.user_id()) }
 
-priv fn App.is_quiet(a: App) -> bool { !a.player.playing && !a.player.pending && a.player.done.busy.len() == 0 && !a.reader_open() && a.player.sheet == Sheet.None }
+/// On a phone it also waits for the cover to lift, and does not come over the player's own page.
+priv fn App.is_quiet(a: App) -> bool { (!a.env.is_native() || (a.phone.veil != Veil.Covers && a.settings.tab != Tab.Reading)) && !a.player.playing && !a.player.pending && a.player.done.busy.len() == 0 && !a.reader_open() && a.player.sheet == Sheet.None }
 priv fn App.modal_open(a: App) -> bool { a.shelf_book_open() || a.player.done.asks != Asking.Nothing || a.reader_open() }
 
 fn App.settle_rating(mut a: App, mut p: dom.Page<Msg>) {
