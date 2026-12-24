@@ -43,6 +43,7 @@ jobs:
       - working-directory: apps/server-blood
         run: |
           blood --version
+          blood pkg fetch
           blood build server --release --emit ir --target ${{ matrix.target }} -o "$RUNNER_TEMP/ir"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
