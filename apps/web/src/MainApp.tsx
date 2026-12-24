@@ -717,7 +717,8 @@ export function MainApp({
     persistProgress,
     previousCheckpoint,
     storeCanonicalServerProgress,
-    updateBookProgress
+    updateBookProgress,
+    writeCheckpoint
   } = useProgressSync({
     playbackBaselineRef,
     playbackSettingsRef,
@@ -836,7 +837,6 @@ export function MainApp({
   const bookIdsKey = useMemo(() => books.map((book) => book.id).join("|"), [books]);
   const booksRef = useRef<Book[]>(books);
   const carPlay = useCarPlay({
-    acknowledgedSeekGenerationRef,
     acknowledgedServerPositionRef,
     bookGains,
     bookIdsKey,
@@ -846,10 +846,13 @@ export function MainApp({
     downloadedBookIds,
     syncLedger: capabilities.statistics && !localMode && !demoMode,
     flushProgressSaveQueue,
+    intentionalSeekGenerationRef,
+    previousCheckpoint,
     progressMutationVersion,
     queuedProgressSaves,
     speed,
-    updateBookProgress
+    updateBookProgress,
+    writeCheckpoint
   });
   const {
     adoptCarPlaybackState,

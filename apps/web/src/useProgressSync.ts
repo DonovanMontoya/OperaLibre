@@ -138,7 +138,8 @@ export function useProgressSync({
   const acknowledgedPlaybackRef = useRef(new Map<string, { isPaused: boolean; speed: number | undefined }>());
   // The checkpoint localStorage last refused, with what storage held when it
   // was made, so the chain of saves does not break. Nothing here is durable:
-  // the shelf, CarPlay and the start of a restore read storage itself.
+  // the shelf and the start of a restore read storage itself, and CarPlay
+  // follows and adds to it but never counts it as a saved copy.
   const unwrittenCheckpointsRef = useRef(new Map<string, { progress: Progress; stored: string }>());
   const readJournalRef = useRef(new Map<string, string>());
   const foregroundProgressActionsRef = useRef({
@@ -172,15 +173,17 @@ export function useProgressSync({
       : readProgressCheckpoint(window.localStorage, getServerStorageKey(), currentUser.id, bookId);
   }
 
-  function writeCheckpoint(progress: Progress) {
+  /** Whether storage took the checkpoint; the next save follows it either way. */
+  function writeCheckpoint(progress: Progress): boolean {
     const key = unwrittenCheckpointKey(progress.bookId);
     if (writeProgressCheckpoint(window.localStorage, getServerStorageKey(), currentUser.id, progress)) {
       unwrittenCheckpointsRef.current.delete(key);
-      return;
+      return true;
     }
     // Another tab can write between the read this checkpoint was built on and
     // the refusal, so the read is the baseline.
     unwrittenCheckpointsRef.current.set(key, { progress, stored: readJournalRef.current.get(key) ?? "null" });
+    return false;
   }
 
   /**
@@ -323,6 +326,7 @@ export function useProgressSync({
       progress: localProgress,
       isPaused: nativeAudio ? !nativePlaybackPlayingRef.current : audioRef.current.paused,
       intentionalSeekGeneration,
+      carSeek: existingQueued?.carSeek,
       seekIntentId: persistedIntent.intentionalSeek ? seekIntent?.id : undefined,
       intentionalRegression,
       keepalive: (existingQueued?.keepalive ?? false) || options?.keepalive === true,
@@ -345,6 +349,8 @@ export function useProgressSync({
         progressSaveAbortController.current = abortController;
         const persistedSeekPending = !!entry.seekIntentId
           && readProgressSeekIntent(progressSeekStorage(), getServerStorageKey(), currentUser.id, entry.bookId)?.id === entry.seekIntentId;
+        const intentionalSeek = persistedSeekPending || entry.carSeek === true
+          || entry.intentionalSeekGeneration > (acknowledgedSeekGenerationRef.current.get(entry.bookId) ?? 0);
         try {
           const saved = await saveProgress(
             entry.bookId,
@@ -359,13 +365,8 @@ export function useProgressSync({
             },
             {
               isPaused: entry.isPaused,
-              intentionalRegression:
-                entry.intentionalRegression
-                && (persistedSeekPending || entry.intentionalSeekGeneration
-                  > (acknowledgedSeekGenerationRef.current.get(entry.bookId) ?? 0)),
-              intentionalSeek:
-                persistedSeekPending || entry.intentionalSeekGeneration
-                > (acknowledgedSeekGenerationRef.current.get(entry.bookId) ?? 0),
+              intentionalRegression: entry.intentionalRegression && intentionalSeek,
+              intentionalSeek,
               signal: abortController.signal,
               keepalive: entry.keepalive === true,
               speed: entry.speed
@@ -599,6 +600,7 @@ export function useProgressSync({
     persistProgress,
     previousCheckpoint,
     storeCanonicalServerProgress,
-    updateBookProgress
+    updateBookProgress,
+    writeCheckpoint
   };
 }
