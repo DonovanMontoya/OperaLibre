@@ -115,6 +115,8 @@ def compare(name, ts, jobs=None):
     for t in ts:
         d = differs(R.plain(drop(j[0].get(t, {}))), B.plain(drop(j[1].get(t, {}))), "job") + differs(state(R, t), state(B, t)); said[(j[1].get(t) or {}).get("status")] += 1
         own = [[c for c in x if f'"{t}/' in c] for x in calls]
+        # Both listen to the next stretch while the last one is lined up. Whether that has begun when the book fails is chance.
+        if all((x.get(t) or {}).get("status") == "failed" for x in j): own = [[c for c in x if c in y or not c.startswith(('["cut"', '["hear"'))] for x, y in (own, own[::-1])]
         if own[0] != own[1]: q = [collections.Counter(x) for x in own]; d.append(f"calls: only rust {list((q[0] - q[1]).elements())[:3]} only blood {list((q[1] - q[0]).elements())[:3]} ({len(own[0])}, {len(own[1])})")
         if d: wrong[next((n for n, x in named.items() if x == t), t)] = d[:4]
     check(f"{name}: {len(ts)} books, {len(calls[1])} programs run, {dict(said)}", not wrong, f"{len(wrong)} differ\n  " + "\n  ".join(f"{k}: " + "\n      ".join(v) for k, v in list(wrong.items())[:6]))
