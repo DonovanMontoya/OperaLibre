@@ -181,6 +181,8 @@ Measured 2026-12-24 with `speed_*.mjs`, one after another on a machine that othe
   for each book.
 - Folio and Orrery ask for no frames while nothing moves. React runs both with every frame of the screen, Folio until it is paused.
 - The demo answers in the server's place from one file, so the rest of the app does not know of it.
+- The account menu keeps the line "AI assistants" once it has been shown. In React it comes a moment after the menu, each time, and
+  a quick click meant for Administration can land on it. In Blood that can only happen the first time the menu opens.
 - Two clicks before the page could change send a request once. React sends it twice.
 - The place in a book is with the server before that book is deleted or a backup is restored. React only starts saving it.
 - An edited book costs one more request for the library, so that the copy for a start without a server is right.

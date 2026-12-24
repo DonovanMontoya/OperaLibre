@@ -23,7 +23,7 @@ struct Menu {
     choosing: bool = false
     pending: Option<str> = .None
     error: str = ""
-    /// Whether the server lets assistants in.
+    /// Whether the server lets assistants in. Kept from the last time the menu was open, or its lines would move under a finger each time.
     assistants: bool = false
     /// Whether this account may give books away.
     gifts: bool = false
@@ -73,7 +73,6 @@ fn App.at_menu(mut a: App, mut p: dom.Page<Msg>, m: MenuMsg, h: dom.Heard) {
             a.menu.choosing = false
             a.menu.pending = .None
             a.menu.error = ""
-            a.menu.assistants = false
             a.menu.watches.push(p.watch("window", "{\"event\":\"pointerdown\",\"on\":\"document\",\"outside\":\".user-menu-wrap\"}", .Menu(.Close)))
             a.menu.watches.push(p.watch("window", "{\"event\":\"keydown=Escape\",\"on\":\"document\"}", .Menu(.Escape)))
             if !a.env.is_native() { a.ask(mut p, "GET", "/api/me/agent-tokens", .None, .Menu(.Assistants)); if !a.env.saves { a.fetch_part(mut p, if a.is_admin() { .Office } else { .Rooms }, false) } }
