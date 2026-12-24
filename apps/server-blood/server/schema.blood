@@ -2,6 +2,9 @@
 namespace operalibre
 
 pub const SCHEMA_VERSION: i64 = 5
+/// The rest of what is stored: documents, settings and files. Both numbers are the ones in release/data-compatibility.json,
+/// which a change of server rests on; `script/ci/check_repo_invariants.py` holds them together.
+pub const STORAGE_VERSION: u32 = 1
 
 pub const SCHEMA: str = r#"CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER NOT NULL

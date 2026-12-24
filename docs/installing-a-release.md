@@ -241,9 +241,9 @@ Update to a stable release that includes the channel selector before trying nigh
 
 ### Try the Blood server and go back
 
-OperaLibre also has a server written anew in the Blood language, which does the same with less memory. When a release includes it for the server computer's platform, the owner finds **Blood server** under **Administration → Experiments**. Turning it on downloads and verifies its package, copies the data, restarts, and reconnects the page. Turning it off brings the standard server back the same way.
+OperaLibre also has a server written anew in the Blood language, which does the same with less memory. When a release includes it for the server computer's platform, the owner finds **Blood server** under **Administration → Experiments**. Turning it on downloads and verifies its package, restarts with that server, and reconnects the page. Turning it off brings the standard server back the same way. Before a first try, download a backup under **Administration → Overview**: it is the only way to undo what the other server did to the data.
 
-Both servers work on the same data. What anyone listens to, changes or uploads while the Blood server runs is still there after going back; no older copy of the data is restored. If the other server does not start, the one that ran before comes back by itself, with everything in it. Ordinary updates stay with the server that is running.
+Both servers work on the same data. What anyone listens to, changes or uploads while the Blood server runs is still there after going back; no older copy of the data is restored. If the other server does not start, the one that ran before comes back by itself, on the data as it is then. Ordinary updates stay with the server that is running.
 
 If Administration cannot be reached, running the [one-line installer](#one-line-install-on-macos-and-linux) puts the newest standard server over a stable installation on macOS or Linux and keeps `data`, `audiobooks` and `server.config`.
 

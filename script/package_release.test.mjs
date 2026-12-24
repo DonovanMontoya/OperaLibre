@@ -211,8 +211,11 @@ test("The Blood server is packaged and listed only as server-blood", async () =>
     const blood = path.join(fixture, "blood");
     const web = path.join(fixture, "web");
     const assets = path.join(fixture, "assets");
-    await writeFile(rust, "server fixture");
-    await writeFile(blood, "fixture looking for server-blood");
+    const old = path.join(fixture, "old");
+    // The Rust server knows the name of the other's packages, since it can change to them.
+    await writeFile(rust, "server fixture that offers server-blood");
+    await writeFile(blood, "\0fixture\0operalibre-blood-server/1.2.3;\0 looking for server-blood");
+    await writeFile(old, "fixture operalibre-blood-server/1.2.2;");
     await mkdir(web);
     await mkdir(assets);
     await writeFile(path.join(web, "index.html"), "web fixture");
@@ -227,7 +230,7 @@ test("The Blood server is packaged and listed only as server-blood", async () =>
     const kept = path.join(fixture, "refused");
     await mkdir(kept);
     await writeFile(path.join(kept, "keep"), "");
-    for (const [kind, binary, platform] of [["combined", blood], ["update", blood], ["blood", rust], ["blood", blood, "macos-arm64"]]) {
+    for (const [kind, binary, platform] of [["combined", blood], ["update", blood], ["blood", rust], ["blood", old], ["combined", old], ["blood", blood, "macos-arm64"]]) {
       assert.equal(stage(kind, binary, "refused", platform).status, 1, `${kind} ${path.basename(binary)}`);
     }
     assert.equal(await readFile(path.join(kept, "keep"), "utf8"), "", "a refusal empties nothing");

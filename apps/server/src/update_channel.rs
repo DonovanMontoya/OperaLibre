@@ -262,25 +262,36 @@ pub fn validate_target(
     Ok(())
 }
 
+const STRANGE_DATA: &str = "This release cannot safely use this server's data. Stay on the current build until a compatible release is available.";
+
 fn require_same_data(manifest: &Manifest) -> anyhow::Result<()> {
     if manifest.data_compatibility != Some(DataCompatibility::current()) {
-        bail!(
-            "This release cannot safely use this server's data. Stay on the current build until a compatible release is available."
-        );
+        bail!(STRANGE_DATA);
     }
     Ok(())
 }
 
 /// Whether the other server may take over. It reads and writes the same live
 /// data, and so must the one an owner goes back to, so this always needs the
-/// signed promise that both can, also when the version stays the same.
+/// signed promise that both can, also when the version stays the same. A newer
+/// release may have raised the format: it brings the data up to it, as an
+/// ordinary update does, and the server to go back to is that release's too.
 pub fn validate_switch(
     current: &Version,
     target: &Version,
     channel: UpdateChannel,
     manifest: &Manifest,
 ) -> anyhow::Result<()> {
-    require_same_data(manifest)?;
+    let mine = DataCompatibility::current();
+    let readable = manifest.data_compatibility.is_some_and(|theirs| {
+        theirs == mine
+            || (target > current
+                && theirs.database_schema >= mine.database_schema
+                && theirs.storage_version >= mine.storage_version)
+    });
+    if !readable {
+        bail!(STRANGE_DATA);
+    }
     validate_target(current, target, channel, manifest)
 }
 

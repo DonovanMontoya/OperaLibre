@@ -20,15 +20,20 @@ three processes, and what a release needs before a Blood server can update itsel
   and do not look for `engine`. So **a Blood package must never be listed as `server`.** `script/release_manifest.mjs` looks inside each
   package and refuses, and `script/package_release.mjs` only packs a Blood server with `--kind blood`.
 - The package is named `operalibre-<version>-blood-<platform>.tar.gz`.
+- The program carries its version itself. A release runs `set_version.sh VERSION` in its copy of the source before it
+  builds; `script/package_release.mjs` refuses a program that says another one, and `operalibre-server --version` tells.
 
 ## Changing servers
 
 In Administration, Experiments, an owner turns "Blood server" on or off. That sends `POST /api/update/install` with the
-other server's `engine`, and the rest is an ordinary update by the updater in that package: a copy of the data, a trial
-start, and the old server back when it fails.
+other server's `engine`, and the rest is an ordinary update by the updater in that package: a trial start, and the old
+server back when it fails.
 
-- **Going back is no rollback.** It installs the other server over the data as it is now. A rollback puts the copy from
-  before the change back, and is only for a server that never started. So all that was done meanwhile stays.
+- **Going back is no rollback.** It installs the other server over the data as it is now, so all that was done meanwhile
+  stays.
+- **A failed trial's writes stay as well.** The updater copies the database before the trial, but puts the copy back only
+  when the trial raised the database's format, and both servers have the same one. What a trial writes is the scan's
+  result, which the old server's own scan writes over.
 - **Both have to read and write the same data.** That is what the release's signed `dataCompatibility` promises, and a
   change is refused without it, also at the same version. Whoever changes how either server stores something raises
   `storageVersion` in `release/data-compatibility.json`.
@@ -55,12 +60,15 @@ nothing in it had to change. This is what it asks of a server, and how Blood ans
 4. **An updater that gives up at once must not take the server down.** The handler watches it for 1.5 seconds. If it
    ends in that time the server stays up and the install fails with a message. (Rust stops anyway.)
 5. **`OPERALIBRE_UPDATE_TRIAL`.** The variable reaches all three processes. Until the commit, only the health check, the
-   commit and the web app's files answer. The scan runs, because it writes only what a rollback restores; everything
-   else that works in the background waits.
+   commit and the web app's files answer. The scan runs, because the old server scans again if it has to come back;
+   everything else that works in the background waits.
 6. **`POST /api/update-trial/commit`.** `update-trial-committed` is the moment that counts, as in Rust. The updater
    removes it when it is done, but the token stays in the environment, and a handler or front that crashes a week
    later would start closed. So the token is also kept in `update-trial-opened`. Every update has a token of its own,
    so an old file never opens a new trial.
+7. **A place to meet after the old server is gone.** With `PrivateTmp`, systemd removes the service's `/tmp` as soon as
+   its first process ends, and the updater starts the new server after that. The two processes then meet in the data
+   folder, or in `/dev/shm` when that path is too long for a socket (`verify_switch_service.py`).
 
 If the handler crashes after it started the updater and before it left its note, a new handler starts and the updater
 gives up after 45 seconds, before it has changed anything.

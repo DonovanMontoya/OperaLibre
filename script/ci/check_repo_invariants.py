@@ -1,4 +1,5 @@
 """Fast static checks for repository invariants previously kept only in prose."""
+import json
 from pathlib import Path
 import posixpath
 import re
@@ -767,6 +768,27 @@ def check_verification_configs_exist(root: Path) -> list[str]:
     return errors
 
 
+def check_blood_server_contract(root: Path) -> list[str]:
+    """What the two servers promise each other, so that an owner can change from one to the other and back."""
+    server = root / "apps/server-blood/server"
+    if not server.is_dir():
+        return []
+    errors: list[str] = []
+    versions = re.findall(r'VERSION: str = "([^"]+)"|operalibre-blood-server/([^;"]+);', (server / "version.blood").read_text())
+    named = {own or mark for own, mark in versions}
+    with (root / "apps/server/Cargo.toml").open("rb") as manifest:
+        named.add(tomllib.load(manifest)["package"]["version"])
+    if len(versions) != 2 or len(named) != 1:
+        errors.append(f"apps/server-blood/server/version.blood: its versions and apps/server/Cargo.toml differ: {sorted(named)}")
+    schema = (server / "schema.blood").read_text()
+    promised = json.loads((root / "release/data-compatibility.json").read_text())
+    for name, key in (("SCHEMA_VERSION", "databaseSchema"), ("STORAGE_VERSION", "storageVersion")):
+        match = re.search(rf"const {name}: \w+ = (\d+)", schema)
+        if not match or int(match.group(1)) != promised[key]:
+            errors.append(f"apps/server-blood/server/schema.blood: {name} must be {promised[key]}, as release/data-compatibility.json says")
+    return errors
+
+
 def run_all_checks(root: Path = REPO_ROOT) -> list[str]:
     return [
         *check_workflow_action_pinning(root),
@@ -782,6 +804,7 @@ def run_all_checks(root: Path = REPO_ROOT) -> list[str]:
         *check_web_no_import_cycles(root),
         *check_api_routes_documented(root),
         *check_verification_configs_exist(root),
+        *check_blood_server_contract(root),
     ]
 
 

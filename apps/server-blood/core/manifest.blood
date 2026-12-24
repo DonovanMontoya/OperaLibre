@@ -273,9 +273,12 @@ priv fn Manifest.strange_data(m: Manifest, mine: Compatibility) -> Option<str> {
 }
 
 /// Why the other server of this release must not take over, or `.None` when it may. It works on the same live data, and so
-/// must the one an owner goes back to, so this always needs the signed promise that both can, also at the same version.
+/// must the one an owner goes back to, so this always needs the signed promise that both can, also at the same version. A
+/// newer release may have raised the format: it brings the data up to it, as an ordinary update does, and the server to go
+/// back to is that release's too.
 pub fn Manifest.misfit_other(m: Manifest, current: Release, target: Release, nightly: bool, mine: Compatibility) -> Option<str> {
-    if m.strange_data(mine) is .Some(why) { return .Some(why.clone()) }
+    let raised = if m.compatibility() is .Some(c) { target.order(current) > 0 && c.database_schema >= mine.database_schema && c.storage_version >= mine.storage_version } else { false }
+    if !raised { if m.strange_data(mine) is .Some(why) { return .Some(why.clone()) } }
     m.misfit(current, target, nightly, mine)
 }
 

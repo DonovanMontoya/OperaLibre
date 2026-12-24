@@ -346,7 +346,7 @@ priv fn target_of(m: Manifest, p: Option<Package>) -> Release fails { NoUpdate }
     r
 }
 
-priv fn own_data() -> Compatibility { Compatibility { database_schema: SCHEMA_VERSION, storage_version: 1 } }
+priv fn own_data() -> Compatibility { Compatibility { database_schema: SCHEMA_VERSION, storage_version: STORAGE_VERSION } }
 
 /// Both servers work on the same live data, so changing always needs the signed promise that both can read it.
 priv fn other_server(s: UpdateSettings, m: Manifest, nightly: bool) -> Option<OtherServer> needs { Updates, std.sys.Fs, std.sys.Process } fails { NoUpdate } {

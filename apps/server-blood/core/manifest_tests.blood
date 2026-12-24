@@ -140,6 +140,14 @@ test "a channel only takes its own releases, and going back needs data that fits
     other.data_compatibility = .Some(CompatibilityFacts { database_schema: "5", storage_version: 1 })
     for have in ["1.0.0", "2.0.0", "3.0.0"] { assert other.misfit_other(version_at(have), version_at("2.0.0"), false, mine) is .None }
     assert other.misfit_other(version_at("2.0.0"), version_at("2.0.0"), true, mine) is .Some(_)
+    // A newer release can bring the data up to its own format, but no release can bring it down.
+    for (schema, storage) in [("6", 1u32), ("5", 2u32), ("6", 2u32)] {
+        other.data_compatibility = .Some(CompatibilityFacts { database_schema: schema.clone(), storage_version: storage })
+        assert other.misfit_other(version_at("1.0.0"), version_at("2.0.0"), false, mine) is .None
+        assert other.misfit_other(version_at("2.0.0"), version_at("2.0.0"), false, mine) is .Some(_) && other.misfit_other(version_at("3.0.0"), version_at("2.0.0"), false, mine) is .Some(_)
+    }
+    other.data_compatibility = .Some(CompatibilityFacts { database_schema: "4", storage_version: 1 })
+    assert other.misfit_other(version_at("1.0.0"), version_at("2.0.0"), false, mine) is .Some(_)
     assert is_update(version_at("2.0.0"), version_at("1.0.0-nightly.1"), true) && !is_update(version_at("2.0.0"), version_at("1.0.0"), false) && !is_update(version_at("2.0.0"), version_at("2.0.0"), false)
 }
 

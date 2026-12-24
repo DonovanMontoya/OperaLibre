@@ -52,6 +52,10 @@ def use():
             at = (7 * n + 3 * i + len(u)) % 28; o.append(as_user(u, "PUT", f"/api/books/{b}/progress", {"trackId": t, "positionSeconds": at, "bookPositionSeconds": at, "durationSeconds": 30 + i, "intentionalSeek": True})[0])
         o.append(s.ask("POST", f"/api/books/{b}/clips", {"startSeconds": n, "endSeconds": n + 5, "note": f"clip é {n}"})[0]); o.append(s.ask("PUT", f"/api/books/{b}/rating", {"rating": ["loved", "liked", "fine"][(n + i) % 3]})[0])
     b = list(ids.values()); o += [s.ask("PUT", f"/api/books/{b[n % 4]}/metadata", {"title": f"Renamed {n} é", "genres": [f"G{n}"]})[0], s.ask("PUT", f"/api/books/{b[n % 4]}/volume", {"volumeGain": .5 + n / 20})[0], s.ask("PUT", f"/api/books/{b[(n + 1) % 4]}/completion", {"finished": bool(n % 2)})[0], s.ask("PUT", "/api/experimental-features/agent-access/enabled", {"enabled": bool(n % 2)})[0]]
+    # Somebody really listens: after a jump to where it starts, the place moves with the clock.
+    t = s.ask("GET", f"/api/books/{b[0]}")[1]["tracks"][0]["id"]; at = 2 * n
+    for k in range(4): o.append(as_user(who, "PUT", f"/api/books/{b[0]}/progress", {"trackId": t, "positionSeconds": at + k * .5, "bookPositionSeconds": at + k * .5, "durationSeconds": 30, "intentionalSeek": k == 0, "recording": {"id": f"{n:032x}", "sequence": k + 1}})[0]); time.sleep(.5)
+    o.append(as_user(who, "POST", "/api/me/listening-events", {"kind": "skipForward", "fromSeconds": 5, "toSeconds": 20, "source": "button", "bookId": b[0], "tzOffsetMinutes": 60})[0])
     o.append(cover(b[(n + 2) % 4], n)); o += [s.ask("PUT", "/api/me/avatar", {"avatar": ["red-fox", None][n % 2]})[0], s.ask("PUT", "/api/me/progress-sharing", {"shareProgress": True, "announceFinishes": bool(n % 2)})[0]]
     r = s.ask("POST", "/api/me/agent-tokens", {"name": f"helper {n}", "scopes": ["library"]}); o.append(r[0] if n % 2 else 200)
     (s.lib / f"Added {n}").mkdir(); shutil.copy(s.lib / "Book 0/a.mp3", s.lib / f"Added {n}/a.mp3"); subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"sine={400 + n}:d=9", "-b:a", "16k", "-metadata", f"album=Added {n}", str(s.lib / f"Added {n}/a.mp3")], check=True); o.append(s.ask("POST", "/api/library/rescan")[0]); assert until(lambda: any(x["title"] == f"Added {n}" for x in s.ask("GET", "/api/books")[1]), 30)
@@ -86,7 +90,7 @@ release(); r = s.ask("POST", f"{S}/install", {"engine": "java"}); check("an unkn
 # There and back, with use on both sides.
 a = use(); check("used on the Rust server", all(x in (200, 201, 202, 204) for x in a), a); r = as_user("reader1", "POST", f"{S}/install", {"engine": "blood"}); check("a reader cannot change it", r[0] == 403, r); kept = config()
 for hop in range(6):
-    to = OTHER[s.kind]; time.sleep(1); one, disk = tidy(everything()), files(); r = change(to); check(f"{hop + 1}: over to {to} ({r[1]} s)", r[0] == 200 and engine() == to and r[2] == "Succeeded: 2.0.0", r)
+    to = OTHER[s.kind]; time.sleep(1); one, disk = tidy(everything()), files(); heard = one["backup"][1]["data"]; check(f"{hop + 1}: there is listening to lose", all(heard.get(k) for k in ("activity", "progress")), {k: str(v)[:80] for k, v in heard.items()}) if hop == 0 else None; r = change(to); check(f"{hop + 1}: over to {to} ({r[1]} s)", r[0] == 200 and engine() == to and r[2] == "Succeeded: 2.0.0", r)
     if engine() != to: break
     two = tidy(everything()); d = gap(one, two); check(f"{hop + 1}: accounts, sessions, places, clips, ratings, titles and settings are all there", not d, "\n  " + "\n  ".join(d[:12])); x = gap(disk, files()); check(f"{hop + 1}: and so are the files beside the database", not x, x[:8])
     check(f"{hop + 1}: the web app that belongs there, and the configuration stayed", page(to, "2.0.0") in s.ask("GET", "/", tok=False)[1] and config() == kept); a = use(); check(f"{hop + 1}: used on the {to} server", all(x in (200, 201, 202, 204) for x in a), a)
@@ -96,10 +100,34 @@ for n in range(2):
     on, to = s.kind, OTHER[s.kind]; time.sleep(1); one = tidy(everything()); release(**{to: server_package(to, "2.0.0", "#!/bin/sh\nexit 1\n", None, "-broken")}); r = change(to); check(f"a {to} server that does not start: {on} is back", r[0] == 200 and engine() == on and r[2].startswith("Failed: The update failed and OperaLibre restored"), r)
     r = s.ask("GET", S)[1]; check("and says so", r["lastUpdateResult"].startswith("Failed") and r["engine"] == on, r); d = gap(one, tidy(everything())); check("with everything in it", not d, d[:8]); release(); r = change(to); check(f"a good one can still be put in ({r[1]} s)", r[0] == 200 and engine() == to, r)
 
+# One that starts, reads and scans the data, and dies before it is trusted.
+for n in range(2):
+    on, to = s.kind, OTHER[s.kind]; time.sleep(1); one = tidy(everything()); release(**{to: server_package(to, "2.0.0", f"#!/bin/sh\ntimeout -s KILL 2 {rust if to == 'rust' else blood} \"$@\"\nexit 1\n", None, "-dying")}); r = change(to); check(f"a {to} server that dies while it starts: {on} is back", r[0] == 200 and engine() == on and r[2].startswith("Failed"), r); d = gap(one, tidy(everything())); check("with everything in it", not d, d[:8]); release(); r = change(to); assert r[0] == 200, r
+
 # An ordinary update never crosses over.
 for n in range(2):
     on = s.kind; v = f"2.{n + 1}.0"; release(v); r = s.ask("GET", f"{S}?refresh=true")[1]; check(f"{on}: {v} is offered for it, and the other server as well", r["updateAvailable"] and r["canAutoUpdate"] and r["otherServer"]["version"] == v, r); r = change(on, v); check(f"{on}: the update stays with {on}", r[0] == 200 and engine() == on and s.ask("GET", S)[1]["currentVersion"] == v and page(on, v) in s.ask("GET", "/", tok=False)[1], r)
     if n == 0: time.sleep(1); one = tidy(everything()); r = change(OTHER[on], v); d = gap(one, tidy(everything())); check("and over again after it, with everything", r[0] == 200 and engine() == OTHER[on] and not d, (r, d[:8]))
 v = "2.3.0"; on = s.kind; release(v); r = change(OTHER[on], v); check("an update and a change of server in one go", r[0] == 200 and engine() == OTHER[on] and s.ask("GET", S)[1]["currentVersion"] == v, r)
 db = sqlite3.connect(f"file:{s.data}/operalibre.db?mode=ro", uri=True); check("the database is sound", db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"); db.close()
-s.stop(); print(f"\n{good} ok, {bad} failed"); sys.exit(bad > 0)
+s.stop()
+
+# As a release does it: packages of the release's own script, and servers that go by the version they were built with.
+repo = here.parents[1]; own = re.search(r'VERSION: str = "([^"]+)"', (here / "server/version.blood").read_text())[1]
+def packed(e, version=own, kind=None, exe=None):
+    name = f"operalibre-{version}-{'combined' if e == 'rust' else 'blood'}-linux-x64"; d = work / "packed"; d.mkdir(exist_ok=True)
+    x = subprocess.run(["node", "script/package_release.mjs", "--kind", kind or {"rust": "combined", "blood": "blood"}[e], "--platform", "linux-x64", "--binary", exe or {"rust": rust, "blood": blood}[e], "--launcher", launcher if e == "rust" else blood_launcher, "--web", str(work / "page"), "--output", str(d / name), "--version", version], cwd=repo, capture_output=True, text=True)
+    if x.returncode: return x.stderr
+    f = d / f"{name}.tar.gz"; subprocess.run(["tar", "-C", str(d), "-czf", str(f), name], check=True); web.put(f.name, f)
+    return package("server" if e == "rust" else "server-blood", f.name, None, version, sha=hashlib.sha256(f.read_bytes()).hexdigest(), size=f.stat().st_size, root=name)
+(work / "page").mkdir(); (work / "page/index.html").write_text("<title>web of the release</title>"); (work / "page/VERSION.txt").write_text(own + "\n"); (work / "page/assets").mkdir()
+both_ = {e: packed(e) for e in ("rust", "blood")}; check("the release's script packs both servers", all(callable(p) for p in both_.values()), both_)
+for what, a, why in (("the Rust server as the Blood one", {"e": "blood", "exe": rust}, "needs the server written in Blood"), ("the Blood server as the Rust one", {"e": "rust", "exe": blood}, "only be packaged with"), ("a Blood server built as another version", {"e": "blood", "version": "9.9.9"}, "was built as")): x = packed(**a); check(f"but not {what}", not callable(x) and why in x, x)
+if all(callable(p) for p in both_.values()):
+    s = Server("rust", "real", LAYOUT, start=False, version=own); s.env = lambda s=s: {k: v for k, v in Server.env(s).items() if k != "OPERALIBRE_TEST_VERSION"}; ids = {}
+    for n in range(4): (s.lib / f"Book {n}").mkdir(); shutil.copy(work / "switch-rust/library" / f"Book {n}/a.mp3", s.lib / f"Book {n}/a.mp3")
+    s.start(); s.setup(); ids = {b["title"]: b["id"] for b in s.ask("GET", "/api/books")[1]}; me = {"tok": s.tok}; release(own, rust=both_["rust"], blood=both_["blood"]); use()
+    for hop in range(4):
+        to = OTHER[s.kind]; r = s.ask("GET", f"{S}?refresh=true")[1]; check(f"with its own version, {s.kind} offers {to}", r["otherServer"]["canSwitch"] and r["currentVersion"] == own, r); time.sleep(1); one = tidy(everything()); r = change(to, own); d = gap(one, tidy(everything())); check(f"and changes to it ({r[1]} s), with everything", r[0] == 200 and engine() == to and not d, (r, d[:8])); use()
+    s.stop()
+print(f"\n{good} ok, {bad} failed"); sys.exit(bad > 0)

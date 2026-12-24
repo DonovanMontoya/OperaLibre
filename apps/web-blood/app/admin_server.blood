@@ -28,7 +28,7 @@ fn read_release(text: str) -> Option<Release> {
 enum UpdatePart { Server, Web, Channel }
 
 /// Waiting for the server to come back with the version it was told to install, or for the other server. Goes on when the page is closed.
-struct Restart { target: str = "", engine: str = "", until: f64 = 0.0, by_channel: bool = false }
+struct Restart { target: str = "", engine: str = "", until: f64 = 0.0, latest: f64 = 0.0, by_channel: bool = false }
 
 struct ServerCare {
     release: Option<Release> = .None
@@ -120,6 +120,8 @@ fn App.at_server(mut a: App, mut p: dom.Page<Msg>, m: ServerMsg, h: dom.Heard) {
                 let w = a.admin.server.restart
                 if if w.engine.len() > 0 { text_in(h.text, "engine") == w.engine } else { a.admin.server.running == w.target } { a.admin.server.restart = Restart {}; let _ = p.ask("reload", "{}", .None); return }
             }
+            // A new server answers 503 until its first scan is done, for which the updater gives it ten minutes.
+            if h.status == 503 { a.admin.server.restart.until = std.num.min(a.admin.server.restart.latest, a.now + 120000.0) }
             if a.now < a.admin.server.restart.until { let _ = after(mut p, 2000.0, .Server(.RestartTick)); return }
             let other = a.admin.server.restart.engine.len() > 0
             a.admin.server.restart = Restart {}; a.admin.server.installing = false
@@ -151,7 +153,7 @@ fn App.at_server(mut a: App, mut p: dom.Page<Msg>, m: ServerMsg, h: dom.Heard) {
             if !o.can_switch || !a.is_owner() || a.admin.server.updating() { return }
             let trying = o.engine == "blood"
             let n = a.note(.SwitchServer, round, o.version, o.engine, x.channel ?? "")
-            ask_first(mut p, n, "${if trying { "Change to the Blood server" } else { "Go back to the standard server" }}?\n\nOperaLibre keeps a copy of its data, then restarts, and this page reconnects by itself. Books, accounts and listening places stay as they are now.${if trying { " You can go back here at any time." } else { "" }}")
+            ask_first(mut p, n, "${if trying { "Change to the Blood server" } else { "Go back to the standard server" }}?\n\nOperaLibre restarts, and this page reconnects by itself. Books, accounts and listening places stay as they are now.${if trying { " You can go back here at any time. If you want to be able to undo everything, export a backup under Overview first." } else { "" }}")
         }
         .StayedBehind => { let last = if went_well(h) { text_in(h.text, "lastUpdateResult") } else { "" }; a.admin.error = "The server did not change over.${if last.len() > 0 { " $last" } else { " Look in update.log for the reason." }}" }
         .InstallWeb => {
@@ -281,7 +283,7 @@ fn App.server_done(mut a: App, mut p: dom.Page<Msg>, e: Errand, h: dom.Heard) {
         .InstallServer | .SwitchServer => {
             let other = e.deed == Deed.SwitchServer
             if !good { if here { a.admin.server.installing = false; a.admin.error = said(h, if other { "Could not change the server." } else { "Could not install the server update." }); a.admin.notice = "" }; return }
-            a.admin.server.restart = Restart { target: e.at.clone(), engine: if other { e.name.clone() } else { "" }, until: a.now + 120000.0, by_channel: other || e.more.len() > 0 }
+            a.admin.server.restart = Restart { target: e.at.clone(), engine: if other { e.name.clone() } else { "" }, until: a.now + 120000.0, latest: a.now + 720000.0, by_channel: other || e.more.len() > 0 }
             if here { a.admin.notice = if other { "The server is restarting. This page will reconnect when it is ready…" } else { "The server is restarting. This page will reconnect when the update is ready…" } }
             let _ = after(mut p, 2000.0, .Server(.RestartTick))
         }

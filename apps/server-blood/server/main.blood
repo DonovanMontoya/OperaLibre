@@ -37,7 +37,8 @@ pub fn main() -> u8 needs { std.sys.Signals, std.sys.TlsRoots, std.sys.Dns, std.
                 }
                 0
             },
-            _ => stop("Usage: operalibre-server [--migrate-library <destination-folder> | --export-json]"),
+            .Version => { std.sys.Stdio.write_out("$MARK\n")?; 0 },
+            _ => stop("Usage: operalibre-server [--migrate-library <destination-folder> | --export-json | --version]"),
         }
     } catch {
         ConfigError { message } => stop(message),
@@ -116,8 +117,8 @@ priv fn front(c: Config) -> u8 needs { VolumeSys, std.sys.Env, std.os.Libc, std.
     let port = std.sys.Net.local_port(listener)?
     note_first_process(c.data)
     // The data folder's path may be too long for a socket's.
-    clear_meeting_places()
-    let folder = std.os.temp_dir(scratch_folder(), "operalibre-run")?
+    clear_meeting_places(c.data)
+    let folder = meeting_place(c.data)?
     let address = "$folder/requests"
     let meeting = open_meeting(address)?
     defer std.sys.Net.close_quiet(move meeting)
@@ -149,16 +150,32 @@ priv fn front(c: Config) -> u8 needs { VolumeSys, std.sys.Env, std.os.Libc, std.
     1
 }
 
+/// The longest data folder that leaves a socket in it enough of the 104 characters its path may have.
+priv const MEETS_IN_DATA: u64 = 48
+/// Where the two processes may meet. A service has a `/tmp` of its own, which systemd removes as soon as the old server is
+/// gone, while the updater still has to start the new one there. The others are only for then.
+priv fn meeting_rooms(data: str) -> Vec<str> needs { std.sys.Env } {
+    let out = [scratch_folder()]
+    if data.len() <= MEETS_IN_DATA { out.push(data.clone()) }
+    if std.os.linux() { out.push("/dev/shm") }
+    out
+}
+/// A new folder, which only this server's user can enter, in the first of them that takes one.
+priv fn meeting_place(data: str) -> str needs { std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.os.Errno } {
+    let rooms = meeting_rooms(data)
+    for r in rooms { if (try std.os.temp_dir(r, "operalibre-run")) is .Ok(d) { return d.clone() } }
+    std.os.temp_dir(rooms[0], "operalibre-run")?
+}
+
 /// Removes socket folders whose process is gone. Both processes dying at once leaves one behind.
-priv fn clear_meeting_places() needs { VolumeSys, std.sys.Fs, std.sys.Env } {
-    let around = scratch_folder()
-    for e in std.sys.Fs.list(around) ?? [] {
-        let start = ".operalibre-run.blood-tmp-"
+priv fn clear_meeting_places(data: str) needs { VolumeSys, std.sys.Fs, std.sys.Env } {
+    let start = ".operalibre-run.blood-tmp-"
+    for around in meeting_rooms(data) { for e in std.sys.Fs.list(around) ?? [] {
         if !e.name.starts_with(start) || e.kind != std.sys.FileKind.Dir { continue }
         let pid: Option<u64> = try std.num.parse_u64(e.name[start.len()..].clone().split("-")[0])
         let .Some(p) = pid else { continue }
         if !is_there(p) { clear_away("$around/${e.name}") }
-    }
+    } }
 }
 
 /// Handles requests for the front that listens at `address`.

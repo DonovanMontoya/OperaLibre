@@ -173,12 +173,17 @@ async function main() {
 
   const platform = requireOption(options, "platform");
   const binary = requireOption(options, "binary");
-  // Only the Blood server looks for this component, so only it names it.
-  const isBlood = (await readFile(binary)).includes("server-blood");
+  // What `--version` prints on the Blood server, and nothing else contains.
+  const mark = (await readFile(binary)).toString("latin1").match(/operalibre-blood-server\/([^;\0]{1,80});/);
+  const isBlood = mark !== null;
   if (isBlood !== (kind === "blood")) {
     throw new Error(isBlood
       ? `The Blood server can only be packaged with --kind blood, not ${kind}.`
       : "--kind blood needs the server written in Blood.");
+  }
+  // It compares its version with VERSION.txt, and with another one it could neither be updated nor replaced.
+  if (isBlood && mark[1] !== version) {
+    throw new Error(`This Blood server was built as ${mark[1]}, not ${version}. Run apps/server-blood/set_version.sh ${version} and build it again.`);
   }
   if (kind === "blood" && !platform.startsWith("linux-")) {
     throw new Error("The Blood server runs only on Linux.");

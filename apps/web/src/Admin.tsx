@@ -73,6 +73,7 @@ import { CompactNavBar } from "./CompactNavBar";
 import { LibraryMoveSettings } from "./LibraryMoveSettings";
 import { LibroImports } from "./LibroImports";
 import { LibroCatalog } from "./LibroCatalog";
+import { ApiError } from "./apiError";
 import { Experiments } from "./Experiments";
 
 type AdminSection = "overview" | "users" | "requests" | "books" | "experiments" | "imports";
@@ -608,7 +609,9 @@ export function AdminPanel({
     knowsChannels: boolean,
     arrived: (status: { currentVersion: string; engine?: ServerEngine }) => boolean
   ) {
-    const deadline = Date.now() + 120_000;
+    // A new server answers 503 until its first scan is done, for which the updater gives it ten minutes.
+    const latest = Date.now() + 12 * 60_000;
+    let deadline = Date.now() + 120_000;
     while (Date.now() < deadline) {
       await new Promise((resolve) => window.setTimeout(resolve, 2_000));
       try {
@@ -616,8 +619,9 @@ export function AdminPanel({
         setRunningServerVersion(status.currentVersion);
         setSelectedUpdateChannel(status.channel ?? null);
         if (arrived(status)) return true;
-      } catch {
+      } catch (error) {
         // The expected restart window temporarily makes the API unavailable.
+        if (error instanceof ApiError && error.status === 503) deadline = Math.min(latest, Date.now() + 120_000);
       }
     }
     return false;
@@ -629,7 +633,7 @@ export function AdminPanel({
     const { channel, otherServer: other } = updateStatus;
     const trying = other.engine === "blood";
     if (!window.confirm(
-      `${trying ? "Change to the Blood server" : "Go back to the standard server"}?\n\nOperaLibre keeps a copy of its data, then restarts, and this page reconnects by itself. Books, accounts and listening places stay as they are now.${trying ? " You can go back here at any time." : ""}`
+      `${trying ? "Change to the Blood server" : "Go back to the standard server"}?\n\nOperaLibre restarts, and this page reconnects by itself. Books, accounts and listening places stay as they are now.${trying ? " You can go back here at any time. If you want to be able to undo everything, export a backup under Overview first." : ""}`
     )) return;
     setUpdateInstalling(true);
     setError(null);

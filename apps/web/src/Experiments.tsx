@@ -287,7 +287,7 @@ export function Experiments({ isOwner, books, onOpenBook, follow, server, listSl
           summary="Runs OperaLibre on a server written anew in the Blood language. It does the same as the standard one, and is smaller and lighter on memory."
           facts={[
             ["What stays", "Books, accounts, listening places and settings. Both servers use the same data, so what you listen to while trying it is still there when you go back."],
-            ["How it changes over", "OperaLibre keeps a copy of its data and restarts. If the other server does not start, the one you have now comes back by itself."],
+            ["How it changes over", "OperaLibre restarts with the other server, on the data as it is. If that one does not start, the one you have now comes back by itself. A backup from Overview is wise before a first try."],
             ["How finished it is", "It is new, and few people have used it so far. Turn this off at any time to go back to the standard server."]
           ]}
         >

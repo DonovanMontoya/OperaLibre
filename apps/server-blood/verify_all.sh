@@ -45,7 +45,10 @@ alone follow python3 verify_follow.py "$O/followprobe" "$4" "$O/follow" 4000
 alone serving python3 verify_serving.py "$O/server" "$O/serving"
 alone make python3 verify_make.py "$1" "$O/server" "$O/make" 8 "$3"
 alone updates python3 verify_updates.py "$5" "$O/server" "$O/updates" "$6"
-alone switch python3 verify_switch.py "$5" "$O/server" "$O/switch" "$6"
+(cd ../launcher-blood && blood build launcher.main -o "$O/launcher") || bad=1
+alone switch python3 verify_switch.py "$5" "$O/server" "$O/switch" "$6" "$O/launcher"
+# A service does not see /tmp, so this one's folder is elsewhere.
+E=$(mktemp -d "$HOME/.cache/opl-service.XXXX"); alone service python3 -W ignore verify_switch_service.py "$5" "$O/server" "$E" "$6"; rm -rf "${E:?}"
 alone gifts python3 verify_gifts.py "$7" "$O/server" "$O/giftprobe" "$O/gifts"
 # These need a second WebRTC peer: CARGO_TARGET_DIR=build/rustpeer cargo build --offline --release --manifest-path rtctest/rustpeer/Cargo.toml
 if [ -x build/rustpeer/release/rustpeer ]; then
@@ -55,5 +58,5 @@ if [ -x build/rustpeer/release/rustpeer ]; then
   alone giftstop python3 verify_gift_stop.py "$7" "$O/server" "$O/giftprobe" "$O/giftstop"
 else echo "build/rustpeer is missing: rtc and sending were not tested" | tee "$O/rtc.log" "$O/giftstop.log" > "$O/sending.log"; bad=1; fi
 alone move python3 verify_move.py "$1" "$O/server" "$O/move"
-for n in tags kept crash unit accounts safety admin history year files backup cue ebooks documents shelf agents audio packets delivery libation libro follow sync notes legacy export zones serving make updates switch gifts rtc sending giftstop move https library progress media; do echo "== $n: $(grep -vE '^ *$' "$O/$n.log" | tail -1 | cut -c1-200)"; grep -A3 '^FAIL' "$O/$n.log" | cut -c1-500 | head -12; done
+for n in tags kept crash unit accounts safety admin history year files backup cue ebooks zips documents shelf agents audio packets delivery libation libro follow sync notes legacy export zones serving make updates switch service gifts rtc sending giftstop move https library progress media; do echo "== $n: $(grep -vE '^ *$' "$O/$n.log" | tail -1 | cut -c1-200)"; grep -A3 '^FAIL' "$O/$n.log" | cut -c1-500 | head -12; done
 exit "${bad:-0}"

@@ -10,8 +10,6 @@ priv const LONGEST_ASSISTANT_NAME: u64 = 64
 priv const LAST_USED_MS: u64 = 600000
 priv const SCOPES: [str; 5] = ["library", "progress", "history", "text", "getBooks"]
 priv const PROTOCOLS: [str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
-/// The release this server matches, as `apps/server/Cargo.toml` has it.
-pub const VERSION: str = "0.5.9"
 priv const NO_BOOK: str = "No book with that id. Use search_library to find one."
 
 @derive(std.Json)
