@@ -5,7 +5,7 @@ named ones, one after another. `verify_tags.py` makes TAGGED_FILES.
 
 On Linux with BLOOD_WITH=wine a Blood server that ends in .exe is run by Wine, next to a Rust server that is Linux's own.
 BLOOD_TOOLS then names a folder with ffmpeg.exe, ffprobe.exe and t64.exe from `distlib`, and BLOOD_PYTHON a Python for Windows."""
-import io, os, pathlib, runpy, shutil, signal, sqlite3, subprocess, sys, tempfile, time, zipfile
+import contextlib, io, os, pathlib, runpy, shutil, signal, sqlite3, subprocess, sys, tempfile, time, zipfile
 
 WINDOWS, WITH = os.name == "nt", os.environ.get("BLOOD_WITH", "").split()
 # What a Windows program does not start without, whatever else a suite keeps from it.
@@ -79,14 +79,27 @@ PATCHED = {"libro": "RB", "notes": "RB", "make": "RBO8R"}
 if not (WINDOWS or WITH): SUITES["kept"] = "B"  # It writes to the database of a running server, which Windows does not let it.
 
 
+def running(programs):
+    """The servers under test that run now."""
+    if sys.platform == "linux": return []
+    import psutil
+    return [p for p in psutil.process_iter(["exe"]) if p.info["exe"] in programs]
+
+
 def stuck(*programs):
     """What the servers under test are doing when one gives no answer. macOS can tell without any preparation."""
     if sys.platform != "darwin": return
-    import psutil
-    for p in psutil.process_iter(["exe"]):
-        if p.info["exe"] in programs:
-            t = subprocess.run(["sample", str(p.pid), "1", "-mayDie", "-file", "/dev/stdout"], capture_output=True, text=True).stdout.partition("Call graph:")[2].partition("Total number in stack")[0]
-            print(f"FAIL {' '.join(p.cmdline())[:200]} ({p.pid}) is at", *(f"  {l[:170]}" for l in t.splitlines()[:70]), sep="\n", flush=True)
+    for p in running(programs):
+        t = subprocess.run(["sample", str(p.pid), "1", "-mayDie", "-file", "/dev/stdout"], capture_output=True, text=True).stdout.partition("Call graph:")[2].partition("Total number in stack")[0]
+        # Our own functions have no names there, so only where a thread begins and what of the system it is in says something.
+        with contextlib.suppress(Exception):  # It may just have ended.
+            print(f"FAIL {' '.join(p.cmdline())[:200]} ({p.pid}, {p.num_fds()} files, {p.cpu_times().user:.0f} s) is at", *[f"  {l.strip()[:120]}" for l in t.splitlines() if "???" not in l][:90], sep="\n", flush=True)
+
+
+def leave_nothing(programs):
+    """Ends what a suite that stopped early left running, so that the next one has the machine to itself."""
+    for p in running(programs):
+        with contextlib.suppress(Exception): p.kill()
 
 
 def every(rust, blood, tagged, scratch, *names):
@@ -98,6 +111,7 @@ def every(rust, blood, tagged, scratch, *names):
             suite = subprocess.Popen([sys.executable, "-u", "-W", "ignore", __file__, f"verify_{n}.py", *({**given, "O": str(scratch / n)}.get(c, c) for c in SUITES[n] + "O" * ("O" not in SUITES[n]))], stdout=f, stderr=subprocess.STDOUT)
             try: code = suite.wait(900)
             except subprocess.TimeoutExpired: stuck(*given.values()); suite.kill(); suite.wait(); code = "too slow"
+        if code != 0: leave_nothing(given.values())
         lines = log.read_text(errors="replace").splitlines(); print(f"== {n}: {'ok' if code == 0 else f'exit {code}'} in {time.time() - began:.0f} s: {lines[-1][:200] if lines else ''}", flush=True)
         if code != 0:
             # What failed with what is said about it, then the end, where a suite that stopped early says why.

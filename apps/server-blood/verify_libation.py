@@ -49,7 +49,8 @@ def plain(s, v, k="", names=None):
     if isinstance(v, list): return [plain(s, x, k, names) for x in v]
     if k in TIMES: return bool(v)
     if isinstance(v, str):
-        v = v.replace(str(s.home), "HOME").replace("\r\n", "\n"); v = re.sub("|".join(map(re.escape, names)) or "$^", lambda m: names[m[0]], v); v = re.sub(r"operalibre-libation-[\w-]+", "STAGING", v); v = re.sub(r"\b[0-9a-f]{32}\b", "HEX", v); v = re.sub(r"\n{3,}", "\n\n", v) if k == "message" else v
+        # The last thing the Rust server types is the end of the input, and a Mac's terminal shows it.
+        v = v.replace(str(s.home), "HOME").replace("\r\n", "\n").replace("^D\b\b\n", "").replace("^D\b\b", ""); v = re.sub("|".join(map(re.escape, names)) or "$^", lambda m: names[m[0]], v); v = re.sub(r"operalibre-libation-[\w-]+", "STAGING", v); v = re.sub(r"\b[0-9a-f]{32}\b", "HEX", v); v = re.sub(r"\n{3,}", "\n\n", v) if k == "message" else v
         if k == "id" and re.fullmatch(r"[0-9a-f]{16,32}|[\w-]{43}", v): return "<id>"
     return v
 def gap(a, b, at=""):
@@ -123,7 +124,9 @@ for s in S: s.set(libraries={**WORLD["libraries"], "ann@x.test:us": A[:12] + [A[
 job("a refresh finds a purchase", S, "POST", L + "/sync")
 def idle(s):
     for _ in range(600):
-        if not (s.doc("libation-refreshes") or {}).get("pendingDownloads") and not [j for j in s.ask("GET", "/api/jobs")[1] if j["status"] in ("queued", "running")]: return True
+        # What waits for a job is ticked off a moment after it.
+        d = s.doc("libation-refreshes") or {}
+        if not d.get("pendingDownloads") and not d.get("bulkDownloadPending") and not [j for j in s.ask("GET", "/api/jobs")[1] if j["status"] in ("queued", "running")]: return True
         time.sleep(.05)
 pair("and brings it in", S, lambda s: [idle(s), files(s), no_time(s)])
 for s in S: s.set(how={A[0]: "fail"})

@@ -429,7 +429,8 @@ pub fn meet(listener: std.os.Fd, word: str, mut pid: i32) -> Option<std.os.Fd> n
     pid = 0
     if !std.os.windows() {
         let fd = std.os.unix_accept(listener)?
-        if (try std.os.unix_peer(fd)) is .Ok(p) { pid = p.pid() ?? 0 }
+        // Blood asks a Mac only whose process it is. Which one is `LOCAL_PEERPID` of `SOL_LOCAL`.
+        if std.os.target() is .MacOs { pid = (try std.os.get_option(fd, 0, 2)).ok() ?? 0 } else if (try std.os.unix_peer(fd)) is .Ok(p) { pid = p.pid() ?? 0 }
         return .Some(fd)
     }
     let fd = try { std.sys.Net.accept(listener)? } catch { std.sys.IoError { .. } => fail std.os.Errno { code: std.os.EIO } }

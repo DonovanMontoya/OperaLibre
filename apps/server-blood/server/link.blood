@@ -247,7 +247,8 @@ pub shareable service Gone {
 
 pub layer Gone.Live: Gone {
     let pids: std.sync.Mutex<Vec<i32>> = std.sync.Mutex.new<Vec<i32>>([])
-    fn add(pid: i32) { pids.with { mut p => if !(for x in p { if x == pid { break true } } else { false }) { p.push(pid) } } }
+    // 0 is a handler whose number the system did not tell. Every later one would count as ended with it.
+    fn add(pid: i32) { if pid != 0 { pids.with { mut p => if !(for x in p { if x == pid { break true } } else { false }) { p.push(pid) } } } }
     // The system may give a new handler an old one's number.
     fn remove(pid: i32) { pids.with { mut p => p.retain { x => x != pid } } }
     fn has(pid: i32) -> bool { pids.with { p => for x in p { if x == pid { break true } } else { false } } }
