@@ -3,7 +3,7 @@ import { useViteServer } from './viteServer';
 
 declare global {
   interface Window {
-    coverFixture: { loads: string[]; mount: (source: string) => boolean; show: (source: string) => boolean; rerender: () => void };
+    coverFixture: { loads: string[]; mount: (source: string, preview?: string) => boolean; show: (source: string) => boolean; rerender: () => void };
   }
 }
 
@@ -72,4 +72,26 @@ test('a mounted cover handed art the page already holds shows it in the same com
   await page.evaluate(() => window.coverFixture.rerender());
   await settle(page);
   expect(await page.evaluate(() => [...window.coverFixture.loads])).toEqual([first, second]);
+});
+
+test('the small cover the page holds stands in until the large one arrives', async ({ page }) => {
+  await open(page);
+  await preload(page, 'art/red.svg');
+  let send = () => {};
+  const held = new Promise<void>(resolve => { send = resolve; });
+  await page.route('**/art/slow-blue.svg', async route => {
+    await held;
+    await route.fulfill({ contentType: 'image/svg+xml', body: svg('#228') });
+  });
+  const small = `${site.url}art/red.svg`;
+  const large = `${site.url}art/slow-blue.svg`;
+  expect(await page.evaluate(([src, preview]) => window.coverFixture.mount(src, preview), [large, small] as const)).toBe(true);
+  const images = page.locator('.cover-art-frame img');
+  await expect(images).toHaveCount(2);
+  // Standing in is not the cover having loaded.
+  expect(await page.evaluate(() => [...window.coverFixture.loads])).toEqual([]);
+  send();
+  await expect(images).toHaveCount(1);
+  await expect(images).toHaveAttribute('src', large);
+  expect(await page.evaluate(() => [...window.coverFixture.loads])).toEqual([large]);
 });

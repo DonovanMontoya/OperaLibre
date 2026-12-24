@@ -15,22 +15,6 @@ import {
 } from "./package.ts";
 import { EpubRendition, type RenditionOptions } from "./rendition.ts";
 
-export type SpineContentHook = (document: Document, section: EpubSection) => void | Promise<void>;
-
-export class HookList<T extends (...args: never[]) => unknown> {
-  private readonly callbacks: T[] = [];
-
-  register(fn: T): void {
-    this.callbacks.push(fn);
-  }
-
-  async trigger(...args: Parameters<T>): Promise<void> {
-    for (const fn of this.callbacks) {
-      await fn(...args);
-    }
-  }
-}
-
 export class EpubSection {
   readonly index: number;
   readonly idref: string;
@@ -69,7 +53,6 @@ export class EpubSection {
     if (loader) {
       const doc = await loader(this.url);
       this.document = doc;
-      await this.book.spine.hooks.content.trigger(doc, this);
       html = new XMLSerializer().serializeToString(doc);
     } else {
       html = await this.book.readSectionHtml(this);
@@ -92,9 +75,6 @@ export class EpubSection {
 
 export class EpubSpine {
   readonly items: EpubSection[] = [];
-  readonly hooks = {
-    content: new HookList<SpineContentHook>()
-  };
   private readonly byHref = new Map<string, EpubSection>();
   private readonly byUrl = new Map<string, EpubSection>();
   private readonly byIdref = new Map<string, EpubSection>();
