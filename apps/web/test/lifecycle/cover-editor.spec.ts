@@ -9,9 +9,9 @@ const file = { name: 'new-cover.png', mimeType: 'image/png', buffer: png };
 test('artwork stays behind its placeholder until loaded and requests the display copy', async ({ page }, testInfo) => {
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
-  let imageUrl = '';
+  const imageUrls: string[] = [];
   await page.route('**/api/books/*/cover?*', async route => {
-    imageUrl = route.request().url();
+    imageUrls.push(route.request().url());
     await held;
     await route.fulfill({ contentType: 'image/png', body: png });
   });
@@ -19,9 +19,11 @@ test('artwork stays behind its placeholder until loaded and requests the display
   const frame = page.getByTestId('current-cover').locator('.cover-art-frame');
   await expect(frame).toBeVisible();
   await expect(frame).not.toHaveClass(/is-loaded/);
-  await expect(frame.locator('img')).toHaveCSS('opacity', '0');
+  // The small copy stands in for the display one until that is here.
+  await expect(frame.locator('img')).toHaveCount(2);
+  for (const image of await frame.locator('img').all()) await expect(image).toHaveCSS('opacity', '0');
   await expect(frame.locator('.cover-art-placeholder')).toBeVisible();
-  await expect.poll(() => imageUrl).toContain('size=display');
+  await expect.poll(() => imageUrls.some(url => url.includes('size=display') && !url.includes('size=thumb'))).toBe(true);
   await page.screenshot({ path: testInfo.outputPath('cover-loading.png') });
   release();
   await expect(frame).toHaveClass(/is-loaded/);
@@ -35,6 +37,83 @@ test('artwork stays behind its placeholder until loaded and requests the display
   await page.screenshot({ path: testInfo.outputPath('cover-loaded.png') });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect(frame.locator('img')).toHaveCSS('transition-duration', '0s');
+});
+
+test('the small copy stays on show when the display one fails, until a retry brings it', async ({ page }) => {
+  let failDisplay!: () => void;
+  const held = new Promise<void>(resolve => { failDisplay = resolve; });
+  let answerRetry!: () => void;
+  const retryHeld = new Promise<void>(resolve => { answerRetry = resolve; });
+  let displayRequests = 0;
+  await page.route('**/api/books/*/cover?*', async route => {
+    // The small copy's address asks for both sizes.
+    if (!route.request().url().includes('size=thumb')) {
+      if (++displayRequests === 1) {
+        await held;
+        return route.fulfill({ status: 503 });
+      }
+      await retryHeld;
+    }
+    return route.fulfill({ contentType: 'image/png', body: png });
+  });
+  await page.goto(`${site.url}test/cover-editor.html`);
+  const cover = page.getByTestId('current-cover');
+  await expect(cover.locator('.cover-art-frame')).toHaveClass(/is-loaded/);
+  // Notes any commit that puts the placeholder back.
+  await cover.evaluate(element => {
+    new MutationObserver(() => {
+      if (!element.querySelector('.cover-art-frame.is-loaded')) element.dataset.lost = 'true';
+    }).observe(element, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'src'] });
+  });
+  failDisplay();
+  // The first retry comes after two to three seconds.
+  await expect.poll(() => displayRequests).toBe(2);
+  await expect(cover.locator('.cover-art-frame')).toHaveClass(/is-loaded/);
+  await expect(cover.locator('img[src*="size=thumb"]')).toHaveCSS('opacity', '1');
+  await expect(cover).not.toHaveAttribute('data-lost');
+  answerRetry();
+  await expect(cover.locator('img')).toHaveCount(1);
+  await expect(cover.locator('img')).not.toHaveAttribute('src', /size=thumb/);
+  await expect(cover.locator('.cover-art-frame')).toHaveClass(/is-loaded/);
+  expect(displayRequests).toBe(2);
+  await expect(cover).not.toHaveAttribute('data-lost');
+});
+
+test('the previous book\'s large cover never covers the next book\'s small one', async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/books/*/cover?*', async route => {
+    const url = route.request().url();
+    const next = !url.includes('/book-0/');
+    if (next && !url.includes('size=thumb')) await held;
+    return route.fulfill({ contentType: 'image/svg+xml',
+      body: `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"><rect width="300" height="300" fill="${next ? '#00f' : '#f00'}"/></svg>` });
+  });
+  await page.goto(`${site.url}test/cover-editor.html`);
+  const frame = page.getByTestId('current-cover').locator('.cover-art-frame');
+  await expect(frame.locator('img')).toHaveCount(1);
+  await expect(frame).toHaveClass(/is-loaded/);
+  await page.getByRole('button', { name: 'Next book' }).click();
+  await expect(frame.locator('img')).toHaveCount(2);
+  await expect(frame).toHaveClass(/is-loaded/);
+  // An image handed a new address can keep painting the old picture until the
+  // new one is here, which only the pixels show.
+  const middle = async () => {
+    const shot = (await frame.screenshot()).toString('base64');
+    return page.evaluate(async data => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${data}`;
+      await image.decode();
+      const context = document.createElement('canvas').getContext('2d')!;
+      context.drawImage(image, -image.width / 2, -image.height / 2);
+      return [...context.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+    }, shot);
+  };
+  // Polled past the fade; the large cover is still held back.
+  await expect.poll(middle).toEqual([0, 0, 255]);
+  release();
+  await expect(frame.locator('img')).toHaveCount(1);
+  await expect(frame).toHaveClass(/is-loaded/);
 });
 
 async function setup(page: Page, options: { override?: boolean; failCover?: boolean; pauseMetadata?: Promise<void>; native?: boolean } = {}) {

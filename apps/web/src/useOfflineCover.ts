@@ -19,6 +19,11 @@ function remember(key: string, lookup: CoverLookup) {
   else lastLookup.set(key, lookup);
 }
 
+/** The current saved copy found by an earlier lookup, without asking the disk. */
+export function knownOfflineCover(key: string): string | null {
+  return lastLookup.get(key)?.current ?? null;
+}
+
 /** Finish the disk lookup before starting a network image in the native app. */
 export function useOfflineCover(book: Book, key: string, variant: ShelfCoverVariant = "display") {
   const native = Capacitor.isNativePlatform();

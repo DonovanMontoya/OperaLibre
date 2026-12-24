@@ -913,6 +913,7 @@ function conditionalScope(base: string, token: string | null): string {
 
 export function clearConditionalCache() {
   conditionalCaches.clear();
+  ratingsSeen.clear();
   // Signing out may also have cleared the kept answers, so look at storage again.
   snapshotsRead.clear();
   keptSnapshotEtags.clear();
@@ -1762,18 +1763,48 @@ function listeningClientName(): string {
 
 export type { BookRating };
 
+/** Ratings seen or saved in this run, by account and book. */
+const ratingsSeen = new Map<string, BookRating | null>();
+/** Servers that gave no answer when last asked, or no way to save, perhaps too old for ratings. */
+const serversWithoutRatings = new Set<string>();
+
+const ratingKey = (bookId: string) => `${conditionalScope(currentApiBase(), getStoredToken())}\n${bookId}`;
+
+/** What to show before the server answers: the last rating seen, if any, and whether to show the row at all. */
+export function expectedBookRating(bookId: string): { rating: BookRating | null; available: boolean } {
+  return { rating: ratingsSeen.get(ratingKey(bookId)) ?? null, available: !serversWithoutRatings.has(currentApiBase()) };
+}
+
 /** The listener's rating of a book. */
 export async function getBookRating(bookId: string, signal?: AbortSignal) {
-  const body = await requestConditional<{ rating: BookRating | null }>(`/api/books/${encodeURIComponent(bookId)}/rating`, { signal }, undefined, true);
-  return body.rating ?? null;
+  const base = currentApiBase();
+  const key = ratingKey(bookId);
+  try {
+    const body = await requestConditional<{ rating: BookRating | null }>(`/api/books/${encodeURIComponent(bookId)}/rating`, { signal }, undefined, true);
+    const rating = body.rating ?? null;
+    serversWithoutRatings.delete(base);
+    if (!signal?.aborted) ratingsSeen.set(key, rating);
+    return rating;
+  } catch (error) {
+    if (!signal?.aborted) serversWithoutRatings.add(base);
+    throw error;
+  }
 }
 
 export async function setBookRating(bookId: string, rating: BookRating | null) {
-  const body = await request<{ rating: BookRating | null }>(`/api/books/${encodeURIComponent(bookId)}/rating`, {
-    method: "PUT",
-    body: JSON.stringify({ rating })
-  });
-  return body.rating ?? null;
+  const base = currentApiBase();
+  const key = ratingKey(bookId);
+  try {
+    const body = await request<{ rating: BookRating | null }>(`/api/books/${encodeURIComponent(bookId)}/rating`, {
+      method: "PUT",
+      body: JSON.stringify({ rating })
+    });
+    ratingsSeen.set(key, rating);
+    return body.rating ?? null;
+  } catch (error) {
+    if (isMissingRoute(error)) serversWithoutRatings.add(base);
+    throw error;
+  }
 }
 
 export async function postListeningEvent(bookId: string, event: ListeningEvent, keepalive = false) {

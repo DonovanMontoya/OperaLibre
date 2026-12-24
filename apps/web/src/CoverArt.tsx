@@ -6,7 +6,7 @@ import { displayCoverPath, thumbCoverPath } from "./bookCover";
 import { coverRetryDelay, coverRetrySignal } from "./coverRetry";
 import { cacheShelfCover } from "./offline";
 import type { Book, LibationBook } from "./types";
-import { useOfflineCover } from "./useOfflineCover";
+import { knownOfflineCover, useOfflineCover } from "./useOfflineCover";
 
 export function DownloadRing({ fraction }: { fraction: number | null }) {
   const radius = 5.5;
@@ -76,8 +76,8 @@ function useFailedCovers(resetKey: string) {
   return { failed: state.scope === scope ? state.sources : [], markFailed, reset };
 }
 
-export function CoverImage({ source, className, small, onLoad, onError }: {
-  source: string; className: string; small: boolean; onLoad?: () => void; onError: () => void;
+export function CoverImage({ source, preview = null, className, small, onLoad, onError }: {
+  source: string; preview?: string | null; className: string; small: boolean; onLoad?: () => void; onError: () => void;
 }) {
   const [loaded, setLoaded] = useState<{ source: string; ratio: number; instant: boolean } | null>(null);
   // Art that arrives while the app still holds the placeholder back (see
@@ -89,6 +89,18 @@ export function CoverImage({ source, className, small, onLoad, onError }: {
   if (shown.current.source !== source) shown.current = { source, at: performance.now() };
   const image = useRef<HTMLImageElement>(null);
   const ready = loaded?.source === source;
+  // The smaller copy the shelf already has stands in until `source` is here.
+  const [standIn, setStandIn] = useState<{ source: string; ratio: number; instant: boolean } | null>(null);
+  const standInImage = useRef<HTMLImageElement>(null);
+  const markStandIn = useCallback((element: HTMLImageElement) => {
+    if (preview) setStandIn({ source: preview, ratio: element.naturalWidth / element.naturalHeight || 1,
+      instant: performance.now() - shown.current.at < 200 });
+  }, [preview]);
+  useLayoutEffect(() => {
+    const element = standInImage.current;
+    if (element?.complete && element.naturalWidth > 0) markStandIn(element);
+  }, [markStandIn]);
+  const shownImage = ready ? loaded : preview && standIn?.source === preview ? standIn : null;
   const markLoaded = (element: HTMLImageElement) => {
     setLoaded({ source, ratio: element.naturalWidth / element.naturalHeight || 1,
       instant: performance.now() - shown.current.at < 200 });
@@ -105,14 +117,20 @@ export function CoverImage({ source, className, small, onLoad, onError }: {
     const element = image.current;
     if (!ready && element?.complete && element.naturalWidth > 0) markLoadedRef.current(element);
   }, [source, ready]);
-  const style: CSSProperties & { "--cover-art-ratio": number } = { "--cover-art-ratio": ready ? loaded.ratio : 1 };
+  const style: CSSProperties & { "--cover-art-ratio": number } = { "--cover-art-ratio": shownImage?.ratio ?? 1 };
   return (
-    <span className={`${className} cover-art-frame${ready ? " is-loaded" : ""}${ready && loaded.instant ? " is-instant" : ""}`}
+    <span className={`${className} cover-art-frame${shownImage ? " is-loaded" : ""}${shownImage?.instant ? " is-instant" : ""}`}
       style={style} aria-hidden="true">
       <Headphones className="cover-art-placeholder" size={small ? 22 : 42} strokeWidth={1.25} />
+      {preview && !ready ? (
+        <img ref={standInImage} key={preview} className="cover-art-image" src={preview} alt="" decoding="sync"
+          onLoad={event => { if (standIn?.source !== preview) markStandIn(event.currentTarget); }} />
+      ) : null}
       {/* A page's large cover decodes with the frame that shows it; decoded
-          later, WebKit painted the page around an empty cover for a few frames. */}
-      <img ref={image} className="cover-art-image" src={source} alt=""
+          later, WebKit painted the page around an empty cover for a few frames.
+          Keyed, because an image given a new `src` shows the old picture until
+          the new one is here, on top of the smaller copy. */}
+      <img ref={image} key={source} className="cover-art-image" src={source} alt=""
         loading={small ? "lazy" : "eager"} decoding={small ? "async" : "sync"} fetchPriority={small ? "auto" : "high"}
         onLoad={event => { if (!ready) markLoaded(event.currentTarget); }} onError={onError} />
     </span>
@@ -122,8 +140,9 @@ export function CoverImage({ source, className, small, onLoad, onError }: {
 export function CoverArt({ book, size }: { book: Book; size: "small" | "large" }) {
   const className = size === "small" ? "cover-mark" : "large-cover";
   const variant = size === "small" ? "thumb" : "display";
-  const key = JSON.stringify([getServerStorageKey(), book.id, variant, book.coverArtUrl,
+  const keyFor = (kind: "thumb" | "display") => JSON.stringify([getServerStorageKey(), book.id, kind, book.coverArtUrl,
     book.coverArtContentType, book.localCoverPath, book.hasCoverOverride, book.source]);
+  const key = keyFor(variant);
   const { pending, local } = useOfflineCover(book, key, variant);
   const { failed, markFailed, reset } = useFailedCovers(key);
   useEffect(() => {
@@ -134,8 +153,12 @@ export function CoverArt({ book, size }: { book: Book; size: "small" | "large" }
     : null;
   const primary = pending ? null : local?.current ?? (sizedPath ? mediaUrl(sizedPath) : null);
   const fallback = local?.fallback;
-  const coverSrc = primary && !failed.includes(primary) ? primary
-    : fallback && !failed.includes(fallback) ? fallback : null;
+  // The smaller copy a large cover starts with. It also stays when the large
+  // one fails, while that is tried again.
+  const thumbPath = size === "large" && primary && !local?.current && book.coverArtUrl
+    ? thumbCoverPath(book.coverArtUrl) : null;
+  const thumb = thumbPath && thumbPath !== sizedPath ? knownOfflineCover(keyFor("thumb")) ?? mediaUrl(thumbPath) : null;
+  const coverSrc = [primary, fallback, thumb].find(source => source && !failed.includes(source)) ?? null;
   // Keep a successfully displayed remote cover when the disk lookup missed.
   const [loaded, setLoaded] = useState<string | null>(null);
   const remote = local && !local.current && coverSrc === primary ? coverSrc : null;
@@ -149,6 +172,7 @@ export function CoverArt({ book, size }: { book: Book; size: "small" | "large" }
       <CoverImage
         className={className}
         source={coverSrc}
+        preview={coverSrc === primary ? thumb : null}
         small={size === "small"}
         onLoad={() => setLoaded(coverSrc)}
         onError={() => markFailed(coverSrc)}
