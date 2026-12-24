@@ -7,7 +7,7 @@ pub fn main() -> u8 needs { std.sys.Signals, std.sys.TlsRoots, std.sys.Dns, std.
     try {
         let work = role()
         if work is .Keeper { return keep_front()? }
-        if work is .Sender { if std.sys.Env.arg(1) == Option<str>.Some("look") { return look_for_ways() }; return provide { std.tasks.PoolTasks } { send_gift_alone() } }
+        if work is .Sender { if std.sys.Env.arg(1) == Option<str>.Some("look") { return look_for_ways() }; return provide { std.tasks.PoolTasks, shield.Lib } { send_gift_alone() } }
         let file = config_file()?
         let written = settings_text(file)
         let c = load_config()?
@@ -15,7 +15,7 @@ pub fn main() -> u8 needs { std.sys.Signals, std.sys.TlsRoots, std.sys.Dns, std.
         match work {
             // Held back before there are other threads, which take that over. Only the first process listens.
             .Front => { let deaf = hold_back()?; defer { let _ = try std.sys.SignalWatcher.close(move deaf) }; provide { std.tasks.PoolTasks, VolumeSys } { return_memory(); front(c)? } },
-            .Handler { address, again } => { let deaf = hold_back()?; defer { let _ = try std.sys.SignalWatcher.close(move deaf) }; provide { std.tasks.PoolTasks, VolumeSys, TerminalSys, std.sys.ProcSys } { return_memory(); handler(c, address, again, faults, file, written)?; 0 } },
+            .Handler { address, again } => { let deaf = hold_back()?; defer { let _ = try std.sys.SignalWatcher.close(move deaf) }; provide { std.tasks.PoolTasks, VolumeSys, TerminalSys, std.sys.ProcSys, shield.Lib } { return_memory(); handler(c, address, again, faults, file, written)?; 0 } },
             .Migrate(to) => {
                 std.sys.Fs.make_dir_all(c.data)?
                 let lock = std.sys.Fs.open("${c.data}/library-migration.lock", .Append)?
@@ -29,7 +29,8 @@ pub fn main() -> u8 needs { std.sys.Signals, std.sys.TlsRoots, std.sys.Dns, std.
                 let path = "${c.data}/operalibre.db"
                 if !(std.sys.Fs.exists(path) ?? false) { return stop("there is no database at $path") }
                 let db = open_patiently(path)?
-                provide { Store.Live(move db) } {
+                let d = desk(move db)
+                provide { Store.Live(move d) } {
                     let past = stored_history()?
                     provide { History.Live(move past) } { std.sys.Stdio.write_out("Exported ${write_old_files(c)?} records from $path back to JSON in ${c.data}.\n")? }
                 }
@@ -157,7 +158,7 @@ priv fn clear_meeting_places() needs { std.sys.Fs } {
 }
 
 /// Handles requests for the front that listens at `address`.
-priv fn handler(c: Config, address: str, again: bool, faults: Faults, file: str, written: str) needs { std.sys.Poll, std.sys.TlsRoots, std.sys.Dns, VolumeSys, TerminalSys, std.sys.ProcSys, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { ConfigError, std.sys.IoError, std.os.Errno, std.crypto.Argon2Error, StoreError } {
+priv fn handler(c: Config, address: str, again: bool, faults: Faults, file: str, written: str) needs { std.sys.Poll, std.sys.TlsRoots, std.sys.Dns, VolumeSys, shield.Lib, TerminalSys, std.sys.ProcSys, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { ConfigError, std.sys.IoError, std.os.Errno, std.crypto.Argon2Error, StoreError } {
     let line = std.bytes.Bytes.new()
     while !std.text.from_utf8_lossy(line).ends_with("\n") { if std.sys.Stdio.read_in(mut line)? == 0 { return } }
     let setup = std.text.from_utf8_lossy(line).trim().clone().split(" ")
@@ -205,7 +206,8 @@ priv fn handler(c: Config, address: str, again: bool, faults: Faults, file: str,
     let giving = GiftSettings { root: c.library.clone(), data: c.data.clone(), server_id: web.server_id.clone(), proxied: c.mode == Deployment.Proxy, most: std.num.min(c.max_download ?? gifts.MOST_ARCHIVE, gifts.MOST_ARCHIVE), folder: c.download_dir.clone(), reserve: c.download_reserve, at_once: c.downloads_at_once, cloudflare: if faults.on { std.sys.Env.var("OPERALIBRE_TEST_CLOUDFLARE") } else { Option<str>.None }, stand_in: faults.on }
     if !again { take_over(c, path)? }
     let db = open_ready(path)?
-    provide { Store.Live(move db) } {
+    let d = desk(move db)
+    provide { Store.Live(move d) } {
     let past = stored_history()?
     provide { History.Live(move past), Accounts.Live(settings, move throttle, dummy), library.Caution.Live("${c.data}/scan-trouble.json", "${c.data}/scan-reading", again, faults.file), Catalogue.Live(c.library, c.data), Packing.Live(c.downloads_at_once, tools), Jobs.Live(), Libation.Live(audible), Outside.Live(outside), Gifts.Live(giving), Senders.Live(), Rest.Live(std.path.parent(address) ?? "/tmp", faults.work), Watched.Live(), Maps.Live(c.library, c.data), Addon.Live(addon), Syncs.Live(c.data), Voices.Live(), Mover.Live(relocation, move settled), Notes.Live(NotesAddress { anthropic: model_at.clone() }), Teller.Live(model_at), Cloud.Live(speech, own_speech), Updates.Live(updates), Trial.Live(token, c.data, stays), Handler.Live(c.library, web, limits) } {
         // During an update's trial both wait for the commit, which does them.

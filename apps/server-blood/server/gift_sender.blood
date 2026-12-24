@@ -77,7 +77,7 @@ priv struct Lookout { stopped: std.sync.Atomic<bool>, newest: std.sync.Atomic<u6
 priv fn ask_room(t: SendTask, action: str, body: str) -> Option<(u16, str)> needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } { broker_answer(t.stand_in, "${t.origin}/$action/${t.room}", "", body, 2) }
 
 /// Runs until the gift has arrived, cannot arrive any more or is stopped. Answers the exit status.
-pub fn send_gift_alone() -> u8 needs { std.tasks.Tasks, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } {
+pub fn send_gift_alone() -> u8 needs { shield.Lib, std.tasks.Tasks, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } {
     let line = std.bytes.Bytes.new()
     while line.len() < 1048576 && std.bytes.find_byte(line.view_of(), 0, line.len(), '\n') == line.len() { if ((try std.sys.Stdio.read_in(mut line)).ok() ?? 0u64) == 0 { return 3 } }
     let t = try { std.json.decode<SendTask>(line.to_str()?)? } catch { _ => return 1 }
@@ -85,7 +85,7 @@ pub fn send_gift_alone() -> u8 needs { std.tasks.Tasks, std.sys.TlsRoots, std.sy
     spent.zeroize()
     if t.seed.len() != 32 || t.key.len() != 32 { return 1 }
     let w = Lookout { stopped: std.sync.Atomic.new(false), newest: std.sync.Atomic.new(0), refused: std.sync.Atomic.new(false), sending: std.sync.Atomic.new(false), over: std.sync.Atomic.new(false), trying: std.sync.Atomic.new(0) }
-    let done = provide { http.DnsLookup, http.tls.Live } { provide { OneName } {
+    let done = provide { http.DnsLookup, shield.Live } { provide { OneName } {
         scope {
             let parent = fork { stop_with_parent(w) }
             let generations = fork { watch_generations(t, w) }

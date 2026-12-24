@@ -1,6 +1,6 @@
 /// `core` holds the rules and `server` is the OperaLibre server. `probe` replays inputs for comparison with the Rust server.
 Workspace {
-    members: ["core", "tags", "library", "progress", "covers", "tagprobe", "server", "probe", "history", "docprobe", "sound", "webprobe", "readalong", "gifts", "giftprobe", "rtc", "rtcprobe", "followprobe", "xml"]
+    members: ["core", "tags", "library", "progress", "covers", "tagprobe", "server", "probe", "history", "docprobe", "sound", "webprobe", "readalong", "gifts", "giftprobe", "rtc", "rtcprobe", "followprobe", "xml", "shield"]
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }

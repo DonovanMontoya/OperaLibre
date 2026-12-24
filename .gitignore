@@ -31,4 +31,5 @@ CLAUDE.md
 output/
 
 __pycache__/
+/apps/server-blood/shield/lib/
 /apps/web/src/generated/chapterWasm.ts

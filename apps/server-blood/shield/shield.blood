@@ -1,0 +1,182 @@
+/// `http.Tls` by rustls. The library never waits: it says what it waits for, and this waits as Blood's own client does,
+/// so that a cancelled request ends at once.
+namespace shield
+
+/// The functions of `rustls/src/lib.rs`, which says what each answers.
+pub shareable extern service Lib {
+    priv fn ready() -> i32 = "opera_shield_ready";
+    priv fn trust(pem: [u8]) -> i32 = "opera_shield_trust";
+    priv fn begin(fd: i32, name: [u8], h2: i32) -> u64 = "opera_shield_begin";
+    priv fn handshake(id: u64) -> i64 = "opera_shield_handshake";
+    priv fn read(id: u64, mut out: [u8]) -> i64 = "opera_shield_read";
+    priv fn write(id: u64, data: [u8]) -> i64 = "opera_shield_write";
+    priv fn why(id: u64, mut out: [u8]) -> u64 = "opera_shield_why";
+    priv fn end(id: u64, keep: i32) = "opera_shield_end";
+}
+
+/// One connection: its number in the library, and its socket, which the library closes.
+struct Link { key: u32, id: u64, fd: i32, name: str, until: u64, alpn: Option<http.TlsAlpn> }
+
+struct Links { cap: http.TlsMintCap, last: u32, open: Map<u32, Link> }
+
+const HANDSHAKE_NS: u64 = 30000000000
+
+priv fn trouble(name: str, kind: http.TlsErrorKind, detail: str) -> http.ClientError {
+    http.ClientError.Request { method: .Get, url: name.clone(), kind: http.RequestError.Tls { kind, detail: detail.clone() } }
+}
+
+priv fn stopped(name: str) -> http.ClientError { http.ClientError.Request { method: .Get, url: name.clone(), kind: http.RequestError.Cancelled } }
+
+/// The library's own words for a failure it gave the number of.
+priv fn failure(l: Link, code: i64) -> http.ClientError needs { Lib } {
+    let kind: http.TlsErrorKind = match code { -11 => .Handshake, -12 => .BadCert, -13 => .UnknownCa, -14 => .HostnameMismatch, -15 => .Expired, -17 => .Closed, _ => .Protocol }
+    let text: [u8; 300] = [0; 300]
+    let n = Lib.why(l.id, mut text[..])
+    trouble(l.name, kind, std.bytes.to_str(text[..n]) ?? "")
+}
+
+priv enum Wait { Ready, Late, Stopped }
+
+priv fn wait_on(l: Link, code: i64, until: Option<u64>) -> Wait needs { std.sys.Poll, std.sys.Clock } fails { http.ClientError } {
+    if std.tasks.scope_cancelled() { return .Stopped }
+    if until is .Some(u) { if std.sys.Clock.now() >= u { return .Late } }
+    let want = if code == -1 { std.sys.Interest.of(.Readable) } else if code == -2 { std.sys.Interest.of(.Writable) } else { std.sys.Interest.of(.Readable).with(.Writable) }
+    let poll = try { std.sys.Poll.open()? } catch { e => fail trouble(l.name, .Closed, "poll: $e") }
+    let fd = std.os.from_raw(l.fd)
+    let events: Vec<std.sys.PollEvent> = []
+    let out = try {
+        std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1 }, want)?
+        http.poll.wait_until(mut poll, mut events, until)?
+    }
+    let _ = std.os.into_raw(move fd)
+    std.sys.Poll.close(mut poll) ?? ()
+    match out {
+        .Ok(.Ready) => .Ready,
+        .Ok(.TimedOut) => .Late,
+        .Ok(.Cancelled) => .Stopped,
+        .Err(e) => fail trouble(l.name, .Closed, "poll: $e"),
+    }
+}
+
+priv fn deadline(timeout: Option<u64>) -> Option<u64> needs { std.sys.Clock } { if timeout is .Some(t) { .Some(std.u64.saturating_add(std.sys.Clock.now(), t)) } else { .None } }
+
+/// The system's list is used when it has one, as Blood does, and Mozilla's when it has none, as the Rust server does.
+priv fn load_trust(name: str) needs { Lib, std.sys.TlsRoots } fails { http.ClientError } {
+    if Lib.ready() != 0 { return }
+    let pem = std.bytes.Bytes.new()
+    let found = try std.sys.TlsRoots.system_roots()
+    if found is .Ok(.Pem { bytes }) { pem.push_bytes(bytes.view_of()) }
+    if Lib.trust(pem.view_of()) == 0 { fail trouble(name, .Handshake, "the TLS library did not start") }
+}
+
+priv fn begin(fd: u64, c: http.TlsConnectConfig) -> Link needs { Lib, std.sys.TlsRoots, std.sys.Clock } fails { http.ClientError } {
+    if std.tasks.scope_cancelled() { fail stopped(c.server_name) }
+    load_trust(c.server_name)?
+    if fd > 2147483647 { fail trouble(c.server_name, .Handshake, "not a socket") }
+    let id = Lib.begin(fd.to_i32(), std.bytes.of_str(c.server_name)[..], if c.alpn_h2 { 1 } else { 0 })
+    if id == 0 { fail trouble(c.server_name, .Handshake, "not a name TLS can check") }
+    let long = if c.timeout_ms > 0 { std.u64.saturating_mul(c.timeout_ms, 1000000) } else { HANDSHAKE_NS }
+    Link { key: 0, id, fd: fd.to_i32(), name: c.server_name.clone(), until: std.u64.saturating_add(std.sys.Clock.now(), long), alpn: .None }
+}
+
+/// `None`: `until` came first. The whole handshake has its own end too.
+priv fn shake(l: Link, until: Option<u64>) -> Option<http.TlsAlpn> needs { Lib, std.sys.Poll, std.sys.Clock } fails { http.ClientError } {
+    let end = if until is .Some(u) && u < l.until { u } else { l.until }
+    loop {
+        let n = Lib.handshake(l.id)
+        if n >= 0 { return .Some(if n == 2 { http.TlsAlpn.H2 } else if n == 1 { http.TlsAlpn.Http11 } else { http.TlsAlpn.None }) }
+        if n < -3 { fail failure(l, n) }
+        match wait_on(l, n, .Some(end))? {
+            .Ready => (),
+            .Stopped => fail stopped(l.name),
+            .Late => { if std.sys.Clock.now() >= l.until { fail trouble(l.name, .Handshake, "TLS handshake timed out") }; return .None },
+        }
+    }
+}
+
+pub layer Live: http.Tls needs { Lib, std.sys.Poll, std.sys.Clock, std.sys.TlsRoots } {
+    let all: std.sync.Shared<std.sync.Mutex<Links>> = std.sync.Shared.new_mutex<Links>(Links { cap: http.TlsIssuer.next(), last: 0, open: Map.new() })
+    defer end_all(all)
+
+    fn connect(fd: u64, config: http.TlsConnectConfig) -> http.TlsOpened fails { http.ClientError } { connect(all, fd, config)? }
+    fn connect_start(fd: u64, config: http.TlsConnectConfig) -> http.TlsStream fails { http.ClientError } { keep(all, begin(fd, config)?) }
+    fn handshake_within(s: http.TlsStream, timeout_ns: Option<u64>) -> Option<http.TlsAlpn> fails { http.ClientError } { shake_more(all, s, deadline(timeout_ns))? }
+    fn read_within(s: http.TlsStream, max_bytes: u64, timeout_ns: Option<u64>) -> Option<Vec<u8>> fails { http.ClientError } { read(link_of(all, s)?, max_bytes, deadline(timeout_ns))? }
+    fn write_some_within(s: http.TlsStream, data: [u8], timeout_ns: Option<u64>) -> Option<u64> fails { http.ClientError } { write(link_of(all, s)?, data, deadline(timeout_ns))? }
+    fn peer_info(s: http.TlsStream) -> http.TlsPeerInfo fails { http.ClientError } { peer(link_of(all, s)?)? }
+    fn close(move s: http.TlsStream) { close(all, move s) }
+}
+
+priv fn connect(all: std.sync.Shared<std.sync.Mutex<Links>>, fd: u64, c: http.TlsConnectConfig) -> http.TlsOpened needs { Lib, std.sys.Poll, std.sys.Clock, std.sys.TlsRoots } fails { http.ClientError } {
+    let l = begin(fd, c)?
+    let done = try shake(l, .None)
+    match done {
+        .Ok(.Some(alpn)) => { l.alpn = .Some(alpn); http.TlsOpened { stream: keep(all, l), alpn } },
+        // The socket is the caller's again.
+        .Ok(.None) => { Lib.end(l.id, 1); fail trouble(l.name, .Handshake, "TLS handshake timed out") },
+        .Err(e) => { Lib.end(l.id, 1); fail e.clone() },
+    }
+}
+
+priv fn shake_more(all: std.sync.Shared<std.sync.Mutex<Links>>, s: http.TlsStream, until: Option<u64>) -> Option<http.TlsAlpn> needs { Lib, std.sys.Poll, std.sys.Clock } fails { http.ClientError } {
+    let l = link_of(all, s)?
+    if l.alpn is .Some(a) { return .Some(a) }
+    let done = shake(l, until)?
+    if done is .Some(_) { l.alpn = done; let _ = std.sync.Shared.with_mutex<Links, bool>(all, |mut x: Links| -> bool { x.open.insert(l.key, l.clone()); true }) }
+    done
+}
+
+priv fn read(l: Link, most: u64, until: Option<u64>) -> Option<Vec<u8>> needs { Lib, std.sys.Poll, std.sys.Clock } fails { http.ClientError } {
+    if most == 0 { return .Some([]) }
+    let room: Vec<u8> = std.Vec.filled(if most < 65536 { most } else { 65536 }, 0)
+    loop {
+        let n = Lib.read(l.id, mut room[..])
+        if n >= 0 { room.truncate(n.to_u64()); return .Some(move room) }
+        if n < -3 { fail failure(l, n) }
+        match wait_on(l, n, until)? { .Ready => (), .Stopped => fail stopped(l.name), .Late => return .None }
+    }
+}
+
+priv fn write(l: Link, data: [u8], until: Option<u64>) -> Option<u64> needs { Lib, std.sys.Poll, std.sys.Clock } fails { http.ClientError } {
+    loop {
+        let n = Lib.write(l.id, data)
+        if n >= 0 { return .Some(n.to_u64()) }
+        if n < -3 { fail failure(l, n) }
+        match wait_on(l, n, until)? { .Ready => (), .Stopped => fail stopped(l.name), .Late => return .None }
+    }
+}
+
+priv fn peer(l: Link) -> http.TlsPeerInfo fails { http.ClientError } {
+    let .Some(alpn) = l.alpn else { fail trouble(l.name, .Protocol, "TLS handshake not completed") }
+    http.TlsPeerInfo { server_name: l.name.clone(), alpn }
+}
+
+priv fn keep(all: std.sync.Shared<std.sync.Mutex<Links>>, l: Link) -> http.TlsStream {
+    let (cap, key) = std.sync.Shared.with_mutex<Links, (http.TlsMintCap, u32)>(all, |mut a: Links| -> (http.TlsMintCap, u32) {
+        a.last = if a.last == std.u32.MAX { 1 } else { a.last + 1 }
+        let mine = l.clone()
+        mine.key = a.last
+        a.open.insert(a.last, move mine)
+        (a.cap, a.last)
+    })
+    http.TlsStream.mint(cap, key, 1)
+}
+
+priv fn cap_of(all: std.sync.Shared<std.sync.Mutex<Links>>) -> http.TlsMintCap { std.sync.Shared.with_mutex<Links, http.TlsMintCap>(all, |mut a: Links| -> http.TlsMintCap { a.cap }) }
+
+priv fn link_of(all: std.sync.Shared<std.sync.Mutex<Links>>, s: http.TlsStream) -> Link fails { http.ClientError } {
+    let .Some((key, _)) = http.TlsStream.parts(cap_of(all), s) else { fail trouble("", .Protocol, "this connection belongs to another provider") }
+    let found = std.sync.Shared.with_mutex<Links, Option<Link>>(all, |mut a: Links| -> Option<Link> { a.open.get_cloned(key) })
+    let .Some(l) = found else { fail trouble("", .Closed, "this connection is closed") }
+    l
+}
+
+priv fn close(all: std.sync.Shared<std.sync.Mutex<Links>>, move s: http.TlsStream) needs { Lib } {
+    let .Some((key, _)) = http.TlsStream.unpack(cap_of(all), move s) else { return }
+    if std.sync.Shared.with_mutex<Links, Option<Link>>(all, |mut a: Links| -> Option<Link> { a.open.remove(key) }) is .Some(l) { Lib.end(l.id, 0) }
+}
+
+/// Every connection should be closed by now. This is for one a caller lost.
+priv fn end_all(all: std.sync.Shared<std.sync.Mutex<Links>>) needs { Lib } {
+    for l in std.sync.Shared.with_mutex<Links, Vec<Link>>(all, |mut a: Links| -> Vec<Link> { let left = a.open.values(); a.open.clear(); left }) { Lib.end(l.id, 0) }
+}

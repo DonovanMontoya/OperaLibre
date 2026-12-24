@@ -19,7 +19,7 @@ One client on the same machine; differences under about 20% are noise.
 | Whole listing | 103 ms | 94 ms | about even. Its tag no longer costs a second look at 3 MB |
 | Whole listing, packed, asked again | 83 ms, 385 KB | 1.0 ms, 386 KB | Blood |
 | Unchanged listing (304) | 0.36 to 0.78 ms | 0.33 to 0.64 ms | Blood, slightly, in 4 of 4 runs on a busy machine |
-| Save a place | 0.73 to 1.62 ms | 0.81 to 1.79 ms | Rust, by about 10% in 4 of 4 runs |
+| Save a place (100 books, 24 rounds of 250 in turns) | 0.67 ms | 0.53 ms | Blood, in 24 of 24 rounds |
 | Rescan, nothing changed | 449 ms | 361 ms | Blood |
 | Stats page | 0.67 ms | 0.46 ms | Blood |
 | Small requests, 32 at once | 4,440/s | 4,600/s | about even |
@@ -27,7 +27,7 @@ One client on the same machine; differences under about 20% are noise.
 | Stream 400 MB | 0.14 s | 0.12 s | about even |
 | Move a library of 500 MB, in use (one run) | 5.4 s | 2.6 s | Blood |
 | The same, not in use (median of 12) | 1.7 s | 1.6 s | even; single runs vary from 0.7 to 3 s |
-| Program | 33 MB | 14 MB | Blood |
+| Program | 33 MB | 18 MB, 2 MB of it rustls | Blood |
 
 "Listing, 8 at once" is not a fair race: Rust answers most of those with 429, Blood answers them all.
 
@@ -44,13 +44,12 @@ One client on the same machine; differences under about 20% are noise.
   seconds; a refusal stops it at once.
 - **When the request handler crashes, gifts being sent stop.** They go on by themselves only if the owner keeps gifts and
   has automatic recovery on.
-- **A gift broker must be a plain ASCII name or an IPv4 address and speak TLS 1.3.** Rust also takes IPv6 and
-  international names. Gifts rely on Blood's own cryptography, which nobody has audited.
+- **A gift broker must be a plain ASCII name or an IPv4 address and an IPv4 network.** Rust also takes IPv6 and
+  international names. The gift itself is encrypted by Blood's own cryptography, which nobody has audited.
 - **A Blood server only takes packages listed as `server-blood`.** The release
   scripts make such packages (`package_release.mjs --kind blood`) and refuse one listed as `server`, which a Rust
   server would install. No release has one yet, and the release workflow does not build one. See `UPDATES.md`.
-- **Updates are fetched over Blood's own TLS,** with the limits named below for Libro.fm, and without the proxy
-  settings Rust honours.
+- **Updates are fetched without the proxy settings Rust honours.**
 - **Streams still playing are cut about 2 seconds after an update begins.** Rust gives them up to 30.
 - **A read-along sync that is running starts its current chapter again after an update.**
 - **Requests cross between two processes.** Blood cannot catch a trap, so request code runs apart from the
@@ -72,9 +71,12 @@ One client on the same machine; differences under about 20% are noise.
   lock. The order is clearer here; nothing runs at the same time either way.
 - **Audible sign-in uses a small terminal module written here** (`server/terminal.blood`). Blood's own terminal
   package holds C code, which its compiler refuses to build with a Clang installed in a home folder. Linux only.
-- **Libro.fm is reached over Blood's own TLS, which nobody has audited.** A listener's Libro.fm password and
-  sign-in token travel over it. It checks certificates and names (`verify_https.py`), speaks TLS 1.3 only, does
-  not check whether a certificate was revoked, and connects over IPv4 only. Rust uses rustls.
+- **Outside services are reached over rustls, as in Rust** (`shield/`): Libro.fm, OpenAI, the model for notes, Cloudflare, the
+  gift broker and updates. It is the only part of this server that is not Blood, since Blood's own TLS has not been audited and
+  passwords travel over it. It has the same versions, provider and key exchange as the Rust server, so TLS 1.2 works too, and
+  a build now needs Rust once (`shield/build.sh`). Two differences: the system's list of authorities is used when there is
+  one, and Mozilla's only when there is none, where Rust always uses Mozilla's; and connections are IPv4 only. Neither looks
+  whether a certificate was revoked. `verify_https.py` and `verify_names.py` test it.
 - **Downloads from Libro.fm say `User-Agent: blood`.** Blood's client always sends one. Rust sends none there.
 - **A queued Libro.fm import reads the account again when its turn comes.** Disconnecting first stops it; Rust
   goes on with the sign-in it had.
@@ -95,7 +97,6 @@ One client on the same machine; differences under about 20% are noise.
   that is running at three crashes in a row is given up, so that the queue goes on.
 - **OpenAI is sent up to seven pieces at once,** then waits for all of them. Rust keeps a steady seven under way.
   A pause waits for requests that are under way; Rust drops them.
-- **OpenAI is reached over Blood's own TLS,** as Libro.fm is, with the same limits.
 - **Time zones are read from `/usr/share/zoneinfo`.** Rust carries its own copy. Without that folder a nightly sweep
   cannot be set.
 - **Moving the library ends with a new request handler.** Connections and files being streamed go on, but what lives
@@ -112,9 +113,6 @@ One client on the same machine; differences under about 20% are noise.
 
 ## Where Rust is still better
 
-- **Saving a place** is about 10 to 25% slower. Writing one row and committing it takes 84 to 99 µs in bsqlite and 28 µs
-  for a similar row in SQLite. The rest of the request is about even. Closing the gap would take a copy of bsqlite of
-  our own, so it stays.
 - **Damaged or unusual archives:** some ZIPs and signing keys that Rust accepts are refused. ZIP names not marked as
   UTF-8 come out differently.
 | What | Can Blood match it? |
@@ -124,6 +122,8 @@ One client on the same machine; differences under about 20% are noise.
 
 ## Where Blood is better
 
+- **Saving a place while another program has the database locked** waits up to 5 seconds and goes through. Rust answers 500 at
+  once.
 - **Downloading a book needs no second copy.** The ZIP is sent from the book's own files, so it needs no free space, starts
   as soon as each file has been read once for its checksum, and can go on where it was cut off. Rust writes the whole
   archive to disk first, refuses when there is no room, and always starts anew. Memory stays at 38 MB for all three
@@ -214,7 +214,7 @@ One client on the same machine; differences under about 20% are noise.
 - **Read-along EPUBs** over 4 GB, in KOReader itself, or with a client that stalls halfway.
 - **Moving the library** was tried with half a gigabyte, on one disk. A disk that fills up, disappears or lies about
   what it wrote was not.
-- **bsqlite** against a database another program is writing to, beyond the one start-up case.
+- **bsqlite** against another program that writes, beyond start-up and saving places (`verify_kept.py`).
 - **A port that a server just stopped still holds** is now tried for three seconds. Before, a start right after a stop
   could fail (seen once in `verify_updates.py`). Written after the last test run, not tested yet.
 - **Link-time optimisation** (`--lto full`) made the server larger and not measurably faster. The runs were too noisy to
@@ -230,6 +230,7 @@ The phone and Mac apps. The web app has its own list, `apps/web-blood/TRADEOFFS.
 | Found | What it was | Fixed |
 |---|---|---|
 | 2026-12-23 | **A gift that was taken back could still arrive whole:** when it was taken back while being made or resumed, when its sender's account went, or when the broker was slow | Sending is stopped before anything is stored or asked, a stopped gift cannot start again, and no lock is held while a broker is asked. `verify_gift_stop.py` repeats the attacks |
+| 2026-12-24 | Saving a place was about 10% slower than in Rust, up to 25% on a busy machine | Its five statements are kept ready instead of being read and planned each time (`server/kept.blood`): 122 µs became 58 in the database alone. After any error they are made anew; `verify_kept.py`, 18 checks with another program locking, changing and packing the database |
 | 2026-12-23 | Memory rose for as long as the database grew, up to the 16 MB bsqlite keeps of it | 4 MB are kept. No request became measurably slower |
 | 2026-12-23 | Stopped by systemd, only the first process ended at once, and systemd warned about the other two | Each waits for the one it started. `verify_systemd.py` restarts it 12 times with the settings of the release's unit |
 | 2026-12-23 | Chapter ids differed from Rust's for chapters that start on a whole second. The test hid it by leaving ids out | Made alike, and `verify_library.py` now checks them |

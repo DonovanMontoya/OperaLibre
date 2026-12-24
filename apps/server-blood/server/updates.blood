@@ -100,7 +100,7 @@ pub shareable service Updates {
     fn was_writable(now: bool) -> bool;
 }
 
-pub layer Updates.Live(s: UpdateSettings): Updates needs { VolumeSys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+pub layer Updates.Live(s: UpdateSettings): Updates needs { shield.Lib, VolumeSys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let state: std.sync.Mutex<UpdatesNow> = std.sync.Mutex.new(UpdatesNow { busy: false, whole: false, gone: false, backups: 0, writable: false, server: .None, web: .None, addon: .None })
     let requests: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     let gone: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
@@ -128,14 +128,14 @@ pub layer Updates.Live(s: UpdateSettings): Updates needs { VolumeSys, std.sys.Fs
     fn manifest(nightly: bool, component: str, installed: Option<Release>) -> Manifest fails { NoUpdate } {
         let url = s.source.feed(nightly)
         for _ in 0..MOST_HOPS {
-            let raw = provide { http.DnsLookup, http.tls.Live } { provide { OneName } { fetch_small(s.source, url)? } }
+            let raw = provide { http.DnsLookup, shield.Live } { provide { OneName } { fetch_small(s.source, url)? } }
             let m = keys.with { mut n => n += 1; checked_manifest(s, raw)? }
             let .Some(next) = m.elsewhere(component, installed) else { return m }
             url = next
         }
         fail no_update("The update manifest redirected too many times.")
     }
-    fn fetch(p: Package, file: str, most: u64) fails { NoUpdate } { provide { http.DnsLookup, http.tls.Live } { provide { OneName } { fetch_package(s.source, p, file, most)? } } }
+    fn fetch(p: Package, file: str, most: u64) fails { NoUpdate } { provide { http.DnsLookup, shield.Live } { provide { OneName } { fetch_package(s.source, p, file, most)? } } }
     fn known_server(nightly: bool) -> Option<ServerNews> { let t = now_ns(); state.with { n => if n.server is .Some(h) { if h.nightly == nightly && t - std.num.min(h.at, t) < NEWS_NS { return .Some(h.news.clone()) } }; Option<ServerNews>.None } }
     fn know_server(nightly: bool, n: ServerNews) { let at = now_ns(); state.with { mut x => x.server = .Some(HeldServer { at, nightly, news: n.clone() }) } }
     fn known_web(nightly: bool, asked: Option<str>) -> Option<WebNews> { let t = now_ns(); state.with { n => if n.web is .Some(h) { if h.nightly == nightly && h.asked == asked && t - std.num.min(h.at, t) < NEWS_NS { return .Some(h.news.clone()) } }; Option<WebNews>.None } }

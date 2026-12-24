@@ -1,5 +1,5 @@
 /// Requests this server makes itself, always over HTTPS with the certificate checked. Used for Libro.fm only.
-/// The encryption is Blood's own, which nobody has audited yet.
+/// The encryption is rustls, see `shield`.
 namespace operalibre
 
 pub struct OutsideSettings {
@@ -23,10 +23,10 @@ pub shareable service Outside {
     fn save(url: str, file: str, most: u64, room: str, reserve: u64, job: str) -> u64 fails { OutsideError };
 }
 
-pub layer Outside.Live(settings: OutsideSettings): Outside needs { VolumeSys, Jobs, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+pub layer Outside.Live(settings: OutsideSettings): Outside needs { shield.Lib, VolumeSys, Jobs, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     fn settings() -> OutsideSettings { settings.clone() }
-    fn ask(path: str, token: str, json: Option<str>, most: u64) -> Heard fails { OutsideError } { provide { http.DnsLookup, http.tls.Live } { provide { OneName } { ask_once(settings, path, token, json, most)? } } }
-    fn save(url: str, file: str, most: u64, room: str, reserve: u64, job: str) -> u64 fails { OutsideError } { provide { http.DnsLookup, http.tls.Live } { provide { OneName } { save_from(settings, url, file, most, room, reserve, job)? } } }
+    fn ask(path: str, token: str, json: Option<str>, most: u64) -> Heard fails { OutsideError } { provide { http.DnsLookup, shield.Live } { provide { OneName } { ask_once(settings, path, token, json, most)? } } }
+    fn save(url: str, file: str, most: u64, room: str, reserve: u64, job: str) -> u64 fails { OutsideError } { provide { http.DnsLookup, shield.Live } { provide { OneName } { save_from(settings, url, file, most, room, reserve, job)? } } }
 }
 
 priv fn limits_of(s: OutsideSettings) -> http.StreamConfig { http.StreamConfig { allow_http: s.stand_in, allow_private_ips: s.stand_in } }

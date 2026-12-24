@@ -73,62 +73,37 @@ pub fn open_store(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bs
     db
 }
 
-priv fn place_in_transaction(mut db: bsqlite.Database, user: str, book: str, change: progress.Change, played: Option<Played>, now: u64) -> (Option<progress.Saved>, progress.Saved, f64) needs { std.sys.Fs } fails { StoreError } {
-    try {
-        let _ = db.exec("BEGIN IMMEDIATE")?
-        let out = change_place(mut db, user, book, change, now)?
-        let seconds: f64 = 0.0
-        if played is .Some(h) {
-            seconds = progress.listened(h.shape, out.0, out.1, h.sought)
-            if seconds > 0.0 { let _ = db.exec_params(ADD_LISTENING, [text(user), text(h.day), real(seconds)])? }
-        }
-        let _ = db.exec("COMMIT")?
-        (out.0, out.1, seconds)
-    } catch {
-        StoreError { message } => {
-            if db.is_in_transaction() { let _ = try db.exec("ROLLBACK") }
-            fail StoreError { message }
-        },
-        e => {
-            if db.is_in_transaction() { let _ = try db.exec("ROLLBACK") }
-            fail failure(e)
-        },
-    }
-}
+priv fn close_shared(move shared: std.sync.Mutex<Desk>) needs { std.sys.Fs } { close_desk(move std.sync.Mutex.into_inner(move shared)) }
 
-priv fn close_shared(move shared: std.sync.Mutex<bsqlite.Database>) needs { std.sys.Fs } {
-    bsqlite.Database.close(std.sync.Mutex.into_inner(move shared))
-}
-
-pub layer Store.Live(move db: bsqlite.Database): Store needs { std.sys.Fs } {
+pub layer Store.Live(move d: Desk): Store needs { std.sys.Fs } {
     let count: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     let wide: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
-    let shared: std.sync.Mutex<bsqlite.Database> = std.sync.Mutex.new(move db)
+    let shared: std.sync.Mutex<Desk> = std.sync.Mutex.new(move d)
     defer close_shared(move shared)
 
     fn rows(text: str, values: Vec<bsqlite.OwnedVal>) -> bsqlite.RowSet fails { StoreError } {
-        try { shared.with { mut db => db.query_params(text, values)? } } catch { e => fail failure(e) }
+        try { shared.with { mut d => d.db.query_params(text, values)? } } catch { e => fail failure(e) }
     }
 
     fn snapshot(texts: Vec<str>) -> Vec<bsqlite.RowSet> fails { StoreError } {
         // One connection behind one lock, so nothing can change in between.
-        try { shared.with { mut db => read_together(mut db, texts)? } } catch { e => fail failure(e) }
+        try { shared.with { mut d => read_together(mut d.db, texts)? } } catch { e => fail failure(e) }
     }
 
     fn write(statements: Vec<Statement>) -> i64 fails { StoreError } {
         // Counted on failure too: it costs one listing and can never hide a change.
         defer { let _ = wide.fetch_add(1, std.sync.Ordering.AcqRel); let _ = count.fetch_add(1, std.sync.Ordering.AcqRel) }
-        try { shared.with { mut db => write_all(mut db, statements)? } } catch { e => fail failure(e) }
+        try { shared.with { mut d => write_all(mut d.db, statements)? } } catch { e => fail failure(e) }
     }
 
     fn change_place(user: str, book: str, change: progress.Change, now: u64) -> (Option<progress.Saved>, progress.Saved) fails { StoreError } {
         defer { let _ = count.fetch_add(1, std.sync.Ordering.AcqRel) }
-        let done = shared.with { mut db => place_in_transaction(mut db, user, book, change, .None, now)? }
+        let done = shared.with { mut d => place_in_transaction(mut d, user, book, change, .None, now)? }
         (done.0, done.1)
     }
     fn note_place(user: str, book: str, report: Played, now: u64) -> (Option<progress.Saved>, progress.Saved, f64) fails { StoreError } {
         defer { let _ = count.fetch_add(1, std.sync.Ordering.AcqRel) }
-        shared.with { mut db => place_in_transaction(mut db, user, book, report.change, .Some(report.clone()), now)? }
+        shared.with { mut d => place_in_transaction(mut d, user, book, report.change, .Some(report.clone()), now)? }
     }
     fn account_changes() -> u64 { wide.load(std.sync.Ordering.Acquire) }
     fn changes() -> u64 { count.load(std.sync.Ordering.Acquire) }

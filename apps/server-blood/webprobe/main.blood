@@ -10,10 +10,10 @@ priv layer OneAuthority(file: str): std.sys.TlsRoots needs { std.sys.Fs } {
     }
 }
 
-priv fn go(url: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+priv fn go(url: str) needs { shield.Lib, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
     let began = std.sys.Clock.now()
     let what = try {
-        provide { http.DnsLookup, http.tls.Live } {
+        provide { http.DnsLookup, shield.Live } {
             let s = http.HttpStream.open(http.ClientRequest.get(url), http.StreamConfig { allow_private_ips: true })?
             let n: u64 = 0
             let end = try {
@@ -30,9 +30,9 @@ priv fn go(url: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.R
 
 pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     let i: u64 = 0
-    while std.sys.Env.arg(i) is .Some(u) {
+    provide { shield.Lib } { while std.sys.Env.arg(i) is .Some(u) {
         if std.sys.Env.var("TRUST") is .Some(file) { provide { OneAuthority(file) } { go(u) } } else { go(u) }
         i += 1
-    }
+    } }
     0
 }

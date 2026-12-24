@@ -7,6 +7,7 @@ A port of `apps/server` to [Blood](https://github.com/anomalyco/blood) 0.0.19. T
 - `../launcher-blood` starts, stops and updates either server. `../web-blood` is an unfinished port of the web app.
 
 ```sh
+./shield/build.sh                      # once: rustls, for requests to other services; needs Rust
 blood check                            # in this folder
 blood test
 blood build operalibre.main -o /tmp/operalibre-server

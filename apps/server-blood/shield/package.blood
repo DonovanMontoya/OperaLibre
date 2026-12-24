@@ -1,0 +1,10 @@
+/// TLS for the server's own requests to other services, by rustls instead of Blood's own code, which nobody has audited.
+/// `build.sh` makes the library this links with.
+Package {
+    name: "shield"
+    ffi: Ffi {
+        symbols: ["opera_shield_*"]
+        linux: Link { libs: ["opera_shield", "gcc_eh"], lib_dirs: ["lib"] }
+    }
+    deps: [Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+}

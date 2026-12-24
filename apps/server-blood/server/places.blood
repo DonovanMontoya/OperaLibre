@@ -3,20 +3,24 @@ namespace operalibre
 
 priv const COLUMNS: str = "SELECT book_id, track_id, position_seconds, book_position_seconds, duration_seconds, updated_at, finished_override, recording FROM progress "
 
-priv fn cell_real(rows: bsqlite.RowSet, row: u64, column: u64) -> Option<f64> {
-    let .Some(v) = rows.cell(row, column) else { return .None }
+priv const READ_PLACE: str = "SELECT book_id, track_id, position_seconds, book_position_seconds, duration_seconds, updated_at, finished_override, recording FROM progress WHERE user_id = ?1 AND book_id = ?2"
+
+priv fn real_in(v: bsqlite.OwnedVal) -> Option<f64> {
     if v.as_f64() is .Some(n) { return .Some(n) }
     if v.as_i64() is .Some(n) { .Some(n.to_f64()) } else { .None }
 }
 
-priv fn saved_row(rows: bsqlite.RowSet, i: u64) -> progress.Saved {
-    let finished: Option<bool> = .None
-    if rows.cell(i, 6) is .Some(v) { if v.as_i64() is .Some(n) { finished = .Some(n != 0) } }
-    let kept = cell_text(rows, i, 7)
+priv fn cell_real(rows: bsqlite.RowSet, row: u64, column: u64) -> Option<f64> { if rows.cell(row, column) is .Some(v) { real_in(v) } else { .None } }
+
+priv fn saved_row(rows: bsqlite.RowSet, i: u64) -> progress.Saved { saved_from(rows.rows[i].vals) }
+
+/// A place from its columns, in the order of `COLUMNS`.
+priv fn saved_from(row: Vec<bsqlite.OwnedVal>) -> progress.Saved {
+    let kept = row[7].as_str() ?? ""
     let recording: Option<progress.Recording> = if kept.len() == 0 { .None } else { try { .Some(std.json.decode<progress.Recording>(kept)?) } catch { std.json.Bad { .. } => .None } }
     progress.Saved {
-        book_id: cell_text(rows, i, 0), track_id: cell_text(rows, i, 1), position: cell_real(rows, i, 2) ?? 0.0, book_position: cell_real(rows, i, 3) ?? 0.0,
-        seconds: cell_real(rows, i, 4), updated_at: cell_text(rows, i, 5), finished, recording,
+        book_id: (row[0].as_str() ?? "").clone(), track_id: (row[1].as_str() ?? "").clone(), position: real_in(row[2]) ?? 0.0, book_position: real_in(row[3]) ?? 0.0,
+        seconds: real_in(row[4]), updated_at: (row[5].as_str() ?? "").clone(), finished: if row[6].as_i64() is .Some(n) { .Some(n != 0) } else { .None }, recording,
     }
 }
 
@@ -24,35 +28,21 @@ priv const COLUMNS_WITH_USER: str = "SELECT book_id, track_id, position_seconds,
 
 pub fn real(n: f64) -> bsqlite.OwnedVal { bsqlite.OwnedVal.Real(n) }
 
-/// Reads, decides and writes as one step, inside a transaction the caller holds.
-pub fn change_place(mut db: bsqlite.Database, user: str, book: str, change: progress.Change, now: u64) -> (Option<progress.Saved>, progress.Saved) needs { std.sys.Fs } fails { bsqlite.Error, StoreError } {
-    let rows = db.query_params("${COLUMNS}WHERE user_id = ?1 AND book_id = ?2", [text(user), text(book)])?
-    let previous: Option<progress.Saved> = if rows.is_empty() { .None } else { .Some(saved_row(rows, 0)) }
-    match progress.decide(change, previous) {
-        .Keep => {
-            if previous is .Some(p) { return (previous.clone(), p.clone()) }
-            fail StoreError { message: "progress was kept without a stored position" }
-        },
-        .Store { saved, backup } => {
-            if previous is .Some(p) {
-                if progress.stamp_millis(p.updated_at) == std.u64.MAX { fail StoreError { message: "stored playback revision exceeds the supported clock range" } }
-                if backup {
-                    let _ = db.exec_params("INSERT INTO progress_backups (user_id, book_id, backed_up_at, payload) VALUES (?1, ?2, ?3, ?4)", [text(user), text(book), text("$now"), text(p.json())])?
-                    let _ = db.exec_params("DELETE FROM progress_backups WHERE user_id = ?1 AND book_id = ?2 AND rowid NOT IN (SELECT rowid FROM progress_backups WHERE user_id = ?1 AND book_id = ?2 ORDER BY rowid DESC LIMIT 20)", [text(user), text(book)])?
-                }
-            }
-            let _ = db.exec_params(
-                "INSERT INTO progress (user_id, book_id, track_id, position_seconds, book_position_seconds, duration_seconds, updated_at, finished_override, recording) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT (user_id, book_id) DO UPDATE SET track_id = excluded.track_id, position_seconds = excluded.position_seconds, book_position_seconds = excluded.book_position_seconds, duration_seconds = excluded.duration_seconds, updated_at = excluded.updated_at, finished_override = excluded.finished_override, recording = excluded.recording",
-                [
-                    text(user), text(book), text(saved.track_id), real(saved.position), real(saved.book_position),
-                    if saved.seconds is .Some(s) { real(s) } else { bsqlite.OwnedVal.Null }, text(saved.updated_at),
-                    if saved.finished is .Some(f) { flag(f) } else { bsqlite.OwnedVal.Null },
-                    if saved.recording is .Some(r) { text(r.json()) } else { bsqlite.OwnedVal.Null },
-                ],
-            )?
-            (previous.clone(), saved.clone())
-        },
-    }
+priv const PUT_PLACE: str = "INSERT INTO progress (user_id, book_id, track_id, position_seconds, book_position_seconds, duration_seconds, updated_at, finished_override, recording) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT (user_id, book_id) DO UPDATE SET track_id = excluded.track_id, position_seconds = excluded.position_seconds, book_position_seconds = excluded.book_position_seconds, duration_seconds = excluded.duration_seconds, updated_at = excluded.updated_at, finished_override = excluded.finished_override, recording = excluded.recording"
+
+priv fn place_values(user: str, book: str, s: progress.Saved) -> Vec<bsqlite.OwnedVal> {
+    [
+        text(user), text(book), text(s.track_id), real(s.position), real(s.book_position),
+        if s.seconds is .Some(n) { real(n) } else { bsqlite.OwnedVal.Null }, text(s.updated_at),
+        if s.finished is .Some(f) { flag(f) } else { bsqlite.OwnedVal.Null },
+        if s.recording is .Some(r) { text(r.json()) } else { bsqlite.OwnedVal.Null },
+    ]
+}
+
+/// Keeps the last 20 places a change went back from.
+priv fn back_up(mut db: bsqlite.Database, user: str, book: str, p: progress.Saved, now: u64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("INSERT INTO progress_backups (user_id, book_id, backed_up_at, payload) VALUES (?1, ?2, ?3, ?4)", [text(user), text(book), text("$now"), text(p.json())])?
+    let _ = db.exec_params("DELETE FROM progress_backups WHERE user_id = ?1 AND book_id = ?2 AND rowid NOT IN (SELECT rowid FROM progress_backups WHERE user_id = ?1 AND book_id = ?2 ORDER BY rowid DESC LIMIT 20)", [text(user), text(book)])?
 }
 
 /// JSON of the wrong shape is 422; anything that is not JSON is 400.
