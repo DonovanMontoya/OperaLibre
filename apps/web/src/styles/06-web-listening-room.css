@@ -34,16 +34,40 @@ html.native-app .native-now-utility:has(.native-now-read) {
   grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 
-/* The web's pop-out button joins the same row. */
-html:not(.native-app) .native-now-utility:has(.native-now-popout) {
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+/* The web's pop-out button sits in the card's top right corner. */
+html:not(.native-app) .native-now-popout {
+  position: absolute;
+  z-index: 1;
+  top: clamp(12px, 2vw, 24px);
+  right: clamp(12px, 2vw, 24px);
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid rgba(var(--ink-rgb), 0.1);
+  border-radius: 14px;
+  color: var(--ink-soft);
+  background: rgba(var(--lift-soft-rgb), 0.46);
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
 }
 
-html:not(.native-app) .native-now-utility:has(.native-now-read):has(.native-now-popout) {
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+html:not(.native-app) .native-now-popout:hover {
+  border-color: rgba(var(--oxblood-rgb), 0.24);
+  background: rgba(var(--lift-soft-rgb), 0.78);
 }
 
-html:not(.native-app) .native-now-utility .native-now-popout[aria-pressed="true"] {
+html:not(.native-app) .native-now-popout:active {
+  background: rgba(var(--oxblood-rgb), 0.1);
+  transform: scale(0.97);
+}
+
+html:not(.native-app) .native-now-popout:focus-visible {
+  outline: 3px solid rgba(var(--oxblood-rgb), 0.34);
+  outline-offset: 3px;
+}
+
+html:not(.native-app) .native-now-popout[aria-pressed="true"] {
   color: var(--oxblood);
   border-color: rgba(var(--oxblood-rgb), 0.28);
 }
@@ -129,6 +153,7 @@ html:not(.native-app) .web-shell.player-view-now .mini-player {
 }
 
 html:not(.native-app) .native-now-playing {
+  position: relative;
   width: min(100%, 1240px);
   height: 100%;
   min-width: 0;
@@ -724,6 +749,19 @@ html:not(.native-app) .native-player-return-icon {
 @media (max-width: 1499px) {
   html:not(.native-app) .web-shell.player-view-now .player-pane.has-native-player {
     padding-top: 76px;
+  }
+}
+
+/* Beside the cover, a long title can reach the corner the pop-out button is in. */
+@container now-player (min-width: 680px) {
+  html:not(.native-app) .native-now-playing:has(> .native-now-popout) .native-now-copy {
+    padding-inline: 48px;
+  }
+}
+
+@container now-player (min-width: 1380px) {
+  html:not(.native-app) .native-now-playing:has(> .native-now-popout) .native-now-copy {
+    padding-left: 0;
   }
 }
 
