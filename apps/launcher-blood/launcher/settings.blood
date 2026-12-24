@@ -29,7 +29,8 @@ pub fn data_dir(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
     let set = setting(root, "data_dir")
     if set is .Some(s) { if s.len() == 0 { set = .None } }
     if set is .None { set = std.sys.Env.var("OPERALIBRE_DATA_DIR") }
-    let .Some(p) = set else { return "$root/data" }
+    let .Some(given) = set else { return "$root/data" }
+    let p = plain_path(given)
     if is_absolute(p) { p } else { "$root/$p" }
 }
 

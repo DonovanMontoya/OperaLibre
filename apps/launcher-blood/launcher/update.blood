@@ -20,7 +20,7 @@ pub fn apply_update(args: Vec<str>) needs { Host, std.sys.Fs, std.sys.Net, std.s
 priv fn version_of(root: str) -> str needs { std.sys.Fs } { let t: Option<str> = try std.sys.Fs.read_text("$root/VERSION.txt"); (t ?? "").trim().clone() }
 
 /// The program changes folder for the server, so nothing may depend on where it was started.
-priv fn whole_path(p: str) -> str needs { std.sys.Fs } { let r: Option<str> = try std.sys.Fs.resolve(p); r ?? p }
+priv fn whole_path(p: str) -> str needs { std.sys.Fs } { let r: Option<str> = try std.sys.Fs.resolve(p); plain_path(r ?? p) }
 
 /// For the server, which shows it in Administration.
 priv fn publish(root: str, message: str) needs { Host, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Wrong } {

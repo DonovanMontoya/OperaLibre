@@ -16,7 +16,7 @@ export async function serve(dist, api) {
     const u = q.url.split("?")[0], f = files.get(u === "/" ? "/index.html" : u);
     if (!u.startsWith("/api/") && f) { r.writeHead(200, { "content-type": TYPES[f.split(".").pop()] ?? "text/plain" }); return r.end(fs.readFileSync(f)); }
     asked.push([q.method, q.url, b, q.headers.authorization ?? null, q.headers["content-type"] ?? null, q.headers["if-none-match"] ?? null]);
-    const picture = u.endsWith("/cover"), known = api[`${q.method} ${u}`] ?? (picture && api.covers);
+    const picture = u.endsWith("/cover"), known = Object.entries(api).find(([k]) => k === `${q.method} ${u}`)?.[1] ?? (picture && api.covers);
     let x = known || [404, { message: "Not here" }]; if (typeof x === "function") x = await x({ body: b ? JSON.parse(b) : null, url: q.url, asked, nth: asked.filter(a => a[0] === q.method && a[1] === q.url).length }); if (x === "drop") return q.socket.destroy();
     const h = { "content-type": picture ? "image/png" : "application/json", ...x[2] }; if (h.ETag && h.ETag === q.headers["if-none-match"]) { r.writeHead(304, { ETag: h.ETag }); return r.end(); }
     // Sound is fetched in pieces.

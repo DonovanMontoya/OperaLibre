@@ -46,6 +46,12 @@ test "what the tools of a Mac say of a process" {
     assert !command_is("/a/operalibre-server2", "/a/operalibre-server") && !command_is("vi /a/operalibre-server", "/a/operalibre-server") && !command_is("", "/a")
 }
 
+test "a path from Windows gets the slashes that are understood" {
+    assert with_slashes("C:\\Opera Libre\\Open OperaLibre.exe") == "C:/Opera Libre/Open OperaLibre.exe" && with_slashes("C:/a\\b") == "C:/a/b"
+    assert with_slashes("\\\\?\\D:\\a") == "D:/a" && with_slashes("\\\\?\\UNC\\nas\\books") == "//nas/books" && with_slashes("\\\\nas\\books") == "//nas/books"
+    assert with_slashes("C:") == "C:/" && (std.path.parent(with_slashes("C:\\a\\b.exe")) ?? "") == "C:/a"
+}
+
 test "what the tools of Windows say of a process" {
     assert task_listed("operalibre-server.exe         4321 Console                    1     12,345 K", 4321)
     assert !task_listed("INFO: No tasks are running which match the specified criteria.", 4321) && !task_listed("a.exe 43210 Console 1 4 K", 4321)

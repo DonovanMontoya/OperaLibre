@@ -38,7 +38,7 @@ ok((await no(F.rmdir({ ...D, path: "copied" }))).startsWith("OS-PLUG-FILE-0012")
 
 { // The picked files.
     const K = P.FilePicker, from = join(dir, "caches-x", "Ein Buch ö.m4b"), to = join(dir, "documents/device-library/new/1.m4b"); mkdirSync(dirname(from), { recursive: true }); writeFileSync(from, "0123456789"); const at = f => "file://" + encodeURI(f);
-    await K.copyFile({ from: at(from), to: at(to), overwrite: true }); same(readFileSync(to, "utf8"), "0123456789", "a picked file is copied, and its folder is made"); ok(existsSync(from), "the picked one stays");
+    await K.copyFile({ from: at(from), to: at(to), overwrite: true }); same(readFileSync(to, "utf8"), "0123456789", "a picked file is copied, and its folder is made"); same(readFileSync(from, "utf8"), "0123456789", "the picked one stays");
     writeFileSync(from, "abc"); await K.copyFile({ from: at(from), to: at(to), overwrite: true }); same(readFileSync(to, "utf8"), "abc", "over an older, longer one");
     same(await no(K.copyFile({ from: at(from), to: at(to), overwrite: false })), "File already exists.", "not over it when told so"); same(await no(K.copyFile({ from: at(from + "x"), to: at(to) })), "File does not exist.", "none to copy");
     same(await no(K.copyFile({ from: at(dirname(from)), to: at(to) })), "File could not be converted.", "a folder is none"); await K.copyFile({ from: at(to), to: at(to), overwrite: true }); same(readFileSync(to, "utf8"), "abc", "onto itself");

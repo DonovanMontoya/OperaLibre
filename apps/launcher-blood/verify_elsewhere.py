@@ -21,7 +21,7 @@ OPEN, STOP = inside("Open OperaLibre"), inside("Stop OperaLibre")
 def check(what, ok, note=""):
     global good, bad
     good, bad = good + bool(ok), bad + (not ok)
-    print("ok  " if ok else "FAIL", what, "" if ok else str(note)[:900], flush=True)
+    print("ok  " if ok else "FAIL", what, "" if ok else str(note)[:1500], flush=True)
 
 
 def runs(pid):
@@ -57,7 +57,7 @@ class Place:
         s.env = dict(os.environ, TEST_PORT=str(s.port), TEST_DATA_HOOK=str(hook), OPERALIBRE_NO_BROWSER="1", **({} if WIN else {"PATH": str(tools)}), **faults)
 
     def do(s, what, *more, wait=90):
-        with open(s.root / "said", "w+") as f: r = subprocess.run([str(s.root / what), *more], env=s.env, cwd=work, stdout=f, stderr=f, timeout=wait); f.seek(0); r.said = f.read(); return r
+        with open(s.root / "said", "w+") as f: r = subprocess.run([str(s.root / what), *more], env=s.env, cwd=work, stdout=f, stderr=f, timeout=wait); f.seek(0); r.args = r.args[0][-40:], *more, "said: " + f.read(), *(f"{n}: {(s.root / n).read_text()[-400:]}" for n in ("LAUNCH-ERROR.txt", "data/server.log") if (s.root / n).exists()); return r
     def pid(s):
         try: n = int((s.root / "data/operalibre-server.pid").read_text()); s.pids.add(n); return n
         except (OSError, ValueError): return None

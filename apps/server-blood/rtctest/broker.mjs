@@ -31,15 +31,15 @@ env.ROOMS = { idFromName: name => name, get(name) {
   }
   return rooms.get(name);
 } };
-let asked = {}, down = false;
+const asked = new Map(); let down = false;
 const answer = async (incoming, outgoing) => {
   const parts = []; for await (const part of incoming) parts.push(part);
-  if (incoming.url === "/test/asked") { outgoing.end(JSON.stringify(asked)); asked = {}; return; }
+  if (incoming.url === "/test/asked") { outgoing.end(JSON.stringify(Object.fromEntries(asked))); asked.clear(); return; }
   if (incoming.url.startsWith("/test/down")) { down = incoming.url.endsWith("1"); outgoing.end("{}"); return; }
   // It allows thirty claims a minute, which is about right for people and too few for tests.
   if (incoming.url === "/test/calm") { rooms.delete("issuance-rate"); outgoing.end("{}"); return; }
   if (down) { incoming.socket.destroy(); return; }
-  const action = incoming.url.split("/")[1]; asked[action] = (asked[action] ?? 0) + 1;
+  const action = incoming.url.split("/")[1]; asked.set(action, (asked.get(action) ?? 0) + 1);
   try {
     const method = incoming.method, back = await broker.fetch(new Request(new URL(incoming.url, "https://fixture.invalid"), { method, headers: incoming.headers, ...(method === "GET" || method === "HEAD" ? {} : { body: Buffer.concat(parts) }) }), env);
     outgoing.writeHead(back.status, Object.fromEntries(back.headers)); outgoing.end(Buffer.from(await back.arrayBuffer()));

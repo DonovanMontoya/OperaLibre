@@ -27,6 +27,17 @@ pub fn out_of_app(folder: str) -> str {
 }
 
 pub fn is_absolute(p: str) -> bool { p.starts_with("/") || (std.os.windows() && is_windows_root(p)) }
+/// A path as Blood's functions for paths can read it: they know only "/", and Windows takes that too. Every path that comes from outside
+/// goes through here.
+pub fn plain_path(p: str) -> str { if std.os.windows() { with_slashes(p) } else { p.clone() } }
+pub fn with_slashes(p: str) -> str {
+    let s = p.replace("\\", "/")
+    // The long form reads no "/": "\\?\C:\a" and "\\?\UNC\machine\folder".
+    if s.starts_with("//?/UNC/") { return "//${s[8u64..]}" }
+    if s.starts_with("//?/") { s = s[4u64..].clone() }
+    // "C:" alone would be wherever that drive was last used.
+    if s.len() == 2 && s.byte(1) == ':' { "$s/" } else { s }
+}
 /// "C:\folder", "C:/folder" or "\\machine\folder".
 pub fn is_windows_root(p: str) -> bool {
     if p.starts_with("\\\\") { return true }
