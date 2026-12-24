@@ -859,6 +859,19 @@ export function PlayerPane({
                 </div>
               </div>
 
+              {popOut ? (
+                <button
+                  type="button"
+                  className="native-now-popout"
+                  aria-label={popOut.open ? "Bring the player back" : "Pop out player"}
+                  title={popOut.open ? "Bring the player back" : "Pop out player"}
+                  aria-pressed={popOut.open}
+                  onClick={popOut.toggle}
+                >
+                  <PictureInPicture2 size={18} />
+                </button>
+              ) : null}
+
               <div className="native-now-half native-now-controls">
                 <div className="native-now-timeline">
                   <ScrubSlider
@@ -982,16 +995,6 @@ export function PlayerPane({
                   >
                     <ListMusic size={16} /> Chapters
                   </button>
-                  {popOut ? (
-                    <button
-                      type="button"
-                      className="native-now-popout"
-                      aria-pressed={popOut.open}
-                      onClick={popOut.toggle}
-                    >
-                      <PictureInPicture2 size={16} /> {popOut.open ? "Bring back" : "Pop out"}
-                    </button>
-                  ) : null}
                   {readalongEnabled && playbackBook?.readingFile ? (
                     <button
                       type="button"
