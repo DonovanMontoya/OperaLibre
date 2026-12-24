@@ -6,7 +6,7 @@ phone was used.**
 | | Today (Java) | Blood |
 |---|---|---|
 | APK with the same React page | 8.03 MB | 6.08 MB |
-| APK with the Blood page | | 6.88 MB |
+| APK with the Blood page | | 7.29 MB |
 | Java code | 9.45 MB | 8 KB |
 | Cold start, middle of 4 | 2.4 s | 1.8 s |
 | Memory | **92 MB** | 96 MB |
@@ -46,8 +46,8 @@ The emulator was busy and translated the ARM library, so the times are rough.
 
 `libro_phone.py` was repeated after the last change. `same.py` ran before four small fixes at the end.
 
-With the Blood page and the Blood server, `real.py` connects, signs in and shows the library, then stops: that page cannot
-download books yet.
+`real.py` passes with the Blood page and the Blood server too, so that all three are Blood: it signs in, downloads a book, and
+plays it with the network and the server gone.
 
 ## Not proven
 
