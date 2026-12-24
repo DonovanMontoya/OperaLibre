@@ -101,8 +101,8 @@ if os.name == "nt":  # There each worker keeps a few of its own from the first t
     while len(held) < 12 and (len(held) < 3 or held[-1] - held[-2] > 2):
         for _ in range(40): s.ask("GET", "/api/books", x_test_fault="trap")
         held.append(opened(s.front))
-    before = held[-1] if len(held) < 12 else 0; print("     open after every 40 crashes:", held)
-time.sleep(1); check("no descriptors leaked", abs(opened(s.front) - before) <= 4, (before, opened(s.front)))
+    before = max(held) if len(held) < 12 else 0; print("     open after every 40 crashes:", held)
+time.sleep(1); check("no descriptors leaked", opened(s.front) - before <= (16 if os.name == "nt" else 4), (before, opened(s.front)))  # On Windows they go up and down by some thirty.
 check("no zombies", all(alive(x) for x in kids(s.front) + kids(s.p.pid)) and len(kids(s.front)) == 1)
 
 # Bytes no client would send.

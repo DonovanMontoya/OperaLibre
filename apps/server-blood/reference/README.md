@@ -10,7 +10,8 @@
 6. The launcher: `apps/launcher-blood` or `apps/launcher`.
 7. The Rust server with `rust-gifts.patch`: a gift broker on this machine is allowed, and Cloudflare's address comes from the environment.
 
-Copy the repository somewhere else, then `patch -p1 < rust-NAME.patch` and build one after the other. The patches fit commit 0e0d5192.
+Copy the repository somewhere else, then `patch -p1 < rust-NAME.patch` and build. All three fit together in one copy, which
+then needs `--features operalibre-sharing/test-fixtures`. That one build serves for 3, 5 and 7, and for `verify_switch.py`.
 
 The two programs here build with `cargo build --release`. Set `CARGO_TARGET_DIR` to a folder outside the repository.
 

@@ -85,7 +85,7 @@ for s in servers: s.sent = s.ask("PUT", f"/api/books/{s.books['Heard']['id']}/pr
 skew = [t for t in set(R.books) ^ set(B.books)]
 o = [status(s) for s in servers]; check(f"the survey is the same: {o[0][1]['pendingFiles']} of {o[0][1]['mp4Files']} slow", o[0] == o[1] or skew, [str(x)[:900] for x in o])
 for m, b, who in (("GET", None, "bob"), ("POST", {}, "bob"), ("POST", {"bookId": "nope"}, "ann"), ("POST", {"bookId": 5}, "ann"), ("POST", "{", "ann")): o = [s.ask(m, WAY, b, who) for s in servers]; check(f"{who} {m} {b} ({o[0][0]})", o[0][0] == o[1][0] and (not isinstance(o[0][1], dict) or o[0] == o[1]), o)
-before = {s.kind: {str(p.relative_to(s.lib)): (hashlib.sha1(p.read_bytes()).hexdigest(), p.stat().st_mode) for p in s.lib.rglob("*") if p.is_file()} for s in servers}; ids = {s.kind: {t: (b["id"], [x["id"] for x in b["tracks"]], [c["title"] for c in b["chapters"]]) for t, b in s.books.items()} for s in servers}
+before = {s.kind: {p.relative_to(s.lib).as_posix(): (hashlib.sha1(p.read_bytes()).hexdigest(), p.stat().st_mode) for p in s.lib.rglob("*") if p.is_file()} for s in servers}; ids = {s.kind: {t: (b["id"], [x["id"] for x in b["tracks"]], [c["title"] for c in b["chapters"]]) for t, b in s.books.items()} for s in servers}
 for s in servers: os.chmod(next((s.lib / "Slow").glob("*.m4b")), 0o640); (s.lib / "Slow" / ".operalibre-faststart-old.m4b").write_text("x")
 def start(s, b): return s.ask("POST", WAY, b)[1]["jobId"]
 o = []

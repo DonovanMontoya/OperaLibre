@@ -56,7 +56,7 @@ def gap(a, b, at=""):
     if isinstance(a, dict) and isinstance(b, dict): return [x for q in {**a, **b} for x in ([f"{at}.{q} only in {'rust' if q in a else 'blood'}"] if (q in a) != (q in b) else gap(a[q], b[q], f"{at}.{q}"))]
     if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)) and len(a) == len(b): return [x for i, y in enumerate(zip(a, b)) for x in gap(*y, f"{at}[{i}]")]
     if type(a) in (int, float) and type(b) in (int, float) and abs(a - b) < 1e-6: return []
-    return [] if a == b else [f"{at}: {str(a)[:500]} | {str(b)[:500]}"]
+    return [] if a == b else [f"{at}: {str(a)[:500]!r} | {str(b)[:500]!r}"]
 def pair(name, S, f, show=True):
     o = [f(s) for s in S]; o = [plain(s, x) for s, x in zip(S, o)]; g = gap(*o); check(name, not g, "\n  ".join(g[:6])); return o
 def same(name, S, m, p, b=None, who="ann", sort=None, h={}):

@@ -79,18 +79,29 @@ PATCHED = {"libro": "RB", "notes": "RB", "make": "RBO8R"}
 if not (WINDOWS or WITH): SUITES["kept"] = "B"  # It writes to the database of a running server, which Windows does not let it.
 
 
+def stuck(*programs):
+    """What the servers under test are doing when one gives no answer. macOS can tell without any preparation."""
+    if sys.platform != "darwin": return
+    import psutil
+    for p in psutil.process_iter(["exe"]):
+        if p.info["exe"] in programs:
+            t = subprocess.run(["sample", str(p.pid), "1", "-mayDie", "-file", "/dev/stdout"], capture_output=True, text=True).stdout.partition("Call graph:")[2].partition("Total number in stack")[0]
+            print(f"FAIL {' '.join(p.cmdline())[:200]} ({p.pid}) is at", *(f"  {l[:170]}" for l in t.splitlines()[:70]), sep="\n", flush=True)
+
+
 def every(rust, blood, tagged, scratch, *names):
     scratch = pathlib.Path(scratch).resolve(); scratch.mkdir(parents=True, exist_ok=True); given = dict(zip("RBT", (os.path.abspath(p) for p in (rust, blood, tagged)))); failed = []
     if b"OPERALIBRE_TEST_LIBRO" in pathlib.Path(rust).read_bytes(): SUITES.update(PATCHED)
     for n in names or SUITES:
         began = time.time(); log = scratch / f"{n}.log"
         with open(log, "w") as f:
-            try: code = subprocess.run([sys.executable, "-W", "ignore", __file__, f"verify_{n}.py", *({**given, "O": str(scratch / n)}.get(c, c) for c in SUITES[n] + "O" * ("O" not in SUITES[n]))], stdout=f, stderr=subprocess.STDOUT, timeout=900).returncode
-            except subprocess.TimeoutExpired: code = "too slow"
+            suite = subprocess.Popen([sys.executable, "-u", "-W", "ignore", __file__, f"verify_{n}.py", *({**given, "O": str(scratch / n)}.get(c, c) for c in SUITES[n] + "O" * ("O" not in SUITES[n]))], stdout=f, stderr=subprocess.STDOUT)
+            try: code = suite.wait(900)
+            except subprocess.TimeoutExpired: stuck(*given.values()); suite.kill(); suite.wait(); code = "too slow"
         lines = log.read_text(errors="replace").splitlines(); print(f"== {n}: {'ok' if code == 0 else f'exit {code}'} in {time.time() - began:.0f} s: {lines[-1][:200] if lines else ''}", flush=True)
         if code != 0:
             # What failed with what is said about it, then the end, where a suite that stopped early says why.
-            failed.append(n); told, about = [], False
+            failed.append(n); told, about = [l[:200] for l in lines if l.startswith("ok")][-3:], False
             for i, l in enumerate(lines):
                 about = not l.startswith("ok") and (l.startswith("FAIL") or about and l[:1] in " \t")
                 if about or i >= len(lines) - 30 and not l.startswith("ok"): told.append(l[:900])
@@ -108,4 +119,5 @@ if __name__ == "__main__":
         if WINDOWS: signal.SIGKILL = signal.SIGTERM  # Which ends a program at once there.
     subprocess.Popen, os.symlink, sqlite3.connect = Popen, symlink, connect
     sys.argv = sys.argv[1:]; sys.path.insert(0, str(here))
-    runpy.run_path(str(here / sys.argv[0]), run_name="__main__")
+    try: runpy.run_path(str(here / sys.argv[0]), run_name="__main__")
+    except TimeoutError: stuck(*map(os.path.abspath, sys.argv[1:])); raise

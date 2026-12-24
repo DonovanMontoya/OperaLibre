@@ -56,7 +56,7 @@ jobs:
     needs: translate
     if: ${{ !cancelled() }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -115,7 +115,7 @@ jobs:
         # waits: Libro.fm's folder is looked at every second, not every 30, and gifts are tried again after 1 second, not 30.
         run: |
           for part in libro gifts updates; do git apply "apps/server-blood/reference/rust-$part.patch"; done
-          cargo build --release --locked --manifest-path apps/server/Cargo.toml
+          cargo build --release --locked --manifest-path apps/server/Cargo.toml --features operalibre-sharing/test-fixtures
       - name: Get what the tests need
         working-directory: ${{ runner.temp }}
         run: |

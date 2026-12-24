@@ -190,11 +190,18 @@ retagged = [next(v for v in x.values() if v["title"] == "Retagged")["id"] for x 
 check("a re-tagged book keeps its id", retagged[0] in old(a0) and retagged[1] in old(b0))
 
 # An unmounted disk must not cost anyone their library.
-for s in servers: s.lib.rename(s.lib.with_name("away")); s.lib.mkdir()
+def moved(a, b):
+    """Windows does not rename a folder while a server still reads in it."""
+    for n in range(100):
+        try: return a.rename(b)
+        except PermissionError:
+            if n == 99: raise
+            time.sleep(.1)
+for s in servers: moved(s.lib, s.lib.with_name("away")); s.lib.mkdir()
 for n in range(2):
     sizes = [len(s.books(True)) for s in servers]
     check(f"empty scan {n + 1} is not believed", sizes == [len(a2), len(b2)], str(sizes))
-for s in servers: s.lib.rmdir(); s.lib.with_name("away").rename(s.lib)
+for s in servers: s.lib.rmdir(); moved(s.lib.with_name("away"), s.lib)
 a3, b3 = both("disk back", True)
 check("every id is back", ids(a3) == ids(a2) and ids(b3) == ids(b2))
 
