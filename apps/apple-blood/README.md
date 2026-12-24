@@ -1,7 +1,7 @@
 # OperaLibre's Apple apps in Blood
 
 The Mac app (`mac`) and the iPhone app's native side (`phone`). Written and tested on Linux. Both build on a Mac and
-know every name they ask of Apple; **neither has been used there yet.** [CHECKLIST.md](CHECKLIST.md) says how to do that, in order.
+know every name they ask of Apple. The iPhone app was used for an hour in a simulator without a fault; **the Mac app has not been used yet, and no real phone was.** [CHECKLIST.md](CHECKLIST.md) says how to do that, in order.
 
 Each app is two layers. Everything that decides, parses, stores or transfers is ordinary Blood with tests that run anywhere. The
 layer towards Apple is thin: what it hears it passes on in one line, and what it is ordered to do it does.

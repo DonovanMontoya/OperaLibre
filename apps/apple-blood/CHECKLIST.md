@@ -1,6 +1,7 @@
 # What to do on a Mac and on a phone
 
-In this order: each part leans on the one before it. Write down what you saw where it differs. Steps 1, 2, 3 and 12 passed on 2026-12-23.
+In this order: each part leans on the one before it. Write down what you saw where it differs. Steps 1, 2, 3 and 12 passed on 2026-12-23, and most of
+14 to 22 in a simulator; TRADEOFFS.md says what was left out. **The books make sound on the Mac's speakers: turn it down first.**
 
 **Keep today's listening places safe.** Until part 6 use the simulator, a test server and a phone nobody listens with. Never put this
 app on a phone in daily use first: going back is possible, since both apps read the same files, but that too is only tested on Linux.

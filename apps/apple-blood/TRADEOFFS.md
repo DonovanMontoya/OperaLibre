@@ -1,7 +1,8 @@
 # Trade-offs, weak spots and gaps in the Apple apps' Blood port
 
 "Today" is `apps/web/ios` and `apps/macos`. On 2026-12-23 both were built on a Mac (macOS 27.2, Xcode 27.3) and
-started just far enough to check every name they ask of Apple. **Neither has been used there yet:** no window, page or sound was seen.
+their names checked. The iPhone app was then used by hand in a simulator with today's web page. **The Mac app has not been used yet, and no real
+phone has run the iPhone app.**
 [CHECKLIST.md](CHECKLIST.md) has the 35 steps for a Mac and a phone.
 
 ## Tested on Linux
@@ -22,6 +23,25 @@ started just far enough to check every name they ask of Apple. **Neither has bee
   `WKScriptMessageHandler` and `WKDownloadDelegate` cannot be looked into, so three methods wait for real use.
 - Program sizes: Mac app 1.8 MB, iPhone app 2.2 MB, 9.7 MB with the page. Not compared with today's yet.
 
+## The iPhone app in use
+
+One session of about an hour on 2026-12-23, a folding iPhone's simulator, a scratch server, made-up books. No fault was found and nothing had to be changed.
+
+| | Seen |
+|---|---|
+| Signed in after a restart | yes |
+| Pause, skip, chapters, speed, the next file | right; whether there is a gap between files was not listened for |
+| The place after the app was ended | in front 0:56 and 0:56.8, in the background 1.2 s behind, with the server down 1 s behind. The server had the last after its return |
+| Tabs, dialogs, turning, half open and flat, light and dark start | right, no flash in any recorded frame |
+| Download while the app was ended | went on, and was complete after the next start |
+| Downloaded book with the server out of reach | played from a cold start |
+| Sleep timer, book preview, other icon, file picker, notification, gift link, both widgets | right; the event behind the notification was made up and the widgets were not tapped |
+| Memory with a book loaded, not playing | 37 MB footprint, three times |
+| Cold start to the page's first content | 2.9 to 3.1 s, of which about 1 s seems to come from the test tool |
+
+Not compared with today's app side by side. Not tried: memory while playing, how loud the boost is, CarPlay, sharing, saved clips, the reader, covers,
+lock screen buttons, Siri, calls, an iPad, a real phone, an update over today's app.
+
 ## Worse than today
 
 - The iPhone app needs iOS 17; today's needs 15.
@@ -40,8 +60,8 @@ started just far enough to check every name they ask of Apple. **Neither has bee
 ## Not proven, in the order of the risk
 
 - An update over today's app. Bundle ids, web origin, files, keys and formats are the same by the source, not by trial.
-- Classes, blocks and records made at run time for Apple's frameworks. Their names and shapes are right; whether they are used in the
-  right order and on the right thread only use can tell.
+- Classes, blocks and records made at run time for Apple's frameworks. Their names and shapes are right, and an hour
+  of use met no fault; the parts listed above as not tried are still open.
 - Systems older than iOS 27.1 and macOS 27.2: names that came later are only asked for where they exist, which was not tried.
 - What the App Store says to the names in `support.c` and to the keyboard focus, which replaces a private method as Capacitor does.
 - The folding iPhone, and everything about speed, memory, battery and size.
