@@ -18,6 +18,20 @@ programs took turns on a busy machine.
 | `check`: loading and one second of silence | 0.09 to 0.15 s | 2.1 to 3.3 s |
 | Size | 0.94 MB | 33 MB of packages |
 
+## A person reading
+
+The demo's excerpt from Alice, read for LibriVox (127 s, 460 words; 2026-12-23, one run each on a busy machine):
+
+| | This add-on | Today's add-on |
+|---|---|---|
+| Recognised words | 457, the same ones at the same times | 457 |
+| Recognising, time and memory | 3.2 s, 190 MB | 7.7 s, 458 MB |
+| Lining up, time and memory | 3.7 s, 191 MB | **2.9 s**, 330 MB |
+| Nearest word to each of 38 places where the voice sets in after a pause: middle, 90% | 10 ms, 30 ms | 12 ms, 80 ms |
+
+Where the voice sets in was measured from the loudness. Between pauses there is nothing to measure against; there the two differ
+by 30 ms in the middle and by 0.5 s at most.
+
 ## A whole book on a real server
 
 `tools/verify_server.py` makes a book of three chapters with known times, installs an add-on and lets a server sync it
@@ -79,7 +93,7 @@ are unsure, at worst 43 of 66 words the same in French; over 18 runs both find 3
 
 ## Not tested well, or not at all
 
-- **No person reading a book has been heard,** and the longest book that was synced had three chapters of half a minute.
+- **Two minutes of one reader** are all the human speech it has heard, and the longest book that was synced had three chapters of half a minute.
 - The larger model (0.6B) has never run. `plan` offers it when its files are there, as the reference does, with a limit for
   speed that was set for the reference.
 - One word's end time differs for a reason nobody has found, and the differences in 15 s pieces were not followed up.
