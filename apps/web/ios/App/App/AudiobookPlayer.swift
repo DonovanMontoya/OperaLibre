@@ -877,7 +877,7 @@ public final class AudiobookPlayer {
                     generation == self.generation
                 else { return }
                 guard let currentItem = player.currentItem else {
-                    if !self.initialSeekComplete {
+                    if !self.initialSeekComplete, self.failedPlaybackItem == nil {
                         if self.retryWithoutPacketAudio() { return }
                         self.emitError("The audio track could not be loaded.")
                     }
@@ -889,6 +889,14 @@ public final class AudiobookPlayer {
                 else { return }
                 if !self.initialSeekComplete, self.packetAudio != nil {
                     if self.retryWithoutPacketAudio() { return }
+                }
+                // AVQueuePlayer leaves an item it cannot load by itself. The book stays
+                // there, or every start without the server would move the saved place on
+                // by a track.
+                let leftItem = self.queuedItems[self.activeQueueIndex]
+                if leftItem.status == .failed {
+                    self.handlePlaybackFailure(leftItem, message: leftItem.error?.localizedDescription ?? "The audio track could not be loaded.")
+                    return
                 }
                 if index > self.activeQueueIndex,
                    let failedIndex = ((self.activeQueueIndex + 1)...index).first(where: { self.queuedItems[$0].status == .failed }) {
@@ -2059,8 +2067,7 @@ public final class AudiobookPlayer {
     }
 
     private var failedItemPosition: Double? {
-        guard let failedPlaybackItem, player?.currentItem === failedPlaybackItem else { return nil }
-        return failedPlaybackPosition
+        failedPlaybackItem == nil ? nil : failedPlaybackPosition
     }
 
     private func stablePosition(_ time: CMTime) -> Double {

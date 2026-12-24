@@ -287,6 +287,60 @@ final class AudiobookPlayerTests: XCTestCase {
     }
 
     @MainActor
+    func testTrackThatCannotLoadKeepsThePlaceAtEveryStart() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = NativeAudioCheckpointStore(directory: directory)
+        let tracks = (0..<3).map { index in
+            NativeAudioQueuedTrack(url: directory.appendingPathComponent("track-\(index).wav"), trackId: "track-\(index)",
+                                   bookOffsetSeconds: Double(index * 10), title: "Track \(index)", artist: "Fixture",
+                                   album: "Queue", chapters: [])
+        }
+        // The queue has somewhere to go on to by itself.
+        for track in tracks.dropFirst() { try writeSilentWAV(to: track.url, seconds: 10) }
+        var queuePlayer: AVQueuePlayer?
+        var firstItem: AVPlayerItem?
+        var engine = AudiobookPlayer(checkpointStore: store)
+        defer {
+            engine.stopOnMainThread(releaseSession: true)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        for launch in 1...3 {
+            engine.stopOnMainThread(releaseSession: true)
+            engine = AudiobookPlayer(checkpointStore: store) { items in
+                firstItem = items.first
+                let made = AVQueuePlayer(items: items)
+                queuePlayer = made
+                return made
+            }
+            let observer = PlayerEventObserver()
+            engine.observer = observer
+            engine.load(AudiobookLoadRequest(url: tracks[0].url, positionSeconds: store.read()?.positionSeconds ?? 4,
+                rate: 1, volume: 0, gain: 1, autoplay: false, recoveryScopeKey: "no-server",
+                recoveryTrackId: tracks[0].trackId, recoveryBookOffsetSeconds: 0, queue: tracks))
+            let passedOver = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                !observer.errors.isEmpty && queuePlayer?.currentItem !== firstItem
+            }, object: nil)
+            wait(for: [passedOver], timeout: 5)
+            // The queue reports its move after the item it left.
+            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+            XCTAssertEqual(engine.status.trackId, "track-0", "Launch \(launch) moved the place on")
+            XCTAssertEqual(engine.status.positionSeconds, 4, accuracy: 0.01)
+            let checkpoint = try XCTUnwrap(engine.recoveryState(forScope: "no-server"))
+            XCTAssertEqual(checkpoint.trackId, "track-0")
+            XCTAssertEqual(checkpoint.positionSeconds, 4, accuracy: 0.01)
+        }
+
+        // Once the file can be reached, play goes on from the same place.
+        try writeSilentWAV(to: tracks[0].url, seconds: 10)
+        engine.play()
+        let playing = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            engine.status.isPlaying && engine.status.trackId == "track-0" && engine.status.positionSeconds > 4.1
+        }, object: nil)
+        wait(for: [playing], timeout: 6)
+    }
+
+    @MainActor
     func testMidstreamFailureStopsTheNativeAndLockScreenClocksAtTheSamePosition() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
