@@ -2,7 +2,7 @@
 The Rust server must be a copy patched for tests: OPERALIBRE_TEST_LIBRO names the stand-in, a download settles in 3 seconds and
 the folder is looked at every second.
 Usage: python3 verify_libro.py PATCHED_RUST_SERVER BLOOD_SERVER SCRATCH_DIR"""
-import atexit, hashlib, http.client, http.server, io, json, os, pathlib, re, shutil, socket, stat, subprocess, sys, threading, time, urllib.parse, zipfile
+import atexit, hashlib, http.client, http.server, io, json, os, pathlib, re, shutil, socket, stat, subprocess, sys, threading, time, urllib.parse, zipfile, struct, zlib
 rust, blood, work = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3]).resolve(); work.mkdir(parents=True); good = bad = 0; PW = "correct horse battery"
 def check(n, ok, note=""):
     global good, bad; good += bool(ok); bad += not ok; print("ok  " if ok else "FAIL", n, "" if ok else str(note)[:1400], flush=True)
@@ -144,6 +144,14 @@ for s in both: s.web.seen.clear()
 job("one file", "POST", get(1)); job("an archive in two parts", "POST", get(2)); pair("the same files arrive", files); pair("asked the same way", lambda s: [x[:2] if x[1].startswith("/file/") else x[:3] for x in headers(s)]); check("downloads never carry the sign-in", not any("authorization" in h or "x-librofm-appver" in h for s in both for m, p, h, b in s.web.seen if p.startswith("/file/")))
 same("the books, described by the record", "GET", "/api/books"); pair("in full", lambda s: sorted(({k: b.get(k) for k in ("title", "author", "narrator", "metadata", "asin")} for b in (s.ask("GET", f"/api/books/{q['id']}")[1] for q in s.ask("GET", "/api/books")[1])), key=lambda b: b["title"])); page("they are marked here")
 job("again", "POST", get(1)); same("not theirs", "POST", get(77)); same("not connected", "POST", get(1), who="bob"); same("another account's", "POST", get(1, "?email=two@x.test")); job("named account", "POST", get(1, "?email=ANN%40X.test")); same("a strange name", "POST", f"{ME}/books/..%2Fx/import")
+# Archives another program made in its own way.
+def odd(name, data, left=b"", front=b"", size=0):
+    z = zlib.compressobj(6, 8, -15); body = z.compress(data) + z.flush() + left; h = struct.pack("<HHHHIIIHH", 0, 8, 0, 33, zlib.crc32(data), len(body), len(data) + size, len(name), 0); d = b"PK\1\2" + struct.pack("<HH", 0x31e, 20) + h + struct.pack("<HHHII", 0, 0, 0, 0o100644 << 16, 0) + name; o = front + b"PK\3\4" + struct.pack("<H", 20) + h + name + body
+    return o + d + b"PK\5\6" + struct.pack("<HHHHIIH", 0, 0, 1, 1, len(d), len(o) - len(front), 0)
+for i, (n, z) in enumerate((("bytes left over", odd(b"a.mp3", MP3, left=b"left over bytes")), ("a few bytes left over", odd(b"a.mp3", MP3, left=b"xy")), ("bytes in front", odd(b"a.mp3", MP3, front=b"junk in front")), ("a name in code page 437", odd("é ½.mp3".encode("cp437"), MP3)), ("smaller than it says", odd(b"a.mp3", MP3, size=9)), ("larger than it says", odd(b"a.mp3", MP3, size=-9))), 90):
+    for s in both: s.web.files[f"{I(i)}-a.zip"] = z
+    job(f"an archive with {n}", "POST", get(i))
+pair("and the same files came of them", files)
 def quiet(s): return [x for x in files(s)], sorted(p.name for p in s.lib.iterdir())
 for s in both: s.before = quiet(s)
 bads = {"nothing at all": {}, "an empty archive": {"-a.zip": zipped([])}, "not an archive": {"-a.zip": JUNK}, "no tracks": {"-a.zip": zipped([("a.txt", b"x")])}, "a track that is not audio": {"-a.zip": zipped([("a.mp3", JUNK)])}, "an empty track": {"-a.zip": zipped([("a.mp3", b"")])}, "a path that climbs out": {"-a.zip": zipped([("../../a.mp3", MP3)])}, "an absolute path, taken as a name": {"-a.zip": zipped([("/a.mp3", MP3)])}, "a link": {"-a.zip": zipped([("a.mp3", b"/etc/passwd")], link="a.mp3")}, "two of one name": {"-a.zip": zipped([("a/x.mp3", MP3), ("b/x.mp3", MP3)])}, "two parts of one name": {"-a.zip": zipped([("x.mp3", MP3)]), "-b.zip": zipped([("x.mp3", MP3)])}, "a file that is not audio": {".m4b": JUNK}, "an empty file": {".m4b": b""}, "cut short": {".m4b": (200, M4B[:500], (), len(M4B))}, "gone": {".m4b": (404, b"")}, "refused": {".m4b": (403, b"")}, "a redirect without an address": {".m4b": (302, b"")}, "a redirect elsewhere": {".m4b": (302, b"", [("Location", "http://127.0.0.1:1/x")])}, "a redirect to another site": {".m4b": (302, b"", [("Location", "https://evil.test/x")])}, "a redirect to a file": {".m4b": (302, b"", [("Location", "file:///etc/passwd")])}, "too large": {".m4b": (200, b"x", (), 3 << 30)}, "a damaged archive": {"-a.zip": (lambda z: z[:60] + bytes([z[60] ^ 255]) + z[61:])(zipped([("a.mp3", MP3)]))}}

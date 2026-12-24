@@ -113,8 +113,9 @@ One client on the same machine; differences under about 20% are noise.
 
 ## Where Rust is still better
 
-- **Damaged or unusual archives:** some ZIPs and signing keys that Rust accepts are refused. ZIP names not marked as
-  UTF-8 come out differently.
+- **Keys and archives nobody makes:** signing keys outside the group that every key maker draws from are refused; Rust
+  accepts them. So are ZIPs that list more than 262,144 files, which was not compared with Rust.
+
 | What | Can Blood match it? |
 |---|---|
 | A fault in background work ends only that work, with nothing else interrupted | Partly. Blood's handler restarts up to three times, then that work is paused. Other requests survive a restart (`verify_crash.py`), so moving it to a process of its own would gain little |
@@ -237,6 +238,7 @@ The phone and Mac apps. The web app has its own list, `apps/web-blood/TRADEOFFS.
 | 2026-12-23 | Descriptions from edits and side files were cut after 16 KiB, which Rust does only for tags in audio files | Only those are cut |
 | 2026-12-23 | A database from an older version was refused: bsqlite's `query` does not answer `PRAGMA table_info` in any form | The column is asked for instead, `verify_legacy.py` |
 | 2026-12-23 | Requests to Libro.fm, OpenAI, GitHub, Cloudflare and the model for notes carried two `User-Agent` lines, Blood's and ours. No test saw it, because they read headers into a dictionary | `server/one_name.blood` takes Blood's out. `verify_names.py` looks at the bytes that arrive over real TLS |
+| 2026-12-24 | Some ZIPs that Rust opens were refused, and names not marked as UTF-8 came out differently | Opened by the rules of the library Rust uses. 58 odd archives and 1,500 damaged ones get the same answers from both, `verify_zips.py` |
 | 2026-12-23 | Nobody had let the server run for long | `verify_soak.py`, 40 minutes: 98,667 requests, none wrong, 40 to 60 MB of memory, once 74 |
 | 2026-12-22 | The setting that returns freed memory was undone by Blood's own start-up code: 512 MB after heavy use | Set after it, 125 MB |
 | 2026-12-22 | Grouping editions compared every book with every other | Looked up instead, part of the faster first scan |

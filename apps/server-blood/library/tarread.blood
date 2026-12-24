@@ -230,8 +230,6 @@ pub fn unpack_zip(file: str, into: str, most: u64) needs { std.sys.Fs } fails { 
         let total: u64 = 0
         for i in 0..z.files.len() {
             let (name, size) = (z.files[i].name.clone(), z.files[i].size)
-            // Of a name listed twice the last one counts.
-            if z.find(name) != Option<u64>.Some(i) { continue }
             if size > most || total > most - size { fail bad_archive(TOO_LARGE) }
             total += size
             let .Some(to) = zip_landing(name) else { fail bad_archive("The update archive contains an unsafe path.") }
@@ -240,7 +238,7 @@ pub fn unpack_zip(file: str, into: str, most: u64) needs { std.sys.Fs } fails { 
                 continue
             }
             let out = landing_file(into, to)?
-            let r = try z.extract(fd, len, i, out)
+            let r = try z.extract(fd, i, out)
             landed(move out)
             r?
         }

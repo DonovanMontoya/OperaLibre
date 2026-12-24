@@ -56,6 +56,7 @@ priv fn serve_entry(req: Req, root: str, path: str, entry: str) -> Answer needs 
     let zip = try { library.open_zip(fd, stat.len)? } catch { library.BadZip { .. } => fail stop_with(400, "Invalid EPUB archive") }
     let .Some(i) = zip.find(entry) else { fail stop_with(404, "EPUB entry not found") }
     let f = zip.files[i].clone()
+    try { f.check()?; let _ = f.start(fd)? } catch { library.BadZip { .. } => fail stop_with(404, "EPUB entry not found") }
     if entry.ends_with("/") || f.size > MOST_ENTRY { fail stop_with(400, "EPUB entry is too large or is a directory") }
     let lines = "cache-control: private, no-cache\r\nx-content-type-options: nosniff\r\nreferrer-policy: no-referrer\r\n$INERT_ENTRY"
     if resume_etag(stat.len, stat.modified.ns, 0) is .Some(whole) {
@@ -68,7 +69,7 @@ priv fn serve_entry(req: Req, root: str, path: str, entry: str) -> Answer needs 
         lines.push("etag: $tag\r\n")
         if req.has_tag(tag) { return answer(304, lines, "", req) }
     }
-    let d = try { zip.read(fd, stat.len, i, MOST_ENTRY)? } catch { library.BadZip { .. } => fail stop_with(500, "Internal server error.") }
+    let d = try { zip.read(fd, i)? } catch { library.BadZip { .. } => fail stop_with(500, "Internal server error.") }
     let bytes = head_bytes(200, d.len(), "${lines}content-type: ${entry_type(entry)}\r\n", req.head.keep_alive)
     if req.head.method != http.Method.Head { bytes.push_bytes(d) }
     Answer { bytes: move bytes, file: .None, keep: req.head.keep_alive }
@@ -154,12 +155,13 @@ priv fn check_epub(path: str) needs { std.sys.Fs } fails { std.sys.IoError, Refu
     try {
         let zip = library.open_zip(fd, len)?
         if zip.files.len() > 4096 { fail library.BadZip { why: "The EPUB contains too many files." } }
-        if zip.repeated { fail library.BadZip { why: "The EPUB contains duplicate file names." } }
         let left = MAX_EPUB
         for i in 0..zip.files.len() {
             let most = std.num.min(left, 8388608)
+            zip.files[i].check()?
+            let _ = zip.files[i].start(fd)?
             if zip.files[i].size > most { fail library.BadZip { why: "The EPUB's expanded contents are too large." } }
-            left -= zip.read(fd, len, i, most)?.len()
+            left -= zip.read(fd, i)?.len()
         }
         let e = library.read_epub(fd, len)?
         if !(for s in e.sections { if s.text.trim().len() > 0 { break true } } else { false }) { fail library.BadZip { why: "The EPUB has no readable text. Choose an unencrypted ebook with a readable spine." } }

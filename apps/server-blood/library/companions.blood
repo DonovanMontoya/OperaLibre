@@ -96,7 +96,7 @@ pub fn look_inside(path: str, size: u64) -> Look needs { std.sys.Fs } {
             for s in e.sections { n += text_size(s.text) }
             return Look { text: n, images: e.images, pages: .None, unreadable: false }
         }
-        let d = slice_of(fd, 0, size)?
+        let d = bytes_at(fd, 0, size)?
         if kind == "pdf" { return look_at_pdf(d) }
         let text = std.text.from_utf8_lossy(d)
         if kind == "txt" { return Look { text: text_size(text), images: 0, pages: .None, unreadable: false } }

@@ -416,10 +416,10 @@ priv fn check_times(m: CueMap, end: u64) -> Vec<(u64, u64)> fails { Unfit } {
 
 /// Writes everything but the audio. Answers the folder that goes in, with a slash at its end.
 priv fn write_package(old: std.os.Fd, size: u64, m: CueMap, reels: Vec<Reel>, mut out: NewBook, key: std.crypto.SipKey) -> str needs { std.sys.Fs, std.sys.Clock } fails { Unfit, xml.Fault, std.sys.IoError } {
-    let book = open_epub(old, size, key)?
-    book.settle(old)?
+    let book = open_epub(old, size)?
+    lie_apart(book, old)?
     let left = library.EPUB_TEXT
-    let container = book.text(old, "META-INF/container.xml", mut left)?
+    let container = epub_text(book, old, "META-INF/container.xml", mut left)?
     let opf_path = ""
     {
         let d = xml.parse(container.clone(), key)?
@@ -428,7 +428,7 @@ priv fn write_package(old: std.os.Fd, size: u64, m: CueMap, reels: Vec<Reel>, mu
     let cut = opf_path.len()
     while cut > 0 && opf_path.byte(cut - 1) != '/' { cut -= 1 }
     let base = if cut == 0 { "" } else { opf_path[..cut - 1].clone() }
-    let d = xml.parse(book.text(old, opf_path, mut left)?, key)?
+    let d = xml.parse(epub_text(book, old, opf_path, mut left)?, key)?
     let package = d.root()
     let .Some(version) = d.find(package, "version") else { fail unfit("Missing EPUB version.") }
     let legacy = d.value(version).starts_with("2.")
@@ -446,7 +446,7 @@ priv fn write_package(old: std.os.Fd, size: u64, m: CueMap, reels: Vec<Reel>, mu
     let mine = "ol-readalong-"
     for i in 1..d.len() { if d.attr(i, "id") is .Some(id) { if id.starts_with(mine) { note_numbers(id, mine.len(), false, mut taken) } } }
     let inside = if base.len() == 0 { mine.clone() } else { "$base/$mine" }
-    for f in book.members { if f.name.starts_with(inside) { note_numbers(f.name, inside.len(), true, mut taken) } }
+    for f in book.files { if f.name.starts_with(inside) { note_numbers(f.name, inside.len(), true, mut taken) } }
     let folder = "$mine${free_number(mut taken)}"
     let dir = "${epub_place(base, folder)?}/"
 
@@ -490,7 +490,7 @@ priv fn write_package(old: std.os.Fd, size: u64, m: CueMap, reels: Vec<Reel>, mu
         let start = if first == 0 { 0 } else { in_millis(m.fragments[first].start_seconds) }
         let cues: [Cue] = m.fragments.view_of()[first..last]
         let path = epub_place(base, href)?
-        let page = book.text(old, path, mut left)?
+        let page = epub_text(book, old, path, mut left)?
         let numbers: Vec<u64> = []
         let k = std.text.find_sub_in(page, 0, page.len(), "ol-cue-")
         while k is .Some(q) { note_numbers(page, q + 7, false, mut numbers); k = std.text.find_sub_in(page, q + 7, page.len(), "ol-cue-") }
@@ -523,7 +523,7 @@ priv fn write_package(old: std.os.Fd, size: u64, m: CueMap, reels: Vec<Reel>, mu
             let path = epub_place(base, href)?
             if done.contains_str(path) { continue }
             done.insert(path.clone(), true)
-            out.add(path, book.text(old, path, mut left)?, 8)?
+            out.add(path, epub_text(book, old, path, mut left)?, 8)?
         }
     }
     edits.push(Edit { from: d.attr_quote(version) + 1, to: d.attr_end(version) - 1, text: "3.0" })
@@ -535,10 +535,10 @@ priv fn write_package(old: std.os.Fd, size: u64, m: CueMap, reels: Vec<Reel>, mu
     edits.push(before_end(d, metadata, lengths)?)
     out.add(opf_path, reader_markup(with_edits(d.src, edits)?, key)?, 8)?
     let piece = std.bytes.Bytes.with_capacity(PIECE)
-    for f in book.members {
-        f.check()?
+    for f in book.files {
+        try { f.check()? } catch { library.BadZip { why } => fail Unfit { why } }
         if done.contains_str(f.name) { continue }
-        if !f.is_safe() { fail unfit("Invalid EPUB archive entry.") }
+        if !is_safe(f) { fail unfit("Invalid EPUB archive entry.") }
         out.carry(old, f, mut piece)?
     }
     dir

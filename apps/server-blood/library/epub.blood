@@ -260,7 +260,7 @@ priv fn resolved(dir: str, href: str) -> str {
     out
 }
 
-priv struct Source { fd: view std.os.Fd, len: u64, zip: Zip }
+priv struct Source { fd: view std.os.Fd, zip: Zip }
 
 priv fn Source.text(s: Source, name: str, mut left: u64) -> Option<str> needs { std.sys.Fs } fails { BadZip } {
     let at = s.zip.find(name)
@@ -268,7 +268,7 @@ priv fn Source.text(s: Source, name: str, mut left: u64) -> Option<str> needs { 
     let .Some(i) = at else { return .None }
     let most = std.num.min(left, ONE_FILE)
     if s.zip.files[i].size > most { fail torn_zip("EPUB text exceeds the reading limit.") }
-    let d = s.zip.read(s.fd, s.len, i, most)?
+    let d = s.zip.read(s.fd, i)?
     left -= d.len()
     try { .Some(std.text.from_utf8_slice(d)?) } catch { std.Malformed { .. } => fail torn_zip("the EPUB's text is not UTF-8") }
 }
@@ -277,7 +277,7 @@ priv struct Listed { href: str, kind: str, about: str }
 
 /// Reads the EPUB open as `fd`.
 pub fn read_epub(fd: std.os.Fd, len: u64) -> Epub needs { std.sys.Fs } fails { BadZip } {
-    let s = Source { fd, len, zip: open_zip(fd, len)? }
+    let s = Source { fd, zip: open_zip(fd, len)? }
     let left = EPUB_TEXT
     let .Some(container) = s.text("META-INF/container.xml", mut left)? else { fail torn_zip("EPUB is missing META-INF/container.xml") }
     let root: Option<str> = .None

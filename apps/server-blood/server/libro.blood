@@ -329,13 +329,13 @@ priv fn unpack_tracks(archive: str, dir: str, most: u64) -> u64 needs { std.sys.
         for i in 0..z.files.len() {
             let f = z.files[i].clone()
             if !stays_inside(f.name) { fail libro_fail(500, "Unsafe path in downloaded archive.") }
-            if f.link { fail libro_fail(500, "Symbolic links are not permitted in downloaded archives.") }
+            if f.is_link() { fail libro_fail(500, "Symbolic links are not permitted in downloaded archives.") }
             let name = library.file_name(f.name)
             if f.name.ends_with("/") || !std.text.ascii_lower_str(name).ends_with(".mp3") || name.len() <= 4 { continue }
             if f.size > most - used { fail libro_fail(500, "Extracted audio exceeds the import size limit.") }
             let out = std.sys.Fs.open("$dir/$name", .CreateNew)?
             defer std.sys.close_quiet(move out)
-            z.extract(fd, len, i, out)?
+            z.extract(fd, i, out)?
             if f.size == 0 { fail libro_fail(500, "Incomplete or oversized track in downloaded archive.") }
             std.sys.Fs.sync(out, .Stable)?
             used += f.size

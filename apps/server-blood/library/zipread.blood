@@ -1,175 +1,334 @@
-/// Reads single files out of a ZIP on disk, so a large illustrated book is never held whole.
+/// Reads single files out of a ZIP on disk, so a large illustrated book is never held whole. Which archives open, what
+/// their files are called and the words for what is wrong follow the `zip` crate of the Rust server, version 9.
 namespace library
 
-priv const MOST_ENTRIES: u64 = 65536
-priv const MOST_INDEX: u64 = 33554432
+priv const FOUR_GIB: u64 = 4294967295
+priv const ZIP_PIECE: u64 = 262144
+/// The `zip` crate holds more than this. No e-book does.
+priv const MOST_ENTRIES: u64 = 262144
+priv const PAGE_437: str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}"
 
 pub struct Zipped {
     pub name: str
+    /// What it is found by. A name that is not UTF-8 is never asked for, but must differ from the others.
+    key: str
     pub crc: u32
+    pub packed: u64
     pub size: u64
-    packed: u64
-    at: u64
-    method: u64
-    locked: bool
-    /// A symbolic link, going by the Unix mode some archivers store.
-    pub link: bool
+    pub head: u64
+    pub method: u64
+    flags: u64
+    /// Date and time as DOS packs them.
+    pub when: u64
+    pub system: u64
+    pub attributes: u64
 }
 
 pub struct BadZip { pub why: str }
 
-pub struct Zip { pub files: Vec<Zipped>, by_name: Map<str, u64>, pub repeated: bool, base: u64 }
+/// `order` has the files by name. `list` is where the list of files starts.
+pub struct Zip { pub files: Vec<Zipped>, order: Vec<u64>, pub list: u64 }
 
 priv fn torn_zip(why: str) -> BadZip { BadZip { why: why.clone() } }
+priv fn bad_zip(why: str) -> BadZip { BadZip { why: "invalid Zip archive: $why" } }
+priv fn odd_zip(why: str) -> BadZip { BadZip { why: "unsupported Zip archive: $why" } }
 
-/// `n` bytes at `at`, all of them.
-priv fn slice_of(fd: std.os.Fd, at: u64, n: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { BadZip } {
+/// Up to `n` bytes at `at`; fewer only at the end of the file.
+priv fn bytes_at(fd: std.os.Fd, at: u64, n: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { BadZip } {
     let out = std.bytes.Bytes.with_capacity(n)
     while out.len() < n {
-        let got = try { std.sys.Fs.read_at(fd, at + out.len(), n - out.len(), mut out)? } catch { std.sys.IoError { .. } => 0u64 }
-        if got == 0 { fail torn_zip("the archive is cut short") }
+        let got = try { std.sys.Fs.read_at(fd, at + out.len(), n - out.len(), mut out)? } catch { std.sys.IoError { kind, .. } => fail BadZip { why: "i/o error: ${kind.message()}" } }
+        if got == 0 { break }
     }
     out
 }
 
-priv fn low(d: [u8], at: u64, bytes: u64) -> u64 fails { BadZip } {
-    if d.len() < bytes || at > d.len() - bytes { fail torn_zip("the archive is damaged") }
+/// A number of `count` bytes. Bytes that are not there count as nothing, so callers check lengths first.
+priv fn little(d: [u8], at: u64, count: u64) -> u64 {
     let n: u64 = 0
-    for i in 0..bytes { n = n | (d[at + i].to_u64() << (i * 8)) }
+    for i in 0..count { if at + i < d.len() { n = n | (d[at + i].to_u64() << (i * 8)) } }
     n
 }
 
-/// Reads the index at the end of the archive.
-pub fn open_zip(fd: std.os.Fd, len: u64) -> Zip needs { std.sys.Fs } fails { BadZip } {
-    if len < 22 { fail torn_zip("not a ZIP archive") }
-    let tail = std.num.min(len, 65557)
-    let end = slice_of(fd, len - tail, tail)?
-    let d = end.view_of()
-    let at = tail - 22
-    while !(d[at] == 80 && d[at + 1] == 75 && d[at + 2] == 5 && d[at + 3] == 6) {
-        if at == 0 { fail torn_zip("not a ZIP archive") }
-        at -= 1
-    }
-    let (count, size, from) = (low(d, at + 10, 2)?, low(d, at + 12, 4)?, low(d, at + 16, 4)?)
-    for q in [at + 4, at + 6] { let disk = low(d, q, 2)?; if disk != 0 && disk != 65535 { fail torn_zip("the archive is spread over several disks") } }
-    let index_end = len - tail + at
-    if (count == 65535 || size == 4294967295 || from == 4294967295) && index_end >= 20 {
-        let locator = slice_of(fd, index_end - 20, 20)?
-        if low(locator, 0, 4)? == 117853008 {
-            let place = low(locator, 8, 8)?
-            if place > len || len - place < 56 { fail torn_zip("the archive is damaged") }
-            let big = slice_of(fd, place, 56)?
-            if low(big, 0, 4)? != 101075792 { fail torn_zip("the archive is damaged") }
-            count = low(big, 32, 8)?
-            size = low(big, 40, 8)?
-            from = low(big, 48, 8)?
-            index_end = place
-        }
-    }
-    if count > MOST_ENTRIES || size > MOST_INDEX || size > index_end || from > index_end - size { fail torn_zip("the archive is damaged") }
-    // Bytes someone put in front shift every offset alike.
-    let base = index_end - size - from
-    let index = slice_of(fd, from + base, size)?
-    let c = index.view_of()
-    let out = Zip { files: [], by_name: Map.new(), repeated: false, base }
-    let p: u64 = 0
-    for _ in 0..count {
-        if low(c, p, 4)? != 33639248 { fail torn_zip("the archive is damaged") }
-        let (flags, method, crc) = (low(c, p + 8, 2)?, low(c, p + 10, 2)?, low(c, p + 16, 4)?)
-        let (packed, plain, place) = (low(c, p + 20, 4)?, low(c, p + 24, 4)?, low(c, p + 42, 4)?)
-        let (n, extra, note) = (low(c, p + 28, 2)?, low(c, p + 30, 2)?, low(c, p + 32, 2)?)
-        if p + 46 + n + extra + note > size { fail torn_zip("the archive is damaged") }
-        let name = std.text.from_utf8_lossy(c[p + 46..p + 46 + n])
-        let e = p + 46 + n
-        let stop = e + extra
-        while stop - e >= 4 {
-            let (id, len) = (low(c, e, 2)?, low(c, e + 2, 2)?)
-            if len > stop - e - 4 { break }
-            if id == 1 {
-                let q = e + 4
-                let last = q + len
-                if plain == 4294967295 && last - q >= 8 { plain = low(c, q, 8)?; q += 8 }
-                if packed == 4294967295 && last - q >= 8 { packed = low(c, q, 8)?; q += 8 }
-                if place == 4294967295 && last - q >= 8 { place = low(c, q, 8)? }
-            }
-            e += 4 + len
-        }
-        if out.by_name.get_view(name) is .Some(_) { out.repeated = true }
-        out.by_name.insert(name.clone(), out.files.len())
-        out.files.push(Zipped { name, crc: crc.to_u32(), size: plain, packed, at: place, method, locked: flags & 1 != 0, link: low(c, p + 5, 1)? == 3 && (low(c, p + 38, 4)? >> 28) == 10 })
-        p = stop + note
-    }
+priv fn from_437(d: [u8]) -> str {
+    let high: Vec<str> = []
+    for c in std.text.chars(PAGE_437) { let one = ""; std.text.push_char(mut one, c); high.push(one) }
+    let out = ""
+    for i in 0..d.len() { let b = d[i]; if b < 128 { std.text.push_byte(mut out, b) } else { out.push(high.get_cloned((b - 128).to_u64()) ?? "?") } }
     out
 }
 
-pub fn Zip.find(z: Zip, name: str) -> Option<u64> { z.by_name.get_cloned(name) }
+/// Where the list of files starts, how many there are, and how far everything is shifted.
+priv struct ListAt { start: u64, count: u64, shift: u64 }
+
+/// Reads the end record at `at`. `scan` looks for the list further on when it is not where the record says.
+priv fn end_record(fd: std.os.Fd, len: u64, at: u64, scan: bool) -> ListAt needs { std.sys.Fs } fails { BadZip } {
+    let d = bytes_at(fd, at, 22)?
+    if d.len() < 22 { fail bad_zip("Unexpected end of zip::format::blocks::Zip32CDEBlock") }
+    let (disk, list_disk, here, count) = (little(d, 4, 2), little(d, 6, 2), little(d, 8, 2), little(d, 10, 2))
+    let (size, from) = (little(d, 12, 4), little(d, 16, 4))
+    if at + 22 + little(d, 20, 2) > len { fail bad_zip("EOCD comment exceeds file boundary") }
+    if (count == 65535 || size == FOUR_GIB || from == FOUR_GIB) && at >= 20 {
+        let l = bytes_at(fd, at - 20, 20)?
+        if little(l, 0, 4) == 0x07064b50 { return large_end(fd, at - 20, little(l, 4, 4), little(l, 8, 8), little(l, 16, 4), scan)? }
+    }
+    if disk != list_disk && count == 0 && from <= at { fail odd_zip("Support for multi-disk files is not implemented") }
+    if count == 0 { if from > at { fail bad_zip("Invalid CDFH offset in EOCD") }; return ListAt { start: at, count: here, shift: at - from } }
+    if from >= at { fail bad_zip("Invalid CDFH offset in EOCD") }
+    let start = if scan { first_mark(fd, from, at, "PK\x01\x02")? } else if from + 4 <= at && little(bytes_at(fd, from, 4)?, 0, 4) == 0x02014b50 { Option<u64>.Some(from) } else { Option<u64>.None }
+    let .Some(s) = start else { fail bad_zip("No CDFH found") }
+    if disk != list_disk { fail odd_zip("Support for multi-disk files is not implemented") }
+    ListAt { start: s, count: here, shift: s - from }
+}
+
+/// The end record of an archive with very many or very large files. `locator` is where its locator is.
+priv fn large_end(fd: std.os.Fd, locator: u64, list_disk: u64, from: u64, disks: u64, scan: bool) -> ListAt needs { std.sys.Fs } fails { BadZip } {
+    if from >= locator { fail bad_zip("Invalid EOCD64 Locator CD offset") }
+    if disks > 1 { fail bad_zip("Multi-disk ZIP files are not supported") }
+    let at = from
+    let why = "Could not find EOCD64"
+    while at < locator {
+        if scan { let .Some(n) = first_mark(fd, at, locator, "PK\x06\x06")? else { break }; at = n }
+        let d = bytes_at(fd, at, 56)?
+        if d.len() < 56 || little(d, 0, 4) != 0x06064b50 { break }
+        let (size, here, count, start) = (little(d, 4, 8), little(d, 24, 8), little(d, 32, 8), little(d, 48, 8))
+        let fits = size < locator && size + 12 + at == locator && little(d, 20, 4) == list_disk && count <= at / 46 && start <= at - count * 46
+        if fits {
+            if here > count { fail bad_zip("ZIP64 footer indicates more files on this disk than in the whole archive") }
+            if little(d, 16, 4) != list_disk { fail odd_zip("Support for multi-disk files is not implemented") }
+            return ListAt { start: start + (at - from), count, shift: at - from }
+        }
+        if !scan { break }
+        why = "Invalid EOCD64: inconsistent number of files"
+        at += 4
+    }
+    fail bad_zip(why)
+}
+
+/// Where the four bytes `mark` are first found in `from..to` of the file.
+priv fn first_mark(fd: std.os.Fd, from: u64, to: u64, mark: str) -> Option<u64> needs { std.sys.Fs } fails { BadZip } {
+    let at = from
+    while at + 4 <= to {
+        let d = bytes_at(fd, at, std.num.min(ZIP_PIECE, to - at))?
+        if d.len() < 4 { break }
+        let i = std.bytes.find(d.view_of(), 0, d.len(), mark)
+        if i < d.len() { return .Some(at + i) }
+        at += d.len() - 3
+    }
+    .None
+}
+
+/// Opens an archive the way the Rust server does: first believing its offsets, then allowing for bytes in front.
+pub fn open_zip(fd: std.os.Fd, len: u64) -> Zip needs { std.sys.Fs } fails { BadZip } {
+    try { listed_files(fd, len, false)? } catch { BadZip { .. } => listed_files(fd, len, true)? }
+}
+
+priv fn listed_files(fd: std.os.Fd, len: u64, scan: bool) -> Zip needs { std.sys.Fs } fails { BadZip } {
+    let most: u64 = 65572
+    let base = if len > most { len - most } else { 0 }
+    let tail = bytes_at(fd, base, len - base)?
+    let t: [u8] = tail.view_of()
+    let (first, last) = (Option<BadZip>.None, Option<BadZip>.None)
+    let i = t.len()
+    while i >= 4 {
+        i -= 1
+        if !(t[i - 3] == 'P' && t[i - 2] == 'K' && t[i - 1] == 5 && t[i] == 6) { continue }
+        // Of the end records that lead nowhere the last one read says why; one whose list is damaged says more.
+        let at = try end_record(fd, len, base + i - 3, scan)
+        if at is .Ok(l) {
+            let read = try read_list(fd, len, l)
+            if read is .Ok(_) { return read? }
+            if read is .Err(e) { last = .Some(BadZip { why: e.why.clone() }) }
+        } else if at is .Err(e) { first = .Some(BadZip { why: e.why.clone() }) }
+    }
+    if last is .Some(e) { fail BadZip { why: e.why.clone() } }
+    if first is .Some(e) { fail BadZip { why: e.why.clone() } }
+    fail bad_zip("Could not find EOCD")
+}
+
+priv fn read_list(fd: std.os.Fd, len: u64, l: ListAt) -> Zip needs { std.sys.Fs } fails { BadZip } {
+    if l.count > MOST_ENTRIES { fail odd_zip("Oversized central directory") }
+    let files: Vec<Zipped> = []
+    // The list is read in pieces, each entry whole.
+    let d = std.bytes.Bytes.new()
+    let (at, p) = (l.start, 0u64)
+    // What is wrong with one entry is said only when all of them can be read.
+    let wrong: Option<BadZip> = .None
+    for i in 0..l.count {
+        if d.len() - p < 46 { at += p; d = bytes_at(fd, at, ZIP_PIECE)?; p = 0 }
+        if d.len() - p < 46 { fail bad_zip("Unexpected end of zip::format::blocks::ZipCentralEntryBlock") }
+        if little(d, p, 4) != 0x02014b50 { fail bad_zip("Invalid Central Directory header") }
+        let (n, more, note) = (little(d, p + 28, 2), little(d, p + 30, 2), little(d, p + 32, 2))
+        let whole = 46 + n + more + note
+        if d.len() - p < whole { at += p; d = bytes_at(fd, at, ZIP_PIECE)?; p = 0 }
+        if d.len() < whole { fail if i + 1 < l.count { bad_zip("Unexpected end of zip::format::blocks::ZipCentralEntryBlock") } else { bad_zip("Variable-length field extends beyond file boundary") } }
+        let read = try zip_entry(d.view_of()[p..p + whole], n, more)
+        if read is .Err(e) { if wrong is .None { wrong = .Some(BadZip { why: e.why.clone() }) }; p += whole; continue }
+        let m = read?
+        // Past the end of the file there is no header, which shows when it is read.
+        m.head = if l.shift >= len || m.head > len - l.shift { len } else { m.head + l.shift }
+        p += whole
+        files.push(m)
+    }
+    if wrong is .Some(e) { fail BadZip { why: e.why.clone() } }
+    one_of_each(files, l.start)
+}
+
+priv fn zip_entry(d: [u8], n: u64, more: u64) -> Zipped fails { BadZip } {
+    let raw: [u8] = d[46..46 + n]
+    let m = Zipped { name: "", key: "", crc: little(d, 16, 4).to_u32(), packed: little(d, 20, 4), size: little(d, 24, 4), head: little(d, 42, 4), method: little(d, 10, 2), flags: little(d, 8, 2), when: little(d, 12, 4), system: little(d, 5, 1), attributes: little(d, 38, 4) }
+    let given = raw.to_vec()
+    let sum = std.hash.crc32_from(0, raw)
+    let e = 46 + n
+    let end = e + more
+    while end - e >= 4 {
+        let (id, size) = (little(d, e, 2), little(d, e + 2, 2))
+        let v = e + 4
+        if size > end - v { fail bad_zip(if id == 1 { "ZIP64 extra field truncated" } else { "Extra field content truncated" }) }
+        if id == 1 {
+            // Only values too large for their usual place are here.
+            let q = v
+            for which in 0..3u64 {
+                let now = if which == 0 { m.size } else if which == 1 { m.packed } else { m.head }
+                if now != FOUR_GIB { continue }
+                if q + 8 > v + size { fail bad_zip("ZIP64 extra field truncated") }
+                let big = little(d, q, 8)
+                if which == 0 { m.size = big } else if which == 1 { m.packed = big } else { m.head = big }
+                q += 8
+            }
+        } else if id == 0x7075 {
+            if size < 5 { fail torn_zip("i/o error: failed to fill whole buffer") }
+            if little(d, v + 1, 4) == sum.to_u64() && (try std.bytes.validate_utf8(d[v + 5..v + size])).is_ok() { given = d[v + 5..v + size].to_vec() }
+        } else if id == 0x5455 && size == 0 { fail bad_zip("Extended timestamp field is empty") } else if id == 0x000a && size != 32 { fail odd_zip("NTFS extra field has an unsupported length") }
+        e = v + size
+    }
+    let text: Option<str> = try { .Some(std.text.from_utf8_slice(given)?) } catch { std.Malformed { .. } => .None }
+    if text is .Some(t) { m.name = t.clone(); m.key = t.clone() } else { m.name = from_437(given); m.key = "\0${m.name}" }
+    m
+}
+
+/// Of a name listed twice, the later file takes the place of the first. Names are found by halving a sorted list, which
+/// no choice of names makes slow.
+priv fn one_of_each(files: Vec<Zipped>, list: u64) -> Zip {
+    let sorted: Vec<u64> = Vec.with_capacity(files.len())
+    for i in 0..files.len() { sorted.push(i) }
+    sorted.sort_by { x, y => match files[x].key.cmp(files[y].key) { .Equal => x.cmp(y), o => o } }
+    let last: Vec<Option<u64>> = Vec.with_capacity(files.len())
+    for _ in 0..files.len() { last.push(.None) }
+    let k: u64 = 0
+    while k < sorted.len() {
+        let first = sorted[k]
+        while k + 1 < sorted.len() && files[sorted[k + 1]].key == files[first].key { k += 1 }
+        last[first] = .Some(sorted[k])
+        k += 1
+    }
+    let out = Zip { files: Vec.with_capacity(files.len()), order: [], list }
+    let place: Vec<u64> = Vec.with_capacity(files.len())
+    for i in 0..files.len() { place.push(out.files.len()); if last[i] is .Some(n) { out.files.push(files[n].clone()) } }
+    for i in sorted { if last[i] is .Some(_) { out.order.push(place[i]) } }
+    out
+}
+
+pub fn Zip.find(z: Zip, name: str) -> Option<u64> {
+    let (low, high) = (0u64, z.order.len())
+    while low < high {
+        let mid = (low + high) / 2
+        let i = z.order[mid]
+        match z.files[i].key.cmp(name) { .Equal => return .Some(i), .Less => { low = mid + 1 }, .Greater => { high = mid } }
+    }
+    .None
+}
+
+/// A symbolic link, going by the Unix mode some archivers store.
+pub fn Zipped.is_link(f: Zipped) -> bool { f.system == 3 && (f.attributes >> 28) == 10 }
+
+/// Refuses what the Rust server cannot open: files under a password or packed some other way.
+pub fn Zipped.check(f: Zipped) fails { BadZip } {
+    if f.flags & 1 != 0 { fail odd_zip("Password required to decrypt file") }
+    if f.method != 0 && f.method != 8 { fail torn_zip("compression method not supported: ${f.method}") }
+}
+
+/// Where the contents of a file start.
+pub fn Zipped.start(f: Zipped, fd: std.os.Fd) -> u64 needs { std.sys.Fs } fails { BadZip } {
+    let d = bytes_at(fd, f.head, 30)?
+    if d.len() < 30 { fail bad_zip("Unexpected end of zip::format::blocks::ZipLocalEntryBlock") }
+    if little(d, 0, 4) != 0x04034b50 { fail bad_zip("Invalid local file header") }
+    let at = f.head + 30 + little(d, 26, 2) + little(d, 28, 2)
+    if f.packed > std.u64.MAX - at { fail bad_zip("File data end offset overflows u64") }
+    at
+}
 
 /// Writes file `i` to `out` piece by piece, so a long track is never held whole. Checked like `read`.
-pub fn Zip.extract(z: Zip, fd: std.os.Fd, len: u64, i: u64, out: std.os.Fd) needs { std.sys.Fs } fails { BadZip } {
-    let f = z.files[i].clone()
-    if f.locked { fail torn_zip("the archive is encrypted") }
-    let start = f.at + z.base
-    if start > len || len - start < 30 { fail torn_zip("the archive is damaged") }
-    let head = slice_of(fd, start, 30)?
-    if low(head, 0, 4)? != 67324752 { fail torn_zip("the archive is damaged") }
-    let from = start + 30 + low(head, 26, 2)? + low(head, 28, 2)?
-    if from > len || f.packed > len - from { fail torn_zip("the archive is cut short") }
-    if f.method != 0 && f.method != 8 { fail torn_zip("the archive uses a compression this server does not read") }
+pub fn Zip.extract(z: Zip, fd: std.os.Fd, i: u64, out: std.os.Fd) needs { std.sys.Fs } fails { BadZip } {
+    let f: view Zipped = z.files[i]
+    f.check()?
+    let from = f.start(fd)?
     let (done, wrote, sum) = (0u64, 0u64, 0u32)
     // The streaming decoder reads gzip, which is the same packing between a fixed start and the checksum and size.
     let d = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: f.size })
     let plain: Vec<u8> = []
-    if f.method == 8 { let _ = try { std.compress.gzip.Decoder.push_bounded(mut d, b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03", 0, mut plain)? } catch { _ => fail torn_zip("a file in the archive is damaged") } }
-    while done < f.packed {
-        let piece = slice_of(fd, from + done, std.num.min(65536, f.packed - done))?
+    if f.method == 8 { let _ = try std.compress.gzip.Decoder.push_bounded(mut d, b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03", 0, mut plain) }
+    // Bytes left over after the packed ones end in an error here. They do no harm when everything came out right.
+    let upset = false
+    while done < f.packed && !upset {
+        let piece = bytes_at(fd, from + done, std.num.min(65536, f.packed - done))?
+        if piece.len() == 0 { if f.method == 0 { break }; fail torn_zip("corrupt deflate stream") }
         done += piece.len()
         if f.method == 0 {
             plain = piece.view_of().to_vec()
             wrote += keep_plain(plain, mut sum, f.size - wrote, out)?
             continue
         }
-        if done == f.packed { for n in [f.crc.to_u64(), f.size & 4294967295] { for q in 0..4u64 { piece.push_byte(((n >> (q * 8)) & 255).to_u8()) } } }
+        if done == f.packed { for n in [f.crc.to_u64(), f.size & FOUR_GIB] { for q in 0..4u64 { piece.push_byte(((n >> (q * 8)) & 255).to_u8()) } } }
         // A small piece can hold a very large file, so what comes out is taken in steps.
-        while true {
+        while !upset {
             plain.clear()
-            let (_, made) = try { std.compress.gzip.Decoder.push_bounded(mut d, piece.view_of(), 1048576, mut plain)? } catch { _ => fail torn_zip("a file in the archive is damaged") }
+            match (try std.compress.gzip.Decoder.push_bounded(mut d, piece.view_of(), 1048576, mut plain)) {
+                .Ok(_) => (),
+                .Err(e) => { if e is .OutputTooLarge { fail torn_zip(LARGER) }; upset = true },
+            }
             piece = std.bytes.Bytes.new()
-            if made == 0 { break }
+            if plain.len() == 0 { break }
             wrote += keep_plain(plain, mut sum, f.size - wrote, out)?
         }
     }
     // The decoder keeps back a short last part until it hears that nothing follows.
-    while f.method == 8 && f.packed > 0 {
+    while f.method == 8 && f.packed > 0 && !upset {
         plain.clear()
-        let made = try { std.compress.gzip.Decoder.finish_bounded(mut d, 1048576, mut plain)? } catch { _ => fail torn_zip("a file in the archive is damaged") }
-        if made == 0 { break }
+        match (try std.compress.gzip.Decoder.finish_bounded(mut d, 1048576, mut plain)) {
+            .Ok(_) => (),
+            .Err(e) => { if e is .OutputTooLarge { fail torn_zip(LARGER) }; upset = true },
+        }
+        if plain.len() == 0 { break }
         wrote += keep_plain(plain, mut sum, f.size - wrote, out)?
     }
-    if wrote != f.size || sum != f.crc { fail torn_zip("a file in the archive is damaged") }
+    if wrote != f.size || sum != f.crc { fail torn_zip(if upset { "corrupt deflate stream" } else { "Invalid checksum" }) }
 }
 
+priv const LARGER: str = "File is larger than its declared uncompressed size"
+
 priv fn keep_plain(plain: Vec<u8>, mut sum: u32, most: u64, out: std.os.Fd) -> u64 needs { std.sys.Fs } fails { BadZip } {
-    if plain.len() > most { fail torn_zip("a file in the archive is damaged") }
+    if plain.len() > most { fail torn_zip(LARGER) }
     sum = std.hash.crc32_from(sum, plain)
     try { std.sys.Fs.write_all(out, plain)? } catch { std.sys.IoError { kind, .. } => fail torn_zip(kind.message()) }
     plain.len()
 }
 
-/// The contents of file `i`, checked against its size and checksum.
-pub fn Zip.read(z: Zip, fd: std.os.Fd, len: u64, i: u64, most: u64) -> Vec<u8> needs { std.sys.Fs } fails { BadZip } {
-    let f = z.files[i].clone()
-    if f.locked { fail torn_zip("the archive is encrypted") }
-    if f.size > most || f.packed > most + 65536 { fail torn_zip("a file in the archive is too large") }
-    let start = f.at + z.base
-    if start > len || len - start < 30 { fail torn_zip("the archive is damaged") }
-    let head = slice_of(fd, start, 30)?
-    if low(head, 0, 4)? != 67324752 { fail torn_zip("the archive is damaged") }
-    let from = start + 30 + low(head, 26, 2)? + low(head, 28, 2)?
-    if from > len || f.packed > len - from { fail torn_zip("the archive is cut short") }
-    let raw = slice_of(fd, from, f.packed)?
-    let out = if f.method == 0 { raw.view_of().to_vec() } else if f.method == 8 {
-        try { std.compress.deflate.inflate_raw(raw, f.size)? } catch { _ => fail torn_zip("a file in the archive is damaged") }
-    } else { fail torn_zip("the archive uses a compression this server does not read") }
-    if out.len() != f.size || std.hash.crc32_from(0, out) != f.crc { fail torn_zip("a file in the archive is damaged") }
+/// The contents of file `i`, checked against its checksum. Callers look at its size first.
+pub fn Zip.read(z: Zip, fd: std.os.Fd, i: u64) -> Vec<u8> needs { std.sys.Fs } fails { BadZip } {
+    let f: view Zipped = z.files[i]
+    f.check()?
+    // Nothing packs to much more than itself, so a claim to the contrary is not followed.
+    let raw = bytes_at(fd, f.start(fd)?, std.num.min(f.packed, f.size + 1048576))?
+    let out: Vec<u8> = if f.method == 0 { raw.view_of().to_vec() } else { [] }
+    if f.method != 0 {
+        try { let _ = std.compress.deflate.inflate_into(raw.view_of(), std.compress.deflate.Options { max_out: f.size, max_blocks: std.u64.MAX }, mut out)? } catch {
+            std.compress.deflate.Error.OutputTooLarge => fail torn_zip(LARGER),
+            std.compress.deflate.Error.Truncated => fail torn_zip("incomplete deflate stream"),
+            _ => fail torn_zip("corrupt deflate stream"),
+        }
+    }
+    if out.len() > f.size { fail torn_zip(LARGER) }
+    if std.hash.crc32_from(0, out) != f.crc { fail torn_zip("Invalid checksum") }
     out
 }
