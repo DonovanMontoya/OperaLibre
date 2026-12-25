@@ -91,9 +91,20 @@ are unsure, at worst 43 of 66 words the same in French; over 18 runs both find 3
 
 ## Where the reference is still better
 
-- **On x64 without AVX2** this program takes twice as long as with it (29 times as fast as speech instead of 57 on this laptop; until 2026-12-25 it
-  was 8). The package has two builds and starts the right one. ONNX Runtime has code of its own for such processors, and nobody has compared the two on one.
 - It can use a graphics card. Whisper `small` was never tried here.
+
+## Older PCs
+
+Many small servers have no AVX2. Measured on 2026-12-25 in a virtual machine with four processors that says it has none, 291 s of speech, median of three:
+
+| | This program | Today's |
+|---|---|---|
+| Neither AVX nor AVX2 (`Westmere`) | 14.1 s, 21 times as fast as speech | 25.0 s, 12 times |
+| AVX only (`IvyBridge`) | 14.7 s, 20 times | 24.2 s, 12 times |
+
+**The build for such processors had been unusable,** and the tests on a newer machine did not show it: those 291 s took more than 14 minutes. The
+instruction that multiplies and adds in one step was missing, and C's library did it number by number. That library has the instruction for itself
+where the processor does, so on this laptop the build merely looked slow. Test it on `qemu-system-x86_64 -cpu Westmere`, not only here.
 
 ## Other systems
 

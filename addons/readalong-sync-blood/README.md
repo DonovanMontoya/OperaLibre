@@ -104,8 +104,9 @@ add-on does. Addresses, sizes and SHA-256 are the ones in `recognize.mjs`, in `m
 program cannot start or cannot hear. The same files give the same archive, byte for byte. The program needs glibc 2.34 (Debian 12, Ubuntu 22.04).
 
 For Linux and Windows the package holds two builds: `recognizer`, made with `BLOOD_CPU=generic`, runs everywhere and starts `recognizer-quick`
-beside it where the processor has AVX2 or, on ARM, the dot product of bytes. Every Mac has them and needs that one only. Everything but Linux on x64 is translated there
-(`blood build recognizer --release --emit ir --target ...`) and linked on the system itself by `script/ci/link_blood.py`.
+beside it where the processor has AVX2 or, on ARM, the dot product of bytes. Every Mac has them and needs that one only. Everything but
+`recognizer-quick` for Linux on x64 is translated there (`blood build recognizer --release --emit ir --target ...`) and linked on the system itself by
+`script/ci/link_blood.py FOLDER OUT --two-steps`. Without that option the build for older PCs works, but needs longer than the speech lasts.
 
 ## Whisper
 echogarden 3.4.0 runs Whisper with whisper.cpp and its GGML files, not with ONNX. Those files are read where echogarden put them

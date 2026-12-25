@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""link_blood.py FOLDER OUT [LIBRARY...]   makes a program for the machine it runs on of what
+"""link_blood.py FOLDER OUT [--two-steps] [LIBRARY...]   makes a program for the machine it runs on of what
 `blood build --emit ir --target ...` wrote to FOLDER.
 
 Blood 0.0.19 has no compiler for Windows or Intel Macs, so it translates on Linux, and clang does the rest where the
-program will run, with the settings in FOLDER's list. Each LIBRARY is linked in as well."""
+program will run, with the settings in FOLDER's list. Each LIBRARY is linked in as well.
+
+A build for any PC may not use the instruction that multiplies and adds in one step, and asks C's library for every single
+number instead. On a processor without it that made the speech recogniser slower than the speech. --two-steps lets such a
+build round once more, for one instruction each."""
 import concurrent.futures, os, pathlib, platform, re, shlex, subprocess, sys, tempfile
 
 folder, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]).resolve(); work = pathlib.Path(tempfile.mkdtemp(prefix="opl-link-"))
@@ -12,9 +16,7 @@ said = [l.partition(": ") for l in (folder / "MANIFEST.txt").read_text().splitli
 flags = shlex.split(of("cflags")[0]); own = shlex.split((of("native-cflags") or [""])[0])
 target = [f for f in flags if f.startswith("--target=")]
 INTEL_MAC = any("=x86_64-apple" in t for t in target)
-# A build for any PC may not use the instruction that multiplies and adds in one step. LLVM then asks C's library for every
-# single number, which made the speech recogniser five times as slow. Two steps round once more and are one instruction each.
-TWO_STEPS = any("=x86_64" in t for t in target) and not any(f.startswith("-march=") for f in flags)
+TWO_STEPS = "--two-steps" in sys.argv and any("=x86_64" in t for t in target) and not any(f.startswith("-march=") for f in flags)
 # For Intel Macs LLVM can't write a table that points into another part ("unsupported relocation with subtraction
 # expression"), so there the linker makes one part of them all before it compiles them.
 WHOLE = ["-flto=full"] if INTEL_MAC else []
@@ -54,5 +56,5 @@ if WINDOWS:
     how = ["-fms-runtime-lib=dll", "-fuse-ld=lld", f"-Wl,/Brepro,/OPT:REF,/OPT:ICF,/STACK:8388608,/NODEFAULTLIB:libcmt,/MANIFEST:EMBED,/MANIFESTINPUT:{manifest}", *libs]
 elif MAC: how = ["-Wl,-dead_strip", "-Wl,-x", *(WHOLE and [*WHOLE, *(f for f in flags if f.startswith(("-O", "-march=")))])]
 else: how = ["-Wl,--gc-sections", "-Wl,--strip-debug", "-lgcc_eh", "-lm", "-lpthread", "-ldl"]
-subprocess.run([CC, *target, f"@{rest}", *sys.argv[3:], *how, "-o", str(out)], check=True)
+subprocess.run([CC, *target, f"@{rest}", *(a for a in sys.argv[3:] if a != "--two-steps"), *how, "-o", str(out)], check=True)
 print(f"{out}: {out.stat().st_size:,} bytes from {len(objects)} parts")

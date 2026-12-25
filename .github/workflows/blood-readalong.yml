@@ -49,7 +49,7 @@ jobs:
           bash addons/readalong-sync-blood/tools/make_audio.sh "$RUNNER_TEMP/sounds"
           for b in quick any; do
             mkdir "$RUNNER_TEMP/$b"
-            python3 script/ci/link_blood.py "$RUNNER_TEMP/ir/x86_64-unknown-linux-gnu-$b" "$RUNNER_TEMP/$b/recognizer"
+            python3 script/ci/link_blood.py "$RUNNER_TEMP/ir/x86_64-unknown-linux-gnu-$b" "$RUNNER_TEMP/$b/recognizer" --two-steps
             python3 -u addons/readalong-sync-blood/tools/verify_elsewhere.py "$RUNNER_TEMP/$b/recognizer" "$RUNNER_TEMP/sounds" "$RUNNER_TEMP/models" "$RUNNER_TEMP/sounds/answers-$b.json" --write
           done
           python3 -u addons/readalong-sync-blood/tools/verify_elsewhere.py "$RUNNER_TEMP/any/recognizer" "$RUNNER_TEMP/sounds" "$RUNNER_TEMP/models" "$RUNNER_TEMP/sounds/answers-quick.json" --alike
@@ -114,7 +114,7 @@ jobs:
         run: |
           for b in ${{ matrix.builds }}; do
             mkdir "$RUNNER_TEMP/$b"
-            python script/ci/link_blood.py "$RUNNER_TEMP/parts/ir/${{ matrix.target }}-$b" "$RUNNER_TEMP/$b/recognizer${{ matrix.ending }}"
+            python script/ci/link_blood.py "$RUNNER_TEMP/parts/ir/${{ matrix.target }}-$b" "$RUNNER_TEMP/$b/recognizer${{ matrix.ending }}" --two-steps
           done
       - name: Hear
         run: |
