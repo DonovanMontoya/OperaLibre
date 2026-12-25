@@ -54,8 +54,12 @@ fn start(mut a: App, mut p: dom.Page<Msg>) {
     a.apply_colors(mut p)
     a.start_settings(mut p)
     a.drop_unknown(mut p)
-    if a.env.is_native() { a.mend_address(mut p) }
-    if a.stored(CREDENTIALS) is .None { a.keep(mut p, CREDENTIALS, "{}") }
+    if a.env.keeps_tokens() {
+        // The phone's startup code lives in a separate part, which the Mac shell never loads.
+        if a.env.is_native() { a.mend_address(mut p) } else { a.secure_address(mut p, SERVER_URL) }
+        a.secure_address(mut p, SERVER_IDENTITY)
+    }
+    a.restore_sign_ins(mut p)
     if a.is_demo() { a.open_demo(mut p); return }
     if a.env.is_native() && a.opens_local(mut p) { return }
     if (a.stored(SERVER_URL) ?? "").len() == 0 { a.phase = .Server; a.door = a.fresh_door(); a.settle_door(mut p); return }
@@ -73,7 +77,35 @@ priv fn App.drop_unknown(mut a: App, mut p: dom.Page<Msg>) {
     if kind is .None || kind == Option<str>.Some("operalibre") { return }
     a.phone.dropped = true
     for k in [SERVER_URL, SERVER_IDENTITY, SERVER_ID, ALIASES] { a.forget(mut p, k) }
-    a.keep(mut p, CREDENTIALS, "{}")
+}
+
+priv fn App.secure_address(mut a: App, mut p: dom.Page<Msg>, key: str) {
+    if a.stored(key) is .Some(url) { a.keep(mut p, key, rules.upgraded_address(url)) }
+}
+
+/// A sign-in that predates per-address credentials belongs to the original server, even if an alias was active.
+priv fn App.restore_sign_ins(mut a: App, mut p: dom.Page<Msg>) {
+    let saved = rules.StoredSignIns {
+        current: a.stored(CREDENTIALS)
+        folded: a.stored(rules.FOLDED_SIGN_INS_KEY)
+        old_token: a.stored(rules.OLD_TOKEN_KEY)
+        old_media_token: a.stored(rules.OLD_MEDIA_TOKEN_KEY)
+    }
+    let active = a.stored(SERVER_URL) ?? a.default_url()
+    let original = a.stored(SERVER_IDENTITY) ?? active.clone()
+    let vault = rules.Vault.open(saved, a.env.keeps_tokens(), original)
+    if a.phone.dropped { vault.forget_all() } else if vault.migrated && rules.server_address(active) != rules.server_address(original) {
+        a.keep(mut p, SERVER_URL, rules.server_address(original))
+    }
+    let value = vault.write(a.env.keeps_tokens())
+    if saved.folded is .Some || saved.old_token is .Some || saved.old_media_token is .Some {
+        // If storage is full or unavailable the next launch can still try the old keys.
+        a.keep_then(mut p, CREDENTIALS, value, .Some(.SignInsKept))
+    } else { a.keep(mut p, CREDENTIALS, value) }
+}
+
+fn App.forget_old_sign_ins(mut a: App, mut p: dom.Page<Msg>) {
+    for key in [rules.FOLDED_SIGN_INS_KEY, rules.OLD_TOKEN_KEY, rules.OLD_MEDIA_TOKEN_KEY] { a.forget(mut p, key) }
 }
 
 fn App.check(a: App, mut p: dom.Page<Msg>) { a.ask_within(mut p, "GET", "/api/auth/status", .None, 8000, .Status) }
@@ -129,7 +161,7 @@ fn App.keep_token(mut a: App, mut p: dom.Page<Msg>, t: str) {
     v.update(a.server_url(), .Some(t.clone()), .None)
     a.keep(mut p, CREDENTIALS, v.write(true))
 }
-fn App.vault(a: App) -> rules.Vault { rules.Vault.open(rules.StoredSignIns { current: .Some(a.stored(CREDENTIALS) ?? "{}"), folded: .None, old_token: .None, old_media_token: .None }, a.env.keeps_tokens(), "") }
+fn App.vault(a: App) -> rules.Vault { rules.Vault.read(a.stored(CREDENTIALS) ?? "{}") }
 fn App.media_token(a: App) -> str { a.vault().get(a.server_url()).media_token.clone() }
 
 /// The sign-in is over: nothing of the account stays on the screen or is still asked for.

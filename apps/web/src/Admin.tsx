@@ -177,12 +177,14 @@ export function AdminPanel({
             ),
         getUpdateChannel()
       ]);
-      if (channelResult.status === "fulfilled") {
-        setSelectedUpdateChannel(channelResult.value.channel);
-        setRunningServerVersion(channelResult.value.currentVersion);
-        setServerEngine(channelResult.value.engine ?? "rust");
+      const server = serverResult.status === "fulfilled" ? serverResult.value : null;
+      const channel = channelResult.status === "fulfilled" ? channelResult.value : null;
+      if (channel) {
+        setSelectedUpdateChannel(channel.channel);
+        setRunningServerVersion(channel.currentVersion);
       }
-      if (serverResult.status === "fulfilled") setUpdateStatus(serverResult.value);
+      if (server || channel) setServerEngine(channel?.engine ?? server?.engine ?? "rust");
+      if (server) setUpdateStatus(server);
       if (frontendResult.status === "fulfilled" && frontendResult.value) {
         setFrontendUpdateStatus(frontendResult.value);
       }
@@ -641,7 +643,9 @@ export function AdminPanel({
     try {
       await installServerUpdate(channel, other.version, other.engine);
       setNotice("The server is restarting. This page will reconnect when it is ready…");
-      if (await reachRestarted(true, (status) => status.engine === other.engine)) {
+      // Older standard servers report their version without an engine.
+      if (await reachRestarted(true, ({ currentVersion, engine = "rust" }) =>
+        currentVersion === other.version && engine === other.engine)) {
         window.location.reload();
         return;
       }

@@ -22,26 +22,18 @@ struct Car {
     /// What the car played, until the places kept in the browser's database are read too.
     heard: Vec<Drive> = []
     again: bool = false
-    /// Noted, but it is not known yet whether that was kept.
-    noting: Vec<Drive> = []
-    /// Shown, but kept nowhere yet; and what the server did not want.
-    unsaved: Map<str, Unkept> = Map.new<str, Unkept>()
-    refused: Map<str, f64> = Map.new<str, f64>()
+    /// The latest position for each book that only the car is known to hold.
+    noting: Vec<DriveNote> = []
     asks_stats: bool = false
     stats_at: f64 = 0.0
     widget: bool = false
-    /// A download to remove once the car has let go of its book.
-    removing: str = ""
-    finished: bool = false
 }
 /// A stretch the car played: where it ended, when, and the server's revision it began from.
 struct Drive { book: str, track: str = "", at: f64 = 0.0, clock: f64 = rules.NAN, length: Option<f64> = .None, made: f64 = rules.NAN, back: bool = false, base: Option<str> = .None }
-
-/// When it was made, and the edit that the last try to keep it made of it.
-struct Unkept { made: f64, edit: Option<str> }
+struct DriveNote { drive: Drive, number: u32, cache: u32, edit: str, refused: bool = false }
 
 @derive(Copy)
-enum CarMsg { Began, Ended, Gone, Seen, State, Cached, Noted, Kept(u32), Library, Sent, Stats, Woke, WidgetAsks, Widget, TakeOver, LetGo }
+enum CarMsg { Began, Ended, Gone, Seen, State, Cached, Noted(u32), Kept(u32), Library, Sent, Stats, Woke, WidgetAsks, Widget, TakeOver, LetGo(u32) }
 
 priv fn bridge(mut p: dom.Page<Msg>, method: str, with_: str, then: Option<CarMsg>) { plugin(mut p, "CarPlayBridge", method, with_, if then is .Some(m) { .Some(.Phone(.Car(m))) } else { .None }) }
 
@@ -91,8 +83,8 @@ fn App.at_car(mut a: App, mut p: dom.Page<Msg>, m: CarMsg, h: dom.Heard) {
         .Woke => a.ask_streak(mut p, 60000.0)
         .State => if h.status == 1 { a.got_car(mut p, h.text) }
         .Cached => a.take_drives(mut p, h.text)
-        .Noted => a.see_noted(mut p)
-        .Kept(k) => if h.status == 1 { if k.to_u64() < a.phone.car.noting.len() { let d = a.phone.car.noting[k.to_u64()].clone(); a.acknowledge(mut p, [d]) } }
+        .Noted(n) => { a.wrote(n, h.status == 1); if h.status == 1 { a.car_answered(mut p, n, true) } }
+        .Kept(n) => if h.status == 1 { a.car_answered(mut p, n, true) }
         .Library => { a.phone.car.timer = 0; a.send_shelf(mut p) }
         .Sent => if h.status != 1 { a.phone.car.sent = "" }
         .Stats => {
@@ -115,10 +107,9 @@ fn App.at_car(mut a: App, mut p: dom.Page<Msg>, m: CarMsg, h: dom.Heard) {
             a.take_from_car()
             if a.book_at(id) is .Some(i) { a.play_from(mut p, i) }
         }
-        .LetGo => {
-            let id = a.phone.car.removing.clone()
-            a.phone.car.removing = ""
-            if h.status == 1 { a.got_car(mut p, h.text); a.car_let_go(mut p, id, a.phone.car.finished) } else if !a.phone.car.finished { a.phone.files.notice = Notice { book: id, words: if h.text.len() > 0 { h.text.clone() } else { "Could not stop playback to remove the download" } } }
+        .LetGo(n) => {
+            if h.status == 1 { a.got_car(mut p, h.text); a.car_let_go(mut p, n) }
+            else { a.removal_failed(n, if h.text.len() > 0 { h.text.clone() } else { "Could not stop playback to remove the download" }) }
         }
     }
 }
@@ -128,13 +119,10 @@ priv fn App.ask_widget(a: App, mut p: dom.Page<Msg>) { if a.phone.car.scope.len(
 
 /// The page takes the player back. AVPlayer says for a moment longer that it is the car's.
 fn App.take_from_car(mut a: App) { a.phone.car.taken = a.now; a.phone.car.owner = "" }
-/// Before the files of a book go, the car must let go of them. Answers false when there is no car.
-fn App.asks_car(mut a: App, mut p: dom.Page<Msg>, id: str, finished: bool) -> bool {
-    if !a.phone.car.on { return false }
-    a.phone.car.removing = id.clone()
-    a.phone.car.finished = finished
-    bridge(mut p, "stopPlayback", "{\"bookId\":${quoted(id)}}", .Some(.LetGo))
-    true
+/// A reply belongs to the removal that asked, even if another book finished in the meantime.
+fn App.stop_for_removal(mut a: App, mut p: dom.Page<Msg>, id: str, n: u32) {
+    if !a.phone.car.on { a.car_let_go(mut p, n); return }
+    bridge(mut p, "stopPlayback", "{\"bookId\":${quoted(id)}}", .Some(.LetGo(n)))
 }
 
 priv fn read_drives(text: str) -> Vec<Drive> {
@@ -187,30 +175,35 @@ priv fn App.take_drives(mut a: App, mut p: dom.Page<Msg>, text: str) {
     let r = rules.Reader.new(text)
     if r.list() { while r.more() { if rules.read_progress(mut r) is .Some(x) { if cached.get_cloned(x.book_id) is .None { let id = x.book_id.clone(); cached.insert(id, x) } } } }
     let safe: Vec<Drive> = []
-    let noting = false
     for d in all {
         let Option.Some(i) = a.book_at(d.book) else { continue }
         let journal = a.stored_place(d.book)
         let other = cached.get_cloned(d.book)
         if rules.most(noted_at(journal), noted_at(other)) > d.made { safe.push(d.clone()); continue }
-        if d.made <= (a.phone.car.refused.get_cloned(d.book) ?? -rules.INFINITY) { continue }
-        let unkept = a.phone.car.unsaved.get_cloned(d.book)
-        let unsaved = if unkept is .Some(u) { d.made >= u.made } else { false }
+        let pending = a.phone.car.pending_drive(d.book)
+        if pending is .Some(q) {
+            if d.made < q.drive.made || (d.made == q.drive.made && (q.refused || a.player.keeping.sending_drive(q.number))) { continue }
+        }
         let shown = if a.library.books[i].progress is .Some(g) { g.book_position_seconds } else { 0.0 }
-        if !unsaved && (d.clock - shown).abs() < 1.0 { safe.push(d.clone()); continue }
+        if pending is .None && (d.clock - shown).abs() < 1.0 { safe.push(d.clone()); continue }
+        // Storage may have refused the phone's last edit. Follow it to keep the recording's sequence,
+        // but never build an older drive on later phone listening. A retry can follow its own edit.
+        let latest = a.last_note(d.book)
+        if noted_at(latest) > d.made {
+            let .Some(q) = pending else { continue }
+            let .Some(x) = latest else { continue }
+            let .Some(r) = x.recording else { continue }
+            if r.edit_id != Option<str>.Some(q.edit.clone()) { continue }
+        }
         let stored = if journal is .Some { journal.clone() } else { other.clone() }
-        // What is stored falls behind once the browser keeps nothing more, and the server refuses a number it has seen. So
-        // this follows the newest note there is, unless that was made after this drive. This drive's own last try was not,
-        // though it says so.
-        let last = a.last_note(d.book)
-        let follows = if last is .Some(q) { noted_at(last) <= d.made || (if unkept is .Some(u) { if q.recording is .Some(e) { unsaved && u.edit is .Some && e.edit_id == u.edit } else { false } } else { false }) } else { false }
-        let before = if follows { last } else { journal }
-        let mirrored = if other is .Some(o) { (o.sync_status ?? "").len() > 0 } else { false }
-        let local = if before is .Some && mirrored { rules.freshest([before, other]) } else if before is .Some { before } else { other }
+        let marked = if other is .Some(x) { (x.sync_status ?? "").len() > 0 } else { false }
+        let local = if latest is .Some && marked { rules.freshest([latest, other]) } else if latest is .Some { latest } else { other }
         let own_base: Option<str> = if local is .Some(q) { if (q.sync_status ?? "").len() == 0 { .None } else if q.base_updated_at is .Some { q.base_updated_at.clone() } else if q.sync_status == Option<str>.Some("synced") { .Some(q.updated_at.clone()) } else { .None } } else { .None }
         let base: Option<str> = if d.base is .Some(x) { if x.len() > 0 || own_base is .None { .Some(x.clone()) } else { .None } } else { .None }
         let b = a.library.books[i]
-        let remote = b.source != "device" && (local is .Some || base is .Some)
+        // A failed attempt alone is no evidence of a server revision. An explicit empty native base
+        // means the shelf listed no progress, which is different from an unknown base.
+        let remote = b.source != "device" && (d.base is .Some || stored is .Some || (own_base ?? "").len() > 0)
         let chosen = d.back && (if stored is .Some(q) { if q.local_updated_at is .Some(m) { d.made > rules.progress_timestamp(m) } else { true } } else { true })
         let spot = plain_place(d.book, d.track, if d.at.is_finite() { rules.most(0.0, d.at) } else { 0.0 }, rules.most(0.0, d.clock), if d.length is .Some { d.length } else { b.duration_seconds }, rules.iso_date(d.made), if b.progress is .Some(g) { g.finished_override } else { .None })
         let fresh = a.env.dice.name()
@@ -224,45 +217,53 @@ priv fn App.take_drives(mut a: App, mut p: dom.Page<Msg>, text: str) {
             a.keep(mut p, key, rules.SeekIntent { id: intent.clone(), recorded_at: d.made, target: .Some(place.book_position_seconds) }.write())
         }
         a.player.mutations += 1
-        a.phone.car.unsaved.insert(d.book.clone(), Unkept { made: if unkept is .Some(u) { rules.most(d.made, u.made) } else { d.made }, edit: if place.recording is .Some(e) { e.edit_id.clone() } else { .None } })
-        a.store_place(mut p, place.clone())
-        a.phone.car.noting.push(d.clone())
-        noting = true
+        a.retire_drive(mut p, d)
+        let (number, cache) = a.store_copy(mut p, place, true)
+        a.phone.car.noting.push(DriveNote { drive: d.clone(), number, cache, edit: fresh })
         if remote {
             let known = a.player.keeping.known[k].clone()
             // A drive that only went on can still follow a choice made on the phone.
             let lifts = rules.seek_options(.None, place, known.server).1
-            a.queue_report(Report { book: d.book.clone(), place, paused: true, car: chosen, chosen: if chosen { known.chosen } else { 0 }, intent, lifts, speed: rules.NAN })
+            a.queue_report(Report { book: d.book.clone(), place, paused: true, drive: number, car: chosen, chosen: if chosen { known.chosen } else { 0 }, intent, lifts, speed: rules.NAN })
         }
     }
     if safe.len() > 0 { a.acknowledge(mut p, safe) }
-    if noting { let _ = p.ask("now", "{}", .Some(.Phone(.Car(.Noted)))) }
     a.send_reports(mut p)
 }
-/// By now it is known whether the notes were kept. One that was not may still be in the browser's database.
-priv fn App.see_noted(mut a: App, mut p: dom.Page<Msg>) {
-    let safe: Vec<Drive> = []
-    for k in 0..a.phone.car.noting.len() {
-        let d = a.phone.car.noting[k].clone()
-        let q = a.stored_place(d.book)
-        if noted_at(q) >= d.made { safe.push(d); continue }
-        for u in a.player.keeping.unwritten { if u.book == d.book { let o = rules.Out.new(); u.place.write(mut o); let _ = p.ask("note", "{\"key\":${quoted(a.record_key(d.book))},\"value\":${o.done()}}", .Some(.Phone(.Car(.Kept(k.to_u32()))))) } }
+priv fn Car.pending_drive(c: Car, book: str) -> Option<DriveNote> {
+    for q in c.noting { if q.drive.book == book { return .Some(q.clone()) } }
+    .None
+}
+priv fn Keeping.sending_drive(k: Keeping, n: u32) -> bool {
+    if k.flying is .Some(f) { if f.drive == n { return true } }
+    for r in k.waiting { if r.drive == n { return true } }
+    false
+}
+/// A later checkpoint supersedes this one. A stalled database need no longer hold an open callback.
+priv fn App.retire_drive(mut a: App, mut p: dom.Page<Msg>, d: Drive) {
+    for i in 0..a.phone.car.noting.len() {
+        let q = a.phone.car.noting[i]
+        if q.drive.book != d.book || q.drive.made > d.made { continue }
+        p.stop(q.cache)
+        let _ = a.phone.car.noting.try_remove(i)
+        return
     }
-    if safe.len() > 0 { a.acknowledge(mut p, safe) }
 }
 priv fn App.acknowledge(mut a: App, mut p: dom.Page<Msg>, all: Vec<Drive>) {
     let l: Vec<str> = []
-    for d in all { if a.phone.car.unsaved.get_cloned(d.book) is .Some(u) { if u.made <= d.made { let _ = a.phone.car.unsaved.remove(d.book) } }; l.push("{\"bookId\":${quoted(d.book)},\"updatedAt\":${rules.number(d.made)}}") }
+    for d in all { a.retire_drive(mut p, d); l.push("{\"bookId\":${quoted(d.book)},\"updatedAt\":${rules.number(d.made)}}") }
     bridge(mut p, "acknowledgeSessions", "{\"sessions\":[${commas(l)}]}", .None)
 }
-/// The server answered a report. It has the place, or kept another one that this must not overwrite.
+/// The journal, database and server answer independently. Only the first success releases the native session.
 @inline(never)
-fn App.car_answered(mut a: App, mut p: dom.Page<Msg>, sent: rules.Progress, accepted: bool) {
-    let made = noted_at(.Some(sent.clone()))
-    if a.phone.car.unsaved.get_cloned(sent.book_id) is .None { return }
-    if !accepted { a.phone.car.refused.insert(sent.book_id.clone(), rules.most(made, a.phone.car.refused.get_cloned(sent.book_id) ?? 0.0)); return }
-    let safe = [d.clone() for d in a.phone.car.noting if d.book == sent.book_id && d.made <= made]
-    if safe.len() > 0 { a.acknowledge(mut p, safe) }
+fn App.car_answered(mut a: App, mut p: dom.Page<Msg>, n: u32, accepted: bool) {
+    for i in 0..a.phone.car.noting.len() {
+        if a.phone.car.noting[i].number != n { continue }
+        if !accepted { a.phone.car.noting[i].refused = true; return }
+        let d = a.phone.car.noting[i].drive.clone()
+        a.acknowledge(mut p, [d])
+        return
+    }
 }
 
 fn App.settle_car(mut a: App, mut p: dom.Page<Msg>) {

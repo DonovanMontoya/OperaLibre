@@ -62,6 +62,7 @@ struct Receiving { shown: bool = false, url: str = "", box: u64 = 0, calm: bool 
 enum Msg {
     Status
     Pinned
+    SignInsKept
     Door(DoorMsg)
     Shell(ShellMsg)
     Library(LibraryMsg)
@@ -128,6 +129,7 @@ fn handle(mut a: App, mut p: dom.Page<Msg>, move m: Msg, h: dom.Heard) {
         _ => match m {
             .Status => a.got_status(mut p, h)
             .Pinned => a.got_pin(mut p, h)
+            .SignInsKept => if h.status == 1 { a.forget_old_sign_ins(mut p) }
             .Shell(s) => a.at_shell(mut p, s, h)
             .Library(l) => a.at_library(mut p, l, h)
             .Shelf(s) => a.at_shelf(mut p, s, h)

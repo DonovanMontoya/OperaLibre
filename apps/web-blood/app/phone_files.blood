@@ -8,8 +8,13 @@ namespace app
 /// `late` when it came while the app was open: what is shown already stays, so its picture only counts later.
 struct Folder { name: str, here: Vec<rules.DiskFile> = [], early: Vec<rules.DiskFile> = [], map: rules.MapHere = .None, moved: bool = false, late: bool = false }
 
+struct Rename { folder: str, old: str, name: str }
+
 /// A book being fetched. `missing` for only what it lacks.
 struct Job { id: u32, book: str, title: str, missing: bool, fraction: Option<f64> = .None, running: bool = false, delay: f64 = 500.0, timer: u32 = 0, files: str = "", over: bool = false }
+
+/// One removal from confirmation through both download cancellations and the phone's final reply.
+struct Removal { id: u32, book: str, title: str, finished: bool, one_replied: bool = false, error: str = "" }
 
 /// What was last said about files: for a book's page, or below the button that takes files in.
 struct Notice { book: str = "", words: str = "", imported: bool = false }
@@ -35,6 +40,7 @@ struct Files {
     ready: Map<str, rules.Readiness> = Map.new<str, rules.Readiness>()
     /// The folders asked for, in the order of the answers.
     listed: Vec<str> = []
+    renames: Vec<Rename> = []
     shelf: Map<str, bool> = Map.new<str, bool>()
     /// Those kept since the app was opened. What is shown already stays, so they only count when the server's fails.
     fresh: Map<str, bool> = Map.new<str, bool>()
@@ -42,7 +48,7 @@ struct Files {
     next: u32 = 1
     resumed: bool = false
     notice: Notice = Notice {}
-    asks_to_remove: str = ""
+    removals: Vec<Removal> = []
     /// A book that was finished just now; its copy may go.
     finished: str = ""
     queue: rules.CoverQueue = rules.CoverQueue.new()
@@ -57,9 +63,9 @@ struct Files {
 
 @derive(Copy)
 enum FilesMsg {
-    Roots, Moved, Listed, Maps
-    Get(u32), Retry(u32), Cancel(u32), Remove(u32), MayRemove
-    Resumable, Existing(u32), Reopened(u32), Written(u32), Enqueued(u32), Look(u32), Status(u32), Cancelled(u32), Ended(u32), Removed
+    Roots, Moved, Listed, Renamed, Maps
+    Get(u32), Retry(u32), Cancel(u32), Remove(u32), MayRemove(u32), Stopped(u32), Erased(u32)
+    Resumable(u32), Existing(u32), Reopened(u32), Written(u32), Enqueued(u32), Look(u32), Status(u32), Cancelled(u32), Ended(u32), Removed
     Came(u32, bool), Scopes, Covers, Fetched, Stored
 }
 
@@ -101,9 +107,8 @@ fn App.look_at_phone(mut a: App, mut p: dom.Page<Msg>) {
 
 /// Follows the library: every book with a folder has it listed. An early folder moves to where books are now.
 fn App.settle_files(mut a: App, mut p: dom.Page<Msg>) {
-    if !a.phone.files.finished.is_empty() { let id = a.phone.files.finished.clone(); a.phone.files.finished = ""; a.drop_finished(mut p, id) }
+    if !a.phone.files.finished.is_empty() { let id = std.mem.replace(mut a.phone.files.finished, ""); if a.book_at(id) is .Some(i) { a.remove_download(mut p, i, true) } }
     if !a.phone.files.roots || a.phone.files.asking { return }
-    if !a.phone.files.resumed && a.library.books.len() > 0 { a.phone.files.resumed = true; plugin(mut p, "BackgroundDownloads", "getActiveJobIds", "", .Some(.Phone(.Files(.Resumable)))) }
     if a.phone.files.version == a.library.edition.to_u64() + 1 { return }
     if a.library.books.len() == 0 && a.library.loading { return }
     a.phone.files.version = a.library.edition.to_u64() + 1
@@ -111,7 +116,7 @@ fn App.settle_files(mut a: App, mut p: dom.Page<Msg>) {
     let want: Vec<str> = []
     for b in a.library.books {
         let name = rules.safe_segment(b.id)
-        if a.phone.files.folders.get_cloned(name) is .Some { continue }
+        if a.phone.files.folders.get_view(name) is .Some { continue }
         let (here, early) = (a.phone.files.names.contains(name), a.phone.files.early_names.contains(name))
         if !here && !early { continue }
         if !here { moves.push(line3("rename", "${rules.MEDIA_ROOT}/$name", "${a.book_root()}/$name")) }
@@ -132,19 +137,41 @@ priv fn App.list_folders(a: App, mut p: dom.Page<Msg>) {
 /// The sound of an early version may have an ending that no player knows; it gets the one it has now.
 priv fn App.take_folders(mut a: App, mut p: dom.Page<Msg>, text: str) {
     let got = read_done(text)
-    let fixes: Vec<str> = []
+    let fixes: Vec<Rename> = []
     for i in 0..a.phone.files.listed.len() {
         let name = a.phone.files.listed[i].clone()
-        let moved = if a.phone.files.folders.get_cloned(name) is .Some(f) { f.moved } else { false }
+        // A removal or a newer scan may have invalidated this request.
+        let .Some(pending) = a.phone.files.folders.get_view(name) else { continue }
+        let moved = pending.moved
         let f = Folder { name: name.clone(), late: a.phone.files.late.contains(name), here: if i * 2 < got.len() { listing(got[i * 2]) } else { [] }, early: if i * 2 + 1 < got.len() { listing(got[i * 2 + 1]) } else { [] } }
         for b in a.library.books { if rules.safe_segment(b.id) != name { continue }
-            for t in b.tracks { let (old, now) = (rules.old_track_file(t), rules.track_file(t)); if old != now && rules.listed(f.here, now) is .None { if rules.listed(f.here, old) is .Some(k) { fixes.push(line3("rename", "${a.book_root()}/$name/$old", "${a.book_root()}/$name/$now")); f.here[k].name = now } } }
+            for t in b.tracks {
+                let (old, now) = (rules.old_track_file(t), rules.track_file(t))
+                if old != now && rules.listed(f.here, now) is .None && rules.listed(f.here, old) is .Some { fixes.push(Rename { folder: name.clone(), old, name: now }) }
+            }
             let plain = rules.plain_cover_file(b)
-            if moved && rules.cover_revision(b.cover_art_url) is .None && plain != "cover.jpg" && rules.listed(f.here, plain) is .None { if rules.listed(f.here, "cover.jpg") is .Some(k) { fixes.push(line3("rename", "${a.book_root()}/$name/cover.jpg", "${a.book_root()}/$name/$plain")); f.here[k].name = plain } }
+            if moved && rules.cover_revision(b.cover_art_url) is .None && plain != "cover.jpg" && rules.listed(f.here, plain) is .None && rules.listed(f.here, "cover.jpg") is .Some { fixes.push(Rename { folder: name.clone(), old: "cover.jpg", name: plain }) }
         }
         a.phone.files.folders.insert(name, f)
     }
-    if fixes.len() > 0 { a.disk(mut p, fixes, false, .Files(.Removed)) }
+    if fixes.is_empty() { a.ask_maps(mut p); return }
+    let root_ = a.book_root()
+    let lines = [line3("rename", "$root_/${x.folder}/${x.old}", "$root_/${x.folder}/${x.name}") for x in fixes]
+    a.phone.files.renames = fixes
+    a.disk(mut p, lines, false, .Files(.Renamed))
+}
+
+/// Only change the listing for names the phone actually changed. The old sound file is still playable.
+priv fn App.take_renames(mut a: App, mut p: dom.Page<Msg>, text: str) {
+    let got = read_done(text)
+    let fixes = std.mem.replace(mut a.phone.files.renames, [])
+    for i in 0..std.num.min(got.len(), fixes.len()) {
+        if !got[i].good { continue }
+        let x = fixes[i]
+        let .Some(f) = a.phone.files.folders.remove(x.folder) else { continue }
+        if rules.listed(f.here, x.old) is .Some(k) { f.here[k].name = x.name.clone() }
+        a.phone.files.folders.insert(x.folder.clone(), f)
+    }
     a.ask_maps(mut p)
 }
 
@@ -181,7 +208,10 @@ fn App.weigh_books(mut a: App, mut p: dom.Page<Msg>) {
     a.phone.files.known = true
     a.phone.files.turns += 1
     if any || a.shelf.device_only { a.arrange_shelf() }
-    let _ = p
+    // A retry checks on_phone and the missing files, so even a fast native reply needs the finished scan.
+    if !a.phone.files.resumed && !a.phone.files.asking && a.phone.files.version == a.library.edition.to_u64() + 1 && a.library.books.len() > 0 {
+        plugin(mut p, "BackgroundDownloads", "getActiveJobIds", "", .Some(.Phone(.Files(.Resumable(a.phone.files.turns.to_u32())))))
+    }
 }
 
 /// Lists one book's folder again; what depends on it follows by itself.
@@ -234,23 +264,25 @@ fn App.at_files(mut a: App, mut p: dom.Page<Msg>, m: FilesMsg, h: dom.Heard) {
         }
         .Moved => a.list_folders(mut p)
         .Listed => a.take_folders(mut p, h.text)
+        .Renamed => a.take_renames(mut p, h.text)
         .Maps => a.take_maps(mut p, h.text)
         .Get(i) => if i.to_u64() < a.library.books.len() { let id = a.library.books[i.to_u64()].id.clone(); a.fetch_book(mut p, id, false) }
         .Retry(i) => if i.to_u64() < a.library.books.len() { let id = a.library.books[i.to_u64()].id.clone(); a.fetch_book(mut p, id, true) }
         .Cancel(n) => if a.job(n) is .Some(j) { a.cancel_job(mut p, j) }
-        .Remove(i) => if i.to_u64() < a.library.books.len() {
-            let b = a.library.books[i.to_u64()]
-            a.phone.files.asks_to_remove = b.id.clone()
-            let _ = p.ask("confirm", one("text", "Remove the downloaded copy of ${b.title} from this device? Your listening progress will be kept."), .Some(.Phone(.Files(.MayRemove))))
-        }
-        .MayRemove => {
-            let id = a.phone.files.asks_to_remove.clone()
-            a.phone.files.asks_to_remove = ""
-            if h.status != 1 || id.len() == 0 { return }
+        .Remove(i) => if i.to_u64() < a.library.books.len() { a.remove_download(mut p, i.to_u64(), false) }
+        .MayRemove(n) => if a.removal_at(n) is .Some(k) {
+            if h.status != 1 { let _ = a.phone.files.removals.try_remove(k); return }
+            let id = a.phone.files.removals[k].book.clone()
             if a.player.book == Option<str>.Some(id.clone()) { a.persist(mut p, .Now); a.clear_session(mut p) }
-            if !a.asks_car(mut p, id, false) { a.car_let_go(mut p, id, false) }
+            a.stop_for_removal(mut p, id, n)
         }
-        .Resumable => if h.status == 1 { a.resume_jobs(mut p, h.text) }
+        .Stopped(n) => a.stopped_for_removal(mut p, n, h)
+        .Erased(n) => a.erased_download(mut p, n, h)
+        // A later scan or removal asks again. Its answer supersedes this one, even if this one came last.
+        .Resumable(turns) => if turns.to_u64() == a.phone.files.turns && !a.phone.files.asking && a.phone.files.version == a.library.edition.to_u64() + 1 {
+            a.phone.files.resumed = true
+            if h.status == 1 { a.resume_jobs(mut p, h.text) }
+        }
         .Existing(n) => a.job_exists(mut p, n, h)
         .Reopened(n) => if a.job_at(n) is .Some(k) { let d = read_done(h.text); if d.len() > 0 && d[0].good { a.phone.files.jobs[k].files = d[0].said.clone(); a.enqueue(mut p, n) } else { a.job_failed(mut p, n, "Could not reopen the missing-file retry.") } }
         .Written(n) => { let d = read_done(h.text); if d.len() > 0 && d[0].good { a.enqueue(mut p, n) } else { a.job_failed(mut p, n, if d.len() > 0 { d[0].said.clone() } else { "" }) } }
@@ -291,7 +323,7 @@ priv fn App.resume_jobs(mut a: App, mut p: dom.Page<Msg>, text: str) {
 
 fn App.fetch_book(mut a: App, mut p: dom.Page<Msg>, id: str, missing: bool) {
     let .Some(i) = a.book_at(id) else { return }
-    if a.job_of(id) is .Some { return }
+    if a.job_of(id) is .Some || a.removing(id) { return }
     if !missing && a.player.book == Option<str>.Some(id.clone()) { a.persist(mut p, .Now) }
     let n = a.phone.files.next
     a.phone.files.next += 1
@@ -400,30 +432,65 @@ priv fn App.cancel_job(mut a: App, mut p: dom.Page<Msg>, j: Job) {
     plugin(mut p, "BackgroundDownloads", "cancelBook", one("jobId", a.job_name(j.book, j.missing)), .Some(.Phone(.Files(.Cancelled(j.id)))))
 }
 
-/// Takes a book's copy from the phone, wherever it is.
-priv fn App.drop_book(mut a: App, mut p: dom.Page<Msg>, id: str) {
-    let k = a.scoped("syncEtag:$id")
-    a.forget(mut p, k)
-    for x in [false, true] { plugin(mut p, "BackgroundDownloads", "cancelBook", one("jobId", a.job_name(id, x)), .None) }
-    let n = rules.safe_segment(id)
-    a.disk(mut p, [line2("rmdir", "${a.book_root()}/$n"), line2("rmdir", "${rules.MEDIA_ROOT}/$n")], false, .Files(.Removed))
-    let _ = a.phone.files.folders.remove(n)
-    a.phone.files.names = [x.clone() for x in a.phone.files.names if x != n]
-    a.phone.files.early_names = [x.clone() for x in a.phone.files.early_names if x != n]
+priv fn App.removing(a: App, id: str) -> bool { for r in a.phone.files.removals { if r.book == id { return true } }; false }
+priv fn App.removal_at(a: App, n: u32) -> Option<u64> { for i in 0..a.phone.files.removals.len() { if a.phone.files.removals[i].id == n { return .Some(i) } }; .None }
+
+priv fn App.remove_download(mut a: App, mut p: dom.Page<Msg>, i: u64, finished: bool) {
+    let b = a.library.books[i]
+    let id = b.id.clone()
+    if id.is_empty() || b.source == "device" || a.job_of(id) is .Some || a.removing(id) { return }
+    if finished && (!a.settings.drops || a.phone.files.ready.get_view(id) is .None) { return }
+    let n = a.phone.files.next
+    a.phone.files.next += 1
+    a.phone.files.removals.push(Removal { id: n, book: id.clone(), title: b.title.clone(), finished })
+    if finished { a.stop_for_removal(mut p, id, n); return }
+    let _ = p.ask("confirm", one("text", "Remove the downloaded copy of ${b.title} from this device? Your listening progress will be kept."), .Some(.Phone(.Files(.MayRemove(n)))))
+}
+
+fn App.removal_failed(mut a: App, n: u32, why: str) {
+    let .Some(k) = a.removal_at(n) else { return }
+    a.phone.files.notice = Notice { book: a.phone.files.removals[k].book.clone(), words: why.clone() }
+    let _ = a.phone.files.removals.try_remove(k)
+}
+
+/// A persisted job may still be writing even when the page has no download to show.
+fn App.car_let_go(mut a: App, mut p: dom.Page<Msg>, n: u32) {
+    let .Some(k) = a.removal_at(n) else { return }
+    let id = a.phone.files.removals[k].book.clone()
+    for missing in [false, true] { plugin(mut p, "BackgroundDownloads", "cancelBook", one("jobId", a.job_name(id, missing)), .Some(.Phone(.Files(.Stopped(n))))) }
+}
+priv fn App.stopped_for_removal(mut a: App, mut p: dom.Page<Msg>, n: u32, h: dom.Heard) {
+    let .Some(k) = a.removal_at(n) else { return }
+    if h.status != 1 { a.phone.files.removals[k].error = if h.text.len() > 0 { h.text.clone() } else { "Could not cancel the download." } }
+    if !a.phone.files.removals[k].one_replied { a.phone.files.removals[k].one_replied = true; return }
+    let r = a.phone.files.removals[k].clone()
+    if !r.error.is_empty() { a.removal_failed(n, r.error); return }
+    let name = rules.safe_segment(r.book)
+    a.disk(mut p, [line2("rmdir", "${a.book_root()}/$name"), line2("rmdir", "${rules.MEDIA_ROOT}/$name")], false, .Files(.Erased(n)))
+}
+
+priv fn App.erased_download(mut a: App, mut p: dom.Page<Msg>, n: u32, h: dom.Heard) {
+    let .Some(k) = a.removal_at(n) else { return }
+    let r = a.phone.files.removals[k].clone()
+    let got = read_done(h.text)
+    if h.status != 1 || got.len() != 2 || !got[0].good || !got[1].good {
+        let why = "Could not remove the download."
+        for d in got { if !d.good && !d.said.is_empty() { why = d.said.clone(); break } }
+        a.removal_failed(n, why)
+        // One folder may have gone even though the other could not be removed.
+        a.look_at_book(mut p, r.book)
+        return
+    }
+    let _ = a.phone.files.removals.try_remove(k)
+    let key = a.scoped("syncEtag:${r.book}")
+    a.forget(mut p, key)
+    let name = rules.safe_segment(r.book)
+    let _ = a.phone.files.folders.remove(name)
+    a.phone.files.names = [x.clone() for x in a.phone.files.names if x != name]
+    a.phone.files.early_names = [x.clone() for x in a.phone.files.early_names if x != name]
     a.weigh_books(mut p)
     a.arrange_shelf()
-}
-priv fn App.drop_finished(mut a: App, mut p: dom.Page<Msg>, id: str) {
-    let .Some(i) = a.book_at(id) else { return }
-    let b = a.library.books[i]
-    if !a.settings.drops || b.source == "device" || a.job_of(id) is .Some || a.phone.files.ready.get_cloned(id) is .None { return }
-    if !a.asks_car(mut p, id, true) { a.car_let_go(mut p, id, true) }
-}
-/// Nothing plays from these files any more.
-fn App.car_let_go(mut a: App, mut p: dom.Page<Msg>, id: str, finished: bool) {
-    let title = if a.book_at(id) is .Some(i) { a.library.books[i].title.clone() } else { "" }
-    a.drop_book(mut p, id)
-    a.phone.files.notice = Notice { book: id.clone(), words: if finished { "Removed the finished download of $title" } else { "Download removed" } }
+    a.phone.files.notice = Notice { book: r.book.clone(), words: if r.finished { "Removed the finished download of ${r.title}" } else { "Download removed" } }
 }
 
 /// A cover that came from the server is kept for the next time, one after another, and the oldest make room.

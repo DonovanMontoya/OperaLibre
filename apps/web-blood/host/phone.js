@@ -86,7 +86,12 @@ const acts = {
     const does = {
       list: path => fs("readdir", { path }), uri: path => fs("getUri", { path }).then(x => x.uri), src: path => fs("getUri", { path }).then(x => tools.cap.convertFileSrc(x.uri)), stat: path => fs("stat", { path }),
       mkdir: async path => { const there = () => fs("stat", { path }).then(x => x.type === "directory", () => false); if (await there()) return; try { await fs("mkdir", { path, recursive: true }); } catch (x) { if (!await there()) throw x; } },
-      rmdir: path => fs("rmdir", { path, recursive: true }), delete: path => fs("deleteFile", { path }), gone: path => tools.cap.nativePromise("Filesystem", "deleteFile", { path }).catch(() => 0),
+      // A book normally has only one of its two possible folders. Only explicit absence counts as removed.
+      rmdir: async path => {
+        try { await fs("rmdir", { path, recursive: true }); }
+        catch (x) { if (x?.code !== "OS-PLUG-FILE-0008" && (x?.code || x?.message !== "File does not exist.")) throw x; }
+      },
+      delete: path => fs("deleteFile", { path }), gone: path => tools.cap.nativePromise("Filesystem", "deleteFile", { path }).catch(() => 0),
       rename: (from, to) => fs("rename", { from, to, toDirectory: "DATA" }), read: async path => read.decode(unletter((await fs("readFile", { path })).data)), write: (path, text) => fs("writeFile", { path, data: letters_of(write.encode(text)) }), hold: path => fs("writeFile", { path, data: letters_of(held) }),
       // A picked file is copied into the app. Bytes that are letters already are written as they are.
       copy: async (from, path) => { const { uri } = await fs("getUri", { path }); await tools.cap.nativePromise("FilePicker", "copyFile", { from, to: uri, overwrite: true }); }, raw: (path, data) => fs("writeFile", { path, data }), keep: (path, name) => { const b = tools.bytes[name]; delete tools.bytes[name]; return fs("writeFile", { path, data: letters_of(b) }); },
@@ -110,9 +115,11 @@ const acts = {
     await acts.library({ key, path }, async (there, said, etag) => { if (!there) return answer(0, ""); const books = JSON.parse(typeof said === "string" ? said : read.decode(said)); for (const b of books) if (b.id === id) b.progress = progress; tools.bytes.mended = write.encode(JSON.stringify(books)); await acts.shelve({ key, path, hold: "mended", etag, at: Date.now() }, answer); });
   },
   async shelve({ key, hold, etag, at, path }, answer) {
-    const b = tools.bytes[hold]; delete tools.bytes[hold]; if (!b) return answer(0, ""); const dir = path.slice(0, path.lastIndexOf("/"));
-    const file = async () => { await acts.disk({ row: true, all: [["mkdir", dir], ["write", path, `{"cachedAt":${at},"books":${read.decode(b)}${etag ? `,"etag":${JSON.stringify(etag)}` : ""}}`]] }, (_, s) => { if (JSON.parse(s).some(x => !x[0])) throw Error("full"); }); };
-    const l = await Promise.allSettled([tools.db("readwrite", s => s.put({ cachedAt: at, etag, bytes: b.buffer }, key)), file()]); answer(l.some(x => x.status === "fulfilled") ? 1 : 0, "");
+    const text = read.decode(tools.bytes[hold]); delete tools.bytes[hold]; const dir = path.slice(0, path.lastIndexOf("/"));
+    let books; try { books = JSON.parse(text); } catch { return answer(0, ""); }
+    if (!Array.isArray(books)) return answer(0, "");
+    const file = async () => { await acts.disk({ row: true, all: [["mkdir", dir], ["write", path, `{"cachedAt":${at},"books":${text}${etag ? `,"etag":${JSON.stringify(etag)}` : ""}}`]] }, (_, s) => { if (JSON.parse(s).some(x => !x[0])) throw Error("full"); }); };
+    const l = await Promise.allSettled([tools.db("readwrite", s => s.put({ cachedAt: at, etag, books }, key)), file()]); answer(l.some(x => x.status === "fulfilled") ? 1 : 0, "");
   },
   // Some bytes of a sound file, each as the character of its number, since the app takes nothing but texts. A file server that ignores the range sends all of a gigabyte, of which only these are kept.
   async part({ src, at, n }, answer) {

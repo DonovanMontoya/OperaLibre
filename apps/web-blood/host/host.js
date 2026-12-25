@@ -71,8 +71,16 @@ export async function open(bytes, root) {
   const eyes = new Map(), sized = new Set();
   const near = (node, how) => { const [, on, rootMargin] = how.split("|"), root = on ? node.closest(on) : null; let eye = eyes.get(how); if (eye?.at !== root) { eye?.see.disconnect(); eye = { at: root, see: new IntersectionObserver(all => { const l = [...new Map(all.map(x => [x.target, x])).values()].map(x => [x.target, how, x.isIntersecting ? 1 : 0, 0, x.boundingClientRect.width, x.boundingClientRect.height]); setTimeout(() => tell_all(l)); }, { root, rootMargin }) }; eyes.set(how, eye); } eye.see.observe(node); };
   const sizes = new ResizeObserver(all => requestAnimationFrame(() => tell_all(all.filter(x => x.target.isConnected).map(x => [x.target, x.target.$size, x.target.scrollWidth, x.target.scrollHeight, x.contentRect.width, x.contentRect.height]))));
+  // A removal lists the root followed by every descendant, including nodes mounted elsewhere.
+  function releaseNode(id, root) {
+    const node = nodes[id];
+    if (sized.delete(node)) sizes.unobserve(node);
+    if (node.$mark) node.$mark.remove();
+    if (root || node.$mark) node.remove();
+    nodes[id] = undefined;
+  }
   // Letters that arrive late change how much fits without changing the size of what they are in.
-  document.fonts?.addEventListener("loadingdone", () => { for (const x of sized) if (x.isConnected) { sizes.unobserve(x); sizes.observe(x); } else sized.delete(x); });
+  document.fonts?.addEventListener("loadingdone", () => { for (const x of sized) if (x.isConnected) { sizes.unobserve(x); sizes.observe(x); } else { sizes.unobserve(x); sized.delete(x); } });
   // Files somebody chose stay here under the name in "change.file-NAME"; the app learns their names, sizes and types, and
   // only this script ever reads them. With .clear the same file can be chosen again.
   const files = {}, took = (how, t) => { const l = files[/file-(\w+)/.exec(how)[1]] = [...t.files]; if (how.includes(".clear")) t.value = ""; return JSON.stringify(l.map(({ name, size, type }) => ({ name, size, type }))); };
@@ -167,17 +175,46 @@ export async function open(bytes, root) {
       const to = on === "document" ? document : on === "popout" ? popped?.document : window, [kind] = event.split(/[.=]/), tell = x => { if (meant(event, x) && !(outside && x.target?.closest?.(outside))) { if (event.includes(".prevent")) x.preventDefault(); answer(seen(), x.key ?? x.data ?? ""); } }; if (!to) return;
       const early = event.includes(".capture"); to.addEventListener(kind, tell, early); until(id, () => to.removeEventListener(kind, tell, early));
     },
-    // Large things that outlive the page, in the same place and under the same names as the React app has them. Its own
-    // records hold the books as objects; these hold the server's answer as it came.
+    // Store the same catalogue as React. Earlier builds kept the server's answer as bytes.
     async get({ key }, answer) {
       try { const r = await db("readonly", s => s.get(key)), books = r?.books ?? (Array.isArray(r) ? r : null); answer(r ? 1 : 0, r?.bytes ? new Uint8Array(r.bytes) : books ? JSON.stringify(books) : "", r?.etag ?? ""); } catch { answer(0, ""); }
     },
-    // Small records: `or` is where one stood before servers had names, and the answer's tag says where it was found.
-    async record({ key, or }, answer) { try { for (const k of [key, or]) { const r = await db("readonly", s => s.get(k)); if (r) return answer(1, JSON.stringify(r), k); } answer(0, ""); } catch { answer(0, ""); } },
+    // Look up and move a legacy checkpoint in one transaction. Another tab's scoped write must win.
+    async record({ key, or, book }, answer) {
+      let value;
+      try {
+        await db("readwrite", s => {
+          const scoped = s.get(key);
+          scoped.onsuccess = () => {
+            value = scoped.result;
+            if (value !== undefined) return;
+            const legacy = s.get(or);
+            legacy.onsuccess = () => {
+              if (!legacy.result || legacy.result.bookId !== book) return;
+              value = legacy.result;
+              s.put(value, key);
+              s.delete(or);
+            };
+          };
+          return scoped;
+        });
+      } catch (x) {
+        // Even if the move rolled back, the legacy copy is still usable.
+        if (value) console.warn("Could not migrate cached progress", x);
+      }
+      if (value) answer(1, JSON.stringify(value)); else answer(0, "");
+    },
     async records({ from }, answer) { try { const all = []; for (const k of from) all.push(...await db("readonly", s => s.getAll(IDBKeyRange.bound(k, k.slice(0, -1) + ";", false, true)))); answer(1, JSON.stringify(all)); } catch { answer(0, "[]"); } },
-    async note({ key, value }) { try { await db("readwrite", s => s.put(value, key)); } catch (x) { console.warn("Could not cache listening progress", x); } },
-    async drop({ key }) { try { await db("readwrite", s => s.delete(key)); } catch { /* it stays */ } },
-    async put({ key, hold, etag, at }, answer) { const bytes = held_bytes[hold]; delete held_bytes[hold]; try { if (!bytes) throw 0; await db("readwrite", s => s.put({ cachedAt: at, etag, bytes: bytes.buffer }, key)); answer(1, ""); } catch { answer(0, ""); } },
+    async note({ key, value }, answer) {
+      try { await db("readwrite", s => s.put(value, key)); }
+      catch (x) { console.warn("Could not cache listening progress", x); return answer(0, ""); }
+      answer(1, "");
+    },
+    async put({ key, hold, etag, at }, answer) {
+      const bytes = held_bytes[hold]; delete held_bytes[hold];
+      try { const books = JSON.parse(read.decode(bytes)); if (!Array.isArray(books)) return answer(0, ""); await db("readwrite", s => s.put({ cachedAt: at, etag, books }, key)); answer(1, ""); }
+      catch { answer(0, ""); }
+    },
     // The place of each text in the order people of this language expect; equal ones share theirs.
     rank({ texts, ...how }, answer) {
       const c = new Intl.Collator(undefined, how), all = texts.map((_, i) => i).sort((a, b) => c.compare(texts[a], texts[b])), out = new Array(all.length); let n = 0;
@@ -337,11 +374,11 @@ export async function open(bytes, root) {
       case 4: { const x = nodes[num()], name = name_(), v = worded(name_()); if (name === "style") x.style.cssText = v; else x.setAttribute(name, v); break; }
       case 5: nodes[num()].removeAttribute(name_()); break;
       case 6: { const x = nodes[num()], name = name_(), v = name_(); if (name === "checked") x.checked = v !== ""; else if (name === "beside") x.$mark = document.createComment(""); else if (name === "home") x.$home = homes[v]; else if (name in firsts) later.push(() => firsts[name](x, v)); else if (x.tagName === "SELECT") later.push(() => { if (x.value !== v) x.value = v; }); else if (x[name] !== v) x[name] = v; break; }
-      case 7: { const x = nodes[num()], name = name_(); if (name.startsWith("near|")) { later.push(() => near(x, name)); break; } if (name.startsWith("size")) { x.$size = name; sized.add(x); later.push(() => { if (name === "size.now") { const b = x.getBoundingClientRect(); if (tell(x, name, x.scrollWidth, x.scrollHeight, b.width, b.height, 0)) apply(); } sizes.observe(x); }); break; } const [kind] = name.split(/[.=]/); x.$on ??= new Map(); if (!x.$on.has(kind)) x.addEventListener(kind, heard); x.$on.set(kind, name); break; }
+      case 7: { const x = nodes[num()], name = name_(); if (name.startsWith("near|")) { later.push(() => near(x, name)); break; } if (name.startsWith("size")) { x.$size = name; sized.add(x); later.push(() => { if (!sized.has(x)) return; if (name === "size.now") { const b = x.getBoundingClientRect(); if (tell(x, name, x.scrollWidth, x.scrollHeight, b.width, b.height, 0)) apply(); } if (sized.has(x)) sizes.observe(x); }); break; } const [kind] = name.split(/[.=]/); x.$on ??= new Map(); if (!x.$on.has(kind)) x.addEventListener(kind, heard); x.$on.set(kind, name); break; }
       // Something that belongs over everything stands at the end of the page, and a mark keeps its place among the others.
       case 8: { const p = nodes[num()], x = nodes[num()], k = num(), n = k ? nodes[k] : undefined, next = n?.$mark ?? n, to = x.$home ?? p; if (x.$mark && !x.parentNode) document.body.append(x); // An element that moves takes the keyboard along, which browsers let go.
         const held = x.isConnected && x.contains(document.activeElement) ? document.activeElement : null; to.insertBefore(x.$mark ?? x, next?.parentNode === to ? next : null); held?.focus({ preventScroll: true }); break; }
-      case 9: { const gone = num(), all = num(); nodes[gone].$mark?.remove(); nodes[gone].remove(); nodes[gone] = undefined; for (let k = 1; k < all; k++) { const id = num(); if (nodes[id].$mark) nodes[id].remove(); nodes[id] = undefined; } break; }
+      case 9: { const gone = num(), all = num(); releaseNode(gone, true); for (let k = 1; k < all; k++) releaseNode(num(), false); break; }
       case 10: { const id = num(), what = text(), d = JSON.parse(text()); later.push(() => asks[what](d, (...x) => id && answer(id, ...x), id)); break; }
       // Bytes for something asked for after them.
       case 11: { const name = text(), l = num(); held_bytes[name] = b.slice(i, i + l); i += l; break; }

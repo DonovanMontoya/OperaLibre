@@ -76,8 +76,22 @@ for (const [width, height] of [[1300, 900], [390, 844]]) for (const engine of ["
 labs(on("rust", null), [], { name: "a release without the other server" });
 labs(on("rust", offers("rust", { canSwitch: false, message: "Not with this data." })), [["the server", lab("Blood server")], ["the switch does nothing", p => p.locator(".experiment-switch").first().click({ force: true, timeout: 500 }).catch(() => 0)]], { name: "the other server does not fit" });
 labs({ ...on("blood"), "GET /api/update": [502, { message: "Could not check for updates: offline" }] }, [["the server", lab("Blood server")]], { name: "the way back without a release" });
+labs({ ...on("blood"), "GET /api/update/channel": no("Channel unavailable") }, [["the server", lab("Blood server")]], { name: "the way back without a channel check" });
 labs({ ...on("rust"), "POST /api/update/install": slow(100, no("The update package holds another kind of server.")) }, [["the server", lab("Blood server")], ["refused", click(".experiment-switch"), [true]]], { name: "the other server is refused", settle: 8 });
-for (const engine of ["rust", "blood"]) go(`from the ${engine} server to the other`, () => { let left = 0; const to = offers(engine).engine; return admin({ ...on(engine), "POST /api/update/install": ({ body }) => { if (body.engine !== to || body.version !== "1.2.0" || body.channel !== "stable") return no("Asked for something else"); left = 1; return ok({ version: "1.2.0", restarting: true }); }, "GET /api/update/channel": () => left && left++ < 2 ? "drop" : ok({ engine: left ? to : engine, channel: "stable", currentVersion: "1.2.0" }) }); }, [at("Experiments"), ["the server", lab("Blood server")], ["restarting", click(".experiment-switch"), [true]], ["back again", wait(4700)]], { width: 1300, height: 900, settle: 8 });
+for (const [engine, legacy] of [["rust", false], ["blood", false], ["blood", true]]) go(`from the ${engine} server to the other${legacy ? " without an engine field" : ""}`, () => {
+  let left = 0;
+  const version = legacy ? "0.5.9" : "1.2.0", other = offers(engine, { version });
+  return admin({ ...on(engine, other),
+    "POST /api/update/install": ({ body }) => {
+      if (body.engine !== other.engine || body.version !== version || body.channel !== "stable") return no("Asked for something else");
+      left = 1;
+      return ok({ version, restarting: true });
+    },
+    "GET /api/update/channel": () => left && left++ < 2 ? "drop" : ok({
+      engine: left ? (legacy ? undefined : other.engine) : engine, channel: "stable", currentVersion: left ? version : "1.2.0"
+    })
+  });
+}, [at("Experiments"), ["the server", lab("Blood server")], ["restarting", click(".experiment-switch"), [true]], ["back again", wait(4700)]], { width: 1300, height: 900, settle: 8 });
 labs({ "GET /api/experimental-features/book-gifts": ok({ enabled: true, configured: true, canSend: true }), "PUT /api/experimental-features/book-gifts/enabled": ({ body }) => ok({ ...body, configured: true, canSend: false }) }, [["gifts", lab("Book gifts")], ["kept", click(".experiment-switch"), [false]], ["off", click(".experiment-switch"), [true]]], { name: "gifts are turned off", hide: [".experiment-body"], ignore: [...quiet, /book-gifts\/(config|setup|owner)/, /gift/] });
 labs({ "GET /api/experimental-features/agent-access": no("Broken") }, [["assistants", lab("AI assistants")]], { name: "an experiment that fails" });
 const addon = more => ({ ...ADDON, ...more }), GONE = { installed: false, enabled: false, installedVersion: null, canInstall: true };
@@ -150,7 +164,7 @@ audible({ "GET /api/libation/status": ok({ ...LIB, enabled: false, accounts: [] 
 // The bytes of a file stay with the browser: nothing of them is anywhere in the app's memory after they were chosen, sent or fetched.
 const MARK = "never-in-here:", big = Buffer.from(MARK.repeat(100000)), KEEP = "{ const real = WebAssembly.instantiateStreaming; WebAssembly.instantiateStreaming = async (...x) => { const r = await real.call(WebAssembly, ...x); globalThis.$wasm ??= r.instance.exports.memory; return r; }; }";
 // With `known`, something that must be there, to be sure that the search finds what there is.
-const clean = known => p => p.evaluate(([mark, known]) => { if (!globalThis.$wasm) { if (document.documentElement.innerHTML.includes("app.wasm")) throw Error("no memory to look at"); return; } const m = new Uint8Array($wasm.buffer), count = s => { const w = new TextEncoder().encode(s); let n = 0; for (let i = m.indexOf(w[0]); i >= 0; i = m.indexOf(w[0], i + 1)) if (w.every((b, k) => m[i + k] === b)) n++; return n; }, seen = count(mark); if (!count(known)) throw Error(`${known} not found`); if (seen) throw Error(`${seen} pieces of the file in ${m.length} bytes`); }, [MARK, known]);
+const clean = known => p => p.evaluate(([mark, known]) => { if (!globalThis.$wasm) { if (document.querySelector('script[src*="blood-entry.js"]')) throw Error("no memory to look at"); return; } const m = new Uint8Array($wasm.buffer), count = s => { const w = new TextEncoder().encode(s); let n = 0; for (let i = m.indexOf(w[0]); i >= 0; i = m.indexOf(w[0], i + 1)) if (w.every((b, k) => m[i + k] === b)) n++; return n; }, seen = count(mark); if (!count(known)) throw Error(`${known} not found`); if (seen) throw Error(`${seen} pieces of the file in ${m.length} bytes`); }, [MARK, known]);
 const whole = body => { if (body.split(MARK).length !== 100001) throw Error("not all of the file came"); };
 go("a large book stays out of the app", admin({ "POST /api/library/upload": ({ body }) => { whole(body); return ok(some); } }), [["opened", click(".upload-icon-button")], ["sent", all(chosen(file("Big.m4b", big, "audio/mp4")), clean("Big.m4b"), press("Upload to library"), p => p.locator(".upload-audiobook-card").waitFor({ state: "detached" }), clean("Library operations"))]], { init: KEEP, settle: 8 });
 go("a backup stays out of the app", admin({ "GET /api/admin/backup": [200, big, { "content-disposition": 'attachment; filename="b.json"' }], "GET /api/books/b2/readalong.epub": [200, big, { "content-type": "application/epub+zip" }] }), [["overview", open], ["exported", async p => { const d = p.waitForEvent("download"); await press("Export backup")(p); await d; await wait(300)(p); await clean("Server backup downloaded")(p); }]], { init: KEEP, settle: 8 });

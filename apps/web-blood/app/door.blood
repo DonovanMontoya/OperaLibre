@@ -7,6 +7,10 @@ const LONGEST_WORD: str = "1024"
 
 struct Door {
     url: str = ""
+    /// Change server clears the active URL before showing this form.
+    previous: Option<str> = .None
+    /// The validated address and kind sent for a health check. The form stays editable while it runs.
+    checking: Option<(str, bool)> = .None
     name: str = ""
     word: str = ""
     again: str = ""
@@ -34,26 +38,40 @@ fn App.at_door(mut a: App, mut p: dom.Page<Msg>, m: DoorMsg, h: dom.Heard) {
         .Again => a.door.again = h.text.clone()
         .Token => a.door.token = std.text.trim(h.text).clone()
         .Connect => {
+            if a.door.busy { return }
+            let url = match a.checked_address(a.door.url) {
+                .Ok(u) => u
+                .Err(why) => { a.door.error = why; return }
+            }
+            if url.len() == 0 { a.door.error = "Server URL is required."; return }
             a.door.busy = true
             a.door.tries += 1
             a.door.error = ""
-            let url = rules.server_address(a.door.url)
+            a.door.checking = .Some((url.clone(), a.door.jelly))
             let r = Request { method: "GET", url: "${if url == a.env.origin { "" } else { url }}${if a.door.jelly { "/System/Info/Public" } else { "/api/health" }}", timeout: 8000, credentials: "same-origin" }
             let _ = p.ask("fetch", r.write(), .Some(.Door(.Reached)))
         }
         .Reached => {
+            let .Some((url, jelly)) = std.mem.replace(mut a.door.checking, .None) else { return }
             a.door.busy = false
-            if !went_well(h) { a.door.error = if h.status == 0 { said(h, "Could not reach that server.") } else { "${if a.door.jelly { "Jellyfin" } else { "Server" }} responded ${h.status}." }; return }
-            let id = std.text.trim(text_in(h.text, if a.door.jelly { "Id" } else { "serverId" })).clone()
-            if a.door.jelly && id.len() == 0 { a.door.error = "This address did not return Jellyfin server information."; return }
-            // The sign-ins and other addresses of one kind of server are nothing to the other.
-            if a.door.jelly != a.is_jelly() { a.keep(mut p, CREDENTIALS, "{}"); a.keep(mut p, ALIASES, "[]"); a.forget(mut p, SERVER_ID) }
-            let url = rules.server_address(a.door.url)
+            if !went_well(h) { a.door.error = if h.status == 0 { said(h, "Could not reach that server.") } else { "${if jelly { "Jellyfin" } else { "Server" }} responded ${h.status}." }; return }
+            let id = rules.read_server_id(h.text)
+            if jelly && id is .None { a.door.error = NO_JELLYFIN; return }
+            // A different server can also turn up at a familiar address. Older servers may have no ID.
+            let previous = a.door.previous ?? a.stored(SERVER_URL) ?? a.stored(SERVER_IDENTITY) ?? a.default_url()
+            let changed = jelly != a.is_jelly() || url != previous || rules.is_other_server(a.stored(SERVER_ID), id)
+            if changed {
+                a.session = .None
+                a.settings.aliases = Aliases {}
+                a.keep(mut p, CREDENTIALS, "{}")
+                a.keep(mut p, ALIASES, "[]")
+                if id is .None { a.forget(mut p, SERVER_ID) }
+            }
             a.keep(mut p, SERVER_URL, url)
-            a.keep(mut p, SERVER_TYPE, if a.door.jelly { "jellyfin" } else { "operalibre" })
+            a.keep(mut p, SERVER_TYPE, if jelly { "jellyfin" } else { "operalibre" })
             a.keep(mut p, SERVER_IDENTITY, url)
             a.phone.returns = false
-            if id.len() > 0 { a.keep(mut p, SERVER_ID, id) }
+            if id is .Some(s) { a.keep(mut p, SERVER_ID, s) }
             a.go(.Loading)
             a.check(mut p)
         }
@@ -90,10 +108,13 @@ fn App.at_door(mut a: App, mut p: dom.Page<Msg>, m: DoorMsg, h: dom.Heard) {
         .Kind => { a.door.jelly = !a.door.jelly; a.door.url = a.default_url(); a.door.error = ""; if a.door.jelly { a.fetch_part(mut p, .Jelly, false) } }
         .Demo => { a.keep(mut p, DEMO_MODE, "true"); a.open_demo(mut p) }
         .ChangeServer => {
+            let previous = a.stored(SERVER_URL)
             a.session = .None
-            if a.env.keeps_tokens() { a.keep(mut p, CREDENTIALS, "{}"); a.keep(mut p, ALIASES, "[]") }
+            a.keep(mut p, CREDENTIALS, "{}")
+            if a.env.keeps_tokens() { a.keep(mut p, ALIASES, "[]") }
             a.forget(mut p, SERVER_URL)
             a.go(.Server)
+            a.door.previous = previous
         }
     }
 }

@@ -1,0 +1,66 @@
+namespace app
+
+priv fn expect_blood(channel: dom.Heard, server: dom.Heard) {
+    for channel_first in [false, true] {
+        let a = App { env: Env {} }
+        let p = dom.Page.new<Msg>()
+        a.admin.open = true
+        a.admin.server = ServerCare { checking: true, left: 3, channel_engine: .Some("rust") }
+        if channel_first { a.at_server(mut p, .Checked(.Channel), channel) }
+        a.at_server(mut p, .Checked(.Server), server)
+        if !channel_first { a.at_server(mut p, .Checked(.Channel), channel) }
+        a.at_server(mut p, .Checked(.Web), dom.Heard { status: 502 })
+        assert !a.admin.server.checking
+        assert a.admin.server.engine == "blood"
+    }
+}
+
+test "either update response can identify the Blood server, in either order" {
+    let blood = dom.Heard { status: 200, text: "{\"engine\":\"blood\",\"currentVersion\":\"0.5.9\",\"channel\":\"stable\"}" }
+    let down = dom.Heard { status: 502 }
+    expect_blood(blood, down)
+    expect_blood(down, blood)
+    expect_blood(dom.Heard { status: 200, text: "{\"currentVersion\":\"0.5.9\"}" }, blood)
+}
+
+test "a switch needs the requested version and engine, and only Rust may omit its engine" {
+    let a = App { env: Env {} }
+    let p = dom.Page.new<Msg>()
+    let old = dom.Heard { status: 200, text: "{\"currentVersion\":\"0.5.9\",\"channel\":\"stable\"}" }
+    a.admin.server.restart = Restart { target: "0.5.9", engine: "blood", until: 120000.0 }
+    a.at_server(mut p, .RestartSeen, old)
+    assert a.admin.server.restart.target == "0.5.9"
+    a.at_server(mut p, .RestartSeen, dom.Heard { status: 200, text: "{\"currentVersion\":\"0.5.8\",\"engine\":\"blood\"}" })
+    assert a.admin.server.restart.target == "0.5.9"
+    a.at_server(mut p, .RestartSeen, dom.Heard { status: 200, text: "{\"currentVersion\":\"0.5.9\",\"engine\":\"blood\"}" })
+    assert a.admin.server.restart.target.is_empty()
+    a.admin.server.restart = Restart { target: "0.5.9", engine: "rust", until: 120000.0 }
+    a.at_server(mut p, .RestartSeen, dom.Heard { status: 200, text: "{\"currentVersion\":\"0.5.8\"}" })
+    assert a.admin.server.restart.target == "0.5.9"
+    a.at_server(mut p, .RestartSeen, old)
+    assert a.admin.server.restart.target.is_empty()
+}
+
+test "a rollback to Blood reports the update result instead of reloading" {
+    let a = App { env: Env {}, now: 121000.0 }
+    let p = dom.Page.new<Msg>()
+    a.admin.open = true
+    a.admin.server.engine = "blood"
+    a.admin.server.installing = true
+    a.admin.server.restart = Restart { target: "0.5.9", engine: "rust", until: 120000.0 }
+    a.at_server(mut p, .RestartSeen, dom.Heard { status: 200, text: "{\"currentVersion\":\"0.5.9\",\"engine\":\"blood\"}" })
+    assert !a.admin.server.updating()
+    assert a.admin.server.engine == "blood"
+    a.at_server(mut p, .StayedBehind, dom.Heard { status: 200, text: "{\"lastUpdateResult\":\"Restored the previous server\"}" })
+    assert a.admin.error == "The server did not change over. Restored the previous server"
+}
+
+test "an ordinary update waits for the version alone" {
+    let a = App { env: Env {} }
+    let p = dom.Page.new<Msg>()
+    a.admin.server.restart = Restart { target: "0.6.0", until: 120000.0 }
+    a.at_server(mut p, .RestartSeen, dom.Heard { status: 200, text: "{\"currentVersion\":\"0.5.9\",\"engine\":\"blood\"}" })
+    assert a.admin.server.restart.target == "0.6.0"
+    a.at_server(mut p, .RestartSeen, dom.Heard { status: 200, text: "{\"currentVersion\":\"0.6.0\",\"engine\":\"blood\"}" })
+    assert a.admin.server.restart.target.is_empty()
+}

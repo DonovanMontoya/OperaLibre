@@ -6,13 +6,15 @@ const site = useViteServer();
 
 type Engine = 'rust' | 'blood';
 type Fake = {
-  engine: Engine;
+  engine: Engine | undefined;
   other: { engine: Engine; version: string; canSwitch: boolean; message: string | null } | null;
   /** The release server cannot be reached. */
   offline: boolean;
+  channelOffline?: boolean;
   owner: boolean;
-  /** What answers after the restart. */
-  arrives: Engine;
+  /** Older Rust servers omit the engine when they answer. */
+  arrives: Engine | undefined;
+  arrivalVersion?: string;
   lastResult: string | null;
   asked: unknown[];
 };
@@ -26,6 +28,7 @@ async function openExperiments(page: Page, more: Partial<Fake> = {}) {
   await page.addInitScript(() => localStorage.setItem('operalibre.serverUrl', location.origin));
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname;
+    const currentVersion = fake.asked.length ? fake.arrivalVersion ?? '0.6.0' : '0.6.0';
     // The server is gone for a moment while the other one takes its place.
     if (away > 0 && path === '/api/update/channel') { away -= 1; return route.abort(); }
     let body: unknown = [];
@@ -33,15 +36,18 @@ async function openExperiments(page: Page, more: Partial<Fake> = {}) {
     else if (path === '/api/auth/me') body = user();
     else if (path === '/api/books') body = library(1);
     else if (path === '/api/users') body = [user()];
-    else if (path === '/api/update/channel') body = { engine: fake.engine, channel: 'stable', currentVersion: '0.6.0' };
-    else if (path === '/api/update/install') {
-      fake.asked.push(route.request().postDataJSON());
+    else if (path === '/api/update/channel') {
+      if (fake.channelOffline) return route.fulfill({ status: 502, json: { message: 'Channel unavailable' } });
+      body = { engine: fake.engine, channel: 'stable', currentVersion };
+    } else if (path === '/api/update/install') {
+      const request = route.request().postDataJSON();
+      fake.asked.push(request);
       fake.engine = fake.arrives;
       away = 1;
-      body = { version: '0.6.0', restarting: true };
+      body = { version: request.version, restarting: true };
     } else if (path === '/api/update') {
       if (fake.offline) return route.fulfill({ status: 502, json: { message: 'Could not check for updates: offline' } });
-      body = { engine: fake.engine, otherServer: fake.other, channel: 'stable', currentChannel: 'stable', currentVersion: '0.6.0', latestVersion: '0.6.0',
+      body = { engine: fake.engine, otherServer: fake.other, channel: 'stable', currentChannel: 'stable', currentVersion, latestVersion: '0.6.0',
         updateAvailable: false, canAutoUpdate: true, platform: 'linux-x64', releaseUrl: 'https://example.test/', publishedAt: null, notes: null, message: null,
         lastUpdateResult: fake.lastResult };
     } else if (path === '/api/frontend-update') body = { currentVersion: '0.6.0', latestVersion: '0.6.0', updateAvailable: false, canAutoUpdate: true, releaseUrl: '', publishedAt: null, notes: null, message: null };
@@ -91,6 +97,17 @@ for (const from of ['rust', 'blood'] as const) {
   });
 }
 
+test('the standard 0.5.9 server can confirm a return without an engine field', async ({ page }) => {
+  const other = { ...offer('rust'), version: '0.5.9' };
+  const fake = await openExperiments(page, { engine: 'blood', other, arrives: undefined, arrivalVersion: '0.5.9' });
+  await entry(page).click();
+  page.once('dialog', dialog => void dialog.accept());
+  const reloaded = page.waitForEvent('load');
+  await toggle(page).click();
+  await reloaded;
+  expect(fake.asked).toEqual([{ channel: 'stable', version: '0.5.9', engine: 'rust' }]);
+});
+
 test('nothing shows when no release has the other server, or to an administrator who is no owner', async ({ page }) => {
   const fake = await openExperiments(page, { other: null });
   await expect(entry(page)).toHaveCount(0);
@@ -108,16 +125,32 @@ test('the way back shows on a Blood server that cannot reach a release', async (
   await expect(page.getByText('The latest release could not be read', { exact: false })).toBeVisible();
 });
 
-test('a server that did not take over is told with the reason', async ({ page }) => {
-  await page.clock.install();
-  const fake = await openExperiments(page, { arrives: 'rust' });
+test('the release status identifies Blood when the channel check fails', async ({ page }) => {
+  await openExperiments(page, { engine: 'blood', other: offer('rust'), channelOffline: true });
   await entry(page).click();
-  page.once('dialog', dialog => void dialog.accept());
-  fake.lastResult = 'Failed: The update failed and OperaLibre restored the previous version';
-  await toggle(page).click();
-  await expect(page.getByText('The server is restarting', { exact: false })).toBeVisible();
-  await page.clock.runFor(130_000);
-  await expect(page.getByText('The server did not change over. Failed: The update failed', { exact: false })).toBeVisible();
-  await expect(toggle(page)).toHaveAttribute('aria-checked', 'false');
+  await expect(toggle(page)).toHaveAttribute('aria-checked', 'true');
   await expect(toggle(page)).toBeEnabled();
+  await expect(page.getByText('The standard server is ready to install', { exact: false })).toBeVisible();
 });
+
+for (const [reason, from, arrives, arrivalVersion] of [
+  ['the previous server was restored', 'rust', 'rust', '0.6.0'],
+  ['the previous server omits its engine', 'rust', undefined, '0.6.0'],
+  ['the other engine reports a different version', 'rust', 'blood', '0.5.9'],
+  ['an older standard server returns at the wrong version', 'blood', undefined, '0.5.9']
+] as const) {
+  test(`the switch reports the last update result when ${reason}`, async ({ page }) => {
+    await page.clock.install();
+    const other = offer(from === 'rust' ? 'blood' : 'rust');
+    const fake = await openExperiments(page, { engine: from, other, arrives, arrivalVersion });
+    await entry(page).click();
+    page.once('dialog', dialog => void dialog.accept());
+    fake.lastResult = 'Failed: The update failed and OperaLibre restored the previous version';
+    await toggle(page).click();
+    await expect(page.getByText('The server is restarting', { exact: false })).toBeVisible();
+    await page.clock.runFor(130_000);
+    await expect(page.getByText('The server did not change over. Failed: The update failed', { exact: false })).toBeVisible();
+    await expect(toggle(page)).toHaveAttribute('aria-checked', String(from === 'blood'));
+    await expect(toggle(page)).toBeEnabled();
+  });
+}

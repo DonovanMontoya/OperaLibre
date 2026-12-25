@@ -81,7 +81,17 @@ if (wants("paper")) for (const platform of ["ios", "android"]) {
   const o = { ...base, calm: false, phone: phone(platform), api: book() }, turn = p => p.evaluate(() => { const r = document.documentElement; return [r.dataset.pageTurn, "pageTurnDrag" in r.dataset, ...["lean", "across", "down", "paper"].map(k => r.style.getPropertyValue(`--page-turn-${k}`)), ...document.getAnimations().filter(a => a.effect?.pseudoElement?.includes("(reader-page")).map(a => `${a.effect.pseudoElement} ${a.playState} ${a.effect.getComputedTiming().duration} ${a.playState === "paused" ? Math.round(a.currentTime) : ""}`).sort()].join("\n"); });
   // How it stands in the middle of a turn, said where the page says it is compared.
   const held = f => async p => { await f(p); p.$said = await turn(p); }, also = async p => { const s = p.$said ?? ""; p.$said = ""; return `${await inside(p)}\n${s}`; }, down = (x, y) => async p => { await p.mouse.move(x, y); await p.mouse.down(); }, move = (x, y) => async p => { await p.mouse.move(x, y); await p.waitForTimeout(160); }, up = p => p.mouse.up();
-  scenario(`${platform}: paper`, { ...o, also, steps: [["opened", all(open, wait(400))], ["a turn", held(all(right, wait(140)))], ["back", all(wait(600), held(all(left, wait(140))))], ["at the start nothing turns", held(all(wait(600), left, wait(140)))], ["many at once", all(...Array(4).fill(all(right, wait(60))), wait(1200))], ["into the next chapter", all(...Array(6).fill(all(right, wait(700))))]] });
+  // Keep the mid-turn motion sample, then compare the page after both
+  // transitions finish. The two browsers can clear their styles a frame apart.
+  const landed = p => p.waitForFunction(() => !document.documentElement.hasAttribute("data-page-turn"), null, { timeout: 4000 });
+  scenario(`${platform}: paper`, { ...o, also, steps: [
+    ["opened", all(open, wait(400))],
+    ["a turn", all(held(all(right, wait(140))), landed)],
+    ["back", all(held(all(left, wait(140))), landed)],
+    ["at the start nothing turns", held(all(left, wait(140)))],
+    ["many at once", all(...Array(4).fill(all(right, wait(60))), wait(1200), landed)],
+    ["into the next chapter", all(...Array(6).fill(all(right, wait(700), landed)))]
+  ] });
   scenario(`${platform}: a page under a finger`, { ...o, also, steps: [["opened", all(open, wait(400))], ["lifted", held(all(down(330, 400), move(300, 402), move(200, 404)))], ["further", held(move(120, 404))], ["let go", all(up, wait(900))], ["lifted a little", held(all(down(330, 400), move(300, 402), move(270, 402)))], ["and laid down", all(wait(700), up, wait(900))], ["backwards", held(all(down(60, 400), move(90, 402), move(260, 402)))], ["over", all(up, wait(900))], ["cancelled", all(down(330, 400), move(250, 402), p => p.evaluate(() => { document.querySelector(".epub-tapzones").dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, pointerId: 1, isPrimary: true })); }), wait(900), up)], ["closed in the middle", all(down(330, 400), move(200, 402), up, shut)]] });
   scenario(`${platform}: no paper`, { ...o, also, store: { ...signed, "operalibre.readerPageTurn": "0" }, steps: [["opened", all(open, wait(400))], ["a turn", held(all(right, wait(140)))], ["a swipe", held(all(finger([300, 400], [120, 405], 60), wait(140)))]] });
 }

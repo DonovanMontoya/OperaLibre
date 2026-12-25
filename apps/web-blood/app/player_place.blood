@@ -36,6 +36,8 @@ struct Report {
     /// The driver chose it. That counts for itself: a number of its own would make the phone's next choice look answered.
     car: bool = false
     intent: str = ""
+    /// A CarPlay checkpoint this report also saves. Its seek does not advance the phone's seek counter.
+    drive: u32 = 0
     lifts: bool = false
     closing: bool = false
     speed: f64
@@ -71,7 +73,7 @@ struct Restore {
 }
 
 /// What waits until every report has been answered.
-struct AfterReports { adopt: bool = false, complete: bool = false, sample: bool = false, tells: Option<Msg> = .None }
+struct AfterReports { adopt: bool = false, sample: bool = false, tells: Option<Msg> = .None }
 
 /// The counters an answer is judged by.
 @derive(Copy, Eq)
@@ -170,7 +172,8 @@ priv fn App.kept_note(mut a: App, book: str) -> Option<rules.Progress> {
     a.stored_place(book)
 }
 
-priv fn App.write_note(mut a: App, mut p: dom.Page<Msg>, place: rules.Progress) {
+/// Returns the note's number and the host request to stop waiting for once another copy is safe.
+priv fn App.write_note(mut a: App, mut p: dom.Page<Msg>, place: rules.Progress, drive: bool) -> (u32, u32) {
     let key = a.journal_key(place.book_id)
     let o = rules.Out.new()
     place.write(mut o)
@@ -180,9 +183,10 @@ priv fn App.write_note(mut a: App, mut p: dom.Page<Msg>, place: rules.Progress) 
     a.player.keeping.writes += 1
     let n = a.player.keeping.writes
     a.player.keeping.writing.push(Writing { number: n, key: key.clone(), book: place.book_id.clone(), place: place.clone(), before, over: a.player.keeping.read.clone() })
-    let _ = p.ask("keep", "{\"key\":${quoted(key)},\"value\":${quoted(text)}}", .Some(.Player(.Wrote(n))))
-    // A second copy, where React's app keeps it too.
-    let _ = p.ask("note", "{\"key\":${quoted(a.record_key(place.book_id))},\"value\":$text}", .None)
+    let _ = p.ask("keep", "{\"key\":${quoted(key)},\"value\":${quoted(text)}}", .Some(if drive { .Phone(.Car(.Noted(n))) } else { .Player(.Wrote(n)) }))
+    // Only the car needs to hear whether this second copy committed.
+    let cache = p.ask("note", "{\"key\":${quoted(a.record_key(place.book_id))},\"value\":$text}", if drive { .Some(.Phone(.Car(.Kept(n)))) } else { .None })
+    (n, cache)
 }
 fn App.wrote(mut a: App, n: u32, kept: bool) {
     for i in 0..a.player.keeping.writing.len() {
@@ -198,10 +202,16 @@ fn App.wrote(mut a: App, n: u32, kept: bool) {
 }
 
 /// Notes a place the server gave its word on by another way than a report.
-fn App.note_answered(mut a: App, mut p: dom.Page<Msg>, place: rules.Progress) { a.player.keeping.read = a.stored(a.journal_key(place.book_id)); a.write_note(mut p, place) }
+fn App.note_answered(mut a: App, mut p: dom.Page<Msg>, place: rules.Progress) { a.player.keeping.read = a.stored(a.journal_key(place.book_id)); let _ = a.write_note(mut p, place, false) }
 
 /// Keeps a place everywhere on this device and shows it on the shelf.
-fn App.store_place(mut a: App, mut p: dom.Page<Msg>, place: rules.Progress) { a.write_note(mut p, place); if a.env.is_native() { a.mirror_place(mut p, place) }; a.show_place(place) }
+fn App.store_place(mut a: App, mut p: dom.Page<Msg>, place: rules.Progress) { let _ = a.store_copy(mut p, place, false) }
+fn App.store_copy(mut a: App, mut p: dom.Page<Msg>, place: rules.Progress, drive: bool) -> (u32, u32) {
+    let receipt = a.write_note(mut p, place, drive)
+    if a.env.is_native() { a.mirror_place(mut p, place) }
+    a.show_place(place)
+    receipt
+}
 
 /// The shelf follows the place. Only a change of its state can move the book there.
 fn App.show_place(mut a: App, place: rules.Progress) {
@@ -323,7 +333,6 @@ fn App.persist(mut a: App, mut p: dom.Page<Msg>, how: Saving) {
         book: id.clone(), place, paused, chosen: known.chosen, speed: a.player.speed
         intent: if told { if intent is .Some(s) { s.id.clone() } else { "" } } else { "" }
         lifts: lifts || rules.lifts_reset_guard(known.target, known.server)
-        car: for r in a.player.keeping.waiting { if r.book == id { break r.car } } else { false }
         closing: how == Saving.Closing
     })
     a.send_reports(mut p)
@@ -334,6 +343,7 @@ fn App.queue_report(mut a: App, move r: Report) {
         let o = a.player.keeping.waiting[i]
         r.lifts = r.lifts || o.lifts
         r.closing = r.closing || o.closing
+        if r.drive == 0 { r.drive = o.drive; r.car = o.car }
         a.player.keeping.waiting[i] = move r
         return
     } }
@@ -395,7 +405,7 @@ fn App.saved(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
 
 priv fn App.report_answered(mut a: App, mut p: dom.Page<Msg>, r: Report, got: rules.Progress) {
     let sent: Option<rules.Progress> = .Some(r.place.clone())
-    if a.env.is_native() { a.car_answered(mut p, r.place, got.accepted != Option<bool>.Some(false)) }
+    if a.env.is_native() && r.drive != 0 { a.car_answered(mut p, r.drive, got.accepted != Option<bool>.Some(false)) }
     a.move_baseline(r.place, got)
     let k = a.player.keeping.of(r.book)
     a.player.keeping.known[k].told = true
@@ -459,7 +469,7 @@ priv fn App.store_answer(mut a: App, mut p: dom.Page<Msg>, book: str, got: rules
 /// All reports are answered. Goes on with whatever waited for that.
 priv fn App.reports_done(mut a: App, mut p: dom.Page<Msg>) {
     let then = std.mem.replace(mut a.player.keeping.then, AfterReports {})
-    if then.complete { a.complete_send(mut p) }
+    if a.menu.logout_timer != 0 { a.send_logout(mut p); return }
     if then.sample { a.extra(mut p, .AskPlace) }
     if then.adopt { a.adopt(mut p) }
     if then.tells is .Some(m) { let _ = p.ask("now", "{}", .Some(m)) }
@@ -468,7 +478,7 @@ priv fn App.reports_done(mut a: App, mut p: dom.Page<Msg>) {
 /// Takes back everything still to be told about a book, before it is finished or begun anew.
 fn App.drop_reports(mut a: App, mut p: dom.Page<Msg>, book: str) {
     a.player.keeping.waiting = [r.clone() for r in a.player.keeping.waiting if r.book != book]
-    if a.player.keeping.flying is .Some { p.stop(a.player.keeping.flying_id); a.player.keeping.flying = .None; a.player.keeping.flying_id = 0 }
+    if a.player.keeping.flying is .Some(r) { if r.book == book { p.stop(a.player.keeping.flying_id); a.player.keeping.flying = .None; a.player.keeping.flying_id = 0 } }
 }
 
 /// The page was hidden or shown again.
@@ -500,17 +510,11 @@ fn App.adopt_with_server(mut a: App, mut p: dom.Page<Msg>, n: u32, h: dom.Heard)
     let id = a.player.keeping.adopt_book.clone()
     a.ask_record(mut p, id, .AdoptedCache(n))
 }
-priv fn App.ask_record(a: App, mut p: dom.Page<Msg>, book: str, then: PlayerMsg) { let _ = p.ask("record", "{\"key\":${quoted(a.record_key(book))},\"or\":${quoted("progress:${a.user_id()}:$book")}}", .Some(.Player(then))) }
-/// What the browser's database has of a book. An old copy moves to where it belongs now.
-priv fn App.got_record(a: App, mut p: dom.Page<Msg>, book: str, h: dom.Heard) -> Option<rules.Progress> {
+priv fn App.ask_record(a: App, mut p: dom.Page<Msg>, book: str, then: PlayerMsg) { let _ = p.ask("record", "{\"key\":${quoted(a.record_key(book))},\"or\":${quoted("progress:${a.user_id()}:$book")},\"book\":${quoted(book)}}", .Some(.Player(then))) }
+priv fn got_record(book: str, h: dom.Heard) -> Option<rules.Progress> {
     if h.status != 1 { return .None }
-    let x = read_place(h.text)
-    if x is .Some(q) { if q.book_id != book { return .None } } else { return .None }
-    if h.tag != a.record_key(book) {
-        let _ = p.ask("note", "{\"key\":${quoted(a.record_key(book))},\"value\":${h.text}}", .None)
-        let _ = p.ask("drop", glue3("{\"key\":", quoted(h.tag), "}"), .None)
-    }
-    x
+    let .Some(x) = read_place(h.text) else { return .None }
+    if x.book_id == book { .Some(x) } else { .None }
 }
 fn App.adopt_with_cache(mut a: App, mut p: dom.Page<Msg>, n: u32, h: dom.Heard) {
     if n != a.player.keeping.adopts || !a.player.keeping.adopting { return }
@@ -519,7 +523,7 @@ fn App.adopt_with_cache(mut a: App, mut p: dom.Page<Msg>, n: u32, h: dom.Heard) 
     // It went out of sight in between, and what was heard then is newer than this answer.
     let away = a.env.is_native() && (a.engine_defers() || a.phone.engine.aways != a.phone.engine.adopts_away)
     let same = !away && a.player.keeping.adopt_at == a.counts() && a.player.restored == Option<str>.Some(id.clone()) && a.player.sound.paused
-    let cached = a.got_record(mut p, id, h)
+    let cached = got_record(id, h)
     if same { if a.player.keeping.adopt_server.clone() is .Some(got) { a.adopt_place(mut p, id, cached, got) } }
     if away { a.adopt(mut p) }
     a.extra(mut p, .Resume)
@@ -586,7 +590,7 @@ fn App.restore_with_cache(mut a: App, mut p: dom.Page<Msg>, n: u32, h: dom.Heard
     if n != a.player.keeping.restores || (a.env.is_native() && a.asks_engine(mut p, n, h)) { return }
     let .Some(r) = a.player.keeping.restore.clone() else { return }
     let .Some(i) = a.book_at(r.book) else { a.end_restore(mut p); return }
-    let cached = a.got_record(mut p, r.book, h)
+    let cached = got_record(r.book, h)
     // A clip was being heard when the page went away. Its places were never noted, so the note is right as it is.
     let mark = rules.clip_preview_key(a.server_key(), a.user_id(), r.book)
     if !a.phone.engine.on && rules.preview_start(a.stored(mark)) is .Some { a.forget(mut p, mark) }
@@ -681,7 +685,7 @@ priv fn App.journal_attempt(mut a: App, mut p: dom.Page<Msg>, x: rules.Progress,
     let now = a.stored_place(x.book_id)
     if !rules.answer_wins(now, observed) { return false }
     a.player.keeping.read = a.stored(a.journal_key(x.book_id))
-    a.write_note(mut p, x)
+    let _ = a.write_note(mut p, x, false)
     true
 }
 

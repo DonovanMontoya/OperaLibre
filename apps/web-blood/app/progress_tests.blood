@@ -1,0 +1,450 @@
+/// Delayed answers to completions and to the phone's copies of a listening position.
+namespace app
+
+priv fn progress_app() -> App {
+    let a = App { env: Env { origin: "http://h", platform: "ios" }, parts: Parts { here: [.Soon, .Phone] } }
+    a.user = .Some(User { id: "u", username: "U" })
+    a.now = 1700000000000.0
+    a.library.books = rules.read_library("[{\"id\":\"a\",\"title\":\"A\",\"durationSeconds\":7200,\"tracks\":[{\"id\":\"ta\",\"durationSeconds\":7200}]},{\"id\":\"b\",\"title\":\"B\",\"durationSeconds\":500,\"tracks\":[{\"id\":\"tb\",\"durationSeconds\":500}]}]") ?? []
+    a.library.loading = false
+    a.player.keeping.writer = rules.Writer.new("phone")
+    a.player.book = .Some("a")
+    a.player.track = .Some("ta")
+    a.player.restored = .Some("a")
+    a.player.element = "ta"
+    a.player.touched = true
+    a.player.sound = Sound { at: 7200.0, length: 7200.0, ready: 4, paused: true, error: 0 }
+    a
+}
+
+priv fn progress_reply(mut a: App, mut p: dom.Page<Msg>, id: u32, status: u32, text: str) {
+    let h = dom.Heard { now: a.now, status, text: text.clone() }
+    match p.answered(id) {
+        .Some(.Player(m)) => a.at_player(mut p, m, h)
+        .Some(.Phone(.Car(m))) => a.at_car(mut p, m, h)
+        _ => { assert false }
+    }
+}
+
+priv fn finish_b(mut a: App, mut p: dom.Page<Msg>) {
+    a.shell.selected = .Some("b")
+    a.ask_done(.Finish, false)
+    a.at_done(mut p, .Confirm)
+}
+
+test "an automatic ending does not take a pending manual completion's answer" {
+    let a = progress_app()
+    let p = dom.Page.new<Msg>()
+    finish_b(mut a, mut p)
+    a.ended(mut p)
+    progress_reply(mut a, mut p, 1, 200, "{\"status\":\"finished\",\"bookPositionSeconds\":123,\"updatedAt\":\"1700000000000\"}")
+    assert a.library.books[1].reading_status() == rules.ReadingStatus.Finished
+    assert a.library.books[0].progress is .None
+    assert a.player.book == Option<str>.Some("a")
+    assert a.player.done.asks == Asking.Nothing
+    assert a.stored_place("a") is .None
+    assert a.stored_place("b") is .None
+}
+
+test "a failed manual completion stays open and another book can still finish" {
+    let a = progress_app()
+    let p = dom.Page.new<Msg>()
+    finish_b(mut a, mut p)
+    a.ended(mut p)
+    progress_reply(mut a, mut p, 1, 503, "{\"message\":\"Try again\"}")
+    assert a.player.done.error_of == "b"
+    assert a.player.done.error == "Try again"
+    assert a.player.done.asks == Asking.Finish
+    assert a.library.books[1].progress is .None
+    progress_reply(mut a, mut p, 2, 200, "{\"status\":\"finished\",\"bookPositionSeconds\":7200,\"updatedAt\":\"1700000000010\"}")
+    assert a.library.books[0].reading_status() == rules.ReadingStatus.Finished
+    assert a.player.book is .None
+    assert a.player.done.error_of == "b"
+    assert a.player.done.asks == Asking.Finish
+    let .Some(x) = a.stored_place("a") else { assert false; return }
+    assert x.book_position_seconds == 7200.0
+    assert x.track_id == "ta"
+}
+
+test "a delayed automatic failure leaves the queued confirmation busy until its own reply" {
+    let a = progress_app()
+    let p = dom.Page.new<Msg>()
+    a.ended(mut p)
+    finish_b(mut a, mut p)
+    a.at_done(mut p, .Cancel)
+    a.at_done(mut p, .Confirm)
+    assert a.player.done.asks == Asking.Finish
+    assert a.player.done.waiting.len() == 1
+    progress_reply(mut a, mut p, 1, 503, "{}")
+    assert a.player.done.busy == "b"
+    assert a.player.done.asks == Asking.Finish
+    assert a.player.done.error_of == "a"
+    progress_reply(mut a, mut p, 2, 200, "{\"status\":\"finished\",\"bookPositionSeconds\":123,\"updatedAt\":\"1700000000000\"}")
+    assert a.player.done.asks == Asking.Nothing
+    assert a.player.done.busy == ""
+    assert a.library.books[0].progress is .None
+    assert a.library.books[1].reading_status() == rules.ReadingStatus.Finished
+}
+
+test "an invalid completion reply cannot settle a book or block the next one" {
+    let a = progress_app()
+    let p = dom.Page.new<Msg>()
+    finish_b(mut a, mut p)
+    a.ended(mut p)
+    progress_reply(mut a, mut p, 1, 200, "{}")
+    assert a.library.books[1].progress is .None
+    assert a.player.done.error_of == "b"
+    assert a.player.done.busy == "a"
+    progress_reply(mut a, mut p, 2, 0, "Offline")
+    assert a.player.done.asks == Asking.Finish
+    assert a.player.done.error_of == "b"
+    assert a.player.done.busy == ""
+    a.at_done(mut p, .Confirm)
+    assert a.player.done.busy == "b"
+    assert a.player.done.error == ""
+}
+
+test "native sign-out lets the last report finish before invalidating its session" {
+    let a = progress_app()
+    let p = dom.Page.new<Msg>()
+    a.player.sound.at = 1200.0
+    a.at_menu(mut p, .Leave, dom.Heard {})
+    let flight = a.player.keeping.flying_id
+    let first = progress_commands(mut p)
+    assert flight != 0 && first.contains("/api/books/a/progress")
+    assert !first.contains("/api/auth/logout")
+    let timer = a.menu.logout_timer
+    assert p.awaits(timer)
+    // A refusal leaves the local note pending, but must still let the listener leave.
+    progress_reply(mut a, mut p, flight, 503, "")
+    assert progress_commands(mut p).contains("/api/auth/logout")
+    assert !p.awaits(timer)
+}
+
+test "an unanswered report cannot hold sign-out open or log out twice" {
+    let a = progress_app()
+    let p = dom.Page.new<Msg>()
+    a.at_menu(mut p, .Leave, dom.Heard {})
+    let flight = a.player.keeping.flying_id
+    let .Some(.Menu(m)) = p.answered(a.menu.logout_timer) else { assert false; return }
+    a.at_menu(mut p, m, dom.Heard {})
+    assert progress_commands(mut p).contains("/api/auth/logout")
+    progress_reply(mut a, mut p, flight, 503, "")
+    a.at_menu(mut p, .Leave, dom.Heard {})
+    assert !progress_commands(mut p).contains("/api/auth/logout")
+}
+
+test "starting a different book over leaves the in-flight save alone" {
+    let a = progress_app()
+    let p = dom.Page.new<Msg>()
+    a.player.sound.at = 1200.0
+    a.persist(mut p, .Now)
+    let flight = a.player.keeping.flying_id
+    assert flight != 0
+    a.complete(mut p, "b", false, .Some(Final { track: "tb", seconds: 0.0, clock: 0.0, length: .Some(500.0) }), true)
+    assert a.player.keeping.flying_id == flight
+    assert p.answered(flight) is .Some(.Player(.Saved))
+}
+
+priv fn car_place(mut a: App, mut p: dom.Page<Msg>, made: f64, from: str, records: str) {
+    a.phone.car.heard = [Drive { book: "a", track: "ta", at: 800.0, clock: 800.0, made, back: true, base: .Some(from.clone()) }]
+    a.at_car(mut p, .Cached, dom.Heard { now: a.now, status: 1, text: records.clone() })
+}
+
+priv fn place_json(x: rules.Progress) -> str { let o = rules.Out.new(); x.write(mut o); o.done() }
+
+/// Give the phone a real recording and let the server accept its next edit while the journal is full.
+priv fn phone_edits(mut a: App, mut p: dom.Page<Msg>) -> rules.Progress {
+    for seconds in [1100.0f64, 1200.0] {
+        a.now += 1000.0
+        a.player.sound.at = seconds
+        a.persist(mut p, .Now)
+        a.wrote(a.player.keeping.writes, seconds == 1100.0)
+        let .Some(r) = a.player.keeping.flying.clone() else { assert false; break }
+        r.place.accepted = .Some(true)
+        r.place.updated_at = rules.iso_date(a.now + 1.0)
+        a.saved(mut p, dom.Heard { status: 200, text: place_json(r.place) })
+        a.wrote(a.player.keeping.writes, seconds == 1100.0)
+    }
+    let .Some(latest) = a.last_note("a") else { assert false; return plain_place("", "", 0.0, 0.0, .None, "", .None) }
+    latest
+}
+
+test "a CarPlay rewind follows the latest phone edit in memory or IndexedDB when the journal fell behind" {
+    for restarted in [false, true] {
+        let a = progress_app()
+        let p = dom.Page.new<Msg>()
+        let phone = phone_edits(mut a, mut p)
+        let .Some(older) = a.stored_place("a") else { assert false; return }
+        assert older.book_position_seconds == 1100.0
+        assert phone.book_position_seconds == 1200.0
+        if restarted { a.player.keeping = Keeping { writer: rules.Writer.new("reopened") } }
+        let cache = if restarted { glue3("[", place_json(phone), "]") } else { "[]" }
+        car_place(mut a, mut p, a.now + 60000.0, phone.updated_at, cache)
+        let .Some(sent) = a.player.keeping.flying else { assert false; return }
+        let .Some(before) = phone.recording else { assert false; return }
+        let .Some(after) = sent.place.recording else { assert false; return }
+        assert after.id == before.id
+        assert after.sequence == before.sequence + 1.0
+        assert after.parent_edit_id == before.edit_id
+        assert sent.place.book_position_seconds == 800.0
+    }
+}
+
+test "an old CarPlay rewind cannot use later phone listening in memory as its parent" {
+    let a = progress_app()
+    let p = dom.Page.new<Msg>()
+    let phone = phone_edits(mut a, mut p)
+    car_place(mut a, mut p, a.now - 500.0, phone.updated_at, "[]")
+    assert a.player.keeping.flying is .None
+    let .Some(latest) = a.last_note("a") else { assert false; return }
+    assert latest.book_position_seconds == 1200.0
+}
+
+test "a delayed phone receipt cannot displace the car's unsaved edit before its next rewind" {
+    let a = progress_app()
+    let p = dom.Page.new<Msg>()
+    a.player.sound.at = 1100.0
+    a.persist(mut p, .Now)
+    a.wrote(a.player.keeping.writes, false)
+    let .Some(phone) = a.player.keeping.flying.clone() else { assert false; return }
+    let made = a.now + 60000.0
+    a.phone.car.heard = [Drive { book: "a", track: "ta", at: 3000.0, clock: 3000.0, made, base: .Some("") }]
+    a.at_car(mut p, .Cached, dom.Heard { status: 1, text: "[]" })
+    let q = a.phone.car.noting[0].clone()
+    progress_reply(mut a, mut p, q.cache - 1, 0, "")
+    progress_reply(mut a, mut p, q.cache, 0, "")
+    phone.place.accepted = .Some(true)
+    phone.place.updated_at = rules.iso_date(a.now + 1000.0)
+    progress_reply(mut a, mut p, a.player.keeping.flying_id, 200, place_json(phone.place))
+    a.wrote(a.player.keeping.writes, true)
+    let .Some(car) = a.player.keeping.flying.clone() else { assert false; return }
+    assert car.place.book_position_seconds == 3000.0
+    car.place.accepted = .Some(true)
+    car.place.updated_at = rules.iso_date(a.now + 2000.0)
+    progress_reply(mut a, mut p, a.player.keeping.flying_id, 200, place_json(car.place))
+    a.wrote(a.player.keeping.writes, true)
+    car_place(mut a, mut p, made + 1000.0, car.place.updated_at, "[]")
+    let .Some(next) = a.player.keeping.flying else { assert false; return }
+    let .Some(before) = car.place.recording else { assert false; return }
+    let .Some(after) = next.place.recording else { assert false; return }
+    assert after.parent_edit_id == before.edit_id
+    assert after.sequence == before.sequence + 1.0
+    assert next.place.book_position_seconds == 800.0
+    assert next.car
+}
+
+/// Read the actual outgoing host commands, including the native acknowledgement.
+priv fn progress_commands(mut p: dom.Page<Msg>) -> str {
+    let out: [u8; 32768] = [0; 32768]
+    let n = p.take(mut out[0u64..32768]).to_u64()
+    std.text.from_utf8_lossy(out[0u64..n])
+}
+
+test "independent CarPlay database commits release only their own checkpoint even after the first is retired" {
+    let a = progress_app()
+    let p = dom.Page.new<Msg>()
+    a.phone.car.heard = [
+        Drive { book: "a", track: "ta", clock: 800.0, made: a.now },
+        Drive { book: "b", track: "tb", clock: 400.0, made: a.now + 1.0 },
+    ]
+    a.at_car(mut p, .Cached, dom.Heard { status: 1, text: "[]" })
+    let first = a.phone.car.noting[0].clone()
+    let second = a.phone.car.noting[1].clone()
+    progress_reply(mut a, mut p, first.cache - 1, 0, "")
+    progress_reply(mut a, mut p, second.cache - 1, 0, "")
+    let before = progress_commands(mut p)
+    assert !before.contains("acknowledgeSessions")
+    assert before.split("note").len() == 3
+    progress_reply(mut a, mut p, first.cache, 1, "")
+    let one = progress_commands(mut p)
+    assert one.contains("acknowledgeSessions")
+    assert one.contains("\"bookId\":\"a\"")
+    assert !one.contains("\"bookId\":\"b\"")
+    assert a.phone.car.noting.len() == 1
+    progress_reply(mut a, mut p, second.cache, 1, "")
+    let two = progress_commands(mut p)
+    assert two.contains("acknowledgeSessions")
+    assert two.contains("\"bookId\":\"b\"")
+    assert a.phone.car.noting.is_empty()
+}
+
+test "offline CarPlay retries retain one native checkpoint and keep the rewind deliberate" {
+    let a = progress_app()
+    let p = dom.Page.new<Msg>()
+    let made = a.now
+    for i in 0..4u64 {
+        car_place(mut a, mut p, made, "revision", "[]")
+        assert a.phone.car.noting.len() == 1
+        let q = a.phone.car.noting[0].clone()
+        let .Some(sent) = a.player.keeping.flying else { assert false; return }
+        let .Some(edit) = sent.place.recording else { assert false; return }
+        assert edit.sequence == i.to_f64() + 1.0
+        assert sent.car
+        assert sent.place.base_updated_at == Option<str>.Some("revision")
+        progress_reply(mut a, mut p, q.cache - 1, 0, "")
+        progress_reply(mut a, mut p, q.cache, 0, "")
+        assert !progress_commands(mut p).contains("acknowledgeSessions")
+        if i < 3 {
+            progress_reply(mut a, mut p, a.player.keeping.flying_id, 0, "")
+            assert !progress_commands(mut p).contains("acknowledgeSessions")
+        }
+    }
+    let .Some(last) = a.player.keeping.flying.clone() else { assert false; return }
+    last.place.accepted = .Some(true)
+    progress_reply(mut a, mut p, a.player.keeping.flying_id, 200, place_json(last.place))
+    assert progress_commands(mut p).split("acknowledgeSessions").len() == 2
+    assert a.phone.car.noting.is_empty()
+}
+
+test "an offline CarPlay retry cannot replace a later phone save kept only in memory" {
+    let a = progress_app()
+    let p = dom.Page.new<Msg>()
+    let made = a.now - 60000.0
+    for _ in 0..2u64 {
+        car_place(mut a, mut p, made, "base", "[]")
+        let q = a.phone.car.noting[0].clone()
+        progress_reply(mut a, mut p, q.cache - 1, 0, "")
+        progress_reply(mut a, mut p, q.cache, 0, "")
+        progress_reply(mut a, mut p, a.player.keeping.flying_id, 0, "")
+    }
+    a.player.sound.at = 1300.0
+    a.persist(mut p, .Now)
+    a.wrote(a.player.keeping.writes, false)
+    let .Some(phone) = a.player.keeping.flying.clone() else { assert false; return }
+    phone.place.accepted = .Some(true)
+    progress_reply(mut a, mut p, a.player.keeping.flying_id, 200, place_json(phone.place))
+    a.wrote(a.player.keeping.writes, false)
+    car_place(mut a, mut p, made, "base", "[]")
+    assert a.player.keeping.flying is .None
+    let .Some(latest) = a.last_note("a") else { assert false; return }
+    assert latest.book_position_seconds == 1300.0
+    assert !progress_commands(mut p).contains("acknowledgeSessions")
+}
+
+test "a failed local CarPlay write cannot invent a server revision for the retry" {
+    let a = progress_app()
+    let p = dom.Page.new<Msg>()
+    for recovered in [false, true] {
+        a.phone.car.heard = [Drive { book: "a", track: "ta", at: 800.0, clock: 800.0, made: a.now }]
+        a.at_car(mut p, .Cached, dom.Heard { status: 1, text: "[]" })
+        assert a.player.keeping.flying is .None
+        let q = a.phone.car.noting[0].clone()
+        progress_reply(mut a, mut p, q.cache - 1, 0, "")
+        progress_reply(mut a, mut p, q.cache, if recovered { 1 } else { 0 }, "")
+        assert progress_commands(mut p).contains("acknowledgeSessions") == recovered
+    }
+}
+
+test "a first CarPlay listen with an explicitly empty base can still be retried online" {
+    let a = progress_app()
+    let p = dom.Page.new<Msg>()
+    for _ in 0..2u64 {
+        car_place(mut a, mut p, a.now, "", "[]")
+        let q = a.phone.car.noting[0].clone()
+        let .Some(r) = a.player.keeping.flying else { assert false; return }
+        assert r.place.base_updated_at == Option<str>.Some("")
+        progress_reply(mut a, mut p, q.cache - 1, 0, "")
+        progress_reply(mut a, mut p, q.cache, 0, "")
+        progress_reply(mut a, mut p, a.player.keeping.flying_id, 0, "")
+        assert !progress_commands(mut p).contains("acknowledgeSessions")
+    }
+}
+
+test "a queued CarPlay save is sent once and can be replaced by the next phone report" {
+    let a = progress_app()
+    let p = dom.Page.new<Msg>()
+    let b = plain_place("b", "tb", 90.0, 90.0, .Some(500.0), rules.iso_date(a.now), .None)
+    a.queue_report(Report { book: "b", place: b, paused: true, chosen: 0, speed: 1.0 })
+    a.send_reports(mut p)
+    car_place(mut a, mut p, a.now, "base", "[]")
+    let q = a.phone.car.noting[0].clone()
+    progress_reply(mut a, mut p, q.cache - 1, 0, "")
+    progress_reply(mut a, mut p, q.cache, 0, "")
+    car_place(mut a, mut p, a.now, "base", "[]")
+    assert a.phone.car.noting[0].number == q.number
+    a.now += 1000.0
+    a.player.sound.at = 850.0
+    a.persist(mut p, .Now)
+    a.wrote(a.player.keeping.writes, false)
+    progress_reply(mut a, mut p, a.player.keeping.flying_id, 0, "")
+    let .Some(sent) = a.player.keeping.flying.clone() else { assert false; return }
+    assert sent.place.book_position_seconds == 850.0
+    assert sent.drive == q.number
+    assert !progress_commands(mut p).contains("acknowledgeSessions")
+    sent.place.accepted = .Some(true)
+    progress_reply(mut a, mut p, a.player.keeping.flying_id, 200, place_json(sent.place))
+    assert progress_commands(mut p).contains("acknowledgeSessions")
+    assert a.phone.car.noting.is_empty()
+}
+
+test "a saved CarPlay checkpoint does not wait for the database or let a late reply release another one" {
+    let a = progress_app()
+    let p = dom.Page.new<Msg>()
+    car_place(mut a, mut p, a.now, "base", "[]")
+    let first = a.phone.car.noting[0].clone()
+    progress_reply(mut a, mut p, first.cache - 1, 1, "")
+    assert a.phone.car.noting.is_empty()
+    assert p.answered(first.cache) is .None
+    assert progress_commands(mut p).contains("acknowledgeSessions")
+    progress_reply(mut a, mut p, a.player.keeping.flying_id, 0, "")
+    a.now += 1000.0
+    a.phone.car.heard = [Drive { book: "a", track: "ta", clock: 900.0, made: a.now, base: .Some("base") }]
+    a.at_car(mut p, .Cached, dom.Heard { status: 1, text: "[]" })
+    let next = a.phone.car.noting[0].clone()
+    progress_reply(mut a, mut p, next.cache - 1, 0, "")
+    a.at_car(mut p, .Kept(first.number), dom.Heard { status: 1 })
+    assert !progress_commands(mut p).contains("acknowledgeSessions")
+    assert a.phone.car.noting.len() == 1
+    progress_reply(mut a, mut p, next.cache, 1, "")
+    assert progress_commands(mut p).contains("acknowledgeSessions")
+    assert a.phone.car.noting.is_empty()
+}
+
+test "a rejected CarPlay checkpoint with no local copy stays native and is not retried on the winner's revision" {
+    let a = progress_app()
+    let p = dom.Page.new<Msg>()
+    car_place(mut a, mut p, a.now, "original", "[]")
+    let q = a.phone.car.noting[0].clone()
+    progress_reply(mut a, mut p, q.cache - 1, 0, "")
+    progress_reply(mut a, mut p, q.cache, 0, "")
+    let kept = plain_place("a", "ta", 2500.0, 2500.0, .Some(7200.0), rules.iso_date(a.now + 3600000.0), .None)
+    kept.accepted = .Some(false)
+    progress_reply(mut a, mut p, a.player.keeping.flying_id, 200, place_json(kept))
+    a.wrote(a.player.keeping.writes, false)
+    car_place(mut a, mut p, a.now, "original", "[]")
+    assert a.player.keeping.flying is .None
+    assert a.phone.car.noting.len() == 1
+    assert !progress_commands(mut p).contains("acknowledgeSessions")
+}
+
+test "a CarPlay rewind never consumes the next deliberate phone seek" {
+    for during in [false, true] {
+        let a = progress_app()
+        let p = dom.Page.new<Msg>()
+        car_place(mut a, mut p, a.now, "base", "[]")
+        let q = a.phone.car.noting[0].clone()
+        progress_reply(mut a, mut p, q.cache - 1, 0, "")
+        progress_reply(mut a, mut p, q.cache, 0, "")
+        let .Some(r) = a.player.keeping.flying.clone() else { assert false; return }
+        r.place.accepted = .Some(true)
+        let _ = progress_commands(mut p)
+        for pause in [false, true] {
+            if pause == during {
+                progress_reply(mut a, mut p, a.player.keeping.flying_id, 200, place_json(r.place))
+                if !during { a.wrote(a.player.keeping.writes, false) }
+            } else {
+                a.now += 1000.0
+                a.player.sound.at = 500.0
+                a.touch(mut p, Touch { chosen: true, target: .Some(500.0) })
+                // The seek counter must work even when the browser cannot keep the intent.
+                let _ = a.env.store.remove(a.intent_key("a"))
+                a.persist(mut p, .Now)
+                a.wrote(a.player.keeping.writes, false)
+            }
+        }
+        let .Some(phone) = a.player.keeping.flying else { assert false; return }
+        assert phone.place.book_position_seconds == 500.0
+        assert progress_commands(mut p).contains("intentionalSeek")
+    }
+}

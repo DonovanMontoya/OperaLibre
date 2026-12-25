@@ -84,7 +84,17 @@ priv fn Volume.lay_again(mut x: Volume, a: App, mut p: dom.Page<Msg>, late: bool
     if x.laying { x.late = true; return }
     x.laying = true
     x.dressed = x.look_key(a)
-    if x.goal is .None && late { if x.came is .Some(g) { x.goal = .Some(g.clone()); if !g.back { x.anchor = .None } } }
+    // While following narration a resize may arrive just after we turn to a
+    // spoken word. Resolve it in the new columns before saving the page start.
+    if x.goal is .None {
+        if x.came.clone() is .Some(g) {
+            let following = g.spot == "@" && x.tale.follow && x.tale.has_map(a) && x.told_place() is .Some(_)
+            if late || following {
+                x.goal = .Some(g.clone())
+                if !g.back { x.anchor = .None }
+            }
+        }
+    }
     if x.goal is .None {
         let spot = x.anchor.clone() ?? (if x.place is .Some(l) { l.start_cfi.clone() } else { "" })
         x.goal = .Some(Goal { section: s, spot, back: true })
