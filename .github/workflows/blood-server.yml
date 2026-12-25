@@ -51,6 +51,16 @@ jobs:
           name: server-ir-${{ matrix.target }}
           path: ${{ runner.temp }}/ir
           retention-days: 3
+      - name: Translate the test programs for gifts
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        working-directory: apps/server-blood
+        run: for p in giftprobe rtcprobe; do blood build "$p" --release --emit ir --target ${{ matrix.target }} -o "$RUNNER_TEMP/probes/$p"; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        with:
+          name: probes-ir-${{ matrix.target }}
+          path: ${{ runner.temp }}/probes
+          retention-days: 3
 
   compare:
     name: Compare with the Rust server on ${{ matrix.platform }}
@@ -156,3 +166,70 @@ jobs:
           cd apps/server-blood
           python verify_tags.py - - "$RUNNER_TEMP/tags"
           python -W ignore elsewhere.py all "../server/target/release/operalibre-server${{ matrix.ending }}" "$RUNNER_TEMP/blood-server${{ matrix.ending }}" "$RUNNER_TEMP/tags" "$RUNNER_TEMP/compare"
+
+  gifts:
+    # The encryption of gifts is Blood's own, and other code on ARM. Elsewhere the tests lack a network of their own.
+    name: Send gifts on Linux on ARM
+    needs: translate
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: server-ir-aarch64-unknown-linux-gnu
+          path: ${{ runner.temp }}/ir
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: probes-ir-aarch64-unknown-linux-gnu
+          path: ${{ runner.temp }}/probes
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            apps/server
+            apps/server-blood/shield/rustls -> ../lib/target
+            apps/server-blood/rtctest/rustpeer
+          shared-key: blood-gifts-linux-arm64
+          cache-on-failure: true
+      - name: Build the servers and the test programs
+        run: |
+          apps/server-blood/shield/build.sh
+          python script/ci/link_blood.py "$RUNNER_TEMP/ir" "$RUNNER_TEMP/blood-server" apps/server-blood/shield/lib/libopera_shield.a
+          mkdir -p "$RUNNER_TEMP/rtc/rustpeer/release"
+          python script/ci/link_blood.py "$RUNNER_TEMP/probes/giftprobe" "$RUNNER_TEMP/giftprobe"
+          python script/ci/link_blood.py "$RUNNER_TEMP/probes/rtcprobe" "$RUNNER_TEMP/rtc/rtcprobe"
+          for part in libro gifts updates; do git apply "apps/server-blood/reference/rust-$part.patch"; done
+          cargo build --release --locked --manifest-path apps/server/Cargo.toml --features operalibre-sharing/test-fixtures
+          cargo build --release --locked --manifest-path apps/server-blood/rtctest/rustpeer/Cargo.toml
+          cp apps/server-blood/rtctest/rustpeer/target/release/rustpeer "$RUNNER_TEMP/rtc/rustpeer/release/"
+      - name: Get what the tests need
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          python -m pip install mutagen cryptography
+          # Each test makes a network that holds only itself, as an ordinary user.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Send
+        env:
+          PYTHONUTF8: "1"
+          FARS: rust
+          # No Chromium here: these two are only named.
+          PLAYWRIGHT: none
+          CHROMIUM: none
+        run: |
+          cd apps/server-blood
+          export RTC_BUILD="$RUNNER_TEMP/rtc" BROKER_WORKER="$PWD/../server/src/share_broker_worker.json"
+          servers=("../server/target/release/operalibre-server" "$RUNNER_TEMP/blood-server" "$RUNNER_TEMP/giftprobe")
+          bad=0
+          run() { name=$1; shift; echo "== $name"; timeout 1500 python -W ignore "$@" > "$RUNNER_TEMP/$name.log" 2>&1 || { bad=1; grep -v '^ok' "$RUNNER_TEMP/$name.log" | cut -c1-900 | tail -60; }; tail -n 1 "$RUNNER_TEMP/$name.log"; }
+          run channel verify_rtc.py "$RUNNER_TEMP/channel"
+          run gifts verify_gifts.py "${servers[@]}" "$RUNNER_TEMP/gifts"
+          run sending verify_sending.py "${servers[@]}" "$RUNNER_TEMP/sending" alike https resume forged revoke crash rust_to_blood blood_to_rust blood_again relay limits
+          run stopping verify_gift_stop.py "${servers[@]}" "$RUNNER_TEMP/stopping"
+          exit $bad
