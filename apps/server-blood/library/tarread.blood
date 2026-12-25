@@ -243,7 +243,7 @@ pub fn unpack_zip(file: str, into: str, most: u64) needs { std.sys.Fs } fails { 
                 continue
             }
             let out = landing_file(into, to)?
-            let r = try z.extract(fd, i, out)
+            let r = try z.extract_update(fd, i, out)
             landed(move out)
             r?
         }

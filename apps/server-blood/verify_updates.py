@@ -243,6 +243,14 @@ def archives():
         if r[1][0] != 200 and (t[1] != start or list((ss[1].data / "updates").glob("*")) or kept[1]): check(f"{fmt}: {name}: nothing is left of a failure", False, (list((ss[1].data / "updates").glob("*")), kept[1]))
         return r[1][0]
     ss[1].fill_web("1.0.0"); start = tree(ss[1].web)
+    # The last DEFLATE block can deliver every byte and the right CRC without ending the stream.
+    unfinished = bytearray(more(("pkg/web/x", "x" * 100)))
+    with zipfile.ZipFile(io.BytesIO(unfinished)) as archive:
+        member = archive.getinfo("pkg/web/x")
+    body = member.header_offset + 30 + len(member.filename) + len(member.extra)
+    assert unfinished[body] & 1  # This small entry fits in a single, final block.
+    unfinished[body] &= 0xfe
+    check("zip: an unfinished deflate stream is refused", attempt("unfinished deflate stream", bytes(unfinished), "zip") == 400)
     link = lambda t: (("pkg/web/l", 0o120777), t); lies = bytearray(more(("pkg/web/x", "x" * 100))); at = lies.rindex(b"PK\1\2"); lies[at + 24:at + 28] = struct.pack("<I", 800 << 20); wrong = bytearray(more(("pkg/web/x", "x" * 100))); at = wrong.rindex(b"PK\1\2"); wrong[at + 16] ^= 1; locked = bytearray(more(("pkg/web/x", "x"))); at = locked.rindex(b"PK\1\2"); locked[at + 8] |= 1; at = locked.rindex(b"PK\3\4"); locked[at + 6] |= 1
     import warnings; warnings.simplefilter("ignore"); ok = {}
     for name, data in {"plain": zipped(base), "stored": zipped(base, zipfile.ZIP_STORED), "bzip2": zipped(base, zipfile.ZIP_BZIP2), "../": more(("../escape", "x")), "../../": more(("pkg/../../escape", "x")), "a leading slash": more(("/pkg/web/abs", "x")), "a drive": more(("C:\\pkg\\web\\d", "x")), "backslashes": more(("pkg\\web\\b\\c", "x")), "../ with backslashes": more(("pkg\\..\\..\\escape", "x")), "up and down again": more(("pkg/web/q/../r", "x")), "folders": more(("pkg/web/e/", ""), ("pkg/web/e/f", "x")), "a link": more(link("/etc/passwd")), "the same name twice": more(("pkg/web/index.html", "other")), "a file in a file": more(("pkg/web/index.html/x", "x")), "a zero byte": more(("pkg/web/a\0b", "x")), "an empty name": more(("", "x")), "too large by its own word": bytes(lies), "a wrong checksum": bytes(wrong), "locked": bytes(locked), "cut short": zipped(base)[:-30], "bytes in front": b"hello" + zipped(base), "a comment": (lambda b: b[:-2] + b"\3\0abc")(zipped(base)), "nothing": b"PK\5\6" + b"\0" * 18, "not a zip": b"x" * 500, "another version": zipped(webfiles("2.0.1")), "no page": zipped(base[:1]), "no version": zipped(base[1:]), "another root": zipped([(a.replace("pkg", "gkp"), b) for a, b in base]), "names that are not ASCII": more(("pkg/web/é日.txt", "x"))}.items(): ok[name] = attempt(name, data, "zip")
