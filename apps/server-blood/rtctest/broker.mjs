@@ -1,14 +1,22 @@
 // The real gift broker's code on this machine: `node broker.mjs share_broker_worker.json`, with rooms kept in memory.
 // After share-broker/test/node-fixture-server.mjs, but from the compiled modules a server installs. Prints its address.
+// With the folder that share-broker-blood/build.sh makes instead of that file, it is the broker in Blood.
 import { createServer } from "node:http";
 import { createServer as createSecure } from "node:https";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-const worker = JSON.parse(readFileSync(process.argv[2], "utf8")), folder = mkdtempSync(join(tmpdir(), "opl-broker-"));
+import { join, resolve } from "node:path";
+const given = resolve(process.argv[2]), folder = mkdtempSync(join(tmpdir(), "opl-broker-"));
 writeFileSync(join(folder, "package.json"), '{"type":"module"}');
-for (const [name, text] of Object.entries(worker.modules)) writeFileSync(join(folder, name), text);
-const { default: broker, SecureRoom } = await import(join(folder, "index.js"));
+let made;
+if (statSync(given).isDirectory()) {
+  writeFileSync(join(folder, "broker.js"), readFileSync(join(given, "broker.js")));
+  made = (await import(join(folder, "broker.js"))).broker(new WebAssembly.Module(readFileSync(join(given, "broker.wasm"))));
+} else {
+  for (const [name, text] of Object.entries(JSON.parse(readFileSync(given, "utf8")).modules)) writeFileSync(join(folder, name), text);
+  made = await import(join(folder, "index.js"));
+}
+const { default: broker, SecureRoom } = made;
 const hex = async text => Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))).toString("hex");
 const env = { EXPERIMENTAL_ENABLED: "true", OWNER_SECRET_DIGEST_HEX: await hex(process.env.OWNER_SECRET), SIGNING_SECRET: "5".repeat(64) };
 const rooms = new Map();
