@@ -261,12 +261,12 @@ jobs:
   web-lifecycle:
     needs: changes
     if: needs.changes.outputs.web == 'true'
-    name: Web browser lifecycle (${{ matrix.shard }}/6)
+    name: Web browser lifecycle (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -283,9 +283,13 @@ jobs:
         run: npm ci
 
       - name: Test browser lifecycle without the server
+        env:
+          # Tests per shard, so slow specs are spread evenly by time. Stale
+          # weights only unbalance the shards; every test still runs once.
+          PWTEST_SHARD_WEIGHTS: '74:47:107:103'
         run: |
           npx playwright install --with-deps chromium
-          npm run test:lifecycle -w @operalibre/web -- --project=browser --shard=${{ matrix.shard }}/6
+          npm run test:lifecycle -w @operalibre/web -- --project=browser --shard=${{ matrix.shard }}/4
 
       - name: Upload cover editor screenshot
         if: always()
@@ -348,6 +352,9 @@ jobs:
         run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
 
       - name: Test playback progress, queue, and reconnect
+        env:
+          # Tests per shard; the layout specs in the first take the longest.
+          PWTEST_SHARD_WEIGHTS: '20:31'
         run: |
           npx playwright install --with-deps chromium
           npm run test:lifecycle -w @operalibre/web -- --project=server --shard=${{ matrix.shard }}/2
