@@ -162,6 +162,8 @@ jobs:
         env:
           RESOLVED_CHANNEL: ${{ steps.release-ref.outputs.channel }}
 
+  # Runs beside the package builds. Both publish jobs require it, so nothing is
+  # released from source that has not passed.
   verify:
     name: Verify release source
     if: needs.prepare.outputs.publish == 'true'
@@ -240,10 +242,8 @@ jobs:
 
   frontend:
     name: Frontend package
-    if: inputs.sync_only != true
-    needs:
-      - prepare
-      - verify
+    if: inputs.sync_only != true && needs.prepare.outputs.publish == 'true'
+    needs: prepare
     runs-on: ubuntu-24.04
     env:
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
@@ -588,9 +588,7 @@ jobs:
 
   sync-addon:
     name: ${{ matrix.platform }} sync add-on
-    needs:
-      - prepare
-      - verify
+    needs: prepare
     if: needs.prepare.outputs.sync_needed == 'true'
     runs-on: ${{ matrix.runner }}
     env:
@@ -659,6 +657,7 @@ jobs:
     name: Publish sync add-on release
     needs:
       - prepare
+      - verify
       - sync-addon
     runs-on: ubuntu-24.04
     env:
@@ -716,11 +715,12 @@ jobs:
     name: Publish GitHub release
     needs:
       - prepare
+      - verify
       - frontend
       - android
       - native
       - publish-sync-addon
-    if: ${{ !cancelled() && !failure() && inputs.sync_only != true && needs.prepare.outputs.publish == 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.verify.result == 'success' && needs.native.result == 'success' && inputs.sync_only != true && needs.prepare.outputs.publish == 'true' }}
     runs-on: ubuntu-24.04
     # Keep both credentials in this main-only environment.
     environment: release
