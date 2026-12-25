@@ -236,6 +236,8 @@ priv fn Player.activate(mut p: Player, i: u64) needs { World } {
 }
 
 priv fn Player.item(p: Player) -> u64 { if p.at < p.items.len() { p.items[p.at] } else { 0 } }
+/// The length of the track we are on. AVPlayer may be on the next one already, when this one could not be loaded.
+priv fn Player.length(p: Player) -> f64 needs { Deck } { seconds(Deck.length_of(if p.item() != 0 { p.item() } else { Deck.current() })) }
 /// Whether AVPlayer is on the track we are on. It goes on by itself, and tells of it later.
 priv fn Player.in_step(p: Player) -> bool needs { Deck } { p.item() != 0 && Deck.current() == p.item() }
 
@@ -371,7 +373,7 @@ priv fn Player.arrived(mut p: Player, item: u64, reached: bool, leaving: bool) n
 
 pub fn Player.skip(mut p: Player, by: f64) needs { World } {
     if !p.open { return }
-    let length = seconds(Deck.length_of(p.item()))
+    let length = p.length()
     let to = p.place() + by
     p.go(held(to, 0.0, if length > 0.0 { length } else { 1.0e15 }), true, false, false)
 }
@@ -379,7 +381,7 @@ pub fn Player.skip(mut p: Player, by: f64) needs { World } {
 pub fn Player.drag(mut p: Player, to: f64) needs { World } {
     if !p.open { return }
     let start = if p.chapter_now() is .Some(c) { c.start } else { 0.0 }
-    let length = seconds(Deck.length_of(p.item()))
+    let length = p.length()
     p.go(held(to + start, 0.0, if length > 0.0 { length } else { 1.0e15 }), true, false, false)
 }
 pub fn Player.is_open(p: Player) -> bool { p.open }
@@ -831,7 +833,7 @@ pub fn noted_for(scope: str) -> Option<Checkpoint> needs { Notes } { let c = Not
 
 pub fn Player.status(p: Player) -> Status needs { Deck } {
     let at = if p.open { p.place() } else { 0.0 }
-    let length = if p.open { seconds(Deck.length_of(Deck.current())) } else { 0.0 }
+    let length = if p.open { p.length() } else { 0.0 }
     Status { loaded: p.open, playing: p.open && Deck.motion() == .Playing, scope: p.scope.clone(), track: p.track.clone(), position: at, book_position: p.offset + at, length: if length > 0.0 { .Some(length) } else { .None }, title: p.title.clone(), artist: p.artist.clone(), album: p.album.clone() }
 }
 
@@ -911,7 +913,7 @@ priv fn Player.starts_with_chapter(p: Player, i: u64) -> bool { if i >= p.tracks
 priv fn Player.show(mut p: Player) needs { World } {
     p.said.push(.Changed)
     if !p.open || Deck.current() == 0 { Shade.clear(); return }
-    let long = seconds(Deck.length_of(Deck.current()))
+    let long = p.length()
     let at = p.broken_place() ?? seconds(Deck.time())
     p.shown_chapter = p.chapter_at(at)
     let c = p.chapter_now()
@@ -972,7 +974,7 @@ pub fn Player.tell_state(mut p: Player) needs { World } {
     if !p.open || p.error_behind is .Some(_) { return }
     // Between two tracks its clock is already the next one's.
     if Deck.current() != 0 && !p.in_step() { return }
-    let words = p.state_of(p.place(), seconds(Deck.length_of(Deck.current())), Deck.motion() == .Playing)
+    let words = p.state_of(p.place(), p.length(), Deck.motion() == .Playing)
     p.page("state", words)
 }
 priv fn Player.tell_track(mut p: Player) needs { World } {

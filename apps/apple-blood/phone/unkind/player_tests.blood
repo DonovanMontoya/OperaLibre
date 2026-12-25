@@ -169,6 +169,11 @@ test "what is sought after the queue ran on is sought in the file that failed" {
         s.p.load(sound.Load { url: tracks[0].url.clone(), position: 14.0, autoplay: false, scope: .Some("me:book"), track: .Some("a"), queue: tracks.clone() })
         s.pass(1.0)
         assert s.noted_track() == "a" && near(s.noted(), 14.0)
+        // The length of the track the queue went on to is not shown for the one that failed.
+        assert fake(s.id, { mut f => f.at }) > 0
+        assert s.p.status().length is .None
+        let .Some(shown) = fake(s.id, { mut f => f.shown.clone() }) else { assert false; return }
+        assert near(shown.position, 14.0) && shown.length == 0.0
         s.may("a", 12.0)
         s.p.skip(-2.0)
         s.pass(1.0)
