@@ -215,7 +215,7 @@ priv fn offers_in(folder: str) -> Vec<Offer> needs { std.sys.Fs } fails { Folder
 }
 
 /// Copies a finished download into the library, checking before, during and after that it does not change.
-priv fn bring_in(o: Offer, folder: str) -> Receipt needs { std.os.Libc, Libation, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { FolderFail } {
+priv fn bring_in(o: Offer, folder: str) -> Receipt needs { library.Whereabouts, std.os.Libc, Libation, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { FolderFail } {
     let s = Libation.settings()
     let name = safe_name(o.name)
     if name.starts_with(".") || name.len() > 200 { fail FolderFail { why: "Rename this download to a shorter book title." } }
@@ -254,7 +254,7 @@ priv fn bring_in(o: Offer, folder: str) -> Receipt needs { std.os.Libc, Libation
     r
 }
 
-priv fn copy_track(from: str, folder: str, to: str) needs { std.os.Libc, std.sys.Fs } fails { FolderFail } {
+priv fn copy_track(from: str, folder: str, to: str) needs { library.Whereabouts, std.os.Libc, std.sys.Fs } fails { FolderFail } {
     try {
         let .Some(fd) = open_contained(from, folder) else { fail FolderFail { why: "A track is not a file in the import folder." } }
         defer std.sys.close_quiet(move fd)
@@ -283,7 +283,7 @@ priv fn unchanged_for(o: Offer) -> u64 needs { Watched, std.sys.Clock } {
     std.sys.Clock.now() - since
 }
 
-priv fn look_once(job: str) needs { std.os.Libc, Libation, Outside, Watched, Packing, Jobs, Catalogue, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { FolderFail } {
+priv fn look_once(job: str) needs { library.Whereabouts, std.os.Libc, Libation, Outside, Watched, Packing, Jobs, Catalogue, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { FolderFail } {
     if !hold("libro-folder", 604800) { return }
     defer Libation.give("libro-folder")
     let s = try { folder_settings()? } catch { StoreError { message } => fail FolderFail { why: message } }
@@ -342,7 +342,7 @@ priv fn look_once(job: str) needs { std.os.Libc, Libation, Outside, Watched, Pac
 }
 
 /// Looks at the folder every so often, and when asked.
-pub fn keep_watching_folder() needs { std.os.Libc, Rest, Libation, Outside, Watched, Packing, Jobs, Catalogue, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+pub fn keep_watching_folder() needs { library.Whereabouts, std.os.Libc, Rest, Libation, Outside, Watched, Packing, Jobs, Catalogue, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     while !Catalogue.ready() { if std.tasks.scope_cancelled() { return }; std.sys.Clock.sleep(std.time.millis(100)) }
     let last: Option<u64> = .None
     while !std.tasks.scope_cancelled() {

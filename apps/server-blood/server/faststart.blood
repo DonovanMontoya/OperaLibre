@@ -37,7 +37,7 @@ priv struct Survey { files: u64, done: u64, unreadable: u64, slow: Vec<Slow> }
 /// Orders paths folder by folder.
 priv fn path_order(p: str) -> str { p.replace("/", "\x00") }
 
-priv fn survey(root: str, only: Option<str>) -> Survey needs { std.os.Libc, Catalogue, std.sys.Fs } {
+priv fn survey(root: str, only: Option<str>) -> Survey needs { library.Whereabouts, std.os.Libc, Catalogue, std.sys.Fs } {
     let s = Survey { files: 0, done: 0, unreadable: 0, slow: [] }
     for b in Catalogue.all() {
         if only is .Some(id) { if id != b.id { continue } }
@@ -92,7 +92,7 @@ priv struct FaststartRequest {
     @std.Json(default: true) include_active: bool
 }
 
-pub fn faststart_route(req: Req, root: str, me: User) -> Answer needs { std.os.Libc, Catalogue, Store, Jobs, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+pub fn faststart_route(req: Req, root: str, me: User) -> Answer needs { library.Whereabouts, std.os.Libc, Catalogue, Store, Jobs, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
     require_admin(me)?
     let tools = Packing.tools()
     if req.head.method == http.Method.Post {
@@ -183,7 +183,7 @@ priv fn check_copy(before: u64, after: u64, old: Option<Contents>, new: Option<C
 /// no longer needed one.
 priv struct Converted { before: u64, after: u64, timed: bool }
 
-priv fn convert(t: Tools, path: str, root: str, reserve: u64) -> Option<Converted> needs { std.os.Libc, Packing, std.sys.Fs, std.sys.Random } fails { Unconverted } {
+priv fn convert(t: Tools, path: str, root: str, reserve: u64) -> Option<Converted> needs { library.Whereabouts, std.os.Libc, Packing, std.sys.Fs, std.sys.Random } fails { Unconverted } {
     try {
         let .Some(fd) = open_contained(path, root) else { fail Unconverted { why: "the file is no longer in the library" } }
         let stat = try std.sys.Fs.stat_fd(fd)
@@ -251,7 +251,7 @@ priv fn sweep_work(files: Vec<Slow>) -> u64 needs { std.sys.Fs } {
 }
 
 /// Answers how many files could not be converted.
-priv fn convert_all(t: Tools, root: str, reserve: u64, id: str, r: FaststartRequest) -> u64 needs { std.os.Libc, Catalogue, Store, Jobs, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { StoreError } {
+priv fn convert_all(t: Tools, root: str, reserve: u64, id: str, r: FaststartRequest) -> u64 needs { library.Whereabouts, std.os.Libc, Catalogue, Store, Jobs, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { StoreError } {
     if t.ffprobe is .None { Jobs.say(id, "ffprobe was not found: conversions are verified by container layout and size only.\n") }
     let files = survey(root, r.book_id).slow
     if files.len() == 0 { Jobs.say(id, "Every MP4 file already starts fast.\n"); return 0 }
@@ -285,7 +285,7 @@ priv fn convert_all(t: Tools, root: str, reserve: u64, id: str, r: FaststartRequ
 }
 
 /// Runs conversions, one at a time.
-pub fn keep_converting(root: str, reserve: u64) needs { std.os.Libc, Catalogue, Store, Jobs, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+pub fn keep_converting(root: str, reserve: u64) needs { library.Whereabouts, std.os.Libc, Catalogue, Store, Jobs, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     while !std.tasks.scope_cancelled() {
         let .Some((id, asked)) = Jobs.take(FASTSTART) else { std.sys.Clock.sleep(std.time.millis(200)); continue }
         let .Some(t) = Packing.tools() else { Jobs.finish(id, false, .None, .Some("ffmpeg was not found.")); continue }

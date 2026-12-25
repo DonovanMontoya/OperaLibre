@@ -163,7 +163,7 @@ priv fn read_piece(fd: std.os.Fd, at: u64, most: u64, mut into: std.bytes.Bytes)
 ///
 /// A ZIP names each file's checksum, so every file is read once for that. It is remembered while the file stays as it is.
 /// Without `sums` they are left out, for when only the length matters.
-priv fn pack(root: str, b: Shelved, sums: bool) -> (Vec<SentPart>, str) needs { std.os.Libc, Packing, std.sys.Fs } fails { std.sys.IoError, Refused } {
+priv fn pack(root: str, b: Shelved, sums: bool) -> (Vec<SentPart>, str) needs { library.Whereabouts, std.os.Libc, Packing, std.sys.Fs } fails { std.sys.IoError, Refused } {
     let used: Map<str, bool> = Map.new()
     let files: Vec<Packed> = []
     let out: Vec<SentPart> = []
@@ -244,7 +244,7 @@ priv fn attachment(name: str, kind: str) -> str {
 }
 
 /// A whole book as one ZIP, sent from the files themselves, so it needs no room and can be continued where it stopped.
-pub fn download_book(req: Req, root: str, b: Shelved, limits: FileLimits) -> Answer needs { std.os.Libc, Packing, std.sys.Fs } fails { Refused, StoreError } {
+pub fn download_book(req: Req, root: str, b: Shelved, limits: FileLimits) -> Answer needs { library.Whereabouts, std.os.Libc, Packing, std.sys.Fs } fails { Refused, StoreError } {
     if b.paths.len() == 0 { fail stop_with(404, "No tracks available for download") }
     if !Packing.begin() { fail stop_with(429, "The configured number of book archives are already being prepared or downloaded. Try again shortly.") }
     defer Packing.end()

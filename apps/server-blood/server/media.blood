@@ -13,7 +13,7 @@ pub fn media_type(path: str) -> str {
 }
 
 /// Opens `path` only when it is a regular file, not a link, strictly inside `root`.
-pub fn open_contained(path: str, root: str) -> Option<std.os.Fd> needs { std.os.Libc, std.sys.Fs } {
+pub fn open_contained(path: str, root: str) -> Option<std.os.Fd> needs { library.Whereabouts, std.os.Libc, std.sys.Fs } {
     try {
         let real = whole_path(path)?
         let base = whole_path(root)?

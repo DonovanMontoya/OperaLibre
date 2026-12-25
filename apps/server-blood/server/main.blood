@@ -16,7 +16,7 @@ pub fn main() -> u8 needs { std.sys.Signals, std.sys.TlsRoots, std.sys.Dns, std.
         match work {
             // Held back before there are other threads, which take that over. Only the first process listens.
             .Front => { let deaf = hold_back()?; defer { let _ = try std.sys.SignalWatcher.close(move deaf) }; provide { std.tasks.PoolTasks, VolumeSys } { return_memory(); more_files(); front(c)? } },
-            .Handler { address, again, scans } => { let deaf = hold_back()?; defer { let _ = try std.sys.SignalWatcher.close(move deaf) }; provide { std.tasks.PoolTasks, VolumeSys, TerminalSys, pty.PtySys, std.sys.ProcSys, shield.Lib } { return_memory(); handler(c, address, again, scans, faults, file, written)?; 0 } },
+            .Handler { address, again, scans } => { let deaf = hold_back()?; defer { let _ = try std.sys.SignalWatcher.close(move deaf) }; provide { std.tasks.PoolTasks, VolumeSys, TerminalSys, pty.PtySys, std.sys.ProcSys, shield.Lib, library.Whereabouts } { return_memory(); handler(c, address, again, scans, faults, file, written)?; 0 } },
             .Migrate(to) => {
                 provide { VolumeSys } { shut_folder(c.data)? }
                 let lock = std.sys.Fs.open("${c.data}/library-migration.lock", .Append)?
@@ -184,7 +184,7 @@ priv fn clear_meeting_places(data: str) needs { VolumeSys, std.sys.Fs, std.sys.E
 }
 
 /// Handles requests for the front that listens at `address`.
-priv fn handler(c: Config, address: str, again: bool, scans: bool, faults: Faults, file: str, written: str) needs { std.sys.Poll, std.sys.TlsRoots, std.sys.Dns, VolumeSys, shield.Lib, TerminalSys, pty.PtySys, std.sys.ProcSys, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { ConfigError, std.sys.IoError, std.os.Errno, std.crypto.Argon2Error, StoreError } {
+priv fn handler(c: Config, address: str, again: bool, scans: bool, faults: Faults, file: str, written: str) needs { library.Whereabouts, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns, VolumeSys, shield.Lib, TerminalSys, pty.PtySys, std.sys.ProcSys, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { ConfigError, std.sys.IoError, std.os.Errno, std.crypto.Argon2Error, StoreError } {
     let line = std.bytes.Bytes.new()
     while !std.text.from_utf8_lossy(line).ends_with("\n") { if std.sys.Stdio.read_in(mut line)? == 0 { return } }
     let setup = std.text.from_utf8_lossy(line).trim().clone().split(" ")

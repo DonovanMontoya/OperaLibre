@@ -58,7 +58,7 @@ priv fn labels_of(all: Vec<readalong.NamedChapter>) -> str {
     "${std.text.join([all[i].label.clone() for i in 0..n - 1], ", ")} and ${all[n - 1].label}"
 }
 
-priv fn open_text(b: Shelved, root: str) -> library.Epub needs { std.os.Libc, std.sys.Fs } fails { Trouble } {
+priv fn open_text(b: Shelved, root: str) -> library.Epub needs { library.Whereabouts, std.os.Libc, std.sys.Fs } fails { Trouble } {
     let path = epub_of(b) ?? ""
     let fd = match move open_contained(path, root) { .Some(f) => move f, .None => fail Trouble { why: "The EPUB cannot be opened." } }
     defer std.sys.close_quiet(move fd)
@@ -69,7 +69,7 @@ priv fn open_text(b: Shelved, root: str) -> library.Epub needs { std.os.Libc, st
 
 /// The report a re-run starts from. Only while the book still divides into exactly the chapters it describes:
 /// otherwise their sentences would land on the wrong stretch of audio.
-priv fn base_report(b: Shelved, root: str, data: str, spans: Vec<readalong.Span>, chosen: Vec<u64>) -> (readalong.MapFacts, readalong.Report) needs { std.os.Libc, std.sys.Fs } fails { Refused } {
+priv fn base_report(b: Shelved, root: str, data: str, spans: Vec<readalong.Span>, chosen: Vec<u64>) -> (readalong.MapFacts, readalong.Report) needs { library.Whereabouts, std.os.Libc, std.sys.Fs } fails { Refused } {
     let .Some(m) = b.extras.map else { fail stop_with(409, "Only maps OperaLibre generated can re-run single chapters. Re-sync the whole book.") }
     if !m.generated { fail stop_with(409, "Only maps OperaLibre generated can re-run single chapters. Re-sync the whole book.") }
     if m.outdated { fail stop_with(409, "This book’s map is outdated. Re-sync the whole book.") }
@@ -89,7 +89,7 @@ priv fn base_report(b: Shelved, root: str, data: str, spans: Vec<readalong.Span>
 priv fn close_to(a: f64, b: f64) -> bool { a - b < 0.000001 && b - a < 0.000001 }
 
 /// The chapters a request names, in order, if they can be made again.
-pub fn chosen_chapters(b: Shelved, run: Runtime, root: str, data: str, some: Vec<u64>) -> Vec<readalong.NamedChapter> needs { std.os.Libc, std.sys.Fs } fails { Refused } {
+pub fn chosen_chapters(b: Shelved, run: Runtime, root: str, data: str, some: Vec<u64>) -> Vec<readalong.NamedChapter> needs { library.Whereabouts, std.os.Libc, std.sys.Fs } fails { Refused } {
     let chosen = in_order_once(some)
     let tracks = tracks_of(b)
     let spans = try { let text = open_text(b, root)?; readalong.spans_of(text, tracks, readalong.plan_of(text, tracks, run.ffmpeg is .Some(_))?.scopes) } catch { _ => fail stop_with(409, BOOK_CHANGED) }
@@ -195,7 +195,7 @@ priv fn Ear.chapter(mut e: Ear, t: Task, i: u64, s: readalong.Script, stage: Sta
     got
 }
 
-priv fn run_book(b: Shelved, job: JobStatus, run: Runtime, root: str, data: str, folder: str, env: Vec<str>, ahead: bool) -> Made needs { std.os.Libc, Cloud, Voices, VolumeSys, Syncs, Catalogue, Addon, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Trouble, Paused, Hopeless, Refused } {
+priv fn run_book(b: Shelved, job: JobStatus, run: Runtime, root: str, data: str, folder: str, env: Vec<str>, ahead: bool) -> Made needs { library.Whereabouts, std.os.Libc, Cloud, Voices, VolumeSys, Syncs, Catalogue, Addon, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Trouble, Paused, Hopeless, Refused } {
     let id = job.id.clone()
     let text = open_text(b, root)?
     if text.sections.len() == 0 { fail Trouble { why: "No readable text sections were found in the EPUB." } }
@@ -231,7 +231,7 @@ priv fn run_book(b: Shelved, job: JobStatus, run: Runtime, root: str, data: str,
 priv fn part_of(step: str, f: f64) -> JobProgress { JobProgress { step: step.clone(), fraction: .Some(f), completed: .None, total: .None } }
 
 /// Goes through the chapters. True when the first ones all failed for a reason that would fail the rest too.
-priv fn each_chapter(t: Task, mut e: Ear, mut c: Checkpoint, selected: Vec<u64>, again: bool) -> bool needs { std.os.Libc, Cloud, Voices, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Trouble, Paused } {
+priv fn each_chapter(t: Task, mut e: Ear, mut c: Checkpoint, selected: Vec<u64>, again: bool) -> bool needs { library.Whereabouts, std.os.Libc, Cloud, Voices, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Trouble, Paused } {
     let unit = if t.tracks.len() > 1 { "track" } else if t.scopes.len() > 1 { "chapter" } else { "section" }
     let lengths: Vec<Option<f64>> = [s.length(t.tracks) for s in t.scopes]
     let known = for l in lengths { if l is .None { break false } } else { true }
@@ -299,7 +299,7 @@ priv fn each_chapter(t: Task, mut e: Ear, mut c: Checkpoint, selected: Vec<u64>,
 }
 
 /// The map the book has now.
-priv fn served_map(t: Task) -> Option<MadeMap> needs { std.os.Libc, std.sys.Fs } {
+priv fn served_map(t: Task) -> Option<MadeMap> needs { library.Whereabouts, std.os.Libc, std.sys.Fs } {
     let .Some(m) = t.book.extras.map else { return .None }
     let fd = match move open_map(m, t.root, t.data) { .Some(f) => move f, .None => return .None }
     defer std.sys.close_quiet(move fd)
@@ -456,7 +456,7 @@ priv fn Task.store(t: Task, m: MadeMap) -> readalong.MapFacts needs { std.sys.Fs
     readalong.MapFacts { precision: m.precision.clone(), generator: m.generator.clone(), revision: m.mapping_revision, made: m.generated_at.clone(), size: text.len(), digest: readalong.hex_text(std.crypto.sha256(text)) }
 }
 
-priv fn save_book(t: Task, e: Ear, mut c: Checkpoint, selected: Vec<u64>, base: Option<(readalong.MapFacts, readalong.Report)>) -> Made needs { std.os.Libc, Syncs, Catalogue, std.sys.Fs, std.sys.Clock } fails { Trouble, Hopeless } {
+priv fn save_book(t: Task, e: Ear, mut c: Checkpoint, selected: Vec<u64>, base: Option<(readalong.MapFacts, readalong.Report)>) -> Made needs { library.Whereabouts, std.os.Libc, Syncs, Catalogue, std.sys.Fs, std.sys.Clock } fails { Trouble, Hopeless } {
     let language = e.h.language.clone()
     let failed: Vec<readalong.NamedChapter> = []
     let (tried, last) = (0u64, "")
@@ -519,7 +519,7 @@ priv fn end_sync(data: str, id: str, ok: bool, error: Option<str>, about: SyncEn
 
 priv fn no_end() -> SyncEnd { SyncEnd { failed: [], cause: .None, heard: .None } }
 
-priv fn sync_one(j: JobStatus, run: Runtime, root: str, data: str, env: Vec<str>, ahead: bool) needs { std.os.Libc, Cloud, Voices, VolumeSys, Syncs, Addon, Libation, Catalogue, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+priv fn sync_one(j: JobStatus, run: Runtime, root: str, data: str, env: Vec<str>, ahead: bool) needs { library.Whereabouts, std.os.Libc, Cloud, Voices, VolumeSys, Syncs, Addon, Libation, Catalogue, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     let id = j.id.clone()
     let folder = "$data/sync-work/run-$id"
     let bench = Bench { job: id.clone(), run: run.clone(), folder: folder.clone(), env: env.clone(), ahead }
@@ -548,7 +548,7 @@ priv fn sync_one(j: JobStatus, run: Runtime, root: str, data: str, env: Vec<str>
 }
 
 /// Works through the queue, one book at a time.
-pub fn keep_syncing(root: str, data: str, env: Vec<str>, ahead: bool) needs { std.os.Libc, Rest, Cloud, Voices, VolumeSys, Syncs, Addon, Libation, Catalogue, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+pub fn keep_syncing(root: str, data: str, env: Vec<str>, ahead: bool) needs { library.Whereabouts, std.os.Libc, Rest, Cloud, Voices, VolumeSys, Syncs, Addon, Libation, Catalogue, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     clear_benches("$data/sync-work")
     while !std.tasks.scope_cancelled() {
         std.sys.Clock.sleep(std.time.millis(200))

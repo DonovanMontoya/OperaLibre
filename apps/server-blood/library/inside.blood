@@ -2,9 +2,14 @@
 /// a link in a folder's place between two looks at it, so a path that was checked is not good to be opened later.
 namespace library
 
+/// Asks Windows where something that is open lies.
+pub shareable extern service Whereabouts {
+    @target(os: "windows") priv fn GetFinalPathNameByHandleW(it: u64, @ptr mut out: [u16], size: u32, how: u32) -> u32 = "GetFinalPathNameByHandleW";
+}
+
 /// Opens the file at `path`, which lies below `root`. Windows has nothing that opens only what is reached without links, so
-/// there the path is opened, and then no part of it may be a link and it has to name the same file still.
-pub fn open_inside(root: str, path: str) -> std.os.Fd needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+/// there the path is opened, and then what was opened has to lie at just that place.
+pub fn open_inside(root: str, path: str) -> std.os.Fd needs { Whereabouts, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     let nothing = std.sys.IoError { kind: std.sys.IoKind.NotFound, path: path.clone() }
     if path.len() <= root.len() + 1 || !path.starts_with("$root/") { fail nothing }
     let parts = path[root.len() + 1..].clone().split("/")
@@ -13,14 +18,37 @@ pub fn open_inside(root: str, path: str) -> std.os.Fd needs { std.os.Libc, std.s
     errdefer std.sys.close_quiet(move fd)
     let found = std.sys.Fs.stat_fd(fd)?
     if found.kind != std.sys.FileKind.File { fail nothing }
-    if std.os.windows() {
-        let plain = "${real(root)?}${path[root.len()..]}"
-        if real(path)? != plain || std.sys.Fs.lstat(path)?.file_id() != found.file_id() || real(path)? != plain { fail nothing }
-    }
+    if std.os.windows() { if !lies_at(fd, found, root, path)? { fail nothing } }
     move fd
 }
 
+/// Whether what is open as `fd` lies at `path`, with no link on the way from `root`.
+priv fn lies_at(fd: std.os.Fd, found: std.sys.Stat, root: str, path: str) -> bool needs { Whereabouts, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let rest = path[root.len()..].clone()
+    if (try top_of(root)).ok() is .Some(.Some(top)) { if name_of(fd) is .Some(own) { return std.text.lower(own) == std.text.lower("$top$rest") } }
+    // Some disks do not say. Then the path is looked at before and after the file it names.
+    let plain = "${real(root)?}$rest"
+    real(path)? == plain && std.sys.Fs.lstat(path)?.file_id() == found.file_id() && real(path)? == plain
+}
 priv fn real(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.resolve(path)?.replace("\\", "/") }
+
+priv fn top_of(root: str) -> Option<str> needs { Whereabouts, std.os.Libc, std.sys.Fs } fails { std.os.Errno } {
+    let fd = std.os.open(root, std.os.O_RDONLY | std.os.o_directory(), 0)?
+    defer std.sys.close_quiet(move fd)
+    name_of(fd)
+}
+/// The path of something open as the disk has it, with "/".
+priv fn name_of(fd: std.os.Fd) -> Option<str> needs { Whereabouts } {
+    if std.os.target() is .Windows {
+        for size in [1024u32, 32768] {
+            let name: Vec<u16> = std.Vec.filled(size.to_u64(), 0)
+            let n = std.os.with_win32_handle(std.os.Fd.borrow(fd)) { it => Whereabouts.GetFinalPathNameByHandleW(it, mut name[..], size, 0) } ?? 0
+            if n == 0 { return .None }
+            if n < size { return .Some(std.utf16.utf16_to_utf8_lossy(name[..n.to_u64()]).replace("\\", "/")) }
+        }
+    }
+    .None
+}
 
 /// `openat` would say this more plainly, but to use it a build for Windows would have to be given more rights.
 priv fn by_parts(root: str, path: str, parts: Vec<str>) -> std.os.Fd needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
@@ -38,7 +66,7 @@ priv fn by_parts(root: str, path: str, parts: Vec<str>) -> std.os.Fd needs { std
 }
 
 /// The text of a small file below `root`. `.None` when it is longer than `most` or cannot be read.
-pub fn text_inside(root: str, path: str, most: u64) -> Option<str> needs { std.os.Libc, std.sys.Fs } {
+pub fn text_inside(root: str, path: str, most: u64) -> Option<str> needs { Whereabouts, std.os.Libc, std.sys.Fs } {
     try {
         let fd = open_inside(root, path)?
         defer std.sys.close_quiet(move fd)

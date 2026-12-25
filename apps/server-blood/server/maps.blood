@@ -72,7 +72,7 @@ priv fn map_beside(b: library.Book, root: str, names: Vec<str>) -> Option<str> {
 }
 
 /// What the map at `path` says about itself, read again only when the file changed.
-priv fn look_at_map(path: str, root: str, before: Map<str, KnownMap>, mut now: Map<str, KnownMap>) -> Option<readalong.MapFacts> needs { std.os.Libc, library.Caution, std.sys.Fs } {
+priv fn look_at_map(path: str, root: str, before: Map<str, KnownMap>, mut now: Map<str, KnownMap>) -> Option<readalong.MapFacts> needs { library.Whereabouts, std.os.Libc, library.Caution, std.sys.Fs } {
     let fd = match move open_contained(path, root) { .Some(f) => move f, .None => return .None }
     defer std.sys.close_quiet(move fd)
     let .Ok(stat) = (try std.sys.Fs.stat_fd(fd)) else { return .None }
@@ -86,7 +86,7 @@ priv fn look_at_map(path: str, root: str, before: Map<str, KnownMap>, mut now: M
 }
 
 /// Finds a book's map. One beside the book comes first, unless it is outdated and a newer one was made here.
-pub fn map_of(b: library.Book, root: str, data: str, names: Vec<str>, before: Map<str, KnownMap>, mut now: Map<str, KnownMap>) -> Option<FoundMap> needs { std.os.Libc, library.Caution, std.sys.Fs } {
+pub fn map_of(b: library.Book, root: str, data: str, names: Vec<str>, before: Map<str, KnownMap>, mut now: Map<str, KnownMap>) -> Option<FoundMap> needs { library.Whereabouts, std.os.Libc, library.Caution, std.sys.Fs } {
     let out: Option<FoundMap> = .None
     if map_beside(b, root, names) is .Some(path) {
         if look_at_map(path, root, before, mut now) is .Some(f) { out = .Some(FoundMap { path: path.clone(), generated: false, outdated: f.is_outdated(false), facts: f.clone() }) }
@@ -125,7 +125,7 @@ priv fn stored_report(data: str, id: str, about: readalong.MapFacts) -> Option<r
 }
 
 /// Opens a map only where maps may be: in the library, or among those made here.
-priv fn open_map(m: FoundMap, root: str, data: str) -> Option<std.os.Fd> needs { std.os.Libc, std.sys.Fs } { open_contained(m.path, if m.generated { "$data/sync" } else { root }) }
+priv fn open_map(m: FoundMap, root: str, data: str) -> Option<std.os.Fd> needs { library.Whereabouts, std.os.Libc, std.sys.Fs } { open_contained(m.path, if m.generated { "$data/sync" } else { root }) }
 
 /// All of an open file, or `.None` when it is larger than `most` or cannot be read.
 priv fn text_within(fd: std.os.Fd, most: u64) -> Option<str> needs { std.sys.Fs } {
@@ -175,7 +175,7 @@ pub shareable service Maps {
 
 priv fn nothing_recent() -> Recent { Recent { maps: [], tags: Map.new() } }
 
-pub layer Maps.Live(root: str, data: str): Maps needs { std.os.Libc, std.sys.Fs } {
+pub layer Maps.Live(root: str, data: str): Maps needs { library.Whereabouts, std.os.Libc, std.sys.Fs } {
     let recent: std.sync.Mutex<Recent> = std.sync.Mutex.new(nothing_recent())
     fn part(m: FoundMap, href: str, bare: bool) -> str fails { Refused } { recent.with { mut r => piece_of(m, root, data, href, bare, mut r.maps)? } }
     fn index(m: FoundMap) -> str fails { Refused } { recent.with { mut r => index_of(m, root, data, mut r.maps)? } }
@@ -198,18 +198,18 @@ pub layer Maps.Live(root: str, data: str): Maps needs { std.os.Libc, std.sys.Fs 
     }
 }
 
-priv fn open_or_refuse(m: FoundMap, root: str, data: str) -> std.os.Fd needs { std.os.Libc, std.sys.Fs } fails { Refused } {
+priv fn open_or_refuse(m: FoundMap, root: str, data: str) -> std.os.Fd needs { library.Whereabouts, std.os.Libc, std.sys.Fs } fails { Refused } {
     match move open_map(m, root, data) { .Some(f) => move f, .None => fail stop_with(404, "Sync map not found") }
 }
 
-priv fn index_of(m: FoundMap, root: str, data: str, mut all: Vec<CutMap>) -> str needs { std.os.Libc, std.sys.Fs } fails { Refused } {
+priv fn index_of(m: FoundMap, root: str, data: str, mut all: Vec<CutMap>) -> str needs { library.Whereabouts, std.os.Libc, std.sys.Fs } fails { Refused } {
     let fd = open_or_refuse(m, root, data)?
     defer std.sys.close_quiet(move fd)
     let i = bring(m, fd, mut all)?
     all[i].index.clone()
 }
 
-priv fn piece_of(m: FoundMap, root: str, data: str, href: str, bare: bool, mut all: Vec<CutMap>) -> str needs { std.os.Libc, std.sys.Fs } fails { Refused } {
+priv fn piece_of(m: FoundMap, root: str, data: str, href: str, bare: bool, mut all: Vec<CutMap>) -> str needs { library.Whereabouts, std.os.Libc, std.sys.Fs } fails { Refused } {
     let fd = open_or_refuse(m, root, data)?
     defer std.sys.close_quiet(move fd)
     let i = bring(m, fd, mut all)?
@@ -338,7 +338,7 @@ priv fn plain_href(raw: str) -> str {
 priv fn asked(req: Req, name: str) -> str { percent_decoded((req.query_value(name) ?? "").replace("+", " ")) ?? "" }
 
 /// `sync`, and what lies under it, for one book. `.None` when it is none of these.
-pub fn map_route(req: Req, root: str, data: str, me: User, id: str, leaf: str) -> Option<Answer> needs { std.os.Libc, Maps, Catalogue, Store, History, std.sys.Fs } fails { Refused, StoreError } {
+pub fn map_route(req: Req, root: str, data: str, me: User, id: str, leaf: str) -> Option<Answer> needs { library.Whereabouts, std.os.Libc, Maps, Catalogue, Store, History, std.sys.Fs } fails { Refused, StoreError } {
     let get = req.head.method == http.Method.Get || req.head.method == http.Method.Head
     let put = req.head.method == http.Method.Put
     if !(get && (leaf == "" || leaf == "index" || leaf == "report")) && !(put && leaf == "language") { return .None }
@@ -359,7 +359,7 @@ pub fn map_route(req: Req, root: str, data: str, me: User, id: str, leaf: str) -
 
 /// The file as it is. Only when it is to be packed on the way out, to a fifth of its size, does it pass through
 /// memory; otherwise the system sends it from the file.
-priv fn send_map(req: Req, root: str, data: str, m: FoundMap) -> Answer needs { std.os.Libc, Maps, std.sys.Fs } fails { Refused } {
+priv fn send_map(req: Req, root: str, data: str, m: FoundMap) -> Answer needs { library.Whereabouts, std.os.Libc, Maps, std.sys.Fs } fails { Refused } {
     match move open_map(m, root, data) {
         .None => fail stop_with(404, "Media file not found"),
         .Some(fd) => {
@@ -382,7 +382,7 @@ priv fn send_map(req: Req, root: str, data: str, m: FoundMap) -> Answer needs { 
     }
 }
 
-priv fn get_report(req: Req, root: str, data: str, b: Shelved, m: FoundMap) -> Answer needs { std.os.Libc, std.sys.Fs } fails { Refused } {
+priv fn get_report(req: Req, root: str, data: str, b: Shelved, m: FoundMap) -> Answer needs { library.Whereabouts, std.os.Libc, std.sys.Fs } fails { Refused } {
     let found: Option<readalong.Report> = .None
     match move open_map(m, root, data) {
         .Some(fd) => {
@@ -443,7 +443,7 @@ pub fn epub_of(b: Shelved) -> Option<str> {
 }
 
 /// Grades one map and stores what it found. Says why not when it cannot.
-priv fn grade_map(b: Shelved, m: FoundMap, root: str, data: str) -> Option<str> needs { std.os.Libc, Catalogue, std.sys.Fs } {
+priv fn grade_map(b: Shelved, m: FoundMap, root: str, data: str) -> Option<str> needs { library.Whereabouts, std.os.Libc, Catalogue, std.sys.Fs } {
     let .Some(path) = epub_of(b) else { return .None }
     let fd = match move open_map(m, root, data) { .Some(f) => move f, .None => return .Some("the map cannot be opened") }
     defer std.sys.close_quiet(move fd)
@@ -467,7 +467,7 @@ priv fn grade_map(b: Shelved, m: FoundMap, root: str, data: str) -> Option<str> 
 }
 
 /// Grades maps that have no report, after each scan.
-pub fn keep_grading(root: str, data: str) needs { std.os.Libc, Rest, Syncs, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+pub fn keep_grading(root: str, data: str) needs { library.Whereabouts, std.os.Libc, Rest, Syncs, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let seen: u64 = 0
     while !std.tasks.scope_cancelled() {
         let now = Catalogue.scans()

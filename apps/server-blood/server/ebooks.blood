@@ -24,7 +24,7 @@ priv fn contents_tag(fd: std.os.Fd, size: u64) -> Option<str> needs { std.sys.Fs
 
 priv fn b_ext(path: str) -> str { let dot = path.len(); while dot > 0 && path.byte(dot - 1) != '.' { dot -= 1 }; std.text.ascii_lower_str(path[dot..].clone()) }
 
-priv fn serve_extra(req: Req, root: str, path: str) -> Answer needs { std.os.Libc, std.sys.Fs } fails { Refused } {
+priv fn serve_extra(req: Req, root: str, path: str) -> Answer needs { library.Whereabouts, std.os.Libc, std.sys.Fs } fails { Refused } {
     match move open_contained(path, root) {
         .None => fail stop_with(404, "Media file not found"),
         .Some(file) => {
@@ -51,7 +51,7 @@ priv fn entry_type(path: str) -> str {
     std.mime.from_extension(e) ?? "application/octet-stream"
 }
 
-priv fn serve_entry(req: Req, root: str, path: str, entry: str) -> Answer needs { std.os.Libc, std.sys.Fs } fails { Refused } {
+priv fn serve_entry(req: Req, root: str, path: str, entry: str) -> Answer needs { library.Whereabouts, std.os.Libc, std.sys.Fs } fails { Refused } {
     let fd = match move open_contained(path, root) { .Some(f) => move f, .None => fail stop_with(404, "EPUB not found") }
     defer std.sys.close_quiet(move fd)
     let .Ok(stat) = (try std.sys.Fs.stat_fd(fd)) else { fail stop_with(404, "EPUB not found") }
@@ -97,7 +97,7 @@ priv fn serve_entry(req: Req, root: str, path: str, entry: str) -> Answer needs 
 }
 
 /// `readalong`, `companions/ID` and `companions/ID/entries/…` under a book.
-pub fn get_extra(req: Req, root: str, user: User, parts: Vec<str>) -> Answer needs { std.os.Libc, Catalogue, std.sys.Fs } fails { Refused } {
+pub fn get_extra(req: Req, root: str, user: User, parts: Vec<str>) -> Answer needs { library.Whereabouts, std.os.Libc, Catalogue, std.sys.Fs } fails { Refused } {
     if !user.may_open(parts[3]) { fail stop_with(404, "Book not found") }
     let entry = ""
     if parts.len() > 6 {

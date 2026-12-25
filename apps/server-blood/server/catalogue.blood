@@ -146,7 +146,7 @@ priv const LISTING_WAIT_SECONDS: i64 = 30
 
 priv fn no_listings(stamp: str) -> Listings { Listings { stamp: stamp.clone(), sent: Map.new(), packed: Map.new(), bytes: 0 } }
 
-pub layer Catalogue.Live(root: str, data: str): Catalogue needs { std.sys.Stdio, std.os.Libc, Store, History, library.Caution, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+pub layer Catalogue.Live(root: str, data: str): Catalogue needs { library.Whereabouts, std.sys.Stdio, std.os.Libc, Store, History, library.Caution, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let kept: std.sync.Mutex<Shelf> = std.sync.Mutex.new(Shelf { books: .None, ready: false })
     defer close_shelf(move kept)
     let version: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
@@ -248,7 +248,7 @@ pub layer Catalogue.Live(root: str, data: str): Catalogue needs { std.sys.Stdio,
     }
 }
 
-priv fn scan_library(root: str, data: str, known: Map<str, Inside>, mut learned: Learned) -> Option<Vec<Shelved>> needs { std.sys.Stdio, std.os.Libc, Store, History, library.Caution, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { StoreError } {
+priv fn scan_library(root: str, data: str, known: Map<str, Inside>, mut learned: Learned) -> Option<Vec<Shelved>> needs { library.Whereabouts, std.sys.Stdio, std.os.Libc, Store, History, library.Caution, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { StoreError } {
     let file = "$data/library-identities.json"
     defer library.Caution.done()
     try {
@@ -428,7 +428,7 @@ priv fn reading_json(book: str, x: Extras) -> str {
 }
 
 /// Finds what sits beside a book and says what each file is.
-priv fn extras_of(b: library.Book, e: Edits, root: str, cover: Option<Cover>, before: Learned, mut now: Learned, mut beside: Map<str, Vec<str>>) -> Extras needs { std.os.Libc, library.Caution, std.sys.Fs } {
+priv fn extras_of(b: library.Book, e: Edits, root: str, cover: Option<Cover>, before: Learned, mut now: Learned, mut beside: Map<str, Vec<str>>) -> Extras needs { library.Whereabouts, std.os.Libc, library.Caution, std.sys.Fs } {
     let out = Extras { files: [], paths: [] }
     let dir = folder_of(b.paths[0]) ?? root
     let names = if beside.get_cloned(dir) is .Some(n) { n } else {
@@ -610,7 +610,7 @@ pub fn rescan_books(req: Req, user: User) -> Answer needs { Catalogue, Store, Hi
 }
 
 /// Everything under `/api/books/ID`. `.None` when no route has this path and method.
-pub fn book_route(root: str, data: str, limits: FileLimits, req: Req, user: User, path: str) -> Option<Answer> needs { std.os.Libc, VolumeSys, Notes, Syncs, Addon, Maps, Catalogue, Store, History, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError, std.os.Errno } {
+pub fn book_route(root: str, data: str, limits: FileLimits, req: Req, user: User, path: str) -> Option<Answer> needs { library.Whereabouts, std.os.Libc, VolumeSys, Notes, Syncs, Addon, Maps, Catalogue, Store, History, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError, std.os.Errno } {
     let parts = path.split("/")
     let get = req.head.method == http.Method.Get || req.head.method == http.Method.Head
     let put = req.head.method == http.Method.Put

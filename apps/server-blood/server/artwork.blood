@@ -197,7 +197,7 @@ pub fn cover_folder(root: str, book: library.Book) -> Option<str> needs { std.sy
     } catch { std.sys.IoError { .. } => .None }
 }
 
-priv fn read_file_up_to(path: str, root: str, most: u64) -> Option<std.bytes.Bytes> needs { std.os.Libc, std.sys.Fs } {
+priv fn read_file_up_to(path: str, root: str, most: u64) -> Option<std.bytes.Bytes> needs { library.Whereabouts, std.os.Libc, std.sys.Fs } {
     match move open_contained(path, root) {
         .Some(fd) => {
             defer std.sys.close_quiet(move fd)
@@ -214,7 +214,7 @@ priv fn read_file_up_to(path: str, root: str, most: u64) -> Option<std.bytes.Byt
 }
 
 /// A chosen cover, if the file is still the one that was chosen.
-pub fn chosen_cover(root: str, book: library.Book, name: Option<str>) -> Option<Cover> needs { std.os.Libc, std.sys.Fs } {
+pub fn chosen_cover(root: str, book: library.Book, name: Option<str>) -> Option<Cover> needs { library.Whereabouts, std.os.Libc, std.sys.Fs } {
     let .Some(n) = name else { return .None }
     if !covers.is_chosen_name(book.id, n) { return .None }
     let .Some(dir) = cover_folder(root, book) else { return .None }
@@ -225,7 +225,7 @@ pub fn chosen_cover(root: str, book: library.Book, name: Option<str>) -> Option<
 }
 
 /// The cover inside a book's files, extracted to the data folder.
-pub fn embedded_cover(folder: str, root: str, book: library.Book) -> Option<Cover> needs { std.os.Libc, library.Caution, std.sys.Fs } {
+pub fn embedded_cover(folder: str, root: str, book: library.Book) -> Option<Cover> needs { library.Whereabouts, std.os.Libc, library.Caution, std.sys.Fs } {
     for i in book.art {
         let png: Option<Vec<u8>> = try {
             let fd = library.open_inside(root, book.paths[i])?
@@ -302,7 +302,7 @@ pub fn get_cover(req: Req, folder: str, book: Option<Shelved>) -> Answer needs {
     }
 }
 
-pub fn put_cover(req: Req, root: str, user: User, book: Shelved) -> Answer needs { std.os.Libc, Store, History, Catalogue, std.sys.Fs } fails { Refused, StoreError } {
+pub fn put_cover(req: Req, root: str, user: User, book: Shelved) -> Answer needs { library.Whereabouts, std.os.Libc, Store, History, Catalogue, std.sys.Fs } fails { Refused, StoreError } {
     if !is_admin(user) { fail stop_with(403, "Administrator access is required.") }
     let .Some(boundary) = form_boundary(req.header("content-type") ?? "") else { return answer(400, "content-type: text/plain; charset=utf-8\r\n", "Invalid `boundary` for `multipart/form-data` request", req) }
     let .Some(parts) = form_parts(req.body(), boundary) else { fail stop_with(400, "The upload could not be read.") }

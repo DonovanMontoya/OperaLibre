@@ -172,7 +172,7 @@ priv fn names_hidden(path: str) -> bool { for p in path.split("/") { if p.starts
 
 /// A file of the web app. Paths the app routes itself get its page; a missing chunk is a 404, so
 /// an old tab fails cleanly instead of running HTML as a script.
-pub fn web_file(root: str, req: Req) -> Answer needs { std.os.Libc, std.sys.Fs } {
+pub fn web_file(root: str, req: Req) -> Answer needs { library.Whereabouts, std.os.Libc, std.sys.Fs } {
     let raw = req.path()
     let .Some(path) = percent_decoded(raw) else { return answer(404, "", "", req) }
     let lower = std.text.ascii_lower_str(path)
@@ -187,7 +187,7 @@ pub fn web_file(root: str, req: Req) -> Answer needs { std.os.Libc, std.sys.Fs }
     answer(404, "", "", req)
 }
 
-priv fn web_answer(root: str, name: str, path: str, req: Req) -> Option<Answer> needs { std.os.Libc, std.sys.Fs } {
+priv fn web_answer(root: str, name: str, path: str, req: Req) -> Option<Answer> needs { library.Whereabouts, std.os.Libc, std.sys.Fs } {
     let plain = "$root/$name"
     // `ENV~1` may be Windows' short name for `.env`. No file of the web app has such a name.
     if std.os.windows() && name.contains("~") { return .None }

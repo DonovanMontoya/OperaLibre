@@ -595,7 +595,7 @@ priv fn reels_of(b: Shelved, root: str, tools: bool) -> Vec<Reel> fails { Refuse
     out
 }
 
-priv fn size_inside(path: str, root: str) -> u64 needs { std.os.Libc, std.sys.Fs } fails { StoreError } {
+priv fn size_inside(path: str, root: str) -> u64 needs { library.Whereabouts, std.os.Libc, std.sys.Fs } fails { StoreError } {
     match move open_contained(path, root) {
         .Some(fd) => {
             let size = try std.sys.Fs.size(fd)
@@ -622,7 +622,7 @@ priv fn convert_track(t: Reel, root: str, archive: str, mut out: NewBook, name: 
 }
 
 /// Writes the archive to `path` and answers its length. With `apart` its tracks stay where they are and are named instead.
-priv fn write_export(path: str, apart: bool, root: str, book: std.os.Fd, size: u64, m: CueMap, reels: Vec<Reel>) -> (u64, Vec<Apart>) needs { std.os.Libc, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, Unfit, xml.Fault, std.sys.IoError, StoreError, std.os.Errno } {
+priv fn write_export(path: str, apart: bool, root: str, book: std.os.Fd, size: u64, m: CueMap, reels: Vec<Reel>) -> (u64, Vec<Apart>) needs { library.Whereabouts, std.os.Libc, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, Unfit, xml.Fault, std.sys.IoError, StoreError, std.os.Errno } {
     let file = std.sys.Fs.open(path, .ReadWriteCreateNew)?
     defer std.sys.close_quiet(move file)
     let key = std.crypto.SipKey.random()?
@@ -667,7 +667,7 @@ priv fn parts_of(length: u64, apart: Vec<Apart>) -> Vec<SentPart> {
 }
 
 /// The book as an EPUB with its audio in it.
-pub fn export_readalong(req: Req, root: str, data: str, b: Shelved, limits: FileLimits) -> Answer needs { std.os.Libc, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+pub fn export_readalong(req: Req, root: str, data: str, b: Shelved, limits: FileLimits) -> Answer needs { library.Whereabouts, std.os.Libc, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
     if !Packing.begin() { fail stop_with(429, "The configured number of book archives are already being prepared or downloaded. Try again shortly.") }
     defer Packing.end()
     let .Some(ebook) = epub_of(b) else { fail stop_with(404, "This book needs a paired EPUB.") }

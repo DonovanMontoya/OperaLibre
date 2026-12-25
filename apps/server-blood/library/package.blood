@@ -2,6 +2,6 @@
 Package {
     name: "library"
     caps: [.Fs, .Random]
-    ffi: Ffi {}
+    ffi: Ffi { symbols: ["GetFinalPathNameByHandleW"] }
     deps: [Dep { name: "core", caps: [.Random] }, Dep { name: "tags", caps: [.Fs] }, Dep { name: "pdf", source: .Blood, caps: [] }]
 }

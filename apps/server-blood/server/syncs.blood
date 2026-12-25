@@ -272,7 +272,7 @@ pub fn ask_syncs(ids: Vec<str>) -> u64 needs { Syncs, Addon, std.sys.Fs, std.sys
 @derive(std.Json)
 priv struct SyncWish { @std.Json(default: true) chapters: Option<Vec<u64>> }
 
-pub fn post_sync(req: Req, root: str, data: str, me: User, id: str) -> Answer needs { std.os.Libc, Syncs, Addon, Catalogue, std.sys.Fs, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+pub fn post_sync(req: Req, root: str, data: str, me: User, id: str) -> Answer needs { library.Whereabouts, std.os.Libc, Syncs, Addon, Catalogue, std.sys.Fs, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
     if !is_admin(me) { fail stop_with(403, "Administrator access is required.") }
     let wish = if req.body_len == 0 { SyncWish { chapters: .None } } else { read_body<SyncWish>(req)? }
     let named: Vec<readalong.NamedChapter> = []

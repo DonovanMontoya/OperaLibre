@@ -185,7 +185,7 @@ pub fn renamed_cue(text: str, saved: Map<str, str>) -> str fails { BadCue } {
 }
 
 /// Gives audio without chapters of its own those of the sheets beside it. A bad sheet is skipped.
-priv fn apply_cues(root: str, sheets: Vec<str>, folders: Vec<Folder>, mut infos: Vec<Vec<TrackInfo>>) needs { std.os.Libc, std.sys.Fs } {
+priv fn apply_cues(root: str, sheets: Vec<str>, folders: Vec<Folder>, mut infos: Vec<Vec<TrackInfo>>) needs { Whereabouts, std.os.Libc, std.sys.Fs } {
     if sheets.len() == 0 { return }
     let at: Map<str, (u64, u64)> = Map.new()
     for f in 0..folders.len() { for t in 0..folders[f].files.len() { at.insert(folders[f].files[t].clone(), (f, t)) } }

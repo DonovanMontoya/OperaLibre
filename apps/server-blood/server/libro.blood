@@ -345,7 +345,7 @@ priv fn unpack_tracks(archive: str, dir: str, most: u64) -> u64 needs { std.sys.
 }
 
 /// Fetches a purchase into a hidden folder in the library and moves it in when it is whole.
-priv fn fetch_purchase(job: str, w: LibroWish) needs { std.os.Libc, Libation, Outside, Jobs, Catalogue, Store, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { LibroFail } {
+priv fn fetch_purchase(job: str, w: LibroWish) needs { library.Whereabouts, std.os.Libc, Libation, Outside, Jobs, Catalogue, Store, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { LibroFail } {
     let s = Libation.settings()
     let found: Option<(str, library.LibroBook)> = .None
     for a in try { libro_accounts(w.user)? } catch { StoreError { message } => fail libro_fail(500, message) } {
@@ -404,7 +404,7 @@ priv fn download_to(dir: str, job: str, token: str, book: library.LibroBook) nee
     if n == 0 || n > LIBRO_FILES { fail libro_fail(500, "Download did not contain a complete audiobook.") }
 }
 
-priv fn keep_fetching_purchases() needs { std.os.Libc, Libation, Outside, Jobs, Catalogue, Store, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+priv fn keep_fetching_purchases() needs { library.Whereabouts, std.os.Libc, Libation, Outside, Jobs, Catalogue, Store, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     while !std.tasks.scope_cancelled() {
         let .Some((id, asked)) = Jobs.take(LIBRO_GET) else { std.sys.Clock.sleep(std.time.millis(100)); continue }
         let w: Option<LibroWish> = try std.json.decode<LibroWish>(asked)
@@ -415,7 +415,7 @@ priv fn keep_fetching_purchases() needs { std.os.Libc, Libation, Outside, Jobs, 
 }
 
 /// Fetches up to three purchases at once, fewer if the owner allows fewer downloads.
-pub fn fetch_purchases(allowed: u64) needs { std.os.Libc, std.tasks.Tasks, Libation, Outside, Jobs, Catalogue, Store, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+pub fn fetch_purchases(allowed: u64) needs { library.Whereabouts, std.os.Libc, std.tasks.Tasks, Libation, Outside, Jobs, Catalogue, Store, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..std.num.clamp(allowed, 1, 3) { tasks.push_linear(fork { keep_fetching_purchases() }) }

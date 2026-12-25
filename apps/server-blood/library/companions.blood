@@ -84,7 +84,7 @@ priv fn others_among(entries: Vec<std.sys.DirEntry>) -> Vec<str> {
 }
 
 /// How much text and how many pictures a document holds.
-pub fn look_inside(root: str, path: str, size: u64) -> Look needs { std.os.Libc, std.sys.Fs } {
+pub fn look_inside(root: str, path: str, size: u64) -> Look needs { Whereabouts, std.os.Libc, std.sys.Fs } {
     if size > MOST_DOCUMENT { return Look.lost() }
     let kind = extension(path)
     try {
@@ -108,7 +108,7 @@ pub fn look_inside(root: str, path: str, size: u64) -> Look needs { std.os.Libc,
 }
 
 /// Looks at `path`, unless it is as it was in `before`.
-pub fn look_at(root: str, path: str, before: Map<str, Looked>, mut now: Map<str, Looked>) -> Looked needs { std.os.Libc, std.sys.Fs, Caution } {
+pub fn look_at(root: str, path: str, before: Map<str, Looked>, mut now: Map<str, Looked>) -> Looked needs { Whereabouts, std.os.Libc, std.sys.Fs, Caution } {
     if now.get_cloned(path) is .Some(seen) { return seen }
     let stat = try std.sys.Fs.lstat(path)
     let .Ok(s) = stat else { return Looked { size: 0, modified: 0, look: Look.lost() } }
