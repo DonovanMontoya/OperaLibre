@@ -51,28 +51,27 @@ priv fn how_it_ended(e: std.sys.Exit) -> str { match e { .Code { code } => if co
 priv struct SignInFailed { why: str }
 
 /// Takes in what the terminal says for at most `ms`. False once it has closed.
-priv fn listen(mut t: Terminal, mut said: str, ms: i32) -> bool needs { pty.PtySys, std.os.Libc } {
-    let more = std.bytes.Bytes.new()
-    let open = Terminal.read(mut t, mut more, ms)
-    said.push(std.text.from_utf8_lossy(more))
-    if std.os.windows() && more.len() > 0 { said = without_screen_words(said) }
-    if said.len() > 131072 { said = tail(said, 131072) }
+priv fn listen(mut t: Terminal, mut said: std.bytes.Bytes, ms: i32) -> bool needs { pty.PtySys, std.os.Libc } {
+    let open = Terminal.read(mut t, mut said, ms)
+    if said.len() > 131072 { said.consume(said.len() - 131072) }
     open
 }
+/// What that is in words.
+priv fn words_of(said: std.bytes.Bytes) -> str { let s = std.text.from_utf8_lossy(said); if std.os.windows() { on_screen(s) } else { s } }
 
 /// One sign-in, start to end. Answers what Libation said when it succeeded.
 priv fn sign_in_with(mut t: Terminal) -> str needs { pty.PtySys, Libation, std.sys.ProcSys, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { SignInFailed } {
-    let said = ""
+    let said = std.bytes.Bytes.new()
     let began = std.sys.Clock.now()
     let url = loop {
-        if address_in(said) is .Some(u) { break u }
+        if address_in(words_of(said)) is .Some(u) { break u }
         if std.sys.Clock.now() - began > FIRST_WORD_SECONDS * 1000000000 { fail SignInFailed { why: "Libation did not provide an Audible sign-in URL in time." } }
         if Libation.login_wanted().1 { fail SignInFailed { why: "The Libation login request was cancelled." } }
         if !listen(mut t, mut said, 200) {
             // The terminal closes a moment before the program is gone.
             let end = Terminal.ended(mut t)
             for _ in 0..50 { if end is .Some(_) { break }; std.sys.Clock.sleep(std.time.millis(10)); end = Terminal.ended(mut t) }
-            fail SignInFailed { why: "Libation exited before providing a sign-in URL${if end is .Some(e) { " (${how_it_ended(e)})" } else { "" }}: ${without_links(said)}" }
+            fail SignInFailed { why: "Libation exited before providing a sign-in URL${if end is .Some(e) { " (${how_it_ended(e)})" } else { "" }}: ${without_links(words_of(said))}" }
         }
     }
     let good = try { store_address(url)? } catch { Refused { .. } => fail SignInFailed { why: "Libation returned an unsupported sign-in address." } }
@@ -90,7 +89,7 @@ priv fn sign_in_with(mut t: Terminal) -> str needs { pty.PtySys, Libation, std.s
         let open = listen(mut t, mut said, 50)
         if Terminal.ended(mut t) is .Some(end) {
             while open { open = listen(mut t, mut said, 50) && std.sys.Clock.now() - sent < 90000000000 }
-            let words = without_links(said)
+            let words = without_links(words_of(said))
             if (end == std.sys.Exit.Code { code: 0 }) { return words }
             fail SignInFailed { why: if words.len() > 0 { words } else { "Libation login exited with status ${how_it_ended(end)}." } }
         }

@@ -135,22 +135,3 @@ pub fn Terminal.write(mut t: Terminal, words: str) -> bool needs { pty.PtySys, s
     }
     if t.master is .Some(fd) { (try std.sys.Fs.write_all(fd, words)).is_ok() } else { false }
 }
-
-/// Windows tells how its screen changes, in words for a terminal: "\x1b[" up to a letter, "\x1b]" up to a bell. This leaves
-/// them out, but for one that is not all there yet.
-pub fn without_screen_words(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
-    let i: u64 = 0
-    while i < s.len() {
-        if s.byte(i) != 27 { out.push_byte(s.byte(i)); i += 1; continue }
-        let j = i + 2
-        let kind = if i + 1 < s.len() { s.byte(i + 1) } else { 0 }
-        if kind == '[' { while j < s.len() && !(s.byte(j) >= '@' && s.byte(j) <= '~') { j += 1 } }
-        else if kind == ']' { while j < s.len() && s.byte(j) != 7 && !(s.byte(j) == '\\' && s.byte(j - 1) == 27) { j += 1 } }
-        else { j = i + 1 }
-        if kind == 0 || j >= s.len() { break }
-        i = j + 1
-    }
-    out.push_bytes(std.bytes.of_str(s[i..].clone())[..])
-    std.text.from_utf8_lossy(out)
-}
