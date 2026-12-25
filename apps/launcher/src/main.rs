@@ -7,7 +7,7 @@ use std::{
     env,
     fs::{self, OpenOptions},
     io::{Read, Write},
-    net::{SocketAddr, TcpStream},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
@@ -165,11 +165,11 @@ fn start_server(
         .map_err(|error| format!("Could not create the data folder: {error}"))?;
     secure_directory(&data_dir)?;
 
-    let port = server_port(root);
+    let address = server_address(root, server_port(root));
     let log_path = data_dir.join("server.log");
 
-    if !matches!(server_readiness(port), ServerReadiness::Absent)
-        && let Some(outcome) = wait_for_readiness(port, open_when_ready, &log_path, None)?
+    if !matches!(server_readiness(address), ServerReadiness::Absent)
+        && let Some(outcome) = wait_for_readiness(address, open_when_ready, &log_path, None)?
     {
         return Ok(outcome);
     }
@@ -221,7 +221,7 @@ fn start_server(
         .map_err(|error| format!("Could not save the server process ID: {error}"))?;
     secure_file(&pid_path)?;
 
-    let outcome = wait_for_readiness(port, open_when_ready, &log_path, Some(&mut child))?
+    let outcome = wait_for_readiness(address, open_when_ready, &log_path, Some(&mut child))?
         .expect("a started server is polled until it settles, never given up on");
     if outcome == StartOutcome::StillStarting {
         append_log(
@@ -233,17 +233,17 @@ fn start_server(
 }
 
 fn wait_for_readiness(
-    port: u16,
+    address: SocketAddr,
     open_when_ready: bool,
     log_path: &Path,
     mut child: Option<&mut Child>,
 ) -> Result<Option<StartOutcome>, String> {
     let deadline = Instant::now() + STARTUP_CEILING;
     loop {
-        match server_readiness(port) {
+        match server_readiness(address) {
             ServerReadiness::Ready => {
                 if open_when_ready {
-                    open_browser(port)?;
+                    open_browser(address.port())?;
                 }
                 return Ok(Some(StartOutcome::Ready));
             }
@@ -395,7 +395,7 @@ fn apply_update_inner(arguments: &[std::ffi::OsString]) -> Result<(), String> {
     let install_root = PathBuf::from(install_root);
     validate_update_paths(&package_root, &install_root)?;
     let trial_token = update_trial_token()?;
-    wait_for_server_exit(server_pid, port)?;
+    wait_for_server_exit(server_pid, server_address(&install_root, port))?;
 
     let backups = data_dir(&install_root).join("update-backups");
     let timestamp = SystemTime::now()
@@ -447,7 +447,8 @@ fn apply_update_inner(arguments: &[std::ffi::OsString]) -> Result<(), String> {
         move_required(&package_root.join("VERSION.txt"), &install_version)?;
         set_executable(&install_server)?;
         require_ready_start(start_server(&install_root, false, Some(&trial_token))?)?;
-        let commit = commit_update_trial(server_port(&install_root), &trial_token);
+        let address = server_address(&install_root, server_port(&install_root));
+        let commit = commit_update_trial(address, &trial_token);
         commit_refused = matches!(commit, Err(CommitFailure::Refused(_)));
         match commit.map_err(CommitFailure::into_message)? {
             TrialCommit::Committed => {}
@@ -589,10 +590,10 @@ fn validate_update_paths(package_root: &Path, install_root: &Path) -> Result<(),
     Ok(())
 }
 
-fn wait_for_server_exit(server_pid: u32, port: u16) -> Result<(), String> {
+fn wait_for_server_exit(server_pid: u32, address: SocketAddr) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(45);
     while Instant::now() < deadline {
-        if !process_is_running(server_pid) && server_readiness(port) == ServerReadiness::Absent {
+        if !process_is_running(server_pid) && server_readiness(address) == ServerReadiness::Absent {
             return Ok(());
         }
         thread::sleep(Duration::from_millis(250));
@@ -1310,6 +1311,29 @@ fn server_port(root: &Path) -> u16 {
     configured_port(&root.join("server.config")).unwrap_or(4920)
 }
 
+fn server_address(root: &Path, port: u16) -> SocketAddr {
+    let host = configured_value(&root.join("server.config"), "host");
+    SocketAddr::new(
+        probe_ip(host.as_deref(), env::var("HOST").ok().as_deref()),
+        port,
+    )
+}
+
+// Follow the listener's address family. The update token must stay on loopback.
+fn probe_ip(configured: Option<&str>, environment: Option<&str>) -> IpAddr {
+    let host = [configured, environment]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|value| !value.is_empty())
+        .and_then(|value| value.parse().ok());
+    match host {
+        Some(IpAddr::V6(_)) => Ipv6Addr::LOCALHOST.into(),
+        Some(IpAddr::V4(ip)) if ip.is_loopback() => ip.into(),
+        _ => Ipv4Addr::LOCALHOST.into(),
+    }
+}
+
 fn update_trial_token() -> Result<String, String> {
     let mut bytes = [0_u8; 32];
     getrandom::fill(&mut bytes)
@@ -1409,10 +1433,10 @@ impl CommitFailure {
 
 /// Commits are idempotent, so an unanswered one is asked again. If the trial
 /// never answers, the caller's check of the commit record settles it.
-fn commit_update_trial(port: u16, token: &str) -> Result<TrialCommit, CommitFailure> {
+fn commit_update_trial(address: SocketAddr, token: &str) -> Result<TrialCommit, CommitFailure> {
     let mut attempt = 1;
     loop {
-        match request_trial_commit(port, token) {
+        match request_trial_commit(address, token) {
             CommitAnswer::Answered(answer) => return answer.map_err(CommitFailure::Refused),
             CommitAnswer::Unanswered(error) if attempt >= COMMIT_ATTEMPTS => {
                 return Err(CommitFailure::Unanswered(error));
@@ -1425,8 +1449,7 @@ fn commit_update_trial(port: u16, token: &str) -> Result<TrialCommit, CommitFail
     }
 }
 
-fn request_trial_commit(port: u16, token: &str) -> CommitAnswer {
-    let address = SocketAddr::from(([127, 0, 0, 1], port));
+fn request_trial_commit(address: SocketAddr, token: &str) -> CommitAnswer {
     let mut stream = match TcpStream::connect_timeout(&address, Duration::from_secs(5)) {
         Ok(stream) => stream,
         Err(error) => {
@@ -1471,8 +1494,7 @@ fn parse_commit_response(response: &[u8]) -> CommitAnswer {
     }
 }
 
-fn server_readiness(port: u16) -> ServerReadiness {
-    let address = SocketAddr::from(([127, 0, 0, 1], port));
+fn server_readiness(address: SocketAddr) -> ServerReadiness {
     let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(250)) else {
         return ServerReadiness::Absent;
     };
@@ -1595,6 +1617,24 @@ mod property_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn probes_match_the_listener_family_and_stay_on_loopback() {
+        use super::probe_ip;
+
+        for host in ["::1", "0:0:0:0:0:0:0:1", "::", "2001:db8::2", " "] {
+            assert_eq!(probe_ip(Some(host), Some("::1")).to_string(), "::1");
+        }
+        assert_eq!(probe_ip(None, Some("::")).to_string(), "::1");
+        assert_eq!(probe_ip(None, None).to_string(), "127.0.0.1");
+        assert_eq!(
+            probe_ip(Some("127.0.0.2"), Some("::1")).to_string(),
+            "127.0.0.2"
+        );
+        for host in ["127.0.0.1", "0.0.0.0", "192.0.2.5", "bad"] {
+            assert_eq!(probe_ip(Some(host), Some("::1")).to_string(), "127.0.0.1");
+        }
+    }
+
     #[test]
     fn server_only_staging_leaves_web_and_absent_version_alone() {
         let root = std::env::temp_dir().join(format!(

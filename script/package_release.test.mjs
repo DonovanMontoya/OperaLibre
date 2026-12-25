@@ -266,7 +266,7 @@ test("The Blood server is packaged and listed only as server-blood", async () =>
     pack(other);
     await assert.rejects(list(), /cannot be listed as server\./);
     await rm(path.join(assets, `${other}.tar.gz`));
-    await writeFile(path.join(fixture, own, "UPDATE.json"), JSON.stringify({ schemaVersion: 1 }));
+    await writeFile(path.join(fixture, own, "UPDATE.json"), JSON.stringify({ schemaVersion: 1, version: "1.2.3", platform: "linux-x64" }));
     pack(own);
     await assert.rejects(list(), /cannot be listed as server-blood\./);
   } finally {

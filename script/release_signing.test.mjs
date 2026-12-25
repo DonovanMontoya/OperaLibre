@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -245,12 +245,50 @@ test("the release verifier accepts exactly what the updaters accept", async () =
   await assert.rejects(verifyManifestEnvelope(fixture.direct, [fixture.otherKey]));
 });
 
+const combinedFormats = [["linux-x64", "tar.gz"], ["windows-x64", "zip"]];
+
+async function combinedArchive(directory, platform, format, contents, entry = "UPDATE.json") {
+  const root = `operalibre-1.2.3-combined-${platform}`;
+  const archive = `${root}.${format}`;
+  await mkdir(path.join(directory, root), { recursive: true });
+  await writeFile(path.join(directory, root, entry), contents);
+  await rm(path.join(directory, archive), { force: true });
+  const member = `${root}/${entry}`;
+  if (format === "zip") execFileSync("zip", ["-q", archive, member], { cwd: directory });
+  else execFileSync("tar", ["-czf", archive, member], { cwd: directory });
+}
+
+for (const [platform, format] of combinedFormats) {
+  test(`a combined ${format} must contain readable metadata for the named Rust server`, async t => {
+    const assets = await mkdtemp(path.join(os.tmpdir(), "operalibre-manifest-test-"));
+    t.after(() => rm(assets, { recursive: true, force: true }));
+    const list = () => releasePackages({ assets, version: "1.2.3", tag: "1.2.3", repository: "o/r" });
+    const metadata = { schemaVersion: 1, version: "1.2.3", platform };
+    const pack = (contents, entry) => combinedArchive(assets, platform, format, contents, entry);
+
+    await writeFile(path.join(assets, `operalibre-1.2.3-combined-${platform}.${format}`), "broken archive");
+    await assert.rejects(list(), /Could not read .*UPDATE\.json/);
+    await pack(JSON.stringify(metadata), "UPDATE-json");
+    await assert.rejects(list(), /Could not read .*UPDATE\.json/);
+    await pack("{");
+    await assert.rejects(list(), /Could not read .*UPDATE\.json/);
+    for (const invalid of [null, {}, { ...metadata, schemaVersion: 2 }, { ...metadata, version: "1.2.2" },
+      { ...metadata, platform: "linux-arm64" }, { ...metadata, engine: "blood" }, { ...metadata, engine: null }]) {
+      await pack(JSON.stringify(invalid));
+      await assert.rejects(list(), /cannot be listed as server\./);
+    }
+    await pack(JSON.stringify({ ...metadata, engine: "rust" }));
+    assert.equal((await list())[0].component, "server");
+  });
+}
+
 test("a release manifest lists each platform package, the frontend and the sync add-on", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "operalibre-manifest-test-"));
   try {
+    for (const [platform, format] of combinedFormats) {
+      await combinedArchive(directory, platform, format, JSON.stringify({ schemaVersion: 1, version: "1.2.3", platform }));
+    }
     for (const name of [
-      "operalibre-1.2.3-combined-linux-x64.tar.gz",
-      "operalibre-1.2.3-combined-windows-x64.zip",
       "operalibre-1.2.3-frontend.zip",
       "operalibre-1.2.3-update-linux-x64.zip",
       "operalibre-1.2.3-android-unsigned.apk"
@@ -276,8 +314,9 @@ test("a release manifest lists each platform package, the frontend and the sync 
     ]);
     const linux = packages[0];
     assert.equal(linux.url, "https://github.com/o/r/releases/download/1.2.3/operalibre-1.2.3-combined-linux-x64.tar.gz");
-    assert.equal(linux.size, "operalibre-1.2.3-combined-linux-x64.tar.gz".length);
-    assert.equal(linux.sha256, createHash("sha256").update("operalibre-1.2.3-combined-linux-x64.tar.gz").digest("hex"));
+    const bytes = await readFile(path.join(directory, "operalibre-1.2.3-combined-linux-x64.tar.gz"));
+    assert.equal(linux.size, bytes.length);
+    assert.equal(linux.sha256, createHash("sha256").update(bytes).digest("hex"));
 
     const payload = `${JSON.stringify(manifestPayload({
       version: "1.2.3", tag: "1.2.3", repository: "o/r", notes: "Notes", packages,

@@ -25,15 +25,18 @@ function escape(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-// Which server a package holds, by the UPDATE.json in it: "blood", or undefined
-// for the Rust server. An archive that cannot be read cannot be installed either.
-function packagedEngine(file, root, format) {
-  const [program, ...how] = format === "zip" ? ["unzip", "-p"] : ["tar", "-xzOf"];
+// Older Rust packages omit the engine field. A missing or unreadable UPDATE.json
+// must never count as a package of that server.
+function serverMetadata(file, root, format) {
+  const entry = `${root}/UPDATE.json`;
   try {
-    const update = execFileSync(program, [...how, file, `${root}/UPDATE.json`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    return JSON.parse(update).engine;
-  } catch {
-    return undefined;
+    const options = { stdio: ["ignore", "pipe", "ignore"] };
+    const bytes = format === "zip"
+      ? execFileSync("unzip", ["-p", file, entry], options)
+      : execFileSync("tar", ["-xzOf", file, entry], options);
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch (cause) {
+    throw new Error(`Could not read ${entry} from ${path.basename(file)}.`, { cause });
   }
 }
 
@@ -56,17 +59,15 @@ export async function releasePackages({ assets, version, tag, repository }) {
     const match = name.match(server) ?? name.match(blood);
     if (match) {
       const component = server.test(name) ? "server" : "server-blood";
-      const root = name.slice(0, -(match[2].length + 1));
-      if (packagedEngine(file, root, match[2]) !== (component === "server-blood" ? "blood" : undefined)) {
+      const [, platform, format] = match;
+      const root = name.slice(0, -(format.length + 1));
+      const metadata = serverMetadata(file, root, format);
+      const { engine = "rust" } = metadata ?? {};
+      if (metadata?.schemaVersion !== 1 || metadata.version !== version || metadata.platform !== platform ||
+          engine !== (component === "server-blood" ? "blood" : "rust")) {
         throw new Error(`${name} does not hold the server its name says, so it cannot be listed as ${component}.`);
       }
-      packages.push({
-        component,
-        platform: match[1],
-        ...(await common()),
-        format: match[2],
-        root
-      });
+      packages.push({ component, platform, ...(await common()), format, root });
     } else if (name === frontend) {
       packages.push({
         component: "frontend",

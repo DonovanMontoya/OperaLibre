@@ -1,4 +1,4 @@
-/// The two settings the launcher needs from `server.config`, read more forgivingly than the server reads them: the
+/// The settings the launcher needs from `server.config`, read more forgivingly than the server reads them: the
 /// launcher must be able to stop a server whose settings are damaged.
 namespace launcher
 
@@ -53,3 +53,20 @@ pub fn whole_number(s: str, most: u64) -> Option<u64> {
 }
 
 pub fn server_port(root: str) -> u64 needs { std.sys.Fs, std.sys.Env } { port_from(setting(root, "port"), std.sys.Env.var("PORT")) ?? 4920 }
+
+/// Use the listener's address family, but never send the update token to a remote address.
+pub fn probe_address(config: Option<str>, environment: Option<str>, port: u64) -> std.sys.SocketAddr {
+    for value in [config.clone(), environment.clone()] {
+        let host = (value ?? "").trim().clone()
+        if host.len() == 0 { continue }
+        let .Ok(address) = try std.sys.SocketAddr.parse_ip(host, port.to_u16()) else { break }
+        if address is .V6 { .. } { return std.sys.SocketAddr.V6 { ip: std.sys.Ipv6Addr.LOCALHOST, port: port.to_u16() } }
+        if address is .V4 { ip, .. } { if ip.bits() >> 24 == 127 { return address } }
+        break
+    }
+    std.sys.SocketAddr.localhost(port.to_u16())
+}
+
+pub fn server_address(root: str, port: u64) -> std.sys.SocketAddr needs { std.sys.Fs, std.sys.Env } {
+    probe_address(setting(root, "host"), std.sys.Env.var("HOST"), port)
+}

@@ -11,9 +11,9 @@ pub enum Readiness { Absent, Starting, Ready, Unavailable }
 
 /// Asks `request` of the server on this machine and reads what comes until it closes, 16 KiB have come or `within`
 /// passed without anything. `.None` when nobody listens. The second value says whether the request went out.
-priv fn ask(port: u64, request: str, to_connect: i64, within: u64) -> Option<(str, bool)> needs { std.sys.Net, std.sys.Clock } {
+priv fn ask(address: std.sys.SocketAddr, request: str, to_connect: i64, within: u64) -> Option<(str, bool)> needs { std.sys.Net, std.sys.Clock } {
     let wait = std.os.Timespec { sec: to_connect / 1000, nsec: to_connect % 1000 * 1000000 }
-    let .Ok(fd) = move (try std.sys.Net.connect(std.sys.SocketAddr.localhost(port.to_u16()), .Some(wait))) else { return .None }
+    let .Ok(fd) = move (try std.sys.Net.connect(address, .Some(wait))) else { return .None }
     defer std.sys.Net.close_quiet(move fd)
     if (try std.sys.Net.send(fd, request)).is_err() { return .Some(("", false)) }
     if (try std.sys.Net.set_nonblocking(fd, true)).is_err() { return .Some(("", false)) }
@@ -33,8 +33,8 @@ priv fn ask(port: u64, request: str, to_connect: i64, within: u64) -> Option<(st
     .Some((std.text.from_utf8_lossy(got.view_of()), true))
 }
 
-pub fn readiness(port: u64) -> Readiness needs { std.sys.Net, std.sys.Clock } {
-    match ask(port, "GET /api/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n", 250, SECOND / 2) { .None => .Absent, .Some(a) => health_in(a.0) }
+pub fn readiness(address: std.sys.SocketAddr) -> Readiness needs { std.sys.Net, std.sys.Clock } {
+    match ask(address, "GET /api/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n", 250, SECOND / 2) { .None => .Absent, .Some(a) => health_in(a.0) }
 }
 
 pub fn health_in(answer: str) -> Readiness {
@@ -55,10 +55,10 @@ priv fn ended_within(pid: u64, most: u64) -> bool needs { std.sys.Fs, std.sys.Cl
 }
 
 /// Waits for the server that asked for its own update.
-pub fn wait_for_exit(pid: u64, port: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process } fails { Wrong } {
+pub fn wait_for_exit(pid: u64, address: std.sys.SocketAddr) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process } fails { Wrong } {
     let until = std.sys.Clock.now() + 45 * SECOND
     while std.sys.Clock.now() < until {
-        if !is_running(pid) && readiness(port) == .Absent { return }
+        if !is_running(pid) && readiness(address) == .Absent { return }
         std.sys.Clock.sleep(std.time.millis(look_every()))
     }
     fail wrong("Server process $pid did not stop before the update timeout.")
@@ -102,9 +102,9 @@ priv fn how_it_ended(e: std.sys.Exit) -> str {
 }
 
 /// What one look at a starting server means: `.None` to look again, or whether it is ready.
-priv fn settled(port: u64, open: bool, log: str) -> Option<bool> needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.ProcSys } fails { Wrong } {
-    match readiness(port) {
-        .Ready => { if open { open_browser(port)? }; .Some(true) },
+priv fn settled(address: std.sys.SocketAddr, open: bool, log: str) -> Option<bool> needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.ProcSys } fails { Wrong } {
+    match readiness(address) {
+        .Ready => { if open { open_browser(address.port().to_u64())? }; .Some(true) },
         .Unavailable => fail wrong("The server is running, but its library could not be loaded. Open $log for details."),
         _ => .None,
     }
@@ -117,11 +117,11 @@ pub fn start_server(root: str, open: bool, trial: Option<str>) -> bool needs { H
     let data = data_dir(root)
     if (try std.sys.Fs.make_dir_all(data)) is .Err(e) { fail wrong("Could not create the data folder: ${error_words(e.kind)}") }
     if set_mode(data, 448) is .Some(why) { fail wrong("Could not secure $data: $why") }
-    let (port, log) = (server_port(root), "$data/server.log")
+    let (address, log) = (server_address(root, server_port(root)), "$data/server.log")
     let until = std.sys.Clock.now() + LONGEST_START
     // Somebody else may have started it.
-    while readiness(port) != .Absent {
-        if settled(port, open, log)? is .Some(r) { return r }
+    while readiness(address) != .Absent {
+        if settled(address, open, log)? is .Some(r) { return r }
         if std.sys.Clock.now() >= until { return false }
         std.sys.Clock.sleep(std.time.millis(look_every()))
     }
@@ -135,17 +135,17 @@ pub fn start_server(root: str, open: bool, trial: Option<str>) -> bool needs { H
     c.env = .Some(env)
     let started = try std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: log.clone(), append: true }, stderr: .File { path: log.clone(), append: true }, own_group: true, reset_sigpipe: true, detached: true })
     let child = match move started { .Ok(x) => move x, .Err(e) => fail wrong("Could not launch $file: ${error_words(e.kind)}") }
-    let r = try { watch_start(root, mut child, port, open, log)? }
+    let r = try { watch_start(root, mut child, address, open, log)? }
     // It outlives this program whatever happened.
     let_go(move child)
     match r { .Ok(b) => b, .Err(e) => fail wrong(e.why) }
 }
 
-priv fn watch_start(root: str, mut child: std.sys.IoChild, port: u64, open: bool, log: str) -> bool needs { Host, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.ProcSys } fails { Wrong } {
+priv fn watch_start(root: str, mut child: std.sys.IoChild, address: std.sys.SocketAddr, open: bool, log: str) -> bool needs { Host, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.ProcSys } fails { Wrong } {
     try { write_pid(root, "${child.pid()}")? } catch { std.sys.IoError { kind, .. } => fail wrong("Could not save the server process ID: ${error_words(kind)}") }
     let until = std.sys.Clock.now() + LONGEST_START
     loop {
-        if settled(port, open, log)? is .Some(r) { return r }
+        if settled(address, open, log)? is .Some(r) { return r }
         match (try child.try_wait()) {
             .Ok(.Some(e)) => fail wrong("The server exited during startup (${how_it_ended(e)}). Open $log for details."),
             .Ok(.None) => (),
@@ -199,11 +199,11 @@ pub fn commit_in(answer: str) -> Commit {
 }
 
 /// Says that the new version stays. Saying it twice does no harm, so it is said again until there is an answer.
-pub fn commit_trial(port: u64, token: str) -> Commit needs { std.sys.Net, std.sys.Clock } {
+pub fn commit_trial(address: std.sys.SocketAddr, token: str) -> Commit needs { std.sys.Net, std.sys.Clock } {
     let tried: u64 = 0
     loop {
         tried += 1
-        let c = match ask(port, "POST /api/update-trial/commit HTTP/1.1\r\nHost: localhost\r\nX-OperaLibre-Update-Trial: $token\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", 5000, 60 * SECOND) {
+        let c = match ask(address, "POST /api/update-trial/commit HTTP/1.1\r\nHost: localhost\r\nX-OperaLibre-Update-Trial: $token\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", 5000, 60 * SECOND) {
             .None => Commit.Unanswered("Could not reach the new server to commit it"),
             .Some(a) => if a.1 { commit_in(a.0) } else { Commit.Unanswered("Could not commit the new server") },
         }
