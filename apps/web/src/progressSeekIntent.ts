@@ -45,11 +45,13 @@ export function readProgressSeekIntent(storage: SeekStorage | null, server: stri
 }
 
 export function progressSeekOptions(intent: ProgressSeekIntent | null, progress: Progress, serverPosition?: number) {
+  // The checkpoint's own seek wins: full storage can still hold an older intent.
   // A seek recorded after this checkpoint cannot authorize replaying the old position.
-  const intentionalSeek = !!intent && progressTimestamp(progress.updatedAt) >= intent.recordedAt;
+  const seek = progress.unansweredSeek
+    ?? (intent && progressTimestamp(progress.updatedAt) >= intent.recordedAt ? intent : null);
   return {
-    intentionalSeek,
-    intentionalRegression: intentionalSeek && shouldFlagIntentionalRegression(intent.targetBookPosition, serverPosition)
+    intentionalSeek: !!seek,
+    intentionalRegression: !!seek && shouldFlagIntentionalRegression(seek.targetBookPosition, serverPosition)
   };
 }
 

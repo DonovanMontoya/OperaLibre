@@ -279,7 +279,8 @@ export function useProgressSync({
       updatedAt: new Date().toISOString(),
       finishedOverride: playbackBook.progress?.finishedOverride ?? null
     }, previous, foreignJournal && !previous && !newIntentionalSeek ? ""
-      : serverRevisionFromSummary(playbackBook.progress), newIntentionalSeek);
+      : serverRevisionFromSummary(playbackBook.progress), newIntentionalSeek,
+      intentionalSeekTargetRef.current.get(playbackBook.id));
     playbackBaselineRef.current = localProgress;
     if (!reconciling) progressMutationVersion.current += 1;
     if (newIntentionalSeek) {
@@ -349,7 +350,7 @@ export function useProgressSync({
         progressSaveAbortController.current = abortController;
         const persistedSeekPending = !!entry.seekIntentId
           && readProgressSeekIntent(progressSeekStorage(), getServerStorageKey(), currentUser.id, entry.bookId)?.id === entry.seekIntentId;
-        const intentionalSeek = persistedSeekPending || entry.carSeek === true
+        const intentionalSeek = persistedSeekPending || entry.carSeek === true || !!entry.progress.unansweredSeek
           || entry.intentionalSeekGeneration > (acknowledgedSeekGenerationRef.current.get(entry.bookId) ?? 0);
         try {
           const saved = await saveProgress(
@@ -441,9 +442,10 @@ export function useProgressSync({
     const baseline = playbackBaselineRef.current;
     if (baseline?.bookId !== attempted.bookId || baseline.syncStatus !== "pending") return;
     if (progressAfterSave(baseline, attempted, saved) === saved) {
-      // A refusal acknowledges the other position without moving this player.
+      // A refusal acknowledges the other position without moving this player,
+      // and settles its seek, which must not mark the saves that follow.
       playbackBaselineRef.current = saved.accepted === false
-        ? { ...baseline, acknowledgedUpdatedAt: saved.updatedAt }
+        ? { ...baseline, acknowledgedUpdatedAt: saved.updatedAt, unansweredSeek: undefined }
         : syncedProgress(saved, attempted.localUpdatedAt, attempted);
     } else {
       playbackBaselineRef.current = rebasePendingProgress(baseline, attempted, saved);
