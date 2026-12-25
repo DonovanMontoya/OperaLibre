@@ -107,7 +107,8 @@ check("no zombies", all(alive(x) for x in kids(s.front) + kids(s.p.pid)) and len
 
 # Bytes no client would send.
 heads = [b"GET /api/books HTTP/1.1\r\nHost: a\r\nRange: bytes=0-5\r\nContent-Length: 3\r\n\r\nabc", b"POST /api/books/x/cover HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n", b"PUT /api/me/avatar HTTP/1.1\r\nhost: b\r\nexpect: 100-continue\r\ncontent-length: 2\r\n\r\n{}"]; front = s.front; hands = s.handler(); n = 0; slow = []; end = time.time() + 10
-while time.time() < end:
+# A Mac has 16,384 ports and keeps each for half a minute. Beyond that connections hang before the server hears of them.
+while time.time() < end and not (sys.platform == "darwin" and n >= 6000):
     m = bytearray(r.choice(heads))
     for _ in range(r.randrange(1, 9)):
         i = r.randrange(len(m)); how = r.randrange(4)
