@@ -2,8 +2,8 @@
 /// a link in a folder's place between two looks at it, so a path that was checked is not good to be opened later.
 namespace library
 
-/// Opens the file at `path`, which lies below `root`. Each folder is opened from the one above it. Windows has no such call
-/// and lets only administrators make links, so there the path is opened and then has to name the same file still.
+/// Opens the file at `path`, which lies below `root`. Windows has nothing that opens only what is reached without links, so
+/// there the path is opened, and then no part of it may be a link and it has to name the same file still.
 pub fn open_inside(root: str, path: str) -> std.os.Fd needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     let nothing = std.sys.IoError { kind: std.sys.IoKind.NotFound, path: path.clone() }
     if path.len() <= root.len() + 1 || !path.starts_with("$root/") { fail nothing }
@@ -13,21 +13,28 @@ pub fn open_inside(root: str, path: str) -> std.os.Fd needs { std.os.Libc, std.s
     errdefer std.sys.close_quiet(move fd)
     let found = std.sys.Fs.stat_fd(fd)?
     if found.kind != std.sys.FileKind.File { fail nothing }
-    if std.os.windows() { if std.sys.Fs.lstat(path)?.file_id() != found.file_id() { fail nothing } }
+    if std.os.windows() {
+        let plain = "${real(root)?}${path[root.len()..]}"
+        if real(path)? != plain || std.sys.Fs.lstat(path)?.file_id() != found.file_id() || real(path)? != plain { fail nothing }
+    }
     move fd
 }
 
+priv fn real(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.resolve(path)?.replace("\\", "/") }
+
+/// `openat` would say this more plainly, but to use it a build for Windows would have to be given more rights.
 priv fn by_parts(root: str, path: str, parts: Vec<str>) -> std.os.Fd needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     try {
-        // The library itself may be a link.
+        // The library itself may be a link. A Mac opens a path only if no part of it is one, with `O_NOFOLLOW_ANY`.
+        if std.os.target() is .MacOs { return std.os.open("${std.sys.Fs.resolve(root)?}${path[root.len()..]}", std.os.O_RDONLY | std.os.O_NONBLOCK | 536870912, 0)? }
         let at = std.os.open(root, std.os.O_RDONLY | std.os.o_directory(), 0)?
         errdefer std.sys.close_quiet(move at)
         for i in 0..parts.len() {
-            let next = std.os.openat(at, parts[i], std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | (if i + 1 < parts.len() { std.os.o_directory() } else { 0 }), 0)?
+            let next = std.os.open("/proc/self/fd/${std.os.Fd.borrow(at).raw_fd()}/${parts[i]}", std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | (if i + 1 < parts.len() { std.os.o_directory() } else { 0 }), 0)?
             std.sys.close_quiet(move std.mem.replace(mut at, move next))
         }
         move at
-    } catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
+    } catch { std.os.Errno { code } => fail std.sys.io_of(code, path), _ => ? }
 }
 
 /// The text of a small file below `root`. `.None` when it is longer than `most` or cannot be read.
