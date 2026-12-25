@@ -438,9 +438,19 @@ jobs:
           path: web-dist
 
       - name: Build server
-        run: cargo build --release --locked --manifest-path apps/server/Cargo.toml
+        shell: bash
+        run: |
+          options=()
+          # One codegen unit keeps this crate on a single core for minutes.
+          # Stable releases keep it; nightlies trade a little optimization for
+          # speed. Only this crate changes, so cached dependencies are reused.
+          if [[ "${RESOLVED_CHANNEL}" == "nightly" ]]; then
+            options+=(--config 'profile.release.package.operalibre-server.codegen-units=16')
+          fi
+          cargo build --release --locked --manifest-path apps/server/Cargo.toml ${options[@]+"${options[@]}"}
         env:
           OPERALIBRE_VERSION: ${{ env.RELEASE_TAG }}
+          RESOLVED_CHANNEL: ${{ needs.prepare.outputs.channel }}
 
       - name: Build background launcher
         run: cargo build --release --locked --manifest-path apps/launcher/Cargo.toml
