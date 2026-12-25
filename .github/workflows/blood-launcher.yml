@@ -39,6 +39,8 @@ jobs:
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
           echo "BLOOD_STD_STORE=$RUNNER_TEMP/blood/std-store" >> "$GITHUB_ENV"
       - working-directory: apps/launcher-blood
+        env:
+          BLOOD_CPU: generic  # For older processors too, as the server.
         run: |
           blood --version
           blood build launcher.main --emit ir --target ${{ matrix.target }} -o "$RUNNER_TEMP/ir"

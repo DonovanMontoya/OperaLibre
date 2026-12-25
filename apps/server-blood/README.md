@@ -10,9 +10,11 @@ A port of `apps/server` to [Blood](https://github.com/anomalyco/blood) 0.0.19. T
 ./shield/build.sh                      # once: rustls, for requests to other services; needs Rust
 blood check                            # in this folder
 blood test
-blood build operalibre.main -o /tmp/operalibre-server
+BLOOD_CPU=generic blood build operalibre.main -o /tmp/operalibre-server
 OPERALIBRE_SERVER_CONFIG=/path/to/server.config /tmp/operalibre-server
 ```
+
+Without `BLOOD_CPU=generic` the program stops at once on processors without AVX2, and on ARM on a Raspberry Pi 4. It is no faster without it. Everything that others will run is built that way.
 
 For macOS, Windows and Linux on ARM, `blood build server --release --emit ir --target ...` translates it on Linux, and `../../script/ci/link_blood.py` finishes the program on that system. `.github/workflows/blood-server.yml` does this for each of them and runs the comparisons there (`elsewhere.py`). What differs between the systems is in `server/system.blood`.
 

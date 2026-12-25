@@ -42,10 +42,14 @@ jobs:
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
           echo "BLOOD_STD_STORE=$RUNNER_TEMP/blood/std-store" >> "$GITHUB_ENV"
       - working-directory: apps/server-blood
+        env:
+          # Otherwise it needs AVX2, or on ARM more than a Raspberry Pi 4 has, and stops at once without it. It is no faster.
+          BLOOD_CPU: generic
         run: |
           blood --version
           blood pkg fetch
           blood build server --release --emit ir --target ${{ matrix.target }} -o "$RUNNER_TEMP/ir"
+          if grep -E 'x86-64-v[2-4]|armv8\.[1-9]' "$RUNNER_TEMP/ir/MANIFEST.txt"; then exit 1; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: server-ir-${{ matrix.target }}
@@ -54,6 +58,8 @@ jobs:
       - name: Translate the test programs for gifts
         if: matrix.target == 'aarch64-unknown-linux-gnu'
         working-directory: apps/server-blood
+        env:
+          BLOOD_CPU: generic
         run: for p in giftprobe rtcprobe; do blood build "$p" --release --emit ir --target ${{ matrix.target }} -o "$RUNNER_TEMP/probes/$p"; done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: matrix.target == 'aarch64-unknown-linux-gnu'
@@ -213,10 +219,17 @@ jobs:
           cp apps/server-blood/rtctest/rustpeer/target/release/rustpeer "$RUNNER_TEMP/rtc/rustpeer/release/"
       - name: Get what the tests need
         run: |
-          sudo apt-get update && sudo apt-get install -y ffmpeg
+          sudo apt-get update && sudo apt-get install -y ffmpeg qemu-user
           python -m pip install mutagen cryptography
           # Each test makes a network that holds only itself, as an ordinary user.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Start on a Raspberry Pi 4's processor
+        run: |
+          mkdir -p "$RUNNER_TEMP/old/library"
+          printf 'port = 4999\nlibrary_root = %s\ndata_dir = %s\n' "$RUNNER_TEMP/old/library" "$RUNNER_TEMP/old/data" > "$RUNNER_TEMP/old/server.config"
+          OPERALIBRE_SERVER_CONFIG="$RUNNER_TEMP/old/server.config" qemu-aarch64 -cpu cortex-a72 "$RUNNER_TEMP/blood-server" &
+          curl -fsS --retry 60 --retry-delay 1 --retry-connrefused http://127.0.0.1:4999/api/health
+          kill %1
       - name: Send and update
         env:
           PYTHONUTF8: "1"
