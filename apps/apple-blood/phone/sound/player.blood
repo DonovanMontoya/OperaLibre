@@ -321,8 +321,11 @@ priv fn Player.go(mut p: Player, to: f64, chosen: bool, must_arrive: bool, by_ca
     p.broken_at = .None
     p.goal = to
     p.settled = false
-    if !p.open || Deck.current() == 0 { return }
+    if !p.open { return }
     if chosen { p.clip = false; p.chosen = true }
+    // The queue has left the file that failed, so nothing in it can be sought in. Loaded anew, that file goes there.
+    if p.broken != 0 && Deck.current() != p.broken { let b = p.broken; let _ = p.reload(b, .None, false); return }
+    if Deck.current() == 0 { return }
     p.send(Deck.current(), to, 3, .Chosen { leaving_clip: leaving })
 }
 
@@ -368,7 +371,7 @@ priv fn Player.arrived(mut p: Player, item: u64, reached: bool, leaving: bool) n
 
 pub fn Player.skip(mut p: Player, by: f64) needs { World } {
     if !p.open { return }
-    let length = seconds(Deck.length_of(Deck.current()))
+    let length = seconds(Deck.length_of(p.item()))
     let to = p.place() + by
     p.go(held(to, 0.0, if length > 0.0 { length } else { 1.0e15 }), true, false, false)
 }
@@ -376,7 +379,7 @@ pub fn Player.skip(mut p: Player, by: f64) needs { World } {
 pub fn Player.drag(mut p: Player, to: f64) needs { World } {
     if !p.open { return }
     let start = if p.chapter_now() is .Some(c) { c.start } else { 0.0 }
-    let length = seconds(Deck.length_of(Deck.current()))
+    let length = seconds(Deck.length_of(p.item()))
     p.go(held(to + start, 0.0, if length > 0.0 { length } else { 1.0e15 }), true, false, false)
 }
 pub fn Player.is_open(p: Player) -> bool { p.open }
@@ -422,10 +425,12 @@ priv fn Player.resumed(mut p: Player, item: u64, reached: bool) needs { World } 
 priv fn Player.moved(mut p: Player) needs { World } {
     if !p.open { return }
     let now = Deck.current()
-    if now == 0 { if !p.settled { if p.retry_without_packets() { return }; p.fail(NOT_LOADED, .None) }; return }
+    if now == 0 { if !p.settled && p.broken == 0 { if p.retry_without_packets() { return }; p.fail(NOT_LOADED, .None) }; return }
     let i = for k in 0..p.items.len() { if p.items[k] == now { break k } } else { p.items.len() }
     if i == p.items.len() || i == p.at { return }
     if !p.settled && p.packets { if p.retry_without_packets() { return } }
+    // It leaves what it cannot load by itself. The book stays there, or each start without the server would lose a track.
+    if Deck.readiness(p.item()) == .Failed { p.broke(p.item(), Deck.trouble_of(p.item()) ?? NOT_LOADED); return }
     // It passes over what it could not load. The book does not.
     for k in p.at + 1..std.num.max(i + 1, p.at + 1) { if Deck.readiness(p.items[k]) == .Failed { p.retry_track(k); return } }
     if p.car == .Under { p.car = .None }
@@ -798,8 +803,8 @@ priv fn Player.steady(p: Player, claimed: Option<f64>) -> f64 {
     let .Some(at) = true_seconds(claimed) else { return p.last }
     if at < 0.01 && p.last >= 1.0 { p.last } else { at }
 }
-/// AVPlayer can hang on questions about a broken item, so its place is remembered instead.
-priv fn Player.broken_place(p: Player) -> Option<f64> needs { Deck } { if p.broken != 0 && Deck.current() == p.broken { p.broken_at } else { .None } }
+/// AVPlayer can hang on questions about a broken item, or be on another already, so its place is remembered instead.
+priv fn Player.broken_place(p: Player) -> Option<f64> { if p.broken != 0 { p.broken_at } else { .None } }
 priv fn Player.place(p: Player) -> f64 needs { Deck } { if !p.open { return p.steady(.None) }; if p.broken_place() is .Some(at) { at } else { p.steady(Deck.time()) } }
 
 /// Notes the place, at most every two seconds unless it has to be. Answers why it could not be written; the older note

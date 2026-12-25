@@ -101,7 +101,7 @@ test "play waits for the place, and a seek the queue overtook reaches nobody" {
         // The lock screen skips, and at that moment AVPlayer is on the next track already.
         s.may("a", s.clock() + 1.0)
         s.p.skip(1.0)
-        fake(s.id, { mut f => { f.seek = .None; f.pass_on() } })
+        fake(s.id, { mut f => { f.seek = .None; f.pass_on(true) } })
         s.pass(0.5)
         assert s.p.status().track == Option<str>.Some("b") && s.last("state").contains("\"positionReady\":true") && s.seen("intentionalSeek") == 0
         s.p.play()
@@ -126,6 +126,61 @@ test "a missing next track lets the present one end, and is tried again in its t
         fake(s.id, { mut f => f.gone = [] })
         s.pass(6.0)
         assert s.p.status().track == Option<str>.Some("b") && s.p.status().playing && s.p.status().position > 0.1 && s.seen("error") == 0 && s.seen("trackChanged") == 1
+        let bad = s.trouble()
+        assert bad == ""
+    }
+}
+
+test "without its server the book stays where it was, however far the queue runs on" {
+    for play in [false, true] {
+        let s = a_phone(0, 31)
+        provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+            let tracks: Vec<sound.Track> = [a_track("a", 0, 20), a_track("b", 1, 20), a_track("c", 2, 20)]
+            for i in 0..3u64 { tracks[i].url = far(["a", "b", "c"][i], 20) }
+            fake(s.id, { mut f => { f.leaves = true; f.offline = true } })
+            s.may("a", 4.0)
+            // Three starts of the app, each from what the last one noted.
+            for _ in 0..3 {
+                let from = fake(s.id, { mut f => if f.note is .Some(c) { c.clone() } else { sound.Checkpoint { scope_key: "me:book", track_id: "a", position_seconds: 4.0, book_position_seconds: 4.0, duration_seconds: .None, updated_at: 0.0 } } })
+                assert from.track_id == "a"
+                s.p.load(sound.Load { url: tracks[0].url.clone(), position: from.position_seconds, autoplay: play, scope: .Some("me:book"), track: .Some("a"), queue: tracks.clone() })
+                s.pass(3.0)
+                assert s.noted_track() == "a" && near(s.noted(), 4.0) && near(s.p.status().position, 4.0) && s.p.status().track == Option<str>.Some("a") && !s.p.status().playing
+                assert s.seen("trackChanged") == 0 && s.seen("error") > 0
+                assert s.p.pause() is .None && s.noted_track() == "a" && near(s.noted(), 4.0)
+            }
+            // Once it is back, play goes on from there.
+            fake(s.id, { mut f => f.offline = false })
+            s.p.play()
+            s.pass(2.0)
+            assert s.p.status().playing && s.p.status().track == Option<str>.Some("a") && s.p.status().position > 4.5
+            let bad = s.trouble()
+            assert bad == ""
+        }
+    }
+}
+
+test "what is sought after the queue ran on is sought in the file that failed" {
+    let s = a_phone(0, 32)
+    provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+        let tracks: Vec<sound.Track> = [a_track("a", 0, 20), a_track("b", 1, 3), a_track("c", 2, 3)]
+        fake(s.id, { mut f => { f.leaves = true; f.gone.push(tracks[0].url.clone()) } })
+        s.may("a", 14.0)
+        s.p.load(sound.Load { url: tracks[0].url.clone(), position: 14.0, autoplay: false, scope: .Some("me:book"), track: .Some("a"), queue: tracks.clone() })
+        s.pass(1.0)
+        assert s.noted_track() == "a" && near(s.noted(), 14.0)
+        s.may("a", 12.0)
+        s.p.skip(-2.0)
+        s.pass(1.0)
+        assert s.noted_track() == "a" && near(s.noted(), 12.0) && near(s.p.status().position, 12.0)
+        s.may("a", 9.0)
+        s.p.drag(9.0)
+        s.pass(1.0)
+        assert s.noted_track() == "a" && near(s.noted(), 9.0) && s.seen("trackChanged") == 0
+        fake(s.id, { mut f => f.gone = [] })
+        s.p.play()
+        s.pass(1.0)
+        assert s.p.status().playing && s.p.status().track == Option<str>.Some("a") && s.p.status().position > 9.5
         let bad = s.trouble()
         assert bad == ""
     }

@@ -31,6 +31,8 @@ pub struct Fake {
     pub seek: Option<FakeSeek> = .None
     /// Items whose file is not there.
     pub gone: Vec<str> = []
+    /// No server answers.
+    pub offline: bool = false
     pub packets: bool = false
     pub due: Vec<(f64, sound.Event)> = []
     pub works: Vec<u64> = []
@@ -51,6 +53,8 @@ pub struct Fake {
     pub drifts: bool = false
     pub fail_seeks: u64 = 0
     pub gains: Vec<(u64, f64)> = []
+    /// It loads one item after the other, and goes on at once from what it cannot load, as AVQueuePlayer does.
+    pub leaves: bool = false
 }
 pub fn fake<R>(id: u64, f: |mut Fake| -> R from { f }) -> R { std.hot.with_box_mut<Fake, R>(id, f) }
 pub fn Fake.chance(mut f: Fake) -> bool { f.odd > 0 && f.dice.next() % f.odd == 0 }
@@ -198,15 +202,15 @@ pub fn Fake.step(mut f: Fake) {
     if f.loading > 0.0 { f.loading -= 0.05 }
     // Everything loads ahead, in no order.
     for i in 0..f.items.len() {
-        if f.items[i].ready != .Unknown || (i == f.at && f.loading > 0.0) || (f.odd > 0 && f.dice.next() % 5 != 0) || f.stuck { continue }
-        f.items[i].ready = if f.gone.contains(f.items[i].url) { .Failed } else { .Ready }
+        if f.items[i].ready != .Unknown || (f.leaves && i != f.at) || (i == f.at && f.loading > 0.0) || (f.odd > 0 && f.dice.next() % 5 != 0) || f.stuck { continue }
+        f.items[i].ready = if f.gone.contains(f.items[i].url) || (f.offline && f.items[i].remote) { .Failed } else { .Ready }
         let item = f.items[i].id
         f.later(0.0, .Ready { turn, item })
         if f.chance() { f.later(0.0, .Ready { turn, item }) }
         if i == f.at && f.items[i].ready == .Ready { f.real.push((track_name(f.items[i].url), f.clock)) }
         f.tell_motion()
     }
-    if f.items[f.at].ready == .Failed && f.at > 0 && f.chance() { f.pass_on(); return }
+    if f.items[f.at].ready == .Failed && (f.leaves || f.chance()) { f.pass_on(false); return }
     let running = f.moves()
     if running || f.running_on > 0.0 {
         if !running { f.running_on -= 0.05 }
@@ -218,7 +222,7 @@ pub fn Fake.step(mut f: Fake) {
             f.later(0.0, .Ended { turn, item })
             f.running_on = 0.0
             // AVPlayer has gone on before anybody hears of the end.
-            if f.hold || f.at + 1 >= f.items.len() { f.stopped_at_end = true; f.wants = false; f.tell_motion() } else { f.pass_on() }
+            if f.hold || f.at + 1 >= f.items.len() { f.stopped_at_end = true; f.wants = false; f.tell_motion() } else { f.pass_on(true) }
             return
         }
         if f.running_on <= 0.0 && !running { f.later(0.0, .Tick { turn }) }
@@ -228,14 +232,14 @@ pub fn Fake.step(mut f: Fake) {
     if f.packets && f.odd > 0 && f.dice.next() % 400 == 0 { f.later(0.0, .PacketsBroke { turn }) }
     if f.odd > 0 && f.items[f.at].remote && f.dice.next() % 700 == 0 { let item = f.items[f.at].id; f.later(0.0, .Broke { turn, item, why: .Some("the network went away") }) }
 }
-pub fn Fake.pass_on(mut f: Fake) {
+pub fn Fake.pass_on(mut f: Fake, ended: bool) {
     f.at += 1
     f.clock = 0.0
     f.stopped_at_end = false
     f.loading = if f.odd > 0 { (f.dice.next() % 10).to_f64() / 10.0 } else { 0.0 }
     // What cannot be loaded is passed over.
     while f.at < f.items.len() && f.items[f.at].ready == .Failed { f.at += 1 }
-    if f.at < f.items.len() { f.real.push((track_name(f.items[f.at].url), 0.0)) }
+    if ended && f.at < f.items.len() { f.real.push((track_name(f.items[f.at].url), 0.0)) }
     let t = f.turn
     f.later(if f.odd > 0 { (f.dice.next() % 4).to_f64() / 20.0 } else { 0.0 }, .Moved { turn: t })
     f.tell_motion()

@@ -64,6 +64,8 @@ lock screen buttons, Siri, calls, an iPad, a real phone, an update over today's 
 ## Different on purpose
 
 - The Mac app opens a file dialog, saves what the web view cannot show, and keeps the window's place. Today's does none of the three, by its source.
+- Without its server, a book of several files stays where it was. AVQueuePlayer goes on by itself from a file it cannot load, and today's app notes
+  the next file as the new place, one further at each start; so did this one until 2026-12-24. Seen in the simulator here, in today's app by its source.
 - Capacitor and ZIPFoundation are gone from the iPhone app.
 - A failed check inside Blood ends the iPhone app, as in Swift. Left alone, Blood would go on without its state, and a book
   would play while nobody notes the place.
