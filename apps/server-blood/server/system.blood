@@ -22,6 +22,10 @@ pub struct MacPath { bytes: [u8; 4096] }
 @repr(C)
 pub struct WinProcess { size: u32, used: u32, pid: u32, gap: u32, heap: u64, module: u32, threads: u32, parent: u32, urgency: i32, flags: u32, name: [u16; 260], rest: u32 }
 
+/// `THREADENTRY32`.
+@repr(C)
+pub struct WinThread { size: u32, used: u32, id: u32, owner: u32, urgency: i32, change: i32, flags: u32 }
+
 /// `struct rlimit`.
 @repr(C)
 pub struct ProcessLimit { now: u64, most: u64 }
@@ -54,6 +58,11 @@ pub shareable extern service VolumeSys {
     @target(os: "windows") fn CreateToolhelp32Snapshot(what: u32, pid: u32) -> u64 = "CreateToolhelp32Snapshot";
     @target(os: "windows") fn Process32FirstW(list: u64, mut out: WinProcess) -> i32 = "Process32FirstW";
     @target(os: "windows") fn Process32NextW(list: u64, mut out: WinProcess) -> i32 = "Process32NextW";
+    @target(os: "windows") fn Thread32First(list: u64, mut out: WinThread) -> i32 = "Thread32First";
+    @target(os: "windows") fn Thread32Next(list: u64, mut out: WinThread) -> i32 = "Thread32Next";
+    @target(os: "windows") fn OpenThread(access: u32, inherit: i32, id: u32) -> u64 = "OpenThread";
+    @target(os: "windows") fn SuspendThread(thread: u64) -> u32 = "SuspendThread";
+    @target(os: "windows") fn ResumeThread(thread: u64) -> u32 = "ResumeThread";
     @target(os: "windows") fn OpenProcess(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess";
     @target(os: "windows") fn GetProcessTimes(process: u64, mut began: u64, mut ended: u64, mut kernel: u64, mut user: u64) -> i32 = "GetProcessTimes";
     @target(os: "windows") fn QueryFullProcessImageNameW(process: u64, flags: u32, @ptr mut out: [u16], mut size: u32) -> i32 = "QueryFullProcessImageNameW";
@@ -272,6 +281,47 @@ priv fn end_windows_tree(pid: u32) needs { VolumeSys } {
         // It keeps its files until it is gone, which is a moment later.
         for it in ended { let _ = VolumeSys.WaitForSingleObject(it, 2000); let _ = VolumeSys.CloseHandle(it) }
     }
+}
+
+/// Ends programs of these names, in small letters, that were made but never began. On Windows Blood makes a program at rest,
+/// ties it to this one and only then lets it go. If this one is killed in between, it rests for ever and keeps its file from
+/// being replaced.
+pub fn end_unborn(names: Vec<str>) needs { VolumeSys } {
+    if std.os.target() is .Windows {
+        let all = windows_processes()
+        for (pid, parent) in all {
+            let (began, path) = windows_program(pid)
+            let parts = with_slashes(path).split("/")
+            if began == 0 || !names.contains(std.text.ascii_lower_str(parts[parts.len() - 1])) { continue }
+            // A number is used again soon, so whoever began later is not the one that made it.
+            let orphan = !(for (p, _) in all { if p == parent && windows_program(p).0 <= began { break true } } else { false })
+            if orphan && rests(pid) { end_windows_tree(pid) }
+        }
+    }
+}
+/// Whether a process has a single thread, and that one is held. It is asked by holding it once more for a moment.
+priv fn rests(pid: u32) -> bool needs { VolumeSys } {
+    if std.os.target() is .Windows {
+        let list = VolumeSys.CreateToolhelp32Snapshot(4, 0)
+        if list == std.u64.MAX { return false }
+        let mine: Vec<u32> = []
+        let t = WinThread { size: 28, used: 0, id: 0, owner: 0, urgency: 0, change: 0, flags: 0 }
+        let more = VolumeSys.Thread32First(list, mut t)
+        while more != 0 {
+            if t.owner == pid { mine.push(t.id) }
+            t.size = 28
+            more = VolumeSys.Thread32Next(list, mut t)
+        }
+        let _ = VolumeSys.CloseHandle(list)
+        if mine.len() != 1 { return false }
+        let it = VolumeSys.OpenThread(2, 0, mine[0])
+        if it == 0 { return false }
+        let before = VolumeSys.SuspendThread(it)
+        if before != 4294967295 { let _ = VolumeSys.ResumeThread(it) }
+        let _ = VolumeSys.CloseHandle(it)
+        return before != 0 && before != 4294967295
+    }
+    false
 }
 
 // Files.

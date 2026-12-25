@@ -36,6 +36,7 @@ class Server:
             s.p.terminate()
             try: s.p.wait(30)
             except subprocess.TimeoutExpired: s.p.kill(); s.p.wait()
+        s.log.close()  # Windows deletes nothing that is open.
     def ask(s, m, p, b=None, timeout=60):
         c = http.client.HTTPConnection("127.0.0.1", s.port, timeout=timeout); b = json.dumps(b) if isinstance(b, (dict, list)) else b
         c.request(m, p, b, {**({"Content-Type": "application/json"} if b is not None else {}), **({"Authorization": f"Bearer {s.tok}"} if s.tok else {})}); x = c.getresponse(); d = x.read(); c.close()

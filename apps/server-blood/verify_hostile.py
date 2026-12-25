@@ -41,6 +41,7 @@ class Server:
             s.p.terminate()
             try: s.p.wait(20)
             except subprocess.TimeoutExpired: s.p.kill(); s.p.wait()
+        s.log.close()  # Windows deletes nothing that is open.
     def said(s): return (s.home / "log").read_text(errors="replace")
     def crashes(s): return len(re.findall(r"request handler (?:stopped \(|ended)", s.said()))
     def memory(s):

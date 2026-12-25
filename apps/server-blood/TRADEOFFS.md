@@ -226,6 +226,8 @@ One client on the same machine; differences under about 20% are noise.
 - **Speed in the normal checks.** `verify_all.sh` does not run `compare_speed.py`, and small test libraries
   hid a scan that took 33 seconds until 2026-12-22.
 - **Two things at once.** Uploads, edits, scans, restores and conversions are mostly tested one at a time.
+- **No memory left:** a sign-in gets 500 then, and the server goes on. When a whole Windows PC had none left, the process with the
+  connections ended too and was started again; nothing was lost. Rust answers a right password with "Invalid username or password" then.
 - **A hung handler** (alive but stuck) is not noticed or restarted, and not tested.
 - **A power cut or a read-only disk** is not tested, only that files are synced before they take their place. A full disk is, on
   Linux (`verify_storage.py`).
@@ -240,13 +242,14 @@ One client on the same machine; differences under about 20% are noise.
   fixed and kept as tests (`verify_hostile.py`), after a million damaged files that found nothing more. Then what crashes, a
   full disk and other programs do to the stored data: 11 weaknesses, four of them serious, kept in `verify_storage.py`. How
   names and paths are treated on Windows was attacked on a real PC (2026-12-24): five weaknesses that Rust does not have, one
-  of them serious, all fixed. Not attacked: macOS, real Libation and made-up answers from outside services. Keep it off the
-  internet.
+  of them serious, all fixed. The attacks were repeated on the fixed version: 150 other spellings of the same folders were
+  all refused, where Rust let 67 through. Not attacked: macOS, real Libation and made-up answers from outside services. Keep
+  it off the internet.
 - **Other systems.** This is used on Linux on x86-64. For Windows, macOS and Linux on ARM,
   `.github/workflows/blood-server.yml` builds it and runs the comparisons with Rust that need nothing else (`elsewhere.py`).
-  On 2026-12-24 nearly all of them passed: 27 of 28 on Linux on ARM, 27 of 28 on a Mac with Intel and 26 of 29 on Windows.
-  Four of the five failures were faults of the tests. The fifth was the 256 files a Mac lets a program open, settled below. A
-  Mac with Apple silicon has not finished a run since. Not run there: gifts, updates, and use by a person.
+  On 2026-12-24 all groups passed on Linux on ARM, 28 of 31 on Windows and 26 of 31 on a Mac with Apple silicon; what failed
+  were faults of the tests, corrected since. On a real Windows PC all nine groups that were run passed. Not run there: gifts,
+  updates, and use by a person.
 - **Changing servers in Administration** is tested on Linux only, with the real servers and updater but a made-up release
   (`verify_switch.py`, 73 checks, and `verify_switch_service.py` as a systemd service): six changes with use on both sides, and packages that do not start. Not tried: a large
   real library, a gift on its way, Libation or a sync job under way, the one-line installer over a Blood installation, and
@@ -289,6 +292,8 @@ The web, phone and Mac apps, the launcher and the read-along add-on each have a 
 | Found | What it was | Fixed |
 |---|---|---|
 | 2026-12-24 | **A server that was ended in the first moments of its life could never start again.** It left a journal beside an empty database, or beside the one an older version's data was being moved into, and bsqlite refuses to go on with that. SQLite, and so Rust, throws it away. It happened in one of several runs of a test that ends the import at eight moments | So does this server now. `verify_storage.py` leaves such a journal, and ends 24 first starts at different moments |
+| 2026-12-24 | **On Windows a server that was killed while it started a program left that program behind, at rest for ever,** in 21 of 99 kills. Its file could not be replaced. Blood makes a program at rest and ties it to its own only then | Before each start of the request handler such programs are looked for by name and ended. The gap itself is in Blood's library |
+| 2026-12-24 | A backup with 23,000 days of listening took 14 s to restore on Windows, Rust 0.3 s: every row was a statement of its own, and bsqlite looks at its files anew for each | Up to 480 values go into one statement, `verify_backup.py` |
 | 2026-12-24 | An update of a system service starts the new server where `/tmp` is gone. With a data folder whose path has 40 to 48 characters it did not start then, and the old one was put back: the socket of the two processes had too long a name | The limit is counted right, and a longer one meets in `/dev/shm`. `verify_storage.py` starts it without `/tmp` with six lengths |
 | 2026-12-24 | **On Windows a folder was told from another by its letters.** Moving the library to its own folder written in other letters was "complete", with the advice to remove the old one, which was the library. The data folder, the web app's and the watched one passed in the same way. Rust refuses them all | Folders are compared by their id on the disk, which also sees a second mount and a share of the same machine. `verify_move.py` |
 | 2026-12-24 | On a network folder of Windows every upload of a book failed: the received file was still open when its folder got its name | It is closed first |

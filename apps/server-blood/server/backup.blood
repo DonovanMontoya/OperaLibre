@@ -312,7 +312,40 @@ priv fn replace_all(d: BackupData, sessions: Map<str, BackupSession>, undo: bool
         if name == "agent-tokens" && !undo { json = "{\"enabled\":${assistants_on(json)},\"tokens\":[]}" }
         out.push(put("INSERT INTO documents (name, payload) VALUES (?1, ?2)", [text(name), text(json)]))
     }
+    together(out)
+}
+
+/// The most values one statement gets.
+priv const MOST_VALUES: u64 = 480
+
+/// The same rows in fewer statements. Each one makes bsqlite look at its files anew: on Windows 23,000 days of listening
+/// took 14 seconds to restore one by one.
+priv fn together(steps: Vec<Statement>) -> Vec<Statement> {
+    let out: Vec<Statement> = []
+    let i: u64 = 0
+    while i < steps.len() {
+        let first = steps[i]
+        let wide = first.values.len()
+        let row = places_for(1, wide)
+        let rows: u64 = 1
+        if wide > 0 && first.text.starts_with("INSERT INTO ") && first.text.ends_with(" VALUES $row") {
+            while i + rows < steps.len() && (rows + 1) * wide <= MOST_VALUES && steps[i + rows].text == first.text { rows += 1 }
+        }
+        let (words, values) = (first.text.clone(), first.values.clone())
+        for n in 1..rows {
+            words = "$words, ${places_for(n * wide + 1, wide)}"
+            for v in steps[i + n].values { values.push(v.clone()) }
+        }
+        out.push(Statement { text: words, values })
+        i += rows
+    }
     out
+}
+/// `(?4, ?5, ?6)`
+priv fn places_for(from: u64, count: u64) -> str {
+    let out = "("
+    for k in from..from + count { out = if k == from { "$out?$k" } else { "$out, ?$k" } }
+    "$out)"
 }
 
 @derive(std.Json)

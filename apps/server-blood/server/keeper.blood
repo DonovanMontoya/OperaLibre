@@ -99,12 +99,13 @@ pub fn keep_front() -> u8 needs { std.sys.Signals, std.sys.Process, std.sys.Cloc
 }
 
 /// Runs the request handler for as long as the front lives. Fails only if it never came up.
-/// Returns 0 when it is time to leave and the handler has left.
-pub fn keep_handler(address: str, setup: str, up: std.sync.Atomic<bool>, linked: std.sync.Atomic<bool>, leaving: std.sync.Atomic<bool>) -> u8 needs { Links, Gone, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+/// Returns 0 when it is time to leave and the handler has left. `tools` are the programs it may start, by name.
+pub fn keep_handler(tools: Vec<str>, address: str, setup: str, up: std.sync.Atomic<bool>, linked: std.sync.Atomic<bool>, leaving: std.sync.Atomic<bool>) -> u8 needs { VolumeSys, Links, Gone, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let failures: u64 = 0
     let args: Vec<str> = [HANDLER, address.clone()]
     loop {
         linked.store(false, std.sync.Ordering.Release)
+        end_unborn(tools)
         let child = start(args, setup)?
         let pid = std.sys.IoChild.pid(child).to_i32()
         Gone.remove(pid)

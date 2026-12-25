@@ -103,7 +103,7 @@ both("it comes back", "POST", "/api/library/rescan"); check("with its place", [s
 # Killed while restoring: the old data or the new, never a mixture.
 big = [copy.deepcopy(er) for _ in range(2)]
 for n, b in enumerate(big): u = b["data"]["users"]["users"][0]["id"]; b["data"]["activity"][u] = {f"{y}-{m:02}-{q:02}": float(n + 1) for y in range(1950, 2020) for m in range(1, 13) for q in range(1, 28)}
-t0 = time.time(); assert B.ask("POST", "/api/admin/backup", big[0])[0] == 200; long = time.time() - t0; print(f"     a restore of {len(json.dumps(big[0])) // 1024} KB takes {long:.1f} s"); seen = set(); torn = []
+t0 = time.time(); assert B.ask("POST", "/api/admin/backup", big[0])[0] == 200; long = time.time() - t0; print(f"     a restore of {len(json.dumps(big[0])) // 1024} KB takes {long:.1f} s"); check("70 years of listening are restored in a few seconds", long < 4, long); seen = set(); torn = []
 for i in range(90):
     if i >= (30 if sys.platform == "linux" else 10) and len(seen) == 2: break  # Elsewhere a restore takes seconds.
     want = big[(i + 1) % 2]; hand = next(x for x in iter(lambda: (kids(kids(B.p.pid)[0]) or [time.sleep(.005)])[0], 0) if x); w = threading.Thread(target=lambda: B.ask("POST", "/api/admin/backup", want)); w.start(); time.sleep(long * r.uniform(.3, 2.5) * (1 + i / 15))

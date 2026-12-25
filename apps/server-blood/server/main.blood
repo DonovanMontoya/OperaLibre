@@ -123,6 +123,8 @@ priv fn front(c: Config) -> u8 needs { VolumeSys, std.sys.Env, std.os.Libc, std.
     let meeting = open_meeting(address)?
     defer std.sys.Net.close_quiet(move meeting)
     let word = meeting_word(address)
+    let tools: Vec<str> = ["operalibre-server.exe", "ffmpeg.exe", "ffprobe.exe", "libationcli.exe", "echogarden.exe"]
+    for p in [(try std.sys.Process.self_path()).ok(), c.ffmpeg.clone(), c.ffprobe.clone(), c.libation.clone(), c.aligner.clone()] { if p is .Some(at) { tools.push(std.text.ascii_lower_str(library.file_name(plain_path(at)))) } }
     // Made here so that a restarted handler still accepts the token already printed.
     let setup = if c.setup_token { "${new_session_token()?} ${unix_now() + SETUP_TOKEN_SECONDS}" } else { "-" }
     let up: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
@@ -136,7 +138,7 @@ priv fn front(c: Config) -> u8 needs { VolumeSys, std.sys.Env, std.os.Libc, std.
             let streams = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
             for _ in 0..(if std.os.windows() { 8u64 } else { 1 }) { streams.push_linear(fork { accept_links(meeting, word, up, linked) }) }
             let handler = fork {
-                let code = keep_handler(address, setup, up, linked, leaving)?
+                let code = keep_handler(tools, address, setup, up, linked, leaving)?
                 clear_away(folder)
                 std.sys.Process.exit(for_the_one_above(.Front, code))
             }
