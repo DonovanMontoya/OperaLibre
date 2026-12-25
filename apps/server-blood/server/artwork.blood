@@ -192,7 +192,7 @@ pub fn cover_folder(root: str, book: library.Book) -> Option<str> needs { std.sy
     try {
         let real = whole_path(book.paths[0])?
         let base = whole_path(root)?
-        let dir = real[..real.len() - library.file_name(real).len() - 1].clone()
+        let dir = folder_of(real) ?? base
         if lies_in(dir, base) { .Some(dir) } else { .None }
     } catch { std.sys.IoError { .. } => .None }
 }
@@ -218,7 +218,7 @@ pub fn chosen_cover(root: str, book: library.Book, name: Option<str>) -> Option<
     let .Some(n) = name else { return .None }
     if !covers.is_chosen_name(book.id, n) { return .None }
     let .Some(dir) = cover_folder(root, book) else { return .None }
-    let path = "$dir/$n"
+    let path = below(dir, n)
     let .Some(bytes) = read_file_up_to(path, root, covers.MAX_STORED) else { return .None }
     if covers.chosen_name(book.id, bytes) != n { return .None }
     .Some(Cover { tag: covers.tag_of(bytes), path, len: bytes.len() })

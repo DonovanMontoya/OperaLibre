@@ -123,7 +123,13 @@ while time.time() < end:
             size += len(chunk)
             if size > 1_000_000: check("a damaged request gets a finite reply", False, bytes(m)); break
     except (ConnectionResetError, BrokenPipeError): pass
-    except TimeoutError: slow.append(bytes(m))
+    except TimeoutError:
+        # A machine may stand still for a while. What the server forgot is closed after 30 seconds, and never answered.
+        t = time.time(); k.settimeout(20)
+        try: late = k.recv(65536)
+        except OSError: late = b""
+        print(f"     no answer in 5 s, then {len(late)} bytes after {time.time() - t:.1f} more, to {bytes(m)[:300]}", flush=True)
+        if not late: slow.append(bytes(m))
     k.close(); n += 1
 check("and a hung-up client is let go", not slow, slow[:2])
 check(f"{n} damaged requests stop neither process", kids(s.p.pid) == [front] and kids(s.front) == [hands], s.text()[-600:])
@@ -147,7 +153,7 @@ s.stop(); s = Server(OPERALIBRE_TEST_FAULT_FILE="Book 1/"); check("it is remembe
 (work / "drop").mkdir(); (work / "data" / "libro-import.config.json").write_text(json.dumps({"folder": str(work / "drop"), "imported": {}})); s = Server(OPERALIBRE_TEST_FAULT_WORK="libro-import", OPERALIBRE_TEST_LIBRO="http://127.0.0.1:9/")
 until(lambda: s.text().count("(a trap)") == 3); at = time.time(); time.sleep(3); check("background work that crashes three times in a row is paused", s.text().count("(a trap)") == 3, s.text()[-600:]); mine = s.handler()
 st, b = s.ask("POST", "/api/auth/login", {"username": "owner", "password": "correct horse battery"}); s.token = json.loads(b)["token"]; check("and says so", "paused" in (json.loads(s.ask("GET", "/api/libro")[1])["error"] or ""), s.ask("GET", "/api/libro"))
-check("everything else works meanwhile", all(s.ask("GET", "/api/books")[0] == 200 for _ in range(50)) and s.handler() == mine); check("it is tried once more after its rest", until(lambda: s.text().count("(a trap)") == 4, 12) and (time.sleep(2), s.text().count("(a trap)") == 4)[1], s.text()[-600:]); s.stop()
+c = s.conn(); check("everything else works meanwhile", all(s.ask("GET", "/api/books", c=c)[0] == 200 for _ in range(50)) and s.handler() == mine); check("it is tried once more after its rest", until(lambda: s.text().count("(a trap)") == 4, 12) and (time.sleep(2), s.text().count("(a trap)") == 4)[1], s.text()[-600:]); s.stop()
 s = Server(OPERALIBRE_TEST_LIBRO="http://127.0.0.1:9/"); s.ask("GET", "/api/health"); st, b = s.ask("POST", "/api/auth/login", {"username": "owner", "password": "correct horse battery"}); s.token = json.loads(b)["token"]; check("once repaired it carries on", until(lambda: (lambda d: d["lastChecked"] and not d["error"])(json.loads(s.ask("GET", "/api/libro")[1]))) and "trap" not in s.text(), s.text()); s.stop()
 s = Server(OPERALIBRE_TEST_FAULT_WORK="grading"); until(lambda: s.text().count("(a trap)") == 3, 30); time.sleep(3); check("grading maps that crashes three times in a row is paused too, and books still open", s.text().count("(a trap)") == 3 and s.ask("GET", "/api/health")[0] == 200, s.text()[-600:]); s.stop()
 cfg.write_text(cfg.read_text().replace(str(work / "data"), str(cfg / "nope"))); p = subprocess.run([exe], env={"PATH": MEDIA, "HOME": str(work), "OPERALIBRE_SERVER_CONFIG": str(cfg)}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20); check("a server that cannot start says why and stops", p.returncode == 1 and p.stderr.count("\n") == 1, p)

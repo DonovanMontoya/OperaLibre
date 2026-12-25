@@ -146,7 +146,7 @@ priv fn records_among(beside: Map<str, Vec<str>>) -> Map<str, Vec<str>> {
 /// The record that belongs to a book. `key` is its folder, or the file itself for a loose one. Loose files
 /// share their folder with other books, so there only a record naming the book or its file counts.
 pub fn record_for(root: str, key: str, files: Vec<str>, mut folders: Map<str, Vec<str>>) -> Option<Record> needs { Whereabouts, std.os.Libc, std.sys.Fs } {
-    let dir = files[0][..files[0].len() - file_name(files[0]).len() - 1].clone()
+    let dir = operalibre.folder_of(files[0]) ?? root
     let there = if folders.get_cloned(dir) is .Some(n) { n } else {
         let n = records_of(others_in(dir))
         folders.insert(dir.clone(), n.clone())
@@ -161,7 +161,7 @@ pub fn record_for(root: str, key: str, files: Vec<str>, mut folders: Map<str, Ve
     }
     let first: Option<Record> = .None
     for name in there {
-        let .Some(text) = text_inside(root, "$dir/$name", MOST_RECORD) else { continue }
+        let .Some(text) = text_inside(root, operalibre.below(dir, name), MOST_RECORD) else { continue }
         let .Some(r) = read_record(text) else { continue }
         if r.asin is .Some(id) { if ids.contains(id) { return .Some(r) } }
         if own.contains(match_key(name[..name.len() - RECORD_SUFFIX.len()].clone())) { return .Some(r) }

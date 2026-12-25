@@ -52,7 +52,7 @@ pub fn match_key(s: str) -> str {
 
 /// Paths of the documents and pictures that belong to a book called `title`.
 pub fn companions_of(b: Book, title: str, root: str, names: Vec<str>, paired: Option<str>) -> Vec<str> {
-    let dir = b.paths[0][..b.paths[0].len() - file_name(b.paths[0]).len() - 1].clone()
+    let dir = operalibre.folder_of(b.paths[0]) ?? root
     let folder = dir != root
     let own = [match_key(stem(file_name(p))) for p in b.paths]
     own.push(match_key(title))
@@ -67,7 +67,7 @@ pub fn companions_of(b: Book, title: str, root: str, names: Vec<str>, paired: Op
         // The library's root is shared, so a book there only takes files named for it.
         if !folder && !ours && !chosen { continue }
         if picture { if ours { continue } }
-        out.push("$dir/$n")
+        out.push(operalibre.below(dir, n))
     }
     let keyed: Vec<(str, str)> = [(std.text.lower(p), p.clone()) for p in out]
     keyed.sort_by { a, b => a.0.cmp(b.0) }

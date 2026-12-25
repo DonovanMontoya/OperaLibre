@@ -333,7 +333,7 @@ priv fn look_once(job: str) needs { library.Whereabouts, std.os.Libc, Libation, 
     for i in receipt_items(s, seen, "Imported. The original download is no longer in the watched folder.") { items.push(i.clone()) }
     let real_root = whole_path(root) ?? root
     let known = books_by_folder()
-    let missing = for k in s.imported.keys() { if s.imported.get_cloned(k) is .Some(r) { if is_folder("$root/${r.destination}") && !known.contains("$real_root/${r.destination}") { break true } } } else { false }
+    let missing = for k in s.imported.keys() { if s.imported.get_cloned(k) is .Some(r) { if is_folder("$root/${r.destination}") && !known.contains(below(real_root, r.destination)) { break true } } } else { false }
     if brought || missing {
         Jobs.step(job, doing("Adding imported books to your library"))
         if (try Catalogue.rescan()) is .Err(e) { fail FolderFail { why: e.message } }

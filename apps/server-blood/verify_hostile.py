@@ -1,7 +1,7 @@
 """Files, backups and requests made to break the server, found by a second reader on 2026-12-24. Each once wrote or read outside
 the library, stopped the server, or kept it busy for minutes. Where the Rust server gives an answer, both have to give it.
 Usage: python3 verify_hostile.py RUST_SERVER BLOOD_SERVER SCRATCH_DIR [PART...]"""
-import atexit, gzip, http.client, io, json, os, pathlib, re, shutil, socket, struct, subprocess, sys, threading, time, zipfile, zlib
+import atexit, gzip, hashlib, http.client, io, json, os, pathlib, re, shutil, socket, struct, subprocess, sys, threading, time, zipfile, zlib
 from processes import clear
 rust, blood, work = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3]).resolve(); work.mkdir(parents=True); good = bad = 0; PW = "correct horse battery"; only = sys.argv[4:]
 LINUX, WINDOWS = sys.platform == "linux" and not os.environ.get("BLOOD_WITH"), os.environ.get("BLOOD_ON") == "windows"; MOST = 2 ** 64 - 1
@@ -20,12 +20,12 @@ subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", 
 
 
 class Server:
-    def __init__(s, kind, name, files={}, ready=60):
-        """`files` are put into the library before the first start."""
-        s.kind, s.home, s.tok = kind, work / f"{name}-{kind}", None; clear(s.home); s.home.mkdir(); s.lib = s.home / "library"; s.lib.mkdir(); s.data = s.home / "data"
+    def __init__(s, kind, name, files={}, ready=60, lib=None, called=None):
+        """`files` are put into the library before the first start. `lib` is where that lies, and `called` what the settings call it."""
+        s.kind, s.home, s.tok = kind, work / f"{name}-{kind}", None; clear(s.home); s.home.mkdir(); s.lib = pathlib.Path(lib or s.home / "library"); s.lib.mkdir(exist_ok=True); s.data = s.home / "data"
         for at, d in files.items(): (s.lib / at).parent.mkdir(parents=True, exist_ok=True); (s.lib / at).write_bytes(d)
         with socket.socket() as k: k.bind(("127.0.0.1", 0)); s.port = k.getsockname()[1]
-        s.conf = s.home / "server.config"; s.conf.write_text(f"port = {s.port}\nlibrary_root = {s.lib}\ndata_dir = {s.data}\nlibation_auto_refresh_hours = 0\n"); atexit.register(s.stop)
+        s.conf = s.home / "server.config"; s.conf.write_text(f"port = {s.port}\nlibrary_root = {called or s.lib}\ndata_dir = {s.data}\nlibation_auto_refresh_hours = 0\n"); atexit.register(s.stop)
         if s.start(ready): st, d, _ = s.ask("POST", "/api/auth/setup", {"username": "ann", "password": PW}); assert st == 200, d; s.tok = d["token"]; s.uid = d["user"]["id"]
     def start(s, wait=60):
         """Seconds until the library was there, or None."""
@@ -206,6 +206,74 @@ if part("swapped") and LINUX:
     # Names no text can hold, and folders too deep to follow.
     B = Server("blood", "odd", {"Good/good.mp3": G}); os.mkdir(os.fsencode(B.lib) + b"/caf\xe9"); open(os.fsencode(B.lib) + b"/caf\xe9/a.mp3", "wb").write(G); deep = B.lib.joinpath(*["d"] * 70); deep.mkdir(parents=True); (deep / "a.mp3").write_bytes(G); n = [B.ask("POST", "/api/library/rescan")[0] for _ in range(3)]; said = B.said()
     check("what a scan leaves out is said once", said.count("not UTF-8") == 1 and said.count("folders deep") == 1 and len(B.books()) == 1, (n, said[-600:])); done(B)
+
+def use(s):
+    """What a library has to do wherever it lies: how both servers answer, and what is then on the disk."""
+    sha = lambda a: (a[0], hashlib.sha256(a[2]).hexdigest()[:12]); now = lambda: {b["title"]: b for b in s.books()}; at = now(); url = lambda t: f"/api/books/{at[t]['id']}"; out = {"books": shape(at.values()), "beside": sorted((t, [c["fileName"] for c in b["companions"]]) for t, b in at.items())}
+    s.ask("PUT", "/api/experimental-features/book-gifts/enabled", {"enabled": True})
+    for t, b in sorted(at.items()):
+        out[f"hear {t}"] = [sha(s.ask("GET", x["streamUrl"])) for x in s.ask("GET", url(t))[1]["tracks"]]; out[f"read {t}"] = [sha(s.ask("GET", f"{url(t)}/companions/{c['id']}")) for c in b["companions"]]
+        g = s.ask("GET", f"{url(t)}/gift-inventory"); out[f"give {t}"] = g[0], [(x["kind"], x["fileName"], x["available"]) for x in g[1].get("assets", [])] if g[0] == 200 else g[1]
+    png = (work / "c.png").read_bytes()
+    for t in ("Deep", "loose"):
+        out[f"cover {t}"] = s.form(f"{url(t)}/cover", [("file", "c.png", png)])[0], s.ask("GET", f"{url(t)}/cover")[0]; out[f"pair {t}"] = s.form(f"{url(t)}/ebook", [("file", "new.epub", epub({"t.xhtml": "<p>new</p>"}))])[0]
+    out["send"] = s.form("/api/library/upload", [("bookName", None, "Sent"), ("files", "sent.mp3", G)])[0]; out["scan"] = s.ask("POST", "/api/library/rescan")[0]; at = now()
+    out["after"] = shape(at.values()), sorted((t, [c["fileName"] for c in b["companions"]], b["coverArtUrl"] is not None) for t, b in at.items()); out["delete"] = [s.ask("DELETE", f"{url(t)}/download")[0] for t in ("Deep", "loose")]
+    # Windows keeps folders of its own on a disk, and each server packs a cover in its own way.
+    out["left"] = sorted(f"{f}/{n}".replace("\\", "/").removeprefix(str(s.lib).replace("\\", "/")).strip("/") for f, _, ns in os.walk(s.lib) for n in ns if "System Volume" not in f and "$" not in f and ".operalibre-cover" not in n); return out
+
+if part("top"):
+    # At the top of a disk a folder ends in "/" itself, so nothing may put a second one after it or miss the only one.
+    FILES = {"Deep/one.mp3": G, "Deep/two.mp3": G + b"two", "Deep/notes.txt": b"some words", "loose.mp3": G + b"loose", "loose.txt": b"more words", "Shelf/Inner/in.mp3": G + b"in"}; places = {}
+    mine = []
+    if not WINDOWS: places["with a slash after its name"] = lambda k: (work / f"slash-{k}", f"{work}/slash-{k}/")
+    elif os.name != "nt":
+        def lent(k):
+            f = work / f"lent-{k}"; f.mkdir()
+            if k == "rust": return f, None
+            at = pathlib.Path(os.environ.get("WINEPREFIX") or os.path.expanduser("~/.wine")) / "dosdevices/t:"; at.symlink_to(f); mine.append(["rm", str(at)]); return f, "T:\\"
+        places["that is a drive in Wine"] = lent
+    else:
+        import ctypes; admin = ctypes.windll.shell32.IsUserAnAdmin()
+        def letter(): n = ctypes.windll.kernel32.GetLogicalDrives(); return next(c for c in "TUVWXYZRSQPONM" if not n >> ord(c) - 65 & 1)
+        def lent(k): f = work / f"lent-{k}"; f.mkdir(); c = letter(); subprocess.run(["subst", f"{c}:", str(f)], check=True); mine.append(["subst", f"{c}:", "/d"]); return f"{c}:\\", None
+        def script(f, *lines): t = f.with_suffix(f".{len(mine)}.txt"); t.write_text("\n".join(lines) + "\n"); return ["diskpart", "/s", str(t)]
+        def own(k):
+            f = work / f"disk-{k}.vhd"; c = letter(); subprocess.run(script(f, f'create vdisk file="{f}" maximum=64', f'select vdisk file="{f}"', "attach vdisk", "create partition primary", "format fs=ntfs quick", f"assign letter={c}"), check=True, stdout=subprocess.DEVNULL)
+            mine.append(script(f, f'select vdisk file="{f}"', "detach vdisk")); return f"{c}:\\", None
+        places["that is a drive's letter for a folder"] = lent
+        if admin: places["that is a whole disk"] = own
+        else: print("    not tested: a whole disk, which only an administrator can make", flush=True)
+    for what, place in places.items():
+        S = []
+        try:
+            for k in ("rust", "blood"): S.append(Server(k, "top", FILES, 60, *place(k))); S[-1].r = use(S[-1])
+            r, b = (s.r for s in S); check(f"a library {what} does all that any other does", r == b and b["delete"] == [200, 200] and b["hear loose"][0][0] == 200 and b["give Deep"][0] == 200, {x: (r[x], b[x]) for x in r if r[x] != b[x]} or b)
+        finally:
+            [s.stop() for s in S]
+            while mine: subprocess.run(mine.pop(), stdout=subprocess.DEVNULL)
+
+if part("unborn") and os.name == "nt":
+    # A server killed while it starts a program leaves that program at rest for ever. The next one ends it, and nobody else's.
+    B = Server("blood", "unborn", {"Good/good.mp3": G}); usual = B.took; B.stop(); tool = work / "bin" / "ffmpeg.exe"; other = work / "elsewhere"; other.mkdir(); shutil.copy(tool, other); import psutil
+    WAIT = ["-nostdin", "-v", "error", "-re", "-f", "lavfi", "-i", "sine=300:d=600", "-f", "null", "-"]
+    def orphan(exe, flags, *args): return int(subprocess.run([sys.executable, "-c", "import subprocess, sys; print(subprocess.Popen(sys.argv[2:], creationflags=int(sys.argv[1]), stdin=-3, stdout=-3, stderr=-3).pid)", str(flags), str(exe), *args], capture_output=True, text=True, check=True).stdout)
+    left = [orphan(blood, 4), orphan(tool, 4, *WAIT)]; held = subprocess.Popen([str(tool), *WAIT], creationflags=4); spared = {"at work": orphan(tool, 0, *WAIT), "at rest in another folder": orphan(other / "ffmpeg.exe", 4, *WAIT), "at rest with whoever made it": held.pid}
+    before = [psutil.pid_exists(x) for x in (*left, *spared.values())]; time.sleep(1); B.start(); gone, stay = [not psutil.pid_exists(x) for x in left], {n: psutil.pid_exists(x) for n, x in spared.items()}
+    for x in (*left, *spared.values()):
+        try: psutil.Process(x).kill()
+        except psutil.NoSuchProcess: pass
+    check("programs that never began are ended by the next server", all(before) and gone == [True, True], (before, gone, B.said()[-600:])); check("and other programs are not", all(stay.values()), stay); check("which takes no time", B.took and B.took < usual + 1.5 * SLOW, (usual, B.took)); held.wait(); done(B)
+
+if part("twin") and WINDOWS:
+    # Made by another system. Windows opens "Twin" when asked for "Twin.".
+    B = Server("blood", "twin", {"Good/good.mp3": G, "Twin/a.mp3": G + b"twin"}); at = ("\\\\?\\" if os.name == "nt" else "") + str(B.lib / "Twin."); os.mkdir(at); pathlib.Path(os.path.join(at, "b.mp3")).write_bytes(G + b"dot")
+    # Wine shows a link of its host as a file, as some network folders of Windows may.
+    if os.name != "nt": (B.lib / "Far.mp3").symlink_to(work / "covered.mp3")
+    r = [B.ask("POST", "/api/library/rescan")[0] for _ in range(2)]
+    check("a folder that Windows cannot open does not stop the scan", r == [200, 200] and len(B.books()) == 2, (r, B.books())); check("and that is said once", B.said().count("ends in a dot or a space") == 1, B.said()[-600:]); shutil.rmtree(at)
+    if os.name != "nt": check("neither does a file that lies elsewhere", B.said().count("lies in another place") == 1, B.said()[-600:])
+    done(B)
 
 if part("uploads"):
     S = R, B = both("uploads", {"Good/good.mp3": G}); long = G + bytes(3 << 20); name, evil = CRASHING["a short Opus head"]; hidden = lambda s: [p.name for p in s.lib.iterdir() if p.name.startswith(".")]

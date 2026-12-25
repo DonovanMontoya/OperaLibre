@@ -28,19 +28,29 @@ pub fn folder_of(p: str) -> Option<str> {
     let up: Option<str> = try std.path.parent(p)
     if !std.os.windows() { return up }
     let .Some(u) = up else { return .None }
-    if u.len() == 2 && u.byte(1) == ':' { if p.len() <= 3 { .None } else { .Some("$u/") } } else { .Some(u) }
+    if u.len() == 2 && u.byte(1) == ':' { if p.len() <= 3 { .None } else { .Some("$u/") } } else if u.starts_with("//") { .Some(bare(u)) } else { .Some(u) }
 }
 
+/// A folder without the "/" that only the top of a disk ends in, so that "/" and a name can follow it.
+pub fn bare(dir: str) -> str {
+    let end = dir.len()
+    while end > 0 && dir.byte(end - 1) == '/' { end -= 1 }
+    dir[..end].clone()
+}
+/// What is called `name` in the folder `dir`.
+pub fn below(dir: str, name: str) -> str { "${bare(dir)}/$name" }
+
 /// Whether `a` is `b` or lies in it.
-pub fn lies_in(a: str, b: str) -> bool { a == b || a.starts_with(if b.ends_with("/") { b } else { "$b/" }) }
+pub fn lies_in(a: str, b: str) -> bool { a == b || a.starts_with(below(b, "")) }
 
 /// With "/" only, and without the long form's mark, which reads none: "\\\\?\\C:\\a" and "\\\\?\\UNC\\machine\\folder".
 pub fn with_slashes(p: str) -> str {
     let s = p.replace("\\", "/")
-    if s.starts_with("//?/UNC/") { return "//${s[8u64..]}" }
+    // The top of a share is written both with a "/" after it and without.
+    if s.starts_with("//?/UNC/") { return bare("//${s[8u64..]}") }
     if s.starts_with("//?/") { s = s[4u64..].clone() }
     // "C:" alone would be wherever that drive was last used.
-    if s.len() == 2 && s.byte(1) == ':' { "$s/" } else { s }
+    if s.len() == 2 && s.byte(1) == ':' { "$s/" } else if s.starts_with("//") { bare(s) } else { s }
 }
 
 /// The long form: "\\\\?\\C:\\a" and "\\\\?\\UNC\\machine\\folder".

@@ -262,12 +262,12 @@ priv fn convert_all(t: Tools, root: str, reserve: u64, id: str, r: FaststartRequ
     for f in files { bytes += f.bytes }
     let total = files.len()
     Jobs.say(id, "Converting $total file(s) to faststart (${sized(bytes)}).\n")
-    let base = (try whole_path(root)).ok() ?? root.clone()
+    let base = below((try whole_path(root)).ok() ?? root, "")
     let (converted, skipped, failed) = (0u64, 0u64, 0u64)
     for i in 0..total {
         if std.tasks.scope_cancelled() { fail StoreError { message: "The server stopped." } }
         let f = files[i].clone()
-        let label = if f.path.starts_with("$base/") { f.path[base.len() + 1..].clone() } else { f.path.clone() }
+        let label = if f.path.starts_with(base) { f.path[base.len()..].clone() } else { f.path.clone() }
         let line = if busy.contains(f.book) { skipped += 1; "skipped $label: somebody is listening to it." } else {
             try {
                 match convert(t, f.path, root, std.num.max(reserve, LEAST_FREE))? {

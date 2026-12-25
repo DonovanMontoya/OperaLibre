@@ -122,7 +122,7 @@ priv fn folders_of(all: Vec<Shelved>) -> Map<str, str> {
         if b.paths.len() == 0 { continue }
         let dir = folder_of(b.paths[0]) ?? ""
         let top = folder_of(dir) ?? ""
-        out.insert("$top/${library.file_name(dir)}", b.id.clone())
+        out.insert(below(top, library.file_name(dir)), b.id.clone())
     }
     out
 }
@@ -138,7 +138,7 @@ pub fn libro_purchases(me: User, all: Vec<LibroAccount>) -> Vec<Purchase> needs 
     let folders = books_by_folder()
     let out: Vec<Purchase> = []
     for a in all { for b in a.books {
-        let id = folders.get_cloned("$root/${libro_home(b)}")
+        let id = folders.get_cloned(below(root, libro_home(b)))
         if id is .Some(i) { if me.allowed_book_ids is .Some(ids) { if !ids.contains(i) { id = .None } } }
         out.push(Purchase { book: b.clone(), email: a.email.clone(), here: id })
     } }
@@ -353,7 +353,7 @@ priv fn fetch_purchase(job: str, w: LibroWish) needs { library.Whereabouts, std.
         for b in a.books { if b.isbn == w.isbn { found = .Some((a.token.clone(), b.clone())) } }
     }
     let .Some((token, book)) = found else { fail libro_fail(400, "This purchase is not in the selected Libro.fm account.") }
-    let home = "${s.root}/${libro_home(book)}"
+    let home = below(s.root, libro_home(book))
     try {
         std.sys.Fs.make_dir_all(s.root)?
         if std.sys.Fs.exists(home)? {
@@ -372,7 +372,7 @@ priv fn fetch_purchase(job: str, w: LibroWish) needs { library.Whereabouts, std.
     Jobs.step(job, doing("Adding the book to your library"))
     if (try Catalogue.rescan()) is .Err(e) { fail libro_fail(500, e.message) }
     let root = whole_path(s.root) ?? s.root
-    let .Some(id) = books_by_folder().get_cloned("$root/${libro_home(book)}") else { fail libro_fail(500, "The imported book could not be indexed. Retry the import.") }
+    let .Some(id) = books_by_folder().get_cloned(below(root, libro_home(book))) else { fail libro_fail(500, "The imported book could not be indexed. Retry the import.") }
     try { give_book(w.user, id)? } catch { CliError { why } => fail libro_fail(404, why), StoreError { message } => fail libro_fail(500, message) }
 }
 

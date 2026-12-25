@@ -95,12 +95,17 @@ priv fn walk(dir: str, depth: u64, mut files: Vec<str>, mut sheets: Vec<str>, mu
         return
     }
     let entries = found.entries
-    for name in found.invalid { left_out(mut odd, "$dir/${std.text.from_utf8_lossy(name)} has a name that is not UTF-8 and is not shown. Rename it to see it in the library") }
+    let top = operalibre.bare(dir)
+    for name in found.invalid { left_out(mut odd, "$top/${std.text.from_utf8_lossy(name)} has a name that is not UTF-8 and is not shown. Rename it to see it in the library") }
     beside.insert(dir.clone(), others_among(entries))
     for e in entries {
         let folder = e.kind == std.sys.FileKind.Dir
         if is_ignored(e.name, folder) { continue }
-        if folder { walk("$dir/${e.name}", depth + 1, mut files, mut sheets, mut beside, mut odd, mut errors) } else if e.kind == std.sys.FileKind.File && is_audio(e.name) { files.push("$dir/${e.name}") } else if e.kind == std.sys.FileKind.File && is_cue(e.name) { sheets.push("$dir/${e.name}") }
+        if folder && std.os.windows() && (e.name.ends_with(".") || e.name.ends_with(" ")) {
+            left_out(mut odd, "$top/${e.name} ends in a dot or a space, which Windows leaves out when it opens a folder, so nothing in it is shown. Rename it to see it in the library")
+            continue
+        }
+        if folder { walk("$top/${e.name}", depth + 1, mut files, mut sheets, mut beside, mut odd, mut errors) } else if e.kind == std.sys.FileKind.File && is_audio(e.name) { files.push("$top/${e.name}") } else if e.kind == std.sys.FileKind.File && is_cue(e.name) { sheets.push("$dir/${e.name}") }
     }
 }
 
@@ -117,7 +122,7 @@ priv fn grouped(root: str, files: Vec<str>) -> Vec<Folder> {
     let at: Map<str, u64> = Map.new()
     let out: Vec<Folder> = []
     for f in files {
-        let dir = f[..f.len() - file_name(f).len() - 1].clone()
+        let dir = operalibre.folder_of(f) ?? root
         let key = if dir == root { f.clone() } else { dir }
         if at.get_cloned(key) is .Some(i) { out[i].files.push(f.clone()) } else {
             at.insert(key.clone(), out.len())
@@ -171,31 +176,43 @@ pub fn scan(root: str, mut store: Identities, now: u64, mut beside: Map<str, Vec
     sheets.sort_by { a, b => a.replace("/", "\u{1}").cmp(b.replace("/", "\u{1}")) }
     by_name(mut files)
     let folders = grouped(root, files)
-    let aliases = [f.key[root.len() + 1..].clone() for f in folders]
+    let above = operalibre.below(root, "").len()
+    let aliases = [f.key[above..].clone() for f in folders]
     if !accept(mut store, aliases, errors) { return .None }
     let old = store.fingerprint_cache.get_cloned("default") ?? Map.new()
     let cache: Map<str, CachedPrint> = Map.new()
     let groups: Vec<Group> = []
     let infos: Vec<Vec<TrackInfo>> = []
+    let read: Vec<Folder> = []
     for f in folders {
-        let g = Group { print: "", alias: f.key[root.len() + 1..].clone(), track_prints: [], track_aliases: [], seconds: .None, oldest: std.u64.MAX }
+        let g = Group { print: "", alias: f.key[above..].clone(), track_prints: [], track_aliases: [], seconds: .None, oldest: std.u64.MAX }
         let tracks: Vec<TrackInfo> = []
         let total: f64 = 0.0
         let timed = true
+        let files: Vec<str> = []
         for path in f.files {
-            let alias = path[root.len() + 1..].clone()
-            let r = read_file(root, path, alias, old, mut cache)?
+            let alias = path[above..].clone()
+            let r = try { read_file(root, path, alias, old, mut cache)? } catch { e => {
+                // One such file must not take the whole library along. Elsewhere a link has just come in its place, and the next scan sees that.
+                if !std.os.windows() || e.kind != ELSEWHERE { fail e }
+                left_out(mut odd, "$path really lies in another place, so it is not shown")
+                continue
+            } }
+            files.push(path.clone())
             if r.info.seconds is .Some(s) { total += s } else { timed = false }
             g.oldest = std.num.min(g.oldest, r.modified)
             g.track_prints.push(r.print.clone())
             g.track_aliases.push(alias)
             tracks.push(r.info)
         }
+        if files.len() == 0 { continue }
+        read.push(Folder { key: f.key.clone(), files })
         g.print = book_print(g.track_prints)
         if timed && total > 0.0 { g.seconds = .Some(total) }
         groups.push(g)
         infos.push(tracks)
     }
+    folders = read
     store.fingerprint_cache.insert("default", cache)
     let ids = resolve(mut store, groups, now)?
     settle(mut store)

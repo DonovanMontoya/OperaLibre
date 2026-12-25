@@ -67,8 +67,8 @@ priv fn map_beside(b: library.Book, root: str, names: Vec<str>) -> Option<str> {
     let own = [library.match_key(library.stem(library.file_name(p))) for p in b.paths]
     own.push(library.match_key(b.title))
     own.push(library.match_key(library.stem(library.file_name(if folder { dir } else { b.paths[0] }))))
-    for n in maps { if own.contains(library.match_key(n[..n.len() - MAP_SUFFIX.len()].clone())) { return .Some("$dir/$n") } }
-    if folder { .Some("$dir/${maps[0]}") } else { .None }
+    for n in maps { if own.contains(library.match_key(n[..n.len() - MAP_SUFFIX.len()].clone())) { return .Some(below(dir, n)) } }
+    if folder { .Some(below(dir, maps[0])) } else { .None }
 }
 
 /// What the map at `path` says about itself, read again only when the file changed.

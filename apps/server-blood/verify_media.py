@@ -83,9 +83,9 @@ try:
         k = http.client.HTTPConnection("127.0.0.1", port, timeout=5); k.request("GET", "/api/health"); check("100 idle clients do not block others", k.getresponse().status == 200)
     except Exception as e: check("100 idle clients do not block others", False, repr(e))
     [s.close() for s in idle + extra]; time.sleep(.5); usual = held()
-    # Both ends are here, and what players have not taken yet fills the memory a Mac has for all its connections, probably. With 400
-    # nobody got an answer any more on a Mac with Intel. More than 115 was too many for the server itself once.
-    paused, players = [], 200 if sys.platform == "darwin" else 400
+    # Both ends are here, and what players have not taken yet fills the memory a Mac has for all its connections: 200 used up the
+    # 113 MB of a small one, and then nobody gets an answer. More than 115 was too many for the server itself once.
+    paused, players = [], 130 if sys.platform == "darwin" else 400
     for _ in range(players):
         s = socket.create_connection(("127.0.0.1", port)); s.sendall(f"GET {BOOK} HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer {TOKEN}\r\n\r\n".encode()); paused.append(s)
     time.sleep(1); c0 = spent(); t0 = time.time()

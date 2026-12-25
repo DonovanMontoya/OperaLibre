@@ -30,10 +30,11 @@ pub struct WinThread { size: u32, used: u32, id: u32, owner: u32, urgency: i32, 
 @repr(C)
 pub struct ProcessLimit { now: u64, most: u64 }
 
-/// A handle where Blood's own library passes a pointer, since a function has one shape in a program.
+/// A handle where Blood's own library passes a pointer, since a function has one shape in a program. In an `Option` it would
+/// go as the address of the handle, which ends nothing.
 @derive(Copy)
 @repr(transparent)
-pub struct WinHandle { it: u64 }
+pub struct WinHandle { priv addr: u64 }
 
 pub shareable extern service VolumeSys {
     @target(os: "linux") fn statvfs(path: std.ffi.CStr, mut out: VolumeStat) -> i32 fails { std.os.Errno } = "statvfs";
@@ -66,7 +67,7 @@ pub shareable extern service VolumeSys {
     @target(os: "windows") fn OpenProcess(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess";
     @target(os: "windows") fn GetProcessTimes(process: u64, mut began: u64, mut ended: u64, mut kernel: u64, mut user: u64) -> i32 = "GetProcessTimes";
     @target(os: "windows") fn QueryFullProcessImageNameW(process: u64, flags: u32, @ptr mut out: [u16], mut size: u32) -> i32 = "QueryFullProcessImageNameW";
-    @target(os: "windows") fn TerminateProcess(process: Option<WinHandle>, code: u32) -> i32 = "TerminateProcess";
+    @target(os: "windows") fn TerminateProcess(process: WinHandle, code: u32) -> i32 = "TerminateProcess";
     @target(os: "windows") fn WaitForSingleObject(it: u64, ms: u32) -> u32 = "WaitForSingleObject";
     @target(os: "windows") fn Sleep(ms: u32) = "Sleep";
     @target(os: "windows") fn getpeername(socket: u64, mut out: std.os.SockAddrIn, mut size: std.os.SockLen) -> i32 = "getpeername";
@@ -205,7 +206,7 @@ priv fn windows_process(pid: u32) -> Option<ProcessFacts> needs { VolumeSys } {
         let parent: Option<u32> = .None
         for (child, above) in windows_processes() { if child == pid { parent = .Some(above) } }
         let .Some(above) = parent else { return .None }
-        let (began, path) = windows_program(pid)
+        let WinFacts { began, path, .. } = windows_program(pid)
         return .Some(ProcessFacts { parent: above.to_u64(), began: if began > 0 { "$began" } else { "" }, path })
     }
     .None
@@ -225,20 +226,22 @@ priv fn windows_processes() -> Vec<(u32, u32)> needs { VolumeSys } {
     out
 }
 
-/// When a process began, or 0, and its file.
-priv fn windows_program(pid: u32) -> (u64, str) needs { VolumeSys } {
+/// When a process began, or 0, its file, and how long it has had a processor.
+priv struct WinFacts { began: u64, path: str, ran: u64 }
+priv fn windows_program(pid: u32) -> WinFacts needs { VolumeSys } {
+    let nobody = WinFacts { began: 0, path: "", ran: 0 }
     if std.os.target() is .Windows {
         let it = VolumeSys.OpenProcess(4096, 0, pid)
-        if it == 0 { return (0, "") }
+        if it == 0 { return nobody }
         let (began, ended, kernel, user) = (0u64, 0u64, 0u64, 0u64)
         let told = VolumeSys.GetProcessTimes(it, mut began, mut ended, mut kernel, mut user) != 0
         let name: Vec<u16> = std.Vec.filled(4096, 0)
         let size: u32 = 4096
         let named = VolumeSys.QueryFullProcessImageNameW(it, 0, mut name[..], mut size) != 0
         let _ = VolumeSys.CloseHandle(it)
-        return (if told { began } else { 0 }, if named { std.utf16.utf16_to_utf8_lossy(name[..size.to_u64()]) } else { "" })
+        return WinFacts { began: if told { began } else { 0 }, path: if named { std.utf16.utf16_to_utf8_lossy(name[..size.to_u64()]) } else { "" }, ran: kernel + user }
     }
-    (0, "")
+    nobody
 }
 
 /// Whether there is such a process. True when it cannot be told.
@@ -266,35 +269,34 @@ pub fn end_left_behind(pid: str, began: str) needs { VolumeSys, std.sys.Fs } {
 priv fn end_windows_tree(pid: u32) needs { VolumeSys } {
     if std.os.target() is .Windows {
         let all = windows_processes()
-        let line: Vec<(u32, u64)> = [(pid, windows_program(pid).0)]
+        let line: Vec<(u32, u64)> = [(pid, windows_program(pid).began)]
         let at: u64 = 0
         while at < line.len() {
             let (above, since) = line[at]
             at += 1
-            for (child, parent) in all { if parent == above && child != pid && child != 0 { let began = windows_program(child).0; if began >= since && began > 0 { line.push((child, began)) } } }
+            for (child, parent) in all { if parent == above && child != pid && child != 0 { let began = windows_program(child).began; if began >= since && began > 0 { line.push((child, began)) } } }
         }
         let ended: Vec<u64> = []
         for (one, _) in line {
             let it = VolumeSys.OpenProcess(1048577, 0, one)
-            if it != 0 { let _ = VolumeSys.TerminateProcess(.Some(WinHandle { it }), 9); ended.push(it) }
+            if it != 0 { let _ = VolumeSys.TerminateProcess(WinHandle { addr: it }, 9); ended.push(it) }
         }
         // It keeps its files until it is gone, which is a moment later.
         for it in ended { let _ = VolumeSys.WaitForSingleObject(it, 2000); let _ = VolumeSys.CloseHandle(it) }
     }
 }
 
-/// Ends programs of these names, in small letters, that were made but never began. On Windows Blood makes a program at rest,
-/// ties it to this one and only then lets it go. If this one is killed in between, it rests for ever and keeps its file from
-/// being replaced.
-pub fn end_unborn(names: Vec<str>) needs { VolumeSys } {
+/// Ends programs that were made but never began. `files` is where they lie, in small letters. On Windows Blood makes a
+/// program at rest, ties it to this one and only then lets it go. If this one is killed in between, it rests for ever and
+/// keeps its file from being replaced. Others use the same programs, so what has run at all is never ended.
+pub fn end_unborn(files: Vec<str>) needs { VolumeSys } {
     if std.os.target() is .Windows {
         let all = windows_processes()
         for (pid, parent) in all {
-            let (began, path) = windows_program(pid)
-            let parts = with_slashes(path).split("/")
-            if began == 0 || !names.contains(std.text.ascii_lower_str(parts[parts.len() - 1])) { continue }
+            let p = windows_program(pid)
+            if p.began == 0 || p.ran > 0 || !files.contains(std.text.lower(with_slashes(p.path))) { continue }
             // A number is used again soon, so whoever began later is not the one that made it.
-            let orphan = !(for (p, _) in all { if p == parent && windows_program(p).0 <= began { break true } } else { false })
+            let orphan = !(for (o, _) in all { if o == parent && windows_program(o).began <= p.began { break true } } else { false })
             if orphan && rests(pid) { end_windows_tree(pid) }
         }
     }

@@ -230,7 +230,7 @@ pub struct Sources { roots: Vec<(str, str)>, plain: Map<str, bool> }
 
 priv fn Sources.new(roots: Vec<str>) -> Sources needs { std.sys.Fs } {
     let out = Sources { roots: [], plain: Map.new() }
-    for r in roots { if (try whole_path(r)) is .Ok(real) { out.roots.push((r.clone(), real.clone())) } }
+    for r in roots { if (try whole_path(r)) is .Ok(real) { out.roots.push((bare(r), bare(real))) } }
     out
 }
 

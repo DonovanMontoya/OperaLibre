@@ -2,7 +2,7 @@
 holds the database, or a backup is restored meanwhile. Found by a second reader on 2026-12-24; each check once failed.
 Usage: python3 verify_storage.py RUST_SERVER BLOOD_SERVER SCRATCH_DIR [PART...]"""
 import atexit, http.client, json, os, pathlib, random, re, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, threading, time
-from processes import clear, kids
+from processes import alive, clear, kids
 rust, blood, work = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), pathlib.Path(sys.argv[3]).resolve(); work.mkdir(parents=True, exist_ok=True); good = bad = 0; PW = "correct horse battery"; only = sys.argv[4:]
 LINUX, WINDOWS = sys.platform == "linux" and not os.environ.get("BLOOD_WITH"), os.environ.get("BLOOD_ON") == "windows"; R = random.Random(7)
 def check(n, ok, note=""):
@@ -54,6 +54,7 @@ class Server:
 def end(pid):
     try: os.kill(pid, signal.SIGKILL)
     except OSError: pass
+    until(lambda: not alive(pid), 10)  # What is dying may still answer.
 def in_small_disk(size, what):
     """Runs a part of this file with a disk of that size at `small`, which only it can see."""
     if not LINUX or not shutil.which("unshare"): print(f"     ({what}: needs a small disk, which only Linux gives without rights)"); return
@@ -75,13 +76,13 @@ def old_files():
     if d.exists(): return d
     s = Server("rust", "older").setup(); s.place(s.books[0], 100); s.place(s.books[1], 200); s.stop(); s.spawn((), "--export-json").p.wait(60); [f.unlink() for f in s.data.glob("operalibre.db*")]
     p = s.data / "progress.json"; all = json.loads(p.read_text()); v = next(iter(all.values())); all.update({f"user:{s.uid}:book:x{i}": {**v, "bookId": f"x{i}"} for i in range(4000)}); p.write_text(json.dumps(all)); shutil.copytree(s.data, d); return d
-def came_over(s): return s.login() == 200 and s.sql("SELECT count(*) FROM progress")[0][0] == 4002
+def came_over(s): st = s.login(); s.last = st, st == 200 and s.sql("SELECT count(*) FROM progress")[0][0]; return s.last == (200, 4002)
 
 if part("import"):
     old = old_files(); wrong = []
     for i, wait in enumerate((0, 0, 0, .02, .05, .1, .2, .3)):
         s = Server("blood", "import", ready=0, seed=old); s.spawn(); h = s.handler(); time.sleep(wait)
-        end(h); s.ready(); first = came_over(s); s.stop(); s.start(); again = came_over(s); s.stop(); wrong += [] if first and again else [(wait, first, again)]
+        end(h); s.ready(); first = came_over(s), s.last; s.stop(); s.start(); again = came_over(s); s.stop(); wrong += [] if first[0] and again else [(wait, first, again, s.said()[-600:])]
     check("an import that is cut short is made again", not wrong, wrong)
     in_small_disk("40m", "import-room")
 if "import-room" in only:

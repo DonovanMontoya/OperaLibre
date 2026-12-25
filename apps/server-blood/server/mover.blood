@@ -87,7 +87,7 @@ priv fn real_place(path: str) -> str needs { std.sys.Fs } {
     let (at, rest) = (path.clone(), "")
     loop {
         let real: Option<str> = try whole_path(at)
-        if real is .Some(r) { return "$r$rest" }
+        if real is .Some(r) { return if rest.len() == 0 { r } else { "${bare(r)}$rest" } }
         let up = folder_of(at) ?? "/"
         if up == at || at.len() <= up.len() { return path.clone() }
         rest = "${at[(if up.ends_with("/") { up.len() - 1 } else { up.len() })..]}$rest"
@@ -120,7 +120,7 @@ priv fn checked_target(s: MoveSettings, asked: str) -> str needs { std.sys.Fs } 
             // Resolving alone would let a folder pass that is not there.
             if (try std.sys.Fs.lstat(up)) is .Err(e) { fail Stuck { why: "The destination parent folder must exist: ${system_words(e.kind)}" } }
             let base = try { whole_path(up)? } catch { std.sys.IoError { kind, .. } => fail Stuck { why: "The destination parent folder must exist: ${system_words(kind)}" } }
-            to = if base.ends_with("/") { "$base$name" } else { "$base/$name" }
+            to = below(base, name)
         },
     }
     if is_within(to, source) || is_within(source, to) { fail Stuck { why: "The source and destination folders must be separate" } }

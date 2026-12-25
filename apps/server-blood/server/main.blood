@@ -104,6 +104,16 @@ priv fn listen_on(host: str, port: u16) -> std.os.Fd needs { std.sys.Net, std.sy
     }
 }
 
+/// Where the programs lie that a request handler may start, in small letters. Only Windows leaves any that never began.
+priv fn what_it_starts(c: Config) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if !std.os.windows() { return [] }
+    let all: Vec<Option<str>> = [(try std.sys.Process.self_path()).ok(), c.libation.clone(), c.aligner.clone(), any_on_path(["libationcli"]), any_on_path(["echogarden"]), any_on_path(["node"])]
+    if find_tools(c.ffmpeg, c.ffprobe) is .Some(t) { all.push(.Some(t.ffmpeg.clone())); all.push(t.ffprobe.clone()) }
+    let out: Vec<str> = []
+    for p in all { if p is .Some(at) { out.push(std.text.lower(whole_path(at) ?? plain_path(at))) } }
+    out
+}
+
 /// Owns the connections. Handles no request itself.
 priv fn front(c: Config) -> u8 needs { VolumeSys, std.sys.Env, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { ConfigError, std.sys.IoError, std.os.Errno } {
     // Held as long as connections are, so that the library is not moved by another process meanwhile.
@@ -123,8 +133,7 @@ priv fn front(c: Config) -> u8 needs { VolumeSys, std.sys.Env, std.os.Libc, std.
     let meeting = open_meeting(address)?
     defer std.sys.Net.close_quiet(move meeting)
     let word = meeting_word(address)
-    let tools: Vec<str> = ["operalibre-server.exe", "ffmpeg.exe", "ffprobe.exe", "libationcli.exe", "echogarden.exe"]
-    for p in [(try std.sys.Process.self_path()).ok(), c.ffmpeg.clone(), c.ffprobe.clone(), c.libation.clone(), c.aligner.clone()] { if p is .Some(at) { tools.push(std.text.ascii_lower_str(library.file_name(plain_path(at)))) } }
+    let tools = what_it_starts(c)
     // Made here so that a restarted handler still accepts the token already printed.
     let setup = if c.setup_token { "${new_session_token()?} ${unix_now() + SETUP_TOKEN_SECONDS}" } else { "-" }
     let up: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
