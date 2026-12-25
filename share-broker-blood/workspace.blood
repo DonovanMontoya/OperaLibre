@@ -1,0 +1,3 @@
+/// The gift broker, which introduces a sending server to a recipient's app. `broker` decides everything; `host/` is the
+/// little that Cloudflare wants in JavaScript.
+Workspace { members: ["broker"] }

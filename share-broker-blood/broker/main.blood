@@ -1,0 +1,43 @@
+/// What the Worker calls: a question as JSON goes in, and what to do comes out as JSON. If there is something to send, it
+/// follows after a line break, as it is. Nothing is remembered in between.
+namespace broker
+
+priv fn answered(a: Answer) -> str {
+    let out = "{\"status\":${a.status},\"head\":${list(["[${std.json.encode(h.0)},${std.json.encode(h.1)}]" for h in a.head])}"
+    if a.puts.len() > 0 { out.push(",\"puts\":${list(["[${std.json.encode(p.0)},${p.1}]" for p in a.puts])}") }
+    if a.need.len() > 0 { out.push(",\"need\":${list([std.json.encode(k) for k in a.need])}") }
+    if a.read > 0 { out.push(",\"read\":${a.read}") }
+    if a.pass is .Some(p) { out.push(",\"pass\":{\"room\":\"${p.room}\",\"path\":\"${p.path}\",\"named\":${p.named},\"body\":${p.body},\"again\":${p.again}}") }
+    out.push("}")
+    if a.body is .Some(b) { out.push("\n"); out.push(b) }
+    out
+}
+
+priv fn asked_of(raw: [u8], f: fn(Ask) -> Answer) -> u64 {
+    let said = if members(std.text.from_utf8_lossy(raw)) is .Some(m) { let now = m.whole("now") ?? 0; answered(f(Ask { m: m.clone(), now })) } else { "{\"status\":500,\"head\":[]}" }
+    std.hot.box_new<str>(move said)
+}
+
+/// A question for a room, and one for the front. Both give the number of the answer, which `broker_take` then fetches.
+@export("broker_room")
+pub fn broker_room(ask: [u8]) -> u64 { asked_of(ask, room) }
+@export("broker_front")
+pub fn broker_front(ask: [u8]) -> u64 { asked_of(ask, front) }
+
+/// How long an answer is.
+@export("broker_size")
+pub fn broker_size(answer: u64) -> u32 {
+    let .Some(t) = std.hot.try_box_take<str>(answer) else { return 0 }
+    let n = t.len().to_u32()
+    std.hot.box_put<str>(answer, move t)
+    n
+}
+
+/// Writes an answer down and forgets it.
+@export("broker_take")
+pub fn broker_take(answer: u64, mut out: [u8]) {
+    let .Some(t) = std.hot.try_box_take<str>(answer) else { return }
+    for i in 0..std.num.min(t.len(), out.len()) { out[i] = t.byte(i) }
+    std.hot.box_put<str>(answer, move t)
+    std.hot.box_drop<str>(answer)
+}
