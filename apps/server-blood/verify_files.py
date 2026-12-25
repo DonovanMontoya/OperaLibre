@@ -25,7 +25,13 @@ class Server:
             time.sleep(.05)
         s.token = s.ask("POST", "/api/auth/setup", json.dumps({"username": "ann", "password": "correct horse battery"}), {"Content-Type": "application/json"})[2]["token"]; s.owner = s.token
         s.ask("POST", "/api/users", json.dumps({"username": "bob", "password": "correct horse battery"}), {"Content-Type": "application/json"}); s.reader = s.ask("POST", "/api/auth/login", json.dumps({"username": "bob", "password": "correct horse battery"}), {"Content-Type": "application/json", "X-Forwarded-For": "127.0.0.1"})[2]["token"]
-    def ask(s, m, p, b=None, h={}, token=None):
+    def ask(s, *a, **k):
+        # Rust refuses some uploads before it has read them, and closes. Windows drops that answer now and then. Blood reads the rest.
+        for _ in range(4 if s.kind == "rust" else 0):
+            try: return s.once(*a, **k)
+            except ConnectionAbortedError: pass
+        return s.once(*a, **k)
+    def once(s, m, p, b=None, h={}, token=None):
         c = http.client.HTTPConnection("127.0.0.1", s.port, timeout=120); t = token or s.token
         try: c.request(m, p, b, {**({"Authorization": f"Bearer {t}"} if t else {}), **h})
         except (BrokenPipeError, ConnectionResetError): pass  # refused before it was all sent; the answer is still there

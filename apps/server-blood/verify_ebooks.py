@@ -53,7 +53,7 @@ for n in ("Alpha", "Beta", "Gamma"): audio(lib, f"{n}.mp3", LONG, f"{n} Title")
 for n, b in (("alpha.epub", epub(6, 60)[0]), ("Beta Title.pdf", pdf(4, 160, 0)), ("stranger.epub", epub()[0]), ("Alpha.jpg", pic()), ("Beta!.txt", prose(900).encode())): (lib / n).write_bytes(b)
 class Server:
     def __init__(s, kind):
-        s.home = work / kind; s.home.mkdir(); s.lib = s.home / "library"; shutil.copytree(lib, s.lib); s.token = None; s.names = {}
+        s.kind, s.home = kind, work / kind; s.home.mkdir(); s.lib = s.home / "library"; shutil.copytree(lib, s.lib); s.token = None; s.names = {}
         with socket.socket() as k: k.bind(("127.0.0.1", 0)); s.port = k.getsockname()[1]
         c = s.home / "server.config"; c.write_text(f"port = {s.port}\nlibrary_root = {s.lib}\ndata_dir = {s.home / 'data'}\n"); s.log = open(s.home / "log", "a")
         s.p = subprocess.Popen([rust if kind == "rust" else blood], env={"PATH": MEDIA, "HOME": str(s.home), "OPERALIBRE_SERVER_CONFIG": str(c)}, cwd=s.home, stdout=s.log, stderr=s.log); atexit.register(s.stop)
@@ -63,7 +63,13 @@ class Server:
             except (OSError, KeyError, TypeError, http.client.HTTPException): pass
             time.sleep(.05)
         s.token = s.ask("POST", "/api/auth/setup", {"username": "a", "password": "correct horse battery"})[2]["token"]
-    def ask(s, m, p, b=None, h={}):
+    def ask(s, *a, **k):
+        # Rust refuses some uploads before it has read them, and closes. Windows drops that answer now and then. Blood reads the rest.
+        for _ in range(4 if s.kind == "rust" else 0):
+            try: return s.once(*a, **k)
+            except ConnectionAbortedError: pass
+        return s.once(*a, **k)
+    def once(s, m, p, b=None, h={}):
         c = http.client.HTTPConnection("127.0.0.1", s.port, timeout=90)
         try: c.request(m, p, json.dumps(b) if isinstance(b, dict) else b, {"Content-Type": "application/json", **({"Authorization": f"Bearer {s.token}"} if s.token else {}), **h})
         except (BrokenPipeError, ConnectionResetError): pass
