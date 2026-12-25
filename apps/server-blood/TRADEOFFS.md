@@ -255,9 +255,8 @@ One client on the same machine; differences under about 20% are noise.
   it off the internet.
 - **Other systems.** This is used on Linux on x86-64. For Windows, macOS and Linux on ARM,
   `.github/workflows/blood-server.yml` builds it and runs the comparisons with Rust that need nothing else (`elsewhere.py`).
-  On 2026-12-24 all groups passed on Linux on ARM, 28 of 31 on Windows and 26 of 31 on a Mac with Apple silicon; what failed
-  were faults of the tests, corrected since. On a real Windows PC all nine groups that were run passed. Not run there: gifts,
-  updates, and use by a person.
+  On 2026-12-25 all 30 or so groups passed on all four: Windows, both kinds of Mac and Linux on ARM. On a real Windows PC
+  what touches files, crashes and speed was run as well. Not run on any of them: gifts, updates, and use by a person.
 - **Changing servers in Administration** is tested on Linux only, with the real servers and updater but a made-up release
   (`verify_switch.py`, 73 checks, and `verify_switch_service.py` as a systemd service): six changes with use on both sides,
   and packages that do not start. On a real Windows PC the servers were changed by hand, there and back twice on the same
