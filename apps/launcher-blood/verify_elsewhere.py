@@ -8,6 +8,7 @@ happens in a scratch folder, and only processes started from there are ended."""
 import os, pathlib, re, shutil, socket, sqlite3, subprocess, sys, tempfile, time
 
 LAUNCHER = pathlib.Path(sys.argv[1]).resolve(); WIN, MAC = sys.platform == "win32", sys.platform == "darwin"
+HOST = "127.0.0.1"  # Also used by the shared health check.
 source = (pathlib.Path(__file__).resolve().parents[2] / "script/test_managed_handoff.py").read_text()
 part = lambda a, b: source[source.index(a):source.index(b)]
 import json, urllib.request
@@ -49,12 +50,12 @@ class Place:
     def __init__(s, name, **faults):
         s.root = work / name; s.package = s.root / "package"
         for d in (s.root / "data", s.root / "web", s.package / "web"): d.mkdir(parents=True)
-        with socket.socket() as k: k.bind(("127.0.0.1", 0)); s.port = k.getsockname()[1]
+        with socket.socket() as k: k.bind((HOST, 0)); s.port = k.getsockname()[1]
         (s.root / "server.config").write_text(f"port = {s.port}\ndata_dir = data\n"); (s.root / "VERSION.txt").write_text("1.0.0\n"); (s.package / "VERSION.txt").write_text("2.0.0\n"); seed_data(s.root / "data")
         for d in (s.root, s.package): shutil.copy2(binary, d / SERVER_NAME)
         for d in (OPEN, STOP): (s.root / d).parent.mkdir(parents=True, exist_ok=True); shutil.copy2(LAUNCHER, s.root / d)
         shutil.copy2(LAUNCHER, s.package / UPDATER); s.pids = set()
-        s.env = dict(os.environ, TEST_PORT=str(s.port), TEST_DATA_HOOK=str(hook), OPERALIBRE_NO_BROWSER="1", **({} if WIN else {"PATH": str(tools)}), **faults)
+        s.env = dict(os.environ, TEST_ADDRESS=f"{HOST}:{s.port}", TEST_DATA_HOOK=str(hook), OPERALIBRE_NO_BROWSER="1", **({} if WIN else {"PATH": str(tools)}), **faults)
 
     def do(s, what, *more, wait=90):
         with open(s.root / "said", "w+") as f: r = subprocess.run([str(s.root / what), *more], env=s.env, cwd=work, stdout=f, stderr=f, timeout=wait); f.seek(0); r.args = r.args[0][-40:], *more, "said: " + f.read(), *(f"{n}: {(s.root / n).read_text()[-400:]}" for n in ("LAUNCH-ERROR.txt", "data/server.log") if (s.root / n).exists()); return r

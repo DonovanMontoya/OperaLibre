@@ -6,6 +6,7 @@ on:
     paths:
       - "apps/launcher-blood/**"
       - "script/ci/link_blood.py"
+      - "script/test_managed_handoff.py"
       - ".github/workflows/blood-launcher.yml"
 
 permissions:
