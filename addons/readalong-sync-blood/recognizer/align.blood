@@ -11,7 +11,7 @@ priv const LETTER_SECONDS: f64 = 0.065f64
 /// How good a listener's times are: how much later than the truth, how far off as a rule, and how far off at most.
 @derive(Copy)
 priv struct Clock { late: f64, doubt: f64, reach: f64 }
-priv const PARAKEET: Clock = Clock { late: 0.07f64, doubt: 0.10f64, reach: 0.30f64 }
+priv const PARAKEET: Clock = Clock { late: 0.07f64, doubt: 0.20f64, reach: 0.30f64 }
 priv const WHISPER: Clock = Clock { late: 0.0f64, doubt: 0.20f64, reach: 0.60f64 }
 /// No one says a letter faster than this. Text that would need it was not read.
 priv const FASTEST: f64 = 0.035f64
@@ -171,8 +171,8 @@ priv fn spread_out(written: Vec<Token>, sound: [f32]) -> Vec<Say> {
 }
 
 /// The times of all written words, in order, or none when nothing of the text was heard. `sound` is at 16 kHz.
-/// `trusted`: the listener knows the language so well that text it did not hear was not read.
-pub fn place(text: str, script: Script, words: Vec<Word>, trusted: bool, sound: [f32], ears: Ears) -> Vec<Time> needs { Crew, std.tasks.Tasks } {
+/// `trusted`: the listener knows the language so well that text it did not hear was not read. `sounds` are those of the language.
+pub fn place(text: str, script: Script, words: Vec<Word>, trusted: bool, sound: [f32], ears: Ears, mut sounds: Sounds) -> Vec<Time> needs { Crew, std.tasks.Tasks } {
     let total = sound.len().to_f64() / 16000.0f64
     let clock = if trusted { PARAKEET } else { WHISPER }
     let written: Vec<Token> = []
@@ -194,7 +194,6 @@ pub fn place(text: str, script: Script, words: Vec<Word>, trusted: bool, sound: 
     if !trusted && joined.len() * 4 < written.len() { return [] }
     let says: Vec<Say> = if !trusted && joined.len() * 2 < written.len() { spread_out(written, sound) } else if joined.len() > 0 { to_look_for(written, heard, clocks, joined, clock.reach, total) } else { [] }
     if says.len() == 0 { return [] }
-    let sounds = Sounds.new()
     let first: u64 = 0
     while first < says.len() {
         let zero = std.num.max(says[first].from, 0.0f64)
