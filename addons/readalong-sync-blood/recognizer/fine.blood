@@ -132,6 +132,7 @@ priv fn describe(rows: [f32], bands: u64) -> Vec<f32> needs { std.tasks.Tasks } 
 /// How the sounds are laid. A sound changes while it lasts, so it has `parts`; quiet has one, number 0. `scale` weighs the
 /// sound against the recogniser's times and against passing over, for neighbouring frames say much the same. `skip` is the
 /// price of passing over a sound that was not said.
+@derive(Copy)
 priv struct Manner { parts: u64, rounds: u64, scale: f32, skip: f32 }
 /// Words spelled as they are spoken, with sounds that are known, against words spelled from letters, some of which are silent.
 priv const LISTED: Manner = Manner { parts: 3, rounds: 6, scale: 0.15f32, skip: 14.0f32 }

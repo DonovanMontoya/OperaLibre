@@ -20,13 +20,14 @@ servers need no change. `addon-shim.mjs` is for an add-on that keeps Node: shipp
 | `words.blood`, `wave.blood` | cutting, words, timeline JSON; WAV and resampling |
 | `script.blood`, `language.blood` | the text: words, sentences, numbers as they are read, its language |
 | `match.blood`, `fine.blood`, `align.blood` | alignment |
+| `english.blood` | how 121,735 English words are spoken, and what the sounds of English are usually like (generated) |
 | `models.blood`, `plan.blood`, `main.blood` | finding models, choosing them, the commands |
 | `fetch.blood` | fetching models |
 | `lately.blood` | the words `serve` leaves for `align` |
 
 ## What the servers ask of the add-on
-Both servers run the same command lines (`apps/server/src/sync/{aligner,runtime,planning}.rs`, `chapter_notes.rs:644`;
-`apps/server-blood/server/{aligner,notes}.blood`). `CLI` is `cli` of `ADDON.json` followed by its `cliArgs`. Every call
+The server runs these command lines (`apps/server/src/sync/{aligner,runtime,planning}.rs`, `chapter_notes.rs`), and so does the
+Blood server of pull request 715, "both servers" below. `CLI` is `cli` of `ADDON.json` followed by its `cliArgs`. Every call
 ends with `--overwrite`. The folder of the add-on's ffmpeg comes first on PATH.
 
 | Call | Then read |
@@ -58,8 +59,10 @@ ends with `--overwrite`. The folder of the add-on's ffmpeg comes first on PATH.
 echogarden reads the text aloud with eSpeak and compares the two sounds. `align` listens instead:
 1. The recogniser hears the words, each to the nearest 80 ms and about 70 ms late.
 2. `match.blood` lays them beside the text, both taken apart into spoken words ("1887" is three).
-3. `fine.blood` spells the words in rough sounds, learns from this one recording what each sound is like, and lays them along it
+3. `fine.blood` spells the words in sounds, learns from this one recording what each sound is like, and lays them along it
    to the hundredth of a second. Text that was not heard goes in as a guess where there is room, and the sound decides.
+   English words are spelled as the CMU Pronouncing Dictionary says; what is not in it, and other languages, roughly from the letters.
+   For English it is also known beforehand what each sound is usually like, so a short or rare one need not be learned from nothing.
 4. What is still missing gets the silence between its neighbours, at a normal reading speed. Where there is none it gets no
    time, and the server leaves it out.
 
@@ -67,8 +70,18 @@ English is heard by Parakeet, other languages by Whisper `base` or else `tiny`. 
 recognised there, all of it is laid along the stretches in which someone speaks, with step 3 alone. Below a quarter
 the text is taken for the wrong one and the timeline is empty. Without a Whisper model another language is refused. Without `--language` the text is looked at first and then the sound.
 
-How far words begin from the known times, on fourteen recordings (4526 words; four flite voices, with noise, echo, haste, unread
-and foreign passages): median 8 ms, worst 475 ms, none off by more than 0.5 s. echogarden: 20 ms, 9.6 s, 71 words.
+How far words begin from their known times (2026-12-25). "Before" is this program with rough spelling only:
+
+| | words | middle | 95% | more than 0.1 s off |
+|---|---|---|---|---|
+| a person, timed by hand, never used for choosing anything | 1,586 | **9 ms**, before 16 | **45 ms**, before 101 | **10**, before 81 |
+| the same person, used for choosing the settings | 1,664 | 9 ms, before 16 | 42 ms, before 107 | 10, before 95 |
+| fourteen made recordings: noise, echo, haste, unread and foreign passages | 4,526 | 6 ms, before 8 | 26 ms, before 51 | 8, before 47 |
+| twelve made recordings in six other languages, heard by Whisper | 832 | 10 ms, before 11 | 364 ms, before 369 | |
+
+In all the English ones together two words are more than 0.5 s off. echogarden on the fourteen: 20 ms in the middle, 71 words more than 0.5 s off.
+`tools/make_english.py` makes `english.blood` out of the dictionary and of recordings, and `tools/english_readers.txt` names the 36
+LibriVox chapters it learned from. `align --sums=FILE` is what it asks of the program.
 
 When nothing of the text is heard the timeline is empty. echogarden spreads the text over the silence instead.
 Sentences are cut as echogarden cuts them but for two things: a quote that opens a sentence belongs to it, and "St.", "No. 7" and
@@ -125,13 +138,20 @@ One difference is kept. The reference's text network multiplies with an instruct
 processors without VNNI. This program gives the exact sum. `tools/lstm_overflow.py` shows it.
 
 ## Speed
+- Pieces of 30 s are heard side by side, a thread for each. Sharing out every step of one piece cost a seventh of the time in waiting.
+  So more threads need more memory, about 50 MB each.
+- `plan.blood` takes half the processor's threads, but at least 4 where there are 5 and at most 8, and no more than there are GiB of memory.
+  The number has to be in the environment before a Blood program starts, so it starts itself once more with it.
 - Weights stay in the mapped file and are unpacked one matrix at a time into a buffer all threads share.
 - LLVM 19 takes `sum + madd(a, b)` apart and loses the one instruction for it. The small arrays in `six` and `line`
   prevent that. After any change there: `objdump -d` must show 12 `vpmaddwd` in `six` and no `vpmovsxwd`.
 - In a hot loop, cut out what one round reads and index into that. A check on every load made the program half as fast.
 - `blood check` accepts code that the build refuses (a struct holding a slice, kept in a `Vec`): build before trusting it.
 
-Measured in turns with echogarden on the same recordings (`bench.py`, medians, a busy laptop):
+238 s of speech, `align` with nothing heard before, in turns on a busy Ryzen 9 5900X (2026-12-25): 3.8 s in the middle of five runs, best 2.0, with
+540 MB. Before the pieces went side by side, with all of the processor's threads: 6.8 s, best 3.0, 228 MB. With 4 threads each: 2.2 s against 2.7 at best. The words are the same to the byte.
+
+Older numbers, in turns with echogarden on the same recordings (`bench.py`, medians, a busy laptop, 2026-12-23):
 
 | | this | echogarden |
 |---|---|---|
@@ -172,6 +192,9 @@ that is linked with `libcuda`.
 - `compare.py RECOGNIZER DIR MODELS` puts them through both programs and tries what can go wrong.
 - `known_times.c`, `make_known.py` and `score.py`: recordings in which the time of every word is known, because the synthesiser
   says so, and how far an aligner is from it.
+- `make_hand.py`: the same out of Carnegie Mellon's recordings of a person, timed by hand (`dbs_kdt`). They are for research and private use only, so
+  they are not here, and nothing the program holds may be learned from them.
+- `make_foreign.py`: the same in six other languages, spoken by eSpeak NG.
 - `bench.py`: time and memory beside echogarden, in turns.
 - `verify_align.py`: the form of the answers, and everything that can be wrong with sound, text and arguments.
 - `compare_whisper.py`: Whisper and the language beside echogarden's own answers (`ref_echogarden.sh`), word by word.

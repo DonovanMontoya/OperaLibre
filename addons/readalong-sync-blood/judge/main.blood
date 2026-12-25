@@ -86,7 +86,7 @@ fn compare(folder: str, sound: str, tap: str) needs { recognizer.Crew, std.tasks
             let ours = m.ears.hear(wave.samples.view_of())
             std.sys.Stdio.eprintln("picture: reference $frames rows, ours ${ours.len() / bands}")
             if ours.len() == picture.len() { for k in 0..ours.len() { gate.see(ours[k], picture[k]) } }
-            let out = m.encoder.run(e.view_of(), picture.view_of(), frames, mut store)
+            let out = m.encoder.run(e.view_of(), picture.view_of(), frames, store)
             for a in r { if a.answer && a.name == "outputs" {
                 let (width, count) = (a.dims[1], a.dims[2])
                 std.sys.Stdio.eprintln("encoder: reference $count rows, ours ${out.len() / width}")

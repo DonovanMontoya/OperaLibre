@@ -14,9 +14,9 @@ programs took turns on a busy machine.
 | Words in 15 s pieces, one thread | 2,409 | 2,408 of them the same |
 | Times faster than the recording, 4 threads | 60 to 71 | 26 to 37 |
 | Times faster, 1 thread | 18 to 21 | 14 to 18 |
-| Memory for a recording of 222 s | 212 MB | 490 MB |
+| Memory for a recording of 222 s, 4 threads | 212 MB, since 2026-12-25 365 MB | 490 MB |
 | `check`: loading and one second of silence | 0.09 to 0.15 s | 2.1 to 3.3 s |
-| Size | 0.94 MB | 33 MB of packages |
+| Size | 4.6 MB, of which 1.9 MB are English words | 33 MB of packages |
 
 ## A person reading
 
@@ -50,17 +50,20 @@ the same places, 7.4 s.
 ## Lining up a text with its sound
 
 echogarden compares the recording with a voice it makes itself (eSpeak). This program hears the words, matches them with the
-text and then places each word on the sound. Start of each word against known times, 14 English recordings with 4,526 words:
+text and then places each word on the sound. Start of each word against known times, 14 English recordings with 4,526 words
+(this program 2026-12-25):
 
 | | This program | echogarden |
 |---|---|---|
-| Error in the middle of the list | 8 ms | 20 ms |
-| Worst error | 0.48 s | 9.6 s |
+| Error in the middle of the list | 6 ms | 20 ms |
+| Worst error | 0.47 s | 9.6 s |
 | Words off by more than 0.5 s | 0 | 71 |
 
 66 of the 71 are in two recordings where speech is missing from the text, or text is not read. The limits in this program
-were chosen on the same recordings, so other ones may do a little worse. In six recordings in other languages (414 words)
-the middle error is 20 ms, the worst 0.76 s, and 3 words are off by more than 0.5 s.
+were chosen on the same recordings, so other ones may do a little worse. On 1,586 words of a person, timed by hand and kept
+apart until the end, the middle error is 9 ms, 10 words are off by more than 0.1 s and one by more than 0.5 s.
+In twelve recordings in six other languages (832 words) the middle error is 10 ms, but 29 words are off by more than 0.5 s, most of them where
+Whisper misheard. Those languages are still spelled from their letters.
 
 ## Whisper and the language
 
@@ -77,6 +80,9 @@ are unsure, at worst 43 of 66 words the same in French; over 18 runs both find 3
 
 ## Trade-offs made on purpose
 
+- **More memory for speed.** Every thread hears a piece of its own: 540 MB with 8 threads instead of 228. Fewer threads need less
+  (`BLOOD_THREADS`), and a machine with little memory gets fewer.
+- **1.9 MB of English words inside the program**, so that there is no file that can be missing.
 - **Lining up hears the recording again only when it has to.** `serve` leaves the words of its last six sounds in the server's scratch folder,
   with a hash for each tenth of a second. `align` takes them only when every tenth is the same, and otherwise listens itself. That
   works with the small model only. A 386 s chapter: 11.7 s instead of 19.8, with today's add-on 61 s, one run each.
@@ -94,7 +100,9 @@ are unsure, at worst 43 of 66 words the same in French; over 18 runs both find 3
 
 ## Not tested well, or not at all
 
-- **Two minutes of one reader** are all the human speech it has heard, and the longest book that was synced had three chapters of half a minute.
+- **One person** is all the human speech whose words were timed by hand. Twenty LibriVox readers (6.7 hours, none of them learned from) were lined up too, but there only
+  the places after a pause can be checked: 3,849 of them, 10 ms off in the middle, 50 ms at 95%, as before.
+- The longest book that was synced had three chapters of half a minute.
 - The larger model (0.6B) heard synthetic speech only: 4,532 of 4,722 known words, today's 4,528, with 701 MB of memory instead of
   1,045 for 20 s clips. No sync was led by it.
 - One word's end time differs for a reason nobody has found, and the differences in 15 s pieces were not followed up.
