@@ -5,6 +5,10 @@ pub const FAST: str = "parakeet-tdt-110m"
 pub const ACCURATE: str = "parakeet-tdt-0.6b-v2"
 pub const ACCURATE_GPU: str = "parakeet-tdt-0.6b-v2-gpu"
 
+/// The model whose files `id` uses, and whether a graphics card does its work. The larger model on a card has a name of its own, by which
+/// servers know it, but no files of its own.
+pub fn files_and_place(id: str) -> (str, bool) { if id == ACCURATE_GPU { (ACCURATE.clone(), true) } else { (id.clone(), false) } }
+
 /// The files of a model with their sizes and SHA-256. NVIDIA's releases under CC-BY-4.0, converted by the sherpa-onnx
 /// project. A file of another size is not used; the hash is checked when it is fetched.
 pub fn files_of(id: str) -> Vec<(str, u64, str)> {
@@ -40,6 +44,8 @@ pub fn base_of(id: str) -> str { if id == ACCURATE { "https://huggingface.co/csu
 
 /// How much later than it says a model's words are, in seconds. The larger one stamps each word one row early.
 pub fn late_of(id: str) -> f64 { if id == ACCURATE { 0.08f64 } else { 0.0f64 } }
+/// How much later than the small model's its words still come after that. `align` knows how late the small one is.
+pub fn slower_than_fast(id: str) -> f64 { if id == ACCURATE { 0.045f64 } else { 0.0f64 } }
 
 /// What follows `first` in `text`, when it begins with it.
 pub fn after(text: str, first: str) -> Option<str> { if text.starts_with(first) { .Some(text[first.len()..].clone()) } else { .None } }
@@ -93,7 +99,6 @@ pub fn need_model(id: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Proce
 }
 
 pub fn known_model(id: str) fails { Wrong } {
-    if id == ACCURATE_GPU { fail wrong("$id needs a graphics card, and this recognizer runs on the processor only.") }
     if files_of(id).len() == 0 { fail wrong("Unknown speech model: $id") }
 }
 
@@ -143,10 +148,42 @@ priv fn read_pieces(text: str, count: u64) -> Vec<str> fails { Wrong } {
 /// A model ready to listen. The encoder's weights stay in its mapped file, which every call is given.
 pub struct Model { pub encoder: Encoder, pub decoder: Decoder, pub ears: Ears, pieces: Vec<str>, hundredths: u64 }
 
-pub fn Model.words(m: Model, file: [u8], samples: [f32], rate: u64, mut kept: Kept) -> Vec<Word> needs { Crew, std.tasks.Tasks } {
-    let sound = to_16000(samples, rate)
-    let picture = m.ears.hear(sound.view_of())
-    let rows = m.encoder.run(file, picture.view_of(), picture.len() / m.ears.bands, mut kept)
+/// The encoder's answer for `samples`, from the graphics card if there is one. The card then begins with `next`, which has to be what is
+/// asked for after this, so that it works while the words of this one are found. When the card fails, the processor takes over for
+/// good: a card that a game has filled, or a driver that was updated under way, does not end a book.
+pub fn Model.listen(m: Model, file: [u8], samples: [f32], next: [f32], rate: u64, mut kept: Kept) -> Vec<f32> needs { Driver, Crew, std.tasks.Tasks } {
+    if std.mem.take(mut kept.card) is .Some(found) {
+        let card = move found
+        let answer: Option<Vec<f32>> = .None
+        let fine = try {
+            if card.busy == 0 { card.begin(m.encoder, file, m.picture(samples, rate).view_of())? }
+            answer = .Some(card.finish(m.encoder)?)
+            if next.len() > 0 { card.begin(m.encoder, file, m.picture(next, rate).view_of())? }
+            true
+        } catch { Wrong { why } => { kept.trouble = .Some(why); false } }
+        if fine { kept.card = .Some(move card) } else { card.close() }
+        if answer is .Some(rows) { return rows }
+    }
+    let picture = m.picture(samples, rate)
+    m.encoder.run(file, picture.view_of(), picture.len() / m.ears.bands, mut kept)
+}
+
+/// Whether the card's answer is about the processor's. The processor rounds more, which makes them differ by 5 to 25 parts in a hundred.
+pub fn Model.card_is_right(m: Model, file: [u8], samples: [f32], mut kept: Kept) -> bool needs { Driver, Crew, std.tasks.Tasks } {
+    let there = m.listen(file, samples, samples[0..0], 16000, mut kept)
+    let nothing = Kept.none()
+    let here = m.listen(file, samples, samples[0..0], 16000, mut nothing)
+    let gap = 0.0f64
+    let size = 0.0f64
+    for i in 0..here.len() { gap = gap + (there[i] - here[i]).abs().to_f64(); size = size + here[i].abs().to_f64() }
+    gap < size / 2.0f64
+}
+
+priv fn Model.picture(m: Model, samples: [f32], rate: u64) -> Vec<f32> needs { Crew, std.tasks.Tasks } { m.ears.hear(to_16000(samples, rate).view_of()) }
+
+/// The words of `samples`. `next` is what will be asked for after this, or nothing.
+pub fn Model.words(m: Model, file: [u8], samples: [f32], next: [f32], rate: u64, mut kept: Kept) -> Vec<Word> needs { Driver, Crew, std.tasks.Tasks } {
+    let rows = m.listen(file, samples, next, rate, mut kept)
     words_of(m.decoder.write(rows.view_of()), m.pieces, m.hundredths)
 }
 

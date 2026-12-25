@@ -56,7 +56,16 @@ test "a word heard by two overlapping pieces is kept once, with times from the s
     for s in 0u64..60 { sound[s * 1000] = (s + 1).to_f32() }
     for late in [0.0f64, 0.08f64] {
         let words: Vec<Word> = []
-        let all = hear_all(sound.view_of(), 1000, 30, late) { (xs: [f32], rate: u64) -> Vec<Word> => every_second(xs, rate) }
+        // What was said to come next: a graphics card has begun with it.
+        let promised: Vec<f32> = []
+        let count: u64 = 0
+        let all = hear_all(sound.view_of(), 1000, 30, late) { (xs: [f32], next: [f32], rate: u64) -> Vec<Word> => {
+            assert count == 0 || promised == [x for x in xs]
+            promised = [x for x in next]
+            count = count + 1
+            every_second(xs, rate)
+        } }
+        assert count > 1 && promised.len() == 0
         for piece in all { for w in piece { words.push(w.clone()) } }
         assert words.len() == 60
         for i in 0u64..60 { assert words[i].text == "w$i" && near(words[i].start, i.to_f64() + late) }
@@ -66,7 +75,7 @@ test "a word heard by two overlapping pieces is kept once, with times from the s
 test "sound too short for a word never reaches the model" {
     for n in [0u64, 26u64, 79u64, 1599u64] {
         let sound = Vec.filled<f32>(n, 0.0f32)
-        let all = hear_all(sound.view_of(), 16000, 30, 0.0f64) { (xs: [f32], rate: u64) -> Vec<Word> => { assert false; let none: Vec<Word> = []; none } }
+        let all = hear_all(sound.view_of(), 16000, 30, 0.0f64) { (xs: [f32], next: [f32], rate: u64) -> Vec<Word> => { assert false; let none: Vec<Word> = []; none } }
         assert all.len() == 0
     }
 }
@@ -86,11 +95,12 @@ test "each machine gets the models that suit it" {
     let gib: u64 = 1073741824
     let fast: Option<str> = .Some("parakeet-tdt-110m")
     let accurate: Option<str> = .Some("parakeet-tdt-0.6b-v2")
-    assert choose(true, 2 * gib, 8.0f64, true) == (fast.clone(), Option<str>.None)
-    assert choose(true, 16 * gib, 89.0f64, true) == (fast.clone(), accurate.clone())
-    assert choose(true, 6 * gib, 90.0f64, true) == (accurate.clone(), fast.clone())
-    assert choose(true, 64 * gib, 500.0f64, false) == (fast.clone(), Option<str>.None)
-    assert choose(false, 64 * gib, 500.0f64, true) == (Option<str>.None, Option<str>.None)
+    assert choose(true, 2 * gib, 8.0f64, true, false) == (fast.clone(), Option<str>.None)
+    assert choose(true, 16 * gib, 89.0f64, true, false) == (fast.clone(), accurate.clone())
+    assert choose(true, 6 * gib, 90.0f64, true, false) == (accurate.clone(), fast.clone())
+    assert choose(true, 64 * gib, 500.0f64, false, false) == (fast.clone(), Option<str>.None)
+    assert choose(true, 8 * gib, 5.0f64, false, true) == (Option<str>.Some(ACCURATE_GPU.clone()), fast.clone())
+    assert choose(false, 64 * gib, 500.0f64, true, true) == (Option<str>.None, Option<str>.None)
     let small = Machine.of(1, gib)
     assert small.threads == 1 && small.piece_seconds == 15
     let middle = Machine.of(4, 4 * gib)

@@ -85,20 +85,25 @@ priv const CONTEXT_SECONDS: f64 = 1.5f64
 priv const SHORTEST_SECONDS: f64 = 0.1f64
 
 /// Recognises `samples` piece by piece. Each piece gives a list of words with times from the start of the sound.
-/// `late` is added to every time, for a model whose clock runs early. `listen` turns one piece into words.
-pub fn hear_all(samples: [f32], rate: u64, piece_seconds: u64, late: f64, listen: ([f32], u64) -> Vec<Word> from {}) -> Vec<Vec<Word>> {
+/// `late` is added to every time, for a model whose clock runs early. `listen` turns one piece into words, and is given the one it gets
+/// next as well.
+pub fn hear_all(samples: [f32], rate: u64, piece_seconds: u64, late: f64, listen: ([f32], [f32], u64) -> Vec<Word> from {}) -> Vec<Vec<Word>> {
     let bounds = cuts(samples, rate, piece_seconds)
     let context = whole(round_up(CONTEXT_SECONDS * rate.to_f64()))
-    let out: Vec<Vec<Word>> = []
+    let pieces: Vec<(u64, u64, u64)> = []
     for i in 0..bounds.len() - 1 {
+        let from = if bounds[i] > context { bounds[i] - context } else { 0 }
+        let to = std.num.min(samples.len(), bounds[i + 1] + context)
+        if to >= from && (to - from).to_f64() >= SHORTEST_SECONDS * rate.to_f64() { pieces.push((i, from, to)) }
+    }
+    let out: Vec<Vec<Word>> = []
+    for n in 0..pieces.len() {
+        let (i, from, to) = pieces[n]
         let (start, end) = (bounds[i], bounds[i + 1])
-        let from = if start > context { start - context } else { 0 }
-        let to = std.num.min(samples.len(), end + context)
-        if to < from || (to - from).to_f64() < SHORTEST_SECONDS * rate.to_f64() { continue }
         let offset = from.to_f64() / rate.to_f64() + late
         let last = i + 2 == bounds.len()
         let kept: Vec<Word> = []
-        for w in listen(samples[from..to], rate) {
+        for w in listen(samples[from..to], if n + 1 < pieces.len() { samples[pieces[n + 1].1..pieces[n + 1].2] } else { samples[0..0] }, rate) {
             let word = Word { text: w.text.clone(), start: w.start + offset, end: w.end + offset }
             // A word heard in two overlapping pieces belongs to the one its middle is in.
             let middle = (word.start + word.end) / 2.0f64 * rate.to_f64()

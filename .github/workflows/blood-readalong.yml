@@ -53,6 +53,8 @@ jobs:
             python3 -u addons/readalong-sync-blood/tools/verify_elsewhere.py "$RUNNER_TEMP/$b/recognizer" "$RUNNER_TEMP/sounds" "$RUNNER_TEMP/models" "$RUNNER_TEMP/sounds/answers-$b.json" --write
           done
           python3 -u addons/readalong-sync-blood/tools/verify_elsewhere.py "$RUNNER_TEMP/any/recognizer" "$RUNNER_TEMP/sounds" "$RUNNER_TEMP/models" "$RUNNER_TEMP/sounds/answers-quick.json" --alike
+          # There is no graphics card here. Its driver is one that fails on purpose or answers nonsense.
+          for b in quick any; do python3 -u addons/readalong-sync-blood/tools/verify_card.py "$RUNNER_TEMP/$b/recognizer" "$RUNNER_TEMP/models"; done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: readalong-parts

@@ -1,4 +1,8 @@
-/// judge MODEL_FOLDER SOUND.wav TAP   compares features, encoder, decoder and joiner with the reference's own numbers.
+/// judge MODEL_FOLDER SOUND.wav TAP [card [LAYERS NAME]]   compares features, encoder, decoder and joiner with the reference's own numbers. With `card` the
+///   encoder is the one on the graphics card, and TAP comes from what tools/unrounded.py makes of the model;
+///   after LAYERS layers it is held against the inner number NAME (tools/tap_model.py).
+/// judge card MODEL_FOLDER SOUND.wav [LAYERS]   compares the encoder on the graphics card with the one on the processor, up to a layer.
+/// judge code FILE.ptx   writes the card's programs, for a compiler that says what it does not like.
 /// judge whisper GGML_FILE SOUND.wav TAP_FOLDER   the same for Whisper, with what tools/whisper_tap.mjs wrote.
 namespace judge
 
@@ -48,12 +52,12 @@ fn map(path: str) -> std.ReadMap needs { std.sys.Fs } fails { std.sys.IoError } 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let args: Vec<str> = []
     while std.sys.Env.arg(args.len()) is .Some(a) { args.push(a.clone()) }
-    provide { recognizer.Hands(4), std.tasks.PoolTasks } {
-        try { if args[0] == "whisper" { whisper(args[1], args[2], args[3])? } else { compare(args[0], args[1], args[2])? }; 0 } catch { recognizer.Wrong { why } => { std.sys.Stdio.eprintln(why); 1 }, _ => { std.sys.Stdio.eprintln("a file could not be read"); 2 } }
-    }
+    provide { std.Unsafe, recognizer.Hands(4), std.tasks.PoolTasks } { provide { recognizer.Driver } {
+        try { if args[0] == "whisper" { whisper(args[1], args[2], args[3])? } else if args[0] == "code" { std.sys.Fs.write(args[1], recognizer.card_code().view_of().to_vec())? } else if args[0] == "card" { on_card(args[1], args[2], if args.len() > 3 { std.num.parse_u64(args[3])? } else { 999 })? } else { compare(args[0], args[1], args[2], args.len() > 3, if args.len() > 5 { std.num.parse_u64(args[4])? } else { 999 }, if args.len() > 5 { args[5].clone() } else { "outputs" })? }; 0 } catch { recognizer.Wrong { why } => { std.sys.Stdio.eprintln(why); 1 }, _ => { std.sys.Stdio.eprintln("a file could not be read"); 2 } }
+    } }
 }
 
-fn compare(folder: str, sound: str, tap: str) needs { recognizer.Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } fails { recognizer.Wrong, std.sys.IoError, std.os.Errno, std.Malformed } {
+fn compare(folder: str, sound: str, tap: str, on_card: bool, layers: u64, answer: str) needs { recognizer.Driver, recognizer.Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } fails { recognizer.Wrong, std.sys.IoError, std.os.Errno, std.Malformed } {
     let e = map("$folder/encoder.int8.onnx")?
     defer { let _ = try e.close() }
     let d = map("$folder/decoder.int8.onnx")?
@@ -70,6 +74,8 @@ fn compare(folder: str, sound: str, tap: str) needs { recognizer.Crew, std.tasks
     let wave = recognizer.parse_wave(w.view_of(), sound)?
     let gate = Gap.new(); let rows = Gap.new(); let said = Gap.new(); let kept = Gap.new(); let scores = Gap.new()
     let store = recognizer.Kept.none()
+    let card: Option<recognizer.Card> = .None
+    if on_card { let c = recognizer.Card.open(m.encoder, e.view_of())?; c.layers.truncate(layers); card = .Some(move c) }
     let same: u64 = 0
     let joins: u64 = 0
     let i: u64 = 0
@@ -86,11 +92,13 @@ fn compare(folder: str, sound: str, tap: str) needs { recognizer.Crew, std.tasks
             let ours = m.ears.hear(wave.samples.view_of())
             std.sys.Stdio.eprintln("picture: reference $frames rows, ours ${ours.len() / bands}")
             if ours.len() == picture.len() { for k in 0..ours.len() { gate.see(ours[k], picture[k]) } }
-            let out = m.encoder.run(e.view_of(), picture.view_of(), frames, mut store)
-            for a in r { if a.answer && a.name == "outputs" {
-                let (width, count) = (a.dims[1], a.dims[2])
+            let out: Vec<f32> = []
+            if std.mem.take(mut card) is .Some(found) { let c = move found; c.begin(m.encoder, e.view_of(), picture.view_of())?; out = c.finish(m.encoder)?; card = .Some(move c) } else { out = m.encoder.run(e.view_of(), picture.view_of(), frames, mut store) }
+            for a in r { if a.answer && a.name == answer {
+                let turned = answer == "outputs"
+                let (width, count) = if turned { (a.dims[1], a.dims[2]) } else { (a.dims[2], a.dims[1]) }
                 std.sys.Stdio.eprintln("encoder: reference $count rows, ours ${out.len() / width}")
-                if out.len() == width * count { for t in 0..count { for k in 0..width { rows.see(out[t * width + k], recognizer.float_at(tape, a.at + (k * count + t) * 4)) } } }
+                if out.len() == width * count { for t in 0..count { for k in 0..width { rows.see(out[t * width + k], recognizer.float_at(tape, a.at + (if turned { k * count + t } else { t * width + k }) * 4)) } } }
             } }
         }
         if r[0].name == "targets" {
@@ -121,6 +129,38 @@ fn compare(folder: str, sound: str, tap: str) needs { recognizer.Crew, std.tasks
     }
     gate.say("picture"); rows.say("encoder"); said.say("decoder answer"); kept.say("decoder memory"); scores.say("joiner")
     std.sys.Stdio.eprintln("joiner: same choice in $same of $joins")
+}
+
+fn on_card(folder: str, sound: str, layers: u64) needs { recognizer.Driver, recognizer.Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } fails { recognizer.Wrong, std.sys.IoError, std.os.Errno, std.Malformed } {
+    let f = map("$folder/encoder.int8.onnx")?
+    defer { let _ = try f.close() }
+    let w = map(sound)?
+    defer { let _ = try w.close() }
+    let file = f.view_of()
+    let wave = recognizer.parse_wave(w.view_of(), sound)?
+    let e = recognizer.Encoder.read(recognizer.read_graph(file, false)?, file)?
+    e.layers.truncate(layers)
+    let ears = recognizer.Ears.new(e.bands)
+    let t0 = std.perf.now_ns()
+    let card = recognizer.Card.open(e, file)?
+    std.sys.Stdio.eprintln("the card is ready after ${(std.perf.now_ns() - t0) / 1000000} ms")
+    let at: u64 = 0
+    let kept = recognizer.Kept.none()
+    while at < wave.samples.len() {
+        let end = std.num.min(at + 36 * 16000, wave.samples.len())
+        let picture = ears.hear(wave.samples[at..end])
+        let frames = picture.len() / e.bands
+        let a = std.perf.now_ns()
+        card.begin(e, file, picture.view_of())?
+        let there = card.finish(e)?
+        let b = std.perf.now_ns()
+        let here = e.run(file, picture.view_of(), frames, mut kept)
+        let c = std.perf.now_ns()
+        let g = Gap.new()
+        for i in 0..here.len() { g.see(there[i], here[i]) }
+        g.say("${here.len() / e.width} rows, card ${(b - a) / 1000} us, processor ${(c - b) / 1000} us")
+        at = end
+    }
 }
 
 fn whisper(model: str, sound: str, folder: str) needs { recognizer.Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } fails { recognizer.Wrong, std.sys.IoError, std.os.Errno, std.Malformed } {

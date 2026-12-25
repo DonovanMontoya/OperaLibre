@@ -3,5 +3,6 @@ Package {
     name: "judge"
     version: "0.1.0"
     entry: "judge.main"
-    deps: [Dep { name: "recognizer", source: .Path { path: "../recognizer" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+    ffi: Ffi {}
+    deps: [Dep { name: "recognizer", allow_ffi: true, source: .Path { path: "../recognizer" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
 }

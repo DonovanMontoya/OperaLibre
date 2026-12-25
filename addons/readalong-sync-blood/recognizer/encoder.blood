@@ -26,7 +26,7 @@ pub struct Encoder {
     first: Linear, deep1: Linear, cross1: Linear, deep2: Linear, cross2: Linear, out: Linear
     /// The waves that tell the layers how far apart two rows are, from a byte of the file on, and how many there are.
     waves: u64, wave_rows: u64
-    layers: Vec<Layer>
+    pub layers: Vec<Layer>
 }
 
 /// Rows `from..to` and the numbers one thread is working on.
@@ -315,8 +315,12 @@ priv fn Part.apply(mut p: Part, w: Weights, ready: [i16]) { let none: [u8] = [];
 
 /// What every layer makes of the distances between rows, kept from one sound to the next. The numbers for a distance do
 /// not depend on how long the sound is, except through `steps`, the rounding of the waves they are made from.
-pub struct Kept { total: u64, steps: Steps, places: Vec<Vec<f32>> }
-pub fn Kept.none() -> Kept { Kept { total: 0, steps: Steps { scale: 0.0f32, zero: 0.0f32 }, places: [] } }
+pub struct Kept {
+    total: u64, steps: Steps, places: Vec<Vec<f32>>
+    /// The graphics card that does the encoder's work, and why it no longer does.
+    pub card: Option<Card>, pub trouble: Option<str>
+}
+pub fn Kept.none() -> Kept { Kept { total: 0, steps: Steps { scale: 0.0f32, zero: 0.0f32 }, places: [], card: .None, trouble: .None } }
 
 /// Makes sure `kept` holds the places for sounds of `total` rows.
 priv fn Encoder.ready_places(e: Encoder, file: [u8], total: u64, mut kept: Kept) needs { Crew, std.tasks.Tasks } {

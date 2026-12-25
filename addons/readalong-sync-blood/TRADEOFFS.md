@@ -104,8 +104,7 @@ are unsure, at worst 43 of 66 words the same in French; over 18 runs both find 3
 ## Trade-offs made on purpose
 
 - **Lining up hears the recording again only when it has to.** `serve` leaves the words of its last six sounds in the server's scratch folder,
-  with a hash for each tenth of a second. `align` takes them only when every tenth is the same, and otherwise listens itself. That
-  works with the small model only. A 386 s chapter: 11.7 s instead of 19.8, with today's add-on 61 s, one run each.
+  with a hash for each tenth of a second. `align` takes them only when every tenth is the same, and otherwise listens itself. A 386 s chapter: 11.7 s instead of 19.8, with today's add-on 61 s, one run each.
 - A text that nobody reads, and silence, give an empty timeline. echogarden spreads the text over the sound.
 - An opening quote belongs to its own sentence, and "St." or "No. 7" do not end one.
 
@@ -113,9 +112,12 @@ are unsure, at worst 43 of 66 words the same in French; over 18 runs both find 3
   differs now and then because of it.
 - Tables of positions are kept between pieces: about 28 MB for about 6% less work.
 
+- **The graphics card rounds less than the processor.** Weights are the same 8 bits, but what goes through them stays in floats, so 9 of about 4,700 words are others
+  than on the processor. Today's add-on uses another file for the card, all in floats, 2.5 GB. By known words the three are alike (4,529, 4,532 and 4,524 of 4,632).
+
 ## Where the reference is still better
 
-- It can use a graphics card.
+Nothing known since it uses graphics cards.
 
 ## Older PCs
 
@@ -177,8 +179,24 @@ Measurements from before that date were made with all of them unless they say ot
   published hashes were compared.
 - It needs glibc 2.34 or newer (Debian 12, Ubuntu 22.04), and `tar` and `bzip2` to fetch the small model. The package has it already.
 
-## Not ported
+## The graphics card
 
-The graphics card. Our own code ran the encoder's products on a GTX 1060 with right sums (`tools/gpu_trial`), but 73 s of speech with
-the 0.6B model would take about 3.5 s instead of 4.8 by estimate, and the small model takes 1.2 s on the processor. Today's add-on
-gains more with its own libraries: 168 s instead of 280 to 290 for 86 minutes, measured once before.
+Written on 2026-12-25, tried on one card, a GTX 1060 for laptops with 6 GB. How it works is in the README.
+
+| Both on that card | This add-on | Today's |
+|---|---|---|
+| Three hours of *Alice* read by several people, the whole sync, each with its own server | 5.0 min | 7.4 min |
+| The same on the processor | 8.6 min | 15 min |
+| Memory on the card | 1.0 GB | 4.4 GB |
+| To fetch, beside what the processor needs | nothing (661 MB if the larger model is not there) | 2.9 GB |
+| To install beforehand | NVIDIA's driver | the driver, CUDA 12 and cuDNN 9 |
+| When the card fails in the middle of a book | the processor goes on (24 moments tried) | not tried |
+
+1,765 sentences are in both maps of that book, 30 ms apart in the middle. 71 are over a second apart. A third program, Whisper `small.en`, heard 31 of them where this
+add-on puts them and 14 where today's does; it did not hear 17, and 9 it heard elsewhere.
+
+- **Not proven:** other cards, above all much newer ones. The code is of a kind that NVIDIA promises to run on them. A card that hears wrongly is found by the trial, and
+  one that fails is replaced by the processor, whatever it is. AMD and Intel cards are not used, as in today's add-on, nor is any card on Windows.
+- Nothing in GitHub's checks has a card. There the driver is one that fails on purpose or answers nonsense.
+- This machine's own driver was half updated and refuses every program until it is restarted. The measurements used the library that fits the running driver, from
+  a folder of its own, for both add-ons.

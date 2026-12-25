@@ -1,6 +1,6 @@
 # The read-along add-on in Blood
 
-One program in the place of Node, `recognize.mjs`, sherpa-onnx, ONNX Runtime, echogarden and whisper.cpp, on the processor:
+One program in the place of Node, `recognize.mjs`, sherpa-onnx, ONNX Runtime, echogarden and whisper.cpp, on the processor or, for the larger English model, an NVIDIA graphics card:
 - the recogniser's commands (`plan`, `serve`, `transcribe --model=`, `fetch`, `probe`, `check`) with the same replies and files;
 - echogarden's `align`, `detect-speech-language` and `transcribe --engine=whisper`, as far as the servers use them.
 
@@ -17,6 +17,7 @@ servers need no change. `addon-shim.mjs` is for an add-on that keeps Node: shipp
 | `listener.blood` | what echogarden does around Whisper: silence, choosing pieces, times, words |
 | `kernel.blood` | the matrix products, 8-bit and 32-bit |
 | `fours.blood` | the 8-bit product for ARM, which has an instruction for bytes |
+| `card.blood`, `card_code.blood` | the encoder on a graphics card: the driver's functions, and the programs for the card |
 | `vector.blood` | rounding, normalising, softmax and the curved functions |
 | `words.blood`, `wave.blood` | cutting, words, timeline JSON; WAV and resampling |
 | `script.blood`, `language.blood` | the text: words, sentences, numbers as they are read, its language |
@@ -83,7 +84,7 @@ only when every whole tenth is the same; anything else is heard as before. For t
 
 - Files are only left where the answer goes to the folder the sound is in, as servers do it. They go when `serve` ends, or with
   the server's scratch folder when it was killed.
-- Only the small model's words are kept, because those are the ones `align` would hear.
+- The larger model's words are kept too. They come 45 ms later than the small one's, which is taken off, and place a text as well (worst 348 ms, none off by more than 0.5 s).
 - A sound that was cut at another place by a resampler has other samples and is heard again.
 
 ## Fetching models
@@ -97,7 +98,8 @@ add-on does. Addresses, sizes and SHA-256 are the ones in `recognize.mjs`, in `m
 - The small model comes as an archive. Only the files in it are pinned, `tar` and `bzip2` take them out, and it starts anew each time. An installed add-on has them.
 - Whisper comes from whisper.cpp's own authors (`huggingface.co/ggerganov/whisper.cpp`, one fixed revision, MIT), when a server first asks for a size.
   Sizes and SHA-256 are those that page publishes. echogarden fetches archives of the same files without checking them.
-- The model for graphics cards is refused, because this program cannot use it.
+- `parakeet-tdt-0.6b-v2-gpu`, the name servers know the model for graphics cards by, is the larger model's own files here (661 MB). Today's add-on fetches 2.5 GB
+  for it and 394 MB of programs, and needs CUDA 12 and cuDNN 9 installed.
 
 ## The package
 `tools/package_addon.py` makes it, without Node: the program, ffmpeg with its licence, the small model, notices, `ADDON.json`. It fails when the packaged
@@ -164,19 +166,34 @@ needs 0.08 s of processor time for 40 s of speech instead of 4 s. A chapter of 3
 | Rust server, today's add-on | 61.1 s | 213 s |
 
 ## The graphics card
-Not used. `tools/gpu_trial` is what was tried on a GTX 1060 (2026-12-23): the 8-bit product, nine tenths of the encoder's arithmetic, in PTX of our own.
-It works without CUDA's libraries, through the driver alone, and every sum is exact.
+`plan --gpu`, which a server asks for when the owner has turned the switch on, tries the card in a process of its own. If that works the larger model leads the book, on
+the card. It needs Linux on x64 and NVIDIA's driver, nothing else: `libcuda.so.1` is looked for while the program runs, and its functions are called by their
+addresses (`@indirect`). The same program starts where there is none. The programs for the card are text (PTX) that `card_code.blood` writes and the driver compiles, about a
+second the first time and nothing after that. They ask for a Maxwell card or newer (`sm_50`).
 
-| 73 s of speech, 0.6B model, 4 threads | |
-|---|---|
-| all of it on the processor | 4.8 s, of which the products 3.4 s |
-| the products on the card: 579 billion at 240 to 300 billion a second, with transfers | about 2.2 s |
-| so all of it with the card, reckoned | about 3.5 s |
-| the small model on the processor | 1.2 s |
+- **The same model file.** Weights stay 8 bits on the card and become floats as they are read. What goes through them is not rounded to 8 bits as on the
+  processor, because floats are as fast there. So the words are not always the processor's: 9 of about 4,700 differ, and as many of the known ones are right.
+  Against ONNX Runtime with that rounding taken out (`tools/unrounded.py`) the encoder's answer is 0.0002 % off.
+- **The trial proves the answer, not only the speed.** One second of sound is heard by the card and by the processor. They differ by 6 to 25 % because of that
+  rounding. More than half, and the card is refused.
+- **A card that fails under way costs nothing but time.** The processor takes over with that piece and stays, the reason goes to the server's log, and the card's
+  memory is given back. An answer with something in it that is no number counts as a failure.
+- The card begins with the next piece while the processor writes down the last one. That made it a third faster.
+- A thread's sums lie in the card's shared memory by input, then quarter, then thread. Any order in which threads want different rows of one bank at a time is
+  half as fast (460 instead of 1,040 billion products a second).
+- A product fills whole tiles of 64 rows and 128 columns. The rows and columns past the end are read, so they must be numbers, and must not be written: one
+  layer after the other made them larger until they were none.
 
-The rest would have to move to the card too, rounding by rounding, for at best 2 s. The card did 366 billion products a second alone, a sixth of
-what its arithmetic allows, so a better kernel may exist. Blood cannot call a function it found with `dlopen`, so the card would need a program of its own
-that is linked with `libcuda`.
+On a GTX 1060 (2026-12-25), both with the 0.6B model on the card, in turns:
+
+| | this | today's add-on |
+|---|---|---|
+| 29 minutes of speech, 14 recordings, model already there | 17.1 s, 8.8 s of processor | 26.4 s, 32 s |
+| Its first answer | 2.4 s | 5.6 s |
+| Memory on the card | 1.0 GB | 4.4 GB |
+| Memory of its own beside it | 60 MB | 700 MB |
+| Known words heard, of 4,632 | 4,529 | 4,524 |
+| A book of three hours, synced by a server | 5.0 min | 7.4 min |
 
 ## Tests
 `blood test --release`, then with the scripts in `tools/`:
@@ -195,7 +212,6 @@ that is linked with `libcuda`.
 - `verify_package.py`: a Blood or Rust server installs the package from a made-up release.
 - `verify_lately.py`: `align` after `serve`: when it may take the words, and whether they are as good.
 - `damage_encoder.py` changes the encoder file's description.
-- `ort_tap.c` and `judge` compare every graph number by number; `tap_model.py` adds inner numbers to what a model answers.
-
-## Not here
-The graphics card.
+- `verify_card.py`: the graphics card with a driver that fails at any of its functions, at any moment, or answers nonsense (`fake_card.c`); needs no card for that.
+- `ort_tap.c` and `judge` compare every graph number by number; `tap_model.py` adds inner numbers to what a model answers, `unrounded.py` takes the 8-bit
+  rounding out of it. `judge card MODEL_FOLDER SOUND.wav` puts the card beside the processor, `judge code FILE.ptx` writes the card's programs.

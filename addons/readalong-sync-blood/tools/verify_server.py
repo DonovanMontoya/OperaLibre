@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """A book synced by a real server with a real add-on: a sound file with three chapters, its EPUB, and the map that comes out.
 
-    [LONG=1] [BOOK=FOLDER] [MAP=FILE] verify_server.py SERVER ADDON_FOLDER [ECHOGARDEN_PACKAGES]
+    [LONG=1] [BOOK=FOLDER] [MAP=FILE] [CARD=FOLDER] verify_server.py SERVER ADDON_FOLDER [ECHOGARDEN_PACKAGES]
 
 LONG=1 makes one chapter of eight minutes instead, which a server walks through in windows. BOOK takes a real book: a folder with
 one sound file for each chapter, in order, and one EPUB. Nobody knows its times, so its map is kept in MAP for compare_maps.py.
+CARD turns on recognition on the graphics card, and is a folder with the larger model (and what else the add-on would fetch for it).
+The driver's library is found as usual, or through LD_LIBRARY_PATH.
 
 ADDON_FOLDER is an installed add-on with its ADDON.json; it is only read. Every sentence is spoken alone (flite), so the moment
 it begins is known. Nothing here reaches the internet if the caller sees to that.
@@ -69,10 +71,14 @@ exe = root / "operalibre-server"; shutil.copy2(server, exe); (root / "web").mkdi
 # server then falls back to whisper, which is slower and less exact.
 installed = root / "addons/readalong-sync"; installed.mkdir(parents=True)
 for x in addon.iterdir(): (installed / x.name).symlink_to(x.resolve()) if x.is_dir() else shutil.copy2(x, installed / x.name)
+card = os.environ.get("CARD")
+if card:
+    cache = home / ".local/share/operalibre/readalong-models"; cache.mkdir(parents=True)
+    for x in pathlib.Path(card).resolve().iterdir(): (cache / x.name).symlink_to(x.resolve())
 with socket.socket() as k: k.bind(("127.0.0.1", 0)); port = k.getsockname()[1]
 (root / "server.config").write_text(f"port = {port}\nlibrary_root = {root / 'audiobooks'}\ndata_dir = {root / 'data'}\nweb_dist_dir = {root / 'web'}\nlibation_auto_refresh_hours = 0\n")
 NOWHERE = {k: "http://127.0.0.1:9" for k in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")} | {"NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}
-log = open(work / "log", "w"); p = subprocess.Popen([exe], cwd=root, env={"PATH": str(tools), "HOME": str(home), "OPERALIBRE_SERVER_CONFIG": str(root / "server.config"), **NOWHERE}, stdout=log, stderr=log); token = ""
+log = open(work / "log", "w"); p = subprocess.Popen([exe], cwd=root, env={"PATH": str(tools), "HOME": str(home), "OPERALIBRE_SERVER_CONFIG": str(root / "server.config"), **NOWHERE, **({"LD_LIBRARY_PATH": os.environ.get("LD_LIBRARY_PATH", "")} if card else {})}, stdout=log, stderr=log); token = ""
 
 
 def ask(method, path, body=None):
@@ -93,6 +99,7 @@ try:
     check("the owner is there", token, (status, x))
     status, facts = ask("GET", "/api/experimental-features/readalong-sync"); check("the server knows the add-on", facts.get("installed"), facts)
     status, x = ask("PUT", "/api/experimental-features/readalong-sync/enabled", {"enabled": True}); check("it can be switched on", status == 200, (status, x))
+    if card: status, x = ask("PUT", "/api/experimental-features/readalong-sync/gpu", {"enabled": True}); check("the card can be switched on", status == 200, (status, x))
     b = ask("GET", "/api/books")[1][0]; check("the book has its text", b.get("readingFile"), b)
     began = time.time(); status, job = ask("POST", f"/api/books/{b['id']}/sync/generate", {}); check("the sync is taken", status < 300, (status, job))
     while time.time() - began < (7200 if real else 900):
@@ -100,6 +107,7 @@ try:
         if job["status"] not in ("queued", "running"): break
         time.sleep(0.2)
     took = time.time() - began; check("it ends well", job["status"] == "completed", job)
+    if card: check("the card did the work", "cannot be used" not in json.dumps(job) and "cannot be used" not in (work / "log").read_text(), job)
     status, m = ask("GET", f"/api/books/{b['id']}/sync"); check("there is a map", status == 200 and m.get("fragments"), (status, m))
     plain = lambda s: "".join(c for c in s.lower() if c.isalnum() or c == " ").split()
     found, errors = {" ".join(plain(f.get("text", ""))): f for f in m.get("fragments", [])}, []

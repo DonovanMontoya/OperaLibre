@@ -9,13 +9,13 @@ priv const TENTH: u64 = 1600
 priv const HELD: u64 = 6
 priv const MARK: str = ".heard-"
 /// Changes with whatever makes the same sound give other words.
-priv const EDITION: str = "$FAST 1"
+priv const EDITION: u64 = 2
 
 @derive(std.Json)
 priv struct OldWord { t: str, a: f64, b: f64 }
 @derive(std.Json)
 priv struct Lately {
-    edition: str
+    edition: u64
     /// How it was cut for listening, which moves a word now and then.
     piece_seconds: u64
     samples: u64
@@ -48,14 +48,14 @@ pub fn Shelf.clear(mut s: Shelf) needs { std.sys.Fs } { for f in s.files { let _
 
 /// Leaves the words of a sound beside its file. Only where the answer goes to the same folder: that is how a server does
 /// it, and nobody else's folder gets files it did not ask for. Not being able to is no failure.
-pub fn Shelf.remember(mut s: Shelf, audio: str, output: str, sound: [f32], piece_seconds: u64, pieces: Vec<Vec<Word>>) needs { std.sys.Fs, std.sys.Process } {
+pub fn Shelf.remember(mut s: Shelf, audio: str, output: str, sound: [f32], piece_seconds: u64, pieces: Vec<Vec<Word>>, slower: f64) needs { std.sys.Fs, std.sys.Process } {
     let folder = folder_of(audio) ?? "."
     if !s.on || (folder_of(output) ?? ".") != folder { return }
     let bytes = plain_bytes(sound)
     let tenths = std.text.with_capacity(sound.len() / TENTH * 16)
     for i in 0..sound.len() / TENTH { std.text.push_hex_u64(mut tenths, tenth_at(bytes.view_of(), i * TENTH), 16) }
     let words: Vec<OldWord> = []
-    for p in pieces { for w in p { words.push(OldWord { t: w.text.clone(), a: w.start, b: w.end }) } }
+    for p in pieces { for w in p { words.push(OldWord { t: w.text.clone(), a: w.start - slower, b: w.end - slower }) } }
     let file = "$folder/$MARK${std.sys.Process.pid()}-${s.made}"
     s.made = s.made + 1
     if (try save(file, std.json.encode(Lately { edition: EDITION, piece_seconds, samples: sound.len(), tenths, words }))) is .Err(_) { return }
