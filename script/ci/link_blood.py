@@ -42,6 +42,9 @@ rest = work / "objects.rsp"; rest.write_text("\n".join(f'"{o}"' for o in objects
 if WINDOWS:
     # Up to ws2_32 what Blood links with itself; the others are for a LIBRARY written in Rust.
     libs = [f"-l{n}" for n in "msvcrt ucrt vcruntime legacy_stdio_definitions kernel32 synchronization bcrypt ws2_32 advapi32 ntdll userenv dbghelp".split()]
+    # Older processors have no command for 16-bit floats, and clang's own library does it for them.
+    helpers = pathlib.Path(subprocess.run([CC, *target, "--rtlib=compiler-rt", "-print-libgcc-file-name"], capture_output=True, text=True).stdout.strip() or "none")
+    if helpers.is_file(): libs.append(helpers.as_posix())
     manifest = work / "m.manifest"; manifest.write_text(MANIFEST, encoding="utf-8")
     how = ["-fms-runtime-lib=dll", "-fuse-ld=lld", f"-Wl,/Brepro,/OPT:REF,/OPT:ICF,/STACK:8388608,/NODEFAULTLIB:libcmt,/MANIFEST:EMBED,/MANIFESTINPUT:{manifest}", *libs]
 elif MAC: how = ["-Wl,-dead_strip", "-Wl,-x", *(WHOLE and [*WHOLE, *(f for f in flags if f.startswith(("-O", "-march=")))])]

@@ -99,6 +99,9 @@ Since 2026-12-25 it also runs on Windows, Macs and Linux on ARM; until then nobo
 models there, lets it hear 26 recordings, line up four and use Whisper, and compares all 2,952 words and their times with Linux on x64.
 What differs between the systems is in `recognizer/system.blood`.
 
+How many times faster than speech, starting anew for each recording, on GitHub's machines: Linux on x64 57, a Mac with Intel 20 to 24, Linux on ARM
+only 12. The matrix products are arranged for x64. Nobody has compared this with today's add-on on ARM.
+
 **It was meant to use four threads and used all there are,** since Blood reads that limit before the program can set it: 25 s of processor time
 instead of 13 for 222 s of speech, only a second sooner, while somebody may be listening. It starts itself once more with the limit now.
 Measurements from before that date were made with all of them unless they say otherwise.

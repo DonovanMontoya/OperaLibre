@@ -106,18 +106,23 @@ jobs:
           echo "none" > tools/ffmpeg.LICENSE && echo "none" > tools/ffmpeg.README
           python -c "import os; print(os.path.abspath('tools'))" >> "$GITHUB_PATH"
       - name: Link
-        run: for b in ${{ matrix.builds }}; do python script/ci/link_blood.py "$RUNNER_TEMP/parts/ir/${{ matrix.target }}-$b" "$RUNNER_TEMP/recognizer-$b${{ matrix.ending }}"; done
+        # Each in a folder of its own: the one for any processor starts the quick one when that is beside it.
+        run: |
+          for b in ${{ matrix.builds }}; do
+            mkdir "$RUNNER_TEMP/$b"
+            python script/ci/link_blood.py "$RUNNER_TEMP/parts/ir/${{ matrix.target }}-$b" "$RUNNER_TEMP/$b/recognizer${{ matrix.ending }}"
+          done
       - name: Hear
         run: |
           for b in ${{ matrix.builds }}; do
             echo "== $b"
-            python -u addons/readalong-sync-blood/tools/verify_elsewhere.py "$RUNNER_TEMP/recognizer-$b${{ matrix.ending }}" "$RUNNER_TEMP/parts/sounds" "$RUNNER_TEMP/models" "$RUNNER_TEMP/parts/sounds/answers.json"
+            python -u addons/readalong-sync-blood/tools/verify_elsewhere.py "$RUNNER_TEMP/$b/recognizer${{ matrix.ending }}" "$RUNNER_TEMP/parts/sounds" "$RUNNER_TEMP/models" "$RUNNER_TEMP/parts/sounds/answers.json"
           done
       - name: Package
         run: |
           quick=()
-          program="$RUNNER_TEMP/recognizer-any${{ matrix.ending }}"
-          case "${{ matrix.builds }}" in "any avx2") quick=(--quick "$RUNNER_TEMP/recognizer-avx2${{ matrix.ending }}") ;; avx2) program="$RUNNER_TEMP/recognizer-avx2${{ matrix.ending }}" ;; esac
+          program="$RUNNER_TEMP/any/recognizer${{ matrix.ending }}"
+          case "${{ matrix.builds }}" in "any avx2") quick=(--quick "$RUNNER_TEMP/avx2/recognizer${{ matrix.ending }}") ;; avx2) program="$RUNNER_TEMP/avx2/recognizer${{ matrix.ending }}" ;; esac
           python addons/readalong-sync-blood/tools/package_addon.py --program "$program" "${quick[@]}" --ffmpeg "$RUNNER_TEMP/tools" --license LICENSE.md --version 2.0.0 --platform ${{ matrix.platform }} --output "$RUNNER_TEMP/package" --models "$RUNNER_TEMP/models" --archive "$RUNNER_TEMP/package.zip"
           cat "$RUNNER_TEMP/package/ADDON.json"
           # As it is installed: the first program finds the quick one, the model and the ffmpeg beside itself.
