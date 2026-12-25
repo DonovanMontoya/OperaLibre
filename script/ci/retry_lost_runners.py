@@ -41,16 +41,32 @@ def still_wanted(run, get):
         pulls = get(f"commits/{run['head_sha']}/pulls")
         if not any(pull["state"] == "open" and pull["head"]["sha"] == run["head_sha"] for pull in pulls):
             return False
-    # Rerunning beside another run could cancel it: both share a concurrency group.
-    others = get(f"actions/workflows/{run['workflow_id']}/runs?branch={quote(run['head_branch'], safe='')}&per_page=30")
-    return not any(other["run_number"] > run["run_number"] or other["status"] != "completed"
-                   for other in others["workflow_runs"] if other["id"] != run["id"])
+    # Rerunning beside another run could cancel it: both can share a concurrency group.
+    runs = f"actions/workflows/{run['workflow_id']}/runs"
+    same_branch = get(f"{runs}?branch={quote(run['head_branch'], safe='')}&per_page=30")["workflow_runs"]
+    if any(other["run_number"] > run["run_number"] or other["status"] != "completed"
+           for other in same_branch if other["id"] != run["id"]):
+        return False
+    if run["event"] == "pull_request":
+        return True
+    # Releases and the docs site have one group for every branch.
+    return not any(other["status"] != "completed" and other["event"] != "pull_request"
+                   for other in get(f"{runs}?per_page=100")["workflow_runs"] if other["id"] != run["id"])
+
+
+def failed_runs(get, now):
+    since = (now - WINDOW).strftime("%Y-%m-%dT%H:%M:%SZ")
+    found, page = [], 1
+    while True:
+        runs = get(f"actions/runs?status=failure&created=%3E%3D{since}&per_page=100&page={page}")["workflow_runs"]
+        found += runs
+        if len(runs) < 100:
+            return found
+        page += 1
 
 
 def runs_to_retry(get, now):
-    since = (now - WINDOW).strftime("%Y-%m-%dT%H:%M:%SZ")
-    failed = get(f"actions/runs?status=failure&created=%3E%3D{since}&per_page=100")["workflow_runs"]
-    return [run for run in failed
+    return [run for run in failed_runs(get, now)
             if run["run_attempt"] < MAX_ATTEMPTS and only_lost_runners(run, get) and still_wanted(run, get)]
 
 

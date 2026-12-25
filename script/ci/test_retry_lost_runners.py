@@ -24,11 +24,14 @@ class RetryLostRunnersTests(unittest.TestCase):
         self.notes = {12: [{"message": NOT_ACQUIRED}]}
         self.pulls = [{"state": "open", "head": {"sha": "abc"}}]
         self.others = []
+        self.other_branches = []
+        self.newer_failures = []
 
     def get(self, path):
         if path.startswith("actions/runs?"):
             self.assertIn("created=%3E%3D2026-12-25T01:00:00Z", path)
-            return {"workflow_runs": [self.run]}
+            start = (int(path.rsplit("=", 1)[1]) - 1) * 100
+            return {"workflow_runs": [*self.newer_failures, self.run][start:start + 100]}
         if path.startswith("actions/runs/1/jobs"):
             return {"jobs": self.jobs}
         if path.startswith("check-runs/"):
@@ -37,6 +40,8 @@ class RetryLostRunnersTests(unittest.TestCase):
             return self.pulls
         if path.startswith("actions/workflows/9/runs?branch=fix%2Fplace&"):
             return {"workflow_runs": [self.run, *self.others]}
+        if path == "actions/workflows/9/runs?per_page=100":
+            return {"workflow_runs": [self.run, *self.others, *self.other_branches]}
         self.fail(path)
 
     def retried(self):
@@ -71,11 +76,24 @@ class RetryLostRunnersTests(unittest.TestCase):
 
     def test_never_competes_with_another_run(self):
         self.run["event"] = "repository_dispatch"
-        self.others = [{"id": 2, "run_number": 51, "status": "completed"}]
+        self.others = [{"id": 2, "run_number": 51, "status": "completed", "event": "workflow_dispatch"}]
         self.assertEqual(self.retried(), [])
-        self.others = [{"id": 2, "run_number": 49, "status": "queued"}]
+        self.others = [{"id": 2, "run_number": 49, "status": "queued", "event": "workflow_dispatch"}]
         self.assertEqual(self.retried(), [])
-        self.others = [{"id": 2, "run_number": 49, "status": "completed"}]
+        self.others = [{"id": 2, "run_number": 49, "status": "completed", "event": "workflow_dispatch"}]
+        self.assertEqual(self.retried(), [1])
+
+    def test_release_waits_for_a_run_on_another_branch(self):
+        self.other_branches = [{"id": 3, "run_number": 49, "status": "queued", "event": "workflow_dispatch"}]
+        self.assertEqual(self.retried(), [1])
+        self.run["event"] = "repository_dispatch"
+        self.assertEqual(self.retried(), [])
+        # Pull request runs of the same workflow have their own groups.
+        self.other_branches[0]["event"] = "pull_request"
+        self.assertEqual(self.retried(), [1])
+
+    def test_reads_every_page_of_failures(self):
+        self.newer_failures = [{"run_attempt": 3}] * 100
         self.assertEqual(self.retried(), [1])
 
 
