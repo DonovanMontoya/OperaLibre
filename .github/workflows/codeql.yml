@@ -66,6 +66,20 @@ jobs:
           languages: ${{ matrix.language }}
           build-mode: none
           queries: security-extended
+          # These count the Rust extractor's own inconsistencies for CodeQL's
+          # developers. They raise no alerts but take most of the query time.
+          config: |
+            query-filters:
+              - exclude:
+                  id:
+                    - rust/diagnostics/ast-consistency-counts
+                    - rust/diagnostics/cfg-consistency-counts
+                    - rust/diagnostics/ssa-consistency-counts
+                    - rust/diagnostics/type-inference-consistency-counts
+                    - rust/diagnostics/data-flow-consistency-counts
+                    - rust/summary/nodes-at-type-path-length-limit
+                    - rust/summary/summary-statistics
+                    - rust/summary/reduced-summary-statistics
 
       - name: Analyze
         if: steps.scope.outputs.run == 'true'
