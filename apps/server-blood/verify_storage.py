@@ -1,7 +1,7 @@
 """What must not be lost: old files being brought in, places, sittings and accounts when a process dies, the disk fills up, another program
 holds the database, or a backup is restored meanwhile. Found by a second reader on 2026-12-24; each check once failed.
 Usage: python3 verify_storage.py RUST_SERVER BLOOD_SERVER SCRATCH_DIR [PART...]"""
-import atexit, http.client, json, os, pathlib, random, re, shutil, signal, socket, sqlite3, subprocess, sys, threading, time
+import atexit, http.client, json, os, pathlib, random, re, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, threading, time
 from processes import kids
 rust, blood, work = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), pathlib.Path(sys.argv[3]).resolve(); work.mkdir(parents=True, exist_ok=True); good = bad = 0; PW = "correct horse battery"; only = sys.argv[4:]
 LINUX, WINDOWS = sys.platform == "linux" and not os.environ.get("BLOOD_WITH"), os.environ.get("BLOOD_ON") == "windows"; R = random.Random(7)
@@ -165,6 +165,19 @@ if part("starts"):
     for k in ("rust", "blood"):
         s = Server(k, "nowhere", ready=0); s.lib.rename(s.home / "away"); s.spawn(); told = lambda: [s.ask("GET", "/api/health", timeout=3)[1].get(x) for x in ("ready", "catalogueError")]
         first = until(lambda: told()[1], 15) and told(); (s.home / "away").rename(s.lib); check(f"{k} says that it cannot find the library, and finds it later", first == [False, True] and s.ready(60) and told() == [True, False], (first, told())); s.stop()
+    # An update of a service starts the new server where /tmp is gone already. The socket then lies in the data folder, if its path is short enough.
+    if LINUX and shutil.which("unshare"):
+        b = pathlib.Path(tempfile.mkdtemp(prefix="o", dir="/var/tmp")); atexit.register(shutil.rmtree, b, True); shutil.copy2(blood, b / "server"); shutil.copytree(work / "books", b / "books"); wrong = []
+        for n in (30, 39, 40, 45, 48, 60):
+            d = b / ("d" * (n - len(str(b)) - 1)); (b / "gone").mkdir()
+            with socket.socket() as k: k.bind(("127.0.0.1", 0)); port = k.getsockname()[1]
+            (b / "server.config").write_text(f"port = {port}\nlibrary_root = {b / 'books'}\ndata_dir = {d}\nlibation_auto_refresh_hours = 0\n"); log = open(b / "log", "a")
+            p = subprocess.Popen(["unshare", "-rm", "sh", "-c", 'mount --bind "$0/gone" /tmp && rmdir "$0/gone" && exec "$0/server"', str(b)], env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(b), "OPERALIBRE_SERVER_CONFIG": str(b / "server.config")}, cwd=b, stdout=log, stderr=log)
+            def up(): c = http.client.HTTPConnection("127.0.0.1", port, timeout=3); c.request("GET", "/api/health"); return json.loads(c.getresponse().read())["ready"]
+            if not until(up, 10): wrong.append((n, (b / "log").read_text()[-200:]))
+            p.terminate(); p.wait(20); shutil.rmtree(b / "gone", True)
+        if "unshare:" in (b / "log").read_text(): print("     (without /tmp: this system lets nobody take it away)")
+        else: check("without /tmp it starts, however long the way to its data", not wrong, wrong)
     # What is left when a first start is ended at once: a journal, and nothing or an empty file beside it.
     for k in ("rust", "blood"):
         for db in (None, b""):

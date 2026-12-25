@@ -152,8 +152,9 @@ priv fn front(c: Config) -> u8 needs { VolumeSys, std.sys.Env, std.os.Libc, std.
     1
 }
 
-/// The longest data folder that leaves a socket in it enough of the 104 characters its path may have.
-priv const MEETS_IN_DATA: u64 = 48
+/// The longest data folder that leaves a socket in it enough of the 103 characters its path may have: the folder made in it
+/// has a name of up to 54, of which 27 are for the process and by chance, and the socket's own name takes 8.
+priv const MEETS_IN_DATA: u64 = 39
 /// Where the two processes may meet. A service has a `/tmp` of its own, which systemd removes as soon as the old server is
 /// gone, while the updater still has to start the new one there. The others are only for then.
 priv fn meeting_rooms(data: str) -> Vec<str> needs { std.sys.Env } {
