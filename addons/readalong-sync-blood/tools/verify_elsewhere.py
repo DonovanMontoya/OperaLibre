@@ -17,7 +17,7 @@ def leaves(t):
         elif "timeline" in e: yield from leaves(e["timeline"])
 def answer(*a):
     out = T / "o.json"; out.unlink(missing_ok=True); t = time.time(); p = run(*[out if x is None else x for x in a]); took = time.time() - t
-    return (json.loads(out.read_text(encoding="utf8")) if out.exists() else {"failed": p.returncode, "said": p.stderr.strip().split("\n")[0][:200]}), took
+    return (json.loads(out.read_text(encoding="utf8")) if p.returncode == 0 and out.exists() else {"failed": p.returncode, "said": p.stderr.strip().split("\n")[0][:200]}), took
 
 # Models. Each program fetches its own with its own encryption, and the small one is unpacked by the system's `tar`.
 for m, f in (("parakeet-tdt-110m", "encoder.int8.onnx"), ("whisper.cpp-tiny", "ggml-tiny.bin")):
@@ -61,7 +61,7 @@ else:
     else: print(f"     {moved} of {total} words differ at all, by {worst:.3f} s at most")
 
 # Whoever sets a limit still gets the build that suits the processor: on x64 the other one rounds in its own way.
-out = T / "few.json"; subprocess.run([*WITH, str(rec), "transcribe", str(sounds / "two_rms.wav"), str(out), "--model=parakeet-tdt-110m"], env={**env, "BLOOD_THREADS": "1"}, timeout=600); few = json.loads(out.read_text(encoding="utf8")) if out.exists() else []
+out = T / "few.json"; p = subprocess.run([*WITH, str(rec), "transcribe", str(sounds / "two_rms.wav"), str(out), "--model=parakeet-tdt-110m"], env={**env, "BLOOD_THREADS": "1"}, timeout=600); few = json.loads(out.read_text(encoding="utf8")) if p.returncode == 0 and out.exists() else []
 check("a limit on threads changes nothing that is heard", list(leaves(few)) == list(leaves(heard["hear two_rms.wav"])), len(few))
 if sys.platform == "linux":
     # A stand-in for the quick build says whether it was chosen, and with which limit.
@@ -85,7 +85,7 @@ p = serve(60); ask(p, json.dumps({"audio": str(own / "one_slt.wav"), "output": s
 ask(p, json.dumps({"audio": str(sounds / "one_slt.wav"), "output": str(T / "last.json")})); p.stdin.close(); t = time.time(); code = p.wait(30); check("and at once when the server closes the line", code == 0 and time.time() - t < 3, (code, time.time() - t))
 # Folders on people's computers have spaces and other letters in their names, and books are seldom WAV.
 odd = T / "Zoë's books 本"; odd.mkdir(); shutil.copy(sounds / "book.m4a", odd / "Größe.m4a"); shutil.copy(sounds / "one.txt", odd / "tekst ł.txt"); p = run("align", odd / "Größe.m4a", odd / "tekst ł.txt", odd / "ut ø.json", "--language=en")
-check("names with spaces and other letters", (odd / "ut ø.json").exists() and len(list(leaves(json.loads((odd / "ut ø.json").read_text(encoding="utf8"))))) == 60, p.stderr[-600:])
+check("names with spaces and other letters", p.returncode == 0 and (odd / "ut ø.json").exists() and len(list(leaves(json.loads((odd / "ut ø.json").read_text(encoding="utf8"))))) == 60, p.stderr[-600:])
 # A server that gives up ends the one process it started. On Windows that one has a second at work, which holds the same line open.
 late = T / "late.json"; p = subprocess.Popen([*WITH, str(rec), str(rec), "align", str(sounds / "long.wav"), str(sounds / "two.txt"), str(late), "--language=en"], env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 time.sleep(.7); busy = p.poll() is None; p.kill(); t = time.time(); p.stdout.read(); p.wait(); took = time.time() - t; check("nothing goes on when the server ends it", busy and took < .5 and not late.exists(), (busy, took, late.exists()))
