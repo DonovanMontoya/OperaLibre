@@ -495,6 +495,16 @@ public final class AudiobookPlayer {
         failedPlaybackPosition = nil
         pendingPosition = position
         initialSeekComplete = false
+        if let failedItem = failedPlaybackItem, player?.currentItem !== failedItem {
+            // The queue has left the track that failed, so nothing in it can take this
+            // seek. Loading that track again brings it to the new position.
+            if intentional {
+                isClipPreview = false
+                pendingRemoteIntentionalSeek = true
+            }
+            _ = reloadActiveItem(failedItem, streamRetryPosition: nil)
+            return
+        }
         guard let player, let item = player.currentItem else { return }
         if intentional {
             isClipPreview = false
@@ -706,7 +716,7 @@ public final class AudiobookPlayer {
 
     var status: AudiobookPlayerStatus {
         let position = player == nil ? 0 : stablePlayerPosition()
-        let duration = finiteSeconds(player?.currentItem?.duration ?? .invalid)
+        let duration = activeItemDuration()
         return AudiobookPlayerStatus(
             isLoaded: player != nil,
             isPlaying: player?.timeControlStatus == .playing,
@@ -877,7 +887,7 @@ public final class AudiobookPlayer {
                     generation == self.generation
                 else { return }
                 guard let currentItem = player.currentItem else {
-                    if !self.initialSeekComplete {
+                    if !self.initialSeekComplete, self.failedPlaybackItem == nil {
                         if self.retryWithoutPacketAudio() { return }
                         self.emitError("The audio track could not be loaded.")
                     }
@@ -889,6 +899,14 @@ public final class AudiobookPlayer {
                 else { return }
                 if !self.initialSeekComplete, self.packetAudio != nil {
                     if self.retryWithoutPacketAudio() { return }
+                }
+                // AVQueuePlayer leaves an item it cannot load by itself. The book stays
+                // there, or every start without the server would move the saved place on
+                // by a track.
+                let leftItem = self.queuedItems[self.activeQueueIndex]
+                if leftItem.status == .failed {
+                    self.handlePlaybackFailure(leftItem, message: leftItem.error?.localizedDescription ?? "The audio track could not be loaded.")
+                    return
                 }
                 if index > self.activeQueueIndex,
                    let failedIndex = ((self.activeQueueIndex + 1)...index).first(where: { self.queuedItems[$0].status == .failed }) {
@@ -1137,11 +1155,11 @@ public final class AudiobookPlayer {
         remoteCommandTargets.append(commands.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard
                 let self,
-                let player = self.player,
+                self.player != nil,
                 let positionEvent = event as? MPChangePlaybackPositionCommandEvent
             else { return .commandFailed }
             let chapterStart = self.activeNowPlayingChapter()?.startSeconds ?? 0
-            let itemDuration = self.finiteSeconds(player.currentItem?.duration ?? .invalid)
+            let itemDuration = self.activeItemDuration()
             let requestedPosition = max(0, positionEvent.positionTime + chapterStart)
             let position = itemDuration > 0 ? min(itemDuration, requestedPosition) : requestedPosition
             self.performSeek(to: position, intentional: true)
@@ -1149,9 +1167,15 @@ public final class AudiobookPlayer {
         })
     }
 
+    /// The queue can be past the track the book is on once that track failed.
+    private func activeItemDuration() -> Double {
+        guard queuedItems.indices.contains(activeQueueIndex) else { return 0 }
+        return finiteSeconds(queuedItems[activeQueueIndex].duration)
+    }
+
     private func seekFromRemote(by offset: Double) {
-        guard let player else { return }
-        let duration = finiteSeconds(player.currentItem?.duration ?? .invalid)
+        guard player != nil else { return }
+        let duration = activeItemDuration()
         let position = stablePlayerPosition()
         let target = max(0, duration > 0 ? min(duration, position + offset) : position + offset)
         performSeek(to: target, intentional: true)
@@ -1716,8 +1740,7 @@ public final class AudiobookPlayer {
         if !force && uptime - lastCheckpointWrite < 2 { return nil }
         let position = positionSeconds ?? stablePlayerPosition()
         lastKnownPosition = position
-        let item = queuedItems.indices.contains(activeQueueIndex) ? queuedItems[activeQueueIndex] : nil
-        let duration = durationSeconds ?? finiteSeconds(item?.duration ?? .invalid)
+        let duration = durationSeconds ?? activeItemDuration()
         let checkpoint = NativeAudioCheckpoint(
             scopeKey: scopeKey,
             trackId: trackId,
@@ -1749,12 +1772,12 @@ public final class AudiobookPlayer {
     }
 
     private func updateNowPlayingInfo() {
-        guard let player, let item = player.currentItem else {
+        guard let player, player.currentItem != nil else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             monitor?.audiobookPlayerDidChangePlaybackState(self)
             return
         }
-        let itemDuration = finiteSeconds(item.duration)
+        let itemDuration = activeItemDuration()
         let itemPosition = failedItemPosition ?? finiteSeconds(player.currentTime())
         activeNowPlayingChapterIndex = nowPlayingChapterIndex(at: itemPosition)
         let chapter = activeNowPlayingChapter()
@@ -1838,7 +1861,7 @@ public final class AudiobookPlayer {
         if let item = player.currentItem, queuedItems.indices.contains(activeQueueIndex),
            queuedItems[activeQueueIndex] !== item { return }
         let position = stablePlayerPosition()
-        let duration = finiteSeconds(player.currentItem?.duration ?? .invalid)
+        let duration = activeItemDuration()
         emit("state", data: stateData(
             positionSeconds: position,
             durationSeconds: duration,
@@ -2059,8 +2082,7 @@ public final class AudiobookPlayer {
     }
 
     private var failedItemPosition: Double? {
-        guard let failedPlaybackItem, player?.currentItem === failedPlaybackItem else { return nil }
-        return failedPlaybackPosition
+        failedPlaybackItem == nil ? nil : failedPlaybackPosition
     }
 
     private func stablePosition(_ time: CMTime) -> Double {
