@@ -20,7 +20,9 @@ globalThis.__hookDependencies = registry;
 // Imports are rewritten to read the supplied mocks and the result is loaded by
 // Node's own type stripping, which the minimum supported Node 22.12 already has;
 // `stripTypeScriptTypes` from `node:module` only exists from 22.13.
-export function loadHook(name: string, dependencies: Record<string, unknown>, exportName = name) {
+// `patch` edits the source first, so a model can put an old bug back.
+export function loadHook(name: string, dependencies: Record<string, unknown>, exportName = name,
+  patch = (source: string) => source) {
   const key = `${name}:${loads++}`;
   registry.set(key, (id: string) => {
     // Gift import is disabled by default; these hook fixtures have no staged
@@ -31,7 +33,7 @@ export function loadHook(name: string, dependencies: Record<string, unknown>, ex
     if (!(id in dependencies)) throw new Error(`Unmocked dependency: ${id}`);
     return dependencies[id];
   });
-  const source = readFileSync(new URL(`../src/${name}.ts`, import.meta.url), "utf8")
+  const source = patch(readFileSync(new URL(`../src/${name}.ts`, import.meta.url), "utf8"))
     .replace(/import\s+type\s+[^;]+;/g, "")
     .replace(/import\s+\{([^}]+)\}\s+from\s+"([^"]+)";/g, (_all, names: string, id: string) => {
       const bindings = names.split(",").map(part => part.trim())
