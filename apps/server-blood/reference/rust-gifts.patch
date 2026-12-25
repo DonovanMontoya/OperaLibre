@@ -64,3 +64,30 @@ diff -ruN a/apps/server/src/share_setup.rs b/apps/server/src/share_setup.rs
          .map_err(|_| ApiError::service_unavailable("Gift broker configuration is invalid."))?;
      let abandoned = crate::share::abandon_retained_senders(&state, &broker).await?;
      let cleanup =
+diff --git a/apps/server/crates/sharing/src/share_cloudflare.rs b/apps/server/crates/sharing/src/share_cloudflare.rs
+index a357cb9..056ded8 100644
+--- a/apps/server/crates/sharing/src/share_cloudflare.rs
++++ b/apps/server/crates/sharing/src/share_cloudflare.rs
+@@ -21,6 +21,9 @@ pub fn provider_url(base: &str, path: &str) -> String {
+     if let Some(address) = TEST_API.get() {
+         return format!("http://{address}/client/v4{path}");
+     }
++    if let Ok(address) = std::env::var("OPERALIBRE_TEST_CLOUDFLARE") {
++        return format!("http://{address}/client/v4{path}");
++    }
+     format!("{base}{path}")
+ }
+ 
+@@ -29,9 +32,10 @@ pub fn provider_client(timeout: Duration) -> Result<reqwest::Client, reqwest::Er
+         .redirect(reqwest::redirect::Policy::none())
+         .timeout(timeout);
+     #[cfg(not(any(test, feature = "test-fixtures")))]
+-    let https_only = true;
++    let https_only = std::env::var_os("OPERALIBRE_TEST_CLOUDFLARE").is_none();
+     #[cfg(any(test, feature = "test-fixtures"))]
+-    let https_only = TEST_API.get().is_none();
++    let https_only =
++        TEST_API.get().is_none() && std::env::var_os("OPERALIBRE_TEST_CLOUDFLARE").is_none();
+     builder.https_only(https_only).build()
+ }
+ 
