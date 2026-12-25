@@ -56,7 +56,7 @@ test "a word heard by two overlapping pieces is kept once, with times from the s
     for s in 0u64..60 { sound[s * 1000] = (s + 1).to_f32() }
     for late in [0.0f64, 0.08f64] {
         let words: Vec<Word> = []
-        let all = hear_all(sound.view_of(), 1000, 30, late) { (xs: [f32], rate: u64) -> Vec<Word> => every_second(xs, rate) }
+        let all = hear_all(sound.view_of(), 1000, 30, late) { (spans: Vec<Span>) -> Vec<Vec<Word>> => { let heard: Vec<Vec<Word>> = []; for s in spans { heard.push(every_second(sound[s.from..s.to], 1000)) }; heard } }
         for piece in all { for w in piece { words.push(w.clone()) } }
         assert words.len() == 60
         for i in 0u64..60 { assert words[i].text == "w$i" && near(words[i].start, i.to_f64() + late) }
@@ -66,7 +66,7 @@ test "a word heard by two overlapping pieces is kept once, with times from the s
 test "sound too short for a word never reaches the model" {
     for n in [0u64, 26u64, 79u64, 1599u64] {
         let sound = Vec.filled<f32>(n, 0.0f32)
-        let all = hear_all(sound.view_of(), 16000, 30, 0.0f64) { (xs: [f32], rate: u64) -> Vec<Word> => { assert false; let none: Vec<Word> = []; none } }
+        let all = hear_all(sound.view_of(), 16000, 30, 0.0f64) { (spans: Vec<Span>) -> Vec<Vec<Word>> => { assert false; let none: Vec<Vec<Word>> = []; none } }
         assert all.len() == 0
     }
 }
@@ -95,7 +95,9 @@ test "each machine gets the models that suit it" {
     assert small.threads == 1 && small.piece_seconds == 15
     let middle = Machine.of(4, 4 * gib)
     assert middle.threads == 3 && middle.piece_seconds == 30
-    assert Machine.of(32, 64 * gib).threads == 4
+    // Up to four where one core can stay free, then half of them, and never more than memory allows.
+    assert Machine.of(8, 16 * gib).threads == 4 && Machine.of(12, 16 * gib).threads == 6
+    assert Machine.of(32, 64 * gib).threads == 8 && Machine.of(32, 2 * gib).threads == 2
 }
 
 test "WAV files are read, and damaged ones refused" {

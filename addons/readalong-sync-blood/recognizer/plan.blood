@@ -1,12 +1,13 @@
 /// Which models a book should use on this machine.
 namespace recognizer
 
-/// What the machine has, and how the recogniser uses it: one core stays free for playback, and the encoder gains
-/// little past four threads. Shorter pieces need less memory.
+/// What the machine has, and how the recogniser uses it. One core stays free for playback, and of more than eight no more than half are
+/// taken. Each thread hears a piece of its own, in up to 50 MB with the small model and 200 with the larger. Shorter pieces need less.
 @derive(Copy)
 pub struct Machine { pub cores: u64, pub memory: u64, pub threads: u64, pub piece_seconds: u64 }
 
 priv const GIB: u64 = 1073741824
+priv const MOST_THREADS: u64 = 8
 /// The larger model is not offered to a machine with less memory than this.
 priv const ACCURATE_MIN_MEMORY: u64 = 6442450944
 /// The larger model runs about a third as fast as the small one. A machine this many times faster than real time with
@@ -14,7 +15,8 @@ priv const ACCURATE_MIN_MEMORY: u64 = 6442450944
 priv const ACCURATE_FIRST_SPEED: f64 = 90.0f64
 
 pub fn Machine.of(cores: u64, memory: u64) -> Machine {
-    Machine { cores, memory, threads: std.num.clamp(if cores > 1 { cores - 1 } else { 1 }, 1u64, 4u64), piece_seconds: if memory < 3 * GIB { 15 } else { 30 } }
+    let threads = std.num.clamp(cores / 2, std.num.clamp(if cores > 1 { cores - 1 } else { 1 }, 1u64, 4u64), MOST_THREADS)
+    Machine { cores, memory, threads: std.num.clamp(memory / GIB, 1u64, threads), piece_seconds: if memory < 3 * GIB { 15 } else { 30 } }
 }
 
 priv fn text_at(path: str) -> str needs { std.sys.Fs } { let t: Option<str> = try std.sys.Fs.read_text(path); (t ?? "").trim().clone() }
@@ -64,10 +66,10 @@ pub fn speed_of(m: Model, file: [u8], once: bool) -> f64 needs { Crew, std.tasks
     }
     let kept = Kept.none()
     let best: u64 = 0xffff_ffff_ffff_ffff
-    if !once { let _ = m.words(file, samples[0..16000], 16000, mut kept) }
+    if !once { let _ = m.words(file, samples[0..16000], 16000, kept) }
     for _ in 0..(if once { 1u64 } else { 2u64 }) {
         let start = std.perf.now_ns()
-        let _ = m.words(file, samples.view_of(), 16000, mut kept)
+        let _ = m.words(file, samples.view_of(), 16000, kept)
         best = std.num.min(best, std.perf.now_ns() - start)
     }
     30.0f64 / (best.to_f64() / 1000000000.0f64)

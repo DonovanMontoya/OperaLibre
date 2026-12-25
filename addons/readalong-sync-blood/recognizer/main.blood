@@ -17,6 +17,7 @@ pub shareable extern service Host {
     fn read(fd: i32, mut into: [u8]) -> i64 fails { std.os.Errno } = "read"
     fn statvfs(path: std.ffi.CStr, mut out: VolumeStat) -> i32 fails { std.os.Errno } = "statvfs"
     fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, replace: i32) -> i32 = "setenv"
+    fn execv(path: std.ffi.CStr, @ptr args: [u64]) -> i32 fails { std.os.Errno } = "execv"
 }
 
 priv const USAGE: str = "Usage: recognizer plan <output.json> [--language=en] [--gpu] | serve --model=<id> [--idle=<seconds>] | transcribe <audio> <output.json> --model=<id> | align <audio> <text> <output.json> [--language=en] | transcribe <audio> <output.json> --engine=whisper --whisper.model=<id> [--language=en] | detect-speech-language <audio> <output.json> | fetch <id> <directory> | verify <id> <directory> | probe <id> [--once] | check"
@@ -28,13 +29,31 @@ priv const IDLE_SECONDS: f64 = 180.0f64
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } {
     let args: Vec<str> = []
     while std.sys.Env.arg(args.len()) is .Some(a) { args.push(a.clone()) }
+    let m = provide { std.os.Libc } { machine() }
+    if (std.sys.Env.var("BLOOD_THREADS") ?? "") == "" { provide { Host } { begin_again(args, m.threads) } }
     // Where this program is the add-on's whole command line, the servers put the path of the recogniser's script first.
     if args.len() > 1 { if args[0].contains("/") { let _ = args.try_remove(0) } }
-    let m = provide { std.os.Libc } { machine() }
-    // The pool of threads takes its size from here when it starts.
-    provide { Host } { let _ = Host.setenv(c"BLOOD_THREADS", if m.threads == 1 { c"1" } else if m.threads == 2 { c"2" } else if m.threads == 3 { c"3" } else { c"4" }, 1i32) }
     provide { Host, std.os.Libc, std.tasks.PoolTasks } {
         try { run(args, m)?; 0 } catch { Wrong { why } => { std.sys.Stdio.eprintln(why); 1 } }
+    }
+}
+
+/// Starts this program once more in its own place, with the number of threads in its environment. The pool of threads reads it before
+/// `main` begins, and without it takes every core there is. The process and its input stay the same. Where this cannot be done
+/// the program goes on with all cores.
+priv fn begin_again(args: Vec<str>, threads: u64) needs { Host, std.sys.Process } {
+    let me: Option<str> = try std.sys.Process.self_path()
+    let .Some(path) = me else { return }
+    provide { std.mem.Arena } {
+        try {
+            let kept: Vec<std.ffi.CStr> = [std.ffi.CStr.from_str(path)?]
+            for a in args { kept.push(std.ffi.CStr.from_str(a)?) }
+            let places: Vec<u64> = []
+            for k in kept { places.push(std.ffi.CStr.as_ptr(k)) }
+            places.push(0)
+            let _ = Host.setenv(c"BLOOD_THREADS", std.ffi.CStr.from_str("$threads")?, 1i32)
+            let _ = Host.execv(kept[0], places)?
+        } catch { _ => {} }
     }
 }
 
@@ -110,7 +129,7 @@ priv fn with_model(id: str, folder: str, job: Job, m: Machine) -> f64 needs { Ho
             line.push_str("{\"speed\":${speed_of(model, file, once).round().to_u64()}}\n")
             let _ = try std.sys.Stdio.write_out(line)
         }
-        .Check => { let kept = Kept.none(); let silence = Vec.filled<f32>(16000, 0.0f32); let _ = hear_all(silence.view_of(), 16000, 30, 0.0f64) { (xs: [f32], rate: u64) -> Vec<Word> => model.words(file, xs, rate, mut kept) } }
+        .Check => { let kept = Kept.none(); let silence = Vec.filled<f32>(16000, 0.0f32); let _ = hear_all(silence.view_of(), 16000, 30, 0.0f64) { (spans: Vec<Span>) -> Vec<Vec<Word>> => model.hear(file, silence.view_of(), 16000, spans, mut kept) } }
         .Measure => { return speed_of(model, file, false) }
     }
     0.0f64
@@ -141,7 +160,7 @@ priv fn hear_english(sound: [f32], m: Machine) -> Vec<Word> needs { Crew, std.ta
     let file = encoder.view_of()
     let kept = Kept.none()
     let out: Vec<Word> = []
-    let pieces = hear_all(sound, 16000, m.piece_seconds, late_of(FAST)) { (xs: [f32], rate: u64) -> Vec<Word> => model.words(file, xs, rate, mut kept) }
+    let pieces = hear_all(sound, 16000, m.piece_seconds, late_of(FAST)) { (spans: Vec<Span>) -> Vec<Vec<Word>> => model.hear(file, sound, 16000, spans, mut kept) }
     for p in pieces { for w in p { out.push(Word { text: w.text.clone(), start: w.start, end: w.end }) } }
     out
 }
@@ -200,7 +219,7 @@ priv fn write_down(audio: str, output: str, id: str, language: str) needs { Crew
 /// Writes the timeline of one sound file.
 priv fn transcribe(model: Model, file: [u8], id: str, audio: str, output: str, m: Machine, mut kept: Kept, mut shelf: Shelf) needs { Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } fails { Wrong } {
     let wave = read_sound(audio)?
-    let heard = hear_all(wave.samples.view_of(), wave.rate, m.piece_seconds, late_of(id)) { (xs: [f32], rate: u64) -> Vec<Word> => model.words(file, xs, rate, mut kept) }
+    let heard = hear_all(wave.samples.view_of(), wave.rate, m.piece_seconds, late_of(id)) { (spans: Vec<Span>) -> Vec<Vec<Word>> => model.hear(file, wave.samples.view_of(), wave.rate, spans, mut kept) }
     if wave.rate == 16000 { shelf.remember(audio, output, wave.samples.view_of(), m.piece_seconds, heard) }
     save(output, timeline(heard).view_of())?
 }

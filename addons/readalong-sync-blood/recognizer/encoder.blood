@@ -318,16 +318,26 @@ priv fn Part.apply(mut p: Part, w: Weights, ready: [i16]) { let none: [u8] = [];
 pub struct Kept { total: u64, steps: Steps, places: Vec<Vec<f32>> }
 pub fn Kept.none() -> Kept { Kept { total: 0, steps: Steps { scale: 0.0f32, zero: 0.0f32 }, places: [] } }
 
-/// Makes sure `kept` holds the places for sounds of `total` rows.
-priv fn Encoder.ready_places(e: Encoder, file: [u8], total: u64, mut kept: Kept) needs { Crew, std.tasks.Tasks } {
-    let width = e.width
-    // How far apart two rows are, from the farthest ahead to the farthest behind.
+/// Whether `kept` serves for sounds of `total` rows whose waves are written as `steps`.
+priv fn Kept.serves(kept: Kept, total: u64, steps: Steps) -> bool { total <= kept.total && steps.scale == kept.steps.scale && steps.zero == kept.steps.zero }
+
+/// The waves for the distances between `total` rows, from the farthest ahead to the farthest behind.
+priv fn Encoder.waves_for(e: Encoder, file: [u8], total: u64) -> Vec<f32> {
     let count = total * 2 - 1
     let start = (e.wave_rows - count) / 2
-    let waves = Vec.with_capacity<f32>(count * width)
-    for i in 0..count * width { waves.push(float_at(file, e.waves + (start * width + i) * 4)) }
+    let waves = Vec.with_capacity<f32>(count * e.width)
+    for i in 0..count * e.width { waves.push(float_at(file, e.waves + (start * e.width + i) * 4)) }
+    waves
+}
+
+/// Makes sure `kept` holds the places for sounds of `total` rows.
+pub fn Encoder.ready_places(e: Encoder, file: [u8], total: u64, mut kept: Kept) needs { Crew, std.tasks.Tasks } {
+    let width = e.width
+    let total = std.num.min(total, (e.wave_rows + 1) / 2)
+    let count = total * 2 - 1
+    let waves = e.waves_for(file, total)
     let steps = range_of(waves.view_of()).steps()
-    if total <= kept.total && steps.scale == kept.steps.scale && steps.zero == kept.steps.zero { return }
+    if kept.serves(total, steps) { return }
     let whole = Vec.filled<i16>(count * width, 0i16)
     quantize(waves.view_of(), steps, mut whole.view_of_mut())
     kept.total = total
@@ -350,8 +360,9 @@ priv fn Encoder.ready_places(e: Encoder, file: [u8], total: u64, mut kept: Kept)
     }
 }
 
-/// What the encoder makes of a picture of `frames` rows, one row after the other.
-pub fn Encoder.run(e: Encoder, file: [u8], picture_of: [f32], frames: u64, mut kept: Kept) -> Vec<f32> needs { Crew, std.tasks.Tasks } {
+/// What the encoder makes of a picture of `frames` rows, one row after the other. `kept` is what `ready_places` made, for all pieces that
+/// are heard at the same time. A piece it does not serve makes its own.
+pub fn Encoder.run(e: Encoder, file: [u8], picture_of: [f32], frames: u64, kept: Kept) -> Vec<f32> needs { Crew, std.tasks.Tasks } {
     let width = e.width
     let total = encoded_rows(frames)
     if total == 0 || total * 2 - 1 > e.wave_rows { return [] }
@@ -359,7 +370,10 @@ pub fn Encoder.run(e: Encoder, file: [u8], picture_of: [f32], frames: u64, mut k
     let first = e.layers[0]
     let shelf = Vec.filled<i16>(std.num.max(std.num.max(e.out.w.room(), first.wide1.w.room()), first.query.w.room() * 3), 0i16)
     let parts = e.shorten(file, mut shelf, picture_of, frames)
-    e.ready_places(file, total, mut kept)
+    let own = Kept.none()
+    let shared = kept.serves(total, range_of(e.waves_for(file, total).view_of()).steps())
+    if !shared { e.ready_places(file, total, mut own) }
+    let kept = if shared { kept } else { own }
     // Row 0 of the kept places is the farthest ahead for `kept.total` rows; this sound needs the ones in the middle.
     let start = (kept.total - total) * width
     for i in 0..e.layers.len() {

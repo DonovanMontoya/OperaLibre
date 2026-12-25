@@ -84,21 +84,34 @@ priv const CONTEXT_SECONDS: f64 = 1.5f64
 /// Nothing shorter than this holds a word.
 priv const SHORTEST_SECONDS: f64 = 0.1f64
 
+/// A stretch of a sound, as samples `from..to`.
+@derive(Copy)
+pub struct Span { pub from: u64, pub to: u64 }
+
 /// Recognises `samples` piece by piece. Each piece gives a list of words with times from the start of the sound.
-/// `late` is added to every time, for a model whose clock runs early. `listen` turns one piece into words.
-pub fn hear_all(samples: [f32], rate: u64, piece_seconds: u64, late: f64, listen: ([f32], u64) -> Vec<Word> from {}) -> Vec<Vec<Word>> {
+/// `late` is added to every time, for a model whose clock runs early. `listen` gives the words of every stretch it is handed.
+pub fn hear_all(samples: [f32], rate: u64, piece_seconds: u64, late: f64, listen: (Vec<Span>) -> Vec<Vec<Word>> from {}) -> Vec<Vec<Word>> {
     let bounds = cuts(samples, rate, piece_seconds)
     let context = whole(round_up(CONTEXT_SECONDS * rate.to_f64()))
-    let out: Vec<Vec<Word>> = []
+    let spans: Vec<Span> = []
+    let pieces: Vec<u64> = []
     for i in 0..bounds.len() - 1 {
-        let (start, end) = (bounds[i], bounds[i + 1])
-        let from = if start > context { start - context } else { 0 }
-        let to = std.num.min(samples.len(), end + context)
+        let from = if bounds[i] > context { bounds[i] - context } else { 0 }
+        let to = std.num.min(samples.len(), bounds[i + 1] + context)
         if to < from || (to - from).to_f64() < SHORTEST_SECONDS * rate.to_f64() { continue }
-        let offset = from.to_f64() / rate.to_f64() + late
+        spans.push(Span { from, to })
+        pieces.push(i)
+    }
+    let out: Vec<Vec<Word>> = []
+    if spans.len() == 0 { return out }
+    let heard = listen(spans)
+    for k in 0..spans.len() {
+        let i = pieces[k]
+        let (start, end) = (bounds[i], bounds[i + 1])
+        let offset = spans[k].from.to_f64() / rate.to_f64() + late
         let last = i + 2 == bounds.len()
         let kept: Vec<Word> = []
-        for w in listen(samples[from..to], rate) {
+        for w in heard[k] {
             let word = Word { text: w.text.clone(), start: w.start + offset, end: w.end + offset }
             // A word heard in two overlapping pieces belongs to the one its middle is in.
             let middle = (word.start + word.end) / 2.0f64 * rate.to_f64()

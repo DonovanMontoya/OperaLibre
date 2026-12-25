@@ -134,10 +134,24 @@ priv fn read_pieces(text: str, count: u64) -> Vec<str> fails { Wrong } {
 /// A model ready to listen. The encoder's weights stay in its mapped file, which every call is given.
 pub struct Model { pub encoder: Encoder, pub decoder: Decoder, pub ears: Ears, pieces: Vec<str>, hundredths: u64 }
 
-pub fn Model.words(m: Model, file: [u8], samples: [f32], rate: u64, mut kept: Kept) -> Vec<Word> needs { Crew, std.tasks.Tasks } {
+/// Hears several stretches of a sound, each by itself, and gives the words of each. A thread takes a whole stretch: sharing out every step of
+/// one stretch keeps threads waiting for each other. Where there are fewer stretches than threads, those left over help inside them.
+pub fn Model.hear(m: Model, file: [u8], samples: [f32], rate: u64, spans: Vec<Span>, mut kept: Kept) -> Vec<Vec<Word>> needs { Crew, std.tasks.Tasks } {
+    let out = Vec.filled<Vec<Word>>(spans.len(), [])
+    if spans.len() == 0 { return out }
+    let longest: u64 = 0
+    for s in spans { longest = std.num.max(longest, s.to - s.from) }
+    m.encoder.ready_places(file, std.num.max(1u64, encoded_rows(frames_of(longest * 16000 / rate + 1))), mut kept)
+    let ready: Kept = kept
+    let each = std.num.max(1u64, Crew.size() / spans.len())
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), 1) { i, mut words => provide { Hands(each) } { words[0] = m.words(file, samples[spans[i].from..spans[i].to], rate, ready) } }
+    out
+}
+
+pub fn Model.words(m: Model, file: [u8], samples: [f32], rate: u64, kept: Kept) -> Vec<Word> needs { Crew, std.tasks.Tasks } {
     let sound = to_16000(samples, rate)
     let picture = m.ears.hear(sound.view_of())
-    let rows = m.encoder.run(file, picture.view_of(), picture.len() / m.ears.bands, mut kept)
+    let rows = m.encoder.run(file, picture.view_of(), picture.len() / m.ears.bands, kept)
     words_of(m.decoder.write(rows.view_of()), m.pieces, m.hundredths)
 }
 
