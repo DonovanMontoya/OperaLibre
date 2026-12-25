@@ -424,7 +424,9 @@ jobs:
           workspaces: |
             apps/server
             apps/launcher
-          shared-key: release-${{ matrix.platform }}
+          # Nightlies compile dependencies with different settings, so they need
+          # a separate cache.
+          shared-key: release-${{ matrix.platform }}${{ needs.prepare.outputs.channel == 'nightly' && '-nightly' || '' }}
 
       - name: Setup Node for packaging
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -441,11 +443,10 @@ jobs:
         shell: bash
         run: |
           options=()
-          # One codegen unit keeps this crate on a single core for minutes.
-          # Stable releases keep it; nightlies trade a little optimization for
-          # speed. Only this crate changes, so cached dependencies are reused.
+          # Link-time optimization on one codegen unit takes most of the build.
+          # Stable releases keep it; nightlies use Cargo's default settings.
           if [[ "${RESOLVED_CHANNEL}" == "nightly" ]]; then
-            options+=(--config 'profile.release.package.operalibre-server.codegen-units=16')
+            options+=(--config 'profile.release.lto=false' --config 'profile.release.codegen-units=16')
           fi
           cargo build --release --locked --manifest-path apps/server/Cargo.toml ${options[@]+"${options[@]}"}
         env:
