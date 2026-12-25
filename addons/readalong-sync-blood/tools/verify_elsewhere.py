@@ -4,7 +4,7 @@ The program on any system beside what it answered on Linux x64. `make_audio.sh` 
 program's answers in ANSWERS.json, and without it they are compared with those there. --alike is for the build without AVX2, which
 rounds in its own way: a word here and there may differ. What MODELS_FOLDER lacks is fetched
 first, from the real addresses: the small English model and Whisper `tiny`. BLOOD_WITH=wine runs a Windows program in Wine."""
-import difflib, json, os, pathlib, subprocess, sys, tempfile, time
+import difflib, json, os, pathlib, shutil, subprocess, sys, tempfile, time
 rec, sounds, models, answers = (pathlib.Path(p).resolve() for p in sys.argv[1:5]); WRITE, ALIKE = "--write" in sys.argv, "--alike" in sys.argv; WITH = os.environ.get("BLOOD_WITH", "").split()
 T = pathlib.Path(tempfile.mkdtemp(prefix="opl-else-")); good = bad = 0; MARK = "@operalibre-recognizer "
 env = {**{k: v for k, v in os.environ.items() if k.upper() in ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "PATH", "PROCESSOR_IDENTIFIER", "WINEPREFIX", "WINEDEBUG", "TMPDIR")}, "HOME": str(T), "USERPROFILE": str(T), "LOCALAPPDATA": str(T), "OPERALIBRE_READALONG_MODELS": str(models)}
@@ -62,7 +62,9 @@ def ask(p, line):
 p = serve(3); first = [ask(p, json.dumps({"audio": str(sounds / w), "output": str(T / f"s-{w}.json")})) for w in ("one_slt.wav", "three_slt.wav")]; wrong = ask(p, "{nonsense"), ask(p, json.dumps({"audio": str(sounds / "none.wav"), "output": str(T / "x.json")})); again = ask(p, json.dumps({"audio": str(sounds / "one_slt.wav"), "output": str(T / "again.json")}))
 check("it serves one after the other", all(a.get("ok") for a in (*first, again)) and list(leaves(json.loads((T / "again.json").read_text(encoding="utf8")))) == list(leaves(heard["hear one_slt.wav"])), (first, again)); check("and goes on after a wrong request", [w.get("ok") for w in wrong] == [False, False], wrong)
 t = time.time(); code = p.wait(30); check(f"and leaves when nobody asks ({time.time() - t:.1f} s)", code == 0 and 2 < time.time() - t < 8, (code, time.time() - t))
-p = serve(60); ask(p, json.dumps({"audio": str(sounds / "one_slt.wav"), "output": str(T / "last.json")})); p.stdin.close(); t = time.time(); code = p.wait(30); check("and at once when the server closes the line", code == 0 and time.time() - t < 3, (code, time.time() - t))
+own = T / "own"; own.mkdir(); shutil.copy(sounds / "one_slt.wav", own); here = set(os.listdir())
+p = serve(60); ask(p, json.dumps({"audio": str(own / "one_slt.wav"), "output": str(own / "o.json")})); check("it leaves the words it heard beside the sound, and nowhere else", len(list(own.iterdir())) == 3 and set(os.listdir()) == here, (os.listdir(own), set(os.listdir()) - here))
+ask(p, json.dumps({"audio": str(sounds / "one_slt.wav"), "output": str(T / "last.json")})); p.stdin.close(); t = time.time(); code = p.wait(30); check("and at once when the server closes the line", code == 0 and time.time() - t < 3, (code, time.time() - t))
 r, _ = answer("plan", None, "--language=nl"); check("a plan for another language needs no model", r == {"model": None, "retryModel": None}, r)
 p = run(); check("without a command it says how it is used", p.returncode == 1 and p.stderr.startswith("Usage: recognizer"), p.stderr[:200])
 print(f"{good} ok, {bad} failed"); sys.exit(bad > 0)

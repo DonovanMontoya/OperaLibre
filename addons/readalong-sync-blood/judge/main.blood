@@ -64,7 +64,7 @@ fn compare(folder: str, sound: str, tap: str) needs { recognizer.Crew, std.tasks
     defer { let _ = try t.close() }
     let w = map(sound)?
     defer { let _ = try w.close() }
-    let m = recognizer.Model.join(e.view_of(), d.view_of(), j.view_of(), std.sys.Fs.read_text("$folder/tokens.txt")?)?
+    let m = recognizer.Model.join(false, e.view_of(), d.view_of(), j.view_of(), std.sys.Fs.read_text("$folder/tokens.txt")?)?
     let tape = t.view_of()
     let all = records(tape)
     let wave = recognizer.parse_wave(w.view_of(), sound)?

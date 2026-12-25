@@ -65,7 +65,7 @@ priv fn fetch_part(url: str, part: str, size: u64, sha256: str) needs { Host, ht
     try {
         let have = try { std.sys.Fs.size(fd)? } catch { _ => 0u64 }
         if have > size { empty(fd, part)?; have = 0 }
-        if !has_room(std.path.parent(part) ?? "/", size - have) { fail no_room(std.path.parent(part) ?? "/", size) }
+        if !has_room(folder_of(part) ?? "/", size - have) { fail no_room(folder_of(part) ?? "/", size) }
         let farthest = have
         let failed: u64 = 0
         while have < size {

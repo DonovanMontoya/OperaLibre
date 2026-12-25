@@ -10,9 +10,9 @@ priv const KC: u64 = 128
 priv const NC: u64 = 512
 
 /// Where a matrix of 8-bit weights lies in the model file, from byte `at` on: `rows` inputs by `cols` outputs, or the other way round when
-/// `turned`. The number a byte stands for is `(byte - zero) * scale`.
+/// `turned`. The number a byte stands for is `(byte - zero) * scale`. `fours` says which way they are unpacked and multiplied, see `by_fours`.
 @derive(Copy)
-pub struct Weights { pub at: u64, pub rows: u64, pub cols: u64, pub zero: i32, pub scale: f32, pub turned: bool }
+pub struct Weights { pub at: u64, pub rows: u64, pub cols: u64, pub zero: i32, pub scale: f32, pub turned: bool, pub fours: bool }
 
 /// Unpacks inputs `k0..k0 + n` of columns `j0..j0 + 16` as 16-bit numbers with the zero point taken off. Two inputs
 /// lie next to each other, the way `madd` reads them. Missing columns and a missing last input are zero.
@@ -91,32 +91,29 @@ priv fn pack_any(data: [u8], w: Weights, k0: u64, n: u64, j0: u64, mut out: [i16
 priv fn panel_size(n: u64, fours: bool) -> u64 { if fours { (n + 3) / 4 * 32 + 32 } else { (n + 1) / 2 * 32 } }
 
 /// Numbers in the unpacked form of these weights.
-pub fn Weights.room(w: Weights) -> u64 { w.room_as(takes_fours()) }
-fn Weights.room_as(w: Weights, fours: bool) -> u64 {
+pub fn Weights.room(w: Weights) -> u64 {
     let rest = w.rows % KC
-    (w.rows / KC * panel_size(KC, fours) + if rest > 0 { panel_size(rest, fours) } else { 0 }) * ((w.cols + NR - 1) / NR)
+    (w.rows / KC * panel_size(KC, w.fours) + if rest > 0 { panel_size(rest, w.fours) } else { 0 }) * ((w.cols + NR - 1) / NR)
 }
 
 /// All blocks of the weights unpacked, in the order `multiply` takes them, for weights used by many threads or many
 /// times in a row.
-pub fn Weights.unpack(w: Weights, data: [u8], mut out: [i16]) needs { std.tasks.Tasks } { w.unpack_as(takes_fours(), data, mut out) }
-fn Weights.unpack_as(w: Weights, fours: bool, data: [u8], mut out: [i16]) needs { std.tasks.Tasks } {
+pub fn Weights.unpack(w: Weights, data: [u8], mut out: [i16]) needs { std.tasks.Tasks } {
     let count = (w.cols + NR - 1) / NR
-    let size = w.room_as(fours)
-    std.tasks.par_for_chunks_mut(mut out[0..size], panel_size(KC, fours) * count) { i, mut block => pack_block(data, w, i * KC, std.num.min(KC, w.rows - i * KC), 0, count, fours, mut block) }
+    let size = w.room()
+    std.tasks.par_for_chunks_mut(mut out[0..size], panel_size(KC, w.fours) * count) { i, mut block => pack_block(data, w, i * KC, std.num.min(KC, w.rows - i * KC), 0, count, mut block) }
 }
 
-pub fn Weights.unpacked(w: Weights, data: [u8]) -> Vec<i16> needs { std.tasks.Tasks } { w.unpacked_as(takes_fours(), data) }
-fn Weights.unpacked_as(w: Weights, fours: bool, data: [u8]) -> Vec<i16> needs { std.tasks.Tasks } {
-    let out = Vec.filled<i16>(w.room_as(fours), 0i16)
-    w.unpack_as(fours, data, mut out.view_of_mut())
+pub fn Weights.unpacked(w: Weights, data: [u8]) -> Vec<i16> needs { std.tasks.Tasks } {
+    let out = Vec.filled<i16>(w.room(), 0i16)
+    w.unpack(data, mut out.view_of_mut())
     out
 }
 
 /// `count` panels from column `j0` on.
-priv fn pack_block(data: [u8], w: Weights, k0: u64, n: u64, j0: u64, count: u64, fours: bool, mut out: [i16]) {
-    let size = panel_size(n, fours)
-    if fours { for c in 0..count { pack_fours(data, w, k0, n, j0 + c * NR, mut out[c * size..(c + 1) * size]) }; return }
+priv fn pack_block(data: [u8], w: Weights, k0: u64, n: u64, j0: u64, count: u64, mut out: [i16]) {
+    let size = panel_size(n, w.fours)
+    if w.fours { for c in 0..count { pack_fours(data, w, k0, n, j0 + c * NR, mut out[c * size..(c + 1) * size]) }; return }
     let c: u64 = 0
     while c < count {
         let j = j0 + c * NR
@@ -128,11 +125,10 @@ priv fn pack_block(data: [u8], w: Weights, k0: u64, n: u64, j0: u64, count: u64,
 /// `out[r][j] = sum over k of a[r][k] * w[k][j]`, exactly, for `rows` rows of inputs that already have their zero point
 /// taken off. `data` is the model file. `ready` is what `w.unpack` made, or empty to unpack on the way. `a` holds `stride` numbers per row, an even
 /// count no smaller than `w.rows`; the spare ones are zero.
-pub fn multiply(a: [i16], stride: u64, rows: u64, data: [u8], w: Weights, ready: [i16], mut out: [i32]) { multiply_as(takes_fours(), a, stride, rows, data, w, ready, mut out) }
-
 @overflow(wrap)
-fn multiply_as(fours: bool, a: [i16], stride: u64, rows: u64, data: [u8], w: Weights, ready: [i16], mut out: [i32]) {
+pub fn multiply(a: [i16], stride: u64, rows: u64, data: [u8], w: Weights, ready: [i16], mut out: [i32]) {
     assert stride % 2 == 0 && stride >= w.rows && a.len() >= rows * stride && out.len() >= rows * w.cols
+    let fours = w.fours
     let all = (w.cols + NR - 1) / NR
     let room = if ready.len() == 0 { panel_size(KC, fours) * std.num.min(NC / NR, all) } else { 0 }
     let block = Vec.filled<i16>(room, 0i16)
@@ -149,7 +145,7 @@ fn multiply_as(fours: bool, a: [i16], stride: u64, rows: u64, data: [u8], w: Wei
         while j0 < w.cols {
             let m = std.num.min(NC, w.cols - j0)
             let count = (m + NR - 1) / NR
-            if ready.len() == 0 { pack_block(data, w, k0, n, j0, count, fours, mut block.view_of_mut()) }
+            if ready.len() == 0 { pack_block(data, w, k0, n, j0, count, mut block.view_of_mut()) }
             let columns: [i16] = if ready.len() == 0 { block } else { ready[k0 / KC * panel_size(KC, fours) * all + j0 / NR * size..] }
             // A single row, as the text network has them, takes four panels at a time instead.
             let r: u64 = 0

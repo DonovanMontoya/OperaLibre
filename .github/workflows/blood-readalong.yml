@@ -121,8 +121,9 @@ jobs:
           for b in ${{ matrix.builds }}; do
             echo "== $b"
             # Without AVX2 the numbers round in another way, on ARM they never do.
-            case "$b ${{ matrix.platform }}" in "any "*-x64) answers=answers-any.json ;; *) answers=answers-quick.json ;; esac
-            python -u addons/readalong-sync-blood/tools/verify_elsewhere.py "$RUNNER_TEMP/$b/recognizer${{ matrix.ending }}" "$RUNNER_TEMP/parts/sounds" "$RUNNER_TEMP/models" "$RUNNER_TEMP/parts/sounds/$answers"
+            answers=quick
+            if [ "$b" = any ] && [ "$RUNNER_ARCH" = X64 ]; then answers=any; fi
+            python -u addons/readalong-sync-blood/tools/verify_elsewhere.py "$RUNNER_TEMP/$b/recognizer${{ matrix.ending }}" "$RUNNER_TEMP/parts/sounds" "$RUNNER_TEMP/models" "$RUNNER_TEMP/parts/sounds/answers-$answers.json"
           done
       - name: Package
         run: |

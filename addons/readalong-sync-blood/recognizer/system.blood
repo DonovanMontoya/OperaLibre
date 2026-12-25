@@ -43,6 +43,10 @@ priv fn is_quick() -> bool needs { Host, std.sys.Fs } {
     false
 }
 
+/// Whether weights are multiplied by fours (`fours.blood`): on ARM, where the processor has the instruction for it. Every Mac
+/// with ARM has. Without it this would take a fifth longer than by pairs.
+pub fn by_fours() -> bool needs { Host, std.sys.Fs } { std.os.host_cpu() is .Aarch64 && (std.os.target() is .MacOs || is_quick()) }
+
 /// Starts this program once more, with at most `n` threads for its pool, and in the build that suits the processor. Blood's
 /// runtime reads that limit before anything of ours runs, and would take all processors, also those that somebody is
 /// listening with. Answers how the other one ended, which only Windows needs, or none when this one is to do the work.

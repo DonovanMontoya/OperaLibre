@@ -79,13 +79,13 @@ priv fn map_file(path: str) -> std.ReadMap needs { std.sys.Fs } fails { Wrong } 
 }
 
 /// Joins the model in `folder`. Its encoder's file stays mapped for as long as it listens, the others are read here.
-priv fn open_model(folder: str, encoder: [u8]) -> Model needs { std.tasks.Tasks, std.sys.Fs } fails { Wrong } {
+priv fn open_model(folder: str, encoder: [u8]) -> Model needs { Host, std.tasks.Tasks, std.sys.Fs } fails { Wrong } {
     let tokens = try { std.sys.Fs.read_text("$folder/tokens.txt")? } catch { _ => fail wrong("Could not read $folder/tokens.txt.") }
     let decoder = map_file("$folder/decoder.int8.onnx")?
     defer { let _ = try decoder.close() }
     let joiner = map_file("$folder/joiner.int8.onnx")?
     defer { let _ = try joiner.close() }
-    Model.join(encoder, decoder.view_of(), joiner.view_of(), tokens)?
+    Model.join(by_fours(), encoder, decoder.view_of(), joiner.view_of(), tokens)?
 }
 
 /// Opens a model, does `job` with it, and gives the measured speed when that was the job.
@@ -125,7 +125,7 @@ priv fn align(named: Vec<str>, language: str, m: Machine) needs { Host, Crew, st
 }
 
 /// The words of a recording at 16 kHz, from the Parakeet model.
-priv fn hear_english(sound: [f32], m: Machine) -> Vec<Word> needs { Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Wrong } {
+priv fn hear_english(sound: [f32], m: Machine) -> Vec<Word> needs { Host, Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Wrong } {
     let folder = need_model(FAST)?
     let encoder = map_file("$folder/encoder.int8.onnx")?
     defer { let _ = try encoder.close() }

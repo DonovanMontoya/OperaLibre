@@ -4,10 +4,6 @@
 /// Bytes travel two by two in slices of `i16`, so that both kinds share their room.
 namespace recognizer
 
-/// Whether to work this way. Older ARM processors lack the instruction, but lose nothing.
-@inline
-pub fn takes_fours() -> bool { std.os.host_cpu() is .Aarch64 }
-
 @inline(always)
 priv fn bytes_at(xs: [i16], at: u64) -> simd<u8, 16> {
     let bytes: [u8; 16] = [0u8; 16]
