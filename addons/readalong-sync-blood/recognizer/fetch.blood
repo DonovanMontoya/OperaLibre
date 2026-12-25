@@ -15,7 +15,7 @@ priv const SPARE: u64 = 67108864
 priv const BLOCK: u64 = 1048576
 
 /// Fetches what is missing of a model into `<root>/<id>` and gives that folder.
-pub fn fetch_model(id: str, root: str) -> str needs { Host, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } fails { Wrong } {
+pub fn fetch_model(id: str, root: str) -> str needs { Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } fails { Wrong } {
     let files = files_of(id)
     if files.len() == 0 { fail wrong("Unknown speech model: $id") }
     let folder = "$root/$id"
@@ -187,7 +187,7 @@ pub fn is_pinned(path: str, size: u64, sha256: str) -> bool needs { std.sys.Fs }
 
 /// The small model is published as an archive only. The system's `tar` takes the files out, as today. This serves
 /// packaging and checkouts: an installed add-on has them.
-priv fn from_archive(files: Vec<(str, u64, str)>, folder: str) needs { Host, http.Tls, http.HostLookup, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Wrong } {
+priv fn from_archive(files: Vec<(str, u64, str)>, folder: str) needs { Host, http.Tls, http.HostLookup, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Wrong } {
     let missing = false
     for f in files { if size_at("$folder/${f.0}") != .Some(f.1) { missing = true } }
     if !missing { return }
@@ -201,7 +201,7 @@ priv fn from_archive(files: Vec<(str, u64, str)>, folder: str) needs { Host, htt
     let archive = "$scratch/model.tar.bz2"
     try { take_archive(url, archive)? } catch { Cut { why, .. } => fail wrong(why), _ => ? }
     let root = ARCHIVE[(ARCHIVE.rfind("/") ?? 0) + 1..]
-    let c = std.sys.command("tar")
+    let c = std.sys.command(unpacker())
     for a in ["--no-same-owner", "-xjf", archive.clone(), "-C", scratch.clone()] { std.sys.arg(mut c, a) }
     // The other `tar`, on Macs and Windows, takes names for patterns anyway.
     if std.os.linux() { std.sys.arg(mut c, "--wildcards") }

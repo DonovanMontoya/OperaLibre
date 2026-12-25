@@ -149,5 +149,11 @@ pub fn hears_within(seconds: f64) -> bool needs { Host, std.sys.Clock } {
     true
 }
 
+/// The system's own `tar`. Windows has one that reads names like `C:\model`; Git brings another and puts it first, which takes
+/// `C:` for another computer.
+pub fn unpacker() -> str needs { std.sys.Env } {
+    if std.os.windows() { "${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32\\tar.exe" } else { "tar" }
+}
+
 /// A program's file name here.
 pub fn program(name: str) -> str { if std.os.windows() { "$name.exe" } else { name.clone() } }
