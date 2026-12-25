@@ -39,7 +39,8 @@ class Popen(real_popen):
 
 class Connection(http.client.HTTPConnection):
     """Rust refuses some requests before it has read all of them, and closes. Windows then drops the answer when the rest arrives,
-    so Rust is asked again. Blood reads the rest first and gets no second chance here."""
+    so Rust is asked again. Blood reads the rest first and gets no second chance here. A hostile book that ends the whole Rust
+    server, as some in verify_export.py do, looks the same there; asking again then gets no answer either."""
     rust, ports, asked = None, set(), ((), {})
 
     @classmethod
